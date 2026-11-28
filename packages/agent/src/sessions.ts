@@ -466,6 +466,15 @@ const claudeOnly = (): Subscription => "claude"
 /** A session on a lapsing token takes no new turn with less than this left of it. */
 const FRESH_MS = 2 * 60 * MINUTE
 
+/**
+ * Whether the login a session started on has a newer token now. A Claude refresh revokes the
+ * access token it replaces, so such a session is refused as signed out though its login isn't.
+ */
+const superseded = (live: Live) =>
+  live.runner.until === undefined || live.host.token === undefined
+    ? Effect.succeed(false)
+    : live.host.token.pipe(Effect.map((c) => c !== null && c.until !== live.runner.until))
+
 // The API refused the session itself (a bad id in it, say): every turn on it fails the same way.
 const BROKEN_SESSION = /API Error: 400 messages\./u
 
@@ -791,10 +800,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         yield* limit(live.host.id, end.resetAt ?? Date.now() + 15 * MINUTE)
       } else if (end.status === "failed" && SIGNED_OUT.test(end.result)) {
         // The login can't run turns until the user signs it in; others take its threads meanwhile,
-        // this one's included (its end recorded its carry-on).
+        // this one's included (its end recorded its carry-on). A session on a token its login
+        // has since replaced only needs a new one: its carry-on starts on the login as it is now.
+        const stale = yield* superseded(live)
         yield* close(live)
-        yield* hosts.limit(live.host.id, Date.now() + 10 * MINUTE, "Signed out")
-        yield* report(live.host.id)
+        if (!stale) {
+          yield* hosts.limit(live.host.id, Date.now() + 10 * MINUTE, "Signed out")
+          yield* report(live.host.id)
+        }
       } else if (end.status === "failed" && BROKEN_SESSION.test(end.result) && !live.once) {
         // The next turn starts one from the record.
         yield* fork(compact(t.thread.thread))
@@ -1162,12 +1175,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       completionAccounts.get(t.thread) ?? selected.account,
       completionEligible.get(t.thread),
     )
-    // A session started on a token that lapses soon starts again on a fresh one, in the same session.
+    // A session started on a token that lapses soon, or that its login has replaced since (a
+    // refresh revokes it), starts again on a fresh one, in the same session.
     if (
       live &&
       live.host.id === host.id &&
       live.model === selected.id &&
-      (live.runner.until ?? Number.POSITIVE_INFINITY) - Date.now() > FRESH_MS
+      (live.runner.until ?? Number.POSITIVE_INFINITY) - Date.now() > FRESH_MS &&
+      !(yield* superseded(live))
     ) {
       return live
     }

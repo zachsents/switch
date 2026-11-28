@@ -74,14 +74,19 @@ const contentOf = (a: PrintActivity) => ({
   ...(a.endsAt === null ? {} : { endsAt: a.endsAt }),
 })
 
-/** Through the core at `url` (its root, like http://127.0.0.1:4871). */
-export const coreActivities = (url: string): LiveActivities => {
+/** Through the core at `url` (its root, like http://127.0.0.1:4871), as `token`: the extension's
+ * credential, which a core on another machine wants (loopback alone needs none). */
+export const coreActivities = (url: string, token?: string): LiveActivities => {
+  const headers: Record<string, string> =
+    token === undefined || token === "" ? {} : { authorization: `Bearer ${token}` }
   let connected: Promise<Client> | null = null
   const call = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
     try {
       connected ??= (async () => {
         const client = new Client({ name: "printers", version: "1" })
-        await client.connect(new StreamableHTTPClientTransport(new URL("/apps", url)))
+        await client.connect(
+          new StreamableHTTPClientTransport(new URL("/apps", url), { requestInit: { headers } }),
+        )
         return client
       })()
       const client = await connected
