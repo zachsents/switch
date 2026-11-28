@@ -36,26 +36,57 @@ const open = async () => {
   return client
 }
 
-/** Calls another app's tool (`<app>_<tool>`): its structured result, or null if it isn't there. */
+/** Pauses before each try again: a core restarting (a deploy's swap) answers again within a minute. */
+const AGAIN_MS = [2000, 10_000, 30_000]
+
+const once = async (name: string, args: Record<string, unknown>) => {
+  connected ??= open()
+  const opening = connected
+  try {
+    const client = await opening
+    return { r: await client.callTool({ name, arguments: args }) }
+  } catch {
+    // The connection (or its session) is gone with the core it was to: the next call opens anew.
+    if (connected === opening) {
+      connected = null
+    }
+    return null
+  }
+}
+
+/** `once`, then again after each pause in `pauses` until the core answers. */
+const tries = async (
+  name: string,
+  args: Record<string, unknown>,
+  pauses: readonly number[],
+): Promise<Awaited<ReturnType<typeof once>>> => {
+  const got = await once(name, args)
+  const [pause, ...rest] = pauses
+  if (got !== null || pause === undefined) {
+    return got
+  }
+  await Bun.sleep(pause)
+  return await tries(name, args, rest)
+}
+
+/**
+ * Calls another app's tool (`<app>_<tool>`): its structured result, or null if it isn't there or
+ * the core can't be reached. A core that doesn't answer is tried again on a new connection, so a
+ * stall or a restart passes unnoticed.
+ */
 export const callCore = (name: string, args: Record<string, unknown>) =>
   Effect.promise(async () => {
-    try {
-      connected ??= open()
-      const client = await connected
-      const r = await client.callTool({ name, arguments: args })
-      if (r.isError === true) {
-        return null
-      }
-      if (isJson(r.structuredContent)) {
-        return r.structuredContent
-      }
-      const first = Array.isArray(r.content) ? r.content[0] : undefined
-      const parsed = parse(first?.type === "text" ? first.text : "null")
-      return isJson(parsed) ? parsed : null
-    } catch {
-      connected = null
+    const got = await tries(name, args, AGAIN_MS)
+    if (got === null || got.r.isError === true) {
       return null
     }
+    const { r } = got
+    if (isJson(r.structuredContent)) {
+      return r.structuredContent
+    }
+    const first = Array.isArray(r.content) ? r.content[0] : undefined
+    const parsed = parse(first?.type === "text" ? first.text : "null")
+    return isJson(parsed) ? parsed : null
   })
 
 /** One event in the brain's log; `payload` parsed. */

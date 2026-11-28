@@ -1,11 +1,34 @@
 // `switch sb`: the parts of Switchboard's `sb` that old appendages still call, over the core's HTTP
 // port, printing what `sb` printed so they read it as they did. A host puts it on a shimmed
-// extension's PATH as `sb`, with SWITCH_CORE set. Blobs, requests (an extension's tool), the few
-// queries they ask, whoami, notify and cp; asks and waits aren't in Switch.
-import { cpSync, existsSync, mkdirSync, statSync } from "node:fs"
+// extension's PATH as `sb`, with SWITCH_CORE and its SWITCH_TOKEN set; anywhere else on the machine
+// (a turn's shell), it reaches the core the machine's config names, as its host, with the host's
+// credential. Blobs, requests (an extension's tool), the few queries they ask, whoami, notify and
+// cp; asks and waits aren't in Switch.
+import { cpSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
 import path from "node:path"
 
-const core = process.env.SWITCH_CORE ?? "http://127.0.0.1:4871"
+import { saved } from "./paired.ts"
+
+const dir = process.env.SWITCH_DIR ?? path.join(homedir(), ".switch")
+
+/** The core in this machine's config, else none: the core is here. */
+const configured = () => {
+  const file = process.env.SWITCH_CONFIG ?? path.join(dir, "config.json")
+  try {
+    const said: unknown = JSON.parse(readFileSync(file, "utf-8"))
+    return isRecord(said) && typeof said.core === "string" ? said.core : null
+  } catch {
+    return null
+  }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v)
+
+const core = process.env.SWITCH_CORE ?? configured() ?? "http://127.0.0.1:4871"
+// An extension's own, else this machine's host's for that core; on the core's machine, none.
+const token = process.env.SWITCH_TOKEN ?? saved(dir, core) ?? undefined
 const instance = process.env.SB_INSTANCE ?? "sb@local"
 const [extension = "sb", here = "local"] = instance.split("@")
 const machine = process.env.SWITCH_MACHINE ?? here
@@ -17,7 +40,6 @@ class FailedError extends Error {
 // The extension's own credential, which its host gave it.
 const at = (pathname: string) => {
   const url = new URL(pathname, core)
-  const token = process.env.SWITCH_TOKEN
   if (token !== undefined) {
     url.searchParams.set("token", token)
   }
@@ -54,9 +76,6 @@ const seconds = (said: string | undefined, fallback: number) => {
 
 const hashOf = (ref: string) => ref.replace(/^sha256:/u, "")
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v)
-
 const putBytes = async (body: Blob, type: string) => {
   const res = await fetch(at("/blobs"), {
     method: "PUT",
@@ -65,7 +84,9 @@ const putBytes = async (body: Blob, type: string) => {
   })
   const said: unknown = await res.json().catch(() => ({}))
   if (!res.ok || !isRecord(said) || typeof said.hash !== "string") {
-    throw new FailedError(`blob put: ${isRecord(said) ? String(said.error) : res.status}`)
+    throw new FailedError(
+      `blob put: ${isRecord(said) && typeof said.error === "string" ? said.error : res.status}`,
+    )
   }
   return { blob: `sha256:${said.hash}`, bytes: Number(said.bytes) }
 }
@@ -194,7 +215,9 @@ const query = async (args: readonly string[]) => {
   })
   const said: unknown = await res.json().catch(() => ({}))
   if (!res.ok || !isRecord(said)) {
-    throw new FailedError(`query: ${isRecord(said) ? String(said.error) : res.status}`)
+    throw new FailedError(
+      `query: ${isRecord(said) && typeof said.error === "string" ? said.error : res.status}`,
+    )
   }
   line(said)
 }

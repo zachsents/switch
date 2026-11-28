@@ -228,6 +228,8 @@ compress() {
   rm -f "$S/backups"/.*.vacuum "$S/backups"/.*.vacuum-journal "$S/backups"/.*.zst.part
   deploy_backups | grep '\.db$' | while read -r b; do
     src=$S/backups/$b part=$S/backups/.$b.zst.part
+    # An empty one is no backup (a failed read made it): never compressed over the copy's .zst.
+    [ -s "$src" ] || { rm -f "$src" "$src-shm" "$src-wal"; continue; }
     # A WAL someone left beside it folded in first, so the file alone is the whole backup.
     if [ -s "$src-wal" ]; then
       sqlite3 -cmd ".timeout 10000" "$src" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null || continue
@@ -1052,6 +1054,9 @@ ship_there() {
   fi
   say "swapped in $(perl -e "printf '%.1f', $td - $tw") s; live core served $(since "$td") s after start"
   say "DEPLOYED $sha on $CORE_AT in $(since "$t0") s"
+  # This Mac's current names the live release too, as built here: its scripts (this Mac's own
+  # backup, a move back) run it, and tidy here keeps the live release, never the one it named.
+  ln -sfn "$rel" "$S/current"
   lk - "$S/landings.lock" sh "$SELF" settle
   on_core "sh ~/$there/ship.sh after $sha '$prev'" || say "the backup and watch on $CORE_AT didn't start"
   nohup sh "$rel/ship.sh" tidy-bg >>"$LOGS/ship.log" 2>&1 </dev/null &

@@ -36,6 +36,7 @@ import { decodeToHost, SILENT_MS, spec } from "./link.ts"
 import { RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
 import { EVERY_MS, runaways } from "./runaway.ts"
 import { packFolder } from "./pack.ts"
+import { saved } from "./paired.ts"
 import { makeScripts } from "./script-host.ts"
 import type { Link, Spec, ToCore, ToHost } from "./link.ts"
 
@@ -575,9 +576,34 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     emit({ t: "fsDone", id: m.id, value })
   }
 
+  // A file of this machine's that a turn here gave the core (say's files): stored in its blobs
+  // from here, with this host's credential, as the core can't read this disk.
+  const blobDone = async (m: Extract<ToHost, { t: "fs" }>) => {
+    let value: string | null = null
+    try {
+      const token = saved(options.dir, options.core)
+      if (token !== null && existsSync(m.file) && statSync(m.file).isFile()) {
+        const res = await fetch(new URL("/blobs", options.core), {
+          method: "PUT",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" },
+          body: Bun.file(m.file),
+        })
+        const said: unknown = await res.json().catch(() => null)
+        if (res.ok && typeof said === "object" && said !== null && "hash" in said) {
+          value = typeof said.hash === "string" ? said.hash : null
+        }
+      }
+    } catch {
+      value = null
+    }
+    emit({ t: "fsDone", id: m.id, value })
+  }
+
   const toTurn = (m: Extract<ToHost, { t: "stdin" | "eof" | "signal" | "fs" }>) => {
     const p = turns.get(m.id)
-    if (m.t === "fs") {
+    if (m.t === "fs" && m.op === "blob") {
+      void blobDone(m)
+    } else if (m.t === "fs") {
       try {
         fsDone(m)
       } catch {

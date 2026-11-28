@@ -54,6 +54,8 @@ export interface Remote {
 }
 
 const FS_MS = 20_000
+/** A file stored from there crosses the tailnet: a model or a video takes a while. */
+const BLOB_MS = 10 * 60_000
 
 export const remoteMachine = (
   link: Link,
@@ -71,17 +73,20 @@ export const remoteMachine = (
   const started = new Map<string, (pid: number) => void>()
 
   const ask = (
-    op: "write" | "exists" | "realpath",
+    op: "write" | "exists" | "realpath" | "blob",
     file: string,
     text?: string,
     secret?: boolean,
   ) =>
     Effect.callback<string | boolean | null>((resume) => {
       const id = crypto.randomUUID()
-      const timer = setTimeout(() => {
-        asks.delete(id)
-        resume(Effect.succeed(null))
-      }, FS_MS)
+      const timer = setTimeout(
+        () => {
+          asks.delete(id)
+          resume(Effect.succeed(null))
+        },
+        op === "blob" ? BLOB_MS : FS_MS,
+      )
       asks.set(id, (value) => {
         clearTimeout(timer)
         asks.delete(id)
@@ -180,6 +185,7 @@ export const remoteMachine = (
     writeFile: (file, text, secret) => Effect.asVoid(ask("write", file, text, secret)),
     exists: (file) => Effect.map(ask("exists", file), (v) => v === true),
     realpath: (dir) => Effect.map(ask("realpath", dir), (v) => (typeof v === "string" ? v : null)),
+    blob: (file) => Effect.map(ask("blob", file), (v) => (typeof v === "string" ? v : null)),
     // Its host stops what it ran for a core that's gone.
     reap: Effect.succeed(0),
   }

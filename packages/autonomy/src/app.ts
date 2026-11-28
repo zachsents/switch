@@ -2,11 +2,9 @@
 // the gate, revising the open one it means), closing or following an item, a memory (through the
 // write path).
 import { createHash } from "node:crypto"
-import { homedir } from "node:os"
 import type { Database } from "bun:sqlite"
 import { Caller, defineApp, Rejected, tool } from "switch-ext-kit"
 import {
-  Blobs,
   Brain,
   BYPASS,
   Bypass,
@@ -32,7 +30,8 @@ import {
   unlessBypassed,
   whoOf,
 } from "@switch/brain"
-import type { Found, ModelTag, ThreadId } from "@switch/brain"
+import type { Found, ModelTag, ThreadId, Blobs } from "@switch/brain"
+import type { Hosts } from "@switch/agent"
 import { modelOfThread, modelOfTurn } from "@switch/agent"
 import type { Models } from "@switch/models"
 import { Effect, Option, Schema, Stream } from "effect"
@@ -40,6 +39,7 @@ import { Effect, Option, Schema, Stream } from "effect"
 import { ItemLink, itemCall, PreparedAsk, preparedFields } from "./prepared-ask.ts"
 import { sensedIn, theirsIn } from "./bypass.ts"
 import { callerOf, gave } from "./caller.ts"
+import { turnBlobs } from "./turn-files.ts"
 import {
   brief,
   DropExpectation,
@@ -711,7 +711,7 @@ type GivenFile = NonNullable<typeof itemInput.Type.attachments>[number]
  */
 const storedFiles = (given: readonly GivenFile[]) =>
   Effect.gen(function* storing() {
-    const blobs = yield* Blobs
+    const blobs = yield* turnBlobs((yield* Caller).thread)
     const out: Attachment[] = []
     for (const { path: at, ...a } of given) {
       const local = at ?? (a.url !== undefined && !/^https?:\/\//u.test(a.url) ? a.url : undefined)
@@ -719,7 +719,7 @@ const storedFiles = (given: readonly GivenFile[]) =>
       // often has none, and the file's own is what it is.
       const type = typeOf(a.name, typeOf(local ?? "", a.type ?? ""))
       if (local !== undefined) {
-        const file = local.replace(/^file:\/\//u, "").replace(/^~(?=\/)/u, homedir())
+        const file = local.replace(/^file:\/\//u, "")
         const stored = yield* blobs
           .putFile(file)
           .pipe(Effect.mapError((reason) => new Error(reason)))
@@ -1413,7 +1413,6 @@ const sayTool = tool(
   (input) =>
     Effect.gen(function* saying() {
       const brain = yield* Brain
-      const blobs = yield* Blobs
       const text = input.text.trim()
       if (text === "") {
         return yield* new Rejected({ reason: "say needs text: what you say to the user" })
@@ -1474,6 +1473,8 @@ const sayTool = tool(
       if (side) {
         return { said: true, thread }
       }
+      // Paths on the machine this turn runs on.
+      const blobs = yield* turnBlobs(thread)
       const attachments = yield* Effect.all(
         (input.files ?? []).map((file) =>
           blobs.putFile(file).pipe(
@@ -1570,14 +1571,12 @@ const coverTool = tool(
       if (space === null || space === HOME) {
         return yield* new Rejected({ reason: `No space ${input.space}` })
       }
-      const blobs = yield* Blobs
+      const blobs = yield* turnBlobs((yield* Caller).thread)
       const given = input.image?.trim() ?? ""
-      const stored = blobs
-        .putFile(given.replace(/^file:\/\//u, "").replace(/^~(?=\/)/u, homedir()))
-        .pipe(
-          Effect.map((f) => f.hash),
-          Effect.mapError((reason) => new Rejected({ reason })),
-        )
+      const stored = blobs.putFile(given).pipe(
+        Effect.map((f) => f.hash),
+        Effect.mapError((reason) => new Rejected({ reason })),
+      )
       const image = given === "" ? null : (hashOf(given) ?? (yield* stored))
       yield* brain
         .ingest([
@@ -1620,7 +1619,7 @@ const imageTool = tool(
     }),
 )
 
-export const autonomyApp = defineApp<Brain | Models | Blobs | Images | DraftCopies>({
+export const autonomyApp = defineApp<Brain | Models | Blobs | Hosts | Images | DraftCopies>({
   name: "autonomy",
   version: "1",
   instructions:

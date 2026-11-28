@@ -42,6 +42,8 @@ fail() {
 
 label=${1:?usage: backup.sh <label> [brain]}
 brain=${2:-$S/brain.db}
+# A deploy's copy held while it's read (below), a link beside it; a killed run's goes with the next.
+hold=$(dirname "$brain")/.$(basename "$brain").hold
 DEST=$(expand "$(conf backups)")
 SIZE=$(conf backupsSize)
 [ -n "$SIZE" ] || SIZE=40g
@@ -86,9 +88,10 @@ if printf %s "$label" | grep -qE '^[0-9a-f]{40}$' && [ -f "$S/backup-last" ]; th
     exit 0
   fi
 fi
-# A run killed outright leaves its work folder (lists, and a deploy's brain held by a link) and the
+# A run killed outright leaves its work folder, a deploy's brain held by a link beside it and the
 # brain's copy in the image; backup.lock means none other is running.
 rm -rf "${TMPDIR:-/tmp}"/switch-backup.*
+rm -f "$S/backups"/.*.hold
 
 t0=$(date +%s)
 say "$label: start"
@@ -182,6 +185,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/switch-backup.XXXXXX")
 # Detached, if this run attached it, and compacted then; once, at the end or on the way out.
 done_() {
   rm -rf "$work"
+  rm -f "$hold"
   [ -n "$attached" ] || return 0
   attached=''
   if hdiutil detach -quiet "$MNT" 2>/dev/null || hdiutil detach -quiet -force "$MNT" 2>/dev/null; then
@@ -380,23 +384,33 @@ done <"$work/dbs"
 # compacted into the image first (VACUUM INTO reads one transaction).
 copy=$SNAP/.brain.db
 head=''
-if [ "$brain" != "$S/brain.db" ] && [ ! -s "$brain-wal" ] && ln "$brain" "$work/brain.db" 2>/dev/null; then
-  read=$work/brain.db
+# A deploy's copy is held beside itself (a link can't leave its disk: the work folder may be on
+# another, as /tmp is tmpfs on Linux), or read where it is on a disk without hard links. One that
+# isn't there at all is a failure, never the live brain's path: sqlite3 would make an empty file of
+# its name, and the deploy's tidy would compress that over the copy's .zst.
+held() {
+  rm -f "$hold"
+  if ln "$1" "$hold" 2>/dev/null; then echo "$hold"; elif [ -f "$1" ]; then echo "$1"; else return 1; fi
+}
+deploys=''
+[ "$brain" = "$S/brain.db" ] || [ -s "$brain-wal" ] || deploys=1
+if [ -n "$deploys" ] && read=$(held "$brain"); then
   (set -o pipefail; uncached in "$read" | zstd -q -T0 -10 -c | uncached out "$new/files/brain.db.zst") 2>"$work/zstd.err" ||
     fail "Can't compress the brain: $(why "$work/zstd.err")"
-elif [ "$brain" != "$S/brain.db" ] && [ ! -s "$brain-wal" ] && ln "$brain.zst" "$work/brain.db.zst" 2>/dev/null; then
+elif [ -n "$deploys" ] && zst=$(held "$brain.zst"); then
   head=$(cat "$brain.head" 2>/dev/null || true)
   case $head in '' | *[!0-9]*) head='' ;; esac
-  (set -o pipefail; uncached in "$work/brain.db.zst" | uncached out "$new/files/brain.db.zst") 2>"$work/cp.err" ||
+  (set -o pipefail; uncached in "$zst" | uncached out "$new/files/brain.db.zst") 2>"$work/cp.err" ||
     fail "Can't copy $brain.zst into the backup image: $(why "$work/cp.err")"
   (set -o pipefail; uncached in "$new/files/brain.db.zst" | zstd -q -t) 2>"$work/zstd.err" ||
     fail "The brain's copy in the backup image is damaged: $(why "$work/zstd.err")"
   if [ -z "$head" ]; then
-    (set -o pipefail; uncached in "$work/brain.db.zst" | zstd -q -d -c | uncached out "$copy") 2>"$work/zstd.err" ||
+    (set -o pipefail; uncached in "$zst" | zstd -q -d -c | uncached out "$copy") 2>"$work/zstd.err" ||
       fail "Can't decompress $brain.zst into the backup image: $(why "$work/zstd.err")"
     read=$copy
   fi
 else
+  [ -f "$brain" ] || fail "No brain at $brain"
   sqlite3 "$brain" "VACUUM INTO '$(sq "$copy")';" 2>"$work/db.err" ||
     fail "Can't copy the brain: $(why "$work/db.err")"
   read=$copy
@@ -406,7 +420,7 @@ fi
 # Read as immutable: nothing (no -shm, no WAL) is written beside it.
 [ -n "$head" ] || head=$(sqlite3 -readonly "file:$read?immutable=1" "SELECT coalesce(max(seq), 0) FROM events;") ||
   fail "Can't read the brain's copy"
-rm -f "$copy" "$work"/brain.db*
+rm -f "$copy" "$hold"
 
 # What a restore checks itself against.
 {

@@ -55,7 +55,8 @@ const at = { extension: Schema.String, run: Schema.Number }
 
 // Agent turns the core runs on this host's machine: each process by the core's id for it.
 const proc = { id: Schema.String }
-const fsOp = Schema.Literals(["write", "exists", "realpath"])
+// `blob`: the host stores the file in the core's blobs itself, over HTTP, and says its hash.
+const fsOp = Schema.Literals(["write", "exists", "realpath", "blob"])
 
 const toHost = Schema.Union([
   /** Everything this host should run; anything else it stops. */

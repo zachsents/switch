@@ -17,7 +17,8 @@ const POLL_MS = 3000
 
 const fileOf = (dir: string) => path.join(dir, "credential.json")
 
-const saved = (dir: string, core: string) => {
+/** The token this host was given for `core`, else null: what its own requests to it carry. */
+export const saved = (dir: string, core: string) => {
   const file = fileOf(dir)
   if (!existsSync(file)) {
     return null

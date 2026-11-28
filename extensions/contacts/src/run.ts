@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs"
 import { AppEvents, Host, Log } from "switch-ext-kit"
 import type { Followed } from "switch-ext-kit"
-import { Effect, Layer, Schedule, Stream } from "effect"
+import { Duration, Effect, Layer, Stream } from "effect"
 
 import { importApple, importGoogle, importOffered, takeSenders } from "./ingest.ts"
 import { askForGoogle, brainEvents, tokensThrough } from "./core.ts"
@@ -264,24 +264,30 @@ const facts = Effect.gen(function* counting() {
   return { people, skipped: kept().length, behind_ms: behind }
 })
 
+/** How soon a loop whose task failed tries again, unless its interval is sooner. */
+const AGAIN = Duration.minutes(1)
+
 /**
  * A loop: `task` every `interval`, its failure the part's trouble, and a beat if what's failing
- * changed (`round`: the senders loop, whose beat is due every five minutes).
+ * changed (`round`: the senders loop, whose beat is due every five minutes). A task that failed is
+ * tried again a minute later, so a core that was briefly away isn't its trouble for an interval.
  */
 const every = <E, R>(
   part: string,
   task: Effect.Effect<unknown, E, R>,
-  interval: Schedule.Schedule<unknown>,
+  interval: Duration.Input,
   round = false,
 ) =>
   Effect.forkScoped(
-    Effect.repeat(
+    Effect.forever(
       Effect.gen(function* running() {
-        setFailing(part, yield* attempt(task))
+        const error = yield* attempt(task)
+        setFailing(part, error)
         setFailing("skipped", keptLine())
         yield* beat(round, facts)
+        const wait = Duration.fromInputUnsafe(interval)
+        yield* Effect.sleep(error === null ? wait : Duration.min(wait, AGAIN))
       }),
-      interval,
     ),
   )
 
@@ -298,9 +304,9 @@ export const background = Layer.effectDiscard(
       return
     }
     yield* Effect.forkScoped(following)
-    yield* every("senders", sense, Schedule.spaced("5 minutes"), true)
-    yield* every("other sources", importOffered("keys"), Schedule.spaced("1 hour"))
-    yield* every("books", importBooks(false, false), Schedule.spaced("10 minutes"))
-    yield* every("push", outward, Schedule.spaced("2 minutes"))
+    yield* every("senders", sense, "5 minutes", true)
+    yield* every("other sources", importOffered("keys"), "1 hour")
+    yield* every("books", importBooks(false, false), "10 minutes")
+    yield* every("push", outward, "2 minutes")
   }),
 )

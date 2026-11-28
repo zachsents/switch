@@ -68,6 +68,11 @@ export interface Machine {
   readonly exists: (file: string) => Effect.Effect<boolean>
   /** Null when it isn't there. */
   readonly realpath: (dir: string) => Effect.Effect<string | null>
+  /**
+   * On a machine apart from the core's, one of its files stored in the core's blobs by its host:
+   * the blob's hash, null when it isn't there. The core's own machine has none: the core reads it.
+   */
+  readonly blob?: (file: string) => Effect.Effect<string | null>
   /** Kills what a previous run left running here, with everything it started. */
   readonly reap: Effect.Effect<number>
 }

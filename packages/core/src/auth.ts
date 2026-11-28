@@ -109,6 +109,9 @@ const LOCAL: Caller = {
   scopes: ["admin", "client", "host", "peer", "extension:*"],
 }
 
+/** Who may use what's `shared`, besides extensions. */
+const SHARED = ["client", "host"]
+
 const grants = (c: Caller, need: string) =>
   c.scopes.includes(need) ||
   (need.startsWith("extension:") &&
@@ -116,8 +119,9 @@ const grants = (c: Caller, need: string) =>
 
 /**
  * What a route wants: a scope; `open` for pairing and CORS preflights (which carry no credential);
- * `any` for any credential; `shared` for what the apps and extensions both
- * use (files, widgets' tools, old appendages' queries).
+ * `any` for any credential; `shared` for what the apps, extensions and hosts all use (files,
+ * widgets' tools, old appendages' queries): a host stores its turns' files, and its machine's `sb`
+ * reaches the core with its credential.
  */
 const needOf = (method: string, pathname: string, params: URLSearchParams) => {
   // Delegation checks its own per-thread token.
@@ -340,7 +344,7 @@ export const authLayer = HttpRouter.middleware(
           need === "any" ||
           grants(caller, need) ||
           (need === "extension:*" && extension) ||
-          (need === "shared" && (extension || grants(caller, "client"))) ||
+          (need === "shared" && (extension || SHARED.some((scope) => grants(caller, scope)))) ||
           (need === "script" && caller.scopes.some((s) => s.startsWith("script:")))
         if (!ok) {
           return deny(403, `Needs ${need}`)
