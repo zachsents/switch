@@ -247,8 +247,10 @@ const alertsOf = (before: Seen, v: View, stage: number | undefined, slots: strin
  * when the printer isn't printing now, ends: finished or failed as the printer says, else stopped, as
  * an earlier tracker ended a print on its first look only when the job it kept was still
  * running. Nothing else is told: an idle
- * printer's last print, ended before or never kept, isn't ended again. A job running that it didn't
- * keep is followed from here, its start unknown.
+ * printer's last print, ended before or never kept, isn't ended again. Its activity slot is ended
+ * all the same, which the core refuses once it's over: an end it never took (unreachable then)
+ * would leave the print running there. A job running that it didn't keep is followed from here, its
+ * start unknown.
  */
 const first = (v: View, seen: Seen, kept: Job | undefined, now: number): Tracked => {
   const job = open(kept, seen.file)
@@ -282,7 +284,7 @@ const first = (v: View, seen: Seen, kept: Job | undefined, now: number): Tracked
       jobs: [{ ...job, endedAt: now, outcome: "stopped" }],
     }
   }
-  return { seen, drafts: [], jobs: [] }
+  return { seen, drafts: [], activity: { kind: "end", key: v.id }, jobs: [] }
 }
 
 /** A printer silent mid-job: once LOST_MS have passed since its last report, the job is lost. */
