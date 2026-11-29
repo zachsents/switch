@@ -2,7 +2,8 @@
 G-code lays as its own solid (orange; interface darker), pictured from the angles that show them best, and the marks
 they'll leave, each place the support meets the part found on the part's own surface and judged: on a face that shows
 (red) or one hidden inside a pocket, a hole or a box (blue), and how thick the part is behind it. Also written as
-.usdz (Quick Look on a Mac or iPhone) and .3mf (any slicer), each colour its own object."""
+.usdz (Quick Look on a Mac or iPhone), .glb (a chat's or browser's 3D view) and .3mf (any slicer), each colour its own
+object."""
 
 import os
 import subprocess
@@ -17,6 +18,9 @@ from geom import r
 
 COLORS = {"part": (0.70, 0.71, 0.73), "support": (1.0, 0.45, 0.0), "interface": (0.75, 0.18, 0.0),
           "touch": (0.88, 0.07, 0.10), "touch_hidden": (0.15, 0.42, 0.95)}
+GLB_RGBA = {"part": (170, 170, 175, 255), "support": (255, 140, 30, 255), "interface": (190, 80, 10, 255),
+            "touch": (230, 30, 30, 255), "touch_hidden": (40, 90, 230, 255)}
+"""The .glb's colours, one PBR material per object (a 3MF's colours don't survive trimesh's glTF export: all gray)."""
 OPEN = 0.3
 """A point shows when at least this share of the directions it faces reach open air past the part (the outside of the
 part, or a recess shallow enough to see into). Below it, it's inside a pocket, a hole, a box or behind a wall. On
@@ -451,6 +455,18 @@ def colour_3mf(path, names):
     shutil.move(tmp, path)
 
 
+def glb(parts, path):
+    """The plate as a .glb: each object its own mesh with its own named PBR material, so any glTF viewer shows the colours."""
+    from trimesh.visual.material import PBRMaterial
+    scene = trimesh.Scene()
+    for name, m in parts:
+        m = m.copy()
+        m.visual = trimesh.visual.TextureVisuals(material=PBRMaterial(name=name, baseColorFactor=GLB_RGBA[name],
+                                                                      metallicFactor=0.0, roughnessFactor=0.8))
+        scene.add_geometry(m, node_name=name, geom_name=name)
+    scene.export(path)
+
+
 def op_support_model(job):
     path = job["file"]
     text, number, _ = supports.plate_text(path, job.get("plate"))
@@ -499,6 +515,7 @@ def op_support_model(job):
         scene.add_geometry(m, node_name=name, geom_name=name)
     scene.export(base + ".3mf")
     colour_3mf(base + ".3mf", [n for n, _ in parts])
+    glb(parts, base + ".glb")
     os.remove(base + ".usda")
     gaps = {z["zone"]: z["gap"]["median"] for z in A.get("zones") or []}
     for mk in mks:
@@ -506,7 +523,7 @@ def op_support_model(job):
             mk.pop(k)
         if mk["where"] == "under":
             mk["gap"] = gaps.get(mk["zone"])
-    return {"ok": True, "plate": number, "usdz": base + ".usdz", "3mf": base + ".3mf", "sheet": job.get("sheet") if shot else None,
+    return {"ok": True, "plate": number, "usdz": base + ".usdz", "glb": base + ".glb", "3mf": base + ".3mf", "sheet": job.get("sheet") if shot else None,
             "views": shot, "marks": mks, "triangles": {n: int(len(m.faces)) for n, m in parts}, "words": mark_words(mks)}
 
 

@@ -796,7 +796,7 @@ def supports(ctx, files=None, folder=None, match=None, plate=None, reach=None, c
     "show": {"type": "boolean", "description": "Show the pictures inline (default true; they're kept as files either way)."}}})
 @calling
 def support_model(file, ctx, plate=None, hidden=None, show=True):
-    """A sliced plate's real supports to look at, read from the G-code as it will print: pictures from the two or three angles that show them and their marks best (the part in gray with the support beads in orange, interface darker; under each, the same angle with the support off and every place it meets the part painted and numbered: red on a face that shows, blue on one hidden inside a pocket, a hole or a box), and the same as a 3D file to turn around (a .usdz for Quick Look on a Mac or iPhone, and a colored .3mf), as files. Answers each mark: under the part or standing on its top, its area and place, whether it shows (judged by how open the part's surface is there: the inside of a deep case reads hidden, a shallow tray's floor shows; give hidden for faces covered in use), and how thick the part is behind it (thin under 1.2 mm: it can tear coming off). Use it instead of rendering supports by hand."""
+    """A sliced plate's real supports to look at, read from the G-code as it will print: pictures from the two or three angles that show them and their marks best (the part in gray with the support beads in orange, interface darker; under each, the same angle with the support off and every place it meets the part painted and numbered: red on a face that shows, blue on one hidden inside a pocket, a hole or a box), and the same as a 3D file to turn around (a .usdz for Quick Look on a Mac or iPhone, a colored .glb for a chat's or browser's 3D view, and a colored .3mf), as files. Answers each mark: under the part or standing on its top, its area and place, whether it shows (judged by how open the part's surface is there: the inside of a deep case reads hidden, a shallow tray's floor shows; give hidden for faces covered in use), and how thick the part is behind it (thin under 1.2 mm: it can tear coming off). Use it instead of rendering supports by hand."""
     with workspace() as tmp:
         got = sliced_plates([file], None, None, tmp, ctx)[0]
         stem = re.sub(r"(\.gcode)?(\.3mf)?$", "", got["name"]) + "-supports"
@@ -806,6 +806,7 @@ def support_model(file, ctx, plate=None, hidden=None, show=True):
                           "title": got["name"], "hidden": hidden}, ctx)
         res.pop("ok", None)
         res["usdz"] = {"file": keep(res.pop("usdz"), tmp), "name": stem + ".usdz"}
+        res["glb"] = {"file": keep(res.pop("glb"), tmp), "name": stem + ".glb"}
         res["3mf"] = {"file": keep(res.pop("3mf"), tmp), "name": stem + ".3mf"}
         made = res.get("sheet") and os.path.exists(res["sheet"])
         image = sbmcp.image(res["sheet"]) if made and show else None
