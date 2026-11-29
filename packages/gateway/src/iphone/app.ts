@@ -439,6 +439,11 @@ export const makeIphone = (options: IphoneOptions) => {
       const brain = yield* Brain
       const was = yield* brain.read(lastActivityRead, i.id)
       if (was === null || was.phase === "end") {
+        // Ending one that's over (or never was) is done already: a sense ends its slot on its first
+        // look whether or not the core took the last end (the printers after a restart, Nov 29).
+        if (phase === "end") {
+          return { id: i.id, ended: false, reason: "not running" }
+        }
         return yield* Effect.fail(new Error(`No running Live Activity ${i.id}`))
       }
       const endsAt = i.endsAt === undefined ? was.endsAt : msOf(i.endsAt)
@@ -446,7 +451,7 @@ export const makeIphone = (options: IphoneOptions) => {
       if (phase === "end" && i.state === undefined) {
         state = "done"
       }
-      return yield* activity({
+      const done = yield* activity({
         ...was,
         phase,
         title: i.title ?? was.title,
@@ -456,6 +461,7 @@ export const makeIphone = (options: IphoneOptions) => {
         state,
         ...(i.follow !== undefined && { follow: i.follow }),
       })
+      return phase === "end" ? { ...done, ended: true } : done
     })
 
   const update = tool(
@@ -472,7 +478,7 @@ export const makeIphone = (options: IphoneOptions) => {
     "live_activity_end",
     {
       description:
-        "Ends a Live Activity; it stays on the lock screen 15 minutes saying how it ended (state done or failed; done by default).",
+        "Ends a Live Activity; it stays on the lock screen 15 minutes saying how it ended (state done or failed; done by default). One not running is left as it is: ended false.",
       input: changeInput,
     },
     change("end"),

@@ -248,8 +248,8 @@ const alertsOf = (before: Seen, v: View, stage: number | undefined, slots: strin
  * an earlier tracker ended a print on its first look only when the job it kept was still
  * running. Nothing else is told: an idle
  * printer's last print, ended before or never kept, isn't ended again. Its activity slot is ended
- * all the same, which the core refuses once it's over: an end it never took (unreachable then)
- * would leave the print running there. A job running that it didn't keep is followed from here, its
+ * all the same, which the core leaves as it is once it's over (ended false): an end it never took
+ * (unreachable then) would leave the print running there. A job running that it didn't keep is followed from here, its
  * start unknown.
  */
 const first = (v: View, seen: Seen, kept: Job | undefined, now: number): Tracked => {
