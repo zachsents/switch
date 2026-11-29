@@ -24,6 +24,9 @@ const MINUTE = 60_000
 const each = (flag: string, values: readonly string[] | undefined) =>
   (values ?? []).flatMap((v) => [flag, v])
 
+/** A bare flag when the option is on: --orient. */
+const on = (flag: string, value: boolean | undefined) => (value === true ? [flag] : [])
+
 const slice = tool(
   "slice",
   {
@@ -39,6 +42,8 @@ const slice = tool(
       /** The hotend's nozzle, mm (default 0.4): Bambu's presets for it. */
       nozzle: Schema.optionalKey(Schema.Literals(["0.2", "0.4", "0.6", "0.8"])),
       supports: Schema.optionalKey(Schema.Literals(["bed", "everywhere"])),
+      /** Opt-in: solid ironed 3-layer roofs at a one-layer gap for a presentation face on supports (fuses to PLA). Default is easy-release. */
+      smoothRoof: Schema.optionalKey(Schema.Boolean),
       brim: Schema.optionalKey(Schema.Finite),
       /** outer (default), inner (inside holes only), both (rings, frames), ears (sharp corners), auto. */
       brimType: Schema.optionalKey(Schema.Literals(["outer", "inner", "both", "ears", "auto"])),
@@ -81,6 +86,7 @@ const slice = tool(
       ...(input.machine === undefined ? [] : ["--machine", input.machine]),
       ...(input.nozzle === undefined ? [] : ["--nozzle", input.nozzle]),
       ...(input.supports === undefined ? [] : ["--supports", input.supports]),
+      ...on("--smooth-roof", input.smoothRoof),
       ...(input.brim === undefined ? [] : ["--brim", String(input.brim)]),
       ...(input.brimType === undefined ? [] : ["--brim-type", input.brimType]),
       ...(input.brimGap === undefined ? [] : ["--brim-gap", String(input.brimGap)]),
@@ -89,12 +95,12 @@ const slice = tool(
       ...(input.primeTower === false ? ["--no-prime-tower"] : []),
       ...(input.process === undefined ? [] : ["--process", input.process]),
       ...(input.plate === undefined ? [] : ["--plate", input.plate]),
-      ...(input.orient === true ? ["--orient"] : []),
+      ...on("--orient", input.orient),
       ...(input.layer === undefined ? [] : ["--layer", String(input.layer)]),
       ...(input.infill === undefined ? [] : ["--infill", String(input.infill)]),
       ...(input.walls === undefined ? [] : ["--walls", String(input.walls)]),
-      ...(input.cosmetic === true ? ["--cosmetic"] : []),
-      ...(input.fullStart === true ? ["--full-start"] : []),
+      ...on("--cosmetic", input.cosmetic),
+      ...on("--full-start", input.fullStart),
       ...(input.soak === undefined ? [] : ["--soak", String(Math.round(input.soak))]),
       ...(input.supportFilament === undefined
         ? []

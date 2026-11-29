@@ -247,13 +247,22 @@ def big_footprint_settings(kind: str | None) -> list[str]:
     return ["close_fan_the_first_x_layers=3", "full_fan_speed_layer=8", *(["additional_cooling_fan_speed=0"] if kind == "PLA" else [])]
 
 
-def support_settings(support_type: str, layer_height: str) -> dict:
-    """Supports on the part's layers, smooth roofs (spacing 0, 3 top layers, ironed), a 0.16 mm top gap (one layer when
-    layers are finer) and 0.5 mm side clearance (a printed ball: the 0.2 gap drooped and strung on
-    the supported rim), and for normal supports the grid style, which starts every support as one wide pad on the bed."""
-    return {"support_type": support_type, "independent_support_layer_height": "0", "support_interface_top_layers": "3",
-            "support_interface_spacing": "0", "enable_support_ironing": "1",
-            "support_top_z_distance": f"{min(float(layer_height), 0.16):g}", "support_object_xy_distance": "0.5",
+def support_settings(support_type: str, layer_height: str, smooth_roof: bool = False) -> dict:
+    """Easy-release supports by default: the settings of the J-7RK9 cover (H2C, CryoGrip, PLA, 0.16 mm), whose supports
+    "came out like butter": a two-layer top and bottom gap, 0.6 mm side clearance, 2 top and 2 bottom interface layers
+    at 0.5 mm spacing, no support ironing, on the part's layers. The old default (solid 3-layer ironed roofs at a
+    one-layer gap) fused supports to PLA parts again and again (a spork, a fork, a case). For normal supports, the grid
+    style, which starts every support as one wide pad on the bed.
+
+    `smooth_roof` is the opt-in for a presentation face that sits on supports and must come off smooth: 3 solid
+    (spacing 0) ironed roof layers at a one-layer gap. Expect it to fuse on PLA; use it only on purpose."""
+    lh = float(layer_height)
+    roof = ({"support_interface_top_layers": "3", "support_interface_spacing": "0", "enable_support_ironing": "1",
+             "support_top_z_distance": f"{min(lh, 0.16):g}", "support_object_xy_distance": "0.5"} if smooth_roof else
+            {"support_interface_top_layers": "2", "support_interface_bottom_layers": "2", "support_interface_spacing": "0.5",
+             "support_bottom_interface_spacing": "0.5", "enable_support_ironing": "0", "support_top_z_distance": f"{2 * lh:g}",
+             "support_bottom_z_distance": f"{2 * lh:g}", "support_object_xy_distance": "0.6"})
+    return {"support_type": support_type, "independent_support_layer_height": "0", **roof,
             **({"support_style": "grid"} if support_type.startswith("normal") else {})}
 
 
@@ -322,7 +331,7 @@ def process_profile(args, kinds: list[str | None], support_type: str = "tree(aut
         p["initial_layer_speed"] = min(speeds, key=float)
     if args.supports:
         p.update(enable_support="1", support_on_build_plate_only="1" if args.supports == "bed" else "0",
-                 **support_settings(support_type, str(p.get("layer_height", "0.2"))))
+                 **support_settings(support_type, str(p.get("layer_height", "0.2")), bool(getattr(args, "smooth_roof", False))))
     if args.support_filament:
         p["support_filament"] = str(args.support_filament)
     if args.support_interface_filament:
@@ -1221,9 +1230,12 @@ def check(path: Path, max_z: float | None = None) -> dict:
                         + "). Tree pads are thin and lift; use normal supports so each part starts on one wide pad")
 
     if supports:
-        if cfg.get("support_interface_spacing") not in ("0", "0.0", "0%"):
-            warnings.append(f"support roofs: support_interface_spacing is {cfg.get('support_interface_spacing')} (gappy roofs leave a rough face); "
-                            "the smooth-roof settings are spacing 0, 3 top layers, support ironing, top gap = one layer (the slice default now)")
+        if (cfg.get("support_interface_spacing") in ("0", "0.0", "0%") or cfg.get("enable_support_ironing") == "1") and \
+                cfg.get("support_interface_filament", "0") in ("0", "", cfg.get("wall_filament", "1")):
+            warnings.append(f"smooth roofs: support_interface_spacing {cfg.get('support_interface_spacing')}, support ironing "
+                            f"{'on' if cfg.get('enable_support_ironing') == '1' else 'off'}. Solid roofs in the part's own material fuse to "
+                            "PLA (J-7RK9's spork, fork and case). The default is easy-release: 2 roof layers at 0.5 spacing, a two-layer "
+                            "gap, xy 0.6, no ironing. Keep this only if smooth_roof was chosen on purpose for a presentation face")
         if cfg.get("independent_support_layer_height") == "1":
             warnings.append("supports print on their own layer heights (independent_support_layer_height=1); keep them on the part's layers")
         if cfg.get("support_on_build_plate_only") == "1":
@@ -1942,7 +1954,10 @@ def main():
     s.add_argument("--cosmetic", action="store_true", help="round, organic or display parts: 0.16 layers (--layer still wins), the seam on the "
                    "back (+Y, so orient the plain side there), outer wall fixed at 60 mm/s and inner at 150 (about +45%% print time)")
     s.add_argument("--supports", nargs="?", const="bed", choices=["bed", "everywhere"], help="supports from the bed only (default) or everywhere: tree for PLA/TPU, normal grid for PETG/ASA/ABS; "
-                   "on the part's layers with smooth roofs. A tree slice with mid-air branches is redone on normal supports")
+                   "on the part's layers with easy-release roofs (2 layers at 0.5 spacing, a two-layer gap, xy 0.6, no ironing). "
+                   "A tree slice with mid-air branches is redone on normal supports")
+    s.add_argument("--smooth-roof", action="store_true", help="opt-in: solid ironed 3-layer support roofs at a one-layer gap, for a "
+                   "presentation face on supports. Fuses to PLA; use only on purpose")
     s.add_argument("--orient", action="store_true", help="let the slicer auto-orient (off: parts print as exported)")
     s.add_argument("--full-start", action="store_true", help="keep Bambu's full start routine (purge + vibration check)")
     s.add_argument("--soak", type=int, default=0, metavar="MIN", help="heat soak: hold the bed at its first-layer temperature MIN "
