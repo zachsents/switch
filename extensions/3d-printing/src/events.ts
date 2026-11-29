@@ -112,8 +112,9 @@ export const SlotsChanged = defineEvent(
 
 /**
  * Whether the sense works: every 5 minutes from the ticker that steps the printers, and at once when
- * `failing` changes. `failing` is what's wrong now (a session down for a reason other than the
- * printer being off, work on a printer's reports that threw), or null.
+ * `failing` changes. `failing` is what's wrong with the sense now (a session refused for a reason
+ * other than the printer being off or unreachable, work on a printer's reports that threw), or null;
+ * a printer that's off or unreachable is its row's `off` and the summary's, never `failing`.
  */
 export const Heartbeat = defineEvent(
   "printers.heartbeat",
