@@ -6,6 +6,7 @@ import { Effect, Layer } from "effect"
 
 import { CoreConfig, osName } from "./config.ts"
 import { dial, makeHost } from "./host.ts"
+import { holdBrain } from "./one-core.ts"
 import { credential } from "./paired.ts"
 import { redactLogs } from "./redaction.ts"
 import { layerServer, prepare } from "./server.ts"
@@ -79,7 +80,12 @@ export const run = (command: string | undefined) => {
   } else if (command === "prepare") {
     BunRuntime.runMain(prepare)
   } else if (command === undefined) {
-    BunRuntime.runMain(Layer.launch(layerServer()))
+    BunRuntime.runMain(
+      Effect.gen(function* serving() {
+        yield* holdBrain((yield* CoreConfig).brain)
+        return yield* Layer.launch(layerServer())
+      }).pipe(Effect.provide(CoreConfig.layer)),
+    )
   } else {
     // Only a bare `switch` is the core: one started by `switch --help` would reap the live core's
     // turns as its own leftovers.

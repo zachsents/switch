@@ -248,8 +248,8 @@ compress() {
   done
 }
 
-# After a deploy: any backup still whole compressed; then the last 3 backups and each of the last 7
-# days' newest kept, the last 3 releases (and the live one and the previous, which a rollback
+# After a deploy: any backup still whole compressed; then the last 2 backups kept (each is about
+# 500 MB, and a rollback needs only the newest), the last 3 releases (and the live one and the previous, which a rollback
 # needs), the update feed and the one before it.
 tidy() {
   # A core on another machine tidies its own backups; this one keeps the releases it built.
@@ -259,12 +259,10 @@ tidy() {
 
 tidy_backups() {
   compress
-  days='' kept=0
+  kept=0
   deploy_backups | while read -r b; do
-    day=${b%%-*}
     keep=''
-    [ "$kept" -lt 3 ] && keep=1
-    if [ "$day" -ge "$(days_ago 6)" ] && ! echo "$days" | grep -q "$day"; then keep=1; days="$days $day"; fi
+    [ "$kept" -lt 2 ] && keep=1
     kept=$((kept + 1))
     [ -n "$keep" ] || rm -f "$S/backups/$b" "$S/backups/$b-shm" "$S/backups/$b-wal" "$S/backups/${b%.zst}.head"
   done

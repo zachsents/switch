@@ -57,6 +57,11 @@ Run: `sh scripts/bundle.sh && open "build/Switch GPUI.app"`.
   words, files, pictures, code blocks, details, tapbacks, Latest, Cancel; a bubble's bar shows with a
   key in it focused (`focus-within`), as there, so a bubble with none has no Copy on Tab. Links in
   words aren't Tab stops: they're runs of one `StyledText`, and gpui gives focus to elements only.
+- ⌘R (Quick Reply) numbers the last nine messages on screen, 1 the newest, beside each bubble's
+  first line in the keys' look. The next key decides, ahead of every binding (a keystroke
+  interceptor): its digit, ⌘ still held or not, replies to that one whole, as R on a message picked;
+  any other key, a press or a scroll puts them away, and Esc gives the keys back where they were.
+  Rename moved to ⇧⌘R for it.
 - Citation chips keep the words' size (the desktop's are 12 px): gpui sets one size per run of text.
 - Remend (`smooth.rs`) closes what's open in a reply's last paragraph (code fences anywhere); the
   desktop's remend 1.5 reads CommonMark delimiter runs, which this approximates by counting.

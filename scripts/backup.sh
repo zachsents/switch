@@ -260,7 +260,7 @@ mkdir -p "$new/files"
 
 # Folders the walks below never go into: what's left out, and node_modules, packed on its own.
 prune_dirs() {
-  find "$S" \( -path "$S/releases" -o -path "$S/src" -o -path "$S/app-src" -o -path "$S/release-src" -o -path "$S/gpui-src" -o -path "$S/gpui-target" -o -path "$S/backups" \
+  find "$S" \( -path "$S/releases" -o -path "$S/src" -o -path "$S/app-src" -o -path "$S/release-src" -o -path "$S/gpui-src" -o -path "$S/gpui-target" -o -path "$S/gpui-target.local" -o -path "$S/backups" \
     -o -path "$S/canary" -o -path "$S/updates" -o -path "$S/updates.old" -o -path "$S/updates.new" -o -path "$S/updates-gpui" -o -path "$S/updates-gpui.old" \
     -o -path "$S/iphone-builds" -o -path "$S/preview" -o -path "$S/procs" -o -path "$S/current" \
     -o -path "$S/extensions/*/pkg" "$@"
@@ -280,6 +280,7 @@ cat >"$work/exclude" <<'EOF'
 /release-src/
 /gpui-src/
 /gpui-target/
+/gpui-target.local/
 /backups/
 /canary/
 /updates/

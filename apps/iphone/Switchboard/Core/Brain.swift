@@ -1035,6 +1035,14 @@ final class Brain {
       // Not open: only the latest turn is kept.
       if threads[t]?.loaded == false { threads[t]?.items = [] }
       addItem(e, .user, p["text"].str)
+    case "thread.halted":
+      // Stopped with no turn running (paused, or cut to carry on): it ends as the user's Stop.
+      guard var row = threads[t], ["running", "interrupted", "limited"].contains(row.status) else { return }
+      row.status = "interrupted"
+      row.result = "Stopped"
+      row.since = e.time
+      row.streaming = ""
+      threads[t] = row
     case "thread.staged":
       threads[t]?.stage = p["stage"].str.trimmingCharacters(in: .whitespacesAndNewlines)
     case "thread.settled":
@@ -1066,7 +1074,10 @@ final class Brain {
       guard var row = threads[t], row.turn == p["turn"].str else { return }
       let s = p["status"].str
       // Done while its work goes on elsewhere (a watch, a script), it waits until `thread.settled`.
-      if ["failed", "limited", "interrupted"].contains(s) {
+      // Paused for an update, it's running still, as the core reads it: the next core carries it on.
+      if p["result"].str == "Paused for an update" {
+        row.status = "running"
+      } else if ["failed", "limited", "interrupted"].contains(s) {
         row.status = s
       } else {
         row.status = p["going"].bool == true ? "waiting" : "done"

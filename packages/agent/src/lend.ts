@@ -7,7 +7,10 @@
 // endpoint) and writes it back where the CLI keeps it, the Keychain item for its CLAUDE_CONFIG_DIR
 // (`security`, as Claude Code writes it) or `.credentials.json`; every session on it, at home and
 // away, gets the access token on fd 3 (CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR), so no CLI ever
-// refreshes it. Codex: its home refreshes itself (`account/read` with refreshToken asks it to,
+// refreshes it. A refresh revokes the access token it replaces, so a home it's lent to keeps the
+// current one too, in its `.credentials.json` without the refresh token: a session refused on the
+// one it started with takes that up (Claude Code's 401 recovery reads the login's store) and its
+// turn goes on. Codex: its home refreshes itself (`account/read` with refreshToken asks it to,
 // early); a machine it's lent to gets its auth.json without the refresh token, in a home of its own.
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, rmSync } from "node:fs"
@@ -198,11 +201,48 @@ const credentialOf = (oauth: typeof ClaudeOauth.Type): Credential => ({
   until: oauth.expiresAt,
 })
 
+interface Lendable {
+  readonly credential: Credential
+  /** `claudeAiOauth` whole, as it stands now. */
+  readonly inner: typeof Json.Type
+}
+
+type Homes = Map<string, { readonly machine: Machine; readonly home: string }>
+/** Where each Claude login is lent, by its CLAUDE_CONFIG_DIR: each machine's home of it, by machine. */
+const lentHomes = new Map<string, Homes>()
+/** The token each lent home holds, by machine and home: when it lapses. */
+const lentUntil = new Map<string, number>()
+
+/** A lent home given the login's current access token, unless it holds it already. */
+const lendTo = (machine: Machine, home: string, login: Lendable) => {
+  const key = `${machine.id}\n${home}`
+  if (lentUntil.get(key) === login.credential.until) {
+    return Effect.void
+  }
+  const oauth = Object.fromEntries(
+    Object.entries(login.inner).filter(
+      ([k]) => k !== "refreshToken" && k !== "refreshTokenExpiresAt",
+    ),
+  )
+  return machine
+    .writeFile(path.join(home, ".credentials.json"), JSON.stringify({ claudeAiOauth: oauth }), true)
+    .pipe(
+      // A machine whose link is down gets it as its next session starts.
+      Effect.timeout("10 seconds"),
+      Effect.andThen(
+        Effect.sync(() => {
+          lentUntil.set(key, login.credential.until)
+        }),
+      ),
+      Effect.ignore({ log: "Warn", message: `Claude login: not lent to ${machine.id}` }),
+    )
+}
+
 /**
- * A Claude login's access token, refreshed first when it has under four hours left; null when the
- * login has none, or it lapses within minutes and can't be refreshed now.
+ * A Claude login as it stands, refreshed first when its access token has under four hours left;
+ * null when the login has none, or it lapses within minutes and can't be refreshed now.
  */
-export const claudeCredential = (configDir: string) =>
+const claudeLogin = (configDir: string) =>
   locked(
     configDir,
     Effect.gen(function* refreshing() {
@@ -216,13 +256,14 @@ export const claudeCredential = (configDir: string) =>
         return null
       }
       const now = Date.now()
+      const kept: Lendable = { credential: credentialOf(stored.oauth), inner: stored.inner }
       if (stored.oauth.expiresAt - now > CLAUDE_REFRESH_BEFORE) {
-        return credentialOf(stored.oauth)
+        return kept
       }
       const fresh = yield* Effect.option(refreshClaude(stored.oauth))
       if (Option.isNone(fresh)) {
         yield* Effect.logWarning("Claude login: refresh failed")
-        return stored.oauth.expiresAt - now > 5 * MINUTE ? credentialOf(stored.oauth) : null
+        return stored.oauth.expiresAt - now > 5 * MINUTE ? kept : null
       }
       const r = fresh.value
       const oauth = {
@@ -244,22 +285,39 @@ export const claudeCredential = (configDir: string) =>
           yield* Effect.sleep("1 second")
           saved = yield* writeClaude(configDir, again.where, whole)
         }
-        const kept = parseStored(JSON.stringify(whole), again.where)
+        const unsavedLogin = parseStored(JSON.stringify(whole), again.where)
         if (saved) {
           release(configDir)
-        } else if (kept !== null) {
+        } else if (unsavedLogin !== null) {
           yield* Effect.logError("Claude login: refreshed but not saved; held beside it")
           yield* Effect.ignore(
             Effect.try(() => {
-              hold(configDir, kept)
+              hold(configDir, unsavedLogin)
             }),
             { log: "Error", message: "Claude login: couldn't hold it" },
           )
         }
       }
-      return { secret: Redacted.make(r.access_token), until: oauth.expiresAt }
+      const login: Lendable = {
+        credential: { secret: Redacted.make(r.access_token), until: oauth.expiresAt },
+        inner: oauth,
+      }
+      // The token it replaced is revoked: sessions on it, wherever it's lent, take this one up.
+      yield* Effect.forEach(
+        lentHomes.get(configDir)?.values() ?? [],
+        ({ machine, home }) => lendTo(machine, home, login),
+        { concurrency: "unbounded", discard: true },
+      )
+      return login
     }),
   )
+
+/**
+ * A Claude login's access token, refreshed first when it has under four hours left; null when the
+ * login has none, or it lapses within minutes and can't be refreshed now.
+ */
+export const claudeCredential = (configDir: string) =>
+  Effect.map(claudeLogin(configDir), (login) => login?.credential ?? null)
 
 /** When a JWT lapses, in ms; 0 when it doesn't say. */
 const expiryOf = (jwt: string) => {
@@ -376,7 +434,18 @@ export const lentHost = (owner: Host, machine: Machine): Host | null => {
     lent: true,
   } as const
   if (provider === "claude") {
-    return { ...lent, machine, token: claudeCredential(configDir) }
+    const homes: Homes = lentHomes.get(configDir) ?? new Map()
+    homes.set(machine.id, { machine, home })
+    lentHomes.set(configDir, homes)
+    const token = Effect.gen(function* lending() {
+      const login = yield* claudeLogin(configDir)
+      if (login === null) {
+        return null
+      }
+      yield* lendTo(machine, home, login)
+      return login.credential
+    })
+    return { ...lent, machine, token }
   }
   // Each process there starts on the login as it stands now.
   const provision = Effect.gen(function* provisioning() {

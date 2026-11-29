@@ -89,7 +89,7 @@ pub fn build(model: &MenuModel) -> Vec<Menu> {
             }
         }
     }
-    let mut space = vec![item("Stop", Command::Stop), item("Attach Files…", Command::Attach), MenuItem::separator()];
+    let mut space = vec![item("Stop", Command::Stop), item("Quick Reply", Command::QuickReply), item("Attach Files…", Command::Attach), MenuItem::separator()];
     space.extend(here);
     space.extend([MenuItem::separator(), item("Connections", Command::Connections), item("Memory", Command::Memory)]);
     if !model.inside.is_empty() {

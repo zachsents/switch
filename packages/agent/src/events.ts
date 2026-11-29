@@ -246,6 +246,12 @@ export const TaskDropped = defineEvent(
 )
 
 /**
+ * Stopped with no turn running (paused for an update, or cut and waiting to carry on): what it would
+ * carry on with is dropped, and it reads as the user's Stop left it, so nothing starts it again.
+ */
+export const ThreadHalted = defineEvent("thread.halted", 1, Schema.Struct({ thread: ThreadId }))
+
+/**
  * Work for a thread not yet taken in: recorded as it comes, so a restart can't lose it, and kept
  * while no host can take it (every account it can run on at its limit, or its machine gone). The
  * first turn that starts, or the running turn it joins, takes it all in (Switchboard's pending
@@ -308,6 +314,9 @@ export const threadWaiting: Projection = {
     }),
     on(TaskDropped, (db, p) => {
       db.query("DELETE FROM thread_waiting WHERE thread = ?").run(p.task)
+    }),
+    on(ThreadHalted, (db, p) => {
+      db.query("DELETE FROM thread_waiting WHERE thread = ?").run(p.thread)
     }),
   ],
   snapshot: () => null,
@@ -662,16 +671,23 @@ const item = (
  * no end in the pause.
  */
 export const PAUSED = "Paused for an update"
+/** What a turn the user stopped ends on; one cut off from outside records its cutBy instead. */
+export const STOPPED = "Stopped"
 /** What a turn moved to another profile partway ends on; it carries on there at once. */
 export const MOVED = "Moved to another profile"
 /** What a turn cut off from outside (a restart, a stray reap) ends on; it carries on in its session. */
 export const CUT_OFF = "Cut off by a restart"
 /** A turn a usage limit cut off, as its end records it: not the user's Stop. */
 export const LIMIT_OFF = "Cut off by a usage limit"
+/**
+ * What a turn ends on when its login's token was refreshed under it and it didn't take the new one
+ * up (a refresh revokes the token it replaces); it carries on in its session, on the new one.
+ */
+export const REFRESHED = "Cut off by a token refresh"
 
 /** Whether a turn's end only pauses its work: a later turn of its thread carries it on. */
 export const carriedOn = (end: Pick<TurnEnd, "status" | "result">) =>
-  end.status === "limited" || [PAUSED, MOVED, CUT_OFF, LIMIT_OFF].includes(end.result)
+  end.status === "limited" || [PAUSED, MOVED, CUT_OFF, LIMIT_OFF, REFRESHED].includes(end.result)
 
 export const threads: Projection = {
   name: "threads",
@@ -749,6 +765,12 @@ export const threads: Projection = {
         p.thread,
         p.turn,
       )
+    }),
+    // Its last turn ended paused or cut, to be carried on: it ends as stopped instead.
+    on(ThreadHalted, (db, p) => {
+      db.query(
+        "UPDATE threads SET status = 'interrupted', result = ? WHERE thread = ? AND status IN ('running', 'interrupted', 'limited')",
+      ).run(STOPPED, p.thread)
     }),
   ],
   snapshot: allThreads,
@@ -863,6 +885,7 @@ export const agentConfig = {
     TurnEnded,
     TaskEnded,
     TaskDropped,
+    ThreadHalted,
     ThreadStaged,
     ThreadSettled,
     ThreadWaiting,

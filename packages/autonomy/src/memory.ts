@@ -560,11 +560,12 @@ const WRITER = `You keep the long-term memory of Switch, the user's personal age
 - Keep only what holds beyond the moment it came from: a rule or preference of the user's, a lasting fact about their world or about how Switch's own parts work, or a procedure that worked. Drop a one-off, or the state of a piece of work (what a task, order or build stands at).
 - Generalize: when it's one case of a broader rule (one site, one tool, one person), write the broader rule with this case as its example.
 - Merge: when a held memory (listed) says the same thing or this updates it, write the merged memory and list the ones it replaces. Reuse the held memory's id when it's one memory updated.
+- Correct: when it changes a fact a held memory states (a number, an item, a name, a place), update the memory that states it, under its id, with everything else it says kept as it is; not a memory about rules in general that only mentions it.
 - Scope: "global" when it holds everywhere; a space's id when it holds only there (and in the spaces inside it).
 - The gate's objections, if any, say what to fix.
 - No em dashes (—): a comma, colon, period or parentheses instead.
 
-The body: the lesson in a sentence or two, then a line "**Why:** ..." (why it holds, with who said it and when if known), then "**How to apply:** ..." (when and how to use it). Concise. The user's own words, when given, are kept with it as they are: never rewrite or paraphrase them, only write the lesson they teach.
+The body: not the description or the user's words a card shows above it (kept apart); the lesson in a sentence or two, then a line "**Why:** ..." (why it holds, with who said it and when if known), then "**How to apply:** ..." (when and how to use it). Concise. The user's own words, when given, are kept with it as they are: never rewrite or paraphrase them, only write the lesson they teach.
 "from_user": true when it's a rule, preference or fact the user stated, false when it's the agent's own lesson.
 A trigger, only for a memory tied to an action (before deploying, before sending an email, before a purchase): the tool names it applies to (a trailing * matches any suffix; "Bash", "mcp__apps__*") and a few lowercase words, any of which in the call's input fires it. An extension's tool is "mcp__apps__*" with its name (app_tool) among the words. A lesson from a mistake in a call (the user corrected what it did, or it failed) and a go-ahead for a kind of call always get one, on that call: it's put in front of the next such call, before it runs. Words narrow it to that call; a trigger that fires on calls it doesn't bear on gets in the way.
 
@@ -640,6 +641,8 @@ export interface Proposal {
   /** Where it came from: the space whose work taught it. */
   readonly space: SpaceId
   readonly lesson: string
+  /** The held memory it corrects or updates: written again under its id, its scope and type. */
+  readonly id?: string
   readonly why?: string
   readonly how?: string
   /** A turn there learned it as it worked: its chat shows a "Remembered" line. */
@@ -774,6 +777,11 @@ const scopesRead = defineRead("autonomy/memory/scopes", (db, space: Scope) => sc
 const wordsRead = defineRead("autonomy/memory/words", wordsOf)
 const saidRead = defineRead("autonomy/memory/said", saidOf)
 const freeIdRead = defineRead("autonomy/memory/free-id", freeId)
+/** The live memory a proposal names to correct, when the proposing space sees it. */
+const targetRead = defineRead("autonomy/memory/target", (db, id: string, space: SpaceId) => {
+  const m = statusOf(db, id) === "live" ? getMemory(db, id) : null
+  return m && scopesOf(db, space).some((s) => s === m.scope) ? m : null
+})
 
 /**
  * The gate's read of a proposal; a carried one isn't read. It reads it against the memories held and,
@@ -837,6 +845,68 @@ const objectionsFor = (verdict: Verdict, p: Proposal) => [
   verdict.bypassed ? `Why the agent says they're wrong this time: ${p.bypass ?? ""}` : "",
 ]
 
+/** The memories held most like it, a target first. */
+const heldFor = (proposed: string, target: Memory | null) =>
+  Effect.map(similar(proposed, 6), (near) =>
+    target ? [target, ...near.filter((m) => m.id !== target.id).slice(0, 5)] : near,
+  )
+
+const correcting = (target: Memory | null) =>
+  target
+    ? `It corrects ${target.id}: write ${target.id} again with the correction, everything else it says kept as it is, and keep it.`
+    : ""
+
+/** A target keeps its id, a lesson's body still saying when it was learned; else `shapeOf`. */
+const shapedFor = (
+  target: Memory | null,
+  type: MemoryType,
+  theirs: boolean,
+  kept: Said | null,
+  wanted: string,
+  body: string,
+) =>
+  target
+    ? { wanted, body: wanted.startsWith(LESSON) ? lessonBody(body, Date.now()) : body }
+    : shapeOf(type, theirs, kept, wanted, body)
+
+/**
+ * The body as written, without the lines the writer copied from a held memory's card: its
+ * description and the user's words, which a memory keeps apart.
+ */
+const bodyOf = (a: unknown) => {
+  const description = text(field(a, "description")).trim()
+  return text(field(a, "body"))
+    .split("\n")
+    .filter((l) => {
+      const t = l.trim()
+      return (
+        (t !== description || description === "") &&
+        !/^User \([A-Z][a-z]{2} \d+, \d\d:\d\d\): "/u.test(t)
+      )
+    })
+    .join("\n")
+    .trim()
+}
+
+/** Where the writer's answer lands: a target's id, type and scope, else the ones it chose. */
+const landingOf = (a: unknown, target: Memory | null, scopes: readonly Scope[]) =>
+  target
+    ? { wanted: target.id, type: target.type, scope: target.scope }
+    : {
+        wanted: kebab(text(field(a, "id")) || text(field(a, "description"))),
+        type: TYPES.find((t) => t === field(a, "type")) ?? "feedback",
+        scope: scopes.find((s) => s === field(a, "scope")) ?? GLOBAL,
+      }
+
+/** The writer's trigger, else a target's own. */
+const triggerOf = (a: unknown, target: Memory | null) => {
+  const t = field(a, "trigger")
+  const tools = strings(field(t, "tools"))
+  return tools.length > 0
+    ? { tools, words: strings(field(t, "words")).map((w) => w.toLowerCase()) }
+    : (target?.trigger ?? null)
+}
+
 /** The one write path: gate, merge with what's held, generalize, keep. A carried one skips the gate. */
 export const remember = (p: Proposal) =>
   Effect.gen(function* remembering() {
@@ -853,7 +923,11 @@ export const remember = (p: Proposal) =>
     if (dashed !== null) {
       return { kept: false, why: `${dashed} ${BYPASS}` } satisfies Remembered
     }
-    const held = yield* similar(proposed, 6)
+    const target = p.id === undefined ? null : yield* brain.read(targetRead, p.id, p.space)
+    if (p.id !== undefined && !target) {
+      return { kept: false, why: `No such memory: ${p.id}` } satisfies Remembered
+    }
+    const held = yield* heldFor(proposed, target)
     const lately = yield* brain.read(keptLatelyRead, p.space)
     const verdict = yield* gated(p, proposed, held, lately)
     if (verdict.withheld) {
@@ -863,6 +937,7 @@ export const remember = (p: Proposal) =>
     const prompt = [
       `Proposed, from space ${p.space}:\n${proposed}`,
       held.length > 0 ? `Held memories most like it:\n${held.map(card).join("\n")}` : "",
+      correcting(target),
       ...objectionsFor(verdict, p),
       `Scopes it may take: ${scopes.join(", ")}`,
     ]
@@ -884,19 +959,18 @@ export const remember = (p: Proposal) =>
       return { kept: false, why: `As written: ${written} ${BYPASS}` } satisfies Remembered
     }
     const heldIds = new Set(held.map((m) => m.id))
-    const wanted = kebab(text(field(a, "id")) || text(field(a, "description")))
-    // A held memory's id, reused, is that memory updated.
-    const replaces = [
-      ...new Set([...strings(field(a, "replaces")), ...(heldIds.has(wanted) ? [wanted] : [])]),
-    ].filter((x) => heldIds.has(x))
+    const { wanted, type, scope } = landingOf(a, target, scopes)
+    // A held memory's id, reused, is that memory updated, first so its words carry over; a target
+    // is the one memory corrected.
+    const replaces = target
+      ? [target.id]
+      : [
+          ...new Set([...(heldIds.has(wanted) ? [wanted] : []), ...strings(field(a, "replaces"))]),
+        ].filter((x) => heldIds.has(x))
     const theirs = p.quote !== undefined || field(a, "from_user") === true
     const keptSaid = yield* brain.read(saidRead, found, words, theirs, replaces)
-    const type = TYPES.find((t) => t === field(a, "type")) ?? "feedback"
-    const shaped = shapeOf(type, theirs, keptSaid, wanted, text(field(a, "body")))
+    const shaped = shapedFor(target, type, theirs, keptSaid, wanted, bodyOf(a))
     const id = yield* brain.read(freeIdRead, shaped.wanted, replaces)
-    const scope = scopes.find((s) => s === field(a, "scope")) ?? GLOBAL
-    const t = field(a, "trigger")
-    const tools = strings(field(t, "tools"))
     yield* Effect.orDie(
       brain.ingest([
         {
@@ -910,10 +984,7 @@ export const remember = (p: Proposal) =>
             type,
             scope,
             body: shaped.body,
-            trigger:
-              tools.length > 0
-                ? { tools, words: strings(field(t, "words")).map((w) => w.toLowerCase()) }
-                : null,
+            trigger: triggerOf(a, target),
             replaces,
             decision: verdict.decision,
             ...(p.fromTurn === true && { space: p.space }),

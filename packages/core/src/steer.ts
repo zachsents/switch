@@ -1,7 +1,7 @@
 // What a client does to a thread or its chat: steer, stop, retry, edit the last message. Each is
 // recorded, then the chat reactor hands it to the session (chat.ts).
 import type { Database } from "bun:sqlite"
-import { getThread } from "@switch/agent"
+import { getThread, PAUSED, ThreadHalted } from "@switch/agent"
 import { defineCommand, MessageEdited, MessagePosted, whoOf } from "@switch/brain"
 import type { SpaceId } from "@switch/brain"
 
@@ -25,12 +25,22 @@ export const SteerThread = defineCommand({
 export const StopThread = defineCommand({
   type: "thread.stop",
   payload: StopPayload,
-  load: (db, p) => getThread(db, p.thread)?.status ?? null,
-  decide: (status, p) => {
-    if (status === null) {
+  load: (db, p) => getThread(db, p.thread),
+  decide: (t, p) => {
+    if (t === null) {
       return { reject: "No such thread" }
     }
-    return { events: status === "running" ? [ThreadStopped.make(p)] : [] }
+    if (t.status !== "running") {
+      return { events: [] }
+    }
+    // Paused for an update, no turn of it runs: it ends here, so the core carrying it on (this one
+    // or the next) finds it stopped. The session stops one running (chat.ts).
+    return {
+      events:
+        t.result === PAUSED
+          ? [ThreadStopped.make(p), ThreadHalted.make({ thread: p.thread })]
+          : [ThreadStopped.make(p)],
+    }
   },
 })
 

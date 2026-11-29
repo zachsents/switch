@@ -31,12 +31,15 @@ import {
   LIMIT_OFF,
   MOVED,
   PAUSED,
+  REFRESHED,
+  STOPPED,
   Delegate,
   getThread,
   items,
   OpenThread,
   TaskDropped,
   TaskEnded,
+  ThreadHalted,
   ThreadSession,
   ThreadStaged,
   ThreadWaiting,
@@ -58,7 +61,7 @@ import type { Host, Machine, NoHost, Window } from "./hosts.ts"
 import { adapters, route } from "./route.ts"
 import type { Image, Runner } from "./provider.ts"
 import { build } from "./transcript.ts"
-import { absorb, endOf, event, newTurn, owe, STOPPED } from "./turn.ts"
+import { absorb, endOf, event, newTurn, owe } from "./turn.ts"
 import type { Running } from "./turn.ts"
 import type { ReportsShape } from "./slots.ts"
 
@@ -172,6 +175,11 @@ export interface SessionsShape {
   /** Starts what waits for the thread in the record (`waitingEvent`), or joins it to its running turn. */
   readonly kick: (thread: ThreadId) => Effect.Effect<void>
   readonly interrupt: (thread: ThreadId) => Effect.Effect<void>
+  /**
+   * The user's Stop, or a task's cancel: interrupts its running turn; with none running (paused for
+   * an update, or cut and waiting to carry on), it ends in the record and nothing carries it on.
+   */
+  readonly stop: (thread: ThreadId) => Effect.Effect<void>
   /** Whether the thread's step under way is one the senses woke, with no words of the user's. */
   readonly woken: (thread: ThreadId) => boolean
   /** Whether the thread's step under way answers the user's words: only such a step's text is posted. */
@@ -271,11 +279,14 @@ const PAUSE =
 // A turn whose login turned out signed out carries on the same way on another account.
 const SIGNED_OUT_CUT =
   "Your last turn's account turned out to be signed out, and it carries on here on another. Pick up where it left off."
+// A turn its login's token refresh cut off carries on the same way, on the new token.
+const REFRESH_CUT =
+  "Your last turn was cut off when its account's sign-in token was refreshed, and carries on here on the new one. Pick up where it left off."
 // A turn moved to another profile carries on the same way, at once (`move`).
 const MOVE =
   "Your last turn was moved to another model profile partway, and carries on here. Pick up where it left off, without redoing what's done."
 /** What a carried-on turn's wake opens with. */
-const CARRIED = [LIMIT_CUT, CUT, PAUSE, MOVE, SIGNED_OUT_CUT]
+const CARRIED = [LIMIT_CUT, CUT, PAUSE, MOVE, SIGNED_OUT_CUT, REFRESH_CUT]
 /** A process ended by SIGTERM or SIGKILL, or with its host's link (remote.ts ends those with -1). */
 const SIGNALLED = new Set([143, 137, -1])
 /** How often work waiting for a host looks again: an account's limit may lift, its machine link back, or the profile change. A cut turn's carry-on waits for it too, so the core serves its tools first. */
@@ -311,7 +322,7 @@ const cutsInARow = (db: Database, thread: ThreadId) => {
     if (e.status !== "interrupted") {
       break
     }
-    if (e.result === CUT_OFF) {
+    if (e.result === CUT_OFF || e.result === REFRESHED) {
       n += 1
     }
   }
@@ -353,7 +364,13 @@ const carryWhy = (db: Database, thread: ThreadId, end: Ended) => {
   if (end.result === LIMIT_OFF) {
     return LIMIT_CUT
   }
-  return end.result === CUT_OFF && cutsInARow(db, thread) < MAX_CUTS ? CUT : null
+  if (cutsInARow(db, thread) >= MAX_CUTS) {
+    return null
+  }
+  if (end.result === REFRESHED) {
+    return REFRESH_CUT
+  }
+  return end.result === CUT_OFF ? CUT : null
 }
 
 /**
@@ -474,6 +491,17 @@ const superseded = (live: Live) =>
   live.runner.until === undefined || live.host.token === undefined
     ? Effect.succeed(false)
     : live.host.token.pipe(Effect.map((c) => c !== null && c.until !== live.runner.until))
+
+/**
+ * A turn's end as it's recorded: one refused as signed out on a token its login has replaced since
+ * is only cut off by the refresh, and carries on on the new token.
+ */
+const refreshedEnd = (live: Live, end: Ended) =>
+  end.status === "failed" && SIGNED_OUT.test(end.result)
+    ? Effect.map(superseded(live), (stale): Ended =>
+        stale ? { ...end, status: "interrupted", result: REFRESHED } : end,
+      )
+    : Effect.succeed(end)
 
 // The API refused the session itself (a bad id in it, say): every turn on it fails the same way.
 const BROKEN_SESSION = /API Error: 400 messages\./u
@@ -800,14 +828,13 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         yield* limit(live.host.id, end.resetAt ?? Date.now() + 15 * MINUTE)
       } else if (end.status === "failed" && SIGNED_OUT.test(end.result)) {
         // The login can't run turns until the user signs it in; others take its threads meanwhile,
-        // this one's included (its end recorded its carry-on). A session on a token its login
-        // has since replaced only needs a new one: its carry-on starts on the login as it is now.
-        const stale = yield* superseded(live)
+        // this one's included (its end recorded its carry-on).
         yield* close(live)
-        if (!stale) {
-          yield* hosts.limit(live.host.id, Date.now() + 10 * MINUTE, "Signed out")
-          yield* report(live.host.id)
-        }
+        yield* hosts.limit(live.host.id, Date.now() + 10 * MINUTE, "Signed out")
+        yield* report(live.host.id)
+      } else if (end.result === REFRESHED) {
+        // Its process holds the revoked token: its carry-on starts one on the login as it is now.
+        yield* close(live)
       } else if (end.status === "failed" && BROKEN_SESSION.test(end.result) && !live.once) {
         // The next turn starts one from the record.
         yield* fork(compact(t.thread.thread))
@@ -980,7 +1007,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       return
     }
     const absorbed = absorb(t, batch)
-    const { end, nudge } = absorbed
+    const { nudge } = absorbed
+    const end = absorbed.end === null ? null : yield* refreshedEnd(live, absorbed.end)
     // Its model first, so what the batch's calls write is tagged with it.
     const drafts = [...retag(live, t), ...absorbed.drafts]
     const back = end === null ? null : yield* readReport(live, t, end)
@@ -997,9 +1025,12 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     }
     // Done while its work goes on (a watch of its own, a script it set), its end says so: it waits.
     const going = end?.status === "done" && (yield* brain.read(stillGoingRead, live.thread))
-    const written = going
-      ? drafts.map((d) => (d.type === TurnEnded.type ? { ...d, payload: { ...end, going } } : d))
-      : drafts
+    const written =
+      going || end?.result === REFRESHED
+        ? drafts.map((d) =>
+            d.type === TurnEnded.type ? { ...d, payload: going ? { ...end, going } : end } : d,
+          )
+        : drafts
     yield* ingest(end ? [...written, ...(yield* endWrites(live, t, end))] : written)
     if (nudge !== null) {
       yield* remind(live, t, nudge)
@@ -1038,6 +1069,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           end = endOf(t, "interrupted", t.cutBy ?? STOPPED)
         } else if (cut) {
           end = endOf(t, "interrupted", CUT_OFF)
+        } else {
+          end = yield* refreshedEnd(live, end)
         }
         // Cut, it carries on (`endWrites`) once the core serves again.
         yield* ingest([
@@ -1460,6 +1493,30 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       }
     })
 
+  // The user's Stop: its turn, else what would carry it on. Under its lock, as `kick` starts what
+  // waits under it, so a carry-on either started first (and is interrupted) or never starts.
+  const stop = (thread: ThreadId) =>
+    Effect.gen(function* stoppingThread() {
+      const halted = yield* lock(thread).withPermit(
+        Effect.gen(function* halting() {
+          if (lives.get(thread)?.turn) {
+            return false
+          }
+          const t = yield* read(thread)
+          const queued = yield* brain.read(waitingRowsRead, thread)
+          if (t !== null && (t.status === "running" || queued.length > 0)) {
+            yield* ingest([
+              event(`halted:${thread}:${crypto.randomUUID()}`, ThreadHalted.type, { thread }),
+            ])
+          }
+          return true
+        }),
+      )
+      if (!halted) {
+        yield* interrupt(thread)
+      }
+    })
+
   // Usage limits outlast a restart; a host whose limit lifted meanwhile is back. Being signed out
   // doesn't: it's found again at each start (an account added here, by its login; any other, by
   // its next turn), so a login that was signed out at the last start isn't held out for good.
@@ -1675,7 +1732,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       for (const c of children) {
         yield* Effect.ignore(cancelTask(task, c.thread, why))
       }
-      yield* interrupt(task)
+      yield* stop(task)
       yield* ingest([
         event(`dropped:${task}:${crypto.randomUUID()}`, TaskDropped.type, { task, parent, why }),
       ])
@@ -1747,7 +1804,11 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       yield* ingest([event(`${turn}:end`, TurnEnded.type, end), ...carried])
     } else if (why !== null) {
       const cut = turn === null ? OWED : yield* brain.read(cutAsRead, turn)
-      yield* ingest([carryEvent(t.thread, turn ?? `${t.thread}:${String(t.endedAt)}`, cut, why)])
+      // A pause's carry-on is its own: a turn cut before it was paused already holds `carry:<turn>`,
+      // which the pause's would repeat, and nothing would carry it on. A move's is the one its end
+      // wrote (`endWrites`), written again only if a build before lost it.
+      const key = turn ?? `${t.thread}:${String(t.endedAt)}`
+      yield* ingest([carryEvent(t.thread, why === PAUSE ? `${key}:paused` : key, cut, why)])
     } else if (limitCut(t) && (yield* brain.read(waitingForRead, t.thread)).length === 0) {
       // Cut by a limit before what it carries on with waited in the record (a build before this
       // one kept that in memory, and lost it to a restart).
@@ -1797,6 +1858,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     wake,
     kick: (thread) => Effect.asVoid(Effect.ignore(kick(thread))),
     interrupt,
+    stop,
     woken: (thread) => lives.get(thread)?.turn?.woken ?? false,
     answering: (thread) => lives.get(thread)?.turn?.answering ?? false,
     compact,

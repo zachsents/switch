@@ -63,5 +63,5 @@ puts all three on GitHub Releases of `releasesRepo` as the latest.
 
 A bad Switch deploy is rolled back by the watch on its own. By hand:
 `ssh <server> sh ~/.switch/current/ship.sh rollback <live sha> <earlier sha>`. A brain to go back
-to: `~/.switch/backups/<time>-<sha>.db.zst`, one per deploy (the last 3 and a day's newest for 7 days kept), restored with the core stopped, decompressed straight into place (never a clone of a copy: the brain's first write while a clone of it lives holds the file for seconds):
+to: `~/.switch/backups/<time>-<sha>.db.zst`, one per deploy (the last 2 kept), restored with the core stopped, decompressed straight into place (never a clone of a copy: the brain's first write while a clone of it lives holds the file for seconds):
 `launchctl bootout gui/$(id -u)/ax.switch.core; zstd -d -f <backup> -o ~/.switch/brain.db; rm -f ~/.switch/brain.db-wal ~/.switch/brain.db-shm; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ax.switch.core.plist`.

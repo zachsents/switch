@@ -1320,12 +1320,22 @@ impl Brain {
                     t.status = Status::Done;
                     t.result.clear();
                 }
+                // Stopped with no turn running (paused, or cut to carry on): it ends as the user's Stop.
+                "thread.halted" if matches!(t.status, Status::Running | Status::Interrupted | Status::Limited) => {
+                    t.status = Status::Interrupted;
+                    t.result = "Stopped".to_string();
+                    t.since = e.time;
+                    t.streaming.clear();
+                }
                 "thread.staged" => t.stage = gs(p, "stage").trim().to_string(),
                 "turn.delta" => t.streaming.push_str(&gs(p, "text")),
                 "turn.text" => t.streaming.clear(),
                 // Done while its work goes on elsewhere (a watch, a script), it waits until `thread.settled`.
                 "turn.ended" if same => {
                     t.status = match gs(p, "status").as_str() {
+                        // Paused for an update, it's running still, as the core reads it: the next
+                        // core carries it on, and its row keeps its Stop.
+                        _ if gs(p, "result") == "Paused for an update" => Status::Running,
                         "failed" => Status::Failed,
                         "limited" => Status::Limited,
                         "interrupted" => Status::Interrupted,

@@ -279,6 +279,13 @@ pub struct ChatView {
     centering: Option<usize>,
     /// The line picked from the keys (⌥↑), by seq: ↑ ↓ move, R replies, T reacts, C copies.
     picked: Option<u64>,
+    /// ⌘R's numbers, by seq and whether it's the user's (its bubble on the right), 1 the first.
+    hints: Vec<(u64, bool)>,
+    /// Where the keys were before them, and the window they're in.
+    hint_from: Option<FocusHandle>,
+    hint_window: Option<gpui::AnyWindowHandle>,
+    /// The next key while they show, ahead of every binding: a digit replies, any other puts them away.
+    _hint_keys: gpui::Subscription,
 }
 
 impl ChatView {
@@ -354,6 +361,10 @@ impl ChatView {
         let list = ListState::new(0, ListAlignment::Bottom, px(800.));
         m.update(cx, |m, cx| m.want_chat(&space, cx));
         let sh = Shared::new(space.clone(), name, Some(menu.downgrade()));
+        let weak = cx.weak_entity();
+        let hint_keys = cx.intercept_keystrokes(move |e, window, cx| {
+            weak.update(cx, |this, cx| this.hint_key(e, window, cx)).ok();
+        });
         ChatView {
             space,
             fl: Follow::new(list.clone()),
@@ -381,6 +392,10 @@ impl ChatView {
             failures: 0,
             centering: None,
             picked: None,
+            hints: vec![],
+            hint_from: None,
+            hint_window: None,
+            _hint_keys: hint_keys,
         }
     }
 
@@ -453,6 +468,108 @@ impl ChatView {
         let Some((line, _)) = self.picked_line() else { return };
         crate::replying::attach(&self.space, Reply::whole(&line), cx);
         self.unpick(cx);
+    }
+
+    /// ⌘R: a number beside each of the last nine messages on screen, 1 the newest, the keys with
+    /// the column till the next one; again, they go.
+    pub fn show_hints(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.hints.is_empty() {
+            return self.cancel_hints(window, cx);
+        }
+        let view = self.list.viewport_bounds();
+        let on_screen = |b: &gpui::Bounds<Pixels>| b.bottom() > view.top() && b.top() < view.bottom();
+        let (bubbles, painted) = (self.sh.bubbles.borrow(), self.sh.painted.borrow());
+        let hints: Vec<(u64, bool)> = self
+            .pickable()
+            .into_iter()
+            .rev()
+            .filter(|(_, seq)| painted.contains(seq) && bubbles.get(seq).is_some_and(|b| on_screen(b)))
+            .filter_map(|(ix, seq)| match &self.entries[ix].kind {
+                Kind_::Line(l) => Some((seq, l.who == Who::User)),
+                _ => None,
+            })
+            .take(9)
+            .collect();
+        drop((bubbles, painted));
+        if hints.is_empty() {
+            return;
+        }
+        self.unpick(cx);
+        self.hint_from = window.focused(cx);
+        self.hint_window = Some(window.window_handle());
+        self.hints = hints;
+        self.sh.hinting.set(true);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The key after ⌘R, before any binding hears it: its digit's message whole in the box, its
+    /// reply field with the cursor (as R on a line picked); any other key only puts the numbers away.
+    fn hint_key(&mut self, e: &gpui::KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hints.is_empty() || e.keystroke.is_modifier_key() {
+            return;
+        }
+        if self.hint_window != Some(window.window_handle()) {
+            return self.clear_hints(cx);
+        }
+        cx.stop_propagation();
+        let m = &e.keystroke.modifiers;
+        let chosen = if m.control || m.alt { None } else { e.keystroke.key.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| self.hints.get(i)).map(|h| h.0) };
+        let line = chosen.and_then(|seq| {
+            self.entries.iter().find_map(|e| match &e.kind {
+                Kind_::Line(l) if l.seq == seq => Some(l.clone()),
+                _ => None,
+            })
+        });
+        match line {
+            Some(line) => {
+                self.clear_hints(cx);
+                crate::replying::attach(&self.space, Reply::whole(&line), cx);
+            }
+            None => self.cancel_hints(window, cx),
+        }
+    }
+
+    fn clear_hints(&mut self, cx: &mut Context<Self>) {
+        if self.hints.is_empty() {
+            return;
+        }
+        self.hints.clear();
+        self.hint_from = None;
+        self.sh.hinting.set(false);
+        cx.notify();
+    }
+
+    /// The numbers away, the keys back where they were.
+    fn cancel_hints(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.hint_from.take();
+        self.clear_hints(cx);
+        if let Some(f) = back {
+            window.focus(&f, cx);
+        }
+    }
+
+    /// The numbers, each beside its bubble's first line on the side away from the column's edge,
+    /// in the keys' own look.
+    fn hint_marks(&self, l: &Look) -> Vec<AnyElement> {
+        if self.hints.is_empty() {
+            return vec![];
+        }
+        let view = self.list.viewport_bounds();
+        let (gap, row) = (u(8.).to_pixels(self.rem), u(32.).to_pixels(self.rem));
+        let bubbles = self.sh.bubbles.borrow();
+        self.hints
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (seq, right))| {
+                let b = bubbles.get(seq)?;
+                // Beside the bubble's first line, or, scrolled partly away, its part still showing.
+                let top = (b.top().max(view.top()).min(b.bottom() - row) - view.top()).min(view.size.height - row).max(px(0.));
+                let d = div().absolute().top(top).h(row).flex().items_center().text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::NORMAL).text_color(l.ink3);
+                let d = if *right { d.right(view.right() - b.left() + gap) } else { d.left(b.right() - view.left() + gap) };
+                Some(d.child(SharedString::from((i + 1).to_string())).into_any_element())
+            })
+            .collect()
     }
 
     /// ⌫ on the line picked: out of this space, when it shows in another too.
@@ -1154,6 +1271,15 @@ impl ChatView {
             self.picked = None;
             *self.sh.picked.borrow_mut() = None;
         }
+        // And ⌘R's numbers go with it.
+        if !self.hints.is_empty() && !self.focus.is_focused(window) {
+            self.hints.clear();
+            self.hint_from = None;
+            self.sh.hinting.set(false);
+        }
+        let hint_marks = self.hint_marks(&l);
+        // The bubbles this frame draws, afresh.
+        self.sh.painted.borrow_mut().clear();
         div()
             .key_context(if self.picked.is_some() { "Chat Picking" } else { "Chat" })
             .track_focus(&self.focus)
@@ -1193,6 +1319,10 @@ impl ChatView {
                 }
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.key(e, window, cx)))
+            // A press anywhere, or the column scrolled, puts ⌘R's numbers away.
+            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.clear_hints(cx)))
+            .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.clear_hints(cx)))
+            .on_scroll_wheel(cx.listener(|this, _: &gpui::ScrollWheelEvent, _, cx| this.clear_hints(cx)))
             // Esc clears the reactions menu's search, then closes it; closes a blip; else it's the
             // window's.
             .on_action(cx.listener(|this, _: &crate::commands::Escape, window, cx| {
@@ -1240,6 +1370,7 @@ impl ChatView {
                     }))
                     .child(gpui::canvas(move |b, _, _| width.set(b.size.width), |_, _, _, _| {}).absolute().size_full())
                     .child(list)
+                    .children(hint_marks)
                     .child({
                         let (view, up) = (self.list.clone(), cx.entity().downgrade());
                         let moved = cx.entity().downgrade();

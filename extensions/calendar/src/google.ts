@@ -1,7 +1,7 @@
 // Google Calendar, every calendar of every connected Google account, through the REST API. The
 // accounts are the user's connections; the core hands out their access tokens. Changes come
 // incrementally with sync tokens.
-import { Data, Effect, Option } from "effect"
+import { Data, Effect, Option, Schedule } from "effect"
 import { Host } from "switch-ext-kit"
 
 import { toResponse } from "./model.ts"
@@ -30,17 +30,18 @@ const core = () => process.env.SWITCH_URL ?? "http://127.0.0.1:4871"
 /**
  * A fresh access token from the core, which holds the account's connection: through the host when
  * serving, wherever the core is, else (`sync` run by hand on the core's machine) its loopback route.
+ * Asked once more a moment later when it fails: a host or core busy for a moment (a Mac short on
+ * memory) lets one request time out, and the next goes through.
  */
 const access = (account: string) =>
   Effect.flatMap(Effect.serviceOption(Host), (host) =>
     Option.isSome(host)
-      ? host.value
-          .token("google", account)
-          .pipe(
-            Effect.mapError(
-              (e) => new GoogleError({ status: 401, message: `${account}: ${e.message}` }),
-            ),
-          )
+      ? host.value.token("google", account).pipe(
+          Effect.retry({ schedule: Schedule.spaced("2 seconds"), times: 1 }),
+          Effect.mapError(
+            (e) => new GoogleError({ status: 401, message: `${account}: ${e.message}` }),
+          ),
+        )
       : loopback(account),
   )
 

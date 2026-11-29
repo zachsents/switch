@@ -26,16 +26,52 @@ const connect = async () => {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v)
 
-/** Calls another app's tool (`<app>_<tool>`): its structured result, or null if it isn't there. */
+/** Pauses before each try again: a core restarting (a deploy's swap) answers again within a minute. */
+const AGAIN_MS = [2000, 10_000, 30_000]
+
+const once = async (name: string, args: Record<string, unknown>) => {
+  connected ??= connect()
+  const opening = connected
+  try {
+    const client = await opening
+    return { r: await client.callTool({ name, arguments: args }) }
+  } catch {
+    // The connection (or its session) is gone with the core it was to: the next call opens anew.
+    if (connected === opening) {
+      connected = null
+    }
+    return null
+  }
+}
+
+/** `once`, then again on a new connection after each pause in `pauses` until the core answers. */
+const tries = async (
+  name: string,
+  args: Record<string, unknown>,
+  pauses: readonly number[],
+): Promise<Awaited<ReturnType<typeof once>>> => {
+  const got = await once(name, args)
+  const [pause, ...rest] = pauses
+  if (got !== null || pause === undefined) {
+    return got
+  }
+  await Bun.sleep(pause)
+  return await tries(name, args, rest)
+}
+
+/**
+ * Calls another app's tool (`<app>_<tool>`): its structured result, or null if it isn't there or
+ * the core can't be reached. A core that doesn't answer is tried again on a new connection, so a
+ * stall or a restart passes unnoticed.
+ */
 export const callCore = (name: string, args: Record<string, unknown>) =>
   Effect.promise(async (): Promise<Record<string, unknown> | null> => {
+    const got = await tries(name, args, AGAIN_MS)
+    if (got === null || got.r.isError === true) {
+      return null
+    }
+    const { r } = got
     try {
-      connected ??= connect()
-      const client = await connected
-      const r = await client.callTool({ name, arguments: args })
-      if (r.isError === true) {
-        return null
-      }
       if (isRecord(r.structuredContent)) {
         return r.structuredContent
       }
@@ -44,7 +80,6 @@ export const callCore = (name: string, args: Record<string, unknown>) =>
       const parsed: unknown = JSON.parse(text)
       return isRecord(parsed) ? parsed : null
     } catch {
-      connected = null
       return null
     }
   })

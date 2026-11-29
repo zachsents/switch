@@ -113,9 +113,17 @@ ship() {
   url=$(feed_url)
   unlock_signing
   say "building $sha as $name ($id) $version"
+  # The shared build tree may be a link onto another drive, to spare a small internal disk. When it
+  # can't be written there (the drive unplugged, or this process not let onto it), the build goes in
+  # a tree of its own here rather than failing the deploy.
+  target=$S/gpui-target
+  if [ -L "$target" ] && ! { mkdir -p "$target/" && : >"$target/.writable" && rm -f "$target/.writable"; } 2>/dev/null; then
+    target=$S/gpui-target.local
+    say "the build tree's drive can't be written; building in $target"
+  fi
   (
     cd "$src/apps/desktop-gpui"
-    CARGO_TARGET_DIR=$S/gpui-target SWITCH_APP_NAME=$name SWITCH_APP_ID=$id SWITCH_APP_VERSION=$version \
+    CARGO_TARGET_DIR=$target SWITCH_APP_NAME=$name SWITCH_APP_ID=$id SWITCH_APP_VERSION=$version \
       SWITCH_BUILD_HASH=$sha SWITCH_GPUI_UPDATES=$url SWITCH_APP_SCHEME=$scheme SWITCH_SIGN_IDENTITY=$IDENTITY \
       behind sh scripts/bundle.sh >"$LOGS/gpui-build.log" 2>&1
   ) || { tail -20 "$LOGS/gpui-build.log"; say "FAILED to build"; exit 1; }

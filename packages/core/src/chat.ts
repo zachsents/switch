@@ -456,10 +456,10 @@ Answer this instead; what you said to the old words is gone from their chat.`,
       return Option.match(decodeStopped(e.payload), {
         onNone: () => Effect.void,
         // It waits for the turn to end: other spaces' messages shouldn't. Read again after a
-        // restart, it stops only the turn it was meant for.
+        // restart, it stops only the turn it was meant for, or what carries that turn on.
         onSome: (p) =>
           Effect.flatMap(brain.read(runningBeforeRead, p.thread, e.seq), (stops) =>
-            stops ? Effect.asVoid(Effect.forkDetach(sessions.interrupt(p.thread))) : Effect.void,
+            stops ? Effect.asVoid(Effect.forkDetach(sessions.stop(p.thread))) : Effect.void,
           ),
       })
     }

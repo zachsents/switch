@@ -4,13 +4,11 @@ import type { Incoming } from "@switch/brain"
 
 import { blockText } from "./claude.ts"
 import type { CliBlock, CliMessage, CliModelUsage } from "./claude.ts"
-import { TurnDelta, TurnEnded, TurnResult, TurnText, TurnTool } from "./events.ts"
+import { STOPPED, TurnDelta, TurnEnded, TurnResult, TurnText, TurnTool } from "./events.ts"
 import type { Thread, TurnEnd, TurnStatus, Usage } from "./events.ts"
 import { choosesEnd, commitments, nudge, posted, setsWatch, UNCHOSEN, UNSAID } from "./promised.ts"
 
 const MAX_OUTPUT = 16_000
-/** What a turn the user stopped ends on; one cut off from outside records its cutBy instead. */
-export const STOPPED = "Stopped"
 
 export interface Running {
   readonly id: TurnId

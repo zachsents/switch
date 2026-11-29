@@ -1,5 +1,8 @@
 // Whether the sense works: `calendar.heartbeat`, beaten by the sync loop itself, so it stops when
-// that loop does. Every five minutes, and at once when what's failing changes.
+// that loop does. Every five minutes, and at once when what's failing changes. A part that failed
+// once (a token the host was slow to hand over, Google's moment) is the beat's `last_error`; it is
+// `failing` only once it has failed MISSES times in a row over MISSING_MS, since the next round,
+// a minute on, mostly goes through.
 import { Cause, Effect, Schema } from "effect"
 import { defineEvent } from "switch-ext-kit"
 import type { AppEventsShape } from "switch-ext-kit"
@@ -8,6 +11,9 @@ const EVERY = 5 * 60_000
 /** A round's own time: a beat due within this is beaten now. */
 const SLACK = 30_000
 const LINE = 300
+/** Failures in a row, over how long, before a part's trouble is failing rather than a blip. */
+const MISSES = 3
+const MISSING_MS = 2 * 60_000
 
 export const Heartbeat = defineEvent(
   "calendar.heartbeat",
@@ -18,6 +24,8 @@ export const Heartbeat = defineEvent(
     facts: Schema.Struct({
       /** What's wrong now, in one line; null when nothing is. */
       failing: Schema.NullOr(Schema.String),
+      /** What went wrong lately that isn't failing yet: a part that failed once or twice. */
+      last_error: Schema.NullOr(Schema.String),
       accounts: Schema.Finite,
       calendars: Schema.Finite,
       events: Schema.Finite,
@@ -27,7 +35,7 @@ export const Heartbeat = defineEvent(
   }),
 )
 
-export type Facts = Omit<(typeof Heartbeat.payload.Type)["facts"], "failing">
+export type Facts = Omit<(typeof Heartbeat.payload.Type)["facts"], "failing" | "last_error">
 
 export const oneLine = (s: string) => {
   const flat = s.replaceAll(/\s+/gu, " ").trim()
@@ -44,22 +52,44 @@ export const why = (cause: Cause.Cause<unknown>) => {
 export const attempt = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.map(Effect.exit(effect), (exit) => (exit._tag === "Success" ? null : why(exit.cause)))
 
+interface Trouble {
+  readonly error: string
+  readonly misses: number
+  readonly since: number
+}
+
+/** Whether a part's trouble has held: failing again and again, not a blip. */
+const held = (t: Trouble) => t.misses >= MISSES && Date.now() - t.since >= MISSING_MS
+
 /** Each part's trouble, the items each part skipped, and the beat. */
 export const makeHeart = (events: AppEventsShape) => {
-  const parts = new Map<string, string>()
+  /** Each part's trouble now: its error, how many times in a row, since when. */
+  const parts = new Map<string, Trouble>()
   const skipped = new Map<string, number>()
-  let told: string | null | undefined
+  /** What the last beat said was wrong, failing and lately. */
+  let told: string | undefined
   let at = 0
 
-  const failing = () =>
-    parts.size === 0 ? null : [...parts].map(([part, error]) => `${part}: ${error}`).join("; ")
+  const lineOf = (which: (t: Trouble) => boolean) => {
+    const all = [...parts].filter(([, t]) => which(t))
+    return all.length === 0 ? null : all.map(([part, t]) => `${part}: ${t.error}`).join("; ")
+  }
+  /** What's wrong now: parts that failed again and again. */
+  const failing = () => lineOf(held)
+  /** Parts that failed lately but not yet again and again. */
+  const lastError = () => lineOf((t) => !held(t))
 
   /** A part's trouble now; null: it works. */
   const set = (part: string, error: string | null) => {
     if (error === null) {
       parts.delete(part)
     } else {
-      parts.set(part, oneLine(error))
+      const was = parts.get(part)
+      parts.set(part, {
+        error: oneLine(error),
+        misses: (was?.misses ?? 0) + 1,
+        since: was?.since ?? Date.now(),
+      })
     }
   }
 
@@ -90,12 +120,14 @@ export const makeHeart = (events: AppEventsShape) => {
     }
   }
 
-  /** Beats when one is due (`round`: the sense's loop calling) or what's failing changed. */
+  /** Beats when one is due (`round`: the sense's loop calling) or what's wrong changed. */
   const beat = (round: boolean, facts: Omit<Facts, "skipped">, summary: string) =>
     Effect.gen(function* beating() {
       const now = Date.now()
       const f = failing()
-      if (f === told && !(round && now - at >= EVERY - SLACK)) {
+      const last = lastError()
+      const said = `${f ?? ""}\n${last ?? ""}`
+      if (said === told && !(round && now - at >= EVERY - SLACK)) {
         return
       }
       let n = 0
@@ -106,12 +138,18 @@ export const makeHeart = (events: AppEventsShape) => {
         Heartbeat.make({
           entity: "sense:calendar",
           summary,
-          facts: { failing: f, ...facts, skipped: n },
+          facts: { failing: f, last_error: last, ...facts, skipped: n },
         }),
       )
-      told = f
+      told = said
       at = now
     }).pipe(Effect.ignore({ log: "Warn" }))
 
-  return { set, pass, failing, beat, failingParts: () => [...parts.keys()] }
+  return {
+    set,
+    pass,
+    failing,
+    beat,
+    failingParts: () => [...parts].filter(([, t]) => held(t)).map(([part]) => part),
+  }
 }

@@ -26,7 +26,7 @@ use crate::shell::Shell;
 use crate::theme::Held;
 use crate::thread::ThreadView;
 
-actions!(switch, [ToBox, ToRail, ToWidgets, AttachFiles]);
+actions!(switch, [ToBox, ToRail, ToWidgets, AttachFiles, Hints]);
 
 /// Under this window width, px, the widgets fold away.
 pub const WIDE: f32 = 1000.;
@@ -363,6 +363,13 @@ impl Render for Root {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToBox, window, cx| this.focus_page_box(window, cx)))
+            // ⌘R: the chat open numbers its last messages on screen.
+            .on_action(cx.listener(|this, _: &Hints, window, cx| {
+                let Some(Page::Space(space)) = this.boxed.clone() else { return };
+                if let Some(c) = this.chats.get(&space).cloned() {
+                    c.update(cx, |c, cx| c.show_hints(window, cx));
+                }
+            }))
             // ⌘J: the keyboard to the rail's first row; from the rail, back to the box. A thread's
             // page has no rail: its space opens, and the keys go to that one's.
             .on_action(cx.listener(|this, _: &ToRail, window, cx| {

@@ -38,6 +38,9 @@ pub enum Command {
     Dictate,
     /// Stops the running turn: the thread open's, else the space's own.
     Stop,
+    /// ⌘R: a number beside each of the last nine messages on screen (1 the newest); its digit
+    /// replies to it whole, as R on a message picked.
+    QuickReply,
     Space(String),
     /// ⌘2 to ⌘9: the space at that place among Home's (1 the first).
     Nth(usize),
@@ -205,7 +208,7 @@ pub fn shortcuts() -> Vec<Shortcut> {
         c("Go", "Chat", &["cmd-l"], Command::Chat),
         c("Space", "New Space", &["cmd-alt-n"], Command::NewSpace),
         c("Space", "Split Off", &["cmd-shift-n"], Command::Split(None)),
-        c("Space", "Rename", &["cmd-r"], Command::Rename(None)),
+        c("Space", "Rename", &["cmd-shift-r"], Command::Rename(None)),
         c("Space", "Copy Link", &["cmd-shift-c"], Command::CopyLink(None)),
         c("Space", "Archive", &["ctrl-cmd-a"], Command::Archive(None)),
         c("Space", "Find in Chat", &["cmd-f"], Command::FindIn),
@@ -215,6 +218,7 @@ pub fn shortcuts() -> Vec<Shortcut> {
         own("Messages", "Send", "↵"),
         own("Messages", "New Line", "⇧↵"),
         own("Messages", "Edit Last", "↑"),
+        Shortcut { group: "Messages", label: "Quick Reply", keys: vec!["cmd-r"], context: None, act: Act::Do(Command::QuickReply), shown: Some("⌘R 1–9") },
         own("Messages", "Cancel Reply", "⎋"),
         own("Messages", "Cancel Edit", "⎋"),
         own("Messages", "Cancel Dictation", "⎋"),
@@ -493,6 +497,15 @@ pub fn run(c: &Command, window: &mut Window, cx: &mut App) {
         Command::Stop => {
             if let Some(thread) = running(cx) {
                 let _ = model(cx).update(cx, |m, cx| m.command("thread.stop", json!({ "thread": thread }), cx));
+            }
+        }
+        Command::QuickReply => {
+            if on_space {
+                window.dispatch_action(Box::new(crate::app::Hints), cx);
+            } else {
+                Nav::open(Page::Space(space), cx);
+                // On the next frame: the space just opened has laid its chat out by then.
+                window.on_next_frame(|window, cx| window.dispatch_action(Box::new(crate::app::Hints), cx));
             }
         }
         Command::Space(id) => Nav::open(Page::Space(id.clone()), cx),

@@ -11,7 +11,8 @@
   "scripts": {
     "start": "bun src/main.ts",
     "build": "bun ../../scripts/build-core.ts ../../dist",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test src"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.4",

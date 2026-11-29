@@ -9,8 +9,8 @@
 //! and Copy. Over its words the I-beam, off them the arrow; a double-click off them, or a
 //! right-click anywhere on it, opens its tapbacks.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -73,6 +73,10 @@ pub struct Shared {
     pub title: String,
     /// The line picked from the keys, by its key: its bubble ringed, its bar shown.
     pub picked: Rc<RefCell<Option<String>>>,
+    /// ⌘R's numbers beside the bubbles: no bar shows meanwhile.
+    pub hinting: Rc<Cell<bool>>,
+    /// The bubbles drawn in the column's last frame, by seq (`bubbles` keeps ones scrolled away).
+    pub painted: Rc<RefCell<HashSet<u64>>>,
 }
 
 impl Shared {
@@ -103,6 +107,8 @@ impl Shared {
             drawn: Default::default(),
             blips: Default::default(),
             picked: Default::default(),
+            hinting: Default::default(),
+            painted: Default::default(),
             focus: Default::default(),
             on_link: crate::chat::on_link(),
             on_picture: crate::chat::on_picture(),
@@ -355,7 +361,7 @@ fn said_bar(time: f64, model: Option<&str>, text: String, right: bool, key: &str
     // the bubble to Copy, straight or slanting, or overshooting it, never leaves it.
     let at = window.mouse_position();
     let drawn = sh.drawn.borrow();
-    let shown = focused || sh.picked.borrow().as_deref() == Some(key) || sh.hovered.borrow().iter().any(|h| h.0 == key && drawn.get(h).is_none_or(|b| b.contains(&at)));
+    let shown = !sh.hinting.get() && (focused || sh.picked.borrow().as_deref() == Some(key) || sh.hovered.borrow().iter().any(|h| h.0 == key && drawn.get(h).is_none_or(|b| b.contains(&at))));
     drop(drawn);
     let mut bar = div()
         .id(SharedString::from(format!("{key}.bar")))
@@ -467,7 +473,7 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
     };
     let color = if right { p.ink } else { l.bubble };
     let seq = p.seq;
-    let bubbles = sh.bubbles.clone();
+    let (bubbles, painted) = (sh.bubbles.clone(), sh.painted.clone());
     let mut bubble = div()
         .id(SharedString::from(format!("{key}.bubble")))
         .relative()
@@ -489,6 +495,7 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
             move |b, _, _| {
                 if let Some(s) = seq {
                     bubbles.borrow_mut().insert(s, b);
+                    painted.borrow_mut().insert(s);
                 }
             },
             |_, _, _, _| {},
