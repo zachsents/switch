@@ -362,7 +362,16 @@ impl Held {
     }
 
     pub fn theme(cx: &App) -> Theme {
-        cx.global::<Held>().theme.clone()
+        let mut t = cx.global::<Held>().theme.clone();
+        // A quiet copy in an appearance of its own (`SWITCH_GPUI_APPEARANCE`), to look at both.
+        if crate::outbox::quiet() {
+            match std::env::var("SWITCH_GPUI_APPEARANCE").as_deref() {
+                Ok("light") => t.appearance = Appearance::Light,
+                Ok("dark") => t.appearance = Appearance::Dark,
+                _ => {}
+            }
+        }
+        t
     }
 
     pub fn outside(cx: &App) -> u64 {

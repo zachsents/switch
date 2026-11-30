@@ -46,7 +46,77 @@ fn url(item: &str, watch: bool, cx: &App) -> Option<String> {
     if watch {
         hash.push_str("&watch=1");
     }
-    Some(format!("{}/portal#{hash}", auth.core))
+    Some(format!("{}/portal#{hash}", origin(&auth.core)))
+}
+
+/// Where the page loads the core from. It decodes the screen with WebCodecs, which a page has only
+/// in a secure context, and App Transport Security keeps a web view off plain http to a named
+/// host: a core at an https address or this Mac's loopback is used as it is; one at a plain-http
+/// name (another machine's, over the tailnet) is reached through a forwarder on this Mac's
+/// loopback, so the page is at 127.0.0.1 and has both.
+fn origin(core: &str) -> String {
+    let Ok(u) = url::Url::parse(core) else { return core.to_string() };
+    let local = match u.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => true,
+    };
+    if u.scheme() != "http" || local {
+        return core.trim_end_matches('/').to_string();
+    }
+    let (Some(host), Some(port)) = (u.host_str(), u.port_or_known_default()) else { return core.to_string() };
+    match forward(&format!("{host}:{port}")) {
+        Some(at) => format!("http://127.0.0.1:{at}"),
+        None => core.trim_end_matches('/').to_string(),
+    }
+}
+
+/// The loopback port that forwards to `target` (host:port), started once per target; a new
+/// target replaces it, and the old listener stops at its next connection.
+fn forward(target: &str) -> Option<u16> {
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CURRENT: Mutex<Option<(String, u16)>> = Mutex::new(None);
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    let mut current = CURRENT.lock().ok()?;
+    if let Some((t, port)) = current.as_ref()
+        && t == target
+    {
+        return Some(*port);
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    let port = listener.local_addr().ok()?.port();
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let to = target.to_string();
+    std::thread::Builder::new()
+        .name("portal-forward".into())
+        .spawn(move || {
+            for viewer in listener.incoming() {
+                if GENERATION.load(Ordering::SeqCst) != generation {
+                    break;
+                }
+                let Ok(viewer) = viewer else { continue };
+                let to = to.clone();
+                std::thread::spawn(move || {
+                    let Ok(core) = TcpStream::connect(&to) else { return };
+                    let _ = (viewer.set_nodelay(true), core.set_nodelay(true));
+                    let (Ok(mut v_in), Ok(mut c_out)) = (viewer.try_clone(), core.try_clone()) else { return };
+                    let up = std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut v_in, &mut c_out);
+                        let _ = c_out.shutdown(Shutdown::Write);
+                    });
+                    let (mut c_in, mut v_out) = (core, viewer);
+                    let _ = std::io::copy(&mut c_in, &mut v_out);
+                    let _ = v_out.shutdown(Shutdown::Write);
+                    let _ = up.join();
+                });
+            }
+        })
+        .ok()?;
+    *current = Some((target.to_string(), port));
+    Some(port)
 }
 
 impl Portal {

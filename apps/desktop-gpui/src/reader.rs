@@ -868,18 +868,19 @@ impl Reader {
                 anchors.push((id, n.quote.clone(), wash, Anchor::Note));
             }
         }
-        let wash = if l.dark { l.yellow.opacity(0.28) } else { l.yellow.opacity(0.38) };
-        for (id, q) in &self.highlights {
-            anchors.push((id.clone(), q.clone(), wash, Anchor::Highlight));
-        }
         // Comments in their writer's ink, the open one or the one under the pointer darker; a
-        // resolved one shown again unwashed, only placed.
+        // resolved one shown again unwashed, only placed. Before the highlights, so a highlighted
+        // passage stays yellow under its comment.
         let over_remark = self.over_comment.as_ref().and_then(|c| self.remarks.iter().find(|r| r.comments.iter().any(|x| x.id == *c))).map(|r| r.id.clone());
         for r in self.shown_remarks().filter(|r| !r.lost) {
             let strong = self.open_remark.as_deref() == Some(r.id.as_str()) || over_remark.as_deref() == Some(r.id.as_str());
             let base = if r.mine() { mine } else { l.ink3 };
             let wash = if r.resolved { gpui::transparent_black() } else { base.opacity(if strong { 0.4 } else if l.dark { 0.28 } else { 0.2 }) };
             anchors.push((r.anchor(), r.quote.clone(), wash, Anchor::Comment));
+        }
+        let wash = if l.dark { l.yellow.opacity(0.28) } else { l.yellow.opacity(0.38) };
+        for (id, q) in &self.highlights {
+            anchors.push((id.clone(), q.clone(), wash, Anchor::Highlight));
         }
         let threads = self.threads.iter().filter_map(|t| Some((t.id.clone(), t.quote.clone()?))).chain(self.asking.iter().filter_map(|(id, a)| Some((id.clone(), a.quote.clone()?))));
         for (id, q) in threads {
@@ -1238,7 +1239,9 @@ impl Reader {
                     }
                 },
             );
-            (id.to_string(), cx.new(|cx| Textarea::new(options, window, cx)))
+            let field = cx.new(|cx| Textarea::new(options, window, cx));
+            field.update(cx, |t, cx| t.focus(window, cx));
+            (id.to_string(), field)
         });
         cx.notify();
     }
@@ -1622,6 +1625,11 @@ impl gpui::Element for Pinned {
         }
         let rem = window.rem_size();
         let (gap, head) = (self.gap.to_pixels(rem), self.head.to_pixels(rem));
+        // Top to bottom as their passages are, two in one run of words too.
+        {
+            let spots = self.spots.borrow();
+            self.notes.sort_by(|(a, _), (b, _)| spots.get(a).zip(spots.get(b)).map(|(x, y)| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(std::cmp::Ordering::Equal));
+        }
         for (anchor, el) in &mut self.notes {
             let size = el.layout_as_root(gpui::size(gpui::AvailableSpace::Definite(bounds.size.width), gpui::AvailableSpace::MinContent), window, cx);
             let mut y = self.spots.borrow().get(anchor).map(|m| *m - head).unwrap_or(bounds.origin.y);
@@ -1814,15 +1822,16 @@ fn remark_view(r: &Remark, order: u64, shown: &Shown, l: &Look, window: &mut Win
     let lost = r.lost.then(|| div().text_size(u(12.)).line_height(u(16.)).text_color(l.ink3).line_through().line_clamp(2).child(SharedString::from(r.quote.exact.replace(['\n', '\t'], " "))));
     let me = shown.me.clone();
     let id = r.id.clone();
+    // Ink means who: the user's on a bar in their space's ink, Switch's on the agent's bubble, as
+    // in a chat; a note (Switch's too, but settled) on a plain grey bar.
     let card = div()
         .id(SharedString::from(format!("reader-remark-{}", r.id)))
         .w_full()
         .min_w_0()
         .flex()
         .flex_col()
-        .pl(u(10.))
-        .border_l_2()
-        .border_color(if r.resolved { l.line1 } else { ink })
+        .when(r.mine(), |d| d.pl(u(10.)).border_l_2().border_color(if r.resolved { l.line1 } else { ink }))
+        .when(!r.mine(), |d| d.px(u(10.)).py(u(8.)).rounded(u(6.)).when(!r.resolved, |d| d.bg(l.bubble)).when(r.resolved, |d| d.border_1().border_color(l.line2)))
         .children(lost);
     if !open {
         let replies = r.comments.len().saturating_sub(1);
@@ -1853,10 +1862,23 @@ fn remark_view(r: &Remark, order: u64, shown: &Shown, l: &Look, window: &mut Win
                     .items_center()
                     .gap(u(6.))
                     .child(who(first.mine))
-                    .when(replies > 0, |d| d.child(div().text_size(u(11.)).line_height(u(16.)).text_color(l.ink3).child(SharedString::from(if replies == 1 { "1 reply".to_string() } else { format!("{replies} replies") }))))
-                    .when(r.resolved, |d| d.child(div().text_size(u(11.)).line_height(u(16.)).text_color(l.ink3).child("Resolved"))),
+                    .when(replies > 1, |d| d.child(div().text_size(u(11.)).line_height(u(16.)).text_color(l.ink3).child(SharedString::from(format!("{replies} replies"))))),
             )
             .child(words(first, 0, true, window, cx))
+            // The latest reply, a line of it: who answered, and what.
+            .when_some(r.comments.last().filter(|_| replies > 0), |d, c| {
+                d.child(
+                    div()
+                        .mt(u(4.))
+                        .flex()
+                        .gap(u(6.))
+                        .min_w_0()
+                        .text_size(u(12.))
+                        .line_height(u(16.))
+                        .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if r.resolved { l.ink3 } else if c.mine { shown.mine } else { l.ink2 }).child(if c.mine { "YOU" } else { "SWITCH" }))
+                        .child(div().flex_1().min_w_0().truncate().text_color(l.ink3).child(SharedString::from(c.text.lines().next().unwrap_or_default().replace(['*', '_', '`'], "")))),
+                )
+            })
             .into_any_element();
     }
     let mut out = card.gap(u(10.));
@@ -2083,7 +2105,7 @@ impl Reader {
                 .when(!parts.is_empty(), |d| d.border_t(px(l.w2)).border_color(l.line2))
                 .when(has_quote, |d| d.child(ask))
                 .children(comment)
-                .child(mark)
+                .when(p.commenting.is_none(), |d| d.child(mark))
                 .into_any_element(),
         );
         }

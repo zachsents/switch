@@ -5,7 +5,13 @@
 // revokes; the engine's own token never leaves this process. Opening one to drive brings its
 // session's tab to the front first, since the engine shows the whole screen. Nothing of what it
 // shows or what's typed in it passes through here.
+//
+// The engine listens on loopback only (it takes a stream only for a loopback Host). A core on this
+// Mac reaches it there; one on another machine can't, so its views go through a relay of this
+// process's own on the address this Mac reaches the core from, which takes only a connection that
+// carries a grant open here and passes it to the engine on loopback, frames untouched.
 import { randomBytes } from "node:crypto"
+import { once } from "node:events"
 import {
   chmodSync,
   cpSync,
@@ -17,6 +23,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { connect } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Schema } from "effect"
@@ -79,12 +86,23 @@ interface Engine {
   readonly port: number
   readonly token: string
   readonly proc: Bun.Subprocess
+  /** The relay for a core on another machine: where it listens. */
+  relay?: { readonly host: string; readonly port: number; readonly server: Bun.Server<Pass> }
+}
+
+/** One relayed view: the engine's path and the protocols the core offered. */
+interface Pass {
+  readonly path: string
+  readonly protocols: string[]
+  up?: WebSocket
+  held: (string | Uint8Array<ArrayBuffer>)[]
 }
 
 let engine: Engine | null = null
 let starting: Promise<Engine> | null = null
-/** Each open grant, by its id, with when it runs out. */
+/** Each open grant, by its id, with when it runs out and its token. */
 const grants = new Map<string, number>()
+const tokens = new Map<string, string>()
 let linger: Timer | null = null
 
 const freePort = () => {
@@ -111,8 +129,10 @@ const answers = async (e: Engine) => {
 /** The engine ended: its views went with it. */
 const gone = (e: Engine) => {
   if (engine === e) {
+    void e.relay?.server.stop(true)
     engine = null
     grants.clear()
+    tokens.clear()
   }
 }
 
@@ -178,6 +198,7 @@ const settle = () => {
   for (const [id, until] of grants) {
     if (until <= now) {
       grants.delete(id)
+      tokens.delete(id)
     }
   }
   if (linger !== null) {
@@ -191,10 +212,109 @@ const settle = () => {
   linger = setTimeout(() => {
     linger = null
     if (grants.size === 0 && engine !== null) {
+      void engine.relay?.server.stop(true)
       engine.proc.kill()
       engine = null
     }
   }, LINGER_MS)
+}
+
+/** The core this process answers to, as its host and port. */
+const core = () => {
+  const at = new URL(process.env.SWITCH_URL ?? "http://127.0.0.1:4871")
+  const port = Number(at.port) || (at.protocol === "https:" || at.protocol === "wss:" ? 443 : 80)
+  return { host: at.hostname.replaceAll(/^\[|\]$/gu, ""), port }
+}
+
+const loopback = (host: string) => host === "localhost" || host === "::1" || host.startsWith("127.")
+
+/** This Mac's address on the way to the core: the one its connections to it come from. */
+const facing = async (to: { host: string; port: number }) => {
+  const socket = connect({ host: to.host, port: to.port })
+  try {
+    await once(socket, "connect", { signal: AbortSignal.timeout(5000) })
+    const at = socket.localAddress
+    if (at === undefined || at === "") {
+      throw new Error("No address toward the core")
+    }
+    return at.replace(/^::ffff:/u, "")
+  } finally {
+    socket.destroy()
+  }
+}
+
+/** The grant a connection's protocols carry (`bearer.<token>`), if one open here has it. */
+const granted = (protocols: string[]) => {
+  const bearer = protocols.find((p) => p.startsWith("bearer."))?.slice("bearer.".length)
+  return bearer !== undefined && bearer !== "" && [...tokens.values()].includes(bearer)
+}
+
+/** The relay for a core on another machine, on the address this Mac reaches it from. */
+const relayFor = async (e: Engine) => {
+  if (e.relay !== undefined) {
+    return e.relay
+  }
+  const host = await facing(core())
+  const server = Bun.serve<Pass>({
+    hostname: host,
+    port: 0,
+    fetch: (request, srv) => {
+      const url = new URL(request.url)
+      const protocols = (request.headers.get("sec-websocket-protocol") ?? "")
+        .split(",")
+        .map((p) => p.trim())
+        .filter((p) => p !== "")
+      if (url.pathname !== "/stream" || !protocols.includes("nsl1") || !granted(protocols)) {
+        return new Response("forbidden", { status: 403 })
+      }
+      const pass: Pass = { path: `${url.pathname}${url.search}`, protocols, held: [] }
+      const headers = { "Sec-WebSocket-Protocol": "nsl1" }
+      return srv.upgrade(request, { data: pass, headers })
+        ? undefined
+        : new Response("upgrade", { status: 400 })
+    },
+    websocket: {
+      open: (ws) => {
+        const pass = ws.data
+        const up = new WebSocket(`ws://127.0.0.1:${e.port}${pass.path}`, pass.protocols)
+        up.binaryType = "arraybuffer"
+        pass.up = up
+        up.addEventListener("open", () => {
+          for (const m of pass.held) {
+            up.send(m)
+          }
+          pass.held = []
+        })
+        up.addEventListener("message", (m: MessageEvent<string | ArrayBuffer>) => {
+          ws.send(m.data)
+        })
+        up.addEventListener("close", (c) => {
+          ws.close(c.code >= 3000 && c.code < 5000 ? c.code : 1000, c.reason)
+        })
+        up.addEventListener("error", () => {
+          ws.close(1011, "Can't reach the screen")
+        })
+      },
+      message: (ws, message) => {
+        const { up } = ws.data
+        const data = typeof message === "string" ? message : new Uint8Array(message)
+        if (up?.readyState === WebSocket.OPEN) {
+          up.send(data)
+        } else {
+          ws.data.held.push(data)
+        }
+      },
+      close: (ws) => {
+        ws.data.up?.close()
+      },
+    },
+  })
+  if (server.port === undefined) {
+    void server.stop(true)
+    throw new Error("No port for the view's relay")
+  }
+  e.relay = { host, port: server.port, server }
+  return e.relay
 }
 
 export interface Opened {
@@ -221,9 +341,16 @@ export const open = async (session: string, scope: "watch" | "control"): Promise
   }
   const g = Schema.decodeUnknownSync(Grant)(await made.json())
   grants.set(g.id, Date.now() + GRANT_S * 1000)
+  tokens.set(g.id, g.token)
   settle()
+  const query = scope === "watch" ? "?view=1" : "?take=1"
+  if (!loopback(core().host)) {
+    const r = await relayFor(e)
+    const host = r.host.includes(":") ? `[${r.host}]` : r.host
+    return { url: `ws://${host}:${r.port}/stream${query}`, token: g.token, grant: g.id }
+  }
   return {
-    url: `ws://127.0.0.1:${e.port}/stream${scope === "watch" ? "?view=1" : "?take=1"}`,
+    url: `ws://127.0.0.1:${e.port}/stream${query}`,
     token: g.token,
     grant: g.id,
   }
@@ -231,6 +358,7 @@ export const open = async (session: string, scope: "watch" | "control"): Promise
 
 /** Ends a view: its grant is revoked, which closes its connection. */
 export const close = async (grant: string) => {
+  tokens.delete(grant)
   if (!grants.delete(grant)) {
     return
   }
