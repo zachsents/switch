@@ -291,6 +291,8 @@ const CARRIED = [LIMIT_CUT, CUT, PAUSE, MOVE, SIGNED_OUT_CUT, REFRESH_CUT]
 const SIGNALLED = new Set([143, 137, -1])
 /** How often work waiting for a host looks again: an account's limit may lift, its machine link back, or the profile change. A cut turn's carry-on waits for it too, so the core serves its tools first. */
 const WAIT_RETRY = "5 seconds"
+/** How long work finds every host at a limit before they're told it waits: a machine linking back in may still take it. */
+const LIMIT_GRACE = 30_000
 /** Cut-offs in a row a thread carries on from; then it fails, so a turn that kills its host can't loop. */
 const MAX_CUTS = 3
 const MINUTE = 60_000
@@ -650,6 +652,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const completionEligible = new Map<string, ReadonlySet<string>>()
   /** Waiting work they've been told of this run (each is told once, by its key, across runs too). */
   const told = new Set<number>()
+  /** Since when each thread's work has found every host at a limit, until a turn of it starts. */
+  const limitedSince = new Map<string, number>()
   /** The core stopping: what it cuts off stays running in the record, for the next run. */
   let stopping = false
 
@@ -1226,8 +1230,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   })
 
   // Work no host can take waits in the record, and the first turn that starts takes it all in. The
-  // user hears it waits when it's their words, or a reply to them cut off partway: once for each.
-  const wait = (thread: ThreadId, w: Waiting, resetAt: number | null) =>
+  // user hears it waits on a limit when it's their words, or a reply to them cut off partway: once
+  // for each, and only when every host is at a limit. With none linked in (the core just restarted,
+  // the machines not back yet) it waits quietly: a host soon takes it.
+  const wait = (thread: ThreadId, w: Waiting, e: NoHost) =>
     Effect.gen(function* waiting() {
       if (once.has(thread)) {
         return
@@ -1236,13 +1242,20 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         yield* ingest([event(`waiting:${thread}:${crypto.randomUUID()}`, ThreadWaiting.type, w)])
       }
       const tell = config.waiting
-      if (tell === undefined) {
+      if (!e.limited) {
+        limitedSince.delete(thread)
+        return
+      }
+      const now = Date.now()
+      const since = limitedSince.get(thread) ?? now
+      limitedSince.set(thread, since)
+      if (tell === undefined || now - since < LIMIT_GRACE) {
         return
       }
       for (const { seq, w: x } of yield* brain.read(waitingRowsRead, thread)) {
         if (!told.has(seq) && (x.text.trim() !== "" || partwayOf(x))) {
           told.add(seq)
-          yield* tell(thread, resetAt, partwayOf(x), `waiting:${String(seq)}`)
+          yield* tell(thread, e.resetAt, partwayOf(x), `waiting:${String(seq)}`)
         }
       }
     })
@@ -1279,8 +1292,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     const { text, wakeText, images, effort, from, owes } = merged(queued, own)
     yield* cancelTimer(thread)
     const live = yield* Effect.catchTag(ready(t, effort), "NoHost", (e) =>
-      Effect.andThen(wait(thread, own, e.resetAt), Effect.fail(e)),
+      Effect.andThen(wait(thread, own, e), Effect.fail(e)),
     )
+    limitedSince.delete(thread)
     if (effort !== undefined && effort !== live.effort) {
       live.effort = effort
       yield* live.runner.effort(effort)

@@ -571,10 +571,37 @@ def shrunk_bed(machine: dict, by: float) -> dict:
     return m
 
 
+STRAY_QUOTES = re.compile(r'(<metadata key="[^"\n]*" value=")([^\n]*)("\s*/>)')
+
+
+def escaped_settings(text: str) -> str:
+    """Studio writes list values in model_settings.config unescaped (an auto-oriented object carries
+    compatible_printers as value=""Bambu Lab X1 0.4 nozzle";"..."" ), which isn't XML, and its own CLI then can't
+    read the project back. This escapes those quotes."""
+    return STRAY_QUOTES.sub(lambda m: m[1] + m[2].replace('"', "&quot;") + m[3], text)
+
+
+def model_settings(z: zipfile.ZipFile) -> ET.Element:
+    """A Studio 3MF's Metadata/model_settings.config, its bare quotes escaped (escaped_settings)."""
+    return ET.fromstring(escaped_settings(z.read("Metadata/model_settings.config").decode(errors="replace")))
+
+
+def repair_project(project: Path) -> None:
+    """Rewrite a Studio project's model_settings.config with its bare quotes escaped, so the CLI can load it again."""
+    with zipfile.ZipFile(project) as z:
+        entries = [(info, z.read(info)) for info in z.infolist()]
+    name = "Metadata/model_settings.config"
+    tmp = project.with_suffix(".tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for info, data in entries:
+            z.writestr(info, escaped_settings(data.decode(errors="replace")).encode() if info.filename == name else data)
+    tmp.replace(project)
+
+
 def on_plate_one(project: Path) -> int:
     """How many objects a Studio project (unsliced 3MF) puts on plate 1."""
     with zipfile.ZipFile(project) as z:
-        cfg = ET.fromstring(z.read("Metadata/model_settings.config"))
+        cfg = model_settings(z)
     for plate in cfg.iter("plate"):
         if any(m.get("key") == "plater_id" and m.get("value") == "1" for m in plate.findall("metadata")):
             return len(plate.findall("model_instance"))
@@ -608,6 +635,8 @@ def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, f
         subprocess.run([str(STUDIO), "--orient", "1" if orient else "0", "--arrange", "1", "--load-settings", f"{work}/shrunk.json;{work}/process.json",
                         *fils, "--outputdir", str(work), "--export-3mf", "arranged.3mf", *inputs], capture_output=True, text=True)
         arranged = work / "arranged.3mf"
+        if arranged.exists():
+            repair_project(arranged)
         if arranged.exists() and on_plate_one(arranged) == len(objects):
             inputs, arrange, orient = [str(arranged)], "0", False
         else:
@@ -724,7 +753,7 @@ def placements(z: zipfile.ZipFile) -> list[dict]:
     spot `slice --place X,Y` takes."""
     names = {}
     if "Metadata/model_settings.config" in z.namelist():
-        for o in ET.fromstring(z.read("Metadata/model_settings.config")).iter("object"):
+        for o in model_settings(z).iter("object"):
             names[o.get("id")] = next((m.get("value") for m in o.findall("metadata") if m.get("key") == "name"), None)
     out = []
     for m in re.finditer(r'<item objectid="(\d+)"[^>]*?transform="([^"]+)"', z.read("3D/3dmodel.model").decode(errors="ignore")):

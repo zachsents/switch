@@ -80,7 +80,12 @@ export const claudeCodeLayer = Layer.effect(
             Effect.fail(new ModelError({ reason: "Subscription completion failed" })),
           ),
           Effect.catchTags({
-            NoHost: () => Effect.fail(new ModelError({ reason: "Every login is at its limit" })),
+            NoHost: (e) =>
+              Effect.fail(
+                new ModelError({
+                  reason: e.limited ? "Every login is at its limit" : "No login is linked in",
+                }),
+              ),
             Rejected: (r) => Effect.fail(new ModelError({ reason: r.reason })),
           }),
         ),

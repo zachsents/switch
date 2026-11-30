@@ -368,6 +368,11 @@ export const localMachine = (
 export class NoHost extends Data.TaggedError("NoHost")<{
   /** When the soonest usage limit lifts, if every host is limited. */
   readonly resetAt: number | null
+  /**
+   * Whether it's for usage limits: every host that could take it is down, at least one on a limit.
+   * False when there's none at all, such as while the machines link back in after the core restarts.
+   */
+  readonly limited: boolean
 }> {}
 
 /** One of an account's usage windows, as its provider last reported it. */
@@ -589,7 +594,12 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
           return Effect.succeed(first.host)
         }
         const resets = states.map((s) => s.limitedUntil).filter((t) => t > 0)
-        return Effect.fail(new NoHost({ resetAt: resets.length > 0 ? Math.min(...resets) : null }))
+        return Effect.fail(
+          new NoHost({
+            resetAt: resets.length > 0 ? Math.min(...resets) : null,
+            limited: states.some((s) => s.problem === ""),
+          }),
+        )
       }),
     begin: (id) =>
       Effect.sync(() => {

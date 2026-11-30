@@ -297,7 +297,8 @@ fn source_of(f: &Shown, most: u32, cx: &mut App) -> Option<gpui::ImageSource> {
 
 /// A picture of the core's (or a link's), drawn when it's in; a set box until then. `radius` is its
 /// frame's: gpui clips a frame's children to its box, not its rounded corners, so the picture takes
-/// them itself.
+/// them itself. It keeps within its frame (`max_w` its widest), so what's drawn is the whole picture
+/// with its four corners, never one cut by a narrower frame.
 #[allow(clippy::too_many_arguments)]
 fn picture(f: &Shown, h: gpui::Pixels, max_w: gpui::Pixels, fit: gpui::ObjectFit, radius: gpui::Pixels, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
     // Decoded at the most it's drawn on either side, in the screen's pixels: a wide one's width is
@@ -308,10 +309,10 @@ fn picture(f: &Shown, h: gpui::Pixels, max_w: gpui::Pixels, fit: gpui::ObjectFit
     }
     // One that couldn't be had is its name, as a page's `img` draws its `alt` in its place.
     if f.blob.as_ref().is_some_and(|b| Pictures::failed(b, cx)) {
-        return div().h(h).max_w(max_w).flex().items_center().px(u(4.)).text_color(l.ink2).child(div().min_w_0().truncate().child(f.name.clone())).into_any_element();
+        return div().h(h).max_w_full().flex().items_center().px(u(4.)).text_color(l.ink2).child(div().min_w_0().truncate().child(f.name.clone())).into_any_element();
     }
     match source_of(f, most, cx) {
-        Some(image) => img(image).h(h).max_w(max_w).object_fit(fit).rounded(radius).into_any_element(),
+        Some(image) => img(image).h(h).max_w_full().object_fit(fit).rounded(radius).into_any_element(),
         None => div().h(h).w(h).rounded(radius).bg(l.hover).into_any_element(),
     }
 }
@@ -411,6 +412,7 @@ fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool
                         let tile = crate::said::keyed(div().id(id), &focus, radius, &l, window)
                             .flex_none()
                             .h(h)
+                            .max_w(l.z(max_w))
                             .overflow_hidden()
                             .on_click(move |_, window, cx| open_here(window, cx))
                             .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
@@ -457,9 +459,10 @@ fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scrol
             let (one, here) = (item_of(f), f.local.is_some());
             let id = SharedString::from(format!("{key}.img.{}", f.route));
             let focus = crate::said::focus_for(id.clone(), window, cx);
+            let widest = if size == Size::Chat { max.unwrap_or(l.z(420.)) } else { l.z(240.) };
             let pic = crate::said::keyed(div().id(id), &focus, l.z(18.), l, window)
-                .flex_none()
-                .max_w_full()
+                .min_w_0()
+                .max_w(widest)
                 .overflow_hidden()
                 .on_click(move |_, window, cx| {
                     if !here {
@@ -467,7 +470,7 @@ fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scrol
                     }
                 })
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
-                .child(picture(f, h, if size == Size::Chat { max.unwrap_or(l.z(420.)) } else { l.z(240.) }, gpui::ObjectFit::Contain, l.z(18.), l, window, cx));
+                .child(picture(f, h, widest, gpui::ObjectFit::Contain, l.z(18.), l, window, cx));
             capped(frame(pic), size, l).into_any_element()
         }
         FileKind::Video => gallery_of(std::slice::from_ref(f), &[at], Mode::Strip, size, right, key, scroll, react, l, window, cx),
@@ -535,19 +538,20 @@ fn files_in(files: &[Shown], mode: Mode, size: Size, right: bool, key: &str, scr
     out
 }
 
-/// A message's files, its gallery in `mode`: `under` a bubble, a gallery keeps the space that sets
-/// two messages apart.
+/// A message's files, its gallery in `mode`: `under` a bubble, they keep the space that sets two
+/// messages apart, clear of its tail. The column's whole width, its files on their side: a file's share of the
+/// column (`capped`) is of the column, not of the file itself.
 #[allow(clippy::too_many_arguments)]
 pub fn attached(list: &[Attachment], mode: Mode, right: bool, under: bool, key: &str, scroll: &ScrollHandle, react: Option<Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
     let shown: Vec<Shown> = list.iter().map(shown_of).collect();
-    let gallery = !row_of(&shown).is_empty();
     div()
         .flex()
         .flex_col()
         .max_w_full()
+        .w_full()
         .gap(u(6.))
-        .map(|d| if right { d.items_end().self_end() } else { d.items_start().self_start() })
-        .when(under && gallery, |d| d.pt(u(12.)))
+        .map(|d| if right { d.items_end() } else { d.items_start() })
+        .when(under, |d| d.pt(u(12.)))
         .children(files_in(&shown, mode, Size::Chat, right, key, scroll, react.as_ref(), l, window, cx))
         .into_any_element()
 }
@@ -610,7 +614,7 @@ pub fn sending(list: &[crate::outbox::KeptFile], under: bool, key: &str, scroll:
         .gap(u(6.))
         .items_end()
         .self_end()
-        .when(under && gallery, |d| d.pt(u(12.)))
+        .when(under, |d| d.pt(u(12.)))
         .children(files(&shown, Size::Chat, true, key, scroll, l, window, cx))
         .into_any_element()
 }

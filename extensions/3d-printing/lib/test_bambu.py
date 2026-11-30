@@ -104,3 +104,42 @@ class ExternalSpool(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StudioProject(unittest.TestCase):
+    """Studio's model_settings.config after --orient: list values with bare quotes inside value="..."."""
+
+    CONFIG = """<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="2">
+    <metadata key="name" value="Base-1.stl"/>
+    <metadata key="compatible_printers" value=""Bambu Lab X1 Carbon 0.4 nozzle";"Bambu Lab P1S 0.4 nozzle""/>
+    <metadata key="print_extruder_variant" value=""Direct Drive Standard";"Direct Drive High Flow""/>
+  </object>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <model_instance>
+      <metadata key="object_id" value="2"/>
+    </model_instance>
+  </plate>
+</config>
+"""
+
+    def project(self) -> Path:
+        import tempfile
+        import zipfile
+        path = Path(tempfile.mkdtemp()) / "arranged.3mf"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("Metadata/model_settings.config", self.CONFIG)
+        return path
+
+    def test_counts_plate_one_despite_bare_quotes(self):
+        self.assertEqual(bambu.on_plate_one(self.project()), 1)
+
+    def test_reads_values_with_their_quotes(self):
+        import zipfile
+        with zipfile.ZipFile(self.project()) as z:
+            obj = next(bambu.model_settings(z).iter("object"))
+        values = {m.get("key"): m.get("value") for m in obj.findall("metadata")}
+        self.assertEqual(values["name"], "Base-1.stl")
+        self.assertEqual(values["compatible_printers"], '"Bambu Lab X1 Carbon 0.4 nozzle";"Bambu Lab P1S 0.4 nozzle"')
