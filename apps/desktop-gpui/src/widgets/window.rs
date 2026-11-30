@@ -55,6 +55,13 @@ pub fn open(view: View, cx: &mut App) -> Option<gpui::AnyWindowHandle> {
     .map(Into::into)
 }
 
+/// The open window showing a view: its app's widget, with its input when the view gives one.
+pub fn find(view: &View, cx: &App) -> Option<gpui::AnyWindowHandle> {
+    cx.windows().into_iter().find(|w| {
+        w.downcast::<WidgetWindow>().and_then(|h| h.read(cx).ok()).is_some_and(|ww| ww.view.app == view.app && ww.view.name == view.name && (view.input.is_none() || ww.view.input == view.input))
+    })
+}
+
 impl WidgetWindow {
     fn new(view: View, cx: &mut Context<Self>) -> Self {
         let input = view.input.as_ref().map(|i| i.to_string()).unwrap_or_else(|| "{}".into());

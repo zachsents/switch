@@ -38,6 +38,7 @@ import {
   Answered,
   ArticleSummary,
   Asked,
+  Commented,
   DictionaryEntry,
   Highlighted,
   Linked,
@@ -46,6 +47,8 @@ import {
   NoteKind,
   Opened,
   Quote,
+  Resolved,
+  Uncommented,
   Unhighlighted,
   Unnoted,
   load,
@@ -55,6 +58,9 @@ import {
   save,
 } from "./store.ts"
 import type {
+  By,
+  CommentRow,
+  CommentThreadRow,
   DocRow,
   HighlightRow,
   LookupRow,
@@ -265,17 +271,27 @@ const counts = read((db) => {
   return new Map(rows.map((r) => [r.doc, r.threads]))
 })
 
+const openComments = read((db) => {
+  const rows = db
+    .query<{ doc: string; open: number }, []>(
+      "SELECT doc, COUNT(*) AS open FROM comment_threads WHERE resolved = 0 GROUP BY doc",
+    )
+    .all()
+  return new Map(rows.map((r) => [r.doc, r.open]))
+})
+
 const documents = tool(
   "documents",
   {
     description:
-      "Documents opened in the reader, the latest first, with how many threads each has.",
+      "Documents opened in the reader, the latest first, with how many threads and open comment threads each has.",
     readOnly: true,
   },
   () =>
     Effect.gen(function* listing() {
       const rows = yield* docRows
       const threads = yield* counts
+      const unresolved = yield* openComments
       return {
         docs: rows.map((r) => ({
           doc: r.doc,
@@ -284,6 +300,7 @@ const documents = tool(
           source: r.source,
           detail: detailOf(r.format, r.sections, r.words),
           threads: threads.get(r.doc) ?? 0,
+          comments: unresolved.get(r.doc) ?? 0,
           opened: r.opened,
         })),
       }
@@ -389,7 +406,7 @@ const document = tool(
   "document",
   {
     description:
-      "A document's title, kind and size, its highlights, its threads with every message, its notes, and the notes from other documents whose term it mentions (`seen`), by `doc`; `thread` names one to show open.",
+      "A document's title, kind and size, its highlights, its threads with every message, its notes, the notes from other documents whose term it mentions (`seen`), and its comment threads (`comments`, the user's and yours, resolved ones too), by `doc`; `thread` names one to show open.",
     readOnly: true,
     input: Schema.Struct({ doc: Schema.String, thread: Schema.optionalKey(Schema.String) }),
   },
@@ -414,6 +431,8 @@ const document = tool(
         })),
         notes: (yield* noteRows(s.doc)).map((n) => noteOut(n, all)),
         seen: yield* seenIn(s),
+        space: (yield* spaceOfDoc(s.doc)) ?? "",
+        comments: yield* commentsOf(s),
       }
     }),
 )
@@ -1032,6 +1051,252 @@ const notes = tool(
     }),
 )
 
+// --- Comments ---
+
+/** Who's calling: Switch (a turn's call names its thread), else the user in the reader. */
+const byCaller = Effect.gen(function* who() {
+  const caller = yield* Caller
+  const by: By = caller.thread === null ? "user" : "agent"
+  return by
+})
+
+/** A comment id a client made itself, so it can show the comment before the data comes. */
+const NEW_COMMENT = /^cm-[0-9a-z]{6,32}$/u
+
+const threadRow = (wanted: string) =>
+  read(
+    (db) =>
+      db
+        .query<CommentThreadRow, [string]>("SELECT * FROM comment_threads WHERE id = ?")
+        .get(wanted) ?? null,
+  )
+
+const commentRow = (wanted: string) =>
+  read(
+    (db) =>
+      db
+        .query<CommentRow & { doc: string }, [string]>(
+          "SELECT c.*, t.doc FROM comments c JOIN comment_threads t ON t.id = c.thread WHERE c.id = ?",
+        )
+        .get(wanted) ?? null,
+  )
+
+/** A comment thread as its tools give it, its passage where it is now (`lost` when it's gone). */
+const threadOut = (t: CommentThreadRow, all: readonly string[], rows: readonly CommentRow[]) => {
+  const quote = decodeQuote(t.quote)
+  const exact = quote.exact.replaceAll(/[^\S\n]+/gu, " ").trim()
+  return {
+    id: t.id,
+    doc: t.doc,
+    quote: anchor(all, quote),
+    ...(!all.some((text) => text.includes(exact)) && { lost: true }),
+    by: t.by,
+    resolved: t.resolved === 1,
+    ...(t.resolved_by !== null && { resolvedBy: t.resolved_by }),
+    comments: rows.map((c) => ({
+      id: c.id,
+      by: c.by,
+      text: c.text,
+      made: c.made,
+      ...(c.edited !== c.made && { edited: c.edited }),
+    })),
+  }
+}
+
+/** A document's comment threads, in the order they were started. */
+const commentsOf = (s: Stored, unresolved = false) =>
+  Effect.gen(function* listing() {
+    const all = textsOf(s)
+    return yield* read((db) => {
+      const started = db
+        .query<CommentThreadRow, [string, number]>(
+          "SELECT * FROM comment_threads WHERE doc = ? AND (? = 0 OR resolved = 0) ORDER BY made",
+        )
+        .all(s.doc, unresolved ? 1 : 0)
+      const inThread = db.query<CommentRow, [string]>(
+        "SELECT * FROM comments WHERE thread = ? ORDER BY made, rowid",
+      )
+      return started.map((t) => threadOut(t, all, inThread.all(t.id)))
+    })
+  })
+
+/** What an event about a document's comments carries of it: its title and space. */
+const aboutDoc = (s: Stored) =>
+  Effect.gen(function* about() {
+    const space = yield* spaceOfDoc(s.doc)
+    return { doc: s.doc, title: s.title, ...(space !== null && { space }) }
+  })
+
+const comment = tool(
+  "comment",
+  {
+    description:
+      "Comments on a passage of a document, in its margin beside the words, as the user's own comments are: a new thread on `passage` (words in the document) or `quote` (a passage as the reader gives one), or a reply in `thread`. Yours are for open, non-urgent questions and open design decisions on a page or plan, which the user answers inline or resolves when they get to it; never in place of an ask: anything urgent or blocking still goes to an ask (autonomy_action_item). When you've acted on a comment of the user's (revised the page and opened it again so its words are current), reply in its thread and resolve it.",
+    closed: true,
+    input: Schema.Struct({
+      doc: Schema.String,
+      text: Schema.String,
+      thread: Schema.optionalKey(Schema.String),
+      passage: Schema.optionalKey(Schema.String),
+      quote: Schema.optionalKey(Quote),
+      /** A new comment's id a client made (`cm-` and 6 to 32 lowercase letters or digits). */
+      id: Schema.optionalKey(Schema.String),
+    }),
+  },
+  (input) =>
+    Effect.gen(function* commenting() {
+      const s = yield* stored(input.doc)
+      const text = input.text.trim()
+      if (text === "") {
+        return yield* Effect.fail(new Error("Say something"))
+      }
+      if (input.id !== undefined && !NEW_COMMENT.test(input.id)) {
+        return yield* Effect.fail(new Error(`Not a comment id: ${input.id}`))
+      }
+      const made = input.id ?? id("cm")
+      const by = yield* byCaller
+      const about = yield* aboutDoc(s)
+      if (input.thread !== undefined) {
+        const t = yield* threadRow(input.thread)
+        if (t === null || t.doc !== s.doc) {
+          return yield* Effect.fail(new Error(`No comment thread ${input.thread} in ${s.title}`))
+        }
+        yield* happen(Commented.make({ ...about, thread: t.id, comment: made, by, text }))
+        return { thread: t.id, comment: made, view: viewOf(s.doc) }
+      }
+      const said = input.passage?.trim() ?? ""
+      const quote = said === "" ? (input.quote ?? null) : passage(textsOf(s), said, 0)
+      if (quote === null) {
+        return yield* Effect.fail(
+          new Error(said === "" ? "Give a passage" : `No “${said.slice(0, 60)}” in ${s.title}`),
+        )
+      }
+      yield* happen(Commented.make({ ...about, thread: made, comment: made, by, text, quote }))
+      return { thread: made, comment: made, view: viewOf(s.doc) }
+    }),
+)
+
+const comments = tool(
+  "comments",
+  {
+    description:
+      "Comment threads, each with its passage (where it is now; `lost` when the words are gone), who started it, whether it's resolved, and every comment (`by` user or agent, the agent being you): a document's (`doc`; `open` for unresolved ones only), or with no `doc` every document's open ones, the latest first.",
+    readOnly: true,
+    input: Schema.Struct({
+      doc: Schema.optionalKey(Schema.String),
+      open: Schema.optionalKey(Schema.Boolean),
+    }),
+  },
+  (input) =>
+    Effect.gen(function* listing() {
+      if (input.doc !== undefined) {
+        const s = yield* stored(input.doc)
+        return { doc: s.doc, title: s.title, threads: yield* commentsOf(s, input.open === true) }
+      }
+      const docs = yield* read((db) =>
+        db
+          .query<{ doc: string }, []>(
+            "SELECT doc FROM comment_threads WHERE resolved = 0 GROUP BY doc ORDER BY max(updated) DESC",
+          )
+          .all(),
+      )
+      const out = []
+      for (const { doc } of docs) {
+        const s = load(doc)
+        if (s !== null) {
+          out.push({ doc, title: s.title, threads: yield* commentsOf(s, true) })
+        }
+      }
+      return { docs: out }
+    }),
+)
+
+/** A comment its caller may change: their own. */
+const ownComment = (wanted: string) =>
+  Effect.gen(function* finding() {
+    const c = yield* commentRow(wanted)
+    if (c === null) {
+      return yield* Effect.fail(new Error(`No comment ${wanted}`))
+    }
+    const by = yield* byCaller
+    if (c.by !== by) {
+      return yield* Effect.fail(
+        new Error(by === "agent" ? "That's the user's comment" : "That's Switch's comment"),
+      )
+    }
+    return { c, by, s: yield* stored(c.doc) }
+  })
+
+const editComment = tool(
+  "edit_comment",
+  {
+    description: "Changes the words of one of your own comments.",
+    closed: true,
+    input: Schema.Struct({ comment: Schema.String, text: Schema.String }),
+  },
+  (input) =>
+    Effect.gen(function* editing() {
+      const { c, by, s } = yield* ownComment(input.comment)
+      const text = input.text.trim()
+      if (text === "") {
+        return yield* Effect.fail(new Error("Say something, or delete it"))
+      }
+      if (text !== c.text) {
+        const about = yield* aboutDoc(s)
+        yield* happen(Commented.make({ ...about, thread: c.thread, comment: c.id, by, text }))
+      }
+      return { comment: c.id, text }
+    }),
+)
+
+const deleteComment = tool(
+  "delete_comment",
+  {
+    description:
+      "Deletes one of your own comments; the first of a thread deletes the thread, its replies with it.",
+    closed: true,
+    input: Schema.Struct({ comment: Schema.String }),
+  },
+  (input) =>
+    Effect.gen(function* deleting() {
+      const { c, by, s } = yield* ownComment(input.comment)
+      const space = yield* spaceOfDoc(s.doc)
+      yield* happen(
+        Uncommented.make({
+          doc: s.doc,
+          thread: c.thread,
+          comment: c.id,
+          by,
+          ...(space !== null && { space }),
+        }),
+      )
+      return { deleted: c.id }
+    }),
+)
+
+const resolve = tool(
+  "resolve",
+  {
+    description:
+      "Resolves a comment thread (its words unmarked and its comments folded away), or opens it again (`resolved` false).",
+    closed: true,
+    input: Schema.Struct({ thread: Schema.String, resolved: Schema.optionalKey(Schema.Boolean) }),
+  },
+  (input) =>
+    Effect.gen(function* resolving() {
+      const t = yield* threadRow(input.thread)
+      if (t === null) {
+        return yield* Effect.fail(new Error(`No comment thread ${input.thread}`))
+      }
+      const resolved = input.resolved ?? true
+      if ((t.resolved === 1) !== resolved) {
+        const about = yield* aboutDoc(yield* stored(t.doc))
+        yield* happen(Resolved.make({ ...about, thread: t.id, resolved, by: yield* byCaller }))
+      }
+      return { thread: t.id, resolved }
+    }),
+)
+
 // --- The heartbeat ---
 
 export const beat = Effect.gen(function* beating() {
@@ -1064,6 +1329,10 @@ const tools = {
   unhighlight: "unhighlight",
   editNote: "edit_note",
   deleteNote: "delete_note",
+  comment: "comment",
+  editComment: "edit_comment",
+  deleteComment: "delete_comment",
+  resolve: "resolve",
 }
 
 /** What its tools run on: the kit's services, through the host. */
@@ -1075,7 +1344,7 @@ export const readerApp = defineApp<Needs>({
   // A published page by its id or title.
   reaches: { calls: ["brain_pages"] },
   instructions:
-    "A reader for documents of any common kind: open one (`open`), show it to the user (its `view`), and ask Switch about it in threads of their own, whose turns pin what they settle to the passage as notes (`annotate`).",
+    "A reader for documents of any common kind: open one (`open`), show it to the user (its `view`), and ask Switch about it in threads of their own, whose turns pin what they settle to the passage as notes (`annotate`). The user comments on passages (a page, a plan) in its margin: `reader.commented` events and `comments` show them, so you can act on them, reply and resolve; you comment there too, for open, non-urgent questions only (urgent or blocking ones are asks).",
   tools: [
     open,
     documents,
@@ -1092,6 +1361,11 @@ export const readerApp = defineApp<Needs>({
     notes,
     editNote,
     deleteNote,
+    comment,
+    comments,
+    editComment,
+    deleteComment,
+    resolve,
   ],
   events: [...logged, Heartbeat],
   widgets: [
@@ -1121,6 +1395,8 @@ export const readerApp = defineApp<Needs>({
                 threads: { "@path": "/threads" },
                 notes: { "@path": "/notes" },
                 seen: { "@path": "/seen" },
+                comments: { "@path": "/comments" },
+                space: { "@path": "/space" },
                 open: { "@path": "/open" },
                 widget: "document",
                 tools,
@@ -1136,7 +1412,7 @@ export const readerApp = defineApp<Needs>({
       surfaces: ["space"],
       resource: "ui://reader/documents",
       tool: "documents",
-      refresh: [Opened.type, Asked.type],
+      refresh: [Opened.type, Asked.type, Commented.type, Uncommented.type, Resolved.type],
       a2ui: () => [
         { version: "1.0", createSurface: { surfaceId: "documents", catalogId: SWITCH_CATALOG } },
         {
@@ -1152,6 +1428,7 @@ export const readerApp = defineApp<Needs>({
                 title: { "@path": "title" },
                 detail: { "@path": "detail" },
                 threadCount: { "@path": "threads" },
+                commentCount: { "@path": "comments" },
                 widget: "document",
                 tools,
               },

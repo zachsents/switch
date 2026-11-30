@@ -1,6 +1,6 @@
 //! The house's Document: a document an extension reads (`doc`), its words, threads and notes from
 //! its tools (`tools`: `content`, `define`, `ask`, `highlight`, `unhighlight`, `editNote`,
-//! `deleteNote`). In its own window, the
+//! `deleteNote`, `comment`, `editComment`, `deleteComment`, `resolve`). In its own window, the
 //! reader (`reader.rs`); in a chat or a space's column, one line, its title and size, that opens
 //! that window (the extension's `widget` with `{ doc }`).
 
@@ -14,7 +14,7 @@ use crate::widgets::window::{self, View};
 
 fn tools_of(c: &Value) -> Tools {
     let t = |k: &str| c.pointer(&format!("/tools/{k}")).and_then(Value::as_str).unwrap_or_default().to_string();
-    Tools { content: t("content"), define: t("define"), ask: t("ask"), highlight: t("highlight"), unhighlight: t("unhighlight"), edit_note: t("editNote"), delete_note: t("deleteNote") }
+    Tools { content: t("content"), define: t("define"), ask: t("ask"), highlight: t("highlight"), unhighlight: t("unhighlight"), edit_note: t("editNote"), delete_note: t("deleteNote"), comment: t("comment"), edit_comment: t("editComment"), delete_comment: t("deleteComment"), resolve: t("resolve") }
 }
 
 pub fn document(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -25,6 +25,7 @@ pub fn document(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyE
     if !ctx.in_window {
         let detail = s.text(c, "detail");
         let threads = s.number(c, "threadCount").unwrap_or(0.) as u64;
+        let comments = s.number(c, "commentCount").unwrap_or(0.) as u64;
         let widget = c.get("widget").and_then(Value::as_str).unwrap_or("document").to_string();
         let app = ctx.app().to_string();
         let input = json!({ "doc": doc });
@@ -44,6 +45,7 @@ pub fn document(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyE
                 window::open(View { app: app.clone(), name: widget.clone(), input: Some(input.clone()) }, cx);
             })
             .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink).child(SharedString::from(title)))
+            .when(comments > 0, |d| d.child(div().flex_none().text_size(u(12.)).text_color(l.ink3).child(SharedString::from(format!("{comments} {}", if comments == 1 { "comment" } else { "comments" })))))
             .when(threads > 0, |d| d.child(div().flex_none().text_size(u(12.)).text_color(l.ink3).child(SharedString::from(format!("{threads} {}", if threads == 1 { "thread" } else { "threads" })))))
             .when(!detail.is_empty(), |d| d.child(div().flex_none().text_size(u(12.)).text_color(l.ink3).child(SharedString::from(detail))))
             .into_any_element();
@@ -59,6 +61,8 @@ pub fn document(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyE
         threads: s.prop(c, "threads"),
         notes: s.prop(c, "notes"),
         seen: s.prop(c, "seen"),
+        comments: s.prop(c, "comments"),
+        space: s.text(c, "space"),
         open: s.text(c, "open"),
         widget: c.get("widget").and_then(Value::as_str).unwrap_or("document").to_string(),
     };

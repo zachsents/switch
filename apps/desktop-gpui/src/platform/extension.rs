@@ -40,8 +40,10 @@ const EVENTS: &str = "io.modelcontextprotocol/events";
 
 /// What a tool asks of the window, on the main thread.
 enum Ask {
-    /// The main window's, or an ask's window's.
-    Screenshot(Option<String>, oneshot::Sender<Result<String, String>>),
+    /// The main window's, an ask's window's, or a view's window's.
+    Screenshot(Option<String>, Option<crate::widgets::window::View>, oneshot::Sender<Result<String, String>>),
+    /// A quiet copy's input into its window, or a view's, step by step.
+    Drive(Option<crate::widgets::window::View>, Vec<Value>, oneshot::Sender<Result<(), String>>),
     Notify(Notice, oneshot::Sender<bool>),
     /// An extension's widget, in a window of its own.
     OpenView(crate::widgets::window::View, oneshot::Sender<bool>),
@@ -101,12 +103,22 @@ fn object(v: Value) -> Arc<Map<String, Value>> {
     Arc::new(v.as_object().cloned().unwrap_or_default())
 }
 
+/// A view, as open_view takes one.
+fn view_schema() -> Value {
+    json!({ "type": "object", "properties": { "app": { "type": "string" }, "name": { "type": "string" }, "input": { "type": "object" } }, "required": ["app", "name"] })
+}
+
+fn view_of(v: Option<&Value>) -> Option<crate::widgets::window::View> {
+    let v = v?;
+    Some(crate::widgets::window::View { app: v.get("app")?.as_str()?.to_string(), name: v.get("name")?.as_str()?.to_string(), input: v.get("input").filter(|i| i.is_object()).cloned() })
+}
+
 fn tools() -> Vec<Tool> {
-    vec![
+    let mut tools = vec![
         Tool::new(
             "screenshot",
-            "A picture of Switch's window as it is now, even behind other windows; with `item`, that ask's own window, while it's open.",
-            object(json!({ "type": "object", "properties": { "item": { "type": "string" } }, "additionalProperties": false })),
+            "A picture of Switch's window as it is now, even behind other windows; with `item`, that ask's own window, while it's open; with `view` (as open_view takes it), the window showing that widget.",
+            object(json!({ "type": "object", "properties": { "item": { "type": "string" }, "view": view_schema() }, "additionalProperties": false })),
         )
         .with_annotations(ToolAnnotations::new().read_only(true)),
         Tool::new(
@@ -196,7 +208,24 @@ fn tools() -> Vec<Tool> {
             })),
         )
         .with_annotations(ToolAnnotations::new().read_only(false)),
-    ]
+    ];
+    // A quiet copy is driven by its tester, its screen perhaps locked: input of its own.
+    if super::helpers::quiet() {
+        tools.push(
+            Tool::new(
+                "drive",
+                "Input into this quiet copy's window (or `view`'s), in order: `move`, `down`, `up`, `click` (`count` 2 for a double) at `x`,`y` (points from the window's top left); `drag` from `x`,`y` to `to_x`,`to_y`; `keys` (`cmd-alt-m`, `escape`, `enter`); `type` (`text`); `wait` (`ms`).",
+                object(json!({
+                    "type": "object",
+                    "properties": { "view": view_schema(), "steps": { "type": "array", "items": { "type": "object" } } },
+                    "required": ["steps"],
+                    "additionalProperties": false
+                })),
+            )
+            .with_annotations(ToolAnnotations::new().read_only(false)),
+        );
+    }
+    tools
 }
 
 fn failed(text: &str) -> CallToolResult {
@@ -228,8 +257,9 @@ impl ServerHandler for Desktop {
             "screenshot" => {
                 let (tx, rx) = oneshot::channel();
                 let item = s("item");
-                let window = if item.is_some() { "Ask" } else { "Switch" };
-                let _ = self.ui.unbounded_send(Ask::Screenshot(item, tx));
+                let view = view_of(input.get("view"));
+                let window = if item.is_some() { "Ask" } else if view.is_some() { "View" } else { "Switch" };
+                let _ = self.ui.unbounded_send(Ask::Screenshot(item, view, tx));
                 match rx.await {
                     Ok(Ok(data)) => answer(json!({ "window": window }), vec![ContentBlock::image(data, "image/jpeg")]),
                     Ok(Err(e)) => failed(&e),
@@ -251,6 +281,16 @@ impl ServerHandler for Desktop {
                 let _ = self.ui.unbounded_send(Ask::OpenView(view, tx));
                 let v = json!({ "opened": rx.await.unwrap_or(false) });
                 answer(v.clone(), vec![ContentBlock::text(v.to_string())])
+            }
+            "drive" if super::helpers::quiet() => {
+                let steps = input.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
+                let (tx, rx) = oneshot::channel();
+                let _ = self.ui.unbounded_send(Ask::Drive(view_of(input.get("view")), steps, tx));
+                match rx.await {
+                    Ok(Ok(())) => answer(json!({ "done": true }), vec![ContentBlock::text("done")]),
+                    Ok(Err(e)) => failed(&e),
+                    Err(_) => failed("No Switch window"),
+                }
             }
             name if name.starts_with("terminal_") => {
                 let (tx, rx) = oneshot::channel();
@@ -315,11 +355,30 @@ fn wanted(cx: &App) -> bool {
 
 fn heard(ask: Ask, cx: &mut App) {
     match ask {
-        Ask::Screenshot(item, tx) => {
+        Ask::Screenshot(item, view, tx) => {
             // A quiet copy opens the ask's window for it: a test run has no one to open it.
             let opened = item.as_deref().is_some_and(|id| crate::asks::window::handle(id, cx).is_none() && crate::outbox::quiet());
             if let Some(id) = item.as_deref().filter(|_| opened) {
                 crate::asks::window::open(id, cx);
+            }
+            if let Some(view) = view {
+                let had = crate::widgets::window::find(&view, cx);
+                let fresh = had.is_none();
+                let shown = had.or_else(|| crate::outbox::quiet().then(|| crate::widgets::window::open(view.clone(), cx)).flatten());
+                cx.spawn(async move |cx| {
+                    let Some(w) = shown else {
+                        let _ = tx.send(Err("That view's window isn't open".into()));
+                        return;
+                    };
+                    if fresh {
+                        // Its widget in and drawn.
+                        cx.background_executor().timer(Duration::from_millis(2500)).await;
+                    }
+                    let shot = cx.update(|cx| super::snapshot::window_shot(Some(w), cx));
+                    let _ = tx.send(shot.await);
+                })
+                .detach();
+                return;
             }
             cx.spawn(async move |cx| {
                 if opened {
@@ -351,7 +410,101 @@ fn heard(ask: Ask, cx: &mut App) {
             let _ = tx.send(true);
         }
         Ask::Terminal(name, input, tx) => terminal_tool(&name, &input, tx, cx),
+        Ask::Drive(view, steps, tx) => drive(view, steps, tx, cx),
     }
+}
+
+/// A keystroke from words like `cmd-alt-m`: its modifiers, then its key.
+fn keystroke(words: &str) -> gpui::Keystroke {
+    let mut k = gpui::Keystroke::default();
+    let mut parts: Vec<&str> = words.split('-').collect();
+    let key = parts.pop().unwrap_or_default();
+    for m in parts {
+        match m {
+            "cmd" => k.modifiers.platform = true,
+            "alt" => k.modifiers.alt = true,
+            "ctrl" => k.modifiers.control = true,
+            "shift" => k.modifiers.shift = true,
+            _ => {}
+        }
+    }
+    k.key = key.to_string();
+    if key.chars().count() == 1 && !k.modifiers.platform && !k.modifiers.control {
+        k.key_char = Some(key.to_string());
+    }
+    k
+}
+
+/// A quiet copy's input, step by step, into its main window or a view's.
+fn drive(view: Option<crate::widgets::window::View>, steps: Vec<Value>, tx: oneshot::Sender<Result<(), String>>, cx: &mut App) {
+    use gpui::{AppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
+    let target = match &view {
+        Some(v) => crate::widgets::window::find(v, cx),
+        None => super::lifecycle::main_window(cx),
+    };
+    let Some(w) = target else {
+        let _ = tx.send(Err("No such window".into()));
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let num = |s: &Value, k: &str| s.get(k).and_then(Value::as_f64).unwrap_or(0.) as f32;
+        for s in &steps {
+            let op = s.get("op").and_then(Value::as_str).unwrap_or_default().to_string();
+            let at = point(px(num(s, "x")), px(num(s, "y")));
+            let count = s.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let mut events: Vec<PlatformInput> = vec![];
+            let down = |at| PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Default::default(), click_count: count, first_mouse: false });
+            let up = |at| PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Default::default(), click_count: count });
+            let moved = |at, held: bool| PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: held.then_some(MouseButton::Left), modifiers: Default::default() });
+            match op.as_str() {
+                "move" => events.push(moved(at, false)),
+                "down" => events.push(down(at)),
+                "up" => events.push(up(at)),
+                "click" => events.extend([moved(at, false), down(at), up(at)]),
+                "drag" => {
+                    let to = point(px(num(s, "to_x")), px(num(s, "to_y")));
+                    events.extend([moved(at, false), down(at)]);
+                    for i in 1..=8 {
+                        let t = i as f32 / 8.;
+                        events.push(moved(point(at.x + (to.x - at.x) * t, at.y + (to.y - at.y) * t), true));
+                    }
+                    events.push(up(to));
+                }
+                "wait" => {
+                    cx.background_executor().timer(Duration::from_millis(s.get("ms").and_then(Value::as_u64).unwrap_or(300))).await;
+                    continue;
+                }
+                "keys" | "type" => {
+                    let strokes: Vec<gpui::Keystroke> = if op == "keys" {
+                        s.get("keys").and_then(Value::as_str).unwrap_or_default().split_whitespace().map(keystroke).collect()
+                    } else {
+                        s.get("text").and_then(Value::as_str).unwrap_or_default().chars().map(|c| gpui::Keystroke { key: c.to_string(), key_char: Some(c.to_string()), ..Default::default() }).collect()
+                    };
+                    for k in strokes {
+                        let _ = cx.update_window(w, |_, window, cx| {
+                            window.dispatch_keystroke(k, cx);
+                            window.refresh();
+                        });
+                        cx.background_executor().timer(Duration::from_millis(20)).await;
+                    }
+                }
+                _ => {
+                    let _ = tx.send(Err(format!("No step {op}")));
+                    return;
+                }
+            }
+            for e in events {
+                let _ = cx.update_window(w, |_, window, cx| {
+                    window.dispatch_event(e, cx);
+                    window.refresh();
+                });
+                cx.background_executor().timer(Duration::from_millis(30)).await;
+            }
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+        }
+        let _ = tx.send(Ok(()));
+    })
+    .detach();
 }
 
 /// A terminal tool's call, on the main thread.

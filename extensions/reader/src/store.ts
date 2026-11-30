@@ -1,7 +1,8 @@
 // What the reader keeps: each document's words in a file of its own (`docs/<id>.json`, written
 // whole), and in its log the documents opened, their highlights, their threads (each a passage with
 // the questions asked about it and Switch's answers), the notes those threads pinned to passages,
-// and every lookup's answer, so none is fetched twice. The same events go to the brain.
+// the comments on passages (the user's and Switch's, each thread resolved or open), and every
+// lookup's answer, so none is fetched twice. The same events go to the brain.
 import type { Database } from "bun:sqlite"
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
@@ -112,6 +113,58 @@ export const Unnoted = defineEvent(
   Schema.Struct({ doc: Schema.String, note: Schema.String }),
 )
 
+/** Who wrote a comment: the user (in the reader) or Switch (an agent's call). */
+export const CommentBy = Schema.Literals(["user", "agent"])
+export type By = typeof CommentBy.Type
+
+/**
+ * A comment made or changed, whole: the first of its thread (`comment` is `thread`) pinned to a
+ * passage, or a reply in it.
+ */
+export const Commented = defineEvent(
+  "reader.commented",
+  1,
+  Schema.Struct({
+    doc: Schema.String,
+    title: Schema.String,
+    thread: Schema.String,
+    comment: Schema.String,
+    by: CommentBy,
+    text: Schema.String,
+    /** A thread's passage, on its first comment. */
+    quote: Schema.optionalKey(Quote),
+    /** The space the document was opened from: whose turns it's for. */
+    space: Schema.optionalKey(Schema.String),
+  }),
+)
+
+/** A comment deleted; the first of a thread takes its thread with it. */
+export const Uncommented = defineEvent(
+  "reader.uncommented",
+  1,
+  Schema.Struct({
+    doc: Schema.String,
+    thread: Schema.String,
+    comment: Schema.String,
+    by: CommentBy,
+    space: Schema.optionalKey(Schema.String),
+  }),
+)
+
+/** A comment thread resolved, or opened again. */
+export const Resolved = defineEvent(
+  "reader.resolved",
+  1,
+  Schema.Struct({
+    doc: Schema.String,
+    title: Schema.String,
+    thread: Schema.String,
+    resolved: Schema.Boolean,
+    by: CommentBy,
+    space: Schema.optionalKey(Schema.String),
+  }),
+)
+
 export const Sense = Schema.Struct({
   pos: Schema.String,
   text: Schema.String,
@@ -157,6 +210,9 @@ export const logged = [
   Answered,
   Noted,
   Unnoted,
+  Commented,
+  Uncommented,
+  Resolved,
   LookedUp,
 ] as const
 
@@ -207,6 +263,26 @@ export interface NoteRow {
   readonly edited: number
 }
 
+export interface CommentThreadRow {
+  readonly id: string
+  readonly doc: string
+  readonly quote: string
+  readonly by: By
+  readonly resolved: number
+  readonly resolved_by: By | null
+  readonly made: number
+  readonly updated: number
+}
+
+export interface CommentRow {
+  readonly id: string
+  readonly thread: string
+  readonly by: By
+  readonly text: string
+  readonly made: number
+  readonly edited: number
+}
+
 export interface LookupRow {
   readonly key: string
   readonly doc: string
@@ -227,8 +303,17 @@ export interface MessageRow {
 
 const projection: Projection = {
   name: "reader",
-  version: 3,
-  tables: ["docs", "highlights", "threads", "messages", "notes", "lookups"],
+  version: 4,
+  tables: [
+    "docs",
+    "highlights",
+    "threads",
+    "messages",
+    "notes",
+    "comment_threads",
+    "comments",
+    "lookups",
+  ],
   create: `
     CREATE TABLE docs (doc TEXT PRIMARY KEY, title TEXT NOT NULL, format TEXT NOT NULL,
       source TEXT NOT NULL, words INTEGER NOT NULL, sections INTEGER NOT NULL, opened INTEGER NOT NULL,
@@ -243,6 +328,13 @@ const projection: Projection = {
       text TEXT NOT NULL, url TEXT, quote TEXT NOT NULL, thread TEXT, made INTEGER NOT NULL,
       edited INTEGER NOT NULL);
     CREATE INDEX notes_doc ON notes (doc, made);
+    CREATE TABLE comment_threads (id TEXT PRIMARY KEY, doc TEXT NOT NULL, quote TEXT NOT NULL,
+      by TEXT NOT NULL, resolved INTEGER NOT NULL, resolved_by TEXT, made INTEGER NOT NULL,
+      updated INTEGER NOT NULL);
+    CREATE INDEX comment_threads_doc ON comment_threads (doc, made);
+    CREATE TABLE comments (id TEXT PRIMARY KEY, thread TEXT NOT NULL, by TEXT NOT NULL,
+      text TEXT NOT NULL, made INTEGER NOT NULL, edited INTEGER NOT NULL);
+    CREATE INDEX comments_thread ON comments (thread, made);
     CREATE TABLE lookups (key TEXT NOT NULL, doc TEXT NOT NULL, term TEXT NOT NULL, dictionary TEXT,
       wikipedia TEXT, time INTEGER NOT NULL, PRIMARY KEY (key, doc));
   `,
@@ -314,6 +406,38 @@ const projection: Projection = {
     }),
     on(Unnoted, (db, p) => {
       db.run("DELETE FROM notes WHERE id = ?", [p.note])
+    }),
+    on(Commented, (db, p, e) => {
+      if (p.quote === undefined) {
+        db.run("UPDATE comment_threads SET updated = ? WHERE id = ?", [e.time, p.thread])
+      } else {
+        db.run(
+          `INSERT INTO comment_threads (id, doc, quote, by, resolved, resolved_by, made, updated)
+           VALUES (?, ?, ?, ?, 0, NULL, ?, ?) ON CONFLICT (id) DO UPDATE SET updated = excluded.updated`,
+          [p.thread, p.doc, JSON.stringify(p.quote), p.by, e.time, e.time],
+        )
+      }
+      db.run(
+        `INSERT INTO comments (id, thread, by, text, made, edited) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET text = excluded.text, edited = excluded.edited`,
+        [p.comment, p.thread, p.by, p.text, e.time, e.time],
+      )
+    }),
+    on(Uncommented, (db, p) => {
+      if (p.comment === p.thread) {
+        db.run("DELETE FROM comment_threads WHERE id = ?", [p.thread])
+        db.run("DELETE FROM comments WHERE thread = ?", [p.thread])
+      } else {
+        db.run("DELETE FROM comments WHERE id = ?", [p.comment])
+      }
+    }),
+    on(Resolved, (db, p, e) => {
+      db.run("UPDATE comment_threads SET resolved = ?, resolved_by = ?, updated = ? WHERE id = ?", [
+        p.resolved ? 1 : 0,
+        p.resolved ? p.by : null,
+        e.time,
+        p.thread,
+      ])
     }),
     on(LookedUp, (db, p, e) => {
       db.run(

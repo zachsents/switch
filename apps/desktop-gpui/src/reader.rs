@@ -11,7 +11,9 @@
 //! mentions: a click opens the thread behind one, and each can be edited or deleted. Its contents
 //! down the left, as a published page's outline: its own (a PDF's bookmarks, an EPUB's) or its
 //! headings', the section being read marked; a click goes to one. Shown where there's room, ⌃⌘S
-//! shows or hides it.
+//! shows or hides it. Comments in the margin too, the user's in their space's ink and Switch's in
+//! grey, each a thread: a selection's Comment (⌥⌘M) starts one, a click opens one to reply in,
+//! resolve, or edit and delete one's own; resolved ones are folded away, shown again on demand.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -98,6 +100,10 @@ pub struct Tools {
     pub unhighlight: String,
     pub edit_note: String,
     pub delete_note: String,
+    pub comment: String,
+    pub edit_comment: String,
+    pub delete_comment: String,
+    pub resolve: String,
 }
 
 /// A passage, as its extension keeps it (W3C's text quote): its section, its words, and a little
@@ -169,6 +175,52 @@ impl Note {
     }
 }
 
+/// A comment: the user's own (`mine`) or Switch's.
+#[derive(Clone, Debug, PartialEq)]
+struct Comment {
+    id: String,
+    mine: bool,
+    text: String,
+}
+
+/// A comment thread on a passage: its comments, the first its start; `lost` when its words are
+/// gone from the document.
+#[derive(Clone, Debug, PartialEq)]
+struct Remark {
+    id: String,
+    quote: Quote,
+    lost: bool,
+    resolved: bool,
+    comments: Vec<Comment>,
+}
+
+impl Remark {
+    fn of(v: &Value) -> Option<Remark> {
+        Some(Remark {
+            id: str_of(v, "id").to_string(),
+            quote: Quote::of(v.get("quote")?)?,
+            lost: v.get("lost").and_then(Value::as_bool).unwrap_or(false),
+            resolved: v.get("resolved").and_then(Value::as_bool).unwrap_or(false),
+            comments: v
+                .get("comments")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|c| Comment { id: str_of(c, "id").to_string(), mine: str_of(c, "by") == "user", text: str_of(c, "text").to_string() })
+                .collect(),
+        })
+    }
+
+    /// Whether the user started it.
+    fn mine(&self) -> bool {
+        self.comments.first().is_some_and(|c| c.mine)
+    }
+
+    fn anchor(&self) -> String {
+        format!("cm:{}", self.id)
+    }
+}
+
 /// What the document's widget data says: its title, size, highlights, threads and notes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Data {
@@ -180,6 +232,9 @@ pub struct Data {
     pub notes: Value,
     /// Notes from other documents on the terms this one mentions.
     pub seen: Value,
+    /// Its comment threads, and the space it was opened from (whose ink the user's are in).
+    pub comments: Value,
+    pub space: String,
     pub open: String,
     /// The widget that shows a document, for opening another's.
     pub widget: String,
@@ -191,6 +246,7 @@ enum Anchor {
     Highlight,
     Thread,
     Note,
+    Comment,
 }
 
 /// A section's words, read once.
@@ -233,6 +289,8 @@ struct Pop {
     quote: Option<Quote>,
     looked: Looked,
     ask: Entity<Textarea>,
+    /// The box a comment on its passage is written in, once Comment is pressed.
+    commenting: Option<Entity<Textarea>>,
     _task: Option<Task<()>>,
 }
 
@@ -302,6 +360,16 @@ pub struct Reader {
     pinned: Option<usize>,
     /// The words' scroll last frame.
     last_top: Pixels,
+    remarks: Vec<Remark>,
+    /// The comment thread open in the margin, and the box to reply in it.
+    open_remark: Option<String>,
+    reply: Option<(String, Entity<Textarea>)>,
+    /// The comment under the pointer, which offers Edit and Delete when it's the user's.
+    over_comment: Option<String>,
+    /// The comment being edited, and its box.
+    editing_comment: Option<(String, Entity<Textarea>)>,
+    /// Resolved threads shown in the margin.
+    show_resolved: bool,
 }
 
 const MEASURE: f32 = 680.;
@@ -449,6 +517,12 @@ impl Reader {
             jump: None,
             pinned: None,
             last_top: px(0.),
+            remarks: vec![],
+            open_remark: None,
+            reply: None,
+            over_comment: None,
+            editing_comment: None,
+            show_resolved: false,
         }
     }
 
@@ -515,6 +589,10 @@ impl Reader {
             .filter_map(|n| Note::of(n, false))
             .chain(data.seen.as_array().into_iter().flatten().filter_map(|n| Note::of(n, true)))
             .collect();
+        self.remarks = data.comments.as_array().into_iter().flatten().filter_map(Remark::of).collect();
+        if self.open_remark.as_ref().is_some_and(|o| !self.remarks.iter().any(|r| r.id == *o)) {
+            self.open_remark = None;
+        }
         self.placed.borrow_mut().clear();
         // What the data now holds is no longer only ours.
         let held: Vec<String> = self.threads.iter().map(|t| t.id.clone()).collect();
@@ -650,7 +728,7 @@ impl Reader {
             }
             None => (Looked::No, None),
         };
-        self.pop = Some(Pop { at, top, quote, looked, ask, _task: task });
+        self.pop = Some(Pop { at, top, quote, looked, ask, commenting: None, _task: task });
         self.held = None;
         cx.notify();
     }
@@ -777,7 +855,7 @@ impl Reader {
 
     /// What's marked in a run of words: highlights in yellow, threads' passages in ink, the open
     /// one darker.
-    fn marks(&self, l: &Look) -> markdown::Reading {
+    fn marks(&self, l: &Look, mine: gpui::Hsla) -> markdown::Reading {
         let mut anchors: Vec<(String, Quote, gpui::Hsla, Anchor)> = vec![];
         // The passage of the note under the pointer, darker, as an open thread's is.
         let over = self.over_note.as_ref().and_then(|o| self.notes.iter().find(|n| n.id == *o)).map(|n| self.anchor_of(n));
@@ -793,6 +871,15 @@ impl Reader {
         let wash = if l.dark { l.yellow.opacity(0.28) } else { l.yellow.opacity(0.38) };
         for (id, q) in &self.highlights {
             anchors.push((id.clone(), q.clone(), wash, Anchor::Highlight));
+        }
+        // Comments in their writer's ink, the open one or the one under the pointer darker; a
+        // resolved one shown again unwashed, only placed.
+        let over_remark = self.over_comment.as_ref().and_then(|c| self.remarks.iter().find(|r| r.comments.iter().any(|x| x.id == *c))).map(|r| r.id.clone());
+        for r in self.shown_remarks().filter(|r| !r.lost) {
+            let strong = self.open_remark.as_deref() == Some(r.id.as_str()) || over_remark.as_deref() == Some(r.id.as_str());
+            let base = if r.mine() { mine } else { l.ink3 };
+            let wash = if r.resolved { gpui::transparent_black() } else { base.opacity(if strong { 0.4 } else if l.dark { 0.28 } else { 0.2 }) };
+            anchors.push((r.anchor(), r.quote.clone(), wash, Anchor::Comment));
         }
         let threads = self.threads.iter().filter_map(|t| Some((t.id.clone(), t.quote.clone()?))).chain(self.asking.iter().filter_map(|(id, a)| Some((id.clone(), a.quote.clone()?))));
         for (id, q) in threads {
@@ -823,7 +910,7 @@ impl Reader {
                         placed.borrow_mut().entry(id.clone()).or_insert(key);
                         let named = match anchor {
                             Anchor::Highlight => (!id.is_empty()).then(|| format!("hl:{id}")),
-                            Anchor::Thread | Anchor::Note => Some(id.clone()),
+                            Anchor::Thread | Anchor::Note | Anchor::Comment => Some(id.clone()),
                         };
                         out.push(Mark { range, wash: *wash, id: named });
                     }
@@ -863,7 +950,7 @@ impl Reader {
             return false;
         }
         self.toc_open.unwrap_or_else(|| {
-            let words = if self.notes.is_empty() { BESIDE + 64. } else { BESIDE * 0.9 + 64. + MARGIN + GUTTER };
+            let words = if !self.has_margin() { BESIDE + 64. } else { BESIDE * 0.9 + 64. + MARGIN + GUTTER };
             window.viewport_size().width - self.beside(window) >= u(TOC + words).to_pixels(window.rem_size())
         })
     }
@@ -1036,10 +1123,30 @@ impl Reader {
             .into_any_element()
     }
 
-    /// What goes beside each of a section's blocks: the notes whose words are in it.
+    /// Whether anything goes in the margin: notes, or comment threads shown.
+    fn has_margin(&self) -> bool {
+        !self.notes.is_empty() || self.shown_remarks().next().is_some()
+    }
+
+    /// The comment threads shown: the open ones, and the resolved ones when they're asked for.
+    fn shown_remarks(&self) -> impl Iterator<Item = &Remark> {
+        self.remarks.iter().filter(|r| !r.resolved || self.show_resolved)
+    }
+
+    /// The user's ink: their space's, the document's.
+    fn mine_ink(&self, cx: &App) -> gpui::Hsla {
+        let l = Look::get(cx);
+        let space = if self.data.space.is_empty() { crate::brain::HOME } else { self.data.space.as_str() };
+        if space == crate::brain::HOME { l.home } else { l.ink_of(&crate::model::model(cx).read(cx).derived.station(space)) }
+    }
+
+    /// What goes beside each of a section's blocks: the notes and comment threads whose words are
+    /// in it; a thread whose words are gone, beside its section's first.
     fn margin(&self, l: &Look, window: &Window, cx: &mut Context<Self>) -> markdown::Margin {
         let wide = self.margin_fits(window);
-        let notes: Rc<Vec<(String, Note)>> = Rc::new(self.notes.iter().map(|n| (self.anchor_of(n), n.clone())).collect());
+        let mut items: Vec<(String, Side)> = self.notes.iter().map(|n| (self.anchor_of(n), Side::Note(n.clone()))).collect();
+        items.extend(self.shown_remarks().map(|r| (r.anchor(), Side::Remark(r.clone()))));
+        let items = Rc::new(items);
         let placed = self.placed.clone();
         let shown = Rc::new(Shown {
             me: cx.entity().downgrade(),
@@ -1049,6 +1156,14 @@ impl Reader {
             sel: self.note_sel.clone(),
             can_edit: !self.tools.edit_note.is_empty(),
             can_delete: !self.tools.delete_note.is_empty(),
+            open_remark: self.open_remark.clone(),
+            reply: self.reply.clone(),
+            over_comment: self.over_comment.clone(),
+            editing_comment: self.editing_comment.clone(),
+            mine: self.mine_ink(cx),
+            can_edit_comment: !self.tools.edit_comment.is_empty(),
+            can_delete_comment: !self.tools.delete_comment.is_empty(),
+            can_resolve: !self.tools.resolve.is_empty(),
         });
         let l = *l;
         let spots = self.spots.clone();
@@ -1056,10 +1171,15 @@ impl Reader {
         let floor: Rc<std::cell::Cell<Option<Pixels>>> = Rc::default();
         let first = std::cell::Cell::new(true);
         Box::new(move |order, keys, above, block, window, cx| {
-            let mut here: Vec<(Key, usize)> = notes
+            let mut here: Vec<(Key, usize)> = items
                 .iter()
                 .enumerate()
-                .filter_map(|(i, (anchor, _))| {
+                .filter_map(|(i, (anchor, side))| {
+                    if let Side::Remark(r) = side
+                        && r.lost
+                    {
+                        return (r.quote.section == order && keys.start == crate::select::WORDS).then_some(((order, keys.start), i));
+                    }
                     let k = *placed.borrow().get(anchor)?;
                     (k.0 == order && keys.contains(&k.1)).then_some((k, i))
                 })
@@ -1069,7 +1189,13 @@ impl Reader {
             }
             let _ = above;
             here.sort_by_key(|(k, i)| (k.1, *i));
-            let views: Vec<AnyElement> = here.iter().map(|(_, i)| note_view(&notes[*i].1, *i as u64, &shown, &l, window, cx)).collect();
+            let views: Vec<AnyElement> = here
+                .iter()
+                .map(|(_, i)| match &items[*i].1 {
+                    Side::Note(n) => note_view(n, *i as u64, &shown, &l, window, cx),
+                    Side::Remark(r) => remark_view(r, *i as u64, &shown, &l, window, cx),
+                })
+                .collect();
             if wide {
                 // The notes stand beside the words, out of their flow: a note never moves them.
                 let row = div().relative().mr(u(MARGIN + GUTTER)).child(block);
@@ -1077,7 +1203,7 @@ impl Reader {
                     return row.into_any_element();
                 }
                 let pinned = Pinned {
-                    notes: here.iter().map(|(_, i)| notes[*i].0.clone()).zip(views).collect(),
+                    notes: here.iter().map(|(_, i)| items[*i].0.clone()).zip(views).collect(),
                     spots: spots.clone(),
                     floor: floor.clone(),
                     reset: first.replace(false),
@@ -1089,6 +1215,162 @@ impl Reader {
                 div().flex().flex_col().child(block).child(div().mt(u(10.)).flex().flex_col().gap(u(10.)).children(views)).into_any_element()
             }
         })
+    }
+
+    /// Opens a comment thread in the margin, its reply box ready; again, closes it.
+    fn toggle_remark(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_remark.as_deref() == Some(id) {
+            self.close_remark(window, cx);
+            return;
+        }
+        self.open_remark = Some(id.to_string());
+        self.editing_comment = None;
+        self.pop = None;
+        let resolved = self.remarks.iter().find(|r| r.id == id).is_some_and(|r| r.resolved);
+        self.reply = (!resolved && !self.tools.comment.is_empty()).then(|| {
+            let me = cx.entity().downgrade();
+            let thread = id.to_string();
+            let options = TextareaOptions::default().placeholder("Reply…".to_string()).rows(1).auto_resize(true).submit_shortcut(TextareaSubmitShortcut::Enter).field_style(kit::field_style()).on_submit(
+                move |value, _, window, cx| {
+                    let text = value.trim().to_string();
+                    if !text.is_empty() {
+                        me.update(cx, |r, cx| r.reply_to(&thread, text, window, cx)).ok();
+                    }
+                },
+            );
+            (id.to_string(), cx.new(|cx| Textarea::new(options, window, cx)))
+        });
+        cx.notify();
+    }
+
+    fn close_remark(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.editing_comment = None;
+        self.reply = None;
+        let had = self.open_remark.take().is_some();
+        if had {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+        had
+    }
+
+    /// A tool's call, its failure shown.
+    fn act(&mut self, tool: String, args: Value, cx: &mut Context<Self>) {
+        if tool.is_empty() {
+            return;
+        }
+        let call = self.call(&tool, args, cx);
+        cx.spawn(async move |this, cx| {
+            let got = call.await;
+            this.update(cx, |r, cx| {
+                r.note = got.err();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Starts writing a comment on the popover's passage.
+    fn start_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.comment.is_empty() {
+            return;
+        }
+        let Some(p) = self.pop.as_mut() else { return };
+        if p.quote.is_none() {
+            return;
+        }
+        let me = cx.entity().downgrade();
+        let options = TextareaOptions::default().placeholder("Comment…".to_string()).rows(1).auto_resize(true).submit_shortcut(TextareaSubmitShortcut::Enter).field_style(kit::field_style()).on_submit(
+            move |value, _, window, cx| {
+                let text = value.trim().to_string();
+                if !text.is_empty() {
+                    me.update(cx, |r, cx| r.post_comment(text, window, cx)).ok();
+                }
+            },
+        );
+        let field = cx.new(|cx| Textarea::new(options, window, cx));
+        field.update(cx, |t, cx| t.focus(window, cx));
+        p.commenting = Some(field);
+        p.looked = Looked::No;
+        cx.notify();
+    }
+
+    /// A new comment thread on the popover's passage, shown at once.
+    fn post_comment(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(quote) = self.pop.as_ref().and_then(|p| p.quote.clone()) else { return };
+        let id = format!("cm-{}", uuid::Uuid::new_v4().simple().to_string().chars().take(12).collect::<String>());
+        self.remarks.push(Remark { id: id.clone(), quote: quote.clone(), lost: false, resolved: false, comments: vec![Comment { id: id.clone(), mine: true, text: text.clone() }] });
+        self.pop = None;
+        self.held = None;
+        self.sel.clear();
+        window.focus(&self.focus, cx);
+        let args = json!({ "doc": self.doc, "text": text, "quote": quote.json(), "id": id });
+        self.act(self.tools.comment.clone(), args, cx);
+    }
+
+    fn reply_to(&mut self, thread: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let id = format!("cm-{}", uuid::Uuid::new_v4().simple().to_string().chars().take(12).collect::<String>());
+        if let Some(r) = self.remarks.iter_mut().find(|r| r.id == thread) {
+            r.comments.push(Comment { id: id.clone(), mine: true, text: text.clone() });
+        }
+        if let Some((_, field)) = &self.reply {
+            field.update(cx, |t, cx| t.clear(Default::default(), window, cx));
+        }
+        let args = json!({ "doc": self.doc, "text": text, "thread": thread, "id": id });
+        self.act(self.tools.comment.clone(), args, cx);
+    }
+
+    fn resolve(&mut self, thread: &str, resolved: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.remarks.iter_mut().find(|r| r.id == thread) {
+            r.resolved = resolved;
+        }
+        self.close_remark(window, cx);
+        let args = json!({ "thread": thread, "resolved": resolved });
+        self.act(self.tools.resolve.clone(), args, cx);
+    }
+
+    fn start_edit_comment(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.remarks.iter().flat_map(|r| &r.comments).find(|c| c.id == id) else { return };
+        let me = cx.entity().downgrade();
+        let comment = id.to_string();
+        let options = TextareaOptions::default().default_value(c.text.clone()).rows(1).auto_resize(true).submit_shortcut(TextareaSubmitShortcut::Enter).field_style(kit::field_style()).on_submit(
+            move |value, _, window, cx| {
+                let text = value.trim().to_string();
+                me.update(cx, |r, cx| r.save_comment(&comment, text, window, cx)).ok();
+            },
+        );
+        let field = cx.new(|cx| Textarea::new(options, window, cx));
+        field.update(cx, |t, cx| t.focus(window, cx));
+        self.editing_comment = Some((id.to_string(), field));
+        cx.notify();
+    }
+
+    fn save_comment(&mut self, id: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_comment = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+        let Some(c) = self.remarks.iter_mut().flat_map(|r| r.comments.iter_mut()).find(|c| c.id == id) else { return };
+        if text.is_empty() || text == c.text {
+            return;
+        }
+        c.text = text.clone();
+        self.act(self.tools.edit_comment.clone(), json!({ "comment": id, "text": text }), cx);
+    }
+
+    /// Deletes one of the user's comments; the first of a thread takes its thread.
+    fn delete_comment(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remarks.iter().any(|r| r.id == id) {
+            self.remarks.retain(|r| r.id != id);
+            self.close_remark(window, cx);
+        } else {
+            for r in &mut self.remarks {
+                r.comments.retain(|c| c.id != id);
+            }
+        }
+        self.over_comment = None;
+        self.act(self.tools.delete_comment.clone(), json!({ "comment": id }), cx);
     }
 
     /// A note's click: the thread behind it, here or in its own document; else its link.
@@ -1200,8 +1482,8 @@ impl Reader {
         let label = s.label.clone().filter(|_| self.data.paged);
         let me = cx.entity().downgrade();
         let me2 = me.clone();
-        let mut reading = self.marks(&l);
-        reading.margin = (!self.notes.is_empty()).then(|| self.margin(&l, window, cx));
+        let mut reading = self.marks(&l, self.mine_ink(cx));
+        reading.margin = self.has_margin().then(|| self.margin(&l, window, cx));
         reading.on_mark = Rc::new(move |id: &str, window: &mut Window, cx: &mut App| {
             let id = id.to_string();
             me2.update(cx, |r, cx| {
@@ -1211,6 +1493,8 @@ impl Reader {
                     r.pop_highlight(h.to_string(), at, r.last_mouse.y - px(14.), window, cx);
                 } else if let Some(n) = id.strip_prefix("note:") {
                     r.click_note(n, window, cx);
+                } else if let Some(c) = id.strip_prefix("cm:") {
+                    r.toggle_remark(c, window, cx);
                 } else {
                     r.open_thread(&id, cx);
                 }
@@ -1234,7 +1518,25 @@ impl Reader {
             reading: Some(Rc::new(reading)),
         };
         let words = markdown::render(&doc, &ctx, &l, window, cx);
-        let wide = self.notes.is_empty() || self.margin_fits(window);
+        let resolved = self.remarks.iter().filter(|r| r.resolved).count();
+        let resolved_key = (ix == 0 && resolved > 0).then(|| {
+            let me = cx.entity().downgrade();
+            let label = if self.show_resolved { "Hide resolved".to_string() } else { format!("{resolved} resolved") };
+            kit::press(kit::button("reader-resolved", Btn::Flat, true, &l), true, move |_, _, cx| {
+                me.update(cx, |r, cx| {
+                    r.show_resolved = !r.show_resolved;
+                    r.placed.borrow_mut().clear();
+                    cx.notify();
+                })
+                .ok();
+            })
+            .h(u(20.))
+            .px(u(4.))
+            .text_size(u(12.))
+            .text_color(l.ink3)
+            .child(SharedString::from(label))
+        });
+        let wide = !self.has_margin() || self.margin_fits(window);
         // Beside the contents the words sit by them, the room left over to their right.
         let by_toc = self.toc_shown(window);
         div()
@@ -1246,7 +1548,10 @@ impl Reader {
                 div()
                     .w_full()
                     // Beside notes the words keep one measure, the panel open or not.
-                    .max_w(u(if self.notes.is_empty() || !wide { MEASURE + 64. } else { BESIDE + 64. + MARGIN + GUTTER }))
+                    .max_w(u(if !self.has_margin() || !wide { MEASURE + 64. } else { BESIDE + 64. + MARGIN + GUTTER }))
+                    .relative()
+                    // Resolved comment threads, folded away: how many, a click shows them.
+                    .when_some(resolved_key, |d, k| d.child(div().absolute().top(u(10.)).right(u(28.)).child(k)))
                     .px(u(32.))
                     .pt(if ix == 0 { u(40.) } else if label.is_some() { u(24.) } else { u(36.) })
                     .when(ix + 1 == self.sections.len(), |d| d.pb(u(96.)))
@@ -1335,6 +1640,12 @@ impl gpui::Element for Pinned {
     }
 }
 
+/// What stands in the margin: a note, or a comment thread.
+enum Side {
+    Note(Note),
+    Remark(Remark),
+}
+
 /// What a margin's notes are drawn with.
 struct Shown {
     me: WeakEntity<Reader>,
@@ -1344,6 +1655,15 @@ struct Shown {
     sel: Sel,
     can_edit: bool,
     can_delete: bool,
+    open_remark: Option<String>,
+    reply: Option<(String, Entity<Textarea>)>,
+    over_comment: Option<String>,
+    editing_comment: Option<(String, Entity<Textarea>)>,
+    /// The user's ink.
+    mine: gpui::Hsla,
+    can_edit_comment: bool,
+    can_delete_comment: bool,
+    can_resolve: bool,
 }
 
 /// A note in the margin: its term, its words (or the box editing them), and the title of the
@@ -1442,6 +1762,157 @@ fn note_view(n: &Note, order: u64, shown: &Shown, l: &Look, window: &mut Window,
             )
         })
         .into_any_element()
+}
+
+/// A small flat key in the margin: Edit, Delete, Resolve.
+fn margin_key(id: String, label: &'static str, l: &Look, f: impl Fn(&mut Reader, &mut Window, &mut Context<Reader>) + 'static, me: WeakEntity<Reader>) -> AnyElement {
+    kit::press(kit::button(SharedString::from(id), Btn::Flat, true, l), true, move |_, window, cx| {
+        cx.stop_propagation();
+        me.update(cx, |r, cx| f(r, window, cx)).ok();
+    })
+    .h(u(18.))
+    .px(u(4.))
+    .text_size(u(11.))
+    .line_height(u(14.))
+    .text_color(l.ink3)
+    .child(label)
+    .into_any_element()
+}
+
+/// A comment thread in the margin, on a bar in its writer's ink (the user's space's; Switch's
+/// grey): who wrote it, its words, and how many replies. Open, every comment, the box to reply
+/// and Resolve (Reopen once resolved); the user's own comments offer Edit and Delete under the
+/// pointer. A thread whose words are gone shows them.
+fn remark_view(r: &Remark, order: u64, shown: &Shown, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+    let open = shown.open_remark.as_deref() == Some(r.id.as_str());
+    let ink = if r.mine() { shown.mine } else { l.ink3 };
+    let who = |mine: bool| {
+        div()
+            .flex_none()
+            .text_size(u(11.))
+            .line_height(u(16.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(if r.resolved { l.ink3 } else if mine { shown.mine } else { l.ink2 })
+            .child(if mine { "YOU" } else { "SWITCH" })
+    };
+    let words = |c: &Comment, i: usize, clamp: bool, window: &mut Window, cx: &mut App| {
+        let ctx = markdown::Ctx {
+            id: format!("reader-comment-{}", c.id),
+            // Apart from the notes' keys (their order in the margin).
+            order: 1 << 20 | order << 6 | i as u64,
+            sel: shown.sel.clone(),
+            on_link: crate::chat::reading_on_link(),
+            on_picture: crate::chat::on_picture(),
+            ink: Some(if r.resolved { l.ink3 } else { l.ink }),
+            cell: false,
+            pictures: Default::default(),
+            formulas: Default::default(),
+            reading: None,
+        };
+        div().text_size(u(13.)).line_height(u(19.)).when(clamp, |d| d.max_h(u(19. * 4.)).overflow_hidden()).child(markdown::render(&Doc::of(&c.text), &ctx, l, window, cx)).into_any_element()
+    };
+    let lost = r.lost.then(|| div().text_size(u(12.)).line_height(u(16.)).text_color(l.ink3).line_through().line_clamp(2).child(SharedString::from(r.quote.exact.replace(['\n', '\t'], " "))));
+    let me = shown.me.clone();
+    let id = r.id.clone();
+    let card = div()
+        .id(SharedString::from(format!("reader-remark-{}", r.id)))
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .pl(u(10.))
+        .border_l_2()
+        .border_color(if r.resolved { l.line1 } else { ink })
+        .children(lost);
+    if !open {
+        let replies = r.comments.len().saturating_sub(1);
+        let Some(first) = r.comments.first() else { return div().into_any_element() };
+        let me2 = me.clone();
+        let over = first.id.clone();
+        return card
+            .gap(u(2.))
+            .cursor_pointer()
+            .on_hover(move |h: &bool, _, cx| {
+                let h = *h;
+                me2.update(cx, |r, cx| {
+                    if h {
+                        r.over_comment = Some(over.clone());
+                    } else if r.over_comment.as_deref() == Some(over.as_str()) {
+                        r.over_comment = None;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .on_click(move |_, window, cx| {
+                me.update(cx, |r, cx| r.toggle_remark(&id, window, cx)).ok();
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(6.))
+                    .child(who(first.mine))
+                    .when(replies > 0, |d| d.child(div().text_size(u(11.)).line_height(u(16.)).text_color(l.ink3).child(SharedString::from(if replies == 1 { "1 reply".to_string() } else { format!("{replies} replies") }))))
+                    .when(r.resolved, |d| d.child(div().text_size(u(11.)).line_height(u(16.)).text_color(l.ink3).child("Resolved"))),
+            )
+            .child(words(first, 0, true, window, cx))
+            .into_any_element();
+    }
+    let mut out = card.gap(u(10.));
+    for (i, c) in r.comments.iter().enumerate() {
+        let field = shown.editing_comment.as_ref().filter(|(e, _)| *e == c.id).map(|(_, t)| t.clone());
+        let hovered = shown.over_comment.as_deref() == Some(c.id.as_str());
+        let acts = c.mine && hovered && field.is_none() && !r.resolved;
+        let me2 = me.clone();
+        let over = c.id.clone();
+        let body = match field {
+            Some(t) => Textarea::root(&t, cx).text_color(l.ink).aria_label("Comment").w_full().min_w_0().text_size(u(13.)).line_height(u(19.)).into_any_element(),
+            None => words(c, i, false, window, cx),
+        };
+        let (edit, delete) = (c.id.clone(), c.id.clone());
+        out = out.child(
+            div()
+                .id(SharedString::from(format!("reader-comment-{}", c.id)))
+                .flex()
+                .flex_col()
+                .gap(u(2.))
+                .on_hover(move |h: &bool, _, cx| {
+                    let h = *h;
+                    me2.update(cx, |r, cx| {
+                        if h {
+                            r.over_comment = Some(over.clone());
+                        } else if r.over_comment.as_deref() == Some(over.as_str()) {
+                            r.over_comment = None;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .h(u(18.))
+                        .child(who(c.mine))
+                        .when(acts, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .mr(u(-4.))
+                                    .when(shown.can_edit_comment, |d| d.child(margin_key(format!("reader-comment-edit-{edit}"), "Edit", l, move |r, window, cx| r.start_edit_comment(&edit, window, cx), me.clone())))
+                                    .when(shown.can_delete_comment, |d| d.child(margin_key(format!("reader-comment-delete-{delete}"), "Delete", l, move |r, window, cx| r.delete_comment(&delete, window, cx), me.clone()))),
+                            )
+                        }),
+                )
+                .child(body),
+        );
+    }
+    let reply = shown.reply.as_ref().filter(|(t, _)| *t == r.id).map(|(_, t)| Textarea::root(t, cx).text_color(l.ink).aria_label("Reply").flex_1().min_w_0().text_size(u(13.)).line_height(u(18.)));
+    let (thread, resolved) = (r.id.clone(), r.resolved);
+    let key = shown.can_resolve.then(|| margin_key(format!("reader-resolve-{}", r.id), if resolved { "Reopen" } else { "Resolve" }, l, move |r, window, cx| r.resolve(&thread, !resolved, window, cx), me.clone()));
+    out.child(div().flex().items_center().gap(u(4.)).when(reply.is_none(), |d| d.ml(u(-4.))).children(reply).children(key)).into_any_element()
 }
 
 /// Whole sentences of `text`, as many as fit in about `most` characters (always the first).
@@ -1588,7 +2059,17 @@ impl Reader {
             .into_any_element(),
         };
         let has_quote = p.quote.is_some();
-        let ask = Textarea::root(&p.ask, cx).text_color(l.ink).aria_label("Ask").flex_1().min_w_0().text_size(u(13.)).line_height(u(18.));
+        let ask = match &p.commenting {
+            Some(t) => Textarea::root(t, cx).text_color(l.ink).aria_label("Comment").flex_1().min_w_0().text_size(u(13.)).line_height(u(18.)),
+            None => Textarea::root(&p.ask, cx).text_color(l.ink).aria_label("Ask").flex_1().min_w_0().text_size(u(13.)).line_height(u(18.)),
+        };
+        let me3 = me.clone();
+        let comment = (has_quote && p.commenting.is_none() && !self.tools.comment.is_empty()).then(|| {
+            kit::press(kit::button("reader-comment", Btn::Flat, true, &l), true, move |_, window, cx| {
+                me3.update(cx, |r, cx| r.start_comment(window, cx)).ok();
+            })
+            .child("Comment")
+        });
         // A link's card has no passage to ask about or mark: no row for them.
         if has_quote || self.held.is_some() {
         parts.push(
@@ -1601,6 +2082,7 @@ impl Reader {
                 .pr(u(4.))
                 .when(!parts.is_empty(), |d| d.border_t(px(l.w2)).border_color(l.line2))
                 .when(has_quote, |d| d.child(ask))
+                .children(comment)
                 .child(mark)
                 .into_any_element(),
         );
@@ -1841,7 +2323,7 @@ impl Reader {
         let k = &e.keystroke;
         let m = &k.modifiers;
         if k.key == "escape" {
-            if self.editing.take().is_some() {
+            if self.editing.take().is_some() || self.editing_comment.take().is_some() {
                 window.focus(&self.focus, cx);
                 cx.stop_propagation();
                 cx.notify();
@@ -1857,6 +2339,10 @@ impl Reader {
                 cx.notify();
                 return;
             }
+            if self.close_remark(window, cx) {
+                cx.stop_propagation();
+                return;
+            }
             if self.open.take().is_some() {
                 cx.stop_propagation();
                 cx.notify();
@@ -1868,6 +2354,14 @@ impl Reader {
         }
         if m.platform && !m.shift && k.key == "d" {
             self.pop_selection(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if m.platform && m.alt && k.key == "m" {
+            if self.pop.is_none() {
+                self.pop_selection(window, cx);
+            }
+            self.start_comment(window, cx);
             cx.stop_propagation();
             return;
         }
