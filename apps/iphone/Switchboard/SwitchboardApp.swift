@@ -273,6 +273,18 @@ final class Phone {
     try await command("message.edit", ["seq": .number(Double(seq)), "text": .string(text)])
   }
 
+  /// Unsends the user's own message at once; back as it was if the brain refuses (past its ten minutes).
+  func unsend(_ seq: Int) {
+    brain.unsent(seq, true)
+    Task {
+      do {
+        try await command("message.unsend", ["seq": .number(Double(seq))])
+      } catch {
+        brain.unsent(seq, false)
+      }
+    }
+  }
+
   /// The user's tapback on a line, as iMessage's: the one they have again takes it off, another
   /// replaces it. Shows at once; put back if the brain says no.
   func react(_ seq: Int, _ reaction: Reaction, was: Reaction?) {

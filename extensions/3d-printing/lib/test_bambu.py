@@ -1,0 +1,106 @@
+"""Tests for bambu.py's print planning: python3 -m unittest discover lib (stdlib only, no printer)."""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import bambu  # noqa: E402
+
+
+def tray(slot: int, kind: str, color: str) -> dict:
+    return {"id": str(slot), "tray_type": kind, "tray_color": f"{color}FF", "tray_uuid": "0" * 32, "tag_uid": "0" * 16}
+
+
+def ams(*units: list[dict]) -> dict:
+    bits = 0
+    for a, unit in enumerate(units):
+        for t in unit:
+            bits |= 1 << (a * 4 + int(t["id"]))
+    return {"tray_now": "255", "tray_exist_bits": f"{bits:x}", "ams": [{"id": str(a), "tray": unit} for a, unit in enumerate(units)]}
+
+
+def h2(right: str = "", left: str = "") -> dict:
+    """An H2C/H2D report: two AMS units, a virtual tray per extruder."""
+    return {"gcode_state": "IDLE", "ams": ams([tray(0, "PLA", "00AE42")], [tray(1, "PLA", "000000")]),
+            "vir_slot": [{"id": "254", "tray_type": left, "tray_color": "FFFFFFFF"}, {"id": "255", "tray_type": right, "tray_color": "000000FF"}],
+            "device": {"extruder": {"info": [{"id": 0}, {"id": 1}]}}}
+
+
+P1S = {"gcode_state": "IDLE", "ams": ams([tray(0, "PLA", "00AE42")]), "vt_tray": {"id": "254", "tray_type": "TPU", "tray_color": "000000FF"}}
+PLA_TPU = [{"id": 1, "type": "PLA", "color": "00AE42", "idx": "GFL95", "extruder": 1},
+           {"id": 2, "type": "TPU", "color": "000000", "idx": "GFU99", "extruder": 2}]
+
+
+class MixedPlan(unittest.TestCase):
+    def test_h2_runs_ams_and_the_right_external_spool(self):
+        plan = bambu.plan_filaments(h2(right="TPU"), PLA_TPU, None, [0, "ext"], model="H2C")
+        self.assertTrue(plan["use_ams"])
+        self.assertEqual(plan["mapping"], [0, -1])
+        self.assertEqual(plan["mapping2"], [{"ams_id": 0, "slot_id": 0}, {"ams_id": 255, "slot_id": 0}])
+        self.assertEqual(plan["ext"], {2: 255})
+        self.assertEqual(bambu.describe_plan(plan), "filament 1 -> AMS A1, filament 2 -> external spool (right)")
+        payload = bambu.project_file_payload("x.gcode.3mf", "0", plan)["print"]
+        self.assertEqual(payload["ams_mapping"], [0, -1])
+        self.assertEqual(payload["ams_mapping2"], [{"ams_id": 0, "slot_id": 0}, {"ams_id": 255, "slot_id": 0}])
+        self.assertTrue(payload["use_ams"])
+        self.assertEqual(plan["signature"], {"ams": [[0, "PLA", "00AE42"], ["ext255", "TPU", "000000"]]})
+        self.assertFalse(bambu.spool_changed(plan["signature"], plan["signature"]))
+
+    def test_left_extruder_uses_the_deputy_tray(self):
+        fils = [{**PLA_TPU[0], "extruder": 2}, {**PLA_TPU[1], "extruder": 1}]
+        plan = bambu.plan_filaments(h2(left="TPU"), fils, None, [0, "ext"], model="H2D")
+        self.assertEqual(plan["mapping2"][1], {"ams_id": 254, "slot_id": 0})
+        self.assertIn("external spool (left)", bambu.describe_plan(plan))
+
+    def test_model_from_the_report(self):
+        plan = bambu.plan_filaments(h2(right="TPU"), PLA_TPU, None, [0, "ext"])
+        self.assertEqual(plan["mapping"], [0, -1])
+
+    def test_empty_external_spool_refuses_unless_forced(self):
+        with self.assertRaisesRegex(bambu.Unfit, "right external spool, which is empty"):
+            bambu.plan_filaments(h2(), PLA_TPU, None, [0, "ext"], model="H2C")
+        plan = bambu.plan_filaments(h2(), PLA_TPU, None, [0, "ext"], force=True, model="H2C")
+        self.assertEqual(plan["mapping2"][1], {"ams_id": 255, "slot_id": 0})
+        self.assertFalse(plan["known"])
+
+    def test_wrong_external_type_refuses_unless_forced(self):
+        with self.assertRaisesRegex(bambu.Unfit, "right external spool is PETG"):
+            bambu.plan_filaments(h2(right="PETG"), PLA_TPU, None, [0, "ext"], model="H2C")
+        plan = bambu.plan_filaments(h2(right="PETG"), PLA_TPU, None, [0, "ext"], force=True, model="H2C")
+        self.assertTrue(any("holds PETG" in n for n in plan["notes"]))
+
+    def test_single_extruder_still_refuses_mixing(self):
+        with self.assertRaisesRegex(bambu.Unfit, "not both"):
+            bambu.plan_filaments(P1S, PLA_TPU, None, [0, "ext"], model="P1S")
+        p2s = {**h2(right="TPU"), "device": {"extruder": {"info": [{"id": 0}]}}}
+        with self.assertRaisesRegex(bambu.Unfit, "not both"):
+            bambu.plan_filaments(p2s, PLA_TPU, None, [0, "ext"], model="P2S")
+        with self.assertRaisesRegex(bambu.Unfit, "not both"):
+            bambu.plan_filaments(p2s, PLA_TPU, None, [0, "ext"])
+
+    def test_ams_only_plan_unchanged(self):
+        plan = bambu.plan_filaments(h2(), PLA_TPU[:1] + [{**PLA_TPU[1], "type": "PLA"}], None, [0, 5], model="H2C")
+        self.assertNotIn("mapping2", plan)
+        payload = bambu.project_file_payload("x.gcode.3mf", "0", plan)["print"]
+        self.assertEqual(payload["ams_mapping"], [0, 5])
+        self.assertEqual(payload["ams_mapping2"], [{"ams_id": 0, "slot_id": 0}, {"ams_id": 1, "slot_id": 1}])
+
+
+class ExternalSpool(unittest.TestCase):
+    def test_reads_vir_slot_on_an_h2(self):
+        self.assertEqual(bambu.ext_tray(h2(right="TPU", left="PLA"))["tray_type"], "TPU")
+        self.assertEqual(bambu.ext_tray(h2(right="TPU", left="PLA"), 254)["tray_type"], "PLA")
+        self.assertEqual(bambu.ext_tray(P1S)["tray_type"], "TPU")
+
+    def test_external_only_checks_the_h2_spool(self):
+        with self.assertRaisesRegex(bambu.Unfit, "external spool is PETG"):
+            bambu.plan_filaments(h2(right="PETG"), PLA_TPU[1:], "ext", model="H2C")
+        plan = bambu.plan_filaments(h2(right="TPU"), [{**PLA_TPU[1], "id": 1}], "ext", model="H2C")
+        self.assertFalse(plan["use_ams"])
+        self.assertEqual(bambu.describe_plan(plan), "external spool")
+
+
+if __name__ == "__main__":
+    unittest.main()

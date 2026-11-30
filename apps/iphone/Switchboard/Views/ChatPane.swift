@@ -29,6 +29,37 @@ struct ChatPane: View {
   @State private var paging: Int?
   /// The line an emoji reaction is being chosen for, on the emoji keyboard.
   @State private var emojiFor: Int?
+  /// The unsent lines opened to their words, and the edited ones to their earlier words.
+  @State private var opened: Set<Int> = []
+
+  /// How long after it's sent a message of the user's can be edited or unsent (the core's `CHANGE_MS`).
+  private static let changeMs: Double = 10 * 60_000
+
+  /// Whether a line of the user's is still in its ten minutes.
+  private static func fresh(_ l: Line) -> Bool {
+    !l.agent && !l.unsent && Date().timeIntervalSince1970 * 1000 - l.time <= changeMs
+  }
+
+  private func toggle(_ seq: Int) {
+    if opened.contains(seq) { opened.remove(seq) } else { opened.insert(seq) }
+  }
+
+  /// "You unsent a message", on its side: a tap shows its words under it, or puts them away.
+  private func unsentLine(_ line: Line) -> some View {
+    let who = line.agent ? (line.from ?? "Switch") : "You"
+    return Button {
+      toggle(line.seq)
+    } label: {
+      Text("\(who) unsent a message")
+        .font(SIS.text(12))
+        .foregroundStyle(SIS.ink2)
+        .padding(.horizontal, 4)
+        .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, 4)
+  }
 
   private var brain: Brain { phone.brain }
 
@@ -207,8 +238,18 @@ struct ChatPane: View {
       QuietLine(phone: phone, line: l.line, quiet: quiet, here: id)
     } else if let shown = l.line.widget {
       ChatWidget(phone: phone, shown: shown, seq: l.line.seq)
+    } else if l.line.unsent && !opened.contains(l.line.seq) {
+      unsentLine(l.line)
     } else {
-      let held = l.pending == nil
+      let held = l.pending == nil && !l.line.unsent
+      let open = opened.contains(l.line.seq)
+      if l.line.unsent { unsentLine(l.line) }
+      // Edited, opened: its earlier words over it, oldest first, dimmed.
+      if l.line.edited && open && !l.line.unsent {
+        ForEach(Array(l.line.was.enumerated()), id: \.offset) { _, was in
+          Said(agent: l.line.agent, ink: mine, dim: true, text: was, tail: false).padding(.bottom, 2)
+        }
+      }
       if !l.line.general.isEmpty || !l.line.replyTo.isEmpty {
         // A peer's name over the first of its run, as a group chat names a sender.
         if let from = l.line.from, lead != .run {
@@ -227,7 +268,8 @@ struct ChatPane: View {
           onInset: { go($0) },
           onReact: held ? { r in phone.react(l.line.seq, r, was: l.line.reactions.user) } : nil,
           onEmoji: held ? { emojiFor = l.line.seq } : nil,
-          onEdit: edit ? { editing = (l.line.seq, l.line.text) } : nil,
+          onEdit: edit && Self.fresh(l.line) ? { editing = (l.line.seq, l.line.text) } : nil,
+          onUnsend: held && Self.fresh(l.line) ? { phone.unsend(l.line.seq) } : nil,
           onReply: held ? { Outbox.shared.reply(.whole(l.line), at: "space:\(id)") } : nil,
           // This space first: the one it's most likely out of place in.
           removals: held ? phone.removable(l.line).sorted { a, _ in a.id == id } : [],
@@ -236,12 +278,18 @@ struct ChatPane: View {
           reading = Reading(title: title, text: text)
         }
       }
-      if l.line.edited {
-        Text("Edited")
-          .font(SIS.text(12))
-          .foregroundStyle(SIS.ink2)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.top, 2)
+      if l.line.edited && !l.line.unsent {
+        Button {
+          toggle(l.line.seq)
+        } label: {
+          Text("Edited")
+            .font(SIS.text(12))
+            .foregroundStyle(SIS.ink2)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: l.line.agent ? .leading : .trailing)
+        .padding(.top, 2)
       }
       if !l.line.attachments.isEmpty {
         Attached(attachments: l.line.attachments, right: !l.line.agent).opacity(held ? 1 : 0.6).padding(.top, l.line.text.isEmpty ? 0 : l.line.attachments.count(where: { $0.kind == .image }) > 1 ? 12 : 4)

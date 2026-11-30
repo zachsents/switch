@@ -23,7 +23,9 @@ import {
   RemoveMessage,
   RemoveWidget,
   RestoreMessage,
+  ReviseMessage,
   SetSpaceFolder,
+  UnsendMessage,
   SpaceId,
   userOf,
   WidgetInput,
@@ -92,6 +94,22 @@ const reactedRead = defineRead(
       ? db
           .query<{ seq: number; source: string }, [string]>(
             "SELECT seq, source FROM messages WHERE space = ? AND source != 'agent' ORDER BY seq DESC LIMIT 1",
+          )
+          .get(space)
+      : db
+          .query<{ seq: number; source: string }, [number]>(
+            "SELECT seq, source FROM messages WHERE seq = ?",
+          )
+          .get(seq),
+)
+/** A message of the agent's to change: `seq`, else its last one in the space. */
+const ownRead = defineRead(
+  "gateway/brain/own-message",
+  (db, space: string, seq: number | undefined) =>
+    seq === undefined
+      ? db
+          .query<{ seq: number; source: string }, [string]>(
+            "SELECT seq, source FROM messages WHERE space = ? AND source = 'agent' ORDER BY seq DESC LIMIT 1",
           )
           .get(space)
       : db
@@ -384,6 +402,66 @@ const remove = tool(
     ),
 )
 
+/** The agent's own message `seq`, else its last in the space, or why not. */
+const own = (space: string | undefined, seq: number | undefined) =>
+  Effect.gen(function* owning() {
+    const brain = yield* Brain
+    const at = yield* placed(space)
+    const said = yield* brain.read(ownRead, at, seq)
+    if (!said) {
+      return yield* new Rejected({ reason: "No such message" })
+    }
+    if (said.source !== "agent") {
+      return yield* new Rejected({
+        reason: "Only your own messages: the user's are theirs to change",
+      })
+    }
+    return said.seq
+  })
+
+const CHANGES =
+  "Within 10 minutes of sending it; past that it can't change, and a short new message corrects it."
+
+const edit = tool(
+  "edit_message",
+  {
+    closed: true,
+    description: `Edit a message you sent, in place: its words become \`text\`, marked Edited, the earlier words a click away. A wrong fact or a mistake in what you said is corrected this way, never by a separate "correction" message. \`seq\`: your message (say returns it), by default your latest in the space. ${CHANGES}`,
+    input: Schema.Struct({
+      text: Schema.String,
+      space: Schema.optionalKey(Schema.String),
+      seq: Schema.optionalKey(Schema.Finite),
+      bypass: Bypass,
+    }),
+  },
+  (input) =>
+    Effect.gen(function* editing() {
+      const seq = yield* own(input.space, input.seq)
+      const dashed = yield* dashesIn("edit_message", [input.text], input.bypass)
+      if (dashed !== null) {
+        return yield* new Rejected({ reason: dashed })
+      }
+      return yield* command(ReviseMessage.type, { seq, text: input.text.trim() })
+    }),
+)
+
+const unsend = tool(
+  "unsend_message",
+  {
+    closed: true,
+    description: `Unsend a message you sent: when it was wrong as a whole or sent by mistake (a part of it wrong is an edit). It shows as unsent where it was, its words kept and a click away, and is read as taken back. \`seq\`: your message (say returns it), by default your latest in the space. ${CHANGES}`,
+    input: Schema.Struct({
+      space: Schema.optionalKey(Schema.String),
+      seq: Schema.optionalKey(Schema.Finite),
+    }),
+  },
+  (input) =>
+    Effect.gen(function* unsending() {
+      const seq = yield* own(input.space, input.seq)
+      return yield* command(UnsendMessage.type, { seq })
+    }),
+)
+
 const widgets = tool(
   "widgets",
   {
@@ -646,6 +724,8 @@ export const brainApp = defineApp<Blobs | Brain | Gateway | Pages | Preview>({
     moveSpace,
     archive,
     react,
+    edit,
+    unsend,
     move,
     remove,
     widgets,

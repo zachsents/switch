@@ -50,6 +50,8 @@ const GAP_MS: f64 = 10. * 60_000.;
 /// What the core ends a turn the user stopped on, and one the deploy paused.
 const STOPPED: &str = "Stopped";
 const PAUSED: &str = "Paused for an update";
+/// How long after it's sent a message of the user's can be edited or unsent (the core's `CHANGE_MS`).
+pub const CHANGE_MS: f64 = 10. * 60_000.;
 
 /// How a line sits under the one before: in its run, apart, or after a gap with the time over it.
 #[derive(Clone, Copy, PartialEq)]
@@ -86,7 +88,7 @@ struct Entry {
 /// Said, in a bubble: not a quiet line or a widget; by whom, and a peer's name.
 fn said_of(k: &Kind_) -> Option<(Who, Option<&str>)> {
     match k {
-        Kind_::Line(l) if l.quiet.is_none() && l.widget.is_none() && !l.general().is_empty() => Some((l.who, l.from.as_deref())),
+        Kind_::Line(l) if l.quiet.is_none() && l.widget.is_none() && !l.unsent && !l.general().is_empty() => Some((l.who, l.from.as_deref())),
         Kind_::Pending(p) if !p.text.is_empty() => Some((Who::User, None)),
         _ => None,
     }
@@ -100,7 +102,8 @@ fn time_of_kind(k: &Kind_) -> Option<f64> {
 }
 
 /// Each entry's lead and tail, as iMessage sets lines.
-fn runs(kinds: Vec<(String, Kind_, u64, Option<String>)>) -> Vec<Entry> {
+/// `shown`: the unsent lines opened to their words, and the edited ones to their earlier words.
+fn runs(kinds: Vec<(String, Kind_, u64, Option<String>)>, shown: &HashSet<u64>) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::with_capacity(kinds.len());
     let mut last: Option<f64> = None;
     for (i, (key, kind, order, undelivered)) in kinds.iter().enumerate() {
@@ -140,6 +143,9 @@ fn runs(kinds: Vec<(String, Kind_, u64, Option<String>)>) -> Vec<Entry> {
             Kind_::Line(l) => {
                 l.text.hash(&mut h);
                 l.edited.hash(&mut h);
+                l.was.hash(&mut h);
+                l.unsent.hash(&mut h);
+                shown.contains(&l.seq).hash(&mut h);
                 l.attachments.len().hash(&mut h);
                 l.mentions.hash(&mut h);
                 l.removed.hash(&mut h);
@@ -253,6 +259,8 @@ pub struct ChatView {
     pub chatbox: Entity<ChatBox>,
     /// The seq of the message being edited in the box.
     editing: Option<u64>,
+    /// The unsent lines opened to their words, and the edited ones to their earlier words.
+    shown: HashSet<u64>,
     typing: bool,
     /// Following its end, or let go (follow.rs).
     fl: Follow,
@@ -339,6 +347,15 @@ impl ChatView {
             cx.notify();
         })
         .detach();
+        cx.subscribe_in(&menu, window, |this: &mut ChatView, _, _: &crate::tapback::EditAsked, window, cx| {
+            if let Some(text) = this.recall(cx) {
+                this.chatbox.update(cx, |b, cx| {
+                    b.put_text(text, window, cx);
+                    b.focus(window, cx);
+                });
+            }
+        })
+        .detach();
         let chatbox = cx.new(|cx| ChatBox::new(BoxOptions { placeholder, place: format!("space:{space}"), attach: true, words_only: false }, window, cx));
         cx.subscribe_in(&chatbox, window, |this: &mut ChatView, _, e: &BoxEvent, window, cx| match e {
             BoxEvent::Send(sent) => this.send(sent, window, cx),
@@ -378,6 +395,7 @@ impl ChatView {
             menu,
             chatbox,
             editing: None,
+            shown: HashSet::new(),
             typing: false,
             blip: None,
             focus: cx.focus_handle(),
@@ -615,7 +633,7 @@ impl ChatView {
             _ => None,
         })?;
         let line = last?;
-        if line.home != self.space {
+        if line.home != self.space || line.unsent || now_ms() - line.time > CHANGE_MS {
             return None;
         }
         self.editing = Some(line.seq);
@@ -689,6 +707,9 @@ impl ChatView {
         format!("{open:?}{closed:?}").hash(&mut h);
         b.spaces.len().hash(&mut h);
         b.pending.len().hash(&mut h);
+        let mut shown: Vec<u64> = self.shown.iter().copied().collect();
+        shown.sort_unstable();
+        shown.hash(&mut h);
         let ver = h.finish();
         if self.seen == Some(ver) {
             return;
@@ -718,7 +739,7 @@ impl ChatView {
         if typing {
             kinds.push(("typing".into(), Kind_::Typing, u64::MAX - 2, None));
         }
-        let next = runs(kinds);
+        let next = runs(kinds, &self.shown);
         let old = std::mem::take(&mut self.entries);
         // Where the column stands, by the line at its top: older lines coming in change that
         // line's lead (and which is first), and the list would put its top back at the start of
@@ -799,6 +820,14 @@ impl ChatView {
             let space = self.space.clone();
             model(cx).update(cx, |m, cx| m.read(&space, seq, cx));
         }
+    }
+
+    /// An unsent line's words, or an edited one's earlier words, shown or put away.
+    fn toggle(&mut self, seq: u64, cx: &mut Context<Self>) {
+        if !self.shown.remove(&seq) {
+            self.shown.insert(seq);
+        }
+        cx.notify();
     }
 
     fn doc(&mut self, seq: u64, text: &str) -> Rc<Doc> {
@@ -925,6 +954,67 @@ impl ChatView {
     fn line(&mut self, line: &Arc<Line>, e: &Entry, ink: Hsla, l: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let key = e.key.clone();
         let mut out = div().flex().flex_col().min_w_0();
+        let right = line.who == Who::User;
+        let shown = self.shown.contains(&line.seq);
+        let unsent = line.unsent && line.quiet.is_none();
+        // Unsent: a line saying so where it was, on its side, and its words under it on a click.
+        if unsent {
+            let seq = line.seq;
+            let who = match line.who {
+                Who::User => "You".to_string(),
+                Who::Agent => "Switch".to_string(),
+                Who::Peer => line.from.clone().unwrap_or_else(|| "An agent".into()),
+            };
+            out = out.child(
+                kit::button(SharedString::from(format!("{key}.unsent")), Btn::Flat, true, l)
+                    .self_center()
+                    .my(u(4.))
+                    .px(u(4.))
+                    .text_size(u(12.))
+                    .line_height(u(16.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(l.ink2)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(seq, cx)))
+                    .child(SharedString::from(format!("{who} unsent a message"))),
+            );
+            if !shown {
+                return out.into_any_element();
+            }
+            out = out.child(div().h(u(4.)));
+        }
+        // Edited, opened: its earlier words over it, oldest first, dimmed.
+        if line.edited && shown && !unsent && line.quiet.is_none() {
+            for (i, was) in line.was.iter().enumerate() {
+                let k = format!("{key}.was{i}");
+                out = out.child(said::said(
+                    Said {
+                        who: line.who,
+                        ink,
+                        text: was,
+                        detail: None,
+                        dim: true,
+                        streaming: false,
+                        time: None,
+                        seq: None,
+                        tail: false,
+                        reactions: None,
+                        reply_to: &[],
+                        here: Some(&self.space),
+                        parts: &[],
+                        model: None,
+                        key: &k,
+                        order: u64::MAX / 4 + line.seq * 16 + i as u64,
+                        doc: None,
+                        width: Some(self.col_width(l)),
+                    },
+                    &self.sh,
+                    l,
+                    window,
+                    cx,
+                ));
+                out = out.child(div().h(px(2.)));
+            }
+        }
         if let Some(q) = &line.quiet {
             let weak = cx.entity().downgrade();
             let (k, text, time, quiet) = (key.clone(), line.text.clone(), line.time, q.clone());
@@ -960,12 +1050,12 @@ impl ChatView {
                     ink,
                     text: &text,
                     detail: line.detail.as_deref(),
-                    dim: false,
+                    dim: unsent,
                     streaming: false,
                     time: Some(line.time),
                     seq: Some(line.seq),
                     tail: e.tail,
-                    reactions: Some(&line.reactions),
+                    reactions: if unsent { None } else { Some(&line.reactions) },
                     reply_to: &replies,
                     here: Some(&self.space),
                     parts: &line.parts,
@@ -981,12 +1071,30 @@ impl ChatView {
                 cx,
             ));
         }
-        if line.edited && line.quiet.is_none() {
-            out = out.child(div().mt(u(4.)).self_start().px(u(4.)).text_size(u(12.)).line_height(u(16.)).text_color(l.ink2).child("Edited"));
+        // Edited: a click shows the words it had before, or puts them away.
+        if line.edited && line.quiet.is_none() && !unsent {
+            let seq = line.seq;
+            let label = "Edited";
+            out = out.child(
+                kit::button(SharedString::from(format!("{key}.edited")), Btn::Flat, true, l)
+                    .mt(u(4.))
+                    .map(|d| if right { d.self_end() } else { d.self_start() })
+                    .px(u(4.))
+                    .text_size(u(12.))
+                    .line_height(u(16.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(l.ink2)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(seq, cx)))
+                    .aria_label(label)
+                    .child(label),
+            );
         }
         if !line.attachments.is_empty() {
             let row = self.rows.entry(key.clone()).or_default().clone();
             out = out.child(attached::attached(&line.attachments, line.who == Who::User, !line.general().is_empty(), &key, &row, l, window, cx));
+        }
+        if unsent {
+            return out.into_any_element();
         }
         if let Some(thread) = &e.undelivered {
             let thread = thread.clone();
@@ -1022,7 +1130,6 @@ impl ChatView {
             })
             .collect();
         if !also.is_empty() {
-            let right = line.who == Who::User;
             out = out.child(
                 div()
                     .mt(u(4.))

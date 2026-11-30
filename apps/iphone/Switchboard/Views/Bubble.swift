@@ -33,6 +33,8 @@ struct Said: View {
   var onEmoji: (() -> Void)?
   /// The user's last message: Edit puts it back in the box.
   var onEdit: (() -> Void)?
+  /// The user's own message, within its ten minutes: Undo Send.
+  var onUnsend: (() -> Void)?
   /// Set once it's in the log: a reply to it whole, in the box.
   var onReply: (() -> Void)?
   /// The spaces it shows in, when more than one: each a Remove from it.
@@ -94,7 +96,7 @@ struct Said: View {
           Badges(reactions: reactions, agent: agent, ink: ink).offset(x: agent ? 14 : -14, y: -19)
         }
       }
-      .opacity(dim ? 0.6 : 1)
+      .opacity(dim ? 0.5 : 1)
       .padding(.top, reactions.isEmpty ? 0 : 14)
       .offset(x: pull)
       .background(alignment: .leading) {
@@ -168,6 +170,7 @@ struct Said: View {
       Label("Copy", systemImage: "doc.on.doc")
     }
     if let onEdit { Button("Edit", systemImage: "pencil", action: onEdit) }
+    if let onUnsend { Button("Undo Send", systemImage: "arrow.uturn.backward", action: onUnsend) }
     if let onRemove, !removals.isEmpty {
       Section {
         ForEach(removals, id: \.id) { space in

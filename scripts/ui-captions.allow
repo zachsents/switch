@@ -1,3 +1,4 @@
 # UI strings ui-captions may pass (bun run captions): a path, a tab, words from the string. Only
 # real information (a permission that's off, an error), never narration of the UI.
 apps/iphone/Switchboard/Views/AttachSheet.swift	No access to Photos
+apps/iphone/Switchboard/Views/ChatPane.swift	unsent a message

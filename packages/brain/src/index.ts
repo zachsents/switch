@@ -60,9 +60,15 @@ export type {
   Upcast,
 } from "./defs.ts"
 export {
+  CHANGE_MS,
   Dictated,
   EFFORTS,
   MessageEdited,
+  MessageUnsent,
+  messageUnsends,
+  ReviseMessage,
+  UnsendMessage,
+  versionsOf,
   MessagePosted,
   MessageMoved,
   MessageRead,

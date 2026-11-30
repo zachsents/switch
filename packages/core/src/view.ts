@@ -42,6 +42,7 @@ import {
   SpaceId,
   SpaceTagged,
   ThreadId,
+  versionsOf,
   whoOf,
   defineRead,
 } from "@switch/brain"
@@ -366,8 +367,8 @@ interface LineRow {
   readonly attachments: string | null
   readonly item: string | null
   readonly detail: string | null
-  /** Revised in place since it posted (message.revised). */
-  readonly revised: number | null
+  /** Unsent since it posted (message.unsent). */
+  readonly unsent: number | null
   /** The model that wrote it, as JSON. */
   readonly model: string | null
   /** A peer's name. */
@@ -418,7 +419,7 @@ const repliedTo = (db: Database, seqs: readonly number[]) => {
 const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
   const rows = db
     .query<LineRow, [string, number, number]>(
-      `SELECT l.*, d.detail, r.seq AS revised, mm.model, ms.name AS sender FROM (
+      `SELECT l.*, d.detail, u.seq AS unsent, mm.model, ms.name AS sender FROM (
          SELECT seq, time, space, source, text, turn, widget, attachments, item FROM messages
            WHERE space = ?1 AND seq < ?2
          UNION ALL
@@ -426,7 +427,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
            FROM mentions x JOIN messages m ON m.seq = x.seq
            WHERE x.space = ?1 AND x.seq < ?2 AND m.space != ?1
        ) l LEFT JOIN message_details d ON d.seq = l.seq
-         LEFT JOIN message_revisions r ON r.seq = l.seq
+         LEFT JOIN message_unsends u ON u.seq = l.seq
          LEFT JOIN message_models mm ON mm.seq = l.seq
          LEFT JOIN message_senders ms ON ms.seq = l.seq
        WHERE NOT ${removedFrom("l.seq", "?1")}
@@ -475,6 +476,10 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
     db,
     page.map((r) => r.seq),
   )
+  const versions = versionsOf(
+    db,
+    page.map((r) => r.seq),
+  )
   return {
     space,
     more: rows.length > limit,
@@ -497,7 +502,8 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
           ...(r.attachments !== null && { attachments: parseJson(r.attachments) }),
           ...(r.item !== null && { item: r.item }),
           ...(r.detail !== null && { detail: r.detail }),
-          ...(r.revised !== null && { edited: true }),
+          ...(versions.has(r.seq) && { edited: true, was: versions.get(r.seq) }),
+          ...(r.unsent !== null && { unsent: true }),
           ...(r.model !== null && { model: parseJson(r.model) }),
           ...(reacted.has(r.seq) && { reactions: reacted.get(r.seq) }),
         }
@@ -804,6 +810,7 @@ const LIVE = new Set([
   "message.edited",
   "message.revised",
   "message.reacted",
+  "message.unsent",
   // Files shared from the iPhone into a desktop's draft (draft.ts).
   "draft.shared",
 ])

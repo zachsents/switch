@@ -3,6 +3,7 @@ export { defineEvent } from "./defs.ts"
 export { EventId, SpaceId, ThreadId, TurnId } from "./ids.ts"
 export {
   AskRef,
+  CHANGE_MS,
   Dictated,
   MessageEdited,
   MessageMoved,
@@ -11,6 +12,8 @@ export {
   MoveMessage,
   PostMessage,
   Quote,
+  ReviseMessage,
+  UnsendMessage,
   ReplyRef,
   SpaceRead,
   splitDetail,

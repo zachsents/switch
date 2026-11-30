@@ -486,7 +486,7 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
         .line_height(u(20.))
         .bg(color)
         .text_color(if right { l.white } else { l.ink })
-        .when(p.dim, |d| d.opacity(0.6))
+        .when(p.dim, |d| d.opacity(0.5))
         .when(sh.picked.borrow().as_deref() == Some(key.as_str()), |d| d.shadow(crate::kit::outer_ring(l)))
         .when(p.tail, |d| d.child(tail(right, color)))
         .when(!p.reply_to.is_empty() && p.here.is_some(), |d| d.child(reply_insets(p.reply_to, right, p.here.unwrap_or_default(), has_words, &key, p.order, sh, l, window, cx)))

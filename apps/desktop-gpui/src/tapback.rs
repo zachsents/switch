@@ -16,7 +16,9 @@ use gpui::{
 use ui_sdk::components::input::{Input, InputOptions};
 use ui_sdk::kernel::ChangeOptions;
 
-use crate::brain::{Reactions, Reply};
+use crate::brain::{Reactions, Reply, Who};
+use crate::chat::CHANGE_MS;
+use crate::time::now_ms;
 use crate::chat_marks;
 use crate::kit::{self, Btn};
 use crate::look::{Look, SANS, u};
@@ -193,6 +195,11 @@ pub struct Closed {
 
 impl gpui::EventEmitter<Closed> for ReactMenu {}
 
+/// Edit chosen on the user's last message: the column puts it in the box.
+pub struct EditAsked;
+
+impl gpui::EventEmitter<EditAsked> for ReactMenu {}
+
 /// The reactions menu, over a bubble or words in it.
 pub struct ReactMenu {
     pub target: Option<Target>,
@@ -286,6 +293,37 @@ impl ReactMenu {
             model(cx).update(cx, |m, cx| m.remove_from(t.seq, &space, cx));
         }
         self.shut(true, window, cx);
+    }
+
+    /// The user's own message, unsent: a line saying so takes its place.
+    fn unsend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.target.clone() {
+            model(cx).update(cx, |m, cx| m.unsend(t.seq, cx));
+        }
+        self.shut(true, window, cx);
+    }
+
+    /// Their last message, to edit in the box.
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shut(true, window, cx);
+        cx.emit(EditAsked);
+    }
+
+    /// What the user may still do to the message whole, within its ten minutes: unsend it, and
+    /// edit it when it's their last in the space.
+    fn changes(&self, t: &Target, cx: &App) -> (bool, bool) {
+        if t.quote.is_some() {
+            return (false, false);
+        }
+        let b = &model(cx).read(cx).brain;
+        let Some(line) = b.find_line(t.seq) else { return (false, false) };
+        let mine = line.who == Who::User && !line.unsent && line.quiet.is_none() && now_ms() - line.time <= CHANGE_MS;
+        if !mine {
+            return (false, false);
+        }
+        let last = b.chats.get(&t.space).and_then(|c| c.lines.iter().rev().find(|l| l.who == Who::User && l.quiet.is_none()).map(|l| l.seq));
+        let edit = last == Some(line.seq) && line.home == t.space && line.widget.is_none() && b.pending.iter().all(|p| p.space != t.space);
+        (true, edit)
     }
 
     /// The words chosen, or the message whole, go to the box as what it replies to.
@@ -445,7 +483,8 @@ impl Render for ReactMenu {
         // The spaces it shows in, when more than one: each a row to take it out of, this one first.
         let mut out = if words { vec![] } else { model(cx).read(cx).removable(t.seq) };
         out.sort_by_key(|(id, _)| *id != t.space);
-        let rows: Vec<AnyElement> = {
+        let (unsend, edit) = self.changes(&t, cx);
+        let mut rows: Vec<AnyElement> = {
             let m = model(cx).read(cx);
             out.iter()
                 .map(|(id, name)| {
@@ -461,6 +500,26 @@ impl Render for ReactMenu {
                 })
                 .collect()
         };
+        if edit {
+            rows.push(
+                kit::button("menu-edit", Btn::Row, true, &l)
+                    .h(u(28.))
+                    .px(u(10.))
+                    .on_click(cx.listener(|m, _, window, cx| m.edit(window, cx)))
+                    .child("Edit")
+                    .into_any_element(),
+            );
+        }
+        if unsend {
+            rows.push(
+                kit::button("menu-unsend", Btn::Row, true, &l)
+                    .h(u(28.))
+                    .px(u(10.))
+                    .on_click(cx.listener(|m, _, window, cx| m.unsend(window, cx)))
+                    .child("Undo Send")
+                    .into_any_element(),
+            );
+        }
         // Over what it's on, centred; under it when there's no room above.
         let h = 74. + if rows.is_empty() { 0. } else { 1. + f32::from(u(28.).to_pixels(window.rem_size())) * rows.len() as f32 };
         let a = t.anchor;

@@ -2,7 +2,7 @@
 // recorded, then the chat reactor hands it to the session (chat.ts).
 import type { Database } from "bun:sqlite"
 import { getThread, PAUSED, ThreadHalted } from "@switch/agent"
-import { defineCommand, MessageEdited, MessagePosted, whoOf } from "@switch/brain"
+import { CHANGE_MS, defineCommand, MessageEdited, MessagePosted, whoOf } from "@switch/brain"
 import type { SpaceId } from "@switch/brain"
 
 import { threadOf } from "./context.ts"
@@ -61,6 +61,8 @@ export const RetryThread = defineCommand({
 
 interface Said {
   readonly seq: number
+  readonly time: number
+  readonly unsent: number
   readonly space: SpaceId
   readonly source: string
   readonly text: string
@@ -69,7 +71,11 @@ interface Said {
 /** The message, whether it's its space's last from the user, and what its work did outside. */
 const editable = (db: Database, seq: number) => {
   const said = db
-    .query<Said, [number]>("SELECT seq, space, source, text FROM messages WHERE seq = ?")
+    .query<Said, [number]>(
+      `SELECT seq, time, space, source, text,
+         EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = m.seq) AS unsent
+       FROM messages m WHERE seq = ?`,
+    )
     .get(seq)
   if (!said) {
     return null
@@ -87,11 +93,16 @@ const editable = (db: Database, seq: number) => {
          AND (i.thread = ?2 OR i.thread IN (SELECT thread FROM threads WHERE parent = ?3))`,
     )
     .all(seq, thread, thread)
-  return { said, last: (later?.n ?? 0) === 0, acted: tools.some((t) => outward(t.body)) }
+  return {
+    said,
+    last: (later?.n ?? 0) === 0,
+    acted: tools.some((t) => outward(t.body)),
+    now: Date.now(),
+  }
 }
 
 /**
- * Edits the user's last message in a space and runs it again; once what it started reached
+ * Edits the user's last message in a space, within ten minutes of its sending, and runs it again; once what it started reached
  * outside, running it again can't take that back, so the new words go as a new message.
  */
 export const EditMessage = defineCommand({
@@ -104,6 +115,12 @@ export const EditMessage = defineCommand({
     }
     if (!state.last) {
       return { reject: "Not the last message" }
+    }
+    if (state.said.unsent === 1) {
+      return { reject: "It was unsent" }
+    }
+    if (state.now - state.said.time > CHANGE_MS) {
+      return { reject: "Sent over 10 minutes ago: it can't be edited any more" }
     }
     if (p.text.trim() === "" || p.text === state.said.text) {
       return { events: [] }

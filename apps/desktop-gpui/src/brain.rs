@@ -388,6 +388,10 @@ pub struct Line {
     pub attachments: Vec<Attachment>,
     pub detail: Option<String>,
     pub edited: bool,
+    /// Its words before each edit, oldest first (the edits' own records keep them).
+    pub was: Vec<String>,
+    /// Unsent by whoever said it: a line saying so, its words a click away.
+    pub unsent: bool,
     /// The turn a reply came from.
     pub turn: Option<String>,
     /// The action item a reply of the user's was on.
@@ -437,6 +441,8 @@ impl Line {
             attachments: vec![],
             detail: None,
             edited: false,
+            was: vec![],
+            unsent: false,
             turn: None,
             item: None,
             reactions: Reactions::default(),
@@ -794,6 +800,8 @@ pub fn line_of(raw: &Value) -> Line {
         attachments: attachments_of(get(raw, "attachments")),
         detail: opt(raw, "detail"),
         edited: gb(raw, "edited"),
+        was: strings(get(raw, "was")),
+        unsent: gb(raw, "unsent"),
         reactions: reactions_of(get(raw, "reactions")),
         reply_to: replies_of(get(raw, "replyTo")),
         parts: parts_of(get(raw, "parts")),
@@ -1185,6 +1193,8 @@ impl Brain {
             self.edited(e);
         } else if kind == "message.revised" {
             self.revised(e);
+        } else if kind == "message.unsent" {
+            self.unsent(gu(p, "seq"), true);
         } else if kind == "message.reacted" {
             self.reacted(e);
         } else if kind == "triage.sorted" {
@@ -1604,24 +1614,36 @@ impl Brain {
     fn edited(&mut self, e: &Event) {
         let seq = gu(&e.payload, "seq");
         let text = gs(&e.payload, "text");
+        let was = gs(&e.payload, "was");
         let Some(line) = self.find_line(seq) else { return };
         for space in &line.spaces() {
             if let Some(chat) = self.chats.get_mut(space) {
                 chat.lines.retain(|l| !(l.who == Who::Agent && l.quiet.is_none() && l.home == line.home && l.seq > seq && l.seq < e.seq));
             }
-            self.edit_line_in(space, seq, |l| l.text = text.clone());
+            self.edit_line_in(space, seq, |l| {
+                l.text = text.clone();
+                l.edited = true;
+                l.was.push(was.clone());
+            });
         }
+    }
+
+    /// A message unsent, or (`false`) an unsend that didn't take: its line in every chat holding it.
+    pub fn unsent(&mut self, seq: u64, unsent: bool) {
+        self.edit_line(seq, |l| l.unsent = unsent);
     }
 
     /// A reply of the agent's, revised in place: its new words, marked edited; nothing else changes.
     fn revised(&mut self, e: &Event) {
         let seq = gu(&e.payload, "seq");
         let text = gs(&e.payload, "text");
+        let was = gs(&e.payload, "was");
         let Some(line) = self.find_line(seq) else { return };
         for space in &line.spaces() {
             self.edit_line_in(space, seq, |l| {
                 l.text = text.clone();
                 l.edited = true;
+                l.was.push(was.clone());
             });
         }
     }

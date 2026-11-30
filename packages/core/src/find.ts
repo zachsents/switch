@@ -19,8 +19,10 @@ import {
   Brain,
   defineRead,
   HOME,
+  MessageEdited,
   MessagePosted,
   MessageRead,
+  MessageRevised,
   on,
   removedFrom,
   sideOfThread,
@@ -93,8 +95,14 @@ export const found: Projection = {
     on(MessagePosted, (db, p, e) => {
       put(db, "message", String(e.seq), e.seq, p.text)
     }),
-    // The pre-read's fixed words replace what was typed.
+    // The pre-read's fixed words replace what was typed, as an edit's do.
     on(MessageRead, (db, p, e) => {
+      put(db, "message", String(p.seq), e.seq, p.text)
+    }),
+    on(MessageRevised, (db, p, e) => {
+      put(db, "message", String(p.seq), e.seq, p.text)
+    }),
+    on(MessageEdited, (db, p, e) => {
       put(db, "message", String(p.seq), e.seq, p.text)
     }),
     on(ItemOpened, (db, p, e) => {
@@ -336,8 +344,9 @@ const exchangeRead = defineRead("core/find/exchange", (db, turn: string) =>
 /** A chat message whole, its detail too, by its number: what a whole-message reply names. */
 const messageRead = defineRead("core/find/message", (db, seq: number) => {
   const m = db
-    .query<{ source: string; text: string; detail: string | null }, [number]>(
-      `SELECT m.source, m.text, d.detail FROM messages m
+    .query<{ source: string; text: string; detail: string | null; unsent: number }, [number]>(
+      `SELECT m.source, m.text, d.detail,
+         EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = m.seq) AS unsent FROM messages m
        LEFT JOIN message_details d ON d.seq = m.seq WHERE m.seq = ?`,
     )
     .get(seq)
@@ -345,7 +354,8 @@ const messageRead = defineRead("core/find/message", (db, seq: number) => {
     return null
   }
   const whose = m.source === "agent" ? "Yours" : "Theirs"
-  return `[Message ${String(seq)} · ${whose}]\n${m.detail === null ? m.text : `${m.text}\n\n${m.detail}`}`
+  const taken = m.unsent === 1 ? " · unsent: taken back, never read as said" : ""
+  return `[Message ${String(seq)} · ${whose}${taken}]\n${m.detail === null ? m.text : `${m.text}\n\n${m.detail}`}`
 })
 
 export const historyApp = defineApp<Brain>({

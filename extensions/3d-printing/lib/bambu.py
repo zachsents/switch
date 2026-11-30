@@ -1520,11 +1520,15 @@ def sliced_filament(path: Path) -> str | None:
 
 def sliced_filaments(path: Path) -> list[dict]:
     """The filaments a slice uses: [{id (1-based, as in part.stl@2), type, color (RRGGBB), idx (its preset's filament id,
-    like GFG96, the printer's tray_info_idx)}], from slice_info.config, else the G-code header's first filament."""
+    like GFG96, the printer's tray_info_idx), extruder (on a two-extruder slice, the one it's mapped to: 1 left, 2 right,
+    slice_info's filament_maps)}], from slice_info.config, else the G-code header's first filament."""
     with zipfile.ZipFile(path) as z:
         info = z.read("Metadata/slice_info.config").decode(errors="ignore") if "Metadata/slice_info.config" in z.namelist() else ""
     idx = {int(m[1]): m[2] for m in re.finditer(r'<filament id="(\d+)"[^>]*? tray_info_idx="([^"]*)"', info)}
-    found = [{"id": int(m[1]), "type": m[2], "color": m[3].lstrip("#")[:6].upper(), "idx": idx.get(int(m[1])) or None}
+    maps = re.search(r'<metadata key="filament_maps" value="([^"]*)"', info)
+    maps = [int(x) for x in maps[1].split()] if maps and re.fullmatch(r"[\d ]+", maps[1].strip()) else []
+    found = [{"id": int(m[1]), "type": m[2], "color": m[3].lstrip("#")[:6].upper(), "idx": idx.get(int(m[1])) or None,
+              **({"extruder": maps[int(m[1]) - 1]} if len(maps) >= int(m[1]) else {})}
              for m in re.finditer(r'<filament id="(\d+)"[^>]*? type="([^"]*)" color="([^"]*)"', info)]
     return found or [{"id": 1, "type": sliced_filament(path), "color": None, "idx": None}]
 
@@ -1552,13 +1556,43 @@ def same_type(sliced: str | None, loaded: str | None) -> bool:
     return bool(sliced and loaded and sliced.split(";")[0].upper() == loaded.upper())
 
 
-def plan_filaments(state: dict, filaments: list[dict], ams=None, ams_map: list | None = None, force: bool = False) -> dict:
+# A two-extruder printer (the H2D, H2C) has an external spool per extruder, as Bambu Studio names them
+# (DeviceCore/DevDefs.h): virtual tray 255 (VIRTUAL_TRAY_MAIN_ID) feeds the main, right extruder and 254
+# (VIRTUAL_TRAY_DEPUTY_ID) the deputy, left one. A slice's filament_maps says 1 for left, 2 for right.
+TWO_EXTRUDER_MODELS = {"H2D", "H2C"}
+EXT_TRAY = {1: 254, 2: 255}  # filament_maps extruder -> the virtual tray of its external spool
+EXT_SIDE = {254: "left", 255: "right"}
+
+
+def two_extruders(state: dict, model: str | None = None) -> bool:
+    """Whether the printer has two extruders: its model, else the extruders its report lists."""
+    if model:
+        return model in TWO_EXTRUDER_MODELS
+    info = ((state.get("device") or {}).get("extruder") or {}).get("info")
+    return isinstance(info, list) and len(info) == 2
+
+
+def ext_tray(state: dict, vid: int | None = None) -> dict:
+    """The external spool's record: `vt_tray`, or on the H2 and P2S `vir_slot`'s (the main extruder's, 255, unless
+    `vid` names the other)."""
+    virtual = [v for v in state.get("vir_slot") or [] if isinstance(v, dict)]
+    if not virtual:
+        return state.get("vt_tray") if isinstance(state.get("vt_tray"), dict) else {}
+    want = str(vid if vid is not None else 255)
+    return next((v for v in virtual if str(v.get("id")) == want), None) or (virtual[0] if vid is None else {})
+
+
+def plan_filaments(state: dict, filaments: list[dict], ams=None, ams_map: list | None = None, force: bool = False,
+                   model: str | None = None) -> dict:
     """Where each sliced filament comes from on a printer in `state`: {use_ams, mapping (ams_mapping: per filament
     index the global tray, -1 for unused), trays {filament id: tray}, signature (for the spool-changed purge), known
     (the loaded type is known), notes}. `ams` is None/'auto' (match type, then color, to a loaded AMS slot; the
     external spool if no slot matches), 'ext', or a tray number; `ams_map` gives a tray (or 'ext') per filament in order.
-    A printer without an AMS runs single-filament slices from its external spool, as before. Raises Unfit."""
-    trays, ext = {t["tray"]: t for t in ams_trays(state)}, state.get("vt_tray", {}).get("tray_type") or None
+    A printer without an AMS runs single-filament slices from its external spool, as before. On a two-extruder printer
+    (`model` H2D/H2C, else its report) `ams_map` may send some filaments to the external spool of the extruder the slice
+    maps them to (ext, {filament id: virtual tray 255 right / 254 left}, with mapping2 as Bambu Studio sends it).
+    Raises Unfit."""
+    trays, ext = {t["tray"]: t for t in ams_trays(state)}, ext_tray(state).get("tray_type") or None
     ids = [f["id"] for f in filaments]
     explicit = ams_map is not None or ams not in (None, "auto")
 
@@ -1579,7 +1613,7 @@ def plan_filaments(state: dict, filaments: list[dict], ams=None, ams_map: list |
     if ams_map is not None:
         if len(ams_map) < max(ids):
             raise Unfit(f"slots gives {len(ams_map)} slot(s) but the slice uses filament {max(ids)}; give one slot per filament, in order")
-        if "ext" in [ams_map[i - 1] for i in ids]:
+        if "ext" in [ams_map[i - 1] for i in ids] and not two_extruders(state, model):
             raise Unfit("a print runs from the AMS or the external spool, not both; map every filament to an AMS slot")
         chosen = {i: ams_map[i - 1] for i in ids}
     elif isinstance(ams, int):
@@ -1600,7 +1634,27 @@ def plan_filaments(state: dict, filaments: list[dict], ams=None, ams_map: list |
                 why = "several slots hold it and none matches its color" if len(fits) > 1 else "no slot holds it"
                 raise Unfit(f"filament {f['id']} is {f['type']} #{f['color'] or '?'}, and {why} (AMS: {loaded}); load it or pick slots")
             chosen[f["id"]] = pick["tray"]
+    outside = {}  # filament id -> the virtual tray of the external spool it runs from
     for f in filaments:
+        if chosen[f["id"]] == "ext":
+            vid = EXT_TRAY.get(f.get("extruder") or 2, 255)
+            spool, side = ext_tray(state, vid), EXT_SIDE[vid]
+            have = spool.get("tray_type") or None
+            if not have:
+                if not force:
+                    raise Unfit(f"filament {f['id']} runs from the {side} external spool, which is empty or not set; load it and set it "
+                                "(set_filament on ext), or pass force")
+                notes.append(f"force: filament {f['id']} ({f['type']}) runs from the {side} external spool, which isn't set")
+            elif not same_type(f["type"], have):
+                if not force:
+                    raise Unfit(f"filament {f['id']} is sliced for {f['type']} but the {side} external spool is {have}; swap the spool "
+                                "(and set it with set_filament), or pass force")
+                notes.append(f"force: filament {f['id']} ({f['type']}) runs from the {side} external spool, which holds {have}")
+            color = (spool.get("tray_color") or "")[:6].upper() or None
+            if have and f["color"] and color and f["color"] != color:
+                notes.append(f"filament {f['id']} was sliced as #{f['color']}; the {side} external spool holds #{color}")
+            outside[f["id"]] = vid
+            continue
         t = trays.get(chosen[f["id"]])
         if t is None:
             raise Unfit(f"it has no AMS slot {tray_label(chosen[f['id']])}")
@@ -1613,9 +1667,22 @@ def plan_filaments(state: dict, filaments: list[dict], ams=None, ams_map: list |
             notes.append(f"force: filament {f['id']} ({f['type']}) runs from {t['label']}, which holds {t['type']}")
         if f["color"] and t["color"] and f["color"] != t["color"]:
             notes.append(f"filament {f['id']} was sliced as #{f['color']}; {t['label']} holds #{t['color']}")
-    mapping = [chosen.get(i, -1) for i in range(1, max(ids) + 1)]
-    signature = {"ams": [[chosen[i], trays[chosen[i]]["type"], trays[chosen[i]]["color"]] for i in ids]}
-    return {"use_ams": True, "mapping": mapping, "trays": chosen, "signature": signature, "known": True, "notes": notes}
+    # Bambu Studio's SelectMachineDialog::get_ams_mapping_result: an external spool's legacy ams_mapping entry is -1 and
+    # its ams_mapping2 entry {ams_id: its virtual tray, slot_id: 0}; an unused filament is -1 and {255, 255}.
+    mapping = [-1 if i in outside else chosen.get(i, -1) for i in range(1, max(ids) + 1)]
+    mapping2 = [{"ams_id": outside[i], "slot_id": 0} if i in outside else
+                {"ams_id": chosen[i] // 4, "slot_id": chosen[i] % 4} if i in chosen else {"ams_id": 255, "slot_id": 255}
+                for i in range(1, max(ids) + 1)]
+
+    def held(i: int) -> list:
+        if i in outside:
+            spool = ext_tray(state, outside[i])
+            return [f"ext{outside[i]}", spool.get("tray_type") or None, (spool.get("tray_color") or "")[:6].upper() or None]
+        return [chosen[i], trays[chosen[i]]["type"], trays[chosen[i]]["color"]]
+
+    plan = {"use_ams": True, "mapping": mapping, "trays": chosen, "signature": {"ams": [held(i) for i in ids]},
+            "known": all(held(i)[1] for i in ids), "notes": notes}
+    return {**plan, "mapping2": mapping2, "ext": outside} if outside else plan
 
 
 def loaded_setting(state: dict, filaments: list[dict], ams=None, nozzle: tuple[int, int] | None = None) -> dict | None:
@@ -1658,6 +1725,9 @@ def apply_loaded(state: dict, setting: dict) -> dict:
     keys = {k: setting["fields"][k] for k in ("tray_type", "tray_color", "tray_info_idx")}
     if setting["tray"] is None:
         state["vt_tray"] = {**state.get("vt_tray", {}), **keys}
+        for v in state.get("vir_slot") or []:
+            if isinstance(v, dict) and str(v.get("id")) == "255":
+                v.update(keys)
     for unit in (state.get("ams") or {}).get("ams") or []:
         for t in unit.get("tray") or []:
             if setting["tray"] is not None and int(unit.get("id", 0)) * 4 + int(t.get("id", 0)) == setting["tray"]:
@@ -1666,30 +1736,34 @@ def apply_loaded(state: dict, setting: dict) -> dict:
 
 
 def describe_plan(plan: dict) -> str:
-    """'filament 1 -> AMS A1' / 'external spool'."""
+    """'filament 1 -> AMS A1' / 'external spool' / 'filament 1 -> AMS A1, filament 2 -> external spool (right)'."""
     if not plan["use_ams"]:
         return "external spool"
-    return ", ".join(f"filament {i} -> AMS {tray_label(t)}" for i, t in plan["trays"].items())
+    ext = plan.get("ext") or {}
+    return ", ".join(f"filament {i} -> external spool ({EXT_SIDE[ext[i]]})" if i in ext else f"filament {i} -> AMS {tray_label(t)}"
+                     for i, t in plan["trays"].items())
 
 
 def project_file_payload(name: str, md5: str, plan: dict, timelapse: bool = False, level: bool = True, vibration: bool = False) -> dict:
     """The MQTT `project_file` command that starts plate 1 of /name on the card. With the AMS: use_ams and ams_mapping
-    (per sliced filament, the global tray it runs from; -1 unused), plus ams_mapping2 as Bambu Studio sends it."""
+    (per sliced filament, the global tray it runs from; -1 unused or an external spool), plus ams_mapping2 as Bambu
+    Studio sends it (an H2's external spool there by its virtual tray, the plan's mapping2)."""
     return {"print": {"sequence_id": "0", "command": "project_file", "param": "Metadata/plate_1.gcode", "url": f"ftp:///{name}", "md5": md5,
                       "subtask_name": name.removesuffix(".gcode.3mf"), "project_id": "0", "profile_id": "0", "task_id": "0", "subtask_id": "0",
                       "timelapse": timelapse, "bed_type": "auto", "bed_leveling": level, "bed_levelling": level, "flow_cali": False,
                       "vibration_cali": vibration, "layer_inspect": False, "use_ams": plan["use_ams"], "ams_mapping": plan["mapping"],
-                      **({"ams_mapping2": [{"ams_id": t // 4, "slot_id": t % 4} if t >= 0 else {"ams_id": 255, "slot_id": 255} for t in plan["mapping"]]}
+                      **({"ams_mapping2": plan.get("mapping2") or [{"ams_id": t // 4, "slot_id": t % 4} if t >= 0 else {"ams_id": 255, "slot_id": 255}
+                                                                   for t in plan["mapping"]]}
                          if plan["use_ams"] else {})}}
 
 
-def unfit(s: dict, filaments: list[dict], req: dict) -> str | None:
+def unfit(s: dict, filaments: list[dict], req: dict, model: str | None = None) -> str | None:
     """Why printer `auto` can't use a printer in state `s`, or None if it can."""
     state = s.get("gcode_state")
     if state not in ("IDLE", "FINISH"):
         return f"{state or 'no state reported'}"
     try:
-        plan_filaments(s, filaments, req["ams"], req["ams_map"], req["force"])
+        plan_filaments(s, filaments, req["ams"], req["ams_map"], req["force"], model)
     except Unfit as e:
         return f"{state}, but {e}"
     return None
@@ -1710,13 +1784,13 @@ def pick_printer(path: Path, printers: dict, req: dict) -> tuple[str, str]:
     (its report, or a string saying why there's none), model}. Returns the id and a line saying why."""
     filaments, names, model = sliced_filaments(path), list(printers), sliced_model(path)
     results = {n: printers[n]["state"] for n in names}
-    reasons = {n: r if isinstance(r, str) else stock_unfit(printers[n].get("model"), model) or unfit(r, filaments, req)
+    reasons = {n: r if isinstance(r, str) else stock_unfit(printers[n].get("model"), model) or unfit(r, filaments, req, printers[n].get("model"))
                for n, r in results.items()}
     ok = [n for n, why in reasons.items() if why is None]
     sliced = "+".join(f["type"] or "?" for f in filaments)
     if not ok:
         raise PrinterError(f"auto: no printer is free for this {sliced} job:\n" + "\n".join(f"  {n}: {why}" for n, why in reasons.items()))
-    plans = {n: plan_filaments(results[n], filaments, req["ams"], req["ams_map"], req["force"]) for n in ok}
+    plans = {n: plan_filaments(results[n], filaments, req["ams"], req["ams_map"], req["force"], printers[n].get("model")) for n in ok}
     best = min(ok, key=lambda n: (results[n].get("gcode_state") != "IDLE", not plans[n]["known"], printers[n].get("model") != model, names.index(n)))
     state = results[best].get("gcode_state")
     return best, f"auto: picked {best} ({state}, {describe_plan(plans[best])})" + ("; FINISH means the last print may still be on its plate" if state == "FINISH" else "")
@@ -1728,7 +1802,7 @@ TRIMMED_PRIME = re.compile(r"M109 S(\d+) ; trimmed: 10 mm prime instead of the 1
 
 def spool_signature(state: dict) -> dict:
     """What's on the external spool, as far as the printer knows (set by set_filament)."""
-    tray = state.get("vt_tray", {})
+    tray = ext_tray(state)
     return {k: tray.get(k) for k in ("tray_type", "tray_color", "tray_info_idx")}
 
 
@@ -1815,7 +1889,7 @@ def plan_cmd(args):
                 what = f"{setting['fields']['tray_type']} #{setting['fields']['tray_color'][:6]}"
                 notes.append(f"loaded: a real run first sets {name}'s {setting['where']} to {what}; a dry run sets nothing")
     try:
-        plan = plan_filaments(state, filaments, req["ams"], req["ams_map"], req["force"])
+        plan = plan_filaments(state, filaments, req["ams"], req["ams_map"], req["force"], here)
     except Unfit as e:
         raise PrinterError(f"not sending to {name}: {e}") from e
     notes += plan["notes"]

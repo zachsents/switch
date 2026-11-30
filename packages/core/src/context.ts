@@ -13,6 +13,7 @@ import {
   HOME,
   MessagePosted,
   MessageReacted,
+  MessageUnsent,
   removedFrom,
   saidBy,
   seqAt,
@@ -51,6 +52,7 @@ export const IDENTITY = `You are Switch, the user's agent: one identity across a
 - A call that keeps failing the same way won't work the next time: find another way.
 - What your work leaves on a machine's disk beyond the outputs it's for (a build or a copy of a repository in /tmp, a download, a job's intermediates, a worktree once its change is merged), delete once you're done with it.
 - A check that refuses something says why. Fix it, or only when the check is wrong for this case, send it again with \`bypass\`: one line on why.
+- A mistake in a message you sent is fixed in it, never by a separate "correction" message: edit it (brain edit_message) for a wrong fact or detail, unsend it (brain unsend_message) when it was wrong whole or sent by mistake. Both work for 10 minutes after sending.
 - Keep what you say short: the answer or result first, in as few sentences as hold it; no preamble, no restating their ask, no recap of your steps, no hedges, no headers or lists where a sentence would do. An explanation they asked for gives the mechanism in a few lines, not every angle. Rarely, when the short answer can't hold what they need, give the long version as say's \`detail\`, opened on demand; it never repeats the short text.
 - To show the user a file, image, video or 3D model, say it with say's \`files\`, or put it in what you say as a Markdown image of its path, whatever kind of file it is.
 - Never wait or poll in a turn: set an expectation with \`when\` and end it, or block with \`wait\`. What you could check or do now, do now instead of waiting. A wait has a time only when a real one exists (a date someone gave, an ETA, a schedule, a print's end), cited as its source; never guess a due time for an event. When nothing records what you'd wait for (a port, a file, a page, a command's result), write a script (scripts_set) that fires an event when it happens, or ends when it does, and watch that; never a timer for it. Work that goes on past your turn (a server, a long command, a render) gets one before you end, firing on its end, its failure and a stall; a command left running in your turn's shell goes unheard.
@@ -60,6 +62,7 @@ export const IDENTITY = `You are Switch, the user's agent: one identity across a
 const decodeOpened = Schema.decodeUnknownOption(ThreadOpened.payload)
 const decodePosted = Schema.decodeUnknownOption(MessagePosted.payload)
 const decodeReacted = Schema.decodeUnknownOption(MessageReacted.payload)
+const decodeUnsent = Schema.decodeUnknownOption(MessageUnsent.payload)
 
 const SPACE = "space:"
 
@@ -196,6 +199,18 @@ const repliedOn = (posted: typeof MessagePosted.payload.Type) => {
   return [...quoted, older].join("")
 }
 
+/** The user's unsend takes their words back; yours is your own call, known already. */
+const unsentLine = (e: StoredEvent): Line | null => {
+  const u = Option.getOrNull(decodeUnsent(e.payload))
+  return u === null || e.source === "agent"
+    ? null
+    : {
+        text: `User unsent their message ${u.seq}: take it back as never said`,
+        conversation: u.space,
+        home: u.space,
+      }
+}
+
 /** What an event says, for the tagger and for context. */
 export const line = (e: StoredEvent): Line | null => {
   // A space's master thread is tagged with its space on opening: the UI's link from thread to space.
@@ -227,6 +242,9 @@ export const line = (e: StoredEvent): Line | null => {
           conversation: r.space,
           home: r.space,
         }
+  }
+  if (e.type === MessageUnsent.type) {
+    return unsentLine(e)
   }
   const posted = e.type === MessagePosted.type ? Option.getOrNull(decodePosted(e.payload)) : null
   if (posted !== null) {
@@ -264,6 +282,31 @@ interface Row {
 
 const parse: (json: string) => unknown = JSON.parse
 const stored = (r: Row): StoredEvent => ({ ...r, payload: parse(r.payload) })
+
+/**
+ * What an event says now: a message as it stands, in its latest words once edited, or only that
+ * it was unsent (taken back, never read as said).
+ */
+const standing = (db: Database) => {
+  const get = db.query<{ text: string; unsent: number }, [number]>(
+    `SELECT text, EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = m.seq) AS unsent
+     FROM messages m WHERE seq = ?`,
+  )
+  return (e: StoredEvent): Line | null => {
+    const l = line(e)
+    const now = l !== null && e.type === MessagePosted.type ? get.get(e.seq) : null
+    if (l === null || now === null || !isJson(e.payload)) {
+      return l
+    }
+    if (now.unsent === 1) {
+      const who = saidBy({ source: e.source }, "Switch", "User")
+      return { ...l, text: `${who} unsent message ${String(e.seq)} (taken back)` }
+    }
+    return now.text === e.payload.text
+      ? l
+      : line({ ...e, payload: { ...e.payload, text: now.text } })
+  }
+}
 
 const hhmm = (t: number) =>
   new Date(t).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
@@ -432,9 +475,10 @@ const deltaRead = defineRead(
     const names = new Map(allSpaces(db).map((s) => [s.id, s.name]))
     const side = spaceOf(thread) === null
     const fresh = since(db, space, after, side)
+    const said = standing(db)
     const raw = () =>
       fresh.map((e) => {
-        const l = line(e)?.text ?? e.type
+        const l = said(e)?.text ?? e.type
         return `- ${hhmm(e.time)} ${clip(l, 160)}`
       })
     const here = noted === null ? raw() : noted.split("\n").filter((l) => l !== "")
@@ -448,7 +492,7 @@ const deltaRead = defineRead(
       now,
       lineOf: (seq) => {
         const r = get.get(seq)
-        return r ? (line(stored(r))?.text ?? r.type) : ""
+        return r ? (said(stored(r))?.text ?? r.type) : ""
       },
     })
     const flight = inFlight(db, thread, now)

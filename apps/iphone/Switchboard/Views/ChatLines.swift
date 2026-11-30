@@ -18,7 +18,7 @@ enum Runs {
   /// Said, in a bubble: not a blip, a widget or a file alone.
   private static func said(_ l: Brain.ChatLine?) -> Bool {
     guard let l else { return false }
-    return l.line.quiet == nil && l.line.widget == nil && !l.line.text.isEmpty
+    return l.line.quiet == nil && l.line.widget == nil && !l.line.unsent && !l.line.text.isEmpty
   }
 
   /// Each line's lead, and the ids of those that end their run.

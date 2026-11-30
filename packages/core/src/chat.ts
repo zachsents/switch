@@ -20,6 +20,7 @@ import {
   MessagePosted,
   MessageReacted,
   MessageRead,
+  MessageUnsent,
   PEER,
   react,
   spaceFor,
@@ -49,6 +50,7 @@ const decodeSteered = Schema.decodeUnknownOption(ThreadSteered.payload)
 const decodeStopped = Schema.decodeUnknownOption(ThreadStopped.payload)
 const decodeEdited = Schema.decodeUnknownOption(MessageEdited.payload)
 const decodeReacted = Schema.decodeUnknownOption(MessageReacted.payload)
+const decodeUnsent = Schema.decodeUnknownOption(MessageUnsent.payload)
 const decodeWake = Schema.decodeUnknownOption(WakeAsked)
 
 // Before the first message of the user's not yet read: its pre-read runs beside its turn, so the
@@ -370,6 +372,29 @@ Answer this instead; what you said to the old words is gone from their chat.`,
     )
   })
 
+  // The user's unsend reaches the turn under way, which may be answering it; once none runs, the
+  // next turn's delta says it (context.ts).
+  const unsent = Effect.fnUntraced(function* unsending(
+    e: StoredEvent,
+    seq: number,
+    space: SpaceId,
+  ) {
+    if (!(yield* brain.read(runningBeforeRead, threadOf(space), e.seq))) {
+      return
+    }
+    const said = yield* brain.read(messageRead, seq)
+    if (said === null) {
+      return
+    }
+    yield* waits(
+      sessions.send(
+        threadOf(space),
+        `The user unsent their message ${String(seq)}: "${said.text}". Take it back as never said: drop what it asked that isn't done.`,
+        { id: `chat:${String(e.seq)}` },
+      ),
+    )
+  })
+
   // The user's reaction on their own message nudges its space's turn to answer it; one on the
   // agent's messages stays context (context.ts), with no turn.
   const reacted = Effect.fnUntraced(function* reacting(e: StoredEvent) {
@@ -463,6 +488,12 @@ Answer this instead; what you said to the old words is gone from their chat.`,
           ),
       })
     }
+    if (e.type === MessageUnsent.type) {
+      return Option.match(decodeUnsent(e.payload), {
+        onNone: () => Effect.void,
+        onSome: (p) => unsent(e, p.seq, p.space),
+      })
+    }
     if (e.type === MessageEdited.type) {
       return Option.match(decodeEdited(e.payload), {
         onNone: () => Effect.void,
@@ -477,7 +508,7 @@ Answer this instead; what you said to the old words is gone from their chat.`,
   // A canary's copy of the brain is caught up on nothing: only what comes after it starts.
   const { canary } = yield* CoreConfig
   // One at a time, from its cursor, so a space's messages reach its session in order and what
-  // came as the core stopped (a message, a Stop, a steer, an edit, a reaction) is read once it's back.
+  // came as the core stopped (a message, a Stop, a steer, an edit, an unsend, a reaction) is read once it's back.
   return yield* react(
     "chat",
     (e) =>
@@ -486,7 +517,8 @@ Answer this instead; what you said to the old words is gone from their chat.`,
       (e.type === MessagePosted.type && e.source !== "agent") ||
       e.type === ThreadSteered.type ||
       e.type === ThreadStopped.type ||
-      e.type === MessageEdited.type,
+      e.type === MessageEdited.type ||
+      (e.type === MessageUnsent.type && whoOf(e.source) === "user"),
     on,
     { fresh: canary, seed: seedRead, rewind: rewindRead },
   )

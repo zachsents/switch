@@ -85,8 +85,12 @@ struct Line: Identifiable, Hashable {
   var attachments: [Attachment] = []
   /// A reply's long version, opened on demand.
   var detail: String? = nil
-  /// A reply revised in place since it posted.
+  /// Edited since it posted: the user's last message, or a reply of the agent's.
   var edited = false
+  /// Its words before each edit, oldest first (the edits' own records keep them).
+  var was: [String] = []
+  /// Unsent by whoever said it: a line saying so, its words a tap away.
+  var unsent = false
   /// Each side's tapback.
   var reactions = Reactions()
   /// A widget shown in the chat in place of words: its text is then the widget's title.
@@ -689,6 +693,7 @@ final class Brain {
       home: j["home"].str, mentions: j["mentions"].array.map(\.str), removed: j["removed"].array.map(\.str), from: j["from"].string, quiet: quiet(j), turn: j["turn"].string,
       attachments: j["attachments"].array.compactMap(Attachment.init),
       detail: j["detail"].string.flatMap { $0.isEmpty ? nil : $0 }, edited: j["edited"].bool == true,
+      was: j["was"].array.map(\.str), unsent: j["unsent"].bool == true,
       reactions: Reactions(j["reactions"]), widget: Shown(j["widget"]),
       replyTo: Reply.of(j["replyTo"], item: j["item"]), parts: j["parts"].array.compactMap(PartReaction.init),
       model: j["model"]["name"].string)
@@ -826,6 +831,8 @@ final class Brain {
       edited(e)
     case "message.revised":
       revised(e)
+    case "message.unsent":
+      unsent(Int(p["seq"].number ?? 0), true)
     case "item.edited":
       let edits = p["drafts"].object.compactMapValues(\.string)
       if actions[id] != nil { actions[id]?.edits.merge(edits) { $1 } }
@@ -985,6 +992,18 @@ final class Brain {
       chats[space]?.lines.removeAll { $0.agent && $0.from == nil && $0.quiet == nil && $0.home == line.home && $0.seq > at && $0.seq < e.seq }
       if let i = chats[space]?.lines.firstIndex(where: { $0.seq == at }) {
         chats[space]?.lines[i].text = e.payload["text"].str
+        chats[space]?.lines[i].edited = true
+        chats[space]?.lines[i].was.append(e.payload["was"].str)
+      }
+    }
+  }
+
+  /// A message unsent, or (`false`) an unsend the brain refused: its line in every chat holding it.
+  func unsent(_ seq: Int, _ on: Bool) {
+    guard let line = chats.values.lazy.compactMap({ $0.lines.first { $0.seq == seq } }).first else { return }
+    for space in line.spaces {
+      if let i = chats[space]?.lines.firstIndex(where: { $0.seq == seq }) {
+        chats[space]?.lines[i].unsent = on
       }
     }
   }
@@ -999,6 +1018,7 @@ final class Brain {
       if let i = chats[space]?.lines.firstIndex(where: { $0.seq == at }) {
         chats[space]?.lines[i].text = e.payload["text"].str
         chats[space]?.lines[i].edited = true
+        chats[space]?.lines[i].was.append(e.payload["was"].str)
       }
     }
   }

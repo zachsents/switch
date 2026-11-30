@@ -155,6 +155,131 @@ export const MessageRevised = defineEvent(
   Schema.Struct({ seq: Schema.Number, text: Schema.String, was: Schema.String }),
 )
 
+/** How long after it's sent a message can still be edited or unsent, as iMessage allows. */
+export const CHANGE_MS = 10 * 60_000
+
+/**
+ * A message unsent by whoever said it: it shows as unsent where it was, its words kept in the
+ * brain (and one click away in the chat), and turns read it as taken back.
+ */
+export const MessageUnsent = defineEvent(
+  "message.unsent",
+  1,
+  Schema.Struct({ seq: Schema.Number, space: SpaceId }),
+)
+
+interface Changing {
+  readonly seq: number
+  readonly time: number
+  readonly space: SpaceId
+  readonly source: string
+  readonly text: string
+  readonly unsent: number
+}
+
+/** A message as an edit or an unsend finds it, and the time now. */
+const changing = (db: Database, seq: number) => ({
+  said: db
+    .query<Changing, [number]>(
+      `SELECT m.seq, m.time, m.space, m.source, m.text,
+         EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = m.seq) AS unsent
+       FROM messages m WHERE m.seq = ?`,
+    )
+    .get(seq),
+  now: Date.now(),
+})
+
+/** Why a message can't be changed any more: past its ten minutes, or unsent. */
+const unchangeable = (said: Changing, now: number, what: string) => {
+  if (said.unsent === 1) {
+    return "It was unsent"
+  }
+  if (now - said.time > CHANGE_MS) {
+    return `Sent over 10 minutes ago: it can't be ${what} any more`
+  }
+  return null
+}
+
+/** Unsends a message of the user's or the agent's, within ten minutes of its sending. */
+export const UnsendMessage = defineCommand({
+  type: "message.unsend",
+  payload: Schema.Struct({ seq: Schema.Number }),
+  load: (db, p) => changing(db, p.seq),
+  decide: ({ said, now }, p) => {
+    if (!said || said.source === PEER) {
+      return { reject: "No such message" }
+    }
+    if (said.unsent === 1) {
+      return { events: [] }
+    }
+    const why = unchangeable(said, now, "unsent")
+    return why === null
+      ? { events: [MessageUnsent.make({ seq: p.seq, space: said.space })] }
+      : { reject: why }
+  },
+})
+
+/** The agent's own edit of a message of its: new words in place, shown as edited. */
+export const ReviseMessage = defineCommand({
+  type: "message.revise",
+  payload: Schema.Struct({ seq: Schema.Number, text: Schema.String }),
+  load: (db, p) => changing(db, p.seq),
+  decide: ({ said, now }, p) => {
+    if (!said || said.source !== "agent") {
+      return { reject: "Not a message of yours" }
+    }
+    const why = unchangeable(said, now, "edited")
+    if (why !== null) {
+      return { reject: why }
+    }
+    if (p.text.trim() === "") {
+      return { reject: "No words: unsend it instead" }
+    }
+    return p.text === said.text
+      ? { events: [] }
+      : { events: [MessageRevised.make({ seq: p.seq, text: p.text, was: said.text })] }
+  },
+})
+
+// Which messages were unsent, apart from the messages table as details are; their words stay there.
+export const messageUnsends: Projection = {
+  name: "message_unsends",
+  version: 1,
+  tables: ["message_unsends"],
+  create: "CREATE TABLE message_unsends (seq INTEGER PRIMARY KEY, time INTEGER NOT NULL);",
+  on: [
+    on(MessageUnsent, (db, p, e) => {
+      db.query("INSERT OR IGNORE INTO message_unsends (seq, time) VALUES (?, ?)").run(p.seq, e.time)
+    }),
+  ],
+  snapshot: () => null,
+}
+
+/**
+ * The words each of messages `seqs` had before its edits, oldest first: read from the edits'
+ * own records (each keeps what it replaced), never a copy.
+ */
+export const versionsOf = (db: Database, seqs: readonly number[]) => {
+  const out = new Map<number, string[]>()
+  if (seqs.length === 0) {
+    return out
+  }
+  const first = Math.min(...seqs)
+  const wanted = new Set(seqs)
+  const rows = db
+    .query<{ seq: number; was: string | null }, [number]>(
+      `SELECT json_extract(payload, '$.seq') AS seq, json_extract(payload, '$.was') AS was FROM events
+       WHERE type IN ('message.edited', 'message.revised') AND seq > ?1 ORDER BY seq`,
+    )
+    .all(first)
+  for (const r of rows) {
+    if (wanted.has(r.seq) && r.was !== null) {
+      out.set(r.seq, [...(out.get(r.seq) ?? []), r.was])
+    }
+  }
+  return out
+}
+
 export const EFFORTS = ["low", "medium", "high", "xhigh"] as const
 export type Effort = (typeof EFFORTS)[number]
 
@@ -629,8 +754,10 @@ export const messagesConfig = {
     MessageEdited,
     MessageRevised,
     MessageReacted,
+    MessageUnsent,
   ],
   projections: [
+    messageUnsends,
     messages,
     messageMoves,
     reads,
@@ -642,5 +769,13 @@ export const messagesConfig = {
     reactions,
     partReactions,
   ],
-  commands: [PostMessage, MoveMessage, ReadSpace, SplitOff, ReactToMessage],
+  commands: [
+    PostMessage,
+    MoveMessage,
+    ReadSpace,
+    SplitOff,
+    ReactToMessage,
+    UnsendMessage,
+    ReviseMessage,
+  ],
 }

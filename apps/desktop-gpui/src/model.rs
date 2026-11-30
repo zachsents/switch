@@ -590,6 +590,25 @@ impl Model {
         true
     }
 
+    /// Unsends line `seq` at once; back as it was if the brain refuses (past its ten minutes).
+    pub fn unsend(&mut self, seq: u64, cx: &mut Context<Self>) {
+        self.brain.unsent(seq, true);
+        self.refresh();
+        let answer = self.command("message.unsend", json!({ "seq": seq }), cx);
+        cx.spawn(async move |this, cx| {
+            if !matches!(answer.await, Ok(Ok(_))) {
+                this.update(cx, |m, cx| {
+                    m.brain.unsent(seq, false);
+                    m.refresh();
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// The user's last message, changed; the brain runs it again or sends it new.
     pub fn edit_message(&self, seq: u64, text: String, cx: &gpui::App) -> Answer {
         self.command("message.edit", json!({ "seq": seq, "text": text }), cx)
