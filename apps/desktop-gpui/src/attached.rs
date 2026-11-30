@@ -1,11 +1,11 @@
-//! Files wherever they show (the desktop's `ui/attached.tsx`, `picture-row.tsx`): pictures and
-//! videos as a row that scrolls sideways, a lone picture in place, sound to play, 3D files to turn,
-//! and any other file as its name and size. A picture's or a video's click opens it full screen
-//! (`viewer.rs`; a row's, on the row's pictures and videos at that one); a video's key plays it in
-//! place; a file's name, clicked, saves it to Downloads and opens it (a 3D file in Preview), turning
+//! Files wherever they show (the desktop's `ui/attached.tsx`, `picture-row.tsx`): pictures, videos
+//! and models together as a gallery (`gallery.rs`, a strip or a slider), a lone picture in place,
+//! sound to play, 3D files to turn, and any other file as its name and size. A picture's or a
+//! video's click opens it full screen (`viewer.rs`; a gallery's, on its own at that one); a video's
+//! key plays it in place; a file's name, clicked, saves it to Downloads and opens it (a 3D file in Preview), turning
 //! while it's fetched. Right-click gives Open, Quick Look,
 //! Copy, Download, Show in Finder (once downloaded) and Share. Each is a set height before it loads, so a column keeps to its
-//! latest as they come in. When a row holds more than it shows, its count shows under it.
+//! latest as they come in.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -18,6 +18,7 @@ use gpui::{
 use crate::brain::Attachment;
 use crate::chat_platform::{self, Do};
 use crate::files::size_of;
+use crate::gallery::{Draw, Each, Fit, Gallery, Kind, Mode, Place};
 use crate::look::{Look, u};
 use crate::marks;
 use crate::model3d::{ModelSize, model_view};
@@ -176,16 +177,28 @@ fn menu_for(f: &Shown, at: usize, react: Option<&Reacting>) -> Rc<dyn Fn(&mut Wi
     })
 }
 
+/// How a file sits: in a gallery's strip at its own width, on its own narrowing with the column, or
+/// filling a slider's frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tile {
+    Row,
+    Alone,
+    Fill,
+}
+
 /// A file as its message's: where it's drawn is kept (its menu opens over it), and its reactions
-/// sit on its top corner, with `room` above it when it or a file beside it has some. In a row
-/// (`tile`) it keeps its own width; alone, it narrows with the column.
+/// sit on its top corner, with `room` above it when it or a file beside it has some.
 #[allow(clippy::too_many_arguments)]
-fn reacted(inner: impl IntoElement, at: usize, right: bool, room: bool, tile: bool, react: Option<&Reacting>, l: &Look) -> AnyElement {
+fn reacted(inner: impl IntoElement, at: usize, right: bool, room: bool, how: Tile, react: Option<&Reacting>, l: &Look) -> AnyElement {
     let Some(rx) = react else { return inner.into_any_element() };
     let (drawn, k) = (rx.sh.files.clone(), (rx.seq, at));
     div()
         .relative()
-        .map(|d| if tile { d.flex_none() } else { d.max_w_full().min_w_0() })
+        .map(|d| match how {
+            Tile::Row => d.flex_none(),
+            Tile::Alone => d.max_w_full().min_w_0(),
+            Tile::Fill => d.size_full(),
+        })
         .when(room, |d| d.pt(crate::tapback::file_room(l)))
         .child(inner)
         .child(
@@ -245,24 +258,19 @@ fn file_line(f: &Shown, boxed: bool, size: Size, key: &str, fm: Rc<dyn Fn(&mut W
         .map(|d| if boxed { capped(frame(d), size, l).into_any_element() } else { d.into_any_element() })
 }
 
-/// The pictures and videos a row shows: any video, or more than one picture.
+/// What a message's gallery shows: its pictures, videos and models, when there's more than one or
+/// a video. A model being sent whose bytes aren't linked yet is its name until they are.
 fn row_of(files: &[Shown]) -> Vec<Shown> {
-    let media: Vec<Shown> = files.iter().filter(|f| matches!(kind_of(&f.kind, &f.name), FileKind::Image | FileKind::Video)).cloned().collect();
+    let media: Vec<Shown> = files
+        .iter()
+        .filter(|f| match kind_of(&f.kind, &f.name) {
+            FileKind::Image | FileKind::Video => true,
+            FileKind::Model => !f.route.starts_with("own:"),
+            _ => false,
+        })
+        .cloned()
+        .collect();
     if media.len() > 1 || media.iter().any(|f| kind_of(&f.kind, &f.name) == FileKind::Video) { media } else { vec![] }
-}
-
-fn counted(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
-
-/// "3 pictures · 2 videos", each only when there are any.
-fn count_of(items: &[Shown]) -> String {
-    let videos = items.iter().filter(|f| kind_of(&f.kind, &f.name) == FileKind::Video).count();
-    [if items.len() > videos { counted(items.len() - videos, "picture") } else { String::new() }, if videos > 0 { counted(videos, "video") } else { String::new() }]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
 }
 
 /// Marks a picture drawn anew where `id` is (its state is made once while it stays drawn), so one
@@ -275,6 +283,16 @@ pub fn mount(id: &str, hash: &str, window: &mut Window, cx: &mut App) {
 /// The file full screen, as the viewer shows it.
 fn item_of(f: &Shown) -> crate::viewer::Item {
     crate::viewer::Item { route: f.route.clone(), name: f.name.clone(), kind: f.kind.clone(), blob: f.blob.clone() }
+}
+
+/// A picture of the core's (or a link's), decoded at `most` pixels on its longest side, once it's in;
+/// asked for the first time, it's fetched.
+fn source_of(f: &Shown, most: u32, cx: &mut App) -> Option<gpui::ImageSource> {
+    match (&f.blob, &f.local) {
+        (Some(b), _) => Pictures::sized(b, format_of(&f.kind, &f.name), most, cx),
+        (None, Some(p)) => Pictures::local(p.clone(), most, cx),
+        (None, None) => crate::widgets::media::WebPictures::get(&f.route, cx).map(gpui::ImageSource::Image),
+    }
 }
 
 /// A picture of the core's (or a link's), drawn when it's in; a set box until then. `radius` is its
@@ -292,73 +310,137 @@ fn picture(f: &Shown, h: gpui::Pixels, max_w: gpui::Pixels, fit: gpui::ObjectFit
     if f.blob.as_ref().is_some_and(|b| Pictures::failed(b, cx)) {
         return div().h(h).max_w(max_w).flex().items_center().px(u(4.)).text_color(l.ink2).child(div().min_w_0().truncate().child(f.name.clone())).into_any_element();
     }
-    let shown = match (&f.blob, &f.local) {
-        (Some(b), _) => Pictures::sized(b, format_of(&f.kind, &f.name), most, cx),
-        (None, Some(p)) => Pictures::local(p.clone(), most, cx),
-        (None, None) => crate::widgets::media::WebPictures::get(&f.route, cx).map(gpui::ImageSource::Image),
-    };
-    match shown {
+    match source_of(f, most, cx) {
         Some(image) => img(image).h(h).max_w(max_w).object_fit(fit).rounded(radius).into_any_element(),
         None => div().h(h).w(h).rounded(radius).bg(l.hover).into_any_element(),
     }
 }
 
-/// Pictures and videos as one row that scrolls sideways, each at one height and its own width.
-/// `at`: each one's place among its message's files.
+/// A message's pictures, videos and models as one gallery (`gallery.rs`): a strip at one height,
+/// taller with a video in it, or a slider. `at`: each one's place among its message's files.
 #[allow(clippy::too_many_arguments)]
-fn picture_row(pictures: &[Shown], at: &[usize], size: Size, right: bool, key: &str, scroll: &ScrollHandle, react: Option<&Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
-    let any_video = pictures.iter().any(|p| kind_of(&p.kind, &p.name) == FileKind::Video);
+fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool, key: &str, scroll: &ScrollHandle, react: Option<&Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+    let any_video = media.iter().any(|p| kind_of(&p.kind, &p.name) == FileKind::Video);
     let (high, tall, max_w) = match size {
         Size::Chat => (160., 240., 420.),
         Size::Ask => (96., 240., 240.),
         Size::Window => (96., 384., 240.),
     };
-    let h = l.z(if any_video { tall } else { high });
-    let radius = l.z(18.);
-    let all: Rc<Vec<crate::viewer::Item>> = Rc::new(pictures.iter().map(item_of).collect());
+    let strip_h = if any_video { tall } else { high };
+    let widest = l.z(match size {
+        Size::Chat => 420.,
+        _ => 320.,
+    });
+    // Decoded at the frame's width in the screen's pixels: a strip's widest is the same.
+    let most = (f32::from(widest.max(l.z(max_w))) * window.scale_factor()).ceil() as u32;
+    let media: Rc<Vec<Shown>> = Rc::new(media.to_vec());
+    let all: Rc<Vec<crate::viewer::Item>> = Rc::new(media.iter().map(item_of).collect());
     let room = react.is_some_and(|rx| at.iter().any(|a| rx.of(*a).is_some()));
-    let tiles: Vec<AnyElement> = pictures
+    let kinds: Vec<Kind> = media
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let file = at.get(i).copied().unwrap_or(i);
-            let fm = menu_for(p, file, react);
-            let all = all.clone();
-            let here = p.local.is_some();
-            let open: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
-                if !here {
-                    crate::viewer::open((*all).clone(), i, window, cx);
-                }
-            });
-            if kind_of(&p.kind, &p.name) == FileKind::Video {
-                let tile = crate::media::video_tile(&p.route, &p.kind, &p.name, u(if any_video { tall } else { high }), open, fm, window, cx);
-                return reacted(div().flex_none().child(tile), file, right, room, true, react, l);
-            }
-            let id = SharedString::from(format!("{key}.pic{i}"));
-            let focus = crate::said::focus_for(id.clone(), window, cx);
-            // The hairline is drawn over the picture's edge, as the video's is.
-            let tile = crate::said::keyed(div().id(id), &focus, radius, l, window)
-                .flex_none()
-                .h(h)
-                .overflow_hidden()
-                .on_click(move |_, window, cx| open(window, cx))
-                .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
-                .child(picture(p, h, l.z(max_w), gpui::ObjectFit::Cover, radius, l, window, cx))
-                .child(div().absolute().inset_0().rounded(radius).border_1().border_color(l.line1));
-            reacted(tile, file, right, room, true, react, l)
+        .map(|f| match kind_of(&f.kind, &f.name) {
+            FileKind::Image => Kind::Picture,
+            FileKind::Video => Kind::Video,
+            FileKind::Model => Kind::Model,
+            _ => Kind::Other,
         })
         .collect();
-    let over = scroll.max_offset().x > px(0.);
-    div()
-        .flex()
-        .flex_col()
-        .max_w_full()
-        .min_w_0()
-        .gap(u(4.))
-        .map(|d| if right { d.items_end().self_end() } else { d.items_start().self_start() })
-        .child(crate::follow::across(div().id(SharedString::from(format!("{key}.row"))).max_w_full().min_w_0(), scroll).on_scroll(crate::app::sideways(Some(scroll.clone()))).child(div().flex().flex_none().gap(u(6.)).children(tiles)))
-        .when(over, |d| d.child(div().text_size(u(11.)).line_height(u(14.)).font_features(crate::chat_marks::tabular()).text_color(l.ink3).child(count_of(pictures))))
-        .into_any_element()
+    let open: Each = {
+        let (all, media) = (all.clone(), media.clone());
+        Rc::new(move |i: usize, window: &mut Window, cx: &mut App| {
+            if media.get(i).is_some_and(|f| f.local.is_none()) {
+                crate::viewer::open((*all).clone(), i, window, cx);
+            }
+        })
+    };
+    // The slider's frame takes its first picture's shape.
+    let ratio = match mode {
+        Mode::Slider => media.first().filter(|f| kind_of(&f.kind, &f.name) == FileKind::Image).and_then(|f| source_of(f, most, cx)).and_then(|s| crate::gallery::ratio_of(&s)),
+        Mode::Strip => None,
+    };
+    let warm: Each = {
+        let media = media.clone();
+        Rc::new(move |i: usize, _: &mut Window, cx: &mut App| {
+            if let Some(f) = media.get(i).filter(|f| kind_of(&f.kind, &f.name) == FileKind::Image) {
+                source_of(f, most, cx);
+            }
+        })
+    };
+    let draw: Draw = {
+        let (media, at, react, key, l, open) = (media.clone(), at.to_vec(), react.cloned(), key.to_string(), *l, open.clone());
+        Rc::new(move |i: usize, fit: Fit, window: &mut Window, cx: &mut App| {
+            let p = media.get(i)?;
+            let file = at.get(i).copied().unwrap_or(i);
+            let react = react.as_ref();
+            let fm = menu_for(p, file, react);
+            let radius = l.z(18.);
+            let how = if fit == Fit::Fill { Tile::Fill } else { Tile::Row };
+            let open_here = {
+                let open = open.clone();
+                Rc::new(move |window: &mut Window, cx: &mut App| open(i, window, cx)) as Rc<dyn Fn(&mut Window, &mut App)>
+            };
+            match kind_of(&p.kind, &p.name) {
+                FileKind::Video => {
+                    let h = match fit {
+                        Fit::Strip(_) => u(strip_h),
+                        Fit::Fill => u(tall),
+                    };
+                    let tile = crate::media::video_tile(&p.route, &p.kind, &p.name, h, open_here, fm, window, cx);
+                    Some(reacted(div().flex_none().child(tile), file, right, room, how, react, &l))
+                }
+                FileKind::Model => {
+                    let model_size = match fit {
+                        Fit::Strip(h) => ModelSize::Tall(h),
+                        Fit::Fill => ModelSize::Fill,
+                    };
+                    let tile = div()
+                        .id(SharedString::from(format!("{key}.model{i}")))
+                        .relative()
+                        .overflow_hidden()
+                        .map(|d| if fit == Fit::Fill { d.size_full() } else { d.flex_none().rounded(radius) })
+                        .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
+                        .child(model_view(p.route.split('?').next().unwrap_or(&p.route), &p.name, model_size, window, cx))
+                        .when(fit != Fit::Fill, |d| d.child(div().absolute().inset_0().rounded(radius).border_1().border_color(l.line1)));
+                    Some(reacted(tile, file, right, room, how, react, &l))
+                }
+                _ => match fit {
+                    Fit::Strip(h) => {
+                        let id = SharedString::from(format!("{key}.pic{i}"));
+                        let focus = crate::said::focus_for(id.clone(), window, cx);
+                        // The hairline is drawn over the picture's edge, as the video's is.
+                        let tile = crate::said::keyed(div().id(id), &focus, radius, &l, window)
+                            .flex_none()
+                            .h(h)
+                            .overflow_hidden()
+                            .on_click(move |_, window, cx| open_here(window, cx))
+                            .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
+                            .child(picture(p, h, l.z(max_w), gpui::ObjectFit::Cover, radius, &l, window, cx))
+                            .child(div().absolute().inset_0().rounded(radius).border_1().border_color(l.line1));
+                        Some(reacted(tile, file, right, room, how, react, &l))
+                    }
+                    // In the slider's frame, whole: one not in yet keeps the last one in its place.
+                    Fit::Fill => {
+                        if let Some(b) = &p.blob {
+                            mount(&format!("{}.fill", p.route), b, window, cx);
+                        }
+                        let image = source_of(p, most, cx)?;
+                        let tile = div()
+                            .id(SharedString::from(format!("{key}.fill{i}")))
+                            .size_full()
+                            .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
+                            .child(img(image).size_full().object_fit(gpui::ObjectFit::Contain).rounded(radius));
+                        Some(reacted(tile, file, right, room, how, react, &l))
+                    }
+                },
+            }
+        })
+    };
+    crate::gallery::draw(
+        Gallery { key: SharedString::from(format!("{key}.gallery")), mode, place: Place::Chat { right }, kinds, high: l.z(strip_h), widest: Some(widest), ratio, draw, warm, open: Some(open), scroll: scroll.clone() },
+        l,
+        window,
+        cx,
+    )
 }
 
 /// One file, drawn as what it is.
@@ -367,7 +449,7 @@ fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scrol
     let (max, _) = wide(size, l);
     let room = react.is_some_and(|rx| rx.of(at).is_some());
     let fm = menu_for(f, at, react);
-    let frame = move |d: gpui::Stateful<gpui::Div>| reacted(d, at, right, room, false, react, l);
+    let frame = move |d: gpui::Stateful<gpui::Div>| reacted(d, at, right, room, Tile::Alone, react, l);
     match kind_of(&f.kind, &f.name) {
         FileKind::Image => {
             // `h-60 max-w-full` in a chat, `h-24 max-w-60` in an ask.
@@ -388,13 +470,31 @@ fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scrol
                 .child(picture(f, h, if size == Size::Chat { max.unwrap_or(l.z(420.)) } else { l.z(240.) }, gpui::ObjectFit::Contain, l.z(18.), l, window, cx));
             capped(frame(pic), size, l).into_any_element()
         }
-        FileKind::Video => picture_row(std::slice::from_ref(f), &[at], size, right, key, scroll, react, l, window, cx),
+        FileKind::Video => gallery_of(std::slice::from_ref(f), &[at], Mode::Strip, size, right, key, scroll, react, l, window, cx),
         FileKind::Audio => {
             let player = crate::media::audio_player(&f.route, &f.kind, &f.name, fm, window, cx);
-            reacted(player, at, right, room, false, react, l)
+            reacted(player, at, right, room, Tile::Alone, react, l)
         }
         // A model being sent whose bytes aren't linked yet is its name until they are.
         FileKind::Model if f.route.starts_with("own:") => file_line(f, true, size, key, fm, frame, l, window, cx),
+        // In an ask, a full-width cell on hairlines, as its widgets are: it to turn (4:3, as a chat's),
+        // its name under it.
+        FileKind::Model if size != Size::Chat => {
+            let fm2 = fm.clone();
+            let h = l.z(if size == Size::Window { 360. } else { 240. });
+            let cell = div()
+                .id(SharedString::from(format!("{key}.model.{}", f.route)))
+                .w_full()
+                .flex()
+                .flex_col()
+                .border_t(px(l.w2))
+                .border_b(px(l.w2))
+                .border_color(l.line2)
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| fm2(window, cx))
+                .child(div().w_full().h(h).flex().justify_center().overflow_hidden().child(model_view(f.route.split('?').next().unwrap_or(&f.route), &f.name, ModelSize::Tall(h), window, cx)))
+                .child(file_line(f, false, size, key, fm, |d| d.into_any_element(), l, window, cx));
+            div().w_full().child(frame(cell)).into_any_element()
+        }
         FileKind::Model => {
             let fm2 = fm.clone();
             let model = div()
@@ -405,7 +505,7 @@ fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scrol
                 .border_1()
                 .border_color(l.line1)
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| fm2(window, cx))
-                .child(model_view(f.route.split('?').next().unwrap_or(&f.route), &f.name, if size == Size::Chat { ModelSize::Chat } else { ModelSize::Ask }, window, cx))
+                .child(model_view(f.route.split('?').next().unwrap_or(&f.route), &f.name, ModelSize::Chat, window, cx))
                 .child(file_line(f, false, size, key, fm, |d| d.into_any_element(), l, window, cx));
             capped(frame(model), size, l).into_any_element()
         }
@@ -413,20 +513,21 @@ fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scrol
     }
 }
 
-/// A message's or an ask's files: its pictures and videos as a gallery, then the rest as they are.
+/// A message's or an ask's files: its pictures, videos and models as a gallery, then the rest as
+/// they are.
 pub fn files(files: &[Shown], size: Size, right: bool, key: &str, scroll: &ScrollHandle, l: &Look, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
-    files_in(files, size, right, key, scroll, None, l, window, cx)
+    files_in(files, Mode::Strip, size, right, key, scroll, None, l, window, cx)
 }
 
 /// `files`, of a message whose files take reactions (`react`).
 #[allow(clippy::too_many_arguments)]
-fn files_in(files: &[Shown], size: Size, right: bool, key: &str, scroll: &ScrollHandle, react: Option<&Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+fn files_in(files: &[Shown], mode: Mode, size: Size, right: bool, key: &str, scroll: &ScrollHandle, react: Option<&Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let media = row_of(files);
     let place = |f: &Shown| files.iter().position(|x| x.route == f.route).unwrap_or(0);
     let mut out = vec![];
     if !media.is_empty() {
         let at: Vec<usize> = media.iter().map(place).collect();
-        out.push(picture_row(&media, &at, size, right, key, scroll, react, l, window, cx));
+        out.push(gallery_of(&media, &at, mode, size, right, key, scroll, react, l, window, cx));
     }
     for f in files.iter().filter(|f| !media.iter().any(|m| m.route == f.route)) {
         out.push(attached_file(f, place(f), size, right, key, scroll, react, l, window, cx));
@@ -434,9 +535,10 @@ fn files_in(files: &[Shown], size: Size, right: bool, key: &str, scroll: &Scroll
     out
 }
 
-/// A message's files: `under` a bubble, a gallery keeps the space that sets two messages apart.
+/// A message's files, its gallery in `mode`: `under` a bubble, a gallery keeps the space that sets
+/// two messages apart.
 #[allow(clippy::too_many_arguments)]
-pub fn attached(list: &[Attachment], right: bool, under: bool, key: &str, scroll: &ScrollHandle, react: Option<Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+pub fn attached(list: &[Attachment], mode: Mode, right: bool, under: bool, key: &str, scroll: &ScrollHandle, react: Option<Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
     let shown: Vec<Shown> = list.iter().map(shown_of).collect();
     let gallery = !row_of(&shown).is_empty();
     div()
@@ -446,7 +548,53 @@ pub fn attached(list: &[Attachment], right: bool, under: bool, key: &str, scroll
         .gap(u(6.))
         .map(|d| if right { d.items_end().self_end() } else { d.items_start().self_start() })
         .when(under && gallery, |d| d.pt(u(12.)))
-        .children(files_in(&shown, Size::Chat, right, key, scroll, react.as_ref(), l, window, cx))
+        .children(files_in(&shown, mode, Size::Chat, right, key, scroll, react.as_ref(), l, window, cx))
+        .into_any_element()
+}
+
+/// Pictures one under another, each the column's whole width at its own shape, a caption under it
+/// when it has one: a side panel's, where a strip would leave its height empty. One opens full
+/// screen among them. Pictures only: what else is given is left to `attached`.
+pub fn column(list: &[(Attachment, String)], key: &str, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+    let shown: Vec<(Shown, String)> = list.iter().filter(|(a, _)| kind_of(&a.kind, &a.name) == FileKind::Image).map(|(a, c)| (shown_of(a), c.clone())).collect();
+    let all: Vec<crate::viewer::Item> = shown.iter().map(|(f, _)| item_of(f)).collect();
+    // Decoded at the panel's widest, in the screen's pixels.
+    let most = (f32::from(l.z(560.)) * window.scale_factor()).ceil() as u32;
+    let radius = l.z(12.);
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(u(12.))
+        .children(shown.iter().enumerate().map(|(i, (f, caption))| {
+            if let Some(b) = &f.blob {
+                mount(&format!("{}.column", f.route), b, window, cx);
+            }
+            let image = source_of(f, most, cx);
+            let ratio = image.as_ref().and_then(crate::gallery::ratio_of).unwrap_or(4. / 3.).clamp(0.5, 3.);
+            let all = all.clone();
+            let id = SharedString::from(format!("{key}.column{i}"));
+            let frame = div()
+                .id(id)
+                .relative()
+                .w_full()
+                .aspect_ratio(ratio)
+                .overflow_hidden()
+                .rounded(radius)
+                .bg(l.hover)
+                .cursor_pointer()
+                .on_click(move |_, window, cx| crate::viewer::open(all.clone(), i, window, cx))
+                // White renders dimmed a step on a dark page, so they don't outshine its words.
+                .children(image.map(|im| img(im).size_full().object_fit(gpui::ObjectFit::Contain).rounded(radius).when(l.dark, |d| d.opacity(0.85))))
+                .child(div().absolute().inset_0().rounded(radius).border_1().border_color(l.line1));
+            div()
+                .flex()
+                .flex_col()
+                .gap(u(4.))
+                .w_full()
+                .child(frame)
+                .when(!caption.is_empty(), |d| d.child(div().text_size(u(12.)).line_height(u(16.)).text_color(l.ink2).truncate().child(caption.clone())))
+        }))
         .into_any_element()
 }
 

@@ -527,7 +527,7 @@ const SHOWN =
   "Shown in the chat above your reply: don't describe it; say only what it doesn't. `place_widget` with this `widget` puts it among a space's widgets."
 
 const PARTS =
-  'A2UI 1.0 components, flat, each with an `id`, one `root`, children by id. Basic: Text (Markdown; a `# ` heading; variant caption), Image, Icon, Row, Column, List, Card, Tabs, Modal, Divider, Button, TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Video, AudioPlayer. Switch\'s: Line, Slot, Field, Title, Gallery {images: [{url, description?}]} (pictures in a row that scrolls sideways), and charts taking plain data, each with optional prefix, suffix and height: BarChart {labels, series: [{name, values}] (1 to 8), stacked?, horizontal?}, LineChart and AreaChart {labels, series, stacked?}, Sparkline {values}, DonutChart {slices: [{label, value}]}, ScatterChart {series: [{name, points: [[x, y]]}] (1 to 3), xLabel?, yLabel?}, Histogram {values, bins?}, CalendarHeatmap {days: [{date: YYYY-MM-DD, value}]}, Meter {label?, value, max? (100)}. Layout: Grid {children, columns (1 to 6), min? (px a column needs, 200)}, fewer when narrow; Widget {app, name, input?} draws another widget live in its place, an app\'s or one you made (app `brain`, `name` as show_widget gave it). Several related live widgets read better side by side: a Grid of Widgets, nested in Columns or Tabs as you like. A property may be bound to `data`: {"@path": "/x"}.'
+  'A2UI 1.0 components, flat, each with an `id`, one `root`, children by id. Basic: Text (Markdown; a `# ` heading; variant caption), Image, Icon, Row, Column, List, Card, Tabs, Modal, Divider, Button, TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Video, AudioPlayer. Switch\'s: Line, Slot, Field, Title, and charts taking plain data, each with optional prefix, suffix and height: BarChart {labels, series: [{name, values}] (1 to 8), stacked?, horizontal?}, LineChart and AreaChart {labels, series, stacked?}, Sparkline {values}, DonutChart {slices: [{label, value}]}, ScatterChart {series: [{name, points: [[x, y]]}] (1 to 3), xLabel?, yLabel?}, Histogram {values, bins?}, CalendarHeatmap {days: [{date: YYYY-MM-DD, value}]}, Meter {label?, value, max? (100)}. Layout: Grid {children, columns (1 to 6), min? (px a column needs, 200)}, fewer when narrow; Gallery {children, mode?} of any parts (Images, Videos, Widgets; many alike as children {componentId, path}): mode `strip` (default) a row that scrolls sideways, `slider` one at a time in one frame with a track to scrub, for a sequence (Z-stack, timelapse, before/after series); Widget {app, name, input?} draws another widget live in its place, an app\'s or one you made (app `brain`, `name` as show_widget gave it). Several related live widgets read better side by side: a Grid of Widgets, nested in Columns or Tabs as you like. A property may be bound to `data`: {"@path": "/x"}.'
 
 /** The widgets a surface's Widget parts name that aren't there: no app offers it, no view has it. */
 const missingWidgets = (components: readonly Record<string, unknown>[]) =>
@@ -596,6 +596,54 @@ const madeView = (input: {
     return { title, page: withHeight(prepared.page, height) } satisfies View
   })
 
+/** A widget as it's given to show: an app's by name (`app`, `name`, `input`), or one made. */
+export const WidgetGiven = Schema.Struct({
+  app: Schema.optionalKey(Schema.String),
+  name: Schema.optionalKey(Schema.String),
+  input: Schema.optionalKey(WidgetInput),
+  title: Schema.optionalKey(Schema.String),
+  components: Schema.optionalKey(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
+  data: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  page: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(PAGE_MAX))),
+  height: Schema.optionalKey(Schema.Finite),
+})
+export type WidgetGiven = typeof WidgetGiven.Type
+
+/**
+ * A widget given to show, as it's kept wherever it shows (a chat's line, an ask): an app's that's
+ * offered (in chats, for a chat's), or one made, kept as the brain app's (`brain/<hash>`); with
+ * its title.
+ */
+export const widgetOf = (given: WidgetGiven & { readonly bypass?: string }, chat = true) =>
+  Effect.gen(function* widgeting() {
+    const { app, name } = given
+    const made = [given.components, given.page].filter((x) => x !== undefined).length
+    if (made + (app === undefined && name === undefined ? 0 : 1) !== 1) {
+      return yield* new Rejected({
+        reason: "Give one: an app's widget (app and name), components, or a page",
+      })
+    }
+    if (app !== undefined || name !== undefined) {
+      const gateway = yield* Gateway
+      const offered = gateway
+        .widgets()
+        .find((w) => w.app === app && w.name === name && (!chat || w.surfaces.includes("chat")))
+      // A view made before is the brain app's, there for as long as the brain is.
+      const kept = app === brainName && name !== undefined && Option.isSome(yield* readView(name))
+      if ((!offered && !kept) || app === undefined || name === undefined) {
+        return yield* new Rejected({
+          reason: `No${chat ? " chat" : ""} widget ${app ?? ""}/${name ?? ""}`,
+        })
+      }
+      return {
+        title: offered?.title ?? given.title ?? name,
+        widget: { app, name, ...(given.input !== undefined && { input: given.input }) },
+      }
+    }
+    const view = yield* madeView(given)
+    return { title: view.title, widget: { app: brainName, name: yield* keepView(view) } }
+  })
+
 const show = tool(
   "show_widget",
   {
@@ -603,20 +651,12 @@ const show = tool(
     description: `Show UI in a space's chat. An app's widget: \`app\`, \`name\`, \`input\` (only widgets whose surfaces include chat). Or one you make, with a short \`title\`: \`components\` (and their \`data\`) for what the parts can say, fast and in the house look; or a self-contained HTML \`page\` for drawing they can't, checked first with preview_html, its \`height\` the contentHeight that gave. ${PARTS} Page: ${PAGE_GUIDE}`,
     input: Schema.Struct({
       space: SpaceId,
-      app: Schema.optionalKey(Schema.String),
-      name: Schema.optionalKey(Schema.String),
-      input: Schema.optionalKey(WidgetInput),
-      title: Schema.optionalKey(Schema.String),
-      components: Schema.optionalKey(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
-      data: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-      page: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(PAGE_MAX))),
-      height: Schema.optionalKey(Schema.Finite),
+      ...WidgetGiven.fields,
       bypass: Bypass,
     }),
   },
   (input) =>
     Effect.gen(function* showing() {
-      const { app, name } = input
       // A task's work goes to its parent in its report, as its words do (autonomy app.ts say).
       const brain = yield* Brain
       const caller = yield* Caller
@@ -627,27 +667,11 @@ const show = tool(
         })
       }
       const space = yield* placed(input.space)
-      const made = [input.components, input.page].filter((x) => x !== undefined).length
-      if (made + (app === undefined && name === undefined ? 0 : 1) !== 1) {
-        return yield* new Rejected({
-          reason: "Give one: an app's widget (app and name), components, or a page",
-        })
-      }
-      if (app !== undefined || name !== undefined) {
-        const gateway = yield* Gateway
-        const offered = gateway
-          .widgets()
-          .find((w) => w.app === app && w.name === name && w.surfaces.includes("chat"))
-        if (!offered || app === undefined || name === undefined) {
-          return yield* new Rejected({ reason: `No chat widget ${app ?? ""}/${name ?? ""}` })
-        }
-        const widget = { app, name, ...(input.input !== undefined && { input: input.input }) }
-        return yield* command(PostMessage.type, { space, text: offered.title, widget })
-      }
-      const view = yield* madeView(input)
-      const widget = { app: brainName, name: yield* keepView(view) }
-      const posted = yield* command(PostMessage.type, { space, text: view.title, widget })
-      return { ...posted, widget, said: SHOWN }
+      const { title, widget } = yield* widgetOf(input)
+      const posted = yield* command(PostMessage.type, { space, text: title, widget })
+      return widget.app === brainName && input.app === undefined
+        ? { ...posted, widget, said: SHOWN }
+        : posted
     }),
 )
 

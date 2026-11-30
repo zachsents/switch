@@ -301,9 +301,11 @@ fn fixtures() -> Vec<(&'static str, Vec<Value>)> {
                     ] }),
                     json!({ "id": "k", "component": "Check", "label": "Water the plants", "action": "tick" }),
                     json!({ "id": "r", "component": "Row", "label": "Order 1042", "detail": "jam", "note": "Filament jam at the extruder", "url": "https://example.com/" }),
-                    json!({ "id": "g", "component": "Gallery", "images": [{ "url": DOT, "description": "dot one" }, { "url": DOT }, { "url": DOT, "description": 3 }] }),
+                    json!({ "id": "g", "component": "Gallery", "children": { "componentId": "gi", "path": "/dots" } }),
+                    json!({ "id": "gs", "component": "Gallery", "mode": "slider", "children": { "componentId": "gi", "path": "/dots" } }),
+                    json!({ "id": "gi", "component": "Image", "catalogId": BASIC_CATALOG, "url": { "@path": "url" }, "description": { "@path": "description" } }),
                 ],
-                json!({}),
+                json!({ "dots": [{ "url": DOT, "description": "dot one" }, { "url": DOT }, { "url": DOT }] }),
             ),
         ),
         (

@@ -28,12 +28,14 @@ import {
   pagesConfig,
   pagesRoute,
   Preview,
+  widgetOf,
   widgetRoute,
 } from "@switch/gateway"
 import { PERSONAL } from "switch-ext-kit"
 import {
   Abilities,
   DraftCopies,
+  ItemWidgets,
   autonomyApp,
   autonomyConfig,
   autonomyMemory,
@@ -92,6 +94,7 @@ import {
 } from "./asks.ts"
 import { blobsRoute } from "./blobs.ts"
 import { draftConfig, draftRoute } from "./draft.ts"
+import { happeningRoute } from "./happening.ts"
 import { checkpointer } from "./checkpointer.ts"
 import { queryRoute } from "./query.ts"
 import { routeRoute } from "./route.ts"
@@ -422,6 +425,20 @@ const layerDraftCopies = Layer.effectDiscard(
   }),
 )
 
+// An item's widgets are kept as show_widget keeps a chat's, once the gateway is up.
+const layerItemWidgets = Layer.effectDiscard(
+  Effect.gen(function* itemWidgets() {
+    const widgets = yield* ItemWidgets
+    const context = yield* Effect.context<Gateway | Blobs | Brain | Pages | Preview>()
+    widgets.from((given) =>
+      widgetOf(given, false).pipe(
+        Effect.map((w) => w.widget),
+        Effect.provide(context),
+      ),
+    )
+  }),
+)
+
 // Connections learn what extensions need from the gateway.
 const layerNeeds = Layer.effectDiscard(
   Effect.gen(function* needs() {
@@ -620,6 +637,7 @@ const layerRoutes = HttpRouter.serve(
     extensionsRoute,
     blobsRoute,
     draftRoute,
+    happeningRoute,
     queryRoute,
     routeRoute,
     eventsRoute,
@@ -712,6 +730,7 @@ export const layerServer = (
     layerNeeds,
     layerAbilities,
     layerDraftCopies,
+    layerItemWidgets,
     layerBrainApp,
     pictureRedaction,
     layerScriptsApp,
@@ -723,7 +742,9 @@ export const layerServer = (
     Layer.provide(layerHttpServer),
     Layer.provideMerge(layerRuntime),
     Layer.provideMerge(layerGateway),
-    Layer.provideMerge(Layer.mergeAll(Abilities.layer, DraftCopies.layer, rulesAboutLayer)),
+    Layer.provideMerge(
+      Layer.mergeAll(Abilities.layer, DraftCopies.layer, ItemWidgets.layer, rulesAboutLayer),
+    ),
     Layer.provideMerge(Images.layer),
     Layer.provideMerge(Connections.layer),
     Layer.provideMerge(layerModels),

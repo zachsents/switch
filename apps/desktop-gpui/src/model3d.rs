@@ -28,10 +28,12 @@ use crate::marks;
 use crate::nav::Beat;
 use crate::net::Net;
 
-/// Where a model shows: in a chat, or in an ask.
+/// Where a model shows: in a chat, in a gallery's strip at its height (4:3), or filling
+/// a slider's frame.
 pub enum ModelSize {
     Chat,
-    Ask,
+    Tall(gpui::Pixels),
+    Fill,
 }
 
 /// The picture of a model at rest, in pixels.
@@ -54,12 +56,13 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// A 3D file to turn, by its blob route (e.g. "/blobs/<hash>") and its name.
 pub fn model_view(route: &str, name: &str, size: ModelSize, _window: &mut Window, cx: &mut App) -> AnyElement {
     let view = Models::view(route, name, cx);
-    let (w, h) = match size {
-        ModelSize::Chat => (u(320.), u(240.)),
-        ModelSize::Ask => (u(128.), u(96.)),
+    let frame = match size {
+        // `max-w-full` in a chat: narrower than it, it shrinks rather than being cut.
+        ModelSize::Chat => div().flex_none().w(u(320.)).h(u(240.)).max_w_full(),
+        ModelSize::Tall(h) => div().flex_none().w(h * (4. / 3.)).h(h),
+        ModelSize::Fill => div().size_full(),
     };
-    // `max-w-full` in a chat: narrower than it, it shrinks rather than being cut.
-    div().flex_none().w(w).h(h).when(matches!(size, ModelSize::Chat), |d| d.max_w_full()).child(view).into_any_element()
+    frame.child(view).into_any_element()
 }
 
 // The model, read.

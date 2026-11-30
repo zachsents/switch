@@ -83,6 +83,8 @@ struct Line: Identifiable, Hashable {
   /// The turn a reply came from.
   var turn: String? = nil
   var attachments: [Attachment] = []
+  /// Its files' gallery one at a time with a track to scrub, not a strip.
+  var slider = false
   /// A reply's long version, opened on demand.
   var detail: String? = nil
   /// Edited since it posted: the user's last message, or a reply of the agent's.
@@ -406,6 +408,12 @@ struct ActionItem: Identifiable, Hashable {
     let option: Int?
   }
 
+  /// A widget on the card, drawn live as a chat draws one; `option` puts it with that option.
+  struct Widget: Hashable {
+    let shown: Shown
+    let option: Int?
+  }
+
   /// A closed one's answer (autonomy's `Answer`): Approve or Decline, the option picked, the words
   /// typed, each draft as approved.
   struct Answer: Hashable {
@@ -444,6 +452,7 @@ struct ActionItem: Identifiable, Hashable {
   let options: [String]
   let drafts: [Draft]
   let files: [File]
+  let widgets: [Widget]
   let assist: Assist?
   let links: [Link]
   /// Only the extension that raised it closes it: nothing to answer here.
@@ -478,6 +487,9 @@ struct ActionItem: Identifiable, Hashable {
       File(
         name: $0["name"].str, type: $0["type"].str, size: $0["size"].number, blob: $0["blob"].string, url: $0["url"].string,
         option: $0["option"].number.map { Int($0) })
+    }
+    widgets = j["widgets"].array.compactMap { w in
+      Shown(w).map { Widget(shown: $0, option: w["option"].number.map { Int($0) }) }
     }
     let a = j["action"]
     assist = a.isNull ? nil : Assist(label: a["label"].str, app: a["app"].str, tool: a["tool"].str, args: a["args"])
@@ -693,7 +705,7 @@ final class Brain {
     Line(
       seq: Int(j["seq"].number ?? 0), time: j["time"].number ?? 0, agent: j["who"].str == "agent" || j["who"].str == "peer", text: j["text"].str,
       home: j["home"].str, mentions: j["mentions"].array.map(\.str), removed: j["removed"].array.map(\.str), from: j["from"].string, quiet: quiet(j), turn: j["turn"].string,
-      attachments: j["attachments"].array.compactMap(Attachment.init),
+      attachments: j["attachments"].array.compactMap(Attachment.init), slider: j["gallery"].string == "slider",
       detail: j["detail"].string.flatMap { $0.isEmpty ? nil : $0 }, edited: j["edited"].bool == true,
       was: j["was"].array.map(\.str), unsent: j["unsent"].bool == true,
       reactions: Reactions(j["reactions"]), widget: Shown(j["widget"]),
@@ -791,6 +803,7 @@ final class Brain {
         Line(
           seq: e.seq, time: e.time, agent: e.source == "agent" || peer, text: p["text"].str, home: home, mentions: [],
           from: peer ? p["from"].str : nil, turn: p["turn"].string, attachments: p["attachments"].array.compactMap(Attachment.init),
+          slider: p["gallery"].string == "slider",
           detail: p["detail"].string.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 },
           widget: Shown(p["widget"]),
           // An ask's title, which the core gives only to its view's lines: the app's own, open or closed.

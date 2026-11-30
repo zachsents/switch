@@ -36,6 +36,16 @@ export const PreparedAsk = Schema.Struct({
   blobs: Schema.optionalKey(
     Schema.Array(Schema.Struct({ blob: Schema.String, name: Schema.String, type: Schema.String })),
   ),
+  /** Its extension's widgets on the card, live: each by name, with its input. */
+  widgets: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        app: Schema.String,
+        name: Schema.String,
+        input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+      }),
+    ),
+  ),
   resolve_when: Schema.optionalKey(Schema.String),
 })
 
@@ -93,6 +103,7 @@ export const preparedFields = (ask: typeof PreparedAsk.Type) => {
     ),
     links: ask.assists.flatMap((a) => ("url" in a ? [a] : [])),
     attachments,
+    ...(ask.widgets && { widgets: ask.widgets }),
     send: calls[0],
     ...(ask.resolve_when === undefined ? {} : { resolve_when: ask.resolve_when }),
   }

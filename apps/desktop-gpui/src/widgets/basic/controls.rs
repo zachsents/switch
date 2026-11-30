@@ -424,6 +424,23 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
                 .bg(l.bg)
                 .hover(move |s| s.bg(lk.hover))
                 .when(on, |d| d.track_focus(&focus.clone().tab_index(0).tab_stop(true)).focus_visible(move |s| s.shadow(kit::ring(&lk))).on_key_down(keys))
+                // VoiceOver's: a step up or down, or a value set.
+                .when(on, |d| {
+                    let (up, down, set) = (change.clone(), change.clone(), change.clone());
+                    let unit = if step > 0. { step } else { (max - min) / 100. };
+                    d.on_a11y_action(gpui::AccessibleAction::Increment, move |_, _, cx| up((value + unit).clamp(min, max), cx))
+                        .on_a11y_action(gpui::AccessibleAction::Decrement, move |_, _, cx| down((value - unit).clamp(min, max), cx))
+                        .on_a11y_action(gpui::AccessibleAction::SetValue, move |data, _, cx| {
+                            let to = match data {
+                                Some(gpui::accesskit::ActionData::NumericValue(v)) => Some(*v),
+                                Some(gpui::accesskit::ActionData::Value(v)) => v.trim().parse().ok(),
+                                _ => None,
+                            };
+                            if let Some(v) = to {
+                                set(v.clamp(min, max), cx);
+                            }
+                        })
+                })
         })
         .when(on, |d| {
             d.child(

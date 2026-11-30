@@ -77,6 +77,7 @@ export {
   messageRevisions,
   SplitOff,
   messageDetails,
+  messageGalleries,
   messageModels,
   messageReplies,
   messageSenders,

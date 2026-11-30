@@ -3,7 +3,7 @@ import AVKit
 import QuickLook
 import SwiftUI
 
-/// What's attached to something said: pictures and videos as a gallery (a lone picture as itself), videos and sound
+/// What's attached to something said: pictures, videos and models as a gallery (a lone picture as itself), videos and sound
 /// playing in place, 3D models to turn, other files by name and size. A tap opens one in Quick Look; a long press offers Quick Look
 /// and Share (the share sheet: Save Image, Save to Files, AirDrop).
 struct Attached: View {
@@ -14,15 +14,19 @@ struct Attached: View {
   var inset = true
   /// A message's files, once it's in the log: each takes tapbacks.
   var tapbacks: FileTapbacks?
+  /// Its gallery one at a time with a track to scrub, not a strip.
+  var slider = false
 
   var body: some View {
     let all = Array(attachments.enumerated())
-    let media = all.filter { $0.element.kind == .image || $0.element.kind == .video }
+    let media = all.filter { [.image, .video, .model].contains($0.element.kind) }
     let row = media.count > 1 || media.contains { $0.element.kind == .video }
-    let rest = row ? all.filter { $0.element.kind != .image && $0.element.kind != .video } : all
+    let rest = row ? all.filter { ![.image, .video, .model].contains($0.element.kind) } : all
     VStack(alignment: right ? .trailing : .leading, spacing: 8) {
       if row {
-        Gallery(pictures: media.map { Picture(attachment: $0.element) }, right: right, tapbacks: tapbacks, at: media.map(\.offset))
+        Gallery(
+          items: media.map { GalleryItem(picture: Picture(attachment: $0.element)) }, slider: slider, right: right, tapbacks: tapbacks,
+          at: media.map(\.offset))
       }
       ForEach(rest, id: \.offset) { i, a in
         let t = tapbacks?.at(i)
@@ -164,6 +168,10 @@ struct RemoteImage: View {
   var height: CGFloat? = nil
   /// Without the rule round it: edge to edge in a widget's cell.
   var bare = false
+  /// Fitted whole in what it's given (a slider's frame).
+  var fits = false
+  /// Told its size once it's in.
+  var shaped: ((CGSize) -> Void)? = nil
   @State private var image: UIImage?
   @State private var failed = false
   @Environment(\.displayScale) private var scale
@@ -172,7 +180,9 @@ struct RemoteImage: View {
     // Drawn before under its key (its bubble while it was sent): at once, not after a load.
     let shown = image ?? Drawn.picture(key ?? url?.absoluteString ?? "", scale)
     Group {
-      if let image = shown, let height {
+      if let image = shown, fits {
+        Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if let image = shown, let height {
         let wide = min(height * image.size.width / max(image.size.height, 1), mediaSide * 1.6)
         Image(uiImage: image).resizable().scaledToFill().frame(width: wide, height: height).clipped().framed(!bare)
       } else if let image = shown {
@@ -182,10 +192,14 @@ struct RemoteImage: View {
         Group {
           if failed { Image(systemName: "photo").foregroundStyle(SIS.ink3) } else { ProgressView() }
         }
-        .frame(width: height ?? 72, height: height ?? 72)
+        .frame(width: fits ? nil : height ?? 72, height: fits ? nil : height ?? 72)
+        .frame(maxWidth: fits ? .infinity : nil, maxHeight: fits ? .infinity : nil)
         .background(SIS.wash)
         .framed(!bare)
       }
+    }
+    .onChange(of: image) { _, made in
+      if let made { shaped?(made.size) }
     }
     .task(id: url) {
       guard let url else {
@@ -224,13 +238,14 @@ struct RemoteImage: View {
   }
 }
 
-/// A gallery's picture: an attachment, or a link and what it shows.
+/// A gallery's picture: an attachment (a picture, a video or a model), or a link and what it shows.
 struct Picture {
   var attachment: Attachment? = nil
   var link = ""
   var alt = ""
 
   var video: Bool { attachment?.kind == .video }
+  var model: Bool { attachment?.kind == .model }
 
   /// The picture as a file, fetched once.
   func file() async throws -> URL {
@@ -239,44 +254,70 @@ struct Picture {
   }
 }
 
-/// Pictures and videos in a row at one height, each its own width; taller with a video in it, so a
-/// 9:16 clip is big enough to see. A picture's tap opens Quick Look on the row's pictures at full
-/// size, at the one tapped, to swipe through the rest; a video plays in place (VideoTile). When
-/// they're more than the width shows, the row scrolls sideways and their count shows under it.
+/// A gallery's item: a file or a picture by link, or any other part of a widget, drawn as it is.
+struct GalleryItem {
+  var picture: Picture? = nil
+  var part: AnyView? = nil
+}
+
+/// Several things together (desktop's gallery.rs): a message's pictures, videos and models, or a
+/// widget's Gallery's children. A strip: one row at one height, each its own width, taller with a
+/// video in it so a 9:16 clip is big enough to see; when they're more than the width shows, it
+/// scrolls sideways and their count shows under it. A slider: one at a time in one frame, the first
+/// picture's shape, so scrubbing a Z-stack never jumps; a track under it with its place ("12/40"),
+/// and a drag across the frame scrubs too; the two each side are drawn ahead, unseen, so scrubbing
+/// finds them in. A picture's tap opens Quick Look on the gallery's pictures at full size, at that
+/// one; a video plays in place (VideoTile); a model turns.
 struct Gallery: View {
-  let pictures: [Picture]
+  let items: [GalleryItem]
+  var slider = false
   var right = false
-  /// A message's: each picture's tapbacks, and its place among the message's files (`at`).
+  /// A message's: each item's tapbacks, and its place among the message's files (`at`).
   var tapbacks: FileTapbacks?
   var at: [Int] = []
-  /// Edge to edge in a widget's cell, a hairline between pictures, rather than each framed.
+  /// Edge to edge in a widget's cell, a hairline between items, rather than each framed.
   var cell = false
   @State private var preview: URL?
   @State private var files: [URL] = []
   @State private var opening: Int?
+  @State private var index = 0
+  @State private var ratio: CGFloat?
+  @State private var dragFrom: Int?
 
   static let height: CGFloat = 160
   static let tall: CGFloat = 320
+  /// A slider's frame in a conversation, at most.
+  static let widest: CGFloat = 300
 
-  private var high: CGFloat { pictures.contains(where: \.video) ? Self.tall : Self.height }
+  private var high: CGFloat { items.contains { $0.picture?.video == true } ? Self.tall : Self.height }
 
-  /// "3 pictures · 2 videos", each only when there are any.
+  /// "3 pictures · 2 videos", each only when there are any; none when it holds other parts, which
+  /// show what they are.
   private var count: String {
-    let videos = pictures.count(where: \.video)
-    let stills = pictures.count - videos
-    return [
-      stills > 0 ? "\(stills) picture\(stills == 1 ? "" : "s")" : "",
-      videos > 0 ? "\(videos) video\(videos == 1 ? "" : "s")" : "",
-    ].filter { !$0.isEmpty }.joined(separator: " · ")
+    if items.contains(where: { $0.picture == nil }) { return "" }
+    let videos = items.count { $0.picture?.video == true }
+    let models = items.count { $0.picture?.model == true }
+    let stills = items.count - videos - models
+    return [(stills, "picture"), (videos, "video"), (models, "model")]
+      .filter { $0.0 > 0 }
+      .map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+      .joined(separator: " · ")
   }
 
   var body: some View {
+    Group {
+      if slider { scrubbed } else { strip }
+    }
+    .quickLookPreview($preview, in: files)
+  }
+
+  private var strip: some View {
     ViewThatFits(in: .horizontal) {
       row
       VStack(alignment: right ? .trailing : .leading, spacing: 4) {
         ScrollView(.horizontal, showsIndicators: false) { row }
           .defaultScrollAnchor(right ? .trailing : .leading)
-        Figure(count).padding(.horizontal, cell ? SIS.inset : 0)
+        if !count.isEmpty { Figure(count).padding(.horizontal, cell ? SIS.inset : 0) }
       }
     }
   }
@@ -284,39 +325,110 @@ struct Gallery: View {
   private var row: some View {
     let room = tapbacks?.any(at) == true
     return HStack(alignment: .top, spacing: cell ? 0 : 6) {
-      ForEach(Array(pictures.enumerated()), id: \.offset) { i, p in
-        let t = tapbacks?.at(at.indices.contains(i) ? at[i] : i)
+      ForEach(Array(items.enumerated()), id: \.offset) { i, item in
         if cell && i > 0 { Rectangle().fill(SIS.rule).frame(width: SIS.line, height: high) }
-        if let a = p.attachment, p.video {
-          VideoTile(attachment: a, height: high, bare: cell).modifier(FileBadges(tapback: t, right: right, room: room, menu: true))
-        } else {
-          Group {
-            if let a = p.attachment {
-              RemoteImage(url: Blobs.source(a), key: Drawn.key(a), height: high, bare: cell).modifier(Opens(attachment: a, taps: false, tapback: t))
-            } else {
-              ReplyImage(alt: p.alt, link: p.link, height: high, bare: cell, taps: false)
-            }
-          }
-          .overlay {
-            if opening == i { ProgressView().tint(SIS.ink) }
-          }
-          .onTapGesture { open(i) }
-          .modifier(FileBadges(tapback: t, right: right, room: room))
-        }
+        tile(i, item, height: high).modifier(FileBadges(tapback: tapback(i), right: right, room: room, menu: menu(item)))
       }
     }
     .fixedSize()
-    .quickLookPreview($preview, in: files)
   }
 
-  /// Every picture fetched, then Quick Look on them all at the one tapped. Videos aren't among them.
+  private var scrubbed: some View {
+    let n = items.count
+    let i = min(index, n - 1)
+    let pictured = items.contains { $0.picture != nil }
+    let near = Array(max(0, i - 2)...min(n - 1, i + 2))
+    let frame = ZStack {
+      ForEach(near, id: \.self) { j in
+        tile(j, items[j], height: nil)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .opacity(j == i ? 1 : 0)
+          .allowsHitTesting(j == i)
+          .accessibilityHidden(j != i)
+      }
+    }
+    return VStack(alignment: right ? .trailing : .leading, spacing: 4) {
+      Group {
+        if pictured { frame.aspectRatio(ratio ?? 4 / 3, contentMode: .fit) } else { frame }
+      }
+      .frame(maxWidth: cell ? .infinity : Self.widest)
+      .clipped()
+      .framed(!cell)
+      .contentShape(.rect)
+      .simultaneousGesture(scrub(n))
+      .modifier(FileBadges(tapback: tapback(i), right: right, room: tapbacks?.any(at) == true, menu: menu(items[i])))
+      HStack(spacing: 10) {
+        Slider(value: Binding(get: { Double(i) }, set: { index = Int($0.rounded()) }), in: 0...Double(max(n - 1, 1)), step: 1)
+          .tint(SIS.ink)
+          .disabled(n < 2)
+          .accessibilityValue("\(i + 1) of \(n)")
+        Figure("\(i + 1)/\(n)")
+      }
+      .frame(maxWidth: cell ? .infinity : Self.widest)
+      .padding(.horizontal, cell ? SIS.inset : 0)
+      .padding(.bottom, cell ? 4 : 0)
+    }
+  }
+
+  /// A drag across the frame, mostly sideways, moves one for every 16 points.
+  private func scrub(_ n: Int) -> some Gesture {
+    DragGesture(minimumDistance: 12)
+      .onChanged { g in
+        guard abs(g.translation.width) > abs(g.translation.height) || dragFrom != nil else { return }
+        let from = dragFrom ?? index
+        dragFrom = from
+        index = min(n - 1, max(0, from + Int(g.translation.width / 16)))
+      }
+      .onEnded { _ in dragFrom = nil }
+  }
+
+  private func tapback(_ i: Int) -> FileTapback? { tapbacks?.at(at.indices.contains(i) ? at[i] : i) }
+
+  /// A video's and a model's tapbacks are in a long-press menu of their own; a picture's are in its Opens.
+  private func menu(_ item: GalleryItem) -> Bool { item.picture.map { $0.video || $0.model } ?? false }
+
+  /// The first picture in sets the slider's frame.
+  private func shaped(_ size: CGSize) {
+    if ratio == nil, size.width > 0, size.height > 0 { ratio = size.width / size.height }
+  }
+
+  /// Item `i` at `height` and its own width (a strip's), or filling the slider's frame (none).
+  @ViewBuilder private func tile(_ i: Int, _ item: GalleryItem, height: CGFloat?) -> some View {
+    if let part = item.part {
+      part.frame(width: height == nil ? nil : 280, alignment: .topLeading).frame(maxWidth: height == nil ? .infinity : nil, alignment: .topLeading)
+    } else if let p = item.picture {
+      if let a = p.attachment, p.video {
+        VideoTile(attachment: a, height: height ?? Self.height * 1.5, bare: cell || height == nil)
+      } else if let a = p.attachment, p.model {
+        ModelView(attachment: a).frame(width: height.map { $0 * 4 / 3 }, height: height)
+      } else {
+        Group {
+          if let a = p.attachment {
+            RemoteImage(url: Blobs.source(a), key: Drawn.key(a), height: height, bare: cell || height == nil, fits: height == nil, shaped: shaped)
+              .modifier(Opens(attachment: a, taps: false, tapback: tapback(i)))
+          } else {
+            ReplyImage(alt: p.alt, link: p.link, height: height, bare: cell || height == nil, taps: false, fits: height == nil, shaped: shaped)
+          }
+        }
+        .overlay {
+          if opening == i { ProgressView().tint(SIS.ink) }
+        }
+        .onTapGesture { open(i) }
+      }
+    }
+  }
+
+  /// Every picture fetched, then Quick Look on them all at the one tapped. Videos, models and other
+  /// parts aren't among them.
   private func open(_ at: Int) {
     guard opening == nil else { return }
     opening = at
     Task {
       let fetched = await withTaskGroup(of: (Int, URL?).self) { group in
-        for (i, p) in pictures.enumerated() where !p.video { group.addTask { (i, try? await p.file()) } }
-        var all = [URL?](repeating: nil, count: pictures.count)
+        for (i, item) in items.enumerated() {
+          if let p = item.picture, !p.video, !p.model { group.addTask { (i, try? await p.file()) } }
+        }
+        var all = [URL?](repeating: nil, count: items.count)
         for await (i, url) in group { all[i] = url }
         return all
       }

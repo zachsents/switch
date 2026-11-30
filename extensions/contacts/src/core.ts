@@ -148,18 +148,32 @@ export const brainEvents = (where: readonly Where[], after: number) =>
     }
   })
 
-/** The first connected Google account that granted `scope`; null when there's none or no core. */
-export const googleAccount = (scope: string) =>
-  Effect.map(callCore("connections_list", {}), (r) => {
-    const list = Array.isArray(r?.connections) ? r.connections : []
-    for (const c of list) {
-      const one = rec(c)
-      const scopes = Array.isArray(one.scopes) ? one.scopes : []
-      if (one.provider === "google" && str(one.account) !== "" && scopes.includes(scope)) {
-        return str(one.account)
-      }
+/** What a call that the core didn't answer fails with: trouble that passes, never "not connected". */
+export const CORE_AWAY = "Can't reach the core"
+
+/**
+ * In `connections_list`'s result, the first Google account that granted `scope` (null when there's
+ * none); undefined when there's no result to read, so a core away is never taken for no account.
+ */
+export const googleAccountIn = (r: Json | null, scope: string): string | null | undefined => {
+  if (r === null || !Array.isArray(r.connections)) {
+    return undefined
+  }
+  for (const c of r.connections) {
+    const one = rec(c)
+    const scopes = Array.isArray(one.scopes) ? one.scopes : []
+    if (one.provider === "google" && str(one.account) !== "" && scopes.includes(scope)) {
+      return str(one.account)
     }
-    return null
+  }
+  return null
+}
+
+/** The first connected Google account that granted `scope`, or null; fails when the core is away. */
+export const googleAccount = (scope: string): Effect.Effect<string | null, Error> =>
+  Effect.flatMap(callCore("connections_list", {}), (r) => {
+    const account = googleAccountIn(r, scope)
+    return account === undefined ? Effect.fail(new Error(CORE_AWAY)) : Effect.succeed(account)
   })
 
 /** Asks the user to connect a Google account: an action item with a Connect button. */

@@ -6,12 +6,12 @@ import type { Followed } from "switch-ext-kit"
 import { Duration, Effect, Layer, Stream } from "effect"
 
 import { importApple, importGoogle, importOffered, takeSenders } from "./ingest.ts"
-import { askForGoogle, brainEvents, tokensThrough } from "./core.ts"
+import { CORE_AWAY, askForGoogle, brainEvents, tokensThrough } from "./core.ts"
 import type { Where } from "./core.ts"
 import { parse, rec } from "./json.ts"
 import { FOLLOWS, seenOf } from "./senders.ts"
 import { googleConnected } from "./google.ts"
-import { attempt, beat, setFailing, several, why } from "./heartbeat.ts"
+import { attempt, beat, setFailing, setNote, several, why } from "./heartbeat.ts"
 import { keepEvent, kept, keptLine, tried } from "./kept.ts"
 import { take } from "./merge.ts"
 import { contactEvents } from "./model.ts"
@@ -56,8 +56,10 @@ export const importBooks = (again: boolean, ask: boolean) =>
             Effect.catch(appleImport.failed),
           )
         : null
-    const connected = yield* googleConnected
-    if (!connected && ask) {
+    // A core away says nothing of the account: no ask, and Google waits for the next round.
+    const reached = yield* Effect.result(googleConnected)
+    const connected = reached._tag === "Success" && reached.success
+    if (reached._tag === "Success" && !connected && ask) {
       yield* askForGoogle
     }
     const googleImport = tracked("google import")
@@ -73,7 +75,8 @@ export const importBooks = (again: boolean, ask: boolean) =>
             Effect.catch(googleImport.failed),
           )
         : null
-    return { apple, google: connected ? google : { error: "Google isn't connected" } }
+    const missing = reached._tag === "Failure" ? reached.failure.message : "Google isn't connected"
+    return { apple, google: connected ? google : { error: missing } }
   })
 
 /** The books (each once) and other sources, with counts. */
@@ -210,7 +213,7 @@ const look = Effect.gen(function* looking() {
   behind = all ? 0 : now - (s.caughtUp === 0 ? started : s.caughtUp)
   save(s)
   if (!whole) {
-    yield* Effect.fail(new Error("Can't reach the core"))
+    yield* Effect.fail(new Error(CORE_AWAY))
   }
 })
 
@@ -222,6 +225,20 @@ const sense = Effect.gen(function* sensing() {
 /** When a book whose push had errors is pushed again, though nothing changed. */
 const pushAgain = new Map<"apple" | "google", number>()
 
+/**
+ * Google before its push: a core away is trouble that passes (tried again in a minute), and no
+ * account connected is no trouble at all, only a note: Google is a book changes may go to, and the
+ * connections list already says it's missing.
+ */
+const googleReady = Effect.map(Effect.result(googleConnected), (r) => {
+  if (r._tag === "Failure") {
+    return { ready: false, error: r.failure.message, note: null }
+  }
+  return r.success
+    ? { ready: true, error: null, note: null }
+    : { ready: false, error: null, note: "no Google account connected; not pushed" }
+})
+
 const outward = Effect.gen(function* pushing() {
   const log = yield* Log
   const head = (yield* log.snapshot).seq
@@ -229,18 +246,25 @@ const outward = Effect.gen(function* pushing() {
   const now = Date.now()
   for (const t of ["apple", "google"] as const) {
     if (moved || (pushAgain.get(t) ?? Infinity) <= now) {
-      const exit = yield* Effect.exit(push(t, batchId(`push-${t}`)))
-      let error: string | null = null
-      if (exit._tag === "Failure") {
-        error = why(exit.cause)
-      } else if (load().imported[t] !== undefined) {
-        error = several(exit.value.errors)
+      const pre = t === "google" ? yield* googleReady : { ready: true, error: null, note: null }
+      setNote(`push to ${t}`, pre.note)
+      let error: string | null = pre.error
+      if (pre.ready) {
+        const exit = yield* Effect.exit(push(t, batchId(`push-${t}`)))
+        if (exit._tag === "Failure") {
+          error = why(exit.cause)
+        } else if (load().imported[t] !== undefined) {
+          error = several(exit.value.errors)
+        }
       }
       setFailing(`push to ${t}`, error)
-      if (error === null) {
+      if (error === null && pre.ready) {
         pushAgain.delete(t)
-      } else {
+      } else if (error === null) {
+        // Not connected yet: looked at again in a while, so what changed meanwhile goes once it is.
         pushAgain.set(t, now + 10 * MINUTE)
+      } else {
+        pushAgain.set(t, now + (error.includes(CORE_AWAY) ? MINUTE : 10 * MINUTE))
       }
     }
   }

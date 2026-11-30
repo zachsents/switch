@@ -164,6 +164,9 @@ struct ReplyImage: View {
   var bare = false
   /// Opens on a tap itself; a gallery's opens the whole gallery instead.
   var taps = true
+  /// Fitted whole in a slider's frame, and its size told once it's in.
+  var fits = false
+  var shaped: ((CGSize) -> Void)? = nil
   @State private var preview: URL?
   @State private var shared: Shared?
 
@@ -179,7 +182,7 @@ struct ReplyImage: View {
   }
 
   var body: some View {
-    RemoteImage(url: url, height: height, bare: bare)
+    RemoteImage(url: url, height: height, bare: bare, fits: fits, shaped: shaped)
       .accessibilityLabel(alt)
       .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: SIS.radius))
       .onTapGesture { if taps { fetch { preview = $0 } } }

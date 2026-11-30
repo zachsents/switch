@@ -114,7 +114,6 @@ fn open_with(id: &str, then: Option<Then>, cx: &mut App) {
 }
 
 /// An ask's window, while it's open.
-#[cfg(feature = "shot")]
 pub fn handle(id: &str, cx: &App) -> Option<AnyWindowHandle> {
     cx.try_global::<Open>()?.0.get(id).copied()
 }

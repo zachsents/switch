@@ -1,22 +1,24 @@
-//! The house's Gallery (the desktop's `widgets/pictures.tsx`, and `ui/picture-row.tsx` in its cell
-//! look): several pictures as one row that scrolls sideways, edge to edge in the cell, each 160 tall
-//! and its own width (at most 420), a hairline between them; a click opens the row's pictures
-//! full screen at that one (`viewer.rs`). When the row holds more than it shows, its count shows under it. A
-//! picture without an address A2UI's Image would show (http, https or data) is left out.
+//! The house's Gallery, a layout part: its children one after another, any parts (pictures, videos,
+//! charts, other widgets by Widget), drawn by the one gallery (`gallery.rs`) edge to edge in the
+//! cell: a strip (`mode` "strip", the default) or a slider ("slider"). A picture (an Image child) is
+//! 160 tall in a strip at its own width (at most 420), whole in the slider's frame; a click opens
+//! the gallery's pictures full screen at that one (`viewer.rs`), a right-click is the file's menu.
+//! Any other part is 280 wide in a strip.
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, InteractiveElement, IntoElement, ObjectFit, ParentElement, ScrollHandle, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::*, px};
+use gpui::{AnyElement, App, InteractiveElement, IntoElement, ObjectFit, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::*};
 use serde_json::Value;
 
-use crate::look::u;
+use crate::a2ui::Child;
+use crate::gallery::{Draw, Each, Fit, Gallery, Kind, Mode, Place};
 use crate::widgets::media::{WebPictures, safe_url};
-use crate::widgets::render::Ctx;
+use crate::widgets::render::{Ctx, component};
 
 /// The file a picture opens as: its description, else its address's last part.
-fn name_of(url: &str, description: Option<&str>) -> String {
-    if let Some(d) = description.filter(|d| !d.is_empty()) {
-        return d.to_string();
+fn name_of(url: &str, description: &str) -> String {
+    if !description.is_empty() {
+        return description.to_string();
     }
     if let Some(rest) = url.strip_prefix("data:") {
         let from = rest.find('/').map_or(0, |i| i + 1);
@@ -28,81 +30,124 @@ fn name_of(url: &str, description: Option<&str>) -> String {
     if name.is_empty() { "picture".into() } else { name }
 }
 
-/// The pictures it shows: those with an address A2UI's Image would show, and the names they open as.
-pub fn pictures(c: &Value, ctx: &Ctx, cx: &App) -> Vec<(String, String)> {
-    ctx
-        .scope
-        .prop(c, "images")
-        .as_array()
+/// A child, and when it's a picture, its address and the name it opens as.
+struct Part {
+    child: Child,
+    picture: Option<(String, String)>,
+    video: bool,
+}
+
+fn parts(c: &Value, ctx: &Ctx, cx: &App) -> Vec<Part> {
+    ctx.scope
+        .children(c, "children")
         .into_iter()
-        .flatten()
-        .filter_map(|i| {
-            let raw = i.get("url")?.as_str()?;
-            // `{ url, description? }`: a description that isn't words isn't a picture.
-            let description = match i.get("description") {
-                None => None,
-                Some(Value::String(d)) => Some(d.as_str()),
-                Some(_) => return None,
-            };
-            let url = safe_url(raw, cx)?;
-            let name = name_of(&url, description);
-            Some((url, name))
+        .map(|child| {
+            let here = ctx.for_child(&child, true, false);
+            let found = component(&here, &child.id);
+            let name = found.as_ref().map(|(_, n, _)| n.clone()).unwrap_or_default();
+            let picture = found.filter(|_| name == "Image").and_then(|(k, _, _)| {
+                let url = safe_url(&here.scope.text(&k, "url"), cx)?;
+                let named = name_of(&url, &here.scope.words(&k, "description"));
+                Some((url, named))
+            });
+            Part { child, picture, video: name == "Video" }
         })
         .collect()
 }
 
 pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let l = ctx.look;
-    let pictures = pictures(c, ctx, cx);
-    if pictures.is_empty() {
-        return div().into_any_element();
-    }
+    let parts = Rc::new(parts(c, ctx, cx));
+    let mode = Mode::of(&ctx.scope.text(c, "mode"));
     let scroll = ctx.state(c, "scroll", window, cx, |_, _| ScrollHandle::new()).read(cx).clone();
-    let over = scroll.max_offset().x > px(0.);
-    let all = Rc::new(pictures.clone());
-    let tiles: Vec<AnyElement> = pictures
+    let kinds: Vec<Kind> = parts
         .iter()
-        .enumerate()
-        .map(|(i, (url, name))| {
-            let all = all.clone();
-            let picture = WebPictures::get(url, cx);
-            // Base UI's Button: Tab, Space and Enter, named as the file it opens as, ringed in focus.
-            div()
-                .id(ctx.id(c, &format!("picture:{i}")))
-                .role(gpui::Role::Button)
-                .aria_label(name.clone())
-                .tab_index(0)
-                .focus_visible(move |s| s.shadow(vec![gpui::BoxShadow { color: l.ink, offset: gpui::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: true }]))
-                .flex_none()
-                .h(px(160.))
-                .overflow_hidden()
-                .when(i > 0, |d| d.border_l(px(l.w1)).border_color(l.line1))
-                // Full screen on the pictures from this one (`viewer.rs`), as Quick Look was; a
-                // right-click is the file's menu (pictures.tsx, picture-row.tsx).
-                .on_click(move |_, window, cx| {
-                    let items = all.iter().map(|(url, name)| crate::viewer::Item { route: url.clone(), name: name.clone(), kind: "image/*".into(), blob: None }).collect();
-                    crate::viewer::open(items, i, window, cx);
-                })
-                .on_mouse_down(gpui::MouseButton::Right, {
-                    let (u, n) = (url.clone(), name.clone());
-                    move |_, window, cx| crate::chat_platform::file(&u, &n, crate::platform::files::Do::Menu, window, cx).detach()
-                })
-                .map(|d| match picture {
-                    Some(p) => d.child(img(p).h(px(160.)).max_w(px(420.)).object_fit(ObjectFit::Cover)),
-                    None => d.w(px(160.)),
-                })
-                .into_any_element()
+        .map(|p| {
+            if p.picture.is_some() {
+                Kind::Picture
+            } else if p.video {
+                Kind::Video
+            } else {
+                Kind::Other
+            }
         })
         .collect();
-    let count = pictures.len();
-    div()
-        .flex()
-        .flex_col()
-        .gap(u(4.))
-        .w_full()
-        .child(div().id(ctx.id(c, "row")).w_full().overflow_x_scroll().track_scroll(&scroll).on_scroll(crate::app::sideways(Some(scroll.clone()))).child(div().flex().children(tiles)))
-        .when(over, |d| {
-            d.child(div().px(u(8.)).pb(u(6.)).text_size(u(11.)).line_height(u(14.)).text_color(l.ink3).child(format!("{count} picture{}", if count == 1 { "" } else { "s" })))
+    // The pictures full screen, and each part's place among them.
+    let pictures: Rc<Vec<crate::viewer::Item>> = Rc::new(parts.iter().filter_map(|p| p.picture.as_ref()).map(|(url, name)| crate::viewer::Item { route: url.clone(), name: name.clone(), kind: "image/*".into(), blob: None }).collect());
+    let among = |i: usize, parts: &[Part]| parts[..i].iter().filter(|p| p.picture.is_some()).count();
+    let open: Each = {
+        let (parts, pictures) = (parts.clone(), pictures.clone());
+        Rc::new(move |i: usize, window: &mut Window, cx: &mut App| {
+            if parts.get(i).is_some_and(|p| p.picture.is_some()) {
+                crate::viewer::open((*pictures).clone(), among(i, &parts), window, cx);
+            }
         })
-        .into_any_element()
+    };
+    let warm: Each = {
+        let parts = parts.clone();
+        Rc::new(move |i: usize, _: &mut Window, cx: &mut App| {
+            if let Some((url, _)) = parts.get(i).and_then(|p| p.picture.as_ref()) {
+                WebPictures::get(url, cx);
+            }
+        })
+    };
+    // The slider's frame takes its first picture's shape.
+    let ratio = match mode {
+        Mode::Slider => parts.first().and_then(|p| p.picture.as_ref()).and_then(|(url, _)| WebPictures::get(url, cx)).and_then(|p| crate::widgets::basic::ratio_of(&p)),
+        Mode::Strip => None,
+    };
+    let draw: Draw = {
+        let (parts, ctx, c, open) = (parts.clone(), ctx.clone(), c.clone(), open.clone());
+        Rc::new(move |i: usize, fit: Fit, window: &mut Window, cx: &mut App| {
+            let p = parts.get(i)?;
+            let Some((url, name)) = &p.picture else {
+                let mut here = ctx.for_child(&p.child, true, false);
+                let drawn = match fit {
+                    Fit::Strip(_) => {
+                        here.width = Some(280. * l.zoom);
+                        div().flex_none().w(l.z(280.))
+                    }
+                    Fit::Fill => div().w_full(),
+                };
+                return Some(drawn.flex().flex_col().child(here.build(&p.child, window, cx)).into_any_element());
+            };
+            let (u, n) = (url.clone(), name.clone());
+            let menu = move |_: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| crate::chat_platform::file(&u, &n, crate::platform::files::Do::Menu, window, cx).detach();
+            let picture = WebPictures::get(url, cx);
+            Some(match fit {
+                Fit::Strip(h) => {
+                    let open = open.clone();
+                    // Base UI's Button: Tab, Space and Enter, named as the file it opens as, ringed in focus.
+                    div()
+                        .id(ctx.id(&c, &format!("picture:{i}")))
+                        .role(gpui::Role::Button)
+                        .aria_label(SharedString::from(name.clone()))
+                        .tab_index(0)
+                        .focus_visible(move |s| s.shadow(crate::kit::ring(&l)))
+                        .flex_none()
+                        .h(h)
+                        .overflow_hidden()
+                        .on_click(move |_, window, cx| open(i, window, cx))
+                        .on_mouse_down(gpui::MouseButton::Right, menu)
+                        .map(|d| match picture {
+                            Some(p) => d.child(img(p).h(h).max_w(l.z(420.)).object_fit(ObjectFit::Cover)),
+                            None => d.w(h),
+                        })
+                        .into_any_element()
+                }
+                // Whole in the slider's frame: one not in yet keeps the last one in its place.
+                Fit::Fill => div()
+                    .id(ctx.id(&c, &format!("fill:{i}")))
+                    .role(gpui::Role::Image)
+                    .aria_label(SharedString::from(name.clone()))
+                    .size_full()
+                    .on_mouse_down(gpui::MouseButton::Right, menu)
+                    .child(img(picture?).size_full().object_fit(ObjectFit::Contain))
+                    .into_any_element(),
+            })
+        })
+    };
+    let id = c.get("id").and_then(Value::as_str).unwrap_or_default();
+    let key = SharedString::from(format!("a2ui:{}:{}@{}:gallery", ctx.key, id, ctx.scope.base));
+    crate::gallery::draw(Gallery { key, mode, place: Place::Cell, kinds, high: l.z(160.), widest: None, ratio, draw, warm, open: Some(open), scroll }, &l, window, cx)
 }

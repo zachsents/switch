@@ -374,6 +374,8 @@ interface LineRow {
   readonly model: string | null
   /** A peer's name. */
   readonly sender: string | null
+  /** How its files' gallery shows them, when not a strip. */
+  readonly gallery: string | null
 }
 
 /**
@@ -420,7 +422,7 @@ const repliedTo = (db: Database, seqs: readonly number[]) => {
 const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
   const rows = db
     .query<LineRow, [string, number, number]>(
-      `SELECT l.*, d.detail, u.seq AS unsent, mm.model, ms.name AS sender FROM (
+      `SELECT l.*, d.detail, u.seq AS unsent, mm.model, ms.name AS sender, mg.mode AS gallery FROM (
          SELECT seq, time, space, source, text, turn, widget, attachments, item FROM messages
            WHERE space = ?1 AND seq < ?2
          UNION ALL
@@ -431,6 +433,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
          LEFT JOIN message_unsends u ON u.seq = l.seq
          LEFT JOIN message_models mm ON mm.seq = l.seq
          LEFT JOIN message_senders ms ON ms.seq = l.seq
+         LEFT JOIN message_galleries mg ON mg.seq = l.seq
        WHERE NOT ${removedFrom("l.seq", "?1")}
        ORDER BY l.seq DESC LIMIT ?3`,
     )
@@ -505,6 +508,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
           turn: r.turn,
           ...(r.widget !== null && { widget: parseJson(r.widget) }),
           ...(r.attachments !== null && { attachments: parseJson(r.attachments) }),
+          ...(r.gallery !== null && { gallery: r.gallery }),
           ...(r.item !== null && { item: r.item }),
           ...(r.detail !== null && { detail: r.detail }),
           ...(versions.has(r.seq) && { edited: true, was: versions.get(r.seq) }),

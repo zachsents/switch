@@ -19,9 +19,9 @@ extern "C" fn done(status: i32, context: *mut c_void) {
     let _ = tx.send(status);
 }
 
-/// A JPEG of the main window, base64.
-pub fn window_shot(cx: &mut App) -> Task<Result<String, String>> {
-    let Some(main) = super::lifecycle::main_window(cx) else { return Task::ready(Err("No Switch window".into())) };
+/// A JPEG of a window of Switch's (the main one's when none's given), base64.
+pub fn window_shot(of: Option<gpui::AnyWindowHandle>, cx: &mut App) -> Task<Result<String, String>> {
+    let Some(main) = of.or_else(|| super::lifecycle::main_window(cx)) else { return Task::ready(Err("No Switch window".into())) };
     let file = std::env::temp_dir().join(format!("switch-window-{}.jpg", uuid::Uuid::new_v4()));
     let path = CString::new(file.to_string_lossy().as_bytes()).unwrap_or_default();
     let asked = main.update(cx, |_, window, _| {

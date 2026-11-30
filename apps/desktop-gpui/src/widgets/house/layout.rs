@@ -97,10 +97,15 @@ fn source_of(c: &Value, ctx: &Ctx) -> Option<(String, Source)> {
         Value::Object(o) => Value::Object(o),
         _ => json!({}),
     };
+    Some((key_of(&app, &name, &input), Source { app, name, input: Some(input), placement: None }))
+}
+
+/// The key a widget drawn in another's place is held under, wherever it's drawn so (a Widget part,
+/// an ask's): one surface for one app, name and input.
+pub fn key_of(app: &str, name: &str, input: &Value) -> String {
     let mut h = DefaultHasher::new();
     input.to_string().hash(&mut h);
-    let key = format!("{app}/{name}@{:x}", h.finish());
-    Some((key, Source { app, name, input: Some(input), placement: None }))
+    format!("{app}/{name}@{:x}", h.finish())
 }
 
 /// Its surface's own context, drawn where the Widget is.

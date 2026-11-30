@@ -288,11 +288,10 @@ fn shows(ctx: &Ctx, id: &str, depth: usize, window: &mut Window, cx: &mut App) -
         ("house", "Check") => !s.text(&c, "label").is_empty() || !s.text(&c, "detail").is_empty() || crate::widgets::house::lines::failed(&name, &c, ctx, window, cx),
         ("house", "Entry") => crate::widgets::house::lines::failed(&name, &c, ctx, window, cx),
         ("house", "Feed") => crate::widgets::house::feed::shows(&c, ctx, window, cx),
-        ("house", "Gallery") => !crate::widgets::house::gallery::pictures(&c, ctx, cx).is_empty(),
         // Its keys' glyphs.
         ("house", "Playing") | ("chart", _) | ("page", _) => true,
         ("house", "Document") => said("title"),
-        ("house", "Grid") => kids(window, cx),
+        ("house", "Grid" | "Gallery") => kids(window, cx),
         ("house", "Widget") => crate::widgets::house::layout::shows(&c, ctx, window, cx),
         _ => false,
     }

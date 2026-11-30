@@ -77,7 +77,9 @@ export const backup = Effect.gen(function* backingUp() {
   } else {
     out.errors.push(`apple: ${apple.failure.message}`)
   }
-  if (yield* googleConnected) {
+  // A core away leaves Google out of this backup, as one not connected, and Apple's still made.
+  const reached = yield* Effect.result(googleConnected)
+  if (reached._tag === "Success" && reached.success) {
     const google = yield* Effect.result(Effect.all([googlePeople, googleGroups]))
     if (google._tag === "Success") {
       const [people, groups] = google.success
@@ -92,7 +94,9 @@ export const backup = Effect.gen(function* backingUp() {
       out.errors.push(`google: ${google.failure.message}`)
     }
   } else {
-    out.errors.push("google: not connected")
+    out.errors.push(
+      `google: ${reached._tag === "Failure" ? reached.failure.message : "not connected"}`,
+    )
   }
   return out
 })

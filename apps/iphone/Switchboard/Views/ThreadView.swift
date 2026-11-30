@@ -16,6 +16,7 @@ struct ThreadView: View {
     let running = t?.status == "running"
     VStack(spacing: 0) {
       Down(phone: phone)
+      Happening(phone: phone, id: id)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12) {
           if let t {

@@ -30,6 +30,8 @@ mod derive;
 mod files;
 mod find;
 mod follow;
+mod gallery;
+mod happening;
 mod items;
 mod json;
 mod kit;

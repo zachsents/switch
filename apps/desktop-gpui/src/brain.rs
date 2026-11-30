@@ -403,6 +403,8 @@ pub struct Line {
     pub widget: Option<Shown>,
     pub quiet: Option<Quiet>,
     pub attachments: Vec<Attachment>,
+    /// How its files' gallery shows them: "slider", else a strip.
+    pub gallery: String,
     pub detail: Option<String>,
     pub edited: bool,
     /// Its words before each edit, oldest first (the edits' own records keep them).
@@ -458,6 +460,7 @@ impl Line {
             widget: None,
             quiet: None,
             attachments: vec![],
+            gallery: String::new(),
             detail: None,
             edited: false,
             was: vec![],
@@ -818,6 +821,7 @@ pub fn line_of(raw: &Value) -> Line {
         quiet,
         item: opt(raw, "item"),
         attachments: attachments_of(get(raw, "attachments")),
+        gallery: gs(raw, "gallery"),
         detail: opt(raw, "detail"),
         edited: gb(raw, "edited"),
         was: strings(get(raw, "was")),
@@ -848,6 +852,7 @@ pub fn posted_line(e: &Event) -> Line {
         widget: shown_of(get(p, "widget")),
         item: opt(p, "item"),
         attachments: attachments_of(get(p, "attachments")),
+        gallery: gs(p, "gallery"),
         detail: opt(p, "detail").filter(|d| !d.trim().is_empty()),
         reply_to: replies_of(get(p, "replyTo")),
         model: model_of(get(p, "model")),

@@ -2,23 +2,31 @@ import A2UICore
 import A2UISwiftUI
 import SwiftUI
 
-/// A widget shown in a chat, an app's or one the agent made: the chat's whole width, a rule above
-/// and below (desktop's widgets/chat-widget.tsx).
+/// A widget shown in a chat or on an ask, an app's or one the agent made: the whole width, a rule
+/// above and below (desktop's widgets/chat-widget.tsx).
 struct ChatWidget: View {
   let phone: Phone
   let shown: Shown
-  let seq: Int
+  /// Its chat line's; none on an ask, where it's the surface a Widget part draws it with, live
+  /// wherever it shows.
+  var seq: Int?
 
   var body: some View {
     let host = phone.widgets
-    if let surface = host.surface(shown, seq: seq) {
+    if let surface {
       VStack(spacing: 0) {
         Rule()
         ChatSurface(surface: surface, catalogs: host.catalogs)
         Rule()
       }
-      .padding(.horizontal, -SIS.inset)
+      .padding(.horizontal, seq == nil ? 0 : -SIS.inset)
     }
+  }
+
+  private var surface: SurfaceViewModel? {
+    let host = phone.widgets
+    if let seq { return host.surface(shown, seq: seq) }
+    return host.surface(app: shown.app, name: shown.name, input: shown.input ?? .object([:]))
   }
 }
 

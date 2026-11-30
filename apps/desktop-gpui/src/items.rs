@@ -67,6 +67,19 @@ pub struct Attachment {
     pub option: Option<f64>,
 }
 
+/// A widget on the card, drawn live as a chat draws one; `option` puts it with that option.
+#[derive(Clone, Debug)]
+pub struct ItemWidget {
+    pub shown: crate::brain::Shown,
+    pub option: Option<f64>,
+}
+
+impl PartialEq for ItemWidget {
+    fn eq(&self, o: &Self) -> bool {
+        self.shown.app == o.shown.app && self.shown.name == o.shown.name && self.shown.input == o.shown.input && self.option == o.option
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebLink {
     pub label: String,
@@ -117,6 +130,7 @@ pub struct ActionItem {
     pub drafts: Vec<Draft>,
     pub links: Vec<WebLink>,
     pub attachments: Vec<Attachment>,
+    pub widgets: Vec<ItemWidget>,
     pub send: Option<Call>,
     pub app: Option<String>,
     pub sealed: Option<Sealed>,
@@ -216,6 +230,11 @@ impl ActionItem {
                     url: opt(a, "url"),
                     option: get(a, "option").as_f64(),
                 })
+                .collect(),
+            widgets: list(get(raw, "widgets"))
+                .iter()
+                .filter(|w| !gs(w, "app").is_empty() && !gs(w, "name").is_empty())
+                .map(|w| ItemWidget { shown: crate::brain::Shown { app: gs(w, "app"), name: gs(w, "name"), input: get(w, "input").clone() }, option: get(w, "option").as_f64() })
                 .collect(),
             send,
             app: opt(raw, "app"),
@@ -573,6 +592,17 @@ mod check {
     }
 
     #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct Widget {
+        app: String,
+        name: String,
+        #[serde(default, deserialize_with = "some")]
+        input: Option<serde_json::Map<String, Value>>,
+        #[serde(default, deserialize_with = "finite")]
+        option: Option<f64>,
+    }
+
+    #[derive(Deserialize)]
     #[serde(rename_all = "lowercase")]
     enum Kind {
         Task,
@@ -667,6 +697,8 @@ mod check {
         links: Option<Vec<Link>>,
         #[serde(default, deserialize_with = "some")]
         attachments: Option<Vec<Attachment>>,
+        #[serde(default, deserialize_with = "some")]
+        widgets: Option<Vec<Widget>>,
         #[serde(default, deserialize_with = "some")]
         send: Option<Call>,
         #[serde(default, deserialize_with = "some")]

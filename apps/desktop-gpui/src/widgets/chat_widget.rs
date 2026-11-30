@@ -1,5 +1,5 @@
-//! A widget shown in a chat, an app's or one the agent made (the desktop's `chat-widget.tsx`): the
-//! whole column's width, rules above and below, its surface under its own key
+//! A widget shown in a chat or on an ask, an app's or one the agent made (the desktop's
+//! `chat-widget.tsx`): the whole column's width, rules above and below, its surface under its own key
 //! (`<app>/<name>#<seq>`), its tool called with the line's input. Nothing shows until its surface is
 //! in; one whose extension doesn't offer it shows nothing. A page the agent made opens at the height
 //! it was made at, then fits what it draws (page.rs).
@@ -20,12 +20,23 @@ pub struct ChatWidget {
 impl ChatWidget {
     pub fn new(shown: Shown, seq: u64, cx: &mut Context<Self>) -> Self {
         let key = format!("{}/{}#{seq}", shown.app, shown.name);
+        Self::keyed(shown, key, cx)
+    }
+
+    /// One on an ask: held as a Widget part holds the same widget, so it's the one surface, live,
+    /// wherever it's drawn so.
+    pub fn on_ask(shown: Shown, cx: &mut Context<Self>) -> Self {
+        let input = if shown.input.is_null() { serde_json::json!({}) } else { shown.input.clone() };
+        let key = crate::widgets::house::layout::key_of(&shown.app, &shown.name, &input);
+        Self::keyed(shown, key, cx)
+    }
+
+    fn keyed(shown: Shown, key: String, cx: &mut Context<Self>) -> Self {
         cx.observe(&Host::entity(cx), |_, _, cx| cx.notify()).detach();
         let pictures = WebPictures::entity(cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
         ChatWidget { shown, key }
     }
-
 }
 
 impl Render for ChatWidget {

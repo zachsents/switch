@@ -166,6 +166,15 @@ export interface AskAttachment {
   readonly option?: number
 }
 
+/** A widget on the card, drawn live as a chat draws it: its own by `name` unless `app` says another's. */
+export interface AskWidget {
+  readonly app?: string
+  readonly name: string
+  readonly input?: Readonly<Record<string, unknown>>
+  /** With this option. */
+  readonly option?: number
+}
+
 /**
  * An action item an extension puts in the user's queue. `answerTo` names one of its own tools (best
  * `appOnly`) the core calls once it closes: with `{ item, status, answer }`, or for a sealed ask
@@ -190,6 +199,7 @@ export interface AskInput {
   readonly options?: readonly string[]
   readonly drafts?: readonly AskDraft[]
   readonly attachments?: readonly AskAttachment[]
+  readonly widgets?: readonly AskWidget[]
   readonly resolveWhen?: string
   readonly notify?: boolean
   readonly answerTo?: string

@@ -94,6 +94,34 @@ import type { View } from "./views.ts"
 export interface Plug {
   readonly name: string
   readonly transport: Effect.Effect<Transport, never, Scope.Scope>
+  /** An extension run on every machine, as this machine's (`<extension>-<machine>`). */
+  readonly instance?: Instance
+}
+
+export interface Instance {
+  readonly extension: string
+  readonly machine: string
+}
+
+/**
+ * The app an unknown name means, when it names a per-machine instance by a nickname: a run of its
+ * machine's words (`macos-small`, `macos-tower-small` for `macos-attic-tower-small`) that fits only one.
+ */
+export const byNickname = (
+  app: string,
+  instances: Iterable<readonly [string, Instance]>,
+): string | undefined => {
+  const fits = [...instances].filter(([, { extension, machine }]) => {
+    if (!app.startsWith(`${extension}-`)) {
+      return false
+    }
+    const nick = app.slice(extension.length + 1)
+    const words = machine.split("-")
+    return words.some((_, from) =>
+      words.some((__, to) => to >= from && words.slice(from, to + 1).join("-") === nick),
+    )
+  })
+  return fits.length === 1 ? fits[0]?.[0] : undefined
 }
 
 /** An app run as a child process speaking MCP on stdio, with this process's environment. */
@@ -321,6 +349,16 @@ const asksOpen = {
               size: Schema.optionalKey(Schema.Finite),
               blob: Schema.optionalKey(Schema.String),
               url: Schema.optionalKey(Schema.String),
+              option: Schema.optionalKey(Schema.Finite),
+            }),
+          ),
+        ),
+        widgets: Schema.optionalKey(
+          Schema.Array(
+            Schema.Struct({
+              app: Schema.optionalKey(Schema.String),
+              name: Schema.String,
+              input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
               option: Schema.optionalKey(Schema.Finite),
             }),
           ),
@@ -726,6 +764,8 @@ export class Gateway extends Context.Service<
         const readers = new Map<string, PictureReader>()
         /** Apps whose session ended while they're still kept: what each offered, and since when. */
         const away = new Map<string, { readonly offered: Offered; readonly since: number }>()
+        /** Each per-machine instance kept, by its app name. */
+        const instances = new Map<string, Instance>()
         /** What each app offers: connected, or away for less than AWAY_MS. */
         const listed = () => {
           const now = Date.now()
@@ -868,15 +908,27 @@ export class Gateway extends Context.Service<
           caller?: Caller,
           once?: string,
         ): Promise<CallToolResult> => {
-          const [app = "", ...rest] = name.split(SEP)
+          const [named = "", ...rest] = name.split(SEP)
           const tool = rest.join(SEP)
-          const known = listed().has(app)
+          const live = listed()
+          const app = live.has(named)
+            ? named
+            : (byNickname(
+                named,
+                [...instances].filter(([n]) => live.has(n)),
+              ) ?? named)
+          const known = live.has(app)
           const c = await reached(app)
           if (!c) {
             if (known) {
               callFailed(app, tool, "it didn't come back")
             }
-            return failed(`No app ${app}`)
+            const like = [...instances]
+              .filter(([n, i]) => live.has(n) && named.startsWith(`${i.extension}-`))
+              .map(([n]) => n)
+            return failed(
+              like.length > 0 ? `No app ${named}; there's ${like.join(", ")}` : `No app ${named}`,
+            )
           }
           try {
             const meta = {
@@ -1160,7 +1212,7 @@ export class Gateway extends Context.Service<
               )
               // An extension's own items: its id prefixes theirs, and it closes only its own.
               client.setRequestHandler("asks/open", asksOpen, async (p) => {
-                const { space, ...ask } = p.ask
+                const { space, widgets, ...ask } = p.ask
                 const id = p.id ?? `${plug.name}-${crypto.randomUUID().slice(0, 8)}`
                 const open = await Effect.runPromise(brain.read(itemAppRead, id))
                 if (p.id !== undefined && open?.app !== plug.name) {
@@ -1171,6 +1223,10 @@ export class Gateway extends Context.Service<
                 // A passkey approval's one link: its ceremony's page, and only its own extension closes it.
                 const payload = {
                   ...ask,
+                  // Its widgets are its own unless it names another app's.
+                  ...(widgets && {
+                    widgets: widgets.map((w) => ({ ...w, app: w.app ?? plug.name })),
+                  }),
                   id,
                   space: there,
                   decision: plug.name,
@@ -1354,6 +1410,9 @@ export class Gateway extends Context.Service<
           }
           return Effect.suspend(() => {
             up = false
+            if (plug.instance) {
+              instances.set(plug.name, plug.instance)
+            }
             return attach(plug, linked)
           }).pipe(
             Effect.tapError((why) =>
@@ -1373,6 +1432,7 @@ export class Gateway extends Context.Service<
             Effect.ensuring(
               Effect.sync(() => {
                 away.delete(plug.name)
+                instances.delete(plug.name)
                 arrived(plug.name)
               }),
             ),

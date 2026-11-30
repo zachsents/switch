@@ -8,6 +8,8 @@
 // - task: something to do; Done.
 // - question: options and/or a typed answer.
 // - approval: Approve runs `send` in the core (with the drafts as the user left them), Decline.
+// - Any kind can carry what a chat shows: files (`attachments`) and widgets (`widgets`), each drawn
+//   by the chat's own renderer, a widget live wherever it shows; either may go with an option.
 // - Any kind can carry a live view (`portal`): the screen of the Mac an app runs on, about one of its
 //   sessions (a browser tab held for a human check or a sign-in only the user can finish). The card
 //   shows it, and the user drives it from there; the app's `portal` tool opens each view, which the
@@ -19,7 +21,16 @@
 //   to the ask's one-time key (`sealed.key`) and goes straight to the raising extension's `answerTo`
 //   tool; the brain records only that it was answered (see core/asks.ts and switch-ext-kit's sealed.ts).
 import type { Database } from "bun:sqlite"
-import { defineCommand, defineEvent, ItemId, ModelTag, on, SpaceId, ThreadId } from "@switch/brain"
+import {
+  defineCommand,
+  defineEvent,
+  ItemId,
+  ModelTag,
+  on,
+  SpaceId,
+  ThreadId,
+  WidgetInput,
+} from "@switch/brain"
 import type { Projection } from "@switch/brain"
 import { Schema } from "effect"
 
@@ -69,6 +80,19 @@ export const Attachment = Schema.Struct({
 })
 export type Attachment = typeof Attachment.Type
 
+/**
+ * A widget on the card, drawn as a chat draws one, live (the same widget as anywhere it shows): an
+ * app's by name, called with `input`, or one the agent made (`brain/<hash>`). `option` puts it with
+ * that option.
+ */
+export const ItemWidget = Schema.Struct({
+  app: Schema.String,
+  name: Schema.String,
+  input: Schema.optionalKey(WidgetInput),
+  option: Schema.optionalKey(Schema.Finite),
+})
+export type ItemWidget = typeof ItemWidget.Type
+
 /** The one-time key a sealed answer is sealed to, and what it's for (bound into the seal). */
 export const Sealed = Schema.Struct({ key: Schema.String, use: Schema.String })
 
@@ -116,6 +140,7 @@ const itemFields = Schema.Struct({
     ),
   ),
   attachments: Schema.optionalKey(Schema.Array(Attachment)),
+  widgets: Schema.optionalKey(Schema.Array(ItemWidget)),
   /** What Approve runs, in the core: `{{draft:name}}` in a string arg is that draft as approved. */
   send: Schema.optionalKey(call),
   /** Closes itself once this holds, as triage reads events. */

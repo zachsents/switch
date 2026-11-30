@@ -2,9 +2,10 @@ import A2UICore
 import A2UISwiftUI
 import SwiftUI
 
-// Switch's layout parts (desktop's widgets/house/layout.rs): Grid lays its children in up to
-// `columns` equal columns, as many as fit at `min` points each, row after row, a rule between
-// cells; Widget draws another widget in its place, live.
+// Switch's layout parts (desktop's widgets/house/layout.rs, gallery.rs): Grid lays its children in
+// up to `columns` equal columns, as many as fit at `min` points each, row after row, a rule between
+// cells; Gallery lays them one after another, a strip or a slider (Attached.swift's Gallery);
+// Widget draws another widget in its place, live.
 
 /// Children in equal columns, as many as the width takes at `min` each (200), at most `columns`;
 /// a short last row's cells share its whole width, so no cell is empty.
@@ -88,6 +89,32 @@ private struct GridFlow: Layout {
         }
       }
       y += h
+    }
+  }
+}
+
+/// Children one after another, edge to edge: a picture (an Image) opens in Quick Look with the rest,
+/// any other part is drawn as it is; `mode` "slider" shows one at a time with a track to scrub.
+struct GalleryPart: View {
+  let node: Node
+  @Environment(\.a2uiCatalogs) private var catalogs
+  @Environment(\.a2uiDefaultCatalogID) private var catalog
+
+  var body: some View {
+    let children = node.renderedChildren(for: "children", in: catalogs, defaultCatalogID: catalog)
+    let items = children.map { child -> GalleryItem in
+      if child.type == "Image", let url = HouseBasic.media(child.string(for: "url")) {
+        return GalleryItem(picture: Picture(link: url.absoluteString, alt: child.string(for: "description") ?? ""))
+      }
+      return GalleryItem(part: AnyView(ComponentNodeView(node: child)))
+    }
+    let gallery = Gallery(items: items, slider: node.string(for: "mode") == "slider", cell: true)
+      .a2uiAccessibilityElement(for: node, children: .contain)
+    // Its pictures are its own to say they show; its other parts say so themselves.
+    if items.contains(where: { $0.picture != nil }) {
+      gallery.shows()
+    } else if !items.isEmpty {
+      gallery
     }
   }
 }

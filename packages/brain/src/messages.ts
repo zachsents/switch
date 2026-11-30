@@ -91,6 +91,8 @@ export const MessagePosted = defineEvent(
     /** What it replies to: words of a message, a message whole, or an action item; several may go together. */
     replyTo: Schema.optionalKey(Schema.Array(ReplyRef)),
     attachments: Schema.optionalKey(Schema.Array(Attachment)),
+    /** How its files' gallery shows them: one at a time with a track to scrub (a Z-stack); a strip otherwise. */
+    gallery: Schema.optionalKey(Schema.Literal("slider")),
     dictated: Schema.optionalKey(Dictated),
     /** A reply's long version, when the short one isn't enough; never repeats it. */
     detail: Schema.optionalKey(Schema.String),
@@ -666,6 +668,25 @@ export const messageSenders: Projection = {
   snapshot: () => null,
 }
 
+// How messages' galleries show their files, apart from the messages table as details are.
+export const messageGalleries: Projection = {
+  name: "message_galleries",
+  version: 1,
+  tables: ["message_galleries"],
+  create: "CREATE TABLE message_galleries (seq INTEGER PRIMARY KEY, mode TEXT NOT NULL);",
+  on: [
+    on(MessagePosted, (db, p, e) => {
+      if (p.gallery !== undefined) {
+        db.query("INSERT OR REPLACE INTO message_galleries (seq, mode) VALUES (?, ?)").run(
+          e.seq,
+          p.gallery,
+        )
+      }
+    }),
+  ],
+  snapshot: () => null,
+}
+
 // What messages reply to, apart from the messages table as details are, so adding it changed no table.
 export const messageReplies: Projection = {
   name: "message_replies",
@@ -770,6 +791,7 @@ export const messagesConfig = {
     messageDetails,
     messageModels,
     messageSenders,
+    messageGalleries,
     messageReplies,
     messageRevisions,
     reactions,

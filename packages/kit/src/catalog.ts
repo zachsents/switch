@@ -130,17 +130,6 @@ export interface Feed {
   readonly ratio?: number
 }
 
-/** A picture of a Gallery: its link, and what it shows. */
-export interface GalleryImage {
-  readonly url: string
-  readonly description?: string
-}
-
-/** Several pictures as a row that scrolls sideways, each at one height and its own width, opening on a click. */
-export interface Gallery {
-  readonly images: Bound<readonly GalleryImage[]>
-}
-
 /** A line that ticks off: its ring calls `action` with `args`. */
 export interface Check {
   readonly label: Bound<string>
@@ -225,6 +214,16 @@ export interface Grid {
   /** One to six. */
   readonly columns: number
   readonly min?: number
+}
+
+/**
+ * Children one after another, any parts (Images, Videos, Widgets): a `strip` (the default), a row
+ * that scrolls sideways, each at one height; or a `slider`, one at a time in one frame with a track
+ * to scrub, for a sequence (a Z-stack, a timelapse, before and after).
+ */
+export interface Gallery {
+  readonly children: ChildList
+  readonly mode?: "strip" | "slider"
 }
 
 /**
@@ -445,11 +444,8 @@ export const SWITCH_PARTS: { readonly [K in keyof SwitchParts]: Schema.Codec<Swi
     ratio: Schema.optionalKey(px),
   }),
   Gallery: Schema.Struct({
-    images: bound(
-      Schema.Array(
-        Schema.Struct({ url: Schema.String, description: Schema.optionalKey(Schema.String) }),
-      ),
-    ),
+    children,
+    mode: Schema.optionalKey(Schema.Literals(["strip", "slider"])),
   }),
   Check: Schema.Struct({
     label: text,

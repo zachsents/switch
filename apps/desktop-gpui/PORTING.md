@@ -18,6 +18,10 @@ Run: `sh scripts/bundle.sh && open "build/Switch GPUI.app"`.
   older pages at the top. Each chat is made once and kept, so going back is instant.
 - The box: UI SDK's Textarea; Enter sends; the saved draft goes in once, as the box is first drawn.
 - A task opened from Running: its transcript, "N steps" folds (UI SDK's Collapsible), the live step.
+- Its right side (`happening.rs`): what it's doing now, from the core's `/happening/<thread>` (the
+  light model over its latest steps), the pictures and model it picked as the one gallery, its
+  figures, and its commits, pull requests and deploys. Asked again once newer steps are in, at most
+  every 20 s; folds away under 1000 px.
 - Theme from `pref theme` (background, three lines, inks worked out from the background, text size).
 - Keys: ⌘[ ⌘] back and forward, Esc up a space, / to the box.
 
@@ -144,7 +148,7 @@ detail.
 | `mainview/ui/ask-portal.tsx` | 2 | `asks/portal.rs`, `base/src/webview.rs` | done: none in a quiet copy (its page would act on the remote Mac with the credential); the live screen streams only while drawn (let go two seconds off screen), and goes with its card (closed, gone from the chat, its space left); the picture is a key; the controller lies over the whole window as a dialog, the page takes keys, wheel and pointer; Esc in the live screen is the remote Mac's (the page has the keys, as the desktop's frame does); the controller's own Esc, with the window's keys, closes it and nothing else (not the ask's window, not up a space), the keyboard back on the picture, as when it ends |
 | `mainview/ui/ask-reply.tsx` | 2 | `asks/card.rs` | done: closed (or sent), the reply goes with its words and error, a fresh one when it opens again; opened, the field has the keys (its `autoFocus`); Reply says it's pressed |
 | `mainview/ui/ask-sealed.tsx` | 2 | `asks/card.rs`, `mutations.rs` (`answer_sealed`) | done: label and placeholder `sealed.use` as it is, else "Secret" |
-| `mainview/ui/attached.tsx` | 1 | `attached.rs` | done: a row of pictures and videos that scrolls sideways (count under it when it holds more than it shows), a lone picture, sound, 3D files, a file line that turns while it opens; a picture's or video's click opens it full screen (`viewer.rs`: zoom, pan, ←/→ through the message's); Open, Quick Look, the file menu (platform/files.rs). Its overlay scrollbar isn't drawn: the row scrolls by trackpad and wheel |
+| `mainview/ui/attached.tsx` | 1 | `attached.rs`, `gallery.rs` | done: pictures, videos and models as one gallery, a row that scrolls sideways (count under it when it holds more than it shows) or a slider, a lone picture, sound, 3D files, a file line that turns while it opens; a picture's or video's click opens it full screen (`viewer.rs`: zoom, pan, ←/→ through the message's); Open, Quick Look, the file menu (platform/files.rs). Its overlay scrollbar isn't drawn: the row scrolls by trackpad and wheel |
 | `mainview/ui/band.tsx` | 3 | `band.rs` | done |
 | `mainview/ui/blip.tsx` | 1 | `quiet.rs` | done |
 | `mainview/ui/boundary.tsx` | 4 | `boundary.rs` | done: the band, a space's rail and chat, a thread, the palette, each widget, a widget's window and Settings each build inside one; a panic while one builds shows "Can't show this" and Retry there, and is an error report (`client.crashed`); a panic while gpui lays out or paints is past every section, a crash |
@@ -196,7 +200,7 @@ detail.
 | `mainview/ui/palette.tsx` | 3 | `palette.rs` | done |
 | `mainview/ui/pane-scroll.tsx` | 3 | `kit.rs` | done |
 | `mainview/ui/parts.tsx` | 3 | `kit.rs`, `band.rs` | done |
-| `mainview/ui/picture-row.tsx` | 1 | `attached.rs` | done |
+| `mainview/ui/picture-row.tsx` | 1 | `gallery.rs` | done |
 | `mainview/ui/qr.tsx` | 3 | `settings/qr.rs` (qrcode crate, drawn as quads) | done |
 | `mainview/ui/query-devtools.tsx` | 5 |  | not ported: TanStack's devtools, a dev build's |
 | `mainview/ui/quiet-line.tsx` | 1 | `quiet.rs` | done |
@@ -355,7 +359,7 @@ detail.
 | `mainview/widgets/old-parts.ts` | 2 | `a2ui/mod.rs` | done |
 | `mainview/widgets/page-theme.ts` | 2 | `widgets/page.rs` | done |
 | `mainview/widgets/pick.tsx` | 2 | `widgets/house/` | done |
-| `mainview/widgets/pictures.tsx` | 2 | `widgets/house/gallery.rs` | done: a click opens the pictures full screen (`viewer.rs`), from the one clicked |
+| `mainview/widgets/pictures.tsx` | 2 | `widgets/house/gallery.rs`, `gallery.rs` | done, and past it: a layout of any parts, a strip or a slider (one at a time, a track to scrub); a picture's click opens the pictures full screen (`viewer.rs`), from the one clicked |
 | `mainview/widgets/playing.tsx` | 2 | `widgets/house/` | done |
 | `mainview/widgets/row.tsx` | 2 | `widgets/house/` | done |
 | `mainview/widgets/set-mutation.ts` | 2 | `mutations.rs` (`widget_set`), called by `widgets/house/lines.rs` (`run`: Pick's Set, Check's ring, Entry's Enter, Playing's keys) | done |

@@ -83,7 +83,7 @@ A widget is A2UI 1.0, drawn by every client in Switch's look, from two catalogs 
   `List`, `Card`, `Tabs`, `Modal`, `Divider`, `Button`, `TextField`, `CheckBox`, `ChoicePicker`,
   `Slider`, `DateTimeInput`, `Video`, `AudioPlayer`.
 - **Switch's catalog** (`SWITCH_CATALOG`, `SWITCH_PARTS`, its types in `SwitchParts`): the house
-  parts `Line`, `Slot`, `Field`, `Title`, `Row`, `Pick`, `Feed`, `Gallery` (`images: [{ url, description? }]`, a row that scrolls sideways),
+  parts `Line`, `Slot`, `Field`, `Title`, `Row`, `Pick`, `Feed`, `Gallery` (`children`, any parts, in a `mode`: a `strip` that scrolls sideways, or a `slider`, one at a time with a track to scrub),
   `Check`, `Entry`, `Playing` (what's playing: art, title, who by, back, play/pause and next keys
   calling its tools, a rule running while it plays; paused, one quiet line), `Document` (a
   document its extension reads: a line that opens it, and in its own window the reader, its words,
@@ -146,8 +146,9 @@ one, each call fails with `ModelError`.
 ## Action items
 
 `Asks` (provided by `Models.layer`) puts an item in the user's queue through the host:
-`open({ title, body, kind?, options?, drafts?, attachments?, space?, answerTo? })` and
-`close(id, status)`. The host declares `ax.switch/asks` and answers `asks/open` and
+`open({ title, body, kind?, options?, drafts?, attachments?, widgets?, space?, answerTo? })` and
+`close(id, status)`. `widgets` are its own widgets by name (with `input`), drawn live on the card as
+a chat draws them; `option` on one, or on a file, puts it with that option. The host declares `ax.switch/asks` and answers `asks/open` and
 `asks/close`. `answerTo` names one of the extension's tools (make it `appOnly`), called once the item
 closes with `{ item, status, answer }`.
 

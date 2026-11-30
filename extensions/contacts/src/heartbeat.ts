@@ -18,6 +18,8 @@ export const Heartbeat = defineEvent(
     facts: Schema.Struct({
       /** What's wrong now, in one line; null when nothing is. */
       failing: Schema.NullOr(Schema.String),
+      /** What's off but not trouble (an optional book not connected), in one line; null when nothing. */
+      last_error: Schema.optional(Schema.NullOr(Schema.String)),
       people: Schema.Finite,
       /** Records and events not taken in or sent on, each tried again the next round. */
       skipped: Schema.Finite,
@@ -27,7 +29,7 @@ export const Heartbeat = defineEvent(
   }),
 )
 
-export type Facts = Omit<(typeof Heartbeat.payload.Type)["facts"], "failing">
+export type Facts = Omit<(typeof Heartbeat.payload.Type)["facts"], "failing" | "last_error">
 
 export const oneLine = (s: string) => {
   const flat = s.replaceAll(/\s+/gu, " ").trim()
@@ -54,12 +56,26 @@ export const several = (errors: readonly string[]) => {
 }
 
 const parts = new Map<string, string>()
+const notes = new Map<string, string>()
 let told: string | null | undefined
+let toldNote: string | null | undefined
 let toldBehind = false
 let at = 0
 
 const failing = () =>
   parts.size === 0 ? null : [...parts].map(([part, error]) => `${part}: ${error}`).join("; ")
+
+const noted = () =>
+  notes.size === 0 ? null : [...notes].map(([part, note]) => `${part}: ${note}`).join("; ")
+
+/** What's off with a part that isn't trouble (the heartbeat's last_error); null: nothing. */
+export const setNote = (part: string, note: string | null) => {
+  if (note === null) {
+    notes.delete(part)
+  } else {
+    notes.set(part, oneLine(note))
+  }
+}
 
 /** A part's trouble now; null: it works. */
 export const setFailing = (part: string, error: string | null) => {
@@ -75,18 +91,29 @@ export const beat = <E, R>(round: boolean, facts: Effect.Effect<Facts, E, R>) =>
   Effect.gen(function* beating() {
     const now = Date.now()
     const f = failing()
+    const n = noted()
     const known = yield* facts
     const late = known.behind_ms > 0
-    if (f === told && late === toldBehind && !(round && now - at >= EVERY - SLACK)) {
+    if (
+      f === told &&
+      n === toldNote &&
+      late === toldBehind &&
+      !(round && now - at >= EVERY - SLACK)
+    ) {
       return
     }
     const events = yield* AppEvents
     const summary =
       parts.size === 0 ? `${known.people} people` : `failing: ${[...parts.keys()].join(", ")}`
     yield* events.emit(
-      Heartbeat.make({ entity: "sense:contacts", summary, facts: { failing: f, ...known } }),
+      Heartbeat.make({
+        entity: "sense:contacts",
+        summary,
+        facts: { failing: f, last_error: n, ...known },
+      }),
     )
     told = f
+    toldNote = n
     toldBehind = late
     // Only the senders loop's own beats set when the next is due, so one on a change never
     // pushes it back.

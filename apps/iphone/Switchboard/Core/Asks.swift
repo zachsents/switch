@@ -52,16 +52,6 @@ extension Phone {
       throw Sync.Rejected(reason: said.isEmpty ? "Didn't go through" : said)
     }
   }
-
-  /// A file on an item, fetched with this phone's token: its blob in the core's store, or its link.
-  func fileData(_ f: ActionItem.File) async throws -> Data {
-    if let blob = f.blob {
-      guard let sync else { throw Sync.Rejected(reason: "No core") }
-      return try await sync.get("blobs/\(blob)")
-    }
-    guard let url = f.url.flatMap(URL.init(string:)) else { throw Sync.Rejected(reason: "No file") }
-    return try await URLSession.shared.data(from: url).0
-  }
 }
 
 /// Sealed answers (switch-ext-kit's sealed.ts): HPKE base mode, RFC 9180, single shot, with

@@ -301,7 +301,8 @@ struct ChatPane: View {
             ? FileTapbacks(
               reactions: l.line.files, ink: mine,
               react: { file, r in phone.react(seq, r, was: l.line.files[file]?.user, file: file) },
-              emoji: { file in emojiFor = (seq: seq, file: Optional(file)) }) : nil
+              emoji: { file in emojiFor = (seq: seq, file: Optional(file)) }) : nil,
+          slider: l.line.slider
         ).opacity(held ? 1 : 0.6).padding(.top, l.line.text.isEmpty ? 0 : l.line.attachments.count(where: { $0.kind == .image }) > 1 ? 12 : 4)
       }
     }

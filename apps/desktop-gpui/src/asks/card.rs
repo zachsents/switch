@@ -2,9 +2,10 @@
 //! `ask-reply.tsx`, `ask-sealed.tsx`, `ask-decided.tsx`, `use-held.ts`, `use-draft-edits.ts`,
 //! `connection-actions.tsx`, `connection-verify.tsx`): a head line (the hand, what kind it is, how
 //! long ago, the model that wrote it), its title and its words as Markdown in a quieter size, its
-//! live view (portal.rs), its files in a row, then what the user can do: an approval's drafts to
+//! live view (portal.rs), its files in a row and its widgets live, each drawn as a chat draws them,
+//! an option's with it, then what the user can do: an approval's drafts to
 //! edit (kept here at each keystroke, sent once typing rests, not an approval), one green key, the
-//! options as keys, an Answer field, and Reply and Dismiss at the row's end. What they do is held
+//! options as keys, an Answer field, and Reply and Dismiss at the last row's end. What they do is held
 //! five seconds with Undo before it goes; leaving the card sends it at once. Closed, it's read-only:
 //! how it ended as the head's mark, and what was decided in place of what the user can do.
 
@@ -23,7 +24,8 @@ use ui_sdk::native::TextFieldKind;
 use crate::asks::{files, portal::Portal};
 use crate::mutations::{CloseAs, Done, ItemAnswer};
 use crate::outbox;
-use crate::items::{ActionItem, Kind, ending_of};
+use crate::items::{ActionItem, Attachment, ItemWidget, Kind, ending_of};
+use crate::widgets::chat_widget::ChatWidget;
 use crate::kit::{self, Btn, button};
 use crate::look::{Look, u};
 use crate::markdown::{self, Doc};
@@ -95,6 +97,8 @@ pub struct AskCard {
     portal: Portal,
     /// Each files row's sideways scroll, by row.
     scrolls: HashMap<String, gpui::ScrollHandle>,
+    /// Its widgets, each drawn as a chat draws one, by its place and key.
+    widgets: HashMap<String, Entity<ChatWidget>>,
     /// The card itself: what the brain says of what it held comes back to this card only.
     me: gpui::WeakEntity<AskCard>,
     /// The errors read out already, so each is announced once as it shows.
@@ -178,7 +182,8 @@ fn field_box(id: &str, focus: gpui::FocusHandle, l: &Look, window: &Window, cx: 
         .w_full()
         .rounded(u(4.))
         .border_1()
-        .border_color(if on { l.ink3 } else { l.line2 })
+        // At rest, a dark one's hairline is a key's: line2 all but vanishes on black.
+        .border_color(if on { l.ink3 } else if l.dark { l.key_border } else { l.line2 })
         .bg(l.bg)
         .px(u(10.))
         .py(u(6.))
@@ -282,6 +287,7 @@ impl AskCard {
         AskCard {
             id: item.id.clone(),
             portal: Portal::new(&item.id, cx),
+            widgets: HashMap::new(),
             scrolls: HashMap::new(),
             me: weak,
             announced: vec![],
@@ -365,6 +371,26 @@ impl AskCard {
 
     fn field(&self, name: &str) -> Option<Entity<Textarea>> {
         self.drafts.iter().find(|(n, _)| n == name).map(|(_, f)| f.clone())
+    }
+
+    /// A widget of its own, made once, live as anywhere it shows; the card draws again as it does.
+    fn widget(&mut self, at: usize, w: &ItemWidget, cx: &mut Context<Self>) -> AnyElement {
+        let input = if w.shown.input.is_null() { serde_json::json!({}) } else { w.shown.input.clone() };
+        let k = format!("{at}:{}", crate::widgets::house::layout::key_of(&w.shown.app, &w.shown.name, &input));
+        if let Some(e) = self.widgets.get(&k) {
+            return e.clone().into_any_element();
+        }
+        let shown = w.shown.clone();
+        let e = cx.new(|cx| ChatWidget::on_ask(shown, cx));
+        cx.observe(&e, |_, _, cx| cx.notify()).detach();
+        self.widgets.insert(k, e.clone());
+        e.into_any_element()
+    }
+
+    /// Its widgets with `option` (none: with no option), in order.
+    fn widgets_of(&mut self, option: Option<f64>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let all = self.item.widgets.clone();
+        all.iter().enumerate().filter(|(_, w)| w.option == option).map(|(i, w)| self.widget(i, w, cx)).collect()
     }
 
     /// A files row's own sideways scroll.
@@ -757,12 +783,14 @@ impl AskCard {
             .collect()
     }
 
-    fn keys(&mut self, l: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn keys(&mut self, tail: bool, l: &Look, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let it = self.item.clone();
         let can_answer = !it.owner_completes;
         let mut row = div().flex().flex_wrap().items_center().gap(u(8.));
+        let mut n = 0;
         if it.command.is_some() {
             let on = !self.terminal.pending;
+            n += 1;
             row = row.child(
                 key("terminal", Btn::Key, on, l, crate::asks::terminal::label())
                     .gap(u(6.))
@@ -771,24 +799,32 @@ impl AskCard {
             );
         }
         if let Some(e) = &self.terminal.error {
+            n += 1;
             row = row.child(action_error(e, l));
         }
         if let Some(a) = &it.action {
+            n += 1;
             row = row.child(key("assist", Btn::Key, !self.assist.pending, l, a.label.clone()).when(!self.assist.pending, |b| b.on_click(cx.listener(|this, _, _, cx| this.assist(cx)))));
         }
         if let Some(e) = &self.assist.error {
+            n += 1;
             row = row.child(action_error(e, l));
         }
         // A connection's: Cancel while it signs in, and Check sign-in.
         if let Some(a) = &it.action {
-            row = row.children(crate::settings::connection_actions::connection_actions(&format!("ask-{}", it.id), &a.call.app, &a.call.args, self.assist.pending, window, cx));
+            let more = crate::settings::connection_actions::connection_actions(&format!("ask-{}", it.id), &a.call.app, &a.call.args, self.assist.pending, window, cx);
+            n += more.len();
+            row = row.children(more);
         }
-        for (i, link) in it.links.iter().enumerate() {
-            let url = link.url.clone();
-            row = row.child(key(gpui::ElementId::Name(format!("link-{i}").into()), Btn::Key, true, l, format!("{} ↗", link.label)).on_click(move |_, _, cx| cx.open_url(&url)));
+        // Its links, then the files the core keeps no copy of (a page's), each a key that opens it.
+        let loose = it.attachments.iter().filter(|a| a.option.is_none()).filter_map(|a| files::link(a).map(|url| (a.name.clone(), url)));
+        for (i, (label, url)) in it.links.iter().map(|k| (k.label.clone(), k.url.clone())).chain(loose).enumerate() {
+            n += 1;
+            row = row.child(key(gpui::ElementId::Name(format!("link-{i}").into()), Btn::Key, true, l, format!("{label} ↗")).on_click(move |_, _, cx| cx.open_url(&url)));
         }
         if can_answer && it.kind == Kind::Approval {
             let word = if it.send.is_some() && !it.drafts.is_empty() { "Approve & send" } else { "Approve" };
+            n += 1;
             row = row
                 .child(key("approve", Btn::Go, true, l, word).on_click(cx.listener(|this, _, _, cx| this.approve(cx))))
                 .child(key("decline", Btn::Key, true, l, "Decline").on_click(cx.listener(|this, _, _, cx| {
@@ -798,39 +834,58 @@ impl AskCard {
         }
         if can_answer && it.kind == Kind::Question {
             for (i, o) in it.options.iter().enumerate() {
-                let files: Vec<AnyElement> = it
-                    .attachments
+                // What goes with it: its files and widgets, drawn as the card's own are.
+                let mine: Vec<&Attachment> = it.attachments.iter().filter(|a| a.option == Some(i as f64)).collect();
+                let k = format!("ask-{}-{i}", it.id);
+                let scroll = self.scroll(&k);
+                let drawn = files::files(&mine, false, &k, &scroll, l, window, cx);
+                let links: Vec<AnyElement> = mine
                     .iter()
+                    .filter_map(|a| files::link(a).map(|url| (a.name.clone(), url)))
                     .enumerate()
-                    .filter(|(_, a)| a.option == Some(i as f64))
-                    .map(|(n, a)| {
-                        let key = format!("ask-{}-{i}-{n}", it.id);
-                        let scroll = self.scroll(&key);
-                        files::file(a, &key, &scroll, l, window, cx)
-                    })
+                    .map(|(n, (label, url))| key(gpui::ElementId::Name(format!("option-{i}-link-{n}").into()), Btn::Key, true, l, format!("{label} ↗")).on_click(move |_, _, cx| cx.open_url(&url)).into_any_element())
                     .collect();
+                let widgets = self.widgets_of(Some(i as f64), cx);
                 let choice = o.clone();
-                row = row.child(
-                    div().flex().items_center().gap(u(6.)).children(files).child(key(gpui::ElementId::Name(format!("option-{i}").into()), Btn::Key, true, l, o.clone()).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let id = this.item.id.clone();
-                            this.hold(Done::Answer(ItemAnswer { id, choice: Some(choice.clone()), ..Default::default() }), choice.clone(), cx);
-                        },
-                    ))),
-                );
+                let pick = div().flex().items_center().gap(u(6.)).children(drawn).child(key(gpui::ElementId::Name(format!("option-{i}").into()), Btn::Key, true, l, o.clone()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let id = this.item.id.clone();
+                        this.hold(Done::Answer(ItemAnswer { id, choice: Some(choice.clone()), ..Default::default() }), choice.clone(), cx);
+                    },
+                ))).children(links);
+                // With widgets, the option is a row of its own: them, its key at the end.
+                n += 1;
+                row = row.child(if widgets.is_empty() { pick } else { div().w_full().flex().items_center().gap(u(12.)).child(div().flex_1().min_w_0().flex().flex_col().children(widgets)).child(pick) });
             }
         }
         if can_answer && it.kind == Kind::Task && it.action.as_ref().is_none_or(|a| a.call.app != "connections") {
+            n += 1;
             row = row.child(key("done", Btn::Go, true, l, "Done").on_click(cx.listener(|this, _, _, cx| {
                 let id = this.item.id.clone();
                 this.hold(Done::Close { id, status: CloseAs::Done }, "Done".into(), cx);
             })));
         }
-        row.child(div().ml_auto().flex().items_center().gap(u(8.)).child(self.reply_key(l, cx)).child(key("dismiss", Btn::Flat, true, l, "Dismiss").on_click(cx.listener(|this, _, _, cx| {
-            let id = this.item.id.clone();
-            this.hold(Done::Close { id, status: CloseAs::Dismissed }, "Dismissed".into(), cx);
-        }))))
-        .into_any_element()
+        if tail {
+            n += 1;
+            row = row.child(self.tail_keys(l, cx));
+        }
+        (n > 0).then(|| row.into_any_element())
+    }
+
+    /// Reply and Dismiss, at the end of an ask's last row (its Answer field's, else its keys').
+    fn tail_keys(&self, l: &Look, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .ml_auto()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(u(8.))
+            .child(self.reply_key(l, cx))
+            .child(key("dismiss", Btn::Flat, true, l, "Dismiss").on_click(cx.listener(|this, _, _, cx| {
+                let id = this.item.id.clone();
+                this.hold(Done::Close { id, status: CloseAs::Dismissed }, "Dismissed".into(), cx);
+            })))
+            .into_any_element()
     }
 
     fn reply_key(&self, l: &Look, cx: &mut Context<Self>) -> AnyElement {
@@ -952,10 +1007,19 @@ impl AskCard {
         if self.item.kind == Kind::Sealed {
             col = col.child(self.sealed_row(l, window, cx)).child(div().flex().items_center().justify_end().child(self.reply_key(l, cx)));
         } else {
-            col = col.children(self.drafts(l, window, cx)).child(self.keys(l, window, cx));
-            if !self.item.owner_completes && self.item.kind == Kind::Question {
+            // Reply and Dismiss end the last row: the Answer field's when there is one.
+            let answers = !self.item.owner_completes && self.item.kind == Kind::Question;
+            col = col.children(self.drafts(l, window, cx)).children(self.keys(!answers, l, window, cx));
+            if answers {
                 let focus = self.answer.read(cx).focus_handle(cx);
-                col = col.child(field_box("answer-box", focus, l, window, cx).child(Textarea::root(&self.answer, cx).text_color(l.ink).aria_label("Answer").w_full().max_h(u(FIELD_MOST))));
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(u(8.))
+                        .child(field_box("answer-box", focus, l, window, cx).flex_1().min_w_0().child(Textarea::root(&self.answer, cx).text_color(l.ink).aria_label("Answer").w_full().max_h(u(FIELD_MOST))))
+                        .child(div().flex_none().h(u(32.)).flex().items_center().child(self.tail_keys(l, cx))),
+                );
             }
         }
         if self.replying {
@@ -1053,7 +1117,9 @@ impl Render for AskCard {
         });
         let key = format!("ask-{}", self.item.id);
         let scroll = self.scroll(&key);
-        let files = files::files(&self.item.attachments, self.own, &key, &scroll, &l, window, cx);
+        let loose: Vec<&Attachment> = self.item.attachments.iter().filter(|a| a.option.is_none()).collect();
+        let files = files::files(&loose, self.own, &key, &scroll, &l, window, cx);
+        let widgets = self.widgets_of(None, cx);
         let error = self.error.clone();
         let lower = if open { self.doing(&l, window, cx) } else { self.decided(&l, window, cx) };
         div()
@@ -1071,6 +1137,7 @@ impl Render for AskCard {
             .child(body)
             .children(portal)
             .children(files)
+            .children(widgets)
             .when_some(error, |d, e| d.child(div().flex().items_center().gap(u(8.)).h(u(24.)).text_size(u(12.)).text_color(l.ink).child(marks::stop(px(12.), &l)).child(SharedString::from(e))))
             .child(lower)
             .children(controller)

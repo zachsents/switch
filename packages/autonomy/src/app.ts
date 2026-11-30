@@ -30,7 +30,8 @@ import {
   unlessBypassed,
   whoOf,
 } from "@switch/brain"
-import type { Found, ModelTag, ThreadId, Blobs } from "@switch/brain"
+import type { Found, ModelTag, ThreadId, Blobs, BlobsShape } from "@switch/brain"
+import { WidgetGiven } from "@switch/gateway"
 import type { Hosts } from "@switch/agent"
 import { modelOfThread, modelOfTurn } from "@switch/agent"
 import type { Models } from "@switch/models"
@@ -67,7 +68,8 @@ import {
   OpenItem,
   ReviseItem,
 } from "./items.ts"
-import type { ActionItem, ItemFields } from "./items.ts"
+import type { ActionItem, ItemFields, ItemWidget } from "./items.ts"
+import { ItemWidgets } from "./item-widgets.ts"
 import { field } from "./json.ts"
 import { MemoryForgotten, MemoryWritten, remember, saidFrom } from "./memory.ts"
 import { queryWarning, wakesWarning } from "./names.ts"
@@ -678,6 +680,12 @@ const itemInput = Schema.Struct({
       }),
     ),
   ),
+  /** Widgets on the card, as show_widget takes one: an app's by name, or one made; `option` with that option. */
+  widgets: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ ...WidgetGiven.fields, option: Schema.optionalKey(Schema.Finite) }),
+    ),
+  ),
   /** What Approve runs: a tool as listed to you (app_tool) and its args; `{{draft:name}}` in a string arg is that draft as approved. */
   send: Schema.optionalKey(
     Schema.Struct({
@@ -705,9 +713,40 @@ const itemInput = Schema.Struct({
 })
 type GivenFile = NonNullable<typeof itemInput.Type.attachments>[number]
 
+/** What a link's file may be, fetched to keep. */
+const FETCHED_MAX = 100_000_000
+
+/**
+ * A file at a link, kept as a blob so every device draws it as a chat draws its files; null for a
+ * page (it stays a link), or one that can't be had.
+ */
+const fetchedFile = (blobs: BlobsShape, url: string, type: string) =>
+  Effect.gen(function* fetching() {
+    if (type === "text/html") {
+      return null
+    }
+    const got = yield* Effect.tryPromise(
+      async () => await fetch(url, { signal: AbortSignal.timeout(20_000), redirect: "follow" }),
+    ).pipe(Effect.orElseSucceed(() => null))
+    const said = got?.headers.get("content-type")?.split(";")[0]?.trim() ?? ""
+    const size = Number(got?.headers.get("content-length") ?? 0)
+    if (
+      got === null ||
+      !got.ok ||
+      got.body === null ||
+      said === "text/html" ||
+      size > FETCHED_MAX
+    ) {
+      return null
+    }
+    const stored = yield* blobs.put(got.body).pipe(Effect.orElseSucceed(() => null))
+    return stored === null ? null : { ...stored, type: typeOf("", type === "" ? said : type) }
+  })
+
 /**
  * Its files as every device fetches them: a path here is stored as a blob, a blob must be in the
- * store, and a `url` is a link. A path that's only on this machine never reaches a client.
+ * store, and a `url`'s file is fetched and stored (a page stays a link). A path that's only on this
+ * machine never reaches a client.
  */
 const storedFiles = (given: readonly GivenFile[]) =>
   Effect.gen(function* storing() {
@@ -731,7 +770,22 @@ const storedFiles = (given: readonly GivenFile[]) =>
           ...(a.option !== undefined && { option: a.option }),
         })
       } else if (a.blob === undefined) {
-        out.push({ ...a, type })
+        const named = typeOf(a.name, a.type ?? "")
+        const fetched =
+          a.url === undefined
+            ? null
+            : yield* fetchedFile(blobs, a.url, named === "application/octet-stream" ? "" : named)
+        out.push(
+          fetched === null
+            ? { ...a, type }
+            : {
+                name: a.name,
+                type: fetched.type,
+                size: fetched.size,
+                blob: fetched.hash,
+                ...(a.option !== undefined && { option: a.option }),
+              },
+        )
       } else {
         const hash = hashOf(a.blob)
         if (hash === null || (yield* blobs.path(hash)) === null) {
@@ -756,17 +810,20 @@ const normalizeItem = (input: typeof itemInput.Type) => {
   }
   return { ...prepared, ...input, title, body }
 }
-type ItemInput = Omit<ReturnType<typeof normalizeItem>, "attachments"> & {
+type ItemInput = Omit<ReturnType<typeof normalizeItem>, "attachments" | "widgets"> & {
   readonly attachments?: readonly Attachment[]
+  readonly widgets?: readonly ItemWidget[]
 }
 
-/** Its input as given, with its files stored. */
+/** Its input as given, with its files stored and its widgets kept. */
 const withFiles = (raw: typeof itemInput.Type) =>
   Effect.gen(function* storingFiles() {
-    const { attachments, ...rest } = normalizeItem(raw)
-    const input: ItemInput = attachments
-      ? { ...rest, attachments: yield* storedFiles(attachments) }
-      : rest
+    const { attachments, widgets, ...rest } = normalizeItem(raw)
+    const input: ItemInput = {
+      ...rest,
+      ...(attachments && { attachments: yield* storedFiles(attachments) }),
+      ...(widgets && { widgets: yield* (yield* ItemWidgets).kept(widgets) }),
+    }
     return input
   })
 
@@ -815,10 +872,12 @@ const contentOf = (input: ItemInput, was: ItemFields | null) => {
     return { ...a, blob }
   })
   const links = input.links ?? was?.links
+  const widgets = input.widgets ?? was?.widgets
   return {
     ...(options && { options }),
     ...(drafts && { drafts }),
     ...(attachments && { attachments }),
+    ...(widgets && { widgets }),
     ...(links && { links }),
   }
 }
@@ -1102,7 +1161,7 @@ const item = tool(
     description:
       "Put something in the user's queue: only what needs them, after you've taken it as far as you can without them. " +
       "kind: task (Done), question (options as keys and/or a typed answer), approval (Approve runs `send`, the committal call, with `drafts` as they left them; put every message you'd send for them in drafts and `{{draft:name}}` in send's args). " +
-      'For an approval receipt an extension tool returns (its result.ask), pass it entire in `ask`; do not rebuild it or create another draft. links: navigation buttons. attachments: files on the card, each its `path` on this machine (stored so every device opens it) and name. When it leaves them a step outside Switch (a setting, an approval elsewhere, a sign-in, a payment, something by hand) that a command or a record can see done, give it a way to close itself, so they never tap Done just to tell you: check, a sh command that succeeds once it\'s done (`ssh -o BatchMode=yes -o ConnectTimeout=10 user@host true`), run every 10 s on `machine` (the core\'s own by default) until it does; or resolve_when, a query that finds something once they\'ve done it (entities | where id == "device:studio" and facts.accessibility == true). The item then closes itself and you hear about it. Either must not hold yet when you ask. notify: false for no notification. portal: a live view of the Mac an app runs on, about one of its sessions ({"app": "<app>", "session": "<session>"}), which the user drives from the card; the app\'s own instructions say when. ' +
+      'For an approval receipt an extension tool returns (its result.ask), pass it entire in `ask`; do not rebuild it or create another draft. links: navigation buttons. attachments: files on the card (pictures, video, sound, 3D models, anything), each its `path` on this machine or an https `url` (stored so every device opens it) and name. widgets: live widgets on the card, drawn as in chat, each as show_widget takes one: an app\'s (`app`, `name`, `input`), one you made before (`app` `brain`, its `name`), or a new one (`title`, `components` and `data`, or a `page`): a chart, a table, a Grid of Widgets. `option` on a file or a widget puts it with that option. When it leaves them a step outside Switch (a setting, an approval elsewhere, a sign-in, a payment, something by hand) that a command or a record can see done, give it a way to close itself, so they never tap Done just to tell you: check, a sh command that succeeds once it\'s done (`ssh -o BatchMode=yes -o ConnectTimeout=10 user@host true`), run every 10 s on `machine` (the core\'s own by default) until it does; or resolve_when, a query that finds something once they\'ve done it (entities | where id == "device:studio" and facts.accessibility == true). The item then closes itself and you hear about it. Either must not hold yet when you ask. notify: false for no notification. portal: a live view of the Mac an app runs on, about one of its sessions ({"app": "<app>", "session": "<session>"}), which the user drives from the card; the app\'s own instructions say when. ' +
       "command: whenever it asks them to run something in a terminal, the shell line as {run, cwd?} (cwd its folder, ~ for home), not in the body: the card shows it and opens it in a terminal on the Mac they're at, typed and waiting for their ↵; give it a check too when its effect can be seen. " +
       "Give `id` to revise an open item in place. " +
       "A revision that drops words the user wrote in its drafts comes back listing them. " +
@@ -1398,15 +1457,27 @@ const saidLately = (db: Database, space: string, since: number) =>
 // In an extension's side thread it answers there, never in the chat.
 // Work the senses woke stays apart, as Switchboard's wake role did (sb/mcp.rs:472-481 refused its
 // say): only news the user needs now passes (gate.ts NEWS), and no bypass takes it past.
+/** What a message carries besides its words: its files, how their gallery shows them, its long version. */
+const carried = <F>(
+  files: readonly F[],
+  gallery: "slider" | undefined,
+  detail: string | undefined,
+) => ({
+  ...(files.length > 0 && { attachments: files }),
+  ...(files.length > 1 && gallery !== undefined && { gallery }),
+  ...(detail !== undefined && detail.trim() !== "" && { detail }),
+})
+
 const sayTool = tool(
   "say",
   {
     closed: true,
     description:
-      "Say something to the user: the only way your words reach them. Your other text is your own. It goes to this conversation, and notifies them when they're away. A result, an answer or a real question, never an acknowledgement or progress (react; a task's stage): the answer first, in as few sentences as hold it. `files`: paths on this machine to show with it. `detail`: optional and rare, the long version opened on demand; it never repeats the text.",
+      "Say something to the user: the only way your words reach them. Your other text is your own. It goes to this conversation, and notifies them when they're away. A result, an answer or a real question, never an acknowledgement or progress (react; a task's stage): the answer first, in as few sentences as hold it. `files`: paths on this machine to show with it; several pictures, videos or models show as a strip, or with `gallery` slider one at a time with a track to scrub, for a sequence (a Z-stack, a timelapse, before and after). `detail`: optional and rare, the long version opened on demand; it never repeats the text.",
     input: Schema.Struct({
       text: Schema.String,
       files: Schema.optionalKey(Schema.Array(Schema.String)),
+      gallery: Schema.optionalKey(Schema.Literal("slider")),
       detail: Schema.optionalKey(Schema.String),
       bypass: Bypass,
     }),
@@ -1501,8 +1572,7 @@ const sayTool = tool(
           text: inline.text,
           ...(at.turn !== null && { turn: at.turn }),
           ...(model !== null && { model }),
-          ...(all.length > 0 && { attachments: all }),
-          ...(input.detail !== undefined && input.detail.trim() !== "" && { detail: input.detail }),
+          ...carried(all, input.gallery, input.detail),
         },
       })
       return { said: true, seq: receipt.seq }
@@ -1620,7 +1690,9 @@ const imageTool = tool(
     }),
 )
 
-export const autonomyApp = defineApp<Brain | Models | Blobs | Hosts | Images | DraftCopies>({
+export const autonomyApp = defineApp<
+  Brain | Models | Blobs | Hosts | Images | DraftCopies | ItemWidgets
+>({
   name: "autonomy",
   version: "1",
   instructions:

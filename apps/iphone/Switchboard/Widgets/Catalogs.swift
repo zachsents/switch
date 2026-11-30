@@ -60,17 +60,6 @@ enum SwitchCatalog {
     TitleView(label: node.string(for: "label") ?? "", needsYou: node.bool(for: "needsYou") == true)
   }
 
-  /// Several pictures in a row that scrolls sideways, edge to edge, each opening in Quick Look.
-  static let gallery = ComponentImplementation(name: "Gallery", schema: schema("Gallery", ["images": "DynamicValue"])) { pictures($0) }
-
-  @ViewBuilder private static func pictures(_ node: Node) -> some View {
-    let pictures = (node.jsonValue(for: "images")?.arrayValue ?? []).compactMap { i -> Picture? in
-      guard let o = i.objectValue, let url = HouseBasic.media(o["url"]?.stringValue) else { return nil }
-      return Picture(link: url.absoluteString, alt: o["description"]?.stringValue ?? "")
-    }
-    if !pictures.isEmpty { Gallery(pictures: pictures, cell: true) }
-  }
-
   /// A line with its live mark, name, detail, data, progress and countdown; its children (Picks)
   /// under it.
   static let row = ComponentImplementation(
@@ -127,6 +116,11 @@ enum SwitchCatalog {
     name: "Grid", schema: schema("Grid", ["children": "ChildList", "columns": "DynamicNumber", "min": "DynamicNumber"])
   ) { GridView(node: $0) }
 
+  /// Children one after another, any parts: a strip that scrolls sideways, or a slider (Layout.swift).
+  static let gallery = ComponentImplementation(
+    name: "Gallery", schema: schema("Gallery", ["children": "ChildList", "mode": "DynamicString"])
+  ) { GalleryPart(node: $0) }
+
   /// Another widget drawn in its place, live (Layout.swift).
   static let widget = ComponentImplementation(
     name: "Widget", schema: schema("Widget", ["app": "DynamicString", "name": "DynamicString", "input": "DynamicValue"])
@@ -136,7 +130,7 @@ enum SwitchCatalog {
   /// phone (`bun run check` compares them).
   static let catalog = Catalog(
     id: id, protocolVersion: .v10,
-    components: ([line, row, pick, slot, field, feed, gallery, title, check, entry, playing] + Charts.components).map { $0.showing() } + [grid, widget],
+    components: ([line, row, pick, slot, field, feed, title, check, entry, playing] + Charts.components).map { $0.showing() } + [grid, gallery, widget],
     functions: HouseBasic.functions)
 }
 

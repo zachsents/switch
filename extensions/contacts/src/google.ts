@@ -16,13 +16,19 @@ export const FIELDS =
 
 let account: string | null = null
 
-/** Whether a Google account with contacts access is connected, without asking for one. */
+/**
+ * Whether a Google account with contacts access is connected, without asking for one; fails when the
+ * core is away, which says nothing about the account.
+ */
 export const googleConnected = Effect.map(googleAccount(SCOPE), (a) => {
   account ??= a
   return a !== null
 })
 
-/** The user's connected Google account, or an action item asking for one. */
+/**
+ * The user's connected Google account's token, or an action item asking for one. A core that's away
+ * (a deploy's swap) fails as that, and asks nothing: the account is likely still there.
+ */
 const bearer = async () => {
   account ??= await Effect.runPromise(googleAccount(SCOPE))
   if (account === null) {

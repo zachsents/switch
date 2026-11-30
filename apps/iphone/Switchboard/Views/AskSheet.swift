@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// An action item in full, as a sheet: its title, what's prepared, its files, then by kind an
+/// An action item in full, as a sheet: its title, what's prepared, its files and widgets (drawn as a
+/// chat draws them), then by kind an
 /// approval's drafts with Approve, Always allow and Decline; a question's options and a typed
 /// answer; a task's Done; or a sealed field. Dismiss and a reply on it for every kind but sealed.
 /// What the user does is held a few seconds with Undo before it goes (desktop's ask-card.tsx). Opened
@@ -48,10 +49,11 @@ struct DecidedCard: View {
         }
         .padding(.horizontal, SIS.inset).padding(.top, 20).padding(.bottom, 10)
         if !item.body.isEmpty {
-          Text(item.body).font(SIS.text(15)).foregroundStyle(SIS.ink2).textSelection(.enabled)
+          Markdown(item.body).foregroundStyle(SIS.ink2)
             .padding(.horizontal, SIS.inset).padding(.bottom, 12)
         }
         AskFiles(phone: phone, files: item.files.filter { $0.option == nil })
+        AskWidgets(phone: phone, widgets: item.widgets.filter { $0.option == nil })
         let words = item.answer?.choice ?? item.answer?.text
         if !item.drafts.isEmpty || words != nil {
           Hairline()
@@ -114,11 +116,12 @@ struct AskCard: View {
           .font(SIS.text(17, weight: .semibold)).foregroundStyle(SIS.ink)
           .padding(.horizontal, SIS.inset).padding(.top, 20).padding(.bottom, 10)
         if !item.body.isEmpty {
-          Text(item.body).font(SIS.text(15)).foregroundStyle(SIS.ink2).textSelection(.enabled)
+          Markdown(item.body).foregroundStyle(SIS.ink2)
             .padding(.horizontal, SIS.inset).padding(.bottom, 12)
         }
         if item.portal { PortalPreview(phone: phone, item: item).padding(.bottom, 12) }
         AskFiles(phone: phone, files: item.files.filter { $0.option == nil })
+        AskWidgets(phone: phone, widgets: item.widgets.filter { $0.option == nil })
         if let failure {
           HStack(spacing: 6) {
             Stop(size: 12)
@@ -182,10 +185,16 @@ struct AskCard: View {
       }
       if item.kind == .question {
         ForEach(Array(item.options.enumerated()), id: \.offset) { i, o in
-          HStack(spacing: 8) {
-            AskFiles(phone: phone, files: item.files.filter { $0.option == i }, inset: false)
-            Button(o) { hold(o, "item.answer", ["choice": .string(o)]) }
-              .buttonStyle(KeyStyle())
+          let widgets = item.widgets.filter { $0.option == i }
+          VStack(alignment: .leading, spacing: 8) {
+            if !widgets.isEmpty {
+              AskWidgets(phone: phone, widgets: widgets).padding(.horizontal, -SIS.inset)
+            }
+            HStack(spacing: 8) {
+              AskFiles(phone: phone, files: item.files.filter { $0.option == i }, inset: false)
+              Button(o) { hold(o, "item.answer", ["choice": .string(o)]) }
+                .buttonStyle(KeyStyle())
+            }
           }
         }
         HStack(spacing: 8) {
@@ -386,58 +395,41 @@ struct AskCard: View {
   }
 }
 
-/// The files on an item, as a chat shows them (a tap opens one, a long press shares it); a link
-/// without a blob is a row with its name and size that shares it.
+/// The files on an item, drawn as a chat draws them (a tap opens one, a long press shares it); a
+/// file the core keeps no copy of (a page's link) is a key that opens it.
 struct AskFiles: View {
   let phone: Phone
   let files: [ActionItem.File]
   var inset = true
 
+  @Environment(\.openURL) private var openURL
+
   var body: some View {
-    if !files.isEmpty {
-      let stored = files.compactMap(\.attachment)
+    let stored = files.compactMap(\.attachment)
+    let links = files.filter { $0.attachment == nil }.compactMap { f in f.url.flatMap(URL.init(string:)).map { (f.name, $0) } }
+    if !stored.isEmpty || !links.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
         if !stored.isEmpty { Attached(attachments: stored, right: false, inset: false) }
-        ForEach(files.filter { $0.attachment == nil }, id: \.self) { f in AskFileRow(phone: phone, file: f) }
+        ForEach(links, id: \.1) { link in
+          Button("\(link.0) ↗") { openURL(link.1) }.buttonStyle(KeyStyle())
+        }
       }
       .padding(.horizontal, inset ? SIS.inset : 0).padding(.bottom, inset ? 12 : 0)
     }
   }
 }
 
-struct AskFileRow: View {
+/// The widgets on an item, each drawn as a chat draws one, live: the surface it has wherever it shows.
+struct AskWidgets: View {
   let phone: Phone
-  let file: ActionItem.File
-  @State private var saved: URL?
-  @State private var image: UIImage?
+  let widgets: [ActionItem.Widget]
 
   var body: some View {
-    Group {
-      if let saved {
-        ShareLink(item: saved) { label }
-      } else {
-        label
+    if !widgets.isEmpty {
+      VStack(spacing: 0) {
+        ForEach(Array(widgets.enumerated()), id: \.offset) { _, w in ChatWidget(phone: phone, shown: w.shown) }
       }
-    }
-    .task {
-      guard let data = try? await phone.fileData(file) else { return }
-      if file.type.hasPrefix("image/") { image = UIImage(data: data) }
-      let at = FileManager.default.temporaryDirectory.appending(path: file.name.isEmpty ? "file" : file.name)
-      if (try? data.write(to: at)) != nil { saved = at }
-    }
-  }
-
-  @ViewBuilder private var label: some View {
-    if let image {
-      Image(uiImage: image).resizable().scaledToFill()
-        .frame(width: 96, height: 96).clipShape(RoundedRectangle(cornerRadius: SIS.controlRadius))
-    } else {
-      HStack(spacing: 8) {
-        Text(file.name).font(SIS.text(14)).foregroundStyle(SIS.ink).lineLimit(1)
-        if let size = file.size { Figure(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)) }
-      }
-      .padding(.horizontal, 10).frame(height: 32).background(SIS.wash)
-      .clipShape(RoundedRectangle(cornerRadius: SIS.controlRadius))
+      .padding(.bottom, 12)
     }
   }
 }

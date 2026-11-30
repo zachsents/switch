@@ -1094,7 +1094,7 @@ impl ChatView {
             let row = self.rows.entry(key.clone()).or_default().clone();
             // Its files take reactions once it's in the log, as its words do.
             let react = (!unsent).then(|| attached::Reacting { seq: line.seq, files: line.files.clone(), ink, sh: self.sh.clone() });
-            out = out.child(attached::attached(&line.attachments, line.who == Who::User, !line.general().is_empty(), &key, &row, react, l, window, cx));
+            out = out.child(attached::attached(&line.attachments, crate::gallery::Mode::of(&line.gallery), line.who == Who::User, !line.general().is_empty(), &key, &row, react, l, window, cx));
         }
         if unsent {
             return out.into_any_element();

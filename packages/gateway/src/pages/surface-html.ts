@@ -1305,6 +1305,16 @@ const SWITCH: Record<string, Part> = {
     const min = Math.max(1, numberOf(p.min) ?? 200)
     return `<div class="s-gridw"><div class="s-grid" style="--cell:max(${min}px,calc(100% / ${columns}))">${s.children(p.children).join("")}</div></div>`
   },
+  // A strip wraps on a page; a slider is one at a time, swiped or scrolled from one to the next.
+  Gallery: (p, s) => {
+    const kids = s.children(p.children).filter((k) => k !== "")
+    if (kids.length === 0) {
+      return ""
+    }
+    return p.mode === "slider"
+      ? `<div class="s-slides">${kids.map((k) => `<div>${k}</div>`).join("")}</div>`
+      : `<div class="s-gallery">${kids.join("")}</div>`
+  },
   // Another widget, live: nothing a page can draw.
   Widget: () => "",
   Line: (p, s) => {
@@ -1381,14 +1391,6 @@ const SWITCH: Record<string, Part> = {
       .map((v) => wordsOf(v))
       .filter((v) => v !== "")
     return line(box + name(s.text(p.label)) + data(current.join(" · ")))
-  },
-  Gallery: (p, s) => {
-    const pictures = listOf(s.value(p.images)).flatMap((v) => {
-      const r = record(v)
-      const url = typeof r.url === "string" ? s.media(r.url) : null
-      return url === null ? [] : [`<img src="${esc(url)}" alt="${esc(stringOf(r.description))}">`]
-    })
-    return pictures.length === 0 ? "" : `<div class="s-gallery">${pictures.join("")}</div>`
   },
   Check: (p, s) => {
     const done = s.value(p.done) === true
@@ -1662,6 +1664,10 @@ export const SURFACE_CSS: string = [
   ".s-primary{border-color:var(--accent)}",
   ".s-gallery{display:flex;flex-wrap:wrap;gap:2px}",
   ".s-gallery img{display:block;height:160px;width:auto;max-width:100%;object-fit:cover}",
+  ".s-gallery>*{flex:0 0 auto}",
+  ".s-slides{display:flex;overflow-x:auto;scroll-snap-type:x mandatory}",
+  ".s-slides>div{flex:0 0 100%;scroll-snap-align:start}",
+  ".s-slides img{display:block;width:100%;height:auto}",
   ".s-figure{padding:8px}",
   ".s-chart{display:block;width:100%;height:auto;overflow:visible}",
   ".s-chart text,.s-ring text,.s-cal text{font-family:inherit}",

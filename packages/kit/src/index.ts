@@ -54,7 +54,6 @@ export type {
   Day,
   Figures,
   FunctionCall,
-  GalleryImage,
   Points,
   Series,
   Slice,
@@ -82,6 +81,7 @@ export { manifest, need, readManifest } from "./manifest.ts"
 export { AGENT, Asks, ASKS, Host, ModelError, Models, MODELS, Peer, Switch } from "./models.ts"
 export type {
   AskAttachment,
+  AskWidget,
   AskDraft,
   AskInput,
   AsksService,

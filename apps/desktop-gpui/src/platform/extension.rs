@@ -3,7 +3,7 @@
 //! socket (rmcp, the official Rust SDK), again a few seconds after it drops.
 //!
 //! - `screenshot`: a picture of Switch's window as it is now, even behind other windows, drawn by
-//!   the app (snapshot.rs), so it asks for no Screen Recording.
+//!   the app (snapshot.rs), so it asks for no Screen Recording; or an ask's own window's.
 //! - `open_view`: an extension's widget in a window of its own (a document in the reader).
 //! - `notify`: a macOS notification about a space, held back while that space is in front, and
 //!   shown here only if the user sends them to this Mac and, while the app is in front, only if they
@@ -40,7 +40,8 @@ const EVENTS: &str = "io.modelcontextprotocol/events";
 
 /// What a tool asks of the window, on the main thread.
 enum Ask {
-    Screenshot(oneshot::Sender<Result<String, String>>),
+    /// The main window's, or an ask's window's.
+    Screenshot(Option<String>, oneshot::Sender<Result<String, String>>),
     Notify(Notice, oneshot::Sender<bool>),
     /// An extension's widget, in a window of its own.
     OpenView(crate::widgets::window::View, oneshot::Sender<bool>),
@@ -102,8 +103,12 @@ fn object(v: Value) -> Arc<Map<String, Value>> {
 
 fn tools() -> Vec<Tool> {
     vec![
-        Tool::new("screenshot", "A picture of Switch's window as it is now, even behind other windows.", object(json!({ "type": "object", "properties": {} })))
-            .with_annotations(ToolAnnotations::new().read_only(true)),
+        Tool::new(
+            "screenshot",
+            "A picture of Switch's window as it is now, even behind other windows; with `item`, that ask's own window, while it's open.",
+            object(json!({ "type": "object", "properties": { "item": { "type": "string" } }, "additionalProperties": false })),
+        )
+        .with_annotations(ToolAnnotations::new().read_only(true)),
         Tool::new(
             "notify",
             "A macOS notification from Switch, about a space. Held back while that space is in front.",
@@ -222,9 +227,11 @@ impl ServerHandler for Desktop {
         let result = match request.name.as_ref() {
             "screenshot" => {
                 let (tx, rx) = oneshot::channel();
-                let _ = self.ui.unbounded_send(Ask::Screenshot(tx));
+                let item = s("item");
+                let window = if item.is_some() { "Ask" } else { "Switch" };
+                let _ = self.ui.unbounded_send(Ask::Screenshot(item, tx));
                 match rx.await {
-                    Ok(Ok(data)) => answer(json!({ "window": "Switch" }), vec![ContentBlock::image(data, "image/jpeg")]),
+                    Ok(Ok(data)) => answer(json!({ "window": window }), vec![ContentBlock::image(data, "image/jpeg")]),
                     Ok(Err(e)) => failed(&e),
                     Err(_) => failed("No Switch window"),
                 }
@@ -308,9 +315,24 @@ fn wanted(cx: &App) -> bool {
 
 fn heard(ask: Ask, cx: &mut App) {
     match ask {
-        Ask::Screenshot(tx) => {
-            let shot = super::snapshot::window_shot(cx);
-            cx.spawn(async move |_| {
+        Ask::Screenshot(item, tx) => {
+            // A quiet copy opens the ask's window for it: a test run has no one to open it.
+            let opened = item.as_deref().is_some_and(|id| crate::asks::window::handle(id, cx).is_none() && crate::outbox::quiet());
+            if let Some(id) = item.as_deref().filter(|_| opened) {
+                crate::asks::window::open(id, cx);
+            }
+            cx.spawn(async move |cx| {
+                if opened {
+                    // Fitted to its card and on screen, its widgets in.
+                    cx.background_executor().timer(Duration::from_millis(2500)).await;
+                }
+                let shot = cx.update(|cx| match item.as_deref() {
+                    Some(id) => match crate::asks::window::handle(id, cx) {
+                        Some(w) => super::snapshot::window_shot(Some(w), cx),
+                        None => gpui::Task::ready(Err("That ask's window isn't open".into())),
+                    },
+                    None => super::snapshot::window_shot(None, cx),
+                });
                 let _ = tx.send(shot.await);
             })
             .detach();

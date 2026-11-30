@@ -20,7 +20,8 @@
     "format": "oxfmt --write .",
     "fix": "bun run lint && bun run format",
     "check": "electrobun prepare >/dev/null && bun run typecheck && bun run captions && bun run fix",
-    "captions": "ui-captions src app ios"
+    "captions": "ui-captions src app ios",
+    "test": "bun test src/"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
