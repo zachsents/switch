@@ -2,7 +2,13 @@ import type { Database } from "bun:sqlite"
 import { Schema } from "effect"
 
 import { Attachment } from "./attachment.ts"
-import { MessageReacted, partReactions, ReactToMessage, reactions } from "./reactions.ts"
+import {
+  fileReactions,
+  MessageReacted,
+  partReactions,
+  ReactToMessage,
+  reactions,
+} from "./reactions.ts"
 import { ItemId, SpaceId, TurnId } from "./ids.ts"
 import { defineCommand, defineEvent, on } from "./defs.ts"
 import type { Projection } from "./defs.ts"
@@ -768,6 +774,7 @@ export const messagesConfig = {
     messageRevisions,
     reactions,
     partReactions,
+    fileReactions,
   ],
   commands: [
     PostMessage,

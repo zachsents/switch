@@ -106,6 +106,26 @@ final class WidgetHost {
     return nil
   }
 
+  /// A widget drawn inside another (a layout's Widget part): a surface of its own under
+  /// `<app>/<name>@<input>`, its tool called with that input, refreshed on its widget's events as a
+  /// placement's is.
+  func surface(app: String, name: String, input: JSON) -> SurfaceViewModel? {
+    _ = version
+    let widget = "\(app)/\(name)"
+    // Its keys in order, so the same input is the same surface every time it's drawn.
+    let sorted = JSONEncoder()
+    sorted.outputFormatting = .sortedKeys
+    let text = (try? sorted.encode(input)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    let key = "\(widget)@\(text)"
+    placed[key] = widget
+    if let s = processor.surfaceGroupModel.surfacesMap[key] { return s }
+    if app == Self.made || offered[widget] != nil {
+      let encoded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+      Task { await load(key, from: "widgets/\(widget)?input=\(encoded)") }
+    }
+    return nil
+  }
+
   private func get(_ path: String) async -> JSON? {
     guard let data = await fetch(path) else { return nil }
     return await Self.parsed(data)

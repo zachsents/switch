@@ -320,18 +320,28 @@ fn open_path(at: &Path, url: &str) {
 /// the same ask.
 pub fn file(ask: FileAsk, window: &mut Window, cx: &mut App) -> Task<bool> {
     if ask.r#do == Do::Menu {
-        let with = |label: &str, d: Do| gpui::MenuItem::action(label.to_string(), FileAsk { r#do: d, ..ask.clone() });
-        let copy = if looks_like_picture(&ask.url, &ask.name) { "Copy Image" } else { "Copy" };
-        let mut items = vec![with("Open", Do::Open), with("Quick Look", Do::Look), gpui::MenuItem::separator(), with(copy, Do::Copy), with("Download", Do::Download)];
-        // Once it's on this Mac: before, there's nothing in Finder to show.
-        if downloaded(&ask.url).is_some() {
-            items.push(with("Show in Finder", Do::Show));
+        let mut items = vec![];
+        for group in actions(&ask.url, &ask.name) {
+            if !items.is_empty() {
+                items.push(gpui::MenuItem::separator());
+            }
+            items.extend(group.into_iter().map(|(label, d)| gpui::MenuItem::action(label.to_string(), FileAsk { r#do: d, ..ask.clone() })));
         }
-        items.extend([gpui::MenuItem::separator(), with("Share…", Do::Share)]);
         crate::native_menu::popup(items, window, cx);
         return Task::ready(true);
     }
     act(ask, cx)
+}
+
+/// What a file's menu offers, in its groups: Open and Quick Look; Copy, Download and, once it's on
+/// this Mac, Show in Finder (before, there's nothing in Finder to show); Share.
+pub fn actions(url: &str, name: &str) -> Vec<Vec<(&'static str, Do)>> {
+    let copy = if looks_like_picture(url, name) { "Copy Image" } else { "Copy" };
+    let mut keep = vec![(copy, Do::Copy), ("Download", Do::Download)];
+    if downloaded(url).is_some() {
+        keep.push(("Show in Finder", Do::Show));
+    }
+    vec![vec![("Open", Do::Open), ("Quick Look", Do::Look)], keep, vec![("Share…", Do::Share)]]
 }
 
 /// Where a file went in Downloads, while it's still there.

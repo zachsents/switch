@@ -122,11 +122,21 @@ enum SwitchCatalog {
        "length": "DynamicNumber", "asOf": "DynamicNumber", "back": "DynamicString", "toggle": "DynamicString", "next": "DynamicString"])
   ) { PlayingView(node: $0) }
 
+  /// Children in up to `columns` equal columns, as many as fit at `min` points each (Layout.swift).
+  static let grid = ComponentImplementation(
+    name: "Grid", schema: schema("Grid", ["children": "ChildList", "columns": "DynamicNumber", "min": "DynamicNumber"])
+  ) { GridView(node: $0) }
+
+  /// Another widget drawn in its place, live (Layout.swift).
+  static let widget = ComponentImplementation(
+    name: "Widget", schema: schema("Widget", ["app": "DynamicString", "name": "DynamicString", "input": "DynamicValue"])
+  ) { EmbeddedWidget(node: $0) }
+
   /// Every component desktop's catalog (catalog.tsx) has: a name missing here doesn't draw on the
   /// phone (`bun run check` compares them).
   static let catalog = Catalog(
     id: id, protocolVersion: .v10,
-    components: ([line, row, pick, slot, field, feed, gallery, title, check, entry, playing] + Charts.components).map { $0.showing() },
+    components: ([line, row, pick, slot, field, feed, gallery, title, check, entry, playing] + Charts.components).map { $0.showing() } + [grid, widget],
     functions: HouseBasic.functions)
 }
 

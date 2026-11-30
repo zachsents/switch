@@ -35,6 +35,8 @@ pub struct Ctx {
     pub in_column: bool,
     /// The surface's whole width, px, when known (charts lay out to it).
     pub width: Option<f32>,
+    /// How many Widgets this surface is inside (a layout's).
+    pub depth: u8,
 }
 
 impl Ctx {
@@ -50,6 +52,7 @@ impl Ctx {
             on_picture: false,
             in_column: false,
             width: None,
+            depth: 0,
         }
     }
 
@@ -127,7 +130,7 @@ pub fn component<'a>(ctx: &'a Ctx, id: &str) -> Option<(Rc<Value>, String, Strin
 /// one (as `build` draws it).
 fn part_of(name: &str, catalog: &str) -> &'static str {
     const BASIC: &[&str] = &["Text", "Image", "Icon", "Video", "AudioPlayer", "Row", "Column", "List", "Card", "Tabs", "Modal", "Divider", "Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"];
-    const HOUSE: &[&str] = &["Line", "Row", "Pick", "Slot", "Field", "Feed", "Gallery", "Title", "Check", "Entry", "Playing", "Document"];
+    const HOUSE: &[&str] = &["Line", "Row", "Pick", "Slot", "Field", "Feed", "Gallery", "Title", "Check", "Entry", "Playing", "Document", "Grid", "Widget"];
     const CHARTS: &[&str] = &["BarChart", "LineChart", "AreaChart", "Sparkline", "DonutChart", "ScatterChart", "Histogram", "CalendarHeatmap", "Meter"];
     let basic = BASIC.contains(&name);
     let house = HOUSE.contains(&name);
@@ -289,6 +292,8 @@ fn shows(ctx: &Ctx, id: &str, depth: usize, window: &mut Window, cx: &mut App) -
         // Its keys' glyphs.
         ("house", "Playing") | ("chart", _) | ("page", _) => true,
         ("house", "Document") => said("title"),
+        ("house", "Grid") => kids(window, cx),
+        ("house", "Widget") => crate::widgets::house::layout::shows(&c, ctx, window, cx),
         _ => false,
     }
 }

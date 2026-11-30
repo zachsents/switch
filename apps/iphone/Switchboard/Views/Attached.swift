@@ -12,27 +12,83 @@ struct Attached: View {
   let right: Bool
   /// Kept off the far side, as in a conversation.
   var inset = true
+  /// A message's files, once it's in the log: each takes tapbacks.
+  var tapbacks: FileTapbacks?
 
   var body: some View {
-    let media = attachments.filter { $0.kind == .image || $0.kind == .video }
-    let row = media.count > 1 || media.contains { $0.kind == .video }
-    let rest = row ? attachments.filter { $0.kind != .image && $0.kind != .video } : attachments
+    let all = Array(attachments.enumerated())
+    let media = all.filter { $0.element.kind == .image || $0.element.kind == .video }
+    let row = media.count > 1 || media.contains { $0.element.kind == .video }
+    let rest = row ? all.filter { $0.element.kind != .image && $0.element.kind != .video } : all
     VStack(alignment: right ? .trailing : .leading, spacing: 8) {
       if row {
-        Gallery(pictures: media.map { Picture(attachment: $0) }, right: right)
+        Gallery(pictures: media.map { Picture(attachment: $0.element) }, right: right, tapbacks: tapbacks, at: media.map(\.offset))
       }
-      ForEach(Array(rest.enumerated()), id: \.offset) { _, a in
+      ForEach(rest, id: \.offset) { i, a in
+        let t = tapbacks?.at(i)
+        let room = t?.reactions.isEmpty == false
         switch a.kind {
-        case .image: BlobImage(attachment: a).modifier(Opens(attachment: a))
-        case .video: VideoTile(attachment: a, height: Gallery.tall)
-        case .audio: BlobAudio(attachment: a).modifier(Opens(attachment: a, taps: false))
-        case .model: ModelView(attachment: a)
-        case .file: BlobFile(attachment: a).modifier(Opens(attachment: a))
+        case .image: BlobImage(attachment: a).modifier(Opens(attachment: a, tapback: t)).modifier(FileBadges(tapback: t, right: right, room: room))
+        case .video: VideoTile(attachment: a, height: Gallery.tall).modifier(FileBadges(tapback: t, right: right, room: room, menu: true))
+        case .audio: BlobAudio(attachment: a).modifier(Opens(attachment: a, taps: false, tapback: t)).modifier(FileBadges(tapback: t, right: right, room: room))
+        case .model: ModelView(attachment: a).modifier(FileBadges(tapback: t, right: right, room: room, menu: true))
+        case .file: BlobFile(attachment: a).modifier(Opens(attachment: a, tapback: t)).modifier(FileBadges(tapback: t, right: right, room: room))
         }
       }
     }
     .frame(maxWidth: .infinity, alignment: right ? .trailing : .leading)
     .padding(right ? .leading : .trailing, inset ? (right ? 52 : 36) : 0)
+  }
+}
+
+/// Tapbacks on a message's files: each one's (by its place among them), the user's ink, and what
+/// choosing one does.
+struct FileTapbacks {
+  var reactions: [Int: Reactions] = [:]
+  let ink: Color
+  let react: (Int, Reaction) -> Void
+  let emoji: (Int) -> Void
+
+  /// File `file`'s, for its menu and badges.
+  func at(_ file: Int) -> FileTapback {
+    FileTapback(reactions: reactions[file] ?? Reactions(), ink: ink, react: { react(file, $0) }, emoji: { emoji(file) })
+  }
+
+  /// Whether any of these files has some.
+  func any(_ files: [Int]) -> Bool { files.contains { reactions[$0]?.isEmpty == false } }
+}
+
+/// One file's tapbacks.
+struct FileTapback {
+  let reactions: Reactions
+  let ink: Color
+  let react: (Reaction) -> Void
+  let emoji: () -> Void
+}
+
+/// A file's tapbacks on its top corner, on the side away from its message's, over its top edge,
+/// with `room` above it for them (it or a file beside it has some); in a long-press menu of its own
+/// when it has none (`menu`).
+struct FileBadges: ViewModifier {
+  let tapback: FileTapback?
+  let right: Bool
+  var room = false
+  var menu = false
+
+  func body(content: Content) -> some View {
+    Group {
+      if menu, let t = tapback {
+        content.contextMenu { TapbackMenu(mine: t.reactions.user, ink: t.ink, onReact: t.react, onEmoji: t.emoji) }
+      } else {
+        content
+      }
+    }
+    .overlay(alignment: right ? .topLeading : .topTrailing) {
+      if let t = tapback, !t.reactions.isEmpty {
+        Badges(reactions: t.reactions, agent: !right, ink: t.ink).offset(x: right ? 6 : -6, y: -16)
+      }
+    }
+    .padding(.top, room ? 16 : 0)
   }
 }
 
@@ -190,6 +246,9 @@ struct Picture {
 struct Gallery: View {
   let pictures: [Picture]
   var right = false
+  /// A message's: each picture's tapbacks, and its place among the message's files (`at`).
+  var tapbacks: FileTapbacks?
+  var at: [Int] = []
   /// Edge to edge in a widget's cell, a hairline between pictures, rather than each framed.
   var cell = false
   @State private var preview: URL?
@@ -223,15 +282,17 @@ struct Gallery: View {
   }
 
   private var row: some View {
-    HStack(spacing: cell ? 0 : 6) {
+    let room = tapbacks?.any(at) == true
+    return HStack(alignment: .top, spacing: cell ? 0 : 6) {
       ForEach(Array(pictures.enumerated()), id: \.offset) { i, p in
+        let t = tapbacks?.at(at.indices.contains(i) ? at[i] : i)
         if cell && i > 0 { Rectangle().fill(SIS.rule).frame(width: SIS.line, height: high) }
         if let a = p.attachment, p.video {
-          VideoTile(attachment: a, height: high, bare: cell)
+          VideoTile(attachment: a, height: high, bare: cell).modifier(FileBadges(tapback: t, right: right, room: room, menu: true))
         } else {
           Group {
             if let a = p.attachment {
-              RemoteImage(url: Blobs.source(a), key: Drawn.key(a), height: high, bare: cell).modifier(Opens(attachment: a, taps: false))
+              RemoteImage(url: Blobs.source(a), key: Drawn.key(a), height: high, bare: cell).modifier(Opens(attachment: a, taps: false, tapback: t))
             } else {
               ReplyImage(alt: p.alt, link: p.link, height: high, bare: cell, taps: false)
             }
@@ -240,6 +301,7 @@ struct Gallery: View {
             if opening == i { ProgressView().tint(SIS.ink) }
           }
           .onTapGesture { open(i) }
+          .modifier(FileBadges(tapback: t, right: right, room: room))
         }
       }
     }
@@ -416,6 +478,8 @@ struct BlobFile: View {
 struct Opens: ViewModifier {
   let attachment: Attachment
   var taps = true
+  /// Its message's tapbacks on it, first in its menu.
+  var tapback: FileTapback?
   @State private var preview: URL?
   @State private var shared: Shared?
   @State private var opening = false
@@ -430,6 +494,7 @@ struct Opens: ViewModifier {
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: SIS.radius))
         .onTapGesture { if taps { fetch { preview = $0 } } }
         .contextMenu {
+          if let t = tapback { TapbackMenu(mine: t.reactions.user, ink: t.ink, onReact: t.react, onEmoji: t.emoji) }
           Button("Copy", systemImage: "doc.on.doc") { fetch { Blobs.copy($0) } }
           Button("Share", systemImage: "square.and.arrow.up") { fetch { shared = Shared(url: $0) } }
           Button("Quick Look", systemImage: "eye") { fetch { preview = $0 } }

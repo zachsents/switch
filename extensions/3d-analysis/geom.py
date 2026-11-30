@@ -115,7 +115,16 @@ def load(path, objects="each", name=None):
         raise Unreadable(f"can't read {base}: {e}")
     if not isinstance(loaded, trimesh.Trimesh) or len(loaded.faces) == 0:
         raise Unreadable(f"{base} has no triangles")
-    return [{"name": base, "mesh": loaded, "source": base, "left_out": [], "note": None}]
+    return [{"name": base, "mesh": shape_only(loaded), "source": base, "left_out": [], "note": None}]
+
+
+def shape_only(m):
+    """Its triangles alone, corners at one place one vertex. A textured OBJ or glTF splits a vertex at every UV seam,
+    so a closed solid reads as thousands of open patches, and each patch split off carries its own copy of the texture:
+    a 450k-triangle AI figure with a 4096 px texture split into 2,326 patches past 6 GB."""
+    if m.visual.kind is None:
+        return m
+    return trimesh.Trimesh(vertices=m.vertices, faces=m.faces, process=True)
 
 
 def as_mesh(scene):
@@ -124,7 +133,7 @@ def as_mesh(scene):
     meshes = [g for g in scene.dump() if isinstance(g, trimesh.Trimesh)] if hasattr(scene, "dump") else []
     if not meshes:
         raise Unreadable("no triangles in it")
-    return trimesh.util.concatenate(meshes)
+    return trimesh.util.concatenate([trimesh.Trimesh(vertices=g.vertices, faces=g.faces, process=False) for g in meshes])
 
 
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
@@ -321,11 +330,12 @@ def mesh_health(m):
 def split_bodies(m, limit=40):
     """The separate solids in it, biggest first, each with what it is and whether it sits inside another."""
     try:
-        parts = m.split(only_watertight=False)
+        groups = trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)), min_len=1)
     except Exception:
-        parts = [m]
-    if len(parts) > 2000:  # a scan or a broken export: thousands of specks
-        return {"count": len(parts), "bodies": [], "specks": len(parts)}
+        groups = [np.arange(len(m.faces))]
+    if len(groups) > 2000:  # a scan or a broken export: thousands of specks, counted without making each one a mesh
+        return {"count": len(groups), "bodies": [], "specks": len(groups)}
+    parts = m.submesh(groups, append=False) if len(groups) > 1 else [m]
     info = []
     for p in parts:
         vol = abs(float(p.volume)) if p.is_watertight else None

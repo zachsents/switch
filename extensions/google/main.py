@@ -72,7 +72,22 @@ def call(name, args, ctx):
     return fn(**args)
 
 
-def shared(name, picks, description, read_only=False, speaks=False):
+def flat(args):
+    """The arguments as one flat object, however a caller shaped them: a part's arguments nested under its name
+    ({"gmail": {...}}), a kind or part naming it, message_id for id."""
+    args = dict(args)
+    for part in ("gmail", "mail", "email", "sheets", "sheet", "drive"):
+        if isinstance(args.get(part), dict):
+            args = {**args.pop(part), **args}
+    for k in ("kind", "part", "service", "product"):
+        args.pop(k, None)
+    if args.get("message_id") and not args.get("id"):
+        args["id"] = args["message_id"]
+    args.pop("message_id", None)
+    return args
+
+
+def shared(name, picks, description, read_only=False, speaks=False, which=None):
     """One tool for a name two parts have: picks says, in order, which part's tool takes the call (the first whose
     test the arguments pass; the last is the default). Its schema is both parts' properties, none required."""
     props = {}
@@ -81,10 +96,11 @@ def shared(name, picks, description, read_only=False, speaks=False):
             props.setdefault(k, v)
 
     def run(ctx=None, **args):
+        args = flat(args)
         for part_tool, test in picks:
             if test(args):
                 return call(part_tool, args, ctx)
-        raise ValueError(f"{name}: say which: {description}")
+        raise ValueError(f"{name}: say which: {which or description}")
 
     app.tool(run, name=name, description=description, schema={"type": "object", "properties": props},
              read_only=read_only, speaks_for_person=speaks)
@@ -95,9 +111,11 @@ def has(*keys):
 
 
 shared("read", [("sheets_read", has("sheet")), ("gmail_read", has("id"))], read_only=True, description=(
-    "Gmail: one message in full (account and id, its facts.message_id): headers, attachment names and its text body, "
+    "Gmail, with id (flat, as {\"account\": \"me@example.com\", \"id\": \"<message_id>\"}; account optional): one message in full: "
+    "headers, attachment names and its text body, "
     "and answer: who a reply and a reply-all would reach, and the approval or send call that answers it in the user's name. "
-    "Sheets (sheet, tab...): " + specs["sheets_read"]["description"][0].lower() + specs["sheets_read"]["description"][1:]))
+    "Sheets, with sheet (and tab...): " + specs["sheets_read"]["description"][0].lower() + specs["sheets_read"]["description"][1:]),
+    which='id for a Gmail message, flat: {"account": "me@example.com", "id": "<message_id>"}; or sheet (and tab) for a Google Sheet')
 
 shared("discard", [("oauth_discard", has("connect")), ("gmail_discard", has("account", "draft", "draft_thread"))], description=(
     "Gmail: delete a draft, sending nothing (account, and draft or draft_thread): one I made, or any draft by its id; "

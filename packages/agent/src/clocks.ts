@@ -60,7 +60,7 @@ export const clocks: Projection = {
     CREATE INDEX clock_work_thread ON clock_work (thread);`,
   on: [
     on(MessageReacted, (db, p, e) => {
-      if (p.quote !== undefined || sideOf(e.source) !== "agent") {
+      if (p.quote !== undefined || p.file !== undefined || sideOf(e.source) !== "agent") {
         return
       }
       db.query("DELETE FROM clocks WHERE seq = ?").run(p.seq)

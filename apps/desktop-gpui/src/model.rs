@@ -506,18 +506,23 @@ impl Model {
     }
 
     /// The user's tapback on a message, as iMessage's: the same one again takes it off, another
-    /// replaces it; on its words alone with `quote`. Shown at once, put back if the brain says no.
-    pub fn react(&mut self, seq: u64, reaction: String, was: Option<String>, quote: Option<String>, cx: &mut Context<Self>) {
+    /// replaces it; on its words alone with `quote`, on one of its files with `file`. Shown at once,
+    /// put back if the brain says no.
+    pub fn react(&mut self, seq: u64, reaction: String, was: Option<String>, quote: Option<String>, file: Option<usize>, cx: &mut Context<Self>) {
         let now = (Some(&reaction) != was.as_ref()).then(|| reaction.clone());
-        let show = move |b: &mut Brain, r: Option<String>, quote: &Option<String>| match quote {
-            None => b.set_reaction(seq, true, r),
-            Some(q) => b.set_part(seq, true, q, r),
+        let show = move |b: &mut Brain, r: Option<String>, quote: &Option<String>| match (file, quote) {
+            (Some(f), _) => b.set_file(seq, f, true, r),
+            (None, None) => b.set_reaction(seq, true, r),
+            (None, Some(q)) => b.set_part(seq, true, q, r),
         };
         show(&mut self.brain, now.clone(), &quote);
         self.refresh();
         let mut payload = json!({ "seq": seq, "reaction": now });
         if let Some(q) = &quote {
             payload["quote"] = json!({ "text": q });
+        }
+        if let Some(f) = file {
+            payload["file"] = json!(f);
         }
         let answer = self.command("message.react", payload, cx);
         cx.spawn(async move |this, cx| {

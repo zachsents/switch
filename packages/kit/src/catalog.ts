@@ -214,6 +214,29 @@ export interface Entry {
   readonly field: string
 }
 
+// ---- Layout: widgets side by side
+
+/**
+ * Children in up to `columns` equal columns, row after row, a hairline between cells; a column is
+ * never narrower than `min` px (200), so a narrow place (a space's widgets, a phone) takes fewer.
+ */
+export interface Grid {
+  readonly children: ChildList
+  /** One to six. */
+  readonly columns: number
+  readonly min?: number
+}
+
+/**
+ * Another widget drawn in its place, live, as it is anywhere it's shown: an app's (`app`, `name`,
+ * called with `input`) or one the agent made (`app` `brain`, its `name`).
+ */
+export interface Widget {
+  readonly app: string
+  readonly name: string
+  readonly input?: Readonly<Record<string, unknown>>
+}
+
 // ---- Charts: plain data in, drawn in a fixed palette (never cycled) in the house look
 
 /** How a chart's figures read: a prefix and a suffix round each ("$", "%", " kg"). */
@@ -327,6 +350,8 @@ export interface SwitchParts {
   readonly Entry: Entry
   readonly Playing: Playing
   readonly Document: Document
+  readonly Grid: Grid
+  readonly Widget: Widget
   readonly BarChart: BarChart
   readonly LineChart: LineChart
   readonly AreaChart: AreaChart
@@ -463,6 +488,16 @@ export const SWITCH_PARTS: { readonly [K in keyof SwitchParts]: Schema.Codec<Swi
       highlight: Schema.optionalKey(Schema.String),
       unhighlight: Schema.optionalKey(Schema.String),
     }),
+  }),
+  Grid: Schema.Struct({
+    children,
+    columns: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 })),
+    min: Schema.optionalKey(px),
+  }),
+  Widget: Schema.Struct({
+    app: Schema.String.check(Schema.isNonEmpty()),
+    name: Schema.String.check(Schema.isNonEmpty()),
+    input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   }),
   BarChart: Schema.Struct({
     ...lines,

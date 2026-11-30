@@ -99,6 +99,8 @@ struct Line: Identifiable, Hashable {
   var replyTo: [Reply] = []
   /// Each side's tapbacks on words of it.
   var parts: [PartReaction] = []
+  /// Each side's tapbacks on its files, by each one's place among them.
+  var files: [Int: Reactions] = [:]
   /// The display name of the model that wrote it.
   var model: String? = nil
   var id: Int { seq }
@@ -696,7 +698,17 @@ final class Brain {
       was: j["was"].array.map(\.str), unsent: j["unsent"].bool == true,
       reactions: Reactions(j["reactions"]), widget: Shown(j["widget"]),
       replyTo: Reply.of(j["replyTo"], item: j["item"]), parts: j["parts"].array.compactMap(PartReaction.init),
-      model: j["model"]["name"].string)
+      files: fileReactions(j["fileReactions"]), model: j["model"]["name"].string)
+  }
+
+  /// Tapbacks on a line's files, by each one's place.
+  static func fileReactions(_ j: JSON) -> [Int: Reactions] {
+    var out: [Int: Reactions] = [:]
+    for f in j.array {
+      let r = Reactions(f)
+      if let n = f["file"].number, !r.isEmpty { out[Int(n)] = r }
+    }
+    return out
   }
 
   static func quiet(_ j: JSON) -> Quiet? {
@@ -802,7 +814,9 @@ final class Brain {
       restored(Int(p["seq"].number ?? 0), to: p["space"].str)
     case "message.reacted":
       let reaction = Reaction(rawValue: p["reaction"].str)
-      if p["quote"].isNull {
+      if let file = p["file"].number {
+        react(Int(p["seq"].number ?? 0), agent: e.source == "agent", file: Int(file), reaction)
+      } else if p["quote"].isNull {
         react(Int(p["seq"].number ?? 0), agent: e.source == "agent", reaction)
       } else {
         react(Int(p["seq"].number ?? 0), agent: e.source == "agent", words: p["quote"], reaction)
@@ -899,6 +913,17 @@ final class Brain {
     for (space, chat) in chats {
       for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
         if agent { chats[space]?.lines[i].reactions.agent = reaction } else { chats[space]?.lines[i].reactions.user = reaction }
+      }
+    }
+  }
+
+  /// A side's tapback on file `file` of line `seq`, in every chat that holds it; nil takes it off.
+  func react(_ seq: Int, agent: Bool, file: Int, _ reaction: Reaction?) {
+    for (space, chat) in chats {
+      for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
+        var r = chat.lines[i].files[file] ?? Reactions()
+        if agent { r.agent = reaction } else { r.user = reaction }
+        chats[space]?.lines[i].files[file] = r.isEmpty ? nil : r
       }
     }
   }

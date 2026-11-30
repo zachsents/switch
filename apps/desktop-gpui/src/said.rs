@@ -53,6 +53,8 @@ pub struct Mark {
 pub struct Shared {
     pub sel: Sel,
     pub bubbles: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    /// Where each message's files were last drawn, by seq and place: a file's menu opens over it.
+    pub files: Rc<RefCell<HashMap<(u64, usize), Bounds<Pixels>>>>,
     pub clamped: Rc<RefCell<HashMap<String, bool>>>,
     pub marks: Rc<RefCell<HashMap<u64, Vec<Mark>>>>,
     pub copied: Rc<RefCell<Option<(String, Instant)>>>,
@@ -100,6 +102,7 @@ impl Shared {
         Shared {
             sel: Sel::new(),
             bubbles: Default::default(),
+            files: Default::default(),
             clamped: Default::default(),
             marks: Default::default(),
             copied: Default::default(),
@@ -385,7 +388,7 @@ fn open_menu(sh: &Shared, seq: u64, mine: Option<String>, window: &mut Window, c
     let Some(menu) = sh.menu.as_ref().and_then(|m| m.upgrade()) else { return };
     let Some(anchor) = sh.bubbles.borrow().get(&seq).copied() else { return };
     let space = sh.space.clone();
-    menu.update(cx, |m, cx| m.open(Target { seq, space, quote: None, mine, anchor }, window, cx));
+    menu.update(cx, |m, cx| m.open(Target { seq, space, quote: None, file: None, mine, anchor }, window, cx));
     // The search keeps the focus it took: the column's press doesn't take it back.
     window.prevent_default();
 }

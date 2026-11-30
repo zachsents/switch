@@ -54,7 +54,10 @@ export const ClockWork = Schema.Struct({
 })
 export type ClockWork = typeof ClockWork.Type
 
-/** A side's reaction to message `seq`, in `space`, or to `quote`'s words of it; null takes it back. */
+/**
+ * A side's reaction to message `seq`, in `space`, to `quote`'s words of it, or to its file `file`
+ * (its place among the message's attachments, 0 the first); null takes it back.
+ */
 export const MessageReacted = defineEvent(
   "message.reacted",
   1,
@@ -63,6 +66,7 @@ export const MessageReacted = defineEvent(
     space: SpaceId,
     reaction: Schema.NullOr(Reaction),
     quote: Schema.optionalKey(ReactedWords),
+    file: Schema.optionalKey(Schema.Number),
     /** A clock's work, when the agent placed it from a turn. */
     work: Schema.optionalKey(ClockWork),
   }),
@@ -74,6 +78,14 @@ export const sideOf = (source: string) => (source === "agent" ? "agent" : "user"
 const spaceOfMessage = (db: Database, seq: number) =>
   db.query<{ space: SpaceId }, [number]>("SELECT space FROM messages WHERE seq = ?").get(seq)
     ?.space ?? null
+
+/** How many files message `seq` has. */
+const filesOf = (db: Database, seq: number) =>
+  db
+    .query<{ n: number }, [number]>(
+      "SELECT json_array_length(coalesce(attachments, '[]')) AS n FROM messages WHERE seq = ?",
+    )
+    .get(seq)?.n ?? 0
 
 const OPEN = "('idle', 'running', 'limited')"
 
@@ -110,9 +122,9 @@ export const clockWork = (db: Database, thread: string): ClockWork | null => {
 }
 
 /**
- * Sets the caller's reaction to a message, replacing theirs; null takes it back. `by`: the thread
- * whose turn placed it, so a clock is tied to that work. `was`: only when the caller's reaction is
- * that now.
+ * Sets the caller's reaction to a message (or to words of it, or one of its files), replacing
+ * theirs there; null takes it back. `by`: the thread whose turn placed it, so a clock is tied to
+ * that work. `was`: only when the caller's reaction is that now.
  */
 export const ReactToMessage = defineCommand({
   type: "message.react",
@@ -120,13 +132,15 @@ export const ReactToMessage = defineCommand({
     seq: Schema.Number,
     reaction: Schema.NullOr(Reaction),
     quote: Schema.optionalKey(ReactedWords),
+    file: Schema.optionalKey(Schema.Number),
     by: Schema.optionalKey(ThreadId),
     was: Schema.optionalKey(Reaction),
   }),
   load: (db, p) => ({
     space: spaceOfMessage(db, p.seq),
+    files: p.file === undefined ? 0 : filesOf(db, p.seq),
     work:
-      p.reaction === CLOCK && p.quote === undefined && p.by !== undefined
+      p.reaction === CLOCK && p.quote === undefined && p.file === undefined && p.by !== undefined
         ? clockWork(db, p.by)
         : null,
     // Only the agent passes `was`; it's the agent's side.
@@ -139,9 +153,15 @@ export const ReactToMessage = defineCommand({
             )
             .get(p.seq)?.reaction ?? null),
   }),
-  decide: ({ space, work, held }, p) => {
+  decide: ({ space, files, work, held }, p) => {
     if (space === null) {
       return { reject: "No such message" }
+    }
+    if (
+      p.file !== undefined &&
+      (p.quote !== undefined || !Number.isInteger(p.file) || p.file < 0 || p.file >= files)
+    ) {
+      return { reject: "No such file" }
     }
     if (p.was !== undefined && held !== p.was) {
       return { events: [] }
@@ -153,6 +173,7 @@ export const ReactToMessage = defineCommand({
           space,
           reaction: p.reaction,
           ...(p.quote !== undefined && { quote: p.quote }),
+          ...(p.file !== undefined && { file: p.file }),
           ...(work !== null && { work }),
         }),
       ],
@@ -196,8 +217,9 @@ export const reactions: Projection = {
     "CREATE TABLE reactions (seq INTEGER NOT NULL, side TEXT NOT NULL, reaction TEXT NOT NULL, PRIMARY KEY (seq, side));",
   on: [
     on(MessageReacted, (db, p, e) => {
-      // One on words is a part reaction (partReactions), not the whole message's.
-      if (p.quote !== undefined) {
+      // One on words is a part reaction (partReactions), one on a file a file's (fileReactions),
+      // not the whole message's.
+      if (p.quote !== undefined || p.file !== undefined) {
         return
       }
       const side = sideOf(e.source)
@@ -280,6 +302,71 @@ export const partReactions: Projection = {
         db.query(
           'INSERT INTO part_reactions (seq, side, text, start, "end", reaction, at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         ).run(p.seq, side, p.quote.text, start, p.quote.end ?? null, p.reaction, e.seq)
+      }
+    }),
+  ],
+  snapshot: () => null,
+}
+
+/** The sides' reactions to one file of a message: its place among the message's files. */
+export interface FileReaction {
+  readonly file: number
+  readonly user?: Reaction
+  readonly agent?: Reaction
+}
+
+/** The reactions to files of messages `seqs`, by seq, each file's in their order. */
+export const fileReactionsTo = (db: Database, seqs: readonly number[]) => {
+  const out = new Map<number, { file: number; user?: Reaction; agent?: Reaction }[]>()
+  if (seqs.length === 0) {
+    return out
+  }
+  const rows = db
+    .query<{ seq: number; file: number; side: string; reaction: Reaction }, number[]>(
+      `SELECT seq, file, side, reaction FROM file_reactions WHERE seq IN (${seqs.map(() => "?").join(", ")}) ORDER BY seq, file`,
+    )
+    .all(...seqs)
+  for (const r of rows) {
+    const files = out.get(r.seq) ?? []
+    let held = files.find((f) => f.file === r.file)
+    if (held === undefined) {
+      held = { file: r.file }
+      files.push(held)
+    }
+    if (r.side === "agent") {
+      held.agent = r.reaction
+    } else {
+      held.user = r.reaction
+    }
+    out.set(r.seq, files)
+  }
+  return out
+}
+
+// Reactions to a message's files (a picture in a gallery, a video, a model): one per side per file,
+// apart from the whole message's.
+export const fileReactions: Projection = {
+  name: "file_reactions",
+  version: 1,
+  tables: ["file_reactions"],
+  create:
+    "CREATE TABLE file_reactions (seq INTEGER NOT NULL, file INTEGER NOT NULL, side TEXT NOT NULL, reaction TEXT NOT NULL, PRIMARY KEY (seq, file, side));",
+  on: [
+    on(MessageReacted, (db, p, e) => {
+      if (p.file === undefined) {
+        return
+      }
+      const side = sideOf(e.source)
+      if (p.reaction === null) {
+        db.query("DELETE FROM file_reactions WHERE seq = ? AND file = ? AND side = ?").run(
+          p.seq,
+          p.file,
+          side,
+        )
+      } else {
+        db.query(
+          "INSERT INTO file_reactions (seq, file, side, reaction) VALUES (?, ?, ?, ?) ON CONFLICT (seq, file, side) DO UPDATE SET reaction = excluded.reaction",
+        ).run(p.seq, p.file, side, p.reaction)
       }
     }),
   ],

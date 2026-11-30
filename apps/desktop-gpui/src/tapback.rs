@@ -98,6 +98,24 @@ pub fn badge(r: &str, mine: bool, ink: Hsla, small: bool, l: &Look) -> gpui::Sta
         .child(div().absolute().top_0().left_0().size(round).rounded_full().bg(l.bubble).flex().items_center().justify_center().child(glyph(r, inner * l.zoom, l)))
 }
 
+/// The reactions on a file, on its top corner on the side away from its message's, over the top
+/// edge: two overlapped as a bubble's are. Its frame leaves `FILE_ROOM` above the file for them.
+pub fn file_badges(reactions: &Reactions, right: bool, ink: Hsla, l: &Look) -> gpui::Div {
+    div()
+        .absolute()
+        .top(px(0.))
+        .flex()
+        .gap(l.z(-4.))
+        .map(|d| if right { d.left(l.z(6.)).flex_row_reverse() } else { d.right(l.z(6.)) })
+        .when_some(reactions.agent.as_ref(), |d, r| d.child(badge(r, false, ink, false, l)))
+        .when_some(reactions.user.as_ref(), |d, r| d.child(badge(r, true, ink, false, l)))
+}
+
+/// The room a file with reactions keeps above it: half a badge and its ring.
+pub fn file_room(l: &Look) -> Pixels {
+    l.z(16.)
+}
+
 /// The reactions on a bubble, on its top corner away from its side: two stacked as iMessage
 /// stacks them, the user's over the agent's at the corner, so they never reach past a short
 /// bubble's far side.
@@ -173,13 +191,23 @@ pub fn find_emoji(typed: &str, most: usize) -> Vec<String> {
 /// As many as the six tapbacks' row holds.
 const MOST: usize = 6;
 
-/// What the menu is open on: a message (`quote` none) or words of it.
+/// One of a message's files: its place among them, where it's served and its name.
+#[derive(Clone)]
+pub struct FileTarget {
+    pub index: usize,
+    pub route: String,
+    pub name: String,
+}
+
+/// What the menu is open on: a message (`quote` and `file` none), words of it, or one of its files.
 #[derive(Clone)]
 pub struct Target {
     pub seq: u64,
     pub space: String,
     /// The words chosen, for the words' menu.
     pub quote: Option<String>,
+    /// The file, for a file's menu: its own actions under the reactions.
+    pub file: Option<FileTarget>,
     /// The user's reaction there now: choosing it again takes it off.
     pub mine: Option<String>,
     /// What it sits over.
@@ -282,7 +310,16 @@ impl ReactMenu {
 
     fn pick(&mut self, reaction: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.target.clone() {
-            model(cx).update(cx, |m, cx| m.react(t.seq, reaction, t.mine.clone(), t.quote.clone(), cx));
+            let file = t.file.as_ref().map(|f| f.index);
+            model(cx).update(cx, |m, cx| m.react(t.seq, reaction, t.mine.clone(), t.quote.clone(), file, cx));
+        }
+        self.shut(true, window, cx);
+    }
+
+    /// A file's action: open it, look at it, copy, download, show or share it.
+    fn file_do(&mut self, what: crate::platform::files::Do, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.target.as_ref().and_then(|t| t.file.clone()) {
+            crate::platform::files::act(crate::platform::files::FileAsk { url: f.route, name: f.name, r#do: what }, cx).detach();
         }
         self.shut(true, window, cx);
     }
@@ -312,7 +349,7 @@ impl ReactMenu {
     /// What the user may still do to the message whole, within its ten minutes: unsend it, and
     /// edit it when it's their last in the space.
     fn changes(&self, t: &Target, cx: &App) -> (bool, bool) {
-        if t.quote.is_some() {
+        if t.quote.is_some() || t.file.is_some() {
             return (false, false);
         }
         let b = &model(cx).read(cx).brain;
@@ -481,7 +518,7 @@ impl Render for ReactMenu {
             .items_center();
         let search = div().flex().flex_col().gap(px(4.)).min_w(px(202.)).child(div().flex().items_center().gap(px(2.)).h(px(32.)).children(row)).child(field);
         // The spaces it shows in, when more than one: each a row to take it out of, this one first.
-        let mut out = if words { vec![] } else { model(cx).read(cx).removable(t.seq) };
+        let mut out = if words || t.file.is_some() { vec![] } else { model(cx).read(cx).removable(t.seq) };
         out.sort_by_key(|(id, _)| *id != t.space);
         let (unsend, edit) = self.changes(&t, cx);
         let mut rows: Vec<AnyElement> = {
@@ -520,8 +557,30 @@ impl Render for ReactMenu {
                     .into_any_element(),
             );
         }
+        // A file's: its actions, in their groups.
+        let groups: Vec<Vec<AnyElement>> = match &t.file {
+            Some(f) => crate::platform::files::actions(&f.route, &f.name)
+                .into_iter()
+                .map(|group| {
+                    group
+                        .into_iter()
+                        .map(|(label, what)| {
+                            kit::button(SharedString::from(format!("menu-file-{label}")), Btn::Row, true, &l)
+                                .h(u(28.))
+                                .px(u(10.))
+                                .on_click(cx.listener(move |m, _, window, cx| m.file_do(what, window, cx)))
+                                .child(label)
+                                .into_any_element()
+                        })
+                        .collect()
+                })
+                .collect(),
+            None => vec![],
+        };
+        let lines = rows.len() + groups.iter().map(Vec::len).sum::<usize>();
+        let blocks = usize::from(!rows.is_empty()) + groups.len();
         // Over what it's on, centred; under it when there's no room above.
-        let h = 74. + if rows.is_empty() { 0. } else { 1. + f32::from(u(28.).to_pixels(window.rem_size())) * rows.len() as f32 };
+        let h = 74. + blocks as f32 + f32::from(u(28.).to_pixels(window.rem_size())) * lines as f32;
         let a = t.anchor;
         let above = a.top() - px(6. + h) > px(0.);
         let x = a.left() + a.size.width / 2.;
@@ -549,7 +608,8 @@ impl Render for ReactMenu {
             .occlude()
             .on_mouse_down_out(cx.listener(|m, _, window, cx| m.close(window, cx)))
             .child(top)
-            .when(!rows.is_empty(), |d| d.child(div().flex().flex_col().border_t(px(l.w1)).border_color(l.line1).children(rows)));
+            .when(!rows.is_empty(), |d| d.child(div().flex().flex_col().border_t(px(l.w1)).border_color(l.line1).children(rows)))
+            .children(groups.into_iter().map(|g| div().flex().flex_col().border_t(px(l.w1)).border_color(l.line1).children(g)));
         deferred(anchored().anchor(corner).position(point(x, y)).snap_to_window_with_margin(px(8.)).child(div().relative().child(body).child(crate::webview::covering()))).with_priority(2).into_any_element()
     }
 }

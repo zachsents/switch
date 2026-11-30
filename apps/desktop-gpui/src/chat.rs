@@ -152,6 +152,7 @@ fn runs(kinds: Vec<(String, Kind_, u64, Option<String>)>, shown: &HashSet<u64>) 
                 l.home.hash(&mut h);
                 l.reactions.hash(&mut h);
                 l.parts.hash(&mut h);
+                l.files.hash(&mut h);
                 l.reply_to.hash(&mut h);
                 l.detail.hash(&mut h);
                 l.model.hash(&mut h);
@@ -607,7 +608,7 @@ impl ChatView {
         let Some(anchor) = self.sh.bubbles.borrow().get(&line.seq).copied() else { return };
         let space = self.space.clone();
         let mine = line.reactions.user.clone();
-        self.menu.update(cx, |m, cx| m.open(Target { seq: line.seq, space, quote: None, mine, anchor }, window, cx));
+        self.menu.update(cx, |m, cx| m.open(Target { seq: line.seq, space, quote: None, file: None, mine, anchor }, window, cx));
     }
 
     /// C or ⌘C on the line picked: its words, as its Copy.
@@ -1091,7 +1092,9 @@ impl ChatView {
         }
         if !line.attachments.is_empty() {
             let row = self.rows.entry(key.clone()).or_default().clone();
-            out = out.child(attached::attached(&line.attachments, line.who == Who::User, !line.general().is_empty(), &key, &row, l, window, cx));
+            // Its files take reactions once it's in the log, as its words do.
+            let react = (!unsent).then(|| attached::Reacting { seq: line.seq, files: line.files.clone(), ink, sh: self.sh.clone() });
+            out = out.child(attached::attached(&line.attachments, line.who == Who::User, !line.general().is_empty(), &key, &row, react, l, window, cx));
         }
         if unsent {
             return out.into_any_element();
@@ -1210,7 +1213,7 @@ impl ChatView {
         }
         let mine = model(cx).read(cx).brain.part_of(seq, &text);
         let space = self.space.clone();
-        self.menu.update(cx, |m, cx| m.open(Target { seq, space, quote: Some(text), mine, anchor }, window, cx));
+        self.menu.update(cx, |m, cx| m.open(Target { seq, space, quote: Some(text), file: None, mine, anchor }, window, cx));
     }
 
     /// Keys over the column with no field taking them: the scrolling keys move it; a letter typed,
@@ -1362,7 +1365,11 @@ impl ChatView {
         }
         self.fl.settle(window);
         // What floats keeps to what it's over as the column scrolls: a bubble, words chosen, a blip.
-        let follow_to = self.menu.read(cx).target.as_ref().and_then(|t| if t.quote.is_some() { self.sh.sel.first_rect() } else { self.sh.bubbles.borrow().get(&t.seq).copied() });
+        let follow_to = self.menu.read(cx).target.as_ref().and_then(|t| match (&t.quote, &t.file) {
+            (Some(_), _) => self.sh.sel.first_rect(),
+            (None, Some(f)) => self.sh.files.borrow().get(&(t.seq, f.index)).copied(),
+            (None, None) => self.sh.bubbles.borrow().get(&t.seq).copied(),
+        });
         if let Some(b) = follow_to {
             self.menu.update(cx, |m, cx| m.set_anchor(b, cx));
         }

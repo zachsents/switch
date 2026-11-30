@@ -105,6 +105,8 @@ export {
   ClockWork,
   clockWork,
   isTapback,
+  fileReactions,
+  fileReactionsTo,
   MessageReacted,
   partReactions,
   partReactionsTo,
@@ -117,7 +119,7 @@ export {
   sideOf,
   Tapback,
 } from "./reactions.ts"
-export type { PartReaction, Reactions } from "./reactions.ts"
+export type { FileReaction, PartReaction, Reactions } from "./reactions.ts"
 export type { Effort, Message } from "./messages.ts"
 export {
   labelsOf,

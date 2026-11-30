@@ -328,7 +328,9 @@ pub fn scroll_key(handle: &gpui::ScrollHandle, e: &KeyDownEvent) -> bool {
 pub fn across(d: gpui::Stateful<gpui::Div>, handle: &gpui::ScrollHandle) -> gpui::Stateful<gpui::Div> {
     use gpui::{InteractiveElement, StatefulInteractiveElement};
     let h = handle.clone();
-    d.overflow_x_hidden().track_scroll(handle).on_scroll(move |e, window, cx| {
+    // A row, so what's in it keeps its own width (at least its narrowest) past the edge: a block's
+    // child is only as wide as the block, which left the handle nothing to scroll.
+    d.flex().overflow_x_hidden().track_scroll(handle).on_scroll(move |e, window, cx| {
         let delta = e.delta.pixel_delta(window.line_height());
         if delta.x.abs() > delta.y.abs() && h.max_offset().x > px(0.) {
             let o = h.offset();

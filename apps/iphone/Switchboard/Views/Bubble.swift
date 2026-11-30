@@ -43,7 +43,6 @@ struct Said: View {
   /// Opens the whole of a long line, with its detail.
   var onRead: ((String) -> Void)?
 
-  @Environment(\.colorScheme) private var scheme
   /// How far it's swiped toward a reply.
   @State private var pull: CGFloat = 0
 
@@ -138,23 +137,7 @@ struct Said: View {
   }
 
   @ViewBuilder private var menu: some View {
-    if let onReact {
-      ControlGroup {
-        ForEach(Reaction.allCases, id: \.self) { r in
-          Button {
-            onReact(r)
-          } label: {
-            Label {
-              Text(r.name)
-            } icon: {
-              Tapbacks.image(r, chosen: reactions.user == r, ink: ink, scheme: scheme)
-            }
-          }
-        }
-      }
-      .controlGroupStyle(.palette)
-      if let onEmoji { Button("Emoji", systemImage: "face.smiling", action: onEmoji) }
-    }
+    if let onReact { TapbackMenu(mine: reactions.user, ink: ink, onReact: onReact, onEmoji: onEmoji) }
     if let time {
       Section([Self.when(time), model].compactMap { $0 }.joined(separator: " · ")) { keys }
     } else {
@@ -382,7 +365,34 @@ struct TapbackGlyph: View {
 
 /// The reactions on a bubble, on its top corner away from its side, each in the bubble's gray with
 /// its glyph in color: the user's ringed in their ink, the agent's in the page.
-private struct Badges: View {
+/// The six tapbacks as a long-press menu's palette, the user's own chosen, then any emoji.
+struct TapbackMenu: View {
+  let mine: Reaction?
+  let ink: Color
+  let onReact: (Reaction) -> Void
+  var onEmoji: (() -> Void)?
+  @Environment(\.colorScheme) private var scheme
+
+  var body: some View {
+    ControlGroup {
+      ForEach(Reaction.allCases, id: \.self) { r in
+        Button {
+          onReact(r)
+        } label: {
+          Label {
+            Text(r.name)
+          } icon: {
+            Tapbacks.image(r, chosen: mine == r, ink: ink, scheme: scheme)
+          }
+        }
+      }
+    }
+    .controlGroupStyle(.palette)
+    if let onEmoji { Button("Emoji", systemImage: "face.smiling", action: onEmoji) }
+  }
+}
+
+struct Badges: View {
   let reactions: Reactions
   /// The bubble is the agent's.
   let agent: Bool

@@ -144,6 +144,66 @@ fn menu_of(f: &Shown) -> Rc<dyn Fn(&mut Window, &mut App)> {
     })
 }
 
+/// A message's files take reactions: its seq, theirs by file, its ink and the column's shared state
+/// (the reactions menu, where each file was drawn).
+#[derive(Clone)]
+pub struct Reacting {
+    pub seq: u64,
+    pub files: Vec<crate::brain::FileReaction>,
+    pub ink: gpui::Hsla,
+    pub sh: crate::said::Shared,
+}
+
+impl Reacting {
+    fn of(&self, at: usize) -> Option<&crate::brain::Reactions> {
+        self.files.iter().find(|f| f.file == at).map(|f| &f.reactions)
+    }
+}
+
+/// A file's right-click: the reactions menu over it, its own actions under them, when its message
+/// takes reactions; else its own menu.
+fn menu_for(f: &Shown, at: usize, react: Option<&Reacting>) -> Rc<dyn Fn(&mut Window, &mut App)> {
+    let Some(rx) = react.filter(|_| f.local.is_none()).cloned() else { return menu_of(f) };
+    let file = crate::tapback::FileTarget { index: at, route: f.route.clone(), name: f.name.clone() };
+    Rc::new(move |window: &mut Window, cx: &mut App| {
+        let Some(menu) = rx.sh.menu.as_ref().and_then(|m| m.upgrade()) else { return };
+        let Some(anchor) = rx.sh.files.borrow().get(&(rx.seq, at)).copied() else { return };
+        let mine = rx.of(at).and_then(|r| r.user.clone());
+        let t = crate::tapback::Target { seq: rx.seq, space: rx.sh.space.clone(), quote: None, file: Some(file.clone()), mine, anchor };
+        menu.update(cx, |m, cx| m.open(t, window, cx));
+        // The search keeps the focus it took: the column's press doesn't take it back.
+        window.prevent_default();
+    })
+}
+
+/// A file as its message's: where it's drawn is kept (its menu opens over it), and its reactions
+/// sit on its top corner, with `room` above it when it or a file beside it has some. In a row
+/// (`tile`) it keeps its own width; alone, it narrows with the column.
+#[allow(clippy::too_many_arguments)]
+fn reacted(inner: impl IntoElement, at: usize, right: bool, room: bool, tile: bool, react: Option<&Reacting>, l: &Look) -> AnyElement {
+    let Some(rx) = react else { return inner.into_any_element() };
+    let (drawn, k) = (rx.sh.files.clone(), (rx.seq, at));
+    div()
+        .relative()
+        .map(|d| if tile { d.flex_none() } else { d.max_w_full().min_w_0() })
+        .when(room, |d| d.pt(crate::tapback::file_room(l)))
+        .child(inner)
+        .child(
+            gpui::canvas(
+                move |b, _, _| {
+                    drawn.borrow_mut().insert(k, b);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .when_some(rx.of(at), |d, r| d.child(crate::tapback::file_badges(r, right, rx.ink, l)))
+        .into_any_element()
+}
+
 /// `max-w-[min(80%,420px)]`: the fraction of the column, and within it the cap.
 fn capped(inner: impl IntoElement, size: Size, l: &Look) -> gpui::Div {
     let (max, frac) = wide(size, l);
@@ -158,9 +218,10 @@ fn wide(size: Size, l: &Look) -> (Option<gpui::Pixels>, f32) {
 }
 
 /// A file as its name and size; clicked, it's opened, turning while it's fetched.
-fn file_line(f: &Shown, boxed: bool, size: Size, key: &str, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+#[allow(clippy::too_many_arguments)]
+fn file_line(f: &Shown, boxed: bool, size: Size, key: &str, fm: Rc<dyn Fn(&mut Window, &mut App)>, frame: impl FnOnce(gpui::Stateful<gpui::Div>) -> AnyElement, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
     let state = opened(cx).read(cx).0.get(&f.route).copied().unwrap_or(Opening::Idle);
-    let (fo, fm) = (f.clone(), menu_of(f));
+    let fo = f.clone();
     let id = SharedString::from(format!("{key}.line.{}", f.route));
     let focus = crate::said::focus_for(id.clone(), window, cx);
     crate::said::keyed(div().id(id), &focus, if boxed { l.z(18.) } else { px(0.) }, l, window)
@@ -181,7 +242,7 @@ fn file_line(f: &Shown, boxed: bool, size: Size, key: &str, l: &Look, window: &m
         .when(state == Opening::Opening, |d| d.child(crate::chat_marks::spin12(l, Beat::step(cx))))
         .when(state == Opening::Failed, |d| d.child(marks::stop(px(12.), l)))
         .when_some(f.size, |d, s| d.child(div().flex_none().text_size(u(11.)).font_features(crate::chat_marks::tabular()).text_color(l.ink3).child(size_of(s))))
-        .map(|d| if boxed { capped(d, size, l).into_any_element() } else { d.into_any_element() })
+        .map(|d| if boxed { capped(frame(d), size, l).into_any_element() } else { d.into_any_element() })
 }
 
 /// The pictures and videos a row shows: any video, or more than one picture.
@@ -243,7 +304,9 @@ fn picture(f: &Shown, h: gpui::Pixels, max_w: gpui::Pixels, fit: gpui::ObjectFit
 }
 
 /// Pictures and videos as one row that scrolls sideways, each at one height and its own width.
-fn picture_row(pictures: &[Shown], size: Size, right: bool, key: &str, scroll: &ScrollHandle, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+/// `at`: each one's place among its message's files.
+#[allow(clippy::too_many_arguments)]
+fn picture_row(pictures: &[Shown], at: &[usize], size: Size, right: bool, key: &str, scroll: &ScrollHandle, react: Option<&Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
     let any_video = pictures.iter().any(|p| kind_of(&p.kind, &p.name) == FileKind::Video);
     let (high, tall, max_w) = match size {
         Size::Chat => (160., 240., 420.),
@@ -253,10 +316,13 @@ fn picture_row(pictures: &[Shown], size: Size, right: bool, key: &str, scroll: &
     let h = l.z(if any_video { tall } else { high });
     let radius = l.z(18.);
     let all: Rc<Vec<crate::viewer::Item>> = Rc::new(pictures.iter().map(item_of).collect());
+    let room = react.is_some_and(|rx| at.iter().any(|a| rx.of(*a).is_some()));
     let tiles: Vec<AnyElement> = pictures
         .iter()
         .enumerate()
         .map(|(i, p)| {
+            let file = at.get(i).copied().unwrap_or(i);
+            let fm = menu_for(p, file, react);
             let all = all.clone();
             let here = p.local.is_some();
             let open: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
@@ -265,21 +331,21 @@ fn picture_row(pictures: &[Shown], size: Size, right: bool, key: &str, scroll: &
                 }
             });
             if kind_of(&p.kind, &p.name) == FileKind::Video {
-                return crate::media::video_tile(&p.route, &p.kind, &p.name, u(if any_video { tall } else { high }), open, menu_of(p), window, cx);
+                let tile = crate::media::video_tile(&p.route, &p.kind, &p.name, u(if any_video { tall } else { high }), open, fm, window, cx);
+                return reacted(div().flex_none().child(tile), file, right, room, true, react, l);
             }
-            let fm = menu_of(p);
             let id = SharedString::from(format!("{key}.pic{i}"));
             let focus = crate::said::focus_for(id.clone(), window, cx);
             // The hairline is drawn over the picture's edge, as the video's is.
-            crate::said::keyed(div().id(id), &focus, radius, l, window)
+            let tile = crate::said::keyed(div().id(id), &focus, radius, l, window)
                 .flex_none()
                 .h(h)
                 .overflow_hidden()
                 .on_click(move |_, window, cx| open(window, cx))
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
                 .child(picture(p, h, l.z(max_w), gpui::ObjectFit::Cover, radius, l, window, cx))
-                .child(div().absolute().inset_0().rounded(radius).border_1().border_color(l.line1))
-                .into_any_element()
+                .child(div().absolute().inset_0().rounded(radius).border_1().border_color(l.line1));
+            reacted(tile, file, right, room, true, react, l)
         })
         .collect();
     let over = scroll.max_offset().x > px(0.);
@@ -290,19 +356,23 @@ fn picture_row(pictures: &[Shown], size: Size, right: bool, key: &str, scroll: &
         .min_w_0()
         .gap(u(4.))
         .map(|d| if right { d.items_end().self_end() } else { d.items_start().self_start() })
-        .child(crate::follow::across(div().id(SharedString::from(format!("{key}.row"))).max_w_full().min_w_0(), scroll).on_scroll(crate::app::sideways(Some(scroll.clone()))).child(div().flex().gap(u(6.)).children(tiles)))
+        .child(crate::follow::across(div().id(SharedString::from(format!("{key}.row"))).max_w_full().min_w_0(), scroll).on_scroll(crate::app::sideways(Some(scroll.clone()))).child(div().flex().flex_none().gap(u(6.)).children(tiles)))
         .when(over, |d| d.child(div().text_size(u(11.)).line_height(u(14.)).font_features(crate::chat_marks::tabular()).text_color(l.ink3).child(count_of(pictures))))
         .into_any_element()
 }
 
 /// One file, drawn as what it is.
-fn attached_file(f: &Shown, size: Size, key: &str, scroll: &ScrollHandle, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+#[allow(clippy::too_many_arguments)]
+fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scroll: &ScrollHandle, react: Option<&Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
     let (max, _) = wide(size, l);
+    let room = react.is_some_and(|rx| rx.of(at).is_some());
+    let fm = menu_for(f, at, react);
+    let frame = move |d: gpui::Stateful<gpui::Div>| reacted(d, at, right, room, false, react, l);
     match kind_of(&f.kind, &f.name) {
         FileKind::Image => {
             // `h-60 max-w-full` in a chat, `h-24 max-w-60` in an ask.
             let h = l.z(if size == Size::Chat { 240. } else { 96. });
-            let (one, fm, here) = (item_of(f), menu_of(f), f.local.is_some());
+            let (one, here) = (item_of(f), f.local.is_some());
             let id = SharedString::from(format!("{key}.img.{}", f.route));
             let focus = crate::said::focus_for(id.clone(), window, cx);
             let pic = crate::said::keyed(div().id(id), &focus, l.z(18.), l, window)
@@ -316,45 +386,57 @@ fn attached_file(f: &Shown, size: Size, key: &str, scroll: &ScrollHandle, l: &Lo
                 })
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
                 .child(picture(f, h, if size == Size::Chat { max.unwrap_or(l.z(420.)) } else { l.z(240.) }, gpui::ObjectFit::Contain, l.z(18.), l, window, cx));
-            capped(pic, size, l).into_any_element()
+            capped(frame(pic), size, l).into_any_element()
         }
-        FileKind::Video => picture_row(std::slice::from_ref(f), size, false, key, scroll, l, window, cx),
-        FileKind::Audio => crate::media::audio_player(&f.route, &f.kind, &f.name, menu_of(f), window, cx),
+        FileKind::Video => picture_row(std::slice::from_ref(f), &[at], size, right, key, scroll, react, l, window, cx),
+        FileKind::Audio => {
+            let player = crate::media::audio_player(&f.route, &f.kind, &f.name, fm, window, cx);
+            reacted(player, at, right, room, false, react, l)
+        }
         // A model being sent whose bytes aren't linked yet is its name until they are.
-        FileKind::Model if f.route.starts_with("own:") => file_line(f, true, size, key, l, window, cx),
+        FileKind::Model if f.route.starts_with("own:") => file_line(f, true, size, key, fm, frame, l, window, cx),
         FileKind::Model => {
-            let fm = menu_of(f);
-            let frame = div()
+            let fm2 = fm.clone();
+            let model = div()
                 .id(SharedString::from(format!("{key}.model.{}", f.route)))
                 .max_w_full()
                 .overflow_hidden()
                 .rounded(u(18.))
                 .border_1()
                 .border_color(l.line1)
-                .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| fm2(window, cx))
                 .child(model_view(f.route.split('?').next().unwrap_or(&f.route), &f.name, if size == Size::Chat { ModelSize::Chat } else { ModelSize::Ask }, window, cx))
-                .child(file_line(f, false, size, key, l, window, cx));
-            capped(frame, size, l).into_any_element()
+                .child(file_line(f, false, size, key, fm, |d| d.into_any_element(), l, window, cx));
+            capped(frame(model), size, l).into_any_element()
         }
-        FileKind::File => file_line(f, true, size, key, l, window, cx),
+        FileKind::File => file_line(f, true, size, key, fm, frame, l, window, cx),
     }
 }
 
 /// A message's or an ask's files: its pictures and videos as a gallery, then the rest as they are.
 pub fn files(files: &[Shown], size: Size, right: bool, key: &str, scroll: &ScrollHandle, l: &Look, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+    files_in(files, size, right, key, scroll, None, l, window, cx)
+}
+
+/// `files`, of a message whose files take reactions (`react`).
+#[allow(clippy::too_many_arguments)]
+fn files_in(files: &[Shown], size: Size, right: bool, key: &str, scroll: &ScrollHandle, react: Option<&Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let media = row_of(files);
+    let place = |f: &Shown| files.iter().position(|x| x.route == f.route).unwrap_or(0);
     let mut out = vec![];
     if !media.is_empty() {
-        out.push(picture_row(&media, size, right, key, scroll, l, window, cx));
+        let at: Vec<usize> = media.iter().map(place).collect();
+        out.push(picture_row(&media, &at, size, right, key, scroll, react, l, window, cx));
     }
     for f in files.iter().filter(|f| !media.iter().any(|m| m.route == f.route)) {
-        out.push(attached_file(f, size, key, scroll, l, window, cx));
+        out.push(attached_file(f, place(f), size, right, key, scroll, react, l, window, cx));
     }
     out
 }
 
 /// A message's files: `under` a bubble, a gallery keeps the space that sets two messages apart.
-pub fn attached(list: &[Attachment], right: bool, under: bool, key: &str, scroll: &ScrollHandle, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+#[allow(clippy::too_many_arguments)]
+pub fn attached(list: &[Attachment], right: bool, under: bool, key: &str, scroll: &ScrollHandle, react: Option<Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
     let shown: Vec<Shown> = list.iter().map(shown_of).collect();
     let gallery = !row_of(&shown).is_empty();
     div()
@@ -364,7 +446,7 @@ pub fn attached(list: &[Attachment], right: bool, under: bool, key: &str, scroll
         .gap(u(6.))
         .map(|d| if right { d.items_end().self_end() } else { d.items_start().self_start() })
         .when(under && gallery, |d| d.pt(u(12.)))
-        .children(files(&shown, Size::Chat, right, key, scroll, l, window, cx))
+        .children(files_in(&shown, Size::Chat, right, key, scroll, react.as_ref(), l, window, cx))
         .into_any_element()
 }
 

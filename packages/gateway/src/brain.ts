@@ -40,7 +40,7 @@ import {
   unlessBypassed,
 } from "@switch/brain"
 import type { Space, Blobs } from "@switch/brain"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 
 import { answer, Caller, defineApp, Rejected, tool } from "switch-ext-kit"
 
@@ -58,7 +58,7 @@ import {
 import type { Pages } from "./pages/pages.ts"
 import { pagesTool, publish } from "./pages/tool.ts"
 import { Preview } from "./preview.ts"
-import { brainName, keepView, surfaceOf } from "./views.ts"
+import { brainName, keepView, readView, surfaceOf } from "./views.ts"
 import type { View } from "./views.ts"
 
 const parse: (json: string) => unknown = JSON.parse
@@ -336,12 +336,13 @@ const react = tool(
   {
     closed: true,
     description:
-      "React to the user's message, as a tapback: love, like, dislike, laugh, emphasize or question; null takes yours back. Or `emoji`: any one emoji as the reaction instead. `seq`: their message, by default their latest in the space. Reacting again swaps it. An acknowledgement (got it, on it, started) is a reaction, never a message: 🕐 on their message while you work on it; it turns to `like` by itself once that turn and the tasks it delegated are done.",
+      "React to the user's message, as a tapback: love, like, dislike, laugh, emphasize or question; null takes yours back. Or `emoji`: any one emoji as the reaction instead. `seq`: their message, by default their latest in the space. `file`: one of its files instead (a picture in a gallery, a video, a model), by its place among them, 0 the first. Reacting again swaps it. An acknowledgement (got it, on it, started) is a reaction, never a message: 🕐 on their message while you work on it; it turns to `like` by itself once that turn and the tasks it delegated are done.",
     input: Schema.Struct({
       space: SpaceId,
       reaction: Schema.optionalKey(Schema.NullOr(Tapback)),
       emoji: Schema.optionalKey(Emoji),
       seq: Schema.optionalKey(Schema.Finite),
+      file: Schema.optionalKey(Schema.Int),
     }),
   },
   (input) =>
@@ -364,6 +365,7 @@ const react = tool(
       return yield* command(ReactToMessage.type, {
         seq: said.seq,
         reaction,
+        ...(input.file !== undefined && { file: input.file }),
         ...(caller.thread !== null && { by: caller.thread }),
       })
     }),
@@ -525,7 +527,28 @@ const SHOWN =
   "Shown in the chat above your reply: don't describe it; say only what it doesn't. `place_widget` with this `widget` puts it among a space's widgets."
 
 const PARTS =
-  'A2UI 1.0 components, flat, each with an `id`, one `root`, children by id. Basic: Text (Markdown; a `# ` heading; variant caption), Image, Icon, Row, Column, List, Card, Tabs, Modal, Divider, Button, TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Video, AudioPlayer. Switch\'s: Line, Slot, Field, Title, Gallery {images: [{url, description?}]} (pictures in a row that scrolls sideways), and charts taking plain data, each with optional prefix, suffix and height: BarChart {labels, series: [{name, values}] (1 to 8), stacked?, horizontal?}, LineChart and AreaChart {labels, series, stacked?}, Sparkline {values}, DonutChart {slices: [{label, value}]}, ScatterChart {series: [{name, points: [[x, y]]}] (1 to 3), xLabel?, yLabel?}, Histogram {values, bins?}, CalendarHeatmap {days: [{date: YYYY-MM-DD, value}]}, Meter {label?, value, max? (100)}. A property may be bound to `data`: {"@path": "/x"}.'
+  'A2UI 1.0 components, flat, each with an `id`, one `root`, children by id. Basic: Text (Markdown; a `# ` heading; variant caption), Image, Icon, Row, Column, List, Card, Tabs, Modal, Divider, Button, TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Video, AudioPlayer. Switch\'s: Line, Slot, Field, Title, Gallery {images: [{url, description?}]} (pictures in a row that scrolls sideways), and charts taking plain data, each with optional prefix, suffix and height: BarChart {labels, series: [{name, values}] (1 to 8), stacked?, horizontal?}, LineChart and AreaChart {labels, series, stacked?}, Sparkline {values}, DonutChart {slices: [{label, value}]}, ScatterChart {series: [{name, points: [[x, y]]}] (1 to 3), xLabel?, yLabel?}, Histogram {values, bins?}, CalendarHeatmap {days: [{date: YYYY-MM-DD, value}]}, Meter {label?, value, max? (100)}. Layout: Grid {children, columns (1 to 6), min? (px a column needs, 200)}, fewer when narrow; Widget {app, name, input?} draws another widget live in its place, an app\'s or one you made (app `brain`, `name` as show_widget gave it). Several related live widgets read better side by side: a Grid of Widgets, nested in Columns or Tabs as you like. A property may be bound to `data`: {"@path": "/x"}.'
+
+/** The widgets a surface's Widget parts name that aren't there: no app offers it, no view has it. */
+const missingWidgets = (components: readonly Record<string, unknown>[]) =>
+  Effect.gen(function* checking() {
+    const gateway = yield* Gateway
+    const offered = new Set(gateway.widgets().map((w) => `${w.app}/${w.name}`))
+    const missing: string[] = []
+    for (const c of components) {
+      if (c.component !== "Widget" || typeof c.app !== "string" || typeof c.name !== "string") {
+        continue
+      }
+      const there =
+        c.app === brainName
+          ? Option.isSome(yield* readView(c.name))
+          : offered.has(`${c.app}/${c.name}`)
+      if (!there) {
+        missing.push(`${c.app}/${c.name}`)
+      }
+    }
+    return missing
+  })
 
 /** What the agent made to show, as it's kept, or why it can't be. */
 const madeView = (input: {
@@ -552,8 +575,12 @@ const madeView = (input: {
     }
     if (input.page === undefined) {
       const made = surfaceOf(input.components ?? [], input.data)
-      return "wrong" in made
-        ? yield* new Rejected({ reason: made.wrong })
+      if ("wrong" in made) {
+        return yield* new Rejected({ reason: made.wrong })
+      }
+      const missing = yield* missingWidgets(input.components ?? [])
+      return missing.length > 0
+        ? yield* new Rejected({ reason: `No widget ${missing.join(", ")}` })
         : ({ title, surface: made.surface } satisfies View)
     }
     if (input.height === undefined) {

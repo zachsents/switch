@@ -28,7 +28,8 @@ struct ChatPane: View {
   /// so they come in above what's in view without moving it.
   @State private var paging: Int?
   /// The line an emoji reaction is being chosen for, on the emoji keyboard.
-  @State private var emojiFor: Int?
+  /// The line (and the file of it) an emoji is being chosen for.
+  @State private var emojiFor: (seq: Int, file: Int?)?
   /// The unsent lines opened to their words, and the edited ones to their earlier words.
   @State private var opened: Set<Int> = []
 
@@ -100,8 +101,9 @@ struct ChatPane: View {
     VStack(spacing: 0) {
       if phone.findingIn == id { ChatFind(phone: phone, space: id) }
       EmojiField(open: Binding(get: { emojiFor != nil }, set: { if !$0 { emojiFor = nil } })) { r in
-        if let seq = emojiFor {
-          phone.react(seq, r, was: brain.chat(id).first { $0.line.seq == seq }?.line.reactions.user)
+        if let t = emojiFor {
+          let line = brain.chat(id).first { $0.line.seq == t.seq }?.line
+          phone.react(t.seq, r, was: t.file.map { line?.files[$0]?.user } ?? line?.reactions.user, file: t.file)
         }
       }
       .frame(width: 0, height: 0)
@@ -267,7 +269,7 @@ struct ChatPane: View {
           insets: l.line.replyTo.map(inset).filter { if case .ask = $0.reply { !$0.name.isEmpty } else { true } }, marks: WordMark.of(l.line.parts, agent: l.line.agent, ink: mine),
           onInset: { go($0) },
           onReact: held ? { r in phone.react(l.line.seq, r, was: l.line.reactions.user) } : nil,
-          onEmoji: held ? { emojiFor = l.line.seq } : nil,
+          onEmoji: held ? { emojiFor = (seq: l.line.seq, file: nil) } : nil,
           onEdit: edit && Self.fresh(l.line) ? { editing = (l.line.seq, l.line.text) } : nil,
           onUnsend: held && Self.fresh(l.line) ? { phone.unsend(l.line.seq) } : nil,
           onReply: held ? { Outbox.shared.reply(.whole(l.line), at: "space:\(id)") } : nil,
@@ -292,7 +294,15 @@ struct ChatPane: View {
         .padding(.top, 2)
       }
       if !l.line.attachments.isEmpty {
-        Attached(attachments: l.line.attachments, right: !l.line.agent).opacity(held ? 1 : 0.6).padding(.top, l.line.text.isEmpty ? 0 : l.line.attachments.count(where: { $0.kind == .image }) > 1 ? 12 : 4)
+        let seq = l.line.seq
+        Attached(
+          attachments: l.line.attachments, right: !l.line.agent,
+          tapbacks: held
+            ? FileTapbacks(
+              reactions: l.line.files, ink: mine,
+              react: { file, r in phone.react(seq, r, was: l.line.files[file]?.user, file: file) },
+              emoji: { file in emojiFor = (seq: seq, file: Optional(file)) }) : nil
+        ).opacity(held ? 1 : 0.6).padding(.top, l.line.text.isEmpty ? 0 : l.line.attachments.count(where: { $0.kind == .image }) > 1 ? 12 : 4)
       }
     }
     if let p = l.pending, p.failed {

@@ -31,6 +31,7 @@ import {
   layouts,
   prefs,
   on,
+  fileReactionsTo,
   partReactionsTo,
   placements,
   reactionsTo,
@@ -472,6 +473,10 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
     db,
     page.map((r) => r.seq),
   )
+  const fileReacted = fileReactionsTo(
+    db,
+    page.map((r) => r.seq),
+  )
   const replied = repliedTo(
     db,
     page.map((r) => r.seq),
@@ -506,6 +511,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
           ...(r.unsent !== null && { unsent: true }),
           ...(r.model !== null && { model: parseJson(r.model) }),
           ...(reacted.has(r.seq) && { reactions: reacted.get(r.seq) }),
+          ...(fileReacted.has(r.seq) && { fileReactions: fileReacted.get(r.seq) }),
         }
       }),
       ...events.map((e) => ({

@@ -1940,15 +1940,15 @@ def act(action, args):
                 failed.append({"account": acct.address, "error": str(e)[:200]})
         return sorted(found, key=lambda m: -m["date"]) + failed
     if action == "read":
-        acct = find_account(args["account"])
-        m = acct.get(f"messages/{args['id']}", format="full")
+        import gmail_files  # its attachments tool (it imports this module)
+        # id may be the message's id, its gmail-message entity or a Gmail link; without account, whichever has it.
+        acct, (m, *_) = gmail_files.fetch({"id": args.get("id") or args.get("message_id"), "account": args.get("account")})
         headers = m.get("payload", {}).get("headers", [])
         body = text_of(m.get("payload", {}), links=True)
         if authentication_message(header(headers, "Subject") + "\n" + body):
             body = "Private authentication message. Use authentication_code through the browser challenge."
             headers = [{**h, "value": "Verification code"} if h["name"].lower() == "subject" else h for h in headers]
         limit = int(args.get("max_chars", 20000))
-        import gmail_files  # its attachments tool (it imports this module)
         carried = gmail_files.pieces(m.get("payload", {}))
         inline = [p["name"] for p in carried if p["inline"]]
         return {
@@ -2314,18 +2314,19 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "account": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "The account it's in, like me@example.com. Default: whichever connected account has it."
                 },
                 "id": {
                     "type": "string",
-                    "description": "facts.message_id"
+                    "description": "The message: its id (gmail-message facts.message_id, search's message_id), its gmail-message entity or a Gmail link."
                 },
                 "max_chars": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "Most characters of body (default 20000)."
                 }
             },
             "required": [
-                "account",
                 "id"
             ]
         }

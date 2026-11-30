@@ -1299,6 +1299,14 @@ const BASIC: Record<string, Part> = {
 }
 
 const SWITCH: Record<string, Part> = {
+  // Its columns as many as fit at `min` each, up to `columns`; a hairline right of and under each cell.
+  Grid: (p, s) => {
+    const columns = Math.max(1, Math.min(6, Math.trunc(numberOf(p.columns) ?? 2)))
+    const min = Math.max(1, numberOf(p.min) ?? 200)
+    return `<div class="s-gridw"><div class="s-grid" style="--cell:max(${min}px,calc(100% / ${columns}))">${s.children(p.children).join("")}</div></div>`
+  },
+  // Another widget, live: nothing a page can draw.
+  Widget: () => "",
   Line: (p, s) => {
     const running = s.value(p.running) === true
     const asOf = numberOf(s.value(p.asOf))
@@ -1599,6 +1607,9 @@ export const SURFACE_CSS: string = [
   ".s-col{display:flex;flex-direction:column;min-width:0}",
   ".s-row{display:flex;min-width:0}",
   ".s-row>*{min-width:0}",
+  ".s-gridw{overflow:hidden}",
+  ".s-grid{display:flex;flex-wrap:wrap;margin:0 -1px -1px 0}",
+  ".s-grid>*{flex:1 1 var(--cell);min-width:0;box-shadow:1px 0 0 var(--line),0 1px 0 var(--line)}",
   ".s-card{display:flex;flex-direction:column;border-bottom:1px solid var(--line)}",
   ".s-row>.s-card+.s-card{border-left:1px solid var(--line)}",
   ".s-line{display:flex;align-items:center;gap:10px;min-height:24px;padding:3px 8px}",

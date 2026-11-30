@@ -212,6 +212,17 @@ const unsentLine = (e: StoredEvent): Line | null => {
 }
 
 /** What an event says, for the tagger and for context. */
+/** The user's tapback, as a turn reads it: on the message, on words of it, or on one of its files. */
+const reactedText = (seq: number, reaction: string, words?: string, file?: number) => {
+  if (file !== undefined) {
+    return `User reacted ${reaction} to file ${file} of message ${seq}`
+  }
+  if (words === undefined) {
+    return `User reacted ${reaction} to message ${seq}`
+  }
+  return `User reacted ${reaction} to these words of message ${seq}: "${clip(words, 200)}"`
+}
+
 export const line = (e: StoredEvent): Line | null => {
   // A space's master thread is tagged with its space on opening: the UI's link from thread to space.
   if (e.type === ThreadOpened.type) {
@@ -235,10 +246,7 @@ export const line = (e: StoredEvent): Line | null => {
     return r === null || r.reaction === null || e.source === "agent"
       ? null
       : {
-          text:
-            r.quote === undefined
-              ? `User reacted ${r.reaction} to message ${r.seq}`
-              : `User reacted ${r.reaction} to these words of message ${r.seq}: "${clip(r.quote.text, 200)}"`,
+          text: reactedText(r.seq, r.reaction, r.quote?.text, r.file),
           conversation: r.space,
           home: r.space,
         }
@@ -253,7 +261,11 @@ export const line = (e: StoredEvent): Line | null => {
     const said = widget
       ? `[widget ${widget.app}/${widget.name} ${JSON.stringify(widget.input ?? {})}]`
       : posted.text
-    const files = (posted.attachments ?? []).map((f) => ` [${f.name}]`).join("")
+    // Several files numbered, as a reaction to one names it.
+    const all = posted.attachments ?? []
+    const files = all
+      .map((f, i) => (all.length > 1 ? ` [${i}: ${f.name}]` : ` [${f.name}]`))
+      .join("")
     const on = repliedOn(posted)
     return {
       text: `${who}${on}: ${said}${files}`,
@@ -292,8 +304,18 @@ const standing = (db: Database) => {
     `SELECT text, EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = m.seq) AS unsent
      FROM messages m WHERE seq = ?`,
   )
+  const fileName = db.query<{ name: string | null }, [number, number]>(
+    "SELECT json_extract(attachments, '$[' || ? || '].name') AS name FROM messages WHERE seq = ?",
+  )
   return (e: StoredEvent): Line | null => {
     const l = line(e)
+    // A reaction to a file names it, as the message holds it now.
+    const reacted =
+      e.type === MessageReacted.type ? Option.getOrNull(decodeReacted(e.payload)) : null
+    if (l !== null && reacted?.file !== undefined) {
+      const name = fileName.get(reacted.file, reacted.seq)?.name ?? null
+      return name === null ? l : { ...l, text: `${l.text} (${name})` }
+    }
     const now = l !== null && e.type === MessagePosted.type ? get.get(e.seq) : null
     if (l === null || now === null || !isJson(e.payload)) {
       return l

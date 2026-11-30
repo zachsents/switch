@@ -291,6 +291,23 @@ pub struct PartReaction {
     pub text: String,
 }
 
+/// The sides' reactions to one of a message's files, by its place among them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileReaction {
+    pub file: usize,
+    pub reactions: Reactions,
+}
+
+fn files_of(raw: &Value) -> Vec<FileReaction> {
+    list(raw)
+        .iter()
+        .filter_map(|f| {
+            let reactions = reactions_of(f);
+            (f.get("file").is_some_and(Value::is_u64) && reactions.any()).then(|| FileReaction { file: gu(f, "file") as usize, reactions })
+        })
+        .collect()
+}
+
 /// What a line replies to, as far as it reads.
 pub fn replies_of(raw: &Value) -> Vec<Reply> {
     list(raw)
@@ -401,6 +418,8 @@ pub struct Line {
     pub reply_to: Vec<Reply>,
     /// Reactions to words of it.
     pub parts: Vec<PartReaction>,
+    /// Reactions to its files.
+    pub files: Vec<FileReaction>,
     /// The display name of the model that wrote it.
     pub model: Option<String>,
     /// A peer's name, as it gave it.
@@ -448,6 +467,7 @@ impl Line {
             reactions: Reactions::default(),
             reply_to: vec![],
             parts: vec![],
+            files: vec![],
             model: None,
             from: None,
         }
@@ -805,6 +825,7 @@ pub fn line_of(raw: &Value) -> Line {
         reactions: reactions_of(get(raw, "reactions")),
         reply_to: replies_of(get(raw, "replyTo")),
         parts: parts_of(get(raw, "parts")),
+        files: files_of(get(raw, "fileReactions")),
         model: model_of(get(raw, "model")),
         from: opt(raw, "from"),
     }
@@ -1648,13 +1669,16 @@ impl Brain {
         }
     }
 
-    /// A reaction lands: one on words of the message is theirs alone; without, it's on the whole message.
+    /// A reaction lands: one on words of the message, or on one of its files, is theirs alone;
+    /// without, it's on the whole message.
     fn reacted(&mut self, e: &Event) {
         let p = &e.payload;
         let words = gs(get(p, "quote"), "text");
         let user = e.source != "agent";
         let reaction = reaction_of(get(p, "reaction"));
-        if words.is_empty() {
+        if let Some(file) = get(p, "file").as_u64() {
+            self.set_file(gu(p, "seq"), file as usize, user, reaction);
+        } else if words.is_empty() {
             self.set_reaction(gu(p, "seq"), user, reaction);
         } else {
             self.set_part(gu(p, "seq"), user, &words, reaction);
@@ -1669,6 +1693,26 @@ impl Brain {
             } else {
                 l.reactions.agent = reaction.clone();
             }
+        });
+    }
+
+    /// A side's reaction to file `file` of line `seq`, in every chat that holds it; none takes it off.
+    pub fn set_file(&mut self, seq: u64, file: usize, user: bool, reaction: Option<String>) {
+        self.edit_line(seq, |l| {
+            let at = match l.files.iter().position(|f| f.file == file) {
+                Some(at) => at,
+                None => {
+                    l.files.push(FileReaction { file, reactions: Reactions::default() });
+                    l.files.len() - 1
+                }
+            };
+            let r = &mut l.files[at].reactions;
+            if user {
+                r.user = reaction.clone();
+            } else {
+                r.agent = reaction.clone();
+            }
+            l.files.retain(|f| f.reactions.any());
         });
     }
 

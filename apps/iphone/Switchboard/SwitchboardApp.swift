@@ -287,16 +287,23 @@ final class Phone {
 
   /// The user's tapback on a line, as iMessage's: the one they have again takes it off, another
   /// replaces it. Shows at once; put back if the brain says no.
-  func react(_ seq: Int, _ reaction: Reaction, was: Reaction?) {
+  func react(_ seq: Int, _ reaction: Reaction, was: Reaction?, file: Int? = nil) {
     let chosen = reaction == was ? nil : reaction
-    brain.react(seq, agent: false, chosen)
+    show(seq, file, chosen)
+    var payload: [String: JSON] = ["seq": .number(Double(seq)), "reaction": chosen.map { JSON.string($0.rawValue) } ?? .null]
+    if let file { payload["file"] = .number(Double(file)) }
     Task {
       do {
-        try await command("message.react", ["seq": .number(Double(seq)), "reaction": chosen.map { JSON.string($0.rawValue) } ?? .null])
+        try await command("message.react", .object(payload))
       } catch {
-        brain.react(seq, agent: false, was)
+        show(seq, file, was)
       }
     }
+  }
+
+  /// The user's tapback on line `seq`, or on its file `file`, shown at once.
+  private func show(_ seq: Int, _ file: Int?, _ r: Reaction?) {
+    if let file { brain.react(seq, agent: false, file: file, r) } else { brain.react(seq, agent: false, r) }
   }
 
   /// The spaces line `seq` can be taken out of, each with its name: none when it shows in one.

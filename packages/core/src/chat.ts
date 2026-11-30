@@ -9,6 +9,7 @@ import { dialOf, rulesAt } from "@switch/autonomy"
 import type { NoHost, Wake } from "@switch/agent"
 import {
   allSpaces,
+  Attachment,
   Blobs,
   Brain,
   defineRead,
@@ -26,15 +27,7 @@ import {
   spaceFor,
   whoOf,
 } from "@switch/brain"
-import type {
-  Attachment,
-  Effort,
-  Rejected,
-  ReplyRef,
-  SpaceId,
-  StoredEvent,
-  ThreadId,
-} from "@switch/brain"
+import type { Effort, Rejected, ReplyRef, SpaceId, StoredEvent, ThreadId } from "@switch/brain"
 import { Effect, Layer, Option, Schema, Stream } from "effect"
 
 import { attached } from "./attached.ts"
@@ -177,11 +170,22 @@ const messageRead = defineRead(
   "core/chat/message",
   (db, seq: number) =>
     db
-      .query<{ source: string; text: string }, [number]>(
-        "SELECT source, text FROM messages WHERE seq = ?",
+      .query<{ source: string; text: string; attachments: string | null }, [number]>(
+        "SELECT source, text, attachments FROM messages WHERE seq = ?",
       )
       .get(seq) ?? null,
 )
+
+const decodeFiles = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Attachment)))
+
+/** A message's file `file` as a nudge names it: its place and name; null for the whole message. */
+const fileOf = (said: { attachments: string | null }, file: number | undefined) => {
+  if (file === undefined) {
+    return null
+  }
+  const name = Option.getOrNull(decodeFiles(said.attachments ?? "[]"))?.[file]?.name
+  return name === undefined ? String(file) : `${String(file)} "${name}"`
+}
 
 /** Whether the thread's turn under way started before `seq`. */
 const runningBeforeRead = defineRead(
@@ -206,10 +210,17 @@ const waits = <A>(effect: Effect.Effect<A, NoHost | Rejected>) =>
  * The user's reaction on their own message, as its space's turn reads it: a nudge on those words,
  * which it answers or acts on even when later turns came after them. "emphasize" is their "!!".
  */
-export const nudgeLine = (seq: number, words: string, reaction: string, quoted: string | null) =>
+export const nudgeLine = (
+  seq: number,
+  words: string,
+  reaction: string,
+  quoted: string | null,
+  file: string | null = null,
+) =>
   [
     `The user reacted ${reaction === "emphasize" ? "!! (emphasize: it matters)" : reaction} to their own message ${String(seq)}: "${words}".`,
     quoted === null ? "" : `On these words of it: "${quoted}".`,
+    file === null ? "" : `On its file ${file}.`,
     "It's a nudge: answer that message, or do what it asks, now, even if later turns came after it.",
   ]
     .filter((l) => l !== "")
@@ -410,7 +421,7 @@ Answer this instead; what you said to the old words is gone from their chat.`,
     yield* waits(
       sessions.send(
         threadOf(r.space),
-        nudgeLine(r.seq, said.text, r.reaction, r.quote?.text ?? null),
+        nudgeLine(r.seq, said.text, r.reaction, r.quote?.text ?? null, fileOf(said, r.file)),
         { title: name, id: `chat:${String(e.seq)}` },
       ),
     )
