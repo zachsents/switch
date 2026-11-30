@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, Bounds, ClickEvent, Context, Corners, DispatchPhase, ElementId, Entity, Global, Image,
-    ImageFormat, ImageSource, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AnyElement, App, AppContext, AsyncApp, Bounds, ClickEvent, Context, Corners, ElementId, Entity, Global, Image,
+    ImageFormat, ImageSource, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ObjectFit, ParentElement, PinchEvent, Pixels, Point, Render, RenderImage, ScrollEvent,
     StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window, canvas, div, img, prelude::*, px, svg,
 };
@@ -1196,26 +1196,24 @@ impl ModelView {
     fn paint_live(&mut self, bounds: Bounds<Pixels>, corners: Corners<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let (Load::Ready(loaded), Some(live), Some(gpu)) = (&self.load, &mut self.live, gpu()) else { return };
         if live.drag.is_some() {
-            let me = cx.entity().downgrade();
-            window.on_mouse_event({
-                let me = me.clone();
-                move |e: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        me.update(cx, |v, cx| v.drag_to(e.position, cx)).ok();
-                    }
-                }
-            });
-            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                    me.update(cx, |v, cx| {
+            // Held anywhere, the press turns it until it's let go anywhere.
+            let (me, end) = (cx.entity().downgrade(), cx.entity().downgrade());
+            crate::kit::hold(
+                window,
+                cx,
+                move |e, _, cx| {
+                    me.update(cx, |v, cx| v.drag_to(e.position, cx)).ok();
+                },
+                move |_, cx| {
+                    end.update(cx, |v, cx| {
                         if let Some(live) = &mut v.live {
                             live.drag = None;
                         }
                         cx.notify();
                     })
                     .ok();
-                }
-            });
+                },
+            );
         }
         live.height = f32::from(bounds.size.height).max(1.);
         let scale = window.scale_factor();

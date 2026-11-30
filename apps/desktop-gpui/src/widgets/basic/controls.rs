@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    AnyElement, App, Bounds, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
     Pixels, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px, relative,
 };
 use serde_json::{Value, json};
@@ -429,7 +429,7 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
             d.child(
                 canvas(
                     |b, _, _| b,
-                    move |b, _, window, _| {
+                    move |b, _, window, cx| {
                         let (d1, d2, d3) = (drag.clone(), drag.clone(), drag.clone());
                         let knob = focus.clone();
                         let (c1, c2) = (change.clone(), change.clone());
@@ -439,22 +439,17 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
                                 window.focus(&knob, cx);
                                 d1.update(cx, |d, _| d.0 = true);
                                 c1(at(e.position.x, b), cx);
+                                window.refresh();
                             }
                         });
-                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                            if phase.bubble() && d2.read(cx).0 {
-                                if e.pressed_button == Some(MouseButton::Left) {
-                                    c2(at(e.position.x, b), cx);
-                                } else {
-                                    d2.update(cx, |d, _| d.0 = false);
-                                }
-                            }
-                        });
-                        window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
-                            if d3.read(cx).0 {
-                                d3.update(cx, |d, _| d.0 = false);
-                            }
-                        });
+                        if d2.read(cx).0 {
+                            crate::kit::hold(
+                                window,
+                                cx,
+                                move |e, _, cx| c2(at(e.position.x, b), cx),
+                                move |_, cx| d3.update(cx, |d, _| d.0 = false),
+                            );
+                        }
                     },
                 )
                 .absolute()

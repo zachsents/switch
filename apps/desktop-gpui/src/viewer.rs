@@ -328,6 +328,8 @@ impl Render for Viewer {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.moved(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| this.up(window, cx)))
+            // Let go out of the window, the press is over all the same.
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| this.press = None))
             .on_pinch(cx.listener(|this, e: &PinchEvent, window, cx| this.zoom_to(this.zoom * (1. + e.delta), e.position, window, cx)))
             .on_scroll(cx.listener(Self::wheel));
         match kind {

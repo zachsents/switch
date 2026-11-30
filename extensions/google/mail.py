@@ -4,7 +4,8 @@
 Reads each connected Google account through the Gmail API (scope
 gmail.readonly, nothing else) and records its mail into `comms/gmail`: one
 `gmail-message:<account>-<id>` observation per message in the inbox or sent
-(promotions, social and forums tabs left out), recorded again whenever its
+(promotions, social and forums tabs left out, but for mail from his own
+domains, which Gmail tabs as promotions too), recorded again whenever its
 labels change (read, archived, starred) and `gone` when it's deleted, plus a
 `gmail-account:<account>` observation with each inbox's unread counts. It
 follows each mailbox with history.list once a minute, which costs a single
@@ -337,9 +338,40 @@ def observation(acct, m):
     }
 
 
-def wanted(m):
+SHARED_DOMAINS = {"gmail.com", "googlemail.com"}
+"""Domains anyone's address can be at: mail from one is never his own for that."""
+
+
+def own_domains(acct):
+    """The domains his own addresses on an account are at (it and its send-as aliases), past the shared ones."""
+    try:
+        send_as = send_as_of(acct)
+    except (HttpError, TokenError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
+        send_as = []
+    addresses = [acct.address] + [s.get("sendAsEmail", "") for s in send_as]
+    return {a.rpartition("@")[2].lower() for a in addresses if "@" in a} - SHARED_DOMAINS
+
+
+def followed(m):
+    """In the inbox or sent, not spam or trash: what's followed, whatever its tab."""
     labels = set(m.get("labelIds", []))
-    return bool(labels & {"INBOX", "SENT"}) and not labels & SKIPPED_TABS and not labels & {"SPAM", "TRASH"}
+    return bool(labels & {"INBOX", "SENT"}) and not labels & {"SPAM", "TRASH"}
+
+
+def tabbed(m):
+    """In a tab that's left out (promotions, social, forums)."""
+    return bool(set(m.get("labelIds", [])) & SKIPPED_TABS)
+
+
+def from_own_domain(acct, m):
+    """Sent from one of his own domains (a shop's alerts, a site's forms): Gmail tabs those as promotions too."""
+    address = email.utils.parseaddr(header(m.get("payload", {}).get("headers", []), "From"))[1].lower()
+    return "@" in address and address.rpartition("@")[2] in own_domains(acct)
+
+
+def wanted(m, acct=None):
+    """Followed and not in a left-out tab, unless (with its account) it came from one of his own domains."""
+    return followed(m) and (not tabbed(m) or (acct is not None and from_own_domain(acct, m)))
 
 
 def metadata(acct, message_id):
@@ -351,7 +383,8 @@ def observe(acct, message_id, hint=None):
     hint is the message as history.list gave it (its labels): one we don't follow and never recorded is skipped
     without fetching it, which spares the quota when a whole mailbox is archived or relabeled at once."""
     entity = f"gmail-message:{acct.key}-{message_id}"
-    if hint and "labelIds" in hint and not wanted(hint) and entity not in known:
+    if hint and "labelIds" in hint and entity not in known and not (
+            wanted(hint) or (followed(hint) and tabbed(hint) and own_domains(acct))):
         return
     try:
         m = metadata(acct, message_id)
@@ -362,7 +395,7 @@ def observe(acct, message_id, hint=None):
                 known.pop(entity, None)
             return
         raise
-    if not wanted(m) and entity not in known:
+    if not wanted(m, acct) and entity not in known:
         return
     obs = observation(acct, m)
     if obs["facts"]["sent"]:
@@ -387,6 +420,15 @@ def list_ids(acct, q, limit):
     return ids
 
 
+def own_tabbed_ids(acct):
+    """The last couple of weeks of inbox mail from his own domains that Gmail put in a left-out tab."""
+    domains = sorted(own_domains(acct))
+    if not domains:
+        return []
+    tabs = " OR ".join(f"category:{t}" for t in ("promotions", "social", "forums"))
+    return list_ids(acct, f"in:inbox newer_than:{BACKFILL_DAYS}d ({tabs}) from:({' OR '.join(domains)})", 200)
+
+
 def backfill(acct):
     """The last couple of weeks of inbox and sent mail, and whatever's still unread in the inbox."""
     profile = acct.get("profile")
@@ -394,6 +436,7 @@ def backfill(acct):
         list_ids(acct, f"in:inbox newer_than:{BACKFILL_DAYS}d -category:promotions -category:social -category:forums", 300)
         + list_ids(acct, "in:inbox is:unread -category:promotions -category:social -category:forums", 200)
         + list_ids(acct, f"in:sent newer_than:{BACKFILL_DAYS}d", 500)
+        + own_tabbed_ids(acct)
     )
     log(f"{acct.address}: backfilling {len(ids)} messages")
     for message_id in ids:

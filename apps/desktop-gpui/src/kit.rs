@@ -926,7 +926,7 @@ pub fn no_drag(el: Stateful<Div>) -> Stateful<Div> {
 /// Zed's titlebar does, so a click on a control in it is still a click; a double-click zooms it.
 pub fn drags(el: Stateful<Div>, key: &str, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let held = window.use_keyed_state(ElementId::Name(format!("{key}-drag").into()), cx, |_, _| false);
-    let (down, moved, up) = (held.clone(), held.clone(), held);
+    let (down, moved, up, out) = (held.clone(), held.clone(), held.clone(), held);
     el.on_mouse_down(gpui::MouseButton::Left, move |e, window, cx| {
         if ON_CONTROL.with(|c| c.replace(false)) {
             return;
@@ -949,6 +949,47 @@ pub fn drags(el: Stateful<Div>, key: &str, window: &mut Window, cx: &mut App) ->
         }
     })
     .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| up.update(cx, |h, _| *h = false))
+    // Let go anywhere else, the press is over too: one left standing would drag the window by a
+    // later drag that only crosses it.
+    .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, cx| out.update(cx, |h, _| *h = false))
+}
+
+/// A press held anywhere in the window, as a drag's pointer capture: called as it paints, each frame
+/// the press is held. `moved` hears every move wherever the pointer goes, over anything in the window
+/// or out of it, before what's under it can take it; `ended` hears once that it's over: any button let
+/// go anywhere, a move with no button held (a release the window never heard: let go over another
+/// app, or with Control, which AppKit sends as the right button's), or the window no longer active.
+pub fn hold(window: &mut Window, cx: &mut App, moved: impl Fn(&gpui::MouseMoveEvent, &mut Window, &mut App) + 'static, ended: impl Fn(&mut Window, &mut App) + 'static) {
+    let done = Rc::new(std::cell::Cell::new(false));
+    let end = {
+        let done = done.clone();
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            if !done.replace(true) {
+                ended(window, cx);
+            }
+        })
+    };
+    if !window.is_window_active() {
+        // Called while painting, inside an update of what holds the press: it hears it after.
+        window.defer(cx, move |window, cx| end(window, cx));
+        return;
+    }
+    let lost = end.clone();
+    window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, cx| {
+        if phase != gpui::DispatchPhase::Capture || done.get() {
+            return;
+        }
+        if e.pressed_button.is_some() {
+            moved(e, window, cx);
+        } else {
+            lost(window, cx);
+        }
+    });
+    window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, window, cx| {
+        if phase == gpui::DispatchPhase::Capture {
+            end(window, cx);
+        }
+    });
 }
 
 /// Words to copy (`select-all`, `.selectable`): a press and drag selects them, a double-click a

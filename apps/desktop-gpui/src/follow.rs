@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Styled,
-    Bounds, DispatchPhase, FollowMode, KeyDownEvent, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Window, canvas, fill, point, px,
+    Bounds, DispatchPhase, FollowMode, KeyDownEvent, ListOffset, ListState, MouseButton, MouseDownEvent,
+    Pixels, Window, canvas, fill, point, px,
 };
 
 use crate::look::Look;
@@ -184,7 +184,7 @@ pub fn thumb(list: &ListState, l: &Look) -> impl gpui::IntoElement {
     let grab: Rc<Cell<Option<(Pixels, Pixels)>>> = Rc::default();
     canvas(
         |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window, _| {
+        move |bounds: Bounds<Pixels>, _, window, cx| {
             // The bar's `p-0.5`: the thumb 2 px in from the edge and the track's ends.
             let pad = px(2.);
             let view = bounds.size.height;
@@ -213,24 +213,25 @@ pub fn thumb(list: &ListState, l: &Look) -> impl gpui::IntoElement {
                     window.refresh();
                 }
             });
-            let (l2, g2) = (list.clone(), grab.clone());
-            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture
-                    && let Some((y0, at0)) = g2.get()
-                {
-                    let to = (at0 + (e.position.y - y0) * (max / (track - h).max(px(1.)))).clamp(px(0.), max);
-                    l2.set_offset_from_scrollbar(point(px(0.), -to));
-                    cx.stop_propagation();
-                    window.refresh();
-                }
-            });
-            let (l3, g3) = (list.clone(), grab.clone());
-            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
-                if phase == DispatchPhase::Capture && g3.take().is_some() {
-                    l3.scrollbar_drag_ended();
-                    window.refresh();
-                }
-            });
+            if let Some((y0, at0)) = grab.get() {
+                let (l2, l3, g3) = (list.clone(), list.clone(), grab.clone());
+                crate::kit::hold(
+                    window,
+                    cx,
+                    move |e, window, cx| {
+                        let to = (at0 + (e.position.y - y0) * (max / (track - h).max(px(1.)))).clamp(px(0.), max);
+                        l2.set_offset_from_scrollbar(point(px(0.), -to));
+                        cx.stop_propagation();
+                        window.refresh();
+                    },
+                    move |window, _| {
+                        if g3.take().is_some() {
+                            l3.scrollbar_drag_ended();
+                            window.refresh();
+                        }
+                    },
+                );
+            }
         },
     )
     .size_full()
@@ -244,7 +245,7 @@ pub fn handle_thumb(handle: &gpui::ScrollHandle, l: &Look) -> impl gpui::IntoEle
     let grab: Rc<Cell<Option<(Pixels, Pixels)>>> = Rc::default();
     canvas(
         |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window, _| {
+        move |bounds: Bounds<Pixels>, _, window, cx| {
             let pad = px(2.);
             let view = bounds.size.height;
             let track = view - pad * 2.;
@@ -269,23 +270,24 @@ pub fn handle_thumb(handle: &gpui::ScrollHandle, l: &Look) -> impl gpui::IntoEle
                     window.refresh();
                 }
             });
-            let (h2, g2) = (h0.clone(), grab.clone());
-            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture
-                    && let Some((y0, at0)) = g2.get()
-                {
-                    let to = (at0 + (e.position.y - y0) * (max / (track - h).max(px(1.)))).clamp(px(0.), max);
-                    h2.set_offset(point(px(0.), -to));
-                    cx.stop_propagation();
-                    window.refresh();
-                }
-            });
-            let g3 = grab.clone();
-            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
-                if phase == DispatchPhase::Capture && g3.take().is_some() {
-                    window.refresh();
-                }
-            });
+            if let Some((y0, at0)) = grab.get() {
+                let (h2, g3) = (h0.clone(), grab.clone());
+                crate::kit::hold(
+                    window,
+                    cx,
+                    move |e, window, cx| {
+                        let to = (at0 + (e.position.y - y0) * (max / (track - h).max(px(1.)))).clamp(px(0.), max);
+                        h2.set_offset(point(px(0.), -to));
+                        cx.stop_propagation();
+                        window.refresh();
+                    },
+                    move |window, _| {
+                        if g3.take().is_some() {
+                            window.refresh();
+                        }
+                    },
+                );
+            }
         },
     )
     .absolute()
