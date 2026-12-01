@@ -70,6 +70,20 @@ export const JobPaused = defineEvent(
     layers: Schema.Finite,
   }),
 )
+/**
+ * A start's pause before anything printed, recovered on its own: 0500809C (homing) stopped and the
+ * plate sent again, 05008062 (plate marker) resumed with the check off. Once each per print.
+ */
+export const JobRecovered = defineEvent(
+  "printers.job_recovered",
+  1,
+  Schema.Struct({
+    ...who,
+    file: Schema.String,
+    code: Schema.String,
+    action: Schema.Literals(["restarted", "resumed"]),
+  }),
+)
 /** Its printer gave no report for five minutes mid-job: power or Wi-Fi. */
 export const JobLost = defineEvent(
   "printers.job_lost",
@@ -144,6 +158,7 @@ export const EVENTS = [
   JobFinished,
   JobFailed,
   JobPaused,
+  JobRecovered,
   JobLost,
   TimelapseSaved,
   TimelapseFailed,

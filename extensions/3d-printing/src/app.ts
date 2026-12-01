@@ -51,6 +51,7 @@ import {
   JobFailed,
   JobFinished,
   JobProgress,
+  JobRecovered,
   JobStarted,
   PrinterError,
   PrinterRenamed,
@@ -58,6 +59,10 @@ import {
   StateChanged,
 } from "./events.ts"
 import { isActive, plateMarkerOf, slotsOf, viewOf } from "./state.ts"
+import { GOALS, HOMING, Start } from "./start.ts"
+import type { Hands, StartResult } from "./start.ts"
+import { Judge } from "./wait.ts"
+import type { Verdict } from "./wait.ts"
 import type { Raw, View } from "./state.ts"
 import { makingTools } from "./making.ts"
 import { INTERVAL_S, MIN_INTERVAL_S, plateStem, Recorders, timelapseRoot } from "./timelapse.ts"
@@ -213,6 +218,8 @@ export class Printers extends Context.Service<
     readonly jobs: ReadonlyMap<string, Job>
     readonly sent: Map<string, Sent>
     readonly recorders: Recorders
+    /** Each printer's print start, watched to its first layer, by printer id. */
+    readonly starts: Map<string, Start>
   }
 >()("switch/printers/Printers") {
   static readonly layer = (options: { readonly activities?: LiveActivities } = {}) =>
@@ -468,9 +475,19 @@ export class Printers extends Context.Service<
           }
         }
 
+        const starts = new Map<string, Start>()
+        const mind = (e: Entry) => {
+          const s = starts.get(e.printer.id)
+          s?.look()
+          if (s?.done === true) {
+            starts.delete(e.printer.id)
+          }
+        }
+
         for (const e of entries) {
           e.link.subscribe(() => {
             guard(e, "reports", step)
+            guard(e, "start", mind)
             guard(e, "heat hold", keep)
             guard(e, "light", keepLight)
           })
@@ -485,6 +502,7 @@ export class Printers extends Context.Service<
         const ticker = setInterval(() => {
           for (const e of entries) {
             guard(e, "reports", step)
+            guard(e, "start", mind)
             if (e.link.online()) {
               downSince.delete(e.printer.id)
             } else if (!downSince.has(e.printer.id)) {
@@ -524,6 +542,7 @@ export class Printers extends Context.Service<
           jobs,
           sent,
           recorders,
+          starts,
         }
       }),
     )
@@ -1038,11 +1057,97 @@ const startTimelapse = (
     }
   })
 
+/** How long print follows its start in all (upload included) before it answers. */
+const START_BUDGET_MS = 510_000
+
+interface Plate {
+  readonly file: string
+  readonly send: string
+  readonly payload: Planned["payload"]
+  readonly light: boolean
+  readonly space: string | null
+  /** The timelapse's seconds per frame, or null for none. */
+  readonly interval: number | null
+}
+
+/** A start's watch on the printer, replacing any it had: recovers it on its own, once each. */
+const watchStart = (printers: typeof Printers.Service, e: Entry, plate: Plate) => {
+  const { link } = e
+  const hands: Hands = {
+    raw: () => link.raw,
+    online: () => link.online(),
+    now: () => Date.now(),
+    stop: async () => {
+      await sendAndConfirm(
+        link,
+        jobControl(link.nextSeq(), "stop"),
+        (r) => !isActive(stateOf(r)),
+        30_000,
+      )
+    },
+    again: async () => {
+      await sendPlate(printers, e, plate)
+      if (plate.interval !== null) {
+        await Effect.runPromise(startTimelapse(printers, e, plate.file, plate.interval))
+      }
+      if (!(await link.waitFor((r) => isActive(stateOf(r)), SHOW_MS))) {
+        throw new Error(`${e.printer.name} didn't show the job sent again`)
+      }
+    },
+    resume: async () => {
+      if (plateMarkerOf(link.raw) === true) {
+        await Effect.runPromise(setPlateMarker(e, false))
+      }
+      await sendAndConfirm(
+        link,
+        jobControl(link.nextSeq(), "resume"),
+        (r) => stateOf(r) === "RUNNING",
+        15_000,
+      )
+    },
+    recovered: (r) => {
+      console.error(`${e.printer.id}: ${r.action} its start after ${r.code}`)
+      printers.emit(
+        JobRecovered.make({
+          printer: e.printer.id,
+          name: e.printer.name,
+          file: plateStem(plate.file),
+          code: r.code,
+          action: r.action,
+        }),
+      )
+    },
+  }
+  printers.starts.get(e.printer.id)?.replace()
+  const watch = new Start(hands)
+  printers.starts.set(e.printer.id, watch)
+  watch.look()
+  return watch
+}
+
+interface Watching {
+  readonly outcome: "watching"
+  readonly recoveries: StartResult["recoveries"]
+}
+
+/** The start's result, or where it's got to once `ms` pass (it goes on watching). */
+const settledWithin = async (watch: Start, ms: number): Promise<StartResult | Watching> => {
+  const late = Promise.withResolvers<Watching>()
+  const timer = setTimeout(() => {
+    late.resolve({ outcome: "watching", recoveries: [...watch.recoveries] })
+  }, ms)
+  try {
+    return await Promise.race([watch.settled, late.promise])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const print = tool(
   "print",
   {
     description:
-      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force), the AMS plan, the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then waits until the printer shows the job. Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
+      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force), the AMS plan, the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start to its first layer (about 8 minutes at most in all): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
     input: Schema.Struct({
       printer: Schema.String,
       file: Schema.String,
@@ -1060,6 +1165,7 @@ const print = tool(
   },
   (input) =>
     Effect.gen(function* printing() {
+      const began = Date.now()
       const printers = yield* Printers
       const caller = yield* Caller
       const file = path.resolve(input.file.replace(/^~\//u, `${homedir()}/`))
@@ -1149,10 +1255,26 @@ const print = tool(
       if (!shown) {
         notes.push(`${e.printer.name} doesn't show the job yet`)
       }
+      const watch = watchStart(printers, e, {
+        file: name,
+        send,
+        payload,
+        light: input.light ?? false,
+        space: caller.space,
+        interval: input.timelapse === false ? null : interval,
+      })
+      const left = Math.max(0, began + START_BUDGET_MS - Date.now())
+      const start = yield* attempt(async () => await settledWithin(watch, left))
+      if (start.outcome === "watching") {
+        notes.push(
+          `${e.printer.name} hasn't reached its first layer yet; its start is still watched and recovered on its own (once each: 0500809C homing restarts it, 05008062 plate marker resumes it), as printers.job_recovered`,
+        )
+      }
       const job = printers.jobs.get(e.printer.id)
       return {
         printer: printers.view(e),
         job: job?.endedAt === null && job.file === plateStem(name) ? job.id : null,
+        start,
         plan: plan.plan,
         notes,
         check: first.check,
@@ -1570,15 +1692,13 @@ const rename = tool(
     }),
 )
 
-const num = (r: Raw, key: string) => (typeof r[key] === "number" ? r[key] : 0)
-
-const GOALS = ["started", "printing", "done", "layer", "percent", "change"] as const
+/** The longest wait answers in; past it, a watch on the printers' events (job_finished...). */
+const WAIT_MAX_MIN = 5
 
 const wait = tool(
   "wait",
   {
-    description:
-      "Follow a printer until something happens: started (a job is on it), printing (the first layer is going down), done (the job ended), layer or percent (reached `value`), change (its state moved). At most `minutes` (default 30, up to 180); answers how it stands either way.",
+    description: `Follow a printer a short while until something happens: started (a job is on it), printing (the first layer is going down), done (the job ended), layer or percent (reached \`value\`), change (its state moved). It answers at once, reached false with \`stopped\` (paused, failed, cancelled, ended, offline, error) and the printer's state and error codes, when the printer goes anywhere that isn't on the way: act on that, don't wait again. A start print is recovering on its own isn't one (\`start\` says). At most \`minutes\` (default and most ${WAIT_MAX_MIN}); for longer, watch the printers' events instead.`,
     readOnly: true,
     input: Schema.Struct({
       printer: Schema.String,
@@ -1591,19 +1711,45 @@ const wait = tool(
     Effect.gen(function* waiting() {
       const printers = yield* Printers
       const e = yield* find(printers, input.printer)
-      const first = stateOf(e.link.raw)
-      const want = input.value ?? 0
-      const tests: Record<(typeof GOALS)[number], (r: Raw) => boolean> = {
-        started: (r) => isActive(stateOf(r)),
-        printing: (r) => stateOf(r) === "RUNNING" && num(r, "layer_num") >= 1,
-        done: (r) => stateOf(r) !== "" && !isActive(stateOf(r)),
-        layer: (r) => num(r, "layer_num") >= want || !isActive(stateOf(r)),
-        percent: (r) => num(r, "mc_percent") >= want || !isActive(stateOf(r)),
-        change: (r) => stateOf(r) !== first,
+      const { link } = e
+      const judge = new Judge(input.until, input.value ?? 0, link.raw)
+      let verdict: Verdict | null = null
+      const test = () => {
+        // A pause the start's watch is recovering is on the way; its own stop and new start too.
+        if (printers.starts.get(e.printer.id)?.recovering === true) {
+          return false
+        }
+        verdict = judge.look(link.raw, link.online())
+        return verdict !== null
       }
-      const ms = Math.min(180, Math.max(1, input.minutes ?? 30)) * 60_000
-      const reached = yield* attempt(async () => await e.link.waitFor(tests[input.until], ms))
-      return { reached, printer: printers.view(e) }
+      const minutes = Math.min(WAIT_MAX_MIN, Math.max(0.1, input.minutes ?? WAIT_MAX_MIN))
+      const began = Date.now()
+      yield* attempt(async () => await link.waitFor(test, minutes * 60_000))
+      const v = printers.view(e)
+      const found = verdict as Verdict | null
+      const watch = printers.starts.get(e.printer.id)
+      const homing = v.errors.some((x) => x.code === HOMING) && v.state === "PAUSE"
+      return {
+        reached: found?.reached === true,
+        stopped: found !== null && !found.reached ? found.why : null,
+        timedOut: found === null,
+        waited_s: Math.round((Date.now() - began) / 1000),
+        state: v.state,
+        phase: v.phase,
+        ...(v.stage === undefined ? {} : { stage: v.stage }),
+        layer: v.layer,
+        errors: v.errors,
+        ...(watch ? { start: { recovering: watch.recovering, recoveries: watch.recoveries } } : {}),
+        ...(homing
+          ? {
+              note:
+                watch?.recoveries.some((r) => r.code === HOMING) === true
+                  ? "0500809C again after its one automatic restart: it needs a look (Home on the printer, the plate's corners)"
+                  : "0500809C (homing) before anything printed: stop it and print the plate again",
+            }
+          : {}),
+        printer: v,
+      }
     }),
 )
 
@@ -1698,7 +1844,7 @@ export const printersApp = defineApp<Printers>({
   instructions: [
     "Bambu printers on the LAN, as status lists them (model, external spool, AMS slots A1-A4). Name the printer whenever you report on one.",
     "Designing a part to print: read rules (design) first.",
-    "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); print (dryRun first to see the plan); wait until printing. Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
+    "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); print (dryRun first to see the plan): it follows the start to the first layer and recovers its known pauses itself, so read its start; when it's still watching, wait until printing (short; it answers at once on a pause or error). Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
     "Swapping the external spool: heat to the old filament's temperature, unload, have the new one fed in, extrude until it runs clean, then set_filament.",
     "After a spool swap, set_filament on that slot or the external spool right away: print matches the plate against what the printer reports.",
     "stock: the filaments on hand (type and RRGGBB), which the widgets' slot swap offers first; set it whenever what's on hand changes.",
