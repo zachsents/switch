@@ -624,6 +624,26 @@ impl Model {
         self.command("thread.retry", json!({ "thread": thread }), cx)
     }
 
+    /// A task's feed of updates on or off: so at once, back as it was should the brain say no.
+    pub fn set_updates(&mut self, thread: &str, on: bool, cx: &mut Context<Self>) {
+        self.brain.set_updates(thread, on);
+        self.refresh();
+        let answer = self.command("thread.updates.set", json!({ "thread": thread, "on": on }), cx);
+        let thread = thread.to_string();
+        cx.spawn(async move |this, cx| {
+            if !matches!(answer.await, Ok(Ok(_))) {
+                this.update(cx, |m, cx| {
+                    m.brain.set_updates(&thread, !on);
+                    m.refresh();
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Stops a thread's running turn.
     pub fn stop(&self, thread: &str, cx: &gpui::App) -> Answer {
         self.command("thread.stop", json!({ "thread": thread }), cx)

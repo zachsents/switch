@@ -1,11 +1,13 @@
 import SwiftUI
 
 /// A piece of work opened: its transcript, live, and the box steers it while it runs. A run of
-/// tool calls folds into one line of steps, opened with a tap.
+/// tool calls folds into one line of steps, opened with a tap. A task keeping a feed of updates
+/// opens on it (TaskFeed.swift), its steps a tab away.
 struct ThreadView: View {
   let phone: Phone
   let id: String
   @State private var error: String?
+  @State private var steps = false
 
   private var brain: Brain { phone.brain }
 
@@ -14,55 +16,62 @@ struct ThreadView: View {
     let space = t.map(brain.spaceOf) ?? HOME
     let ink = space == HOME ? SIS.own : brain.station(space).ink
     let running = t?.status == "running"
+    let posts = t?.updates == true ? t?.posts ?? [] : []
     VStack(spacing: 0) {
       Down(phone: phone)
-      Happening(phone: phone, id: id)
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 12) {
-          if let t {
-            if t.more || !t.loaded {
-              Color.clear.frame(height: 1).onAppear { phone.olderItems(id) }
-            }
-            let results = resultsOf(t.items)
-            ForEach(Block.of(t.items)) { b in
-              switch b.kind {
-              case .item(let item):
-                if item.kind == .text {
-                  Said(agent: true, ink: ink, text: item.text)
-                } else if (item.kind == .user || item.kind == .steer) && !item.text.isEmpty {
-                  Said(agent: false, ink: ink, text: item.text)
-                }
-              case .steps(let tools):
-                StepsView(tools: tools, results: results, apps: brain.appNames)
-              }
-            }
-            if !t.streaming.isEmpty { Said(agent: true, ink: ink, text: t.streaming) }
-            if ["failed", "limited", "interrupted"].contains(t.status) {
-              HStack(spacing: 8) {
-                Stop(size: 12)
-                Text(t.result)
-                TurnKey(phone: phone, thread: t.id, running: false)
-              }
-              .font(SIS.text(13))
-              .foregroundStyle(SIS.ink)
-            }
-            if running {
-              HStack(spacing: 8) {
-                Runner(size: 12)
-                Text(Step.live(t, apps: brain.appNames))
-                TurnKey(phone: phone, thread: t.id, running: true)
-              }
-              .font(SIS.text(13))
-              .foregroundStyle(SIS.ink2)
-            }
-          }
-          Color.clear.frame(height: 1).id("end")
-        }
-        .padding(.horizontal, SIS.inset)
-        .padding(.vertical, 16)
+      if !posts.isEmpty {
+        Tabs(steps: $steps)
       }
-      .defaultScrollAnchor(.bottom)
-      .scrollDismissesKeyboard(.interactively)
+      if !posts.isEmpty && !steps {
+        TaskFeed(phone: phone, posts: posts)
+      } else {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 12) {
+            if let t {
+              if t.more || !t.loaded {
+                Color.clear.frame(height: 1).onAppear { phone.olderItems(id) }
+              }
+              let results = resultsOf(t.items)
+              ForEach(Block.of(t.items)) { b in
+                switch b.kind {
+                case .item(let item):
+                  if item.kind == .text {
+                    Said(agent: true, ink: ink, text: item.text)
+                  } else if (item.kind == .user || item.kind == .steer) && !item.text.isEmpty {
+                    Said(agent: false, ink: ink, text: item.text)
+                  }
+                case .steps(let tools):
+                  StepsView(tools: tools, results: results, apps: brain.appNames)
+                }
+              }
+              if !t.streaming.isEmpty { Said(agent: true, ink: ink, text: t.streaming) }
+              if ["failed", "limited", "interrupted"].contains(t.status) {
+                HStack(spacing: 8) {
+                  Stop(size: 12)
+                  Text(t.result)
+                  TurnKey(phone: phone, thread: t.id, running: false)
+                }
+                .font(SIS.text(13))
+                .foregroundStyle(SIS.ink)
+              }
+              if running {
+                HStack(spacing: 8) {
+                  Runner(size: 12)
+                  Text(Step.live(t, apps: brain.appNames))
+                  TurnKey(phone: phone, thread: t.id, running: true)
+                }
+                .font(SIS.text(13))
+                .foregroundStyle(SIS.ink2)
+              }
+            }
+            Color.clear.frame(height: 1).id("end")
+          }
+          .padding(.horizontal, SIS.inset)
+          .padding(.vertical, 16)
+        }
+        .defaultScrollAnchor(.bottom)
+        .scrollDismissesKeyboard(.interactively)
+      }
       if running {
         Box(placeholder: "Steer", place: "thread:\(id)", error: error) { words, _, _ in
           error = nil
@@ -99,6 +108,16 @@ struct ThreadView: View {
         }
         .accessibilityLabel("Find")
       }
+      if let t, t.parent != nil {
+        ToolbarItem(placement: .topBarTrailing) {
+          Menu {
+            Toggle("Updates", isOn: Binding(get: { t.updates }, set: { phone.setUpdates(t.id, $0) }))
+          } label: {
+            Image(systemName: "ellipsis")
+          }
+          .accessibilityLabel("More")
+        }
+      }
     }
     .modifier(Seen(phone: phone, surface: "thread", item: id))
     .onAppear { phone.olderItems(id) }
@@ -130,5 +149,33 @@ private struct Block: Identifiable {
       }
     }
     return out
+  }
+}
+
+/// Updates or Steps, over a task's page that keeps a feed: the chosen one's words in ink on a heavy
+/// rule, the other's dim.
+private struct Tabs: View {
+  @Binding var steps: Bool
+
+  var body: some View {
+    HStack(spacing: 0) {
+      tab("Updates", on: !steps) { steps = false }
+      tab("Steps", on: steps) { steps = true }
+    }
+    .overlay(alignment: .bottom) { Rectangle().fill(SIS.hair).frame(height: SIS.hairWidth) }
+  }
+
+  private func tab(_ label: String, on: Bool, _ pick: @escaping () -> Void) -> some View {
+    Button(action: pick) {
+      Text(label)
+        .font(SIS.text(13, weight: .semibold))
+        .foregroundStyle(on ? SIS.ink : SIS.ink3)
+        .frame(maxWidth: .infinity)
+        .frame(height: 36)
+        .overlay(alignment: .bottom) { Rectangle().fill(on ? SIS.heavy : .clear).frame(height: SIS.heavyWidth) }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(on ? .isSelected : [])
   }
 }

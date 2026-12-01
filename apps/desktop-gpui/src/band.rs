@@ -142,6 +142,8 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
     // An untitled page (a thread its pre-read gave no title) is its space's.
     let title: Option<String> = thread.map(|t| t.title.clone()).filter(|t| !t.is_empty());
     let live = thread.is_some_and(|t| t.status == crate::brain::Status::Running);
+    // A task's feed of updates, on or off (feed.rs): its key on the band's right.
+    let feed = thread.filter(|t| t.parent.is_some()).map(|t| (t.id.clone(), t.updates));
     let mut way = above(&m.brain, &space);
     if title.is_some() && m.brain.spaces.contains_key(&space) {
         way.push(space.clone());
@@ -267,8 +269,31 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
             ),
         })
         .when(live, |d| d.child(div().ml(u(8.)).flex().items_center().child(marks::runner_mark(l.z(20.), step, l.orange))))
-        .child(div().ml_auto().flex().items_center().gap(u(4.)).pl(u(12.)).when(down, |d| {
-            d.child(div().flex().items_center().gap(u(6.)).text_size(u(12.)).line_height(u(16.)).text_color(l.ink).child(marks::stop(l.z(12.), l)).child("Can't reach the brain"))
-        }))
+        .child(
+            div()
+                .ml_auto()
+                .flex()
+                .items_center()
+                .gap(u(4.))
+                .pl(u(12.))
+                .when(down, |d| {
+                    d.child(div().flex().items_center().gap(u(6.)).text_size(u(12.)).line_height(u(16.)).text_color(l.ink).child(marks::stop(l.z(12.), l)).child("Can't reach the brain"))
+                })
+                .children(feed.map(|(thread, on)| updates_key(thread, on, l))),
+        )
+        .into_any_element()
+}
+
+/// A task's Updates key, square: filled in ink while its feed is on, a hairline round it while
+/// off; a click turns it over.
+fn updates_key(thread: String, on: bool, l: &Look) -> AnyElement {
+    crate::kit::no_drag(crate::kit::button("updates", crate::kit::Btn::Flat, true, l))
+        .aria_label("Updates")
+        .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
+        .rounded(px(0.))
+        .border_1()
+        .map(|d| if on { d.bg(l.ink).border_color(l.ink).text_color(l.bg).hover(|s| s.bg(l.ink).opacity(0.85)) } else { d.border_color(l.line1).text_color(l.ink2) })
+        .on_click(move |_, _, cx| model(cx).update(cx, |m, cx| m.set_updates(&thread, !on, cx)))
+        .child("Updates")
         .into_any_element()
 }

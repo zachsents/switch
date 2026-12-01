@@ -50,6 +50,8 @@ const VIEWPORT_HEIGHT = 800
 const MAX_CAPTURE_HEIGHT = 4000
 const MAX_CONSOLE = 20
 const MAX_CONSOLE_CHARS = 500
+/** How much of the browser's stderr is kept, for why it quit. */
+const STDERR_KEPT = 2000
 // Fonts, then two frames, so late layout is in.
 const SETTLE =
   "document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))"
@@ -197,10 +199,14 @@ const run = async <T>(
   const child = spawn(
     exe,
     [...FLAGS, `--user-data-dir=${path.join(dir, "profile")}`, "about:blank"],
-    { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], signal, killSignal: "SIGKILL" },
+    { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], signal, killSignal: "SIGKILL" },
   )
-  const [toBrowser, fromBrowser] = child.stdio.slice(3)
-  if (!(toBrowser instanceof Writable) || !(fromBrowser instanceof Readable)) {
+  const [said, toBrowser, fromBrowser] = child.stdio.slice(2)
+  if (
+    !(said instanceof Readable) ||
+    !(toBrowser instanceof Writable) ||
+    !(fromBrowser instanceof Readable)
+  ) {
     child.kill("SIGKILL")
     throw new Error("No pipe to the preview browser")
   }
@@ -212,17 +218,33 @@ const run = async <T>(
   let gone: Error | undefined
   let next = 0
   let partial = ""
+  let stderr = ""
+  // The first reason it went is the one told.
   const fail = (e: Error) => {
-    gone = e
+    gone ??= e
     for (const p of pending.values()) {
-      p.reject(e)
+      p.reject(gone)
     }
     pending.clear()
   }
   child.on("error", fail)
-  child.on("exit", () => {
-    fail(new Error("The preview browser quit"))
+  child.on("exit", (code, killed) => {
+    const last = stderr.trim().split("\n").at(-1) ?? ""
+    fail(new Error(`The preview browser quit (${killed ?? code})${last === "" ? "" : `: ${last}`}`))
   })
+  said.setEncoding("utf-8")
+  said.on("data", (chunk: string) => {
+    stderr = (stderr + chunk).slice(-STDERR_KEPT)
+  })
+  // A browser gone mid-write (one that couldn't start, or crashed) breaks its pipe: EPIPE comes as
+  // the socket's 'error', which unheard would end the core. Heard, it ends this capture only, told
+  // by the browser's exit (with why it quit).
+  const broke = () => {
+    child.kill("SIGKILL")
+  }
+  toBrowser.on("error", broke)
+  fromBrowser.on("error", broke)
+  said.on("error", broke)
   fromBrowser.setEncoding("utf-8")
   fromBrowser.on("data", (chunk: string) => {
     const parts = (partial + chunk).split("\0")

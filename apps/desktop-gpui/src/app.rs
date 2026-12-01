@@ -24,7 +24,7 @@ use crate::palette::Palette;
 use crate::rail::Rail;
 use crate::shell::Shell;
 use crate::theme::Held;
-use crate::happening::Happening;
+use crate::feed::Feed;
 use crate::thread::ThreadView;
 
 actions!(switch, [ToBox, ToRail, ToWidgets, AttachFiles, Hints]);
@@ -38,8 +38,8 @@ pub struct Root {
     rail: Entity<Rail>,
     chats: HashMap<String, Entity<ChatView>>,
     threads: HashMap<String, Entity<ThreadView>>,
-    /// Each task's side, right of its page (happening.rs).
-    happenings: HashMap<String, Entity<Happening>>,
+    /// Each task's feed, right of its page (feed.rs).
+    feeds: HashMap<String, Entity<Feed>>,
     /// Each space's widgets, right of its chat (widgets/column.rs).
     columns: HashMap<String, Entity<crate::widgets::column::WidgetColumn>>,
     drew_ready: bool,
@@ -103,7 +103,7 @@ impl Root {
         cx.observe_global_in::<Held>(window, |this, window, cx| this.restyle(window, cx)).detach();
         let rail = cx.new(|cx| Rail::new(window, cx));
         let palette = cx.new(|cx| Palette::new(window, cx));
-        let mut root = Root { rail, chats: HashMap::new(), threads: HashMap::new(), happenings: HashMap::new(), columns: HashMap::new(), drew_ready: false, palette, finds: HashMap::new(), rename: None, menus: None, boxed: None, focused_last: None, swipe: (0., std::time::Instant::now(), false), sheet_focus: cx.focus_handle(), sheet_restore: None };
+        let mut root = Root { rail, chats: HashMap::new(), threads: HashMap::new(), feeds: HashMap::new(), columns: HashMap::new(), drew_ready: false, palette, finds: HashMap::new(), rename: None, menus: None, boxed: None, focused_last: None, swipe: (0., std::time::Instant::now(), false), sheet_focus: cx.focus_handle(), sheet_restore: None };
         root.restyle(window, cx);
         root
     }
@@ -185,8 +185,8 @@ impl Root {
         t
     }
 
-    fn happening(&mut self, thread: &str, cx: &mut Context<Self>) -> Entity<Happening> {
-        self.happenings.entry(thread.to_string()).or_insert_with(|| cx.new(|cx| Happening::new(thread.to_string(), cx))).clone()
+    fn feed(&mut self, thread: &str, cx: &mut Context<Self>) -> Entity<Feed> {
+        self.feeds.entry(thread.to_string()).or_insert_with(|| cx.new(|cx| Feed::new(thread.to_string(), cx))).clone()
     }
 
     fn find(&mut self, space: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<FindBar> {
@@ -285,8 +285,8 @@ impl Render for Root {
         let chat = div().flex().flex_col().flex_1().min_w_0().min_h_0().children(find).child(div().flex_1().min_h_0().child(main));
         let narrow = width < l.z(NARROW);
         let body = if let Page::Thread(t, _) = &shown {
-            // A piece of work opened is the page under the band, what's happening at its right.
-            let side = self.happening(t, cx);
+            // A piece of work opened is the page under the band, its feed of updates at its right.
+            let side = self.feed(t, cx);
             div().flex().size_full().child(chat.h_full()).child(side).into_any_element()
         } else if narrow {
             crate::kit::pane_scroll(

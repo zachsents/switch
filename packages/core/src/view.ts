@@ -6,6 +6,7 @@
 import type { Database } from "bun:sqlite"
 import {
   allAccounts,
+  postsOf,
   waiting,
   ThreadOpened,
   TurnInjected,
@@ -557,6 +558,7 @@ interface ThreadRow {
   readonly opened: number | null
   readonly home: SpaceId | null
   readonly stage: string | null
+  readonly updates: number | null
 }
 
 interface ItemRow {
@@ -594,6 +596,12 @@ const items = (db: Database, thread: ThreadId, before: number, limit: number) =>
     rejected,
   }
 }
+
+/** A thread's page: a page of its transcript, and its feed's updates, newest first (a task's few). */
+const threadPage = (db: Database, thread: ThreadId, before: number) => ({
+  ...items(db, thread, before, THREAD_PAGE),
+  posts: postsOf(db, thread),
+})
 
 /** When the running turn started: its first entry's time. */
 const startedAt = (db: Database, thread: ThreadId, turn: TurnId) =>
@@ -634,6 +642,16 @@ const sensedTurn = (db: Database, turn: TurnId) =>
     )
     .get(turn)?.sensed === 1
 
+/** What Claude Code suggested the user say after a turn, by its event (`turn.suggested`). */
+const suggestionOf = (db: Database, turn: TurnId) => {
+  const row = db
+    .query<{ text: string }, [string]>(
+      "SELECT json_extract(payload, '$.text') AS text FROM events WHERE id = ?",
+    )
+    .get(`${turn}:suggested`)
+  return row?.text ?? ""
+}
+
 /** A task's report, for its card in chat, kept to this, for this long. */
 const REPORT_MAX = 4000
 const REPORT_FOR = 3 * 24 * 3_600_000
@@ -653,8 +671,9 @@ const threads = (db: Database) => {
   const rows = db
     .query<ThreadRow, []>(
       `SELECT t.thread, t.parent, t.title, t.status, t.turn, t.result, t.ended_at, s.opened, s.home,
-         g.stage FROM threads t LEFT JOIN thread_spaces s ON s.thread = t.thread
-         LEFT JOIN thread_stages g ON g.thread = t.thread`,
+         g.stage, u.updates FROM threads t LEFT JOIN thread_spaces s ON s.thread = t.thread
+         LEFT JOIN thread_stages g ON g.thread = t.thread
+         LEFT JOIN thread_updates u ON u.thread = t.thread`,
     )
     .all()
   const waits = waiting(db)
@@ -677,10 +696,17 @@ const threads = (db: Database) => {
       result: resultOf(r, stopped),
       /** Where a task's work stands, as it says. */
       stage: r.stage ?? "",
+      /** Whether it keeps a feed of updates on its page. */
+      updates: r.updates === 1,
       /** Its latest turn has none of the user's words in it. */
       woken,
       /** And the senses woke it: nothing shows it running. */
       sensed: woken && r.turn !== null && sensedTurn(db, r.turn),
+      /** What the user might say next, while its last turn stands done. */
+      suggestion:
+        r.status === "done" && r.turn !== null && r.thread.startsWith("space:")
+          ? suggestionOf(db, r.turn)
+          : "",
       items: running ? items(db, r.thread, Number.MAX_SAFE_INTEGER, RUNNING_ITEMS).items : [],
     }
   })
@@ -853,7 +879,7 @@ export const clientView: View = {
     thread: defineRead("core/view/thread", (db, args: unknown) =>
       Option.match(threadArgs(args), {
         onNone: () => [],
-        onSome: (a) => items(db, a.thread, a.before ?? Number.MAX_SAFE_INTEGER, THREAD_PAGE),
+        onSome: (a) => threadPage(db, a.thread, a.before ?? Number.MAX_SAFE_INTEGER),
       }),
     ),
   },

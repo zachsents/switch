@@ -318,9 +318,10 @@ fn picture(f: &Shown, h: gpui::Pixels, max_w: gpui::Pixels, fit: gpui::ObjectFit
 }
 
 /// A message's pictures, videos and models as one gallery (`gallery.rs`): a strip at one height,
-/// taller with a video in it, or a slider. `at`: each one's place among its message's files.
+/// taller with a video in it, or a slider. `at`: each one's place among its message's files. In a
+/// `cell` (a feed's), edge to edge at its width, square.
 #[allow(clippy::too_many_arguments)]
-fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool, key: &str, scroll: &ScrollHandle, react: Option<&Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool, cell: bool, key: &str, scroll: &ScrollHandle, react: Option<&Reacting>, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
     let any_video = media.iter().any(|p| kind_of(&p.kind, &p.name) == FileKind::Video);
     let (high, tall, max_w) = match size {
         Size::Chat => (160., 240., 420.),
@@ -354,11 +355,13 @@ fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool
             }
         })
     };
-    // The slider's frame takes its first picture's shape.
+    // The slider's frame takes its first picture's shape; on a feed, no taller than 4:3, so a run of
+    // photos stays a glance.
     let ratio = match mode {
         Mode::Slider => media.first().filter(|f| kind_of(&f.kind, &f.name) == FileKind::Image).and_then(|f| source_of(f, most, cx)).and_then(|s| crate::gallery::ratio_of(&s)),
         Mode::Strip => None,
-    };
+    }
+    .map(|r| if cell { r.max(4. / 3.) } else { r });
     let warm: Each = {
         let media = media.clone();
         Rc::new(move |i: usize, _: &mut Window, cx: &mut App| {
@@ -374,7 +377,7 @@ fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool
             let file = at.get(i).copied().unwrap_or(i);
             let react = react.as_ref();
             let fm = menu_for(p, file, react);
-            let radius = l.z(18.);
+            let radius = if cell { gpui::px(0.) } else { l.z(18.) };
             let how = if fit == Fit::Fill { Tile::Fill } else { Tile::Row };
             let open_here = {
                 let open = open.clone();
@@ -438,7 +441,19 @@ fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool
         })
     };
     crate::gallery::draw(
-        Gallery { key: SharedString::from(format!("{key}.gallery")), mode, place: Place::Chat { right }, kinds, high: l.z(strip_h), widest: Some(widest), ratio, draw, warm, open: Some(open), scroll: scroll.clone() },
+        Gallery {
+            key: SharedString::from(format!("{key}.gallery")),
+            mode,
+            place: if cell { Place::Cell } else { Place::Chat { right } },
+            kinds,
+            high: l.z(strip_h),
+            widest: (!cell).then_some(widest),
+            ratio,
+            draw,
+            warm,
+            open: Some(open),
+            scroll: scroll.clone(),
+        },
         l,
         window,
         cx,
@@ -473,7 +488,7 @@ fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scrol
                 .child(picture(f, h, widest, gpui::ObjectFit::Contain, l.z(18.), l, window, cx));
             capped(frame(pic), size, l).into_any_element()
         }
-        FileKind::Video => gallery_of(std::slice::from_ref(f), &[at], Mode::Strip, size, right, key, scroll, react, l, window, cx),
+        FileKind::Video => gallery_of(std::slice::from_ref(f), &[at], Mode::Strip, size, right, false, key, scroll, react, l, window, cx),
         FileKind::Audio => {
             let player = crate::media::audio_player(&f.route, &f.kind, &f.name, fm, window, cx);
             reacted(player, at, right, room, Tile::Alone, react, l)
@@ -530,7 +545,7 @@ fn files_in(files: &[Shown], mode: Mode, size: Size, right: bool, key: &str, scr
     let mut out = vec![];
     if !media.is_empty() {
         let at: Vec<usize> = media.iter().map(place).collect();
-        out.push(gallery_of(&media, &at, mode, size, right, key, scroll, react, l, window, cx));
+        out.push(gallery_of(&media, &at, mode, size, right, false, key, scroll, react, l, window, cx));
     }
     for f in files.iter().filter(|f| !media.iter().any(|m| m.route == f.route)) {
         out.push(attached_file(f, place(f), size, right, key, scroll, react, l, window, cx));
@@ -556,50 +571,83 @@ pub fn attached(list: &[Attachment], mode: Mode, right: bool, under: bool, key: 
         .into_any_element()
 }
 
-/// Pictures one under another, each the column's whole width at its own shape, a caption under it
-/// when it has one: a side panel's, where a strip would leave its height empty. One opens full
-/// screen among them. Pictures only: what else is given is left to `attached`.
-pub fn column(list: &[(Attachment, String)], key: &str, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
-    let shown: Vec<(Shown, String)> = list.iter().filter(|(a, _)| kind_of(&a.kind, &a.name) == FileKind::Image).map(|(a, c)| (shown_of(a), c.clone())).collect();
-    let all: Vec<crate::viewer::Item> = shown.iter().map(|(f, _)| item_of(f)).collect();
-    // Decoded at the panel's widest, in the screen's pixels.
-    let most = (f32::from(l.z(560.)) * window.scale_factor()).ceil() as u32;
-    let radius = l.z(12.);
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .gap(u(12.))
-        .children(shown.iter().enumerate().map(|(i, (f, caption))| {
-            if let Some(b) = &f.blob {
-                mount(&format!("{}.column", f.route), b, window, cx);
-            }
-            let image = source_of(f, most, cx);
-            let ratio = image.as_ref().and_then(crate::gallery::ratio_of).unwrap_or(4. / 3.).clamp(0.5, 3.);
-            let all = all.clone();
-            let id = SharedString::from(format!("{key}.column{i}"));
-            let frame = div()
-                .id(id)
-                .relative()
+/// An update's files on a task's feed (`feed.rs`), at the feed's whole width: pictures one under
+/// another edge to edge, each at its own shape, a click opening it full screen among them; with
+/// `slider` and several, the gallery's slider; videos, models and other files as a window's cells.
+#[allow(clippy::too_many_arguments)]
+pub fn feed(list: &[Attachment], slider: bool, width: gpui::Pixels, key: &str, scroll: &ScrollHandle, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+    let shown: Vec<Shown> = list.iter().map(shown_of).collect();
+    let media = row_of(&shown);
+    if slider && media.len() > 1 {
+        let at: Vec<usize> = (0..media.len()).collect();
+        return gallery_of(&media, &at, Mode::Slider, Size::Chat, false, true, key, scroll, None, l, window, cx);
+    }
+    let pictures: Vec<&Shown> = shown.iter().filter(|f| kind_of(&f.kind, &f.name) == FileKind::Image).collect();
+    let all: Vec<crate::viewer::Item> = pictures.iter().map(|f| item_of(f)).collect();
+    // Decoded at the feed's width, in the screen's pixels.
+    let most = (f32::from(width) * window.scale_factor()).ceil() as u32;
+    let mut out: Vec<AnyElement> = vec![];
+    for (i, f) in pictures.iter().enumerate() {
+        if let Some(b) = &f.blob {
+            mount(&format!("{}.feed", f.route), b, window, cx);
+        }
+        // Its empty border cut off: what it shows fills the frame.
+        let image = match (&f.blob, &f.local) {
+            (Some(b), _) => Pictures::trimmed(b, format_of(&f.kind, &f.name), most, cx),
+            (None, Some(p)) => Pictures::local_trimmed(p.clone(), most, cx),
+            (None, None) => source_of(f, most, cx),
+        };
+        // Its own shape, in a frame no taller than it's wide, centered in it on the page's ground.
+        let natural = image.as_ref().and_then(crate::gallery::ratio_of).unwrap_or(4. / 3.).clamp(0.2, 5.);
+        // Never past a picture pixel a point: a small one is drawn smaller, not blurred.
+        let pixels = match &image {
+            Some(gpui::ImageSource::Render(r)) => px(r.size(0).width.0 as f32),
+            _ => width,
+        };
+        let drawn_w = width.min(width / natural.clamp(1., 3.) * natural).min(pixels);
+        let frame_h = (width / natural.clamp(1., 3.)).min(drawn_w / natural);
+        let all = all.clone();
+        out.push(
+            div()
+                .id(SharedString::from(format!("{key}.feed{i}")))
                 .w_full()
-                .aspect_ratio(ratio)
+                .h(frame_h)
+                .flex()
+                .items_center()
+                .justify_center()
                 .overflow_hidden()
-                .rounded(radius)
-                .bg(l.hover)
+                .when(image.is_none(), |d| d.bg(l.hover))
                 .cursor_pointer()
+                .when(i > 0, |d| d.border_t(px(l.w2)).border_color(l.line2))
                 .on_click(move |_, window, cx| crate::viewer::open(all.clone(), i, window, cx))
                 // White renders dimmed a step on a dark page, so they don't outshine its words.
-                .children(image.map(|im| img(im).size_full().object_fit(gpui::ObjectFit::Contain).rounded(radius).when(l.dark, |d| d.opacity(0.85))))
-                .child(div().absolute().inset_0().rounded(radius).border_1().border_color(l.line1));
-            div()
-                .flex()
-                .flex_col()
-                .gap(u(4.))
+                .children(image.map(|im| {
+                    // On a dark page, a hairline round it, so a light picture's edge reads as meant.
+                    div()
+                        .flex_none()
+                        .w(drawn_w)
+                        .h(drawn_w / natural)
+                        .relative()
+                        .child(img(im).size_full().object_fit(gpui::ObjectFit::Contain).when(l.dark, |d| d.opacity(0.9)))
+                        .when(l.dark, |d| d.child(div().absolute().inset_0().border_t(px(l.w2)).border_b(px(l.w2)).border_l(px(l.w2)).border_r(px(l.w2)).border_color(l.line2)))
+                }))
+                .into_any_element(),
+        );
+    }
+    for (i, f) in shown.iter().enumerate().filter(|(_, f)| kind_of(&f.kind, &f.name) != FileKind::Image) {
+        out.push(match kind_of(&f.kind, &f.name) {
+            // A model to turn at the feed's width, as tall as its outline needs there.
+            FileKind::Model => div()
+                .id(SharedString::from(format!("{key}.feedmodel{i}")))
                 .w_full()
-                .child(frame)
-                .when(!caption.is_empty(), |d| d.child(div().text_size(u(12.)).line_height(u(16.)).text_color(l.ink2).truncate().child(caption.clone())))
-        }))
-        .into_any_element()
+                .overflow_hidden()
+                .when(!pictures.is_empty() || i > 0, |d| d.border_t(px(l.w2)).border_color(l.line2))
+                .child(model_view(f.route.split('?').next().unwrap_or(&f.route), &f.name, ModelSize::Wide(width), window, cx))
+                .into_any_element(),
+            _ => attached_file(f, i, Size::Window, false, key, scroll, None, l, window, cx),
+        });
+    }
+    div().flex().flex_col().w_full().children(out).into_any_element()
 }
 
 /// A message's files while it's being sent, drawn from their bytes here as its own will be once it's

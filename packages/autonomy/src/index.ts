@@ -125,7 +125,6 @@ export {
 export type { Surprise, SurpriseKind } from "./surprise.ts"
 export { Images } from "./image.ts"
 export type { Drawing, Drawn, ImagesShape } from "./image.ts"
-export { turnBlobs } from "./turn-files.ts"
 export { alarmsOf, rulesAboutLayer, rulesAt, wakeRuleMemory, wakeRuleName } from "./rules.ts"
 export type { Alarm, AlarmLine } from "./rules.ts"
 export { adjust, dialNumber, dialOf, DIALS, SettingSet, settingsConfig } from "./settings.ts"

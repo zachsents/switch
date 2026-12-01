@@ -69,8 +69,17 @@ const run = (argv: readonly string[], input?: string) =>
       stderr: "ignore",
     })
     if (input !== undefined && child.stdin) {
-      void child.stdin.write(input)
-      void child.stdin.end()
+      const { stdin } = child
+      // A child gone before it read its input breaks the pipe (EPIPE): its code tells, and the
+      // error, unheard, would end the core.
+      void (async () => {
+        try {
+          await stdin.write(input)
+          await stdin.end()
+        } catch {
+          // Gone: see above.
+        }
+      })()
     }
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
     return { out: out.trim(), code }

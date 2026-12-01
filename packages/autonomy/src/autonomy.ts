@@ -1,6 +1,6 @@
 // Autonomy wired to the core: what the brain registers, the two slots it leaves open (memory and
 // triage), and the workers that start work on their own (expectations, reflection, the senses watch,
-// items that close themselves, after checks).
+// items that close themselves, after checks, the approach check).
 import { Sessions } from "@switch/agent"
 import { Brain, defineRead } from "@switch/brain"
 import type { Line, SpaceId, StoredEvent, ThreadId } from "@switch/brain"
@@ -9,6 +9,7 @@ import type { Profile } from "@switch/models"
 import { Effect, Layer } from "effect"
 
 import { afterChecks } from "./after.ts"
+import { approachWatch } from "./approach.ts"
 import { expectationWorker, expectConfig } from "./expect.ts"
 import { gateConfig } from "./gate.ts"
 import { itemsConfig } from "./items.ts"
@@ -141,6 +142,8 @@ export const autonomyWorkers = (config: AutonomyConfig) =>
       yield* Effect.forkScoped(afterChecks)
       // Extensions in trouble wake Home's work at once.
       yield* Effect.forkScoped(sensesWatch({ threadOf: config.threadOf, kick: sessions.kick }))
+      // Running work going about it the wrong way is asked, once, whether there's a better way.
+      yield* Effect.forkScoped(approachWatch(sessions.kick))
       // Items that close themselves once their query finds something, as Switchboard's watches did.
       yield* Effect.forkScoped(resolveWatch)
       yield* Effect.forkScoped(

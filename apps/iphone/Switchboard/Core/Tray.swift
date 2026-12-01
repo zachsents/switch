@@ -291,6 +291,47 @@ enum Files {
     return UIImage(cgImage: image)
   }
 
+  /// A picture's empty border cut off (desktop's pictures.rs `trim`): the run of its corner's colour,
+  /// or of clear, round what it shows, keeping a sliver of it. One with no such border, or all
+  /// border, or that would lose under a tenth, stays whole.
+  nonisolated static func trimmed(_ image: UIImage) -> UIImage {
+    guard let cg = image.cgImage, cg.width >= 16, cg.height >= 16 else { return image }
+    let (w, h) = (cg.width, cg.height)
+    var px = [UInt8](repeating: 0, count: w * h * 4)
+    let drawn = px.withUnsafeMutableBytes { buf -> Bool in
+      guard let cx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      else { return false }
+      cx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+      return true
+    }
+    guard drawn else { return image }
+    let corner = Array(px[0..<4])
+    func empty(_ x: Int, _ y: Int) -> Bool {
+      let i = (y * w + x) * 4
+      if px[i + 3] < 12 && corner[3] < 12 { return true }
+      return (0..<4).allSatisfy { abs(Int(px[i + $0]) - Int(corner[$0])) <= 14 }
+    }
+    guard empty(w - 1, 0), empty(0, h - 1), empty(w - 1, h - 1) else { return image }
+    var (x0, y0, x1, y1) = (w, h, -1, -1)
+    for y in 0..<h {
+      for x in 0..<w where !empty(x, y) {
+        x0 = min(x0, x)
+        y0 = min(y0, y)
+        x1 = max(x1, x)
+        y1 = max(y1, y)
+      }
+    }
+    guard x1 >= x0 else { return image }
+    let keep = max(max(w, h) / 40, 2)
+    let (left, top) = (max(0, x0 - keep), max(0, y0 - keep))
+    let (cw, ch) = (min(w - 1, x1 + keep) - left + 1, min(h - 1, y1 + keep) - top + 1)
+    guard Double(cw) <= Double(w) * 0.9 || Double(ch) <= Double(h) * 0.9,
+      let part = cg.cropping(to: CGRect(x: left, y: top, width: cw, height: ch))
+    else { return image }
+    return UIImage(cgImage: part, scale: image.scale, orientation: image.imageOrientation)
+  }
+
   /// A photo's bytes as a file: JPEG, PNG and GIF as they are, anything else (HEIC) made a JPEG.
   @concurrent nonisolated static func photo(_ data: Data, named name: String = "photo") async throws -> URL {
     let base = (name as NSString).deletingPathExtension.isEmpty ? "photo" : (name as NSString).deletingPathExtension

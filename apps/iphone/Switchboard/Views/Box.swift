@@ -96,6 +96,9 @@ struct Box: View {
   var attaches = false
   /// Words being edited: put in the box when they come, with Cancel above it.
   var editing: String?
+  /// What the user might say next (Claude Code's prompt suggestion): shown in the empty box,
+  /// its key (or a keyboard's Tab) puts it in.
+  var suggestion: String?
   var onCancel: () -> Void = {}
   let onSend: (Words, [Outbox.File], [Reply]) -> Void
   @State private var writing = Writing()
@@ -147,13 +150,29 @@ struct Box: View {
             // A tap in the box finishes the dictation, and leaves them there to edit.
             .onTapGesture { writing.whenDone { focused = true } }
         } else {
-          TextField(placeholder, text: Binding(get: { writing.text }, set: { writing.text = $0 }), axis: .vertical)
+          TextField(ghost ?? placeholder, text: Binding(get: { writing.text }, set: { writing.text = $0 }), axis: .vertical)
             .font(SIS.text(16))
             .foregroundStyle(SIS.ink)
             .lineLimit(1...8)
             .focused($focused)
             .padding(.vertical, 6)
             .accessibilityLabel(placeholder)
+            .onKeyPress(.tab) {
+              guard let ghost else { return .ignored }
+              writing.text = ghost
+              return .handled
+            }
+          if let ghost {
+            Button {
+              writing.text = ghost
+              focused = true
+            } label: {
+              Image(systemName: "arrow.right.to.line").font(SIS.text(16)).foregroundStyle(SIS.ink2)
+                .frame(width: 28, height: SIS.key).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Accept Suggestion")
+          }
         }
         if Dictation.available { MicKey(writing: writing) { focused = false } }
         Button("Send") { writing.whenDone(send) }
@@ -190,6 +209,12 @@ struct Box: View {
         restore()
       }
     }
+  }
+
+  /// The suggestion, while the box is empty: nothing typed, picked, replied to or being edited.
+  private var ghost: String? {
+    guard let suggestion, editing == nil, writing.words.isEmpty, tray.isEmpty, replies.isEmpty else { return nil }
+    return suggestion
   }
 
   private func send() {

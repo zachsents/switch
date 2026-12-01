@@ -238,6 +238,7 @@ enum Step {
       let repeated = output.range(of: #""said":\s*false"#, options: .regularExpression) != nil
       return [words((repeated ? "Didn't repeat: " : "Said: ") + short(field(i, "text"), 120))]
     },
+    "autonomy_update": { i, _ in [words("Posted: \(short(field(i, "text"), 120))")] },
     "autonomy_nothing": { i, _ in
       [words(field(i, "note").isEmpty ? "Said nothing" : "Said nothing: \(short(field(i, "note"), 120))")]
     },
@@ -497,7 +498,7 @@ enum Step {
     "brain_rename_space": "square.grid.2x2", "brain_move_space": "square.grid.2x2", "brain_archive_space": "square.grid.2x2",
     "brain_move_exchange": "square.grid.2x2", "brain_remove_message": "square.grid.2x2", "brain_widgets": "square.grid.2x2", "brain_show_widget": "square.grid.2x2",
     "brain_publish": "square.grid.2x2", "brain_pages": "square.grid.2x2", "brain_place_widget": "square.grid.2x2", "brain_remove_widget": "square.grid.2x2", "brain_folder": "folder",
-    "brain_folders": "folder", "autonomy_say": "text.bubble", "autonomy_nothing": "text.bubble", "autonomy_expect": "eye",
+    "brain_folders": "folder", "autonomy_say": "text.bubble", "autonomy_update": "photo", "autonomy_nothing": "text.bubble", "autonomy_expect": "eye",
     "autonomy_wait": "eye", "autonomy_surprise": "bolt", "autonomy_remember": "brain", "autonomy_action_item": "tray",
     "autonomy_close_item": "tray", "autonomy_follow_item": "eye", "autonomy_wake_rule": "eye", "autonomy_setting": "gearshape",
     "autonomy_cover": "camera", "autonomy_image": "camera", "inbox_inbox": "tray", "inbox_thread": "text.bubble", "iphone_notify": "bell",

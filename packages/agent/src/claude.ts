@@ -19,6 +19,8 @@ export interface Launch {
   readonly mcp: Readonly<Record<string, { readonly url: string; readonly token?: string }>>
   /** Claude Code settings JSON, for hooks. */
   readonly settings?: string
+  /** Says what the user might say next after each turn: a `prompt_suggestion` message. */
+  readonly suggest?: boolean
 }
 
 /** The fields of Claude Code's stream-json messages that the runner reads. */
@@ -54,6 +56,8 @@ export interface CliMessage {
     >
   }
   readonly response?: { readonly request_id: string }
+  /** A `prompt_suggestion`'s text. */
+  readonly suggestion?: string
   // result
   readonly is_error?: boolean
   readonly result?: string
@@ -136,6 +140,7 @@ const args = (l: Launch) => {
     l.resume ? "--resume" : "--session-id",
     l.session,
     ...(l.settings === undefined ? [] : ["--settings", l.settings]),
+    ...(l.suggest === true ? ["--prompt-suggestions"] : []),
   ]
   const servers = Object.entries(l.mcp)
   if (servers.length > 0) {

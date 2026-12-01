@@ -117,7 +117,46 @@ fn sniff(b: &[u8]) -> Option<ImageFormat> {
 
 /// The decode size a drawn size asks for, rounded up to a step so near sizes share one.
 fn bucket(px: u32) -> u32 {
-    px.clamp(64, 4096).div_ceil(240) * 240
+    ((px & !TRIM).clamp(64, 4096).div_ceil(240) * 240) | (px & TRIM)
+}
+
+/// On a size: decoded with its empty border cut off (a feed's picture).
+const TRIM: u32 = 1 << 31;
+
+/// A still's empty border cut off: the run of its corner's colour (or of clear) round what it
+/// shows, keeping a sliver of it. One with no such border, or that is all border, stays whole.
+fn trim(img: RgbaImage) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w < 16 || h < 16 {
+        return img;
+    }
+    let corner = *img.get_pixel(0, 0);
+    let empty = |p: &image::Rgba<u8>| (p.0[3] < 12 && corner.0[3] < 12) || p.0.iter().zip(corner.0.iter()).all(|(a, b)| a.abs_diff(*b) <= 14);
+    // The same at all four corners, or it's no border.
+    if ![(w - 1, 0), (0, h - 1), (w - 1, h - 1)].iter().all(|&(x, y)| empty(img.get_pixel(x, y))) {
+        return img;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        if !empty(p) {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    if x0 > x1 {
+        return img;
+    }
+    let keep = (w.max(h) / 40).max(2);
+    let (x0, y0) = (x0.saturating_sub(keep), y0.saturating_sub(keep));
+    let (x1, y1) = ((x1 + keep).min(w - 1), (y1 + keep).min(h - 1));
+    let (cw, ch) = (x1 - x0 + 1, y1 - y0 + 1);
+    // Worth it only when it takes off a tenth or more.
+    if cw as f32 > w as f32 * 0.9 && ch as f32 > h as f32 * 0.9 {
+        return img;
+    }
+    image::imageops::crop_imm(&img, x0, y0, cw, ch).to_image()
 }
 
 /// A still picture decoded by ImageIO straight at `max` pixels on its longest side (JPEG's own
@@ -155,6 +194,16 @@ fn thumbnail(bytes: &[u8], max: u32) -> Option<RgbaImage> {
         }
     }
     RgbaImage::from_raw(w as u32, h as u32, buf)
+}
+
+/// BGRA already, scaled to fit in `max` pixels.
+fn fit_bgra(img: RgbaImage, max: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w.max(h) <= max {
+        return img;
+    }
+    let s = max as f64 / w.max(h) as f64;
+    image::imageops::resize(&img, ((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1), image::imageops::FilterType::Triangle)
 }
 
 /// RGBA to the BGRA gpui's atlas takes, scaled to fit in `max` pixels.
@@ -204,6 +253,7 @@ fn animated(bytes: &[u8], format: ImageFormat, max: u32) -> Option<Vec<Frame>> {
 
 /// Decodes at `max` pixels on the longest side; none when it isn't a picture this reads.
 fn decode(bytes: &[u8], hint: Option<ImageFormat>, max: u32) -> Option<Shown> {
+    let (cut, max) = (max & TRIM != 0, max & !TRIM);
     // A format this doesn't sniff (HEIC) is ImageIO's to read.
     let format = sniff(bytes).or(hint).unwrap_or(ImageFormat::Jpeg);
     if format == ImageFormat::Svg {
@@ -215,7 +265,9 @@ fn decode(bytes: &[u8], hint: Option<ImageFormat>, max: u32) -> Option<Shown> {
         return Some(Shown::Render(Arc::new(RenderImage::new(frames)), cost));
     }
     let frames: Vec<Frame> = if format != ImageFormat::Gif {
-        vec![Frame::new(thumbnail(bytes, max)?)]
+        // Cut at twice the size, then fitted, so what's left is as sharp as an uncut one.
+        let still = if cut { fit_bgra(trim(thumbnail(bytes, max * 2)?), max) } else { thumbnail(bytes, max)? };
+        vec![Frame::new(still)]
     } else if format == ImageFormat::Gif {
         let d = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
         d.into_frames()
@@ -281,6 +333,16 @@ impl Pictures {
     /// screen's scale).
     pub fn sized(hash: &str, format: Option<ImageFormat>, px: u32, cx: &mut App) -> Option<ImageSource> {
         Self::want(From::Blob(hash.to_string()), format, px, cx)
+    }
+
+    /// Blob `hash` as `sized` draws it, its empty border cut off.
+    pub fn trimmed(hash: &str, format: Option<ImageFormat>, px: u32, cx: &mut App) -> Option<ImageSource> {
+        Self::want(From::Blob(hash.to_string()), format, px | TRIM, cx)
+    }
+
+    /// A file on this Mac as `local` draws it, its empty border cut off.
+    pub fn local_trimmed(path: PathBuf, px: u32, cx: &mut App) -> Option<ImageSource> {
+        Self::want(From::File(path), None, px | TRIM, cx)
     }
 
     /// A file on this Mac as a picture (a chosen file's chip), decoded to `px`.

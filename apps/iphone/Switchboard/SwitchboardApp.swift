@@ -274,6 +274,18 @@ final class Phone {
   }
 
   /// Unsends the user's own message at once; back as it was if the brain refuses (past its ten minutes).
+  /// A task's feed of updates on or off: so at once, back as it was should the brain say no.
+  func setUpdates(_ thread: String, _ on: Bool) {
+    brain.setUpdates(thread, on)
+    Task {
+      do {
+        try await command("thread.updates.set", ["thread": .string(thread), "on": .bool(on)])
+      } catch {
+        brain.setUpdates(thread, !on)
+      }
+    }
+  }
+
   func unsend(_ seq: Int) {
     brain.unsent(seq, true)
     Task {

@@ -28,12 +28,13 @@ use crate::marks;
 use crate::nav::Beat;
 use crate::net::Net;
 
-/// Where a model shows: in a chat, in a gallery's strip at its height (4:3), or filling
-/// a slider's frame.
+/// Where a model shows: in a chat, in a gallery's strip at its height (4:3), filling
+/// a slider's frame, or at a width and the shape it takes from where it's first seen.
 pub enum ModelSize {
     Chat,
     Tall(gpui::Pixels),
     Fill,
+    Wide(gpui::Pixels),
 }
 
 /// The picture of a model at rest, in pixels.
@@ -61,6 +62,15 @@ pub fn model_view(route: &str, name: &str, size: ModelSize, _window: &mut Window
         ModelSize::Chat => div().flex_none().w(u(320.)).h(u(240.)).max_w_full(),
         ModelSize::Tall(h) => div().flex_none().w(h * (4. / 3.)).h(h),
         ModelSize::Fill => div().size_full(),
+        // As wide as its frame and as tall as the model needs at that width, from 2:1 down to 1:1;
+        // 2:1 until it's in.
+        ModelSize::Wide(w) => {
+            let shape = match &view.read(cx).load {
+                Load::Ready(loaded) => loaded.shape.clamp(1., 2.),
+                _ => 2.,
+            };
+            div().flex_none().w(w).h(w / shape)
+        }
     };
     frame.child(view).into_any_element()
 }
@@ -493,10 +503,59 @@ fn centre(mesh: &mut Mesh) -> f32 {
     ((max - min).length() / 2.).max(1e-3)
 }
 
-/// Where the camera starts: framing it whole, from above and to the side.
-fn home(radius: f32) -> Vec3 {
-    let distance = radius / (FOV / 2.).to_radians().sin();
-    Vec3::new(distance * 0.6, distance * 0.45, distance * 0.7)
+/// Where the camera looks from, from above and to the side.
+fn side() -> Vec3 {
+    Vec3::new(0.6, 0.45, 0.7).normalize()
+}
+
+/// The camera's right and up as it looks from `side()`.
+fn axes() -> (Vec3, Vec3) {
+    let ahead = -side();
+    let right = ahead.cross(Vec3::Y).normalize();
+    (right, right.cross(ahead))
+}
+
+/// At most this many of a model's points frame it.
+const FRAMED: usize = 4096;
+
+/// A spread of the model's points, for framing it.
+fn points_of(mesh: &Mesh) -> Vec<Vec3> {
+    let n: usize = mesh.parts.iter().map(|p| p.vertices.len()).sum();
+    let step = (n / FRAMED).max(1);
+    mesh.parts.iter().flat_map(|p| &p.vertices).step_by(step).map(|v| Vec3::from(v.position)).collect()
+}
+
+/// Where the camera starts, from `side()`: what it looks at (panned so the model's outline is
+/// centred) and its place from there (as near as holds every point in a frame of `aspect`, with a
+/// little room round it); and how wide that outline is for how tall.
+fn home(points: &[Vec3], radius: f32, aspect: f32) -> (Vec3, Vec3, f32) {
+    let (right, up) = axes();
+    let ahead = -side();
+    let tall = (FOV / 2.).to_radians().tan();
+    let mut target = Vec3::ZERO;
+    let mut distance = radius / (FOV / 2.).to_radians().sin();
+    let mut shape = 1.5;
+    for _ in 0..4 {
+        let eye = target + side() * distance;
+        let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for p in points {
+            let v = *p - eye;
+            let z = v.dot(ahead).max(radius * 0.01);
+            let (x, y) = (v.dot(right) / z, v.dot(up) / z);
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+        }
+        if x0 > x1 {
+            break;
+        }
+        let (ex, ey) = (((x1 - x0) / 2.).max(1e-6), ((y1 - y0) / 2.).max(1e-6));
+        shape = ex / ey;
+        target += (right * (x0 + x1) / 2. + up * (y0 + y1) / 2.) * distance;
+        distance *= (ex / (tall * aspect)).max(ey / tall) * 1.06;
+    }
+    (side() * distance, target, shape)
 }
 
 /// Where a blob's light copy is (a model on the core); any other route, where it is.
@@ -834,14 +893,14 @@ impl Gpu {
     }
 
     /// The model seen from `eye`, looking at its middle, as a picture gpui draws (BGRA, straight alpha).
-    fn draw(&self, model: &Uploaded, eye: Vec3, aspect: f32, radius: f32, size: (u32, u32), targets: &mut Option<Targets>) -> Arc<RenderImage> {
+    fn draw(&self, model: &Uploaded, eye: Vec3, target: Vec3, aspect: f32, radius: f32, size: (u32, u32), targets: &mut Option<Targets>) -> Arc<RenderImage> {
         if targets.as_ref().is_none_or(|t| t.size != size) {
             *targets = Some(self.targets(size));
         }
         let t = targets.as_ref().expect("targets");
-        let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
+        let view = glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
         let projection = glam::camera::rh::proj::directx::perspective(FOV.to_radians(), aspect, radius / 100., radius * 100.);
-        let sun = eye.normalize_or_zero();
+        let sun = (eye - target).normalize_or_zero();
         let globals = Globals { view_proj: (projection * view).to_cols_array_2d(), eye: eye.extend(1.).into(), sun: sun.extend(0.).into() };
         self.queue.write_buffer(&t.globals, 0, bytemuck::bytes_of(&globals));
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -918,8 +977,12 @@ enum Picture {
 
 struct Loaded {
     mesh: Mesh,
-    /// Its size; the camera's place framing it whole comes from it.
+    /// Its size, how near the camera may come and how far it may go.
     radius: f32,
+    /// A spread of its points: the camera's place framing it whole comes from them.
+    points: Vec<Vec3>,
+    /// How wide its outline is for how tall, seen as it starts.
+    shape: f32,
     /// A picture of it at rest.
     picture: Picture,
 }
@@ -930,11 +993,19 @@ fn build(data: Vec<u8>, name: &str) -> Option<Loaded> {
     let gpu = gpu()?;
     let mut mesh = parse(&data, name)?;
     let radius = centre(&mut mesh);
+    let points = points_of(&mesh);
+    let (_, _, shape) = home(&points, radius, 1.5);
+    // Pictured at its own outline's shape (2:1 to 1:1), so a frame of that shape holds it edge to edge.
+    let aspect = shape.clamp(1., 2.);
+    let size = (PICTURE.0, (PICTURE.0 as f32 / aspect).round() as u32);
     let picture = match thumbnail_in(&data) {
         Some(t) => Picture::Thumbnail(t),
-        None => Picture::Drawn(gpu.draw(&gpu.upload(&mesh), home(radius), PICTURE.0 as f32 / PICTURE.1 as f32, radius, PICTURE, &mut None)),
+        None => {
+            let (eye, target, _) = home(&points, radius, aspect);
+            Picture::Drawn(gpu.draw(&gpu.upload(&mesh), target + eye, target, aspect, radius, size, &mut None))
+        }
     };
-    Some(Loaded { mesh, radius, picture })
+    Some(Loaded { mesh, radius, points, shape, picture })
 }
 
 async fn load(source: &Source, name: &str, cx: &mut AsyncApp) -> Result<Loaded, &'static str> {
@@ -1025,7 +1096,12 @@ impl Models {
 struct Live {
     model: Uploaded,
     targets: Option<Targets>,
+    /// The camera's place from what it looks at.
     eye: Vec3,
+    /// What it looks at.
+    target: Vec3,
+    /// Not turned or zoomed yet: it keeps to its frame's shape as that changes.
+    framed: bool,
     /// The turn still to come, OrbitControls' spherical delta (theta, phi).
     delta: (f32, f32),
     /// Where the camera was when it last moved.
@@ -1071,8 +1147,8 @@ pub struct ModelView {
     load: Load,
     seen: Instant,
     live: Option<Live>,
-    /// Where the camera was left, so it's as it was when it's live again.
-    view: Option<Vec3>,
+    /// Where the camera was left (from what it looks at, and that), so it's as it was when it's live again.
+    view: Option<(Vec3, Vec3)>,
     /// The measuring run: live as soon as it's in, turning on its own.
     auto: bool,
     /// Full screen: live as soon as it's in, square-cornered, the wheel zooming it.
@@ -1089,7 +1165,8 @@ pub fn full_view(route: &str, name: &str, cx: &mut App) -> Entity<ModelView> {
             Load::Ready(l) => Some(l.clone()),
             _ => None,
         };
-        (loaded, c.live.as_ref().map(|l| l.eye).or(c.view))
+        // One still as it started starts full screen at the screen's shape.
+        (loaded, c.live.as_ref().filter(|l| !l.framed).map(|l| (l.eye, l.target)).or(c.view))
     };
     let full = cx.new(|cx| {
         let mut v = match loaded {
@@ -1141,7 +1218,11 @@ impl ModelView {
             return;
         }
         let (Load::Ready(loaded), Some(gpu)) = (&self.load, gpu()) else { return };
-        let eye = self.view.unwrap_or(home(loaded.radius));
+        let framed = self.view.is_none();
+        let (eye, target) = self.view.unwrap_or_else(|| {
+            let (eye, target, _) = home(&loaded.points, loaded.radius, loaded.shape.clamp(1., 2.));
+            (eye, target)
+        });
         let model = gpu.upload(&loaded.mesh);
         let me = cx.entity();
         let last = cx.default_global::<Models>().live.replace(me.downgrade());
@@ -1152,6 +1233,8 @@ impl ModelView {
             model,
             targets: None,
             eye,
+            target,
+            framed,
             delta: (0., 0.),
             last: eye,
             drag: None,
@@ -1167,7 +1250,8 @@ impl ModelView {
     /// Back to its picture, its buffers off the GPU until it's live again.
     fn rest(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let Some(live) = self.live.take() else { return };
-        self.view = Some(live.eye);
+        // One still as it started takes its frame's shape again when it wakes.
+        self.view = (!live.framed).then_some((live.eye, live.target));
         if let Some(frame) = live.frame {
             cx.drop_image(frame, window);
         }
@@ -1179,6 +1263,7 @@ impl ModelView {
         let r = loaded.radius;
         let distance = (live.eye.length() * by).clamp(r * 0.3, r * 30.);
         live.eye = live.eye.normalize() * distance;
+        live.framed = false;
         live.dirty = true;
         cx.notify();
     }
@@ -1187,6 +1272,7 @@ impl ModelView {
         let Some(live) = &mut self.live else { return };
         let Some(from) = live.drag.replace(at) else { return };
         let (dx, dy) = (f32::from(at.x - from.x), f32::from(at.y - from.y));
+        live.framed = false;
         // Both by the height, as OrbitControls does.
         live.rotate(TAU * dx / live.height, TAU * dy / live.height);
         live.update();
@@ -1219,6 +1305,15 @@ impl ModelView {
             );
         }
         live.height = f32::from(bounds.size.height).max(1.);
+        if live.framed && !self.auto {
+            let (eye, target, _) = home(&loaded.points, loaded.radius, f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.));
+            if eye.distance_squared(live.eye) > EPS || target.distance_squared(live.target) > EPS {
+                live.eye = eye;
+                live.target = target;
+                live.last = eye;
+                live.dirty = true;
+            }
+        }
         let scale = window.scale_factor();
         let size = ((f32::from(bounds.size.width) * scale).round().max(1.) as u32, (f32::from(bounds.size.height) * scale).round().max(1.) as u32);
         if self.auto {
@@ -1230,7 +1325,7 @@ impl ModelView {
             live.dirty = false;
             let started = Instant::now();
             let aspect = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.);
-            let frame = gpu.draw(&live.model, live.eye, aspect, loaded.radius, size, &mut live.targets);
+            let frame = gpu.draw(&live.model, live.target + live.eye, live.target, aspect, loaded.radius, size, &mut live.targets);
             let drawn = started.elapsed().as_secs_f64() * 1000.;
             let _ = window.paint_image(bounds, bounds, corners, frame.clone(), 0, false);
             if let Some(last) = live.frame.replace(frame) {

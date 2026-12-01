@@ -429,6 +429,7 @@ fn own(tool: &str, i: &Value, output: &str) -> Option<Step> {
             let unsaid = output.match_indices("\"said\":").any(|(at, m)| output[at + m.len()..].trim_start().starts_with("false"));
             step("chat-text", vec![words(format!("{}{}", if unsaid { "Didn't repeat: " } else { "Said: " }, short(&f(&["text"]), 120)))])
         }
+        "autonomy_update" => step("camera", vec![words(format!("Posted: {}", short(&f(&["text"]), 120)))]),
         "autonomy_nothing" => {
             let note = f(&["note"]);
             step("chat-text", vec![words(if note.is_empty() { "Said nothing".into() } else { format!("Said nothing: {}", short(&note, 120)) })])

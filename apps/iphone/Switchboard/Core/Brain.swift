@@ -53,16 +53,50 @@ struct ThreadRow: Identifiable, Hashable {
   var result: String
   /// Where a task's work stands, as it says ("building"); empty when it hasn't said.
   var stage = ""
+  /// It keeps a feed of updates on its page.
+  var updates = false
   /// Its latest turn has none of the user's words in it (no steer of theirs joined it).
   var woken = false
   /// And the senses woke it: nothing shows it running.
   var sensed = false
+  /// What the user might say next (Claude Code's prompt suggestion), while its last turn stands done.
+  var suggestion = ""
   /// Text streaming into the running turn, until its block lands.
   var streaming = ""
   var items: [Item] = []
   /// Its transcript was paged in (it's been opened); else only the running turn's latest is held.
   var loaded = false
   var more = true
+  /// Its feed's updates, newest first, once it's been opened.
+  var posts: [Post] = []
+}
+
+/// An update on a task's feed: a line of what it did, with what shows it.
+struct Post: Identifiable, Hashable {
+  let seq: Int
+  let time: Double
+  let text: String
+  let attachments: [Attachment]
+  /// Its files one at a time with a track to scrub.
+  let slider: Bool
+  let widget: Shown?
+  var id: Int { seq }
+
+  init(_ j: JSON, seq: Int, time: Double) {
+    self.seq = seq
+    self.time = time
+    text = j["text"].str
+    attachments = j["attachments"].array.compactMap { Attachment($0) }
+    slider = j["gallery"].str == "slider"
+    widget = Shown(j["widget"])
+  }
+
+  /// A page's feed, with updates that came live after it, newest first.
+  static func kept(_ page: JSON, _ held: [Post]) -> [Post] {
+    let posts = page.array.map { Post($0, seq: Int($0["seq"].number ?? 0), time: $0["time"].number ?? 0) }
+    let newest = posts.first?.seq ?? 0
+    return held.filter { $0.seq > newest } + posts
+  }
 }
 
 /// A line in a space's chat: where it was said, and the other spaces it mentions.
@@ -662,7 +696,8 @@ final class Brain {
         id: id, parent: t["parent"].string, title: t["title"].str, status: t["status"].string ?? "idle",
         turn: t["turn"].string, opened: Int(t["opened"].number ?? 0), home: t["home"].string,
         since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str,
-        woken: t["woken"].bool == true, sensed: t["sensed"].bool == true, items: t["items"].array.compactMap(Self.item))
+        updates: t["updates"].bool == true, woken: t["woken"].bool == true, sensed: t["sensed"].bool == true,
+        suggestion: t["suggestion"].str, items: t["items"].array.compactMap(Self.item))
     }
     chats = [:]
     for c in state["chats"].array {
@@ -757,6 +792,7 @@ final class Brain {
     t.items = older.filter { $0.seq < oldest } + kept
     t.loaded = true
     t.more = page["more"].bool == true
+    if page["posts"] != .null { t.posts = Post.kept(page["posts"], t.posts) }
     threads[thread] = t
   }
 
@@ -1036,6 +1072,11 @@ final class Brain {
     }
   }
 
+  /// A task's feed on or off, as the user set it, ahead of the brain's word.
+  func setUpdates(_ thread: String, _ on: Bool) {
+    threads[thread]?.updates = on
+  }
+
   /// A message unsent, or (`false`) an unsend the brain refused: its line in every chat holding it.
   func unsent(_ seq: Int, _ on: Bool) {
     guard let line = chats.values.lazy.compactMap({ $0.lines.first { $0.seq == seq } }).first else { return }
@@ -1090,6 +1131,7 @@ final class Brain {
       let woken = p["text"].str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       threads[t]?.woken = woken
       threads[t]?.sensed = woken && p["sensed"].bool == true
+      threads[t]?.suggestion = ""
       // Not open: only the latest turn is kept.
       if threads[t]?.loaded == false { threads[t]?.items = [] }
       addItem(e, .user, p["text"].str)
@@ -1103,10 +1145,21 @@ final class Brain {
       threads[t] = row
     case "thread.staged":
       threads[t]?.stage = p["stage"].str.trimmingCharacters(in: .whitespacesAndNewlines)
+    case "thread.updates":
+      threads[t]?.updates = p["on"].bool == true
+    case "thread.posted":
+      // On an opened task's feed, newest first.
+      guard var row = threads[t], row.loaded, !row.posts.contains(where: { $0.seq == e.seq }) else { return }
+      row.posts.insert(Post(p, seq: e.seq, time: e.time), at: 0)
+      threads[t] = row
     case "thread.settled":
       guard var row = threads[t], row.status == "waiting", row.turn == p["turn"].str else { return }
       row.status = "done"
       if row.parent == nil { row.result = "" }
+      threads[t] = row
+    case "turn.suggested":
+      guard var row = threads[t], row.turn == p["turn"].str else { return }
+      row.suggestion = p["text"].str
       threads[t] = row
     case "turn.delta":
       threads[t]?.streaming += p["text"].str

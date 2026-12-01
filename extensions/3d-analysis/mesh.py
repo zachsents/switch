@@ -47,8 +47,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = part_home(NAME)
 TMP = os.path.join(HOME, "tmp")
 OUT = os.path.join(HOME, "out")
-"""What each call made (sheets, STLs, drawings), a folder a call, kept KEEP_DAYS."""
-KEEP_DAYS = 7
+"""What each call made (sheets, STLs, drawings), a folder a call, kept KEEP_DAYS: three, as previews (a USDZ
+and a GLB a call, tens of MB each) made 600 MB a day on a busy Mac and a week of them held 4 GB."""
+KEEP_DAYS = float(os.environ.get("MESH_KEEP_DAYS") or 3)
 WORKER = os.path.join(HERE, "mesh_worker.py")
 HEARTBEAT_S = float(os.environ.get("MESH_HEARTBEAT_S") or 600)
 MESH_PYTHON = os.path.expanduser(os.environ.get("MESH_PYTHON_BIN") or "~/.local/bin/mesh-python")
@@ -176,13 +177,36 @@ def workspace():
         shutil.rmtree(d, ignore_errors=True)
 
 
+_libc = None
+
+
+def clone(src, dest):
+    """Copies a file as an APFS clone where it can (no new space on the disk until either copy changes: a model
+    brought into each call's folder took a whole copy every time, 2 GB a week of renders' inputs), else byte by
+    byte. Answers dest."""
+    global _libc
+    if sys.platform == "darwin" and not os.path.isdir(src):
+        try:
+            if _libc is None:
+                import ctypes
+
+                _libc = ctypes.CDLL("libc.dylib", use_errno=True)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(dest)
+            if _libc.clonefile(os.fsencode(src), os.fsencode(dest), 0) == 0:
+                return dest
+        except (OSError, AttributeError):
+            pass
+    shutil.copyfile(src, dest)
+    return dest
+
+
 def keep(path, tmp, name=None):
     """A file a call made, kept past the call: in out/<the call's folder>/. Answers its path."""
     folder = os.path.join(OUT, os.path.basename(tmp.rstrip("/")))
     os.makedirs(folder, exist_ok=True)
     dest = os.path.join(folder, name or os.path.basename(path))
-    shutil.copyfile(path, dest)
-    return dest
+    return clone(path, dest)
 
 
 def save(pairs, save_to):
@@ -257,9 +281,9 @@ def bring(source, dest_dir):
     path = os.path.expanduser(source)
     try:
         if os.path.isdir(path):
-            shutil.copytree(path, dest, ignore=shutil.ignore_patterns(".*", "__MACOSX"))
+            shutil.copytree(path, dest, ignore=shutil.ignore_patterns(".*", "__MACOSX"), copy_function=clone)
         else:
-            shutil.copyfile(path, dest)
+            clone(path, dest)
     except FileNotFoundError:
         raise ValueError(f"no such file: {path}")
     except PermissionError:

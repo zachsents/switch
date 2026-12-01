@@ -172,13 +172,16 @@ struct RemoteImage: View {
   var fits = false
   /// Told its size once it's in.
   var shaped: ((CGSize) -> Void)? = nil
+  /// Its empty border cut off (a task's feed).
+  var trims = false
   @State private var image: UIImage?
   @State private var failed = false
   @Environment(\.displayScale) private var scale
 
   var body: some View {
     // Drawn before under its key (its bubble while it was sent): at once, not after a load.
-    let shown = image ?? Drawn.picture(key ?? url?.absoluteString ?? "", scale)
+    let kept = (key ?? url?.absoluteString ?? "") + (trims ? " trim" : "")
+    let shown = image ?? Drawn.picture(kept, scale)
     Group {
       if let image = shown, fits {
         Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -206,31 +209,36 @@ struct RemoteImage: View {
         failed = true
         return
       }
-      let key = "\(key ?? url.absoluteString) \(scale)" as NSString
+      let key = "\(key ?? url.absoluteString)\(trims ? " trim" : "") \(scale)" as NSString
+      let trims = trims
       if let made = Drawn.pictures.object(forKey: key) {
         image = made
         return
       }
       // One sent from here is read from its bytes on this phone.
       if url.isFileURL {
-        guard let made = await Drawn.shrunk(url, to: mediaSide * scale) else {
+        guard let shrunk = await Drawn.shrunk(url, to: mediaSide * scale) else {
           failed = true
           return
         }
+        let made = trims ? await Self.trim(shrunk) : shrunk
         Drawn.pictures.setObject(made, forKey: key)
         image = made
         return
       }
       guard let (data, response) = try? await URLSession.shared.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200,
-        let made = await Self.shrink(data, to: mediaSide * scale)
+        let shrunk = await Self.shrink(data, to: mediaSide * scale)
       else {
         failed = true
         return
       }
+      let made = trims ? await Self.trim(shrunk) : shrunk
       Drawn.pictures.setObject(made, forKey: key)
       image = made
     }
   }
+
+  @concurrent nonisolated private static func trim(_ image: UIImage) async -> UIImage { Files.trimmed(image) }
 
   @concurrent nonisolated private static func shrink(_ data: Data, to side: CGFloat) async -> UIImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }

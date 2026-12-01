@@ -11,7 +11,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use ui_sdk::components::input::{Input, InputOptions, TextFieldStyle};
-use ui_sdk::components::scroll_area::{ScrollArea, ScrollAreaOptions, ScrollAreaOrientation};
+use ui_sdk::components::scroll_area::{ScrollArea, ScrollAreaOptions, ScrollAreaOrientation, ScrollAreaType};
 
 use crate::look::{Look, MONO, u};
 
@@ -246,8 +246,18 @@ pub fn sheet(width: f32, window: &Window, l: &Look) -> Div {
 /// A pane that scrolls, with the Mac's overlay thumb: there only when the pane has more than it
 /// shows, then shown while it moves or under the pointer, over the content.
 pub fn pane_scroll(id: impl Into<ElementId>, label: Option<&'static str>, child: impl IntoElement, window: &mut Window, cx: &mut App) -> AnyElement {
+    scrolled(id, label, child, ScrollAreaOptions::default(), window, cx)
+}
+
+/// `pane_scroll` whose bar shows only while it's scrolling, never for a pointer resting on it: a
+/// feed's pictures keep their edge.
+pub fn scroll_quiet(id: impl Into<ElementId>, label: Option<&'static str>, child: impl IntoElement, window: &mut Window, cx: &mut App) -> AnyElement {
+    scrolled(id, label, child, ScrollAreaOptions::default().r#type(ScrollAreaType::Scroll), window, cx)
+}
+
+fn scrolled(id: impl Into<ElementId>, label: Option<&'static str>, child: impl IntoElement, options: ScrollAreaOptions, window: &mut Window, cx: &mut App) -> AnyElement {
     let l = Look::get(cx);
-    let scroll: Entity<ScrollArea> = window.use_keyed_state(id, cx, |window, cx| ScrollArea::new(ScrollAreaOptions::default(), window, cx));
+    let scroll: Entity<ScrollArea> = window.use_keyed_state(id, cx, |window, cx| ScrollArea::new(options, window, cx));
     let thumb = ScrollArea::thumb(&scroll, ScrollAreaOrientation::Vertical, cx).w_full().rounded_full().bg(l.ink3.opacity(0.5));
     let bar = ScrollArea::scrollbar(&scroll, ScrollAreaOrientation::Vertical, cx)
         .w(px(8.))

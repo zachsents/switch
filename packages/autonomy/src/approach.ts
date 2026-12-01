@@ -1,0 +1,403 @@
+// The approach check: Switchboard's "is this the best way?" kernel, now reading what running work
+// does rather than when its turns start. Code counts the signs that an approach is wrong as each
+// step lands (the same script run slow again and again, throwaway scripts piling up, memory stops,
+// the user's corrections repeating, a very long loop), and when a new one shows, a small model reads
+// them against what the work set out to do and either writes one concrete question or suggestion
+// (optimize the slow step, use a tool that exists, change the method) or lets it be. What it writes
+// joins the work's running turn at its next step, as bearing's notices do: at most once an hour and
+// three times a piece of work, and never twice for the same sign.
+// On Nov 30 a mesh build that took 70 s ran dozens of times across five tasks, beside ~100 one-off
+// scripts and five memory stops, and the wake rule it replaces, which read only turns starting, saw
+// none of it.
+import type { Database } from "bun:sqlite"
+import { waitingEvent } from "@switch/agent"
+import { Brain, defineRead, seqAt, ThreadId } from "@switch/brain"
+import { Models } from "@switch/models"
+import { Effect } from "effect"
+
+import { field, jsonOf, text } from "./json.ts"
+import { oneLine } from "./ponder.ts"
+
+/** How often it looks. */
+const EVERY_MS = 60_000
+/** How far back it reads a piece of work it hasn't read yet. */
+const BACK_MS = 12 * 3_600_000
+/** A step this long is slow, whatever it does; the model says whether it's slow for what it does. */
+const SLOW_MS = 30_000
+const VERY_SLOW_MS = 60_000
+const ONE_OFFS = 25
+const MEMORY_STOPS = 2
+const CORRECTIONS = 5
+const LONG = 300
+/** Between two looks by the model at one piece of work, and between two steers. */
+const ASK_GAP_MS = 10 * 60_000
+const STEER_GAP_MS = 60 * 60_000
+const STEERS = 3
+/** What its steers open with, by which a restart knows them. */
+export const MARK = "Approach check:"
+
+/** A script a command runs: a runner and its flags, or `./`, then the script. */
+const RUN =
+  /(?:\b(?:python3?|[\w-]*python|bash|sh|zsh|node|bun|deno|ruby|julia|openscad|tsx|uv run)(?:\s+-[-\w]+(?:[ =][\w.-]+)?)*\s+|(?:^|[\s;&(])\.\/)(?<script>[\w./-]+\.(?:py|sh|js|ts|mjs|rb|jl|scad))\b/gu
+/** A script written to run once: piped in, inline, or written out by a heredoc. */
+const THROWAWAY =
+  /\b(?:python3?|[\w-]*python) -(?:c)?\s|\bnode -e\s|cat >\s*\S+\.(?:py|sh|js|ts|mjs)\s*<</u
+const SCRIPT_FILE = /(?:^|\/)(?:tmp|private\/tmp)\/.*\.(?:py|sh|js|ts|mjs)$/u
+/** A process stopped for its memory, by a guard or the runaway stopper. */
+const MEMORY =
+  /(?:stopped|killed)\b[^\n]{0,60}?\bat \d+(?:\.\d+)? ?GB|outgrew [^\n]{0,40}memory|\bMemoryError\b/iu
+/** Tools that wait or are the agent's own moves, which aren't steps of an approach. */
+const NOT_A_STEP = /^(?:autonomy_|task_|delegate_)|wait|sleep|monitor/iu
+
+/** A count's doubling, so a sign that keeps growing is looked at again (3, then 4, 8, 16…). */
+const twice = (n: number) => String(Math.floor(Math.log2(Math.max(1, n))))
+
+/** A step's key: a script by its name with its version numbers as one (build_v3, build_v4). */
+const keyOf = (script: string) => (script.split("/").at(-1) ?? script).replaceAll(/\d+/gu, "#")
+
+interface Row {
+  readonly seq: number
+  readonly time: number
+  readonly kind: string
+  readonly id: string | null
+  readonly name: string | null
+  readonly inner: string | null
+  readonly command: string | null
+  readonly path: string | null
+  readonly said: string | null
+}
+
+interface Step {
+  runs: number
+  slow: number[]
+  shown: string[]
+}
+
+/** What one piece of work did, counted as it lands. */
+export interface Watch {
+  through: number
+  started: number
+  tools: number
+  steps: Map<string, Step>
+  open: Map<string, { keys: readonly string[]; time: number; shown: string }>
+  oneOffs: Set<string>
+  oneOffShown: string[]
+  memory: string[]
+  memoryStops: number
+  corrections: string[]
+  users: number
+  /** The signs it has looked at, and its steers. */
+  asked: Set<string>
+  /** Its own steer was read again: what's there now was looked at. */
+  seen: boolean
+  askedAt: number
+  steers: number
+  steeredAt: number
+}
+
+export const newWatch = (): Watch => ({
+  through: 0,
+  started: 0,
+  tools: 0,
+  steps: new Map(),
+  open: new Map(),
+  oneOffs: new Set(),
+  oneOffShown: [],
+  memory: [],
+  memoryStops: 0,
+  corrections: [],
+  users: 0,
+  asked: new Set(),
+  seen: false,
+  askedAt: 0,
+  steers: 0,
+  steeredAt: 0,
+})
+
+const keep = (list: string[], s: string, n: number) => {
+  list.push(s)
+  if (list.length > n) {
+    list.shift()
+  }
+}
+
+const FILE_TOOLS = new Set(["Read", "Write", "Edit", "MultiEdit", "Grep", "Glob"])
+
+/** A script written to run once, counted once. */
+const oneOff = (w: Watch, tool: string, command: string, path: string) => {
+  if (!THROWAWAY.test(command) && !(tool === "Write" && SCRIPT_FILE.test(path))) {
+    return
+  }
+  const one = command === "" ? path : command.slice(0, 400)
+  if (!w.oneOffs.has(one)) {
+    w.oneOffs.add(one)
+    keep(w.oneOffShown, oneLine(one, 160), 3)
+  }
+}
+
+/** A tool call: a step under the keys of what it runs, a throwaway script, or neither. */
+const takeTool = (w: Watch, r: Row) => {
+  const tool = (
+    r.name === "mcp__apps__call_tool" && r.inner !== null ? r.inner : (r.name ?? "")
+  ).replace(/^mcp__[\w-]+?__/u, "")
+  if (NOT_A_STEP.test(tool) || (r.name ?? "").startsWith("mcp__switch__")) {
+    return
+  }
+  w.tools += 1
+  const command = r.command ?? ""
+  oneOff(w, tool, command, r.path ?? "")
+  let keys: string[] = []
+  if (command !== "") {
+    keys = [...new Set([...command.matchAll(RUN)].map((m) => keyOf(m.groups?.script ?? "")))]
+  } else if (!FILE_TOOLS.has(tool)) {
+    keys = [tool]
+  }
+  if (keys.length > 0 && r.id !== null) {
+    w.open.set(r.id, { keys, time: r.time, shown: oneLine(command === "" ? tool : command, 300) })
+  }
+  for (const k of keys) {
+    const s = w.steps.get(k) ?? { runs: 0, slow: [], shown: [] }
+    s.runs += 1
+    w.steps.set(k, s)
+  }
+}
+
+/** A tool's result: how long its step took. */
+const takeResult = (w: Watch, r: Row) => {
+  const call = r.id === null ? undefined : w.open.get(r.id)
+  if (call === undefined || r.id === null) {
+    return
+  }
+  w.open.delete(r.id)
+  const ms = r.time - call.time
+  if (ms < SLOW_MS) {
+    return
+  }
+  for (const k of call.keys) {
+    const s = w.steps.get(k)
+    if (s !== undefined) {
+      s.slow.push(ms)
+      keep(s.shown, `${String(Math.round(ms / 1000))} s: ${call.shown}`, 3)
+    }
+  }
+}
+
+/** Words in the record: a memory stop, the user's correction, its own steer. */
+const takeSaid = (w: Watch, r: Row, said: string) => {
+  const m = r.kind === "user" ? null : MEMORY.exec(said)
+  if (m !== null) {
+    w.memoryStops += 1
+    keep(w.memory, oneLine(said.slice(Math.max(0, m.index - 120), m.index + 160), 300), 3)
+  }
+  if (r.kind === "wake" && said.includes(MARK)) {
+    // Its own steer, read again after a restart: what it saw then was looked at.
+    w.steers += 1
+    w.steeredAt = r.time
+    w.askedAt = r.time
+    w.seen = true
+  }
+  if (r.kind === "steer" || (r.kind === "user" && said !== "")) {
+    w.users += 1
+    // The first is what it was asked; each after it changes or corrects that.
+    if (w.users > 1) {
+      keep(w.corrections, oneLine(said, 240), 3)
+    }
+  }
+}
+
+export interface Sign {
+  readonly key: string
+  readonly line: string
+  /** Whether it's worth a look by itself: throwaway scripts and a long run are only context. */
+  readonly alone: boolean
+}
+
+/** The signs, as lines the model reads. */
+export const signsOf = (w: Watch): Sign[] => {
+  const signs: Sign[] = []
+  for (const [k, s] of w.steps) {
+    const verySlow = s.slow.filter((ms) => ms >= VERY_SLOW_MS).length
+    if (s.slow.length >= 3 || verySlow >= 2) {
+      const sorted = s.slow.toSorted((a, b) => a - b)
+      const median = sorted[Math.floor(sorted.length / 2)] ?? 0
+      signs.push({
+        alone: true,
+        key: `slow:${k}:${twice(s.slow.length)}`,
+        line: `${k} ran ${String(s.runs)} times, ${String(s.slow.length)} of them over 30 s (about ${String(Math.round(median / 1000))} s each, ${String(Math.round(s.slow.reduce((a, b) => a + b, 0) / 60_000))} min in all). The latest slow runs:\n${s.shown.map((x) => `    ${x}`).join("\n")}`,
+      })
+    }
+  }
+  if (w.oneOffs.size >= ONE_OFFS) {
+    signs.push({
+      alone: false,
+      key: "one-offs",
+      line: `${String(w.oneOffs.size)} one-off scripts written and run, such as:\n${w.oneOffShown.map((x) => `    ${x}`).join("\n")}`,
+    })
+  }
+  if (w.memoryStops >= MEMORY_STOPS) {
+    signs.push({
+      alone: true,
+      key: `memory:${twice(w.memoryStops)}`,
+      line: `${String(w.memoryStops)} processes stopped for their memory, lately:\n${w.memory.map((x) => `    ${x}`).join("\n")}`,
+    })
+  }
+  if (w.users - 1 >= CORRECTIONS) {
+    signs.push({
+      alone: true,
+      key: `corrections:${twice(w.users - 1)}`,
+      line: `${String(w.users - 1)} changes or corrections from the user since it began, lately:\n${w.corrections.map((x) => `    ${x}`).join("\n")}`,
+    })
+  }
+  if (w.tools >= LONG) {
+    signs.push({ alone: false, key: "long", line: `${String(w.tools)} steps so far.` })
+  }
+  return signs
+}
+
+/** A row of the work's record, taken in. */
+export const take = (w: Watch, r: Row) => {
+  w.through = r.seq
+  if (w.started === 0) {
+    w.started = r.time
+  }
+  if (r.kind === "tool") {
+    takeTool(w, r)
+    return
+  }
+  if (r.kind === "result") {
+    takeResult(w, r)
+  }
+  takeSaid(w, r, r.said ?? "")
+  if (w.seen) {
+    w.seen = false
+    for (const s of signsOf(w)) {
+      w.asked.add(s.key)
+    }
+  }
+}
+
+/** Whether to ask the model now: a sign worth a look it hasn't had, and room for a steer. */
+export const due = (w: Watch, now: number) =>
+  w.steers < STEERS &&
+  now - w.askedAt >= ASK_GAP_MS &&
+  now - w.steeredAt >= STEER_GAP_MS &&
+  signsOf(w).some((s) => s.alone && !w.asked.has(s.key))
+
+export const SYSTEM = `You are Switch's approach check. Switch is an AI agent; one of its pieces of work is running, and code counted signs in what it's doing that the approach may be wrong. Read them against what the work set out to do and decide whether it should rethink how it's going about it.
+
+Steer only when a concrete change would plainly save real time, money or the user's patience: a step that's slow for what it does and keeps running (profile it, cache what doesn't change, coarsen it, or have a subagent optimize it before running it again), many throwaway scripts doing what one reusable script or an existing tool would, work killed for memory that should be made smaller, the user correcting the same kind of thing again and again (ask what they want before the next round), a long loop without getting closer. Leave it be when the signs are normal for the work: a build or print that takes as long as it takes, waiting by design, ordinary exploring. Scripts that only edit files are how some work edits: not a lead by themselves.
+
+Write to the work itself, in one or two plain sentences: a direct question or suggestion that names the step and the numbers (e.g. "build_v4.py has taken ~70 s on each of 12 runs; is 70 s reasonable for a mesh this simple? Profile it or have a subagent speed it up before the next round."). Not a lecture, no preamble.
+
+Answer with JSON only: {"steer": "<the words, or empty to leave it be>"}`
+
+/** What the model reads: the work, how long it has run, and its signs. */
+export const promptOf = (title: string, goal: string, w: Watch, now: number) =>
+  [
+    `The work: "${title.trim()}"`,
+    goal === "" ? "" : `What it set out to do: ${oneLine(goal, 800)}`,
+    `Running ${String(Math.round((now - w.started) / 60_000))} min, ${String(w.tools)} steps.`,
+    w.steers > 0 ? `It was steered on its approach ${String(w.steers)} time(s) already.` : "",
+    `Signs:\n${signsOf(w)
+      .map((s) => `- ${w.asked.has(s.key) ? "(seen before) " : ""}${s.line}`)
+      .join("\n")}`,
+  ]
+    .filter((s) => s !== "")
+    .join("\n\n")
+
+const ROWS = `SELECT i.seq, e.time, json_extract(i.body, '$.kind') AS kind, json_extract(i.body, '$.id') AS id,
+    json_extract(i.body, '$.name') AS name, json_extract(i.body, '$.input.name') AS inner,
+    substr(json_extract(i.body, '$.input.command'), 1, 2000) AS command,
+    json_extract(i.body, '$.input.file_path') AS path,
+    CASE json_extract(i.body, '$.kind')
+      WHEN 'result' THEN substr(json_extract(i.body, '$.output'), 1, 4000) || ' ' || substr(json_extract(i.body, '$.output'), -2000)
+      WHEN 'tool' THEN NULL
+      ELSE substr(json_extract(i.body, '$.text'), 1, 4000) END AS said
+  FROM thread_items i JOIN events e ON e.seq = i.seq
+  WHERE i.thread = ? AND i.seq > ? ORDER BY i.seq`
+
+/** The work running now, its title and what it set out to do. */
+const runningRead = defineRead("autonomy/approach/running", (db: Database) =>
+  db
+    .query<{ thread: string; title: string }, []>(
+      "SELECT thread, title FROM threads WHERE status = 'running' AND turn IS NOT NULL",
+    )
+    .all(),
+)
+
+/** What a piece of work did since `after`; the first time, its last twelve hours. */
+const rowsRead = defineRead("autonomy/approach/rows", (db, thread: string, after: number) => {
+  const from = after > 0 ? after : seqAt(db, Date.now() - BACK_MS) - 1
+  return db.query<Row, [string, number]>(ROWS).all(thread, from)
+})
+
+const goalRead = defineRead(
+  "autonomy/approach/goal",
+  (db, thread: string) =>
+    db
+      .query<{ text: string | null }, [string]>(
+        `SELECT json_extract(body, '$.text') AS text FROM thread_items WHERE thread = ?
+           AND json_extract(body, '$.kind') = 'user' AND trim(json_extract(body, '$.text')) != ''
+         ORDER BY seq LIMIT 1`,
+      )
+      .get(thread)?.text ?? "",
+)
+
+/** Looks at the work running now each minute, and steers what's going about it the wrong way. */
+export const approachWatch = (kick: (thread: ThreadId) => Effect.Effect<void>) =>
+  Effect.gen(function* watching() {
+    const brain = yield* Brain
+    const models = yield* Models
+    const watches = new Map<string, Watch>()
+    const look = Effect.gen(function* looking() {
+      const running = yield* brain.read(runningRead)
+      const live = new Set(running.map((r) => r.thread))
+      for (const thread of watches.keys()) {
+        if (!live.has(thread)) {
+          watches.delete(thread)
+        }
+      }
+      for (const { thread, title } of running) {
+        const w = watches.get(thread) ?? newWatch()
+        watches.set(thread, w)
+        for (const r of yield* brain.read(rowsRead, thread, w.through)) {
+          take(w, r)
+        }
+        const now = Date.now()
+        if (!due(w, now)) {
+          continue
+        }
+        const signs = signsOf(w)
+        w.askedAt = now
+        const goal = yield* brain.read(goalRead, thread)
+        const reply = yield* Effect.option(
+          models.complete("triage", SYSTEM, promptOf(title, goal, w, now)),
+        )
+        if (reply._tag === "None") {
+          continue
+        }
+        for (const s of signs) {
+          w.asked.add(s.key)
+        }
+        const steer = text(field(jsonOf(reply.value.text), "steer"))
+        yield* Effect.logInfo(`approach check on ${thread}: ${steer === "" ? "left be" : steer}`)
+        if (steer === "") {
+          continue
+        }
+        w.steers += 1
+        w.steeredAt = now
+        yield* brain.ingest([
+          waitingEvent(`approach:${thread}:${String(w.through)}`, {
+            thread: ThreadId.make(thread),
+            text: "",
+            note: `${MARK} ${steer}`,
+            from: "steer",
+          }),
+        ])
+        yield* kick(ThreadId.make(thread))
+      }
+    })
+    yield* Effect.forever(
+      Effect.andThen(Effect.ignore(look, { log: "Warn" }), Effect.sleep(EVERY_MS)),
+    )
+  })

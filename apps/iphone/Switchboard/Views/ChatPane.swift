@@ -64,6 +64,13 @@ struct ChatPane: View {
 
   private var brain: Brain { phone.brain }
 
+  /// What the user might say next in this chat, while its last turn stands done.
+  private var suggestion: String? {
+    guard let t = brain.threads["space:\(id)"], ["done", "waiting"].contains(t.status) else { return nil }
+    let s = t.suggestion.trimmingCharacters(in: .whitespacesAndNewlines)
+    return s.isEmpty ? nil : s
+  }
+
   /// Where a find match sits: halfway down, on the column's leading edge (centred would move it
   /// sideways).
   private static let match = UnitPoint(x: 0, y: 0.5)
@@ -181,7 +188,7 @@ struct ChatPane: View {
       }
       Box(
         placeholder: id == HOME ? "Message" : "Message \(title)", place: "space:\(id)", error: editError,
-        attaches: true, editing: editing?.text, onCancel: { editing = nil }
+        attaches: true, editing: editing?.text, suggestion: suggestion, onCancel: { editing = nil }
       ) { words, files, replies in
         editError = nil
         toLatest()

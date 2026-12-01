@@ -58,6 +58,14 @@ const LINKED_MS = 30_000
 const RETRY_BASE_MS = 1000
 const RETRY_MAX_MS = 30_000
 const LOST_RETRY_MS = 250
+/**
+ * A core this host reached within this long (or since it started) is most likely restarting, as a
+ * deploy's swap restarts it: it's tried again every RESTART_RETRY_MS meanwhile, backing off only
+ * after. Backoff alone left a host 15-30 s between attempts by the end of a minute's swap, so it
+ * linked up to 25 s after the new core served.
+ */
+const RESTART_MS = 120_000
+const RESTART_RETRY_MS = 1000
 /** How long a host waits for the core to say its release; one from before releases says nothing. */
 const RELEASE_WAIT_MS = 5000
 /** Ids of the host's own requests (pings), never the core's. */
@@ -892,13 +900,15 @@ const retryMs = (failures: number) => {
 
 /**
  * Keeps a link to the core (`ws://…/hosts`, its credential in the address): a link that held drops
- * into a retry at once; attempts that fail back off with jitter to half a minute. The address is
+ * into a retry at once; attempts that fail are tried again each second while the core was there
+ * lately (RESTART_MS), then back off with jitter to half a minute. The address is
  * asked for each time, so a lost credential is renewed. Ends once the host has taken the core's
  * release in place of its own.
  */
 export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>) =>
   Effect.gen(function* keeping() {
     let failures = 0
+    let reached = Date.now()
     for (;;) {
       const url = yield* address
       const shown = url.replace(/token=[^&]+/u, "token=…")
@@ -913,8 +923,15 @@ export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>
       }
       const held = linked.at !== null && Date.now() - linked.at > LINKED_MS
       failures = held ? 0 : failures + 1
-      yield* Effect.sleep(
-        held ? Math.round(LOST_RETRY_MS * (0.5 + Math.random() / 2)) : retryMs(failures),
-      )
+      if (linked.at !== null) {
+        reached = Date.now()
+      }
+      let wait = retryMs(failures)
+      if (held) {
+        wait = Math.round(LOST_RETRY_MS * (0.5 + Math.random() / 2))
+      } else if (Date.now() - reached < RESTART_MS) {
+        wait = Math.round(RESTART_RETRY_MS * (0.5 + Math.random() / 2))
+      }
+      yield* Effect.sleep(wait)
     }
   })

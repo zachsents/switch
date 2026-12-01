@@ -1,7 +1,7 @@
 // What a client does to a thread or its chat: steer, stop, retry, edit the last message. Each is
 // recorded, then the chat reactor hands it to the session (chat.ts).
 import type { Database } from "bun:sqlite"
-import { getThread, PAUSED, ThreadHalted } from "@switch/agent"
+import { getThread, PAUSED, ThreadHalted, ThreadUpdates } from "@switch/agent"
 import { CHANGE_MS, defineCommand, MessageEdited, MessagePosted, whoOf } from "@switch/brain"
 import type { SpaceId } from "@switch/brain"
 
@@ -57,6 +57,15 @@ export const RetryThread = defineCommand({
     }
     return { events: [ThreadSteered.make({ thread: p.thread, text: RETRY })] }
   },
+})
+
+/** The user turns a task's feed of updates on or off, on its page. */
+export const SetThreadUpdates = defineCommand({
+  type: "thread.updates.set",
+  payload: ThreadUpdates.payload,
+  load: (db, p) => getThread(db, p.thread)?.parent ?? null,
+  decide: (parent, p) =>
+    parent === null ? { reject: "No such task" } : { events: [ThreadUpdates.make(p)] },
 })
 
 interface Said {
@@ -135,5 +144,5 @@ export const EditMessage = defineCommand({
 export const steerConfig = {
   events: [ThreadSteered, ThreadStopped],
   projections: [],
-  commands: [SteerThread, StopThread, RetryThread, EditMessage],
+  commands: [SteerThread, StopThread, RetryThread, EditMessage, SetThreadUpdates],
 }

@@ -12,8 +12,9 @@
 #   ship.sh <sha>                    the loop; the release's own copy keeps watching after it
 #   ship.sh watch <sha> <prev>       N minutes of health after a swap, then it's proven
 #   ship.sh rollback <sha> <prev>    puts <prev> back if <sha> is still live
-#   ship.sh swap <sha> <label> [pause]  under brain.lock: turns paused, core stopped, brain backed
-#                                    up (compressed, never a clone), <sha> live
+#   ship.sh swap <sha> <label> [pause]  under brain.lock: turns paused, core stopped, brain held
+#                                    at rest, <sha> live while it's backed up (compressed, never a
+#                                    clone) under swap-backup.lock
 #   ship.sh settle                   under landings.lock: the landings the live release has dropped
 #   ship.sh compress                 deploy backups compressed, under tidy.lock
 #   ship.sh tidy                     after a deploy: backups compacted, old ones and old releases gone
@@ -292,7 +293,8 @@ stores() {
   done
 }
 
-# Live is <to>: core stopped, brain checkpointed and backed up (an APFS clone), bundle swapped.
+# Live is <to>: core stopped, brain checkpointed, bundle swapped, and <to> started on it while the
+# brain as it was at the stop is backed up beside it (swap_backup).
 # What the stores were before <to> first ran is kept with it: a rollback from <to> is safe only
 # while they still are, since an older build may not read what <to> made of them. A deploy's swap
 # (`pause`) first pauses the turns still running, which the new core carries on. The hosts on other
@@ -300,6 +302,8 @@ stores() {
 # the new core, before it says anything to it (packages/core/src/release.ts).
 swap() {
   to=$1 label=$2
+  # The last swap's backup still reading the brain would hold this one's checkpoint off.
+  lk 900 "$S/swap-backup.lock" true || say "the last swap's backup is still running"
   if [ "${3:-}" = pause ]; then
     paused=$(curl -sf -m 60 -X POST "http://127.0.0.1:$PORT/pause" || true)
     case $paused in
@@ -309,33 +313,94 @@ swap() {
     # The hosts holding <to> already swap it in now, in the same pause.
     curl -sf -m 10 -X POST "http://127.0.0.1:$PORT/hosts/next?release=$to&now=1" >/dev/null || true
   fi
+  ts=$(now)
   stop_core
   # Whatever fails from here, a core is serving when the swap ends: <to>'s if it got that far,
   # else the one it replaced. The ship's health check then rolls back one that doesn't serve.
   trap '[ -n "$(core_pid)" ] || start_core' EXIT
   stores > "$S/releases/$to/stores-before"
+  steps="stopped $(since "$ts") s"
   if [ -f "$S/brain.db" ]; then
     # Waits out another process's moment on the brain; without it, a busy checkpoint is silent
-    # and the backup below misses what was still in the WAL.
-    sqlite3 -cmd ".timeout 10000" "$S/brain.db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
-    # The brain at rest kept compressed, streamed from the file while no core has it (about 5 s),
-    # never as an APFS clone: the first write into a file while a clone of it is alive copies its
-    # whole extent map, holding every read and write of the file meanwhile (2-3 s for a brain
-    # rewritten in place for months), and that write was the new core's first checkpoint, the
-    # core's thread waiting on its next read. Its head (the last event's seq) beside it, <b>.head,
-    # for backup.sh's manifest.
+    # and the backup below misses what was still in the WAL. Its row is busy|log|checkpointed:
+    # every frame in the main file leaves a reader nothing in the WAL to read.
+    tc=$(now)
+    ck=$(sqlite3 -cmd ".timeout 10000" "$S/brain.db" "PRAGMA wal_checkpoint(TRUNCATE);" || true)
     b=$S/backups/$(date +%Y%m%d-%H%M%S)-$label.db
     sqlite3 -readonly "file:$S/brain.db?immutable=1" "SELECT coalesce(max(seq), 0) FROM events;" >"$b.head" 2>/dev/null ||
       rm -f "$b.head"
-    (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T0 -6 -c | uncached out "$b.zst.part") && mv "$b.zst.part" "$b.zst" ||
-      { rm -f "$b.zst.part" "$b.head"; say "FAILED: the brain's backup before $to"; exit 1; }
+    steps="$steps, checkpointed $(since "$tc") s"
+    tb=$(now)
+    if [ "${ck%%|*}" = 0 ] && [ "$(echo "$ck" | cut -d'|' -f2)" = "$(echo "$ck" | cut -d'|' -f3)" ] && hold_brain "$b"; then
+      steps="$steps, held for its backup $(since "$tb") s"
+    else
+      # No hold (a checkpoint that couldn't finish): the backup is made here, with no core on it.
+      say "the brain couldn't be held at rest ($ck): backing it up before $to starts"
+      backup_brain "$b" || { rm -f "$b.head"; say "FAILED: the brain's backup before $to"; exit 1; }
+      steps="$steps, backed up $(since "$tb") s"
+    fi
   fi
+  tp=$(now)
   install_bundle "$to"
   # The brain brought up to this build (schema, indexes, projections) before the core starts, so it
   # serves at once.
   if [ "$OS" = Darwin ]; then live_bin="$HOST_APP/Contents/MacOS/switch"; else live_bin=$S/current/switch; fi
   "$live_bin" prepare >>"$LOGS/core.log" 2>&1 || say "$to: prepare failed; the core prepares as it starts"
+  steps="$steps, installed and prepared $(since "$tp") s"
+  tu=$(now)
   start_core
+  say "$to down: $steps, started $(since "$tu") s"
+}
+
+# The brain at rest, compressed to <b>.zst, streamed from the file past the cache. Never an APFS
+# clone: the first write into a file while a clone of it is alive copies its whole extent map,
+# holding every read and write of the file meanwhile (2-3 s for a brain rewritten in place for
+# months).
+backup_brain() {
+  b=$1
+  (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T0 -6 -c | uncached out "$b.zst.part") && mv "$b.zst.part" "$b.zst" ||
+    { rm -f "$b.zst.part"; return 1; }
+}
+
+# Holds the brain as the stop left it, checkpointed, for its backup while the next core runs: a
+# read transaction begun on a WAL with nothing in it reads the main file alone, and SQLite then
+# lets no checkpoint write a page into that file until it ends, so the new core's writes (its
+# prepare's too) stay in the WAL while the file is compressed. A 5 GB brain took 35-41 s to
+# compress on a small server, all of it with no core serving. Returns once the transaction is
+# open, the backup going on in a job of its own (holding swap-backup.lock), or fails with none.
+hold_brain() {
+  b=$1 ready=$1.held
+  rm -f "$ready"
+  detach "$SELF" swap-backup "$b"
+  for _ in $(seq 100); do
+    [ -f "$ready" ] && { rm -f "$ready"; return 0; }
+    sleep 0.1
+  done
+  # Not held within 10 s: the job is stopped before any core opens the brain.
+  pkill -f "ship.sh swap-backup $b" 2>/dev/null || true
+  lk 30 "$S/swap-backup.lock" true || true
+  rm -f "$ready" "$b.zst.part"
+  return 1
+}
+
+# The job hold_brain starts: the read transaction, the backup inside it, then the transaction's end.
+# A connection that writes nothing, not read-only: one that's read-only can't open a WAL its last
+# writer took away.
+swap_backup() {
+  b=$1
+  t0=$(now)
+  lk 0 "$S/swap-backup.lock" sqlite3 -bail -cmd ".timeout 10000" "$S/brain.db" >/dev/null <<SQL
+BEGIN;
+SELECT count(*) FROM sqlite_schema;
+.system touch '$b.held'
+.system sh '$SELF' backup-brain-low '$b'
+COMMIT;
+SQL
+  if [ -f "$b.zst" ]; then
+    say "the swap's backup $(basename "$b").zst made beside the live core in $(since "$t0") s"
+  else
+    say "FAILED: the swap's backup $(basename "$b").zst"
+  fi
 }
 
 # Turns running, and those starting: a message of the user's the core hasn't read yet (its turn
@@ -794,6 +859,10 @@ SQL
   [ "$ok" = 0 ] && { bun "$rel/health.ts" "http://127.0.0.1:$CANARY_PORT" || ok=1; }
   stop_canary
   rm -rf "$canary" 2>/dev/null || true
+  # Its copy, written and warmed beside the live brain, pushed most of the live one out of memory
+  # where the two don't fit (a 5 GB brain in 7 GB: 3.5 GB of it cached before, 1.4 GB after): read
+  # back in at background priority while the turns finish, so the swap's next core starts warm.
+  detach "$SELF" warm
   if [ "$ok" != 0 ]; then
     tail -5 "$LOGS/canary.log"
     touch "$rel/bad"
@@ -866,14 +935,22 @@ clone_file() {
 after() {
   sha=$1 prev=$2
   [ -n "$prev" ] && echo "$prev" > "$S/previous"
+  me=$S/releases/$sha/ship.sh
+  [ -f "$me" ] || me=$SELF
+  detach "$me" backed-up "$sha"
+  detach "$me" tidy-bg
+  detach "$me" watch "$sha" "$prev"
+}
+
+# Once the swap's backup is made (it goes on beside the new core, swap_backup): tested where it
+# landed, then handed to the core's backup.
+backed_up() {
+  sha=$1
+  lk 900 "$S/swap-backup.lock" true || { say "the swap's backup is still running after 15 min"; return 1; }
   b=$(deploy_backups | head -1)
   (set -o pipefail; uncached in "$S/backups/$b" | zstd -q -t) 2>/dev/null || say "the swap's backup $b is damaged"
   curl -sf -m 15 --retry 4 --retry-all-errors --retry-delay 5 -X POST "http://127.0.0.1:$PORT/backup?label=$sha&brain=$S/backups/${b%.zst}" >/dev/null ||
     say "backup: the core didn't take it"
-  me=$S/releases/$sha/ship.sh
-  [ -f "$me" ] || me=$SELF
-  detach "$me" tidy-bg
-  detach "$me" watch "$sha" "$prev"
 }
 
 # A lane of this script that outlives the session that started it (a deploy's ssh, its shell).
@@ -1063,6 +1140,11 @@ ship_there() {
 
 case ${1:-} in
   swap) swap "$2" "$3" "${4:-}" ;;
+  swap-backup) swap_backup "$2" ;;
+  backup-brain) backup_brain "$2" ;;
+  backup-brain-low) background sh "$SELF" backup-brain "$2" ;;
+  backed-up) backed_up "$2" ;;
+  warm) [ ! -f "$S/brain.db" ] || background cat "$S/brain.db" >/dev/null ;;
   settle) settle ;;
   compress) compress ;;
   tidy) tidy; say "tidied: backups $(du -sh "$S/backups" | cut -f1), releases $(du -sh "$S/releases" | cut -f1)" ;;

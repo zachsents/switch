@@ -186,7 +186,9 @@ def bring(source, dest_dir):
     dest = os.path.join(dest_dir, safe_name(source.rstrip("/")))
     path = os.path.expanduser(source)
     try:
-        shutil.copyfile(path, dest)
+        if os.path.isdir(path):
+            raise ValueError(f"{path} is a folder: give the model file in it")
+        mesh.clone(path, dest)
     except FileNotFoundError:
         raise ValueError(f"no such file: {path}")
     except PermissionError:
@@ -239,7 +241,7 @@ def as_stls(path, name, ctx):
     res = []
     for k, f in enumerate(files):
         dest = os.path.join(os.path.dirname(path), f"{os.path.splitext(name)[0]}-{k}.stl")
-        shutil.copyfile(f["file"], dest)
+        mesh.clone(f["file"], dest)
         res.append((dest, f.get("name") or f"{name}-{k}", f.get("color")))
     return res
 

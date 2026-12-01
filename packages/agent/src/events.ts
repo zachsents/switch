@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import path from "node:path"
 import {
+  Attachment,
   defineCommand,
   defineEvent,
   EventId,
@@ -9,6 +10,7 @@ import {
   Query,
   ThreadId,
   TurnId,
+  WidgetInput,
 } from "@switch/brain"
 import type { Incoming, Projection } from "@switch/brain"
 import { Option, Schema } from "effect"
@@ -186,6 +188,8 @@ export const TurnInjected = defineEvent(
     sensed: Schema.optionalKey(Schema.Boolean),
     /** As a turn's start has it. */
     owes: Schema.optionalKey(Schema.String),
+    /** A steer's: the wake's notes that joined with the user's words, beside them. */
+    wake: Schema.optionalKey(Schema.String),
     /** What waited for the thread that it carries in (`thread.waiting` seqs). */
     took: Schema.optionalKey(Schema.Array(Schema.Number)),
   }),
@@ -221,6 +225,16 @@ const turnEnded = Schema.Struct({
 export type TurnEnd = typeof turnEnded.Type
 
 export const TurnEnded = defineEvent("turn.ended", 1, turnEnded)
+
+/**
+ * What Claude Code suggests the user says next, once a chat's turn has ended (its prompt
+ * suggestion, the ghost text in its own prompt). Its id is `<turn>:suggested`.
+ */
+export const TurnSuggested = defineEvent(
+  "turn.suggested",
+  1,
+  Schema.Struct({ thread: ThreadId, turn: TurnId, text: Schema.String }),
+)
 
 /** A delegated task's turn ended. Triage decides whether it wakes the parent. */
 export const TaskEnded = defineEvent(
@@ -383,6 +397,83 @@ export const threadStages: Projection = {
   snapshot: () => null,
 }
 
+/**
+ * Whether a task keeps a feed of updates (`thread.posted`): set as it's delegated, or by the user on
+ * its page. Off unless set.
+ */
+export const ThreadUpdates = defineEvent(
+  "thread.updates",
+  1,
+  Schema.Struct({ thread: ThreadId, on: Schema.Boolean }),
+)
+
+/**
+ * An update on a task's feed: a line of what it did, with pictures, videos, models or a widget. Its
+ * page only: never the space's chat, a notification or Home.
+ */
+export const ThreadPosted = defineEvent(
+  "thread.posted",
+  1,
+  Schema.Struct({
+    thread: ThreadId,
+    text: Schema.String,
+    attachments: Schema.optionalKey(Schema.Array(Attachment)),
+    /** How its files show: one at a time with a track to scrub; one under another otherwise. */
+    gallery: Schema.optionalKey(Schema.Literal("slider")),
+    widget: Schema.optionalKey(
+      Schema.Struct({
+        app: Schema.String,
+        name: Schema.String,
+        input: Schema.optionalKey(WidgetInput),
+      }),
+    ),
+  }),
+)
+
+/** Each task's feed: whether it's on, and its updates by seq. */
+export const threadFeeds: Projection = {
+  name: "thread_feeds",
+  version: 1,
+  tables: ["thread_updates", "thread_posts"],
+  create: `CREATE TABLE thread_updates (thread TEXT PRIMARY KEY, updates INTEGER NOT NULL);
+    CREATE TABLE thread_posts (seq INTEGER PRIMARY KEY, thread TEXT NOT NULL, time INTEGER NOT NULL, body TEXT NOT NULL);
+    CREATE INDEX thread_posts_thread ON thread_posts (thread, seq);`,
+  on: [
+    on(ThreadUpdates, (db, p) => {
+      db.query("INSERT OR REPLACE INTO thread_updates (thread, updates) VALUES (?, ?)").run(
+        p.thread,
+        p.on ? 1 : 0,
+      )
+    }),
+    on(ThreadPosted, (db, p, e) => {
+      db.query(
+        "INSERT OR REPLACE INTO thread_posts (seq, thread, time, body) VALUES (?, ?, ?, ?)",
+      ).run(e.seq, p.thread, e.time, JSON.stringify(p))
+    }),
+  ],
+  snapshot: () => null,
+}
+
+/** Whether a thread keeps a feed. */
+export const updatesOn = (db: Database, thread: ThreadId) =>
+  db
+    .query<{ updates: number }, [string]>("SELECT updates FROM thread_updates WHERE thread = ?")
+    .get(thread)?.updates === 1
+
+const parsePost: (json: string) => typeof ThreadPosted.payload.Type = JSON.parse
+
+/** A thread's updates, newest first, at most `limit`, each with its seq and time. */
+export const postsOf = (db: Database, thread: ThreadId, limit = 200) =>
+  db
+    .query<{ seq: number; time: number; body: string }, [string, number]>(
+      "SELECT seq, time, body FROM thread_posts WHERE thread = ? ORDER BY seq DESC LIMIT ?",
+    )
+    .all(thread, limit)
+    .map((r) => {
+      const { thread: _, ...post } = parsePost(r.body)
+      return { ...post, seq: r.seq, time: r.time }
+    })
+
 /** Waiting: its turn ended done while its work goes on elsewhere, as clients and the view read it. */
 export type ThreadStatus = "idle" | "running" | "waiting" | TurnStatus
 
@@ -426,6 +517,7 @@ const body = Schema.Union([
     kind: Schema.Literals(["steer", "wake"]),
     text: Schema.String,
     owes: Schema.optionalKey(Schema.String),
+    wake: Schema.optionalKey(Schema.String),
   }),
 ])
 type Body = typeof body.Type
@@ -744,6 +836,7 @@ export const threads: Projection = {
         text: p.text,
         ...(p.sensed === true && { sensed: true }),
         ...(p.owes !== undefined && { owes: p.owes }),
+        ...(p.wake !== undefined && { wake: p.wake }),
       })
     }),
     on(TurnEnded, (db, p, e) => {
@@ -883,16 +976,19 @@ export const agentConfig = {
     TurnResult,
     TurnInjected,
     TurnEnded,
+    TurnSuggested,
     TaskEnded,
     TaskDropped,
     ThreadHalted,
     ThreadStaged,
+    ThreadUpdates,
+    ThreadPosted,
     ThreadSettled,
     ThreadWaiting,
     AccountState,
     AccountAdded,
     AccountRemoved,
   ],
-  projections: [threads, accounts, logins, threadStages, threadWaiting, turnModels],
+  projections: [threads, accounts, logins, threadStages, threadFeeds, threadWaiting, turnModels],
   commands: [OpenThread, Delegate],
 }

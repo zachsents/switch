@@ -115,10 +115,14 @@ pub struct ThreadRow {
     pub rejected: HashSet<String>,
     /// Where a task's work stands, as it says ("building"); empty when it hasn't said.
     pub stage: String,
+    /// It keeps a feed of updates on its page.
+    pub updates: bool,
     /// Its latest turn has none of the user's words in it.
     pub woken: bool,
     /// And the senses woke it: nothing shows it running.
     pub sensed: bool,
+    /// What the user might say next (Claude Code's prompt suggestion), while its last turn stands done.
+    pub suggestion: String,
 }
 
 /// A file on a message.
@@ -656,6 +660,29 @@ pub struct Transcript {
     pub pages: usize,
     /// Where the next older page starts (the last page's first entry, while there's more).
     pub next: Option<u64>,
+    /// Its feed's updates, newest first.
+    pub posts: Vec<Post>,
+}
+
+/// An update on a task's feed: a line of what it did, with what shows it.
+#[derive(Clone, Debug)]
+pub struct Post {
+    pub seq: u64,
+    pub time: f64,
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+    /// Its files one at a time with a track to scrub.
+    pub slider: bool,
+    pub widget: Option<Shown>,
+}
+
+/// An update as the feed holds it: from a page's `posts`, or a `thread.posted`'s payload.
+fn post_of(p: &Value, seq: u64, time: f64) -> Post {
+    Post { seq, time, text: gs(p, "text"), attachments: attachments_of(get(p, "attachments")), slider: gs(p, "gallery") == "slider", widget: shown_of(get(p, "widget")) }
+}
+
+fn posts_of(page: &Value) -> Option<Vec<Post>> {
+    page.get("posts").map(|v| list(v).iter().map(|p| post_of(p, gu(p, "seq"), gn(p, "time"))).collect())
 }
 
 /// One row of the log.
@@ -774,9 +801,19 @@ fn thread_of(t: &Value) -> ThreadRow {
         items: list(get(t, "items")).iter().map(item_of).collect(),
         rejected: HashSet::new(),
         stage: gs(t, "stage"),
+        updates: gb(t, "updates"),
         woken: gb(t, "woken"),
         sensed: gb(t, "sensed"),
+        suggestion: gs(t, "suggestion"),
     }
+}
+
+/// A feed as a page gave it, with updates that came live after it, newest first.
+fn keep_live(posts: Vec<Post>, held: &[Post]) -> Vec<Post> {
+    let newest = posts.first().map(|p| p.seq).unwrap_or(0);
+    let mut out: Vec<Post> = held.iter().filter(|p| p.seq > newest).cloned().collect();
+    out.extend(posts);
+    out
 }
 
 /// An attachment's blob as the brain names it: a sha256 hash, lowercase hex.
@@ -1319,8 +1356,10 @@ impl Brain {
                     items: vec![],
                     rejected: HashSet::new(),
                     stage: String::new(),
+                    updates: false,
                     woken: false,
                     sensed: false,
+                    suggestion: String::new(),
                 },
             );
             self.touch_thread(&thread);
@@ -1341,7 +1380,9 @@ impl Brain {
                     t.stage.clear();
                     t.woken = gs(p, "text").trim().is_empty();
                     t.sensed = t.woken && gb(p, "sensed");
+                    t.suggestion.clear();
                 }
+                "turn.suggested" if same => t.suggestion = gs(p, "text"),
                 // A steer of theirs joining its turn makes it theirs; the senses' wake, sensed.
                 "turn.injected" if same => {
                     if gs(p, "kind") == "steer" {
@@ -1364,6 +1405,7 @@ impl Brain {
                     t.streaming.clear();
                 }
                 "thread.staged" => t.stage = gs(p, "stage").trim().to_string(),
+                "thread.updates" => t.updates = gb(p, "on"),
                 "turn.delta" => t.streaming.push_str(&gs(p, "text")),
                 "turn.text" => t.streaming.clear(),
                 // Done while its work goes on elsewhere (a watch, a script), it waits until `thread.settled`.
@@ -1389,6 +1431,13 @@ impl Brain {
             {
                 t.items.push(item.clone());
             }
+        }
+        // An update lands on an opened task's feed.
+        if e.kind == "thread.posted"
+            && let Some(tr) = self.transcripts.get_mut(&thread)
+            && !tr.posts.iter().any(|x| x.seq == e.seq)
+        {
+            tr.posts.insert(0, post_of(p, e.seq, e.time));
         }
         // An entry lands in an opened thread's transcript.
         if let Some(item) = item
@@ -1654,6 +1703,15 @@ impl Brain {
         }
     }
 
+    /// A task's feed on or off, as the user set it, ahead of the brain's word.
+    pub fn set_updates(&mut self, thread: &str, on: bool) {
+        if let Some(t) = self.threads.get_mut(thread) {
+            t.updates = on;
+            self.touch_thread(thread);
+            self.version += 1;
+        }
+    }
+
     /// A message unsent, or (`false`) an unsend that didn't take: its line in every chat holding it.
     pub fn unsent(&mut self, seq: u64, unsent: bool) {
         self.edit_line(seq, |l| l.unsent = unsent);
@@ -1814,6 +1872,9 @@ impl Brain {
         if first {
             let newest = items.last().map(|i| i.seq).unwrap_or(0);
             let live: Vec<Item> = tr.items.iter().filter(|i| i.seq > newest).cloned().collect();
+            if let Some(posts) = posts_of(value) {
+                tr.posts = keep_live(posts, &tr.posts);
+            }
             tr.items = items;
             tr.items.extend(live);
             tr.loaded = true;
@@ -1846,6 +1907,9 @@ impl Brain {
         let newest = items.last().map(|i| i.seq).unwrap_or(0);
         let live: Vec<Item> = tr.items.iter().filter(|i| i.seq > newest).cloned().collect();
         items.extend(live);
+        if let Some(posts) = pages.first().and_then(posts_of) {
+            tr.posts = keep_live(posts, &tr.posts);
+        }
         tr.items = items;
         tr.rejected = rejected;
         tr.more = gb(last, "more");

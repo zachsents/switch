@@ -46,6 +46,8 @@ export interface Start {
   readonly mcp: Mcp
   /** Claude Code settings JSON, for hooks; other providers ignore it. */
   readonly settings?: string
+  /** Claude Code's prompt suggestions after each turn (`prompt_suggestion`); other providers ignore it. */
+  readonly suggest?: boolean
 }
 
 /** A live session. Its messages end when its process does. */

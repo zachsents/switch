@@ -42,12 +42,14 @@ import {
   ThreadHalted,
   ThreadSession,
   ThreadStaged,
+  ThreadUpdates,
   ThreadWaiting,
   threadsWaiting,
   TurnEnded,
   TurnInjected,
   TurnModel,
   TurnStarted,
+  TurnSuggested,
   stillGoing,
   taskEnd,
   waitingEvent,
@@ -208,7 +210,10 @@ export interface SessionsShape {
   readonly move: Effect.Effect<void>
 }
 
-const deltaBlock = (inside: string) => `<brain-delta>\n${inside}\n</brain-delta>`
+const DELTA_OPEN = "<brain-delta>\n"
+const DELTA_CLOSE = "\n</brain-delta>"
+
+const deltaBlock = (inside: string) => `${DELTA_OPEN}${inside}${DELTA_CLOSE}`
 
 const SYSTEM = `
 A message may open with a <brain-delta> block: what changed elsewhere since you last looked, or what came up while you worked, including delegated tasks ending, and which of the user's words were dictated. Use what bears on the work; ignore the rest silently.`
@@ -232,10 +237,42 @@ interface Cut {
   readonly from: "owed" | "sensed" | "steer"
   /** The user's words it was answering: a turn cut before its process read them carries them on. */
   readonly words: string
+  /**
+   * What woke it (a wake's notes, at its start or joining it): a turn cut before its process read
+   * them carries them on too, or the carry-on never hears why it ran.
+   */
+  readonly woke: string
 }
 
-/** A cut turn whose items are gone: it still owes the user its reply. */
-const OWED: Cut = { from: "owed", words: "" }
+/** Where a carry-on's note says what woke the turn it carries on, after its words. */
+const WOKE = "\nWhat woke it:\n"
+
+const wakeField = (b: unknown) =>
+  typeof b === "object" && b !== null && "wake" in b && typeof b.wake === "string"
+    ? b.wake.trim()
+    : ""
+
+/** A wake joining a turn is recorded in its delta block (`deltaBlock`); a reminder back into it isn't one. */
+const injectedWake = (b: unknown) => {
+  const text = wordsOf(b)
+  if (!text.startsWith(DELTA_OPEN) || !text.endsWith(DELTA_CLOSE)) {
+    return ""
+  }
+  return text.slice(DELTA_OPEN.length, text.length - DELTA_CLOSE.length).trim()
+}
+
+/**
+ * The wake behind one item: a start's or a steer's notes, or a wake joining the turn. A carry-on's
+ * own is the wake of the turn it carried on, so a turn cut twice still carries the first one's.
+ */
+const wakeOf = (b: unknown) => {
+  const wake = kindOf(b) === "wake" ? injectedWake(b) : wakeField(b)
+  if (!CARRIED.some((c) => wake.startsWith(c))) {
+    return wake
+  }
+  const at = wake.indexOf(WOKE)
+  return at === -1 ? "" : wake.slice(at + WOKE.length).trim()
+}
 
 /**
  * What a cut turn was, by its items: answering the user (their words began it or a steer of theirs
@@ -255,13 +292,15 @@ const cutAs = (db: Database, turn: TurnId): Cut => {
   )
   // A reply carried on before owes the words it was owed to still, cut again or not.
   const owed = said.map(owesOf).filter((w) => w !== "")
+  const woke = [...new Set(said.map(wakeOf).filter((w) => w !== ""))].join("\n")
   if (theirs.length > 0 || owed.length > 0) {
     const words = [...new Set([...owed, ...theirs.map(wordsOf)])].filter((w) => w !== "")
-    return { from: "owed", words: words.join("\n\n") }
+    return { from: "owed", words: words.join("\n\n"), woke }
   }
   return {
     from: said.some(sensedWake) || said.some(sensedStart) ? "sensed" : "steer",
     words: "",
+    woke,
   }
 }
 
@@ -298,33 +337,28 @@ const MAX_CUTS = 3
 const MINUTE = 60_000
 
 /**
- * What a turn the run before this one ended carries on with now: one paused for the update that
- * started this core, or one moved to another profile (a build before this one carried that on in
- * memory only).
+ * The turns in a row whose process was cut off under a running core (a turn that kills its host),
+ * by the record. A core's own restart cuts what it ran from outside (its recovery records those, at
+ * 0 ms) and is no turn's doing: it neither counts nor breaks the run. Any other end breaks it. Nov
+ * 23 (331776eb) counted every interrupted end since the last other one, restarts and pauses
+ * included, and applied it in recovery too: a deploy's pause and a crash loop's restarts left
+ * running tasks ended for good with no carry-on (Dec 1, seven tasks after four restarts).
  */
-const leftOff = (t: Thread) => {
-  // Running in the record (events.ts), or interrupted as a build before that one recorded it.
-  if (t.result === PAUSED && (t.status === "running" || t.status === "interrupted")) {
-    return PAUSE
-  }
-  return t.status === "interrupted" && t.result === MOVED ? MOVE : null
-}
-
-/** The turns cut off in a row that a thread's last turns ended on, by the record. */
 const cutsInARow = (db: Database, thread: ThreadId) => {
   const ends = db
-    .query<{ status: string; result: string }, [string]>(
-      `SELECT json_extract(payload, '$.status') AS status, json_extract(payload, '$.result') AS result
+    .query<{ result: string; ms: number }, [string]>(
+      `SELECT json_extract(payload, '$.result') AS result, json_extract(payload, '$.ms') AS ms
        FROM events WHERE type = 'turn.ended' AND json_extract(payload, '$.thread') = ?
        ORDER BY seq DESC LIMIT 20`,
     )
     .all(thread)
   let n = 0
   for (const e of ends) {
-    if (e.status !== "interrupted") {
+    const cut = e.result === CUT_OFF || e.result === REFRESHED
+    if (!cut) {
       break
     }
-    if (e.result === CUT_OFF || e.result === REFRESHED) {
+    if (e.ms > 0) {
       n += 1
     }
   }
@@ -348,7 +382,10 @@ const signedOutBefore = (db: Database, thread: ThreadId) => {
 }
 
 /** What a turn that ended this way carries on with, if it does. */
-const carryWhy = (db: Database, thread: ThreadId, end: Ended) => {
+const carryWhy = (db: Database, thread: ThreadId, end: Pick<Ended, "status" | "result">) => {
+  if (end.result === PAUSED) {
+    return PAUSE
+  }
   if (end.status === "limited") {
     return LIMIT_CUT
   }
@@ -366,11 +403,9 @@ const carryWhy = (db: Database, thread: ThreadId, end: Ended) => {
   if (end.result === LIMIT_OFF) {
     return LIMIT_CUT
   }
-  if (cutsInARow(db, thread) >= MAX_CUTS) {
-    return null
-  }
+  // Whether a cut process carries on, the reader decided as it ended it (`cutsInARow`).
   if (end.result === REFRESHED) {
-    return REFRESH_CUT
+    return cutsInARow(db, thread) >= MAX_CUTS ? null : REFRESH_CUT
   }
   return end.result === CUT_OFF ? CUT : null
 }
@@ -380,14 +415,19 @@ const carryWhy = (db: Database, thread: ThreadId, end: Ended) => {
  * user still owes them its reply; one the senses woke stays woken, as a cut turn was picked up in its
  * own work and role there (claude/src/main.rs: 316-326 `resume`, a steer in that work; 484-490
  * `work_role`); any other comes back as it came. Their words go with it, in its note and as what it
- * owes: a turn cut as it started may never have reached its session, and one cut again owes them
- * still. It starts once a host can take it (`kick`, `drain`).
+ * owes, and so does what woke it: a turn cut as it started may never have reached its session (Nov
+ * 30: a triage wake cut 46 s in, before its session read it, carried on with no word of why it ran
+ * and was lost), and one cut again owes them still. It starts once a host can take it (`kick`, `drain`).
  */
 const carryEvent = (thread: ThreadId, key: string, cut: Cut, why: string) =>
   waitingEvent(`carry:${key}`, {
     thread,
     text: "",
-    note: cut.words === "" ? why : `${why}\nThe user's words it was answering:\n${cut.words}`,
+    note: [
+      why,
+      ...(cut.words === "" ? [] : [`The user's words it was answering:\n${cut.words}`]),
+      ...(cut.woke === "" ? [] : [WOKE.trim(), cut.woke]),
+    ].join("\n"),
     from: cut.from,
     ...(cut.from === "owed" && cut.words !== "" && { owes: cut.words }),
   })
@@ -424,15 +464,15 @@ const merged = (queued: readonly Waiting[], own: Waiting) => {
 const partwayOf = (w: Waiting) =>
   w.text.trim() === "" && w.from === "owed" && CARRIED.some((c) => w.note.startsWith(c))
 
-/** Cut by a usage limit, its carry-on not yet waiting in the record (a build before kept it in memory). */
-const limitCut = (t: Thread) =>
-  t.status === "limited" || (t.status === "interrupted" && t.result === LIMIT_OFF)
-
 const DEFAULT_PERMISSIONS: Permissions = {
   tools: ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch", "WebSearch"],
   mode: "bypassPermissions",
   delegate: true,
 }
+
+/** A space's chat has a message box to suggest into: Claude Code's prompt suggestions are on. */
+const suggests = (thread: ThreadId, once: ReadonlySet<string>) =>
+  thread.startsWith("space:") && !once.has(thread)
 
 interface Live {
   readonly thread: ThreadId
@@ -550,7 +590,6 @@ const stillGoingRead = defineRead("agent/sessions/still-going", (db, thread: Thr
 const cutsInARowRead = defineRead("agent/sessions/cuts-in-a-row", (db, thread: ThreadId) =>
   cutsInARow(db, thread),
 )
-const cutAsRead = defineRead("agent/sessions/cut-as", (db, turn: TurnId) => cutAs(db, turn))
 const waitingRowsRead = defineRead("agent/sessions/waiting-rows", (db, thread: ThreadId) =>
   waitingRows(db, thread),
 )
@@ -571,7 +610,9 @@ const spaceNamedRead = defineRead("agent/sessions/space-named", (db, given: stri
 const endRead = defineRead(
   "agent/sessions/end",
   (db, task: ThreadId | null, thread: ThreadId | null, turn: TurnId, end: Ended) => {
-    const why = thread === null ? null : carryWhy(db, thread, end)
+    // A pause's carry-on is the next core's (`recoverThread`): this one, about to stop, would start
+    // it only to cut it.
+    const why = thread === null || end.result === PAUSED ? null : carryWhy(db, thread, end)
     return {
       ended: task === null ? null : taskEnd(db, task, end.status, turn),
       carry: why === null ? null : { why, cut: cutAs(db, turn) },
@@ -612,9 +653,13 @@ const sameRead = defineRead(
   },
 )
 
-/** A turn the run before cut off, carried on unless the thread's been cut too often in a row. */
-const carriedRead = defineRead("agent/sessions/carried", (db, thread: ThreadId, turn: TurnId) =>
-  cutsInARow(db, thread) < MAX_CUTS ? [carryEvent(thread, turn, cutAs(db, turn), CUT)] : [],
+/** A turn the run before left (cut as it stopped, or paused for this core): its carry-on, as an end's. */
+const carriedRead = defineRead(
+  "agent/sessions/carried",
+  (db, thread: ThreadId, turn: TurnId, end: Pick<Ended, "status" | "result">) => {
+    const why = carryWhy(db, thread, end)
+    return why === null ? [] : [carryEvent(thread, turn, cutAs(db, turn), why)]
+  },
 )
 
 const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsConfig) {
@@ -772,6 +817,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           ...(config.settings === undefined || t.permissions.tools.length === 0
             ? {}
             : { settings: yield* config.settings(host.machine) }),
+          suggest: suggests(t.thread, once),
         })
         .pipe(Effect.interruptible),
       (runner) =>
@@ -1003,7 +1049,31 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     )
   }
 
+  // Claude Code's prompt suggestion comes once a turn has ended: it goes with the thread's last
+  // turn while that ended done and no other has started.
+  const suggest = Effect.fnUntraced(function* suggesting(live: Live, batch: readonly CliMessage[]) {
+    const text = (batch.findLast((m) => m.type === "prompt_suggestion")?.suggestion ?? "").trim()
+    if (text === "" || live.turn) {
+      return
+    }
+    const row = yield* read(live.thread)
+    if (row?.turn && row.status === "done") {
+      yield* ingest([
+        event(`${row.turn}:suggested`, TurnSuggested.type, {
+          thread: live.thread,
+          turn: row.turn,
+          text,
+        }),
+      ])
+    }
+  })
+
   const handle = Effect.fnUntraced(function* handling(live: Live, batch: readonly CliMessage[]) {
+    yield* output(live, batch)
+    yield* suggest(live, batch)
+  })
+
+  const output = Effect.fnUntraced(function* outputting(live: Live, batch: readonly CliMessage[]) {
     yield* learn(live.host.id, batch)
     const own = batch.some((m) => m.type === "assistant" || m.type === "stream_event")
     const t = live.turn ?? (own ? yield* adopt(live) : null)
@@ -1164,6 +1234,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         text: said,
         ...(sensed && { sensed: true }),
         ...(owes !== undefined && owes !== "" && { owes }),
+        ...(kind === "steer" && note !== "" && { wake: note }),
         ...(took.length > 0 && { took }),
       }),
     ])
@@ -1714,6 +1785,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           }),
         ])
       }
+      // Its feed on, before it starts, so its first turn knows.
+      if (a.updates) {
+        yield* ingest([event(`updates:${id}`, ThreadUpdates.type, { thread: id, on: true })])
+      }
       // Start it unless a first try already did.
       yield* lock(id).withPermit(
         Effect.gen(function* startingTask() {
@@ -1807,32 +1882,20 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       yield* endCompletion(t)
       return
     }
-    // What carries on waits in the record, by ids derived from the turn, and `drain` starts it
-    // once the core serves; a restart before then records nothing twice.
-    const why = leftOff(t)
+    // What carries on waits in the record as `carry:<turn>`, written with the end it carries on
+    // from (`endWrites`), and `drain` starts it once the core serves. Two ends are this core's to
+    // carry on: a turn still running in the record (the run before stopped or crashed under it),
+    // which it ends as cut with its carry-on in one write, and one the deploy paused for it. Either
+    // written again by a restart before it starts is the same event, recorded once.
     const { turn } = t
-    if (t.status === "running" && turn !== null && why !== PAUSE) {
-      // Cut as the run before stopped (or crashed): its end and its carry-on are one write.
+    if (t.status === "running" && turn !== null && t.result === PAUSED) {
+      yield* ingest(
+        yield* brain.read(carriedRead, t.thread, turn, { status: "interrupted", result: PAUSED }),
+      )
+    } else if (t.status === "running" && turn !== null) {
       const end = { ...endOf({ ...newTurn(t), id: turn }, "interrupted", CUT_OFF), ms: 0 }
-      const carried = yield* brain.read(carriedRead, t.thread, turn)
+      const carried = yield* brain.read(carriedRead, t.thread, turn, end)
       yield* ingest([event(`${turn}:end`, TurnEnded.type, end), ...carried])
-    } else if (why !== null) {
-      const cut = turn === null ? OWED : yield* brain.read(cutAsRead, turn)
-      // A pause's carry-on is its own: a turn cut before it was paused already holds `carry:<turn>`,
-      // which the pause's would repeat, and nothing would carry it on. A move's is the one its end
-      // wrote (`endWrites`), written again only if a build before lost it.
-      const key = turn ?? `${t.thread}:${String(t.endedAt)}`
-      yield* ingest([carryEvent(t.thread, why === PAUSE ? `${key}:paused` : key, cut, why)])
-    } else if (limitCut(t) && (yield* brain.read(waitingForRead, t.thread)).length === 0) {
-      // Cut by a limit before what it carries on with waited in the record (a build before this
-      // one kept that in memory, and lost it to a restart).
-      if (t.status === "limited" && t.host !== null && t.resetAt !== null) {
-        yield* limit(t.host, t.resetAt)
-      }
-      const cut = turn === null ? OWED : yield* brain.read(cutAsRead, turn)
-      yield* ingest([
-        carryEvent(t.thread, turn ?? `${t.thread}:${String(t.endedAt)}`, cut, LIMIT_CUT),
-      ])
     } else if (t.status === "failed" && BROKEN_SESSION.test(t.result)) {
       yield* fork(compact(t.thread))
     } else if (t.endedAt > 0) {

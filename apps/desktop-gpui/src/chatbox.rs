@@ -226,6 +226,27 @@ impl ChatBox {
         listening_for(&self.opts.place, cx)
     }
 
+    /// What the user might say next in its space's chat (Claude Code's prompt suggestion): shown
+    /// in the empty box, ⇥ takes it in.
+    fn suggestion(&self, cx: &App) -> Option<String> {
+        if self.editing || !self.files.is_empty() || !self.replies.is_empty() || !self.text(cx).is_empty() || self.listening(cx).is_some() {
+            return None;
+        }
+        let place = self.opts.place.strip_prefix("space:")?;
+        let t = model(cx).read(cx).brain.threads.get(&format!("space:{place}"))?;
+        (matches!(t.status, crate::brain::Status::Done | crate::brain::Status::Waiting) && !t.suggestion.trim().is_empty()).then(|| t.suggestion.trim().to_string())
+    }
+
+    /// The suggestion in, to edit or send, the caret after it.
+    fn take_suggestion(&mut self, s: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_text(s, window, cx);
+        let field = self.input.read(cx).field().clone();
+        field.update(cx, |t, cx| {
+            let end = t.len();
+            t.set_selection_range(end, end, ui_sdk::native::SelectionDirection::None, window, cx);
+        });
+    }
+
     /// Its words go in once per place, before it's drawn; its files as they're read back.
     fn seed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.seeded {
@@ -531,6 +552,14 @@ impl ChatBox {
             cx.defer_in(window, |b, window, cx| b.submit(window, cx));
             return;
         }
+        if k.key == "tab" && !m.platform && !m.control && !m.alt && !m.shift && self.is_focused(window, cx)
+            && let Some(s) = self.suggestion(cx)
+        {
+            cx.stop_propagation();
+            window.prevent_default();
+            self.take_suggestion(s, window, cx);
+            return;
+        }
         if k.key == "up" && m.alt && !m.platform && !m.control && !m.shift && self.text(cx).is_empty() && !listening {
             cx.stop_propagation();
             window.prevent_default();
@@ -708,7 +737,8 @@ impl Render for ChatBox {
             .text_size(u(14.))
             .line_height(u(20.))
             .text_color(if listening.is_some() { l.ink2 } else { l.ink });
-        // There till words are in it, the dictation's too.
+        // There till words are in it, the dictation's too; the chat's suggestion in its place.
+        let suggestion = self.suggestion(cx);
         let placeholder = text.is_empty().then(|| {
             div()
                 .absolute()
@@ -721,10 +751,8 @@ impl Render for ChatBox {
                 .text_size(u(14.))
                 .line_height(u(20.))
                 .text_color(l.ink3)
-                .child(div().min_w_0().truncate().child(SharedString::from(self.opts.placeholder.clone())))
-                .when(!focused, |d| {
-                    d.child(kit::keys("To the Message Box", &l))
-                })
+                .child(div().min_w_0().truncate().child(SharedString::from(suggestion.clone().unwrap_or_else(|| self.opts.placeholder.clone()))))
+                .when_some((!focused).then_some("To the Message Box").or(suggestion.as_ref().map(|_| "Accept Suggestion")), |d, k| d.child(kit::keys(k, &l)))
         });
         let send = kit::button("send", Btn::Go, ready, &l).aria_label("Send")
             .when(ready, |d| d.on_click(cx.listener(|b, _, window, cx| b.submit(window, cx))))

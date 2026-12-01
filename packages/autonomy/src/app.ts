@@ -25,15 +25,16 @@ import {
   sideOfThread,
   SpaceId,
   spaceNamed,
+  ThreadId,
   TurnId,
   typeOf,
   unlessBypassed,
   whoOf,
 } from "@switch/brain"
-import type { Found, ModelTag, ThreadId, Blobs, BlobsShape } from "@switch/brain"
+import type { Found, ModelTag, Blobs, BlobsShape } from "@switch/brain"
 import { WidgetGiven } from "@switch/gateway"
 import type { Hosts } from "@switch/agent"
-import { modelOfThread, modelOfTurn } from "@switch/agent"
+import { getThread, modelOfThread, modelOfTurn, ThreadPosted, updatesOn } from "@switch/agent"
 import type { Models } from "@switch/models"
 import { Effect, Option, Schema, Stream } from "effect"
 
@@ -1579,6 +1580,109 @@ const sayTool = tool(
     }),
 )
 
+/** A task's place: whether it's one, and whether its feed is on. */
+const feedOfRead = defineRead("autonomy/app/feed-of", (db, thread: string) => {
+  const t = getThread(db, ThreadId.make(thread))
+  return { task: t !== null && t.parent !== null, on: updatesOn(db, ThreadId.make(thread)) }
+})
+
+/** An update's line: a sentence, as it's read at a glance. */
+const LINE_MAX = 160
+/** What reads as a commit, a hash or an id in place of words. */
+const HASHY = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/u
+
+// A task's feed (his words: "a visual quick check-in, like a social media type thing. Just want to
+// see pictures and short little updates of what it's doing"): its page only, never the space's chat,
+// a notification or Home. Only a task whose updates are on posts.
+const updateTool = tool(
+  "update",
+  {
+    closed: true,
+    description:
+      "As a task whose updates are on, post an update to your page's feed: one short plain sentence of what you just did (no jargon, ids or commit hashes), with what shows it. Post at real milestones, never every step, with a picture whenever there is one (a render, a screenshot, a camera frame). `files`: paths on this machine (pictures cropped to what they show, one view each, at least 1200 pixels wide, a render on a transparent background, big enough to read at a glance, never a strip or sheet of several with small labels; videos; 3D models), shown at the feed's width, or with `gallery` slider one at a time with a track to scrub, for a sequence. A widget instead, as show_widget takes one. It never reaches the chat or notifies anyone.",
+    input: Schema.Struct({
+      text: Schema.String,
+      files: Schema.optionalKey(Schema.Array(Schema.String)),
+      gallery: Schema.optionalKey(Schema.Literal("slider")),
+      widget: Schema.optionalKey(WidgetGiven),
+    }),
+  },
+  (input) =>
+    Effect.gen(function* updating() {
+      const brain = yield* Brain
+      const text = input.text.replaceAll(/\s+/gu, " ").trim()
+      if (text === "") {
+        return yield* new Rejected({ reason: "update needs text: a sentence of what you did" })
+      }
+      if (text.length > LINE_MAX) {
+        return yield* new Rejected({
+          reason: `One short sentence, at most ${String(LINE_MAX)} characters: what you did, at a glance; what shows it goes in files.`,
+        })
+      }
+      if (HASHY.test(text)) {
+        return yield* new Rejected({
+          reason: "Plain words: no commit hashes or ids, say what changed instead.",
+        })
+      }
+      const thread = yield* callerOf("autonomy_update", gave("text", input.text))
+      if (thread === null) {
+        return yield* new Rejected({ reason: "update works from a task's turn" })
+      }
+      const feed = yield* brain.read(feedOfRead, thread)
+      if (!feed.task) {
+        return yield* new Rejected({ reason: "Only a task keeps a feed of updates" })
+      }
+      if (!feed.on) {
+        return yield* new Rejected({
+          reason: "This task's updates are off: what it did goes in your report.",
+        })
+      }
+      // Paths on the machine this turn runs on.
+      const blobs = yield* turnBlobs(thread)
+      const attachments = yield* Effect.all(
+        (input.files ?? []).map((file) =>
+          blobs.putFile(file).pipe(
+            Effect.map((stored) => ({
+              blob: stored.hash,
+              name: safeName(file),
+              type: typeOf(file),
+              size: stored.size,
+            })),
+            Effect.mapError((reason) => new Rejected({ reason })),
+          ),
+        ),
+      )
+      const widget =
+        input.widget === undefined
+          ? undefined
+          : (yield* (yield* ItemWidgets).kept([input.widget]))[0]
+      yield* Effect.orDie(
+        brain.ingest([
+          {
+            id: EventId.make(`posted:${thread}:${crypto.randomUUID()}`),
+            type: ThreadPosted.type,
+            source: "agent",
+            payload: {
+              thread,
+              text,
+              ...(attachments.length > 0 && { attachments }),
+              ...(attachments.length > 1 &&
+                input.gallery !== undefined && { gallery: input.gallery }),
+              ...(widget !== undefined && {
+                widget: {
+                  app: widget.app,
+                  name: widget.name,
+                  ...(widget.input !== undefined && { input: widget.input }),
+                },
+              }),
+            },
+          },
+        ]),
+      )
+      return { posted: true }
+    }),
+)
+
 // An explicit end: a turn with nothing for the user ends on this rather than in silence. His words:
 // "making doing nothing explicit … if it literally doesn't do anything, it has to use the explicit
 // `do nothing` tool call".
@@ -1699,6 +1803,7 @@ export const autonomyApp = defineApp<
     "What you say to the user, or nothing; expectations, waiting, surprises, action items, memory, wake rules, your dials, spaces' covers and pictures.",
   tools: [
     sayTool,
+    updateTool,
     nothingTool,
     expect,
     wait,

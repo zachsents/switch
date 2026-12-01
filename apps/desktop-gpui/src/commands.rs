@@ -218,6 +218,7 @@ pub fn shortcuts() -> Vec<Shortcut> {
         own("Messages", "Send", "↵"),
         own("Messages", "New Line", "⇧↵"),
         own("Messages", "Edit Last", "↑"),
+        own("Messages", "Accept Suggestion", "⇥"),
         Shortcut { group: "Messages", label: "Quick Reply", keys: vec!["cmd-r"], context: None, act: Act::Do(Command::QuickReply), shown: Some("⌘R 1–9") },
         own("Messages", "Cancel Reply", "⎋"),
         own("Messages", "Cancel Edit", "⎋"),

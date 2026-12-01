@@ -94,7 +94,6 @@ import {
 } from "./asks.ts"
 import { blobsRoute } from "./blobs.ts"
 import { draftConfig, draftRoute } from "./draft.ts"
-import { happeningRoute } from "./happening.ts"
 import { checkpointer } from "./checkpointer.ts"
 import { queryRoute } from "./query.ts"
 import { routeRoute } from "./route.ts"
@@ -637,7 +636,6 @@ const layerRoutes = HttpRouter.serve(
     extensionsRoute,
     blobsRoute,
     draftRoute,
-    happeningRoute,
     queryRoute,
     routeRoute,
     eventsRoute,

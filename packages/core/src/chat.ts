@@ -4,7 +4,7 @@
 // clients.
 // Workers are scoped layers, as T3 Code's reactors are.
 import type { Database } from "bun:sqlite"
-import { getThread, Sessions, Triage } from "@switch/agent"
+import { getThread, Sessions, ThreadUpdates, Triage } from "@switch/agent"
 import { dialOf, rulesAt } from "@switch/autonomy"
 import type { NoHost, Wake } from "@switch/agent"
 import {
@@ -32,7 +32,7 @@ import { Effect, Layer, Option, Schema, Stream } from "effect"
 
 import { attached } from "./attached.ts"
 import { CoreConfig } from "./config.ts"
-import { threadOf } from "./context.ts"
+import { threadOf, UPDATES } from "./context.ts"
 import { dictatedNote } from "./dictated.ts"
 import { effortOf, preRead, situation } from "./preread.ts"
 import { isWake, WakeAsked } from "./side.ts"
@@ -192,6 +192,14 @@ const runningBeforeRead = defineRead(
   "core/chat/running-before",
   (db, thread: ThreadId, seq: number) => runningBefore(db, thread, seq),
 )
+
+/** Whether a thread's turn runs now. */
+const runningRead = defineRead(
+  "core/chat/running",
+  (db, thread: ThreadId) => getThread(db, thread)?.status === "running",
+)
+
+const decodeUpdates = Schema.decodeUnknownOption(ThreadUpdates.payload)
 
 /** What a message replies to, as the agent reads it. */
 const repliesLineRead = defineRead(
@@ -499,6 +507,27 @@ Answer this instead; what you said to the old words is gone from their chat.`,
           ),
       })
     }
+    // The user turned a running task's feed on or off: it hears so between its steps.
+    if (e.type === ThreadUpdates.type) {
+      return Option.match(decodeUpdates(e.payload), {
+        onNone: () => Effect.void,
+        onSome: (p) =>
+          Effect.flatMap(brain.read(runningRead, p.thread), (running) =>
+            running
+              ? waits(
+                  sessions.wake(
+                    p.thread,
+                    p.on
+                      ? `The user turned your updates on. ${UPDATES}`
+                      : "The user turned your updates off: post none.",
+                    "steer",
+                    `chat:${String(e.seq)}`,
+                  ),
+                )
+              : Effect.void,
+          ),
+      })
+    }
     if (e.type === MessageUnsent.type) {
       return Option.match(decodeUnsent(e.payload), {
         onNone: () => Effect.void,
@@ -528,6 +557,7 @@ Answer this instead; what you said to the old words is gone from their chat.`,
       (e.type === MessagePosted.type && e.source !== "agent") ||
       e.type === ThreadSteered.type ||
       e.type === ThreadStopped.type ||
+      (e.type === ThreadUpdates.type && e.source !== "agent") ||
       e.type === MessageEdited.type ||
       (e.type === MessageUnsent.type && whoOf(e.source) === "user"),
     on,

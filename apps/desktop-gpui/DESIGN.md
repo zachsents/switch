@@ -130,10 +130,11 @@ The band, then one layout, the same on every space and on Home, nothing in it la
   none to show, so is the column.
 - **Narrow windows:** under 1000 px the widgets fold away; under 720 px the page is one column, the
   rail over the chat.
-- **A task's page:** its transcript, and at its right (38 %, 320 to 560 px, on a line-1) what's
-  happening: a few words of what it's doing now, the pictures and model it's working from as the
-  one gallery, its figures side by side on hairlines, its commits, pull requests and deploys a line
-  each. No words about the panel itself. Under 1000 px it folds away.
+- **A task's page:** its transcript, and at its right (38 %, 320 to 560 px, on a line-1) its feed of
+  updates, newest at the top: each its line and its time on one row, then its pictures edge to edge
+  at the feed's width (a click opens them full screen), a slider, a model or a widget, a line-1
+  under each. None while its updates are off or it has posted none; under 1000 px it folds away.
+  Updates on the band's right, pressed in while on, turns them over.
 - **Settings** is a window of its own (⌘,, one window, brought forward at a section): its sections
   down the left (General, Theme, Spaces, Connections, Extensions, Devices, Notifications, Memory,
   System), the one open beside it. Spaces: each space with spaces inside it, Home first, and how it

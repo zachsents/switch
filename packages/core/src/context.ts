@@ -4,7 +4,7 @@
 // space, other spaces compressed, what's in flight, recall, and now.
 import type { Database } from "bun:sqlite"
 import { cpus, freemem, hostname, loadavg, totalmem } from "node:os"
-import { allThreads, Memory, route, ThreadOpened, Triage } from "@switch/agent"
+import { allThreads, Memory, postsOf, route, ThreadOpened, Triage, updatesOn } from "@switch/agent"
 import type { Thread } from "@switch/agent"
 import {
   allSpaces,
@@ -431,7 +431,9 @@ const inFlight = (db: Database, thread: ThreadId, now: number) =>
         )
         .get(t.turn ?? "")
       const age = started ? ` ${minutes(now - started.time)}` : ""
-      return `- ${kind}${t.title}: ${t.status}${age}`
+      // A task's latest update, from its feed.
+      const posted = t.parent === thread ? postsOf(db, t.thread, 1)[0]?.text : undefined
+      return `- ${kind}${t.title}: ${t.status}${age}${posted === undefined ? "" : ` (latest update: ${clip(posted, 160)})`}`
     })
 
 const costToday = (db: Database, now: number) => {
@@ -539,6 +541,12 @@ const deltaRead = defineRead(
   },
 )
 
+/** A task whose feed is on is told so, and how it's kept. */
+export const UPDATES =
+  "Your updates are on: your page keeps a feed of them. Post one with autonomy_update at each real milestone (a model drawn, a render checked, a print started, a build through), never every step: one plain sentence of what you did, and a picture whenever there is one (a render, a screenshot, a camera frame)."
+
+const updatesOnRead = defineRead("core/context/updates-on", updatesOn)
+
 /** Where a first look starts: the event six hours before `now`. */
 const firstLookRead = defineRead(
   "core/context/first-look",
@@ -562,7 +570,11 @@ export const makeContext = (profile: Effect.Effect<Profile>) =>
         const space = homeOf(t.thread)
         if (space === null) {
           // A task told only it orchestrates handed its whole job to one child, hop after hop.
-          return t.parent === null ? "" : `You are a task (${t.thread}), started by ${t.parent}.`
+          if (t.parent === null) {
+            return ""
+          }
+          const updates = (yield* brain.read(updatesOnRead, t.thread)) ? ` ${UPDATES}` : ""
+          return `You are a task (${t.thread}), started by ${t.parent}.${updates}`
         }
         const spaces = yield* brain.read(spacesRead)
         const s = spaces.find((x) => x.id === space)

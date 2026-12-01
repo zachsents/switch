@@ -18,10 +18,9 @@ Run: `sh scripts/bundle.sh && open "build/Switch GPUI.app"`.
   older pages at the top. Each chat is made once and kept, so going back is instant.
 - The box: UI SDK's Textarea; Enter sends; the saved draft goes in once, as the box is first drawn.
 - A task opened from Running: its transcript, "N steps" folds (UI SDK's Collapsible), the live step.
-- Its right side (`happening.rs`): what it's doing now, from the core's `/happening/<thread>` (the
-  light model over its latest steps), the pictures and model it picked as the one gallery, its
-  figures, and its commits, pull requests and deploys. Asked again once newer steps are in, at most
-  every 20 s; folds away under 1000 px.
+- Its right side (`feed.rs`): its feed of updates (the agent's `update`, `thread.posted`), from the
+  first transcript page's `posts` and live, newest first; the band's Updates key sets
+  `thread.updates`. Folds away under 1000 px.
 - Theme from `pref theme` (background, three lines, inks worked out from the background, text size).
 - Keys: ⌘[ ⌘] back and forward, Esc up a space, / to the box.
 

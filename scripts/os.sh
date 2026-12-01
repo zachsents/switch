@@ -64,8 +64,11 @@ background() {
 # through it (a backup's compress, its test, a copy) fills memory with a second brain and pushes the
 # live one's pages out, right as a new core warms after a swap: the core's next writes then read
 # them back from a disk the copy saturates, and stalled it for seconds (84 s once). On a Mac,
-# F_NOCACHE; on Linux, dd dropping what it read or wrote from the cache as it goes. A pipeline of it
-# runs under pipefail, so a reader cut short fails the step, not a short backup.
+# F_NOCACHE. On Linux, a read is O_DIRECT, which leaves the cache as it was: dd's nocache drops what
+# it read, and the live brain read that way (the canary's copy, the swap's backup) was pushed out
+# of memory whole, so every core after a swap started on a cold disk (a 0.2 s read took 10-20 s).
+# A write is dd dropping what it wrote as it goes. A pipeline of it runs under pipefail, so a
+# reader cut short fails the step, not a short backup.
 uncached() {
   if [ "$OS" = Darwin ]; then
     perl -e 'my ($d, $p) = @ARGV; open(my $f, $d eq "in" ? "<" : ">", $p) or die "$p: $!\n";
@@ -75,7 +78,20 @@ uncached() {
         for (my $at = 0; $at < $n;) { my $w = syswrite($o, $b, $n - $at, $at); defined $w or die "write $p: $!\n"; $at += $w } }
       close($f) or die "close $p: $!\n";' "$@"
   elif [ "$1" = in ]; then
-    dd if="$2" bs=1M iflag=nocache status=none
+    # A filesystem without O_DIRECT (tmpfs) keeps no cache of its own to spare: read as it is.
+    python3 -c 'import mmap, os, sys
+try:
+    f = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECT)
+except OSError:
+    f = os.open(sys.argv[1], os.O_RDONLY)
+b = mmap.mmap(-1, 1 << 22)
+while True:
+    n = os.readv(f, [b])
+    if not n:
+        break
+    v = memoryview(b)[:n]
+    while v:
+        v = v[os.write(1, v):]' "$2"
   else
     dd of="$2" bs=1M oflag=nocache conv=fsync status=none
   fi

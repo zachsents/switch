@@ -21,6 +21,8 @@ export interface DelegateArgs {
   readonly space: string | null
   /** Why the em dash check on its title is wrong this time, when it was bypassed (brain's bypass.ts). */
   readonly bypassed: string | null
+  /** Whether it keeps a feed of updates on its page (`thread.updates`). */
+  readonly updates: boolean
 }
 
 export type TaskStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "cancelled"
@@ -90,6 +92,11 @@ const TOOLS = [
           ...str,
           description:
             "The space it's filed in: the one its work is about, by the spaces' names and abouts, even when you're talking in another. Home only when nothing narrower fits. Your reply stays where you were asked, with the task's link.",
+        },
+        updates: {
+          type: "boolean",
+          description:
+            "Whether it keeps a feed of updates on its page, a line and a picture at each milestone: on for visual or long work (3D models, renders, UI, prints, long builds), off (the default) for quick fixes and lookups.",
         },
         bypass: str,
       },
@@ -178,6 +185,7 @@ const toArgs = (a: Readonly<Record<string, unknown>>): DelegateArgs | string => 
     separate: text(a.separate),
     space: text(a.space),
     bypassed: dashed === null ? null : bypass,
+    updates: a.updates === true,
   }
 }
 
