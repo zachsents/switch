@@ -127,8 +127,15 @@ import { enrich } from "./outbound.ts"
 import { isPasskey, passkeyRoute } from "./passkey.ts"
 import { peerRoute } from "./peer.ts"
 import { portalPageRoute, portalRoute } from "./portal.ts"
-import { buildRoute } from "./release.ts"
-import { hostsRoute, nextRoute, Runtime, runtimeLayer, extensionsRoute } from "./runtime.ts"
+import { buildRoute, releaseConfig } from "./release.ts"
+import {
+  deployedRoute,
+  hostsRoute,
+  nextRoute,
+  Runtime,
+  runtimeLayer,
+  extensionsRoute,
+} from "./runtime.ts"
 import { extensionRunsConfig } from "./extension-runs.ts"
 import { steerConfig } from "./steer.ts"
 import { skillsApp, skillsLine } from "./skills.ts"
@@ -140,7 +147,7 @@ import { systemConfig } from "./system.ts"
 import { clientView, openLine, openLines, viewConfig } from "./view.ts"
 import { web } from "./web.ts"
 import { backupRoute, backupWorker } from "./backup.ts"
-import { measured } from "./measure.ts"
+import { measured, regressionsWatch } from "./measure.ts"
 import { stallsConfig, stallsWatch } from "./stalls.ts"
 import { ownCredentials, pictureRedaction, sweepRoute } from "./redaction.ts"
 
@@ -173,6 +180,7 @@ export const brainParts: readonly {
   systemConfig,
   extensionRunsConfig,
   stallsConfig,
+  releaseConfig,
   extensionFailingConfig,
   findConfig,
   profilesConfig,
@@ -626,6 +634,7 @@ const layerRoutes = HttpRouter.serve(
     hostsRoute,
     buildRoute,
     nextRoute,
+    deployedRoute,
     passesRoute,
     publishedRoute,
     tokenRoute,
@@ -708,6 +717,7 @@ const layerWorkers = Layer.unwrap(
             clocksWorker,
             backupWorker,
             alarmsWorker,
+            regressionsWatch(c.brain),
           ),
     ),
   ),

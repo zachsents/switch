@@ -88,7 +88,7 @@ What nothing records (a port, a file, a page, a command's result), a **script** 
 Self-started work is not capped by wake count or daily spend; reflection reports what it started, its cost and what came of it. Memory has one write path (dedupe, generalize).
 
 ## Drives
-- **Time.** Every turn sees elapsed time, cost and machine load. Reflection finds slow paths (browser instead of API, queues) and fixes them.
+- **Time.** Every turn sees elapsed time, cost and machine load. Reflection finds slow paths (browser instead of API, queues) and fixes them. Speed everyone waits on (a deploy's downtime, turns' start, cut turns carried on) is measured against its own past week; a jump that stays is trouble, and a task fixes it.
 - **Perception.** Turn an experience into something analyzable: frame diffs of a glitch, overhang plots.
 - **Growth.** A periodic reflection: what did I repeat, where was I passive, what should become a script?
 

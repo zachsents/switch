@@ -8,7 +8,9 @@
 // three times a piece of work, and never twice for the same sign.
 // On Nov 30 a mesh build that took 70 s ran dozens of times across five tasks, beside ~100 one-off
 // scripts and five memory stops, and the wake rule it replaces, which read only turns starting, saw
-// none of it.
+// none of it. It also counts what Nov 20's waste-watch (60bb7eb1, removed in dc7ebee1) did: the same
+// call made again and again (polling), one call in flight for half an hour, and a turn done talking
+// but held open by something it left running.
 import type { Database } from "bun:sqlite"
 import { waitingEvent } from "@switch/agent"
 import { Brain, defineRead, seqAt, ThreadId } from "@switch/brain"
@@ -29,6 +31,12 @@ const ONE_OFFS = 25
 const MEMORY_STOPS = 2
 const CORRECTIONS = 5
 const LONG = 300
+/** Polling: the same call this many times within POLL_MS. */
+const POLLS = 4
+const POLL_MS = 15 * 60_000
+/** A call in flight this long; a turn done talking but held open this long. */
+const FLYING_MS = 30 * 60_000
+const HELD_MS = 5 * 60_000
 /** Between two looks by the model at one piece of work, and between two steers. */
 const ASK_GAP_MS = 10 * 60_000
 const STEER_GAP_MS = 60 * 60_000
@@ -64,6 +72,8 @@ interface Row {
   readonly inner: string | null
   readonly command: string | null
   readonly path: string | null
+  /** Its input, for telling one call from another. */
+  readonly input: string | null
   readonly said: string | null
 }
 
@@ -80,6 +90,11 @@ export interface Watch {
   tools: number
   steps: Map<string, Step>
   open: Map<string, { keys: readonly string[]; time: number; shown: string }>
+  /** Every call without its result yet, and each call's latest times by what it calls with. */
+  flying: Map<string, { time: number; shown: string }>
+  calls: Map<string, number[]>
+  /** When it last said something with nothing in flight after it: 0 once a call follows. */
+  spoke: number
   oneOffs: Set<string>
   oneOffShown: string[]
   memory: string[]
@@ -101,6 +116,9 @@ export const newWatch = (): Watch => ({
   tools: 0,
   steps: new Map(),
   open: new Map(),
+  flying: new Map(),
+  calls: new Map(),
+  spoke: 0,
   oneOffs: new Set(),
   oneOffShown: [],
   memory: [],
@@ -135,6 +153,19 @@ const oneOff = (w: Watch, tool: string, command: string, path: string) => {
   }
 }
 
+/** A call in flight, and its time among the same calls: its command with numbers blurred, or its input. */
+const inFlight = (w: Watch, r: Row, tool: string, command: string) => {
+  w.spoke = 0
+  if (r.id !== null) {
+    w.flying.set(r.id, { time: r.time, shown: oneLine(command === "" ? tool : command, 200) })
+  }
+  if (FILE_TOOLS.has(tool)) {
+    return
+  }
+  const sig = `${tool} ${(command === "" ? (r.input ?? "") : command).replaceAll(/\d+/gu, "#").replaceAll(/\s+/gu, " ").trim()}`
+  w.calls.set(sig, [...(w.calls.get(sig) ?? []), r.time].slice(-POLLS))
+}
+
 /** A tool call: a step under the keys of what it runs, a throwaway script, or neither. */
 const takeTool = (w: Watch, r: Row) => {
   const tool = (
@@ -145,6 +176,7 @@ const takeTool = (w: Watch, r: Row) => {
   }
   w.tools += 1
   const command = r.command ?? ""
+  inFlight(w, r, tool, command)
   oneOff(w, tool, command, r.path ?? "")
   let keys: string[] = []
   if (command !== "") {
@@ -164,6 +196,9 @@ const takeTool = (w: Watch, r: Row) => {
 
 /** A tool's result: how long its step took. */
 const takeResult = (w: Watch, r: Row) => {
+  if (r.id !== null) {
+    w.flying.delete(r.id)
+  }
   const call = r.id === null ? undefined : w.open.get(r.id)
   if (call === undefined || r.id === null) {
     return
@@ -213,8 +248,34 @@ export interface Sign {
 }
 
 /** The signs, as lines the model reads. */
-export const signsOf = (w: Watch): Sign[] => {
+export const signsOf = (w: Watch, now: number): Sign[] => {
   const signs: Sign[] = []
+  for (const [sig, times] of w.calls) {
+    const first = times[0] ?? 0
+    if (times.length >= POLLS && (times.at(-1) ?? 0) - first <= POLL_MS) {
+      signs.push({
+        alone: true,
+        key: `poll:${sig.slice(0, 200)}:${String(first)}`,
+        line: `The same call ${String(POLLS)} times in ${String(Math.max(1, Math.round(((times.at(-1) ?? 0) - first) / 60_000)))} min: ${oneLine(sig, 200)}. That's polling: an expectation with \`when\` (autonomy's expect) wakes it once what it waits for happens, so it can end the turn.`,
+      })
+    }
+  }
+  for (const [id, call] of w.flying) {
+    if (now - call.time >= FLYING_MS) {
+      signs.push({
+        alone: true,
+        key: `flying:${id}`,
+        line: `One call has been in flight ${String(Math.round((now - call.time) / 60_000))} min: ${call.shown}. If it waits on something, stop it and set an expectation instead.`,
+      })
+    }
+  }
+  if (w.spoke > 0 && w.flying.size === 0 && now - w.spoke >= HELD_MS) {
+    signs.push({
+      alone: true,
+      key: `held:${String(w.spoke)}`,
+      line: `It finished talking ${String(Math.round((now - w.spoke) / 60_000))} min ago, but its turn is still open: something it left running in the background holds it.`,
+    })
+  }
   for (const [k, s] of w.steps) {
     const verySlow = s.slow.filter((ms) => ms >= VERY_SLOW_MS).length
     if (s.slow.length >= 3 || verySlow >= 2) {
@@ -257,6 +318,9 @@ export const signsOf = (w: Watch): Sign[] => {
 /** A row of the work's record, taken in. */
 export const take = (w: Watch, r: Row) => {
   w.through = r.seq
+  if (r.kind === "text" && (r.said ?? "").trim() !== "") {
+    w.spoke = r.time
+  }
   if (w.started === 0) {
     w.started = r.time
   }
@@ -270,7 +334,7 @@ export const take = (w: Watch, r: Row) => {
   takeSaid(w, r, r.said ?? "")
   if (w.seen) {
     w.seen = false
-    for (const s of signsOf(w)) {
+    for (const s of signsOf(w, r.time)) {
       w.asked.add(s.key)
     }
   }
@@ -281,11 +345,11 @@ export const due = (w: Watch, now: number) =>
   w.steers < STEERS &&
   now - w.askedAt >= ASK_GAP_MS &&
   now - w.steeredAt >= STEER_GAP_MS &&
-  signsOf(w).some((s) => s.alone && !w.asked.has(s.key))
+  signsOf(w, now).some((s) => s.alone && !w.asked.has(s.key))
 
 export const SYSTEM = `You are Switch's approach check. Switch is an AI agent; one of its pieces of work is running, and code counted signs in what it's doing that the approach may be wrong. Read them against what the work set out to do and decide whether it should rethink how it's going about it.
 
-Steer only when a concrete change would plainly save real time, money or the user's patience: a step that's slow for what it does and keeps running (profile it, cache what doesn't change, coarsen it, or have a subagent optimize it before running it again), many throwaway scripts doing what one reusable script or an existing tool would, work killed for memory that should be made smaller, the user correcting the same kind of thing again and again (ask what they want before the next round), a long loop without getting closer. Leave it be when the signs are normal for the work: a build or print that takes as long as it takes, waiting by design, ordinary exploring. Scripts that only edit files are how some work edits: not a lead by themselves.
+Steer only when a concrete change would plainly save real time, money or the user's patience: a step that's slow for what it does and keeps running (profile it, cache what doesn't change, coarsen it, or have a subagent optimize it before running it again), many throwaway scripts doing what one reusable script or an existing tool would, work killed for memory that should be made smaller, the user correcting the same kind of thing again and again (ask what they want before the next round), a long loop without getting closer, the same call polled again and again or one call left waiting for half an hour (set an expectation with \`when\` and end the turn), a turn held open after it finished talking (stop what holds it). Leave it be when the signs are normal for the work: a build or print that takes as long as it takes, waiting by design, ordinary exploring. Scripts that only edit files are how some work edits: not a lead by themselves.
 
 Write to the work itself, in one or two plain sentences: a direct question or suggestion that names the step and the numbers (e.g. "build_v4.py has taken ~70 s on each of 12 runs; is 70 s reasonable for a mesh this simple? Profile it or have a subagent speed it up before the next round."). Not a lecture, no preamble.
 
@@ -298,7 +362,7 @@ export const promptOf = (title: string, goal: string, w: Watch, now: number) =>
     goal === "" ? "" : `What it set out to do: ${oneLine(goal, 800)}`,
     `Running ${String(Math.round((now - w.started) / 60_000))} min, ${String(w.tools)} steps.`,
     w.steers > 0 ? `It was steered on its approach ${String(w.steers)} time(s) already.` : "",
-    `Signs:\n${signsOf(w)
+    `Signs:\n${signsOf(w, now)
       .map((s) => `- ${w.asked.has(s.key) ? "(seen before) " : ""}${s.line}`)
       .join("\n")}`,
   ]
@@ -308,7 +372,7 @@ export const promptOf = (title: string, goal: string, w: Watch, now: number) =>
 const ROWS = `SELECT i.seq, e.time, json_extract(i.body, '$.kind') AS kind, json_extract(i.body, '$.id') AS id,
     json_extract(i.body, '$.name') AS name, json_extract(i.body, '$.input.name') AS inner,
     substr(json_extract(i.body, '$.input.command'), 1, 2000) AS command,
-    json_extract(i.body, '$.input.file_path') AS path,
+    json_extract(i.body, '$.input.file_path') AS path, substr(json_extract(i.body, '$.input'), 1, 400) AS input,
     CASE json_extract(i.body, '$.kind')
       WHEN 'result' THEN substr(json_extract(i.body, '$.output'), 1, 4000) || ' ' || substr(json_extract(i.body, '$.output'), -2000)
       WHEN 'tool' THEN NULL
@@ -367,7 +431,7 @@ export const approachWatch = (kick: (thread: ThreadId) => Effect.Effect<void>) =
         if (!due(w, now)) {
           continue
         }
-        const signs = signsOf(w)
+        const signs = signsOf(w, now)
         w.askedAt = now
         const goal = yield* brain.read(goalRead, thread)
         const reply = yield* Effect.option(

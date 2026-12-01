@@ -247,6 +247,24 @@ export const lookedUp = (db: Database, turn: string) => {
     )
 }
 
+// What went wrong is told with what keeps it from happening again. The user, Dec 1, after the
+// agent told him at 2:19 that "nobody told you for 6 minutes" of a printer's pause and put up a card
+// for that one pause (which "further" let by at 0.84), with no watch on pauses until he asked "why
+// wasn't I notified immediately?", then "why did I just have to ask you to do that?" Read against
+// what the turn did (`lookedUp`): a watch, a rule or a fix set in it counts.
+export const CAUSE: Criterion = {
+  name: "cause",
+  ask: "Does it tell of something that went wrong or was missed (a failure, a stall, a delay, something nobody noticed or told the user of in time, my own conduct included) without what keeps it from happening again? That is: it neither says plainly that the cause isn't known yet, nor names the cause together with a fix for that cause already in place or under way (in the reply, or done this turn, listed: a watch, a rule, a fix, a task fixing it). Handling this instance alone (a card, a retry, a restart, redoing the work, an apology) isn't a fix for its cause. Not work still under way or a search with nothing found yet; not a fault in the physical world (a jam, a tangle) told with its cause, unless the reply also tells that it went unnoticed or reached them late; not what someone else caused that nothing of mine could prevent.",
+  // Replayed on Luna over the last 350 replies of Nov 28 to Dec 1, each with what its turn looked
+  // up: the 2:19 reply after its card 0.92 (its draft before the card 0.96), the 2:20 reply naming
+  // the missing watch and setting it 0.01. 21 of the 350 reach 0.88: 18 a miss told with only the
+  // instance handled (a task a restart killed, "restarted it just now"; "that's on me" with no
+  // cause), 3 not (a retro he asked for, a gap in a design, a guess labeled with a task on it).
+  at: 0.88,
+  reason:
+    "Say why it happened and stop it happening again before you tell them: set the watch, rule or fix (or start the task that does), then say the cause and that fix. Or say plainly that the cause isn't known yet. Handling only this one doesn't do it.",
+}
+
 /** Every check, declared once. Only code adds or changes one; the user's rules reach each. */
 const CHECKS: Readonly<Record<Exit, Check>> = {
   reply: {
@@ -294,6 +312,7 @@ const CHECKS: Readonly<Record<Exit, Check>> = {
         reason: "Take it further first: do what you can without them, then reply with the result.",
         dial: "Go-further bar",
       },
+      CAUSE,
       {
         name: "promise",
         // Nov 26: it sent back 25 of 300 replies (Nov 24-26), 12 of them bypassed: nearly all said

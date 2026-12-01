@@ -7,7 +7,11 @@ import SwiftUI
 /// One that can't be read is a file, as any other.
 struct ModelView: View {
   let attachment: Attachment
+  /// On a task's feed: no frame, on the page's ground, as wide as the page and as tall as its
+  /// outline needs there, the camera close enough that it fills that.
+  var feed = false
   @State private var scene: SCNScene?
+  @State private var aspect: CGFloat = 4 / 3
   @State private var failed = false
   @State private var whole = false
 
@@ -17,16 +21,16 @@ struct ModelView: View {
         BlobFile(attachment: attachment).modifier(Opens(attachment: attachment))
       } else {
         ZStack {
-          SIS.wash
+          feed ? SIS.paper : SIS.wash
           if let scene {
             ModelCanvas(scene: scene, inline: true) { whole = true }
           } else {
             ProgressView()
           }
         }
-        .aspectRatio(4 / 3, contentMode: .fit)
+        .aspectRatio(aspect, contentMode: .fit)
         .frame(maxWidth: .infinity)
-        .framed()
+        .framed(!feed)
         .modifier(Opens(attachment: attachment, taps: false))
         .accessibilityLabel(attachment.name)
       }
@@ -37,7 +41,9 @@ struct ModelView: View {
         let usd = attachment.ext == "usdz" || attachment.ext == "usd"
         let file: URL
         if usd { file = try await Blobs.file(attachment) } else { file = try await Blobs.model(attachment) }
-        scene = try await ModelScene.make(file, ext: attachment.ext)
+        let made = try await ModelScene.make(file, ext: attachment.ext, tight: feed)
+        aspect = made.aspect
+        scene = made.scene
       } catch {
         failed = true
       }
@@ -73,8 +79,16 @@ private struct ModelWhole: View {
 
 /// Builds a model's scene: its mesh in grey, centred, a camera that frames it, light from above.
 enum ModelScene {
-  static func make(_ file: URL, ext: String) async throws -> SCNScene {
+  /// A scene and the shape of the frame it's made for: 4:3, or with `tight` its outline's own (no
+  /// taller than wide, at most 4:1), the camera as close as keeps every point in that frame.
+  struct Made {
+    let scene: SCNScene
+    let aspect: CGFloat
+  }
+
+  static func make(_ file: URL, ext: String, tight: Bool = false) async throws -> Made {
     let scene = SCNScene()
+    var points: [SIMD3<Float>] = []
     let model = SCNNode()
     model.name = "model"
     let low: SIMD3<Float>
@@ -85,6 +99,7 @@ enum ModelScene {
       let (a, b) = model.boundingBox
       (low, high) = (SIMD3(Float(a.x), Float(a.y), Float(a.z)), SIMD3(Float(b.x), Float(b.y), Float(b.z)))
       model.enumerateHierarchy { node, _ in node.geometry?.materials.forEach(grey) }
+      points = [low, high].flatMap { a in [low, high].flatMap { b in [low, high].map { c in SIMD3(a.x, b.y, c.z) } } }
     } else {
       let mesh = try await Models.read(file, ext: ext)
       let vertices = SCNGeometrySource(
@@ -101,6 +116,14 @@ enum ModelScene {
       geometry.materials = [material]
       model.geometry = geometry
       (low, high) = (mesh.low, mesh.high)
+      if tight {
+        // Up to 20k of its points, enough to frame it by.
+        let step = max(1, mesh.count / 20000)
+        mesh.vertices.withUnsafeBytes { raw in
+          let f = raw.bindMemory(to: Float.self)
+          for i in stride(from: 0, to: mesh.count, by: step) { points.append(SIMD3(f[i * 3], f[i * 3 + 1], f[i * 3 + 2])) }
+        }
+      }
     }
     let center = (low + high) / 2
     let radius = max(simd_length(high - low) / 2, 0.0001)
@@ -118,9 +141,46 @@ enum ModelScene {
     let eye = SCNNode()
     eye.name = "eye"
     eye.camera = camera
-    let distance = radius / sin(Float(camera.fieldOfView) * .pi / 360) * 1.1
-    eye.simdPosition = SIMD3(0, distance * 0.35, distance)
-    eye.simdLook(at: .zero)
+    let toward = simd_normalize(SIMD3<Float>(0, 0.35, 1))
+    var distance = radius / sin(Float(camera.fieldOfView) * .pi / 360) * 1.1
+    var aspect: CGFloat = 4 / 3
+    var mid = SIMD3<Float>(0, 0, 0)
+    if tight && !points.isEmpty {
+      // Its points as the camera sees them: across, up, and toward it.
+      let right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), toward))
+      let up = simd_cross(toward, right)
+      let seen = points.map { p -> SIMD3<Float> in
+        let q = p - center
+        return SIMD3(simd_dot(q, right), simd_dot(q, up), simd_dot(q, toward))
+      }
+      let (x0, x1) = (seen.map(\.x).min() ?? -1, seen.map(\.x).max() ?? 1)
+      let (y0, y1) = (seen.map(\.y).min() ?? -1, seen.map(\.y).max() ?? 1)
+      let (wide, tall) = (x1 - x0, y1 - y0)
+      // Looked at from the middle of what it shows, so it's centred in its frame.
+      mid = right * (x0 + x1) / 2 + up * (y0 + y1) / 2
+      let middled = seen.map { SIMD3($0.x - (x0 + x1) / 2, $0.y - (y0 + y1) / 2, $0.z) }
+      let shape = min(max(wide / max(tall, 0.0001), 1), 4)
+      aspect = CGFloat(shape)
+      // The vertical field of view; the across one is its tangent times the frame's shape.
+      camera.projectionDirection = .vertical
+      let tanUp = tan(Float(camera.fieldOfView) * .pi / 360)
+      let tanAcross = tanUp * shape
+      // Close as keeps each point in, a little room round it.
+      var at = middled
+      distance = at.map { max(abs($0.x) / tanAcross, abs($0.y) / tanUp) + $0.z }.max() ?? distance
+      // In perspective its near edge looks bigger: centred again on what the camera sees, a few times.
+      for _ in 0..<3 {
+        let shown = at.map { SIMD2($0.x, $0.y) / max(distance - $0.z, 0.0001) }
+        let cx = ((shown.map(\.x).min() ?? 0) + (shown.map(\.x).max() ?? 0)) / 2
+        let cy = ((shown.map(\.y).min() ?? 0) + (shown.map(\.y).max() ?? 0)) / 2
+        mid += right * cx * distance + up * cy * distance
+        at = at.map { SIMD3($0.x - cx * distance, $0.y - cy * distance, $0.z) }
+        distance = at.map { max(abs($0.x) / tanAcross, abs($0.y) / tanUp) + $0.z }.max() ?? distance
+      }
+      distance *= 1.03
+    }
+    eye.simdPosition = tight ? mid + toward * distance : SIMD3(0, distance * 0.35, distance)
+    eye.simdLook(at: mid)
     scene.rootNode.addChildNode(eye)
 
     let key = SCNNode()
@@ -134,7 +194,7 @@ enum ModelScene {
     fill.light?.type = .ambient
     fill.light?.intensity = 350
     scene.rootNode.addChildNode(fill)
-    return scene
+    return Made(scene: scene, aspect: aspect)
   }
 
   private static func grey(_ m: SCNMaterial) {

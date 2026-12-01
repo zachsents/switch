@@ -77,6 +77,19 @@ pub fn when_of(ms: f64) -> String {
     }
 }
 
+/// A feed's day before today, over its posts: "Nov 30" (the year when not this one); today none.
+pub fn feed_day_of(ms: f64) -> Option<String> {
+    let at = local(ms);
+    let now = Local::now();
+    if at.date_naive() == now.date_naive() {
+        None
+    } else if chrono::Datelike::year(&at) == chrono::Datelike::year(&now) {
+        Some(localized("MMMd", ms))
+    } else {
+        Some(localized("yMMMd", ms))
+    }
+}
+
 /// A span to the minute, as a Live Activity's end says it: "1:05".
 pub fn span_to_minute(ms: f64) -> String {
     let m = (ms.max(0.) / 60_000.).round() as u64;

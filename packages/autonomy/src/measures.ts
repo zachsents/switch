@@ -2,7 +2,13 @@
 // last day beside the day before. Hand-work repeated across turns (tools, sites, shell command
 // families, runs of steps), the slowest and failing tools, the core's stalls and extensions in
 // trouble, cost by space and by day, and the agent's words revised after they were said and the
-// user's asked again. A second or more of reading on a busy brain, so the core runs it in a child
+// user's asked again; and speed, what everyone waits on, each against its own recent past: a
+// deploy's downtime, its hosts' relink and its first turn, turns' start, and cut turns carried on.
+// Speed that jumps and stays up is a regression (`regressions`), raised as trouble that starts a
+// task to fix it (core/measure.ts). The user, Nov 18: agents must be very aware of time and
+// resources and want things faster; Dec 1, after deploys went from ~9 s down to ~60 s for three
+// days and cut turns stopped carrying on, both unnoticed: "I should never have to catch this kind
+// of stuff on my own." A second or more of reading on a busy brain, so the core runs it in a child
 // (`switch measure`, core/measure.ts), never on its thread.
 import type { Database } from "bun:sqlite"
 import { allSpaces, seqAt } from "@switch/brain"
@@ -428,6 +434,295 @@ const corrections = (db: Database, d: Days) => {
   ]
 }
 
+/** Deploys (`deploy.landed`, scripts/ship.sh), each as the user felt it, in seconds from the stop. */
+interface Landing {
+  readonly time: number
+  readonly release: string
+  readonly down: number
+  readonly relink: number | null
+  readonly firstTurn: number | null
+}
+
+/** Not a piece of work: a completion's own thread, or one migrated from Switchboard. */
+const NOT_WORK =
+  "(json_extract(payload, '$.thread') LIKE 'run-%' OR json_extract(payload, '$.thread') LIKE 'sb:%')"
+
+const landings = (db: Database, since: number): Landing[] =>
+  db
+    .query<
+      {
+        time: number
+        release: string
+        stopped: number
+        served: number
+        relinked: number | null
+        paused: number | null
+      },
+      [number]
+    >(
+      `SELECT time, json_extract(payload, '$.release') AS release,
+         json_extract(payload, '$.stoppedAt') AS stopped, json_extract(payload, '$.servedAt') AS served,
+         json_extract(payload, '$.relinkedAt') AS relinked,
+         json_extract(payload, '$.paused') AS paused
+       FROM events WHERE type = 'deploy.landed' AND seq >= ? ORDER BY seq`,
+    )
+    .all(seqAt(db, since))
+    .map((r) => {
+      // The first turn of a piece of work it started, carried on or not.
+      const first = db
+        .query<{ at: number | null }, [number, number, number]>(
+          `SELECT min(time) AS at FROM events WHERE type = 'turn.started' AND seq >= ? AND seq < ?
+             AND time >= ? AND NOT ${NOT_WORK}`,
+        )
+        .get(seqAt(db, r.stopped), seqAt(db, r.stopped + 15 * 60_000), r.served)?.at
+      return {
+        time: r.time,
+        release: r.release,
+        down: (r.served - r.stopped) / 1000,
+        relink: r.relinked === null ? null : (r.relinked - r.stopped) / 1000,
+        // Only a deploy that paused turns has work waiting to carry on at once.
+        firstTurn:
+          first === null || first === undefined || (r.paused ?? 0) === 0
+            ? null
+            : (first - r.stopped) / 1000,
+      }
+    })
+
+/** Each wait for a piece of work that found it idle, to its turn's start: time and seconds. */
+const turnStarts = (db: Database, since: number) => {
+  const rows = db
+    .query<{ time: number; type: string; thread: string | null }, [number]>(
+      `SELECT time, type, json_extract(payload, '$.thread') AS thread FROM events
+       WHERE type IN ('thread.waiting', 'turn.started', 'turn.injected', 'turn.ended') AND seq >= ?
+         AND NOT ${NOT_WORK} ORDER BY seq`,
+    )
+    .all(seqAt(db, since))
+  const waiting = new Map<string, number>()
+  const running = new Set<string>()
+  const out: { time: number; s: number }[] = []
+  for (const r of rows) {
+    const t = r.thread ?? ""
+    if (r.type === "thread.waiting") {
+      if (!running.has(t) && !waiting.has(t)) {
+        waiting.set(t, r.time)
+      }
+    } else if (r.type === "turn.started") {
+      running.add(t)
+      const from = waiting.get(t)
+      if (from !== undefined) {
+        out.push({ time: r.time, s: (r.time - from) / 1000 })
+        waiting.delete(t)
+      }
+    } else if (r.type === "turn.injected") {
+      // It joined a turn already running: no start to wait for.
+      waiting.delete(t)
+    } else {
+      running.delete(t)
+    }
+  }
+  return out
+}
+
+/** A cut turn not carried on within this long was dropped. */
+const CARRY_MS = 15 * 60_000
+
+/**
+ * Turns cut off from outside (a deploy's pause, a restart, a move), not by the user's Stop nor a
+ * usage limit (carried on once it lifts), and whether each was carried on: its work waited for or
+ * started again within CARRY_MS, or was stopped or ended meanwhile.
+ */
+const cutTurns = (db: Database, since: number, now: number) => {
+  const rows = db
+    .query<
+      {
+        seq: number
+        time: number
+        type: string
+        thread: string | null
+        status: string | null
+        result: string | null
+      },
+      [number]
+    >(
+      `SELECT seq, time, type, json_extract(payload, '$.thread') AS thread,
+         json_extract(payload, '$.status') AS status, json_extract(payload, '$.result') AS result
+       FROM events WHERE type IN ('turn.ended', 'turn.started', 'thread.waiting', 'thread.stopped',
+         'thread.halted', 'task.ended', 'task.dropped') AND seq >= ? AND NOT ${NOT_WORK} ORDER BY seq`,
+    )
+    .all(seqAt(db, since))
+  const after = new Map<string, number[]>()
+  for (const r of rows) {
+    if (r.type !== "turn.ended" && r.thread !== null) {
+      after.set(r.thread, [...(after.get(r.thread) ?? []), r.time])
+    }
+  }
+  return rows
+    .filter(
+      (r) =>
+        r.type === "turn.ended" &&
+        r.status === "interrupted" &&
+        r.thread !== null &&
+        r.result !== "Stopped" &&
+        r.result !== "Cut off by a usage limit" &&
+        r.time + CARRY_MS <= now,
+    )
+    .map((r) => ({
+      time: r.time,
+      thread: r.thread ?? "",
+      carried: (after.get(r.thread ?? "") ?? []).some((t) => t >= r.time && t < r.time + CARRY_MS),
+    }))
+}
+
+const median = (xs: readonly number[]) =>
+  quantile(
+    xs.toSorted((a, b) => a - b),
+    0.5,
+  )
+const p25 = (xs: readonly number[]) =>
+  quantile(
+    xs.toSorted((a, b) => a - b),
+    0.25,
+  )
+const p90 = (xs: readonly number[]) =>
+  quantile(
+    xs.toSorted((a, b) => a - b),
+    0.9,
+  )
+
+const HOUR = 3600 * 1000
+/** Speed's baseline: its own past week. */
+const WEEK = 7 * DAY
+/**
+ * A deploy measure's recent run, against the deploys before it: every one of them slow. One slow
+ * deploy, or a few, is a moment (a brain held by a reader at the swap: Nov 24-27, bursts of 30-160
+ * s on the Mac mini); four in a row is how the core's move to a server showed (Nov 28: ~40 s, then
+ * ~60 s, every deploy for three days).
+ */
+const RECENT_DEPLOYS = 4
+const BASE_DEPLOYS = 5
+/** Turns' recent stretch, against the week before it. */
+const RECENT_MS = 6 * HOUR
+
+/** Past where a recent value is a regression: twice its baseline, and more than `floor` over it. */
+const over = (recent: number, base: number, floor: number) =>
+  recent > Math.max(2 * base, base + floor)
+
+export interface Regression {
+  /** Its surprise's key (`regressed:`, surprise.ts TROUBLE). */
+  readonly id: string
+  readonly title: string
+  readonly text: string
+}
+
+const deployRegression = (
+  all: readonly Landing[],
+  measure: "down" | "relink" | "firstTurn",
+  name: string,
+  what: string,
+): Regression | null => {
+  const series = all.flatMap((l) => {
+    const v = l[measure]
+    return v === null ? [] : [{ release: l.release, v }]
+  })
+  const recent = series.slice(-RECENT_DEPLOYS)
+  const before = series.slice(0, -RECENT_DEPLOYS)
+  if (recent.length < RECENT_DEPLOYS || before.length < BASE_DEPLOYS) {
+    return null
+  }
+  const base = p25(before.map((r) => r.v))
+  if (!recent.every((r) => over(r.v, base, 20))) {
+    return null
+  }
+  return {
+    id: `regressed:deploy-${measure === "firstTurn" ? "first-turn" : measure}`,
+    title: `Deploys' ${name} regressed`,
+    text: `Deploys' ${name} regressed: each of the last ${RECENT_DEPLOYS} took ${recent.map((r) => `${r.v.toFixed(0)} s (${r.release.slice(0, 8)})`).join(", ")} ${what}, against ${base.toFixed(0)} s before (the quarter-mark of ${before.length} deploys in the past week). Each deploy's steps are in its deploy.landed record (brain_query \`events | where type == "deploy.landed"\`) and ~/Library/Logs/switch/deploy.log on the Mac that ships. Find what slowed and fix it.`,
+  }
+}
+
+/** Speed that jumped and stays up, each against its own past week, from the record as it is now. */
+export const regressions = (db: Database, now: number): Regression[] => {
+  const since = now - WEEK
+  const deploys = landings(db, since)
+  const down = deployRegression(deploys, "down", "downtime", "from the core's stop to serving")
+  // A slow relink or first turn behind a slow downtime is the same regression: one task for it.
+  const found: (Regression | null)[] = [
+    down,
+    down === null
+      ? deployRegression(
+          deploys,
+          "relink",
+          "relink",
+          "from the core's stop to its last host linked again",
+        )
+      : null,
+    down === null
+      ? deployRegression(
+          deploys,
+          "firstTurn",
+          "first turn",
+          "from the core's stop to the first turn started",
+        )
+      : null,
+  ]
+  const starts = turnStarts(db, since)
+  const recent = starts.filter((s) => s.time >= now - RECENT_MS).map((s) => s.s)
+  const before = starts.filter((s) => s.time < now - RECENT_MS).map((s) => s.s)
+  if (recent.length >= 20 && before.length >= 100 && over(p90(recent), p90(before), 10)) {
+    found.push({
+      id: "regressed:turn-start",
+      title: "Turns' start regressed",
+      text: `Turns' start regressed: the slowest tenth of the last 6 hours' ${recent.length} turns took over ${p90(recent).toFixed(1)} s from their work waiting to the turn's start (median ${median(recent).toFixed(1)} s), against ${p90(before).toFixed(1)} s in the week before (median ${median(before).toFixed(1)} s). Find where the time goes (thread.waiting to turn.started, by host) and fix it.`,
+    })
+  }
+  const cuts = cutTurns(db, since, now)
+  const recentCuts = cuts.filter((c) => c.time >= now - RECENT_MS - CARRY_MS)
+  const beforeCuts = cuts.filter((c) => c.time < now - RECENT_MS - CARRY_MS)
+  const dropped = recentCuts.filter((c) => !c.carried)
+  const share = dropped.length / Math.max(1, recentCuts.length)
+  const was = beforeCuts.filter((c) => !c.carried).length / Math.max(1, beforeCuts.length)
+  if (dropped.length >= 2 && share > Math.max(2 * was, 0.05)) {
+    found.push({
+      id: "regressed:carry-on",
+      title: "Cut turns stopped carrying on",
+      text: `Cut turns stopped carrying on: ${dropped.length} of the ${recentCuts.length} turns cut off in the last 6 hours (by a deploy's pause or a restart) weren't carried on within 15 minutes, against ${(100 * was).toFixed(1)}% in the week before: ${[...new Set(dropped.map((c) => c.thread))].slice(0, 8).join(", ")}. Their work is stalled with no word: carry each on, then find why the carry-on didn't happen (packages/agent/src/sessions.ts) and fix it.`,
+    })
+  }
+  return found.filter((r) => r !== null)
+}
+
+const lost = (cs: readonly { carried: boolean }[]) => cs.filter((c) => !c.carried).length
+
+/** Speed over the last day and the day before: deploys, turns' start, cut turns carried on. */
+const speed = (db: Database, d: Days) => {
+  const deploys = landings(db, d.now - 2 * DAY)
+  const nowDeploys = deploys.filter((l) => l.time >= d.now - DAY)
+  const beforeDeploys = deploys.filter((l) => l.time < d.now - DAY)
+  const line = (name: string, f: (l: Landing) => number | null) => {
+    const at = (ls: readonly Landing[]) =>
+      ls.flatMap((l) => {
+        const v = f(l)
+        return v === null ? [] : [v]
+      })
+    const now = at(nowDeploys)
+    const before = at(beforeDeploys)
+    return `- deploys' ${name}, median: ${now.length === 0 ? "none" : secs(1000 * median(now))} of ${now.length} (${before.length === 0 ? "none" : secs(1000 * median(before))} of ${before.length})`
+  }
+  const starts = turnStarts(db, d.now - 2 * DAY)
+  const nowStarts = starts.filter((s) => s.time >= d.now - DAY).map((s) => s.s)
+  const beforeStarts = starts.filter((s) => s.time < d.now - DAY).map((s) => s.s)
+  const cuts = cutTurns(db, d.now - 2 * DAY, d.now)
+  const nowCuts = cuts.filter((c) => c.time >= d.now - DAY)
+  const beforeCuts = cuts.filter((c) => c.time < d.now - DAY)
+  return [
+    line("downtime (stop to serving)", (l) => l.down),
+    line("relink (stop to every host back)", (l) => l.relink),
+    line("first turn (stop to a turn started)", (l) => l.firstTurn),
+    `- turns' start (work waiting to its turn), median and slowest tenth: ${secs(1000 * median(nowStarts))}, ${secs(1000 * p90(nowStarts))} of ${nowStarts.length} (${secs(1000 * median(beforeStarts))}, ${secs(1000 * p90(beforeStarts))} of ${beforeStarts.length})`,
+    `- turns cut off (a deploy's pause, a restart) and never carried on: ${lost(nowCuts)} of ${nowCuts.length} (${lost(beforeCuts)} of ${beforeCuts.length})`,
+  ]
+}
+
 const section = (title: string, rows: readonly string[]) =>
   rows.length === 0 ? "" : `${title}:\n${rows.join("\n")}`
 
@@ -449,6 +744,7 @@ export const measures = (db: Database, now: number) => {
     section("Slowest tools, call to result", slow.slow),
     section("Failing tools", slow.failing),
     section("Health", health(db, d)),
+    section("Speed", speed(db, d)),
     section("Turns' cost by space", spent.bySpace),
     section("Turns' cost by day", spent.byDay),
     section("Corrections and repeats", corrections(db, d)),

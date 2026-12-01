@@ -424,7 +424,8 @@ export const bridge = async (): Promise<Bridge> => {
 
 /**
  * Makes sure the extension is there to drive a browser: when no browser that can run it is up, the
- * first one here is started in the background, and the extension connects as it comes up.
+ * one it last said hello from (or the first here) is started in the background; when one is up
+ * with no window, it's asked to reopen one; the extension connects as it comes up.
  */
 export const reach = async () => {
   if (hasHands()) {
@@ -435,9 +436,17 @@ export const reach = async () => {
   if (!first) {
     throw new Error("No browser on this Mac can run the Switch extension")
   }
+  // The browser the extension last said hello from, when it's still here; else the first one.
+  const known = host()
+  const target = known !== null && here.includes(known) ? known : first
   const up = await Promise.all(here.map(async (b) => await running(b.name)))
-  if (!up.some(Boolean) && !connected()) {
-    await Bun.spawn(["open", "-g", "-b", first.bundle]).exited
+  const open =
+    up[here.indexOf(target)] === true ? target : (here.find((_, i) => up[i] === true) ?? null)
+  if (!connected()) {
+    // Not running: starts it in the background. Running with every window closed, the profile and
+    // the extension with it unload: `open` asks it to reopen, which gives it a window in the
+    // background, and the extension starts again with the profile.
+    await Bun.spawn(["open", "-g", "-b", (open ?? target).bundle]).exited
   }
   // Up to 20 s for the browser to come up and connect; a connected extension says hello at once.
   const said = Promise.withResolvers<null>()
@@ -451,6 +460,11 @@ export const reach = async () => {
   if (connected()) {
     throw new Error(
       "The Switch extension is connected but hasn't said hello: reload it in chrome://extensions",
+    )
+  }
+  if (open !== null) {
+    throw new Error(
+      `${open.name} is open but its Switch extension didn't connect: check it's on in chrome://extensions`,
     )
   }
   throw new Error(

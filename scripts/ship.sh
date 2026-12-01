@@ -23,6 +23,8 @@
 #   ship.sh bundle|notarize <release>  signs, or notarizes, a release's host bundle
 #   ship.sh land <sha> <prev>        on the core's machine: canary, swap and watch of a release
 #                                    sent there (with `canary`, `turns`, `units`, `healthy`, `live`)
+#   ship.sh landed <sha> <prev> [shipped]  the landing's times into the brain (deploy.landed), once
+#                                    its hosts are back: what measures.ts reads for regressions
 # The brain has one writer: the core. Migrate (ax.switch.migrate) and the swap take brain.lock.
 set -eu
 # A rehearsal on a copy (a folder, port and unit of its own) sets SWITCH_SHIP_DIR, _PORT and _UNIT.
@@ -41,6 +43,8 @@ WATCH_MIN=${SWITCH_WATCH_MIN:-5}
 # paused for the update, and the new core carries them on. Landings are ~/.switch/landings, one
 # "<time> <sha>" a line, which scripts/deploy.sh adds as each reaches the server.
 PRESSURE=${SWITCH_PRESSURE:-10}
+# A canary that takes longer than this to serve, and twice the canaries before it, is slow.
+CANARY_SLOW=${SWITCH_CANARY_SLOW:-15}
 # Who this install is lives in ~/.switch/deploy.json, never here (DEPLOY.md lists its keys).
 expand() { case $1 in "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
 SERVER=$(conf server)
@@ -72,6 +76,8 @@ say() { echo "[ship $(date +%H:%M:%S)] $*"; }
 # past the file cache (uncached, in os.sh) wherever one of brain size is read or written.
 now() { perl -MTime::HiRes=time -e 'printf "%.1f", time'; }
 since() { perl -e "printf '%.1f', $(now) - $1"; }
+# A time from now() in epoch ms.
+ms() { perl -e "printf '%.0f', $1 * 1000"; }
 
 # The core's unit. The gateway key comes from the login profile into the plist (0600), never a log.
 # On Linux, a systemd user unit (this user lingers, so it runs with no one logged in); its key, from
@@ -304,15 +310,18 @@ swap() {
   to=$1 label=$2
   # The last swap's backup still reading the brain would hold this one's checkpoint off.
   lk 900 "$S/swap-backup.lock" true || say "the last swap's backup is still running"
+  paused=0
   if [ "${3:-}" = pause ]; then
     paused=$(curl -sf -m 60 -X POST "http://127.0.0.1:$PORT/pause" || true)
     case $paused in
-      '' | *[!0-9]*) say "$to swapping in; the live core can't pause turns" ;;
+      '' | *[!0-9]*) say "$to swapping in; the live core can't pause turns"; paused=0 ;;
       *) say "$to swapping in; $paused turns paused" ;;
     esac
-    # The hosts holding <to> already swap it in now, in the same pause.
-    curl -sf -m 10 -X POST "http://127.0.0.1:$PORT/hosts/next?release=$to&now=1" >/dev/null || true
   fi
+  # The hosts holding <to> already swap it in now, in the same stop; how many there are is how many
+  # the new core waits to link again.
+  hosts=$(curl -sf -m 10 -X POST "http://127.0.0.1:$PORT/hosts/next?release=$to&now=1" || true)
+  case $hosts in '' | *[!0-9]*) hosts=0 ;; esac
   ts=$(now)
   stop_core
   # Whatever fails from here, a core is serving when the swap ends: <to>'s if it got that far,
@@ -320,6 +329,7 @@ swap() {
   trap '[ -n "$(core_pid)" ] || start_core' EXIT
   stores > "$S/releases/$to/stores-before"
   steps="stopped $(since "$ts") s"
+  json="\"stopped\": $(since "$ts")"
   if [ -f "$S/brain.db" ]; then
     # Waits out another process's moment on the brain; without it, a busy checkpoint is silent
     # and the backup below misses what was still in the WAL. Its row is busy|log|checkpointed:
@@ -330,14 +340,17 @@ swap() {
     sqlite3 -readonly "file:$S/brain.db?immutable=1" "SELECT coalesce(max(seq), 0) FROM events;" >"$b.head" 2>/dev/null ||
       rm -f "$b.head"
     steps="$steps, checkpointed $(since "$tc") s"
+    json="$json, \"checkpointed\": $(since "$tc")"
     tb=$(now)
     if [ "${ck%%|*}" = 0 ] && [ "$(echo "$ck" | cut -d'|' -f2)" = "$(echo "$ck" | cut -d'|' -f3)" ] && hold_brain "$b"; then
       steps="$steps, held for its backup $(since "$tb") s"
+      json="$json, \"held\": $(since "$tb")"
     else
       # No hold (a checkpoint that couldn't finish): the backup is made here, with no core on it.
       say "the brain couldn't be held at rest ($ck): backing it up before $to starts"
       backup_brain "$b" || { rm -f "$b.head"; say "FAILED: the brain's backup before $to"; exit 1; }
       steps="$steps, backed up $(since "$tb") s"
+      json="$json, \"backedUp\": $(since "$tb")"
     fi
   fi
   tp=$(now)
@@ -347,9 +360,20 @@ swap() {
   if [ "$OS" = Darwin ]; then live_bin="$HOST_APP/Contents/MacOS/switch"; else live_bin=$S/current/switch; fi
   "$live_bin" prepare >>"$LOGS/core.log" 2>&1 || say "$to: prepare failed; the core prepares as it starts"
   steps="$steps, installed and prepared $(since "$tp") s"
+  json="$json, \"prepared\": $(since "$tp")"
   tu=$(now)
   start_core
+  json="$json, \"started\": $(since "$tu")"
   say "$to down: $steps, started $(since "$tu") s"
+  # Down until it serves: the landing's record (`landed`, once its hosts are back) says so.
+  for _ in $(seq 300); do
+    bun "$S/current/health.ts" "http://127.0.0.1:$PORT" >/dev/null 2>&1 && break
+    sleep 0.2
+  done
+  tv=$(now)
+  json="$json, \"served\": $(since "$tu")"
+  printf '{"machine": "%s", "stoppedAt": %s, "servedAt": %s, "paused": %s, "hosts": %s, "steps": {%s}}\n' \
+    "$(hostname -s)" "$(ms "$ts")" "$(ms "$tv")" "$paused" "$hosts" "$json" >"$S/releases/$to/landed.json"
 }
 
 # The brain at rest, compressed to <b>.zst, streamed from the file past the cache. Never an APFS
@@ -793,6 +817,15 @@ core_target() {
   on_core 'uname -sm' | awk '{ os = tolower($1); cpu = $2; sub(/x86_64|amd64/, "x64", cpu); sub(/aarch64/, "arm64", cpu); print os "-" cpu }'
 }
 
+# The canaries before this one: the median of how soon each served, from the last 10 deploys'
+# records (deploy.landed), or nothing before there are 3.
+canary_base() {
+  [ -f "$S/brain.db" ] || return 0
+  sqlite3 -readonly -cmd ".timeout 2000" "$S/brain.db" \
+    "SELECT json_extract(payload, '$.canary.served') FROM events WHERE type = 'deploy.landed' ORDER BY seq DESC LIMIT 10;" 2>/dev/null |
+    grep -E '^[0-9.]+$' | sort -n | awk '{ v[NR] = $1 } END { if (NR >= 3) printf "%.1f", v[int((NR + 1) / 2)] }'
+}
+
 # The canary: the new core beside the live one, on a copy of the brain, with nothing heavy beside
 # it: it starts and serves its snapshot and widgets (a real turn is tested in dev). As a canary
 # (SWITCH_CANARY) it runs no extensions, pushes or autonomy and catches up on nothing. The last
@@ -843,21 +876,38 @@ SQL
     say "FAILED canary: its brain wouldn't prepare; live core untouched"
     exit 1
   fi
-  say "canary brain prepared in $(since "$tp") s"
+  prepared=$(since "$tp")
+  say "canary brain prepared in $prepared s"
   # Its brain read once through, so the turn test times the core, not a cold disk.
   tc=$(now)
   cat "$canary/brain.db" >/dev/null
-  say "canary brain warmed in $(since "$tc") s"
-  ts=$(now)
-  start_canary "$bin" "$canary"
-  ok=1
-  for _ in $(seq 150); do
-    bun "$rel/health.ts" "http://127.0.0.1:$CANARY_PORT" >/dev/null 2>&1 && { ok=0; break; }
-    sleep 0.2
+  warmed=$(since "$tc")
+  say "canary brain warmed in $warmed s"
+  # Slow is past CANARY_SLOW s and twice the canaries before it (their median, from the deploys'
+  # records), as Switchboard's canary judged its first words (scripts/canary.sh): a slow try gets
+  # one more, and slow again fails.
+  base=$(canary_base)
+  for try in 1 2; do
+    ts=$(now)
+    start_canary "$bin" "$canary"
+    ok=1
+    for _ in $(seq 150); do
+      bun "$rel/health.ts" "http://127.0.0.1:$CANARY_PORT" >/dev/null 2>&1 && { ok=0; break; }
+      sleep 0.2
+    done
+    served=$(since "$ts")
+    [ "$ok" = 0 ] && say "canary served its snapshot $served s after start${base:+ (before: $base s)}"
+    [ "$ok" = 0 ] && { bun "$rel/health.ts" "http://127.0.0.1:$CANARY_PORT" || ok=1; }
+    stop_canary
+    [ "$ok" = 0 ] || break
+    if awk -v s="$served" -v b="${base:-0}" -v f="$CANARY_SLOW" 'BEGIN { exit !(s > f && (b == 0 || s > 2 * b)) }'; then
+      if [ "$try" = 1 ]; then say "canary slow: one more try"; continue; fi
+      say "canary slow again: $served s, past $CANARY_SLOW s and twice the $base s before it"
+      ok=1
+    fi
+    break
   done
-  [ "$ok" = 0 ] && say "canary served its snapshot $(since "$ts") s after start"
-  [ "$ok" = 0 ] && { bun "$rel/health.ts" "http://127.0.0.1:$CANARY_PORT" || ok=1; }
-  stop_canary
+  printf '{"prepared": %s, "warmed": %s, "served": %s}\n' "$prepared" "$warmed" "$served" >"$rel/canary.json"
   rm -rf "$canary" 2>/dev/null || true
   # Its copy, written and warmed beside the live brain, pushed most of the live one out of memory
   # where the two don't fit (a 5 GB brain in 7 GB: 3.5 GB of it cached before, 1.4 GB after): read
@@ -933,13 +983,31 @@ clone_file() {
 # backup disk (with the brain as it was before this build's migration: the core runs backup.sh,
 # which takes the backup's .zst, and tells the agent if it fails), then the tidy and the watch.
 after() {
-  sha=$1 prev=$2
+  sha=$1 prev=$2 shipped=${3:-}
   [ -n "$prev" ] && echo "$prev" > "$S/previous"
   me=$S/releases/$sha/ship.sh
   [ -f "$me" ] || me=$SELF
+  detach "$me" landed "$sha" "$prev" "$shipped"
   detach "$me" backed-up "$sha"
   detach "$me" tidy-bg
   detach "$me" watch "$sha" "$prev"
+}
+
+# The landing's record in the brain (deploy.landed, which measures.ts reads for regressions): the
+# swap's times and steps (landed.json), the canary's (canary.json) and when the ship began, sent to
+# the core, which records it once the hosts the core before it had are linked again.
+landed() {
+  sha=$1 prev=$2 shipped=$3
+  rel=$S/releases/$sha
+  [ -f "$rel/landed.json" ] || { say "$sha: no landing to record"; return 0; }
+  canary=$(cat "$rel/canary.json" 2>/dev/null || echo null)
+  hosts=$(sed -n 's/.*"hosts": \([0-9]*\).*/\1/p' "$rel/landed.json")
+  body=$(sed 's/}$//' "$rel/landed.json" | sed 's/, "hosts": [0-9]*//')
+  was=null
+  [ -z "$prev" ] || was="\"$prev\""
+  body="$body, \"release\": \"$sha\", \"previous\": $was, \"shippedAt\": ${shipped:-null}, \"canary\": $canary}"
+  said=$(curl -sf -m 200 -X POST -H 'content-type: application/json' --data "$body" "http://127.0.0.1:$PORT/deployed?hosts=${hosts:-0}" || echo failed)
+  say "$sha landing recorded: $said"
 }
 
 # Once the swap's backup is made (it goes on beside the new core, swap_backup): tested where it
@@ -1082,7 +1150,7 @@ ship() {
   say "DEPLOYED $sha in $(since "$t0") s"
   lk - "$S/landings.lock" sh "$rel/ship.sh" settle
   # The swap's backup tested, the backup, the tidy and the watch.
-  after "$sha" "$prev"
+  after "$sha" "$prev" "$(ms "$t0")"
   nohup sh "$rel/ship.sh" app-bg "$sha" >>"$LOGS/ship.log" 2>&1 </dev/null &
 }
 
@@ -1133,7 +1201,7 @@ ship_there() {
   # backup, a move back) run it, and tidy here keeps the live release, never the one it named.
   ln -sfn "$rel" "$S/current"
   lk - "$S/landings.lock" sh "$SELF" settle
-  on_core "sh ~/$there/ship.sh after $sha '$prev'" || say "the backup and watch on $CORE_AT didn't start"
+  on_core "sh ~/$there/ship.sh after $sha '$prev' $(ms "$t0")" || say "the backup and watch on $CORE_AT didn't start"
   nohup sh "$rel/ship.sh" tidy-bg >>"$LOGS/ship.log" 2>&1 </dev/null &
   nohup sh "$rel/ship.sh" app-bg "$sha" >>"$LOGS/ship.log" 2>&1 </dev/null &
 }
@@ -1165,7 +1233,8 @@ case ${1:-} in
   unit) [ -f "$(unit_file)" ] || core_unit ;;
   units) units ;;
   healthy) healthy "http://127.0.0.1:$PORT" "${2:-60}" ;;
-  after) after "$2" "${3:-}" ;;
+  after) after "$2" "${3:-}" "${4:-}" ;;
+  landed) landed "$2" "${3:-}" "${4:-}" ;;
   live) live ;;
   clone) clone_file "$2" "$3" ;;
   "") echo "usage: ship.sh <sha> | watch <sha> <prev> | rollback <sha> <prev> | app <sha>" >&2; exit 2 ;;

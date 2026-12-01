@@ -433,7 +433,8 @@ fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool
                             .id(SharedString::from(format!("{key}.fill{i}")))
                             .size_full()
                             .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
-                            .child(img(image).size_full().object_fit(gpui::ObjectFit::Contain).rounded(radius));
+                            // On a feed's dark page, dimmed a step as its other pictures are.
+                            .child(img(image).size_full().object_fit(gpui::ObjectFit::Contain).rounded(radius).when(cell && l.dark, |d| d.opacity(0.8)));
                         Some(reacted(tile, file, right, room, how, react, &l))
                     }
                 },
@@ -599,9 +600,9 @@ pub fn feed(list: &[Attachment], slider: bool, width: gpui::Pixels, key: &str, s
         };
         // Its own shape, in a frame no taller than it's wide, centered in it on the page's ground.
         let natural = image.as_ref().and_then(crate::gallery::ratio_of).unwrap_or(4. / 3.).clamp(0.2, 5.);
-        // Never past a picture pixel a point: a small one is drawn smaller, not blurred.
+        // Never past two points a pixel: a small one (a slicer's preview) is drawn smaller, not blurred.
         let pixels = match &image {
-            Some(gpui::ImageSource::Render(r)) => px(r.size(0).width.0 as f32),
+            Some(gpui::ImageSource::Render(r)) => px(r.size(0).width.0 as f32 * 2.),
             _ => width,
         };
         let drawn_w = width.min(width / natural.clamp(1., 3.) * natural).min(pixels);
@@ -622,14 +623,12 @@ pub fn feed(list: &[Attachment], slider: bool, width: gpui::Pixels, key: &str, s
                 .on_click(move |_, window, cx| crate::viewer::open(all.clone(), i, window, cx))
                 // White renders dimmed a step on a dark page, so they don't outshine its words.
                 .children(image.map(|im| {
-                    // On a dark page, a hairline round it, so a light picture's edge reads as meant.
                     div()
                         .flex_none()
                         .w(drawn_w)
                         .h(drawn_w / natural)
                         .relative()
-                        .child(img(im).size_full().object_fit(gpui::ObjectFit::Contain).when(l.dark, |d| d.opacity(0.9)))
-                        .when(l.dark, |d| d.child(div().absolute().inset_0().border_t(px(l.w2)).border_b(px(l.w2)).border_l(px(l.w2)).border_r(px(l.w2)).border_color(l.line2)))
+                        .child(img(im).size_full().object_fit(gpui::ObjectFit::Contain).when(l.dark, |d| d.opacity(0.8)))
                 }))
                 .into_any_element(),
         );

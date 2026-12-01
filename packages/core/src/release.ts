@@ -22,7 +22,8 @@
 import { existsSync, readdirSync, readFileSync, appendFileSync } from "node:fs"
 import { mkdir, readdir, rename, rm, symlink } from "node:fs/promises"
 import path from "node:path"
-import { Effect } from "effect"
+import { defineEvent } from "@switch/brain"
+import { Effect, Schema } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 
 import { CoreConfig } from "./config.ts"
@@ -346,3 +347,44 @@ export const takeNext = (url: string, m: Next) =>
     )
     return false
   })
+
+/**
+ * How a deploy's landing went (scripts/ship.sh, `POST /deployed`): times in epoch ms on the core's
+ * machine, steps in seconds. Its downtime is servedAt − stoppedAt; its hosts were back at
+ * relinkedAt (null when they weren't within the wait). measures.ts reads each against the deploys
+ * before it.
+ */
+const landing = {
+  release: Schema.String,
+  previous: Schema.NullOr(Schema.String),
+  /** The core's machine. */
+  machine: Schema.String,
+  /** When its ship began, on the machine that ships. */
+  shippedAt: Schema.NullOr(Schema.Number),
+  /** The live core stopped (turns paused before it). */
+  stoppedAt: Schema.Number,
+  /** The new core served its snapshot. */
+  servedAt: Schema.Number,
+  /** The swap's steps: stopped, checkpointed, held or backed up, installed and prepared, started. */
+  steps: Schema.Record(Schema.String, Schema.Number),
+  /** The canary's: its brain prepared and warmed, and how soon it served after its start. */
+  canary: Schema.NullOr(Schema.Record(Schema.String, Schema.Number)),
+  /** Turns the swap paused. */
+  paused: Schema.Number,
+}
+
+export const decodeLanded = Schema.decodeUnknownOption(Schema.Struct(landing))
+
+export const DeployLanded = defineEvent(
+  "deploy.landed",
+  1,
+  Schema.Struct({
+    ...landing,
+    /** Hosts the core before it had, and how many linked again within the wait. */
+    hosts: Schema.Number,
+    linked: Schema.Number,
+    relinkedAt: Schema.NullOr(Schema.Number),
+  }),
+)
+
+export const releaseConfig = { events: [DeployLanded], projections: [], commands: [] }

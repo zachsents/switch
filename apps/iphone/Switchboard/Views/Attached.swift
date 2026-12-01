@@ -172,6 +172,8 @@ struct RemoteImage: View {
   var fits = false
   /// Told its size once it's in.
   var shaped: ((CGSize) -> Void)? = nil
+  /// Decoded at most this wide or tall, in points.
+  var most: CGFloat = mediaSide
   /// Its empty border cut off (a task's feed).
   var trims = false
   @State private var image: UIImage?
@@ -180,7 +182,7 @@ struct RemoteImage: View {
 
   var body: some View {
     // Drawn before under its key (its bubble while it was sent): at once, not after a load.
-    let kept = (key ?? url?.absoluteString ?? "") + (trims ? " trim" : "")
+    let kept = (key ?? url?.absoluteString ?? "") + (trims ? " trim" : "") + (most == mediaSide ? "" : " \(most)")
     let shown = image ?? Drawn.picture(kept, scale)
     Group {
       if let image = shown, fits {
@@ -209,7 +211,7 @@ struct RemoteImage: View {
         failed = true
         return
       }
-      let key = "\(key ?? url.absoluteString)\(trims ? " trim" : "") \(scale)" as NSString
+      let key = "\(key ?? url.absoluteString)\(trims ? " trim" : "")\(most == mediaSide ? "" : " \(most)") \(scale)" as NSString
       let trims = trims
       if let made = Drawn.pictures.object(forKey: key) {
         image = made
@@ -217,7 +219,7 @@ struct RemoteImage: View {
       }
       // One sent from here is read from its bytes on this phone.
       if url.isFileURL {
-        guard let shrunk = await Drawn.shrunk(url, to: mediaSide * scale) else {
+        guard let shrunk = await Drawn.shrunk(url, to: most * scale) else {
           failed = true
           return
         }
@@ -227,7 +229,7 @@ struct RemoteImage: View {
         return
       }
       guard let (data, response) = try? await URLSession.shared.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200,
-        let shrunk = await Self.shrink(data, to: mediaSide * scale)
+        let shrunk = await Self.shrink(data, to: most * scale)
       else {
         failed = true
         return
@@ -285,6 +287,8 @@ struct Gallery: View {
   var at: [Int] = []
   /// Edge to edge in a widget's cell, a hairline between items, rather than each framed.
   var cell = false
+  /// Dimmed a step, as a task feed's pictures are on the dark page.
+  var dims = false
   @State private var preview: URL?
   @State private var files: [URL] = []
   @State private var opening: Int?
@@ -350,6 +354,7 @@ struct Gallery: View {
       ForEach(near, id: \.self) { j in
         tile(j, items[j], height: nil)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .opacity(dims ? 0.8 : 1)
           .opacity(j == i ? 1 : 0)
           .allowsHitTesting(j == i)
           .accessibilityHidden(j != i)
@@ -366,15 +371,19 @@ struct Gallery: View {
       .simultaneousGesture(scrub(n))
       .modifier(FileBadges(tapback: tapback(i), right: right, room: tapbacks?.any(at) == true, menu: menu(items[i])))
       HStack(spacing: 10) {
-        Slider(value: Binding(get: { Double(i) }, set: { index = Int($0.rounded()) }), in: 0...Double(max(n - 1, 1)), step: 1)
-          .tint(SIS.ink)
-          .disabled(n < 2)
-          .accessibilityValue("\(i + 1) of \(n)")
+        if cell {
+          Scrub(index: $index, at: i, count: n)
+        } else {
+          Slider(value: Binding(get: { Double(i) }, set: { index = Int($0.rounded()) }), in: 0...Double(max(n - 1, 1)), step: 1)
+            .tint(SIS.ink)
+            .disabled(n < 2)
+            .accessibilityValue("\(i + 1) of \(n)")
+        }
         Figure("\(i + 1)/\(n)")
       }
       .frame(maxWidth: cell ? .infinity : Self.widest)
       .padding(.horizontal, cell ? SIS.inset : 0)
-      .padding(.bottom, cell ? 4 : 0)
+      .padding(.vertical, cell ? 6 : 0)
     }
   }
 
@@ -661,4 +670,35 @@ struct ShareSheet: UIViewControllerRepresentable {
   }
 
   func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// A cell's slider track: a hairline, the part done in ink, a small thumb; a tap or a drag along it
+/// picks one. Slimmer than the system's, so the pictures over it get the room.
+private struct Scrub: View {
+  @Binding var index: Int
+  let at: Int
+  let count: Int
+
+  var body: some View {
+    GeometryReader { g in
+      let w = max(g.size.width - 12, 1)
+      let x = count > 1 ? w * CGFloat(at) / CGFloat(count - 1) : 0
+      ZStack(alignment: .leading) {
+        Rectangle().fill(SIS.rule).frame(height: 2)
+        Rectangle().fill(SIS.ink).frame(width: x + 6, height: 2)
+        Circle().fill(SIS.ink).frame(width: 12, height: 12).offset(x: x)
+      }
+      .frame(maxHeight: .infinity)
+      .contentShape(.rect)
+      .gesture(
+        DragGesture(minimumDistance: 0).onChanged { v in
+          guard count > 1 else { return }
+          index = min(count - 1, max(0, Int(((v.location.x - 6) / w * CGFloat(count - 1)).rounded())))
+        })
+    }
+    .frame(height: 20)
+    .accessibilityElement()
+    .accessibilityValue("\(at + 1) of \(count)")
+    .accessibilityAdjustableAction { d in index = min(count - 1, max(0, index + (d == .increment ? 1 : -1))) }
+  }
 }

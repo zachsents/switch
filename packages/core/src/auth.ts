@@ -51,7 +51,14 @@ const SEEN_MS = 10 * 60_000
  * What the deploy asks of the core on its own machine (scripts/ship.sh; move-core.sh's scripts), and
  * redaction's sweep.
  */
-const DEPLOY = new Set(["/pause", "/backup", "/scripts", "/hosts/next", "/redactions/sweep"])
+const DEPLOY = new Set([
+  "/pause",
+  "/backup",
+  "/scripts",
+  "/hosts/next",
+  "/deployed",
+  "/redactions/sweep",
+])
 /** A host's link, and its release's build (release.ts). */
 const HOSTS = new Set(["/hosts", "/hosts/build"])
 /**

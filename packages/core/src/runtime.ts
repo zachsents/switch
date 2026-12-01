@@ -54,7 +54,14 @@ import { decodeToCore, SILENT_MS } from "./link.ts"
 import { ExtensionDown, ExtensionUp } from "./extension-runs.ts"
 import type { Link, Spec, ToCore, ToHost } from "./link.ts"
 import { packFolder } from "./pack.ts"
-import { buildsOf, noteTarget, RELEASE_NAME, releaseOf } from "./release.ts"
+import {
+  buildsOf,
+  decodeLanded,
+  DeployLanded,
+  noteTarget,
+  RELEASE_NAME,
+  releaseOf,
+} from "./release.ts"
 import { remoteMachine } from "./remote.ts"
 import { stoppedRunaway } from "./runaway.ts"
 import type { Remote } from "./remote.ts"
@@ -76,6 +83,8 @@ interface Connected {
   readonly sessions: Map<string, Session>
   /** The placed extensions it was last told to run. */
   readonly sent: Set<string>
+  /** When it linked. */
+  readonly at: number
 }
 
 /** An extension's folder on its way from one host to another, by the carry's id. */
@@ -130,6 +139,8 @@ export class Runtime extends Context.Service<
     readonly tail: (machine: string, script: string, lines: number) => Effect.Effect<string | null>
     /** Said to every host linked: how many. */
     readonly tell: (m: ToHost) => Effect.Effect<number>
+    /** When each host linked now linked. */
+    readonly linked: Effect.Effect<readonly number[]>
   }
 >()("switch/Runtime") {}
 
@@ -797,6 +808,7 @@ export const runtimeLayer = (options: {
                 runs: new Map(),
                 sessions: new Map(),
                 sent: new Set(),
+                at: Date.now(),
               }
               const was = hosts.get(m.machine)
               if (was !== undefined) {
@@ -972,6 +984,7 @@ export const runtimeLayer = (options: {
             }
             return hosts.size
           }),
+        linked: Effect.sync(() => [...hosts.values()].map((h) => h.at)),
         serve,
         dialed,
         tail: (machine, script, lines) =>
@@ -1147,6 +1160,49 @@ export const nextRoute = HttpRouter.add("POST", "/hosts/next", (request) =>
     const now = params.get("now") === "1"
     const told = yield* runtime.tell({ t: "next", release, builds: buildsOf(c.dir, release), now })
     return HttpServerResponse.text(String(told))
+  }),
+)
+
+/** How long a landing waits for the hosts the core before it had to link again. */
+const RELINK_MS = 180_000
+
+/**
+ * POST /deployed?hosts=<n>: the deploy (scripts/ship.sh) on this machine says how its landing went,
+ * in seconds and epoch ms (deploy.landed), once the core it put in serves. It's recorded once the
+ * `n` hosts the core before it had are linked again, or RELINK_MS on without them: the base record
+ * of a deploy's downtime that measures.ts reads.
+ */
+export const deployedRoute = HttpRouter.add("POST", "/deployed", (request) =>
+  Effect.gen(function* landing() {
+    const runtime = yield* Runtime
+    const brain = yield* Brain
+    const hosts = Number(new URL(request.url, "http://core").searchParams.get("hosts") ?? "0")
+    const body = yield* Effect.orElseSucceed(request.json, () => null)
+    const landed = decodeLanded(body)
+    if (Option.isNone(landed)) {
+      return HttpServerResponse.text("Bad landing", { status: 400 })
+    }
+    const until = Date.now() + RELINK_MS
+    let at = yield* runtime.linked
+    while (at.length < hosts && Date.now() < until) {
+      yield* Effect.sleep("500 millis")
+      at = yield* runtime.linked
+    }
+    // Every host this core has linked since it started.
+    const relinkedAt = at.length >= hosts && at.length > 0 ? Math.max(...at) : null
+    yield* Effect.orDie(
+      brain.ingest([
+        {
+          id: EventId.make(
+            `deploy-landed:${landed.value.release}:${String(landed.value.stoppedAt)}`,
+          ),
+          type: DeployLanded.type,
+          source: "core",
+          payload: { ...landed.value, hosts, linked: at.length, relinkedAt },
+        },
+      ]),
+    )
+    return HttpServerResponse.text(relinkedAt === null ? "unlinked" : "landed")
   }),
 )
 

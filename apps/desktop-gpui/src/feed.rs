@@ -48,7 +48,7 @@ impl Feed {
                     .pt(u(10.))
                     .pb(u(if shows { 10. } else { 12. }))
                     .child(div().flex_1().min_w_0().text_size(u(14.)).line_height(u(19.)).text_color(l.ink).child(p.text.clone()))
-                    .child(div().flex_none().pt(px(1.5)).text_size(u(12.)).line_height(u(16.)).font_features(crate::chat_marks::tabular()).text_color(l.ink3).child(crate::time::when_of(p.time))),
+                    .child(div().flex_none().pt(px(1.5)).text_size(u(12.)).line_height(u(16.)).font_features(crate::chat_marks::tabular()).text_color(l.ink3).child(crate::time::time_of(p.time))),
             )
             .when(!p.attachments.is_empty(), |d| d.child(crate::attached::feed(&p.attachments, p.slider, width, &key, &self.scroll, l, window, cx)))
             .children(widget)
@@ -67,7 +67,35 @@ impl Render for Feed {
             return div().into_any_element();
         }
         let w = (width * 0.38).max(l.z(320.)).min(l.z(560.));
-        let body = div().flex().flex_col().w_full().children(posts.iter().map(|p| self.post(p, w, &l, window, cx)).collect::<Vec<_>>());
+        // Newest first; each day named once, over its posts.
+        let mut rows: Vec<AnyElement> = vec![];
+        let mut last: Option<Option<String>> = None;
+        let older = posts.iter().any(|p| crate::time::feed_day_of(p.time).is_some());
+        for p in &posts {
+            let day = crate::time::feed_day_of(p.time);
+            if last.as_ref() != Some(&day) {
+                // Today named too when an older day is here.
+                if let Some(d) = day.clone().or_else(|| older.then(|| "Today".to_string())).as_ref() {
+                    rows.push(
+                        div()
+                            .w_full()
+                            .px(u(12.))
+                            .pt(u(12.))
+                            .pb(u(4.))
+                            .border_b(px(l.w1))
+                            .border_color(l.line1)
+                            .text_size(u(11.))
+                            .line_height(u(14.))
+                            .text_color(l.ink3)
+                            .child(d.clone())
+                            .into_any_element(),
+                    );
+                }
+                last = Some(day);
+            }
+            rows.push(self.post(p, w, &l, window, cx));
+        }
+        let body = div().flex().flex_col().w_full().children(rows);
         div()
             .flex()
             .flex_col()
