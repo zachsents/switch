@@ -1,4 +1,4 @@
-// iMessage's tapbacks: the six reactions, each in its own color as iMessage draws them now, or any
+// iMessage's tapbacks (its six, then yes and no), each in its own color as iMessage draws them now, or any
 // emoji; their badges on a bubble's top corner, and the row to choose one from. A badge is the
 // agent's bubble's gray, the user's ringed in their ink.
 import type { ReactNode } from "react"
@@ -41,6 +41,25 @@ const GLYPHS: Record<Tapback, ReactNode> = {
       ?
     </text>
   ),
+  yes: (
+    <path
+      d="M3 8.4l3.2 3.2L13 4.6"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  ),
+  no: (
+    <path
+      d="M4 4l8 8M12 4l-8 8"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.6"
+      strokeLinecap="round"
+    />
+  ),
 }
 
 /** Each tapback's color, iMessage's (index.css). */
@@ -53,6 +72,8 @@ const TAPBACK_NAMES: Record<Tapback, string> = {
   laugh: "Haha",
   emphasize: "Emphasize",
   question: "Question",
+  yes: "Yes",
+  no: "No",
 }
 
 /** A reaction's name: a tapback's, or the emoji itself. */

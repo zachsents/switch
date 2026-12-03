@@ -345,14 +345,11 @@ pub fn replies_kept(raw: &Value) -> Vec<Reply> {
         .collect()
 }
 
-/// A reaction as the brain says it: one of the six tapbacks, or an emoji.
+/// A reaction as the brain says it: one of the tapbacks, or an emoji.
 pub fn reaction_of(v: &Value) -> Option<String> {
     let r = v.as_str()?;
-    (TAPBACKS.contains(&r) || is_emoji(r)).then(|| r.to_string())
+    (crate::tapback::is_tapback(r) || is_emoji(r)).then(|| r.to_string())
 }
-
-/// The six tapbacks.
-pub const TAPBACKS: [&str; 6] = ["love", "like", "dislike", "laugh", "emphasize", "question"];
 
 /// One emoji as a reaction (its modifiers and joiners with it), as the brain's `Emoji` checks it.
 pub fn is_emoji(r: &str) -> bool {

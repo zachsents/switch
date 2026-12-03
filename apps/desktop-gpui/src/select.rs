@@ -160,6 +160,8 @@ pub struct SelText {
     /// A right-click on a link: given its number in `links`, whether it showed a menu of its own
     /// (the click then goes no further); the ranges as given, kept for it.
     link_menu: Option<(Vec<Range<usize>>, LinkMenu)>,
+    /// Its links underlined in the words' own ink, when it has no runs of its own.
+    underlined: bool,
 }
 
 /// What a right-click on a link does: given its number, whether it showed a menu.
@@ -202,6 +204,7 @@ impl SelText {
             spots: vec![],
             spotted: None,
             link_menu: None,
+            underlined: false,
         }
     }
 
@@ -320,6 +323,36 @@ impl SelText {
         self
     }
 
+    /// Its links underlined in the ink it's drawn in (words given no runs of their own).
+    pub fn underlined(mut self) -> Self {
+        self.underlined = true;
+        self
+    }
+
+    /// Runs for its words as the style round it draws them, its links underlined.
+    fn underline_links(&mut self, window: &Window) {
+        if !self.underlined || self.runs.is_some() || self.links.is_empty() {
+            return;
+        }
+        let style = window.text_style();
+        let ink = style.color.opacity(0.7);
+        let mut runs = vec![];
+        let mut at = 0;
+        for r in &self.links {
+            if r.start > at {
+                runs.push(style.to_run(r.start - at));
+            }
+            let mut run = style.to_run(r.len());
+            run.underline = Some(gpui::UnderlineStyle { thickness: gpui::px(1.), color: Some(ink), wavy: false });
+            runs.push(run);
+            at = r.end;
+        }
+        if at < self.words.len() {
+            runs.push(style.to_run(self.words.len() - at));
+        }
+        self.runs = Some(runs);
+    }
+
     /// What a right-click on one of the links does (`links` first).
     pub fn link_menu(mut self, menu: LinkMenu) -> Self {
         self.link_menu = Some((self.links.clone(), menu));
@@ -364,6 +397,7 @@ impl Element for SelText {
             self.lay_math(window, cx);
             self.math.clear();
         }
+        self.underline_links(window);
         let mut inner = self.build();
         let out = inner.request_layout(id, inspector, window, cx);
         self.inner = Some(inner);

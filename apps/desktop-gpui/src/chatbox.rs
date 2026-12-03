@@ -476,6 +476,28 @@ impl ChatBox {
         true
     }
 
+    /// A paste of one web address alone, in its field or a reply row: it goes in with a space after
+    /// it, so typing goes on past it (autolink.rs); answers whether it did.
+    fn paste_link(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.listening(cx).is_some() {
+            return false;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return false };
+        let boxes = std::iter::once(&self.input).chain(self.replies.iter().map(|(_, f)| f));
+        let Some(field) = boxes.map(|t| t.read(cx).field().clone()).find(|f| f.read(cx).is_focused(window)) else { return false };
+        let (at, next) = {
+            let f = field.read(cx);
+            let at = f.selection();
+            let next = f.value()[at.end..].chars().next();
+            (at, next)
+        };
+        let Some(put) = crate::autolink::pasted(&text, next) else { return false };
+        field.update(cx, |f, cx| {
+            f.replace_range(at, &put, window, cx);
+        });
+        true
+    }
+
     /// Typing that no field took lands here: the key's letter after what's in it.
     /// The cursor goes in it as the key goes down, and the key lands there, at its caret, once the
     /// field is drawn with the keyboard.
@@ -927,11 +949,13 @@ impl Render for ChatBox {
             // chips and nothing else is pasted, as the desktop's field takes a paste with files;
             // words alone are the field's to paste. (⌘V is a menu key and a binding, so it comes
             // here as the action, never as a key.)
-            .capture_action(cx.listener(|b, _: &ui_sdk::native::text_field::Paste, _, cx| {
-                if std::mem::take(&mut b.words_only) {
+            // Words that are one address alone go in with a space after them (`paste_link`).
+            .capture_action(cx.listener(|b, _: &ui_sdk::native::text_field::Paste, window, cx| {
+                if !std::mem::take(&mut b.words_only) && b.pasted(cx) {
+                    cx.stop_propagation();
                     return;
                 }
-                if b.pasted(cx) {
+                if b.paste_link(window, cx) {
                     cx.stop_propagation();
                 }
             }))

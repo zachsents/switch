@@ -553,6 +553,48 @@ impl Doc {
         out
     }
 
+    /// Its links, in order: each one's words and address.
+    #[cfg(test)]
+    pub fn links(&self) -> Vec<(String, String)> {
+        fn inline(w: &Inline, out: &mut Vec<(String, String)>) {
+            let mut last: Option<(usize, String)> = None;
+            for s in &w.spans {
+                let Some(url) = &s.link else { continue };
+                if let (Some((end, prev)), Some(open)) = (&last, out.last_mut())
+                    && *end == s.range.start
+                    && prev == url
+                {
+                    open.0.push_str(&w.text[s.range.clone()]);
+                } else {
+                    out.push((w.text[s.range.clone()].to_string(), url.clone()));
+                }
+                last = Some((s.range.end, url.clone()));
+            }
+        }
+        fn walk(list: &[Block], out: &mut Vec<(String, String)>) {
+            for b in list {
+                match b {
+                    Block::Para(w) | Block::Plain(w) => inline(w, out),
+                    Block::Heading(_, w, more) | Block::Task(_, w, more) => {
+                        inline(w, out);
+                        walk(more, out);
+                    }
+                    Block::List { items, .. } => items.iter().for_each(|i| walk(i, out)),
+                    Block::Quote(more) | Block::Group(more) => walk(more, out),
+                    Block::Spaced(inner) => walk(std::slice::from_ref(inner.as_ref()), out),
+                    Block::Details { summary, body, .. } => {
+                        inline(&summary.0, out);
+                        walk(body, out);
+                    }
+                    Block::Code(_) | Block::Rule | Block::Table { .. } | Block::Image { .. } => {}
+                }
+            }
+        }
+        let mut out = vec![];
+        walk(&self.blocks, &mut out);
+        out
+    }
+
     pub fn of(text: &str) -> Self {
         Self::read(text, &CLEAN)
     }
@@ -599,39 +641,28 @@ impl Doc {
     }
 }
 
-/// Bare addresses in the Markdown's words made links, as remark-gfm's autolink literals: `http://`,
-/// `https://` and `www.` addresses (`www.` as `http://`) and emails, nothing else (`file://` stays
-/// words); none in code, a link's own words, a picture's or raw HTML.
+/// Bare addresses in the Markdown's words made links (autolink.rs, remark-gfm's autolink literals
+/// and a bare name on a known domain); none in code, a link's own words, a picture's or raw HTML.
+/// Its words come merged, so an address pulldown-cmark split (at a `_`, a `(`) is found whole.
 fn autolinked<'a>(events: impl Iterator<Item = pulldown_cmark::Event<'a>>) -> Vec<pulldown_cmark::Event<'a>> {
     use pulldown_cmark::{CowStr, Event, LinkType, Tag, TagEnd};
     let mut out = vec![];
     let mut inside = 0usize;
-    let mut finder = linkify::LinkFinder::new();
-    finder.url_must_have_scheme(false);
-    let web = |s: &str| {
-        let s = s.to_lowercase();
-        s.starts_with("http://") || s.starts_with("https://") || s.starts_with("www.")
-    };
-    for e in events {
+    for e in pulldown_cmark::TextMergeStream::new(events) {
         match &e {
             Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::CodeBlock(_)) => inside += 1,
             Event::End(TagEnd::Link | TagEnd::Image | TagEnd::CodeBlock) => inside = inside.saturating_sub(1),
             Event::Text(t) if inside == 0 => {
                 let text = t.to_string();
                 let mut at = 0;
-                for l in finder.links(&text).filter(|l| l.kind() == &linkify::LinkKind::Email || web(l.as_str())) {
-                    if l.start() > at {
-                        out.push(Event::Text(CowStr::from(text[at..l.start()].to_string())));
+                for (range, url) in crate::autolink::links_in(&text) {
+                    if range.start > at {
+                        out.push(Event::Text(CowStr::from(text[at..range.start].to_string())));
                     }
-                    let url = match l.kind() {
-                        linkify::LinkKind::Email => format!("mailto:{}", l.as_str()),
-                        _ if !l.as_str().contains("://") => format!("http://{}", l.as_str()),
-                        _ => l.as_str().to_string(),
-                    };
                     out.push(Event::Start(Tag::Link { link_type: LinkType::Autolink, dest_url: CowStr::from(url), title: CowStr::from(""), id: CowStr::from("") }));
-                    out.push(Event::Text(CowStr::from(l.as_str().to_string())));
+                    out.push(Event::Text(CowStr::from(text[range.clone()].to_string())));
                     out.push(Event::End(TagEnd::Link));
-                    at = l.end();
+                    at = range.end;
                 }
                 if at > 0 {
                     if at < text.len() {
@@ -925,8 +956,13 @@ fn words(w: &Inline, n: &mut u32, cx: &Ctx, l: &Look, bold_all: bool, color: gpu
         }
         None => {}
     });
+    with_page_menu(text, pages).into_any_element()
+}
+
+/// The menu of a published page's link (its links' pages, in order): the reader, the browser.
+fn with_page_menu(text: SelText, pages: Vec<Option<String>>) -> SelText {
     if pages.iter().all(Option::is_none) {
-        return text.into_any_element();
+        return text;
     }
     text.link_menu(Rc::new(move |i, window, cx| match pages.get(i).cloned().flatten() {
         Some(url) => {
@@ -935,7 +971,6 @@ fn words(w: &Inline, n: &mut u32, cx: &Ctx, l: &Look, bold_all: bool, color: gpu
         }
         None => false,
     }))
-    .into_any_element()
 }
 
 enum Act {
@@ -1324,4 +1359,23 @@ pub fn render(doc: &Doc, cx: &Ctx, l: &Look, window: &mut Window, app: &mut App)
 /// Plain words, selectable: a user's message, a reply, a quote.
 pub fn plain(text: &str, id: impl Into<SharedString>, key: (u64, u32), sel: &Sel) -> SelText {
     SelText::new(gpui::ElementId::Name(id.into()), key, sel, SharedString::from(text.to_string()), None)
+}
+
+/// A user's words: plain, their bare addresses links (autolink.rs) underlined in the words' ink,
+/// followed as the agent's are; a click on one goes no further (a clamped bubble's read).
+pub fn plain_linked(text: &str, id: impl Into<SharedString>, key: (u64, u32), sel: &Sel, on_link: OnLink) -> SelText {
+    let found = crate::autolink::links_in(text);
+    let words = plain(text, id, key, sel);
+    if found.is_empty() {
+        return words;
+    }
+    let (ranges, urls): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+    let pages = urls.iter().map(|u| crate::links::page_token(u).map(|_| u.clone())).collect();
+    let words = words.underlined().links(ranges, move |n, window, cx| {
+        cx.stop_propagation();
+        if let Some(url) = urls.get(n) {
+            on_link(url, window, cx);
+        }
+    });
+    with_page_menu(words, pages)
 }

@@ -15,6 +15,7 @@ mod remend;
 mod quiet;
 mod chat_platform;
 mod attached;
+mod autolink;
 mod auth;
 mod band;
 mod boundary;

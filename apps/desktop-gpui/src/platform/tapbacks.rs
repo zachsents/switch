@@ -18,16 +18,17 @@ const CHATKIT: &str = "/System/iOSSupport/System/Library/PrivateFrameworks/ChatK
 /// (Apple Color Emoji draws a little past its font size).
 pub const GLYPH: f32 = 0.55;
 
-/// A tapback's animation, by its frames' name.
-fn frames_of(t: &str) -> &'static str {
-    match t {
+/// A tapback's animation, by its frames' name; none for yes and no, which Messages hasn't.
+fn frames_of(t: &str) -> Option<&'static str> {
+    Some(match t {
         "love" => "heart",
         "like" => "thumbsup",
         "dislike" => "thumbsdown",
         "laugh" => "haha-ENG",
         "emphasize" => "exclamation",
-        _ => "question",
-    }
+        "question" => "question",
+        _ => return None,
+    })
 }
 
 /// A tapback's glyph as Messages draws it, when this Mac has it.
@@ -40,7 +41,7 @@ fn load() -> HashMap<&'static str, Arc<Image>> {
     let mut out = HashMap::new();
     let Some(bundle) = bundle() else { return out };
     for t in crate::tapback::REACTIONS {
-        if let Some(png) = last_frame(&bundle, frames_of(t)) {
+        if let Some(png) = frames_of(t).and_then(|f| last_frame(&bundle, f)) {
             out.insert(t, Arc::new(Image::from_bytes(ImageFormat::Png, png)));
         }
     }

@@ -1,0 +1,86 @@
+{
+  "links": [
+    {
+      "in": "see https://example.com/a. then",
+      "out": [["https://example.com/a", "https://example.com/a"]]
+    },
+    { "in": "end https://x.com/y, more", "out": [["https://x.com/y", "https://x.com/y"]] },
+    { "in": "visit www.apple.com, ok", "out": [["www.apple.com", "http://www.apple.com"]] },
+    { "in": "go to example.com/path)", "out": [["example.com/path", "https://example.com/path"]] },
+    { "in": "(see example.com/foo)", "out": [["example.com/foo", "https://example.com/foo"]] },
+    { "in": "example.com", "out": [["example.com", "https://example.com"]] },
+    { "in": "Example.COM/Path ok", "out": [["Example.COM/Path", "https://Example.COM/Path"]] },
+    { "in": "a.com/b?c=d&e=f#g!", "out": [["a.com/b?c=d&e=f#g", "https://a.com/b?c=d&e=f#g"]] },
+    { "in": "x.com:8080/a", "out": [["x.com:8080/a", "https://x.com:8080/a"]] },
+    {
+      "in": "https://en.wikipedia.org/wiki/Foo_(bar).",
+      "out": [
+        ["https://en.wikipedia.org/wiki/Foo_(bar)", "https://en.wikipedia.org/wiki/Foo_(bar)"]
+      ]
+    },
+    {
+      "in": "http://localhost:3000/x",
+      "out": [["http://localhost:3000/x", "http://localhost:3000/x"]]
+    },
+    {
+      "in": "https://x.com/eastdakota/status/2128329678633287903",
+      "out": [
+        [
+          "https://x.com/eastdakota/status/2128329678633287903",
+          "https://x.com/eastdakota/status/2128329678633287903"
+        ]
+      ]
+    },
+    {
+      "in": "claude.ai and crates.io",
+      "out": [
+        ["claude.ai", "https://claude.ai"],
+        ["crates.io", "https://crates.io"]
+      ]
+    },
+    { "in": "docs.rs/linkify", "out": [["docs.rs/linkify", "https://docs.rs/linkify"]] },
+    { "in": "lib.rs, app.py, run.sh, a.zip, b.mov, X.app and notes.md", "out": [] },
+    { "in": "1.2.3 v0.5.0 e.g. i.e.", "out": [] },
+    { "in": "mail a@b.co", "out": [["a@b.co", "mailto:a@b.co"]] },
+    { "in": "ftp://a.com and switchboard://space/x", "only": "plain", "out": [] },
+    { "in": "switchboard://space/x", "out": [] },
+    { "in": "`https://code.com` and `example.com` x", "only": "markdown", "out": [] },
+    { "in": "```\nhttps://in.code.com\n```", "only": "markdown", "out": [] },
+    {
+      "in": "[x](https://a.com) and https://b.com",
+      "only": "markdown",
+      "out": [
+        ["x", "https://a.com"],
+        ["https://b.com", "https://b.com"]
+      ]
+    },
+    {
+      "in": "[example.com](https://a.com)",
+      "only": "markdown",
+      "out": [["example.com", "https://a.com"]]
+    },
+    {
+      "in": "**see example.com/x** now",
+      "only": "markdown",
+      "out": [["example.com/x", "https://example.com/x"]]
+    }
+  ],
+  "paste": [
+    { "before": "look ", "paste": "https://x.com/a", "after": "", "out": "look https://x.com/a " },
+    { "before": "", "paste": "  example.com/x \n", "after": "", "out": "example.com/x " },
+    { "before": "a ", "paste": "https://x.com", "after": "b", "out": "a https://x.com b" },
+    { "before": "a ", "paste": "https://x.com", "after": " b", "out": "a https://x.com b" },
+    { "before": "a ", "paste": "https://x.com", "after": "\nb", "out": "a https://x.com\nb" },
+    { "before": "", "paste": "see https://x.com", "after": "", "out": "see https://x.com" },
+    {
+      "before": "",
+      "paste": "https://x.com https://y.com",
+      "after": "",
+      "out": "https://x.com https://y.com"
+    },
+    { "before": "", "paste": "https://x.com/a.", "after": "", "out": "https://x.com/a." },
+    { "before": "", "paste": "a@b.co", "after": "", "out": "a@b.co" },
+    { "before": "", "paste": "main.rs", "after": "", "out": "main.rs" },
+    { "before": "", "paste": "hello", "after": "", "out": "hello" }
+  ]
+}

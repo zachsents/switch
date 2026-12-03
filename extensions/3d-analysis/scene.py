@@ -906,7 +906,15 @@ def build_setting(name, target, R, ground_z=0.0):
         assign(o, m)
         fl = plane("floor", big, (0, -big / 2, target[2] - 30 * R))
         assign(fl, plain_material("wood", "#9c7a55", name="floor-wood"))
+    key = JOB.get("key") or None
     for (ln, az, el, dist, size, irr, color) in s["lights"]:
+        if key is not None and ln in ("key", "window"):
+            az, el = float(key.get("azimuth", az)), float(key.get("elevation", el))
+            size = float(key.get("size") or size)
+            irr = irr * float(key.get("power") or 1.0)
+        elif key is not None:
+            others = key.get("others")
+            irr = irr * float(1.0 if others is None else others)
         d = dist * R
         area(ln, target, az, el, d, size * R, LIGHT_K * irr * d * d * float(JOB.get("light") or 1.0), color)
 

@@ -5,11 +5,23 @@ import { SpaceId, ThreadId, TurnId } from "./ids.ts"
 import { defineCommand, defineEvent, on } from "./defs.ts"
 import type { Projection } from "./defs.ts"
 
-// Tapbacks on chat messages, as iMessage has them: one per side per message, one of the six or any
+// Tapbacks on chat messages, as iMessage has them: one per side per message, one of the tapbacks or any
 // emoji. The event's source says whose: "agent", else the user's.
 
-/** The six tapbacks. */
-export const REACTIONS = ["love", "like", "dislike", "laugh", "emphasize", "question"] as const
+/**
+ * The tapbacks: iMessage's six, then yes and no. The one list: desktop-gpui's `tapback::REACTIONS`
+ * and the iPhone's `Tapback` follow it (reactions.test.ts holds them to it).
+ */
+export const REACTIONS = [
+  "love",
+  "like",
+  "dislike",
+  "laugh",
+  "emphasize",
+  "question",
+  "yes",
+  "no",
+] as const
 export const Tapback = Schema.Literals(REACTIONS)
 export type Tapback = typeof Tapback.Type
 
@@ -26,7 +38,7 @@ export type Emoji = typeof Emoji.Type
 export const Reaction = Schema.Union([Tapback, Emoji])
 export type Reaction = typeof Reaction.Type
 
-/** Whether a reaction is one of the six tapbacks, not an emoji. */
+/** Whether a reaction is one of the tapbacks, not an emoji. */
 export const isTapback = (r: string): r is Tapback => (REACTIONS as readonly string[]).includes(r)
 
 /**

@@ -94,6 +94,7 @@ uuid = { version = "1", features = ["v4"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
 linkify = "0.10"
+psl = "2"
 ammonia = "4"
 scraper = "0.24"
 ego-tree = "0.10"

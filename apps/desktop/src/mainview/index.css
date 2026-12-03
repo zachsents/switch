@@ -99,6 +99,8 @@
   --color-tapback-laugh: light-dark(#af52de, #bf5af2);
   --color-tapback-emphasize: light-dark(#ff3b30, #ff453a);
   --color-tapback-question: light-dark(#007aff, #0a84ff);
+  --color-tapback-yes: light-dark(#34c759, #30d158);
+  --color-tapback-no: light-dark(#ff3b30, #ff453a);
   /* Charts (marks only, never words): series in this order, never cycled, each appearance's own
      steps, checked for color vision on the background (the dataviz method's palette); a magnitude
      in one hue, least to most, its least nearest the background. */

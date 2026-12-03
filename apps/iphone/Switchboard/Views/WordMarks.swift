@@ -125,6 +125,8 @@ struct WordMark: Hashable {
       case .dislike: Text(Image(systemName: "hand.thumbsdown.fill")).font(.system(size: size * 0.82, weight: .bold))
       case .emphasize: Text("!!").font(.system(size: size, weight: .black))
       case .question, .laugh: Text("?").font(.system(size: size, weight: .black))
+      case .yes: Text(Image(systemName: "checkmark")).font(.system(size: size * 0.78, weight: .black))
+      case .no: Text(Image(systemName: "xmark")).font(.system(size: size * 0.72, weight: .black))
       }
     }
   }

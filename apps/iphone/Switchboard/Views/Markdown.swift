@@ -168,7 +168,8 @@ struct Markdown: View {
     }
     let joined = lines.joined(separator: "\n")
     let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    var string = (try? AttributedString(markdown: joined, options: options)) ?? AttributedString(joined)
+    // Bare addresses as links too (AutoLink), as on the Mac.
+    var string = AutoLink.linked((try? AttributedString(markdown: joined, options: options)) ?? AttributedString(joined))
     // Links in ink, underlined, as on the Mac (desktop's markdown.tsx).
     for run in string.runs where run.link != nil {
       string[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: SIS.ink3)

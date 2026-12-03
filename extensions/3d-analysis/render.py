@@ -147,6 +147,13 @@ RENDER_SCHEMA = {"type": "object", "properties": {
     "samples": {"type": "integer", "description": "Default 160 (32 in a preview)."},
     "exposure": {"type": ["string", "number"], "description": "auto (default: metered on the part) or EV."},
     "light": {"type": "number", "description": "A multiplier on every light (default 1)."},
+    "key": {"type": "object", "properties": {
+        "azimuth": {"type": "number", "description": "Degrees from the front, + toward the right."},
+        "elevation": {"type": "number", "description": "Degrees above the desk (20-30: a low raking light)."},
+        "size": {"type": "number", "description": "Its size in R, the scene's unit (studio's key: 6; smaller is harder)."},
+        "power": {"type": "number", "description": "A multiplier on its light (default 1)."},
+        "others": {"type": "number", "description": "A multiplier on every other light (default 1)."}},
+        "description": "The scene's key light (desk's window) moved: {azimuth, elevation, size, power, others}."},
     "dof": {"type": "boolean", "description": "Depth of field (default on: the model sharp, the background soft)."},
     "layer_mm": {"type": "number", "description": "Layer height for the printed look (default 0.2)."},
     "print_up": {"type": "array", "items": {"type": "number"}, "description": "The parts' own axis that pointed up off the bed (default [0, 0, 1])."},
@@ -496,7 +503,7 @@ def compose(images, out, labels=None):
 def render(ctx, files: list = None, material: str = None, color: str = None,
            finish: str = None, scene: str = "desk", on: list = None, place: dict = None, assembly: bool = False,
            arrange: str = None, shots: list = None, size: str = None, preview: bool = False, samples: int = None,
-           exposure: str = "auto", light: float = None, dof: bool = True, layer_mm: float = None, print_up: list = None,
+           exposure: str = "auto", light: float = None, key: dict = None, dof: bool = True, layer_mm: float = None, print_up: list = None,
            ai_look: bool = False, describe: str = None, ai_model: str = None, save_to: str = None, about: list = None,
            show: int = 4):
     """Render a 3D model photoreal in a standard scene, in one call: Cycles on this machine's GPU, the
@@ -518,7 +525,9 @@ def render(ctx, files: list = None, material: str = None, color: str = None,
     elevation, lens, around [x,y,z] model mm, radius mm, fstop, dof, margin}; default hero, plus close with a prop.
     size: "1600x1200" (default), square, portrait, wide, or WxH (at most 2.6 MP). preview: half size, 32 samples, ~10 s a shot: frame
     it with this first. samples: default 160. exposure: auto (metered on the part) or EV. light: a multiplier on the
-    lights. dof: depth of field (default on: the model sharp through, the background soft).
+    lights. key: the scene's key light (desk's window) moved, {azimuth, elevation (deg above the desk), size (in R,
+    the scene's unit: studio's key is 6), power (a multiplier on it), others (on every other light, default 1)}: e.g.
+    {azimuth: -90, elevation: 25, size: 1.5, power: 2, others: 0.35} rakes a relief from the side. dof: depth of field (default on: the model sharp through, the background soft).
     ai_look: an AI print-look pass on the shots (true, or a list of shot names), with a side by side to check it:
     $0.05-0.14 each. describe: the part in words for it. save_to: also put the pictures in this folder."""
     state["calls"] += 1
@@ -540,7 +549,7 @@ def render(ctx, files: list = None, material: str = None, color: str = None,
         look, look_from = look_dir()
         job = {"out_dir": os.path.join(folder, "out"), "scene": scene, "parts": parts, "props": props, "place": place,
                "arrange": arrange, "shots": shot_list, "size": wh, "preview": bool(preview), "samples": samples,
-               "exposure": exposure if exposure not in (None, "") else "auto", "light": light, "dof": dof,
+               "exposure": exposure if exposure not in (None, "") else "auto", "light": light, "key": key, "dof": dof,
                "look_dir": look}
         job_path = os.path.join(folder, "job.json")
         with open(job_path, "w") as f:

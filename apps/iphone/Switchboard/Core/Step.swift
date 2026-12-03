@@ -187,7 +187,7 @@ enum Step {
   /// A tapback as iMessage says it: "Loved your message"; none takes one back.
   private static let tapback = [
     "love": "Loved", "like": "Liked", "dislike": "Disliked", "laugh": "Laughed at", "emphasize": "Emphasized",
-    "question": "Questioned",
+    "question": "Questioned", "yes": "Said yes to", "no": "Said no to",
   ]
 
   /// An extension as a tool was given it, as code.

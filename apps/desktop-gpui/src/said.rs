@@ -240,7 +240,7 @@ fn reply_insets(replies: &[Reply], right: bool, here: &str, words: bool, key: &s
                         })
                         .child(body),
                 )
-                .when(!reply.is_empty(), |d| d.child(div().whitespace_normal().child(markdown::plain(&reply, format!("{key}.r{i}"), reply_key, &sh.sel))))
+                .when(!reply.is_empty(), |d| d.child(div().whitespace_normal().child(markdown::plain_linked(&reply, format!("{key}.r{i}"), reply_key, &sh.sel, sh.on_link.clone()))))
         }))
         .into_any_element()
 }
@@ -431,7 +431,7 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
                     }
                 })
             })
-            .child(markdown::plain(p.text, format!("{key}.u"), (p.order, crate::select::WORDS), &sh.sel).pointer(clamped))
+            .child(markdown::plain_linked(p.text, format!("{key}.u"), (p.order, crate::select::WORDS), &sh.sel, sh.on_link.clone()).pointer(clamped))
             .into_any_element()
     } else {
         // The agent's words as Markdown: its detail, or past a screen's worth, opens from More.

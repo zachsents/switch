@@ -8,10 +8,11 @@
 // (`security`, as Claude Code writes it) or `.credentials.json`; every session on it, at home and
 // away, gets the access token on fd 3 (CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR), so no CLI ever
 // refreshes it. A refresh revokes the access token it replaces, so a home it's lent to keeps the
-// current one too, in its `.credentials.json` without the refresh token: a session refused on the
-// one it started with takes that up (Claude Code's 401 recovery reads the login's store) and its
-// turn goes on. Codex: its home refreshes itself (`account/read` with refreshToken asks it to,
-// early); a machine it's lent to gets its auth.json without the refresh token, in a home of its own.
+// current one too, without the refresh token, in its `.credentials.json` and, on a Mac, its Keychain
+// item: a session refused on the one it started with takes that up (Claude Code's 401 recovery reads
+// the login's store) and its turn goes on. Codex: its home refreshes itself (`account/read` with
+// refreshToken asks it to, early); a machine it's lent to gets its auth.json without the refresh
+// token, in a home of its own.
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { userInfo } from "node:os"
@@ -222,6 +223,36 @@ const lentHomes = new Map<string, Homes>()
 /** The token each lent home holds, by machine and home: when it lapses. */
 const lentUntil = new Map<string, number>()
 
+/**
+ * On a Mac, Claude Code reads a login from its CLAUDE_CONFIG_DIR's Keychain item before its
+ * `.credentials.json`, and makes that item itself once it saves the login there: a lent home's item,
+ * left on the token a refresh revoked, would shadow the current one in the file, and its 401
+ * recovery would take up the revoked one again. So the item holds the current token too, written
+ * as Claude Code writes it (on stdin, never on a command line).
+ */
+const lendToKeychain = (machine: Machine, home: string, text: string) =>
+  machine.provides.includes("macos")
+    ? Effect.gen(function* keychain() {
+        const user = machine.env.USER ?? path.basename(machine.home)
+        const hex = Buffer.from(text, "utf-8").toString("hex")
+        const proc = yield* machine.spawn(["/usr/bin/security", "-i"], {
+          cwd: machine.home,
+          env: machine.env,
+        })
+        proc.write(`add-generic-password -U -a "${user}" -s "${claudeService(home)}" -X "${hex}"\n`)
+        proc.end()
+        const [code] = yield* Effect.promise(
+          async () =>
+            await Promise.all([
+              proc.exited,
+              new Response(proc.stdout).text(),
+              new Response(proc.stderr).text(),
+            ]),
+        )
+        return code === 0 ? undefined : yield* Effect.fail(new Error(`security exited ${code}`))
+      })
+    : Effect.void
+
 /** A lent home given the login's current access token, unless it holds it already. */
 const lendTo = (machine: Machine, home: string, login: Lendable) => {
   const key = `${machine.id}\n${home}`
@@ -233,18 +264,18 @@ const lendTo = (machine: Machine, home: string, login: Lendable) => {
       ([k]) => k !== "refreshToken" && k !== "refreshTokenExpiresAt",
     ),
   )
-  return machine
-    .writeFile(path.join(home, ".credentials.json"), JSON.stringify({ claudeAiOauth: oauth }), true)
-    .pipe(
-      // A machine whose link is down gets it as its next session starts.
-      Effect.timeout("10 seconds"),
-      Effect.andThen(
-        Effect.sync(() => {
-          lentUntil.set(key, login.credential.until)
-        }),
-      ),
-      Effect.ignore({ log: "Warn", message: `Claude login: not lent to ${machine.id}` }),
-    )
+  const text = JSON.stringify({ claudeAiOauth: oauth })
+  return machine.writeFile(path.join(home, ".credentials.json"), text, true).pipe(
+    Effect.andThen(lendToKeychain(machine, home, text)),
+    // A machine whose link is down gets it as its next session starts.
+    Effect.timeout("10 seconds"),
+    Effect.andThen(
+      Effect.sync(() => {
+        lentUntil.set(key, login.credential.until)
+      }),
+    ),
+    Effect.ignore({ log: "Warn", message: `Claude login: not lent to ${machine.id}` }),
+  )
 }
 
 /**

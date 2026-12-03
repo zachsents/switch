@@ -336,7 +336,7 @@ const react = tool(
   {
     closed: true,
     description:
-      "React to the user's message, as a tapback: love, like, dislike, laugh, emphasize or question; null takes yours back. Or `emoji`: any one emoji as the reaction instead. `seq`: their message, by default their latest in the space. `file`: one of its files instead (a picture in a gallery, a video, a model), by its place among them, 0 the first. Reacting again swaps it. An acknowledgement (got it, on it, started) is a reaction, never a message: 🕐 on their message while you work on it; it turns to `like` by itself once that turn and the tasks it delegated are done.",
+      "React to the user's message, as a tapback: love, like, dislike, laugh, emphasize, question, yes or no; null takes yours back. Or `emoji`: any one emoji as the reaction instead. `seq`: their message, by default their latest in the space. `file`: one of its files instead (a picture in a gallery, a video, a model), by its place among them, 0 the first. Reacting again swaps it. An acknowledgement (got it, on it, started) is a reaction, never a message: 🕐 on their message while you work on it; it turns to `like` by itself once that turn and the tasks it delegated are done.",
     input: Schema.Struct({
       space: SpaceId,
       reaction: Schema.optionalKey(Schema.NullOr(Tapback)),

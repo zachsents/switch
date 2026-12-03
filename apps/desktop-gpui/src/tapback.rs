@@ -1,10 +1,11 @@
 //! iMessage's tapbacks (the desktop's `ui/tapback.tsx`, `said-bar.tsx`'s Tapbacks, `words-bar.tsx`,
-//! `emoji-search.tsx`, `emoji-find.ts`): the six reactions, each in its own color as iMessage draws
-//! them now, or any emoji; their badges on a bubble's top corner; and the menu to choose one from,
-//! over the bubble (a double-click off its words or a right-click opens it, for the whole message)
-//! or over words selected in it (the reaction on those words alone), Reply first in both. Under
-//! the six, a search finds emoji by meaning; what it finds takes the six's place until it's cleared.
-//! Arrows move through them, Enter picks the one lit; Esc clears what's typed, then closes it.
+//! `emoji-search.tsx`, `emoji-find.ts`): the tapbacks, each in its own color as iMessage draws
+//! them now (yes and no drawn here to match), or any emoji; their badges on a bubble's top corner;
+//! and the menu to choose one from, over the bubble (a double-click off its words or a right-click
+//! opens it, for the whole message) or over words selected in it (the reaction on those words
+//! alone), Reply first in both. Under the tapbacks, a search finds emoji by meaning; what it finds
+//! takes their place until it's cleared. Arrows move through them, Enter picks the one lit; Esc
+//! clears what's typed, then closes it.
 
 use std::sync::OnceLock;
 
@@ -24,8 +25,8 @@ use crate::kit::{self, Btn};
 use crate::look::{Look, SANS, u};
 use crate::model::model;
 
-/// The six tapbacks.
-pub const REACTIONS: [&str; 6] = ["love", "like", "dislike", "laugh", "emphasize", "question"];
+/// The tapbacks, in the menu's order: the brain's `REACTIONS` (packages/brain/src/reactions.ts).
+pub const REACTIONS: [&str; 8] = ["love", "like", "dislike", "laugh", "emphasize", "question", "yes", "no"];
 
 pub fn is_tapback(r: &str) -> bool {
     REACTIONS.contains(&r)
@@ -40,6 +41,8 @@ pub fn name_of(r: &str) -> String {
         "laugh" => "Haha",
         "emphasize" => "Emphasize",
         "question" => "Question",
+        "yes" => "Yes",
+        "no" => "No",
         other => other,
     }
     .to_string()
@@ -51,7 +54,8 @@ pub fn color_of(t: &str, l: &Look) -> Hsla {
         "love" => (0xff2d55, 0xff375f),
         "like" | "dislike" => (0xff9500, 0xff9f0a),
         "laugh" => (0x32ade6, 0x64d2ff),
-        "emphasize" => (0xff3b30, 0xff453a),
+        "emphasize" | "no" => (0xff3b30, 0xff453a),
+        "yes" => (0x34c759, 0x30d158),
         _ => (0xaf52de, 0xbf5af2),
     };
     gpui::rgb(if l.dark { night } else { day }).into()
@@ -64,7 +68,7 @@ pub fn glyph(r: &str, size: f32, l: &Look) -> AnyElement {
     if !is_tapback(r) {
         return div().flex_none().text_size(s).line_height(s).child(SharedString::from(r.to_string())).into_any_element();
     }
-    if let Some(image) = crate::platform::tapbacks::glyph(r) {
+    if let Some(image) = crate::platform::tapbacks::glyph(r).or_else(|| own(r)) {
         // Its frame is larger than the glyph in it: the glyph fills `size`, as an emoji does.
         let frame = s / crate::platform::tapbacks::GLYPH;
         let at = (s - frame) / 2.;
@@ -77,6 +81,21 @@ pub fn glyph(r: &str, size: f32, l: &Look) -> AnyElement {
         "laugh" => div().size(s).flex().flex_col().items_center().justify_center().child(word("HA", 0.5)).child(word("HA", 0.5)).into_any_element(),
         "emphasize" => div().size(s).flex().items_center().justify_center().child(word("!!", 1.)).into_any_element(),
         _ => div().size(s).flex().items_center().justify_center().child(word("?", 1.)).into_any_element(),
+    }
+}
+
+/// Yes and no, which Messages hasn't: drawn as its glyphs are (a round tube lit from above, in a
+/// frame the size of theirs), so they sit in the same row as one family.
+fn own(r: &str) -> Option<std::sync::Arc<gpui::Image>> {
+    static HELD: OnceLock<[std::sync::Arc<gpui::Image>; 2]> = OnceLock::new();
+    let [yes, no] = HELD.get_or_init(|| {
+        let png = |b: &[u8]| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, b.to_vec()));
+        [png(include_bytes!("tapbacks/yes.png")), png(include_bytes!("tapbacks/no.png"))]
+    });
+    match r {
+        "yes" => Some(yes.clone()),
+        "no" => Some(no.clone()),
+        _ => None,
     }
 }
 
@@ -188,8 +207,8 @@ pub fn find_emoji(typed: &str, most: usize) -> Vec<String> {
     found.into_iter().take(most).map(|(_, _, e)| e.to_string()).collect()
 }
 
-/// As many as the six tapbacks' row holds.
-const MOST: usize = 6;
+/// As many as the tapbacks' row holds.
+const MOST: usize = REACTIONS.len();
 
 /// One of a message's files: its place among them, where it's served and its name.
 #[derive(Clone)]

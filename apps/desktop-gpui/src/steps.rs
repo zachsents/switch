@@ -343,6 +343,8 @@ fn tapback(r: &str) -> Option<&'static str> {
         "laugh" => "Laughed at",
         "emphasize" => "Emphasized",
         "question" => "Questioned",
+        "yes" => "Said yes to",
+        "no" => "Said no to",
         _ => return None,
     })
 }

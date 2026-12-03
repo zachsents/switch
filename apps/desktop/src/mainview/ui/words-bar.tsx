@@ -1,5 +1,5 @@
 // Words selected in a bubble of a space's chat: a small bar over them, with Reply (it attaches them
-// to the box) and the six tapbacks and any emoji by the search under them, which go on those words
+// to the box) and the tapbacks and any emoji by the search under them, which go on those words
 // alone. The search takes the focus at the first key typed, so the words stay selected till then.
 import type { SpaceId } from "@switch/brain"
 import { Popover } from "@base-ui/react/popover"

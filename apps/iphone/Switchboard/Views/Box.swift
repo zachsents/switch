@@ -108,6 +108,8 @@ struct Box: View {
   /// An edit is in it: what's typed isn't kept.
   @State private var paused = false
   @FocusState private var focused: Bool
+  /// The field's selection: set only to put the caret past a pasted address's space.
+  @State private var selection: TextSelection?
   @Environment(\.openURL) private var openURL
 
   var body: some View {
@@ -150,7 +152,7 @@ struct Box: View {
             // A tap in the box finishes the dictation, and leaves them there to edit.
             .onTapGesture { writing.whenDone { focused = true } }
         } else {
-          TextField(ghost ?? placeholder, text: Binding(get: { writing.text }, set: { writing.text = $0 }), axis: .vertical)
+          TextField(ghost ?? placeholder, text: Binding(get: { writing.text }, set: typed), selection: $selection, axis: .vertical)
             .font(SIS.text(16))
             .foregroundStyle(SIS.ink)
             .lineLimit(1...8)
@@ -209,6 +211,17 @@ struct Box: View {
         restore()
       }
     }
+  }
+
+  /// What's typed: an address pasted alone goes in with a space after it, the caret past it, so
+  /// typing goes on (AutoLink.spaced).
+  private func typed(_ new: String) {
+    guard !writing.dictating, let spaced = AutoLink.spaced(from: writing.text, to: new) else {
+      writing.text = new
+      return
+    }
+    writing.text = spaced.text
+    selection = TextSelection(insertionPoint: spaced.text.index(spaced.text.startIndex, offsetBy: spaced.caret))
   }
 
   /// The suggestion, while the box is empty: nothing typed, picked, replied to or being edited.

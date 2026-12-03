@@ -294,12 +294,13 @@ nonisolated struct Shown: Hashable {
   }
 }
 
-/// iMessage's six tapbacks (packages/brain/src/reactions.ts).
+/// The tapbacks, iMessage's six then yes and no: the brain's `REACTIONS`, in its order
+/// (packages/brain/src/reactions.ts).
 nonisolated enum Tapback: String, CaseIterable, Hashable {
-  case love, like, dislike, laugh, emphasize, question
+  case love, like, dislike, laugh, emphasize, question, yes, no
 }
 
-/// A reaction: one of the six tapbacks, or any one emoji (packages/brain/src/reactions.ts).
+/// A reaction: one of the tapbacks, or any one emoji (packages/brain/src/reactions.ts).
 nonisolated struct Reaction: RawRepresentable, Hashable {
   let rawValue: String
 
@@ -310,7 +311,7 @@ nonisolated struct Reaction: RawRepresentable, Hashable {
 
   init(_ tapback: Tapback) { rawValue = tapback.rawValue }
 
-  /// The six tapbacks, in the menu's order.
+  /// The tapbacks, in the menu's order.
   static let allCases = Tapback.allCases.map(Reaction.init)
 
   /// The tapback it is; nil for an emoji.

@@ -2,6 +2,7 @@
 // (emoji-find.ts), and they take the tapbacks' place until it's cleared. Arrows move through them,
 // Enter picks the one lit (the first until moved); Esc clears it, then closes the menu (its owner,
 // by `typed`).
+import { REACTIONS } from "@switch/brain/commands"
 import type { Emoji } from "@switch/brain/commands"
 import { useForm, useSelector } from "@tanstack/react-form"
 import { useQuery } from "@tanstack/react-query"
@@ -11,8 +12,8 @@ import { useState } from "react"
 import { emojiQuery, findEmoji } from "./emoji-find.ts"
 import { Button } from "./kit/button.tsx"
 
-/** As many as the six tapbacks' row holds. */
-const MOST = 6
+/** As many as the tapbacks' row holds. */
+const MOST = REACTIONS.length
 
 export const useEmojiSearch = () => {
   const form = useForm({ defaultValues: { query: "" } })

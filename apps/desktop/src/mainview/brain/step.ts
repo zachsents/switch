@@ -335,6 +335,8 @@ const TAPBACK: Record<string, string> = {
   laugh: "Laughed at",
   emphasize: "Emphasized",
   question: "Questioned",
+  yes: "Said yes to",
+  no: "Said no to",
 }
 
 /** An extension as a tool was given it, as code. */

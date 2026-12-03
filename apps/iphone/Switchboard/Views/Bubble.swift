@@ -3,7 +3,7 @@ import SwiftUI
 /// One said thing, as iMessage: the user's in a bubble of the space's ink on the right, the agent's
 /// in gray on the left, the last of a run with its tail. What it replies to is inset at its top,
 /// each with the user's words to it under it, then the rest of what they said;
-/// its tapbacks sit on its top corner, those on its words at their end; its time, the six
+/// its tapbacks sit on its top corner, those on its words at their end; its time, the
 /// tapbacks, Reply, Copy and Edit are in its long-press menu, with the model that wrote it. Swiped
 /// to the right, past the arrow, it's a reply too. Desktop's ui/chat.tsx.
 struct Said: View {
@@ -27,7 +27,7 @@ struct Said: View {
   /// Tapbacks on its words.
   var marks: [WordMark] = []
   var onInset: ((Reply) -> Void)?
-  /// Set once it's in the log: the six tapbacks in its menu.
+  /// Set once it's in the log: the tapbacks in its menu.
   var onReact: ((Reaction) -> Void)?
   /// Set with it: any emoji, from the emoji keyboard.
   var onEmoji: (() -> Void)?
@@ -167,7 +167,8 @@ struct Said: View {
   static func when(_ ms: Double) -> String { GapTime.label(ms) }
 }
 
-/// The user's words: plain, clamped to six lines; a tap reads them whole.
+/// The user's words: plain, their bare addresses links (AutoLink), clamped to six lines; a tap
+/// reads them whole (a link then opens from there).
 private struct UserWords: View {
   let text: String
   let marks: [WordMark]
@@ -175,11 +176,21 @@ private struct UserWords: View {
   @State private var full: CGFloat = 0
   @State private var shown: CGFloat = 0
 
+  /// Its words, each address a link underlined in the words' white.
+  private var words: AttributedString {
+    var string = AutoLink.linked(AttributedString(text))
+    for run in string.runs where run.link != nil {
+      string[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: .white.opacity(0.7))
+    }
+    return string
+  }
+
   var body: some View {
     let clamped = full > shown + 1
-    (WordMark.texts([AttributedString(text)], marks)[0] ?? Text(text))
+    (WordMark.texts([words], marks)[0] ?? Text(text))
       .font(SIS.text(15))
       .foregroundStyle(.white)
+      .tint(.white)
       .lineLimit(6)
       .textRenderer(WordMark.Renderer())
       .onGeometryChange(for: CGFloat.self, of: \.size.height) { shown = $0 }
@@ -187,7 +198,8 @@ private struct UserWords: View {
         Text(text).font(SIS.text(15)).fixedSize(horizontal: false, vertical: true).hidden()
           .onGeometryChange(for: CGFloat.self, of: \.size.height) { full = $0 }
       }
-      .onTapGesture { if clamped { read() } }
+      // Only while clamped: a tap otherwise is its links'.
+      .gesture(TapGesture().onEnded(read), including: clamped ? .all : .subviews)
   }
 }
 
@@ -250,6 +262,8 @@ extension Tapback {
     case .laugh: "Haha"
     case .emphasize: "Emphasize"
     case .question: "Question"
+    case .yes: "Yes"
+    case .no: "No"
     }
   }
 
@@ -259,13 +273,14 @@ extension Tapback {
     case .love: Color(.systemPink)
     case .like, .dislike: Color(.systemOrange)
     case .laugh: Color(.systemCyan)
-    case .emphasize: Color(.systemRed)
+    case .emphasize, .no: Color(.systemRed)
+    case .yes: Color(.systemGreen)
     case .question: Color(.systemPurple)
     }
   }
 
-  /// Its animation in Messages, by its frames' name.
-  fileprivate var frames: String {
+  /// Its animation in Messages, by its frames' name; nil for yes and no, which Messages hasn't.
+  fileprivate var frames: String? {
     switch self {
     case .love: "heart"
     case .like: "thumbsup"
@@ -273,13 +288,15 @@ extension Tapback {
     case .laugh: "haha-ENG"
     case .emphasize: "exclamation"
     case .question: "question"
+    case .yes, .no: nil
     }
   }
 }
 
 /// iMessage's own tapbacks, as Messages draws them now: the last frame of each one's animation in
-/// ChatKit's asset catalog, read from the phone's system, never shipped with the app. Nil where the
-/// system has none; TapbackGlyph draws its own then.
+/// ChatKit's asset catalog, read from the phone's system, never shipped with the app. Yes and no,
+/// which Messages hasn't, are the app's own (TapbackYes, TapbackNo), drawn as its glyphs are in a
+/// frame the size of theirs. Nil where the system has none; TapbackGlyph draws its own then.
 @MainActor
 enum AppleTapbacks {
   /// The share of a frame an emoji's size takes, centred: its glyphs then stand as tall as emoji do.
@@ -301,8 +318,13 @@ enum AppleTapbacks {
 
   /// The animation's last frame: its frames run from `_000` up without a gap.
   private static func load(_ t: Tapback) -> UIImage? {
-    guard let bundle else { return nil }
-    let frame = { (n: Int) in UIImage(named: String(format: "%@_%03d", t.frames, n), in: bundle, compatibleWith: nil) }
+    switch t {
+    case .yes: return UIImage(named: "TapbackYes")
+    case .no: return UIImage(named: "TapbackNo")
+    default: break
+    }
+    guard let bundle, let frames = t.frames else { return nil }
+    let frame = { (n: Int) in UIImage(named: String(format: "%@_%03d", frames, n), in: bundle, compatibleWith: nil) }
     guard frame(0) != nil else { return nil }
     var (have, missing) = (0, 1)
     while frame(missing) != nil {
@@ -356,6 +378,8 @@ struct TapbackGlyph: View {
         .font(.system(size: size * 0.4, weight: .black))
       case .emphasize: Text("!!").font(.system(size: size * 0.8, weight: .black)).tracking(-size * 0.06)
       case .question: Text("?").font(.system(size: size * 0.8, weight: .black))
+      case .yes: Image(systemName: "checkmark").font(.system(size: size * 0.78, weight: .black))
+      case .no: Image(systemName: "xmark").font(.system(size: size * 0.72, weight: .black))
       }
     }
     .foregroundStyle(reaction.tapback?.color ?? SIS.ink)
@@ -365,7 +389,7 @@ struct TapbackGlyph: View {
 
 /// The reactions on a bubble, on its top corner away from its side, each in the bubble's gray with
 /// its glyph in color: the user's ringed in their ink, the agent's in the page.
-/// The six tapbacks as a long-press menu's palette, the user's own chosen, then any emoji.
+/// The tapbacks as a long-press menu's palette, the user's own chosen, then any emoji.
 struct TapbackMenu: View {
   let mine: Reaction?
   let ink: Color
@@ -374,8 +398,15 @@ struct TapbackMenu: View {
   @Environment(\.colorScheme) private var scheme
 
   var body: some View {
+    // Two rows of four, spread across the menu: a palette scrolls past six, which hid yes and no.
+    row(Reaction.allCases.prefix(4))
+    row(Reaction.allCases.dropFirst(4))
+    if let onEmoji { Button("Emoji", systemImage: "face.smiling", action: onEmoji) }
+  }
+
+  private func row(_ reactions: ArraySlice<Reaction>) -> some View {
     ControlGroup {
-      ForEach(Reaction.allCases, id: \.self) { r in
+      ForEach(reactions, id: \.self) { r in
         Button {
           onReact(r)
         } label: {
@@ -388,7 +419,6 @@ struct TapbackMenu: View {
       }
     }
     .controlGroupStyle(.palette)
-    if let onEmoji { Button("Emoji", systemImage: "face.smiling", action: onEmoji) }
   }
 }
 
@@ -424,7 +454,7 @@ struct Badges: View {
   }
 }
 
-/// The six tapbacks as the long-press menu's palette draws them, each in its color: the user's own
+/// The tapbacks as the long-press menu's palette draws them, each in its color: the user's own
 /// one on their ink's tint.
 @MainActor
 enum Tapbacks {
@@ -433,7 +463,7 @@ enum Tapbacks {
   static func image(_ r: Reaction, chosen: Bool, ink: Color, scheme: ColorScheme) -> Image {
     let key = "\(r.rawValue):\(chosen):\(scheme):\(ink.description)"
     if let got = held[key] { return Image(uiImage: got) }
-    let view = TapbackGlyph(reaction: r, size: 20)
+    let view = TapbackGlyph(reaction: r, size: 22)
       .frame(width: 32, height: 32)
       .background(chosen ? ink.opacity(0.25) : Color.clear, in: Circle())
       .environment(\.colorScheme, scheme)
