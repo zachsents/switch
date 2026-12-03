@@ -55,6 +55,11 @@ on_server "mkdir -p ~/Library/Logs/switch && /usr/bin/lockf -k ~/.switch/landing
 # its core runs, there or on the core's own machine (ship.sh live).
 live=$(on_server 'sh ~/.switch/src/scripts/ship.sh live')
 if [ "$live" != "$sha" ]; then
+  # A release held while the person used Switch makes way for a newer landing (ship.sh hold).
+  if [ "$(on_server 'git -C ~/.switch/repo.git rev-parse main')" != "$sha" ]; then
+    echo "[deploy] $sha superseded: a newer landing ships in its place"
+    exit 0
+  fi
   echo "[deploy] $sha not live on $mini (live: $live)"
   exit 1
 fi

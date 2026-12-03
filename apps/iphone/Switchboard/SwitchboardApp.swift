@@ -152,7 +152,7 @@ final class Phone {
     emit("iphone.opened", ["device": .string(device)])
   }
 
-  private func snapshot(_ seq: Int, _ state: JSON) {
+  private func snapshot(_ seq: Int, _ state: Snapshot) {
     brain.applySnapshot(seq, state)
     Push.shared.tidy(open: Set(brain.actions.keys))
     if let wanted {
@@ -421,7 +421,7 @@ final class Phone {
     guard credential != nil else { return "pair" }
     let name = { (id: String) in self.brain.spaces[id]?.name ?? id }
     switch path.last {
-    case .thread(let id): return "thread \(brain.threads[id]?.title ?? id) in \(name(here))"
+    case .thread(let id): return "thread \(brain.threadHead(id)?.title ?? id) in \(name(here))"
     default: return "space \(name(here))"
     }
   }

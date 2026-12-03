@@ -174,7 +174,7 @@ detail.
 | `mainview/ui/history-keys.tsx` | 3 | `band.rs` | done |
 | `mainview/ui/inline-image.tsx` | 1 | `markdown.rs` | done |
 | `mainview/ui/item-held.ts` | 2 | `asks/window.rs` | done |
-| `mainview/ui/item-window.tsx` | 2 | `asks/window.rs`, `asks/mod.rs` | done: 640×480 at the centre, on screen, unseen (no frames come to a window off screen), and seen once the card is drawn and the window fits it, from one click (at most 720, its bottom edge kept, as bun/reading.ts's `fit`); titled with the ask; not opened on an ask the brain, caught up, doesn't hold; Esc closes it wherever the keyboard was |
+| `mainview/ui/item-window.tsx` | 2 | `asks/window.rs`, `asks/mod.rs` | done: 640×480 at the centre, on screen, unseen (no frames come to a window off screen), and seen once the card is drawn and the window fits it, from one click (at most 720, its bottom edge kept, as bun/reading.ts's `fit`); titled with the ask; not opened on an ask the brain, caught up, doesn't hold; Esc closes it wherever the keyboard was; AppKit's keys follow gpui's focus, as the main window's do, so a live view's page in the card never leaves them on the window (`scripts/check-ask-reply.sh` types into Reply in a quiet copy, a stand-in page for the live view) |
 | `mainview/ui/kit/button.tsx` | 3 | `kit.rs` | done |
 | `mainview/ui/kit/confirm.tsx` | 3 | `kit.rs` | done |
 | `mainview/ui/kit/float.ts` | 3 | `kit.rs` | done |

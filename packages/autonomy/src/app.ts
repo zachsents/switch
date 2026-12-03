@@ -1533,6 +1533,7 @@ const sayTool = tool(
               own: [text, input.detail ?? ""],
               bypass: sensed ? undefined : input.bypass,
               work: thread,
+              firm: sensed,
             }),
           ),
           Effect.orElseSucceed(() => UNGATED),

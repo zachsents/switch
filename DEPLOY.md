@@ -54,6 +54,13 @@ Deploys: `bun run deploy` on the workstation, or the hook when main moves
 Each host takes the core's release itself as it links (CONCEPTS: Loop); `scripts/install-host.sh`
 puts a first one on a machine.
 
+A deploy holds, after its canary, while the person is using Switch (`ship.sh present`: they wrote in
+the last 15 min, or wrote in the last 2 h and a space turn of theirs runs or a Mac sees them at it;
+a Mac's input alone never holds, since automation's keys count there too). Landings coalesce while
+it holds, and it goes once they're away, or 4 h after the oldest landing waiting. To ship one now:
+`[urgent]` in a commit's subject or a `Deploy: urgent` trailer, or `touch ~/.switch/ship-now` on the
+server. Why each held and went is its deploy.landed record's `held`.
+
 Releases (the dmg anyone can download, and the feed its copies update from): on the core machine,
 `sh apps/desktop-gpui/scripts/release.sh <version>` (like `0.1.0`) builds main as Switch.app with
 the core inside, signs, notarizes, signs `update.json` with `updateKey`, publishes the commit and

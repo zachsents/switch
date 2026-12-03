@@ -521,6 +521,20 @@ impl AskCard {
         self.held.is_none() && self.item.is_open() && !self.item.owner_completes
     }
 
+    /// Its reply field opened, as Reply's press opens it (a test run's step).
+    #[cfg(feature = "shot")]
+    pub fn open_reply(&mut self, cx: &mut Context<Self>) {
+        self.replying = true;
+        self.reply_focus = true;
+        cx.notify();
+    }
+
+    /// What its reply field holds.
+    #[cfg(feature = "shot")]
+    pub fn reply_text(&self, cx: &App) -> String {
+        self.reply.read(cx).get_value().to_string()
+    }
+
     /// ⌘↵: Approve, or a task's Done, as its key would.
     pub fn key_approve(&mut self, cx: &mut Context<Self>) {
         if !self.answerable() {

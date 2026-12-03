@@ -1,6 +1,7 @@
 // One Claude Code process in stream-json mode: what it's launched with, and what it says.
 import { Effect, Stream } from "effect"
 
+import { builtIns } from "./built-ins.ts"
 import type { Permissions } from "./events.ts"
 import { guarded } from "./hosts.ts"
 import type { Host, Proc } from "./hosts.ts"
@@ -130,7 +131,7 @@ const args = (l: Launch) => {
     "",
     "--strict-mcp-config",
     "--tools",
-    l.permissions.tools.join(","),
+    builtIns(l.permissions).join(","),
     "--permission-mode",
     l.permissions.mode,
     "--permission-prompts",

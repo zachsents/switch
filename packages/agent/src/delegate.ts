@@ -74,7 +74,8 @@ const TOOLS = [
         tools: {
           type: "array",
           items: str,
-          description: "Built-in tools it may use, out of yours. Default: yours.",
+          description:
+            "Built-in tools it may use, out of yours. Default: yours. Agent (subagents) comes with delegate.",
         },
         mode: {
           type: "string",

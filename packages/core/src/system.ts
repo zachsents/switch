@@ -210,6 +210,59 @@ const debug = (db: Database) => ({
 })
 
 /** The system page. */
+const MIN = 60_000
+/** They wrote this lately: they're using Switch. */
+const QUIET = 15 * MIN
+/** A running space turn of theirs or a Mac they're at counts only while they wrote this lately. */
+const SESSION = 120 * MIN
+/** A Mac's input this lately (plus its 2 min report lag) is them at it. */
+const HERE = 5 * MIN
+/** Who writes as the person: the desktop app, the iPhone, and the name the old clients used. */
+const PERSON = ["desktop", "iphone", "user"]
+
+/**
+ * What says the person is using Switch now, or "": ship.sh's `present` (a deploy's hold), for the
+ * desktop app's updates. Their words in the last 15 min; or, having written in the last 2 h, a
+ * space turn of theirs running or a Mac that sees them at it. A Mac's input alone never counts:
+ * automation's keys count there too.
+ */
+export const presence = (db: Database, now = Date.now()) => {
+  const last =
+    db
+      .query<{ t: number | null }, [number]>(
+        `SELECT max(time) AS t FROM messages WHERE source IN (${PERSON.map((s) => `'${s}'`).join(", ")}) AND time > ?`,
+      )
+      .get(now - SESSION)?.t ?? 0
+  const ago = `${Math.floor((now - last) / MIN)} min ago`
+  if (last > now - QUIET) {
+    return `they wrote ${ago}`
+  }
+  if (!last) {
+    return ""
+  }
+  const spaces = db
+    .query<{ thread: string }, []>(
+      `SELECT thread FROM threads WHERE status = 'running' AND thread GLOB 'space:*'`,
+    )
+    .all()
+  if (spaces.length) {
+    return `their turn in ${spaces.map((t) => t.thread.slice(6)).join(", ")} is running`
+  }
+  const mac = db
+    .query<{ machine: string; app: string }, [number, number]>(
+      `SELECT machine, app FROM (SELECT json_extract(payload, '$.machine') AS machine,
+          json_extract(payload, '$.active') AS active, json_extract(payload, '$.locked') AS locked,
+          coalesce(json_extract(payload, '$.app'), '') AS app, time
+        FROM events WHERE seq IN (SELECT max(seq) FROM events
+          WHERE type = 'macos.attention' AND time > ? GROUP BY json_extract(payload, '$.machine')))
+      WHERE NOT locked AND (active OR time > ?) LIMIT 1`,
+    )
+    .get(now - 30 * MIN, now - HERE + 2 * MIN)
+  return mac
+    ? `they're at ${mac.machine}${mac.app === "" ? "" : `, ${mac.app} in front`}, and wrote ${ago}`
+    : ""
+}
+
 export const systemPage = (db: Database) => ({
   spend: spend(db),
   turns: recentTurns(db),

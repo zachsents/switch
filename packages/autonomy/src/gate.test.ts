@@ -7,12 +7,12 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
-import { Brain } from "@switch/brain"
+import { Brain, SpaceId } from "@switch/brain"
 import type { Projection } from "@switch/brain"
 import { ModelError, Models } from "@switch/models"
 import type { Input, ModelsShape, Question } from "@switch/models"
 
-import { CAUSE, lookedUp, reading, sentences, takenUp } from "./gate.ts"
+import { CAUSE, gate, gateConfig, LAST, lookedUp, reading, sentences, takenUp } from "./gate.ts"
 
 test("sentences count what a reader counts", () => {
   expect(sentences("Yes. It's 0.5 mm, see [the page](https://a.b/c.d).")).toBe(2)
@@ -211,4 +211,74 @@ test("a miss told with only its instance handled goes back; one with its cause f
   expect(sent.asked).toContain("autonomy_action_item")
   const fixed = await read(WATCH_SAID, watch)
   expect(fixed.acted).toEqual([])
+})
+
+// Dec 1, 20:28-20:36: a reply question sent every reply in a space back, one turn's four times, and
+// the user got nothing. Past two bounces, a reply goes as sent; the second bounce says so.
+test("a reply sent back twice goes the third time, and the second bounce says it will", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "gate-"))
+  const models: ModelsShape = {
+    routed: () => Effect.die("not asked here"),
+    keyed: Effect.succeed(false),
+    complete: none,
+    completeOn: none,
+    image: none,
+    embed: none,
+    decide: (_input: Input, questions: Readonly<Record<string, Question>>) =>
+      Effect.succeed({
+        answers: Object.fromEntries(
+          Object.keys(questions).map((n) => {
+            const yes = n === "cause" ? 0.99 : 0
+            return [n, { choice: yes >= 0.5 ? "yes" : "no", probabilities: { yes, no: 1 - yes } }]
+          }),
+        ),
+        ms: 0,
+        cost: 0,
+      }),
+  }
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(
+      Brain.layer({
+        path: path.join(dir, "brain.db"),
+        events: [...gateConfig.events],
+        projections: [settings, ...gateConfig.projections],
+        commands: [],
+      }),
+      Layer.succeed(Models, models),
+    ),
+  )
+  const send = async (key: string, firm = false) =>
+    await runtime.runPromise(
+      gate("reply", {
+        key,
+        space: SpaceId.make("home"),
+        text: `The printer paused; I resumed it. ${key}`,
+        context: "",
+        firm,
+      }),
+    )
+  try {
+    const first = await send("reply:t")
+    expect(first.pass).toBe(false)
+    expect(first.reasons).not.toContain(LAST)
+    const second = await send("reply:t")
+    expect(second.pass).toBe(false)
+    expect(second.reasons).toContain(LAST)
+    const third = await send("reply:t")
+    expect(third.pass).toBe(true)
+    // What it counts starts over once one goes.
+    const after = await send("reply:t")
+    expect(after.pass).toBe(false)
+    // A woken say no one waits on never goes through for its bounces.
+    const woken = [
+      await send("reply:w", true),
+      await send("reply:w", true),
+      await send("reply:w", true),
+    ]
+    expect(woken.map((v) => v.pass)).toEqual([false, false, false])
+    expect(woken.flatMap((v) => v.reasons)).not.toContain(LAST)
+  } finally {
+    await runtime.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

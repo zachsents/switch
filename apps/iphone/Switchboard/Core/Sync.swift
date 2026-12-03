@@ -43,7 +43,7 @@ enum Wakeup {
 final class Sync: NSObject, URLSessionWebSocketDelegate {
   enum Link: Equatable { case connecting, open, down }
 
-  var onSnapshot: (Int, JSON) -> Void = { _, _ in }
+  var onSnapshot: (Int, Snapshot) -> Void = { _, _ in }
   var onEvents: ([StoredEvent]) -> Void = { _ in }
   var onLink: (Link) -> Void = { _ in }
   /// The core said this phone's token is no good (revoked), and kept saying so: pair again.
@@ -251,29 +251,56 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
           self.lost(gen, failed: self.opened == nil)
         case .success(let message):
           self.lastFrame = Date()
-          switch message {
-          case .string(let text): self.handle(text)
-          case .data(let data): self.handle(String(decoding: data, as: UTF8.self))
-          @unknown default: break
-          }
+          // Read off the main thread (a snapshot runs to megabytes), then handled here in order:
+          // the next frame is asked for only once this one is in.
+          let read = await Self.read(message)
+          guard self.generation == gen else { return }
+          if let read { self.handle(read) }
           self.receive(t, gen)
         }
       }
     }
   }
 
-  private func handle(_ text: String) {
-    guard let m = JSON.parse(text) else { return }
+  /// A frame as the socket gave it, read: its JSON, and a snapshot's state made into the brain's
+  /// values, all off the main thread.
+  enum Read: Sendable {
+    case snapshot(Int, Snapshot)
+    case events([StoredEvent])
+    case other(JSON)
+  }
+
+  @concurrent nonisolated private static func read(_ message: URLSessionWebSocketTask.Message) async -> Read? {
+    let parsed: JSON?
+    switch message {
+    case .string(let text): parsed = JSON.parse(text)
+    case .data(let data): parsed = JSON.parse(data)
+    @unknown default: parsed = nil
+    }
+    guard let m = parsed else { return nil }
     switch m["type"].str {
-    case "snapshot":
-      let seq = Int(m["seq"].number ?? 0)
+    case "snapshot": return .snapshot(Int(m["seq"].number ?? 0), Snapshot(m["state"]))
+    case "events": return .events(m["events"].array.compactMap(StoredEvent.init))
+    default: return .other(m)
+    }
+  }
+
+  private func handle(_ read: Read) {
+    let m: JSON
+    switch read {
+    case .snapshot(let seq, let state):
       cursor = seq
-      onSnapshot(seq, m["state"])
-    case "events":
-      let fresh = m["events"].array.compactMap(StoredEvent.init).filter { $0.seq > (cursor ?? 0) }
+      onSnapshot(seq, state)
+      return
+    case .events(let events):
+      let fresh = events.filter { $0.seq > (cursor ?? 0) }
       guard let last = fresh.last else { return }
       cursor = last.seq
       onEvents(fresh)
+      return
+    case .other(let other): m = other
+    }
+    switch m["type"].str {
     case "receipt", "rejected", "page":
       let id = m["id"].str
       guard let w = waiting.removeValue(forKey: id) else { return }

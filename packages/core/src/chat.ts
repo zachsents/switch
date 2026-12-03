@@ -34,7 +34,7 @@ import { attached } from "./attached.ts"
 import { CoreConfig } from "./config.ts"
 import { threadOf, UPDATES } from "./context.ts"
 import { dictatedNote } from "./dictated.ts"
-import { effortOf, preRead, situation } from "./preread.ts"
+import { effortOf, lastLines, preRead, situation } from "./preread.ts"
 import { isWake, WakeAsked } from "./side.ts"
 import { ThreadSteered, ThreadStopped } from "./steer.ts"
 
@@ -156,6 +156,13 @@ const userEffortRead = defineRead("core/chat/user-effort", (db, space: SpaceId, 
     fallback: EFFORTS.find((x) => x === fallback) ?? "medium",
   }
 })
+
+/** The last lines of a space's conversation before message `seq`: what a follow-up refers to. */
+const recentRead = defineRead(
+  "core/chat/recent",
+  (db, { space, seq }: { readonly space: SpaceId; readonly seq: number }) =>
+    lastLines(db, space, { limit: 4, chars: 300, before: seq }),
+)
 
 /** The space a message is in, else null. */
 const messageSpaceRead = defineRead(
@@ -321,7 +328,8 @@ const chat = Effect.gen(function* chatting() {
     // Their words: each reply to what it replies to, then what they said in general.
     const words = [...replies, text].filter((s) => s.trim() !== "").join("\n\n")
     const user = yield* brain.read(userEffortRead, space, words)
-    const decided = yield* effortOf(words, user)
+    const recent = yield* brain.read(recentRead, { space, seq: e.seq })
+    const decided = yield* effortOf(words, user, recent)
     const files = yield* attached(blobs, attachments)
     // Replies each under what they answer come first, the general words after them.
     const said = (replies.length > 0 ? [replying, text, files.note] : [text, replying, files.note])
@@ -354,7 +362,8 @@ const chat = Effect.gen(function* chatting() {
   ) {
     const name = (yield* brain.read(spacesRead)).find((s) => s.id === space)?.name ?? space
     const user = yield* brain.read(userEffortRead, space, text)
-    const decided = yield* effortOf(text, user)
+    const recent = yield* brain.read(recentRead, { space, seq: e.seq })
+    const decided = yield* effortOf(text, user, recent)
     yield* waits(
       sessions.send(threadOf(space), peerLine(from, text), {
         title: name,

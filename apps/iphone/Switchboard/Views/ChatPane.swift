@@ -66,7 +66,7 @@ struct ChatPane: View {
 
   /// What the user might say next in this chat, while its last turn stands done.
   private var suggestion: String? {
-    guard let t = brain.threads["space:\(id)"], ["done", "waiting"].contains(t.status) else { return nil }
+    guard let t = brain.threadHead("space:\(id)"), ["done", "waiting"].contains(t.status) else { return nil }
     let s = t.suggestion.trimmingCharacters(in: .whitespacesAndNewlines)
     return s.isEmpty ? nil : s
   }
@@ -117,7 +117,7 @@ struct ChatPane: View {
       .opacity(0)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          if brain.chats[id]?.more != false {
+          if brain.chatHeld(id)?.more != false {
             Color.clear.frame(height: 1).onAppear {
               paging = lines.first?.line.seq ?? 0
               phone.olderChat(id)
@@ -156,7 +156,7 @@ struct ChatPane: View {
       .scrollDismissesKeyboard(.interactively)
       .onScrollPhaseChange { _, now in
         let moving = now == .tracking || now == .interacting || now == .decelerating
-        if moving, !touched, brain.chats[id]?.more == false { paging = nil }
+        if moving, !touched, brain.chatHeld(id)?.more == false { paging = nil }
         if touched, !moving { following = atBottom }
         if moving { pinned = false }
         touched = moving
@@ -170,7 +170,8 @@ struct ChatPane: View {
       .onScrollGeometryChange(for: [CGFloat].self) { g in
         [g.contentSize.height, g.containerSize.height]
       } action: { _, _ in
-        if let was = paging, brain.chat(id).first?.line.seq != was { paging = nil }
+        // Its oldest held line, not the whole chat made again: this runs at every change of size.
+        if let was = paging, brain.chatHeld(id)?.lines.first?.seq != was { paging = nil }
         if touched { return }
         if following {
           position.scrollTo(edge: .bottom)

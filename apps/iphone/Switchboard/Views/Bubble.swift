@@ -500,28 +500,49 @@ nonisolated private struct Stretched: LayoutValueKey {
 /// A bubble's insets above its words, the bubble as wide as the widest of them (each inset at its
 /// natural width) and the insets stretched across it.
 private struct InsetStack: Layout {
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = widest(proposal, subviews)
-    let height = subviews.reduce(CGFloat(0)) { $0 + $1.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+  /// Each measure, kept for as long as the subviews are the same (SwiftUI makes a new cache when
+  /// they change): a bubble was measured three times a pass, its words laid out each time.
+  struct Cache {
+    var widest: [CGFloat?: CGFloat] = [:]
+    var heights: [CGFloat: [CGFloat]] = [:]
+  }
+
+  func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+  func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = Cache() }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+    let width = widest(proposal, subviews, &cache)
+    let height = heights(width, subviews, &cache).reduce(0, +)
     return CGSize(width: width, height: height)
   }
 
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
     var y = bounds.minY
-    for s in subviews {
-      let size = s.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-      s.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: size.height))
-      y += size.height
+    for (s, height) in zip(subviews, heights(bounds.width, subviews, &cache)) {
+      s.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: height))
+      y += height
     }
   }
 
-  private func widest(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
+  private func heights(_ width: CGFloat, _ subviews: Subviews, _ cache: inout Cache) -> [CGFloat] {
+    if let kept = cache.heights[width] { return kept }
+    let made = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+    cache.heights[width] = made
+    return made
+  }
+
+  private func widest(_ proposal: ProposedViewSize, _ subviews: Subviews, _ cache: inout Cache) -> CGFloat {
+    if let kept = cache.widest[proposal.width] { return kept }
     let most = proposal.width ?? .infinity
-    return subviews.map { s in
-      s[Stretched.self]
-        ? min(s.sizeThatFits(.unspecified).width, most)
-        : s.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)).width
-    }.max() ?? 0
+    let made =
+      subviews.map { s in
+        s[Stretched.self]
+          ? min(s.sizeThatFits(.unspecified).width, most)
+          : s.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)).width
+      }.max() ?? 0
+    cache.widest[proposal.width] = made
+    return made
   }
 }
 

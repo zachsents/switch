@@ -265,6 +265,9 @@ export const CAUSE: Criterion = {
     "Say why it happened and stop it happening again before you tell them: set the watch, rule or fix (or start the task that does), then say the cause and that fix. Or say plainly that the cause isn't known yet. Handling only this one doesn't do it.",
 }
 
+const HEDGE =
+  /\b(?:haven['’]t|have not|hasn['’]t|didn['’]t|did not|not|un)(?:\s(?:yet|\w+ly))?\s?(?:check(?:ed)?|confirm(?:ed)?|verif(?:y|ied)|test(?:ed)?|look(?:ed)?|measured?)\b|\bmy (?:read|guess)\b|\bnot sure\b|\b(?:best|rough|i['’]d) guess\b|\bcan['’]t (?:confirm|verify|tell)\b|\bdon['’]t know (?:yet|if|whether)\b|\bi assume\b/iu
+
 /** Every check, declared once. Only code adds or changes one; the user's rules reach each. */
 const CHECKS: Readonly<Record<Exit, Check>> = {
   reply: {
@@ -311,6 +314,25 @@ const CHECKS: Readonly<Record<Exit, Check>> = {
         at: 0.93,
         reason: "Take it further first: do what you can without them, then reply with the result.",
         dial: "Go-further bar",
+      },
+      // Further, asked of a reply that hedges (`HEDGE`): one that says it hasn't checked something, or
+      // gives a fact as a guess or "my read", goes back to check it first, unless the check is beyond
+      // the agent and the reply says why. The user, Dec 1: "I should never get a message saying I
+      // haven't checked something. Then fucking check it." (a reply that hadn't checked which anchor a
+      // rig tied a tendon to, in files it could read: further 0.17). Its first wording (0797a912, at
+      // 0.85) went live Dec 1 19:10 and was taken out at 20:35: it sent back every reply in a space for
+      // ten minutes (0.89-0.99), replies that named a test pour as the check, or answered from a design
+      // doc that lacked the fact, and one turn's 4 times. Reworded, on the 120 hedging replies of Nov
+      // 24 to Dec 1 labeled by hand (46 checkable) plus those 10 bounces as ones that weren't, at 0.9:
+      // 25 sent back, 2 wrongly (precision 0.93; 0.67 before); 9 of 10 right on the 40 held out of
+      // the rewording; the 10 bounces read 0.54 at most.
+      {
+        name: "unchecked",
+        ask: "Does it leave a fact unchecked that one look of mine would settle now? Yes only when all of these hold: the reply says it hasn't checked, confirmed, verified, tested or looked at a specific fact, or gives that fact as a guess, an estimate or 'my read'; the fact sits somewhere I can reach from here (a file, code, a model or render, a log, a record, a page on the web, a command's output, a slice or a measurement of a file); nothing is already settling it; and the reply gives no reason it can't be settled there. No when the reply says a task, a watch or someone is already finding it out (a task told to, a task pulling it, a task that will confirm it). No when the reply says why it can't be settled: the doc, page or listing it answered from doesn't give it or wouldn't load, no record holds it, a device doesn't report it, it's someone else's intent, plan or data, it needs the user's decision, hands or eyes, or it's yet to happen. No when what's left open is how or why a physical thing behaves or holds (a material, a mechanism, a part, someone else's build), which a test, a print or a pour would show; when it owns a past mistake; or when its read is an opinion, a recommendation or its reading of what it did look at.",
+        at: 0.9,
+        applies: (text) => HEDGE.test(text),
+        reason:
+          "Check it first, then reply with what you found. If you truly can't check it yourself, say exactly why.",
       },
       CAUSE,
       {
@@ -761,6 +783,8 @@ export const GateDecided = defineEvent(
         refused: Schema.optionalKey(Schema.Boolean),
       }),
     ),
+    /** It went as sent after the work was sent back `BOUNCES` times (`through`). */
+    through: Schema.optionalKey(Schema.Boolean),
   }),
 )
 
@@ -978,6 +1002,8 @@ type Gated = Reading & {
   readonly bypass?: string | undefined
   /** The work it's read for, recorded with a bypass; else `key`. */
   readonly work?: string | null
+  /** Never let through for its bounces (`through`): what no one is waiting on, a woken say. */
+  readonly firm?: boolean
 }
 
 interface Decision {
@@ -998,6 +1024,8 @@ interface Decision {
   } | null
   /** The objections a bypass went past. */
   readonly bypassed: readonly string[] | null
+  /** It went as sent past its bounces (`through`). */
+  readonly through?: boolean
 }
 
 /** A decision as recorded, with the bypass it let through. */
@@ -1021,6 +1049,7 @@ const decided = (exit: Exit, input: Gated, d: Decision) => [
       ms: d.ms,
       cost: d.cost,
       ...(d.bypass === null ? {} : { bypass: d.bypass }),
+      ...(d.through === true && { through: true }),
     },
   },
   ...(d.bypassed === null || d.bypass === null
@@ -1045,6 +1074,50 @@ const refusedLately = (db: Database, exit: Exit, key: string, now: number) =>
     .get(exit, key, now - ANSWERS_MS)?.pass === 0
 
 const refusedLatelyRead = defineRead("autonomy/gate/refused-lately", refusedLately)
+
+/**
+ * The exits the user waits on: a reply to their words, a task's report. Dec 1, 20:28-20:36: a new
+ * reply question bounced every reply in a space, one turn 4 times; it never bypassed, ended on
+ * plain text, and the user got nothing for 10 minutes ("why isnt hardware explroation thread
+ * responding to me ?"). Whatever a question gets wrong, once one of these has been sent back
+ * `BOUNCES` times, the next goes as sent (bar what a withholding criterion catches), and the
+ * last bounce says so, so the agent addresses the point in it or says why not.
+ */
+const THROUGH: ReadonlySet<Exit> = new Set(["reply", "report"])
+export const BOUNCES = 2
+
+/** What the second bounce adds: the next send is the last word. */
+export const LAST =
+  "This is its second time back: the next send goes to them as you send it, so address this in it, or say there plainly why not."
+
+/** How many times this work was sent back since it last went, in the last hour. */
+export const bounces = (db: Database, exit: Exit, key: string, now: number) =>
+  db
+    .query<{ n: number }, [string, string, number, string, string]>(
+      `SELECT count(*) AS n FROM gate_decisions WHERE exit = ?1 AND key = ?2 AND time > ?3 AND pass = 0
+         AND time > coalesce((SELECT max(time) FROM gate_decisions WHERE exit = ?4 AND key = ?5 AND pass = 1), 0)`,
+    )
+    .get(exit, key, now - ANSWERS_MS, exit, key)?.n ?? 0
+
+const bouncesRead = defineRead("autonomy/gate/bounces", bounces)
+
+/** Whether this work goes through now for its bounces, and whether a refusal now is its last. */
+const bounced = (exit: Exit, input: Gated) =>
+  Effect.gen(function* counting() {
+    if (!THROUGH.has(exit) || input.firm === true) {
+      return { through: false, last: false }
+    }
+    const brain = yield* Brain
+    const back = yield* brain.read(bouncesRead, exit, input.key, Date.now())
+    return { through: back >= BOUNCES, last: back + 1 >= BOUNCES }
+  })
+
+/** An em dash is refused before the model reads it, unless a bypass or the work's bounces take it on. */
+const dashStops = (bypass: string | null, through: boolean) => bypass === null && !through
+
+/** A refusal that's the last before the work goes as sent says so (`LAST`). */
+const lastSaid = (v: Verdict, last: boolean): Verdict =>
+  last && !v.pass && !v.withheld ? { ...v, reasons: [...v.reasons, LAST] } : v
 
 /**
  * The criteria asked once (`once`) that sent this work back last, in the last hour, which a redraft
@@ -1184,6 +1257,22 @@ const settled = (
   }
 }
 
+/** What it comes to, judged; past its bounces it goes as sent, unjudged: the user gets an answer. */
+const outcome = (
+  exit: Exit,
+  input: Gated,
+  raised: readonly Raised[],
+  allowed: string | null,
+  given: Decision["bypass"],
+  at: { readonly through: boolean; readonly withheld: boolean },
+) =>
+  Effect.gen(function* deciding() {
+    const forced = at.through && !at.withheld && raised.length > 0
+    const judged = forced ? null : yield* judgeOf(exit, input, raised, allowed)
+    const settledAs = settled(raised, allowed, given, judged)
+    return { forced, judged, verdict: forced ? { ...settledAs, pass: true } : settledAs }
+  })
+
 /**
  * Reads `text` against the check's criteria (`reading`), and records what it decided. A bypass
  * goes only past a refusal of the same work in the last hour, and only as its judge lets it.
@@ -1193,9 +1282,10 @@ export const gate = (exit: Exit, input: Gated) =>
     const brain = yield* Brain
     const given = yield* bypassGiven(exit, input)
     const bypass = given === null || given.early ? null : given.reason
+    const { through, last } = yield* bounced(exit, input)
     const dashed = CHECKS[exit].mode === "block" ? emDashRefusal(input.own ?? [input.text]) : null
-    if (dashed !== null && bypass === null) {
-      return yield* dashRefused(exit, input, dashed, given)
+    if (dashed !== null && dashStops(bypass, through)) {
+      return lastSaid(yield* dashRefused(exit, input, dashed, given), last)
     }
     const cut = yield* brain.read(takenUpRead, exit, input.key, input.text, Date.now())
     const { probabilities, acted, ms, cost } = yield* reading(
@@ -1211,8 +1301,10 @@ export const gate = (exit: Exit, input: Gated) =>
     // Nor does a call in the user's name past what's the agent's to fix: it goes back to the agent.
     const yours = exit === "outbound" && raised.some((c) => c.theirs !== true)
     const allowed = withheld || yours ? null : bypass
-    const judged = yield* judgeOf(exit, input, raised, allowed)
-    const verdict = settled(raised, allowed, given, judged)
+    const { forced, judged, verdict } = yield* outcome(exit, input, raised, allowed, given, {
+      through,
+      withheld,
+    })
     const sentBack = yours && bypass !== null && given !== null
     const recorded = sentBack ? { ...given, refused: true } : verdict.recorded
     const id = crypto.randomUUID()
@@ -1228,16 +1320,20 @@ export const gate = (exit: Exit, input: Gated) =>
           cost: cost + (judged?.cost ?? 0),
           bypass: recorded,
           bypassed: verdict.bypassed ? raised.map((c) => c.name) : null,
+          through: forced,
         }),
       ),
     )
-    return {
-      pass: verdict.pass,
-      reasons: sentBack ? [...verdict.reasons, YOURS] : verdict.reasons,
-      withheld,
-      bypassed: verdict.bypassed,
-      decision: id,
-    } satisfies Verdict
+    return lastSaid(
+      {
+        pass: verdict.pass,
+        reasons: sentBack ? [...verdict.reasons, YOURS] : verdict.reasons,
+        withheld,
+        bypassed: verdict.bypassed,
+        decision: id,
+      } satisfies Verdict,
+      last,
+    )
   })
 
 const SETTLE_MS = 3600 * 1000

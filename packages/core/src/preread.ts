@@ -29,6 +29,57 @@ export interface Read {
   readonly cost: number
 }
 
+const flat = (text: string, n: number) => {
+  const one = text.replaceAll(/\s+/gu, " ").trim()
+  return one.length > n ? `${one.slice(0, n)}…` : one
+}
+
+/**
+ * A space's last messages, oldest first: what a follow-up there refers to. Only those before
+ * `before` (a message's seq) when given, and none of the user's last ones that are in `answering`
+ * (the words a turn is answering), so the message itself isn't among them.
+ */
+export const lastMessages = (
+  db: Database,
+  space: SpaceId,
+  o: { readonly limit: number; readonly before?: number; readonly answering?: string },
+) => {
+  const { before, answering } = o
+  const all = spaceMessages(db, space, o.limit + 4, before)
+  if (answering !== undefined) {
+    const asked = flat(answering, Number.POSITIVE_INFINITY)
+    while (all.length > 0) {
+      const last = all.at(-1)
+      if (last === undefined || last.source === "agent") {
+        break
+      }
+      const words = flat(last.text, Number.POSITIVE_INFINITY)
+      if (words !== "" && !asked.includes(words)) {
+        break
+      }
+      all.pop()
+    }
+  }
+  return all.slice(-o.limit)
+}
+
+/** lastMessages as `- who: words`, each cut to `chars`. */
+export const lastLines = (
+  db: Database,
+  space: SpaceId,
+  o: {
+    readonly limit: number
+    readonly chars: number
+    readonly before?: number
+    readonly answering?: string
+  },
+) => {
+  const user = userName(db)
+  return lastMessages(db, space, o).map(
+    (m) => `- ${saidBy(m, "Switch", user)}: ${flat(m.text, o.chars)}`,
+  )
+}
+
 /** What the model reads besides the message: the spaces and the last lines here. */
 export const situation = (db: Database, space: SpaceId) => {
   const spaces = allSpaces(db).filter((s) => !s.archived)
@@ -36,9 +87,7 @@ export const situation = (db: Database, space: SpaceId) => {
     .map((s) => `- ${s.id}: ${s.name}${s.about === "" ? "" : `. ${s.about.slice(0, 160)}`}`)
     .join("\n")
   const user = userName(db)
-  const recent = spaceMessages(db, space, 4)
-    .map((m) => `- ${saidBy(m, "Switch", user)}: ${m.text.slice(0, 200)}`)
-    .join("\n")
+  const recent = lastLines(db, space, { limit: 4, chars: 200 }).join("\n")
   const name = spaces.find((s) => s.id === space)?.name ?? space
   return {
     known: new Set(spaces.map((s) => s.id)),
@@ -101,17 +150,31 @@ const EFFORT = {
       { value: "xhigh", description: "The hardest: deep research, architecture, a long build." },
     ],
   },
+  follows: {
+    instructions:
+      "Does the message lean on the conversation before it, so it can't be understood alone (a short follow-up: why, which one, where's that, it, that, again)?",
+    choices: [{ value: "yes" }, { value: "no" }],
+    predicate: true,
+  },
 }
 const STABLE =
   "You set the effort for Switch, the user's agent, before it answers their message. The user's rules and " +
-  "preferences, when given, say where their work falls; when nothing does, their default effort."
+  "preferences, when given, say where their work falls; when nothing does, their default effort. The " +
+  "conversation's last lines, when given, are what the message follows: a short message that leans on them " +
+  "is as hard as working out what it refers to, never a quick one-liner."
 
 const isEffort = (v: unknown): v is Effort => EFFORTS.some((e) => e === v)
 
-/** The effort for a message, given the user's rules and default effort, and what deciding cost. */
+/**
+ * The effort for a message, given the user's rules and default effort and the last lines of its
+ * conversation, and what deciding cost. A message that leans on those lines (a short follow-up) is
+ * never below their default: what it refers to has to be worked out first.
+ */
 export const effortOf = (
   text: string,
   user: { readonly rules: string; readonly fallback: Effort },
+  /** The conversation's last lines before it (lastLines), oldest first. */
+  recent: readonly string[] = [],
 ) =>
   Effect.gen(function* deciding() {
     const models = yield* Models
@@ -120,14 +183,25 @@ export const effortOf = (
     if ((yield* models.routed("decision")).provider !== "gateway") {
       return { effort: user.fallback, cost: 0 }
     }
-    const item = [user.rules, `Their default effort: ${user.fallback}`, `Message: ${text}`]
+    const item = [
+      user.rules,
+      `Their default effort: ${user.fallback}`,
+      recent.length > 0 ? `The conversation's last lines, oldest first:\n${recent.join("\n")}` : "",
+      `Message: ${text}`,
+    ]
       .filter((s) => s !== "")
       .join("\n\n")
     const d = yield* models.decide({ stable: STABLE, item }, EFFORT)
     const choice = d.answers.effort?.choice
-    return { effort: isEffort(choice) ? choice : user.fallback, cost: d.cost }
+    const picked = isEffort(choice) ? choice : user.fallback
+    const follows = recent.length > 0 && d.answers.follows?.choice === "yes"
+    return { effort: follows ? atLeast(picked, user.fallback) : picked, cost: d.cost }
   }).pipe(
     Effect.timeout("1500 millis"),
     Effect.tapError((e) => Effect.logWarning(`Effort failed: ${String(e)}`)),
     Effect.orElseSucceed(() => ({ effort: user.fallback, cost: 0 })),
   )
+
+/** The higher of two efforts. */
+export const atLeast = (e: Effort, floor: Effort): Effort =>
+  EFFORTS.indexOf(e) >= EFFORTS.indexOf(floor) ? e : floor

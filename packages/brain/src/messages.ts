@@ -527,15 +527,20 @@ export interface Message {
 
 const COLUMNS = "seq, time, space, source, text, title, turn, widget, attachments, item"
 
-/** A space's last `limit` messages, oldest first, each peer's with its name. */
-export const spaceMessages = (db: Database, space: SpaceId, limit: number): Message[] =>
+/** A space's last `limit` messages (before seq `before`, when given), oldest first, each peer's with its name. */
+export const spaceMessages = (
+  db: Database,
+  space: SpaceId,
+  limit: number,
+  before = Number.MAX_SAFE_INTEGER,
+): Message[] =>
   db
-    .query<Message, [string, number]>(
+    .query<Message, [string, number, number]>(
       `SELECT m.*, s.name AS "from" FROM (
-         SELECT ${COLUMNS} FROM messages WHERE space = ? ORDER BY seq DESC LIMIT ?
+         SELECT ${COLUMNS} FROM messages WHERE space = ? AND seq < ? ORDER BY seq DESC LIMIT ?
        ) m LEFT JOIN message_senders s ON s.seq = m.seq ORDER BY m.seq DESC`,
     )
-    .all(space, limit)
+    .all(space, before, limit)
     .toReversed()
 
 export const messages: Projection = {

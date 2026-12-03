@@ -106,7 +106,7 @@ Stable parts first, for the prompt cache.
 
 ## Loop
 
-Land on main → checks (~3 min) → canary → running turns end, or are paused once the pressure builds (each landing not live adds a point a minute; 10 pauses them) and carried on by the new core → swap → automatic rollback. No trains, no blocking UI review. Heavy jobs get their own lanes.
+Land on main → checks (~3 min) → canary → held while the user is using Switch (at most 4 h; `[urgent]` ships at once) → running turns end, or are paused once the pressure builds (each landing not live adds a point a minute; 10 pauses them) and carried on by the new core → swap → automatic rollback. No trains, no blocking UI review. Heavy jobs get their own lanes.
 
 Every host runs exactly the core's release, wherever the landing came from: forward after a ship, back after a rollback. The core says its release first on each host's link; a host on another one fetches that release's build for its target from the core, checks it (a Mac's bundle by its signature, as its own; elsewhere by the SHA-256 the core states), swaps it in and exits for launchd or systemd to start, all before it offers the new core anything. A release carries a build for every target a host has reported.
 

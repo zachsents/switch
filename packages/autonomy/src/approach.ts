@@ -11,6 +11,11 @@
 // none of it. It also counts what Nov 20's waste-watch (60bb7eb1, removed in dc7ebee1) did: the same
 // call made again and again (polling), one call in flight for half an hour, and a turn done talking
 // but held open by something it left running.
+// Its first day (Dec 1) steered ~80 times: the PIP builds well, but a space's whole day read as one
+// piece of work (every message a "correction", its first ever message the goal), each turn read
+// afresh with its caps reset, calls a restart had cut counted as in flight for hours, and a reaction
+// or a click repeated as polling. A space is now read from its latest message, a work's caps hold
+// across its turns, and only a call the work hasn't moved past is in flight.
 import type { Database } from "bun:sqlite"
 import { waitingEvent } from "@switch/agent"
 import { Brain, defineRead, seqAt, ThreadId } from "@switch/brain"
@@ -51,11 +56,18 @@ const RUN =
 const THROWAWAY =
   /\b(?:python3?|[\w-]*python) -(?:c)?\s|\bnode -e\s|cat >\s*\S+\.(?:py|sh|js|ts|mjs)\s*<</u
 const SCRIPT_FILE = /(?:^|\/)(?:tmp|private\/tmp)\/.*\.(?:py|sh|js|ts|mjs)$/u
-/** A process stopped for its memory, by a guard or the runaway stopper. */
+/**
+ * A process stopped for its memory, in the words the guard and the runaway stopper use, or Python's
+ * MemoryError. Not any "killed at 8 GB": an agent's notes and reports quote other work's stops.
+ */
 const MEMORY =
-  /(?:stopped|killed)\b[^\n]{0,60}?\bat \d+(?:\.\d+)? ?GB|outgrew [^\n]{0,40}memory|\bMemoryError\b/iu
+  /\bstopped the [^\n]{1,60}? at \d+(?:\.\d+)? GB: past the|\boutgrew [^\n]{1,40}?'s memory, stopped at|\bMemoryError\b/u
 /** Tools that wait or are the agent's own moves, which aren't steps of an approach. */
 const NOT_A_STEP = /^(?:autonomy_|task_|delegate_)|wait|sleep|monitor/iu
+/** A call this much older than the work's next one was cut or left behind, not waited on. */
+const PASSED_MS = 60_000
+/** How long a piece of work that stopped running is remembered, with its caps. */
+const KEEP_MS = 24 * 3_600_000
 
 /** A count's doubling, so a sign that keeps growing is looked at again (3, then 4, 8, 16…). */
 const twice = (n: number) => String(Math.floor(Math.log2(Math.max(1, n))))
@@ -85,6 +97,10 @@ interface Step {
 
 /** What one piece of work did, counted as it lands. */
 export interface Watch {
+  /** A space: a conversation, read from its latest message, whose messages are each a new ask. */
+  space: boolean
+  /** When it was last seen running. */
+  last: number
   through: number
   started: number
   tools: number
@@ -95,6 +111,8 @@ export interface Watch {
   calls: Map<string, number[]>
   /** When it last said something with nothing in flight after it: 0 once a call follows. */
   spoke: number
+  /** What it said last, which may say what it waits on. */
+  spokeText: string
   oneOffs: Set<string>
   oneOffShown: string[]
   memory: string[]
@@ -110,7 +128,9 @@ export interface Watch {
   steeredAt: number
 }
 
-export const newWatch = (): Watch => ({
+export const newWatch = (space = false): Watch => ({
+  space,
+  last: 0,
   through: 0,
   started: 0,
   tools: 0,
@@ -119,6 +139,7 @@ export const newWatch = (): Watch => ({
   flying: new Map(),
   calls: new Map(),
   spoke: 0,
+  spokeText: "",
   oneOffs: new Set(),
   oneOffShown: [],
   memory: [],
@@ -156,13 +177,19 @@ const oneOff = (w: Watch, tool: string, command: string, path: string) => {
 /** A call in flight, and its time among the same calls: its command with numbers blurred, or its input. */
 const inFlight = (w: Watch, r: Row, tool: string, command: string) => {
   w.spoke = 0
+  for (const [id, call] of w.flying) {
+    if (r.time - call.time > PASSED_MS) {
+      w.flying.delete(id)
+    }
+  }
   if (r.id !== null) {
     w.flying.set(r.id, { time: r.time, shown: oneLine(command === "" ? tool : command, 200) })
   }
-  if (FILE_TOOLS.has(tool)) {
+  // The agent's moves in the conversation (brain_react, say) repeat without polling.
+  if (FILE_TOOLS.has(tool) || tool.startsWith("brain_")) {
     return
   }
-  const sig = `${tool} ${(command === "" ? (r.input ?? "") : command).replaceAll(/\d+/gu, "#").replaceAll(/\s+/gu, " ").trim()}`
+  const sig = `${tool} ${(command === "" ? (r.input ?? "") : command).replaceAll(/\s+/gu, " ").trim()}`
   w.calls.set(sig, [...(w.calls.get(sig) ?? []), r.time].slice(-POLLS))
 }
 
@@ -195,18 +222,19 @@ const takeTool = (w: Watch, r: Row) => {
 }
 
 /** A tool's result: how long its step took. */
+/** Whether it was the result of a step that ran something, whose memory stop is its own. */
 const takeResult = (w: Watch, r: Row) => {
   if (r.id !== null) {
     w.flying.delete(r.id)
   }
   const call = r.id === null ? undefined : w.open.get(r.id)
   if (call === undefined || r.id === null) {
-    return
+    return false
   }
   w.open.delete(r.id)
   const ms = r.time - call.time
   if (ms < SLOW_MS) {
-    return
+    return true
   }
   for (const k of call.keys) {
     const s = w.steps.get(k)
@@ -215,11 +243,14 @@ const takeResult = (w: Watch, r: Row) => {
       keep(s.shown, `${String(Math.round(ms / 1000))} s: ${call.shown}`, 3)
     }
   }
+  return true
 }
 
 /** Words in the record: a memory stop, the user's correction, its own steer. */
-const takeSaid = (w: Watch, r: Row, said: string) => {
-  const m = r.kind === "user" ? null : MEMORY.exec(said)
+const takeSaid = (w: Watch, r: Row, said: string, ran: boolean) => {
+  // A result only of what ran (a search or a log read quotes stops), and never its own steers.
+  const counts = r.kind === "result" ? ran : r.kind !== "user" && !said.includes(MARK)
+  const m = counts ? MEMORY.exec(said) : null
   if (m !== null) {
     w.memoryStops += 1
     keep(w.memory, oneLine(said.slice(Math.max(0, m.index - 120), m.index + 160), 300), 3)
@@ -247,8 +278,20 @@ export interface Sign {
   readonly alone: boolean
 }
 
-/** The signs, as lines the model reads. */
-export const signsOf = (w: Watch, now: number): Sign[] => {
+/** A space's new message: a new ask, counted afresh; what was steered on before keeps its gap. */
+const restart = (w: Watch, time: number) => {
+  Object.assign(w, {
+    ...newWatch(true),
+    last: w.last,
+    through: w.through,
+    started: time,
+    askedAt: w.askedAt,
+    steeredAt: w.steeredAt,
+  })
+}
+
+/** Signs of waiting the wrong way: polling, a call left in flight, a turn held open. */
+const waitingSigns = (w: Watch, now: number): Sign[] => {
   const signs: Sign[] = []
   for (const [sig, times] of w.calls) {
     const first = times[0] ?? 0
@@ -273,9 +316,15 @@ export const signsOf = (w: Watch, now: number): Sign[] => {
     signs.push({
       alone: true,
       key: `held:${String(w.spoke)}`,
-      line: `It finished talking ${String(Math.round((now - w.spoke) / 60_000))} min ago, but its turn is still open: something it left running in the background holds it.`,
+      line: `It finished talking ${String(Math.round((now - w.spoke) / 60_000))} min ago, but its turn is still open: something it left running in the background holds it. What it said last: "${w.spokeText}"`,
     })
   }
+  return signs
+}
+
+/** The signs, as lines the model reads. */
+export const signsOf = (w: Watch, now: number): Sign[] => {
+  const signs = waitingSigns(w, now)
   for (const [k, s] of w.steps) {
     const verySlow = s.slow.filter((ms) => ms >= VERY_SLOW_MS).length
     if (s.slow.length >= 3 || verySlow >= 2) {
@@ -302,7 +351,7 @@ export const signsOf = (w: Watch, now: number): Sign[] => {
       line: `${String(w.memoryStops)} processes stopped for their memory, lately:\n${w.memory.map((x) => `    ${x}`).join("\n")}`,
     })
   }
-  if (w.users - 1 >= CORRECTIONS) {
+  if (!w.space && w.users - 1 >= CORRECTIONS) {
     signs.push({
       alone: true,
       key: `corrections:${twice(w.users - 1)}`,
@@ -315,12 +364,25 @@ export const signsOf = (w: Watch, now: number): Sign[] => {
   return signs
 }
 
-/** A row of the work's record, taken in. */
-export const take = (w: Watch, r: Row) => {
-  w.through = r.seq
+/** Whether it's done talking: from what it said last until something new comes in or it acts. */
+const takeSpoke = (w: Watch, r: Row) => {
+  if (["user", "steer", "wake"].includes(r.kind)) {
+    // Something new to answer: what it said before isn't a turn held open.
+    w.spoke = 0
+  }
   if (r.kind === "text" && (r.said ?? "").trim() !== "") {
     w.spoke = r.time
+    w.spokeText = oneLine(r.said ?? "", 300)
   }
+}
+
+/** A row of the work's record, taken in. */
+export const take = (w: Watch, r: Row) => {
+  if (w.space && r.kind === "user") {
+    restart(w, r.time)
+  }
+  w.through = r.seq
+  takeSpoke(w, r)
   if (w.started === 0) {
     w.started = r.time
   }
@@ -328,10 +390,8 @@ export const take = (w: Watch, r: Row) => {
     takeTool(w, r)
     return
   }
-  if (r.kind === "result") {
-    takeResult(w, r)
-  }
-  takeSaid(w, r, r.said ?? "")
+  const ran = r.kind === "result" && takeResult(w, r)
+  takeSaid(w, r, r.said ?? "", ran)
   if (w.seen) {
     w.seen = false
     for (const s of signsOf(w, r.time)) {
@@ -349,9 +409,9 @@ export const due = (w: Watch, now: number) =>
 
 export const SYSTEM = `You are Switch's approach check. Switch is an AI agent; one of its pieces of work is running, and code counted signs in what it's doing that the approach may be wrong. Read them against what the work set out to do and decide whether it should rethink how it's going about it.
 
-Steer only when a concrete change would plainly save real time, money or the user's patience: a step that's slow for what it does and keeps running (profile it, cache what doesn't change, coarsen it, or have a subagent optimize it before running it again), many throwaway scripts doing what one reusable script or an existing tool would, work killed for memory that should be made smaller, the user correcting the same kind of thing again and again (ask what they want before the next round), a long loop without getting closer, the same call polled again and again or one call left waiting for half an hour (set an expectation with \`when\` and end the turn), a turn held open after it finished talking (stop what holds it). Leave it be when the signs are normal for the work: a build or print that takes as long as it takes, waiting by design, ordinary exploring. Scripts that only edit files are how some work edits: not a lead by themselves.
+Steer only when a concrete change would plainly save real time, money or the user's patience: a step that's slow for what it does and keeps running (profile it, cache what doesn't change, coarsen it, or have a subagent optimize it before running it again), many throwaway scripts doing what one reusable script or an existing tool would, work killed for memory that should be made smaller, the user correcting the same kind of thing again and again (ask what they want before the next round), a long loop without getting closer, the same call polled again and again or one call left waiting for half an hour (set an expectation with \`when\` and end the turn), a turn held open after it finished talking (stop what holds it; but when what it said last is that it waits on a job it started, that's by design: leave it be). Leave it be when the signs are normal for the work: a build or print that takes as long as it takes, waiting by design, ordinary exploring. Scripts that only edit files are how some work edits: not a lead by themselves.
 
-Write to the work itself, in one or two plain sentences: a direct question or suggestion that names the step and the numbers (e.g. "build_v4.py has taken ~70 s on each of 12 runs; is 70 s reasonable for a mesh this simple? Profile it or have a subagent speed it up before the next round."). Not a lecture, no preamble.
+Write to the agent doing the work (not to the user), plainly and without slang, in one or two sentences: a direct question or suggestion that names the step and the numbers (e.g. "build_v4.py has taken ~70 s on each of 12 runs; is 70 s reasonable for a mesh this simple? Profile it or have a subagent speed it up before the next round."). Not a lecture, no preamble.
 
 Answer with JSON only: {"steer": "<the words, or empty to leave it be>"}`
 
@@ -395,17 +455,37 @@ const rowsRead = defineRead("autonomy/approach/rows", (db, thread: string, after
   return db.query<Row, [string, number]>(ROWS).all(thread, from)
 })
 
+/** What a work set out to do, or what a space was last asked. */
 const goalRead = defineRead(
   "autonomy/approach/goal",
-  (db, thread: string) =>
+  (db, thread: string, latest: boolean) =>
     db
       .query<{ text: string | null }, [string]>(
         `SELECT json_extract(body, '$.text') AS text FROM thread_items WHERE thread = ?
            AND json_extract(body, '$.kind') = 'user' AND trim(json_extract(body, '$.text')) != ''
-         ORDER BY seq LIMIT 1`,
+         ORDER BY seq ${latest ? "DESC" : ""} LIMIT 1`,
       )
       .get(thread)?.text ?? "",
 )
+
+/**
+ * Between looks: work that stopped running has no call in flight and no turn held open, and keeps
+ * its caps for a day, so its next turn isn't read as new.
+ */
+export const settle = (watches: Map<string, Watch>, live: ReadonlySet<string>, now: number) => {
+  for (const [thread, w] of watches) {
+    if (live.has(thread)) {
+      continue
+    }
+    if (now - w.last > KEEP_MS) {
+      watches.delete(thread)
+      continue
+    }
+    w.flying.clear()
+    w.open.clear()
+    w.spoke = 0
+  }
+}
 
 /** Looks at the work running now each minute, and steers what's going about it the wrong way. */
 export const approachWatch = (kick: (thread: ThreadId) => Effect.Effect<void>) =>
@@ -415,25 +495,21 @@ export const approachWatch = (kick: (thread: ThreadId) => Effect.Effect<void>) =
     const watches = new Map<string, Watch>()
     const look = Effect.gen(function* looking() {
       const running = yield* brain.read(runningRead)
-      const live = new Set(running.map((r) => r.thread))
-      for (const thread of watches.keys()) {
-        if (!live.has(thread)) {
-          watches.delete(thread)
-        }
-      }
+      settle(watches, new Set(running.map((r) => r.thread)), Date.now())
       for (const { thread, title } of running) {
-        const w = watches.get(thread) ?? newWatch()
+        const w = watches.get(thread) ?? newWatch(thread.startsWith("space:"))
         watches.set(thread, w)
         for (const r of yield* brain.read(rowsRead, thread, w.through)) {
           take(w, r)
         }
         const now = Date.now()
+        w.last = now
         if (!due(w, now)) {
           continue
         }
         const signs = signsOf(w, now)
         w.askedAt = now
-        const goal = yield* brain.read(goalRead, thread)
+        const goal = yield* brain.read(goalRead, thread, w.space)
         const reply = yield* Effect.option(
           models.complete("triage", SYSTEM, promptOf(title, goal, w, now)),
         )

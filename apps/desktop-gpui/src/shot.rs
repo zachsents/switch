@@ -64,6 +64,14 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
             // Asks of the run's own, here only (nothing reaches the core): `fixture:<file>` adds the
             // items in a JSON array; `close:<id>` closes one as done, `reopen:<id>` opens it again.
             if let Some(rest) = page.strip_prefix("fixture:").or_else(|| page.strip_prefix("close:")).or_else(|| page.strip_prefix("reopen:")) {
+                // The core's snapshot replaces the brain kept on this Mac, and its items with it:
+                // the run's own go in after it.
+                for _ in 0..150 {
+                    if !cx.update(|cx| model(cx).read(cx).brain.kept) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(200)).await;
+                }
                 let (rest, which) = (rest.to_string(), page.split(':').next().unwrap_or_default().to_string());
                 let _ = cx.update(|cx| fixture(&which, &rest, cx));
                 cx.background_executor().timer(Duration::from_millis(1200)).await;
@@ -72,6 +80,24 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                     let path = format!("{dir}/{i:02}-{}.png", page.replace([':', '/'], "_"));
                     let _ = img.save(&path);
                     eprintln!("shot: {path}");
+                }
+                continue;
+            }
+            // `reply:<id>`: that ask's window's Reply pressed, its field open; `expect-reply:<id>:<words>`:
+            // the field holds those words, said as `expect: ok` or `expect: failed`.
+            if let Some(id) = page.strip_prefix("reply:") {
+                let id = id.to_string();
+                let _ = cx.update(|cx| crate::asks::window::card(&id, cx).map(|c| c.update(cx, |c, cx| c.open_reply(cx))));
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+                continue;
+            }
+            if let Some(rest) = page.strip_prefix("expect-reply:") {
+                let (id, want) = rest.split_once(':').unwrap_or((rest, ""));
+                let got = cx.update(|cx| crate::asks::window::card(id, cx).map(|c| c.read(cx).reply_text(cx)));
+                match got {
+                    Some(g) if g == want => eprintln!("expect: ok, the reply holds {want:?}"),
+                    Some(g) => eprintln!("expect: failed, the reply holds {g:?}, not {want:?}"),
+                    None => eprintln!("expect: failed, ask {id}'s window isn't open"),
                 }
                 continue;
             }
@@ -399,7 +425,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
             }
         }
         // The desktop extension's screenshot of the main window, as the agent gets it.
-        let snap = cx.update(crate::platform::snapshot::window_shot).await;
+        let snap = cx.update(|cx| crate::platform::snapshot::window_shot(None, cx)).await;
         match snap.map(|b64| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)) {
             Ok(Ok(jpeg)) => {
                 let path = format!("{dir}/window.jpg");
@@ -811,6 +837,19 @@ fn ns_to(window: &gpui::Window, what: &str) {
                 unsafe { CGEventSetFlags(e, 1 << 20) };
             }
             post(quartz(e));
+        }
+        "text" => {
+            const CODES: &str = "asdfhgzxcv bqweryt123465=97-80]ou[ip lj'k;\\,/nm.";
+            for ch in parts.get(1).copied().unwrap_or_default().chars() {
+                let code = if ch == ' ' { 49 } else { CODES.find(ch.to_ascii_lowercase()).unwrap_or(0) as u16 };
+                let c = NSString::from_str(&ch.to_string());
+                for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+                    let e: Option<objc2::rc::Retained<NSEvent>> = unsafe {
+                        objc2::msg_send![objc2::class!(NSEvent), keyEventWithType: kind, location: NSPoint::new(0., 0.), modifierFlags: NSEventModifierFlags::empty(), timestamp: 0f64, windowNumber: n, context: std::ptr::null::<objc2::runtime::AnyObject>(), characters: &*c, charactersIgnoringModifiers: &*c, isARepeat: false, keyCode: code]
+                    };
+                    post(e);
+                }
+            }
         }
         "key" => {
             let (code, ch): (u16, String) = match parts.get(1).copied().unwrap_or_default() {

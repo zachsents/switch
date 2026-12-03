@@ -321,7 +321,13 @@ const layerSessions = Layer.unwrap(
     return Sessions.layer({
       system: brain
         .read(identityRead)
-        .pipe(Effect.map((identity) => `${identity || IDENTITY}\n\n${skillsLine}`)),
+        // The user's identity goes after the built-in one, never in its place: from Nov 27 it
+        // replaced it, and every session ran without knowing what reaches the user (Dec 1, a shop space).
+        .pipe(
+          Effect.map((identity) =>
+            [IDENTITY, identity.trim(), skillsLine].filter((p) => p !== "").join("\n\n"),
+          ),
+        ),
       cwd: c.cwd,
       delegateUrl: (m) => `${base(m)}/delegate`,
       appsUrl: (m) => Effect.map(query(m), (q) => `${base(m)}/apps${q}`),
@@ -330,7 +336,11 @@ const layerSessions = Layer.unwrap(
       delta: context.delta,
       settings: (m) =>
         Effect.map(query(m), (q) =>
-          hookSettings(`${base(m)}/hooks`, m.guard ? [guardHook(m.guard, elsewhere())] : [], q),
+          hookSettings(
+            `${base(m)}/hooks`,
+            m.guard?.hook === undefined ? [] : [guardHook(m.guard.hook, elsewhere())],
+            q,
+          ),
         ),
       folders: (t) => brain.read(foldersRead, t),
       recover: !c.canary,

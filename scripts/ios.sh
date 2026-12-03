@@ -188,7 +188,8 @@ testflight() {
   echo "Building $short for TestFlight as build $build_number (team $team, $bundle_id). Xcode's log: $log"
   : > "$log"
   tell building "Building the iPhone app ($short) for TestFlight as build $build_number on $host."
-  # Only with room (scripts/room.sh): its build folder takes a few GB.
+  # Only with room: its build folder takes a few GB.
+  sh "$root/scripts/room.sh" 8 "the TestFlight build"
   # Xcode's IPA export copies with the rsync first on PATH and passes it
   # Apple's openrsync flags: Homebrew's rsync 3.x refuses them ("Copy failed").
   xcb() {
@@ -289,6 +290,7 @@ $errors"
 
 if [ "$mode" = testflight ]; then testflight; exit; fi
 
+sh "$root/scripts/room.sh" 8 "the iPhone app's build"
 echo "Building the iPhone app for team $team as $bundle_id"
 [ -n "$core" ] || echo "No core given (SWITCH_CORE or ios_core): the app asks for one when it opens." >&2
 (cd "$project" && xcodegen -q)

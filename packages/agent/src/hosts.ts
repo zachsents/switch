@@ -29,11 +29,14 @@ export interface Proc {
   readonly kill: (signal?: NodeJS.Signals) => void
 }
 
-/** On the user's own laptop: what keeps a turn's shell off heavy work. */
+/**
+ * What keeps a turn's shell off heavy work: on the user's own laptop, all of it; on another Mac, a
+ * simulator's boot while the Mac is busy.
+ */
 export interface Guard {
-  /** A PreToolUse hook command that refuses heavy shell commands, saying where to run them. */
-  readonly hook: string
-  /** PATH stand-ins that refuse builds, tests and encodes a script runs. */
+  /** On the laptop, a PreToolUse hook command that refuses heavy shell commands, saying where to run them. */
+  readonly hook?: string
+  /** PATH stand-ins that hold back what a script runs. */
   readonly bin: string
   /** Sourced before each shell command (CLAUDE_ENV_FILE): the stand-ins first on PATH. */
   readonly envFile: string

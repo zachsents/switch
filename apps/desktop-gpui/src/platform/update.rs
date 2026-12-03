@@ -1,9 +1,12 @@
 //! Updates from the deploy's feed, as the desktop's `bun/update.ts` (T3 Code's way): checked at
 //! launch, whenever the window comes forward or goes back, and every ten minutes, downloaded in the
-//! background. One is applied (a relaunch) when it won't interrupt: the window out of focus or
-//! hidden, no input for two minutes, or just after launch; and never while the user is typing (a key
-//! in a field in the last minute) or dictating, as old Switchboard's hold.rs held it. Or at once
-//! when the user asks from the system page (`UpdateNow`). Settings reads what's running and what
+//! background. One is applied (a relaunch) once the person is away from Switch, by the rule that
+//! holds a deploy (the core's `present` page, ship.sh's `present`): they wrote in the last 15 min,
+//! or wrote in the last 2 h and a space turn of theirs runs or a Mac sees them at it, on any Mac,
+//! not this window's focus (a Mac they reach over Universal Control has neither). A core that
+//! doesn't answer holds it too; 4 h after it was downloaded it goes anyway. Never while the user is
+//! typing (a key in a field in the last minute) or dictating, as old Switchboard's hold.rs held it.
+//! Or at once when the user asks from the system page (`UpdateNow`). Settings reads what's running and what
 //! waits (`settings::Updates`).
 //!
 //! It can't loop: each version is put in by itself once (an apply that fails relaunches the old app,
@@ -21,7 +24,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, AsyncApp, Entity, Global};
@@ -35,11 +38,12 @@ use crate::local::local;
 use crate::net::Net;
 
 const CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
-/// No input for this long is away.
-const IDLE_MS: f64 = 2. * 60_000.;
-/// An update that lands this soon after launch is applied then: the user has only just opened it.
-const LAUNCH: Duration = Duration::from_secs(30);
-const IDLE_EVERY: Duration = Duration::from_secs(30);
+/// How often a waiting update asks whether they're away.
+const AWAY_EVERY: Duration = Duration::from_secs(30);
+/// A waiting update goes in this long after it was downloaded, away or not (a deploy's cap).
+const HOLD_MAX: Duration = Duration::from_secs(4 * 60 * 60);
+/// How long the core has to say whether they're away.
+const ASK_FOR: Duration = Duration::from_secs(20);
 /// How long after their last keystroke they still count as typing (old hold.rs).
 const TYPING_MS: f64 = 60_000.;
 const BACKOFF_MS: f64 = 10. * 60_000.;
@@ -121,7 +125,6 @@ struct Tried {
 
 base::kept! {
     static TYPED_AT: AtomicU64 = AtomicU64::new(0);
-    static FOCUSED: AtomicBool = AtomicBool::new(true);
 }
 
 /// They typed into a field.
@@ -166,13 +169,17 @@ fn settle() {
 struct Ready {
     info: Info,
     app: PathBuf,
+    at: Instant,
 }
 
 pub struct Updates {
     pub state: Update,
     ready: Option<Ready>,
     checking: bool,
-    launched: Instant,
+    /// Asking the core whether they're away.
+    asking: bool,
+    /// What held it last, said once in the log.
+    held_on: String,
 }
 
 struct UpdatesHandle(Entity<Updates>);
@@ -202,7 +209,7 @@ pub fn start(cx: &mut App) {
     if !crate::outbox::quiet() {
         settle();
     }
-    let e = cx.new(|_| Updates { state: state(&None), ready: None, checking: false, launched: Instant::now() });
+    let e = cx.new(|_| Updates { state: state(&None), ready: None, checking: false, asking: false, held_on: String::new() });
     cx.observe(&e, |e, cx| {
         let s = e.read(cx).state.clone();
         tell(&s, cx);
@@ -228,10 +235,10 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
-    // A waiting update goes in once the Mac has been left alone.
+    // A waiting update goes in once they're away.
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor().timer(IDLE_EVERY).await;
+            cx.background_executor().timer(AWAY_EVERY).await;
             let _ = cx.update(|cx| {
                 if entity(cx).read(cx).ready.is_some() {
                     apply(cx);
@@ -243,8 +250,7 @@ pub fn start(cx: &mut App) {
 }
 
 /// The window came forward (`true`) or went back: a check, and maybe the waiting one goes in.
-pub fn focus(on: bool, cx: &mut App) {
-    FOCUSED.store(on, Ordering::Relaxed);
+pub fn focus(_on: bool, cx: &mut App) {
     if FEED.is_some() && !crate::outbox::quiet() {
         cx.spawn(async move |cx| check_quietly(cx)).detach();
     }
@@ -329,18 +335,55 @@ async fn fetch(feed: &str) -> Result<Option<Ready>, String> {
     }
     let app = std::fs::read_dir(&unpacked).map_err(|e| e.to_string())?.flatten().map(|d| d.path()).find(|p| p.extension().is_some_and(|x| x == "app")).ok_or("the update holds no app")?;
     same_team(&app)?;
-    Ok(Some(Ready { info, app }))
+    Ok(Some(Ready { info, app, at: Instant::now() }))
 }
 
 fn apply(cx: &mut App) {
     let e = entity(cx);
-    if e.read(cx).ready.is_none() || held(cx) || !local().auto_update {
+    let Some(at) = e.read(cx).ready.as_ref().map(|r| r.at) else { return };
+    if held(cx) || !local().auto_update {
         return;
     }
-    let launched = e.read(cx).launched;
-    if !FOCUSED.load(Ordering::Relaxed) || launched.elapsed() < LAUNCH || super::idle::idle_ms() > IDLE_MS {
+    if at.elapsed() >= HOLD_MAX {
+        log::info!("Update goes: waited {} min, the most it waits", at.elapsed().as_secs() / 60);
         put_in(false, cx);
+        return;
     }
+    if e.read(cx).asking {
+        return;
+    }
+    e.update(cx, |u, _| u.asking = true);
+    let net = cx.global::<Net>().clone();
+    let rx = net.page("present", serde_json::json!({}));
+    // A page waits for the link: unlinked, it's no answer.
+    let job = net.rt.spawn(async move { tokio::time::timeout(ASK_FOR, rx).await });
+    cx.spawn(async move |cx| {
+        // What holds it ("" when they're away); a core that doesn't answer holds it.
+        let on = match job.await {
+            Ok(Ok(Ok(Ok(v)))) => v["on"].as_str().unwrap_or("the core's answer").to_string(),
+            Ok(Ok(Ok(Err(e)))) => format!("the core: {e}"),
+            _ => "the core didn't answer".to_string(),
+        };
+        let _ = cx.update(|cx| {
+            let e = entity(cx);
+            let said = e.read(cx).held_on.clone();
+            e.update(cx, |u, _| {
+                u.asking = false;
+                u.held_on = on.clone();
+            });
+            if !on.is_empty() {
+                if said != on {
+                    log::info!("Update holds while they use Switch: {on}");
+                }
+                return;
+            }
+            if e.read(cx).ready.is_some() && !held(cx) && local().auto_update {
+                log::info!("Update goes: they're away");
+                put_in(false, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Puts the waiting version in (a relaunch), unless it's running already, was tried already, or the

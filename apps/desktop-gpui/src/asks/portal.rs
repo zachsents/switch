@@ -38,6 +38,11 @@ pub struct Portal {
 /// the credential, past the outbox's quiet.
 fn url(item: &str, watch: bool, cx: &App) -> Option<String> {
     if crate::outbox::quiet() {
+        // A test run's stand-in page (`$SWITCH_GPUI_TEST_PORTAL`, on this Mac), `?watch=1` as the card's.
+        #[cfg(feature = "shot")]
+        if let Ok(u) = std::env::var("SWITCH_GPUI_TEST_PORTAL") {
+            return Some(if watch { format!("{u}?watch=1") } else { u });
+        }
         return None;
     }
     let auth = cx.global::<Net>().auth()?;

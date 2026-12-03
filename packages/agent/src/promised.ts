@@ -95,6 +95,10 @@ export const UNCHOSEN =
 export const UNSAID =
   "Your last words reached no one: plain text isn't shown to the user. To answer them, call say with those words now; otherwise react, put up an item, or call nothing."
 
+/** The error back to a turn that ended on a say the reply check refused, with nothing said since. */
+export const UNSENT =
+  "Your reply never reached the user: the check sent it back and nothing went since. Send it now with say: address what the check said, or say plainly in it why not. They are waiting on an answer."
+
 /** What a call said to the user, if it said anything. */
 export const posted = (name: string, input: unknown) => {
   if (toolOf(name, input) !== "autonomy_say" || !isRecord(input)) {

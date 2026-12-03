@@ -6,7 +6,16 @@ import { blockText } from "./claude.ts"
 import type { CliBlock, CliMessage, CliModelUsage } from "./claude.ts"
 import { STOPPED, TurnDelta, TurnEnded, TurnResult, TurnText, TurnTool } from "./events.ts"
 import type { Thread, TurnEnd, TurnStatus, Usage } from "./events.ts"
-import { choosesEnd, commitments, nudge, posted, setsWatch, UNCHOSEN, UNSAID } from "./promised.ts"
+import {
+  choosesEnd,
+  commitments,
+  nudge,
+  posted,
+  setsWatch,
+  UNCHOSEN,
+  UNSAID,
+  UNSENT,
+} from "./promised.ts"
 
 const MAX_OUTPUT = 16_000
 
@@ -39,6 +48,12 @@ export interface Running {
   chose: boolean
   /** It was told once to end on a choice; the second time it ends anyway. */
   choiceAsked: boolean
+  /** Its say calls not yet answered, by call id. */
+  readonly saying: Set<string>
+  /** Its last say was refused (the reply check sent it back) and none went since. */
+  unsent: boolean
+  /** How many times it was sent back to say what never went (`unsentBack`). */
+  unsentAsked: number
   /** A task's report check is wrong this time, as its report's last line said (`reportBypass`). */
   bypass: string | null
   n: number
@@ -74,6 +89,9 @@ export const newTurn = (thread: Thread): Running => ({
   closing: null,
   chose: false,
   choiceAsked: false,
+  saying: new Set(),
+  unsent: false,
+  unsentAsked: 0,
   bypass: null,
   n: 0,
   costUsd: 0,
@@ -163,6 +181,7 @@ const assistant = (t: Running, m: CliMessage, add: Add) => {
       const words = posted(b.name ?? "", b.input)
       if (words !== "") {
         t.said.push(words)
+        t.saying.add(b.id ?? "")
       }
       if (choosesEnd(b.name ?? "", b.input)) {
         t.chose = true
@@ -171,9 +190,13 @@ const assistant = (t: Running, m: CliMessage, add: Add) => {
   }
 }
 
-const toolResults = (m: CliMessage, add: Add) => {
+const toolResults = (t: Running, m: CliMessage, add: Add) => {
   for (const b of blocks(m)) {
     if (b.type === "tool_result") {
+      // A say answered: refused (its check sent it back) leaves the user without it.
+      if (t.saying.delete(b.tool_use_id ?? "")) {
+        t.unsent = b.is_error === true
+      }
       add(TurnResult.type, {
         id: b.tool_use_id ?? "",
         output: cap(blockText(b.content)),
@@ -267,7 +290,7 @@ const absorbMessage = (t: Running, m: CliMessage, add: Add, batch: Batch) => {
   if (m.type === "assistant") {
     assistant(t, m, add)
   } else if (m.type === "user") {
-    toolResults(m, add)
+    toolResults(t, m, add)
   } else if (m.type === "system" && m.subtype === "background_tasks_changed") {
     if (t.background > 0 || (m.tasks?.length ?? 0) > 0) {
       batch.step = null
@@ -306,6 +329,31 @@ const lineBack = (t: Running, ended: CliMessage) => {
   return nudge(promised)
 }
 
+/** Times a turn is sent back to say what never went: the reply check lets the third send through. */
+const UNSENT_BACKS = 3
+
+/**
+ * Ending on a say the reply check refused, nothing said since, while the user's words wait on it:
+ * back to say it, till it goes. Dec 1, 20:32: a turn's reply was sent back four times; the say
+ * counted as its choice, so it ended on plain text and the user heard nothing. Each send back
+ * counts toward the gate's bounces, past which the next goes as sent (gate.ts `BOUNCES`).
+ */
+const unsentBack = (t: Running, ended: CliMessage) => {
+  if (
+    !t.unsent ||
+    t.owed.size === 0 ||
+    t.unsentAsked >= UNSENT_BACKS ||
+    !t.promises ||
+    t.interrupted ||
+    ended.is_error === true
+  ) {
+    return null
+  }
+  t.unsentAsked += 1
+  t.closing ??= ended.result ?? ""
+  return UNSENT
+}
+
 /**
  * Ending without an explicit choice: one error back, once; the second time it ends, as Switchboard's
  * gates let a second bounce through so work can't loop (kernels/gates.rs:237-242). A task's report
@@ -326,6 +374,10 @@ const choiceBack = (t: Running, ended: CliMessage) => {
   t.closing ??= ended.result ?? ""
   return t.replies.length > 0 && (ended.result ?? "").trim() !== "" ? UNSAID : UNCHOSEN
 }
+
+/** What a turn that ended goes back to do first, if anything. */
+const backOf = (t: Running, ended: CliMessage) =>
+  lineBack(t, ended) ?? unsentBack(t, ended) ?? choiceBack(t, ended)
 
 /** What a turn ended on: its last words, or those before its line back, whose answer is an aside. */
 const endedOn = (t: Running, ended: CliMessage) =>
@@ -385,7 +437,7 @@ export const absorb = (t: Running, batch: readonly CliMessage[]) => {
   if (ended === null || (t.background > 0 && !t.interrupted && ended.is_error !== true)) {
     return { drafts, end: null, nudge: null }
   }
-  const back = lineBack(t, ended) ?? choiceBack(t, ended)
+  const back = backOf(t, ended)
   if (back !== null) {
     return { drafts, end: null, nudge: back }
   }

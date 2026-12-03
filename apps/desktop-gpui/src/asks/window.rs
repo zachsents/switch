@@ -36,6 +36,8 @@ pub struct AskWindow {
     shown: bool,
     opened_at: std::time::Instant,
     title: String,
+    /// gpui's focus as the last frame left it: AppKit's keys follow it when it moves.
+    focused_last: Option<FocusHandle>,
     /// What its row's keys asked of it, done once its card is made.
     then: Option<Then>,
 }
@@ -113,6 +115,12 @@ fn open_with(id: &str, then: Option<Then>, cx: &mut App) {
     }
 }
 
+/// An ask's window's card, while it's open.
+#[cfg(feature = "shot")]
+pub fn card(id: &str, cx: &App) -> Option<Entity<AskCard>> {
+    handle(id, cx)?.downcast::<AskWindow>()?.read(cx).ok()?.card.clone()
+}
+
 /// An ask's window, while it's open.
 pub fn handle(id: &str, cx: &App) -> Option<AnyWindowHandle> {
     cx.try_global::<Open>()?.0.get(id).copied()
@@ -134,7 +142,7 @@ impl AskWindow {
             }
         })
         .detach();
-        let mut w = AskWindow { id, decided, card, focus: cx.focus_handle(), fitted: 0., shown: false, opened_at, title: String::new(), then };
+        let mut w = AskWindow { id, decided, card, focus: cx.focus_handle(), fitted: 0., shown: false, opened_at, title: String::new(), focused_last: None, then };
         w.pending(cx);
         w
     }
@@ -198,6 +206,20 @@ impl Render for AskWindow {
         let controlling = self.card.as_ref().is_some_and(|c| c.read(cx).controlling());
         if !controlling && !self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
+        }
+        // AppKit's keys go where gpui's focus is, as the main window's do: its focus moved (Reply
+        // opened its field, a field clicked) while a page had them, or no view had them at all (the
+        // live view's page, added to the window, leaves them on the window), where every key typed
+        // in the reply beeped. The live view's controller keeps them for its page.
+        let focused = window.focused(cx);
+        if focused != self.focused_last {
+            self.focused_last = focused.clone();
+            if focused.is_some() && !controlling {
+                crate::webview::keys_to_app(window);
+            }
+        }
+        if !controlling {
+            crate::webview::keys_from_nothing(window);
         }
         let l = Look::get(cx);
         let m = model(cx).read(cx);

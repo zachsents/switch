@@ -16,6 +16,7 @@ import type { Incoming, Projection } from "@switch/brain"
 import { Option, Schema } from "effect"
 
 import { AccountAdded, AccountRemoved, AccountState, accounts, logins } from "./accounts.ts"
+import { builtIns } from "./built-ins.ts"
 
 /** Narrowest first: a child may only take a mode at or before its parent's. */
 export const MODES = ["plan", "dontAsk", "acceptEdits", "bypassPermissions"] as const
@@ -933,7 +934,7 @@ export const Delegate = defineCommand({
     }
     const granted = parent.permissions
     const tools = p.tools ?? granted.tools
-    const extra = tools.filter((t) => !granted.tools.includes(t))
+    const extra = tools.filter((t) => !builtIns(granted).includes(t))
     if (extra.length > 0) {
       return { reject: `Not permitted: ${extra.join(", ")}` }
     }

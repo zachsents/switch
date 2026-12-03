@@ -1,6 +1,8 @@
-// Elsewhere: what's going on outside this space, written by code with no model. Home's last
-// exchanges, each exchange in another space in the last two hours, and where each other space
-// touched since the last look stands. Each exchange starts with a link a reply cites it by,
+// Elsewhere: what's going on outside this space since this thread last looked, written by code
+// with no model. Home's last exchanges, each exchange in another space in the last two hours, and
+// where each other space touched stands. Each exchange goes once, in the first delta after it: one
+// repeated in every delta (Dec 1: another space's "diagrams would help" in four of a shop space's in a row)
+// came to outweigh the space's own conversation. Each exchange starts with a link a reply cites it by,
 // `[⇄ Home · 9m](switch://space/home?seq=…)`, which the clients draw as a chip that opens it.
 import type { Database } from "bun:sqlite"
 import { HOME, whoOf } from "@switch/brain"
@@ -49,6 +51,8 @@ interface Exchange {
   readonly time: number
   readonly asked: string
   readonly answered: string
+  /** Its reply's seq, else its own: where it last moved. */
+  readonly last: number
 }
 
 // Lines said after a time (?1), their seqs bounded through the log's time index: a line's time is
@@ -76,6 +80,7 @@ const exchanges = (db: Database, where: string, args: (string | number)[]): Exch
       time: m.time,
       asked: m.text,
       answered: reply?.source === "agent" ? reply.text : "",
+      last: reply?.source === "agent" ? reply.seq : m.seq,
     })
   }
   return out
@@ -100,17 +105,17 @@ export const elsewhere = (db: Database, input: ElsewhereInput): string[] => {
   const nameOf = (id: string) => names.get(id) ?? id
   const out: string[] = []
   if (space !== HOME) {
-    const home = exchanges(db, "space = ?2", [now - HOME_WITHIN, HOME]).slice(-HOME_EXCHANGES)
+    const home = exchanges(db, "space = ?2", [now - HOME_WITHIN, HOME])
+      .filter((e) => e.last > input.after)
+      .slice(-HOME_EXCHANGES)
     for (const e of home) {
       const reply = e.answered === "" ? "" : ` → ${clip(e.answered, 220)}`
       out.push(`- ${link(e, "Home", now)} User: ${clip(e.asked, 220)}${reply}`)
     }
   }
-  const others = exchanges(db, "space != ?2 AND space != ?3", [
-    now - OTHERS_WITHIN,
-    space,
-    HOME,
-  ]).slice(-OTHERS)
+  const others = exchanges(db, "space != ?2 AND space != ?3", [now - OTHERS_WITHIN, space, HOME])
+    .filter((e) => e.last > input.after)
+    .slice(-OTHERS)
   for (const e of others) {
     const reply = e.answered === "" ? "" : ` → ${clip(firstSentence(e.answered), 140)}`
     out.push(`- ${link(e, nameOf(e.space), now)} User: ${clip(e.asked, 140)}${reply}`)

@@ -1,3 +1,4 @@
+// On another Mac, only a simulator's boot is held back, while the Mac is busy (sim-gate.ts).
 // On the user's own laptop (its config provides `personal`), what keeps an agent turn's own shell
 // off heavy work, ported from Switchboard's `sb guard`: a PreToolUse hook (`switch guard`) that
 // refuses a shell command running builds, tests, Blender, encoders or simulators, following its
@@ -10,30 +11,49 @@ import { writeFileAtomic } from "@switch/brain/files"
 import { heavy, PERSONAL, refusal, standIns } from "switch-ext-kit"
 import { Option, Schema } from "effect"
 
+import { simGate } from "./sim-gate.ts"
+
 const compiled = Bun.main.startsWith("/$bunfs/")
 
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
-/** This machine's guard, made under `dir`, when it's the user's laptop. */
-export const guardOf = (dir: string, provides: readonly string[]): Guard | undefined => {
-  if (!provides.includes(PERSONAL)) {
-    return undefined
-  }
-  const root = path.join(dir, "laptop-guard")
-  const bin = standIns(path.join(root, "bin"))
+// Sourced before each shell command: `bin` first on PATH, however the shell's PATH was changed.
+const envFileOf = (root: string, bin: string) => {
   const envFile = path.join(root, "env.sh")
   writeFileAtomic(envFile, `export PATH=${quote(bin)}:"$PATH"\n`)
-  const self = compiled ? [process.execPath] : [process.execPath, Bun.main]
-  return { hook: [...self, "guard"].map(quote).join(" "), bin, envFile }
+  return envFile
+}
+
+/**
+ * This machine's guard, made under `dir`: on the user's laptop, all heavy work refused; on another
+ * Mac, a simulator boots only once the Mac has eased (sim-gate.ts).
+ */
+export const guardOf = (
+  dir: string,
+  provides: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): Guard | undefined => {
+  if (provides.includes(PERSONAL)) {
+    const root = path.join(dir, "laptop-guard")
+    const bin = standIns(path.join(root, "bin"))
+    const self = compiled ? [process.execPath] : [process.execPath, Bun.main]
+    return { hook: [...self, "guard"].map(quote).join(" "), bin, envFile: envFileOf(root, bin) }
+  }
+  if (platform !== "darwin") {
+    return undefined
+  }
+  const root = path.join(dir, "sim-gate")
+  const bin = simGate(path.join(root, "bin"))
+  return { bin, envFile: envFileOf(root, bin) }
 }
 
 /** Its hook in Claude Code's settings, naming the machines to run heavy work on instead. */
-export const guardHook = (guard: Guard, elsewhere: readonly string[]) => ({
+export const guardHook = (hook: string, elsewhere: readonly string[]) => ({
   matcher: "Bash",
   hooks: [
     {
       type: "command",
-      command: elsewhere.length > 0 ? `${guard.hook} ${quote(elsewhere.join(","))}` : guard.hook,
+      command: elsewhere.length > 0 ? `${hook} ${quote(elsewhere.join(","))}` : hook,
       timeout: 10,
     },
   ],

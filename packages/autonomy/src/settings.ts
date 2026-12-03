@@ -50,7 +50,7 @@ const GATE_WHAT: Readonly<Record<string, string>> = {
 export const DIALS: Readonly<Record<string, Dial>> = {
   identity: {
     label: "Identity",
-    what: 'who you are to the user, replacing the built-in identity at the top of every session; "" for the built-in one',
+    what: 'who you are to the user (a voice, a manner), after the built-in identity at the top of every session, never in place of it; "" for none',
     default: "",
     text: true,
   },

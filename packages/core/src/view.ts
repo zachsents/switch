@@ -55,7 +55,7 @@ import { accountLabels } from "./account-schema.ts"
 import { homeOf, line, recordLine } from "./context.ts"
 import { listed } from "./credentials.ts"
 import { profilesState } from "./profiles.ts"
-import { learnedLines, memoriesPage, runningActivities, systemPage } from "./system.ts"
+import { learnedLines, memoriesPage, presence, runningActivities, systemPage } from "./system.ts"
 import { findPage } from "./find.ts"
 
 /** A space's chat lines in the snapshot, and in each page of it. */
@@ -869,6 +869,7 @@ export const clientView: View = {
   pages: {
     memories: defineRead("core/view/memories", (db, _args: unknown) => memoriesPage(db)),
     system: defineRead("core/view/system", (db, _args: unknown) => systemPage(db)),
+    present: defineRead("core/view/present", (db, _args: unknown) => ({ on: presence(db) })),
     find: defineRead("core/view/find", findPage),
     chat: defineRead("core/view/chat", (db, args: unknown) =>
       Option.match(chatArgs(args), {

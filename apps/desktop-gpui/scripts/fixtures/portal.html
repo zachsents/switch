@@ -1,0 +1,10 @@
+<!doctype html>
+<html>
+  <body style="margin:0;height:100vh;background:#000">
+    <textarea id="keys" style="position:fixed;opacity:0;width:1px;height:1px"></textarea>
+    <script>
+      // The live view's stand-in: driven (no ?watch=1), its hidden field takes the keys, as the core's page's does.
+      if (!location.search.includes("watch=1")) document.getElementById("keys").focus()
+    </script>
+  </body>
+</html>

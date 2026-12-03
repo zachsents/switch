@@ -104,6 +104,9 @@ const field = (v: unknown, key: string): unknown =>
 
 const SAY = "autonomy_say"
 
+/** Before the words of a turn that said nothing: they're the agent's own, never shown. */
+export const UNSAID = "(Private, never posted: the user saw none of this.) "
+
 /**
  * The words of the agent's say (autonomy's), the one call whose words reach the user: called by any
  * provider's name for it, or through the apps' `call_tool`. Empty for any other call.
@@ -118,12 +121,22 @@ export const sayWords = (name: string, input: unknown) => {
     : ""
 }
 
+/** The turns that posted to the user with say. */
+const saidTurns = (rows: readonly Item[]) =>
+  new Set(
+    rows.filter((r) => r.kind === "tool" && sayWords(r.name, r.input) !== "").map((r) => r.turn),
+  )
+
+/** A turn's words, marked private when it posted nothing. */
+const privately = (text: string, said: boolean) => (said ? text : `${UNSAID}${text}`)
+
 /**
  * One exchange in plain words, as history_search shows it and history_read with `tools` (each call
  * and result cut short): what the experiment's history tools gave the model (.experiments/context).
  */
-export const exchangeText = (rows: readonly Item[], tools: boolean) =>
-  rows
+export const exchangeText = (rows: readonly Item[], tools: boolean) => {
+  const said = rows.some((r) => r.kind === "tool" && sayWords(r.name, r.input) !== "")
+  return rows
     .flatMap((r): string[] => {
       switch (r.kind) {
         case "user": {
@@ -140,7 +153,7 @@ export const exchangeText = (rows: readonly Item[], tools: boolean) =>
           return tools ? [`Woke (while working): ${r.text}`] : []
         }
         case "text": {
-          return [`Switch: ${r.text}`]
+          return [said ? `Switch: ${r.text}` : `Switch (private, never posted): ${r.text}`]
         }
         case "tool": {
           const words = sayWords(r.name, r.input)
@@ -158,6 +171,7 @@ export const exchangeText = (rows: readonly Item[], tools: boolean) =>
       }
     })
     .join("\n")
+}
 
 /**
  * `full` is how many of the last exchanges keep their tool calls, results and deltas; `budget`,
@@ -183,6 +197,10 @@ export const build = (
     }
   }
 
+  // A turn that said nothing (a wake that ended on nothing): its words never reached the user, yet
+  // as plain text they'd read as its reply, and the next short question as about them (Dec 1, a shop space:
+  // "why so long ?" answered about a wake's "the print takes about 40 minutes").
+  const said = saidTurns(rows)
   const messages: Message[] = []
   if (kept.size < all.length) {
     messages.push({
@@ -230,7 +248,7 @@ export const build = (
         break
       }
       case "text": {
-        push("assistant", { type: "text", text: r.text })
+        push("assistant", { type: "text", text: privately(r.text, said.has(r.turn)) })
         break
       }
       case "tool": {

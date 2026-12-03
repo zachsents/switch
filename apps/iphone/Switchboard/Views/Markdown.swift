@@ -18,15 +18,9 @@ struct Markdown: View {
   }
 
   var body: some View {
-    let (words, formulas) = Math.tokened(text)
-    let blocks = Markdown.blocks(words, formulas)
-    let texts = WordMark.texts(
-      blocks.map { b in
-        switch b.kind {
-        case .text(let words), .item(_, let words): Markdown.attributed(words)
-        default: nil
-        }
-      }, marks, formulas: formulas)
+    let parsed = Markdown.parsed(text)
+    let blocks = parsed.blocks
+    let texts = WordMark.texts(parsed.attributed, marks, formulas: parsed.formulas)
     Group {
       if blocks.count == 1, case .text = blocks[0].kind, let only = texts[0] {
         only
@@ -62,6 +56,34 @@ struct Markdown: View {
     .textRenderer(WordMark.Renderer())
     .textSelection(.enabled)
     .frame(maxWidth: fill ? .infinity : nil, alignment: .leading)
+  }
+
+  /// What a text parses to: its blocks, each one's styled words, and the formulas held out of them.
+  struct Parsed {
+    let blocks: [Block]
+    let attributed: [AttributedString?]
+    let formulas: [Math.Formula]
+  }
+
+  /// Texts parsed, by text: a chat's bubbles are drawn again far more often than their words change,
+  /// and parsing (formulas, blocks, Foundation's markdown) is most of what drawing one costs.
+  private static var kept: [String: Parsed] = [:]
+
+  static func parsed(_ text: String) -> Parsed {
+    if let made = kept[text] { return made }
+    let (words, formulas) = Math.tokened(text)
+    let blocks = Markdown.blocks(words, formulas)
+    let attributed = blocks.map { b -> AttributedString? in
+      switch b.kind {
+      case .text(let words), .item(_, let words): Markdown.attributed(words)
+      default: nil
+      }
+    }
+    let made = Parsed(blocks: blocks, attributed: attributed, formulas: formulas)
+    // A few screens' worth; past that it starts again, rather than keep every reply ever drawn.
+    if kept.count >= 600 { kept.removeAll(keepingCapacity: true) }
+    kept[text] = made
+    return made
   }
 
   /// Its blocks: runs of lines, and each list item on its own, with whether a blank line came before it.

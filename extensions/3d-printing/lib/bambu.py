@@ -1488,7 +1488,7 @@ def ams_trays(s: dict) -> list[dict]:
         a = int(unit.get("id", 0))
         for t in unit.get("tray") or []:
             tray = a * 4 + int(t.get("id", 0))
-            out.append({"tray": tray, "label": f"{'ABCD'[a] if a < 4 else a}{tray % 4 + 1}", "present": bool(exist >> tray & 1) or bool(t.get("tray_type")),
+            out.append({"tray": tray, "label": tray_label(tray), "present": bool(exist >> tray & 1) or bool(t.get("tray_type")),
                         "type": t.get("tray_type") or None, "color": (t.get("tray_color") or "")[:6].upper() or None,
                         "remain": t["remain"] if isinstance(t.get("remain"), int) and t["remain"] >= 0 else None,
                         "rfid": (t.get("tray_uuid") or "0").strip("0") != "" or (t.get("tag_uid") or "0").strip("0") != "",
@@ -1497,12 +1497,14 @@ def ams_trays(s: dict) -> list[dict]:
 
 
 def tray_arg(text: str) -> int:
-    """argparse type for an AMS slot: 'A1'..'D4' as on the printer's screen, or the tray number 0-15 (A1 = 0)."""
+    """argparse type for an AMS slot: 'A1'..'D4' or 'HT1'.. as on the printer's screen, or the tray number 0-15 (A1 = 0)."""
     if m := re.fullmatch(r"([A-Da-d])([1-4])", text):
         return "ABCD".index(m[1].upper()) * 4 + int(m[2]) - 1
+    if m := re.fullmatch(r"[Hh][Tt]([1-9])", text):
+        return (AMS_HT + int(m[1]) - 1) * 4
     if text.isdigit() and int(text) < 16:
         return int(text)
-    raise argparse.ArgumentTypeError("an AMS slot is A1-A4 (B1... for a second AMS) or its tray number 0-15 (A1 = 0)")
+    raise argparse.ArgumentTypeError("an AMS slot is A1-A4 (B1... for a second AMS), HT1 for an AMS HT, or its tray number 0-15 (A1 = 0)")
 
 
 def ams_arg(text: str):
@@ -1515,8 +1517,16 @@ def ams_map_arg(text: str) -> list:
     return [ams_arg(t.strip()) for t in text.split(",")]
 
 
+# An AMS HT's unit id: 128 on. It has one slot, global tray unit*4 (HT1 = 512).
+AMS_HT = 128
+
+
 def tray_label(tray: int) -> str:
-    return f"{'ABCD'[tray // 4]}{tray % 4 + 1}"
+    """A global tray as the printer's screen names it: A1..D4, HT1.. for an AMS HT."""
+    unit = tray // 4
+    if unit >= AMS_HT:
+        return f"HT{unit - AMS_HT + 1}"
+    return f"{'ABCD'[unit] if unit < 4 else unit}{tray % 4 + 1}"
 
 
 def discover_cmd(args):
@@ -1734,7 +1744,7 @@ def loaded_setting(state: dict, filaments: list[dict], ams=None, nozzle: tuple[i
     trays = {t["tray"]: t for t in ams_trays(state)}
     if ams in (None, "auto"):
         if trays:
-            raise Unfit("loaded on a printer with an AMS needs where the spool went: slots A1-A4, or ext for the external spool")
+            raise Unfit("loaded on a printer with an AMS needs where the spool went: slots A1-A4 (HT1 for an AMS HT), or ext for the external spool")
         ams = "ext"
     if ams == "ext":
         return {"ams_id": 255, "tray_id": 254, "where": "external spool", "fields": fields, "tray": None}

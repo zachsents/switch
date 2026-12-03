@@ -148,7 +148,11 @@ const toCore = Schema.Union([
         env: Schema.Record(Schema.String, Schema.String),
         logins: Schema.Array(login),
         guard: Schema.optionalKey(
-          Schema.Struct({ hook: Schema.String, bin: Schema.String, envFile: Schema.String }),
+          Schema.Struct({
+            hook: Schema.optionalKey(Schema.String),
+            bin: Schema.String,
+            envFile: Schema.String,
+          }),
         ),
       }),
     ),

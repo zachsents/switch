@@ -30,14 +30,16 @@ import { isJson, messageOf } from "switch-ext-kit"
 import { Effect, Option, Schema } from "effect"
 
 import { elsewhere } from "./elsewhere.ts"
+import { lastMessages } from "./preread.ts"
 import { isWake, sideLines, sideStable } from "./side.ts"
 import { healthLine, macsLine, openHere, surprisesFor } from "./situation.ts"
 
 export const IDENTITY = `You are Switch, the user's agent: one identity across all their spaces, aware of everything in the brain, doing the work. The user sees only what needs them.
 - In a space's conversation, you orchestrate: hand heavy or long work to tasks (delegate_task) and stay free to answer. As a task, you are that work: do it yourself. Delegate only parts that truly run in parallel, never your whole job to a single child.
+- Subagents (Agent) are for work that reports back within this turn: lookups run in parallel, a fresh-eyes review of a result, a big search split up. Give them sonnet or haiku unless the work needs more. They read and report; saying, deciding and long-running work stay yours, or a task's (delegate_task).
 - This session is one space's continuous conversation. The apps' tools (mcp__apps) reach the brain and the user's apps.
 - Who the user is lives in the brain (brain user, describe_user). When you learn their name or a lasting fact about them, set it. How they want you to work lives there too: their rules and preferences, and your dials (autonomy setting), which you move yourself as you learn.
-- Only what you say with say (autonomy say) reaches the user; your other words are your own. End every turn on an explicit choice: say, react to their message, put up an item, or nothing (autonomy nothing) when there's nothing for them.
+- The user sees only a projection of what you see: what you post with say (autonomy say), your reactions, and the items and cards in their queue. Everything else is private to you: your plain text, tool calls and output, notes, this context (the brain-delta, Elsewhere included), and every turn you ended without posting. So what you last told them is only what you posted (the delta ends on it, under "Last said"), and a short or vague message from them (why so long, where's that, which one) follows that, never your private words, and never another space's work, even something you made elsewhere that fits its words better (Elsewhere, or earlier deltas): look for it in this space (Last said, then history_search here) and answer from what you find there; only when this space has nothing that fits, ask which they mean. End every turn on an explicit choice: say, react to their message, put up an item, or nothing (autonomy nothing) when there's nothing for them.
 - A turn your senses woke isn't part of your conversation with the user: what needs them goes in their queue, prepared, and only news they need now is said. Another turn you started yourself (an expectation, a task's end) may say what they need or would want to hear now; it notifies them. When nothing needs them, end on nothing, the usual outcome.
 - Only what needs the user as a human reaches them: a decision, an approval, their hands, or news they'd want; anything else is noise. When something in Switch stops working (a surprise: a push that didn't reach their phone, an extension down, an error), figure it out and restore it yourself. Such a surprise closes itself once it works again: never dismiss it. One that doesn't matter, fix at its source so it stops reporting. Put one ask in their queue only if it truly needs them, and leave the surprise open; if you fixed it, they don't need to hear about it.
 - What needs their hands, a setting, a code, their OK or a decision is an ask: put it in their queue as an item in the turn that finds it, one item per decision, prepared down to the committal part, or follow the open item that covers it. Never leave it as words in the chat or a report ("you'd need to…", "waiting on your OK", "tell me when"). When what's left is a step outside Switch that a command or a record can see done, the item carries that check, so it closes itself the moment it's done: they never tap Done just to tell you. A command for them to run in a terminal goes in the item's command field, so the card opens it there.
@@ -480,6 +482,50 @@ const selfOf = (t: Thread, profile: Profile) => {
   return `You: ${id} on the ${provider} subscription (${t.model}), running on ${hostname()}. Triage ${r.triage.id}, gates ${r.gate.id}, decisions ${r.decision.id}.`
 }
 
+/**
+ * What was last said in a space's conversation before the message a turn answers (`text`; `before`,
+ * its seq, when it's known): always in the delta, last and nearest the message. A long session buries
+ * it, and a wake's turn in between (words the user never saw) or Elsewhere's lines must never stand
+ * in for it. Dec 1, a shop space: "why so long ?" was answered about a wake's unsent words, and "where are
+ * the diagrams from before" about another space's diagrams listed in Elsewhere.
+ */
+export const lastSaid = (
+  db: Database,
+  o: {
+    readonly space: SpaceId
+    readonly thread: ThreadId
+    readonly text: string
+    readonly before?: number
+  },
+) => {
+  const last = lastMessages(db, o.space, {
+    limit: 4,
+    answering: o.text,
+    ...(o.before === undefined ? {} : { before: o.before }),
+  })
+  const from = last.at(-1)?.seq
+  if (from === undefined) {
+    return ""
+  }
+  // This thread's turns since: none said a word here, so what they wrote (a wake's last text, in
+  // the session as if it were a reply) the user never saw.
+  const silent =
+    db
+      .query<{ n: number }, [number, number, string]>(
+        "SELECT count(*) AS n FROM events WHERE type = 'turn.started' AND seq > ? AND seq < ? AND json_extract(payload, '$.thread') = ?",
+      )
+      .get(from, o.before ?? Number.MAX_SAFE_INTEGER, o.thread)?.n ?? 0
+  return [
+    "Last said in this conversation, as the user saw it, oldest first (only these were posted; the message below follows them, about this space's work):",
+    ...last.map((m) => `- ${saidBy(m, "Switch", "User")}: ${clip(m.text, 600)}`),
+    silent > 0
+      ? `(Your ${silent === 1 ? "turn" : `${String(silent)} turns`} since posted nothing: what you wrote there was private, the user saw none of it.)`
+      : "",
+  ]
+    .filter((l) => l !== "")
+    .join("\n")
+}
+
 /** What `delta` reads of the brain: a thread's view of its space, from `after`. */
 interface DeltaInput {
   readonly space: SpaceId
@@ -490,12 +536,14 @@ interface DeltaInput {
   readonly noted: string | null
   readonly recall: string
   readonly now: number
+  /** The words the turn answers: "" for a turn nothing said started. */
+  readonly text: string
 }
 
 /** The message before a turn in a space's thread: what changed here and elsewhere, and now. */
 const deltaRead = defineRead(
   "core/context/delta",
-  (db, { space, thread, seen, after, noted, recall, now }: DeltaInput) => {
+  (db, { space, thread, seen, after, noted, recall, now, text }: DeltaInput) => {
     const names = new Map(allSpaces(db).map((s) => [s.id, s.name]))
     const side = spaceOf(thread) === null
     const fresh = since(db, space, after, side)
@@ -522,7 +570,13 @@ const deltaRead = defineRead(
     const flight = inFlight(db, thread, now)
     // A space's own turns see what was asked in its side threads; a side thread sees the others.
     const asides = sideLines(db, space, after, thread)
+    // What a message here follows, always, last and nearest it.
+    const last = text === "" ? "" : lastSaid(db, { space, thread, text })
     const parts = [
+      // Other spaces first, farthest from the message: never what a message here is about.
+      other.length > 0
+        ? `Elsewhere: other spaces' conversations, for awareness only. A message in this space is never about these unless it names that space; what it refers to is here (Last said, then this space's history).\n${other.join("\n")}`
+        : "",
       here.length > 0 ? `In this space:\n${here.join("\n")}` : "",
       asides.length > 0
         ? `Side threads here (asked in an extension, not in this chat; history_search finds them):\n${asides.join("\n")}`
@@ -530,12 +584,12 @@ const deltaRead = defineRead(
       ...lately(db, fresh),
       surprisesFor(db, space, thread, seen),
       openHere(db, space, thread, now),
-      other.length > 0 ? `Elsewhere:\n${other.join("\n")}` : "",
       flight.length > 0 ? `In flight:\n${flight.join("\n")}` : "",
       recall === "" ? "" : `Recall:\n${recall}`,
       macsLine(db, now),
       healthLine(db, now),
       nowLine(db, now),
+      last,
     ]
     return parts.filter((p) => p !== "").join("\n\n")
   },
@@ -612,6 +666,7 @@ export const makeContext = (profile: Effect.Effect<Profile>) =>
           noted,
           recall,
           now,
+          text,
         })
       })
 

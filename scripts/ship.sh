@@ -23,6 +23,8 @@
 #   ship.sh bundle|notarize <release>  signs, or notarizes, a release's host bundle
 #   ship.sh land <sha> <prev>        on the core's machine: canary, swap and watch of a release
 #                                    sent there (with `canary`, `turns`, `units`, `healthy`, `live`)
+#   ship.sh present                  where the brain is: what says the person is using Switch now
+#   ship.sh hold <sha> [out]         holds <sha> while they are, then says why it went (hold.json)
 #   ship.sh landed <sha> <prev> [shipped]  the landing's times into the brain (deploy.landed), once
 #                                    its hosts are back: what measures.ts reads for regressions
 # The brain has one writer: the core. Migrate (ax.switch.migrate) and the swap take brain.lock.
@@ -487,6 +489,119 @@ wait_for_turns() {
     [ "$said" = "$p" ] || { say "waiting for $(running_turns) turns, pressure $p/$PRESSURE"; said=$p; }
     sleep 5
   done
+}
+
+# A swap restarts the core, which drops the person's link and cuts their turns for ~10 s: while
+# they're using Switch it holds, after the canary, and goes once they're away. Their words to it
+# (messages from them, not an agent's), their space turns running and a Mac they're at (its
+# attention event: unlocked, input in the last few minutes) say they're here. A Mac's input counter
+# can't tell their keys from automation's (UI tests and scripts post real HID events), so a Mac and
+# a space turn count only while they've written in the last SESSION_MIN: automation alone never
+# holds a deploy. Landings coalesce while it holds: a newer main replaces the held release.
+# HOLD_MAX_MIN after the oldest landing still waiting it goes anyway; urgent goes at once: a commit
+# since the live release with "[urgent]" in its subject or a "Deploy: urgent" trailer,
+# ~/.switch/ship-now, or SWITCH_URGENT=1. Why it held and why it went, in the release's hold.json,
+# go in its deploy.landed record.
+QUIET_MIN=${SWITCH_QUIET_MIN:-15}
+SESSION_MIN=${SWITCH_SESSION_MIN:-120}
+HERE_MIN=${SWITCH_HERE_MIN:-5}
+HOLD_MAX_MIN=${SWITCH_HOLD_MAX_MIN:-240}
+HOLD_POLL=${SWITCH_HOLD_POLL:-30}
+# Who writes as the person: the desktop app, the iPhone, and the name the old clients used.
+PERSON_SOURCES="'desktop', 'iphone', 'user'"
+
+# Run where the brain is: what says the person is using Switch now, or nothing. The same rule is the
+# core's `present` page (system.ts presence), which holds the desktop app's updates.
+present() {
+  [ -f "$S/brain.db" ] || return 0
+  sqlite3 -readonly -cmd ".timeout 5000" "$S/brain.db" "
+    WITH now(ms) AS (SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000),
+    last(ms) AS (SELECT coalesce(max(time), 0) FROM messages WHERE source IN ($PERSON_SOURCES)
+      AND time > (SELECT ms FROM now) - $SESSION_MIN * 60000),
+    macs AS (SELECT json_extract(payload, '\$.machine') AS machine,
+        json_extract(payload, '\$.active') AS active, json_extract(payload, '\$.locked') AS locked,
+        json_extract(payload, '\$.app') AS app, time
+      FROM events WHERE seq IN (SELECT max(seq) FROM events
+        WHERE type = 'macos.attention' AND time > (SELECT ms FROM now) - 1800000
+        GROUP BY json_extract(payload, '\$.machine'))),
+    here AS (SELECT machine || coalesce(', ' || app || ' in front', '') AS what FROM macs
+      WHERE NOT locked AND (active OR time > (SELECT ms FROM now) - $HERE_MIN * 60000 + 120000)),
+    turns AS (SELECT group_concat(substr(thread, 7), ', ') AS spaces FROM threads
+      WHERE status = 'running' AND thread GLOB 'space:*')
+    SELECT CASE
+      WHEN (SELECT ms FROM last) > (SELECT ms FROM now) - $QUIET_MIN * 60000
+        THEN 'they wrote ' || (((SELECT ms FROM now) - (SELECT ms FROM last)) / 60000) || ' min ago'
+      WHEN (SELECT ms FROM last) = 0 THEN ''
+      WHEN (SELECT spaces FROM turns) IS NOT NULL
+        THEN 'their turn in ' || (SELECT spaces FROM turns) || ' is running'
+      WHEN EXISTS (SELECT 1 FROM here)
+        THEN 'they''re at ' || (SELECT what FROM here LIMIT 1) || ', and wrote '
+          || (((SELECT ms FROM now) - (SELECT ms FROM last)) / 60000) || ' min ago'
+      ELSE '' END;" 2>/dev/null || true
+}
+
+# The person's presence, read where the core is (the release's own copy there: the live one's may
+# not know `present`).
+presence() {
+  if [ -n "$CORE_AT" ]; then
+    # Unreachable reads as here: a blip never ships into someone's work (the cap still holds).
+    on_core "sh ~/.switch/releases/$1/ship.sh present" 2>/dev/null || echo "the core's machine didn't answer"
+  else
+    present
+  fi
+}
+
+# Why <sha> goes at once, if it does.
+urgent() {
+  if [ -n "${SWITCH_URGENT:-}" ]; then echo "SWITCH_URGENT"; return 0; fi
+  if [ -f "$S/ship-now" ]; then echo "ship-now"; return 0; fi
+  live=$(live)
+  git -C "$S/repo.git" cat-file -e "$live^{commit}" 2>/dev/null || return 0
+  git -C "$S/repo.git" log --format='%h %s%n%(trailers:key=Deploy,valueonly)' "$live..$1" 2>/dev/null |
+    awk '/\[urgent\]/ { print $1 " says [urgent]"; exit } tolower($0) ~ /^urgent/ { print "a Deploy: urgent trailer"; exit }'
+}
+
+# When the oldest landing the live release doesn't have reached the server (epoch s), or now.
+held_since() {
+  live=$(live)
+  oldest=$(sort -n "$S/landings" 2>/dev/null | while read -r landed landing; do
+    git -C "$S/repo.git" merge-base --is-ancestor "$landing" "$live" 2>/dev/null || { echo "$landed"; break; }
+  done)
+  echo "${oldest:-$(date +%s)}"
+}
+
+# Holds <sha> while the person is using Switch (above), then writes why it went to <out> (hold.json).
+hold() {
+  sha=$1 out=$2
+  on='' said='' t=$(date +%s)
+  while :; do
+    since=$(held_since)
+    age=$(($(date +%s) - since))
+    why=$(urgent "$sha")
+    if [ -n "$why" ]; then went="urgent ($why)"; break; fi
+    if [ "$age" -ge $((HOLD_MAX_MIN * 60)) ]; then went="held $((age / 60)) min, the most it waits"; break; fi
+    busy=$(presence "$sha")
+    if [ -z "$busy" ]; then
+      if [ -n "$on" ]; then went="they're away"; else went="they weren't using Switch"; fi
+      break
+    fi
+    [ -n "$on" ] || on=$busy
+    [ "$said" = "$busy" ] || { say "holding $sha while they use Switch: $busy"; said=$busy; }
+    # A newer landing takes its place, and holds in turn; the oldest landing's wait still counts.
+    newest=$(git -C "$S/repo.git" rev-parse main 2>/dev/null || echo "$sha")
+    if [ "$newest" != "$sha" ]; then
+      say "$sha makes way for $newest, which holds in its place"
+      rm -rf "$S/releases/$sha"
+      exit 0
+    fi
+    sleep "$HOLD_POLL"
+  done
+  rm -f "$S/ship-now"
+  [ -z "$on" ] || say "$sha goes: $went, held $((($(date +%s) - t) / 60)) min"
+  # Seconds it held, what held it (null when nothing did), why it went; quotes kept out of the JSON.
+  on=$(printf %s "$on" | tr -d '"\\')
+  went=$(printf %s "$went" | tr -d '"\\')
+  printf '{"held": %s, "on": %s, "went": "%s"}\n' "$(($(date +%s) - t))" "$(if [ -n "$on" ]; then printf '"%s"' "$on"; else echo null; fi)" "$went" >"$out"
 }
 
 rollback() {
@@ -1005,7 +1120,8 @@ landed() {
   body=$(sed 's/}$//' "$rel/landed.json" | sed 's/, "hosts": [0-9]*//')
   was=null
   [ -z "$prev" ] || was="\"$prev\""
-  body="$body, \"release\": \"$sha\", \"previous\": $was, \"shippedAt\": ${shipped:-null}, \"canary\": $canary}"
+  held=$(cat "$rel/hold.json" 2>/dev/null || true)
+  body="$body, \"release\": \"$sha\", \"previous\": $was, \"shippedAt\": ${shipped:-null}, \"canary\": $canary${held:+, \"held\": $held}}"
   said=$(curl -sf -m 200 -X POST -H 'content-type: application/json' --data "$body" "http://127.0.0.1:$PORT/deployed?hosts=${hosts:-0}" || echo failed)
   say "$sha landing recorded: $said"
 }
@@ -1128,6 +1244,7 @@ ship() {
   [ "$prev" = "$sha" ] && prev=$(cat "$S/previous" 2>/dev/null || echo '')
   [ -n "$prev" ] && echo "$prev" > "$S/previous"
   [ -f "$(unit_file)" ] || core_unit
+  hold "$sha" "$rel/hold.json"
   wait_for_turns "$sha"
   # The swap holds brain.lock, so migrate never writes while the core changes hands.
   tw=$(now)
@@ -1179,6 +1296,8 @@ ship_there() {
   [ "$prev" = "$sha" ] && prev=$(on_core 'cat ~/.switch/previous 2>/dev/null' || echo '')
   [ -n "$prev" ] && echo "$prev" > "$S/previous"
   on_core "sh ~/$there/ship.sh unit" || { say "FAILED: no core unit on $CORE_AT"; exit 1; }
+  hold "$sha" "$rel/hold.json"
+  on_core "cat > ~/$there/hold.json" <"$rel/hold.json" || say "the hold's record didn't reach $CORE_AT"
   wait_for_turns "$sha"
   tw=$(now)
   if ! on_core "flock -w 600 ~/.switch/brain.lock sh ~/$there/ship.sh swap $sha $sha pause"; then
@@ -1230,6 +1349,8 @@ case ${1:-} in
   notarize) notarize "$2" || exit 1 ;;
   canary) canary "$S/releases/$2" ;;
   turns) running_turns ;;
+  present) present ;;
+  hold) hold "$2" "${3:-/dev/stdout}" ;;
   unit) [ -f "$(unit_file)" ] || core_unit ;;
   units) units ;;
   healthy) healthy "http://127.0.0.1:$PORT" "${2:-60}" ;;

@@ -12,7 +12,7 @@ struct ThreadView: View {
   private var brain: Brain { phone.brain }
 
   var body: some View {
-    let t = brain.threads[id]
+    let t = brain.thread(id)
     let space = t.map(brain.spaceOf) ?? HOME
     let ink = space == HOME ? SIS.own : brain.station(space).ink
     let running = t?.status == "running"
@@ -44,7 +44,8 @@ struct ThreadView: View {
                   StepsView(tools: tools, results: results, apps: brain.appNames)
                 }
               }
-              if !t.streaming.isEmpty { Said(agent: true, ink: ink, text: t.streaming) }
+              let streaming = brain.streaming(id)
+              if !streaming.isEmpty { Said(agent: true, ink: ink, text: streaming) }
               if ["failed", "limited", "interrupted"].contains(t.status) {
                 HStack(spacing: 8) {
                   Stop(size: 12)

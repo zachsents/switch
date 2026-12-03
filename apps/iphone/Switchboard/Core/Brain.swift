@@ -1,9 +1,9 @@
 import Foundation
 import Observation
 
-let HOME = "home"
+nonisolated let HOME = "home"
 
-struct Space: Identifiable, Hashable {
+nonisolated struct Space: Identifiable, Hashable {
   let id: String
   var name: String
   var parent: String?
@@ -23,7 +23,7 @@ struct Space: Identifiable, Hashable {
 }
 
 /// One transcript entry of a thread, in log order.
-struct Item: Identifiable, Hashable {
+nonisolated struct Item: Identifiable, Hashable {
   enum Kind: String { case user, text, tool, result, steer, wake }
   let seq: Int
   let turn: String
@@ -37,7 +37,7 @@ struct Item: Identifiable, Hashable {
   var id: Int { seq }
 }
 
-struct ThreadRow: Identifiable, Hashable {
+nonisolated struct ThreadRow: Identifiable, Hashable {
   let id: String
   let parent: String?
   var title: String
@@ -71,8 +71,31 @@ struct ThreadRow: Identifiable, Hashable {
   var posts: [Post] = []
 }
 
+/// A thread's standing, without its transcript: what a chat or a row shows of it.
+nonisolated struct ThreadHead: Equatable {
+  let title: String
+  let status: String
+  let turn: String?
+  let home: String?
+  let since: Double
+  let result: String
+  let stage: String
+  let updates: Bool
+  let woken: Bool
+  let sensed: Bool
+  let suggestion: String
+}
+
+extension ThreadRow {
+  nonisolated var head: ThreadHead {
+    ThreadHead(
+      title: title, status: status, turn: turn, home: home, since: since, result: result, stage: stage, updates: updates, woken: woken,
+      sensed: sensed, suggestion: suggestion)
+  }
+}
+
 /// An update on a task's feed: a line of what it did, with what shows it.
-struct Post: Identifiable, Hashable {
+nonisolated struct Post: Identifiable, Hashable {
   let seq: Int
   let time: Double
   let text: String
@@ -100,7 +123,7 @@ struct Post: Identifiable, Hashable {
 }
 
 /// A line in a space's chat: where it was said, and the other spaces it mentions.
-struct Line: Identifiable, Hashable {
+nonisolated struct Line: Identifiable, Hashable {
   let seq: Int
   let time: Double
   /// On the agent's side: Switch's, or a peer's when `from` names it.
@@ -158,7 +181,7 @@ struct Line: Identifiable, Hashable {
 /// stand in its text (`start`, `end`: UTF-16 offsets into it, when known), a message whole (its
 /// seq and an excerpt, never all of it), or an ask, with its title when known; each with the
 /// user's words to it (`reply`), when it has its own.
-enum Reply: Hashable {
+nonisolated enum Reply: Hashable {
   case quote(seq: Int, text: String, start: Int?, said: String)
   case message(seq: Int, text: String, said: String)
   case ask(id: String, title: String?, said: String)
@@ -236,7 +259,7 @@ enum Reply: Hashable {
 
 /// A side's tapback on words of a line (packages/brain/src/reactions.ts): one per side per stretch of
 /// words, its text and where it starts (a UTF-16 offset into the line's text, when known).
-struct PartReaction: Hashable {
+nonisolated struct PartReaction: Hashable {
   let agent: Bool
   let reaction: Reaction
   let text: String
@@ -257,7 +280,7 @@ struct PartReaction: Hashable {
 
 /// A widget shown in a chat: an app's, or one the agent made (the brain's, `WidgetHost.made`), its
 /// tool called with `input` (desktop's brain/store.ts `Shown`).
-struct Shown: Hashable {
+nonisolated struct Shown: Hashable {
   let app: String
   let name: String
   let input: JSON?
@@ -301,7 +324,7 @@ nonisolated struct Reaction: RawRepresentable, Hashable {
 }
 
 /// Each side's tapback on a line: one per side.
-struct Reactions: Hashable {
+nonisolated struct Reactions: Hashable {
   var user: Reaction?
   var agent: Reaction?
 
@@ -318,14 +341,14 @@ struct Reactions: Hashable {
   var isEmpty: Bool { user == nil && agent == nil }
 }
 
-enum Quiet: Hashable {
+nonisolated enum Quiet: Hashable {
   case event
   /// A memory a turn learned here, and what it replaced: Undo forgets it and puts those back.
   case learned(id: String, restore: [String])
 }
 
 /// An extension's long job, as its Live Activity says: a print, a deploy.
-struct Job: Identifiable, Hashable {
+nonisolated struct Job: Identifiable, Hashable {
   let id: String
   let space: String
   let title: String
@@ -350,7 +373,7 @@ struct Job: Identifiable, Hashable {
 }
 
 /// A subscription the agent runs on, as `account.state` last said.
-struct Account: Identifiable, Hashable {
+nonisolated struct Account: Identifiable, Hashable {
   let host: String
   /// What it's shown as: the email its login reports, else its provider's name.
   let label: String
@@ -380,7 +403,7 @@ struct Account: Identifiable, Hashable {
 }
 
 /// A space's chat as held: its latest lines, and whether older ones are left to page in.
-struct Chat {
+nonisolated struct Chat: Equatable {
   var lines: [Line] = []
   var more = false
 
@@ -423,7 +446,7 @@ extension Pending {
 /// What needs the user (autonomy's action items, packages/autonomy/src/items.ts): a task (Done), a
 /// question (options, a typed answer), an approval (drafts to edit, Approve sends `send` from the
 /// core) or a sealed one (a secret sealed on this phone to the item's one-time key).
-struct ActionItem: Identifiable, Hashable {
+nonisolated struct ActionItem: Identifiable, Hashable {
   enum Kind: String { case task, question, approval, sealed }
 
   struct Draft: Hashable {
@@ -550,7 +573,7 @@ struct ActionItem: Identifiable, Hashable {
 }
 
 /// "X by T, else wake."
-struct Expectation: Identifiable, Hashable {
+nonisolated struct Expectation: Identifiable, Hashable {
   let id: String
   let space: String
   let what: String
@@ -562,7 +585,7 @@ struct Expectation: Identifiable, Hashable {
 /// A widget placed in a space; a space's widgets keep this list's order. A widget may be placed
 /// more than once, each placement by its id (`<app>/<name>` its first, `<app>/<name>#<n>` each
 /// other) with its own input.
-struct Placement: Hashable {
+nonisolated struct Placement: Hashable {
   let id: String
   let app: String
   let name: String
@@ -626,19 +649,124 @@ struct IssuedPass: Identifiable, Hashable {
   var id: String { serial }
 }
 
+/// The core's client view (packages/core/src/view.ts) made into the brain's values, off the main
+/// thread (Sync reads it there): it holds every thread there is, tens of thousands, and building
+/// them held the main thread for seconds at every cold start.
+nonisolated struct Snapshot: Sendable {
+  var spaces: [String: Space] = [HOME: Brain.homeSpace]
+  var prefs: [String: JSON] = [:]
+  var threads: [String: ThreadRow] = [:]
+  var chats: [String: Chat] = [:]
+  var actions: [String: ActionItem] = [:]
+  var revising: [String: ActionItem] = [:]
+  var closedActions: [ActionItem] = []
+  var expectations: [String: Expectation] = [:]
+  var activities: [String: Job] = [:]
+  var extensions: Set<String> = []
+  var accounts: [String: Account] = [:]
+  var widgets: [Placement] = []
+  var warm: [String: Int] = [:]
+  var reads: [String: Int] = [:]
+  var replies: [String: Int] = [:]
+
+  init(_ state: JSON) {
+    for s in state["spaces"].array {
+      let id = s["id"].str
+      spaces[id] = Space(
+        id: id, name: s["name"].str, parent: Brain.parentOf(id, s["parent"]), about: s["about"].str,
+        ephemeral: s["ephemeral"].bool == true, archived: s["archived"].bool == true, ink: Brain.ink(s["ink"]),
+        made: Int(s["made"].number ?? 0), cover: s["cover"].string)
+    }
+    prefs = state["prefs"].object
+    let rows = state["threads"].array
+    threads.reserveCapacity(rows.count)
+    for t in rows {
+      let id = t["id"].str
+      threads[id] = ThreadRow(
+        id: id, parent: t["parent"].string, title: t["title"].str, status: t["status"].string ?? "idle",
+        turn: t["turn"].string, opened: Int(t["opened"].number ?? 0), home: t["home"].string,
+        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str,
+        updates: t["updates"].bool == true, woken: t["woken"].bool == true, sensed: t["sensed"].bool == true,
+        suggestion: t["suggestion"].str, items: t["items"].array.compactMap(Brain.item))
+    }
+    for c in state["chats"].array {
+      chats[c["space"].str] = Chat(lines: c["lines"].array.map(Brain.line), more: c["more"].bool == true)
+    }
+    // Mentioned lines show in the chats they mention too.
+    for (id, chat) in chats {
+      for line in chat.lines where line.home == id {
+        for m in line.mentions { chats[m, default: Chat()].insert(line) }
+      }
+    }
+    for a in state["actions"].array {
+      let item = ActionItem(a, at: 0)
+      if item.revising { revising[item.id] = item } else { actions[item.id] = item }
+    }
+    closedActions = state["closedActions"].array.map { ActionItem($0, at: 0) }
+    for e in state["expectations"].array {
+      let id = e["id"].str
+      expectations[id] = Expectation(id: id, space: e["space"].str, what: e["what"].str, by: e["by"].number, lapsed: e["lapsed"].bool == true)
+    }
+    activities = Dictionary(state["activities"].array.map { ($0["id"].str, Job($0)) }, uniquingKeysWith: { _, b in b })
+    extensions = Set(state["extensions"].array.map { $0["extension"].str }.filter { !$0.isEmpty })
+    accounts = Dictionary(state["accounts"].array.map { ($0["host"].str, Account($0)) }, uniquingKeysWith: { _, b in b })
+    widgets = state["widgets"].array.map(Placement.init)
+    for w in state["warm"].array { Brain.warmUp(&warm, spaces, w["space"].str, Int(w["seq"].number ?? 0)) }
+    for r in state["reads"].array { reads[r["space"].str] = Int(r["seq"].number ?? 0) }
+    for r in state["replies"].array { replies[r["space"].str] = Int(r["seq"].number ?? 0) }
+  }
+}
+
+/// Per-key change signals, for what's held by key in a dictionary that changes all the time: a
+/// view that reads one thread, or one space's chat, is redrawn when that one changes, not whenever
+/// any does (a turn streaming anywhere changed `threads` many times a second, and every chat on
+/// the stack, Home's under the space on screen too, was drawn again each time).
+@MainActor final class Keyed {
+  @Observable final class Tick {
+    var n = 0
+  }
+
+  private var ticks: [String: Tick] = [:]
+
+  /// What a view reads, to be redrawn when it changes.
+  func read(_ key: String) {
+    if let tick = ticks[key] {
+      _ = tick.n
+    } else {
+      let tick = Tick()
+      ticks[key] = tick
+      _ = tick.n
+    }
+  }
+
+  func changed(_ key: String) { ticks[key]?.n += 1 }
+
+  func changedAll() { for tick in ticks.values { tick.n += 1 } }
+}
+
 /// The brain as the app reads it: the snapshot's projections, then the log folded in, as the
 /// desktop's store does (apps/desktop/src/mainview/brain/store.ts and adapter.ts).
 @MainActor @Observable
 final class Brain {
-  var seq = 0
+  nonisolated static let homeSpace = Space(id: HOME, name: "Home", parent: nil, about: "", ephemeral: false, archived: false, ink: nil, made: 0)
+
+  /// How far the log has been read: not drawn, so not observed (it moves with every event).
+  @ObservationIgnored var seq = 0
   var link: Sync.Link = .connecting
   /// Whether the first read has landed.
   var ready = false
-  var spaces: [String: Space] = [
-    HOME: Space(id: HOME, name: "Home", parent: nil, about: "", ephemeral: false, archived: false, ink: nil, made: 0)
-  ]
-  var threads: [String: ThreadRow] = [:]
-  var chats: [String: Chat] = [:]
+  var spaces: [String: Space] = [HOME: Brain.homeSpace]
+  /// Every thread, by id: read in a view through `thread(_:)`, which redraws it when that thread
+  /// changes, never through the whole dictionary.
+  @ObservationIgnored private(set) var threads: [String: ThreadRow] = [:]
+  @ObservationIgnored private let threadSignals = Keyed()
+  /// The threads whose turn runs now.
+  private(set) var running: Set<String> = []
+  /// Each thread by the seq it opened at, for the tag that names it.
+  @ObservationIgnored private var openedAt: [Int: String] = [:]
+  /// Each space's chat as held: read in a view through `chatHeld(_:)`, by space.
+  @ObservationIgnored private(set) var chats: [String: Chat] = [:]
+  @ObservationIgnored private let chatSignals = Keyed()
   /// The latest seq tagged to each space, for warmth.
   var warm: [String: Int] = [:]
   /// How far the user has read each space's chat, on any device.
@@ -664,12 +792,40 @@ final class Brain {
   /// The user's preferences (`pref.set`), by key.
   var prefs: [String: JSON] = [:]
 
+  /// The stations as last made, and the spaces they were made from (Derive.swift).
+  @ObservationIgnored var stationsKept: (spaces: [String: Space], map: [String: Station])?
+
   /// Told of each event as it's folded in: widgets, Live Activities.
   @ObservationIgnored var watchers: [(StoredEvent) -> Void] = []
 
+  /// A thread, as a view reads it: redrawn when it changes.
+  func thread(_ id: String) -> ThreadRow? {
+    threadSignals.read(id)
+    return threads[id]
+  }
+
+  /// A thread as a view reads its standing alone (status, title, since…): redrawn when that
+  /// changes, not with each step of its turn.
+  func threadHead(_ id: String) -> ThreadRow? {
+    threadSignals.read("head:\(id)")
+    return threads[id]
+  }
+
+  /// The text streaming into a thread's turn, which changes with every word.
+  func streaming(_ id: String) -> String {
+    threadSignals.read("stream:\(id)")
+    return threads[id]?.streaming ?? ""
+  }
+
+  /// A space's chat as held, as a view reads it: redrawn when it changes.
+  func chatHeld(_ space: String) -> Chat? {
+    chatSignals.read(space)
+    return chats[space]
+  }
+
   /// Nothing held: a new pairing, or none.
   func reset() {
-    applySnapshot(0, .null)
+    applySnapshot(0, Snapshot(.null))
     arrived = []
     passes = []
     link = .connecting
@@ -678,65 +834,39 @@ final class Brain {
 
   // MARK: Snapshot
 
-  /// The core's client view (packages/core/src/view.ts), replacing what was held.
-  func applySnapshot(_ seq: Int, _ state: JSON) {
-    spaces = [HOME: Space(id: HOME, name: "Home", parent: nil, about: "", ephemeral: false, archived: false, ink: nil, made: 0)]
-    for s in state["spaces"].array {
-      let id = s["id"].str
-      spaces[id] = Space(
-        id: id, name: s["name"].str, parent: Self.parentOf(id, s["parent"]), about: s["about"].str,
-        ephemeral: s["ephemeral"].bool == true, archived: s["archived"].bool == true, ink: Self.ink(s["ink"]),
-        made: Int(s["made"].number ?? 0), cover: s["cover"].string)
+  /// The core's client view, replacing what was held.
+  func applySnapshot(_ seq: Int, _ s: Snapshot) {
+    spaces = s.spaces
+    prefs = s.prefs
+    threads = s.threads
+    var opened: [Int: String] = [:]
+    var now: Set<String> = []
+    for (id, t) in s.threads {
+      opened[t.opened] = id
+      if t.status == "running" { now.insert(id) }
     }
-    prefs = state["prefs"].object
-    threads = [:]
-    for t in state["threads"].array {
-      let id = t["id"].str
-      threads[id] = ThreadRow(
-        id: id, parent: t["parent"].string, title: t["title"].str, status: t["status"].string ?? "idle",
-        turn: t["turn"].string, opened: Int(t["opened"].number ?? 0), home: t["home"].string,
-        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str,
-        updates: t["updates"].bool == true, woken: t["woken"].bool == true, sensed: t["sensed"].bool == true,
-        suggestion: t["suggestion"].str, items: t["items"].array.compactMap(Self.item))
-    }
-    chats = [:]
-    for c in state["chats"].array {
-      chats[c["space"].str] = Chat(lines: c["lines"].array.map(Self.line), more: c["more"].bool == true)
-    }
-    // Mentioned lines show in the chats they mention too.
-    for (id, chat) in chats {
-      for line in chat.lines where line.home == id {
-        for m in line.mentions { chats[m, default: Chat()].insert(line) }
-      }
-    }
-    actions = [:]
-    revising = [:]
-    for a in state["actions"].array {
-      let item = ActionItem(a, at: 0)
-      if item.revising { revising[item.id] = item } else { actions[item.id] = item }
-    }
-    closedActions = state["closedActions"].array.map { ActionItem($0, at: 0) }
-    expectations = [:]
-    for e in state["expectations"].array {
-      let id = e["id"].str
-      expectations[id] = Expectation(id: id, space: e["space"].str, what: e["what"].str, by: e["by"].number, lapsed: e["lapsed"].bool == true)
-    }
-    activities = Dictionary(state["activities"].array.map { ($0["id"].str, Job($0)) }, uniquingKeysWith: { _, b in b })
-    extensions = Set(state["extensions"].array.map { $0["extension"].str }.filter { !$0.isEmpty })
-    accounts = Dictionary(state["accounts"].array.map { ($0["host"].str, Account($0)) }, uniquingKeysWith: { _, b in b })
-    widgets = state["widgets"].array.map(Placement.init)
-    warm = [:]
-    for w in state["warm"].array { warmUp(w["space"].str, Int(w["seq"].number ?? 0)) }
-    reads = [:]
-    for r in state["reads"].array { reads[r["space"].str] = Int(r["seq"].number ?? 0) }
-    replies = [:]
-    for r in state["replies"].array { replies[r["space"].str] = Int(r["seq"].number ?? 0) }
+    openedAt = opened
+    if running != now { running = now }
+    chats = s.chats
+    actions = s.actions
+    revising = s.revising
+    closedActions = s.closedActions
+    expectations = s.expectations
+    activities = s.activities
+    extensions = s.extensions
+    accounts = s.accounts
+    widgets = s.widgets
+    warm = s.warm
+    reads = s.reads
+    replies = s.replies
     self.seq = seq
     pending = [:]
     ready = true
+    threadSignals.changedAll()
+    chatSignals.changedAll()
   }
 
-  static func line(_ j: JSON) -> Line {
+  nonisolated static func line(_ j: JSON) -> Line {
     Line(
       seq: Int(j["seq"].number ?? 0), time: j["time"].number ?? 0, agent: j["who"].str == "agent" || j["who"].str == "peer", text: j["text"].str,
       home: j["home"].str, mentions: j["mentions"].array.map(\.str), removed: j["removed"].array.map(\.str), from: j["from"].string, quiet: quiet(j), turn: j["turn"].string,
@@ -749,7 +879,7 @@ final class Brain {
   }
 
   /// Tapbacks on a line's files, by each one's place.
-  static func fileReactions(_ j: JSON) -> [Int: Reactions] {
+  nonisolated static func fileReactions(_ j: JSON) -> [Int: Reactions] {
     var out: [Int: Reactions] = [:]
     for f in j.array {
       let r = Reactions(f)
@@ -758,7 +888,7 @@ final class Brain {
     return out
   }
 
-  static func quiet(_ j: JSON) -> Quiet? {
+  nonisolated static func quiet(_ j: JSON) -> Quiet? {
     switch j["kind"].str {
     case "event": .event
     case "learned": .learned(id: j["memory"].str, restore: j["restore"].array.map(\.str))
@@ -766,7 +896,7 @@ final class Brain {
     }
   }
 
-  static func item(_ j: JSON) -> Item? {
+  nonisolated static func item(_ j: JSON) -> Item? {
     guard let kind = Item.Kind(rawValue: j["kind"].string ?? "text") else { return nil }
     return Item(
       seq: Int(j["seq"].number ?? 0), turn: j["turn"].str, kind: kind, text: kind == .result ? j["output"].str : j["text"].str,
@@ -781,6 +911,7 @@ final class Brain {
     for l in page["lines"].array.map(Self.line) { chat.insert(l) }
     chat.more = page["more"].bool == true
     chats[space] = chat
+    chatSignals.changed(space)
   }
 
   /// A thread's transcript before its oldest held entry; from then on live entries add to it.
@@ -794,18 +925,29 @@ final class Brain {
     t.more = page["more"].bool == true
     if page["posts"] != .null { t.posts = Post.kept(page["posts"], t.posts) }
     threads[thread] = t
+    threadSignals.changed(thread)
   }
 
   // MARK: The log
 
   func apply(_ events: [StoredEvent]) {
-    for e in events {
-      fold(e)
-      seq = e.seq
-      for w in watchers { w(e) }
+    changingChats {
+      for e in events {
+        fold(e)
+        seq = e.seq
+        for w in watchers { w(e) }
+      }
     }
     if pending.values.contains(where: { ($0.landed ?? .max) <= seq }) { pending = pending.filter { ($0.value.landed ?? .max) > seq } }
-    ready = true
+    if !ready { ready = true }
+  }
+
+  /// Changes chats, then signals each space whose chat it changed. An unchanged chat compares
+  /// equal at once: its lines are the same array.
+  private func changingChats(_ change: () -> Void) {
+    let before = chats
+    change()
+    for space in Set(before.keys).union(chats.keys) where before[space] != chats[space] { chatSignals.changed(space) }
   }
 
   private func fold(_ e: StoredEvent) {
@@ -959,20 +1101,24 @@ final class Brain {
 
   /// A side's tapback on line `seq`, in every chat that holds it; nil takes it off.
   func react(_ seq: Int, agent: Bool, _ reaction: Reaction?) {
-    for (space, chat) in chats {
-      for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
-        if agent { chats[space]?.lines[i].reactions.agent = reaction } else { chats[space]?.lines[i].reactions.user = reaction }
+    changingChats {
+      for (space, chat) in chats {
+        for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
+          if agent { chats[space]?.lines[i].reactions.agent = reaction } else { chats[space]?.lines[i].reactions.user = reaction }
+        }
       }
     }
   }
 
   /// A side's tapback on file `file` of line `seq`, in every chat that holds it; nil takes it off.
   func react(_ seq: Int, agent: Bool, file: Int, _ reaction: Reaction?) {
-    for (space, chat) in chats {
-      for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
-        var r = chat.lines[i].files[file] ?? Reactions()
-        if agent { r.agent = reaction } else { r.user = reaction }
-        chats[space]?.lines[i].files[file] = r.isEmpty ? nil : r
+    changingChats {
+      for (space, chat) in chats {
+        for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
+          var r = chat.lines[i].files[file] ?? Reactions()
+          if agent { r.agent = reaction } else { r.user = reaction }
+          chats[space]?.lines[i].files[file] = r.isEmpty ? nil : r
+        }
       }
     }
   }
@@ -980,14 +1126,16 @@ final class Brain {
   /// A side's tapback on words of line `seq`, in every chat that holds it: one per side per stretch
   /// of words (their text and start), as the brain keeps them; nil takes it off.
   func react(_ seq: Int, agent: Bool, words: JSON, _ reaction: Reaction?) {
-    let text = words["text"].str
-    let start = words["start"].number.map { Int($0) }
-    for (space, chat) in chats {
-      for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
-        var parts = chat.lines[i].parts
-        parts.removeAll { $0.agent == agent && $0.text == text && $0.start == start }
-        if let reaction { parts.append(PartReaction(agent: agent, reaction: reaction, text: text, start: start)) }
-        chats[space]?.lines[i].parts = parts
+    changingChats {
+      let text = words["text"].str
+      let start = words["start"].number.map { Int($0) }
+      for (space, chat) in chats {
+        for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
+          var parts = chat.lines[i].parts
+          parts.removeAll { $0.agent == agent && $0.text == text && $0.start == start }
+          if let reaction { parts.append(PartReaction(agent: agent, reaction: reaction, text: text, start: start)) }
+          chats[space]?.lines[i].parts = parts
+        }
       }
     }
   }
@@ -1010,7 +1158,11 @@ final class Brain {
     let at = Int(p["seq"].number ?? 0)
     let home = p["home"].str
     let tag = p["mentions"].array.map(\.str)
-    for (id, t) in threads where t.opened == at { threads[id]?.home = home }
+    if let id = openedAt[at], threads[id] != nil {
+      threads[id]?.home = home
+      threadSignals.changed(id)
+      threadSignals.changed("head:\(id)")
+    }
     for (id, chat) in chats {
       guard let i = chat.lines.firstIndex(where: { $0.seq == at }), chat.lines[i].home == id else { continue }
       var line = chat.lines[i]
@@ -1031,31 +1183,35 @@ final class Brain {
 
   /// Line `seq` taken out of `space`: gone from its chat, and from the spaces it shows in.
   func removed(_ seq: Int, from space: String) {
-    guard let line = chats.values.lazy.compactMap({ $0.lines.first { $0.seq == seq && $0.quiet == nil } }).first,
-      !line.removed.contains(space)
-    else { return }
-    chats[space]?.lines.removeAll { $0.seq == seq && $0.quiet == nil }
-    for (id, chat) in chats {
-      for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
-        chats[id]?.lines[i].mentions.removeAll { $0 == space }
-        chats[id]?.lines[i].removed.append(space)
+    changingChats {
+      guard let line = chats.values.lazy.compactMap({ $0.lines.first { $0.seq == seq && $0.quiet == nil } }).first,
+        !line.removed.contains(space)
+      else { return }
+      chats[space]?.lines.removeAll { $0.seq == seq && $0.quiet == nil }
+      for (id, chat) in chats {
+        for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
+          chats[id]?.lines[i].mentions.removeAll { $0 == space }
+          chats[id]?.lines[i].removed.append(space)
+        }
       }
     }
   }
 
   /// A removal undone: line `seq` is in `space`'s chat again.
   func restored(_ seq: Int, to space: String) {
-    guard var line = chats.values.lazy.compactMap({ $0.lines.first { $0.seq == seq && $0.quiet == nil } }).first,
-      line.removed.contains(space)
-    else { return }
-    line.removed.removeAll { $0 == space }
-    if line.home != space && !line.mentions.contains(space) { line.mentions.append(space) }
-    for (id, chat) in chats {
-      for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
-        chats[id]?.lines[i] = line
+    changingChats {
+      guard var line = chats.values.lazy.compactMap({ $0.lines.first { $0.seq == seq && $0.quiet == nil } }).first,
+        line.removed.contains(space)
+      else { return }
+      line.removed.removeAll { $0 == space }
+      if line.home != space && !line.mentions.contains(space) { line.mentions.append(space) }
+      for (id, chat) in chats {
+        for i in chat.lines.indices where chat.lines[i].seq == seq && chat.lines[i].quiet == nil {
+          chats[id]?.lines[i] = line
+        }
       }
+      chats[space]?.insert(line)
     }
-    chats[space]?.insert(line)
   }
 
   /// The user's last message, changed: its new words, and the replies to the old ones gone.
@@ -1075,14 +1231,18 @@ final class Brain {
   /// A task's feed on or off, as the user set it, ahead of the brain's word.
   func setUpdates(_ thread: String, _ on: Bool) {
     threads[thread]?.updates = on
+    threadSignals.changed(thread)
+    threadSignals.changed("head:\(thread)")
   }
 
   /// A message unsent, or (`false`) an unsend the brain refused: its line in every chat holding it.
   func unsent(_ seq: Int, _ on: Bool) {
-    guard let line = chats.values.lazy.compactMap({ $0.lines.first { $0.seq == seq } }).first else { return }
-    for space in line.spaces {
-      if let i = chats[space]?.lines.firstIndex(where: { $0.seq == seq }) {
-        chats[space]?.lines[i].unsent = on
+    changingChats {
+      guard let line = chats.values.lazy.compactMap({ $0.lines.first { $0.seq == seq } }).first else { return }
+      for space in line.spaces {
+        if let i = chats[space]?.lines.firstIndex(where: { $0.seq == seq }) {
+          chats[space]?.lines[i].unsent = on
+        }
       }
     }
   }
@@ -1115,8 +1275,12 @@ final class Brain {
   private func turn(_ e: StoredEvent) {
     let p = e.payload
     let t = p["thread"].str
+    let quiet = threads[t]?.streaming.isEmpty ?? true
+    let head = threads[t]?.head
+    defer { turned(t, delta: e.type == "turn.delta", wasQuiet: quiet, head: head) }
     switch e.type {
     case "thread.opened":
+      openedAt[e.seq] = t
       threads[t] = ThreadRow(
         id: t, parent: p["parent"].string, title: p["title"].str, status: "idle", turn: nil, opened: e.seq,
         home: t.hasPrefix("space:") ? String(t.dropFirst("space:".count)) : nil, since: e.time, result: "", loaded: true, more: false)
@@ -1203,6 +1367,22 @@ final class Brain {
     }
   }
 
+  /// After a thread's event, what reads it is redrawn: a delta redraws only what shows its words
+  /// (unless it's the first, which shows the thread writing). The running set follows its status.
+  private func turned(_ t: String, delta: Bool, wasQuiet: Bool, head: ThreadHead?) {
+    if delta && !wasQuiet {
+      threadSignals.changed("stream:\(t)")
+    } else {
+      threadSignals.changed(t)
+      threadSignals.changed("stream:\(t)")
+      if threads[t]?.head != head { threadSignals.changed("head:\(t)") }
+    }
+    let now = threads[t]?.status == "running"
+    if now != running.contains(t) {
+      if now { running.insert(t) } else { running.remove(t) }
+    }
+  }
+
   /// Takes it out of wherever it was, then puts it `index`th among its space's widgets.
   private func place(_ w: Placement, _ index: Int) {
     widgets.removeAll { $0.id == w.id }
@@ -1228,21 +1408,26 @@ final class Brain {
   }
 
   private func warmUp(_ space: String, _ seq: Int) {
+    Self.warmUp(&warm, spaces, space, seq)
+  }
+
+  /// A space and those above it are as warm as `seq`.
+  nonisolated static func warmUp(_ warm: inout [String: Int], _ spaces: [String: Space], _ space: String, _ seq: Int) {
     var at: String? = space
     var seen: Set<String> = []
     while let id = at, let s = spaces[id], seen.insert(id).inserted {
-      warm[id] = max(warm[id] ?? 0, seq)
+      if seq > (warm[id] ?? 0) { warm[id] = seq }
       at = s.parent
     }
   }
 
   /// Home has none; any other space without one sits in Home.
-  private static func parentOf(_ id: String, _ raw: JSON) -> String? {
+  nonisolated static func parentOf(_ id: String, _ raw: JSON) -> String? {
     if id == HOME { return nil }
     return raw.str.isEmpty ? HOME : raw.str
   }
 
-  private static func ink(_ raw: JSON) -> Space.Ink? {
+  nonisolated static func ink(_ raw: JSON) -> Space.Ink? {
     guard let day = raw["day"].string, let night = raw["night"].string else { return nil }
     return Space.Ink(day: day, night: night)
   }

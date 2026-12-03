@@ -13,7 +13,6 @@ pub mod extension;
 pub mod files;
 pub mod helpers;
 pub mod hotkey;
-pub mod idle;
 pub mod lifecycle;
 pub mod mesh;
 pub mod notify;

@@ -832,6 +832,21 @@ pub fn keys_to_app(window: &Window) {
     }
 }
 
+/// The app's own view takes the keyboard when no view has it: a page added to the window (an ask's
+/// live view) leaves AppKit's keys on the window itself, where each one beeps. A page that has
+/// them keeps them.
+pub fn keys_from_nothing(window: &Window) {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+    // SAFETY: gpui's content view, alive as long as the window.
+    let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    if let Some(w) = view.window()
+        && w.firstResponder().is_none_or(|r| r.downcast_ref::<objc2_app_kit::NSWindow>().is_some())
+    {
+        w.makeFirstResponder(Some(view));
+    }
+}
+
 /// Says that something drawn over the window covers `bounds` this frame: a page under it hides.
 pub fn cover(bounds: Bounds<Pixels>, window: &Window, cx: &App) {
     over(bounds, false, window, cx);

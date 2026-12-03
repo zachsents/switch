@@ -102,6 +102,32 @@ class ExternalSpool(unittest.TestCase):
         self.assertEqual(bambu.describe_plan(plan), "external spool")
 
 
+class AmsHt(unittest.TestCase):
+    """An AMS HT is unit 128 on, one slot each: HT1 is global tray 512."""
+
+    def test_tray_arg_and_label(self):
+        self.assertEqual(bambu.tray_arg("HT1"), 512)
+        self.assertEqual(bambu.tray_arg("ht2"), 516)
+        self.assertEqual(bambu.tray_label(512), "HT1")
+        self.assertEqual(bambu.tray_label(516), "HT2")
+        self.assertEqual(bambu.tray_label(5), "B2")
+        self.assertEqual(bambu.ams_map_arg("A1,HT1"), [0, 512])
+
+    def test_describe_plan_names_ht1(self):
+        report = {**h2(), "ams": {"tray_now": "255", "tray_exist_bits": "1",
+                                  "ams": [{"id": "0", "tray": [tray(0, "PLA", "00AE42")]}, {"id": "128", "tray": [tray(0, "PLA", "000000")]}]}}
+        fils = [PLA_TPU[0], {**PLA_TPU[1], "type": "PLA"}]
+        plan = bambu.plan_filaments(report, fils, None, [0, bambu.tray_arg("HT1")], model="H2C")
+        self.assertEqual(plan["mapping"], [0, 512])
+        self.assertEqual(bambu.describe_plan(plan), "filament 1 -> AMS A1, filament 2 -> AMS HT1")
+
+    def test_slots_label_ht1(self):
+        report = {"ams": {"tray_now": "255", "tray_exist_bits": "1", "ams": [{"id": "0", "tray": [tray(0, "PLA", "00AE42")]},
+                                                                            {"id": "128", "tray": [tray(0, "PETG", "000000")]}]}}
+        labels = {s["tray"]: s["label"] for s in bambu.ams_trays(report)}
+        self.assertEqual(labels, {0: "A1", 512: "HT1"})
+
+
 if __name__ == "__main__":
     unittest.main()
 

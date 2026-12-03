@@ -371,6 +371,10 @@ const landing = {
   canary: Schema.NullOr(Schema.Record(Schema.String, Schema.Number)),
   /** Turns the swap paused. */
   paused: Schema.Number,
+  /** Its hold while the user used Switch: seconds held, what held it (null: nothing), why it went. */
+  held: Schema.optionalKey(
+    Schema.Struct({ held: Schema.Number, on: Schema.NullOr(Schema.String), went: Schema.String }),
+  ),
 }
 
 export const decodeLanded = Schema.decodeUnknownOption(Schema.Struct(landing))

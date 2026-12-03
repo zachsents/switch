@@ -13,3 +13,9 @@ declare module "*.woff2" {
   const path: string
   export default path
 }
+
+// A shell script imported `with { type: "text" }`: its text, built into the core.
+declare module "*.sh" {
+  const text: string
+  export default text
+}

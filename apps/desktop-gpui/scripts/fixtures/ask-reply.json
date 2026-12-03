@@ -1,0 +1,14 @@
+[
+  {
+    "id": "i-check-reply",
+    "space": "home",
+    "status": "open",
+    "title": "Place the pickup order",
+    "body": "**Store**, 1 Main St · Qty **2** · **Total $91.44**\n\nApprove presses Place Order once in the held tab.",
+    "decision": "check-reply",
+    "kind": "approval",
+    "links": [{ "label": "Product page", "url": "https://example.com/p/1" }],
+    "send": { "app": "browser", "tool": "act", "args": { "session": "check", "op": "steps", "steps": [] } },
+    "portal": { "app": "browser", "session": "check" }
+  }
+]

@@ -51,8 +51,29 @@ nonisolated enum JSON: Sendable, Hashable, Codable, ExpressibleByStringLiteral, 
     }
   }
 
-  static func parse(_ data: Data) -> JSON? { try? JSONDecoder().decode(JSON.self, from: data) }
+  /// Read with Foundation's parser, then made a value: a snapshot runs to 10 MB, and Codable's way
+  /// (each value tried as each type in turn, every miss a thrown error) took seconds on it.
+  static func parse(_ data: Data) -> JSON? {
+    guard let any = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { return nil }
+    return JSON(foundation: any)
+  }
   static func parse(_ text: String) -> JSON? { parse(Data(text.utf8)) }
+
+  /// A Foundation JSON object as a value: NSNumber's booleans told from its numbers by their type.
+  init(foundation any: Any) {
+    switch any {
+    case let s as String: self = .string(s)
+    case let n as NSNumber:
+      self = CFGetTypeID(n) == CFBooleanGetTypeID() ? .bool(n.boolValue) : .number(n.doubleValue)
+    case let a as [Any]: self = .array(a.map(JSON.init(foundation:)))
+    case let o as [String: Any]:
+      var out: [String: JSON] = [:]
+      out.reserveCapacity(o.count)
+      for (k, v) in o { out[k] = JSON(foundation: v) }
+      self = .object(out)
+    default: self = .null
+    }
+  }
 
   var data: Data { (try? JSONEncoder().encode(self)) ?? Data("null".utf8) }
   var text: String { String(decoding: data, as: UTF8.self) }

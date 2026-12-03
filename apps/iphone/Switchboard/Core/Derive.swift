@@ -57,7 +57,8 @@ extension Brain {
   /// A task the agent set going, as `task-…`; not a space's chat, nor the core's own threads (a
   /// one-shot model call's `run-…` "Completion", a check's fix turn, a reflection), which aren't
   /// work of the user's (the user, Nov 23: "idk what 'completion' is").
-  static func isTask(_ t: ThreadRow) -> Bool { t.id.hasPrefix("task-") }
+  static func isTask(_ t: ThreadRow) -> Bool { isTask(t.id) }
+  nonisolated static func isTask(_ id: String) -> Bool { id.hasPrefix("task-") }
 
   /// Tasks under way in the space itself, not the spaces under it, oldest first. A space's own
   /// chat turn isn't one: the chat shows it typing instead (DESIGN.md, Running), unlike
@@ -66,18 +67,26 @@ extension Brain {
   /// isn't shown: its end wakes the work that started it, which fixes it or asks (the user, Nov 23:
   /// "i wanna be messaged or shown what i'm actually needed for as a human being").
   func work(_ id: String) -> [Work] {
-    let apps = appNames
-    return threads.values
-      // Only a turn under way now; waiting work (a watch or a script still open) isn't running.
-      .filter { spaceOf($0) == id && Self.isTask($0) && $0.status == "running" && !$0.sensed }
-      .map { Work(thread: $0, space: id, step: Step.live($0, apps: apps)) }
+    // Only a turn under way now; waiting work (a watch or a script still open) isn't running. From
+    // the running set, never all the threads: there are tens of thousands.
+    running.lazy.filter { Self.isTask($0) }.compactMap { self.thread($0) }
+      .filter { $0.status == "running" && !$0.sensed && self.spaceOf($0) == id }
+      .map { Work(thread: $0, space: id, step: Step.live($0, apps: self.appNames)) }
       .sorted { $0.thread.since < $1.thread.since }
+  }
+
+  /// Whether a task runs in the space itself, without what each is doing.
+  func working(_ id: String) -> Bool {
+    running.contains { t in
+      guard Self.isTask(t), let row = threadHead(t) else { return false }
+      return row.status == "running" && !row.sensed && spaceOf(row) == id
+    }
   }
 
   /// When the space's chat turn answering the user started, while it works: the chat shows it
   /// typing until its reply lands. A turn with none of their words in it isn't answering them.
   func typingSince(_ id: String) -> Double? {
-    guard let t = threads["space:\(id)"], t.status == "running", !t.woken else { return nil }
+    guard let t = threadHead("space:\(id)"), t.status == "running", !t.woken else { return nil }
     return t.since
   }
 
@@ -86,7 +95,7 @@ extension Brain {
   /// shows Not Delivered, and a tap runs the turn again. "Stopped" is what only their own Stop ends a
   /// turn on; "Paused for an update" is a deploy's pause, which the updated core carries on.
   func undelivered(_ id: String) -> String? {
-    guard let t = threads["space:\(id)"], !t.woken else { return nil }
+    guard let t = threadHead("space:\(id)"), !t.woken else { return nil }
     let unanswered = t.status == "failed" || t.status == "limited"
       || (t.status == "interrupted" && t.result != "Stopped" && t.result != "Paused for an update")
     return unanswered ? t.id : nil
@@ -129,7 +138,7 @@ extension Brain {
   /// A space's chat: what's posted in it or mentions it; then what's sent, unanswered. A turn's
   /// steps, and its words until they're posted, are its thread's, never the chat's.
   func chat(_ id: String) -> [ChatLine] {
-    var out = (chats[id]?.lines ?? []).map { line in
+    var out = (chatHeld(id)?.lines ?? []).map { line in
       ChatLine(line: line, also: line.spaces.filter { $0 != id && spaces[$0] != nil })
     }
     let kept = Outbox.shared.posts.compactMap(Pending.init).filter { pending[$0.id] == nil && !arrived.contains($0.id) }
@@ -149,7 +158,7 @@ extension Brain {
   func marks(_ id: String, now: Double) -> (running: Bool, needs: Int, unread: Bool) {
     let inside = subtree(id)
     return (
-      inside.contains { !work($0).isEmpty || !activitiesIn($0).isEmpty },
+      inside.contains { working($0) || !activitiesIn($0).isEmpty },
       inside.reduce(0) { $0 + actionItems($1).count }, unread(id))
   }
 
@@ -195,8 +204,17 @@ extension Brain {
     return at
   }
 
-  /// Each space's station: a top-level space is a line with its own ink (its own, else the next free one); spaces under it are numbered stations on it.
+  /// Each space's station: made again only when the spaces change, not each time a row asks for
+  /// one (every row of a board, every chat, every title did, several times a draw).
   var stations: [String: Station] {
+    if let kept = stationsKept, kept.spaces == spaces { return kept.map }
+    let map = makeStations()
+    stationsKept = (spaces, map)
+    return map
+  }
+
+  /// Each space's station: a top-level space is a line with its own ink (its own, else the next free one); spaces under it are numbered stations on it.
+  private func makeStations() -> [String: Station] {
     var map: [String: Station] = [:]
     let lineSpaces = spaces.values.filter { $0.parent == HOME }.sorted { $0.made < $1.made }
     var taken: Set<Int> = []
