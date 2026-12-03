@@ -1004,6 +1004,39 @@ def has_glass():
     return False
 
 
+def denoise_after():
+    """The same OpenImageDenoise pass (noisy colour, albedo and normal, accurate prefilter, high quality) run by the
+    compositor once Cycles is done, never by Cycles itself. On Metal, Cycles holds its path states (4-6 GB of the
+    Mac's shared memory however small the scene) until its own denoise ends, and OIDN's scratch for a 1600x1200
+    frame is 3-4 GB more: together they passed the 8 GB a process may hold on a 16 GB Mac (Dec 2: a 978-triangle
+    holder, killed at 8.0 and 9.1 GB in its hero shot). The compositor runs after the render engine is freed, so the
+    peak is the larger of the two instead of their sum. On the GPU: the CPU compositor kept 1.5-3 GB after each shot,
+    which the next shot's path states then sat on top of."""
+    SC.cycles.use_denoising = False
+    SC.view_layers[0].cycles.denoising_store_passes = True
+    SC.render.use_compositing = True
+    if hasattr(SC.render, "compositor_device"):
+        SC.render.compositor_device = "GPU"
+    old = SC.compositing_node_group  # a fresh tree each render: the compositor keeps the last one's denoise cached
+    if old:
+        SC.compositing_node_group = None
+        bpy.data.node_groups.remove(old)
+    tree = bpy.data.node_groups.new("denoise", "CompositorNodeTree")
+    SC.compositing_node_group = tree
+    rl = tree.nodes.new("CompositorNodeRLayers")
+    rl.scene, rl.layer = SC, SC.view_layers[0].name
+    dn = tree.nodes.new("CompositorNodeDenoise")
+    dn.inputs["HDR"].default_value = True
+    dn.inputs["Prefilter"].default_value = "Accurate"
+    dn.inputs["Quality"].default_value = "High"
+    out = tree.nodes.new("NodeGroupOutput")
+    tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    tree.links.new(rl.outputs["Image"], dn.inputs["Image"])
+    tree.links.new(rl.outputs["Denoising Albedo"], dn.inputs["Albedo"])
+    tree.links.new(rl.outputs["Denoising Normal"], dn.inputs["Normal"])
+    tree.links.new(dn.outputs["Image"], out.inputs[0])
+
+
 def setup_render(size, samples, preview):
     r = SC.render
     r.engine = "CYCLES"
@@ -1023,11 +1056,7 @@ def setup_render(size, samples, preview):
     c.samples = samples
     c.use_adaptive_sampling = True
     c.adaptive_threshold = 0.02 if preview else 0.012
-    c.use_denoising = True
-    if hasattr(c, "denoiser"):
-        c.denoiser = "OPENIMAGEDENOISE"
-    if hasattr(c, "denoising_use_gpu"):
-        c.denoising_use_gpu = True
+    denoise_after()
     c.max_bounces, c.diffuse_bounces, c.glossy_bounces = 12, 4, 6
     c.transmission_bounces, c.transparent_max_bounces = 12, 32
     c.caustics_reflective = False
@@ -1065,6 +1094,7 @@ def render_shot(png, exr=None):
     picture, as shown, is saved from it to png."""
     st = SC.render.image_settings
     mode = st.color_mode
+    denoise_after()
     if not exr:
         SC.render.filepath = png
         st.file_format = "PNG"

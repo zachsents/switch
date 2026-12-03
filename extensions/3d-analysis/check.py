@@ -92,3 +92,24 @@ assert box.live(_boxes) == _boxes[:1], "check: box reuses only a live box before
 _k = box.ssh({"id": 9, "ip": "192.0.2.1"})
 assert _k[-1] == "root@192.0.2.1" and any(a.endswith("known_hosts-9") for a in _k), "check: box ssh"
 assert box.cloud_init("k", ["x"]).index("export HOME=/root") < box.cloud_init("k", ["x"]).index("( x ) ||"), "check: box setup has HOME"
+
+# render: a Blender that outgrows its budget is stopped by render itself, with what to ask for instead; and a frame too
+# big to render in memory is refused before it starts
+import subprocess as _sp  # noqa: E402
+import render  # noqa: E402
+
+_p = _sp.Popen([sys.executable, "-c", "import time; b = bytearray(400 * 2**20); b[::4096] = b'x' * len(b[::4096]); "
+                "print('RENDER: rendering hero (1 of 1)', flush=True); time.sleep(30)"],
+               stdout=_sp.PIPE, text=True, start_new_session=True)
+_g = render.MemoryGuard(_p, ["rendering hero (1 of 1)"], limit=100 * 2**20, every=0.1)
+_p.wait(timeout=20)
+_g.stop()
+assert _g.tripped and "rendering hero" in _g.message() and "smaller size" in _g.message(), "check: render's memory guard"
+for _bad in ("4k", "3840x2160", [2000, 2000]):
+    try:
+        render.parse_size(_bad)
+        raise AssertionError(f"check: render took size {_bad}")
+    except ValueError:
+        pass
+assert render.parse_size("1600x1600") == [1600, 1600] and render.parse_size(None) == [1600, 1200], "check: render sizes"
+print("render: memory guard and frame budget")

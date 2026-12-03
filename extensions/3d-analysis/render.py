@@ -29,6 +29,7 @@ import urllib.request
 import uuid
 
 import mesh
+import procguard
 import sbmcp
 from server import app, config, key, part_home
 
@@ -141,7 +142,7 @@ RENDER_SCHEMA = {"type": "object", "properties": {
     "assembly": {"type": "boolean", "description": "The parts and a file prop share coordinates: keep them (place.mode as_is)."},
     "arrange": {"type": "string", "enum": ["row"], "description": "Set the parts side by side on the desk."},
     "shots": {"type": "array", "items": SHOT, "description": "hero, close, detail, front, side, left, back, back_hero, low, top, or one described (default hero, plus close with a prop)."},
-    "size": {"type": ["string", "array"], "description": "1600x1200 (default), square, portrait, wide, or WxH."},
+    "size": {"type": ["string", "array"], "description": "1600x1200 (default), square, portrait, wide, or WxH, at most 2.6 MP."},
     "preview": {"type": "boolean", "description": "Half size, 32 samples, ~10 s a shot: frame it with this first."},
     "samples": {"type": "integer", "description": "Default 160 (32 in a preview)."},
     "exposure": {"type": ["string", "number"], "description": "auto (default: metered on the part) or EV."},
@@ -255,6 +256,11 @@ def look_dir():
 # reading what was asked
 
 
+MAX_PIXELS = 2_600_000
+"""The most pixels a frame may have. Cycles holds 4-6 GB of path states on Metal whatever the frame, and its render
+result (every pass, in floats) grows with the frame: a 3840x2160 frame passed 7.5 GB and was stopped (Dec 2)."""
+
+
 def parse_size(size):
     if size is None:
         return [1600, 1200]
@@ -263,14 +269,16 @@ def parse_size(size):
     else:
         m = re.fullmatch(r"\s*(\d+)\s*[x×*, ]\s*(\d+)\s*", str(size))
         if not m:
-            named = {"square": (1400, 1400), "portrait": (1200, 1500), "wide": (1920, 1080), "4k": (3840, 2160),
-                     "landscape": (1600, 1200)}
+            named = {"square": (1400, 1400), "portrait": (1200, 1500), "wide": (1920, 1080), "landscape": (1600, 1200)}
             if str(size).lower() in named:
                 return list(named[str(size).lower()])
             raise ValueError(f"size {size!r}: like \"1600x1200\", square, portrait, wide or landscape")
         w, h = int(m.group(1)), int(m.group(2))
     if not (64 <= w <= 6000 and 64 <= h <= 6000):
         raise ValueError("size: each side 64 to 6000 px")
+    if w * h > MAX_PIXELS:
+        raise ValueError(f"size {w}x{h} is {w * h / 1e6:.1f} MP: at most {MAX_PIXELS / 1e6:.1f} MP renders within this "
+                         "Mac's memory (1600x1600, 1920x1080, 1600x1200). Ask for one of those and scale it up after.")
     return [w, h]
 
 
@@ -358,19 +366,58 @@ def file_prop(p, folder, ctx):
 # running Blender
 
 
+MAX_BYTES = procguard.limit_bytes("RENDER_MAX_GB", 6.5)
+"""What one render's Blender may hold, in GiB: under the 8 GB a process may hold on a 16 GB Mac, with room for a
+second's growth, so render stops it itself with what to shrink instead of being stopped from outside. A normal
+1600x1200 render peaks near 5.5-6 (Cycles' Metal path states, 4-6 GB however small the scene)."""
+
+
+class MemoryGuard:
+    """Watches a render's Blender (its whole process group) every half second, and stops it once past MAX_BYTES."""
+
+    def __init__(self, p, step, limit=None, every=0.5):
+        self.p, self.step, self.tripped = p, step, False
+        self.watch = procguard.Watch(p, limit or MAX_BYTES, every=every)
+        self.at = None
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while not self._done.is_set() and self.p.poll() is None:
+            if self.watch.check():
+                self.tripped, self.at = True, self.step[0]
+                procguard.kill_tree(self.p)
+                return
+            self._done.wait(0.1)
+
+    def stop(self):
+        self._done.set()
+        self._thread.join(timeout=5)
+
+    def message(self):
+        return (f"Blender was stopped at {self.watch.peak / 2**30:.1f} GB while {self.at}: past the "
+                f"{self.watch.limit / 2**30:.1f} GB a render may hold on this Mac. Ask for less at once: a smaller "
+                f"size (1600x1200 or under), fewer shots a call, or preview: true to frame it first.")
+
+
 def run_blender(job_path, ctx, timeout=1500):
     """scene.py on one job, its progress passed on; result.json's contents."""
     cmd = ["nice", "-n", "5", blender(), "-b", "--factory-startup", "-t", "4", "-P", os.path.join(HERE, "scene.py"), "--",
            job_path]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-    tail, last_sample = [], 0.0
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                         start_new_session=True)
+    tail, last_sample, step = [], 0.0, ["starting Blender"]
     deadline = time.time() + timeout
     killer = threading.Timer(timeout, p.kill)
     killer.start()
+    guard = MemoryGuard(p, step)
     try:
         for line in p.stdout:
             line = line.rstrip()
             tail = (tail + [line])[-60:]
+            if line.startswith("RENDER: "):
+                step[0] = line[8:]
             if line.startswith("RENDER: ") and ctx is not None:
                 ctx.progress(line[8:])
             elif "Sample " in line and ctx is not None and time.time() - last_sample > 8:
@@ -384,7 +431,11 @@ def run_blender(job_path, ctx, timeout=1500):
         p.wait()
     finally:
         killer.cancel()
+        guard.stop()
+        procguard.kill_tree(p)
         p.stdout.close()
+    if guard.tripped:
+        raise RuntimeError(guard.message())
     if time.time() > deadline:
         raise RuntimeError(f"Blender took longer than {timeout}s and was stopped")
     res_path = os.path.join(os.path.dirname(job_path), "result.json")
@@ -465,7 +516,7 @@ def render(ctx, files: list = None, material: str = None, color: str = None,
     arrange: "row" sets the parts side by side on the desk instead of where their files put them.
     shots: names (hero, close, detail, front, side, left, back, back_hero, low, top) or {name, view, azimuth,
     elevation, lens, around [x,y,z] model mm, radius mm, fstop, dof, margin}; default hero, plus close with a prop.
-    size: "1600x1200" (default), square, portrait, wide, or WxH. preview: half size, 32 samples, ~10 s a shot: frame
+    size: "1600x1200" (default), square, portrait, wide, or WxH (at most 2.6 MP). preview: half size, 32 samples, ~10 s a shot: frame
     it with this first. samples: default 160. exposure: auto (metered on the part) or EV. light: a multiplier on the
     lights. dof: depth of field (default on: the model sharp through, the background soft).
     ai_look: an AI print-look pass on the shots (true, or a list of shot names), with a side by side to check it:
