@@ -456,10 +456,11 @@ def _sweep():
 
 
 def _around(data, values, moved=None):
-    """The sets one move from these: each slider a step either way, each toggle flipped; then the slider last moved
-    further out, a step at a time, as a drag goes on. Nearest first, at most AHEAD."""
+    """The sets one move from these: the slider last moved a step either way first (its next step is the likeliest),
+    then each other slider's, each toggle flipped; then the slider last moved further out, a step at a time, as a drag
+    goes on. Nearest first, at most AHEAD."""
     sliders, toggles, _ = controls(data)
-    sets, further = [], []
+    first, sets, further = [], [], []
     for s in sliders:
         # The slider's own stops either side (a value between two, as a params file may hold, goes to each).
         step = (s["max"] - s["min"]) / s["steps"]
@@ -467,7 +468,8 @@ def _around(data, values, moved=None):
         up, down = math.floor(at + 1e-6) + 1, math.ceil(at - 1e-6) - 1
         for k in (up, down):
             if 0 <= k <= s["steps"]:
-                sets.append({**values, s["key"]: _coerce(s["key"], s["min"] + k * step, data)})
+                (first if s["key"] == moved else sets).append(
+                    {**values, s["key"]: _coerce(s["key"], s["min"] + k * step, data)})
         if s["key"] == moved:
             for far in range(1, s["steps"]):
                 for k in (up + far, down - far):
@@ -475,7 +477,7 @@ def _around(data, values, moved=None):
                         further.append({**values, s["key"]: _coerce(s["key"], s["min"] + k * step, data)})
     for t in toggles:
         sets.append({**values, t["key"]: not values[t["key"]]})
-    return (sets + further)[:AHEAD]
+    return (first + sets + further)[:AHEAD]
 
 
 _plans = {}  # script -> {"gen", "params", "data", "sets"}: each part's sets still to build ahead
