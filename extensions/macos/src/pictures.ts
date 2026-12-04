@@ -41,13 +41,25 @@ const helper = async () => {
   }
 }
 
+/** How long a picture may take; one that takes longer is stopped and fails, so none is left running. */
+const DEADLINE_MS = 60_000
+
 const run = async (args: readonly string[], picture: Uint8Array) => {
   const proc = Bun.spawn([await helper(), ...args], {
     stdin: picture,
     stdout: "pipe",
     stderr: "ignore",
   })
+  let late = false
+  const timer = setTimeout(() => {
+    late = true
+    proc.kill("SIGKILL")
+  }, DEADLINE_MS)
   const [code, out] = await Promise.all([proc.exited, new Response(proc.stdout).bytes()])
+  clearTimeout(timer)
+  if (late) {
+    throw new Error(`The picture reader didn't finish in ${DEADLINE_MS / 1000} s`)
+  }
   return { ok: code === 0, out }
 }
 

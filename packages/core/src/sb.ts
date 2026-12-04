@@ -4,7 +4,7 @@
 // (a turn's shell), it reaches the core the machine's config names, as its host, with the host's
 // credential. Blobs, requests (an extension's tool), the few queries they ask, whoami, notify and
 // cp; asks and waits aren't in Switch.
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 
@@ -171,12 +171,144 @@ const jsonOr = (text: string): unknown => {
   }
 }
 
+/** The machine an instance (`macos@<machine>`, `<machine>`) is on; `local` is this one. */
+const machineOf = (who: string) => {
+  const on = who.split("@").at(-1) ?? "local"
+  return on === "" || on === "local" ? machine : on
+}
+
+// On the other Mac, run by its macos extension: the core at its own SWITCH_URL, with its own
+// SWITCH_TOKEN, as this machine's address and credential for the core may not reach it from there.
+// A shell's `~/…` as its home, then what it holds: a folder as a gzipped tar of it, a file as is.
+const SEND = [
+  'case $SRC in "~/"*) SRC="$HOME/$(printf %s "$SRC" | cut -c3-)" ;; esac',
+  'if [ ! -e "$SRC" ]; then echo "no file $SRC" >&2; exit 2; fi',
+  'kind=file; [ -d "$SRC" ] && kind=folder',
+  'if [ $kind = folder ]; then tar czf - -C "$(dirname "$SRC")" "$(basename "$SRC")"; else cat "$SRC"; fi |',
+  'curl -fsS -T - -H "Content-Type: application/octet-stream" -H "Authorization: Bearer $SWITCH_TOKEN" "$SWITCH_URL$BLOB" &&',
+  "printf '\\n%s\\n' \"$kind\"",
+].join("\n")
+
+const RECEIVE = [
+  'case $DEST in "~/"*) DEST="$HOME/$(printf %s "$DEST" | cut -c3-)" ;; esac',
+  'get() { curl -fsS -H "Authorization: Bearer $SWITCH_TOKEN" "$SWITCH_URL$BLOB" "$@"; }',
+  'if [ "$KIND" = folder ]; then mkdir -p "$DEST" && get | tar xzf - -C "$DEST" --strip-components 1',
+  'else mkdir -p "$(dirname "$DEST")" && get -o "$DEST.part" && mv -f "$DEST.part" "$DEST"; fi',
+].join("\n")
+
+const ran = (result: Record<string, unknown>, what: string) => {
+  const done = isRecord(result.structuredContent) ? result.structuredContent : {}
+  if (result.isError === true || done.code !== 0) {
+    const said = typeof done.stderr === "string" ? done.stderr.trim() : ""
+    throw new FailedError(
+      `${what}: ${
+        said ||
+        contentOf(result.content)
+          .map((c) => c.text)
+          .join(" ") ||
+        "didn't run"
+      }`,
+    )
+  }
+  return typeof done.stdout === "string" ? done.stdout : ""
+}
+
+/**
+ * Old Switchboard's `transfer_file`: a file or folder (`path`) on the Mac `from` names, to `dest` on
+ * the machine `to` names (this one by default), through the core's blobs. Each end runs here when
+ * it's this machine, else as a command on that Mac (`macos_exec`), as `cp` does.
+ */
+const transfer = async (from: string, given: unknown, timeout: number) => {
+  const args = isRecord(given) ? given : {}
+  const source = typeof args.path === "string" ? args.path : ""
+  if (source === "") {
+    throw new FailedError("transfer_file: give path")
+  }
+  const dest = typeof args.dest === "string" && args.dest !== "" ? args.dest : source
+  const sender = machineOf(from)
+  const receiver = machineOf(typeof args.to === "string" ? args.to : "local")
+  let sent = ""
+  let kind = "file"
+  if (sender === machine) {
+    const local = source.replace(/^~(?=\/)/u, homedir())
+    if (!existsSync(local)) {
+      throw new FailedError(`transfer_file: no file ${source} on ${machine}`)
+    }
+    let body: Blob = Bun.file(local)
+    if (statSync(local).isDirectory()) {
+      kind = "folder"
+      const tar = Bun.spawn(["tar", "czf", "-", "-C", path.dirname(local), path.basename(local)])
+      body = await new Response(tar.stdout).blob()
+    }
+    const stored = await putBytes(body, "")
+    sent = stored.blob
+  } else {
+    const out = ran(
+      await call(
+        `macos-${sender}`,
+        "exec",
+        { command: SEND, env: { SRC: source, BLOB: "/blobs" }, timeout_s: timeout },
+        timeout,
+      ),
+      `transfer_file from ${sender}`,
+    )
+    const [json = "", said = "file"] = out.trim().split("\n")
+    const stored: unknown = JSON.parse(json)
+    if (!isRecord(stored) || typeof stored.hash !== "string") {
+      throw new FailedError(`transfer_file: ${sender} didn't store ${source}`)
+    }
+    sent = `sha256:${stored.hash}`
+    kind = said.trim()
+  }
+  const fetched = `/blobs/${hashOf(sent)}`
+  if (receiver === machine) {
+    const local = dest.replace(/^~(?=\/)/u, homedir())
+    const res = await fetch(at(fetched))
+    if (!res.ok) {
+      throw new FailedError(`transfer_file: blob ${sent} ${res.status}`)
+    }
+    if (kind === "folder") {
+      mkdirSync(local, { recursive: true })
+      const untar = Bun.spawn(["tar", "xzf", "-", "-C", local, "--strip-components", "1"], {
+        stdin: await res.blob(),
+      })
+      if ((await untar.exited) !== 0) {
+        throw new FailedError(`transfer_file: couldn't unpack ${source} at ${dest}`)
+      }
+    } else {
+      mkdirSync(path.dirname(local), { recursive: true })
+      await Bun.write(`${local}.part`, res)
+      renameSync(`${local}.part`, local)
+    }
+  } else {
+    ran(
+      await call(
+        `macos-${receiver}`,
+        "exec",
+        { command: RECEIVE, env: { DEST: dest, BLOB: fetched, KIND: kind }, timeout_s: timeout },
+        timeout,
+      ),
+      `transfer_file to ${receiver}`,
+    )
+  }
+  return { written: { path: dest, kind, machine: receiver }, blob: sent }
+}
+
 const request = async (args: readonly string[]) => {
   const { flags, words } = parse(args)
   const [target = "", action = ""] = words
   const { app, tool } = toolOf(target, action)
   const started = Date.now()
   const given: unknown = JSON.parse(flags.get("args") ?? "{}")
+  if (tool === "transfer_file" && app.startsWith("macos-")) {
+    pretty({
+      ok: true,
+      output: await transfer(target, given, seconds(flags.get("timeout"), 600)),
+      error: null,
+      duration_ms: Date.now() - started,
+    })
+    return
+  }
   const result = await call(app, tool, given, seconds(flags.get("timeout"), 600))
   const content = contentOf(result.content)
   const text = content
@@ -272,8 +404,8 @@ const cp = async (args: readonly string[]) => {
     `macos-${where}`,
     "exec",
     {
-      command: 'mkdir -p "$(dirname "$DEST")" && curl -fsS -o "$DEST" "$URL"',
-      env: { DEST: dest, URL: at(`/blobs/${hashOf(stored.blob)}`) },
+      command: RECEIVE,
+      env: { DEST: dest, BLOB: `/blobs/${hashOf(stored.blob)}`, KIND: "file" },
       timeout_s: 900,
     },
     900,

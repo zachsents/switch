@@ -42,7 +42,16 @@ func read(_ image: CGImage) throws -> [[String: Any]] {
   let request = VNRecognizeTextRequest()
   request.recognitionLevel = .accurate
   request.usesLanguageCorrection = false
-  try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
+  do {
+    try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
+  } catch {
+    // Its text reader is made on first use, its model compiled for the Neural Engine by macOS's
+    // ANECompilerService: one that's stuck fails every reader made here (CRImageReaderError 1).
+    let said = "\((error as NSError).domain) \(error.localizedDescription)"
+    throw Failure(message: said.contains("CRImageReaderError")
+      ? "Vision's text reader didn't load on this Mac (macOS's ANECompilerService didn't compile its model), not this \(image.width)x\(image.height) picture: \(error.localizedDescription)"
+      : "Vision couldn't read the text in this \(image.width)x\(image.height) picture: \(error.localizedDescription)")
+  }
   let word = try NSRegularExpression(pattern: "\\S+")
   return (request.results ?? []).compactMap { o -> [String: Any]? in
     guard let top = o.topCandidates(1).first else { return nil }

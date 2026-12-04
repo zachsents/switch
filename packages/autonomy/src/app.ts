@@ -1469,6 +1469,18 @@ const carried = <F>(
   ...(detail !== undefined && detail.trim() !== "" && { detail }),
 })
 
+/**
+ * A task's say none of the user's words asked for (Dec 3: tasks woken by their own watches, a print
+ * done, sent their news with say, again and again). A check's refusal (`check`): the caller's to
+ * fix, never a sign autonomy's tools are failing.
+ */
+export const unheard = () =>
+  new Rejected({
+    reason:
+      "Not sent: a task's say answers only words the user sent it, and none have. Your report reaches them: put this in your last words this turn (they go to whoever started you, files by their paths), or in an item if it needs their hands. Don't send it again.",
+    check: true,
+  })
+
 const sayTool = tool(
   "say",
   {
@@ -1488,7 +1500,10 @@ const sayTool = tool(
       const brain = yield* Brain
       const text = input.text.trim()
       if (text === "") {
-        return yield* new Rejected({ reason: "say needs text: what you say to the user" })
+        return yield* new Rejected({
+          reason: "say needs text: what you say to the user",
+          check: true,
+        })
       }
       const thread = yield* callerOf("autonomy_say", gave("text", input.text))
       if (thread === null) {
@@ -1497,16 +1512,16 @@ const sayTool = tool(
       const at = yield* brain.read(placeOfRead, thread)
       const space = yield* spaceId(at.space)
       if (yield* brain.read(unheardTaskRead, thread)) {
-        return yield* new Rejected({
-          reason:
-            "In a task, say answers the user's words to it, and none have reached it: what's for them goes in your report, or an item when it needs their hands.",
-        })
+        return yield* unheard()
       }
       // In an extension's side thread (brain's ids.ts), what's said goes back to the extension,
       // read from this call in the record: never a message in the space's chat.
       const side = sideOfThread(thread) !== null
       if (side && (input.files ?? []).length > 0) {
-        return yield* new Rejected({ reason: "In a side thread, say takes words only" })
+        return yield* new Rejected({
+          reason: "In a side thread, say takes words only",
+          check: true,
+        })
       }
       const now = Date.now()
       const lately = side ? [] : yield* brain.read(saidLatelyRead, space, now - REPEAT_MS)
@@ -1613,16 +1628,21 @@ const updateTool = tool(
       const brain = yield* Brain
       const text = input.text.replaceAll(/\s+/gu, " ").trim()
       if (text === "") {
-        return yield* new Rejected({ reason: "update needs text: a sentence of what you did" })
+        return yield* new Rejected({
+          reason: "update needs text: a sentence of what you did",
+          check: true,
+        })
       }
       if (text.length > LINE_MAX) {
         return yield* new Rejected({
           reason: `One short sentence, at most ${String(LINE_MAX)} characters: what you did, at a glance; what shows it goes in files.`,
+          check: true,
         })
       }
       if (HASHY.test(text)) {
         return yield* new Rejected({
           reason: "Plain words: no commit hashes or ids, say what changed instead.",
+          check: true,
         })
       }
       const thread = yield* callerOf("autonomy_update", gave("text", input.text))
@@ -1631,11 +1651,12 @@ const updateTool = tool(
       }
       const feed = yield* brain.read(feedOfRead, thread)
       if (!feed.task) {
-        return yield* new Rejected({ reason: "Only a task keeps a feed of updates" })
+        return yield* new Rejected({ reason: "Only a task keeps a feed of updates", check: true })
       }
       if (!feed.on) {
         return yield* new Rejected({
           reason: "This task's updates are off: what it did goes in your report.",
+          check: true,
         })
       }
       // Paths on the machine this turn runs on.
@@ -1772,7 +1793,7 @@ const imageTool = tool(
   "image",
   {
     description:
-      'Draw pictures with an image model. `prompt`; `images`, paths or blobs to work from or edit, and a `mask` whose transparent part is what changes in the first; `size` ("1536x1024", or Gemini\'s "1K"/"2K"/"4K") or `aspect` ("16:9"); `quality` (low, medium, high); `n` pictures; `background` transparent; `format` png, jpeg or webp; `model`, a Gateway image model (the profile\'s by default). Returns each file\'s `path`, on this machine, and `blob`, with the `cost` in dollars.',
+      'Draw pictures with an image model. `prompt`; `images`, paths (on the machine you run on) or blobs to work from or edit, and a `mask` whose transparent part is what changes in the first; `size` ("1536x1024", or Gemini\'s "1K"/"2K"/"4K") or `aspect` ("16:9"); `quality` (low, medium, high); `n` pictures; `background` transparent; `format` png, jpeg or webp; `model`, a Gateway image model (the profile\'s by default). Returns each file\'s `blob` and its `path` on the core\'s machine, with the `cost` in dollars.',
     input: Schema.Struct({
       prompt: Schema.String,
       images: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -1789,9 +1810,22 @@ const imageTool = tool(
   (input) =>
     Effect.gen(function* drawing() {
       const images = yield* Images
-      return yield* images
-        .draw({ ...input, images: input.images ?? [], n: input.n ?? 1 })
-        .pipe(Effect.mapError((reason) => new Rejected({ reason })))
+      // Paths are on the turn's machine, which may not be the core's: each is stored as a blob first.
+      const blobs = yield* turnBlobs((yield* Caller).thread)
+      const stored = (given: string) =>
+        hashOf(given.trim().replace(/^\/blobs\//u, "")) === null
+          ? blobs.putFile(given.trim()).pipe(Effect.map((f) => f.hash))
+          : Effect.succeed(given)
+      return yield* Effect.gen(function* storing() {
+        const from = yield* Effect.all((input.images ?? []).map((i) => stored(i)))
+        const mask = input.mask === undefined ? undefined : yield* stored(input.mask)
+        return yield* images.draw({
+          ...input,
+          images: from,
+          ...(mask !== undefined && { mask }),
+          n: input.n ?? 1,
+        })
+      }).pipe(Effect.mapError((reason) => new Rejected({ reason })))
     }),
 )
 

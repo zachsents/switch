@@ -22,7 +22,14 @@ describe("approach check", () => {
     const w = newWatch()
     let t = 1_796_000_000_000
     for (let i = 0; i < 4; i += 1) {
-      take(w, row(i * 2, t, "tool", { id: `b${String(i)}`, name: "Bash", command: "python3 build_v5.py" }))
+      take(
+        w,
+        row(i * 2, t, "tool", {
+          id: `b${String(i)}`,
+          name: "Bash",
+          command: "python3 build_v5.py",
+        }),
+      )
       t += 70_000
       take(w, row(i * 2 + 1, t, "result", { id: `b${String(i)}`, said: "ok" }))
     }

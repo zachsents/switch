@@ -492,6 +492,10 @@
         "effect": "^4.1.4",
         "switch-ext-kit": "^0.2.0",
       },
+      "devDependencies": {
+        "@modelcontextprotocol/client": "^2.4.0",
+        "@modelcontextprotocol/server": "^2.4.0",
+      },
     },
     "packages/brain": {
       "name": "@switch/brain",
