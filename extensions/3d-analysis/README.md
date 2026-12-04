@@ -43,6 +43,7 @@ A key kept from before connections moves in once: put `keys.json` (`{"hetzner": 
 - `bed_mm`: the printer's bed, each way (default 256).
 - `blender`: Blender's path, when it isn't in /Applications or on PATH.
 - `part_python`: the Python a part's build script runs in (default: mesh-python).
+- `part_cache_gb`: the most a part's built models keep on disk, the least recently used going first (default: 2).
 - `results`: where FEA and CFD results land (`fea/<study>` and `cfd/<study>` under it). The default is `results/` in each part's home.
 
 Everything else lives in the home too: each call's pictures and files (`mesh/out`, kept a week), render jobs, specs, studies, and the ssh key the boxes let in.

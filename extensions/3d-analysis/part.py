@@ -14,15 +14,16 @@ resin, clay, terracotta, ceramic, aluminum, steel, brass, copper, rubber, wax), 
 model is shown. "_preview": true says the script builds a quick, coarser look (fewer layers, no measuring) when its
 environment has PART_PREVIEW=1, for a widget's drag.
 
-Each set of values is built once: its model is kept by what built it (the script, the params file and the values) and
-in the core's blobs, sent gzipped so the core keeps it as viewers' copy. One build runs at a time per part, the newest
-values first; a call whose values were overtaken answers `stale`. Builds run in a warm builder (part_zygote.py) that
-has the script's modules imported already, so a script builds in its own process (runpy, not a subprocess of a fresh
-Python, which pays for its imports every build). A widget's values not built yet answer a quick look (`draft`) when
-the script makes one; the same values asked again (they rested) build exactly. Once a set is built for the user,
-each slider's next step either way (and each toggle flipped) is built ahead in a second builder, so a step from where
-it rests is already there; each part open keeps its own sets to build ahead, and the parts take turns in that builder. The values the user lands on are told as `analysis.part` once they've rested a moment;
-the agent's own (part_set) at once. Kept to Python 3.9.
+Each set of values is built once: its model is kept by what built it (the script, the params file but how the model is
+shown, and the values), the most recently used up to a size cap (CACHE_BYTES), and in the core's blobs, sent gzipped so
+the core keeps it as viewers' copy. One build runs at a time per part, the newest values first; a call whose values were
+overtaken answers `stale`. Builds run in a warm builder (part_zygote.py) that has the script's modules imported already,
+so a script builds in its own process (runpy, not a subprocess of a fresh Python, which pays for its imports every
+build). A widget's values not built yet answer a quick look (`draft`) when the script makes one; the same values asked
+again (they rested) build exactly. Once a set is built for the user, each slider's next step either way (and each toggle
+flipped) is built ahead in a second builder, so a step from where it rests is already there; each part open keeps its
+own sets to build ahead, and the parts take turns in that builder. The values the user lands on are told as
+`analysis.part` once they've rested a moment; the agent's own (part_set) at once. Kept to Python 3.9.
 """
 
 import copy
@@ -49,7 +50,13 @@ REST_S = 1.5
 """How long the user's values rest before they're told."""
 TIMEOUT_S = 180
 KEEP = 400
-"""Built models kept, newest first."""
+"""Built models kept, at most, the most recently used first."""
+CACHE_BYTES = 2 * 1024**3
+"""Built models kept, at most this many bytes all told (config's part_cache_gb otherwise). 2 GB: a model is 1-20 MB, so
+this holds a hundred or more of the largest, several parts' worth of their sets built ahead; each is in the core's
+blobs too, so one swept costs only a rebuild of a second or so; and it shares a Mac's disk with everything else."""
+SHOWN = ("_title", "_material", "_color", "_layer_mm")
+"""Params-file keys that only say how the model is shown: a change to one alone builds nothing new."""
 AHEAD = 16
 """Sets of values built ahead of the user, at most, around where they rest."""
 LIGHT_GZ = 4 * 1024 * 1024
@@ -293,11 +300,12 @@ _ahead = _Builder(nice=15)
 """Builds ahead of the user, out of the way of theirs."""
 
 
-def _key(script, params, values, preview):
+def _key(script, data, values, preview):
+    """A set's key: the script, the params file but how it's shown (SHOWN), the values, the build's Python."""
     h = hashlib.sha256()
-    for path in (script, params):
-        with open(path, "rb") as f:
-            h.update(f.read())
+    with open(script, "rb") as f:
+        h.update(f.read())
+    h.update(json.dumps({k: v for k, v in data.items() if k not in SHOWN}, sort_keys=True).encode())
     h.update(json.dumps(values, sort_keys=True).encode())
     h.update(json.dumps(_python()).encode())
     if preview:
@@ -391,7 +399,7 @@ def build(script, params, data, values, preview=False, builder=None):
     """This set of values built (or as it was built before): {model, src, ms, cached, facts}, or {error}. A preview
     is the script's quick look at them. A set being built already (ahead of the user) is waited for, not built
     twice."""
-    key = _key(script, params, values, preview)
+    key = _key(script, data, values, preview)
     while True:
         meta = _built(key)
         if meta:
@@ -441,15 +449,52 @@ def _make(key, script, data, values, preview, builder):
     return {**meta, "cached": False}
 
 
-def _sweep():
-    """Only the newest KEEP builds stay."""
+def _cap():
     try:
-        folders = [os.path.join(_cache(), n) for n in os.listdir(_cache()) if not n.endswith(".building")]
+        return int(float(config()["part_cache_gb"]) * 1024**3)
+    except (KeyError, TypeError, ValueError):
+        return CACHE_BYTES
+
+
+def _size(folder):
+    total = 0
+    for root, _, files in os.walk(folder):
+        for n in files:
+            try:
+                total += os.path.getsize(os.path.join(root, n))
+            except OSError:
+                pass
+    return total
+
+
+def _sweep():
+    """The most recently used builds stay, at most KEEP of them and _cap() bytes; the newest always. A build a restart
+    cut off (its .building folder) goes once it's past TIMEOUT_S."""
+    cache = _cache()
+    try:
+        names = os.listdir(cache)
     except OSError:
         return
-    folders.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-    for old in folders[KEEP:]:
-        shutil.rmtree(old, ignore_errors=True)
+    folders = []
+    for n in names:
+        path = os.path.join(cache, n)
+        try:
+            when = os.path.getmtime(path)
+        except OSError:
+            continue
+        if n.endswith(".building"):
+            with _making_lock:
+                making = n[: -len(".building")] in _making
+            if not making and time.time() - when > 2 * TIMEOUT_S:
+                shutil.rmtree(path, ignore_errors=True)
+            continue
+        folders.append((when, path))
+    folders.sort(reverse=True)
+    cap, total = _cap(), 0
+    for i, (_, path) in enumerate(folders):
+        total += _size(path)
+        if i and (i >= KEEP or total > cap):
+            shutil.rmtree(path, ignore_errors=True)
 
 
 # Ahead of the user
@@ -603,7 +648,7 @@ def change(script, values, params=None, by="user"):
         p["gen"] += 1
         was = p["values"] or {}
         p["moved"] = next((k for k in now if k in was and was[k] != now[k]), p["moved"])
-    draft = by == "user" and not rested and data.get("_preview") is True and not _built(_key(script, params, now, False))
+    draft = by == "user" and not rested and data.get("_preview") is True and not _built(_key(script, data, now, False))
     with p["lock"]:
         if p["want"] != stamp:
             return {"stale": True}
