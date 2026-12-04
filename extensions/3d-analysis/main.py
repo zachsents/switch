@@ -8,6 +8,7 @@ import box
 import cfd
 import fea
 import mesh
+import part  # noqa: F401 - declares its tools and widget
 import photo
 import render
 import sbmcp

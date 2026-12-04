@@ -10,6 +10,7 @@ A [Switch](https://switch.ax) extension: a Python MCP server (`sbmcp.py`, Switch
 - Box (`box_*`): one plain temporary Ubuntu 24.04 box for heavy work (a build, a lint). `box_start` rents it (cpx41 by default, delete-by 4 h, at most 24 h) or reuses the live one, `box_send` rsyncs a folder to it, `box_run` runs a command (up to 20 min), `box_status` and `box_delete` (which checks Hetzner holds nothing of it).
 - Render (`render`, `render_scenes`): Blender Cycles in a standard scene, with an optional AI print-look pass.
 - Photos (`photos`, `measure`, `look`): a listing's photos and a part's size measured off a photo.
+- Part (`part`, `part_set`, and its `part` widget): a parametric model live. Its params file's knobs (a number with `min` and `max`, a boolean, a word with `choices`) are sliders, toggles and choices under a 3D view; each change is built by its build script (`<python> build.py params.json out.stl`) in a warm builder (`part_zygote.py`), kept by its values, and swapped in place. What the user lands on comes as `analysis.part`; `part_set` sets values for them.
 
 `fea_run`, `fea_add`, `cfd_start`, `cfd_add`, `cfd_extend`, `cfd_keep` and `box_start` rent or keep a paid box, so they speak for the user. The background loop only watches, fetches results and deletes the extension's own boxes once they're done or past their delete-by.
 
@@ -41,6 +42,7 @@ A key kept from before connections moves in once: put `keys.json` (`{"hetzner": 
 
 - `bed_mm`: the printer's bed, each way (default 256).
 - `blender`: Blender's path, when it isn't in /Applications or on PATH.
+- `part_python`: the Python a part's build script runs in (default: mesh-python).
 - `results`: where FEA and CFD results land (`fea/<study>` and `cfd/<study>` under it). The default is `results/` in each part's home.
 
 Everything else lives in the home too: each call's pictures and files (`mesh/out`, kept a week), render jobs, specs, studies, and the ssh key the boxes let in.

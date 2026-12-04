@@ -33,6 +33,11 @@ INSTRUCTIONS = (
     "says what's up and what it cost, box_delete deletes it and checks nothing's left. box_start speaks for the user.\n"
     "Render: render puts a model in a standard scene (desk, table, studio, dark, cutout, wall), on a prop if asked, "
     "and renders it photoreal in Blender's Cycles; preview: true first. render_scenes lists what it offers.\n"
+    "Part: part(script) is a parametric model (one params file, one build script run as `build.py params.json "
+    "out.stl`) with its knobs and its model built at their values; show it live with show_widget {app: \"analysis\", "
+    "name: \"part\", input: {script}}: sliders, toggles and choices rebuild it in place. A param is a control when it has "
+    "min and max (a slider; step, unit and label optional), is a boolean, or has choices. part_set sets values; what the "
+    "user lands on comes as an analysis.part event.\n"
     "Photos: photos(listing) answers an Amazon or store listing's photos on a contact sheet with the sizes it states; "
     "measure(photo) measures a part off a photo against a known pitch or length; look zooms a region with a pixel "
     "grid. health says how each part is.")
