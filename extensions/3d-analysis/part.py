@@ -21,7 +21,7 @@ has the script's modules imported already, so a script builds in its own process
 Python, which pays for its imports every build). A widget's values not built yet answer a quick look (`draft`) when
 the script makes one; the same values asked again (they rested) build exactly. Once a set is built for the user,
 each slider's next step either way (and each toggle flipped) is built ahead in a second builder, so a step from where
-it rests is already there. The values the user lands on are told as `analysis.part` once they've rested a moment;
+it rests is already there; each part open keeps its own sets to build ahead, and the parts take turns in that builder. The values the user lands on are told as `analysis.part` once they've rested a moment;
 the agent's own (part_set) at once. Kept to Python 3.9.
 """
 
@@ -478,37 +478,60 @@ def _around(data, values, moved=None):
     return (sets + further)[:AHEAD]
 
 
-_wanted = {"job": None}
-_wanted_cv = threading.Condition()
+_plans = {}  # script -> {"gen", "params", "data", "sets"}: each part's sets still to build ahead
+_turns = []  # the parts with sets to build, whose turn is next first
+_plans_cv = threading.Condition()
+_ahead_thread = []
 
 
 def _plan(script, params, data, values):
-    """Builds the sets around these values ahead, in place of any planned before."""
+    """Builds the sets around these values ahead, in place of any this part planned before. Each part keeps its own
+    plan, and the parts take turns, a set each, so one being moved never starves another's."""
     p = _part(script)
-    with _wanted_cv:
-        _wanted["job"] = (p["gen"], script, params, data, values, p["moved"])
-        _wanted_cv.notify()
-        if not _wanted.get("thread"):
-            _wanted["thread"] = threading.Thread(target=_build_ahead, daemon=True)
-            _wanted["thread"].start()
+    sets = _around(data, values, p["moved"])
+    with _plans_cv:
+        _plans[script] = {"gen": p["gen"], "params": params, "data": data, "sets": sets}
+        if script not in _turns:
+            _turns.append(script)
+        _plans_cv.notify()
+        if not _ahead_thread:
+            _ahead_thread.append(threading.Thread(target=_build_ahead, daemon=True))
+            _ahead_thread[0].start()
+
+
+def _next_ahead():
+    """The next set to build ahead: (script, plan, values) from the part whose turn it is, its turn passed on."""
+    with _plans_cv:
+        while True:
+            for script in list(_turns):
+                plan = _plans.get(script)
+                if not plan or not plan["sets"] or _part(script)["gen"] != plan["gen"]:
+                    # Done, or the user moved it since: its next plan comes with the build they asked for.
+                    _turns.remove(script)
+                    _plans.pop(script, None)
+                    continue
+                _turns.remove(script)
+                _turns.append(script)
+                return script, plan, plan["sets"].pop(0)
+            _plans_cv.wait()
 
 
 def _build_ahead():
     while True:
-        with _wanted_cv:
-            while _wanted["job"] is None:
-                _wanted_cv.wait()
-            gen, script, params, data, values, moved = _wanted["job"]
-            _wanted["job"] = None
-        p = _part(script)
-        for near in _around(data, values, moved):
-            if p["gen"] != gen or _wanted["job"] is not None:
-                break
-            try:
-                build(script, params, data, near, builder=_ahead)
-            except Exception as e:  # noqa: BLE001 - one that fails is built when it's asked for, and says why then
-                print(f"part: ahead failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-                break
+        script, plan, near = _next_ahead()
+        try:
+            built = build(script, plan["params"], plan["data"], near, builder=_ahead)
+        except Exception as e:  # noqa: BLE001 - one that fails is built when it's asked for, and says why then
+            print(f"part: ahead failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            built = {"error": str(e)}
+        with _plans_cv:
+            if _plans.get(script) is plan:
+                if built.get("error"):
+                    plan["sets"].clear()
+                elif built.get("cached") and script in _turns:
+                    # One built already cost nothing: the part keeps its turn.
+                    _turns.remove(script)
+                    _turns.insert(0, script)
 
 
 # What the widget draws
