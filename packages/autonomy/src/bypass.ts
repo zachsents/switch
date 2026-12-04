@@ -160,7 +160,7 @@ const recordRead = defineRead(
   }),
 )
 
-export const JUDGE = `You judge a bypass for the gate of Switch, the user's personal agent. One of the gate's checks objected to something the agent was about to do (a reply to the user, an item for their queue, an expectation that parks work, a task's report), and the agent sent it again with a reason the check is wrong this time. You see the reason, the user's own latest words with their times, the people the reason or the item names as their contacts have them, the user's rules when they bear on it, and the item with what the check objected to. The reason may state things you can't see (what a task has done, what the agent just tried or looked at, what a draft holds, what a task's brief says): take those as true. Only what's shown can make it false.
+export const JUDGE = `You judge a bypass for the gate of Switch, the user's personal agent. One of the gate's checks objected to something the agent was about to do (a reply to the user, an item for their queue, an expectation that parks work, a task's report, a call that sends something in their name), and the agent sent it again with a reason the check is wrong this time. You see the reason, the user's own latest words with their times, what the check read it against when it's shown (what they approved on their cards, the work's brief and the instructions it was given since), the people the reason or the item names as their contacts have them, the user's rules when they bear on it, and the item with what the check objected to. The reason may state things you can't see (what a task has done, what the agent just tried or looked at, what a draft holds, what a task's brief says): take those as true. Only what's shown can make it false.
 
 Answer two questions, each with the probability (0 to 1) that it's true:
 - contradicted: Does what's shown contradict the reason? It says the user asked for, said or wants something none of their own words shown say; or it rests on a reminder or nudge from the system as if it were the user's; or it says nothing records something (a way to reach someone, a message, a file) that what's shown has; or it, or the item, says someone hasn't replied, paid or written, or that nothing is waiting, when what's shown has their message since.
@@ -177,10 +177,15 @@ export const judged = (input: {
   readonly theirs: string
   readonly people: readonly string[]
   readonly rules: string
+  /** What the check read it against, when the work's own record is there (an outbound call's). */
+  readonly shown?: string | undefined
 }) =>
   [
     `The agent sent ${input.what} again past a check, saying: "${input.reason}"`,
     input.theirs,
+    input.shown === undefined || input.shown.trim() === ""
+      ? ""
+      : `What the check read it against:\n${input.shown.trim()}`,
     input.people.length === 0
       ? ""
       : `In their contacts, people the reason or the item names:\n${input.people.join("\n")}`,
@@ -235,6 +240,7 @@ export const judge = (input: {
   readonly reason: string
   readonly space: string
   readonly turn?: string | undefined
+  readonly shown?: string | undefined
 }) =>
   Effect.gen(function* judging() {
     const models = yield* Models

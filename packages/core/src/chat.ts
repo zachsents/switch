@@ -241,6 +241,83 @@ export const nudgeLine = (
     .filter((l) => l !== "")
     .join("\n")
 
+/**
+ * The tapbacks on the agent's whole message that answer it (a yes, a no, a question about it, a
+ * "not that"); a like or a love there is an acknowledgement, and one on words or a file of it a pick.
+ */
+const ANSWERS: Record<string, string> = {
+  yes: "their yes to it",
+  no: "their no to it",
+  question: "a question about it: explain or ask what they mean",
+  dislike: 'a "not that": it\'s wrong or not what they want',
+}
+
+/** Whether the user's reaction on the agent's message carries an answer that needs a turn. */
+export const answersAgent = (reaction: string, onPart: boolean) =>
+  Object.hasOwn(ANSWERS, reaction) || onPart
+
+/**
+ * The user's reaction on the agent's message, as its space's turn reads it: what they reacted, the
+ * message, and the words or file it's on, as their answer to it.
+ */
+export const answerLine = (
+  seq: number,
+  words: string,
+  reaction: string,
+  quoted: string | null,
+  file: string | null = null,
+) => {
+  const meant =
+    ANSWERS[reaction] ??
+    (reaction === "emphasize" ? "!! (emphasize: that one, it matters)" : reaction)
+  const clipped = words.length > 1500 ? `${words.slice(0, 1500)}…` : words
+  return [
+    `The user reacted ${reaction === "emphasize" ? "!!" : reaction} to your message ${String(seq)}: "${clipped}".`,
+    quoted === null ? "" : `On these words of it: "${quoted}". That's their pick.`,
+    file === null ? "" : `On its file ${file}. That's their pick.`,
+    `Read it as their reply (${meant}) and act on it now.`,
+  ]
+    .filter((l) => l !== "")
+    .join("\n")
+}
+
+/**
+ * The turn a user's reaction starts, in its message's space, else null: one on their own message
+ * nudges it; one on the agent's starts a turn when it answers it (answersAgent).
+ */
+export const reactionTurn = (db: Database, e: StoredEvent) => {
+  if (e.type !== MessageReacted.type || e.source === "agent") {
+    return null
+  }
+  const r = Option.getOrNull(decodeReacted(e.payload))
+  if (r === null || r.reaction === null) {
+    return null
+  }
+  const said =
+    db
+      .query<{ source: string; text: string; attachments: string | null }, [number]>(
+        "SELECT source, text, attachments FROM messages WHERE seq = ?",
+      )
+      .get(r.seq) ?? null
+  if (said === null) {
+    return null
+  }
+  const quoted = r.quote?.text ?? null
+  const file = fileOf(said, r.file)
+  const who = whoOf(said.source)
+  if (who === "user") {
+    return { space: r.space, text: nudgeLine(r.seq, said.text, r.reaction, quoted, file) }
+  }
+  if (said.source !== "agent" || !answersAgent(r.reaction, quoted !== null || file !== null)) {
+    return null
+  }
+  return { space: r.space, text: answerLine(r.seq, said.text, r.reaction, quoted, file) }
+}
+
+const reactionTurnRead = defineRead("core/chat/reaction-turn", (db, e: StoredEvent) =>
+  reactionTurn(db, e),
+)
+
 /** A peer's words, as its space's turn reads them: whose they are, then what it said. */
 export const peerLine = (from: string, text: string) =>
   `${from}, another agent (not the user), says:\n\n${text}`
@@ -423,24 +500,17 @@ Answer this instead; what you said to the old words is gone from their chat.`,
     )
   })
 
-  // The user's reaction on their own message nudges its space's turn to answer it; one on the
-  // agent's messages stays context (context.ts), with no turn.
+  // The user's reaction that asks something of the agent starts its space's turn: a nudge on
+  // their own message, or an answer on the agent's (reactionTurn).
   const reacted = Effect.fnUntraced(function* reacting(e: StoredEvent) {
-    const r = Option.getOrNull(decodeReacted(e.payload))
-    if (r === null || r.reaction === null || e.source === "agent") {
+    const turn = yield* brain.read(reactionTurnRead, e)
+    if (turn === null) {
       return
     }
-    const said = yield* brain.read(messageRead, r.seq)
-    if (said === null || whoOf(said.source) !== "user") {
-      return
-    }
-    const name = (yield* brain.read(spacesRead)).find((s) => s.id === r.space)?.name ?? r.space
+    const name =
+      (yield* brain.read(spacesRead)).find((s) => s.id === turn.space)?.name ?? turn.space
     yield* waits(
-      sessions.send(
-        threadOf(r.space),
-        nudgeLine(r.seq, said.text, r.reaction, r.quote?.text ?? null, fileOf(said, r.file)),
-        { title: name, id: `chat:${String(e.seq)}` },
-      ),
+      sessions.send(threadOf(turn.space), turn.text, { title: name, id: `chat:${String(e.seq)}` }),
     )
   })
 

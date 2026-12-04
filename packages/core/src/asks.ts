@@ -9,12 +9,15 @@
 // - The outbound gate (Switchboard's, with its thresholds): an agent's or an extension's call to a
 // tool
 //   marked `speaksForPerson` (a text, an email, an order in the user's name) is read against the
-//   newest plan, privacy and each of the user's rules that bear on it. One that doesn't pass goes
-//   back with the reasons. One that passes goes out without an extra approval hold. One sent again
-//   with `bypass` (brain's bypass.ts) never goes out on it. Past what only the user can settle
-//   (gate.ts `theirs`), the user, Nov 23, agreed it "becomes an approval card for him", whose drafts
-//   are its words, titled from what it sends, and Approve sends it as edited; past anything else
-//   it goes back to the agent to fix (gate.ts, the user Nov 24). A read-only core sends nothing.
+//   newest plan (what the user approved here, a task's own brief and steers, the space's words,
+//   each with when), privacy and each of the user's rules that bear on it. One that doesn't pass
+//   goes back with the reasons; a plan it disagrees with is named, with the words that disagree.
+//   One that passes goes out without an extra approval hold. Sent again with `bypass` (brain's
+//   bypass.ts): past what only the user can settle (gate.ts `theirs`), the user, Nov 23, agreed it
+//   "becomes an approval card for him", whose drafts are its words, titled from what it sends, and
+//   Approve sends it as edited; past an out-of-date plan alone (gate.ts `excused`), it goes as sent
+//   once the bypass's judge lets it by (the user, Dec 3); past anything else it goes back to the
+//   agent to fix (gate.ts, the user Nov 24). A read-only core sends nothing.
 // - A send goes once. Each that went out past the gate is recorded (`outbound.sent`), and it, or
 //   an approved item's send that ran, closes every open item that would send the same (its `key`,
 //   which a send never goes twice by, its draft, or the same words to the same place) as resolved;
@@ -226,27 +229,76 @@ const approvedIn = (db: Database, space: SpaceId, now: number) => {
         ...i.answer?.drafts,
       })
       const head = `- ${i.title} (approved ${ago(i.closedAt ?? now, now)})`
+      // What its Approve ran, as approved: a limit it set (a price's ceiling) is the plan too.
+      const ran = i.send
+        ? `\n  Its Approve ran: ${i.send.app} ${i.send.tool} ${canonical(finalArgs(i, i.answer))}`
+        : ""
       return approvedWords.length === 0
-        ? `${head}\n${i.body}`
-        : `${head}\n  Approved, word for word: ${approvedWords.join(" / ")}`
+        ? `${head}\n${i.body}${ran}`
+        : `${head}\n  Approved, word for word: ${approvedWords.join(" / ")}${ran}`
     })
   return cards.length === 0
     ? ""
     : `What the user approved on their cards here in the last day, each for that one send (sending it is what they approved; it isn't a plan for what goes to anyone else):\n${cards.join("\n")}\n\n`
 }
 
+/**
+ * A task's own record of what it's to do, newest last, each with when: its brief and what it was
+ * told since (steers, follow-ups), by the user or the conversation that started it. Dec 3: a task's
+ * courier booking was read against its space's last messages, about other work, without the steer
+ * that set its ceiling, and refused six times as disagreeing with the plan.
+ */
+const workWords = (db: Database, thread: string, now: number) => {
+  const rows = db
+    .query<{ seq: number; kind: string; text: string; time: number | null }, [string]>(
+      `SELECT i.seq, json_extract(i.body, '$.kind') AS kind, json_extract(i.body, '$.text') AS text,
+         (SELECT e.time FROM events e WHERE e.seq = i.seq) AS time
+       FROM thread_items i WHERE i.thread = ? AND json_extract(i.body, '$.kind') IN ('user', 'steer')
+         AND trim(coalesce(json_extract(i.body, '$.text'), '')) != ''
+       ORDER BY i.seq`,
+    )
+    .all(thread)
+  const [brief, ...since] = rows
+  if (brief === undefined) {
+    return ""
+  }
+  const line = (r: (typeof rows)[number], max: number) =>
+    `- ${r.time === null ? "" : `${ago(r.time, now)}: `}${r.text.slice(0, max)}`
+  const told = since.slice(-5).map((r) => line(r, 1200))
+  return `The work sending it, a task: its brief, then what it was told since, newest last:\n${line(brief, 1500)}${told.length === 0 ? "" : `\n${told.join("\n")}`}\n\n`
+}
+
+/**
+ * What the outbound gate reads a call against: what the user approved here lately, the task's own
+ * brief and steers when a task sends it, and the space's last messages, each with when.
+ */
+export const outboundContext = (
+  db: Database,
+  space: SpaceId,
+  thread: string | null,
+  now: number,
+) => {
+  const work = thread !== null && placeOf(db, thread).task ? workWords(db, thread, now) : ""
+  const lines = spaceMessages(db, space, 10)
+    .map((m) => `${saidBy(m, "Switch", "User")} (${ago(m.time, now)}): ${m.text.slice(0, 600)}`)
+    .join("\n")
+  const conversation =
+    lines === ""
+      ? ""
+      : `The space's conversation so far${work === "" ? "" : " (other work may be in it)"}:\n${lines}`
+  return `${approvedIn(db, space, now)}${work}${conversation}`
+}
+
 // ——— The reads (reads.ts), run in a reader thread ———
 
-/** What the gate weighs a call by: its space, the item that holds it, the space's words and rules. */
+/** What the gate weighs a call by: its space, the item that holds it, what it's read against, rules. */
 const gateRead = defineRead("core/asks/gate", (db, call: Outbound, now: number) => {
   const s = call.thread === null ? HOME : SpaceId.make(placeOf(db, call.thread).space)
   const text = JSON.stringify(call.args)
   return {
     space: s,
     held: holding(db, call) ?? null,
-    context: spaceMessages(db, s, 10)
-      .map((m) => `${saidBy(m, "Switch", "User")}: ${m.text.slice(0, 600)}`)
-      .join("\n"),
+    context: outboundContext(db, s, call.thread, now),
     rules: rulesFor(db, s, text, 6),
     approved: approvedIn(db, s, now),
   }
@@ -395,7 +447,7 @@ export const outboundGuard = Effect.gen(function* guarding() {
         key: `outbound:${call.app}:${call.tool}:${space}`,
         space,
         text: `${call.app} ${call.tool}\n${JSON.stringify(call.args, null, 1).slice(0, 4000)}`,
-        context: [approved, context === "" ? "" : `The conversation so far:\n${context}`].join(""),
+        context,
         own: stringsIn(call.args),
         rules,
         approved,
@@ -408,7 +460,8 @@ export const outboundGuard = Effect.gen(function* guarding() {
           true,
         )
       }
-      if (!verdict.bypassed) {
+      // Past what a bypass excuses, it goes as sent; past what's theirs, it's held for them.
+      if (!verdict.held) {
         return null
       }
       const id = yield* hold(call, space, verdict)

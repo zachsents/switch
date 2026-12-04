@@ -15,7 +15,9 @@ the fare, tip, total, card and drop-off estimate. Nothing is booked.
 
 `uber-courier_confirm` (speaks for the user) re-reads the staged tab (the same drop-off, recipient and a total no higher than
 what the user approved), fills any contact field Uber's form has blank, presses Confirm delivery, waits for Uber's trip
-and records it. `uber-courier_discard` drops a staged one.
+and records it. A staged fare a few minutes old is quoted again first; when Uber says the fare expired ("Confirm updated
+fare"), it presses Confirm and request while the new fare and tip stay within what was approved, else Cancel, and
+answers the new price with the approval to put up for it. `uber-courier_discard` drops a staged one.
 
 `uber-courier_track` and `uber-courier_wait` read Uber's own record of its trips (riders.uber.com's GraphQL) for every courier on the
 account: the trips under way and the latest past ones, the live driver, car, plate and ETAs. Courier trips are matched
@@ -148,14 +150,19 @@ class Tab:
         except ValueError:
             return out
 
-    def until(self, code, seconds=12, every=0.7, what="the page"):
+    def until(self, code, seconds=12, every=0.7, what="the page", then=""):
         end = time.time() + seconds
         while True:
             got = self.js(code)
             if got:
                 return got
             if time.time() > end:
-                raise CourierError(f"Uber's page didn't show {what} within {int(seconds)} s")
+                try:
+                    shows = self.js(SHOWS)
+                except CourierError:
+                    shows = None
+                raise CourierError(f"Uber's page didn't show {what} within {int(seconds)} s"
+                                   + (f" (it shows {shows})" if shows else "") + then)
             time.sleep(every)
 
     def navigate(self, url):
@@ -166,6 +173,11 @@ class Tab:
             self.op(op="release")
         except CourierError:
             pass
+
+
+SHOWS = ("return JSON.stringify(location.pathname) + ': ' + JSON.stringify(((document.querySelector('[role=dialog], [aria-modal=true]') "
+         "|| document.querySelector('main') || document.body || {}).innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 160))")
+"""What a tab shows, for words when it isn't what was waited for: its path and its first words (a dialog's first)."""
 
 
 def session_for(key):
@@ -671,8 +683,17 @@ REVIEW = ("const t = document.querySelector('main') ? document.querySelector('ma
           "drop: new URLSearchParams(location.search).get('drop[0]')}")
 
 
-def review(tab):
-    r = tab.until(f"const v = (() => {{ {REVIEW} }})(); return v.button ? v : null", 15, what="its Confirm delivery step")
+CONFIRM_WAIT_S = 60
+"""How long confirm waits for a staged tab's Confirm delivery step to show its price (Uber re-prices a while on a tab
+left open), or a dialog over it."""
+
+
+def review(tab, seconds=15, then=""):
+    """The Confirm delivery step as it shows: waits for its button with a price on it (or disabled), or for a dialog
+    Uber put over it (`dialog`, its words)."""
+    r = tab.until(f"const v = (() => {{ {REVIEW} }})(); v.dialog = (() => {{ {DIALOG} }})(); "
+                  "return (v.button && (/\\$/.test(v.button) || v.disabled)) || v.dialog ? v : null",
+                  seconds, what="its Confirm delivery step", then=then)
     head = " ".join(r["lines"][:3])
     r["unavailable"] = bool(re.search(r"\bunavailable\b", head, re.I))
     eta = re.search(r"(\d+)\s*mins?\s*away", head)
@@ -1014,7 +1035,9 @@ def confirm(delivery: str, max_total: float = None, again: bool = False, ctx=Non
     (another drop-off or recipient, or a total above max_total), fills any blank contact field Uber needs, presses
     Confirm delivery, waits for Uber's trip and records uber-courier:<delivery> as booked. When Uber refuses and its form
     then shows a blank contact field, it fills it and presses once more, after the same checks; never a third time,
-    and never after a trip may have gone in. Spends the user's money: only with their approval of that courier."""
+    and never after a trip may have gone in. When Uber let the staged fare expire, it asks to confirm a new one: confirm
+    presses Confirm and request while the new fare plus tip is within max_total, else Cancel, and fails with the new
+    price and the approval for it. Spends the user's money: only with their approval of that courier."""
     health["calls"] += 1
     key = delivery_key(delivery)
     if not _lock.acquire(timeout=240):
@@ -1084,9 +1107,55 @@ def mend(tab, c, gaps):
     return back
 
 
+FARE_DIALOG = re.compile(r"Confirm updated fare\s*\$\s*([\d,]+\.\d\d)", re.I)
+ACCEPT_FARE = "^Confirm and request"
+DECLINE_FARE = "^Cancel$"
+DISMISS = "^(Ok|OK|Got it|Close|Cancel)$"
+REQUOTE_AFTER_MS = 3 * 60000
+"""A staged fare older than this is quoted again before Confirm delivery: Uber lets one expire after some minutes,
+then asks to confirm the new one in a dialog instead of booking."""
+
+
+def updated_fare(words):
+    """The new fare in Uber's dialog for an expired one ("Confirm updated fare $38.35 / Your previous fare has expired
+    due to the elapsed time. [Cancel] [Confirm and request]"), the fare alone with no tip; None for any other words."""
+    m = FARE_DIALOG.search(words or "")
+    return float(m.group(1).replace(",", "")) if m else None
+
+
+def dialog_button(tab, pattern):
+    """Presses the button of Uber's dialog whose words match pattern (a JS regex source); answers whether one was."""
+    return bool(tab.js("const re = new RegExp(" + json.dumps(pattern) + "); "
+                       "const b = [...document.querySelectorAll('[role=dialog], [role=alertdialog], [aria-modal=true], [data-baseweb=modal]')]"
+                       ".flatMap(d => [...d.querySelectorAll('button, [role=button]')])"
+                       ".find(b => re.test((b.innerText || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim())); "
+                       "if (!b) return false; b.click(); return true"))
+
+
+def dismiss(tab, words):
+    """Takes a dialog an earlier call left over the form away without booking: Cancel on a new fare (never Confirm
+    and request, whose checks weren't run), Ok on a refusal. Waits for it to go; raises when it won't."""
+    fare = updated_fare(words)
+    pressed = dialog_button(tab, DECLINE_FARE if fare is not None else DISMISS)
+    try:
+        tab.until(f"return !(() => {{ {DIALOG} }})()", 10, what="its form without the dialog")
+    except CourierError:
+        if fare is not None or not pressed:
+            raise CourierError(f"Uber's dialog (\"{words[:160]}\") is still over the staged tab {tab.session} and has no button to "
+                               "take it away; nothing was booked") from None
+    return fare
+
+
 def press(tab):
-    """Presses Confirm delivery once and watches for Uber's answer: (trip, refused, last look)."""
+    """Presses Confirm delivery once and watches for Uber's answer: (trip, refused, new fare, last look)."""
     tab.op(op="click", match="/Confirm delivery/", timeout=30)
+    return answer(tab)
+
+
+def answer(tab):
+    """Watches for Uber's answer to a press: (trip, refused, new fare, last look). A trip's uuid when one went in; the
+    words of a dialog that stays up (its refusal); or the new fare of its dialog for an expired one, which waits for
+    Confirm and request or Cancel."""
     trip, refused, seen, got = None, None, 0, None
     end = time.monotonic() + 45
     for _ in range(LOOKS):
@@ -1099,13 +1168,45 @@ def press(tab):
             refused = tab.js(DIALOG)
         except CourierError:
             refused = None
+        fare = updated_fare(refused)
+        if fare is not None:
+            return None, None, fare, got or {}
         seen = seen + 1 if refused else 0
         if seen >= 3:  # a dialog still up three looks on (about 4 s) is Uber's answer, not a passing one
             break
         if time.monotonic() > end:
             break
         time.sleep(1.5)
-    return trip, (refused if seen >= 3 else None), got or {}
+    return trip, (refused if seen >= 3 else None), None, got or {}
+
+
+def requote(tab, c):
+    """Uber's fare for the staged product right now (Products, as quote reads it), when the staged one is old enough
+    that Uber may have let it expire; None when it's fresh or Uber's answer has no price for it."""
+    if now_ms() - max(c.get("staged_at") or 0, c.get("quoted_at") or 0) < REQUOTE_AFTER_MS or c.get("drop_lat") is None:
+        return None
+    here = pickup_place(tab)
+    products = gql(tab, [("Products", {"pickup": {"latitude": here["latitude"], "longitude": here["longitude"]},
+                                       "destinations": [{"latitude": c["drop_lat"], "longitude": c["drop_lng"]}],
+                                       "targetProductType": "CONNECT"}, PRODUCTS_Q)])[0]
+    found = [p for tier in products.get("tiers") or [] for p in tier.get("products") or []]
+    p = next((p for p in found if str(p.get("id")) == str(c.get("product_id"))), None) \
+        or next((p for p in found if p.get("displayName") == c.get("product")), None)
+    if not p:
+        return None
+    o = fare_options({"tiers": [{"products": [p]}]}, now_ms())[0]
+    return o["price"]
+
+
+def repriced(key, c, fare, tip, ceiling, seen):
+    """Stops a confirm whose fare Uber raised past what the user approved: records the new price on the staged
+    courier and raises with it and the approval to put up for it."""
+    total = round(fare + tip, 2)
+    c = update(key, status="staged", pressed_at=None, fare=fare, tip=tip, total=total, ceiling=round(total * (1 + PRICE_SLACK), 2),
+               quoted_at=now_ms(), repriced={"fare": fare, "tip": tip, "total": total, "was": c.get("total"), "seen": seen})
+    raise CourierError(f"Uber's fare for {key} is now ${fare:.2f}" + (f" + ${tip:.2f} tip" if tip else "") + f" = ${total:.2f} ({seen}), "
+                       f"over the ${ceiling:.2f} approved, so nothing was booked. The tab is still staged at the new price: put up "
+                       f"this approval for it: {json.dumps(approval_for(c))}")
 
 
 def live_trip_to(key):
@@ -1119,7 +1220,9 @@ def live_trip_to(key):
 
 def ready_to_press(tab, c, ceiling, key):
     """Re-reads the staged tab and refuses anything the user didn't approve. Answers (review, readback)."""
-    rv = review(tab)
+    rv = review(tab, CONFIRM_WAIT_S, then=f"; stage {key} again")
+    if rv.get("dialog"):
+        raise CourierError(f"Uber's dialog (\"{rv['dialog'][:160]}\") is over the staged tab {tab.session}; nothing was booked")
     if rv["path"] != CONFIRMATION:
         raise CourierError(f"The staged tab isn't at Confirm delivery any more ({rv['path']}); stage {key} again")
     if json.loads(rv["drop"] or "{}").get("id") != c.get("place_id"):
@@ -1130,8 +1233,10 @@ def ready_to_press(tab, c, ceiling, key):
         raise CourierError(f"The staged tab's recipient changed ({changed}); stage it again")
     if rv.get("disabled"):
         raise CourierError(f"Uber won't take {c.get('product')} now (Confirm delivery is disabled); stage {key} again for another option")
-    if rv["total"] is None or rv["total"] > ceiling + 0.004:
-        raise CourierError(f"It comes to ${rv['total']} now, over the ${ceiling:.2f} approved; stage it again")
+    if rv["total"] is None:
+        raise CourierError(f"Confirm delivery shows no price ({rv.get('button')}); stage {key} again")
+    if rv["total"] > ceiling + 0.004:
+        repriced(key, c, rv["fare"], rv["tip"], ceiling, "Confirm delivery shows it")
     return rv, back
 
 
@@ -1144,6 +1249,21 @@ def _confirm(key, max_total, again, by=None):
                            "then again: true only if no trip went in")
     ceiling = float(max_total if max_total is not None else c.get("ceiling") or c.get("total") or 0)
     tab = Tab(c["session"])
+    rv = review(tab, CONFIRM_WAIT_S, then=f"; stage {key} again")
+    if rv.get("dialog"):  # left by an earlier call: take it away first, never book from it
+        dismiss(tab, rv["dialog"])
+    tip = float(c.get("tip") or 0)
+    try:
+        now = requote(tab, c)
+    except CourierError as e:
+        if "isn't signed in" in str(e):
+            raise
+        app.log(f"{key}: couldn't quote again before confirming ({e}); the press's own check stands")
+        now = None
+    if now is not None:
+        if round(now + tip, 2) > ceiling + 0.004:
+            repriced(key, c, now, tip, ceiling, "quoted again before pressing Confirm delivery")
+        c = update(key, quoted_at=now_ms(), requoted=now)
     rv, back = ready_to_press(tab, c, ceiling, key)
     mended = []
     gaps = contact_gaps(back, c)
@@ -1155,7 +1275,24 @@ def _confirm(key, max_total, again, by=None):
     while True:
         presses += 1
         update(key, pressed_at=now_ms())
-        trip, refused, got = press(tab)
+        trip, refused, fare, got = press(tab)
+        if fare is not None:  # Uber let the staged fare expire and asks to confirm a new one
+            new = round(fare + rv["tip"], 2)
+            if new > ceiling + 0.004:
+                dialog_button(tab, DECLINE_FARE)
+                repriced(key, c, fare, rv["tip"], ceiling, "Uber's dialog: the staged fare expired")
+            if not dialog_button(tab, ACCEPT_FARE):
+                update(key, pressed_at=None)
+                raise CourierError(f"Uber asked to confirm an updated fare of ${fare:.2f} for {key}, and its dialog has no Confirm and "
+                                   f"request button to press; nothing was booked, and the dialog is still over the tab {tab.session}")
+            update(key, fare_accepted={"fare": fare, "was": rv["fare"], "at": now_ms()})
+            rv = dict(rv, fare=fare, total=new)
+            trip, refused, again_fare, got = answer(tab)
+            if again_fare is not None:
+                dialog_button(tab, DECLINE_FARE)
+                update(key, status="staged", pressed_at=None)
+                raise CourierError(f"Uber asked to confirm an updated fare for {key} again (${again_fare:.2f}) after Confirm and request; "
+                                   "pressed Cancel, nothing was booked. Confirm again, or stage it again.")
         if trip:
             break
         t = live_trip_to(key)  # before anything else: did a trip to this door go in?

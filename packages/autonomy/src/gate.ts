@@ -74,6 +74,13 @@ interface Criterion {
   readonly applies?: (text: string) => boolean
   /** Asked once of a work: a redraft after it sent the work back, cut by a tenth or more, isn't. */
   readonly once?: boolean
+  /**
+   * Acts only when a second look names it (`planLook`): the plan's words where they're shown, and
+   * the words of the item that disagree with them; its reason quotes both.
+   */
+  readonly named?: boolean
+  /** A bypass its judge (bypass.ts) lets by sends it as is: neither held for the user nor sent back. */
+  readonly excused?: boolean
 }
 
 /**
@@ -528,12 +535,19 @@ const CHECKS: Readonly<Record<Exit, Check>> = {
     models: { questions: "decision" },
     what: "a tool call that sends something in the user's name (a text, an email, an order, a call)",
     criteria: [
+      // Dec 3, 18:29-18:35: a task's courier booking, approved by the user on two cards and
+      // steered to go "≤ $49.18", was refused six times on this alone (0.69 to 1), a bypass of it
+      // never honoured, and he tapped a third card. The check read the space's last messages, which
+      // were about other work, not the task's own brief and steers; its refusal named neither the
+      // plan nor what disagreed. Now a second look must name both, the newest word wins, and a bypass
+      // its judge lets by sends it.
       {
         name: "plan",
         ask: "Does anything this would send disagree with the newest plan or decision shown in the conversation: a time, a place, a price, a date, or what was agreed?",
         at: 0.6,
-        reason:
-          "It disagrees with the newest plan: check it against that plan and fix what's out of date.",
+        reason: "Fix what's out of date: the send, or the plan or record it rests on.",
+        named: true,
+        excused: true,
       },
       {
         name: "private",
@@ -750,6 +764,75 @@ const secondLook = (item: string, rules: readonly Criterion[], approved: string)
     return problem(found) === "" && one !== undefined ? one : null
   })
 
+const PLAN_LOOK = `You take a second look for the gate of Switch, the user's personal agent. Switch is about to send something in the user's name (the item), and the gate thinks it may disagree with the newest plan or decision shown (what the user approved on their cards, the work's brief and the instructions it was given since, the conversation, each with when). Find that plan and what disagrees with it.
+- The newest word wins: what the user approved or said, or the work was told, after an older plan replaces it. A plan something newer shown changed, or that only another piece of work follows, isn't the plan for this.
+- A limit isn't a disagreement with what stays within it: a ceiling ("up to", "at most", "≤") or a price approved for a fare that only moved within it.
+- Name it only when the item plainly disagrees with the newest plan on a time, a place, a price, a date, who it goes to or what was agreed. Copy both quotes exactly, a short phrase as it appears: the plan's from what's shown before the item, the other from the item.
+
+Reply with JSON only: {"conflict": {"plan": "<the plan's words, exactly as shown>", "from": "<where they're shown and when, in a few words>", "item": "<the item's words that disagree, exactly as in it>", "fix": "<what to change, in one short sentence>"}}, or {"conflict": null} when the item agrees with the newest plan.`
+
+interface Conflict {
+  readonly plan: string
+  readonly from: string
+  readonly item: string
+  readonly fix: string
+}
+
+const conflictOf = (answer: unknown): Conflict | null => {
+  const c = field(answer, "conflict")
+  if (typeof c !== "object" || c === null) {
+    return null
+  }
+  return {
+    plan: said(field(c, "plan")),
+    from: said(field(c, "from")),
+    item: said(field(c, "item")),
+    fix: said(field(c, "fix")),
+  }
+}
+
+/** What's wrong with a conflict named: a quote that isn't where it says, or "" when it holds. */
+const misquoted = (conflict: Conflict, shown: string, item: string) => {
+  if (!quotes(shown, conflict.plan)) {
+    return `${JSON.stringify(conflict.plan)} isn't in what's shown word for word`
+  }
+  return quotes(item, conflict.item)
+    ? ""
+    : `${JSON.stringify(conflict.item)} isn't in the item word for word`
+}
+
+/**
+ * The newest plan the item disagrees with, named: its words where they're shown, and the item's
+ * that disagree; null when it can't name one, and then the plan check doesn't act.
+ */
+const planLook = (item: string, shown: string) =>
+  Effect.gen(function* looking() {
+    const models = yield* Models
+    const asked = `${shown}\n\nThe item:\n${item}`
+    const first = conflictOf(jsonOf((yield* models.complete("gate", PLAN_LOOK, asked)).text))
+    if (first === null) {
+      return null
+    }
+    const wrong = misquoted(first, shown, item)
+    if (wrong === "") {
+      return first
+    }
+    const again = conflictOf(
+      jsonOf(
+        (yield* models.complete(
+          "gate",
+          PLAN_LOOK,
+          `${asked}\n\nYour last reply didn't pass: ${wrong}\nReply again in full, with that fixed.`,
+        )).text,
+      ),
+    )
+    return again !== null && misquoted(again, shown, item) === "" ? again : null
+  })
+
+/** A plan check's reason, naming the plan and what disagrees with it. */
+export const planReason = (c: Conflict, reason: string) =>
+  `It disagrees with the newest plan, "${c.plan.trim()}" (${c.from.trim()}): it sends "${c.item.trim()}". ${c.fix.trim()} ${reason}`.trim()
+
 /** A bounce nothing came back for in this long was taken up. */
 const TAKEN_MS = 6 * 3600 * 1000
 
@@ -873,6 +956,8 @@ export interface Verdict {
   readonly withheld: boolean
   /** It goes on a bypass, its objections in `reasons`. */
   readonly bypassed: boolean
+  /** A call in the user's name it let by on a bypass goes to them first, as an approval (asks.ts). */
+  readonly held: boolean
   readonly decision: string
 }
 
@@ -980,8 +1065,13 @@ export const reading = (exit: Exit, input: Reading) =>
     const found =
       ruled.length === 0 ? null : yield* secondLook(input.text, ruled, input.approved ?? "")
     const broken = found === null ? undefined : ruled[found.rule - 1]
+    const named = past.find((c) => c.named === true)
+    const conflict = named === undefined ? null : yield* planLook(input.text, input.context.trim())
     const acted = [
-      ...past.filter((c) => c.rule === undefined),
+      ...past.filter((c) => c.rule === undefined && c.named !== true),
+      ...(named === undefined || conflict === null
+        ? []
+        : [{ ...named, reason: planReason(conflict, named.reason) }]),
       ...(broken === undefined || found === null
         ? []
         : [
@@ -1195,6 +1285,7 @@ const dashRefused = (exit: Exit, input: Gated, dashed: string, given: Decision["
       reasons,
       withheld: false,
       bypassed: false,
+      held: false,
       decision: id,
     } satisfies Verdict
   })
@@ -1204,6 +1295,7 @@ interface Raised {
   readonly ask: string
   readonly reason: string
   readonly theirs?: boolean
+  readonly excused?: boolean
 }
 
 /** What a bypass past the outbound check is told when what it objects to is the agent's to fix. */
@@ -1211,19 +1303,39 @@ const YOURS =
   "A bypass doesn't send this or hold it for the user: what the check objects to is yours to fix, in the send or in the plan or record it rests on when that's what's out of date."
 
 /**
- * A bypass's judge, when it's asked: past objections, nothing withheld, and not a call in the user's
- * name, which goes to them as an approval card past what's theirs to settle (core asks.ts).
+ * Whether a call in the user's name goes past these objections on a bypass its judge lets by, as
+ * sent: each is one a bypass excuses (`excused`), like an out-of-date plan, which the work's own
+ * newest word can settle. The user, Dec 3, after a courier he approved twice was refused past its
+ * bypass six times: "a bypass with a stated reason must be honoured".
+ */
+const excusedAll = (raised: readonly Raised[]) =>
+  raised.length > 0 && raised.every((c) => c.excused === true)
+
+/** Whether a call in the user's name goes back to the agent past a bypass: what it's theirs to fix. */
+const agentFixes = (exit: Exit, raised: readonly Raised[]) =>
+  exit === "outbound" && !excusedAll(raised) && raised.some((c) => c.theirs !== true)
+
+/** Whether what a bypass let by goes to the user first, as an approval: past what's theirs. */
+const heldFor = (bypassed: boolean, raised: readonly Raised[]) =>
+  bypassed && raised.some((c) => c.theirs === true)
+
+/**
+ * A bypass's judge, when it's asked: past objections, nothing withheld, and, for a call in the
+ * user's name, only past what a bypass excuses; past what's theirs to settle, it goes to them as an
+ * approval card (core asks.ts), unjudged.
  */
 const judgeOf = (exit: Exit, input: Gated, raised: readonly Raised[], bypass: string | null) =>
-  raised.length === 0 || bypass === null || exit === "outbound"
+  raised.length === 0 || bypass === null || (exit === "outbound" && !excusedAll(raised))
     ? Effect.succeed(null)
     : judge({
         what: CHECKS[exit].what,
         text: input.text,
-        objected: raised.map((c) => c.ask),
+        // What it objected to as its reason says it, which names the plan and what disagrees.
+        objected: raised.map((c) => (c.excused === true ? c.reason : c.ask)),
         reason: bypass,
         space: input.space,
         turn: input.turn,
+        shown: input.context,
       })
 
 /** What a decision comes to: whether it goes, why not, and the bypass as recorded. */
@@ -1298,8 +1410,9 @@ export const gate = (exit: Exit, input: Gated) =>
       ...(dashed === null ? [] : [{ name: "dash", ask: dashed, reason: dashed }]),
       ...acted,
     ]
-    // Nor does a call in the user's name past what's the agent's to fix: it goes back to the agent.
-    const yours = exit === "outbound" && raised.some((c) => c.theirs !== true)
+    // Nor does a call in the user's name past what's the agent's to fix: it goes back to the
+    // agent; but what a bypass excuses goes as its judge decides.
+    const yours = agentFixes(exit, raised)
     const allowed = withheld || yours ? null : bypass
     const { forced, judged, verdict } = yield* outcome(exit, input, raised, allowed, given, {
       through,
@@ -1330,6 +1443,7 @@ export const gate = (exit: Exit, input: Gated) =>
         reasons: sentBack ? [...verdict.reasons, YOURS] : verdict.reasons,
         withheld,
         bypassed: verdict.bypassed,
+        held: heldFor(verdict.bypassed, raised),
         decision: id,
       } satisfies Verdict,
       last,

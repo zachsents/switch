@@ -795,6 +795,7 @@ const gated = (p: Proposal, proposed: string, held: readonly Memory[], lately: r
         reasons: [],
         withheld: false,
         bypassed: false,
+        held: false,
         decision: crypto.randomUUID(),
       } satisfies Verdict)
     : gate("memory", {
