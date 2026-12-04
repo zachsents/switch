@@ -488,13 +488,16 @@ _ahead_thread = []
 
 def _plan(script, params, data, values):
     """Builds the sets around these values ahead, in place of any this part planned before. Each part keeps its own
-    plan, and the parts take turns, a set each, so one being moved never starves another's."""
+    plan, and the parts take turns, a set each, so one being moved never starves another's; a new plan's first set
+    goes next."""
     p = _part(script)
     sets = _around(data, values, p["moved"])
     with _plans_cv:
         _plans[script] = {"gen": p["gen"], "params": params, "data": data, "sets": sets}
-        if script not in _turns:
-            _turns.append(script)
+        # Its nearest set goes next (the step the user is likeliest to take); then the parts take turns again.
+        if script in _turns:
+            _turns.remove(script)
+        _turns.insert(0, script)
         _plans_cv.notify()
         if not _ahead_thread:
             _ahead_thread.append(threading.Thread(target=_build_ahead, daemon=True))
