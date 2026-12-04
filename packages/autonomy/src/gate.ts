@@ -40,6 +40,7 @@ import { judge } from "./bypass.ts"
 import type { Judgment } from "./bypass.ts"
 import { storedDial } from "./dial-values.ts"
 import { field, jsonOf, list, strings, text as said } from "./json.ts"
+import type { ToolAt } from "./prepared-ask.ts"
 
 export const EXIT_NAMES = [
   "reply",
@@ -928,21 +929,32 @@ export const gateConfig = {
 }
 
 const nothing = () => ""
+const unlisted = (): ToolAt | null => null
 
 /**
  * What the agent can do, its apps and their tools, a line each, filled once the gateway is up. An
- * item's gate reads it for "self", as Switchboard's ask gate read its appendages (gates.rs).
+ * item's gate reads it for "self", as Switchboard's ask gate read its appendages (gates.rs). `at`
+ * finds the app and tool a listed name calls, null until the gateway lists any.
  */
 export class Abilities extends Context.Service<
   Abilities,
-  { readonly lines: () => string; readonly from: (read: () => string) => void }
+  {
+    readonly lines: () => string
+    readonly at: () => ToolAt | null
+    readonly from: (read: () => string, at?: () => ToolAt | null) => void
+  }
 >()("switch/Abilities") {
   static readonly layer = Layer.sync(Abilities, () => {
     let read = nothing
+    let found = unlisted
     return {
       lines: () => read(),
-      from: (given: () => string) => {
+      at: () => found(),
+      from: (given: () => string, at?: () => ToolAt | null) => {
         read = given
+        if (at) {
+          found = at
+        }
       },
     }
   })

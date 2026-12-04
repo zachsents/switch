@@ -164,6 +164,37 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                 cx.background_executor().timer(Duration::from_millis(1200)).await;
                 continue;
             }
+            // `glide:<x0>:<x1>:<y>:<ms>`: pressed at x0 and dragged to x1 along y over ms, a frame
+            // at a time, then let go (a slider dragged by hand); `pause:<ms>`: nothing for that long.
+            if let Some(ms) = page.strip_prefix("pause:").and_then(|m| m.parse::<u64>().ok()) {
+                cx.background_executor().timer(Duration::from_millis(ms)).await;
+                continue;
+            }
+            if let Some(rest) = page.strip_prefix("glide:") {
+                let n: Vec<f32> = rest.split(':').filter_map(|v| v.parse().ok()).collect();
+                let [x0, x1, y, ms] = n[..] else { continue };
+                let frames = (ms / 16.).max(1.) as u32;
+                for f in 0..=frames + 1 {
+                    let t = (f as f32 / frames as f32).min(1.);
+                    // Eased, as a hand starts and stops.
+                    let t = t * t * (3. - 2. * t);
+                    let at = gpui::point(gpui::px(x0 + (x1 - x0) * t), gpui::px(y));
+                    let _ = cx.update_window(last, move |_, window, cx| {
+                        let button = Some(gpui::MouseButton::Left);
+                        if f == 0 {
+                            window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, ..Default::default() }), cx);
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: at, click_count: 1, ..Default::default() }), cx);
+                        } else if f == frames + 1 {
+                            window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: at, click_count: 1, ..Default::default() }), cx);
+                        } else {
+                            window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, pressed_button: button, ..Default::default() }), cx);
+                        }
+                        window.refresh();
+                    });
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                }
+                continue;
+            }
             for (step, pressed) in [("down:", true), ("drag:", true), ("up:", false)] {
                 let Some(rest) = page.strip_prefix(step) else { continue };
                 let mut xy = rest.split(':').map(|v| v.parse::<f32>().unwrap_or(0.));
@@ -382,6 +413,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                 cx.background_executor().timer(Duration::from_millis(2500)).await;
                 if let Some(w) = opened {
                     shoot = w;
+                    FILMED.with(|f| f.set(Some(w)));
                 }
             } else if let Some(rest) = page.strip_prefix("narrow:").or_else(|| page.strip_prefix("wide:")).or_else(|| page.strip_prefix("width").and_then(|r| r.split_once(':').map(|(_, sp)| sp))) {
                 // `width<px>:<space>`: the window that wide.
@@ -525,6 +557,11 @@ pub fn tour(window: AnyWindowHandle, cx: &mut App) {
     .detach();
 }
 
+base::kept_local! {
+    /// The window a film follows: a widget's own once a `view:` page opened it, else the main one.
+    static FILMED: std::cell::Cell<Option<AnyWindowHandle>> = const { std::cell::Cell::new(None) };
+}
+
 /// `$SWITCH_GPUI_FILM=<ms>`: once the brain is in, the window drawn every `ms` and saved into
 /// `$SWITCH_GPUI_SHOT` whenever it changed, named by the wall clock (ms since 1970): a film of the
 /// app where the screen can't be recorded, and when a change reached it.
@@ -541,7 +578,8 @@ pub fn film(window: AnyWindowHandle, cx: &mut App) {
         let mut last: Option<Vec<u8>> = None;
         loop {
             cx.background_executor().timer(Duration::from_millis(every)).await;
-            let Ok(Ok(img)) = cx.update_window(window, |_, window, _| window.render_to_image()) else { break };
+            let filmed = FILMED.with(|f| f.get()).unwrap_or(window);
+            let Ok(Ok(img)) = cx.update_window(filmed, |_, window, _| window.render_to_image()) else { break };
             if last.as_deref() == Some(img.as_raw().as_slice()) {
                 continue;
             }

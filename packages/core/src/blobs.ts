@@ -1,28 +1,59 @@
 // Files over HTTP: PUT /blobs stores the body and says its hash, GET /blobs/:hash serves it, by range
-// for video, and GET /blobs/:hash/light a model as a viewer draws it (light-mesh.ts). Any page may
+// for video, and GET /blobs/:hash/light a model as a viewer draws it (light-mesh.ts). A body sent
+// with `Content-Encoding: gzip` is stored as it unzips, and a binary STL's gzip kept as its light
+// copy (light-size.ts's LIGHT_GZ). Any page may
 // read and write them, as the tailnet guards the port. `PUT /blobs?replaceable=1` stores one its
 // storer drops with DELETE /blobs/:hash once a newer one replaces it (a web page's picture); DELETE
 // leaves any other, and one anything else has (brain's blobs.ts).
 import { existsSync } from "node:fs"
-import { rename } from "node:fs/promises"
+import { rename, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { promisify } from "node:util"
+import { gunzip } from "node:zlib"
 import { yielding } from "@switch/agent"
 import { Blobs, BLOB_MAX, hashOf, safeName } from "@switch/brain"
-import type { BlobsShape } from "@switch/brain"
+import type { BlobHash, BlobsShape } from "@switch/brain"
 import { Effect, Layer } from "effect"
 import { HttpRouter } from "effect/http"
 
+import { LIGHT, LIGHT_GZ, stlTriangles } from "./light-size.ts"
 import { web } from "./web.ts"
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, PUT, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Range",
+  "Access-Control-Allow-Headers": "Content-Type, Content-Encoding, Range",
   "Access-Control-Expose-Headers": "Content-Length, Content-Range",
 }
 
 const preflight = async () =>
   await Promise.resolve(new Response(null, { status: 204, headers: CORS }))
+
+const unzip = promisify(gunzip)
+
+/** What a zipped body may unzip to. */
+const UNZIPPED_MAX = 256 * 1024 ** 2
+
+/** A gzipped body's unzipped bytes, off the core's thread; null when it isn't gzip or unzips past
+ * UNZIPPED_MAX. */
+const unzipped = async (gz: Uint8Array) => {
+  try {
+    return new Uint8Array(await unzip(gz, { maxOutputLength: UNZIPPED_MAX }))
+  } catch {
+    return null
+  }
+}
+
+/** A gzipped upload's gzip, beside its data as its light copy, when it's a binary STL. */
+const keepLight = async (at: string, plain: Uint8Array, gz: Uint8Array) => {
+  const kept = path.join(path.dirname(at), ".light.stl.gz")
+  if (existsSync(kept) || stlTriangles(plain.byteLength, plain.subarray(0, 84)) === null) {
+    return
+  }
+  const part = `${kept}.${crypto.randomUUID()}`
+  await writeFile(part, gz)
+  await rename(part, kept)
+}
 
 const put = (blobs: BlobsShape) => async (request: Request) => {
   const length = Number(request.headers.get("content-length") ?? "0")
@@ -30,12 +61,44 @@ const put = (blobs: BlobsShape) => async (request: Request) => {
     return Response.json({ error: "Too big" }, { status: 413, headers: CORS })
   }
   const replaceable = new URL(request.url).searchParams.get("replaceable") === "1"
-  const stored = await Effect.runPromise(Effect.result(blobs.put(request.body, { replaceable })))
-  if (stored._tag === "Failure") {
-    const status = stored.failure === "Disk full" ? 507 : 400
-    return Response.json({ error: stored.failure }, { status, headers: CORS })
+  if ((request.headers.get("content-encoding") ?? "").toLowerCase() === "gzip") {
+    return await putZipped(blobs, request, replaceable)
   }
-  return Response.json({ hash: stored.success.hash, bytes: stored.success.size }, { headers: CORS })
+  return await stored(blobs, request.body, replaceable)
+}
+
+/** The body stored, and what's said of it. */
+const stored = async (
+  blobs: BlobsShape,
+  body: ReadableStream<Uint8Array>,
+  replaceable: boolean,
+  then?: (hash: BlobHash) => Promise<void>,
+) => {
+  const kept = await Effect.runPromise(Effect.result(blobs.put(body, { replaceable })))
+  if (kept._tag === "Failure") {
+    const status = kept.failure === "Disk full" ? 507 : 400
+    return Response.json({ error: kept.failure }, { status, headers: CORS })
+  }
+  await then?.(kept.success.hash)
+  return Response.json({ hash: kept.success.hash, bytes: kept.success.size }, { headers: CORS })
+}
+
+/** A gzipped body, held whole (at most LIGHT_GZ): stored unzipped, its gzip kept as its light copy. */
+const putZipped = async (blobs: BlobsShape, request: Request, replaceable: boolean) => {
+  const gz = new Uint8Array(await request.arrayBuffer())
+  if (gz.byteLength > LIGHT_GZ) {
+    return Response.json({ error: "Too big zipped" }, { status: 413, headers: CORS })
+  }
+  const plain = await unzipped(gz)
+  if (plain === null) {
+    return Response.json({ error: "Not gzip" }, { status: 400, headers: CORS })
+  }
+  return await stored(blobs, new Blob([plain]).stream(), replaceable, async (hash) => {
+    const at = await Effect.runPromise(blobs.path(hash))
+    if (at !== null) {
+      await keepLight(at, plain, gz)
+    }
+  })
 }
 
 /** Drops a replaceable one nothing else has; says whether it went. */
@@ -112,6 +175,13 @@ const lightOf = async (data: string) => {
   const kept = path.join(path.dirname(data), ".light.stl.gz")
   if (existsSync(kept)) {
     return kept
+  }
+  // A binary STL light already, as its size says: itself, without a child to read it (a part
+  // rebuilt as its slider moves asks for each new one at once).
+  const file = Bun.file(data)
+  const triangles = stlTriangles(file.size, new Uint8Array(await file.slice(0, 84).arrayBuffer()))
+  if (triangles !== null && triangles <= LIGHT) {
+    return null
   }
   const making = lightening.get(kept)
   if (making !== undefined) {

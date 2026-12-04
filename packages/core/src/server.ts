@@ -423,7 +423,9 @@ const layerAbilities = Layer.effectDiscard(
   Effect.gen(function* abilities() {
     const gateway = yield* Gateway
     const able = yield* Abilities
-    able.from(gateway.able)
+    // What an approval's `send` calls, checked as it's made: nothing to check against before the
+    // gateway lists any app (just started).
+    able.from(gateway.able, () => (gateway.tools().length > 0 ? gateway.toolAt : null))
   }),
 )
 

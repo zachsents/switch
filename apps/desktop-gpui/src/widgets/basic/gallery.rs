@@ -50,6 +50,40 @@ fn alone(catalog: &str, mut c: Value) -> Vec<Value> {
     ]
 }
 
+/// A parametric part as the analysis extension's part widget draws one: its Model of the model at
+/// `src` (a blob's route), with a slider, a toggle and a choice bound to its build's values.
+fn model_fixtures(src: &str) -> Vec<(&'static str, Vec<Value>)> {
+    let sw = crate::a2ui::SWITCH_CATALOG;
+    let components = vec![
+        json!({ "id": "root", "component": "Column", "catalogId": BASIC_CATALOG, "children": ["view", "sliders", "toggles", "choices"] }),
+        json!({ "id": "view", "component": "Model", "src": { "@path": "/src" }, "name": { "@path": "/name" }, "material": { "@path": "/material" }, "error": { "@path": "/error" },
+            "action": { "event": { "name": "part_build", "context": { "sliders": { "@path": "/sliders" }, "toggles": { "@path": "/toggles" }, "choices": { "@path": "/choices" } } } } }),
+        json!({ "id": "sliders", "component": "Column", "catalogId": BASIC_CATALOG, "children": { "componentId": "slider", "path": "/sliders" } }),
+        json!({ "id": "slider", "component": "Slider", "catalogId": BASIC_CATALOG, "label": { "@path": "label" }, "value": { "@path": "value" }, "min": { "@path": "min" }, "max": { "@path": "max" }, "steps": { "@path": "steps" }, "unit": { "@path": "unit" } }),
+        json!({ "id": "toggles", "component": "Column", "catalogId": BASIC_CATALOG, "children": { "componentId": "toggle", "path": "/toggles" } }),
+        json!({ "id": "toggle", "component": "CheckBox", "catalogId": BASIC_CATALOG, "label": { "@path": "label" }, "value": { "@path": "value" } }),
+        json!({ "id": "choices", "component": "Column", "catalogId": BASIC_CATALOG, "children": { "componentId": "choice", "path": "/choices" } }),
+        json!({ "id": "choice", "component": "ChoicePicker", "catalogId": BASIC_CATALOG, "label": { "@path": "label" }, "value": { "@path": "value" }, "options": { "@path": "options" }, "variant": "mutuallyExclusive" }),
+    ];
+    let data = json!({
+        "src": src, "name": "Stamp.stl", "material": "pla", "error": "",
+        "sliders": [
+            { "key": "chamfer_mm", "label": "Chamfer", "value": 1.5, "min": 0, "max": 3, "steps": 6, "unit": "mm" },
+            { "key": "taper_deg", "label": "Taper", "value": 6, "min": 0, "max": 12, "steps": 24, "unit": "°" },
+        ],
+        "toggles": [{ "key": "handle", "label": "Handle", "value": true }],
+        "choices": [{ "key": "shape", "label": "Shape", "value": ["ring"], "options": [{ "label": "ring", "value": "ring" }, { "label": "star", "value": "star" }, { "label": "bars", "value": "bars" }] }],
+    });
+    vec![(
+        "part",
+        vec![
+            json!({ "version": "1.0", "createSurface": { "surfaceId": "fixture", "catalogId": sw } }),
+            json!({ "version": "1.0", "updateComponents": { "surfaceId": "fixture", "components": components } }),
+            json!({ "version": "1.0", "updateDataModel": { "surfaceId": "fixture", "path": "/", "value": data } }),
+        ],
+    )]
+}
+
 /// A moment of silence, as a WAV's data address.
 const SILENCE: &str = "data:audio/wav;base64,UklGRkQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA";
 
@@ -239,6 +273,9 @@ fn fixtures() -> Vec<(&'static str, Vec<Value>)> {
     if std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "keys" || p == "framed-keys" || p == "web") {
         return keys_fixtures();
     }
+    if let Some(src) = std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').find_map(|p| p.strip_prefix("model=")) {
+        return model_fixtures(src);
+    }
     let sw = crate::a2ui::SWITCH_CATALOG;
     vec![
         (
@@ -383,7 +420,8 @@ impl Render for Parts {
                     n.entry(format!("{name} first")).or_insert(hidden);
                     n.insert(name.to_string(), hidden);
                 });
-                div().w(px(300.)).border(px(l.w1)).border_color(l.line1).child(div().px(px(4.)).text_size(px(10.)).text_color(l.ink3).child(format!("{name}{}", if hidden { " (nothing)" } else { "" }))).child(render::surface(&ctx, window, cx))
+                let wide = name == "part";
+                div().w(px(if wide { 420. } else { 300. })).border(px(l.w1)).border_color(l.line1).child(div().px(px(4.)).text_size(px(10.)).text_color(l.ink3).child(format!("{name}{}", if hidden { " (nothing)" } else { "" }))).child(render::surface(&ctx, window, cx))
             })
             .collect();
         div().size_full().bg(l.bg).text_color(l.ink).font_family(SANS).p(px(12.)).flex().flex_wrap().items_start().gap(px(12.)).children(cells)
@@ -392,7 +430,7 @@ impl Render for Parts {
 
 pub fn shot(cx: &mut App) {
     let Ok(dir) = std::env::var("SWITCH_GPUI_SHOT") else { return };
-    if !std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "parts" || p == "sandbox" || p == "framed" || p == "copy" || p == "bridge" || p == "keys" || p == "framed-keys" || p == "web") {
+    if !std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "parts" || p == "sandbox" || p == "framed" || p == "copy" || p == "bridge" || p == "keys" || p == "framed-keys" || p == "web" || p.starts_with("model=")) {
         return;
     }
     let bounds = Bounds::centered(None, size(px(1280.), px(900.)), cx);

@@ -6,6 +6,7 @@ pub mod feed;
 pub mod gallery;
 pub mod layout;
 pub mod lines;
+pub mod model;
 pub mod pick;
 pub mod playing;
 pub mod row;
@@ -32,6 +33,7 @@ pub fn draw(name: &str, c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App)
         "Document" => document::document(c, ctx, window, cx),
         "Grid" => layout::grid(c, ctx, window, cx),
         "Widget" => layout::widget(c, ctx, window, cx),
+        "Model" => model::model(c, ctx, window, cx),
         _ => return None,
     })
 }

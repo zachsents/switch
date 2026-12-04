@@ -716,6 +716,11 @@ export class Gateway extends Context.Service<
      * item runs waits for its app, as one just restarted lists none.
      */
     readonly reach: (app: string) => Promise<void>
+    /**
+     * The app and tool a listed name (`app_tool`, an instance by its nickname too) calls, null when
+     * no app connected now has that tool: what an approval's `send` is checked by as it's made.
+     */
+    readonly toolAt: (name: string) => { readonly app: string; readonly tool: string } | null
     /** A tool called for an agent's thread (or an extension, null): one that speaks goes through the guard. */
     readonly callAs: (
       name: string,
@@ -902,12 +907,8 @@ export class Gateway extends Context.Service<
           failing(app, "calls", null)
         }
 
-        const call = async (
-          name: string,
-          args: Record<string, unknown>,
-          caller?: Caller,
-          once?: string,
-        ): Promise<CallToolResult> => {
+        /** The app a call's name means, as listed now: by its own name, else an instance's nickname. */
+        const meant = (name: string) => {
           const [named = "", ...rest] = name.split(SEP)
           const tool = rest.join(SEP)
           const live = listed()
@@ -917,6 +918,20 @@ export class Gateway extends Context.Service<
                 named,
                 [...instances].filter(([n]) => live.has(n)),
               ) ?? named)
+          return { named, app, tool, live }
+        }
+        const toolAt = (name: string) => {
+          const { app, tool, live } = meant(name)
+          return live.get(app)?.tools.some((t) => t.name === tool) === true ? { app, tool } : null
+        }
+
+        const call = async (
+          name: string,
+          args: Record<string, unknown>,
+          caller?: Caller,
+          once?: string,
+        ): Promise<CallToolResult> => {
+          const { named, app, tool, live } = meant(name)
           const known = live.has(app)
           const c = await reached(app)
           if (!c) {
@@ -1490,6 +1505,7 @@ export class Gateway extends Context.Service<
             await call(name, args, undefined, once),
           callApproved,
           reach: connectedSoon,
+          toolAt,
           callAs,
           pictureReaders: () => [...readers.values()],
         }

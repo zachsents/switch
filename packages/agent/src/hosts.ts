@@ -34,7 +34,10 @@ export interface Proc {
  * simulator's boot while the Mac is busy.
  */
 export interface Guard {
-  /** On the laptop, a PreToolUse hook command that refuses heavy shell commands, saying where to run them. */
+  /**
+   * A PreToolUse hook command that refuses heavy shell commands, saying where to run them: on the
+   * laptop, all heavy work; on a Mac that provides `no-builds`, an agent's cargo builds.
+   */
   readonly hook?: string
   /** PATH stand-ins that hold back what a script runs. */
   readonly bin: string

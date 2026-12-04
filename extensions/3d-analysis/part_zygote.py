@@ -1,9 +1,10 @@
 """part's builder: one Python that imports a build script's modules once and forks a child for each build, so a
 build pays for its geometry and not for importing numpy, trimesh or manifold3d again (about a second each time).
 
-Run in the build's Python (`python part_zygote.py`). It reads one job a line on stdin, {"id", "script", "args", "cwd"},
-and answers one line on stdout, {"id", "code", "ms", "out", "err"}: the script run as __main__ with sys.argv
-[script, *args] in a forked child, in cwd, its output in files there. Kept to Python 3.9.
+Run in the build's Python (`python part_zygote.py`). It reads one job a line on stdin, {"id", "script", "args", "cwd",
+"env"}, and answers one line on stdout, {"id", "code", "ms", "out", "err"}: the script run as __main__ with sys.argv
+[script, *args] in a forked child, in cwd with env added to its environment, its output in files there. Kept to
+Python 3.9.
 """
 
 import ast
@@ -63,6 +64,7 @@ def run(job):
             sys.stderr.flush()
             os.dup2(fd_out, 1)
             os.dup2(fd_err, 2)
+            os.environ.update(job.get("env") or {})
             sys.argv = [script, *job.get("args", [])]
             sys.path.insert(0, os.path.dirname(script))
             try:

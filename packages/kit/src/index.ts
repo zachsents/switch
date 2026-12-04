@@ -119,7 +119,11 @@ export type { Moved, Seen, Stayed } from "./ui.ts"
 export { isSender, MESSAGE_SCHEMA, messageOf, SENDER_SCHEMA } from "./messages.ts"
 export {
   asked,
+  buildRefusal,
+  cargoBuild,
+  cargoStandIn,
   heavy,
+  NO_BUILDS,
   PERSON_ASKED,
   PERSONAL,
   personal,

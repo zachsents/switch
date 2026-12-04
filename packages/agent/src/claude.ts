@@ -113,6 +113,38 @@ const env = (host: Host, token: boolean) => {
   return out
 }
 
+/**
+ * Whether Claude Code on the host's machine finds its login there now, as `claude auth status`
+ * says, run as its turns run: null when it printed no status, or the host's turns get their token
+ * handed to them (there's no login of the CLI's own to find).
+ */
+export const loginFound = (host: Host) =>
+  host.token === undefined
+    ? Effect.gen(function* asking() {
+        const proc = yield* host.machine.spawn(["claude", "auth", "status", "--json"], {
+          cwd: host.machine.home,
+          env: env(host, false),
+        })
+        proc.end()
+        const said = yield* Effect.promise(async () => await new Response(proc.stdout).text()).pipe(
+          Effect.timeout("30 seconds"),
+          Effect.ensuring(
+            Effect.sync(() => {
+              proc.kill()
+            }),
+          ),
+        )
+        try {
+          const status: unknown = JSON.parse(said)
+          return typeof status === "object" && status !== null && "loggedIn" in status
+            ? status.loggedIn === true
+            : null
+        } catch {
+          return null
+        }
+      }).pipe(Effect.orElseSucceed(() => null))
+    : Effect.succeed(null)
+
 const args = (l: Launch) => {
   const out = [
     "claude",

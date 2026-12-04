@@ -22,6 +22,7 @@ import { modelName } from "@switch/models"
 import type { Profile, Subscription } from "@switch/models"
 
 import { accountOf, allAccounts, reportAccount } from "./accounts.ts"
+import { loginFound } from "./claude.ts"
 import type { CliMessage } from "./claude.ts"
 import { delegation as makeDelegation } from "./delegate.ts"
 import type { DelegateArgs, Delegation, TaskInfo, TaskStatus } from "./delegate.ts"
@@ -368,6 +369,9 @@ const cutsInARow = (db: Database, thread: ThreadId) => {
 // A login that isn't signed in, as a turn on it ends.
 const SIGNED_OUT =
   /isn't signed in|not logged in|please run \/login|invalid api key|authentication required|failed to authenticate|oauth session expired/iu
+// Claude Code finding no login where it keeps one, before asking Claude anything: a read of the
+// Keychain that failed once says this too, while the login is fine.
+const NO_LOGIN_FOUND = /not logged in/iu
 
 /** Whether the thread's last turn before this one also failed on a login that was signed out. */
 const signedOutBefore = (db: Database, thread: ThreadId) => {
@@ -878,10 +882,21 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         yield* limit(live.host.id, end.resetAt ?? Date.now() + 15 * MINUTE)
       } else if (end.status === "failed" && SIGNED_OUT.test(end.result)) {
         // The login can't run turns until the user signs it in; others take its threads meanwhile,
-        // this one's included (its end recorded its carry-on).
+        // this one's included (its end recorded its carry-on). Unless Claude Code finds it there
+        // again at once: one process on the Mac mini's own login said "Not logged in" between
+        // turns that ran on it, its token hours from lapsing and never rewritten, and the login
+        // read as signed out in Health and Settings for nothing (3 December 2026).
         yield* close(live)
-        yield* hosts.limit(live.host.id, Date.now() + 10 * MINUTE, "Signed out")
-        yield* report(live.host.id)
+        const found =
+          providerOf(live.host) === "claude" && NO_LOGIN_FOUND.test(end.result)
+            ? yield* loginFound(live.host)
+            : null
+        if (found === true) {
+          yield* Effect.logWarning(`${live.host.id}: a turn found no login, but it's there now`)
+        } else {
+          yield* hosts.limit(live.host.id, Date.now() + 10 * MINUTE, "Signed out")
+          yield* report(live.host.id)
+        }
       } else if (end.result === REFRESHED) {
         // Its process holds the revoked token: its carry-on starts one on the login as it is now.
         yield* close(live)

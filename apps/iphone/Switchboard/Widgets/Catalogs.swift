@@ -126,11 +126,20 @@ enum SwitchCatalog {
     name: "Widget", schema: schema("Widget", ["app": "DynamicString", "name": "DynamicString", "input": "DynamicValue"])
   ) { EmbeddedWidget(node: $0) }
 
+  /// A 3D model in the studio; with an action, a part rebuilt as its values change (ModelPart.swift).
+  static let model = ComponentImplementation(
+    name: "Model",
+    schema: schema(
+      "Model",
+      ["src": "DynamicString", "name": "DynamicString", "material": "DynamicString", "color": "DynamicString", "layer": "DynamicNumber",
+       "error": "DynamicString", "action": "Action"])
+  ) { ModelPart(node: $0) }
+
   /// Every component desktop's catalog (catalog.tsx) has: a name missing here doesn't draw on the
   /// phone (`bun run check` compares them).
   static let catalog = Catalog(
     id: id, protocolVersion: .v10,
-    components: ([line, row, pick, slot, field, feed, title, check, entry, playing] + Charts.components).map { $0.showing() } + [grid, gallery, widget],
+    components: ([line, row, pick, slot, field, feed, title, check, entry, playing, model] + Charts.components).map { $0.showing() } + [grid, gallery, widget],
     functions: HouseBasic.functions)
 }
 

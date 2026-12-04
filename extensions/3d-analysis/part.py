@@ -11,21 +11,29 @@ A param is a number, a boolean or a word, or an object {"value": …} that may a
 
 A number without min and max, and keys starting with "_", stay as they are. "_title", "_material" (pla, petg, silk,
 resin, clay, terracotta, ceramic, aluminum, steel, brass, copper, rubber, wax), "_color" and "_layer_mm" say how the
-model is shown.
+model is shown. "_preview": true says the script builds a quick, coarser look (fewer layers, no measuring) when its
+environment has PART_PREVIEW=1, for a widget's drag.
 
 Each set of values is built once: its model is kept by what built it (the script, the params file and the values) and
-in the core's blobs. One build runs at a time per part, the newest values first; a call whose values were overtaken
-answers `stale`. Builds run in a warm builder (part_zygote.py) that has the script's modules imported already.
-The values the user lands on are told as `analysis.part` once they've rested a moment; the agent's own (part_set) at
-once. Kept to Python 3.9.
+in the core's blobs, sent gzipped so the core keeps it as viewers' copy. One build runs at a time per part, the newest
+values first; a call whose values were overtaken answers `stale`. Builds run in a warm builder (part_zygote.py) that
+has the script's modules imported already, so a script builds in its own process (runpy, not a subprocess of a fresh
+Python, which pays for its imports every build). A widget's values not built yet answer a quick look (`draft`) when
+the script makes one; the same values asked again (they rested) build exactly. Once a set is built for the user,
+each slider's next step either way (and each toggle flipped) is built ahead in a second builder, so a step from where
+it rests is already there. The values the user lands on are told as `analysis.part` once they've rested a moment;
+the agent's own (part_set) at once. Kept to Python 3.9.
 """
 
 import copy
+import gzip
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -42,6 +50,10 @@ REST_S = 1.5
 TIMEOUT_S = 180
 KEEP = 400
 """Built models kept, newest first."""
+AHEAD = 16
+"""Sets of values built ahead of the user, at most, around where they rest."""
+LIGHT_GZ = 4 * 1024 * 1024
+"""A model's gzip the core keeps as viewers' copy, at most (the core's light-size.ts)."""
 
 app.event("part", "A parametric part's values: what the user landed on in its widget, or the agent set",
           stream="parts", kind="observation")
@@ -201,8 +213,15 @@ def _part(script):
     with _lock:
         if not _parts:
             for s, p in _load_state().items():
-                _parts[s] = {"values": p.get("values"), "want": None, "lock": threading.Lock(), "rest": None}
-        return _parts.setdefault(script, {"values": None, "want": None, "lock": threading.Lock(), "rest": None})
+                _parts[s] = _fresh(p.get("values"))
+        return _parts.setdefault(script, _fresh(None))
+
+
+def _fresh(values):
+    """A part's state: its values, the newest call's stamp, its build's lock, its told timer, the values the widget
+    last asked for, its generation (each user's call moves it, so builds ahead stop) and the knob the user last moved."""
+    return {"values": values, "want": None, "lock": threading.Lock(), "rest": None, "asked": None, "gen": 0,
+            "moved": None}
 
 
 def _current(script, data):
@@ -222,9 +241,11 @@ def _current(script, data):
 
 
 class _Builder:
-    """The warm builder for one Python: started on the first build, again if it died."""
+    """A warm builder for one Python: started on its first build, again if it died. `nice` is how far it gives way
+    to the machine's own work."""
 
-    def __init__(self):
+    def __init__(self, nice):
+        self.nice = nice
         self.proc = None
         self.lock = threading.Lock()
         self.seq = 0
@@ -233,19 +254,20 @@ class _Builder:
         env = dict(os.environ, OBJC_DISABLE_INITIALIZE_FORK_SAFETY="YES", PYTHONUNBUFFERED="1")
         self.proc = subprocess.Popen([*_python(), "-u", os.path.join(HERE, "part_zygote.py")], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env,
-                                     preexec_fn=lambda: os.nice(10))
+                                     preexec_fn=lambda: os.nice(self.nice))
         first = self.proc.stdout.readline()
         if '"ready"' not in first:
             raise RuntimeError("The builder didn't start")
 
-    def run(self, script, args, cwd):
+    def run(self, script, args, cwd, env=None):
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
                 self._start()
             self.seq += 1
-            job = {"id": self.seq, "script": script, "args": args, "cwd": cwd}
+            job = {"id": self.seq, "script": script, "args": args, "cwd": cwd, "env": env or {}}
             self.proc.stdin.write(json.dumps(job) + "\n")
             self.proc.stdin.flush()
+            self._killed = False
             timer = threading.Timer(TIMEOUT_S, self._kill)
             timer.start()
             try:
@@ -265,16 +287,21 @@ class _Builder:
             self.proc.kill()
 
 
-_builder = _Builder()
+_now = _Builder(nice=5)
+"""The user's and the agent's builds."""
+_ahead = _Builder(nice=15)
+"""Builds ahead of the user, out of the way of theirs."""
 
 
-def _key(script, params, values):
+def _key(script, params, values, preview):
     h = hashlib.sha256()
     for path in (script, params):
         with open(path, "rb") as f:
             h.update(f.read())
     h.update(json.dumps(values, sort_keys=True).encode())
     h.update(json.dumps(_python()).encode())
+    if preview:
+        h.update(b"preview")
     return h.hexdigest()[:32]
 
 
@@ -282,14 +309,33 @@ def _cache():
     return part_home(os.path.join("part", "cache"))
 
 
+def _viewed(stl):
+    """A binary STL as viewers get it: its facets' normals zero, as STL allows (each viewer works them out from the
+    corners), so it zips to about three quarters. Anything else as it is."""
+    n = int.from_bytes(stl[80:84], "little") if len(stl) >= 84 else -1
+    if len(stl) != 84 + 50 * n:
+        return stl
+    out = bytearray(stl)
+    zero = bytes(12)
+    for at in range(84, len(out), 50):
+        out[at:at + 12] = zero
+    return bytes(out)
+
+
 def _put_blob(path):
-    """The core's blob of a file: its route, /blobs/<hash>."""
+    """The core's blob of a model, the viewers' copy (_viewed), sent gzipped (kept by the core as viewers' copy too)
+    when that's small enough: its route, /blobs/<hash>. The model itself stays as built, at its path."""
     core = os.environ.get("SWITCH_CORE") or "http://127.0.0.1:4871"
     token = os.environ.get("SWITCH_TOKEN")
     url = urllib.parse.urljoin(core, "/blobs") + (f"?token={urllib.parse.quote(token)}" if token else "")
     with open(path, "rb") as f:
-        body = f.read()
-    request = urllib.request.Request(url, data=body, method="PUT", headers={"content-type": "application/octet-stream"})
+        body = _viewed(f.read())
+    headers = {"content-type": "application/octet-stream"}
+    zipped = gzip.compress(body, compresslevel=1, mtime=0)
+    if len(zipped) <= LIGHT_GZ:
+        body = zipped
+        headers["content-encoding"] = "gzip"
+    request = urllib.request.Request(url, data=body, method="PUT", headers=headers)
     with urllib.request.urlopen(request, timeout=60) as r:
         said = json.loads(r.read())
     return f"/blobs/{said['hash']}"
@@ -320,19 +366,51 @@ def _tail(path, n=1200):
         return ""
 
 
-def build(script, params, data, values):
-    """This set of values built (or as it was built before): {model, src, ms, cached, facts}, or {error}."""
-    key = _key(script, params, values)
+_making = {}  # key -> threading.Event while it's being built
+_making_lock = threading.Lock()
+
+
+def _built(key):
+    """A set's model as it was built before, or None."""
     folder = os.path.join(_cache(), key)
-    meta_file = os.path.join(folder, "meta.json")
     try:
-        with open(meta_file, encoding="utf-8") as f:
+        with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
             meta = json.load(f)
-        if os.path.isfile(meta.get("model", "")):
-            os.utime(folder)
-            return {**meta, "cached": True}
     except (OSError, ValueError):
+        return None
+    if not os.path.isfile(meta.get("model", "")):
+        return None
+    try:
+        os.utime(folder)
+    except OSError:
         pass
+    return meta
+
+
+def build(script, params, data, values, preview=False, builder=None):
+    """This set of values built (or as it was built before): {model, src, ms, cached, facts}, or {error}. A preview
+    is the script's quick look at them. A set being built already (ahead of the user) is waited for, not built
+    twice."""
+    key = _key(script, params, values, preview)
+    while True:
+        meta = _built(key)
+        if meta:
+            return {**meta, "cached": True}
+        with _making_lock:
+            making = _making.get(key)
+            if making is None:
+                _making[key] = threading.Event()
+                break
+        making.wait(TIMEOUT_S)
+    try:
+        return _make(key, script, data, values, preview, builder or _now)
+    finally:
+        with _making_lock:
+            _making.pop(key).set()
+
+
+def _make(key, script, data, values, preview, builder):
+    folder = os.path.join(_cache(), key)
     work = folder + ".building"
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work, mode=0o700)
@@ -341,14 +419,20 @@ def build(script, params, data, values):
         json.dump(_merge(data, values), f, indent=1)
     out = os.path.join(work, "model.stl")
     started = time.monotonic()
-    ran = _builder.run(script, [given, out], work)
+    ran = builder.run(script, [given, out], work, {"PART_PREVIEW": "1"} if preview else None)
     built_ms = ran.get("ms", 0)
     if ran.get("code") != 0 or not os.path.isfile(out) or os.path.getsize(out) == 0:
         error = ran.get("error") or _tail(os.path.join(work, "err.log")) or _tail(os.path.join(work, "out.log")) or "No model came out"
         return {"error": error, "ms": built_ms}
+    put_at = time.monotonic()
     src = _put_blob(out)
-    meta = {"model": os.path.join(folder, "model.stl"), "src": src, "ms": built_ms,
-            "total_ms": round((time.monotonic() - started) * 1000), "facts": _facts(os.path.join(work, "out.log"))}
+    total_ms = round((time.monotonic() - started) * 1000)
+    put_ms = round((time.monotonic() - put_at) * 1000)
+    meta = {"model": os.path.join(folder, "model.stl"), "src": src, "ms": built_ms, "put_ms": put_ms,
+            "total_ms": total_ms, "preview": preview, "facts": _facts(os.path.join(work, "out.log"))}
+    print(f"part: {_title(script, data)} {'preview' if preview else 'built'} in {built_ms} ms, "
+          f"{os.path.getsize(out) // 1024} KB put in {put_ms} ms ({'ahead' if builder is _ahead else 'asked'})",
+          file=sys.stderr, flush=True)
     with open(os.path.join(work, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f)
     shutil.rmtree(folder, ignore_errors=True)
@@ -366,6 +450,65 @@ def _sweep():
     folders.sort(key=lambda p: os.path.getmtime(p), reverse=True)
     for old in folders[KEEP:]:
         shutil.rmtree(old, ignore_errors=True)
+
+
+# Ahead of the user
+
+
+def _around(data, values, moved=None):
+    """The sets one move from these: each slider a step either way, each toggle flipped; then the slider last moved
+    further out, a step at a time, as a drag goes on. Nearest first, at most AHEAD."""
+    sliders, toggles, _ = controls(data)
+    sets, further = [], []
+    for s in sliders:
+        # The slider's own stops either side (a value between two, as a params file may hold, goes to each).
+        step = (s["max"] - s["min"]) / s["steps"]
+        at = (values[s["key"]] - s["min"]) / step
+        up, down = math.floor(at + 1e-6) + 1, math.ceil(at - 1e-6) - 1
+        for k in (up, down):
+            if 0 <= k <= s["steps"]:
+                sets.append({**values, s["key"]: _coerce(s["key"], s["min"] + k * step, data)})
+        if s["key"] == moved:
+            for far in range(1, s["steps"]):
+                for k in (up + far, down - far):
+                    if 0 <= k <= s["steps"]:
+                        further.append({**values, s["key"]: _coerce(s["key"], s["min"] + k * step, data)})
+    for t in toggles:
+        sets.append({**values, t["key"]: not values[t["key"]]})
+    return (sets + further)[:AHEAD]
+
+
+_wanted = {"job": None}
+_wanted_cv = threading.Condition()
+
+
+def _plan(script, params, data, values):
+    """Builds the sets around these values ahead, in place of any planned before."""
+    p = _part(script)
+    with _wanted_cv:
+        _wanted["job"] = (p["gen"], script, params, data, values, p["moved"])
+        _wanted_cv.notify()
+        if not _wanted.get("thread"):
+            _wanted["thread"] = threading.Thread(target=_build_ahead, daemon=True)
+            _wanted["thread"].start()
+
+
+def _build_ahead():
+    while True:
+        with _wanted_cv:
+            while _wanted["job"] is None:
+                _wanted_cv.wait()
+            gen, script, params, data, values, moved = _wanted["job"]
+            _wanted["job"] = None
+        p = _part(script)
+        for near in _around(data, values, moved):
+            if p["gen"] != gen or _wanted["job"] is not None:
+                break
+            try:
+                build(script, params, data, near, builder=_ahead)
+            except Exception as e:  # noqa: BLE001 - one that fails is built when it's asked for, and says why then
+                print(f"part: ahead failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+                break
 
 
 # What the widget draws
@@ -397,6 +540,8 @@ def state(script, params=None):
     p = _part(script)
     with p["lock"]:
         built = build(script, params, data, values)
+    if not built.get("error"):
+        _plan(script, params, data, values)
     title = _title(script, data)
     return {"script": script, "params": params, "title": title, "name": f"{title}.stl", "values": values,
             "sliders": sliders, "toggles": toggles, "choices": choices, "src": built.get("src", ""),
@@ -410,7 +555,9 @@ def _told(script, title, values, model, by):
 
 
 def change(script, values, params=None, by="user"):
-    """Builds the part at these values (the rest as they are) and keeps them as its own: {src, model, ms} or {stale}."""
+    """Builds the part at these values (the rest as they are) and keeps them as its own: {src, model, ms} or {stale}.
+    The user's values not built yet answer the script's quick look (draft) when it makes one, unless they're the
+    values asked for last (they rested): those build exactly."""
     script, params = _paths(script, params)
     data = _read(params)
     now = _current(script, data)
@@ -421,16 +568,27 @@ def change(script, values, params=None, by="user"):
     p = _part(script)
     stamp = time.monotonic()
     p["want"] = stamp
+    asked = json.dumps(now, sort_keys=True)
+    rested = p["asked"] == asked
+    p["asked"] = asked
+    if by == "user":
+        p["gen"] += 1
+        was = p["values"] or {}
+        p["moved"] = next((k for k in now if k in was and was[k] != now[k]), p["moved"])
+    draft = by == "user" and not rested and data.get("_preview") is True and not _built(_key(script, params, now, False))
     with p["lock"]:
         if p["want"] != stamp:
             return {"stale": True}
-        built = build(script, params, data, now)
+        built = build(script, params, data, now, preview=draft)
     if built.get("error"):
         return {"error": built["error"], "values": now}
     with _lock:
         p["values"] = now
         _save_state()
     title = _title(script, data)
+    if draft:
+        return {"src": built["src"], "name": f"{title}.stl", "values": now, "ms": built.get("ms"), "draft": True,
+                "error": ""}
     if by == "user":
         if p["rest"]:
             p["rest"].cancel()
@@ -439,6 +597,7 @@ def change(script, values, params=None, by="user"):
         p["rest"].start()
     else:
         _told(script, title, now, built.get("model"), by)
+    _plan(script, params, data, now)
     return {"src": built["src"], "name": f"{title}.stl", "model": built["model"], "values": now, "ms": built.get("ms"),
             "cached": built.get("cached", False), "facts": built.get("facts"), "error": ""}
 

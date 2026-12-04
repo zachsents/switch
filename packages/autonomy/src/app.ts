@@ -53,7 +53,7 @@ import {
 } from "./expect.ts"
 import { DraftCopies } from "./draft-copies.ts"
 import { lost } from "./draft-words.ts"
-import { FILLER, gate, lookedUp, NEWS } from "./gate.ts"
+import { Abilities, FILLER, gate, lookedUp, NEWS } from "./gate.ts"
 import { Images } from "./image.ts"
 import {
   Attachment,
@@ -687,7 +687,7 @@ const itemInput = Schema.Struct({
       Schema.Struct({ ...WidgetGiven.fields, option: Schema.optionalKey(Schema.Finite) }),
     ),
   ),
-  /** What Approve runs: a tool as listed to you (app_tool) and its args; `{{draft:name}}` in a string arg is that draft as approved. */
+  /** What Approve runs: a tool by its name as listed to you (app_tool, like browser_act; `app` only for an existing item's call) and its args; `{{draft:name}}` in a string arg is that draft as approved. */
   send: Schema.optionalKey(
     Schema.Struct({
       app: Schema.optionalKey(Schema.String),
@@ -819,9 +819,21 @@ type ItemInput = Omit<ReturnType<typeof normalizeItem>, "attachments" | "widgets
 /** Its input as given, with its files stored and its widgets kept. */
 const withFiles = (raw: typeof itemInput.Type) =>
   Effect.gen(function* storingFiles() {
-    const { attachments, widgets, ...rest } = normalizeItem(raw)
+    const { attachments, widgets, send, ...rest } = normalizeItem(raw)
+    // What Approve will call, as the gateway lists it now: one that calls nothing is refused here.
+    const at = Option.match(yield* Effect.serviceOption(Abilities), {
+      onNone: () => null,
+      onSome: (a) => a.at(),
+    })
+    const call =
+      send &&
+      (yield* Effect.try({
+        try: () => itemCall(send, at),
+        catch: (e) => new Rejected({ reason: e instanceof Error ? e.message : String(e) }),
+      }))
     const input: ItemInput = {
       ...rest,
+      ...(call && { send: call }),
       ...(attachments && { attachments: yield* storedFiles(attachments) }),
       ...(widgets && { widgets: yield* (yield* ItemWidgets).kept(widgets) }),
     }
@@ -1161,7 +1173,7 @@ const item = tool(
     closed: true,
     description:
       "Put something in the user's queue: only what needs them, after you've taken it as far as you can without them. " +
-      "kind: task (Done), question (options as keys and/or a typed answer), approval (Approve runs `send`, the committal call, with `drafts` as they left them; put every message you'd send for them in drafts and `{{draft:name}}` in send's args). " +
+      "kind: task (Done), question (options as keys and/or a typed answer), approval (Approve runs `send`, the committal call: `tool` by its name as listed to you, like browser_act, no `app`; with `drafts` as they left them; put every message you'd send for them in drafts and `{{draft:name}}` in send's args). " +
       'For an approval receipt an extension tool returns (its result.ask), pass it entire in `ask`; do not rebuild it or create another draft. links: navigation buttons. attachments: files on the card (pictures, video, sound, 3D models, anything), each its `path` on this machine or an https `url` (stored so every device opens it) and name. widgets: live widgets on the card, drawn as in chat, each as show_widget takes one: an app\'s (`app`, `name`, `input`), one you made before (`app` `brain`, its `name`), or a new one (`title`, `components` and `data`, or a `page`): a chart, a table, a Grid of Widgets. `option` on a file or a widget puts it with that option. When it leaves them a step outside Switch (a setting, an approval elsewhere, a sign-in, a payment, something by hand) that a command or a record can see done, give it a way to close itself, so they never tap Done just to tell you: check, a sh command that succeeds once it\'s done (`ssh -o BatchMode=yes -o ConnectTimeout=10 user@host true`), run every 10 s on `machine` (the core\'s own by default) until it does; or resolve_when, a query that finds something once they\'ve done it (entities | where id == "device:studio" and facts.accessibility == true). The item then closes itself and you hear about it. Either must not hold yet when you ask. notify: false for no notification. portal: a live view of the Mac an app runs on, about one of its sessions ({"app": "<app>", "session": "<session>"}), which the user drives from the card; the app\'s own instructions say when. ' +
       "command: whenever it asks them to run something in a terminal, the shell line as {run, cwd?} (cwd its folder, ~ for home), not in the body: the card shows it and opens it in a terminal on the Mac they're at, typed and waiting for their ↵; give it a check too when its effect can be seen. " +
       "Give `id` to revise an open item in place. " +

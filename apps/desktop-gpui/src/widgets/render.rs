@@ -130,7 +130,7 @@ pub fn component<'a>(ctx: &'a Ctx, id: &str) -> Option<(Rc<Value>, String, Strin
 /// one (as `build` draws it).
 fn part_of(name: &str, catalog: &str) -> &'static str {
     const BASIC: &[&str] = &["Text", "Image", "Icon", "Video", "AudioPlayer", "Row", "Column", "List", "Card", "Tabs", "Modal", "Divider", "Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"];
-    const HOUSE: &[&str] = &["Line", "Row", "Pick", "Slot", "Field", "Feed", "Gallery", "Title", "Check", "Entry", "Playing", "Document", "Grid", "Widget"];
+    const HOUSE: &[&str] = &["Line", "Row", "Pick", "Slot", "Field", "Feed", "Gallery", "Title", "Check", "Entry", "Playing", "Document", "Grid", "Widget", "Model"];
     const CHARTS: &[&str] = &["BarChart", "LineChart", "AreaChart", "Sparkline", "DonutChart", "ScatterChart", "Histogram", "CalendarHeatmap", "Meter"];
     let basic = BASIC.contains(&name);
     let house = HOUSE.contains(&name);
@@ -268,7 +268,7 @@ fn shows(ctx: &Ctx, id: &str, depth: usize, window: &mut Window, cx: &mut App) -
         // A ticked box's check is a glyph.
         ("basic", "CheckBox") => said("label") || s.flag(&c, "value") || problems(),
         ("basic", "ChoicePicker") => {
-            said("label") || problems() || c.get("options").and_then(Value::as_array).into_iter().flatten().any(|o| !crate::a2ui::words_of(&s.resolve(o.get("label").unwrap_or(&Value::Null))).is_empty())
+            said("label") || problems() || s.prop(&c, "options").as_array().into_iter().flatten().any(|o| !crate::a2ui::words_of(&s.resolve(o.get("label").unwrap_or(&Value::Null))).is_empty())
         }
         // Its value's figures.
         ("basic", "Slider") => true,
@@ -290,6 +290,8 @@ fn shows(ctx: &Ctx, id: &str, depth: usize, window: &mut Window, cx: &mut App) -
         ("house", "Feed") => crate::widgets::house::feed::shows(&c, ctx, window, cx),
         // Its keys' glyphs.
         ("house", "Playing") | ("chart", _) | ("page", _) => true,
+        // Its model, or the build that failed in its place.
+        ("house", "Model") => said("src") || said("error"),
         ("house", "Document") => said("title"),
         ("house", "Grid" | "Gallery") => kids(window, cx),
         ("house", "Widget") => crate::widgets::house::layout::shows(&c, ctx, window, cx),

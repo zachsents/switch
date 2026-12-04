@@ -663,9 +663,17 @@ export const asksWorker = Layer.effectDiscard(
         }
         // Its app first, before it's marked going out: approved as the core restarted, it waits for
         // the extension to connect again; a restart meanwhile reads the answer again from the cursor.
-        const { app } = i.send
-        yield* Effect.promise(async () => {
+        const { app, tool } = i.send
+        // An item made before its send was checked as it was made may name the gateway itself
+        // ("apps") or its app twice ("browser", "browser_act"): it calls the tool as listed.
+        const target = () => gateway.toolAt(`${app}_${tool}`) ?? gateway.toolAt(tool)
+        const to = yield* Effect.promise(async () => {
+          const now = target()
+          if (now) {
+            return now
+          }
           await gateway.reach(app)
+          return target() ?? { app, tool }
         })
         yield* Effect.orDie(
           brain.ingest([
@@ -679,7 +687,7 @@ export const asksWorker = Layer.effectDiscard(
         )
         // Its app was reached above: a call that breaks off now may have gone through all the same.
         const result = yield* Effect.tryPromise(
-          async () => await gateway.callApproved(`${i.send?.app}_${i.send?.tool}`, finalArgs(i, a)),
+          async () => await gateway.callApproved(`${to.app}_${to.tool}`, finalArgs(i, a)),
         ).pipe(
           Effect.orElseSucceed(() =>
             said(

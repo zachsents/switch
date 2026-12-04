@@ -1,4 +1,9 @@
-// On another Mac, only a simulator's boot is held back, while the Mac is busy (sim-gate.ts).
+// On another Mac, only a simulator's boot is held back, while the Mac is busy (sim-gate.ts), and
+// on one whose config provides `no-builds` (where the deploy builds), an agent's cargo builds are
+// refused: the hook reads the turn's command line, a `cargo` stand-in catches a script's, both only
+// for a process carrying the agent's mark (SWITCH_WORK), so the deploy's lanes, which carry none
+// (scripts/hook.sh), build as ever. On Dec 3 a task ran some twenty debug builds there by hand,
+// a rule in its context notwithstanding.
 // On the user's own laptop (its config provides `personal`), what keeps an agent turn's own shell
 // off heavy work, ported from Switchboard's `sb guard`: a PreToolUse hook (`switch guard`) that
 // refuses a shell command running builds, tests, Blender, encoders or simulators, following its
@@ -8,7 +13,16 @@
 import path from "node:path"
 import type { Guard } from "@switch/agent"
 import { writeFileAtomic } from "@switch/brain/files"
-import { heavy, PERSONAL, refusal, standIns } from "switch-ext-kit"
+import {
+  buildRefusal,
+  cargoBuild,
+  cargoStandIn,
+  heavy,
+  NO_BUILDS,
+  PERSONAL,
+  refusal,
+  standIns,
+} from "switch-ext-kit"
 import { Option, Schema } from "effect"
 
 import { simGate } from "./sim-gate.ts"
@@ -26,7 +40,8 @@ const envFileOf = (root: string, bin: string) => {
 
 /**
  * This machine's guard, made under `dir`: on the user's laptop, all heavy work refused; on another
- * Mac, a simulator boots only once the Mac has eased (sim-gate.ts).
+ * Mac, a simulator boots only once the Mac has eased (sim-gate.ts), and where it provides
+ * `no-builds`, an agent's cargo builds are refused.
  */
 export const guardOf = (
   dir: string,
@@ -44,7 +59,14 @@ export const guardOf = (
   }
   const root = path.join(dir, "sim-gate")
   const bin = simGate(path.join(root, "bin"))
-  return { bin, envFile: envFileOf(root, bin) }
+  const noBuilds = provides.includes(NO_BUILDS)
+  cargoStandIn(bin, noBuilds)
+  const self = compiled ? [process.execPath] : [process.execPath, Bun.main]
+  return {
+    ...(noBuilds && { hook: [...self, "guard", "--no-builds"].map(quote).join(" ") }),
+    bin,
+    envFile: envFileOf(root, bin),
+  }
 }
 
 /** Its hook in Claude Code's settings, naming the machines to run heavy work on instead. */
@@ -76,6 +98,16 @@ export const guard = async () => {
     return
   }
   const { command } = input.value.tool_input
+  if (process.argv[3] === "--no-builds") {
+    const built =
+      command === undefined || (process.env.SWITCH_WORK ?? "") === ""
+        ? null
+        : cargoBuild(command, input.value.cwd === undefined ? {} : { cwd: input.value.cwd })
+    if (built !== null) {
+      deny(buildRefusal(`run ${built}`))
+    }
+    return
+  }
   const found =
     command === undefined
       ? null
@@ -84,12 +116,16 @@ export const guard = async () => {
     return
   }
   const elsewhere = (process.argv[3] ?? "").split(",").filter((m) => m !== "")
+  deny(refusal(`run ${found}`, elsewhere))
+}
+
+const deny = (why: string) => {
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: refusal(`run ${found}`, elsewhere),
+        permissionDecisionReason: why,
       },
     }),
   )

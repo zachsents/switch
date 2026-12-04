@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs"
@@ -265,6 +266,8 @@ const expand = (p: string, dir: string, home: string) => {
 interface Walk {
   readonly home: string
   readonly read: Reader
+  /** Which heavy work counts (all of it when unset): what it doesn't match runs, as light work. */
+  readonly only?: (found: string) => boolean
 }
 
 const inScript = (
@@ -294,7 +297,7 @@ const inScript = (
     shell = s.shell ?? shebangShell(text)
   }
   const found = shell ? runs(text, dir, new Map(vars), depth + 1, w) : named(text)
-  if (found === null) {
+  if (found === null || (w.only !== undefined && !w.only(found))) {
     return null
   }
   return said !== null && !found.includes(", in ") ? `${found}, in ${said}` : found
@@ -363,8 +366,11 @@ const runOne = (words: readonly string[], h: Here): string | null => {
     return runs(rest.join(" "), h.dir, h.vars, h.depth, h.w)
   }
   const found = heavyRun(words)
-  if (found !== null) {
+  if (found !== null && (h.w.only === undefined || h.w.only(found))) {
     return light(found, words) ? null : found
+  }
+  if (found !== null) {
+    return null
   }
   return h.depth < DEPTH ? inScript(words, h.dir, h.line, h.vars, h.depth, h.w) : null
 }
@@ -414,6 +420,98 @@ export const heavy = (
   }
   const home = options.home ?? homedir()
   return runs(command, options.cwd ?? home, new Map(), 0, { home, read: options.read ?? readLocal })
+}
+
+/** What a machine provides when an agent's cargo builds are kept off it (the deploy builds there). */
+export const NO_BUILDS = "no-builds"
+
+/** What cargo does that compiles: an agent's run of it is refused where builds are kept off. */
+const CARGO_BUILDS = [
+  "build",
+  "b",
+  "test",
+  "t",
+  "clippy",
+  "check",
+  "c",
+  "run",
+  "r",
+  "bench",
+  "nextest",
+]
+
+/**
+ * The cargo build a shell command line runs ("cargo build", "cargo test, in dev.sh"), or null:
+ * only cargo's, read as `heavy` reads a command (into `sh -c`, `eval` and scripts). Null too when
+ * it carries the user's asking (`PERSON_ASKED`).
+ */
+export const cargoBuild = (
+  command: string,
+  options: { readonly cwd?: string; readonly home?: string; readonly read?: Reader } = {},
+): string | null => {
+  if (personAsked(command) !== null) {
+    return null
+  }
+  const home = options.home ?? homedir()
+  const only = (found: string) =>
+    /^cargo (?:build|test|clippy|check|run|bench|nextest)\b/u.test(found)
+  return runs(command, options.cwd ?? home, new Map(), 0, {
+    home,
+    read: options.read ?? readLocal,
+    only,
+  })
+}
+
+/** Why an agent's cargo build was refused where builds are kept off (`NO_BUILDS`). */
+export const buildRefusal = (what: string): string =>
+  `Refused: an agent doesn't ${what} on this machine (it provides ${NO_BUILDS}: the deploy builds here, and an agent's builds fill its disk and memory). Land the change and let the deploy build it (~/Library/Logs/switch/ship.log; the desktop app's lane, app-build.log). Only when the user asked for exactly this here, run it led by ${ASKED_VAR}='<their words>'.`
+
+/**
+ * Writes a `cargo` PATH stand-in into `dir` that refuses what compiles (`CARGO_BUILDS`) for an
+ * agent's process (one carrying `SWITCH_WORK`), even from a script, unless PERSON_ASKED is set; the
+ * deploy's lanes carry no mark and run the real cargo. Removes it when `on` is false.
+ */
+export const cargoStandIn = (dir: string, on: boolean): void => {
+  const file = path.join(dir, "cargo")
+  if (!on) {
+    rmSync(file, { force: true })
+    return
+  }
+  mkdirSync(dir, { recursive: true })
+  const said = buildRefusal("run cargo $first, even from a script,")
+  const script = `#!/bin/sh
+# Put first on PATH where an agent's cargo builds are kept off (${NO_BUILDS}).
+first=
+skip=
+for arg in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$arg" in
+    --manifest-path|--config|--color|-C|-Z) skip=1 ;;
+    -*|+*) ;;
+    *) first=$arg; break ;;
+  esac
+done
+if [ -n "\${SWITCH_WORK:-}" ] && [ \${#${ASKED_VAR}} -lt ${ASKED_MIN} ]; then
+  case "$first" in
+    ${CARGO_BUILDS.join("|")})
+      case "$*" in *--version*|*--help*) ;; *)
+        echo "${said.replaceAll('"', '\\"')}" >&2
+        exit 126 ;;
+      esac ;;
+  esac
+fi
+here=${shq(dir)}
+PATH=$(printf '%s' "$PATH" | tr ':' '\\n' | grep -vxF "$here" | paste -sd: -)
+export PATH
+command -v cargo > /dev/null 2>&1 || [ ! -x "$HOME/.cargo/bin/cargo" ] || PATH="$PATH:$HOME/.cargo/bin"
+exec cargo "$@"
+`
+  if (!existsSync(file) || readFileSync(file, "utf-8") !== script) {
+    const partial = path.join(dir, ".cargo.new")
+    writeFileSync(partial, script)
+    chmodSync(partial, 0o755)
+    renameSync(partial, file)
+  }
 }
 
 const listed = (elsewhere: readonly string[]) =>

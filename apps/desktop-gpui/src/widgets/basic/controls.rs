@@ -242,9 +242,10 @@ pub fn choice_picker(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
         field(c, ctx, "find", "", Some(TextFieldKind::Text), "Find…", none, window, cx)
     });
     let needle = find.as_ref().map(|f| f.read(cx).text(cx).to_lowercase()).unwrap_or_default();
-    let options: Vec<(String, String)> = c
-        .get("options")
-        .and_then(Value::as_array)
+    // Its options as written, or bound to a list in the data.
+    let options = ctx.scope.prop(c, "options");
+    let options: Vec<(String, String)> = options
+        .as_array()
         .into_iter()
         .flatten()
         .map(|o| (crate::a2ui::words_of(o.get("value").unwrap_or(&Value::Null)), words(&ctx.scope.resolve(o.get("label").unwrap_or(&Value::Null)))))
@@ -478,9 +479,19 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
         .into_any_element()
 }
 
-/// A figure as the slider shows it: whole with steps or when whole, else to a tenth, grouped.
-fn figure(v: f64, whole: bool) -> String {
-    crate::a2ui::expr::format_number(v, Some(if whole || v.fract() == 0. { 0 } else { 1 }), true)
+/// A figure as the slider shows it: to its step's places (1.5 for halves), else whole when whole and
+/// to a tenth when not, grouped; a unit after it (none between it and a sign: 6°, 40%).
+fn figure(v: f64, step: Option<f64>, unit: &str) -> String {
+    let places = match step {
+        Some(s) => (0..4).find(|p| ((s * 10f64.powi(*p)).round() - s * 10f64.powi(*p)).abs() < 1e-6).unwrap_or(4),
+        None => if v.fract() == 0. { 0 } else { 1 },
+    };
+    let n = crate::a2ui::expr::format_number(v, Some(places as usize), true);
+    match unit.chars().next() {
+        None => n,
+        Some(c) if c.is_alphanumeric() => format!("{n} {unit}"),
+        Some(_) => format!("{n}{unit}"),
+    }
 }
 
 pub fn slider(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -496,7 +507,11 @@ pub fn slider(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEle
     let drag = ctx.state(c, "drag", window, cx, |_, cx| Drag(false, cx.focus_handle()));
     let focus = drag.read(cx).1.clone();
     // A whole value is written as one ("2", not "2.0"), as JavaScript writes a number.
-    let change: Rc<dyn Fn(f64, &mut App)> = Rc::new(move |v, cx| set(if v.fract() == 0. && v.abs() < 9e15 { json!(v as i64) } else { json!(v) }, cx));
+    // On its step exactly: 1.5, not 1.5000000000000002.
+    let change: Rc<dyn Fn(f64, &mut App)> = Rc::new(move |v, cx| {
+        let v = (v * 1e9).round() / 1e9;
+        set(if v.fract() == 0. && v.abs() < 9e15 { json!(v as i64) } else { json!(v) }, cx)
+    });
     let line = div()
         .flex()
         .h(u(24.))
@@ -504,9 +519,11 @@ pub fn slider(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEle
         .gap(u(10.))
         .px(u(8.))
         .text_size(u(13.))
-        .when(!label.is_empty(), |d| d.child(div().flex_none().text_color(l.ink2).child(label.clone())))
+        // Its label in a column of its own, so sliders one under another line up.
+        .when(!label.is_empty(), |d| d.child(div().flex_none().min_w(u(64.)).text_color(l.ink2).child(label.clone())))
         .child(track(ctx.id(c, "thumb"), if label.is_empty() { "Value" } else { &label }, drag, focus, value, min, max, step, true, &l, change))
-        .child(data(figure(value, divisions.is_some()), &l));
+        // Its figure in a column of its own too, so the tracks end together.
+        .child(div().flex_none().w(u(56.)).flex().justify_end().child(data(figure(value, divisions.map(|_| step), &ctx.scope.words(c, "unit")), &l)));
     share(line2_b(div().flex().flex_col(), &l), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
 }
 

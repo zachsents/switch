@@ -34,11 +34,31 @@ enum HouseBasic {
       id: V10BasicCatalog.catalogURI,
       protocolVersion: .v10,
       components: V10BasicCatalog.components.compactMap { api in
-        parts[api.name].map { ComponentImplementation(api: api, builder: $0) }
+        // A slider's ends and steps and a choice's options may be bound too, as in a list of a
+        // widget's knobs (a template over its data, each with its own): read as dynamic values.
+        if let dynamic = bound[api.name], let builder = parts[api.name] {
+          return ComponentImplementation(
+            name: api.name, schema: schema(api.name, dynamic), allowedParents: api.allowedParents, allowedChildren: api.allowedChildren,
+            metadata: api.metadata, builder: builder)
+        }
+        return parts[api.name].map { ComponentImplementation(api: api, builder: $0) }
       },
       functions: functions,
       themeSchema: nil)
   }()
+
+  /// Parts whose every property may be bound (`schema`'s common types), beyond what A2UI's own
+  /// schemas let be: a slider's ends, steps and unit, a choice's options.
+  private static let bound: [String: [String: String]] = [
+    "Slider": [
+      "label": "DynamicString", "value": "DynamicNumber", "min": "DynamicNumber", "max": "DynamicNumber", "steps": "DynamicNumber",
+      "unit": "DynamicString",
+    ],
+    "ChoicePicker": [
+      "label": "DynamicString", "value": "DynamicStringList", "options": "DynamicValue", "variant": "DynamicString",
+      "displayStyle": "DynamicString", "filterable": "DynamicBoolean",
+    ],
+  ]
 
   /// The basic catalog's functions (formatString, required, openUrl, …), Switch's catalog's too:
   /// a call that names no catalog runs in its surface's.

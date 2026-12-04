@@ -8,8 +8,7 @@ import { BufferAttribute, BufferGeometry, Mesh } from "three"
 import { STLExporter } from "three/examples/jsm/exporters/STLExporter.js"
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js"
 
-/** Triangles a viewer gets, at most. */
-export const LIGHT = 120_000
+import { LIGHT } from "./light-size.ts"
 
 /** An STL's corners, nine numbers a triangle; null when it isn't one. */
 const cornersOf = (data: ArrayBuffer): Float32Array | null => {

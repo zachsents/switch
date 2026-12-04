@@ -166,12 +166,18 @@ struct BasicChoicePicker: View {
   }
 
   private var options: [Option] {
-    (node.array(for: "options") ?? []).enumerated().compactMap { index, element in
-      if let word = element as? String { return Option(label: word, value: word) }
-      guard let option = element as? ResolvedDictionary else { return nil }
-      let label = (option["label"] as? String) ?? (option["label"] as? DataBinding<String>)?.value ?? ""
-      let value = (option["value"] as? String) ?? (option["value"] as? DataBinding<String>)?.value ?? "\(index)"
-      return Option(label: label, value: value)
+    if let written = node.array(for: "options") {
+      return written.enumerated().compactMap { index, element in
+        if let word = element as? String { return Option(label: word, value: word) }
+        guard let option = element as? ResolvedDictionary else { return nil }
+        let label = (option["label"] as? String) ?? (option["label"] as? DataBinding<String>)?.value ?? ""
+        let value = (option["value"] as? String) ?? (option["value"] as? DataBinding<String>)?.value ?? "\(index)"
+        return Option(label: label, value: value)
+      }
+    }
+    // Bound to a list in the data.
+    return partJSON(node, "options").array.enumerated().map { index, o in
+      o.string.map { Option(label: $0, value: $0) } ?? Option(label: o["label"].str, value: o["value"].string ?? "\(index)")
     }
   }
 
@@ -265,8 +271,8 @@ struct BasicSlider: View {
     let low = node.double(for: "min") ?? 0
     let high = max(low + 0.001, node.double(for: "max") ?? 100)
     let value = node.binding(for: "value", default: low)
-    let step = node.int(for: "steps").flatMap { $0 > 0 ? (high - low) / Double($0) : nil }
-    let shown = Int(exactly: value.wrappedValue).map(String.init) ?? String(format: "%.1f", value.wrappedValue)
+    let step = (node.int(for: "steps") ?? node.double(for: "steps").map { Int($0) }).flatMap { $0 > 0 ? (high - low) / Double($0) : nil }
+    let shown = Self.figure(value.wrappedValue, step: step, unit: node.string(for: "unit") ?? "")
     Labeled(node: node) {
       HStack(spacing: 10) {
         Group {
@@ -284,6 +290,22 @@ struct BasicSlider: View {
       .a2uiAccessibilityControl(for: node, defaultLabel: node.string(for: "label"))
     }
     .placed(laid, lineUp, room: SIS.gap)
+  }
+}
+
+extension BasicSlider {
+  /// A figure as the slider shows it (desktop's `figure`): to its step's places (1.5 for halves),
+  /// else whole when whole and to a tenth when not; a unit after it (none between it and a sign).
+  static func figure(_ v: Double, step: Double?, unit: String) -> String {
+    let places: Int
+    if let step {
+      places = (0..<4).first { p in abs((step * pow(10, Double(p))).rounded() - step * pow(10, Double(p))) < 1e-6 } ?? 4
+    } else {
+      places = v.rounded() == v ? 0 : 1
+    }
+    let n = String(format: "%.\(places)f", v)
+    guard let first = unit.first else { return n }
+    return first.isLetter || first.isNumber ? "\(n) \(unit)" : n + unit
   }
 }
 

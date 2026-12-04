@@ -49,12 +49,43 @@ export const PreparedAsk = Schema.Struct({
   resolve_when: Schema.optionalKey(Schema.String),
 })
 
-/** A listed tool, or an explicitly qualified call from an existing item. */
-export const itemCall = (given: {
-  readonly app?: string
-  readonly tool: string
-  readonly args: Readonly<Record<string, unknown>>
-}) => {
+/** The app and tool a listed name (`app_tool`) calls, null when no app connected now has it. */
+export type ToolAt = (name: string) => { readonly app: string; readonly tool: string } | null
+
+/**
+ * A listed tool, or an explicitly qualified call from an existing item. With `at`, the tools the
+ * gateway lists now, it's the call that will run: `app` and `tool` together, else `tool` alone as
+ * listed (an agent gave the gateway's own name, "apps", as app, or the app twice, "browser" and
+ * "browser_act": Approve then called no one, Dec 3), and one that names no tool is refused here, as
+ * it's made, never at Approve.
+ */
+export const itemCall = (
+  given: {
+    readonly app?: string
+    readonly tool: string
+    readonly args: Readonly<Record<string, unknown>>
+  },
+  at?: ToolAt | null,
+) => {
+  if (at) {
+    const names = [
+      ...new Set(
+        [
+          given.app === undefined || given.app === "" ? "" : `${given.app}_${given.tool}`,
+          given.tool,
+        ].filter((n) => n !== ""),
+      ),
+    ]
+    for (const name of names) {
+      const found = at(name)
+      if (found) {
+        return { app: found.app, tool: found.tool, args: given.args }
+      }
+    }
+    throw new Error(
+      `Approve would run ${names.join(" or ")}, and no app connected now has that tool. Give send's tool by its name as listed to you (app_tool, like browser_act), without app.`,
+    )
+  }
   if (given.app !== undefined && given.app !== "") {
     return { app: given.app, tool: given.tool, args: given.args }
   }

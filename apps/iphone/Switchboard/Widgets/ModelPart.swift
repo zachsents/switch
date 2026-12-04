@@ -1,0 +1,152 @@
+import A2UICore
+import A2UISwiftUI
+import SceneKit
+import SwiftUI
+
+/// The house's Model (desktop's widgets/house/model.rs): a 3D model in the studio (ModelView.swift),
+/// edge to edge at the shape it takes, turned by a sideways drag. `src` is its file's address (a
+/// blob's route), `name` its file's name (its format), `material`, `color` and `layer` how it's shown.
+///
+/// With an `action` it's a part built from values: whenever the action's context, resolved from the
+/// data as the controls bound to it hold it, changes, the action's tool is called with it (a moment
+/// after the last change, one call at a time, the newest values next), and the `src` it answers is
+/// written where `src` is bound, so the new model swaps in with the camera and its turn kept. Values
+/// seen before show their model at once. An answer that's a `draft` (the tool's quick look, while the
+/// values move) is shown and not kept: the same values are asked for again once they've rested, for
+/// the real one. Its `error`, when the build failed, is a mark in its corner.
+struct ModelPart: View {
+  let node: Node
+  @Environment(\.widgetSurface) private var surface
+  @State private var scene: SCNScene?
+  @State private var aspect: CGFloat = 16 / 10
+  @State private var failed = false
+  @State private var whole = false
+  @State private var loading = false
+  @State private var builds = Builds()
+
+  var body: some View {
+    let src = node.string(for: "src") ?? ""
+    let asked = action
+    ZStack(alignment: .topTrailing) {
+      SIS.wash
+      if let scene {
+        ModelCanvas(scene: scene, inline: true) { whole = true }
+      } else if !failed && !src.isEmpty {
+        ProgressView()
+      }
+      if scene != nil && (loading || builds.calling) {
+        ProgressView().controlSize(.mini).tint(SIS.ink3).padding(10)
+      }
+    }
+    .aspectRatio(aspect, contentMode: .fit)
+    .frame(maxWidth: .infinity)
+    .overlay(alignment: .topLeading) {
+      if !(node.string(for: "error") ?? "").isEmpty { Stop(size: 12).padding(10) }
+    }
+    .accessibilityLabel(node.string(for: "name") ?? "Model")
+    .task(id: src) { await show(src) }
+    .onChange(of: asked?.key) { _, _ in changed(asked) }
+    .onAppear { builds.first(asked?.key, src: src, name: node.string(for: "name") ?? "") }
+    .fullScreenCover(isPresented: $whole) {
+      if let scene { ModelWhole(scene: scene, name: node.string(for: "name") ?? "") }
+    }
+  }
+
+  private var look: ModelLook {
+    ModelLook(material: node.string(for: "material").flatMap { $0.isEmpty ? nil : $0 }, color: node.string(for: "color"), layer: node.double(for: "layer"))
+  }
+
+  /// The action's tool and what it's called with now, as text (its key among the builds).
+  private var action: (key: String, tool: String, args: JSON)? {
+    guard case .event(let name, let context, _)? = node.action(for: "action")?.identity,
+      let data = try? JSONEncoder().encode(context ?? [:]), let args = JSON.parse(data)
+    else { return nil }
+    return (args.text, name, args)
+  }
+
+  /// The model at `src`: the first framed as it starts, each after it swapped in for the one shown.
+  private func show(_ src: String) async {
+    guard src.hasPrefix("/blobs/") else { return }
+    let name = node.string(for: "name").flatMap { $0.isEmpty ? nil : $0 } ?? "model.stl"
+    let blob = String(src.dropFirst("/blobs/".count))
+    let attachment = Attachment(blob: blob, name: name, type: "model/stl", size: 0)
+    loading = true
+    defer { loading = false }
+    do {
+      let file = try await Blobs.model(attachment)
+      if let scene {
+        let made = try await ModelScene.part(file, ext: attachment.ext, look: look, tight: false)
+        ModelScene.swap(scene, with: made)
+      } else {
+        let made = try await ModelScene.make(file, ext: attachment.ext, tight: true, look: look)
+        aspect = min(max(made.aspect, 4 / 3), 2)
+        scene = made.scene
+      }
+    } catch {
+      if scene == nil { failed = true }
+    }
+  }
+
+  /// New values: a model built for them before shows now, and the tool hears them a moment later.
+  private func changed(_ asked: (key: String, tool: String, args: JSON)?) {
+    guard let asked, builds.seen != asked.key else { return }
+    builds.seen = asked.key
+    builds.args = asked.args
+    if let (src, name) = builds.built[asked.key] { write(src: src, name: name) }
+    let app = surface.split(separator: "/").first.map(String.init) ?? ""
+    Task {
+      try? await Task.sleep(for: .milliseconds(80))
+      await next(app: app, tool: asked.tool)
+    }
+  }
+
+  /// The newest values built, unless a build is out (its answer builds them next) or they were sent.
+  private func next(app: String, tool: String) async {
+    guard !builds.calling, let key = builds.seen, builds.sent != key, let args = builds.args else { return }
+    builds.calling = true
+    builds.sent = key
+    let answer = try? await Phone.shared.widgets.call(app, tool, args)
+    builds.calling = false
+    let made = answer?["structuredContent"] ?? .null
+    let newest = builds.seen == key
+    let draft = made["draft"].bool == true
+    if let src = made["src"].string, !src.isEmpty {
+      let name = made["name"].string ?? "model.stl"
+      if !draft { builds.built[key] = (src, name) }
+      if newest { write(src: src, name: name) }
+    }
+    if newest && made["stale"].bool != true {
+      let wrong = answer == nil || !(made["error"].string ?? "").isEmpty
+      (node.dataBinding(for: "error") as DataBinding<String>?)?.set(wrong && made["src"].string == nil ? "Build failed" : "")
+    }
+    if draft && newest && made["src"].string != nil {
+      // Asked again once they've rested, unless newer values are sent first.
+      builds.sent = nil
+      try? await Task.sleep(for: .milliseconds(300))
+    }
+    await next(app: app, tool: tool)
+  }
+
+  private func write(src: String, name: String) {
+    (node.dataBinding(for: "src") as DataBinding<String>?)?.set(src)
+    (node.dataBinding(for: "name") as DataBinding<String>?)?.set(name)
+  }
+}
+
+/// A part's builds: the newest values seen (and their call), the last sent, whether one's out, and
+/// each set's model.
+@Observable @MainActor final class Builds {
+  var seen: String?
+  var args: JSON?
+  var sent: String?
+  var calling = false
+  @ObservationIgnored var built: [String: (String, String)] = [:]
+
+  /// The values it's drawn with first: built already, as the data has them.
+  func first(_ key: String?, src: String, name: String) {
+    guard let key, seen == nil else { return }
+    seen = key
+    sent = key
+    built[key] = (src, name)
+  }
+}
