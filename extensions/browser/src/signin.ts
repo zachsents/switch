@@ -1,9 +1,8 @@
 // Signing in. `sign_in` fills a sign-in page's username and password, page after page (email, then
 // password), and sends each on: from a login in the user's vault when `account` names one, or when
 // the vault has just one for the site (keeper.ts), else the browser fills them itself from its saved passwords (its own suggestions,
-// picked through Accessibility). A page asking for a one-time code is filled from `otp`, the
-// login's authenticator code, or the code the site texted or emailed (codes.ts), read from the
-// user's Messages and Gmail. A field still there after it was sent is reported, never retried. Nothing
+// picked through Accessibility). A page asking for a one-time code is filled from `otp`, or the
+// login's authenticator code. A field still there after it was sent is reported, never retried. Nothing
 // secret ever passes through here: what was filled is said by how many characters it holds.
 // `save_account` keeps a login in the vault; `accounts` lists them. Ported from Switchboard's signin.rs.
 import * as accounts from "./accounts.ts"
@@ -13,7 +12,6 @@ import type { Json } from "./chrome.ts"
 import { isJson } from "./chrome.ts"
 import { browserFills, done, nowOn, num, str, whatAt } from "./common.ts"
 import type { Done } from "./common.ts"
-import { siteCode } from "./codes.ts"
 import { parseKey } from "./tab.ts"
 import type { Tab } from "./tab.ts"
 
@@ -241,14 +239,10 @@ const vaultLogin = async (named: string | null, url: string): Promise<Outline | 
  * Fills a sign-in, page after page: from the vault's login `account` names, else from the
  * browser's saved passwords (`account` then is words in its suggestion).
  */
-export const signIn = async (
-  tab: Tab,
-  args: Json,
-  texted: (site: string, since: number) => Promise<string | null> = siteCode,
-): Promise<Done> => {
+export const signIn = async (tab: Tab, args: Json): Promise<Done> => {
   const named =
     typeof args.account === "string" && args.account.trim() !== "" ? args.account.trim() : null
-  let otp = typeof args.otp === "string" && args.otp.trim() !== "" ? args.otp.trim() : null
+  const otp = typeof args.otp === "string" && args.otp.trim() !== "" ? args.otp.trim() : null
   const submit = args.submit !== false
   const { url } = await tab.info()
   const host = accounts.hostOf(url)
@@ -264,10 +258,6 @@ export const signIn = async (
   const filled = new Set<string>()
   const sentFields = new Set<number>()
   let picked = false
-  let looked = false
-  // A code the site sends comes after the page that asked for it was sent (or, when this call
-  // starts on the code page, a little before).
-  let sentAt = Date.now() - 5 * 60_000
   let ending = ""
   const wants = (f: Field) =>
     (!codeOnly || f.kind === "code") &&
@@ -287,18 +277,6 @@ export const signIn = async (
       const f = found.find((x) => x.kind === k && wants(x))
       return f ? [f] : []
     })
-    const asks = found.find((f) => f.kind === "code" && !filled.has("code"))
-    if (left.length === 0 && asks && otp === null && !looked && submit) {
-      // A texted or emailed code: read from the user's Messages and mail, not asked of them.
-      looked = true
-      const code = await texted(host, sentAt - 15_000)
-      if (code !== null) {
-        otp = code
-        steps.push("found the code the site sent in texts or email")
-        round -= 1
-        continue
-      }
-    }
     if (left.length === 0) {
       const refused = ["password", "code"].filter(
         (k) => filled.has(k) && found.some((f) => f.kind === k && sentFields.has(f.n)),
@@ -306,9 +284,8 @@ export const signIn = async (
       if (refused.length > 0) {
         ending = `The page still shows the ${refused.join(" and ")} field after it was sent, so it was likely refused or didn't go; I didn't fill it again (that can lock an account). Read the page for why.`
       } else if (found.some((f) => f.kind === "code")) {
-        ending = looked
-          ? "The page wants a one-time code, and none from this site reached any Mac's Messages or a connected Gmail account in 90 s. Use challenge (it looks again, then asks the user with a card); never ask for a code in chat."
-          : "A verification code is required. Use challenge with an authenticated page check; never ask for a code in chat or an ordinary task."
+        ending =
+          "A verification code is required. Use challenge with a matching private email/text source and an authenticated page check; never ask for a code in chat or an ordinary task."
       } else if (found.some((f) => f.kind === "new password")) {
         ending =
           "The page wants a new password: save_account with password: generate makes one, puts it in and keeps it."
@@ -336,8 +313,7 @@ export const signIn = async (
       break
     }
     const said: string[] = []
-    const given = otp
-    const mine = left.filter((f) => source.has(f.kind) && (f.kind !== "code" || given === null))
+    const mine = left.filter((f) => source.has(f.kind) && (f.kind !== "code" || otp === null))
     try {
       said.push(...(await source.fill(tab, mine)))
     } catch (error) {
@@ -349,9 +325,9 @@ export const signIn = async (
     for (const f of mine) {
       filled.add(f.kind)
     }
-    const code = left.find((f) => f.kind === "code" && (given !== null || !source.has("code")))
-    if (code && given !== null) {
-      const held = await putCode(tab, code, given)
+    const code = left.find((f) => f.kind === "code" && (otp !== null || !source.has("code")))
+    if (code && otp !== null) {
+      const held = await putCode(tab, code, otp)
       if (held === 0) {
         throw new Error(`${code.line} still reads empty after filling the code: look at the page`)
       }
@@ -370,7 +346,6 @@ export const signIn = async (
     for (const f of left) {
       sentFields.add(f.n)
     }
-    sentAt = Date.now()
     steps.push(`filled ${said.join(", ")}, then ${await send(tab, last)}`)
     await movedOn(tab, left)
   }

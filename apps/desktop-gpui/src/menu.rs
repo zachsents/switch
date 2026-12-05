@@ -10,7 +10,7 @@ use crate::commands::{Command, Do, here};
 use crate::model::model;
 use crate::spaces::{SpaceMenu, space_menu_of, warmest};
 
-actions!(switch_menu, [About, Hide, HideOthers, ShowAll, CloseWindow, Minimize, Zoom, FullScreen, BringAllToFront, PasteAndMatchStyle, DeleteSelection, AppMenu]);
+actions!(switch_menu, [About, Hide, HideOthers, ShowAll, CloseWindow, Minimize, Zoom, FullScreen, BringAllToFront, PasteAndMatchStyle, DeleteSelection]);
 
 /// What the menu bar lists that changes: every space, the ones inside the space open, and it.
 #[derive(Clone, PartialEq)]
@@ -171,32 +171,9 @@ pub fn build(model: &MenuModel) -> Vec<Menu> {
     ]
 }
 
-/// The menu bar's menus as one menu, for Windows, which has no menu bar: from the band's menu key
-/// or F10, each a submenu. What's the Mac's alone (hiding apps, bringing all to front) is left out.
-#[cfg(not(target_os = "macos"))]
-pub fn app_menu(at: Option<gpui::Point<gpui::Pixels>>, window: &mut Window, cx: &mut App) {
-    const MACS: [&str; 3] = ["Hide Others", "Show All", "Bring All to Front"];
-    let app = crate::platform::appkit::app_name();
-    let menus = build(&model_of(cx));
-    let items = menus
-        .into_iter()
-        .map(|m| {
-            let items = m.items.into_iter().filter(|i| !matches!(i, MenuItem::Action { name, .. } if MACS.contains(&name.as_ref()) || name.as_ref() == format!("Hide {app}"))).collect();
-            MenuItem::Submenu(Menu { name: m.name, items, disabled: false })
-        })
-        .collect();
-    match at {
-        Some(p) => crate::native_menu::popup_at(items, p, true, window, cx),
-        None => crate::native_menu::popup(items, window, cx),
-    }
-}
-
 /// The app's own roles, and their keys.
 pub fn init(cx: &mut App) {
-    #[cfg(target_os = "macos")]
     cx.on_action(|_: &About, _| crate::native_menu::about());
-    #[cfg(not(target_os = "macos"))]
-    cx.on_action(|_: &About, cx| crate::native_menu::about(cx));
     // An action item's link, or one a connection returned: its window.
     cx.on_action(|a: &crate::commands::OpenItem, cx| crate::asks::window::open(&a.0, cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -231,7 +208,6 @@ pub fn init(cx: &mut App) {
 /// the app keeps running (the Dock or a link brings it back); another window closes.
 pub fn window_roles<E: gpui::InteractiveElement>(el: E, main: bool) -> E {
     el.on_action(move |_: &CloseWindow, window: &mut Window, cx: &mut App| if main { crate::platform::lifecycle::close(window, cx) } else { window.remove_window() })
-        .on_action(|_: &AppMenu, window: &mut Window, cx: &mut App| crate::band::open_app_menu(window, cx))
         .on_action(|_: &Minimize, window: &mut Window, _| window.minimize_window())
         .on_action(|_: &Zoom, window: &mut Window, _| window.zoom_window())
         .on_action(|_: &FullScreen, window: &mut Window, _| window.toggle_fullscreen())

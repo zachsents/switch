@@ -535,7 +535,7 @@ impl ChatBox {
         // are in already).
         if words && self.listening(cx).is_none() {
             self.words_only = files;
-            let paste = gpui::Keystroke::parse(crate::commands::platform_keys("cmd-v")).expect("cmd-v");
+            let paste = gpui::Keystroke::parse("cmd-v").expect("cmd-v");
             self.typed(paste, window, cx);
         } else {
             self.focus(window, cx);

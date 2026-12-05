@@ -18,17 +18,12 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{AnyWindowHandle, App, AppContext, Entity, FocusHandle, Global, Window};
 use serde_json::Value;
 
-#[cfg(not(windows))]
 use super::helpers::native_helper;
 
 /// How many levels the meter keeps.
 pub const LEVELS: usize = 24;
 
-#[cfg(not(windows))]
 const SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
-/// Windows' Settings, Privacy & security, Microphone.
-#[cfg(windows)]
-const SETTINGS: &str = "ms-settings:privacy-microphone";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -162,11 +157,11 @@ impl Dictation {
             let _ = s.child.kill();
         }
         let id = self.id;
-        let Some(mut command) = helper() else {
+        let Some(path) = native_helper("switch-dictation") else {
             self.heard_end(id, String::new(), Some(Stopped::Missing), None, cx);
             return;
         };
-        let spawned = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+        let spawned = Command::new(path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
         let Ok(mut child) = spawned else {
             self.heard_end(id, String::new(), Some(Stopped::Failed), Some("The dictation helper quit.".into()), cx);
             return;
@@ -273,22 +268,6 @@ impl Dictation {
             }
         }
     }
-}
-
-/// The helper, as a command: the Swift one beside the app on a Mac; on Windows the app itself as
-/// `--dictation` (`dictation_windows.rs`), with no console of its own.
-#[cfg(not(windows))]
-fn helper() -> Option<Command> {
-    native_helper("switch-dictation").map(Command::new)
-}
-
-#[cfg(windows)]
-fn helper() -> Option<Command> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = Command::new(std::env::current_exe().ok()?);
-    command.arg("--dictation").creation_flags(CREATE_NO_WINDOW);
-    Some(command)
 }
 
 /// The helper's lines, and its exit, on a thread of their own.

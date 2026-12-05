@@ -4,7 +4,7 @@ import { Asks, openSealed, sealedKey, tool } from "switch-ext-kit"
 import { Effect, Schema } from "effect"
 
 import { isJson, reach } from "./chrome.ts"
-import { findCode, macApps, siteSources } from "./codes.ts"
+import type { Json } from "./chrome.ts"
 import { signIn } from "./signin.ts"
 import { withTab } from "./tab.ts"
 import type { Tab } from "./tab.ts"
@@ -18,7 +18,7 @@ const input = Schema.Struct({
   session: Schema.String,
   site: Schema.String,
   account: Schema.String,
-  sources: Schema.optionalKey(Schema.Array(source)),
+  sources: Schema.Array(source),
   verified: Schema.Struct({ urlPrefix: Schema.String, selector: Schema.String }),
 })
 type Input = typeof input.Type
@@ -31,6 +31,44 @@ interface Pending {
   readonly use: string
 }
 const pending = new Map<string, Pending>()
+
+/** Authenticated local transport; errors never include another service's response body. */
+const call = async (app: string, name: string, args: Json): Promise<Json> => {
+  if (!/^[a-z0-9-]+$/u.test(app) || !/^[a-z0-9_]+$/u.test(name)) {
+    throw new Error("Invalid authentication source")
+  }
+  const response = await fetch(
+    `${process.env.SWITCH_URL ?? "http://127.0.0.1:4871"}/widgets/${app}/${name}`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(process.env.SWITCH_TOKEN !== undefined && {
+          authorization: `Bearer ${process.env.SWITCH_TOKEN}`,
+        }),
+      },
+      body: JSON.stringify(args),
+      signal: AbortSignal.timeout(30_000),
+    },
+  )
+  const result: unknown = await response.json()
+  if (!response.ok || !isJson(result) || result.isError === true) {
+    throw new Error("Authentication source unavailable")
+  }
+  if (isJson(result.structuredContent)) {
+    return result.structuredContent
+  }
+  const content = Array.isArray(result.content) ? result.content : []
+  const first: unknown = content[0]
+  if (!isJson(first) || typeof first.text !== "string") {
+    throw new Error("Invalid authentication response")
+  }
+  const value: unknown = JSON.parse(first.text)
+  if (!isJson(value)) {
+    throw new Error("Invalid authentication response")
+  }
+  return value
+}
 
 /** Actual authenticated page evidence, independent of whether a code field disappeared. */
 const verified = async (tab: Tab, expected: Input["verified"]): Promise<boolean> => {
@@ -97,7 +135,7 @@ const challenge = tool(
   "challenge",
   {
     description:
-      "Complete an authorized current sign-in code privately. Bind the exact HTTPS site/account and an authenticated-page URL+selector. It reads the code the site texted or emailed from every Mac's Messages and every connected Gmail account (by the site's domain; sources may add adapters with exact sender/service/account input), waiting up to 90 s for it, and opens a sealed input for the user only when none came. Never read or paste an OTP in chat. No documents, orders or messages are sent.",
+      "Complete an authorized current sign-in code privately. Bind the exact HTTPS site/account and an authenticated-page URL+selector. sources name installed private inbox/text code adapters with exact sender/service/account input; their since is bound here, not supplied by the model. Tries fresh matching codes before opening a sealed private input. Never read or paste an OTP in chat. No documents, orders or messages are sent.",
     input,
   },
   (args) =>
@@ -117,7 +155,7 @@ const challenge = tool(
               throw new Error("Sign-in account and HTTPS site are required")
             }
             if (
-              (args.sources ?? []).some(
+              args.sources.some(
                 (adapter) =>
                   adapter.input.account !== undefined && adapter.input.account !== args.account,
               )
@@ -140,19 +178,25 @@ const challenge = tool(
               secretKey: pair.secretKey,
               use: `${args.site} sign-in`,
             }
-            // The given sources, and every Mac's Messages and Gmail account by the site's domain.
-            const macs = await macApps().catch((): string[] => [])
-            const code = await findCode({
-              sources: [...(args.sources ?? []), ...siteSources(args.site, macs)],
-              since: held.since - 5 * 60_000,
-            })
-            if (code !== null) {
-              if (await apply(tab, held, code)) {
-                return { connected: true }
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+              for (const adapter of args.sources) {
+                // Adapter failure means try the next authorized channel, never publish its body/error.
+                const answer = await call(adapter.app, adapter.tool, {
+                  ...adapter.input,
+                  since: held.since,
+                }).catch(() => null)
+                if (answer?.found === true && typeof answer.code === "string") {
+                  if (await apply(tab, held, answer.code)) {
+                    return { connected: true }
+                  }
+                  throw new Error(
+                    "Code was submitted but sign-in is not verified. Check the sign-in page.",
+                  )
+                }
               }
-              throw new Error(
-                "Code was submitted but sign-in is not verified. Check the sign-in page.",
-              )
+              if (attempt < 2) {
+                await Bun.sleep(1500)
+              }
             }
             const ask = {
               title: `${args.site} code`,

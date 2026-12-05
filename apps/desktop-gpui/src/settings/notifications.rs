@@ -30,7 +30,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     let p = notify_prefs_of(model(cx).read(cx).brain.prefs.get("notifications"));
     let rows = vec![
         kit::setting("Send to", W40, &l)
-            .child(kit::controls().child(kit::segmented("send-to", "Send to", &[("here", if cfg!(target_os = "macos") { "This Mac" } else { "This PC" }), ("iphone", "iPhone")], if p.here { "here" } else { "iphone" }, &l, move |v, _, cx| set(NotifyPrefs { here: v == "here", ..p }, cx), window, cx)))
+            .child(kit::controls().child(kit::segmented("send-to", "Send to", &[("here", "This Mac"), ("iphone", "iPhone")], if p.here { "here" } else { "iphone" }, &l, move |v, _, cx| set(NotifyPrefs { here: v == "here", ..p }, cx), window, cx)))
             .into_any_element(),
         kit::setting("While the app is open", W40, &l)
             .child(kit::controls().child(kit::segmented("quiet-open", "While the app is open", &[("show", "Show"), ("quiet", "Quiet")], if p.quiet_open { "quiet" } else { "show" }, &l, move |v, _, cx| set(NotifyPrefs { quiet_open: v == "quiet", ..p }, cx), window, cx)))

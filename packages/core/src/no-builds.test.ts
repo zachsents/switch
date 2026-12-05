@@ -3,7 +3,7 @@
 // stand-in), but only for a process carrying the agent's mark (SWITCH_WORK): the deploy's lanes,
 // which carry none, build as ever.
 import { afterAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -74,10 +74,9 @@ test("the deploy's lanes, which carry no mark, build as ever", () => {
   }
 })
 
-test("a Mac that doesn't provide no-builds refuses no cargo build and has no hook", () => {
+test("a Mac that doesn't provide no-builds keeps no cargo stand-in and no hook", () => {
   const guard = guardOf(path.join(dir, "host"), ["always-on"], "darwin")
-  // Its cargo stand-in only holds a release build back while a simulator is up (sim-gate.ts).
-  expect(readFileSync(path.join(guard?.bin ?? "", "cargo"), "utf-8")).not.toContain("SWITCH_WORK")
+  expect(existsSync(path.join(guard?.bin ?? "", "cargo"))).toBe(false)
   expect(guard?.hook).toBeUndefined()
 })
 

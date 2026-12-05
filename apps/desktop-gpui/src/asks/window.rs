@@ -248,7 +248,7 @@ impl Render for AskWindow {
             }))
             .on_key_down(|e: &KeyDownEvent, window, _| {
                 let k = &e.keystroke;
-                if k.key == "escape" || (k.key == "w" && crate::commands::primary(&k.modifiers)) {
+                if k.key == "escape" || (k.key == "w" && k.modifiers.platform) {
                     window.remove_window();
                 }
             })
@@ -268,8 +268,8 @@ impl Render for AskWindow {
                     .items_center()
                     .gap(u(6.))
                     .h(u(30.))
-                    .pl(crate::kit::lights(72.))
-                    .pr(crate::kit::strip_end())
+                    .pl(px(72.))
+                    .pr(u(12.))
                     .bg(l.bg)
                     .border_b(px(l.w1))
                     .border_color(l.line1)
@@ -277,14 +277,13 @@ impl Render for AskWindow {
                         if e.click_count == 2 {
                             window.titlebar_double_click();
                         } else {
-                            crate::platform::appkit::start_move(window);
+                            window.start_window_move();
                         }
                     })
                     .when(self.card.is_some(), |d| {
                         d.child(marks::ring(&st.code, ink, l.z(18.), l.bg, l.ink, home))
                             .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(15.)).text_color(ink).child(SharedString::from(name.to_uppercase())))
-                    })
-                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(crate::kit::caption_keys(window, &l))),
+                    }),
             )
             .child(
                 div().id("ask").flex_1().min_h_0().overflow_y_scroll().child(

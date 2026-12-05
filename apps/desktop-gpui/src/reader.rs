@@ -2375,12 +2375,12 @@ impl Reader {
         if crate::follow::in_field(window) {
             return;
         }
-        if crate::commands::primary(m) && !m.shift && k.key == "d" {
+        if m.platform && !m.shift && k.key == "d" {
             self.pop_selection(window, cx);
             cx.stop_propagation();
             return;
         }
-        if crate::commands::primary(m) && m.alt && k.key == "m" {
+        if m.platform && m.alt && k.key == "m" {
             if self.pop.is_none() {
                 self.pop_selection(window, cx);
             }
@@ -2388,12 +2388,12 @@ impl Reader {
             cx.stop_propagation();
             return;
         }
-        if crate::commands::primary(m) && m.shift && k.key == "h" {
+        if m.platform && m.shift && k.key == "h" {
             self.highlight(cx);
             cx.stop_propagation();
             return;
         }
-        if k.key == "enter" && !crate::commands::primary(m) && !m.shift {
+        if k.key == "enter" && !m.platform && !m.shift {
             if self.pop.is_none() {
                 self.pop_selection(window, cx);
             }

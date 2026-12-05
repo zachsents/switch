@@ -21,7 +21,7 @@ pub fn start(cx: &mut App) {
     if super::helpers::quiet() && std::env::var("SWITCH_GPUI_HOTKEY").as_deref() != Ok("1") {
         return;
     }
-    let Ok(key) = crate::commands::platform_keys(KEY).replace('-', "+").parse::<HotKey>() else { return };
+    let Ok(key) = KEY.replace('-', "+").parse::<HotKey>() else { return };
     let Ok(manager) = GlobalHotKeyManager::new() else { return };
     if let Err(e) = manager.register(key) {
         log::warn!("the composer's key: {e}");

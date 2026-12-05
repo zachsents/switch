@@ -121,19 +121,18 @@ impl Render for Reading {
                     .flex_none()
                     .h(u(30.))
                     .items_center()
-                    .pl(crate::kit::lights(84.))
-                    .pr(crate::kit::strip_end())
+                    .pl(px(84.))
+                    .pr(u(12.))
                     .border_b(px(l.w1))
                     .border_color(l.line1)
                     .on_mouse_down(MouseButton::Left, |e, window, _| {
                         if e.click_count == 2 {
                             window.titlebar_double_click();
                         } else {
-                            crate::platform::appkit::start_move(window);
+                            window.start_window_move();
                         }
                     })
-                    .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(15.)).pt(u(3.)).child(SharedString::from(self.title.to_uppercase())))
-                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(crate::kit::caption_keys(window, &l))),
+                    .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(15.)).pt(u(3.)).child(SharedString::from(self.title.to_uppercase()))),
             )
             .child(
                 div()

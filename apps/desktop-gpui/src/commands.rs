@@ -263,29 +263,18 @@ pub fn shortcuts() -> Vec<Shortcut> {
 
 /// A binding whose ⌘ is the platform's command key: Ctrl where there's no ⌘ (Windows), where
 /// gpui's `cmd` would be the Windows key.
-/// Whether a key's modifiers hold the shortcut key: ⌘ on a Mac, Ctrl on Windows.
-pub fn primary(m: &gpui::Modifiers) -> bool {
-    if cfg!(target_os = "macos") { m.platform } else { m.control }
-}
-
-/// The shortcut key and nothing else held (no ⇧, ⌥ or the other of ⌘ and Ctrl).
-pub fn primary_only(m: &gpui::Modifiers) -> bool {
-    let other = if cfg!(target_os = "macos") { m.control } else { m.platform };
-    primary(m) && !other && !m.shift && !m.alt
-}
-
 pub fn key_binding<A: gpui::Action>(keys: &'static str, action: A, context: Option<&str>) -> KeyBinding {
     KeyBinding::new(platform_keys(keys), action, context)
 }
 
 #[cfg(target_os = "macos")]
-pub fn platform_keys(keys: &'static str) -> &'static str {
+fn platform_keys(keys: &'static str) -> &'static str {
     keys
 }
 
 /// `cmd-` as `ctrl-`, each made once and kept for the app's life, as a binding's keys are.
 #[cfg(not(target_os = "macos"))]
-pub fn platform_keys(keys: &'static str) -> &'static str {
+fn platform_keys(keys: &'static str) -> &'static str {
     static MADE: std::sync::Mutex<Vec<(&'static str, &'static str)>> = std::sync::Mutex::new(vec![]);
     if !keys.contains("cmd-") {
         return keys;
@@ -432,10 +421,6 @@ pub fn bindings() -> Vec<KeyBinding> {
         key_binding("cmd-c", crate::thread::CopyThread, Some("Thread && !TextField")),
         key_binding("cmd-a", text_field::SelectAll, Some("Thread && !TextField")),
     ];
-    // F10 opens the menu bar's menus on Windows, as it opens a menu bar there.
-    if cfg!(not(target_os = "macos")) {
-        out.push(KeyBinding::new("f10", crate::menu::AppMenu, None));
-    }
     for s in shortcuts() {
         for k in &s.keys {
             match &s.act {

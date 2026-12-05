@@ -108,7 +108,7 @@ fn external_url(value: &str) -> Result<reqwest::Url, String> {
 }
 
 fn open_external(url: &str) {
-    super::helpers::open_external(std::ffi::OsStr::new(url));
+    let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
 }
 
 async fn run(net: Net, input: ConnectionStart, owner: Option<gpui::WindowId>) -> ConnectionResult {

@@ -202,8 +202,3 @@ pub fn hide_buttons(window: &Window) {
         }
     }
 }
-
-/// Drags the window by the press under way (a strip that drags it).
-pub fn start_move(window: &mut gpui::Window) {
-    window.start_window_move();
-}

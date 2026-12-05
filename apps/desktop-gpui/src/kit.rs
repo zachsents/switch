@@ -955,60 +955,6 @@ base::kept_local! {
     static ON_CONTROL: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }
 
-/// Windows' minimize, maximize and close, at the band's right end as a Windows titlebar has them:
-/// gpui hands a press on each to the system (`window_control_area`).
-pub fn caption_keys(window: &Window, l: &Look) -> impl IntoElement {
-    use gpui::WindowControlArea as Area;
-    let glyph = |id: &'static str, area: Area, glyph: &'static str, close: bool| {
-        crate::kit::no_drag(div().id(id))
-            .flex()
-            .items_center()
-            .justify_center()
-            .h_full()
-            .w(px(46.))
-            .font_family("Segoe MDL2 Assets")
-            .text_size(px(10.))
-            .text_color(l.ink)
-            .map(|d| if close { d.hover(|s| s.bg(gpui::rgb(0xc42b1c)).text_color(gpui::white())) } else { d.hover(crate::kit::lit(l)) })
-            .window_control_area(area)
-            .child(glyph)
-    };
-    let maximized = window.is_maximized();
-    let close_only = CLOSE_ONLY.with(std::cell::Cell::get);
-    div()
-        .flex()
-        .h_full()
-        .ml(u(6.))
-        .when(!close_only, |d| {
-            d.child(glyph("minimize", Area::Min, "\u{E921}", false)).child(glyph("maximize", Area::Max, if maximized { "\u{E923}" } else { "\u{E922}" }, false))
-        })
-        .child(glyph("close", Area::Close, "\u{E8BB}", true))
-}
-
-thread_local! {
-    static CLOSE_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Windows' close key alone, for a small window that neither sizes nor minimizes (a panel).
-#[cfg(windows)]
-pub fn close_key(window: &Window, l: &Look) -> impl IntoElement {
-    CLOSE_ONLY.with(|c| c.set(true));
-    let keys = caption_keys(window, l);
-    CLOSE_ONLY.with(|c| c.set(false));
-    keys
-}
-
-/// The room a window's strip keeps at its left for the Mac's traffic lights (`at`); on Windows
-/// they're at the right (`caption_keys`), so only the strip's own margin.
-pub fn lights(at: f32) -> gpui::Pixels {
-    if cfg!(target_os = "macos") { px(at) } else { px(12.) }
-}
-
-/// The margin a window's strip keeps at its right: none on Windows, where the caption keys end it.
-pub fn strip_end() -> gpui::Rems {
-    if cfg!(target_os = "macos") { u(12.) } else { u(0.) }
-}
-
 /// A control inside a strip that drags the window (`NO_DRAG`): a press on it is its own.
 pub fn no_drag(el: Stateful<Div>) -> Stateful<Div> {
     el.on_mouse_down(gpui::MouseButton::Left, |_, _, _| ON_CONTROL.with(|c| c.set(true)))
@@ -1036,7 +982,7 @@ pub fn drags(el: Stateful<Div>, key: &str, window: &mut Window, cx: &mut App) ->
             moved.update(cx, |h, _| *h = false);
             // Only on a real drag of this press: AppKit drags the window by the event it's handling.
             if e.pressed_button == Some(gpui::MouseButton::Left) && crate::platform::appkit::left_dragging() {
-                crate::platform::appkit::start_move(window);
+                window.start_window_move();
             }
         }
     })

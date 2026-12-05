@@ -779,17 +779,12 @@ struct Drawn {
 
 impl Gpu {
     fn new() -> Option<Gpu> {
-        // Metal on a Mac; Direct3D 12 on Windows, on its software adapter (WARP) where there's no GPU.
-        let backends = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::METAL };
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
-        let ask = |fallback| {
-            futures::executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: fallback,
-                ..Default::default()
-            }))
-        };
-        let adapter = ask(false).or_else(|_| if cfg!(windows) { ask(true) } else { ask(false) }).ok()?;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::METAL, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let adapter = futures::executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .ok()?;
         let (device, queue) = futures::executor::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("models"),
             required_limits: adapter.limits(),
@@ -1486,18 +1481,6 @@ pub fn full_view(route: &str, name: &str, cx: &mut App) -> Entity<ModelView> {
             Some(l) => ModelView::ready(route, name, show.clone(), l, view),
             None => ModelView::new(route, name, show.clone(), Source::Core(route.to_string()), cx),
         };
-        v.full = true;
-        v
-    });
-    full.update(cx, |v, cx| v.wake(None, cx));
-    full
-}
-
-/// A file's model on this machine, live, as the full screen shows one (Windows' preview window).
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn file_view(path: &str, name: &str, cx: &mut App) -> Entity<ModelView> {
-    let full = cx.new(|cx| {
-        let mut v = ModelView::new(path, name, Show::default(), Source::File(PathBuf::from(path)), cx);
         v.full = true;
         v
     });

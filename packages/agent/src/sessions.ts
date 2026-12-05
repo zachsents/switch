@@ -339,8 +339,6 @@ const CARRIED = [LIMIT_CUT, CUT, PAUSE, MOVE, SIGNED_OUT_CUT, REFRESH_CUT]
 const SIGNALLED = new Set([143, 137, -1])
 /** How often work waiting for a host looks again: an account's limit may lift, its machine link back, or the profile change. A cut turn's carry-on waits for it too, so the core serves its tools first. */
 const WAIT_RETRY = "5 seconds"
-/** How many waiting threads a drain starts at once: their sessions launch side by side, without a burst of a dozen hitting the core and hosts together. */
-const DRAIN_STARTS = 4
 /** How long work finds every host at a limit before they're told it waits: a machine linking back in may still take it. */
 const LIMIT_GRACE = 30_000
 /** Cut-offs in a row a thread carries on from; then it fails, so a turn that kills its host can't loop. */
@@ -1695,15 +1693,11 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   )
 
   // What waits for a host starts as soon as one can take it: a limit lifting, a machine linking
-  // back, or another profile selected. Several at once: each start launches its session on a host
-  // (seconds), and a deploy's carry-on one after another left the last of a dozen paused tasks
-  // waiting 35 s (Dec 5). Each thread's own lock still keeps its start whole.
+  // back, or another profile selected.
   const drain = Effect.gen(function* draining() {
-    yield* Effect.forEach(
-      yield* brain.read(threadsWaitingRead),
-      (thread) => Effect.ignore(kick(thread)),
-      { concurrency: DRAIN_STARTS, discard: true },
-    )
+    for (const thread of yield* brain.read(threadsWaitingRead)) {
+      yield* Effect.ignore(kick(thread))
+    }
   })
 
   // Another profile: turns under way on a provider it doesn't run them on pause, as for an update,

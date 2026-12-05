@@ -3,7 +3,6 @@
 //! the widget's name, then its surface filling the window and scrolling in it ("Loading…" until it
 //! comes; "Can't show this" and Retry if it fails); a page in it is the window's size. Esc closes it.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
     SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, px, size,
@@ -143,19 +142,18 @@ impl WidgetWindow {
                     .flex_none()
                     .items_center()
                     .h(u(30.))
-                    .pl(crate::kit::lights(84.))
-                    .pr(crate::kit::strip_end())
+                    .pl(px(84.))
+                    .pr(u(12.))
                     .border_b(px(l.w1))
                     .border_color(l.line1)
                     .on_mouse_down(MouseButton::Left, |e, window, _| {
                         if e.click_count == 2 {
                             window.titlebar_double_click();
                         } else {
-                            crate::platform::appkit::start_move(window);
+                            window.start_window_move();
                         }
                     })
-                    .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(15.)).child(SharedString::from(fills.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| self.view.name.clone()).to_uppercase())))
-                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(crate::kit::caption_keys(window, &l))),
+                    .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(15.)).child(SharedString::from(fills.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| self.view.name.clone()).to_uppercase()))),
             )
             .child(match fills {
                 Some(_) => div().flex_1().min_h_0().child(content),

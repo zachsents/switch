@@ -1,9 +1,0 @@
-# whisper.cpp (Windows' dictation, whisper-rs-sys) built for x86-64-v3 (AVX2, FMA, F16C): every PC
-# Windows 11 runs on has them. Without, a cross build leaves ggml without SIMD, some 20 times slower.
-[env]
-GGML_NATIVE = "OFF"
-GGML_AVX = "ON"
-GGML_AVX2 = "ON"
-GGML_FMA = "ON"
-GGML_F16C = "ON"
-GGML_BMI2 = "ON"

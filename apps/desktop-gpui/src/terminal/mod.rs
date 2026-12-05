@@ -9,8 +9,6 @@
 
 pub mod colors;
 pub mod keys;
-#[cfg(windows)]
-mod proc_win;
 pub mod session;
 pub mod view;
 pub mod window;
@@ -91,12 +89,10 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-escape", view::Key("alt-escape".into()), Some("Terminal")),
         KeyBinding::new("tab", view::Key("tab".into()), Some("Terminal")),
         KeyBinding::new("shift-tab", view::Key("shift-tab".into()), Some("Terminal")),
-        // Ctrl and its letters are the shell's on Windows (Ctrl+C stops what runs), so the
-        // terminal's own keys take Shift too, as Windows Terminal's do; Ctrl+Esc is the Start menu's.
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-escape" } else { "ctrl-alt-escape" }, view::Leave, Some("Terminal")),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-shift-c" }, text_field::Copy, Some("Terminal")),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" }, text_field::Paste, Some("Terminal")),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-shift-a" }, text_field::SelectAll, Some("Terminal")),
+        KeyBinding::new("cmd-escape", view::Leave, Some("Terminal")),
+        KeyBinding::new("cmd-c", text_field::Copy, Some("Terminal")),
+        KeyBinding::new("cmd-v", text_field::Paste, Some("Terminal")),
+        KeyBinding::new("cmd-a", text_field::SelectAll, Some("Terminal")),
     ]
 }
 

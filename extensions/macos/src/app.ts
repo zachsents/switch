@@ -20,7 +20,6 @@ import {
   tool,
 } from "switch-ext-kit"
 import { decode } from "./barcodes.ts"
-import { textedCode } from "./codes.ts"
 import { fillBoxes, readText } from "./pictures.ts"
 import { capture, hands } from "./hands.ts"
 import * as vault from "./vault.ts"
@@ -695,23 +694,6 @@ const barcodes = tool(
     }),
 )
 
-// The browser's sign-in reads a texted code here (codes.ts): never the agent.
-const authenticationCode = tool(
-  "authentication_code",
-  {
-    description:
-      "Private sign-in transport: the newest code `site` texted to this Mac's Messages since `since` (epoch ms).",
-    readOnly: true,
-    appOnly: true,
-    input: Schema.Struct({ site: Schema.String, since: Schema.Finite }),
-  },
-  (input) =>
-    Effect.try({
-      try: () => textedCode(input.site, input.since),
-      catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-    }),
-)
-
 // The core's redaction reads every picture before it's kept or shown (pictures.ts): never the agent's.
 const pictureText = tool(
   "picture_text",
@@ -918,7 +900,6 @@ export const macosApp = defineApp({
     listFiles,
     statFile,
     barcodes,
-    authenticationCode,
     pictureText,
     pictureFill,
     vitals,

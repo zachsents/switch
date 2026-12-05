@@ -5,11 +5,7 @@
 // A release build on Windows is a windowed app, with no console beside it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(target_os = "macos")]
-use base::{color_panel, native_menu};
-use base::webview;
-#[cfg(not(target_os = "macos"))]
-use platform::menus::{color_panel, native_menu};
+use base::{color_panel, native_menu, webview};
 
 mod a2ui;
 mod app;
@@ -52,12 +48,8 @@ mod marks;
 mod menu;
 #[cfg(target_os = "macos")]
 mod media;
-// Windows plays them with Media Foundation, the same calls and look.
-#[cfg(windows)]
-#[path = "media_windows.rs"]
-mod media;
-// Elsewhere nothing plays video or sound in place: the same calls, no player.
-#[cfg(not(any(target_os = "macos", windows)))]
+// Elsewhere (Windows) nothing plays video or sound in place yet: the same calls, no player.
+#[cfg(not(target_os = "macos"))]
 #[path = "media_elsewhere.rs"]
 mod media;
 mod media_glyphs;
@@ -70,9 +62,6 @@ mod outbox;
 mod own;
 mod palette;
 mod pictures;
-// Windows' Quick Look.
-#[cfg(windows)]
-mod preview;
 mod platform;
 mod queries;
 mod rail;
@@ -109,11 +98,6 @@ gpui::actions!(switch_app, [Quit]);
 fn main() {
     let started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    // `--dictation`: Windows' dictation helper, as dictation.rs runs it (the Mac's is a Swift one).
-    #[cfg(windows)]
-    if std::env::args().nth(1).as_deref() == Some("--dictation") {
-        std::process::exit(platform::dictation_windows::run());
-    }
     // `--install-core`: the core this app carries put in and started, without a window.
     if std::env::args().nth(1).as_deref() == Some("--install-core") {
         match platform::standalone::ensure() {
