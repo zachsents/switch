@@ -1,4 +1,5 @@
-// On another Mac, only a simulator's boot is held back, while the Mac is busy (sim-gate.ts), and
+// On another Mac, a simulator's boot is held back while the Mac is busy, and a turn's release build
+// while a simulator is up (sim-gate.ts), and
 // on one whose config provides `no-builds` (where the deploy builds), an agent's cargo builds are
 // refused: the hook reads the turn's command line, a `cargo` stand-in catches a script's, both only
 // for a process carrying the agent's mark (SWITCH_WORK), so the deploy's lanes, which carry none
@@ -58,9 +59,11 @@ export const guardOf = (
     return undefined
   }
   const root = path.join(dir, "sim-gate")
-  const bin = simGate(path.join(root, "bin"))
   const noBuilds = provides.includes(NO_BUILDS)
-  cargoStandIn(bin, noBuilds)
+  const bin = simGate(path.join(root, "bin"), !noBuilds)
+  if (noBuilds) {
+    cargoStandIn(bin, true)
+  }
   const self = compiled ? [process.execPath] : [process.execPath, Bun.main]
   return {
     ...(noBuilds && { hook: [...self, "guard", "--no-builds"].map(quote).join(" ") }),

@@ -5,7 +5,11 @@
 // A release build on Windows is a windowed app, with no console beside it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use base::{color_panel, native_menu, webview};
+#[cfg(target_os = "macos")]
+use base::{color_panel, native_menu};
+use base::webview;
+#[cfg(not(target_os = "macos"))]
+use platform::menus::{color_panel, native_menu};
 
 mod a2ui;
 mod app;

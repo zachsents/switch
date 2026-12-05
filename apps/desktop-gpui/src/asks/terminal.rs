@@ -70,9 +70,56 @@ fn script(command: &Command) -> String {
     lines.join("\n") + "\n"
 }
 
-#[cfg(not(target_os = "macos"))]
-fn in_terminal(_command: &Command) -> Result<(), String> {
-    Err("No terminal app here".into())
+/// A value as one single-quoted word for PowerShell.
+#[cfg(windows)]
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// The script PowerShell runs, as Terminal's on a Mac: it removes itself, clears the window, goes to
+/// the folder and puts the command at the prompt to edit (PSReadLine's buffer, once the prompt is
+/// up); ↵ runs it, and the shell stays.
+#[cfg(windows)]
+fn script(command: &Command) -> String {
+    let mut lines = vec!["Remove-Item -LiteralPath $PSCommandPath -Force; Remove-Item -LiteralPath (Split-Path $PSCommandPath) -ErrorAction SilentlyContinue".to_string(), "Clear-Host".to_string()];
+    if let Some(cwd) = command.cwd.as_deref().filter(|c| !c.is_empty()) {
+        let to = match cwd.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') => format!("(Join-Path $HOME {})", quoted(rest.trim_start_matches(['/', '\\']))),
+            _ => quoted(cwd),
+        };
+        lines.push(format!("Set-Location -LiteralPath {to}"));
+    }
+    lines.push(format!("$null = Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -MaxTriggerCount 1 -Action {{ [Microsoft.PowerShell.PSConsoleReadLine]::Insert({}) }}", quoted(&command.run)));
+    lines.join("\r\n") + "\r\n"
+}
+
+/// In Windows Terminal where it's installed, else a PowerShell window of its own.
+#[cfg(windows)]
+fn in_terminal(command: &Command) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!("switch-command-{}-{at}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("Switch.ps1");
+    // With its byte order mark, so Windows PowerShell reads it as UTF-8.
+    let mut bytes = vec![0xef, 0xbb, 0xbf];
+    bytes.extend(script(command).into_bytes());
+    std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    let shell = if which("pwsh.exe") { "pwsh.exe" } else { "powershell.exe" };
+    let args = ["-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-File"];
+    let started = if which("wt.exe") {
+        std::process::Command::new("wt.exe").args(["new-tab", "--title", "Switch", shell]).args(args).arg(&file).spawn()
+    } else {
+        // A console of its own (CREATE_NEW_CONSOLE), not the app's.
+        std::process::Command::new(shell).args(args).arg(&file).creation_flags(0x0000_0010).spawn()
+    };
+    started.map(|_| ()).map_err(|e| format!("The terminal didn't open: {e}"))
+}
+
+/// Whether a program is on the PATH (Windows Terminal's `wt.exe` is an app alias in WindowsApps).
+#[cfg(windows)]
+fn which(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).exists()))
 }
 
 #[cfg(target_os = "macos")]

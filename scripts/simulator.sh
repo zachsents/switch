@@ -11,7 +11,8 @@
 #   sh scripts/simulator.sh udid   prints its udid without booting it.
 #
 # It refuses to make or boot one under 8 GB free (scripts/room.sh), and boots one only once the Mac
-# has eased (scripts/sim-gate.sh), waiting 10 min at most, then exiting 75: come back later then,
+# has eased, with no other heavy job running and memory to fit it (scripts/sim-gate.sh), waiting
+# 10 min at most, then exiting 75: come back later then,
 # never retry in a loop. With no iOS runtime here it downloads the newest only with 8 GB to spare after it. Up, it deletes what goes beyond one runtime
 # and one device: older iOS runtimes and other simulators, each only while shut down.
 set -eu
@@ -171,9 +172,10 @@ fi
 # so it outlives the checkout too.
 if ! kill -0 "$(cat "$dir/watcher" 2> /dev/null || echo none)" 2> /dev/null; then
   cp "$0" "$dir/simulator.sh"
-  env -u SWITCH_WORK -u SWITCH_SIM_LOCKED nohup sh -c '
+  # From / so a worktree removed under it doesn't fill its log with getcwd errors every minute.
+  (cd / && env -u SWITCH_WORK -u SWITCH_SIM_LOCKED nohup sh -c '
     echo $$ > "$1/watcher"
     while sleep 60; do /usr/bin/lockf -k "$1/lock" env SWITCH_SIM_LOCKED=1 sh "$1/simulator.sh" tick 2>> "$1/log" || break; done
-    rm -f "$1/watcher"' sh "$dir" > /dev/null 2>&1 < /dev/null &
+    rm -f "$1/watcher"' sh "$dir" > /dev/null 2>&1 < /dev/null &)
 fi
 echo "$udid"

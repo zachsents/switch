@@ -85,6 +85,8 @@ pub struct Session {
     tx: Option<EventLoopSender>,
     /// The PTY's own end, to ask which program is in front.
     pty: Option<std::fs::File>,
+    /// The shell's process, on Windows (a ConPTY has no process group to ask).
+    shell_pid: Option<u32>,
     pub size: Size,
     /// The title a program set (OSC 0 or 2).
     pub title: Option<String>,
@@ -127,7 +129,7 @@ impl Session {
         let size = Size { cols: 80, rows: 24, cell_w: 8, cell_h: 16 };
         let (tx, rx) = unbounded();
         let term = Arc::new(FairMutex::new(Term::new(config(), &size, Listener(tx.clone()))));
-        let mut s = Session { id, start, term, tx: None, pty: None, size, title: None, exited: None, wrote_at: Instant::now(), marked: None, palette: None, generation: 0, pending: None, settling: 0 };
+        let mut s = Session { id, start, term, tx: None, pty: None, shell_pid: None, size, title: None, exited: None, wrote_at: Instant::now(), marked: None, palette: None, generation: 0, pending: None, settling: 0 };
         s.listen(rx, 0, cx);
         s.spawn(Listener(tx), cx);
         s
@@ -181,6 +183,10 @@ impl Session {
         #[cfg(unix)]
         {
             self.pty = pty.file().try_clone().ok();
+        }
+        #[cfg(windows)]
+        {
+            self.shell_pid = pty.child_watcher().pid().map(|p| p.get());
         }
         let event_loop = match EventLoop::new(self.term.clone(), listener, pty, true, false) {
             Ok(l) => l,
@@ -271,6 +277,7 @@ impl Session {
         self.exited = Some(code);
         self.tx = None;
         self.pty = None;
+        self.shell_pid = None;
         // Its code on the screen, under what it left, dimmed.
         let mut term = self.term.lock();
         let mut p: Processor = Processor::new();
@@ -326,15 +333,18 @@ impl Session {
         }
     }
 
-    /// The program in front in the shell: not read where there's no process group to read it by.
-    #[cfg(not(target_os = "macos"))]
+    /// The program in front in the shell (`vim`, `python`, the shell itself): its newest descendant.
+    #[cfg(windows)]
     pub fn program(&self) -> Option<String> {
-        None
+        let (_, name) = super::proc_win::front(self.shell_pid?)?;
+        Some(super::proc_win::shown(&name))
     }
 
-    #[cfg(not(target_os = "macos"))]
+    /// The folder the program in front is in.
+    #[cfg(windows)]
     pub fn cwd(&self) -> Option<PathBuf> {
-        None
+        let (pid, _) = super::proc_win::front(self.shell_pid?)?;
+        super::proc_win::cwd(pid)
     }
 
     /// The program in front in the shell (`vim`, `htop`, the shell itself), by its process group.
@@ -374,14 +384,14 @@ impl Session {
     /// Its name as a window or the list shows it: the program's title, else the program in front
     /// and the folder it's in.
     pub fn name(&self) -> String {
-        if let Some(t) = self.title.clone().filter(|t| !t.trim().is_empty()) {
+        if let Some(t) = self.title.clone().filter(|t| !t.trim().is_empty() && !console_default(t)) {
             return t;
         }
         let folder = self.cwd().or_else(|| self.start.cwd.clone()).map(|p| {
             let home = home();
             match p.strip_prefix(&home) {
                 Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-                Ok(rest) => format!("~/{}", rest.display()),
+                Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
                 Err(_) => p.display().to_string(),
             }
         });
@@ -459,4 +469,10 @@ fn trim_lines(s: &str) -> String {
 /// Starts one, kept in the app's list of terminals.
 pub fn start(id: String, start: Start, cx: &mut App) -> Entity<Session> {
     cx.new(|cx| Session::new(id, start, cx))
+}
+
+/// A Windows console's own title, the program's path ("Administrator: C:\…\powershell.exe"),
+/// which ConPTY sends as the title: not a title a program set, so the name is what's in front.
+fn console_default(title: &str) -> bool {
+    cfg!(windows) && title.trim_end().to_ascii_lowercase().ends_with(".exe") && title.contains('\\')
 }

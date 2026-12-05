@@ -24,19 +24,16 @@ pub mod notify;
 pub mod oauth;
 #[cfg(target_os = "macos")]
 pub mod pasteboard;
-/// No pasteboard of files or share picker here yet: Copy and Share do nothing.
-#[cfg(not(target_os = "macos"))]
-pub mod pasteboard {
-    pub fn copy(_at: &std::path::Path) -> bool {
-        false
-    }
-    pub fn pointer() -> Option<(f64, f64)> {
-        None
-    }
-    pub fn share(_at: &std::path::Path, _at_point: Option<(f64, f64)>) -> bool {
-        false
-    }
-}
+// The clipboard and Windows' share window.
+#[cfg(windows)]
+#[path = "clipboard_win.rs"]
+pub mod pasteboard;
+#[cfg(windows)]
+#[path = "icu_win.rs"]
+pub mod icu;
+#[cfg(windows)]
+#[path = "menus_win.rs"]
+pub mod menus;
 pub mod quicklook;
 pub mod snapshot;
 pub mod standalone;
@@ -69,6 +66,13 @@ pub fn before_run(app: &Application) {
 
 /// As the app starts, before its window: the services every window shares.
 pub fn start(cx: &mut App) {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let fonts: Vec<std::borrow::Cow<'static, [u8]>> = vec![include_bytes!("../../fonts/SwitchSign-Regular.otf").as_slice().into(), include_bytes!("../../fonts/SwitchSign-Bold.otf").as_slice().into()];
+        if let Err(e) = cx.text_system().add_fonts(fonts) {
+            log::warn!("fonts: {e}");
+        }
+    }
     sweep_quiet_folders();
     crate::auth::keep_paired(cx.global::<crate::net::Net>().clone());
     dictation::init(cx);

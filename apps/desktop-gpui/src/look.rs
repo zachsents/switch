@@ -52,9 +52,11 @@ impl Global for Look {}
 
 #[cfg(target_os = "macos")]
 pub const SIGN: &str = "DIN Condensed";
-/// Windows' own DIN (Bahnschrift, DIN 1451), condensed.
+/// Datto's D-DIN Condensed (DIN 1451, OFL), carried by the app (fonts/) as "Switch Sign": its width
+/// marked normal, since gpui asks DirectWrite for normal widths only (Windows' Bahnschrift Condensed
+/// isn't found for that), and renamed as the OFL asks of a changed copy.
 #[cfg(not(target_os = "macos"))]
-pub const SIGN: &str = "Bahnschrift Condensed";
+pub const SIGN: &str = "Switch Sign";
 pub const SANS: &str = ".SystemUIFont";
 #[cfg(target_os = "macos")]
 pub const MONO: &str = "Menlo";

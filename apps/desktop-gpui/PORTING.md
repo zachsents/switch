@@ -728,14 +728,58 @@ The app builds for `x86_64-pc-windows-msvc` from the same code: what's the Mac's
 `platform/appkit.rs`'s calls (`platform/win32.rs`), Credential Manager for the credential (keyring),
 gpui's toasts for notifications, the window's picture from gpui's frame, image-crate thumbnails,
 PowerShell in a ConPTY for terminals, Ctrl for ⌘ in every binding and the keys shown
-(`commands::key_binding`, `platform_glyphs`), Bahnschrift and Consolas for DIN and Menlo, and
-caption keys at the band's right end. Built with `cargo xwin build --target
+(`commands::key_binding`, `platform_glyphs`), and in the views' own key handlers
+(`commands::primary`), Consolas for Menlo, and caption keys at the band's right end. Built with `cargo xwin build --target
 x86_64-pc-windows-msvc` (a debug build compiles gpui's shaders as it starts, from gpui's source path;
 a release build compiles them with the Windows SDK's fxc, so it builds on Windows).
 
-Not on Windows yet: pages and widgets' web views (`base/src/elsewhere.rs`; WebView2 would be the
-counterpart), video and sound (`media_elsewhere.rs`; Media Foundation), dictation and Quick Look
-(Swift helpers), Copy and Share of a file and pasting files (`pasteboard`), native popup menus and
-the color panel, Messages' tapback glyphs (drawn ones instead), locale-aware dates and figures
-(English's), the carried core and launch at login (launchd), and updates (the feed and its swap are
-the Mac's app bundle).
+What the Mac's AppKit and helpers do, on Windows (each checked on a real Windows Server 2025 desktop
+at 1600x1000, driven by real pointer and keys):
+
+- Files to and from the clipboard (`platform/clipboard_win.rs`, `pasteboard` there): Copy puts a
+  file on it as Explorer's Copy does (CF_HDROP, a copy not a move), a picture also as PNG and a DIB,
+  so it pastes into Paint or a browser as the picture and into Explorer as the file. A paste in the
+  chat takes files Explorer copied, else a picture's data (PNG, else a DIB made PNG), as chips
+  (`files::pasted`). Share opens Windows' share window for the file
+  (IDataTransferManagerInterop, from the message loop after the menu's click: `appkit::later`).
+  Checked: two files pasted from Explorer became chips and sent; Copy Image pasted as a 320x200
+  picture and as the file; Download, Open (the default app, ShellExecute) and Show in Explorer.
+  Windows Server shows its share window with no targets ("couldn't show you all the ways"), as it
+  does for Explorer's own Share; Windows 11 lists its apps there.
+- Right-click menus, the menu bar's menus, the color panel and About (`platform/menus_win.rs`, as
+  `native_menu` and `color_panel`): each a window of the app's own drawing (gpui's pop-up kind: out
+  of the taskbar, on top, rounded by DWM as Windows 11's menus are), in the app's look. A menu opens
+  at the pointer, flips at the display's edge, takes ↑↓, ↵, Esc, ←/→ through submenus (a submenu's
+  name heads it, a click goes back) and a letter, shows each item's shortcut as the window binds it
+  (Ctrl+Shift+N), and goes when another window takes the front. Windows has no menu bar: the band's
+  first key (≡) and F10 open the menu bar's menus as one menu, the Mac's own items (Hide Others,
+  Show All, Bring All to Front) left out. The color panel is UI SDK for gpui's color picker (area,
+  hue, swatch, hex), one window whose choice reaches whoever opened it last, as AppKit's shared
+  panel's. Checked: a space's menu (Copy Link copied its link), a file's menu, ≡ and F10 into Help ▸
+  About and View, the theme's swatches into the panel.
+- Every window's strip (Settings, a widget's, an ask's, a terminal's, the reader's): Windows' caption
+  keys at its right end (`kit::caption_keys`, `kit::close_key` for a panel), no room for traffic
+  lights at its left (`kit::lights`), and dragging by Windows' own move loop (`appkit::start_move`,
+  WM_NCLBUTTONDOWN on the caption, posted so it starts after gpui's event). A window made unseen
+  (the composer) is shown the first time by gpui, where and as big as it was made.
+- The terminal's program in front and its folder (`terminal/proc_win.rs`): ConPTY has no process
+  group, so the program in front is the shell's newest descendant (conhost aside), its folder read
+  from its process parameters; a console's default title (the program's path) isn't taken as a title.
+  The terminal's own Copy, Paste and Select All are Ctrl+Shift+C/V/A (Ctrl+C is the shell's), Leave
+  Ctrl+Alt+Esc. Checked: `ping` in front showed "PING C:\test", the folder "~" at home.
+- Open in Terminal (`asks/terminal.rs`): Windows Terminal (`wt.exe`) where it's installed, else a
+  PowerShell console of its own, in the command's folder with the command typed at the prompt
+  (PSReadLine's buffer) waiting for ↵, the script removing itself. Checked from an item's card.
+- Days, times and figures in the PC's language (`platform/icu_win.rs`): Windows' own ICU
+  (icuin.dll) with CLDR's skeletons, as Foundation's formatters on a Mac; the clock (12 or 24 hours)
+  as the user set it. Checked with the culture set to de-DE.
+- The sign face: Datto's D-DIN Condensed (DIN 1451, OFL; `fonts/`) carried by the app as
+  "Switch Sign", its width marked normal and renamed as the OFL asks of a changed copy: gpui asks
+  DirectWrite for normal widths only, so Windows' Bahnschrift Condensed was never found.
+- "This Mac" reads "This PC" where the app names the machine (`helpers::MACHINE`), "Show in
+  Finder" "Show in Explorer", "Quick Look" "Preview".
+- Messages' tapback glyphs are the Mac's own art: on Windows `tapback.rs` draws its own.
+
+Being ported now (each lands its own section here): web views (WebView2), video and sound (Media
+Foundation), dictation and the preview window, the carried core, and the installer, updates and
+release builds.

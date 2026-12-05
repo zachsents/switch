@@ -3,6 +3,7 @@
 //! Its shell ending closes a window of its own; a pinned one's window closing puts it back in its
 //! column, its shell going on.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, Styled,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, px, size,
@@ -112,18 +113,19 @@ impl Render for TerminalWindow {
                     .flex_none()
                     .items_center()
                     .h(u(30.))
-                    .pl(px(84.))
-                    .pr(u(12.))
+                    .pl(crate::kit::lights(84.))
+                    .pr(crate::kit::strip_end())
                     .border_b(px(l.w1))
                     .border_color(l.line1)
                     .on_mouse_down(MouseButton::Left, |e, window, _| {
                         if e.click_count == 2 {
                             window.titlebar_double_click();
                         } else {
-                            window.start_window_move();
+                            crate::platform::appkit::start_move(window);
                         }
                     })
-                    .child(div().min_w_0().truncate().text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink2).child(SharedString::from(name))),
+                    .child(div().min_w_0().truncate().text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink2).child(SharedString::from(name)))
+                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(crate::kit::caption_keys(window, &l))),
             )
             .child(div().flex_1().min_h_0().child(self.view.clone()))
     }

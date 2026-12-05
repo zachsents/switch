@@ -175,7 +175,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         let (pg, nm) = (page.clone(), name.clone());
         rows.push(
             line(&l)
-                .child(div().w(u(120.)).flex_none().child("This Mac"))
+                .child(div().w(u(120.)).flex_none().child(if cfg!(target_os = "macos") { "This Mac" } else { "This PC" }))
                 .child(div().flex_1().min_w_0().child(gpui::Styled::w_full(ui_sdk::components::input::Input::root(&name, cx).aria_label("Name"))))
                 .when_some(named, |d, n| d.child(data(n, None, &l)))
                 .child(kit::press(kit::button("setup-name", Btn::Key, true, &l), true, move |_, _, cx| {

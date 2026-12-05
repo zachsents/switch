@@ -161,7 +161,7 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
     let step = Beat::step(cx);
     let marks_of: Vec<(String, crate::derive::Station)> = way.iter().map(|id| (id.clone(), m.derived.station(id))).collect();
     // ‹ ›: a key each, quiet with nowhere to go (no tip, no tab stop).
-    let key = |id: &'static str, back: bool, on: bool, label: &'static str, window: &mut Window, cx: &mut App| {
+    let key = |id: &'static str, back: bool, on: bool, label: String, window: &mut Window, cx: &mut App| {
         let d = crate::kit::no_drag(div().id(id))
             .role(gpui::Role::Button)
             .aria_label(if back { "Back" } else { "Forward" })
@@ -177,8 +177,8 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
             .child(marks::arrow(back, l.z(12.), l.ink2));
         if on { crate::kit::tip_under(crate::kit::focusable(d, l), id, label, window, cx) } else { d }
     };
-    let back = key("back", true, can_back, "Back ⌘[", window, cx).when(can_back, |d| d.on_click(|_, _, cx| Nav::back(cx)));
-    let forward = key("forward", false, can_forward, "Forward ⌘]", window, cx).when(can_forward, |d| d.on_click(|_, _, cx| Nav::forward(cx)));
+    let back = key("back", true, can_back, crate::commands::platform_glyphs("Back ⌘["), window, cx).when(can_back, |d| d.on_click(|_, _, cx| Nav::back(cx)));
+    let forward = key("forward", false, can_forward, crate::commands::platform_glyphs("Forward ⌘]"), window, cx).when(can_forward, |d| d.on_click(|_, _, cx| Nav::forward(cx)));
     let mut stations: Vec<AnyElement> = vec![];
     for (i, (id, sst)) in marks_of.iter().enumerate() {
         let sink = if id == HOME { l.ink2 } else { l.ink_of(sst) };
@@ -224,6 +224,7 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
                 .mr(u(8.))
                 .flex()
                 .items_center()
+                .when(cfg!(windows), |d| d.child(app_menu_key(&l, window, cx)))
                 .child(back)
                 .child(forward),
         )
@@ -282,36 +283,39 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
                 })
                 .children(feed.map(|(thread, on)| updates_key(thread, on, l))),
         )
-        .when(cfg!(windows), |d| d.child(caption_keys(window, l)))
+        .when(cfg!(windows), |d| d.child(crate::kit::caption_keys(window, l)))
         .into_any_element()
 }
 
-/// Windows' minimize, maximize and close, at the band's right end as a Windows titlebar has them:
-/// gpui hands a press on each to the system (`window_control_area`).
-fn caption_keys(window: &Window, l: &Look) -> impl IntoElement {
-    use gpui::WindowControlArea as Area;
-    let glyph = |id: &'static str, area: Area, glyph: &'static str, close: bool| {
-        crate::kit::no_drag(div().id(id))
-            .flex()
-            .items_center()
-            .justify_center()
-            .h_full()
-            .w(px(46.))
-            .font_family("Segoe MDL2 Assets")
-            .text_size(px(10.))
-            .text_color(l.ink)
-            .map(|d| if close { d.hover(|s| s.bg(gpui::rgb(0xc42b1c)).text_color(gpui::white())) } else { d.hover(crate::kit::lit(l)) })
-            .window_control_area(area)
-            .child(glyph)
-    };
-    let maximized = window.is_maximized();
-    div()
+/// Windows' menu key, the band's first: the menu bar's menus (Windows has no menu bar), as F10
+/// opens them too.
+fn app_menu_key(l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+    let d = crate::kit::no_drag(div().id("app-menu"))
+        .role(gpui::Role::Button)
+        .aria_label("Menu")
+        .w(u(24.))
+        .h(u(22.))
         .flex()
-        .h_full()
-        .ml(u(6.))
-        .child(glyph("minimize", Area::Min, "\u{E921}", false))
-        .child(glyph("maximize", Area::Max, if maximized { "\u{E923}" } else { "\u{E922}" }, false))
-        .child(glyph("close", Area::Close, "\u{E8BB}", true))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(u(4.))
+        .hover(crate::kit::lit(l))
+        .active(|s| s.bg(l.hover))
+        .font_family("Segoe MDL2 Assets")
+        .text_size(l.z(12.))
+        .text_color(l.ink2)
+        .child("\u{E700}")
+        .on_click(|_, window, cx| open_app_menu(window, cx));
+    crate::kit::tip_under(crate::kit::focusable(d, l), "app-menu", "Menu F10", window, cx).into_any_element()
+}
+
+/// The app menu under its key, at the band's left.
+pub fn open_app_menu(window: &mut Window, cx: &mut App) {
+    #[cfg(not(target_os = "macos"))]
+    crate::menu::app_menu(Some(gpui::point(px(8.), px(30.) * cx.global::<Look>().zoom)), window, cx);
+    #[cfg(target_os = "macos")]
+    let _ = (window, cx);
 }
 
 /// A task's Updates key, square: filled in ink while its feed is on, a hairline round it while

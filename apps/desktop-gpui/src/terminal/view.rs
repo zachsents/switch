@@ -109,7 +109,7 @@ impl TerminalView {
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let s = self.session.read(cx);
         if s.exited.is_some() {
-            if e.keystroke.key == "enter" && !e.keystroke.modifiers.platform {
+            if e.keystroke.key == "enter" && !crate::commands::primary(&e.keystroke.modifiers) {
                 self.session.update(cx, |s, cx| s.restart(cx));
                 cx.stop_propagation();
             }
@@ -329,7 +329,7 @@ impl TerminalView {
         if pinned {
             items.extend([MenuItem::separator(), a("Open in Window", Op::Window), a("Remove", Op::Remove)]);
         }
-        base::native_menu::popup(items, window, cx);
+        crate::native_menu::popup(items, window, cx);
     }
 }
 

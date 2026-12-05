@@ -26,9 +26,11 @@ extension.
 - The iPhone app in a simulator: `sh scripts/room.sh` before a build, then
   `-destination id=$(sh scripts/simulator.sh up)`, and `sh scripts/simulator.sh down` once done.
   It's the Mac's one simulator, shared by every task: never make one, download or delete an iOS
-  runtime, or delete a simulator yourself. It boots only once the Mac has eased; exit 75 means the
-  Mac stayed busy: come back in a later turn (a watch), never retry in a loop. On a Mac, every
-  other way to boot one (`simctl boot`, `xcodebuild test`, an old script) is held back the same.
+  runtime, or delete a simulator yourself. It boots only once the Mac has eased (no other heavy
+  job, such as a release build, and memory to fit it); exit 75 means the Mac stayed busy: come back
+  in a later turn (a watch), never retry in a loop. On a Mac, every other way to boot one
+  (`simctl boot`, `xcodebuild test`, an old script) is held back the same, and a release build
+  waits while it's up.
 - `bun run check` (denylist, UI copy, lint, format) and `bun run typecheck` after edits.
 - UI copy is labels, data and a one- or two-word placeholder; `ui-captions` fails on the rest.
   Its allowlist (`scripts/ui-captions.allow`) is for real information only, such as a permission

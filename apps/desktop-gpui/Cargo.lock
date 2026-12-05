@@ -7257,6 +7257,8 @@ dependencies = [
  "url",
  "uuid",
  "wgpu 30.0.2",
+ "windows 0.61.3",
+ "windows-collections 0.2.0",
  "windows-sys 0.61.2",
  "zip",
 ]

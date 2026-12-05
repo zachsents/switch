@@ -110,7 +110,10 @@ wgpu = { version = "30", default-features = false, features = ["metal"] }
 wgpu = { version = "30", default-features = false, features = ["dx12"] }
 # The credential (auth.rs) in Windows' Credential Manager, as the Keychain holds it on a Mac.
 keyring = { version = "3", features = ["windows-native"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# WinRT: Windows' share window for a file (platform/clipboard_win.rs).
+windows = { version = "0.61", features = ["ApplicationModel_DataTransfer", "Foundation_Collections", "Storage", "Storage_Streams", "Win32_UI_Shell"] }
+windows-collections = "0.2"
 
 [build-dependencies]
 cc = "1"
