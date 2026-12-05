@@ -81,13 +81,25 @@ pub fn lit(l: &Look) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement 
     move |s: gpui::StyleRefinement| s.bg(c)
 }
 
-/// The hover over what draws its own ground (a cover, a picture, a filled inset), where `lit`'s
-/// background would sit hidden under it: the ink washed over it under the pointer, instantly. A
-/// child laid over the whole of it, after its picture and before what sits on the picture (a
-/// plate), rounded as it is.
-pub fn wash(l: &Look) -> Div {
-    let c = l.wash;
-    div().absolute().top_0().left_0().size_full().hover(move |s| s.bg(c))
+/// The hover over what draws its own ground (a picture, a filled inset), where `lit`'s background
+/// would sit hidden under it: under the pointer, instantly, a 2 px ring of `wash` just inside its
+/// edge with a 1 px hairline of the background inside that, so it reads on a dark picture and a
+/// light one alike and covers none of it. A child laid over the whole of it, after what it draws;
+/// `radius` its corners.
+pub fn wash(l: &Look, radius: gpui::Pixels) -> Div {
+    let (c, halo) = (l.wash, l.bg.opacity(0.8));
+    let inner = if radius > px(2.) { radius - px(2.) } else { px(0.) };
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .group("wash")
+        .rounded(radius)
+        .border_2()
+        .border_color(gpui::transparent_black())
+        .hover(move |s| s.border_color(c))
+        .child(div().absolute().top_0().left_0().size_full().rounded(inner).border_1().border_color(gpui::transparent_black()).group_hover("wash", move |s| s.border_color(halo)))
 }
 
 /// Keyboard focus (`focused`): a hairline in ink3 just inside the edge, an outline that moves

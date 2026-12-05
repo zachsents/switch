@@ -263,6 +263,12 @@ const ANSWERS: Record<string, string> = {
   dislike: 'a "not that": it\'s wrong or not what they want',
 }
 
+/** The same tapbacks on words or a file of it: an answer to that part alone. */
+const ON_PART: Record<string, string> = {
+  yes: "their yes to those words: do what they propose, or take yes as the answer to that question",
+  no: "their no to those words: don't do it, or take no as the answer to that question",
+}
+
 /** Whether the user's reaction on the agent's message carries an answer that needs a turn. */
 export const answersAgent = (reaction: string, onPart: boolean) =>
   Object.hasOwn(ANSWERS, reaction) || onPart
@@ -278,14 +284,20 @@ export const answerLine = (
   quoted: string | null,
   file: string | null = null,
 ) => {
+  const onPart = quoted !== null || file !== null
   const meant =
+    (onPart ? ON_PART[reaction] : undefined) ??
     ANSWERS[reaction] ??
     (reaction === "emphasize" ? "!! (emphasize: that one, it matters)" : reaction)
+  // A yes or a no on words answers those words alone; a like or a love there picks them.
+  const answer = Object.hasOwn(ANSWERS, reaction)
+  const pick = answer ? "" : " That's their pick."
+  const alone = answer ? " alone" : ""
   const clipped = words.length > 1500 ? `${words.slice(0, 1500)}…` : words
   return [
     `The user reacted ${reaction === "emphasize" ? "!!" : reaction} to your message ${String(seq)}: "${clipped}".`,
-    quoted === null ? "" : `On these words of it: "${quoted}". That's their pick.`,
-    file === null ? "" : `On its file ${file}. That's their pick.`,
+    quoted === null ? "" : `On these words of it${alone}: "${quoted}".${pick}`,
+    file === null ? "" : `On its file ${file}${alone}.${pick}`,
     `Read it as their reply (${meant}) and act on it now.`,
   ]
     .filter((l) => l !== "")

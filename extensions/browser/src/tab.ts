@@ -9,6 +9,7 @@ import path from "node:path"
 import * as chrome from "./chrome.ts"
 import type { Json } from "./chrome.ts"
 import { isJson } from "./chrome.ts"
+import { frameAt } from "./frame-at.ts"
 import { redact } from "./guard.ts"
 import { session } from "./session.ts"
 import type { Session } from "./session.ts"
@@ -731,21 +732,13 @@ export class Tab {
    * point isn't on one.
    */
   async foreignFrame(at: { x: number; y: number }): Promise<Frame | null> {
-    const hit = await this.cdp("DOM.getNodeForLocation", {
-      x: Math.round(at.x),
-      y: Math.round(at.y),
-      includeUserAgentShadowDOM: false,
-      ignorePointerEventsNone: true,
-    })
-    const backendNodeId = num(hit.backendNodeId)
-    if (backendNodeId === null) {
+    const found = await frameAt(async (method, params) => await this.cdp(method, params), at)
+    if (found === null) {
       return null
     }
-    const described = await this.cdp("DOM.describeNode", { backendNodeId })
-    const node = isJson(described.node) ? described.node : {}
-    const frameId = str(node.frameId)
-    if (!/^i?frame$/iu.test(str(node.nodeName)) || frameId === "") {
-      return null
+    const { frameId } = found
+    if (!found.own) {
+      return { frameId, session: null }
     }
     const own = await chrome.call(
       "frame",

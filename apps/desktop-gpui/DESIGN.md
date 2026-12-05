@@ -18,7 +18,7 @@ every state.
 ## Rules
 
 1. **One background,** `bg`, everywhere: the band, page, rail, widgets, chat, popovers, menus,
-   ask and reading windows, the box, keys. Hover changes only the background (`lit`, the theme's `hover` state token, `kit::lit`), instantly. It never changes a border, text color or geometry. Over what draws its own ground (a banner's cover, a picture, a filled inset) the same light is the ink washed over it (`kit::wash`), under any plate on it. Everything a click acts on lights.
+   ask and reading windows, the box, keys. Hover changes only the background (`lit`, the theme's `hover` state token, `kit::lit`), instantly. It never changes a border, text color or geometry. Over what draws its own ground (a picture, a filled inset), where a background would hide under it, the hover is a 2 px ring of the ink at half just inside its edge with a hairline of the background inside it, so it reads on dark and light pictures alike (`kit::wash`); on a space's banner its black plates light instead (`plate_lit`), since a ring there reads as keyboard focus. Never a fill over a picture, which veils it and reads as disabled. Everything a click acts on lights.
    Pressed, chosen or highlighted controls use the background wash `held`, without an added edge or bevel; keyboard focus uses the independent `focused` ring. The only other fills: a black plate on a picture (a
    camera's name), the green key, the user's words in their space's ink, the agent's in
    `bubble` gray, and marks.

@@ -303,10 +303,14 @@ impl Rail {
             // A banner's cover would hide a ring drawn under it: its ring is drawn over it.
             let ringed = focus.is_focused(window) && window.last_input_was_keyboard();
             if banners {
+                let group = SharedString::from(format!("banner-{id}"));
+                let lit = l.plate_lit;
                 let cover = cover.as_ref().and_then(|c| Pictures::get(c, gpui::ImageFormat::Jpeg, cx).map(|i| (c, i)));
                 rows.push(
-                    // Under the pointer its cover lights as a row does: the wash over it, under its plates.
+                    // Under the pointer its plates light (`plate_lit`), as a row's ground does: the cover
+                    // stays whole and untouched, and a ring would read as keyboard focus.
                     focusable(div().id(ElementId::Name(format!("banner-{id}").into())).track_focus(&focus).key_context("Row"), l)
+                        .group(group.clone())
                         .role(gpui::Role::Button)
                         .aria_label(space_name.clone())
                         .flex()
@@ -322,7 +326,6 @@ impl Rail {
                         .on_click(go)
                         .on_mouse_down(gpui::MouseButton::Right, menu)
                         .children(cover.map(|(_, i)| img(i).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover)))
-                        .child(crate::kit::wash(l))
                         .when(ringed, |d| d.child(div().absolute().top_0().left_0().size_full().border_2().border_color(l.ink2)))
                         .child(placed(format!("space-{id}"), &self.places))
                         .child(
@@ -334,11 +337,12 @@ impl Rail {
                                 .gap(u(8.))
                                 .rounded_r(u(6.))
                                 .bg(l.black)
+                                .group_hover(group.clone(), move |s| s.bg(lit))
                                 .py(u(6.))
                                 .pr(u(10.))
                                 .pl(u(14.))
                                 .text_color(l.white)
-                                .child(marks::ring(&st.code, ink, l.z(18.), l.black, l.white, false))
+                                .child(marks::ring(&st.code, ink, l.z(18.), gpui::transparent_black(), l.white, false))
                                 .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(18.)).pt(u(2.)).child(name.to_uppercase()))
                                 .when(mk.unread, |d| d.child(marks::unread(l.white))),
                         )
@@ -353,6 +357,7 @@ impl Rail {
                                     .gap(u(10.))
                                     .rounded(u(6.))
                                     .bg(l.black)
+                                    .group_hover(group.clone(), move |s| s.bg(lit))
                                     .px(u(8.))
                                     .py(u(5.))
                                     .text_color(l.white)

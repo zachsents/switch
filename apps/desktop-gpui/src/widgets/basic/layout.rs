@@ -248,7 +248,7 @@ pub fn button(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEle
             .when(!valid, |d| d.opacity(0.4))
             .relative()
             .child(picture)
-            .when(valid, |d| d.child(kit::wash(&l)));
+            .when(valid, |d| d.child(kit::wash(&l, gpui::px(0.))));
         return share(div(), c, ctx).child(key).into_any_element();
     }
     let key = kit::press(kit::button(ctx.id(c, "key"), look, valid, &l).role(gpui::Role::Button).aria_label(named), valid, move |_, _, cx| press(cx)).children(inner);

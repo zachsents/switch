@@ -134,7 +134,7 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
                             Some(p) => d.child(img(p).h(h).max_w(l.z(420.)).object_fit(ObjectFit::Cover)),
                             None => d.w(h),
                         })
-                        .child(crate::kit::wash(&l))
+                        .child(crate::kit::wash(&l, gpui::px(0.)))
                         .into_any_element()
                 }
                 // Whole in the slider's frame: one not in yet keeps the last one in its place.

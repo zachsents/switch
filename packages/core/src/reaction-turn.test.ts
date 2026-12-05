@@ -49,7 +49,8 @@ test("a yes on words of the agent's message starts a turn that says what was pic
   expect(turn?.space).toBe(HOME)
   expect(turn?.text).toContain("reacted yes to your message 10")
   expect(turn?.text).toContain("Two ways home")
-  expect(turn?.text).toContain('On these words of it: "~$656 with the 9:30a out')
+  expect(turn?.text).toContain('On these words of it alone: "~$656 with the 9:30a out')
+  expect(turn?.text).toContain("their yes to those words: do what they propose")
 })
 
 test("yes, no, question and dislike on the agent's whole message each start a turn", () => {

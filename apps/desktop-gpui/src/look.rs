@@ -13,8 +13,9 @@ pub struct Look {
     pub dark: bool,
     pub bg: Hsla,
     pub hover: Hsla,
-    /// The same light over what draws its own ground (a cover, a picture, a filled inset): the ink,
-    /// washed over it, a step stronger than `hover` so it reads on a busy picture.
+    /// The hover over what draws its own ground (a cover, a picture, a filled inset): a ring of the
+    /// ink at half, drawn just inside its edge. A fill over it would veil the picture and grey what's
+    /// on it, which reads as disabled; a ring reads on any picture and covers none of it.
     pub wash: Hsla,
     pub line1: Hsla,
     pub line_section: Hsla,
@@ -40,6 +41,9 @@ pub struct Look {
     pub red: Hsla,
     pub white: Hsla,
     pub black: Hsla,
+    /// A black plate on a picture (a banner's name and marks), lit under the pointer: the cover's
+    /// hover, which leaves the picture whole.
+    pub plate_lit: Hsla,
     /// How much text and everything with it are scaled.
     pub zoom: f32,
 }
@@ -138,7 +142,7 @@ impl Look {
             dark,
             bg: h(bg),
             hover: h(mix(bg, ink, 0.08)),
-            wash: h(ink).opacity(0.12),
+            wash: h(ink).opacity(0.5),
             line1: h(line1),
             line_section: h(hex(&section.color).unwrap_or(0)),
             line2: h(line2),
@@ -162,6 +166,7 @@ impl Look {
             red: h(hex(&s.danger).unwrap_or(0xd42a1f)),
             white: h(0xffffff),
             black: h(0x000000),
+            plate_lit: h(0x4a4a4a),
             zoom: zoom_of(t.size),
         }
     }

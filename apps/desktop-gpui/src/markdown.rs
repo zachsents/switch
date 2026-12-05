@@ -1296,7 +1296,7 @@ fn inline_image(src: &str, alt: &str, cx: &Ctx, l: &Look, window: &mut Window, a
                     Some(Ok(image)) => img(image).h(h).max_w_full().object_fit(gpui::ObjectFit::Contain).rounded(u(4.)).into_any_element(),
                     _ => div().h(h).into_any_element(),
                 })
-                .child(crate::kit::wash(l).rounded(u(4.)))
+                .child(crate::kit::wash(l, l.z(4.)))
                 .into_any_element()
         }
     }

@@ -420,7 +420,7 @@ fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool
                             .on_click(move |_, window, cx| open_here(window, cx))
                             .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
                             .child(picture(p, h, l.z(max_w), gpui::ObjectFit::Cover, radius, &l, window, cx))
-                            .child(crate::kit::wash(&l).rounded(radius))
+                            .child(crate::kit::wash(&l, radius))
                             .child(div().absolute().inset_0().rounded(radius).border_1().border_color(l.line1));
                         Some(reacted(tile, file, right, room, how, react, &l))
                     }
@@ -488,7 +488,7 @@ fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scrol
                 })
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
                 .child(picture(f, h, widest, gpui::ObjectFit::Contain, l.z(18.), l, window, cx))
-                .when(!here, |d| d.child(crate::kit::wash(l).rounded(l.z(18.))));
+                .when(!here, |d| d.child(crate::kit::wash(l, l.z(18.))));
             capped(frame(pic), size, l).into_any_element()
         }
         FileKind::Video => gallery_of(std::slice::from_ref(f), &[at], Mode::Strip, size, right, false, key, scroll, react, l, window, cx),
@@ -633,7 +633,7 @@ pub fn feed(list: &[Attachment], slider: bool, width: gpui::Pixels, key: &str, s
                         .relative()
                         .child(img(im).size_full().object_fit(gpui::ObjectFit::Contain).when(l.dark, |d| d.opacity(0.8)))
                 }))
-                .child(crate::kit::wash(&l))
+                .child(crate::kit::wash(&l, gpui::px(0.)))
                 .into_any_element(),
         );
     }
