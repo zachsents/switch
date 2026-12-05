@@ -34,7 +34,9 @@ def authentication_code(account, sender, service, since):
     acct = mail.find_account(account)
     query = f"from:{sender} after:{int(since / 1000)}"
     matches = []
-    for mid in mail.list_ids(acct, query, 5):
+    # A filter may file codes straight into Trash or Spam; the sender, recipient and DKIM checks below still hold.
+    listed = acct.get("messages", q=query, maxResults=5, includeSpamTrash="true").get("messages", [])
+    for mid in [m["id"] for m in listed]:
         m = acct.get(f"messages/{mid}", format="full")
         if not since <= int(m.get("internalDate", 0)) <= time.time() * 1000:
             continue
