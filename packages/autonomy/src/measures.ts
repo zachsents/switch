@@ -691,6 +691,99 @@ export const regressions = (db: Database, now: number): Regression[] => {
   return found.filter((r) => r !== null)
 }
 
+/** Unsaved work left this long on a machine is trouble. */
+const UNSAVED_MS = DAY
+/** A machine's repositories as read within this long; an older reading is a machine gone quiet. */
+const REPOS_FRESH_MS = 3 * DAY
+const KINDS: Record<string, string> = {
+  uncommitted: "uncommitted changes",
+  unpushed: "commits on no remote",
+  "no-remote": "no remote at all",
+  stash: "stashes on no remote",
+  "merged-worktree": "a worktree whose work merged, left over",
+}
+
+interface RepoIssue {
+  readonly kind: string
+  readonly detail: string
+  readonly since: number
+}
+
+/** Each machine's newest reading of its repositories (an extension's `<name>.repos`). */
+const reposRead = (db: Database, now: number) => {
+  const rows = db
+    .query<{ machine: string | null; payload: string }, [number]>(
+      `SELECT json_extract(payload, '$.machine') AS machine, payload
+       FROM events WHERE type LIKE '%.repos' AND seq >= ? ORDER BY seq`,
+    )
+    .all(seqAt(db, now - REPOS_FRESH_MS))
+  const latest = new Map<string, unknown>()
+  for (const r of rows) {
+    if (r.machine !== null) {
+      latest.set(r.machine, field(jsonOf(r.payload), "repos"))
+    }
+  }
+  return [...latest].map(([machine, repos]) => ({
+    machine,
+    repos: (Array.isArray(repos) ? repos : []).flatMap((r: unknown) => {
+      const at = text(field(r, "path"))
+      const issues = field(r, "issues")
+      return at === "" || !Array.isArray(issues)
+        ? []
+        : [
+            {
+              path: at,
+              issues: issues.map((i: unknown): RepoIssue => ({
+                kind: text(field(i, "kind")),
+                detail: text(field(i, "detail")),
+                since: Number(field(i, "since") ?? 0),
+              })),
+            },
+          ]
+    }),
+  }))
+}
+
+const ago = (ms: number) => {
+  const h = ms / 3_600_000
+  return h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`
+}
+
+/**
+ * Work left unsaved on a machine past a day (uncommitted, unpushed, stashed, no remote, a merged
+ * worktree left over), one trouble per machine, `unsaved:<machine>`: it wakes a task to save it,
+ * never the user. It closes once a reading finds none past a day there.
+ */
+export const unsaved = (db: Database, now: number): Regression[] =>
+  reposRead(db, now).flatMap(({ machine, repos }) => {
+    const old = repos.flatMap((r) =>
+      r.issues
+        .filter((i) => i.since > 0 && now - i.since >= UNSAVED_MS)
+        .map(
+          (i) =>
+            `- ${r.path}: ${KINDS[i.kind] ?? i.kind}, ${i.detail}, untouched ${ago(now - i.since)}`,
+        ),
+    )
+    if (old.length === 0) {
+      return []
+    }
+    return [
+      {
+        id: `unsaved:${machine}`,
+        title: `Unsaved work on ${machine}`,
+        text: `Work left unsaved on ${machine} for over a day (${old.length}):\n${old.slice(0, 60).join("\n")}${old.length > 60 ? `\n…and ${old.length - 60} more` : ""}\n\nSave each, on ${machine}: first see whose it is (a task still running on it is left alone, or steered to commit). Finished work: commit it to its branch and push (never force, never a secret: check the diff, gitleaks). A repository with no remote: a private GitHub repo, pushed. Never push work to a public repository: what a public one of the user's holds goes to a private companion repo (\`<name>-wip\`, remote \`wip\`). Work you can't place, or someone's own checkout you shouldn't touch: snapshot it without touching the tree (a temporary index, \`git add -A\`, \`write-tree\`, \`commit-tree -p HEAD\`), push it as wip/${machine}/<name>, and keep it as \`refs/worktree/switch-saved\`, which counts as saved until the tree changes. Stashes: push a commit whose parents are the stashes. A merged worktree: \`git worktree remove\` and its branch. A repository that is no one's work to save (an archive copy, someone else's public repo): \`git config switch.keep "<why>"\`. It closes by itself within the hour once the machine reads clean.`,
+      },
+    ]
+  })
+
+/** Unsaved work per machine, for a look: how many repositories, and the oldest. */
+const repoHealth = (db: Database, now: number) =>
+  reposRead(db, now).map(({ machine, repos }) => {
+    const all = repos.flatMap((r) => r.issues)
+    const old = all.filter((i) => i.since > 0 && now - i.since >= UNSAVED_MS)
+    return `- ${machine}: ${repos.length} repositories with unsaved work, ${old.length} of their issues past a day`
+  })
+
 const lost = (cs: readonly { carried: boolean }[]) => cs.filter((c) => !c.carried).length
 
 /** Speed over the last day and the day before: deploys, turns' start, cut turns carried on. */
@@ -745,6 +838,7 @@ export const measures = (db: Database, now: number) => {
     section("Failing tools", slow.failing),
     section("Health", health(db, d)),
     section("Speed", speed(db, d)),
+    section("Unsaved work (uncommitted, unpushed, stashed) on each machine", repoHealth(db, now)),
     section("Turns' cost by space", spent.bySpace),
     section("Turns' cost by day", spent.byDay),
     section("Corrections and repeats", corrections(db, d)),

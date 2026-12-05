@@ -34,6 +34,7 @@ import * as procs from "./procs.ts"
 import { diskEvents, diskLooked, diskTool, makeRoomTool, watchDisk } from "./upkeep.ts"
 import { picture } from "./picture.ts"
 import { ratio, vitalsPage } from "./vitals-widget/page.ts"
+import { unsavedRepos } from "./vitals-widget/repos.ts"
 import { alerting, alerts, notable, read, reading } from "./vitals.ts"
 import type { Reading } from "./vitals.ts"
 
@@ -45,6 +46,21 @@ const RULES = path.join(dir, "strays.json")
 // Events, versioned.
 
 export const Vitals = defineEvent("macos.vitals", 1, reading)
+
+const issue = Schema.Struct({
+  kind: Schema.Literals(["uncommitted", "unpushed", "no-remote", "stash", "merged-worktree"]),
+  detail: Schema.String,
+  since: Schema.Finite,
+})
+/** What isn't saved in the repositories here (vitals-widget/repos.ts), when it changes. */
+export const Repos = defineEvent(
+  "macos.repos",
+  1,
+  Schema.Struct({
+    machine: Schema.String,
+    repos: Schema.Array(Schema.Struct({ path: Schema.String, issues: Schema.Array(issue) })),
+  }),
+)
 
 export const Attention = defineEvent(
   "macos.attention",
@@ -247,6 +263,35 @@ const watchVitals = Effect.gen(function* watching() {
   }
 })
 
+// Repositories: what isn't saved in them, looked at every hour, an event when it changes and every
+// six hours besides, which the core's measures read (unsaved work past a day is trouble).
+const reposLooked = watched("repos", 3 * 3_600_000, 2)
+
+const watchRepos = Effect.gen(function* watching() {
+  const events = yield* AppEvents
+  let sent = ""
+  let sentAt = 0
+  yield* Effect.sleep("2 minutes")
+  for (;;) {
+    const r = yield* Effect.result(
+      Effect.tryPromise({
+        try: async () => await unsavedRepos(),
+        catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+      }),
+    )
+    yield* reposLooked(r._tag === "Failure" ? said(r.failure) : null)
+    if (r._tag === "Success") {
+      const now = JSON.stringify(r.success)
+      if (now !== sent || Date.now() - sentAt >= 6 * 3_600_000) {
+        sent = now
+        sentAt = Date.now()
+        yield* events.emit(Repos.make({ machine, repos: r.success })).pipe(Effect.ignore)
+      }
+    }
+    yield* Effect.sleep("1 hour")
+  }
+})
+
 // Permissions, as they change.
 
 const access = async () => {
@@ -354,6 +399,7 @@ export const watch = Effect.all(
   [
     kept(attentionLooked, watchAttention),
     kept(vitalsLooked, watchVitals),
+    kept(reposLooked, watchRepos),
     kept(permissionsLooked, watchPermissions),
     kept(straysLooked, watchStrays),
     kept(diskLooked, watchDisk),
@@ -871,7 +917,7 @@ export const macosApp = defineApp({
     makeRoomTool,
     ...moreTools,
   ],
-  events: [Vitals, Attention, Permissions, StraysStopped, ...diskEvents, Device, Heartbeat],
+  events: [Vitals, Repos, Attention, Permissions, StraysStopped, ...diskEvents, Device, Heartbeat],
   widgets: [
     {
       name: "vitals",

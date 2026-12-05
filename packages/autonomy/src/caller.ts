@@ -1,8 +1,11 @@
-// Which work made a tool call. An app's tool hears only its input, but the agent's session records
-// each call it makes (`turn.tool`) as it streams, before the call reaches the app: the newest
-// recent record of this tool whose input matches is the caller's.
+// Which work made a tool call: the thread the core names in the call (`Caller`), else the agent's
+// record of it. The agent's session records each call it makes (`turn.tool`) as it streams: the
+// newest recent record of this tool whose input matches is the caller's. That record can land after
+// the call (Dec 5: says and updates made in turns came back "works from a turn"), so the core's word
+// comes first.
 import { Brain, defineRead, seqAt, ThreadId } from "@switch/brain"
 import { Effect } from "effect"
+import { Caller } from "switch-ext-kit"
 
 import { field, text } from "./json.ts"
 
@@ -38,9 +41,13 @@ export const inputFor = (tool: string, name: string, input: unknown) => {
     : undefined
 }
 
-/** The thread whose call of `tool` (`<app>_<tool>`) gave an input `matches` accepts; null for an extension's. */
+/** The thread whose call of `tool` (`<app>_<tool>`) gave an input `matches` accepts; null when no work asked (an extension's own). */
 export const callerOf = (tool: string, matches: (input: unknown) => boolean) =>
   Effect.gen(function* finding() {
+    const named = (yield* Caller).thread
+    if (named !== null) {
+      return ThreadId.make(named)
+    }
     const brain = yield* Brain
     for (let i = 0; i < TRIES; i += 1) {
       const calls = yield* brain.read(callsRead, Date.now() - RECENT_MS)

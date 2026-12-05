@@ -113,3 +113,71 @@ for _bad in ("4k", "3840x2160", [2000, 2000]):
         pass
 assert render.parse_size("1600x1600") == [1600, 1600] and render.parse_size(None) == [1600, 1200], "check: render sizes"
 print("render: memory guard and frame budget")
+
+# capacity: a rent refused for the account's core limit falls back to the same cores and memory in the other pool, else
+# the study waits (not a failure) and rents itself once there's room; a waiting study deletes with nothing billed
+import fea  # noqa: E402
+
+_types = [{"name": "cpx31", "cores": 4, "memory": 8.0, "cpu_type": "shared", "architecture": "x86"},
+          {"name": "ccx23", "cores": 4, "memory": 16.0, "cpu_type": "dedicated", "architecture": "x86"},
+          {"name": "cpx41", "cores": 8, "memory": 16.0, "cpu_type": "shared", "architecture": "x86"},
+          {"name": "ccx33", "cores": 8, "memory": 32.0, "cpu_type": "dedicated", "architecture": "x86"}]
+_full = {"shared": True, "dedicated": True}
+_posts = []
+
+
+def _hapi(method, path, body=None, timeout=30):
+    if path.startswith("/server_types?name="):
+        return {"server_types": [t for t in _types if t["name"] == path.split("=", 1)[1]]}
+    if path.startswith("/server_types"):
+        return {"server_types": _types}
+    if path == "/pricing":
+        return {"pricing": {"currency": "USD", "server_types": [
+            {"name": t["name"], "prices": [{"location": "hil", "price_hourly": {"gross": str(t["cores"] * 0.03)}}]} for t in _types]}}
+    if path.startswith("/servers") and method == "GET":
+        return {"servers": []}
+    if method == "POST" and path == "/servers":
+        _posts.append(body["server_type"])
+        pool = next(t for t in _types if t["name"] == body["server_type"])["cpu_type"]
+        if _full[pool]:
+            raise hetzner.HetznerError(403, "resource_limit_exceeded", f"{pool} core limit exceeded")
+        return {"server": {"id": 900 + len(_posts), "name": body["name"], "labels": body["labels"],
+                           "public_net": {"ipv4": {"ip": "192.0.2.9"}}}}
+    if method == "PUT":
+        return {"server": {}}
+    raise AssertionError(f"check: unexpected Hetzner call {method} {path}")
+
+
+hetzner.api = _hapi
+assert hetzner.alternates("cpx41", "hil") == ["ccx33"] and hetzner.alternates("ccx23", "hil") == [], "check: alternates keep cores and memory"
+assert hetzner.over_limit(hetzner.HetznerError(403, "resource_limit_exceeded", "shared core limit exceeded")), "check: over_limit"
+assert not hetzner.over_limit(hetzner.HetznerError(422, "invalid_input", "bad")), "check: over_limit only for limits"
+for _mod in (cfd, fea):
+    _mod.api, _mod.emit_study, _mod.HOME = _hapi, lambda st, force=False: None, tempfile.mkdtemp()
+    _mod.keypair, _mod.hetzner_key = (lambda: (None, "ssh-ed25519 AAAA t")), (lambda: 1)
+    _mod.now_ms = lambda: _ms
+    _mod.state["failed"] = 0
+    _full.update(shared=True, dedicated=True)
+    _st = {"id": "q", "name": "q", "state": "waiting", "round": 1, "created": _ms, "requested": _ms, "delete_by": None,
+           "hours": 2.0, "server_type": "cpx41", "location": "hil", "wait_hours": 6.0, "max_usd": 3.0,
+           "waiting_until": _ms + 6 * 3_600_000, "keep_minutes": 10, "cases": {}, "box": None, "results": "/tmp/x"}
+    _posts.clear()
+    assert _mod.try_rent(_st) is False and _posts == ["cpx41", "ccx33"], f"check: {_mod.NAME} tries the other pool, then waits"
+    assert _st["state"] == "waiting" and "core limit" in _st["waiting_why"] and _st["box"] is None, f"check: {_mod.NAME} waiting"
+    _mod.save(_st)
+    _mod.step("q")
+    assert _mod.load("q")["state"] == "waiting", f"check: {_mod.NAME} asks again only after QUEUE_RETRY_S"
+    _mod.now_ms = lambda: _ms + 61_000
+    _full["dedicated"] = False
+    _mod.step("q")
+    _q = _mod.load("q")
+    assert _q["state"] == "booting" and _q["box"]["type"] == "ccx33" and _q.get("fell_back"), f"check: {_mod.NAME} rents once there's room"
+    assert _q["delete_by"] == _ms + 61_000 + 2 * 3_600_000 or _mod is fea, f"check: {_mod.NAME} delete-by counts from the rent"
+    assert _mod.state["failed"] == 0, f"check: {_mod.NAME} counts waiting as no failure"
+    _full.update(shared=True, dedicated=True)
+    _mod.save(dict(_st, id="q2", name="q2", tried_at=_ms))
+    assert _mod.delete("q2")["cost"] == 0 and _mod.load("q2")["state"] == "deleted", f"check: {_mod.NAME} deletes a waiting study"
+    _mod.save(dict(_st, id="q3", name="q3", tried_at=_ms, waiting_until=_ms + 1000, waiting_why="shared core limit exceeded"))
+    _mod.step("q3")
+    assert _mod.load("q3")["state"] == "failed" and _mod.load("q3")["cost"] == 0, f"check: {_mod.NAME} gives up past its wait"
+print("capacity: fallback, queue, rent once there's room")

@@ -296,11 +296,14 @@ export const adjust = (input: {
     const wrong = outside(input.key, input.value)
     const d = DIALS[input.key]
     if (wrong !== "" || d === undefined) {
-      return yield* new Rejected({ reason: wrong })
+      return yield* new Rejected({ reason: wrong, check: true })
     }
     const { was, found } = yield* brain.read(adjustingRead, input.key, input.quote, input.space)
     if ((was ?? d.default) === input.value) {
-      return yield* new Rejected({ reason: `${input.key} is ${String(input.value)} already` })
+      return yield* new Rejected({
+        reason: `${input.key} is ${String(input.value)} already`,
+        check: true,
+      })
     }
     const id = `setting-${input.key}-${crypto.randomUUID().slice(0, 8)}`
     yield* Effect.orDie(

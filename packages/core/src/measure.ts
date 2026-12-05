@@ -1,11 +1,12 @@
 // Reflection's measures (autonomy's measures.ts) read in a child of the core: `switch measure
 // <brain>` opens the brain read-only and prints them. A second or more of reading on a busy brain,
 // which the core's thread can't give. `switch measure <brain> regressions` prints the speed that
-// regressed, as JSON, which the regressions watch raises as trouble, each starting a task to fix it.
+// regressed and the work left unsaved on a machine past a day, as JSON, which the regressions watch
+// raises as trouble, each starting a task to fix it.
 import { Database } from "bun:sqlite"
 import { yielding, Sessions } from "@switch/agent"
 import { openSurprises, raise, resolveSurprise } from "@switch/autonomy"
-import { measures, regressions } from "@switch/autonomy/measures"
+import { measures, regressions, unsaved } from "@switch/autonomy/measures"
 import type { Regression } from "@switch/autonomy/measures"
 import { Brain, defineRead, HOME, ThreadId } from "@switch/brain"
 import { Effect, Layer, Option, Schema } from "effect"
@@ -17,7 +18,9 @@ const self = Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.exe
 export const measure = ([brain = "", what = ""]: readonly string[]) => {
   const db = new Database(brain, { readonly: true })
   process.stdout.write(
-    what === "regressions" ? JSON.stringify(regressions(db, Date.now())) : measures(db, Date.now()),
+    what === "regressions"
+      ? JSON.stringify([...regressions(db, Date.now()), ...unsaved(db, Date.now())])
+      : measures(db, Date.now()),
   )
   db.close()
 }
@@ -47,13 +50,14 @@ const decodeRegressions = Schema.decodeUnknownOption(
 )
 const parse: (json: string) => unknown = JSON.parse
 
-const PREFIX = "regressed:"
+/** What the watch raises: speed that regressed, and work left unsaved on a machine. */
+const PREFIXES = ["regressed:", "unsaved:"]
 /** How often it looks, the first a few minutes after start. */
 const EVERY = "5 minutes"
 const FIRST = "3 minutes"
 
 const openRead = defineRead("core/measure/open", (db) =>
-  openSurprises(db).filter((s) => s.id.startsWith(PREFIX)),
+  openSurprises(db).filter((s) => PREFIXES.some((p) => s.id.startsWith(p))),
 )
 
 /**

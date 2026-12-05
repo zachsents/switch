@@ -403,6 +403,7 @@ const hangsOn = (input: ExpectInput, after: number) =>
     if (input.item !== undefined && asked?.status !== "open") {
       return yield* new Rejected({
         reason: `${input.item} isn't open in their queue: give an open item's id`,
+        check: true,
       })
     }
     const watch = watchOf(input)
@@ -412,13 +413,14 @@ const hangsOn = (input: ExpectInput, after: number) =>
     ] as const) {
       const wrong = q === undefined ? null : unconditioned(q)
       if (wrong !== null) {
-        return yield* new Rejected({ reason: `${name}: ${wrong}` })
+        return yield* new Rejected({ reason: `${name}: ${wrong}`, check: true })
       }
     }
     const already = watch === undefined ? null : yield* brain.query(scoped(watch, after))
     if (already !== null && already.rows.length > 0) {
       return yield* new Rejected({
         reason: `when finds ${brief(already)} already: it's happened, so act on it now.`,
+        check: true,
       })
     }
     return { asked, watch }
@@ -453,7 +455,7 @@ Setting the same \`what\` again, or giving one's \`id\` (as listed), moves it; \
       }
       const by = timeFor(input, Date.now())
       if (by instanceof Error) {
-        return yield* new Rejected({ reason: by.message })
+        return yield* new Rejected({ reason: by.message, check: true })
       }
       const thread = yield* callerOf("autonomy_expect", gave("what", input.what))
       const work = thread ?? space
@@ -544,7 +546,7 @@ const wait = tool(
       if (input.query !== undefined) {
         const wrong = unconditioned(input.query)
         if (wrong !== null) {
-          return yield* new Rejected({ reason: `query: ${wrong}` })
+          return yield* new Rejected({ reason: `query: ${wrong}`, check: true })
         }
         q = scoped(input.query, after)
       } else if (target === "expectation") {
@@ -559,6 +561,7 @@ const wait = tool(
         return yield* new Rejected({
           reason:
             input.id === undefined ? "Give an id or a query" : `No expectation or item ${input.id}`,
+          check: true,
         })
       }
       const out = (found: Found) => {
@@ -634,11 +637,11 @@ const surpriseTool = tool(
       const brain = yield* Brain
       if (input.dismiss === true) {
         if (isTrouble(input.id)) {
-          return yield* new Rejected({ reason: TROUBLE_STAYS })
+          return yield* new Rejected({ reason: TROUBLE_STAYS, check: true })
         }
         const why = (input.why ?? input.text ?? "").trim()
         if (why === "") {
-          return yield* new Rejected({ reason: "Say why it doesn't matter (why)" })
+          return yield* new Rejected({ reason: "Say why it doesn't matter (why)", check: true })
         }
         yield* brain.dispatch({
           id: crypto.randomUUID(),
@@ -791,11 +794,10 @@ const storedFiles = (given: readonly GivenFile[]) =>
       } else {
         const hash = hashOf(a.blob)
         if (hash === null || (yield* blobs.path(hash)) === null) {
-          return yield* Effect.fail(
-            new Error(
-              `No blob ${a.blob} (${a.name}) in this core's store: give the file's path instead`,
-            ),
-          )
+          return yield* new Rejected({
+            reason: `No blob ${a.blob} (${a.name}) in this core's store: give the file's path instead`,
+            check: true,
+          })
         }
         out.push({ ...a, type, blob: hash })
       }
@@ -820,7 +822,11 @@ type ItemInput = Omit<ReturnType<typeof normalizeItem>, "attachments" | "widgets
 /** Its input as given, with its files stored and its widgets kept. */
 const withFiles = (raw: typeof itemInput.Type) =>
   Effect.gen(function* storingFiles() {
-    const { attachments, widgets, send, ...rest } = normalizeItem(raw)
+    const { attachments, widgets, send, ...rest } = yield* Effect.try({
+      try: () => normalizeItem(raw),
+      catch: (e) =>
+        new Rejected({ reason: e instanceof Error ? e.message : String(e), check: true }),
+    })
     // What Approve will call, as the gateway lists it now: one that calls nothing is refused here.
     const at = Option.match(yield* Effect.serviceOption(Abilities), {
       onNone: () => null,
@@ -830,7 +836,8 @@ const withFiles = (raw: typeof itemInput.Type) =>
       send &&
       (yield* Effect.try({
         try: () => itemCall(send, at),
-        catch: (e) => new Rejected({ reason: e instanceof Error ? e.message : String(e) }),
+        catch: (e) =>
+          new Rejected({ reason: e instanceof Error ? e.message : String(e), check: true }),
       }))
     const input: ItemInput = {
       ...rest,
@@ -964,13 +971,14 @@ const fieldsFrom = (
 const markRevising = (id: string | undefined) =>
   Effect.gen(function* marking() {
     if (id === undefined) {
-      return yield* new Rejected({ reason: "Give the open item's id" })
+      return yield* new Rejected({ reason: "Give the open item's id", check: true })
     }
     const brain = yield* Brain
     const was = yield* brain.read(itemRead, id)
     if (was?.status !== "open") {
       return yield* new Rejected({
         reason: was ? `${id} is ${was.status} already` : `No item ${id}`,
+        check: true,
       })
     }
     const thread = yield* callerOf("autonomy_action_item", gave("id", id))
@@ -1031,10 +1039,13 @@ const checkRuns = (check: ItemInput["check"]) =>
   Effect.gen(function* checking() {
     const known = check?.machine === undefined ? [] : yield* (yield* Brain).read(machineNamesRead)
     if (check?.run.trim() === "") {
-      yield* Effect.fail(new Error("check.run has to be a command"))
+      yield* new Rejected({ reason: "check.run has to be a command", check: true })
     }
     if (check?.machine !== undefined && !known.includes(check.machine)) {
-      yield* Effect.fail(new Error(`No machine ${check.machine}: ${known.join(", ")}`))
+      yield* new Rejected({
+        reason: `No machine ${check.machine}: ${known.join(", ")}`,
+        check: true,
+      })
     }
   })
 
@@ -1064,16 +1075,16 @@ const propose = (raw: typeof itemInput.Type) =>
       const zone = Temporal.Now.timeZoneId()
       const found = yield* brain.read(resolveFindsRead, check, zone)
       if ("error" in found) {
-        return yield* Effect.fail(
-          new Error(`resolve_when has to be a query that runs: ${found.error}`),
-        )
+        return yield* new Rejected({
+          reason: `resolve_when has to be a query that runs: ${found.error}`,
+          check: true,
+        })
       }
       if (found.row !== null) {
-        return yield* Effect.fail(
-          new Error(
-            `resolve_when already finds ${found.row}, so the item would close at once: it should find something only once they've done it`,
-          ),
-        )
+        return yield* new Rejected({
+          reason: `resolve_when already finds ${found.row}, so the item would close at once: it should find something only once they've done it`,
+          check: true,
+        })
       }
     }
     yield* checkRuns(input.check)
@@ -1084,9 +1095,10 @@ const propose = (raw: typeof itemInput.Type) =>
       asked,
     )
     if (input.id !== undefined && given?.status !== "open") {
-      return yield* Effect.fail(
-        new Error(given ? `${input.id} is ${given.status} already` : `No item ${input.id}`),
-      )
+      return yield* new Rejected({
+        reason: given ? `${input.id} is ${given.status} already` : `No item ${input.id}`,
+        check: true,
+      })
     }
     const others = open.filter((i) => i.id !== input.id)
     const context = [
@@ -1352,6 +1364,7 @@ const wakeRuleTool = tool(
         if (wakes === undefined || wakes.streams.length === 0 || question === "") {
           return yield* new Rejected({
             reason: "Give a question (or a trigger's goal) and wakes.streams",
+            check: true,
           })
         }
         const thread = yield* callerOf("autonomy_wake_rule", gave("name", input.name))
@@ -1379,6 +1392,7 @@ const wakeRuleTool = tool(
         if (rung === null) {
           return yield* new Rejected({
             reason: "Give a question and the alarm's line: above, below or is",
+            check: true,
           })
         }
         kept = rung
@@ -1520,7 +1534,7 @@ const sayTool = tool(
       }
       const thread = yield* callerOf("autonomy_say", gave("text", input.text))
       if (thread === null) {
-        return yield* new Rejected({ reason: "say works from a turn" })
+        return yield* new Rejected({ reason: "say works from a turn", check: true })
       }
       const at = yield* brain.read(placeOfRead, thread)
       const space = yield* spaceId(at.space)
@@ -1623,7 +1637,7 @@ const HASHY = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/u
 // A task's feed (his words: "a visual quick check-in, like a social media type thing. Just want to
 // see pictures and short little updates of what it's doing"): its page only, never the space's chat,
 // a notification or Home. Only a task whose updates are on posts.
-const updateTool = tool(
+export const updateTool = tool(
   "update",
   {
     closed: true,
@@ -1660,7 +1674,7 @@ const updateTool = tool(
       }
       const thread = yield* callerOf("autonomy_update", gave("text", input.text))
       if (thread === null) {
-        return yield* new Rejected({ reason: "update works from a task's turn" })
+        return yield* new Rejected({ reason: "update works from a task's turn", check: true })
       }
       const feed = yield* brain.read(feedOfRead, thread)
       if (!feed.task) {
@@ -1779,7 +1793,7 @@ const coverTool = tool(
       const brain = yield* Brain
       const space = yield* brain.read(spaceNamedRead, input.space)
       if (space === null || space === HOME) {
-        return yield* new Rejected({ reason: `No space ${input.space}` })
+        return yield* new Rejected({ reason: `No space ${input.space}`, check: true })
       }
       const blobs = yield* turnBlobs((yield* Caller).thread)
       const given = input.image?.trim() ?? ""

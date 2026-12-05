@@ -7,6 +7,7 @@ A [Switch](https://switch.ax) extension: a Python MCP server (`sbmcp.py`, Switch
 - Mesh (`mesh.py`): `report`, `section`, `view`, `layers`, `supports`, `support_model`, `convert`, `scene`, `coupon`, `variants`, `drawing`, and `set_spec` / `spec` / `verify` for a job's sliced plates. It also writes `~/.local/bin/mesh-python`, a Python with the same pinned geometry packages.
 - FEA (`fea_*`): gmsh and CalculiX on a temporary Hetzner box.
 - CFD (`cfd_*`): an OpenFOAM case matrix on a temporary Hetzner box; `cfd_keep` moves a live study's keep and delete-by (and its box's label).
+- Capacity: the Hetzner account's shared and dedicated core limits are shared by every box. A `cfd_start` or `fea_run` refused for one first tries a type of the same cores and memory in the other pool, else waits in line (state `waiting`, `wait_hours`, 6 by default) and rents its box itself once there's room; that's no failure. `cfd_delete`/`fea_delete` take a waiting study out of the line.
 - Box (`box_*`): one plain temporary Ubuntu 24.04 box for heavy work (a build, a lint). `box_start` rents it (cpx41 by default, delete-by 4 h, at most 24 h) or reuses the live one, `box_send` rsyncs a folder to it, `box_run` runs a command (up to 20 min), `box_status` and `box_delete` (which checks Hetzner holds nothing of it).
 - Render (`render`, `render_scenes`): Blender Cycles in a standard scene, with an optional AI print-look pass.
 - Photos (`photos`, `measure`, `look`): a listing's photos and a part's size measured off a photo.

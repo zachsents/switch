@@ -176,8 +176,9 @@ export const unheard = (db: Database, space: SpaceId, thread: ThreadId, seen: nu
 /** The senses watch's own (senses.ts): each resolves itself once a look no longer finds it. */
 export const SENSED = ["stopped:", "crashing:", "failing:", "quiet:", "calls:", "link:"]
 /** Trouble in Switch itself (the senses watch's, a push that reached no phone, trouble.ts, and speed
- * that regressed, measures.ts), and on a machine it runs on (a resource alarm, core alarms.ts). */
-export const TROUBLE = [...SENSED, "push:", "alarm:", "regressed:"]
+ * that regressed, measures.ts), and on a machine it runs on (a resource alarm, core alarms.ts; work
+ * left unsaved there, measures.ts `unsaved`). */
+export const TROUBLE = [...SENSED, "push:", "alarm:", "regressed:", "unsaved:"]
 export const isTrouble = (id: string) => TROUBLE.some((p) => id.startsWith(p))
 
 /** Why trouble isn't dismissed: dismissed, it went unseen for a day though nothing was fixed. */

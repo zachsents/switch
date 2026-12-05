@@ -45,7 +45,9 @@ STALL_MS = int(float(os.environ.get("FEA_STALL_S") or 1800) * 1000)
 MAX_USD_DEFAULT = 3.0
 LEFTOVER_GRACE_MS = int(float(os.environ.get("FEA_LEFTOVER_GRACE_S") or 600) * 1000)
 CARD_DAYS = 3
-ACTIVE = ("booting", "installing", "running", "done", "deleting")
+ACTIVE = ("waiting", "booting", "installing", "running", "done", "deleting")
+WAIT_HOURS = 6
+"""How long a study refused for the account's core limit waits for capacity, by default, before it gives up."""
 METRIC_WORDS = {"force_N": "force", "push_N": "push-in", "insert_peak_N": "insertion peak"}
 
 app.event("fea_study", "An FEA study: its box, its parts' counts and numbers, its chart", stream="fea/studies", kind="observation")
@@ -513,6 +515,8 @@ def summary(st):
     status = st.get("status") or {}
     s = st["state"]
     name = st.get("name") or st["id"]
+    if s == "waiting":
+        return f"{name}: waiting for Hetzner capacity ({st.get('server_type')})"
     if s == "booting":
         return f"{name}: renting the box"
     if s == "installing":
@@ -586,6 +590,8 @@ def advance(st):
     t = now_ms()
     if s == "deleted":
         return
+    if s == "waiting":
+        return wait_step(st, t)
     if st.get("delete_by") and t >= st["delete_by"] and s != "deleting":
         if s in ("running", "done") and st.get("fetched_round") != st["round"]:
             try:
@@ -667,6 +673,75 @@ def stalls(st, status, t):
         elif t - prev["since"] > STALL_MS:
             out.append(row["name"])
     return out
+
+
+def wait_step(st, t):
+    """A study waiting for capacity: asks Hetzner again each QUEUE_RETRY_S, and gives up past its wait."""
+    if t >= (st.get("waiting_until") or 0):
+        return never_rented(st, f"Hetzner had no room for a {st.get('server_type')} in {st.get('wait_hours')} h: "
+                                f"{st.get('waiting_why')}")
+    if t - (st.get("tried_at") or 0) < hetzner.QUEUE_RETRY_S * 1000:
+        return
+    try:
+        if try_rent(st):
+            return
+    except hetzner.HetznerError as e:
+        return never_rented(st, f"Hetzner wouldn't rent the box: {e.message}")
+    st["box_state"] = waiting_line(st)
+
+
+def waiting_line(st):
+    return (f"waiting for Hetzner capacity since {pt(st.get('requested'))} ({st.get('waiting_why')}); "
+            f"asks again every minute until {pt(st.get('waiting_until'))}")
+
+
+def never_rented(st, why):
+    """A study that ends without ever having a box: nothing to fetch or delete, nothing billed."""
+    st.update(error=why, done_round=st["round"], state="failed", failed=True, box_state="never rented",
+              verified_clean=True, left=[], cost=0, hours=0)
+
+
+def rent_body(st, delete_by):
+    _, pubkey = keypair()
+    labels = {"temp": "true", "made_by": NAME, "study": st["id"][:63], "delete_by": hetzner.label_time(delete_by)}
+    return {"name": f"temp-fea-{st['id']}"[:63].strip("-"), "server_type": st["server_type"], "location": st["location"],
+            "image": "ubuntu-24.04", "labels": labels, "start_after_create": True, "ssh_keys": [hetzner_key()],
+            "user_data": cloud_init(pubkey), "public_net": {"enable_ipv4": True, "enable_ipv6": True}}
+
+
+def try_rent(st):
+    """Rents the study's box now (its type, else one of the same cores and memory in the other pool): True once it has
+    one, and the study is booting; False when Hetzner refused for the account's core limit (it waits). Other refusals
+    raise. Its delete-by still holds the spend under max_usd at the type it got."""
+    t = now_ms()
+    delete_by = t + int(float(st["hours"]) * 3_600_000)
+    st["tried_at"] = t
+    try:
+        made, used = hetzner.rent(rent_body(st, delete_by))
+    except hetzner.HetznerError as e:
+        if not hetzner.over_limit(e):
+            raise
+        st["waiting_why"] = e.message
+        return False
+    hourly, currency = hetzner.price(used, st["location"])
+    if used != st["server_type"]:
+        st["fell_back"] = f"{st['server_type']} was over the account's core limit: rented {used} (same cores and memory)"
+        if hourly and st.get("max_usd"):
+            affordable = max(1, math.floor(float(st["max_usd"]) / hourly))
+            if t + affordable * 3_600_000 < delete_by:
+                delete_by = t + affordable * 3_600_000
+                labels = dict(made.get("labels") or {}, delete_by=hetzner.label_time(delete_by))
+                try:
+                    api("PUT", f"/servers/{made['id']}", {"labels": labels})
+                except hetzner.HetznerError:
+                    pass  # this study's own delete-by still holds it
+    st.update(created=t, delete_by=delete_by, price_hourly=hourly, currency=currency, state="booting", box_state="booting",
+              box={"id": made["id"], "name": made["name"], "ip": made["public_net"]["ipv4"]["ip"], "type": used,
+                   "location": st["location"]})
+    if st.get("requested") and t - st["requested"] > 60_000:
+        st["waited_min"] = round((t - st["requested"]) / 60_000)
+    state["boxes_rented"] += 1
+    return True
 
 
 def fail(st, why):
@@ -842,13 +917,14 @@ def check(parts, load=None, material="petg", mesh=None):
         "keep_minutes": {"type": "integer", "description": "How long the box stays up once every part is done, for add or shell (default 20; 0 deletes it at once)."},
         "timeout_minutes": {"type": "number", "description": "How long one part's solve may take (default 90)."},
         "results": {"type": "string", "description": "Where results land here (default: the extension's home, results/<study id>)."},
+        "wait_hours": {"type": "number", "description": "When Hetzner refuses for the account's core limit, how long the study waits in line for capacity, renting its box itself once there's room (default 6; 0 fails at once instead)."},
     },
     "required": ["parts", "load"],
 })
 def run(parts, ctx, load=None, material="petg", mesh=None, reference=None, target=None, name=None, about=None,
         server_type="cpx51", location="hil", hours=4, keep_minutes=20,
-        timeout_minutes=90, results=None, max_usd=MAX_USD_DEFAULT):
-    "Rents a Hetzner box (the user's money, held under max_usd) and works out each part's stiffness under the load. Answers at once with the study's id; fea_status follows it, and a fea_study event says when it's done."
+        timeout_minutes=90, results=None, max_usd=MAX_USD_DEFAULT, wait_hours=WAIT_HOURS):
+    "Rents a Hetzner box (the user's money, held under max_usd) and works out each part's stiffness under the load. Answers at once with the study's id (state waiting when the account's core limit is full: it rents once there's room); fea_status follows it, and a fea_study event says when it's done."
     state["calls"] += 1
     try:
         if not hetzner.token():
@@ -880,43 +956,45 @@ def run(parts, ctx, load=None, material="petg", mesh=None, reference=None, targe
             if affordable < float(hours):
                 warnings.append(f"its delete-by is {affordable} h out, not {float(hours):g}: that's what ${float(max_usd):.2f} buys")
                 hours = affordable
-        delete_by = created + int(float(hours) * 3_600_000)
-        _, pubkey = keypair()
-        labels = {"temp": "true", "made_by": NAME, "study": sid[:63], "delete_by": hetzner.label_time(delete_by)}
-        body = {"name": f"temp-fea-{sid}"[:63].strip("-"), "server_type": server_type, "location": location,
-                "image": "ubuntu-24.04", "labels": labels, "start_after_create": True, "ssh_keys": [hetzner_key()],
-                "user_data": cloud_init(pubkey), "public_net": {"enable_ipv4": True, "enable_ipv6": True}}
-        try:
-            made = api("POST", "/servers", body)["server"]
-        except hetzner.HetznerError as e:
-            hint = ""
-            if e.code == "resource_limit_exceeded":
-                if "dedicated" in (e.message or "").lower():
-                    hint = " Dedicated (ccx) types are over this account's dedicated core limit: use a shared type like cpx51."
-                else:
-                    held = [f"{s['name']} ({s['type']})" for s in hetzner.inventory()["servers"]]
-                    hint = (f" The project's other servers hold the cores ({', '.join(held) or 'none listed'}): a smaller "
-                            "type (cpx41, 8 cores), or once they're gone.")
-            raise ValueError(f"Hetzner wouldn't rent the box: {e.message}.{hint}")
-        state["boxes_rented"] += 1
-        first = next(iter(cases.values()))
-        st = {"id": sid, "name": name or sid, "state": "booting", "round": 1, "created": created, "delete_by": delete_by,
+        st = {"id": sid, "name": name or sid, "state": "waiting", "round": 1, "created": created, "requested": created,
+              "delete_by": None, "hours": float(hours), "server_type": server_type, "location": location,
+              "max_usd": float(max_usd), "wait_hours": float(wait_hours),
+              "waiting_until": created + int(float(wait_hours) * 3_600_000),
               "keep_minutes": int(keep_minutes), "cases": cases, "slots": cores,
               "mem_mb": int(mem * 1024 * 0.9) if mem else None, "about": about or [], "reference": reference, "target": target,
-              "load": first["load"], "material": first["material"], "checked": found,
+              "load": next(iter(cases.values()))["load"], "material": next(iter(cases.values()))["material"], "checked": found,
               "results": os.path.abspath(os.path.expanduser(results)) if results else os.path.join(RESULTS_ROOT, sid),
-              "price_hourly": hourly, "currency": currency, "box_state": "booting",
-              "box": {"id": made["id"], "name": made["name"], "ip": made["public_net"]["ipv4"]["ip"], "type": server_type,
-                      "location": location}}
+              "price_hourly": None, "currency": None, "box_state": "renting", "box": None}
+        try:
+            rented = try_rent(st)
+        except hetzner.HetznerError as e:
+            raise ValueError(f"Hetzner wouldn't rent the box: {e.message}")
+        if not rented and not float(wait_hours) > 0:
+            used = hetzner.cores_in_use()
+            raise ValueError(f"Hetzner wouldn't rent the box: {st['waiting_why']}. The project holds {used['shared']} shared "
+                             f"and {used['dedicated']} dedicated cores now ({', '.join(used['servers']) or 'no servers'}).")
+        if not rented:
+            st["box_state"] = waiting_line(st)
         with lock(sid):
             emit_study(st, force=True)
             save(st)
+        parts_out = {n: {"material": c["material"]["name"], "threads": c.get("threads"), "budget": c["mesh"].get("budget")}
+                     for n, c in cases.items()}
+        if not rented:
+            used = hetzner.cores_in_use()
+            return {"study": sid, "state": "waiting", "queued": True, "why": st["waiting_why"],
+                    "project_cores": {"shared": used["shared"], "dedicated": used["dedicated"], "servers": used["servers"]},
+                    "waits_until": pt(st["waiting_until"]), "parts": parts_out, "checked": found, "results": st["results"],
+                    "warnings": warnings,
+                    "next": (f"Not a failure: Hetzner is at the account's core limit, so the study waits its turn and rents "
+                             f"its box itself once the cores free (it asks every minute, for up to {float(wait_hours):g} h, "
+                             f"also trying a type of the same cores in the other pool). A fea_study event says when it's "
+                             f"booting; fea_status follows it; fea_delete takes it out of the queue. Don't start it again.")}
+        hourly, currency = st["price_hourly"], st["currency"]
         return {"study": sid, "box": dict(st["box"], price=f"{hourly:.3f} {currency}/h" if hourly else "price unknown",
                                           cores=cores, memory_gb=mem),
-                "parts": {n: {"material": c["material"]["name"], "threads": c.get("threads"), "budget": c["mesh"].get("budget")}
-                          for n, c in cases.items()},
-                "checked": found, "delete_by": pt(delete_by), "results": st["results"],
-                "warnings": warnings,
+                "parts": parts_out, "checked": found, "delete_by": pt(st["delete_by"]), "results": st["results"],
+                "warnings": warnings + ([st["fell_back"]] if st.get("fell_back") else []),
                 "next": "The box installs CalculiX and gmsh (about 3 min), then the parts run; status shows each one."}
     except Exception as e:
         state["failed"] += 1
@@ -1003,6 +1081,8 @@ def materials():
 
 
 def live(st):
+    if st["state"] == "waiting":
+        raise ValueError(f"{st['id']} is waiting for Hetzner capacity: it has no box yet ({st.get('box_state')})")
     if st["state"] not in ("running", "done"):
         raise ValueError(f"{st['id']} is {st['state']}: its box isn't running the parts" +
                          (" yet (status says how setting it up goes)" if st["state"] in ("booting", "installing") else ""))
@@ -1067,6 +1147,8 @@ def add(study, ctx, parts=None, load=None, material=None, mesh=None, rerun=None)
 def cancel(study, parts=None):
     "Stops parts (queued ones never start). Once nothing's left running the study is done as usual: fetched, then deleted."
     state["calls"] += 1
+    if find(study)["state"] == "waiting":
+        return delete(study)
     st = refreshed(find(study)["id"])
     live(st)
     cs = {c["name"]: c for c in (st.get("status") or {}).get("cases") or []}
@@ -1127,6 +1209,11 @@ def delete(study, fetch=True):
     with holding(find(study)["id"]) as st:
         if st["state"] in ("deleted", "failed") and st.get("verified_clean") is not None:
             return {"study": st["id"], "state": st["state"], "verified_clean": st["verified_clean"], "cost": st.get("cost")}
+        if st["state"] == "waiting":
+            st.update(state="deleted", done_round=st["round"], box_state="taken out of the queue before a box was rented",
+                      verified_clean=True, left=[], cost=0, hours=0)
+            emit_study(st, force=True)
+            return {"study": st["id"], "state": st["state"], "box_state": st["box_state"], "verified_clean": True, "cost": 0}
         if fetch and st["state"] in ("running", "done") and st.get("fetched_round") != st["round"]:
             try:
                 fetch_results(st)

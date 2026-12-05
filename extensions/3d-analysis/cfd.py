@@ -36,7 +36,9 @@ RESULTS_ROOT = os.path.join(os.path.expanduser(config()["results"]), "cfd") if c
 MAX_HOURS = 24
 DELETE_WAIT_S = float(os.environ.get("CFD_DELETE_WAIT_S") or 5)
 LEFTOVER_GRACE_MS = int(float(os.environ.get("CFD_LEFTOVER_GRACE_S") or 600) * 1000)
-ACTIVE = ("booting", "installing", "running", "done", "deleting")
+ACTIVE = ("waiting", "booting", "installing", "running", "done", "deleting")
+WAIT_HOURS = 6
+"""How long a study refused for the account's core limit waits for capacity, by default, before it gives up."""
 UPLOAD_EXCLUDE = [".git", "__pycache__", "*.pyc", ".venv", "venv", "node_modules", ".DS_Store", "._*", "processor*",
                   "results"]
 UPLOAD_MAX_MB = 500
@@ -401,6 +403,8 @@ def summary(st):
     counts = counts_line(status.get("counts") or {})
     s = st["state"]
     name = st.get("name") or st["id"]
+    if s == "waiting":
+        return f"{name}: waiting for Hetzner capacity ({st.get('server_type')})"
     if s == "booting":
         return f"{name}: renting the box"
     if s == "installing":
@@ -467,6 +471,8 @@ def advance(st):
     t = now_ms()
     if s in ("deleted",):
         return
+    if s == "waiting":
+        return wait_step(st, t)
     if st.get("delete_by") and t >= st["delete_by"] and s not in ("deleting",):
         if s in ("running", "done") and st.get("fetched_round") != st["round"]:
             try:
@@ -528,6 +534,67 @@ def advance(st):
             st["state"], st["box_state"] = "deleting", "deleting"
     if st["state"] == "deleting":
         delete_box(st)
+
+
+def wait_step(st, t):
+    """A study waiting for capacity: asks Hetzner again each QUEUE_RETRY_S, and gives up past its wait."""
+    if t >= (st.get("waiting_until") or 0):
+        return never_rented(st, f"Hetzner had no room for a {st.get('server_type')} in {st.get('wait_hours')} h: "
+                                f"{st.get('waiting_why')}")
+    if t - (st.get("tried_at") or 0) < hetzner.QUEUE_RETRY_S * 1000:
+        return
+    try:
+        if try_rent(st):
+            return
+    except hetzner.HetznerError as e:
+        return never_rented(st, f"Hetzner wouldn't rent the box: {e.message}")
+    st["box_state"] = waiting_line(st)
+
+
+def waiting_line(st):
+    return (f"waiting for Hetzner capacity since {pt(st.get('requested'))} ({st.get('waiting_why')}); "
+            f"asks again every minute until {pt(st.get('waiting_until'))}")
+
+
+def never_rented(st, why):
+    """A study that ends without ever having a box: nothing to fetch or delete, nothing billed."""
+    st.update(error=why, done_round=st["round"], state="failed", failed=True, box_state="never rented",
+              verified_clean=True, left=[], cost=0, hours=0)
+
+
+def rent_body(st, delete_by):
+    _, pubkey = keypair()
+    labels = {"temp": "true", "made_by": "cfd", "study": st["id"][:63], "delete_by": hetzner.label_time(delete_by)}
+    return {"name": f"temp-cfd-{st['id']}"[:63].strip("-"), "server_type": st["server_type"], "location": st["location"],
+            "image": "ubuntu-24.04", "labels": labels, "start_after_create": True, "ssh_keys": [hetzner_key()],
+            "user_data": cloud_init(pubkey, pip=st.get("pip") or [], setup=st.get("setup") or []),
+            "public_net": {"enable_ipv4": True, "enable_ipv6": True}}
+
+
+def try_rent(st):
+    """Rents the study's box now (its type, else one of the same cores and memory in the other pool): True once it has
+    one, and the study is booting; False when Hetzner refused for the account's core limit (it waits). Other refusals
+    raise."""
+    t = now_ms()
+    delete_by = t + int(float(st["hours"]) * 3_600_000)
+    st["tried_at"] = t
+    try:
+        made, used = hetzner.rent(rent_body(st, delete_by))
+    except hetzner.HetznerError as e:
+        if not hetzner.over_limit(e):
+            raise
+        st["waiting_why"] = e.message
+        return False
+    hourly, currency = hetzner.price(used, st["location"])
+    st.update(created=t, delete_by=delete_by, price_hourly=hourly, currency=currency, state="booting", box_state="booting",
+              box={"id": made["id"], "name": made["name"], "ip": made["public_net"]["ipv4"]["ip"], "type": used,
+                   "location": st["location"]})
+    if used != st["server_type"]:
+        st["fell_back"] = f"{st['server_type']} was over the account's core limit: rented {used} (same cores and memory)"
+    if st.get("requested") and t - st["requested"] > 60_000:
+        st["waited_min"] = round((t - st["requested"]) / 60_000)
+    state["boxes_rented"] += 1
+    return True
 
 
 def fail(st, why):
@@ -661,7 +728,7 @@ def server_cores(server_type):
         "study": {"type": "string", "description": "The study folder: a path here. Its files go to /root/study on the box (less .git, caches, venvs, results and processor folders)."},
         "cases": {"description": "The case matrix: an object {defaults, vars, cases}, or a file in the study folder (default matrix.json). See the description for each case's fields."},
         "name": {"type": "string", "description": "What the study's called, in a few words (inlet matrix)."},
-        "server_type": {"type": "string", "description": "Hetzner server type (default cpx51: 16 shared vCPU, 32 GB). Dedicated types over the account's core limit are refused by Hetzner."},
+        "server_type": {"type": "string", "description": "Hetzner server type (default cpx51: 16 shared vCPU, 32 GB). Take the smallest that fits: the account's shared and dedicated core limits are shared by every box; over one, the study waits for room (or takes a type of the same cores and memory from the other pool)."},
         "location": {"type": "string", "description": "Hetzner location (default hil, Hillsboro)."},
         "slots": {"type": "integer", "description": "Cores the matrix may use at once (default: the box's cores)."},
         "hours": {"type": "number", "description": "Its delete-by, in hours from now (default 8, at most 24): the box goes then whatever it's doing, after fetching what it can."},
@@ -671,12 +738,13 @@ def server_cores(server_type):
         "setup": {"type": "array", "items": {"type": "string"}, "description": "More shell commands run once on the box after OpenFOAM is in."},
         "env": {"type": "object", "description": "Environment for every case's commands."},
         "about": {"type": "array", "items": {"type": "string"}, "description": "Entities it's for, on its events."},
+        "wait_hours": {"type": "number", "description": "When Hetzner refuses for the account's core limit, how long the study waits in line for capacity, renting its box itself once there's room (default 6; 0 fails at once instead)."},
     },
     "required": ["study"],
 })
 def start(study, ctx, cases=None, name=None, server_type="cpx51", location="hil", slots=None, hours=8, keep_minutes=60,
-          results=None, pip=None, setup=None, env=None, about=None):
-    "Rents a Hetzner box (the user's money, until its delete-by at most) and runs a case matrix on it. Answers at once with the study's id; cfd_status follows it, and a cfd_study event says when it's done."
+          results=None, pip=None, setup=None, env=None, about=None, wait_hours=WAIT_HOURS):
+    "Rents a Hetzner box (the user's money, until its delete-by at most) and runs a case matrix on it. Answers at once with the study's id (state waiting when the account's core limit is full: it rents once there's room); cfd_status follows it, and a cfd_study event says when it's done."
     state["calls"] += 1
     try:
         if not hetzner.token():
@@ -697,35 +765,41 @@ def start(study, ctx, cases=None, name=None, server_type="cpx51", location="hil"
         slots = int(slots or cores)
         matrix = spec.load(cases, src)
         expanded, warnings = spec.expand(matrix, src, BOX_STUDY, BOX_CASES, slots=slots)
-        hourly, currency = hetzner.price(server_type, location)
         created = now_ms()
-        delete_by = created + int(float(hours) * 3_600_000)
-        _, pubkey = keypair()
-        labels = {"temp": "true", "made_by": "cfd", "study": sid[:63], "delete_by": hetzner.label_time(delete_by)}
-        body = {"name": f"temp-cfd-{sid}"[:63].strip("-"), "server_type": server_type, "location": location,
-                "image": "ubuntu-24.04", "labels": labels, "start_after_create": True, "ssh_keys": [hetzner_key()],
-                "user_data": cloud_init(pubkey, pip=pip or [], setup=setup or []),
-                "public_net": {"enable_ipv4": True, "enable_ipv6": True}}
-        try:
-            made = api("POST", "/servers", body)["server"]
-        except hetzner.HetznerError as e:
-            hint = (" Dedicated (ccx) types are over this account's dedicated core limit: use a shared type like cpx51."
-                    if e.code == "resource_limit_exceeded" else "")
-            raise ValueError(f"Hetzner wouldn't rent the box: {e.message}.{hint}")
-        state["boxes_rented"] += 1
-        st = {"id": sid, "name": name or sid, "state": "booting", "round": 1, "created": created, "delete_by": delete_by,
+        st = {"id": sid, "name": name or sid, "state": "waiting", "round": 1, "created": created, "requested": created,
+              "delete_by": None, "hours": float(hours), "server_type": server_type, "location": location,
+              "pip": pip or [], "setup": setup or [], "wait_hours": float(wait_hours),
+              "waiting_until": created + int(float(wait_hours) * 3_600_000),
               "keep_minutes": int(keep_minutes), "src": src, "origin": origin, "matrix": matrix, "cases": expanded,
               "slots": slots, "env": env or {}, "about": about or [], "results": os.path.abspath(os.path.expanduser(results)) if results else os.path.join(RESULTS_ROOT, sid),
-              "price_hourly": hourly, "currency": currency, "box_state": "booting",
-              "box": {"id": made["id"], "name": made["name"], "ip": made["public_net"]["ipv4"]["ip"], "type": server_type,
-                      "location": location}}
+              "price_hourly": None, "currency": None, "box_state": "renting", "box": None}
+        try:
+            rented = try_rent(st)
+        except hetzner.HetznerError as e:
+            raise ValueError(f"Hetzner wouldn't rent the box: {e.message}")
+        if not rented and not float(wait_hours) > 0:
+            used = hetzner.cores_in_use()
+            raise ValueError(f"Hetzner wouldn't rent the box: {st['waiting_why']}. The project holds {used['shared']} shared "
+                             f"and {used['dedicated']} dedicated cores now ({', '.join(used['servers']) or 'no servers'}).")
+        if not rented:
+            st["box_state"] = waiting_line(st)
         with lock(sid):
             emit_study(st, force=True)
             save(st)
-        price_line = f"{hourly:.3f} {currency}/h" if hourly else "price unknown"
+        if not rented:
+            used = hetzner.cores_in_use()
+            return {"study": sid, "state": "waiting", "queued": True, "why": st["waiting_why"],
+                    "project_cores": {"shared": used["shared"], "dedicated": used["dedicated"], "servers": used["servers"]},
+                    "waits_until": pt(st["waiting_until"]), "cases": list(expanded), "slots": slots, "results": st["results"],
+                    "warnings": warnings,
+                    "next": (f"Not a failure: Hetzner is at the account's core limit, so the study waits its turn and rents "
+                             f"its box itself once the cores free (it asks every minute, for up to {float(wait_hours):g} h, "
+                             f"also trying a type of the same cores in the other pool). A cfd_study event says when it's "
+                             f"booting; cfd_status follows it; cfd_delete takes it out of the queue. Don't start it again.")}
+        price_line = f"{st['price_hourly']:.3f} {st['currency']}/h" if st["price_hourly"] else "price unknown"
         return {"study": sid, "box": dict(st["box"], price=price_line, cores=cores), "cases": list(expanded),
-                "slots": slots, "delete_by": pt(delete_by), "results": st["results"],
-                "warnings": warnings,
+                "slots": slots, "delete_by": pt(st["delete_by"]), "results": st["results"],
+                "warnings": warnings + ([st["fell_back"]] if st.get("fell_back") else []),
                 "next": "The box installs OpenFOAM (about 10 min), then the runner starts; status shows each case."}
     except Exception as e:
         state["failed"] += 1
@@ -773,7 +847,8 @@ def status(study: str = ""):
                 "slots": st.get("slots"), "load": (st.get("status") or {}).get("load"),
                 "cases": case_rows(st.get("status")), "results": st["results"], "fetched": st.get("fetched"),
                 "delete_by": pt(st.get("delete_by")), "keep_minutes": st.get("keep_minutes"), "cost": cost, "currency": st.get("currency"), "hours": hours,
-                "verified_clean": st.get("verified_clean"), "left": st.get("left"), "error": st.get("error") or st.get("status_error")}
+                "verified_clean": st.get("verified_clean"), "left": st.get("left"), "error": st.get("error") or st.get("status_error"),
+                **{k: st[k] for k in ("fell_back", "waited_min") if st.get(k)}}
     out = {"token": bool(hetzner.token()), "studies": [
         {"study": s["id"], "name": s.get("name"), "state": s["state"], "box_state": s.get("box_state"),
          "created": pt(s.get("created")), "counts": (s.get("status") or {}).get("counts"),
@@ -802,6 +877,8 @@ def next_round(st):
 
 
 def live(st):
+    if st["state"] == "waiting":
+        raise ValueError(f"{st['id']} is waiting for Hetzner capacity: it has no box yet ({st.get('box_state')})")
     if st["state"] not in ("running", "done"):
         raise ValueError(f"{st['id']} is {st['state']}: its box isn't running the matrix" +
                          (" yet (status says how setting it up goes)" if st["state"] in ("booting", "installing") else ""))
@@ -924,6 +1001,8 @@ def keep_study(st, keep_minutes=None, delete_by=None, now=None):
         raise ValueError(f"{st['id']} is {st['state']}: its box is gone or going")
     if keep_minutes is None and delete_by is None:
         raise ValueError("keep needs keep_minutes or delete_by")
+    if st["state"] == "waiting" and delete_by is not None:
+        raise ValueError(f"{st['id']} is waiting for capacity: its delete-by counts from when its box is rented")
     if keep_minutes is not None and int(keep_minutes) < 0:
         raise ValueError("keep_minutes: 0 or more")
     due = None
@@ -986,6 +1065,8 @@ def keep(study, ctx=None, keep_minutes=None, delete_by=None):
 def cancel(study, ctx, cases=None):
     "Stops cases (queued ones never start). Once nothing's left running the study is done as usual: fetched, then deleted."
     state["calls"] += 1
+    if find(study)["state"] == "waiting":
+        return delete(study)
     st = refreshed(find(study)["id"])
     live(st)
     cs = {c["name"]: c for c in (st.get("status") or {}).get("cases") or []}
@@ -1056,6 +1137,11 @@ def delete(study, fetch=True):
     with holding(find(study)["id"]) as st:
         if st["state"] in ("deleted", "failed") and st.get("verified_clean") is not None:
             return {"study": st["id"], "state": st["state"], "verified_clean": st["verified_clean"], "cost": st.get("cost")}
+        if st["state"] == "waiting":
+            st.update(state="deleted", done_round=st["round"], box_state="taken out of the queue before a box was rented",
+                      verified_clean=True, left=[], cost=0, hours=0)
+            emit_study(st, force=True)
+            return {"study": st["id"], "state": st["state"], "box_state": st["box_state"], "verified_clean": True, "cost": 0}
         if fetch and st["state"] in ("running", "done") and st.get("fetched_round") != st["round"]:
             try:
                 fetch_results(st)
