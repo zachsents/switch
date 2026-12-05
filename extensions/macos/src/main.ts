@@ -5,11 +5,13 @@ import { AppEvents, Models, OUTBOX_FILE, serve } from "switch-ext-kit"
 import { Effect, Layer } from "effect"
 
 import { machine, macosApp, watch } from "./app.ts"
-import { offerPictures } from "./pictures.ts"
+import { offerPictures, warm } from "./pictures.ts"
 import { register } from "./vault.ts"
 
 // Asks the vault to allow this Mac now, so the user's approval comes before a secret is needed.
 void register(`macos-${machine}`)
+// Loads Vision's accurate text reader apart, so no picture waits on it.
+void warm()
 
 BunRuntime.runMain(
   Effect.scoped(

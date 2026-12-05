@@ -46,7 +46,17 @@ export {
 } from "./query.ts"
 export type { Found, QuerySource } from "./query.ts"
 export { SIDE } from "switch-ext-kit"
-export { EventId, ItemId, sideOfThread, sideThread, SpaceId, ThreadId, TurnId } from "./ids.ts"
+export {
+  completionThread,
+  EventId,
+  isCompletion,
+  ItemId,
+  sideOfThread,
+  sideThread,
+  SpaceId,
+  ThreadId,
+  TurnId,
+} from "./ids.ts"
 export type { BrainConfig, BrainShape, Command, Incoming, Receipt, Snapshot } from "./brain.ts"
 export { defineCommand, defineEvent, eventFromJsonSchema, on, Rejected } from "./defs.ts"
 export type {

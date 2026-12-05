@@ -3,7 +3,15 @@
 // orchestrator (MIT, Copyright (c) 2026 T3 Tools Inc.): steer, interrupt, orphan cleanup,
 // usage-limit auto-resume, 50 ms delta coalescing, idle compaction before the cache expires.
 import { createHash } from "node:crypto"
-import { Brain, bypassEvent, defineRead, spaceNamed, SpaceTagged, ThreadId } from "@switch/brain"
+import {
+  Brain,
+  bypassEvent,
+  defineRead,
+  isCompletion,
+  spaceNamed,
+  SpaceTagged,
+  ThreadId,
+} from "@switch/brain"
 import type { Database } from "bun:sqlite"
 import type { Incoming, ModelTag, Rejected, TurnId } from "@switch/brain"
 import {
@@ -1893,7 +1901,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   // What one thread a previous run left carries on with, or how it's tended now.
   const recoverThread = Effect.fnUntraced(function* recoveringThread(t: Thread) {
     // Internal completions have no caller after restart; never replay a gate or pre-read.
-    if (t.title === "Completion" && t.thread.startsWith("run-")) {
+    if (isCompletion(t.thread)) {
       yield* endCompletion(t)
       return
     }

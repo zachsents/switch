@@ -16,7 +16,8 @@
     "lint": "oxlint --type-aware --fix --fix-suggestions",
     "format": "oxfmt --write .",
     "fix": "bun run lint && bun run format",
-    "check": "bun run typecheck && bun run fix"
+    "check": "bun run typecheck && bun run fix",
+    "test": "bun test src/"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.4",

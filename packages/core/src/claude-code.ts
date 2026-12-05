@@ -2,7 +2,7 @@
 // with restricted native tools and no Switch tools, closed when it ends.
 import { Sessions } from "@switch/agent"
 import type { SessionsShape } from "@switch/agent"
-import { Brain, defineRead, ThreadId } from "@switch/brain"
+import { Brain, completionThread, defineRead } from "@switch/brain"
 import { ClaudeCode, ModelError } from "@switch/models"
 import { Context, Deferred, Effect, Layer } from "effect"
 import { profilesState } from "./profiles.ts"
@@ -40,7 +40,7 @@ export const claudeCodeLayer = Layer.effect(
       }) =>
         Effect.gen(function* running() {
           const sessions = yield* Deferred.await(late)
-          const thread = ThreadId.make(`run-${crypto.randomUUID()}`)
+          const thread = completionThread()
           return yield* Effect.gen(function* completing() {
             const split = request.model.indexOf(":")
             const provider = request.model.slice(0, split)

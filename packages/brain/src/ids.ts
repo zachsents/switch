@@ -12,6 +12,11 @@ export type ThreadId = typeof ThreadId.Type
 export const TurnId = Schema.String.pipe(Schema.brand("TurnId"))
 export type TurnId = typeof TurnId.Type
 
+/** A one-shot model call's own thread (a "Completion"), the core's, never the user's work: by the
+ * thousands a day, so clients never get them. */
+export const completionThread = () => ThreadId.make(`run-${crypto.randomUUID()}`)
+export const isCompletion = (thread: string) => thread.startsWith("run-")
+
 /** A log event's own id, not its seq. */
 export const EventId = Schema.String.pipe(Schema.brand("EventId"))
 export type EventId = typeof EventId.Type

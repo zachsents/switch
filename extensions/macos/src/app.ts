@@ -652,7 +652,8 @@ const barcodes = tool(
 const pictureText = tool(
   "picture_text",
   {
-    description: "A picture's lines of text (base64 `data`), each word with its place.",
+    description:
+      "A picture's lines of text (base64 `data`), each word with its place, and which of Vision's readers read it: `mode` accurate, else fast, with `slow` saying why.",
     readOnly: true,
     appOnly: true,
     input: Schema.Struct({ data: Schema.String }),

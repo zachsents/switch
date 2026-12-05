@@ -47,6 +47,7 @@ import {
   versionsOf,
   whoOf,
   defineRead,
+  isCompletion,
 } from "@switch/brain"
 import type { EventId, Projection, StoredEvent, View, TurnId } from "@switch/brain"
 import { Option, Schema } from "effect"
@@ -676,6 +677,7 @@ const threads = (db: Database) => {
          LEFT JOIN thread_updates u ON u.thread = t.thread`,
     )
     .all()
+    .filter((r) => !isCompletion(r.thread))
   const waits = waiting(db)
   return rows.map((r) => {
     const running = r.status === "running" && r.turn !== null
@@ -834,6 +836,12 @@ const live = (db: Database, e: StoredEvent) => {
   if (e.type === TriageSorted.type) {
     return Option.getOrNull(decodeSorted(e.payload))?.items.some((i) => i.line === true) === true
   }
+  if (e.type.startsWith("thread.") || e.type.startsWith("turn.")) {
+    const thread = Option.getOrNull(decodeThreadOf(e.payload))?.thread
+    if (thread !== undefined && isCompletion(thread)) {
+      return false
+    }
+  }
   return LIVE.has(e.type) || SHOWN.some((p) => e.type.startsWith(p))
 }
 
@@ -852,6 +860,7 @@ const LIVE = new Set([
 ])
 
 const decodeTagged = Schema.decodeUnknownOption(SpaceTagged.payload)
+const decodeThreadOf = Schema.decodeUnknownOption(Schema.Struct({ thread: Schema.String }))
 const decodeGate = Schema.decodeUnknownOption(GateDecided.payload)
 const decodeSorted = Schema.decodeUnknownOption(TriageSorted.payload)
 
