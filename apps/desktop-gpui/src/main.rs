@@ -52,8 +52,12 @@ mod marks;
 mod menu;
 #[cfg(target_os = "macos")]
 mod media;
-// Elsewhere (Windows) nothing plays video or sound in place yet: the same calls, no player.
-#[cfg(not(target_os = "macos"))]
+// Windows plays them with Media Foundation, the same calls and look.
+#[cfg(windows)]
+#[path = "media_windows.rs"]
+mod media;
+// Elsewhere nothing plays video or sound in place: the same calls, no player.
+#[cfg(not(any(target_os = "macos", windows)))]
 #[path = "media_elsewhere.rs"]
 mod media;
 mod media_glyphs;
@@ -66,6 +70,9 @@ mod outbox;
 mod own;
 mod palette;
 mod pictures;
+// Windows' Quick Look.
+#[cfg(windows)]
+mod preview;
 mod platform;
 mod queries;
 mod rail;
@@ -102,6 +109,11 @@ gpui::actions!(switch_app, [Quit]);
 fn main() {
     let started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // `--dictation`: Windows' dictation helper, as dictation.rs runs it (the Mac's is a Swift one).
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--dictation") {
+        std::process::exit(platform::dictation_windows::run());
+    }
     // `--install-core`: the core this app carries put in and started, without a window.
     if std::env::args().nth(1).as_deref() == Some("--install-core") {
         match platform::standalone::ensure() {

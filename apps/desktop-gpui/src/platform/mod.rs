@@ -14,11 +14,15 @@ pub mod appkit;
 #[path = "win32.rs"]
 pub mod appkit;
 pub mod dictation;
+#[cfg(windows)]
+pub mod dictation_windows;
 pub mod extension;
 pub mod files;
 pub mod helpers;
 pub mod hotkey;
 pub mod lifecycle;
+#[cfg(windows)]
+pub mod media_engine;
 pub mod mesh;
 pub mod notify;
 pub mod oauth;
@@ -34,7 +38,17 @@ pub mod icu;
 #[cfg(windows)]
 #[path = "menus_win.rs"]
 pub mod menus;
+#[cfg(windows)]
+pub mod preview_win;
+#[cfg(not(windows))]
 pub mod quicklook;
+/// Windows' Quick Look is the app's own preview window (`preview.rs`).
+#[cfg(windows)]
+pub mod quicklook {
+    pub fn show(files: &[std::path::PathBuf], at: usize) -> Result<(), String> {
+        crate::preview::send(files.to_vec(), at)
+    }
+}
 pub mod snapshot;
 pub mod standalone;
 #[cfg(target_os = "macos")]
@@ -77,6 +91,8 @@ pub fn start(cx: &mut App) {
     crate::auth::keep_paired(cx.global::<crate::net::Net>().clone());
     dictation::init(cx);
     files::init(cx);
+    #[cfg(windows)]
+    crate::preview::init(cx);
     windows::init(cx);
     notify::start(cx);
     lifecycle::start(cx);

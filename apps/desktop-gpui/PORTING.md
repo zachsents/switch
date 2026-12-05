@@ -780,6 +780,41 @@ at 1600x1000, driven by real pointer and keys):
   Finder" "Show in Explorer", "Quick Look" "Preview".
 - Messages' tapback glyphs are the Mac's own art: on Windows `tapback.rs` draws its own.
 
-Being ported now (each lands its own section here): web views (WebView2), video and sound (Media
-Foundation), dictation and the preview window, the carried core, and the installer, updates and
-release builds.
+- Video and sound (`media_windows.rs`, `platform/media_engine.rs`): `media.rs`'s calls, look and
+  behavior (one plays at a time, tiles, the full screen's keys, a sound's line) on Media
+  Foundation's media engine, one per player on a thread of its own, its sound to the default output.
+  A video's engine runs in frame-server mode on a Direct3D 11 device (the GPU's, else WARP) and each
+  new frame comes back as a gpui picture, as gpui's surface is the Mac's alone. Checked: mp4 (H.264,
+  AAC), mov, mp3, m4a and wav play with sound and keep time; a video full screen plays with its keys.
+  webm (VP9, Opus) can't without the Store's VP9 and WebM extensions (Windows 11 usually has them):
+  then a tile stays on its black frame, its key does nothing, and the preview window shows the file
+  with "Windows can't play this video" and Open.
+- Dictation (`platform/dictation_windows.rs`): the app itself as `switch-gpui --dictation` speaks
+  `native/dictation.swift`'s protocol to `dictation.rs`, so the composer's keys, meter, Ctrl+D and
+  errors are the Mac's. It hears the default microphone through WASAPI (cpal) and recognizes on the
+  PC with whisper.cpp (whisper-rs; base.en, or base for another system language), its ~148 MB model
+  fetched from Hugging Face at a pinned commit and checked by SHA-256 the first time, into
+  `%LOCALAPPDATA%\Switch\speech`. The phrase under way is read again about twice a second (its
+  words volatile) and is final once a pause ends it. Windows.Media.SpeechRecognition was tried
+  first: its dictation needs Online speech recognition on (Microsoft's cloud) and hears only a
+  microphone. No microphone is "No microphone"; one Windows' privacy settings keep from desktop apps
+  is "Microphone not allowed", its key opening Settings' Microphone page.
+  `SWITCH_DICTATION_WAV=<file.wav>` hears a file instead, at its own pace. whisper.cpp is built for
+  x86-64-v3 (AVX2, `.cargo/config.toml`), which every PC Windows 11 runs on has; its C++ needs clang
+  19 or MSVC (the MSVC STL), and bindgen libclang. Checked: whisper.cpp's JFK sample and a spoken
+  sentence came out word for word; live words and the meter in the composer, ✓ kept them, ✕ dropped
+  them; "No microphone" on the real device path.
+- Quick Look is the preview window (`preview.rs`, `platform/preview_win.rs`), opened by
+  `quicklook::show` wherever the Mac opens Quick Look (a file's menu's Preview, a picture in the
+  agent's words). A picture fits it; a video plays and a sound shows its icon and line; a PDF's
+  pages (Windows.Data.Pdf) run down it; text and code show in the monospace; a 3D file turns as in a
+  chat (`model3d.rs`, whose wgpu runs on Direct3D 12 here, on WARP where there's no GPU); other files
+  show in their type's own preview handler (IPreviewHandler, Explorer's preview pane's: RTF, fonts,
+  mail, Office's once it's in) in a child window of its own, else as their icon, name and size with
+  Open. ← and → (↑ and ↓ too) go through the files it was given, Esc or Space closes it, its strip
+  has the name, Open and the caption keys. `SWITCH_GPUI_PREVIEW=<files by commas>` opens one.
+  Checked, light and dark: a sent message's PDF and .docx from the file's menu, and a picture, mp4,
+  webm, mp3, PDF, Rust source, STL, RTF and a font stepped through with the arrows.
+
+Being ported now (each lands its own section here): web views (WebView2), the carried core, and the
+installer, updates and release builds.
