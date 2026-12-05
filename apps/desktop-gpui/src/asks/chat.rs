@@ -72,7 +72,7 @@ pub fn closed(item: &ActionItem, l: &Look, _cx: &mut App) -> AnyElement {
         .rounded(u(4.))
         .px(px(6.))
         .py(u(4.))
-        .hover(|s| s.bg(l.hover))
+        .hover(crate::kit::lit(&l))
         .on_click(move |_, _, cx| crate::asks::window::open(&id, cx))
         .child(
             div()

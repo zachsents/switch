@@ -58,6 +58,7 @@ import {
   touches,
   userOf,
   whoOf,
+  saidSql,
 } from "@switch/brain"
 import type { Found, Projection } from "@switch/brain"
 import { waitingEvent } from "@switch/agent"
@@ -673,7 +674,7 @@ const didSince = (db: Database, x: Expectation, thread: ThreadId) => {
     })
   const said = db
     .query<{ source: string; text: string }, [string, number]>(
-      "SELECT source, text FROM messages WHERE space = ? AND seq > ? ORDER BY seq DESC LIMIT 10",
+      `SELECT source, ${saidSql("messages")} AS text FROM messages WHERE space = ? AND seq > ? ORDER BY seq DESC LIMIT 10`,
     )
     .all(x.space, from)
     .toReversed()

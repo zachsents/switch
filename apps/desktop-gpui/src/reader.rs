@@ -1100,7 +1100,7 @@ impl Reader {
                 .line_height(u(18.))
                 .text_color(if on { l.ink } else { l.ink2 })
                 .cursor_pointer()
-                .hover(|s| s.text_color(l.ink))
+                .hover(crate::kit::lit(&l))
                 .on_click(move |_, window, cx| {
                     me.update(cx, |r, cx| r.go_to(i, window, cx)).ok();
                 })
@@ -2158,7 +2158,7 @@ impl Reader {
                             .border_b(px(l.w2))
                             .border_color(l.line2)
                             .cursor_pointer()
-                            .hover(|s| s.bg(l.hover))
+                            .hover(crate::kit::lit(&l))
                             .on_click(move |_, _, cx| {
                                 me.update(cx, |r, cx| r.open_thread(&id, cx)).ok();
                             })
@@ -2265,6 +2265,7 @@ impl Reader {
                     .border_l_2()
                     .border_color(l.line1)
                     .cursor_pointer()
+                    .hover(crate::kit::lit(&l))
                     .text_size(u(13.))
                     .line_height(u(18.))
                     .text_color(l.ink2)

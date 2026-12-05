@@ -466,7 +466,7 @@ fn round_key(id: impl Into<gpui::ElementId>, pressed: bool, l: &Look) -> gpui::S
         .size(px(32.))
         .rounded_full()
         .when(pressed, |d| d.bg(l.hover))
-        .hover(|s| s.bg(l.hover))
+        .hover(crate::kit::lit(&l))
 }
 
 impl Render for ReactMenu {

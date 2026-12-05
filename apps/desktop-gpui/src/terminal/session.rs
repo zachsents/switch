@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -151,13 +152,24 @@ impl Session {
 
     /// Starts the shell: the user's own, as a login shell, in the terminal's folder.
     fn spawn(&mut self, listener: Listener, cx: &mut Context<Self>) {
-        let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
+        #[cfg(unix)]
+        let shell = tty::Shell::new(std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into()), vec!["-l".into()]);
+        // Windows: PowerShell, in a ConPTY.
+        #[cfg(windows)]
+        let shell = tty::Shell::new("powershell.exe".into(), vec!["-NoLogo".into()]);
         let cwd = self.start.cwd.clone().filter(|p| p.is_dir()).unwrap_or_else(home);
         let mut env = HashMap::new();
         env.insert("TERM".into(), "xterm-256color".into());
         env.insert("COLORTERM".into(), "truecolor".into());
         env.insert("TERM_PROGRAM".into(), "Switch".into());
-        let options = tty::Options { shell: Some(tty::Shell::new(shell, vec!["-l".into()])), working_directory: Some(cwd), drain_on_exit: true, env };
+        let options = tty::Options {
+            shell: Some(shell),
+            working_directory: Some(cwd),
+            drain_on_exit: true,
+            env,
+            #[cfg(windows)]
+            escape_args: false,
+        };
         let pty = match tty::new(&options, self.size.window(), 0) {
             Ok(p) => p,
             Err(e) => {
@@ -166,7 +178,10 @@ impl Session {
                 return;
             }
         };
-        self.pty = pty.file().try_clone().ok();
+        #[cfg(unix)]
+        {
+            self.pty = pty.file().try_clone().ok();
+        }
         let event_loop = match EventLoop::new(self.term.clone(), listener, pty, true, false) {
             Ok(l) => l,
             Err(e) => {
@@ -311,7 +326,19 @@ impl Session {
         }
     }
 
+    /// The program in front in the shell: not read where there's no process group to read it by.
+    #[cfg(not(target_os = "macos"))]
+    pub fn program(&self) -> Option<String> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn cwd(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// The program in front in the shell (`vim`, `htop`, the shell itself), by its process group.
+    #[cfg(target_os = "macos")]
     pub fn program(&self) -> Option<String> {
         let fd = self.pty.as_ref()?.as_raw_fd();
         let pgrp = unsafe { libc::tcgetpgrp(fd) };
@@ -327,6 +354,7 @@ impl Session {
     }
 
     /// The folder the program in front is in.
+    #[cfg(target_os = "macos")]
     pub fn cwd(&self) -> Option<PathBuf> {
         let fd = self.pty.as_ref()?.as_raw_fd();
         let pgrp = unsafe { libc::tcgetpgrp(fd) };

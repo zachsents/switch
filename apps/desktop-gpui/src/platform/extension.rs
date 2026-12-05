@@ -401,7 +401,7 @@ fn heard(ask: Ask, cx: &mut App) {
                 let _ = tx.send(false);
                 return;
             }
-            post(n);
+            post(n, cx);
             let _ = tx.send(true);
         }
         Ask::OpenView(view, tx) => {
@@ -665,7 +665,14 @@ pub fn start(cx: &mut App) {
     });
 }
 
+/// A quiet copy's own socket: none where there are no Unix sockets.
+#[cfg(not(unix))]
+async fn serve_socket(_desktop: Desktop, path: String) {
+    log::warn!("desktop extension socket {path}: no Unix sockets here");
+}
+
 /// A quiet copy's own socket: each connection one MCP session, a JSON-RPC message a line.
+#[cfg(unix)]
 async fn serve_socket(desktop: Desktop, path: String) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let _ = std::fs::remove_file(&path);

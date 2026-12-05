@@ -6,7 +6,7 @@
 // every channel they're on, and the user's rules it bears on; a reason what's shown contradicts, or
 // one that gives no real ground the objection doesn't apply, is refused, and the objection stands.
 import type { Database } from "bun:sqlite"
-import { Brain, defineRead } from "@switch/brain"
+import { Brain, defineRead, saidSql } from "@switch/brain"
 import type { Read } from "@switch/brain"
 import { messagesIn, mine, peopleFor, saidWith } from "@switch/gateway"
 import { Models } from "@switch/models"
@@ -68,8 +68,8 @@ export const sensedIn = (db: Database, turn: string) =>
 export const theirWords = (db: Database, space: string, now: number, turn?: string) => {
   const rows = db
     .query<{ text: string; time: number }, [string, number]>(
-      `SELECT text, time FROM messages WHERE space = ? AND source NOT IN ('agent', 'peer') AND trim(text) != ''
-         AND time <= ? ORDER BY seq DESC LIMIT 3`,
+      `SELECT * FROM (SELECT ${saidSql("messages")} AS text, time, seq FROM messages WHERE space = ? AND source NOT IN ('agent', 'peer')
+         AND time <= ?) WHERE text != '' ORDER BY seq DESC LIMIT 3`,
     )
     .all(space, now)
     .toReversed()

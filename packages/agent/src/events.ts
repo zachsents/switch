@@ -87,6 +87,12 @@ export const TurnStarted = defineEvent(
     sensed: Schema.optionalKey(Schema.Boolean),
     /** The user's words a reply it carries on is owed to (a turn cut off partway), across cuts. */
     owes: Schema.optionalKey(Schema.String),
+    /**
+     * What waited for the thread that it took in (`thread.waiting` seqs). What came while it
+     * started still waits, for the running turn to take in. Absent on starts recorded before it:
+     * those took everything.
+     */
+    took: Schema.optionalKey(Schema.Array(Schema.Number)),
   }),
 )
 
@@ -318,8 +324,18 @@ export const threadWaiting: Projection = {
         JSON.stringify(p),
       )
     }),
+    // Only what it took in: a message recorded while the turn started (its session launching, its
+    // delta being read) isn't in it, and still waits (Dec 4: a reply on a card, recorded 0.9 s
+    // before a task's report started its space's turn, was dropped unread).
     on(TurnStarted, (db, p) => {
-      db.query("DELETE FROM thread_waiting WHERE thread = ?").run(p.thread)
+      if (p.took === undefined) {
+        db.query("DELETE FROM thread_waiting WHERE thread = ?").run(p.thread)
+        return
+      }
+      const drop = db.query("DELETE FROM thread_waiting WHERE seq = ?")
+      for (const seq of p.took) {
+        drop.run(seq)
+      }
     }),
     on(TurnInjected, (db, p) => {
       const drop = db.query("DELETE FROM thread_waiting WHERE seq = ?")

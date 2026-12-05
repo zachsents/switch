@@ -13,6 +13,7 @@ const db = new Database(":memory:")
 db.run(
   "CREATE TABLE messages (seq INTEGER PRIMARY KEY, space TEXT NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL, attachments TEXT)",
 )
+db.run("CREATE TABLE message_replies (seq INTEGER PRIMARY KEY, refs TEXT NOT NULL)")
 const OPTIONS =
   "Two ways home:\n~$656 with the 9:30a out that lands 9:15p same day ($382)\n~$540 overnight"
 db.run("INSERT INTO messages VALUES (10, 'home', 'agent', ?, NULL)", [OPTIONS])

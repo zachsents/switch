@@ -425,17 +425,18 @@ aside="$live.old-$$"
 if mv "$live" "$aside" && mv "$new" "$live"; then rm -rf "$aside"; elif [ -d "$aside" ] && [ ! -e "$live" ]; then mv "$aside" "$live"; fi
 xattr -dr com.apple.quarantine "$live" 2>/dev/null
 open "$live""#;
-    use std::os::unix::process::CommandExt;
-    let spawned = Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    command
         .args(["-c", script, "switch-update", &std::process::id().to_string()])
         .arg(&live)
         .arg(&app)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        // Its own group: it outlives the app.
-        .process_group(0)
-        .spawn();
+        .stderr(std::process::Stdio::null());
+    // Its own group: it outlives the app.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let spawned = command.spawn();
     if spawned.is_ok() {
         cx.quit();
     }

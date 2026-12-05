@@ -178,7 +178,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
             line(&l)
                 .id(ElementId::Name(format!("device-{}", c.id).into()))
                 .group("line")
-                .hover(|s| s.bg(l.hover))
+                .hover(crate::kit::lit(&l))
                 .child(div().min_w_0().flex_1().truncate().child(c.name.clone()))
                 .child(data(d.kind(), Some(56.), &l))
                 .child(div().id(ElementId::Name(format!("seen-{}", c.id).into())).tooltip(tip(when_of(at))).child(data(seen_label(at, now), Some(72.), &l)))

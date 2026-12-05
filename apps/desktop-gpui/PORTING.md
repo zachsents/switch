@@ -719,3 +719,23 @@ launches. `cutover.rs`, `outbox.rs`; `scripts/cutover.sh` does the steps below.
   median, 19.9 max); Home alone 140 MB.
 - The first frame: the last snapshot frame is kept on disk by core (`net.rs`) and read before
   the network; `brain.kept` is true until the live one lands.
+
+## Windows
+
+The app builds for `x86_64-pc-windows-msvc` from the same code: what's the Mac's is behind
+`cfg(target_os = "macos")` (the objc2 crates, the Keychain, wgpu on Metal, the Swift helpers and
+`native/snapshot.m` in build.rs), and Windows has its counterpart where one was quick: Win32 for
+`platform/appkit.rs`'s calls (`platform/win32.rs`), Credential Manager for the credential (keyring),
+gpui's toasts for notifications, the window's picture from gpui's frame, image-crate thumbnails,
+PowerShell in a ConPTY for terminals, Ctrl for ⌘ in every binding and the keys shown
+(`commands::key_binding`, `platform_glyphs`), Bahnschrift and Consolas for DIN and Menlo, and
+caption keys at the band's right end. Built with `cargo xwin build --target
+x86_64-pc-windows-msvc` (a debug build compiles gpui's shaders as it starts, from gpui's source path;
+a release build compiles them with the Windows SDK's fxc, so it builds on Windows).
+
+Not on Windows yet: pages and widgets' web views (`base/src/elsewhere.rs`; WebView2 would be the
+counterpart), video and sound (`media_elsewhere.rs`; Media Foundation), dictation and Quick Look
+(Swift helpers), Copy and Share of a file and pasting files (`pasteboard`), native popup menus and
+the color panel, Messages' tapback glyphs (drawn ones instead), locale-aware dates and figures
+(English's), the carried core and launch at login (launchd), and updates (the feed and its swap are
+the Mac's app bundle).

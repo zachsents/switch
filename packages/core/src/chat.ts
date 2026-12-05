@@ -26,6 +26,7 @@ import {
   react,
   spaceFor,
   whoOf,
+  saidSql,
 } from "@switch/brain"
 import type { Effort, Rejected, ReplyRef, SpaceId, StoredEvent, ThreadId } from "@switch/brain"
 import { Effect, Layer, Option, Schema, Stream } from "effect"
@@ -124,6 +125,16 @@ export const repliesLine = (db: Database, refs: readonly ReplyRef[], item: strin
     .join("\n\n")
 }
 
+/**
+ * A user's message as its turn reads it: when it carries their replies to what it replies to, each
+ * under what it answers (`replying`, repliesLine) first, then their general words; else their
+ * words, then what it replies to. Then its files' note.
+ */
+export const turnText = (text: string, replying: string, replies: readonly string[], files = "") =>
+  (replies.length > 0 ? [replying, text, files] : [text, replying, files])
+    .filter((s) => s !== "")
+    .join("\n\n")
+
 // ——— The reads (reads.ts), run in a reader thread ———
 
 /** Whether an event of this id is in the log. */
@@ -178,7 +189,7 @@ const messageRead = defineRead(
   (db, seq: number) =>
     db
       .query<{ source: string; text: string; attachments: string | null }, [number]>(
-        "SELECT source, text, attachments FROM messages WHERE seq = ?",
+        `SELECT source, ${saidSql("messages")} AS text, attachments FROM messages WHERE seq = ?`,
       )
       .get(seq) ?? null,
 )
@@ -296,7 +307,7 @@ export const reactionTurn = (db: Database, e: StoredEvent) => {
   const said =
     db
       .query<{ source: string; text: string; attachments: string | null }, [number]>(
-        "SELECT source, text, attachments FROM messages WHERE seq = ?",
+        `SELECT source, ${saidSql("messages")} AS text, attachments FROM messages WHERE seq = ?`,
       )
       .get(r.seq) ?? null
   if (said === null) {
@@ -408,10 +419,7 @@ const chat = Effect.gen(function* chatting() {
     const recent = yield* brain.read(recentRead, { space, seq: e.seq })
     const decided = yield* effortOf(words, user, recent)
     const files = yield* attached(blobs, attachments)
-    // Replies each under what they answer come first, the general words after them.
-    const said = (replies.length > 0 ? [replying, text, files.note] : [text, replying, files.note])
-      .filter((s) => s !== "")
-      .join("\n\n")
+    const said = turnText(text, replying, replies, files.note)
     const sending = sessions.send(threadOf(space), said, {
       title: name,
       effort: decided.effort,

@@ -8,7 +8,7 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { Memory as MemorySlot } from "@switch/agent"
-import { allSpaces, Brain, defineRead, EventId, whoOf } from "@switch/brain"
+import { allSpaces, Brain, defineRead, EventId, whoOf, saidSql } from "@switch/brain"
 import { Models } from "@switch/models"
 import type { Question } from "@switch/models"
 import type { SpaceId } from "@switch/brain"
@@ -379,7 +379,7 @@ const exchangeBefore = (db: Database, space: SpaceId) => {
   }
   const rows = db
     .query<{ source: string; text: string }, [string]>(
-      "SELECT source, text FROM messages WHERE space = ? ORDER BY seq DESC LIMIT 3",
+      `SELECT source, ${saidSql("messages")} AS text FROM messages WHERE space = ? ORDER BY seq DESC LIMIT 3`,
     )
     .all(space)
   const user = rows.slice(1).find((r) => whoOf(r.source) === "user")?.text ?? ""

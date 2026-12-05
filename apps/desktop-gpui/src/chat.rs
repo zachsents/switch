@@ -1537,6 +1537,7 @@ impl Render for ChatView {
 }
 
 /// A key in its hairline, as a UI SDK button's root draws it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn key_look(part: ui_sdk::kernel::Part<ui_sdk::components::button::ButtonState>, l: &Look) -> ui_sdk::kernel::Part<ui_sdk::components::button::ButtonState> {
     part.h(u(22.))
         .px(u(8.))
@@ -1550,5 +1551,5 @@ pub fn key_look(part: ui_sdk::kernel::Part<ui_sdk::components::button::ButtonSta
         .text_size(u(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(l.ink)
-        .hover(|s| s.bg(l.hover))
+        .hover(crate::kit::lit(&l))
 }

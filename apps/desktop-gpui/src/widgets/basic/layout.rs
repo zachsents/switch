@@ -171,7 +171,7 @@ pub fn modal(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
     let popup = Dialog::content(&dialog, DialogContentProps::default(), cx).map(|p| {
         let close = Dialog::close_part(&dialog, "close", DialogCloseProps::default(), cx)
             .aria_label("Close")
-            .with(move |el, _| el.hover(|s| s.bg(l.hover)).active(|s| s.bg(l.hover)).focus_visible(move |s| s.shadow(kit::ring(&l))))
+            .with(move |el, _| el.hover(crate::kit::lit(&l)).active(|s| s.bg(l.hover)).focus_visible(move |s| s.shadow(kit::ring(&l))))
             .flex()
             .items_center()
             .justify_center()
@@ -246,7 +246,9 @@ pub fn button(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEle
         let picture = inner.build(&ch, window, cx);
         let key = kit::press(kit::focusable(div().id(ctx.id(c, "key")), &l).aria_label(about).cursor_pointer().active(|s| s.opacity(0.85)), valid, move |_, _, cx| press(cx))
             .when(!valid, |d| d.opacity(0.4))
-            .child(picture);
+            .relative()
+            .child(picture)
+            .when(valid, |d| d.child(kit::wash(&l)));
         return share(div(), c, ctx).child(key).into_any_element();
     }
     let key = kit::press(kit::button(ctx.id(c, "key"), look, valid, &l).role(gpui::Role::Button).aria_label(named), valid, move |_, _, cx| press(cx)).children(inner);

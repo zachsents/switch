@@ -1560,16 +1560,51 @@ def sliced_filament(path: Path) -> str | None:
 def sliced_filaments(path: Path) -> list[dict]:
     """The filaments a slice uses: [{id (1-based, as in part.stl@2), type, color (RRGGBB), idx (its preset's filament id,
     like GFG96, the printer's tray_info_idx), extruder (on a two-extruder slice, the one it's mapped to: 1 left, 2 right,
-    slice_info's filament_maps)}], from slice_info.config, else the G-code header's first filament."""
+    slice_info's filament_maps), nozzle (the nozzle it was sliced for: {diameter, volume ("Standard", "High Flow"), hrc
+    (its preset's required_nozzle_HRC)}, what's known of it)}], from slice_info.config, else the G-code header's first
+    filament."""
     with zipfile.ZipFile(path) as z:
         info = z.read("Metadata/slice_info.config").decode(errors="ignore") if "Metadata/slice_info.config" in z.namelist() else ""
+        gcode = z.read("Metadata/plate_1.gcode").decode(errors="ignore") if "Metadata/plate_1.gcode" in z.namelist() else ""
     idx = {int(m[1]): m[2] for m in re.finditer(r'<filament id="(\d+)"[^>]*? tray_info_idx="([^"]*)"', info)}
     maps = re.search(r'<metadata key="filament_maps" value="([^"]*)"', info)
     maps = [int(x) for x in maps[1].split()] if maps and re.fullmatch(r"[\d ]+", maps[1].strip()) else []
     found = [{"id": int(m[1]), "type": m[2], "color": m[3].lstrip("#")[:6].upper(), "idx": idx.get(int(m[1])) or None,
               **({"extruder": maps[int(m[1]) - 1]} if len(maps) >= int(m[1]) else {})}
              for m in re.finditer(r'<filament id="(\d+)"[^>]*? type="([^"]*)" color="([^"]*)"', info)]
-    return found or [{"id": 1, "type": sliced_filament(path), "color": None, "idx": None}]
+    found = found or [{"id": 1, "type": sliced_filament(path), "color": None, "idx": None}]
+    for f in found:
+        f["nozzle"] = sliced_nozzle(info, gcode, f)
+    return found
+
+
+def _header_list(gcode: str, key: str, sep: str = ",") -> list[str]:
+    """A G-code config line's values (`; key = a,b`), split; [] when it isn't there."""
+    m = re.search(rf"^; {re.escape(key)} = (.*)$", gcode, re.M)
+    return [v.strip().strip('"') for v in m[1].split(sep)] if m else []
+
+
+def sliced_nozzle(info: str, gcode: str, f: dict) -> dict:
+    """The nozzle filament `f` was sliced for: {diameter (mm), volume (Studio's volume type, "Standard"), hrc (the
+    hardness its preset requires, required_nozzle_HRC)}, each None when the slice doesn't say. From its <filament> line in
+    slice_info (nozzle_diameter, volume_type), else the slice's nozzle per extruder (its nozzle_diameters metadata, the
+    G-code's nozzle_diameter and nozzle_volume_type, by the extruder it's mapped to)."""
+    line = re.search(rf'<filament id="{f["id"]}"[^>]*/?>', info)
+    attr = (lambda k: (re.search(rf' {k}="([^"]*)"', line[0]) or [None, None])[1]) if line else (lambda k: None)
+    at = (f.get("extruder") or 1) - 1
+
+    def nth(values: list[str], i: int) -> str | None:
+        return values[i] if 0 <= i < len(values) and values[i] else (values[0] if len(values) == 1 and values[0] else None)
+
+    meta = re.search(r'<metadata key="nozzle_diameters" value="([^"]*)"', info)
+    diameter = attr("nozzle_diameter") or nth(meta[1].split(",") if meta else [], at) or nth(_header_list(gcode, "nozzle_diameter"), at)
+    volume = attr("volume_type") or nth(_header_list(gcode, "nozzle_volume_type"), at)
+    hrc = nth(_header_list(gcode, "required_nozzle_HRC"), f["id"] - 1)
+    try:
+        d = round(float(diameter), 2) if diameter else None
+    except ValueError:
+        d = None
+    return {"diameter": d, "volume": volume or None, "hrc": int(hrc) if hrc and hrc.lstrip("-").isdigit() else None}
 
 
 def sliced_nozzle_range(path: Path) -> tuple[int, int] | None:
@@ -1775,25 +1810,224 @@ def apply_loaded(state: dict, setting: dict) -> dict:
 
 
 def describe_plan(plan: dict) -> str:
-    """'filament 1 -> AMS A1' / 'external spool' / 'filament 1 -> AMS A1, filament 2 -> external spool (right)'."""
+    """'filament 1 -> AMS A1' / 'external spool' / 'filament 1 -> AMS A1, filament 2 -> external spool (right)'; on a
+    printer with a hotend rack, each with the hotend it prints with: 'filament 1 -> AMS HT1, hotend rack slot 5: 0.4 mm
+    hardened steel'."""
+    ends = plan.get("hotends") if plan.get("nozzle_mapping") else None
+
+    def hotend(i: int) -> str:
+        return f", hotend {describe_hotend(ends[i])}" if ends and i in ends else ""
+
     if not plan["use_ams"]:
-        return "external spool"
+        return "external spool" + "".join(hotend(i) for i in ends or {})
     ext = plan.get("ext") or {}
-    return ", ".join(f"filament {i} -> external spool ({EXT_SIDE[ext[i]]})" if i in ext else f"filament {i} -> AMS {tray_label(t)}"
+    return ", ".join((f"filament {i} -> external spool ({EXT_SIDE[ext[i]]})" if i in ext else f"filament {i} -> AMS {tray_label(t)}") + hotend(i)
                      for i, t in plan["trays"].items())
+
+
+def with_hotends(state: dict, filaments: list[dict], plan: dict, model: str | None = None, force: bool = False) -> dict:
+    """`plan` (plan_filaments') with the hotend each filament prints with (plan_hotends): hotends, nozzle_mapping on a
+    printer with a hotend rack, and its notes. Raises Unfit."""
+    ends = plan_hotends(state, filaments, plan, model, force)
+    return {**plan, "hotends": ends["hotends"], "notes": [*plan["notes"], *ends["notes"]],
+            **({"nozzle_mapping": ends["mapping"]} if "mapping" in ends else {})}
+
+
+# ================================================================== hotends
+# What a printer reports of its hotends (device.nozzle.info), as Bambu Studio reads it (DeviceCore/DevNozzleSystem.cpp,
+# DevMappingNozzle.cpp): each {id, type, diameter, stat, fila_id}. id 0 is the hotend on the main (right) extruder, 1 the
+# one on the deputy (left); 0x10 + n is slot n of a hotend rack (the H2C's six, which feed the main extruder), shown 1-6.
+# type is H + flow + material: flow S standard (A, X too), H high flow (E too), U TPU high flow, T TPU285, B E3D high
+# flow; material 00 stainless steel, 01 hardened steel, 05 tungsten carbide (Studio's _str2_nozzle_type; Bambu's
+# protocol itself is undocumented). HS01, a standard hardened steel hotend, is what an H2C's rack reported in December 2026.
+# The nozzle's hardness (HRC) is Studio's resources/info/nozzle_info.json; a filament's preset requires its own
+# (required_nozzle_HRC), and Studio refuses a nozzle softer than that.
+
+RACK_MODELS = {"H2C"}  # a hotend rack: every start names the hotend each filament prints with (nozzle_mapping)
+MAIN_EXTRUDER, DEPUTY_EXTRUDER, RACK_BASE = 0, 1, 0x10
+NOZZLE_MATERIALS = {"00": "stainless steel", "01": "hardened steel", "05": "tungsten carbide"}
+NOZZLE_HRC = {"stainless steel": 20, "hardened steel": 55, "tungsten carbide": 85, "brass": 2}
+FLOWS = {"S": "Standard", "A": "Standard", "X": "Standard", "H": "High Flow", "E": "High Flow", "U": "TPU High Flow",
+         "T": "TPU285", "B": "E3D High Flow"}
+# The older single-nozzle report (P1, X1): top-level nozzle_type and nozzle_diameter, as set on the printer.
+REPORTED_TYPES = {"stainless_steel": "stainless steel", "hardened_steel": "hardened steel", "tungsten_carbide": "tungsten carbide",
+                  "brass": "brass"}
+ABRASIVE = re.compile(r"(?:^|[^A-Z])(?:CF|GF)(?:$|[^A-Z])")  # PPS-CF, PAHT-CF, PA6-GF: carbon or glass fiber
+MAPPING_SIZE = 32  # Studio's MAX_PHYSICAL_FILAMENT_COUNT: nozzle_mapping has one entry per filament, -1 unused
+
+
+def abrasive(kind: str | None) -> bool:
+    """Whether a filament type is filled with carbon or glass fiber, which wears a soft nozzle out and jams it."""
+    return bool(kind and ABRASIVE.search(kind.upper()))
+
+
+def has_rack(state: dict, model: str | None = None) -> bool:
+    """Whether the printer has a hotend rack: its model, else a rack slot in its report."""
+    if model:
+        return model in RACK_MODELS
+    return any(isinstance(n, dict) and isinstance(n.get("id"), int) and n["id"] >= RACK_BASE
+               for n in ((state.get("device") or {}).get("nozzle") or {}).get("info") or [])
+
+
+def hotends(state: dict) -> list[dict]:
+    """The hotends a printer reports: [{pos (what nozzle_mapping names it by), name ("right extruder", "rack slot 5"),
+    extruder (0 main/right, 1 deputy/left), mounted, diameter, material, hrc, flow, fila (the filament id it last ran),
+    usable}]. From device.nozzle (the H2s, P2S), else the top-level nozzle_type and nozzle_diameter (P1, X1), as the
+    one hotend on the main extruder. A mounted main hotend's pos is the rack's tar_id when there is one, as Studio sends
+    it (DevMappingNozzle.cpp: "special case of tar_id")."""
+    nozzle = (state.get("device") or {}).get("nozzle") or {}
+    info = [n for n in nozzle.get("info") or [] if isinstance(n, dict) and isinstance(n.get("id"), int)]
+    if not info:
+        kind, d = state.get("nozzle_type"), state.get("nozzle_diameter")
+        try:
+            diameter = round(float(d), 2) if d not in (None, "") else None
+        except (TypeError, ValueError):
+            diameter = None
+        if kind is None and diameter is None:
+            return []
+        material = REPORTED_TYPES.get(str(kind or "").lower())
+        return [{"pos": MAIN_EXTRUDER, "name": "the nozzle", "extruder": MAIN_EXTRUDER, "mounted": True, "diameter": diameter,
+                 "material": material, "hrc": NOZZLE_HRC.get(material or ""), "flow": None, "fila": None, "usable": True,
+                 "reported": "setting"}]
+    exist = nozzle.get("exist") if isinstance(nozzle.get("exist"), int) else None
+    tar = nozzle.get("tar_id") if isinstance(nozzle.get("tar_id"), int) else None
+    out = []
+    for n in info:
+        nid, kind = n["id"], str(n.get("type") or "")
+        rack = nid >= RACK_BASE
+        material = NOZZLE_MATERIALS.get(kind[2:4]) if kind[:1] == "H" and len(kind) >= 4 else None
+        try:
+            diameter = round(float(n.get("diameter")), 2) if n.get("diameter") not in (None, "") else None
+        except (TypeError, ValueError):
+            diameter = None
+        stat = n.get("stat") if isinstance(n.get("stat"), int) else 0
+        here = not exist or bool(exist >> nid & 1)
+        out.append({"pos": nid if rack else (tar if nid == MAIN_EXTRUDER and tar is not None and tar >= RACK_BASE else nid),
+                    "name": f"rack slot {nid - RACK_BASE + 1}" if rack else ("right extruder" if nid == MAIN_EXTRUDER else "left extruder"),
+                    "extruder": MAIN_EXTRUDER if rack else nid, "mounted": not rack, "diameter": diameter, "material": material,
+                    "hrc": NOZZLE_HRC.get(material or ""), "flow": FLOWS.get(kind[1:2]) if kind[:1] == "H" else None,
+                    "fila": n.get("fila_id") or None,
+                    # Studio's IsNormal: there, a hotend (H...) and stat bits 1-2 clear (not abnormal, not unknown)
+                    "usable": here and kind[:1] == "H" and (stat >> 1) & 3 == 0, "reported": "hotend"})
+    return sorted(out, key=lambda h: (not h["mounted"], h["pos"]))
+
+
+def describe_hotend(h: dict) -> str:
+    """'rack slot 5: 0.4 mm hardened steel' / 'right extruder: 0.2 mm stainless steel (mounted)'."""
+    size = f"{h['diameter']:g} mm" if h["diameter"] else "? mm"
+    flow = f" {h['flow']}" if h.get("flow") and h["flow"] != "Standard" else ""
+    return f"{h['name']}: {size}{flow} {h['material'] or 'unknown material'}" + ("" if h["usable"] else " (not usable now)")
+
+
+def feeding_extruder(state: dict, plan: dict, fid: int) -> int | None:
+    """The extruder filament `fid` reaches on a two-extruder printer: the external spool's (255 main, 254 deputy), or
+    the one its AMS unit is attached to (its info's bits 8-11, Studio's DevFilaSystem; 0xE, a filament switcher, either:
+    None). The external spool of a plan without the AMS is the main extruder's."""
+    if fid in (plan.get("ext") or {}):
+        return MAIN_EXTRUDER if plan["ext"][fid] == 255 else DEPUTY_EXTRUDER
+    if not plan["use_ams"]:
+        return MAIN_EXTRUDER
+    tray = plan["trays"].get(fid)
+    if not isinstance(tray, int):
+        return None
+    for unit in (state.get("ams") or {}).get("ams") or []:
+        if str(unit.get("id")) == str(tray // 4):
+            try:
+                ext = int(str(unit.get("info") or ""), 16) >> 8 & 0xF
+            except ValueError:
+                return None
+            return ext if ext in (MAIN_EXTRUDER, DEPUTY_EXTRUDER) else None
+    return None
+
+
+def hotend_fits(h: dict, f: dict) -> str | None:
+    """Why hotend `h` can't print filament `f` as it was sliced (its nozzle's size and flow, and a hard enough nozzle for
+    an abrasive or a preset's required_nozzle_HRC), or None when it can."""
+    want = f.get("nozzle") or {}
+    if not h["usable"]:
+        return "isn't usable now"
+    if want.get("diameter") and h["diameter"] and abs(want["diameter"] - h["diameter"]) > 0.01:
+        return f"is {h['diameter']:g} mm, the slice is for {want['diameter']:g} mm"
+    if want.get("diameter") and not h["diameter"]:
+        return "doesn't report its size"
+    if want.get("volume") and h.get("flow") and want["volume"] != h["flow"]:
+        return f"is {h['flow']}, the slice is for {want['volume']}"
+    need = max(want.get("hrc") or 0, NOZZLE_HRC["hardened steel"] if abrasive(f["type"]) else 0)
+    if need and (h["hrc"] or 0) < need:
+        why = f"{f['type']} is abrasive" if abrasive(f["type"]) else f"{f['type']}'s preset requires HRC {need}"
+        return f"is {h['material'] or 'of unknown material'}, and {why} (needs hardened steel or harder)"
+    return None
+
+
+def plan_hotends(state: dict, filaments: list[dict], plan: dict, model: str | None = None, force: bool = False) -> dict:
+    """The hotend each sliced filament prints with, checked against what it was sliced for: {hotends {filament id: hotend},
+    mapping (nozzle_mapping, on a printer with a hotend rack: per filament index the hotend's pos, -1 unused), notes}.
+    On a rack printer every filament gets a hotend on the extruder it reaches that fits it (hotend_fits): the mounted one
+    if it does, else a rack hotend that last ran the same filament, else the first that fits and no other filament took;
+    none fitting raises Unfit, force or not (the printer reads its hotends itself). Elsewhere the one nozzle on that
+    extruder is checked; a misfit raises Unfit unless `force` (P1 and X1 report what was set on the printer, which can be
+    stale). A printer that reports no nozzle is taken as it is."""
+    found = hotends(state)
+    rack = has_rack(state, model)
+    chosen, notes, used = {}, [], set()
+    for f in filaments:
+        ext = feeding_extruder(state, plan, f["id"]) if two_extruders(state, model) else MAIN_EXTRUDER
+        here = [h for h in found if ext is None or h["extruder"] == ext]
+        if not here:
+            if rack:
+                raise Unfit(f"it reports no hotend on the extruder filament {f['id']} reaches; refresh its hotends (on the printer) and try again")
+            continue
+        side = "" if not two_extruders(state, model) else {MAIN_EXTRUDER: " on the right extruder", DEPUTY_EXTRUDER: " on the left extruder"}.get(ext, "")
+        want = f.get("nozzle") or {}
+        sliced = f"{want['diameter']:g} mm" if want.get("diameter") else "an unknown nozzle"
+        if f.get("extruder") and ext is not None and two_extruders(state, model) and (2 if ext == MAIN_EXTRUDER else 1) != f["extruder"]:
+            notes.append(f"filament {f['id']} was sliced for the {'left' if f['extruder'] == 1 else 'right'} extruder, but its spool feeds the "
+                         f"{'right' if ext == MAIN_EXTRUDER else 'left'} one, which prints it")
+        if not rack:
+            h = here[0]
+            if why := hotend_fits(h, f):
+                line = f"filament {f['id']} ({f['type']}, sliced for {sliced}) would print with {describe_hotend(h)}, which {why}"
+                if not force:
+                    raise Unfit(line + "; swap the nozzle (and set it on the printer), re-slice for it, or pass force if the printer's "
+                                "nozzle setting is wrong")
+                notes.append("force: " + line)
+            chosen[f["id"]] = h
+            continue
+        fits = [h for h in here if not hotend_fits(h, f)]
+        if not fits:
+            needs = ("hardened steel, " if abrasive(f["type"]) or (want.get("hrc") or 0) > NOZZLE_HRC["stainless steel"] else "") + sliced
+            raise Unfit(f"filament {f['id']} is {f['type']}, sliced for a {sliced} nozzle, and no hotend{side} fits it (needs {needs}"
+                        + (f" {want['volume']}" if want.get("volume") and want["volume"] != "Standard" else "") + "): "
+                        + "; ".join(f"{describe_hotend(h)} ({hotend_fits(h, f)})" for h in here)
+                        + ". Put a fitting hotend in the rack, or re-slice for one there")
+        free = [h for h in fits if h["pos"] not in used] or fits
+        pick = next((h for h in free if h["mounted"]), None) or next((h for h in free if f.get("idx") and h["fila"] == f["idx"]), None) or free[0]
+        used.add(pick["pos"])
+        chosen[f["id"]] = pick
+    out = {"hotends": chosen, "notes": notes}
+    if rack:
+        mapping = [-1] * max(MAPPING_SIZE, max((f["id"] for f in filaments), default=0))
+        for fid, h in chosen.items():
+            mapping[fid - 1] = h["pos"]
+        out["mapping"] = mapping
+    return out
 
 
 def project_file_payload(name: str, md5: str, plan: dict, timelapse: bool = False, level: bool = True, vibration: bool = False) -> dict:
     """The MQTT `project_file` command that starts plate 1 of /name on the card. With the AMS: use_ams and ams_mapping
     (per sliced filament, the global tray it runs from; -1 unused or an external spool), plus ams_mapping2 as Bambu
-    Studio sends it (an H2's external spool there by its virtual tray, the plan's mapping2)."""
+    Studio sends it (an H2's external spool there by its virtual tray, the plan's mapping2). On a printer with a hotend
+    rack, nozzle_mapping: the hotend each filament prints with (plan_hotends)."""
     return {"print": {"sequence_id": "0", "command": "project_file", "param": "Metadata/plate_1.gcode", "url": f"ftp:///{name}", "md5": md5,
                       "subtask_name": name.removesuffix(".gcode.3mf"), "project_id": "0", "profile_id": "0", "task_id": "0", "subtask_id": "0",
                       "timelapse": timelapse, "bed_type": "auto", "bed_leveling": level, "bed_levelling": level, "flow_cali": False,
                       "vibration_cali": vibration, "layer_inspect": False, "use_ams": plan["use_ams"], "ams_mapping": plan["mapping"],
                       **({"ams_mapping2": plan.get("mapping2") or [{"ams_id": t // 4, "slot_id": t % 4} if t >= 0 else {"ams_id": 255, "slot_id": 255}
                                                                    for t in plan["mapping"]]}
-                         if plan["use_ams"] else {})}}
+                         if plan["use_ams"] else {}),
+                      # A hotend rack's printer otherwise prints with whatever hotend is mounted (Studio's
+                      # SelectMachine: task_nozzle_mapping, per filament the hotend's pos).
+                      **({"nozzle_mapping": plan["nozzle_mapping"]} if plan.get("nozzle_mapping") else {})}}
 
 
 def unfit(s: dict, filaments: list[dict], req: dict, model: str | None = None) -> str | None:
@@ -1802,7 +2036,7 @@ def unfit(s: dict, filaments: list[dict], req: dict, model: str | None = None) -
     if state not in ("IDLE", "FINISH"):
         return f"{state or 'no state reported'}"
     try:
-        plan_filaments(s, filaments, req["ams"], req["ams_map"], req["force"], model)
+        with_hotends(s, filaments, plan_filaments(s, filaments, req["ams"], req["ams_map"], req["force"], model), model, req["force"])
     except Unfit as e:
         return f"{state}, but {e}"
     return None
@@ -1829,7 +2063,8 @@ def pick_printer(path: Path, printers: dict, req: dict) -> tuple[str, str]:
     sliced = "+".join(f["type"] or "?" for f in filaments)
     if not ok:
         raise PrinterError(f"auto: no printer is free for this {sliced} job:\n" + "\n".join(f"  {n}: {why}" for n, why in reasons.items()))
-    plans = {n: plan_filaments(results[n], filaments, req["ams"], req["ams_map"], req["force"], printers[n].get("model")) for n in ok}
+    plans = {n: with_hotends(results[n], filaments, plan_filaments(results[n], filaments, req["ams"], req["ams_map"], req["force"],
+                                                                    printers[n].get("model")), printers[n].get("model"), req["force"]) for n in ok}
     best = min(ok, key=lambda n: (results[n].get("gcode_state") != "IDLE", not plans[n]["known"], printers[n].get("model") != model, names.index(n)))
     state = results[best].get("gcode_state")
     return best, f"auto: picked {best} ({state}, {describe_plan(plans[best])})" + ("; FINISH means the last print may still be on its plate" if state == "FINISH" else "")
@@ -1928,7 +2163,7 @@ def plan_cmd(args):
                 what = f"{setting['fields']['tray_type']} #{setting['fields']['tray_color'][:6]}"
                 notes.append(f"loaded: a real run first sets {name}'s {setting['where']} to {what}; a dry run sets nothing")
     try:
-        plan = plan_filaments(state, filaments, req["ams"], req["ams_map"], req["force"], here)
+        plan = with_hotends(state, filaments, plan_filaments(state, filaments, req["ams"], req["ams_map"], req["force"], here), here, req["force"])
     except Unfit as e:
         raise PrinterError(f"not sending to {name}: {e}") from e
     notes += plan["notes"]

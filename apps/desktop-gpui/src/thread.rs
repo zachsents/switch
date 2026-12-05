@@ -276,7 +276,7 @@ impl ThreadView {
                         .text_size(u(11.))
                         .line_height(u(14.))
                         .text_color(l.ink2)
-                        .hover(|s| s.bg(l.hover))
+                        .hover(crate::kit::lit(&l))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.opened.remove(&seq) {
                                 this.opened.insert(seq);
@@ -400,7 +400,7 @@ impl ThreadView {
                                     .line_height(u(14.))
                                     .whitespace_nowrap()
                                     .text_color(l.ink3)
-                                    .hover(|s| s.bg(l.hover))
+                                    .hover(crate::kit::lit(&l))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !this.shut.remove(&k) {
                                             this.shut.insert(k);

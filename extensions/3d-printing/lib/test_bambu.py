@@ -169,3 +169,168 @@ class StudioProject(unittest.TestCase):
         values = {m.get("key"): m.get("value") for m in obj.findall("metadata")}
         self.assertEqual(values["name"], "Base-1.stl")
         self.assertEqual(values["compatible_printers"], '"Bambu Lab X1 Carbon 0.4 nozzle";"Bambu Lab P1S 0.4 nozzle"')
+
+
+def hotend(nid: int, kind: str, diameter: float, fila: str = "", stat: int = 0) -> dict:
+    return {"id": nid, "type": kind, "diameter": diameter, "fila_id": fila, "stat": stat}
+
+
+def h2c(*rack: dict, mounted: dict | None = None, left: dict | None = None, tar: int = 21, ht: str = "PPS-CF") -> dict:
+    """An H2C as one reported in December 2026: a 0.2 stainless hotend on the right extruder, a 0.4 hardened one on
+    the left, the rack's hotends, AMS A on the left extruder, B and the AMS HT on the right."""
+    ends = [left or hotend(1, "HS01", 0.4), mounted or hotend(0, "HS00", 0.2, "GFT02"), *rack]
+    exist = sum(1 << n["id"] for n in ends)
+    return {"gcode_state": "IDLE",
+            "ams": {"tray_now": "255", "tray_exist_bits": "1",
+                    "ams": [{"id": "0", "info": "11001103", "tray": [tray(0, "PLA", "00AE42")]},
+                            {"id": "1", "info": "10001003", "tray": [tray(0, "PVA", "D3C5A3")]},
+                            {"id": "128", "info": "10002004", "tray": [{**tray(0, ht, "000000"), "tray_info_idx": "GFT02"}]}]},
+            "vir_slot": [{"id": "254", "tray_type": ""}, {"id": "255", "tray_type": "TPU", "tray_color": "000000FF"}],
+            "device": {"extruder": {"info": [{"id": 0}, {"id": 1}]},
+                       "nozzle": {"exist": exist, "info": ends, "src_id": tar, "tar_id": tar, "state": 0}}}
+
+
+H2C_RACK = (hotend(16, "HS01", 0.4, "GFL99"), hotend(17, "HS01", 0.4, "GFL99"), hotend(18, "HS01", 0.4, "GFL99"),
+              hotend(19, "HS01", 0.6), hotend(20, "HS01", 0.4, "GFN04"))
+PPS_CF = {"id": 1, "type": "PPS-CF", "color": "000000", "idx": "GFT02", "extruder": 1,
+          "nozzle": {"diameter": 0.4, "volume": "Standard", "hrc": 40}}
+HT1 = 512
+
+
+def hotends_plan(state: dict, filaments: list[dict], slots: list, model: str | None = "H2C", force: bool = False) -> dict:
+    return bambu.with_hotends(state, filaments, bambu.plan_filaments(state, filaments, None, slots, force, model), model, force)
+
+
+class Hotends(unittest.TestCase):
+    """A printer with a hotend rack (the H2C) is told which hotend each filament prints with, and one that would print
+    an abrasive through a soft nozzle, or with a nozzle of another size than the slice's, is refused."""
+
+    def test_reads_an_h2cs_hotends(self):
+        ends = {h["pos"]: h for h in bambu.hotends(h2c(*H2C_RACK))}
+        self.assertEqual(ends[21]["name"], "right extruder")  # the mounted one, by the rack's tar_id
+        self.assertEqual((ends[21]["material"], ends[21]["diameter"], ends[21]["mounted"]), ("stainless steel", 0.2, True))
+        self.assertEqual((ends[1]["name"], ends[1]["extruder"]), ("left extruder", 1))
+        self.assertEqual((ends[20]["name"], ends[20]["material"], ends[20]["extruder"]), ("rack slot 5", "hardened steel", 0))
+        self.assertEqual(bambu.describe_hotend(ends[19]), "rack slot 4: 0.6 mm hardened steel")
+
+    def test_abrasive_on_the_rack_gets_a_hardened_hotend_of_the_slices_size(self):
+        plan = hotends_plan(h2c(*H2C_RACK), [PPS_CF], [HT1])
+        mapping = plan["nozzle_mapping"]
+        self.assertEqual(len(mapping), 32)
+        self.assertIn(mapping[0], (16, 17, 18, 20))
+        self.assertEqual(mapping[1:], [-1] * 31)
+        payload = bambu.project_file_payload("x.gcode.3mf", "0", plan)["print"]
+        self.assertEqual(payload["nozzle_mapping"], mapping)
+        self.assertEqual(payload["ams_mapping"], [HT1])
+        self.assertEqual(payload["ams_mapping2"], [{"ams_id": 128, "slot_id": 0}])
+        self.assertIn("hardened steel", bambu.describe_plan(plan))
+        # the slice put it on the left extruder, but the AMS HT feeds the right: said, not refused
+        self.assertTrue(any("feeds the right one" in n for n in plan["notes"]))
+
+    def test_no_hardened_hotend_of_that_size_refuses_even_forced(self):
+        rack = (hotend(16, "HS00", 0.4), hotend(19, "HS01", 0.6))
+        for force in (False, True):
+            with self.assertRaisesRegex(bambu.Unfit, r"PPS-CF.*0\.4 mm.*no hotend on the right extruder fits.*abrasive"):
+                hotends_plan(h2c(*rack), [PPS_CF], [HT1], force=force)
+
+    def test_a_size_other_than_the_slices_refuses(self):
+        pla = {**PPS_CF, "type": "PLA", "idx": "GFA00", "nozzle": {"diameter": 0.4, "volume": "Standard", "hrc": 3}}
+        with self.assertRaisesRegex(bambu.Unfit, "is 0.2 mm, the slice is for 0.4 mm"):
+            hotends_plan(h2c(hotend(16, "HS00", 0.2), ht="PLA"), [pla], [HT1])
+
+    def test_the_mounted_hotend_when_it_fits(self):
+        state = h2c(*H2C_RACK, mounted=hotend(0, "HS01", 0.4))
+        plan = hotends_plan(state, [PPS_CF], [HT1])
+        self.assertEqual(plan["nozzle_mapping"][0], 21)  # Studio names the mounted main hotend by tar_id
+
+    def test_a_hotend_that_last_ran_the_filament_first(self):
+        rack = (hotend(16, "HS01", 0.4, "GFL99"), hotend(20, "HS01", 0.4, "GFT02"))
+        self.assertEqual(hotends_plan(h2c(*rack), [PPS_CF], [HT1])["nozzle_mapping"][0], 20)
+
+    def test_skips_a_hotend_that_isnt_there_or_is_abnormal(self):
+        state = h2c(hotend(16, "HS01", 0.4, stat=2), hotend(17, "HS01", 0.4))
+        self.assertEqual(hotends_plan(state, [PPS_CF], [HT1])["nozzle_mapping"][0], 17)
+        state["device"]["nozzle"]["exist"] &= ~(1 << 17)
+        with self.assertRaises(bambu.Unfit):
+            hotends_plan(state, [PPS_CF], [HT1])
+
+    def test_left_ams_prints_with_the_left_hotend(self):
+        pla = {"id": 1, "type": "PLA", "color": "00AE42", "idx": "GFA00", "extruder": 1, "nozzle": {"diameter": 0.4, "volume": "Standard"}}
+        plan = hotends_plan(h2c(*H2C_RACK), [pla], [0])
+        self.assertEqual(plan["nozzle_mapping"][0], 1)
+        self.assertEqual(plan["notes"], [])
+        with self.assertRaisesRegex(bambu.Unfit, "on the left extruder"):
+            hotends_plan(h2c(*H2C_RACK, left=hotend(1, "HS01", 0.6)), [pla], [0])
+
+    def test_two_filaments_take_two_hotends(self):
+        state = h2c(*H2C_RACK)
+        state["ams"]["ams"][1]["tray"] = [tray(0, "PPS-CF", "000000"), tray(1, "PPS-CF", "FFFFFF")]
+        fils = [PPS_CF, {**PPS_CF, "id": 2, "color": "FFFFFF"}]
+        mapping = hotends_plan(state, fils, [4, 5])["nozzle_mapping"]
+        self.assertNotEqual(mapping[0], mapping[1])
+        self.assertTrue({mapping[0], mapping[1]} <= {16, 17, 18, 20})
+
+    def test_no_hotend_report_on_a_rack_printer_refuses(self):
+        state = h2c()
+        del state["device"]["nozzle"]
+        with self.assertRaisesRegex(bambu.Unfit, "reports no hotend"):
+            hotends_plan(state, [PPS_CF], [HT1])
+
+    def test_abrasive(self):
+        for kind in ("PPS-CF", "PAHT-CF", "PA6-GF", "PETG-CF", "CF", "pla-cf"):
+            self.assertTrue(bambu.abrasive(kind), kind)
+        for kind in ("PLA", "PETG", "ASA", "TPU", "PCTG", None):
+            self.assertFalse(bambu.abrasive(kind), kind)
+
+
+class SingleNozzle(unittest.TestCase):
+    """A printer without a rack: its nozzle is checked, no nozzle_mapping sent; force passes a P1's stale setting."""
+
+    PA_CF = {"id": 1, "type": "PA-CF", "color": "000000", "idx": "GFN03", "nozzle": {"diameter": 0.4, "volume": None, "hrc": 40}}
+
+    def p1s(self, kind: str | None, diameter: str | None = "0.4") -> dict:
+        state = {**P1S, "ams": ams([tray(0, "PA-CF", "000000")])}
+        return {**state, **({"nozzle_type": kind} if kind else {}), **({"nozzle_diameter": diameter} if diameter else {})}
+
+    def test_stainless_refuses_unless_forced(self):
+        with self.assertRaisesRegex(bambu.Unfit, "stainless steel, and PA-CF is abrasive"):
+            hotends_plan(self.p1s("stainless_steel"), [self.PA_CF], [0], model="P1S")
+        plan = hotends_plan(self.p1s("stainless_steel"), [self.PA_CF], [0], model="P1S", force=True)
+        self.assertTrue(any(n.startswith("force: ") for n in plan["notes"]))
+        self.assertNotIn("nozzle_mapping", bambu.project_file_payload("x.gcode.3mf", "0", plan)["print"])
+
+    def test_hardened_of_the_size_runs(self):
+        plan = hotends_plan(self.p1s("hardened_steel"), [self.PA_CF], [0], model="P1S")
+        self.assertEqual(plan["notes"], [])
+        self.assertNotIn("nozzle_mapping", plan)
+
+    def test_another_size_refuses(self):
+        with self.assertRaisesRegex(bambu.Unfit, "is 0.6 mm, the slice is for 0.4 mm"):
+            hotends_plan(self.p1s("hardened_steel", "0.6"), [self.PA_CF], [0], model="P1S")
+
+    def test_no_nozzle_report_runs_as_before(self):
+        plan = hotends_plan(self.p1s(None, None), [self.PA_CF], [0], model="P1S")
+        self.assertEqual(plan["hotends"], {})
+
+    def test_a_p2s_device_nozzle(self):
+        state = {**self.p1s(None, None), "device": {"nozzle": {"exist": 1, "info": [hotend(0, "HS00", 0.4)]}}}
+        with self.assertRaisesRegex(bambu.Unfit, "stainless steel"):
+            hotends_plan(state, [self.PA_CF], [0], model="P2S")
+
+
+class SlicedNozzle(unittest.TestCase):
+    INFO = ('<metadata key="nozzle_diameters" value="0.4,0.6"/>\n'
+            '<filament id="1" tray_info_idx="GFT02" type="PPS-CF" color="#000000" group_id="0" nozzle_diameter="0.40" volume_type="Standard"/>\n'
+            '<filament id="2" tray_info_idx="GFL99" type="PLA" color="#FFFFFF"/>')
+    GCODE = "; nozzle_diameter = 0.4,0.6\n; nozzle_volume_type = Standard,High Flow\n; required_nozzle_HRC = 40,3\n"
+
+    def test_from_the_filament_line(self):
+        self.assertEqual(bambu.sliced_nozzle(self.INFO, self.GCODE, {"id": 1, "extruder": 1}),
+                         {"diameter": 0.4, "volume": "Standard", "hrc": 40})
+
+    def test_from_the_extruder_it_maps_to(self):
+        self.assertEqual(bambu.sliced_nozzle(self.INFO, self.GCODE, {"id": 2, "extruder": 2}),
+                         {"diameter": 0.6, "volume": "High Flow", "hrc": 3})
+
+    def test_a_single_extruder_slice(self):
+        self.assertEqual(bambu.sliced_nozzle("", "; nozzle_diameter = 0.6\n", {"id": 1}), {"diameter": 0.6, "volume": None, "hrc": None})

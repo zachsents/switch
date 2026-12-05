@@ -87,7 +87,7 @@ pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElemen
         let open = url.clone();
         crate::kit::focusable(div().id(ctx.id(c, "open")).role(gpui::Role::Button).aria_label(ctx.scope.text(c, "label")), &l)
             .relative()
-            .hover(|s| s.bg(l.hover))
+            .hover(crate::kit::lit(&l))
             .active(|s| s.bg(l.hover))
             .on_click(move |_, _, cx| cx.open_url(&open))
             .child(head)

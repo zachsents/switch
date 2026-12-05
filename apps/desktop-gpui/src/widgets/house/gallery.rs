@@ -126,6 +126,7 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
                         .focus_visible(move |s| s.shadow(crate::kit::ring(&l)))
                         .flex_none()
                         .h(h)
+                        .relative()
                         .overflow_hidden()
                         .on_click(move |_, window, cx| open(i, window, cx))
                         .on_mouse_down(gpui::MouseButton::Right, menu)
@@ -133,6 +134,7 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
                             Some(p) => d.child(img(p).h(h).max_w(l.z(420.)).object_fit(ObjectFit::Cover)),
                             None => d.w(h),
                         })
+                        .child(crate::kit::wash(&l))
                         .into_any_element()
                 }
                 // Whole in the slider's frame: one not in yet keeps the last one in its place.

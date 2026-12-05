@@ -93,7 +93,18 @@ impl Pacer {
 }
 
 /// The Mac's Reduce motion (Accessibility ▸ Display), as `prefers-reduced-motion` reads it.
+#[cfg(target_os = "macos")]
 fn reduce_motion() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// Windows' "Animation effects" (Accessibility ▸ Visual effects), off.
+#[cfg(windows)]
+fn reduce_motion() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+    let mut on: i32 = 1;
+    // SAFETY: the setting's answer is a BOOL, written where it's asked to be.
+    let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+    read != 0 && on == 0
 }
 

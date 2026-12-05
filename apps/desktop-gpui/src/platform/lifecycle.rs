@@ -45,6 +45,7 @@ pub fn before_run(app: &Application) {
     one_at_a_time();
     app.on_reopen(show_main);
     // The View menu's own Enter Full Screen is the app's: AppKit adds none of its own beside it.
+    #[cfg(target_os = "macos")]
     objc2_foundation::NSUserDefaults::standardUserDefaults().setBool_forKey(false, objc2_foundation::ns_string!("NSFullScreenMenuItemEverywhere"));
 }
 
@@ -196,6 +197,10 @@ pub fn follow_full_screen(cx: &mut App) {
 /// One copy of the app at a time, as macOS opens an app: started while another runs from the same
 /// id (a launch by its path, a login item), it brings that one forward and goes. Two would both
 /// dial in as the desktop, and an update's relaunch would bring the old one forward instead.
+#[cfg(not(target_os = "macos"))]
+fn one_at_a_time() {}
+
+#[cfg(target_os = "macos")]
 fn one_at_a_time() {
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
     use objc2_foundation::NSBundle;

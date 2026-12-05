@@ -1048,6 +1048,7 @@ fn block((list, i): (&[Block], usize), n: &mut u32, cx: &Ctx, l: &Look, color: g
                 .items_start()
                 .gap(u(6.))
                 .cursor_pointer()
+                .hover(crate::kit::lit(l))
                 .on_click(move |_, window, _| {
                     OPENED.with(|o| o.borrow_mut().insert(key.clone(), !shown));
                     window.refresh();
@@ -1149,6 +1150,7 @@ fn block((list, i): (&[Block], usize), n: &mut u32, cx: &Ctx, l: &Look, color: g
                 .border_1()
                 .border_color(l.line2)
                 .bg(l.bg)
+                .hover(crate::kit::lit(l))
                 .font_family(MONO)
                 .text_size(u(12.))
                 .line_height(u(16.))
@@ -1294,6 +1296,7 @@ fn inline_image(src: &str, alt: &str, cx: &Ctx, l: &Look, window: &mut Window, a
                     Some(Ok(image)) => img(image).h(h).max_w_full().object_fit(gpui::ObjectFit::Contain).rounded(u(4.)).into_any_element(),
                     _ => div().h(h).into_any_element(),
                 })
+                .child(crate::kit::wash(l).rounded(u(4.)))
                 .into_any_element()
         }
     }

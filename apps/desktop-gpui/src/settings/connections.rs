@@ -66,7 +66,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
             providers.push(x.clone());
         }
     }
-    let row = |id: String| line(&l).id(ElementId::Name(id.into())).group("line").hover(|s| s.bg(l.hover));
+    let row = |id: String| line(&l).id(ElementId::Name(id.into())).group("line").hover(crate::kit::lit(&l));
     let mut rows: Vec<AnyElement> = vec![];
     for pv in &providers {
         let need = need_list.iter().find(|n| &n.provider == pv);

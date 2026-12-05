@@ -86,7 +86,7 @@ fn where_row(id: &str, mark: Option<AnyElement>, name: String, count: usize, ope
         .text_size(u(13.))
         .line_height(u(16.))
         .text_color(l.ink)
-        .hover(|s| s.bg(l.hover))
+        .hover(crate::kit::lit(&l))
         .when(open, |d| d.bg(l.hover))
         .aria_selected(open)
         .on_click(move |_, _, cx| {
@@ -299,7 +299,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
                     .text_size(u(13.))
                     .line_height(u(16.))
                     .text_color(l.ink)
-                    .hover(|s| s.bg(l.hover))
+                    .hover(crate::kit::lit(&l))
                     .when(!m.body.is_empty(), |d| d.tooltip(tip(m.body.clone())))
                     .on_click(move |_, _, cx| set_open(&page, &id, true, cx))
                     .child(div().min_w_0().flex_1().truncate().child(if m.description.is_empty() { m.id.clone() } else { m.description.clone() }))

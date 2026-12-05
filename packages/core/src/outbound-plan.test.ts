@@ -12,7 +12,14 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 import { gate, gateConfig } from "@switch/autonomy"
-import { Brain, bypassConfig, messages, messageSenders, SpaceId } from "@switch/brain"
+import {
+  Brain,
+  bypassConfig,
+  messageReplies,
+  messages,
+  messageSenders,
+  SpaceId,
+} from "@switch/brain"
 import type { Projection } from "@switch/brain"
 import { ModelError, Models } from "@switch/models"
 import type { Input, ModelsShape, Question } from "@switch/models"
@@ -26,7 +33,7 @@ const NOW = 1_796_351_712_000
 
 const record = () => {
   const db = new Database(":memory:")
-  for (const p of [messages, messageSenders]) {
+  for (const p of [messages, messageSenders, messageReplies]) {
     db.run(p.create)
   }
   db.run(`CREATE TABLE action_items (id TEXT PRIMARY KEY, space TEXT NOT NULL,
@@ -207,7 +214,7 @@ const check = async (look: unknown, judged: unknown) => {
       Brain.layer({
         path: path.join(dir, "brain.db"),
         events: [...gateConfig.events, ...bypassConfig.events],
-        projections: [settings, messages, ...gateConfig.projections],
+        projections: [settings, messages, messageReplies, ...gateConfig.projections],
         commands: [],
       }),
       Layer.succeed(Models, models),

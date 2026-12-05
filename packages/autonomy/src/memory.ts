@@ -20,6 +20,7 @@ import {
   on,
   SpaceId,
   unlessBypassed,
+  saidSql,
 } from "@switch/brain"
 import type { Projection, Space, ThreadId } from "@switch/brain"
 import { Models } from "@switch/models"
@@ -684,7 +685,7 @@ export const quoted = (db: Database, quote: string, space: SpaceId) => {
   }
   const rows = db
     .query<Posted, []>(
-      "SELECT seq, time, space, text FROM messages WHERE source NOT IN ('agent', 'peer') ORDER BY seq DESC LIMIT 5000",
+      `SELECT seq, time, space, ${saidSql("messages")} AS text FROM messages WHERE source NOT IN ('agent', 'peer') ORDER BY seq DESC LIMIT 5000`,
     )
     .all()
     .filter((m) => normal(m.text).includes(want))
@@ -698,7 +699,7 @@ const lastAsked = (db: Database, thread: ThreadId) => {
     ? null
     : db
         .query<Posted, [string]>(
-          "SELECT seq, time, space, text FROM messages WHERE space = ? AND source NOT IN ('agent', 'peer') ORDER BY seq DESC LIMIT 1",
+          `SELECT seq, time, space, ${saidSql("messages")} AS text FROM messages WHERE space = ? AND source NOT IN ('agent', 'peer') ORDER BY seq DESC LIMIT 1`,
         )
         .get(space)
 }

@@ -162,6 +162,25 @@ fn trim(img: RgbaImage) -> RgbaImage {
 /// A still picture decoded by ImageIO straight at `max` pixels on its longest side (JPEG's own
 /// scaled decode; HEIC, TIFF, WebP and PNG too), upright, as the BGRA gpui's atlas takes: never
 /// the photo's full size in memory.
+#[cfg(not(target_os = "macos"))]
+fn thumbnail(bytes: &[u8], max: u32) -> Option<RgbaImage> {
+    // Elsewhere the image crate decodes it whole, then scales it, upright by its EXIF orientation.
+    use image::ImageDecoder as _;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok();
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    let mut img = img.thumbnail(max, max).to_rgba8();
+    // BGRA, as gpui's atlas takes it.
+    for p in img.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    Some(img)
+}
+
+#[cfg(target_os = "macos")]
 fn thumbnail(bytes: &[u8], max: u32) -> Option<RgbaImage> {
     use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{CGBitmapContextCreate, CGImageByteOrderInfo, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo};

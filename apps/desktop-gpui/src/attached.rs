@@ -247,7 +247,7 @@ fn file_line(f: &Shown, boxed: bool, size: Size, key: &str, fm: Rc<dyn Fn(&mut W
         .px(u(12.))
         .text_size(u(12.))
         .line_height(u(16.))
-        .hover(|s| s.bg(l.hover))
+        .hover(crate::kit::lit(&l))
         .map(|d| if boxed { d.rounded(u(18.)).border_1().border_color(l.line1) } else { d.w_full().border_t(px(l.w1)).border_color(l.line1) })
         .on_click(move |_, window, cx| open(&fo, window, cx))
         .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
@@ -420,6 +420,7 @@ fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool
                             .on_click(move |_, window, cx| open_here(window, cx))
                             .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
                             .child(picture(p, h, l.z(max_w), gpui::ObjectFit::Cover, radius, &l, window, cx))
+                            .child(crate::kit::wash(&l).rounded(radius))
                             .child(div().absolute().inset_0().rounded(radius).border_1().border_color(l.line1));
                         Some(reacted(tile, file, right, room, how, react, &l))
                     }
@@ -486,7 +487,8 @@ fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scrol
                     }
                 })
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| fm(window, cx))
-                .child(picture(f, h, widest, gpui::ObjectFit::Contain, l.z(18.), l, window, cx));
+                .child(picture(f, h, widest, gpui::ObjectFit::Contain, l.z(18.), l, window, cx))
+                .when(!here, |d| d.child(crate::kit::wash(l).rounded(l.z(18.))));
             capped(frame(pic), size, l).into_any_element()
         }
         FileKind::Video => gallery_of(std::slice::from_ref(f), &[at], Mode::Strip, size, right, false, key, scroll, react, l, window, cx),
@@ -617,6 +619,7 @@ pub fn feed(list: &[Attachment], slider: bool, width: gpui::Pixels, key: &str, s
                 .items_center()
                 .justify_center()
                 .overflow_hidden()
+                .relative()
                 .when(image.is_none(), |d| d.bg(l.hover))
                 .cursor_pointer()
                 .when(i > 0, |d| d.border_t(px(l.w2)).border_color(l.line2))
@@ -630,6 +633,7 @@ pub fn feed(list: &[Attachment], slider: bool, width: gpui::Pixels, key: &str, s
                         .relative()
                         .child(img(im).size_full().object_fit(gpui::ObjectFit::Contain).when(l.dark, |d| d.opacity(0.8)))
                 }))
+                .child(crate::kit::wash(&l))
                 .into_any_element(),
         );
     }

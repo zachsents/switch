@@ -172,7 +172,7 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
             .items_center()
             .justify_center()
             .rounded(u(4.))
-            .when(on, |d| d.hover(|s| s.bg(l.hover)).active(|s| s.bg(l.hover)))
+            .when(on, |d| d.hover(crate::kit::lit(&l)).active(|s| s.bg(l.hover)))
             .when(!on, |d| d.opacity(0.4))
             .child(marks::arrow(back, l.z(12.), l.ink2));
         if on { crate::kit::tip_under(crate::kit::focusable(d, l), id, label, window, cx) } else { d }
@@ -195,7 +195,7 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
             .flex_none()
             .items_center()
             .rounded(u(4.))
-            .hover(|s| s.bg(l.hover))
+            .hover(crate::kit::lit(&l))
             .active(|s| s.bg(l.hover))
             .on_click(move |_, _, cx| Nav::open(Page::Space(to.clone()), cx))
             .on_mouse_down(MouseButton::Right, move |_, window, cx| {
@@ -203,7 +203,7 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
                 space_menu(&menu, window, cx);
             })
             .child(marks::ring(&sst.code, sink, ring, l.bg, l.ink, id == HOME));
-        let label = if id == HOME { "Home ⇧⌘H".to_string() } else { names[i].clone() };
+        let label = if id == HOME { crate::commands::platform_glyphs("Home ⇧⌘H") } else { names[i].clone() };
         stations.push(crate::kit::tip_under(crate::kit::focusable(d, l), &format!("station-{id}"), label, window, cx).into_any_element());
     }
     let renaming = title.is_none() && rename.is_some();
@@ -213,8 +213,9 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
         .flex_none()
         .items_center()
         .h(u(30.))
-        .pl(l.z(72.))
-        .pr(u(6.))
+        // Room for the Mac's window buttons on the left; Windows' are on the right (`caption_keys`).
+        .map(|d| if cfg!(target_os = "macos") { d.pl(l.z(72.)) } else { d.pl(u(10.)) })
+        .map(|d| if cfg!(windows) { d.pr(px(0.)) } else { d.pr(u(6.)) })
         .bg(l.bg)
         .border_b(px(l.w1))
         .border_color(l.line1)
@@ -281,7 +282,36 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
                 })
                 .children(feed.map(|(thread, on)| updates_key(thread, on, l))),
         )
+        .when(cfg!(windows), |d| d.child(caption_keys(window, l)))
         .into_any_element()
+}
+
+/// Windows' minimize, maximize and close, at the band's right end as a Windows titlebar has them:
+/// gpui hands a press on each to the system (`window_control_area`).
+fn caption_keys(window: &Window, l: &Look) -> impl IntoElement {
+    use gpui::WindowControlArea as Area;
+    let glyph = |id: &'static str, area: Area, glyph: &'static str, close: bool| {
+        crate::kit::no_drag(div().id(id))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h_full()
+            .w(px(46.))
+            .font_family("Segoe MDL2 Assets")
+            .text_size(px(10.))
+            .text_color(l.ink)
+            .map(|d| if close { d.hover(|s| s.bg(gpui::rgb(0xc42b1c)).text_color(gpui::white())) } else { d.hover(crate::kit::lit(l)) })
+            .window_control_area(area)
+            .child(glyph)
+    };
+    let maximized = window.is_maximized();
+    div()
+        .flex()
+        .h_full()
+        .ml(u(6.))
+        .child(glyph("minimize", Area::Min, "\u{E921}", false))
+        .child(glyph("maximize", Area::Max, if maximized { "\u{E923}" } else { "\u{E922}" }, false))
+        .child(glyph("close", Area::Close, "\u{E8BB}", true))
 }
 
 /// A task's Updates key, square: filled in ink while its feed is on, a hairline round it while

@@ -30,28 +30,13 @@ glam = "0.34"
 gltf = { version = "1.4", default-features = false, features = ["import", "utils"] }
 log.workspace = true
 lru = "0.16"
-objc2.workspace = true
-objc2-app-kit.workspace = true
-objc2-foundation.workspace = true
-objc2-web-kit.workspace = true
 rand = "0.9"
-# Platform (src/platform): notifications, idle time, the extension's MCP, sign-in's loopback, files.
-block2.workspace = true
-objc2-user-notifications.workspace = true
-objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
-objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
-objc2-core-graphics.workspace = true
-objc2-quartz-core.workspace = true
 percent-encoding = "2"
 qrcode = { version = "0.14", default-features = false }
 rmcp = { version = "3", default-features = false, features = ["server"] }
 sha2 = "0.10"
 tiny_http = "0.12"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVVideoSettings", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
-objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBase", "CMTime"] }
-objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 raw-window-handle.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # Math (src/math.rs): RaTeX lays TeX out as KaTeX does and outlines its glyphs into SVG, its KaTeX
@@ -76,7 +61,6 @@ ed25519-dalek = "2"
 regex = "1"
 rusqlite = { version = "0.37", features = ["bundled", "collation"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "stream", "gzip"] }
-security-framework = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 quick-xml = "0.41"
@@ -98,9 +82,35 @@ psl = "2"
 ammonia = "4"
 scraper = "0.24"
 ego-tree = "0.10"
-wgpu = { version = "30", default-features = false, features = ["metal", "wgsl", "std", "parking_lot"] }
+wgpu = { version = "30", default-features = false, features = ["wgsl", "std", "parking_lot"] }
 global-hotkey = "0.10"
 nucleo-matcher = "0.3.1"
+
+# macOS: AppKit, WebKit, AVFoundation, the Keychain, and wgpu on Metal.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+objc2-web-kit.workspace = true
+block2.workspace = true
+objc2-user-notifications.workspace = true
+objc2-core-graphics.workspace = true
+objc2-quartz-core.workspace = true
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
+objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVVideoSettings", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBase", "CMTime"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+security-framework = "3"
+wgpu = { version = "30", default-features = false, features = ["metal"] }
+
+# Windows: wgpu on Direct3D 12, and Win32 for what AppKit does on a Mac (src/platform/win32.rs).
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["dx12"] }
+# The credential (auth.rs) in Windows' Credential Manager, as the Keychain holds it on a Mac.
+keyring = { version = "3", features = ["windows-native"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 cc = "1"

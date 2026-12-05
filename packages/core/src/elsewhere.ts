@@ -5,7 +5,7 @@
 // came to outweigh the space's own conversation. Each exchange starts with a link a reply cites it by,
 // `[⇄ Home · 9m](switch://space/home?seq=…)`, which the clients draw as a chip that opens it.
 import type { Database } from "bun:sqlite"
-import { HOME, whoOf } from "@switch/brain"
+import { HOME, whoOf, saidSql } from "@switch/brain"
 import type { SpaceId } from "@switch/brain"
 
 const HOUR = 3_600_000
@@ -65,7 +65,7 @@ const AFTER = `time > ?1 AND seq >= (SELECT coalesce(min(seq), ${Number.MAX_SAFE
 const exchanges = (db: Database, where: string, args: (string | number)[]): Exchange[] => {
   const rows = db
     .query<Said, (string | number)[]>(
-      `SELECT seq, time, space, source, text FROM messages WHERE ${AFTER} AND ${where} ORDER BY seq`,
+      `SELECT seq, time, space, source, ${saidSql("messages")} AS text FROM messages WHERE ${AFTER} AND ${where} ORDER BY seq`,
     )
     .all(...args)
   const out: Exchange[] = []

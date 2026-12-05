@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
 use security_framework::os::macos::keychain::SecKeychain;
+#[cfg(target_os = "macos")]
 use security_framework::passwords;
 use serde_json::{Value, json};
 
@@ -73,8 +75,32 @@ fn to_file(all: &HashMap<String, String>) {
 
 /// The Keychain, asked without ever showing the user a prompt: an item another app made answers
 /// nothing rather than asking.
+#[cfg(target_os = "macos")]
 fn quietly<T>(f: impl FnOnce() -> T) -> T {
     let _lock = SecKeychain::disable_user_interaction();
+    f()
+}
+
+/// Windows' Credential Manager stands in for the Keychain, under the same service and account;
+/// it never prompts.
+#[cfg(windows)]
+mod passwords {
+    fn entry(service: &str, account: &str) -> keyring::Result<keyring::Entry> {
+        keyring::Entry::new(service, account)
+    }
+    pub fn get_generic_password(service: &str, account: &str) -> keyring::Result<Vec<u8>> {
+        entry(service, account)?.get_secret()
+    }
+    pub fn set_generic_password(service: &str, account: &str, value: &[u8]) -> keyring::Result<()> {
+        entry(service, account)?.set_secret(value)
+    }
+    pub fn delete_generic_password(service: &str, account: &str) -> keyring::Result<()> {
+        entry(service, account)?.delete_credential()
+    }
+}
+
+#[cfg(windows)]
+fn quietly<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
@@ -155,17 +181,23 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
 }
 
 fn host_name() -> String {
-    run("/bin/hostname", &[]).unwrap_or_else(|| "mac".into())
+    run(if cfg!(windows) { "hostname" } else { "/bin/hostname" }, &[]).unwrap_or_else(|| "mac".into())
 }
 
+#[cfg(target_os = "macos")]
 fn computer_name() -> String {
     run("scutil", &["--get", "ComputerName"]).unwrap_or_else(host_name)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn computer_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| host_name())
 }
 
 /// This Mac as the core names machines: its Tailscale name, else its host name.
 pub fn machine_name() -> String {
     let fallback = host_name().split('.').next().unwrap_or("mac").to_lowercase();
-    let tailscale = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"].into_iter().find(|p| std::path::Path::new(p).exists());
+    let tailscale = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", r"C:\Program Files\Tailscale\tailscale.exe"].into_iter().find(|p| std::path::Path::new(p).exists());
     let Some(tailscale) = tailscale else { return fallback };
     run(tailscale, &["status", "--self", "--json"])
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())

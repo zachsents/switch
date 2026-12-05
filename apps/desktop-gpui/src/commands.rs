@@ -155,7 +155,7 @@ pub enum Act {
 
 macro_rules! act {
     ($a:expr) => {
-        Act::Action(|k, c| KeyBinding::new(k, $a, c))
+        Act::Action(|k, c| key_binding(k, $a, c))
     };
 }
 
@@ -261,8 +261,73 @@ pub fn shortcuts() -> Vec<Shortcut> {
     out
 }
 
-/// A shortcut's keys as the Mac writes them: `cmd-shift-n` is ⇧⌘N.
+/// A binding whose ⌘ is the platform's command key: Ctrl where there's no ⌘ (Windows), where
+/// gpui's `cmd` would be the Windows key.
+pub fn key_binding<A: gpui::Action>(keys: &'static str, action: A, context: Option<&str>) -> KeyBinding {
+    KeyBinding::new(platform_keys(keys), action, context)
+}
+
+#[cfg(target_os = "macos")]
+fn platform_keys(keys: &'static str) -> &'static str {
+    keys
+}
+
+/// `cmd-` as `ctrl-`, each made once and kept for the app's life, as a binding's keys are.
+#[cfg(not(target_os = "macos"))]
+fn platform_keys(keys: &'static str) -> &'static str {
+    static MADE: std::sync::Mutex<Vec<(&'static str, &'static str)>> = std::sync::Mutex::new(vec![]);
+    if !keys.contains("cmd-") {
+        return keys;
+    }
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, k)) = made.iter().find(|(from, _)| *from == keys) {
+        return k;
+    }
+    let k: &'static str = Box::leak(keys.replace("cmd-", "ctrl-").into_boxed_str());
+    made.push((keys, k));
+    k
+}
+
+/// Keys as the Mac's glyphs write them (⇧⌘H), as Windows writes them (Ctrl+Shift+H).
+#[cfg(not(target_os = "macos"))]
+pub fn platform_glyphs(shown: &str) -> String {
+    let mut out = String::new();
+    let mut mods: Vec<&str> = vec![];
+    for c in shown.chars() {
+        let m = match c {
+            '⌃' | '⌘' => Some("Ctrl"),
+            '⌥' => Some("Alt"),
+            '⇧' => Some("Shift"),
+            _ => None,
+        };
+        match m {
+            Some(m) => mods.push(m),
+            None => {
+                // Ctrl first, as Windows orders them.
+                mods.sort_by_key(|m| ["Ctrl", "Alt", "Shift"].iter().position(|x| x == m));
+                mods.dedup();
+                for m in mods.drain(..) {
+                    out.push_str(m);
+                    out.push('+');
+                }
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+pub fn platform_glyphs(shown: &str) -> String {
+    shown.to_string()
+}
+
+/// A shortcut's keys as the Mac writes them: `cmd-shift-n` is ⇧⌘N (Ctrl+Shift+N on Windows).
 pub fn keys_of(keys: &str) -> String {
+    platform_glyphs(&mac_keys_of(keys))
+}
+
+fn mac_keys_of(keys: &str) -> String {
     let parts: Vec<&str> = if let Some(m) = keys.strip_suffix("--") { m.split('-').chain(["-"]).collect() } else { keys.split('-').collect() };
     let (mods, key) = parts.split_at(parts.len() - 1);
     let mut shift = mods.contains(&"shift");
@@ -306,7 +371,7 @@ pub fn keys_of(keys: &str) -> String {
 /// A shortcut's keys as the sheet and the palette show them: the first two, each once.
 pub fn shown_keys(s: &Shortcut) -> String {
     if let Some(k) = s.shown {
-        return k.to_string();
+        return platform_glyphs(k);
     }
     let mut ks: Vec<String> = s.keys.iter().take(2).map(|k| keys_of(k)).collect();
     ks.dedup();
@@ -317,7 +382,7 @@ pub fn shown_keys(s: &Shortcut) -> String {
 /// control and the sheet can't disagree.
 pub fn keys_named(label: &str) -> &'static str {
     static SHOWN: std::sync::LazyLock<Vec<(&'static str, String)>> = std::sync::LazyLock::new(|| {
-        shortcuts().iter().map(|s| (s.label, s.shown.map(str::to_string).unwrap_or_else(|| s.keys.first().map(|k| keys_of(k)).unwrap_or_default()))).collect()
+        shortcuts().iter().map(|s| (s.label, s.shown.map(platform_glyphs).unwrap_or_else(|| s.keys.first().map(|k| keys_of(k)).unwrap_or_default()))).collect()
     });
     SHOWN.iter().find(|(l, _)| *l == label).map(|(_, k)| k.as_str()).unwrap_or("")
 }
@@ -349,17 +414,17 @@ pub fn bindings() -> Vec<KeyBinding> {
     use ui_sdk::native::text_field;
     let mut out = vec![
         // ⌘C copies what's selected in a chat (a message picked copies itself, below) or a thread.
-        KeyBinding::new("cmd-c", crate::chat::CopySelection, Some("Chat && !Picking")),
-        KeyBinding::new("cmd-a", text_field::SelectAll, Some("Chat && !TextField")),
+        key_binding("cmd-c", crate::chat::CopySelection, Some("Chat && !Picking")),
+        key_binding("cmd-a", text_field::SelectAll, Some("Chat && !TextField")),
         // ⌘. stops a thread's running turn.
-        KeyBinding::new("cmd-.", crate::thread::StopTurn, Some("Thread")),
-        KeyBinding::new("cmd-c", crate::thread::CopyThread, Some("Thread && !TextField")),
-        KeyBinding::new("cmd-a", text_field::SelectAll, Some("Thread && !TextField")),
+        key_binding("cmd-.", crate::thread::StopTurn, Some("Thread")),
+        key_binding("cmd-c", crate::thread::CopyThread, Some("Thread && !TextField")),
+        key_binding("cmd-a", text_field::SelectAll, Some("Thread && !TextField")),
     ];
     for s in shortcuts() {
         for k in &s.keys {
             match &s.act {
-                Act::Do(c) => out.push(KeyBinding::new(k, Do(c.clone()), s.context)),
+                Act::Do(c) => out.push(key_binding(k, Do(c.clone()), s.context)),
                 Act::Action(bind) => out.push(bind(k, s.context)),
                 Act::Own => {}
             }
@@ -368,35 +433,35 @@ pub fn bindings() -> Vec<KeyBinding> {
     const DIGITS: [&str; 9] = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
     for (i, k) in DIGITS.iter().enumerate() {
         if i > 0 {
-            out.push(KeyBinding::new(k, Do(Command::Nth(i)), None));
+            out.push(key_binding(k, Do(Command::Nth(i)), None));
         }
-        out.push(KeyBinding::new(k, Choose(i + 1), Some("AskWindow")));
+        out.push(key_binding(k, Choose(i + 1), Some("AskWindow")));
     }
     // In a field the caret would take ⌘↑ and ⌘↓: there they're still the spaces'.
-    out.push(KeyBinding::new("cmd-up", Do(Command::Previous), Some("TextField")));
-    out.push(KeyBinding::new("cmd-down", Do(Command::Next), Some("TextField")));
-    out.push(KeyBinding::new("escape", Escape, Some("Switch")));
+    out.push(key_binding("cmd-up", Do(Command::Previous), Some("TextField")));
+    out.push(key_binding("cmd-down", Do(Command::Next), Some("TextField")));
+    out.push(key_binding("escape", Escape, Some("Switch")));
     out.extend([
-        KeyBinding::new("escape", Escape, Some("Composer")),
+        key_binding("escape", Escape, Some("Composer")),
         // Esc closes what floats (a select's list, a pick's, a confirm) before anything under it hears it.
-        KeyBinding::new("escape", crate::kit::Dismiss, Some("KitFloat")),
-        KeyBinding::new("cmd-c", crate::reading::CopyWords, Some("Reading")),
-        KeyBinding::new("cmd-a", text_field::SelectAll, Some("Reading")),
-        KeyBinding::new("escape", crate::platform::windows::CloseOne, Some("OneThing")),
+        key_binding("escape", crate::kit::Dismiss, Some("KitFloat")),
+        key_binding("cmd-c", crate::reading::CopyWords, Some("Reading")),
+        key_binding("cmd-a", text_field::SelectAll, Some("Reading")),
+        key_binding("escape", crate::platform::windows::CloseOne, Some("OneThing")),
         // A field's own edits, so the Edit menu shows their keys (in a field they're its own).
-        KeyBinding::new("cmd-z", text_field::Undo, Some("TextField")),
-        KeyBinding::new("cmd-shift-z", text_field::Redo, Some("TextField")),
-        KeyBinding::new("cmd-x", text_field::Cut, Some("TextField")),
-        KeyBinding::new("cmd-c", text_field::Copy, Some("TextField")),
-        KeyBinding::new("cmd-v", text_field::Paste, Some("TextField")),
-        KeyBinding::new("cmd-a", text_field::SelectAll, Some("TextField")),
-        KeyBinding::new("cmd-h", crate::menu::Hide, None),
-        KeyBinding::new("cmd-alt-h", crate::menu::HideOthers, None),
-        KeyBinding::new("cmd-w", crate::menu::CloseWindow, None),
-        KeyBinding::new("cmd-m", crate::menu::Minimize, None),
-        KeyBinding::new("ctrl-cmd-f", crate::menu::FullScreen, None),
-        KeyBinding::new("cmd-alt-shift-v", crate::menu::PasteAndMatchStyle, None),
-        KeyBinding::new("cmd-q", crate::Quit, None),
+        key_binding("cmd-z", text_field::Undo, Some("TextField")),
+        key_binding("cmd-shift-z", text_field::Redo, Some("TextField")),
+        key_binding("cmd-x", text_field::Cut, Some("TextField")),
+        key_binding("cmd-c", text_field::Copy, Some("TextField")),
+        key_binding("cmd-v", text_field::Paste, Some("TextField")),
+        key_binding("cmd-a", text_field::SelectAll, Some("TextField")),
+        key_binding("cmd-h", crate::menu::Hide, None),
+        key_binding("cmd-alt-h", crate::menu::HideOthers, None),
+        key_binding("cmd-w", crate::menu::CloseWindow, None),
+        key_binding("cmd-m", crate::menu::Minimize, None),
+        key_binding("ctrl-cmd-f", crate::menu::FullScreen, None),
+        key_binding("cmd-alt-shift-v", crate::menu::PasteAndMatchStyle, None),
+        key_binding("cmd-q", crate::Quit, None),
     ]);
     out
 }

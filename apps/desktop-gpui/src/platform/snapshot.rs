@@ -2,24 +2,48 @@
 //! web views and the window's buttons drawn over it. Drawn by the app, never read off the screen, so
 //! it asks for no Screen Recording; and it works with the window behind others.
 
+#[cfg(target_os = "macos")]
 use std::ffi::{CString, c_char, c_void};
 
 use base64::Engine;
 use gpui::{App, Task};
+#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
 use tokio::sync::oneshot;
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn switch_window_snapshot(window: *mut c_void, rgba: *const u8, width: i32, height: i32, path: *const c_char, done: extern "C" fn(i32, *mut c_void), context: *mut c_void);
 }
 
+#[cfg(target_os = "macos")]
 extern "C" fn done(status: i32, context: *mut c_void) {
     // SAFETY: the sender boxed for this call, handed back once.
     let tx = unsafe { Box::from_raw(context.cast::<oneshot::Sender<i32>>()) };
     let _ = tx.send(status);
 }
 
+/// A JPEG of a window of Switch's (the main one's when none's given), base64: gpui's frame alone,
+/// where there's no native snapshot to draw the rest over it.
+#[cfg(not(target_os = "macos"))]
+pub fn window_shot(of: Option<gpui::AnyWindowHandle>, cx: &mut App) -> Task<Result<String, String>> {
+    let Some(main) = of.or_else(|| super::lifecycle::main_window(cx)) else { return Task::ready(Err("No Switch window".into())) };
+    let image = match main.update(cx, |_, window, _| window.render_to_image().map_err(|_| "Can't draw the window".to_string())) {
+        Ok(Ok(image)) => image,
+        Ok(Err(e)) => return Task::ready(Err(e)),
+        Err(_) => return Task::ready(Err("No Switch window".into())),
+    };
+    cx.background_executor().spawn(async move {
+        let rgb = image::DynamicImage::ImageRgba8(image).to_rgb8();
+        let mut jpeg = std::io::Cursor::new(vec![]);
+        rgb.write_to(&mut jpeg, image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(jpeg.into_inner()))
+    })
+}
+
 /// A JPEG of a window of Switch's (the main one's when none's given), base64.
+#[cfg(target_os = "macos")]
 pub fn window_shot(of: Option<gpui::AnyWindowHandle>, cx: &mut App) -> Task<Result<String, String>> {
     let Some(main) = of.or_else(|| super::lifecycle::main_window(cx)) else { return Task::ready(Err("No Switch window".into())) };
     let file = std::env::temp_dir().join(format!("switch-window-{}.jpg", uuid::Uuid::new_v4()));

@@ -989,6 +989,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     wake: string,
     sensed?: boolean,
     owes?: string,
+    /** The waiting work it takes in (`thread.waiting` seqs). */
+    took: readonly number[] = [],
   ) {
     live.turn = turn
     turn.promises = !live.once
@@ -1006,6 +1008,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         effort: live.effort,
         ...(sensed === true && { sensed: true }),
         ...(owes !== undefined && owes !== "" && { owes }),
+        took,
       }),
       ...retag(live, turn),
     ])
@@ -1382,8 +1385,11 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       ...(givenImages.length === 0 ? {} : { images: givenImages }),
     }
     // What waited for a host goes first, in the order it came.
-    const queued = once.has(thread) ? [] : yield* brain.read(waitingForRead, thread)
-    const { text, wakeText, images, effort, from, owes } = merged(queued, own)
+    const rows = once.has(thread) ? [] : yield* brain.read(waitingRowsRead, thread)
+    const { text, wakeText, images, effort, from, owes } = merged(
+      rows.map((r) => r.w),
+      own,
+    )
     yield* cancelTimer(thread)
     const live = yield* Effect.catchTag(ready(t, effort), "NoHost", (e) =>
       Effect.andThen(wait(thread, own, e), Effect.fail(e)),
@@ -1406,6 +1412,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       wakeText.trim(),
       text.trim() === "" && from === "sensed",
       owes,
+      rows.map((r) => r.seq),
     )
     const uuid = crypto.randomUUID()
     turn.pending.set(uuid, "queued")

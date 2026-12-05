@@ -9,6 +9,10 @@ use std::process::Command;
 use std::{env, fs};
 
 fn main() {
+    // The Swift helpers and the Objective-C snapshot are macOS's; elsewhere there's nothing to build.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
     swift("dictation", "switch-dictation", true);
     swift("quicklook", "switch-quicklook", false);
     println!("cargo::rerun-if-changed=native/snapshot.m");

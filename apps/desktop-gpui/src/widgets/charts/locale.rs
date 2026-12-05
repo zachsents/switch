@@ -3,18 +3,26 @@
 //! zero as Intl does (0.125 to two places is "0.13"). Compact figures are ICU4X's, CLDR's patterns
 //! for the same locale, rounded as ICU rounds Intl's `notation: "compact"` at one place.
 
+#[cfg(target_os = "macos")]
 use std::cell::RefCell;
 
-use chrono::{NaiveDate, TimeZone};
+use chrono::NaiveDate;
+#[cfg(target_os = "macos")]
+use chrono::TimeZone;
+#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSDate, NSDateFormatter, NSLocale, NSNumber, NSNumberFormatter, NSNumberFormatterRoundingMode, NSNumberFormatterStyle, NSString};
 
 thread_local! {
     static COMPACT: std::cell::OnceCell<Option<icu_decimal::CompactDecimalFormatter>> = const { std::cell::OnceCell::new() };
+    #[cfg(target_os = "macos")]
     static NUMBERS: RefCell<Vec<((u8, usize), Retained<NSNumberFormatter>)>> = const { RefCell::new(vec![]) };
+    #[cfg(target_os = "macos")]
     static DAYS: RefCell<Vec<(&'static str, Retained<NSDateFormatter>)>> = const { RefCell::new(vec![]) };
 }
 
+#[cfg(target_os = "macos")]
 fn number_formatter(percent: bool, places: usize) -> Retained<NSNumberFormatter> {
     let key = (u8::from(percent), places);
     NUMBERS.with(|n| {
@@ -34,6 +42,7 @@ fn number_formatter(percent: bool, places: usize) -> Retained<NSNumberFormatter>
 }
 
 /// A figure grouped as the locale groups, to at most `places` places (`maximumFractionDigits`).
+#[cfg(target_os = "macos")]
 pub fn number(v: f64, places: usize) -> String {
     number_formatter(false, places).stringFromNumber(&NSNumber::new_f64(v)).map(|s| s.to_string()).unwrap_or_else(|| format!("{v}"))
 }
@@ -46,11 +55,22 @@ pub fn percent(part: f64) -> String {
         let figure = if part.is_nan() { "NaN" } else { "∞" };
         return whole.replacen("100", figure, 1);
     }
+    whole_percent(part)
+}
+
+#[cfg(target_os = "macos")]
+fn whole_percent(part: f64) -> String {
     number_formatter(true, 0).stringFromNumber(&NSNumber::new_f64(part)).map(|s| s.to_string()).unwrap_or_else(|| format!("{}%", (part * 100.).round()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn whole_percent(part: f64) -> String {
+    format!("{}%", number(part * 100., 0))
 }
 
 /// A day as the locale writes it from a template (`toLocaleString` with those parts): "MMM" a
 /// month's short name, "EEEMMMdy" a weekday, month, day and year.
+#[cfg(target_os = "macos")]
 pub fn day(d: NaiveDate, template: &'static str) -> String {
     let f = DAYS.with(|days| {
         if let Some((_, f)) = days.borrow().iter().find(|(t, _)| *t == template) {
@@ -68,9 +88,50 @@ pub fn day(d: NaiveDate, template: &'static str) -> String {
 }
 
 /// This Mac's locale as a BCP 47 tag: "de_DE@rg=chzzzz" is "de-DE".
+#[cfg(target_os = "macos")]
 fn tag() -> String {
     let id = NSLocale::autoupdatingCurrentLocale().localeIdentifier().to_string();
     id.split('@').next().unwrap_or_default().replace('_', "-")
+}
+
+/// A figure grouped in thousands with commas, rounded half away from zero to at most `places`
+/// places, where there's no Foundation formatter (English's way).
+#[cfg(not(target_os = "macos"))]
+pub fn number(v: f64, places: usize) -> String {
+    if !v.is_finite() {
+        return if v.is_nan() { "NaN".into() } else if v < 0. { "-∞".into() } else { "∞".into() };
+    }
+    let scale = 10f64.powi(places as i32);
+    let rounded = (v.abs() * scale).round() / scale;
+    let text = format!("{rounded:.places$}");
+    let (whole, fraction) = text.split_once('.').map_or((text.as_str(), ""), |(w, f)| (w, f));
+    let fraction = fraction.trim_end_matches('0');
+    let mut grouped = String::new();
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    let sign = if v < 0. && rounded != 0. { "-" } else { "" };
+    if fraction.is_empty() { format!("{sign}{grouped}") } else { format!("{sign}{grouped}.{fraction}") }
+}
+
+/// A day as English writes the template, where there's no Foundation formatter.
+#[cfg(not(target_os = "macos"))]
+pub fn day(d: NaiveDate, template: &'static str) -> String {
+    let format = match template {
+        "MMM" => "%b",
+        "EEEMMMdy" => "%a, %b %-d, %Y",
+        _ => "%x",
+    };
+    d.format(format).to_string()
+}
+
+/// The system's locale as a BCP 47 tag.
+#[cfg(not(target_os = "macos"))]
+fn tag() -> String {
+    sys_locale::get_locale().unwrap_or_else(|| "en".into())
 }
 
 /// A figure of 1,000 or more as Intl's `notation: "compact", maximumFractionDigits: 1` writes it in

@@ -219,6 +219,7 @@ pub fn choose(files: Vec<(String, String, Vec<u8>)>) -> Vec<Chosen> {
 }
 
 /// A file's type as the system names it by its extension (what a browser's `File.type` says).
+#[cfg(target_os = "macos")]
 pub fn system_type(name: &str) -> String {
     use objc2_foundation::NSString;
     use objc2_uniform_type_identifiers::UTType;
@@ -230,6 +231,7 @@ pub fn system_type(name: &str) -> String {
 /// `clipboardData.files` has it: a copied file (Finder's) as that file, and a picture's data (a
 /// screenshot, one copied from a browser or Preview) as `image.png` and its kind, whatever words
 /// come with it. gpui's own reading gives the words alone when there are any, and no TIFF.
+#[cfg(target_os = "macos")]
 pub fn pasted() -> Vec<Chosen> {
     use objc2_app_kit::NSPasteboard;
     use objc2_foundation::{NSString, NSURL};
@@ -269,9 +271,27 @@ pub fn pasted() -> Vec<Chosen> {
 
 /// Whether the pasteboard holds words of its own (`text/plain`), not just files gpui would give as
 /// their paths.
+#[cfg(target_os = "macos")]
 pub fn pasted_words() -> bool {
     use objc2_app_kit::NSPasteboard;
     NSPasteboard::generalPasteboard().types().is_some_and(|t| t.iter().any(|t| t.to_string() == "public.utf8-plain-text"))
+}
+
+/// Elsewhere a file's type is the app's own table's (`type_of`).
+#[cfg(not(target_os = "macos"))]
+pub fn system_type(_name: &str) -> String {
+    String::new()
+}
+
+/// Elsewhere a paste is gpui's: its words, no files yet.
+#[cfg(not(target_os = "macos"))]
+pub fn pasted() -> Vec<Chosen> {
+    vec![]
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn pasted_words() -> bool {
+    true
 }
 
 /// A TIFF's picture as PNG.

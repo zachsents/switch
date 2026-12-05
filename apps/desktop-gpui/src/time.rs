@@ -12,11 +12,13 @@ pub fn now_ms() -> f64 {
     Local::now().timestamp_millis() as f64
 }
 
+#[cfg(target_os = "macos")]
 thread_local! {
     static FORMATS: std::cell::RefCell<std::collections::HashMap<&'static str, objc2::rc::Retained<objc2_foundation::NSDateFormatter>>> = Default::default();
 }
 
 /// A time as the Mac's locale writes a CLDR skeleton ("EEEEMMMd", "jmm").
+#[cfg(target_os = "macos")]
 fn localized(skeleton: &'static str, ms: f64) -> String {
     use objc2_foundation::{NSDate, NSDateFormatter, NSLocale, NSString};
     FORMATS.with(|f| {
@@ -31,6 +33,21 @@ fn localized(skeleton: &'static str, ms: f64) -> String {
         });
         formatter.stringFromDate(&NSDate::dateWithTimeIntervalSince1970(ms / 1000.)).to_string()
     })
+}
+
+/// A time as English writes a CLDR skeleton, where there's no Foundation to read the locale from.
+#[cfg(not(target_os = "macos"))]
+fn localized(skeleton: &'static str, ms: f64) -> String {
+    let format = match skeleton {
+        "EEEEMMMd" => "%A, %b %-d",
+        "jmm" => "%-I:%M %p",
+        "MMMdjmm" => "%b %-d, %-I:%M %p",
+        "yMMMdjmm" => "%b %-d, %Y, %-I:%M %p",
+        "MMMd" => "%b %-d",
+        "yMMMd" => "%b %-d, %Y",
+        _ => "%c",
+    };
+    local(ms).format(format).to_string()
 }
 
 /// "Friday, Nov 20".

@@ -688,7 +688,7 @@ fn note(text: String, on_click: Option<Rc<dyn Fn(&mut App)>>, l: &Look) -> AnyEl
         .child(marks::stop(px(12.), l))
         .child(div().min_w_0().truncate().child(text));
     match on_click {
-        Some(f) => row.hover(|s| s.bg(l.hover)).tab_index(0).focus_visible(|s| s.bg(l.hover)).on_click(move |_, _, cx| f(cx)).into_any_element(),
+        Some(f) => row.hover(crate::kit::lit(&l)).tab_index(0).focus_visible(|s| s.bg(l.hover)).on_click(move |_, _, cx| f(cx)).into_any_element(),
         None => row.into_any_element(),
     }
 }
@@ -926,7 +926,7 @@ impl Render for ChatBox {
                             .justify_center()
                             .rounded(u(4.))
                             .text_color(l.ink3)
-                            .hover(|s| s.bg(l.hover))
+                            .hover(crate::kit::lit(&l))
                             .on_click(cx.listener(move |b, _: &ClickEvent, _, cx| b.remove(&id, cx)))
                             .child("×"),
                     )

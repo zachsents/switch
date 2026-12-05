@@ -6,10 +6,20 @@
 //! found through statics), and the app's state (`kept!`, `kept_local!`). A change to this crate
 //! is a rebuild, not a patch.
 
+#[cfg(target_os = "macos")]
 pub mod color_panel;
 mod kept;
+#[cfg(target_os = "macos")]
 pub mod native_menu;
+#[cfg(target_os = "macos")]
 pub mod notify;
+#[cfg(target_os = "macos")]
 pub mod webview;
+
+// Elsewhere (Windows): the same calls, without AppKit's panels and WebKit's pages.
+#[cfg(not(target_os = "macos"))]
+mod elsewhere;
+#[cfg(not(target_os = "macos"))]
+pub use elsewhere::{color_panel, native_menu, webview};
 
 pub use kept::{Kept, KeptLocal};

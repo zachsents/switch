@@ -53,9 +53,16 @@ fn places() -> Places {
     }
 }
 
+#[cfg(unix)]
 unsafe extern "C" {
     #[link_name = "getuid"]
     fn libc_getuid() -> u32;
+}
+
+/// No launchd domain elsewhere: user 0 names none.
+#[cfg(not(unix))]
+unsafe fn libc_getuid() -> u32 {
+    0
 }
 
 fn registered(p: &Places) -> bool {

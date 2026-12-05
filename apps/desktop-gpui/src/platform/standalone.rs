@@ -49,6 +49,12 @@ fn version(app: &Path) -> String {
     out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
+#[cfg(not(unix))]
+fn uid() -> u32 {
+    0
+}
+
+#[cfg(unix)]
 fn uid() -> u32 {
     unsafe extern "C" {
         fn getuid() -> u32;

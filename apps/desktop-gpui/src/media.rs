@@ -34,26 +34,11 @@ use crate::chat::key_look;
 use crate::look::{Look, u};
 use crate::net::Net;
 
-/// Phosphor's play and pause, bold (the desktop's `widgets/basic/icons.ts`), on a 256 grid.
-const PLAY: &str = "M234.49,111.07,90.41,22.94A20,20,0,0,0,60,39.87V216.13a20,20,0,0,0,30.41,16.93l144.08-88.13a19.82,19.82,0,0,0,0-33.86ZM84,208.85V47.15L216.16,128Z";
-const PAUSE: &str = "M200,28H160a20,20,0,0,0-20,20V208a20,20,0,0,0,20,20h40a20,20,0,0,0,20-20V48A20,20,0,0,0,200,28Zm-4,176H164V52h32ZM96,28H56A20,20,0,0,0,36,48V208a20,20,0,0,0,20,20H96a20,20,0,0,0,20-20V48A20,20,0,0,0,96,28ZM92,204H60V52H92Z";
-const SPEAKER: &str = "M155.51,24.81a8,8,0,0,0-8.42.88L77.25,80H32A16,16,0,0,0,16,96v64a16,16,0,0,0,16,16H77.25l69.84,54.31A8,8,0,0,0,160,224V32A8,8,0,0,0,155.51,24.81ZM32,96H72v64H32ZM144,207.64,88,164.09V91.91l56-43.55Zm54-106.08a40,40,0,0,1,0,52.88,8,8,0,0,1-12-10.58,24,24,0,0,0,0-31.72,8,8,0,0,1,12-10.58ZM248,128a79.9,79.9,0,0,1-20.37,53.34,8,8,0,0,1-11.92-10.67,64,64,0,0,0,0-85.33,8,8,0,1,1,11.92-10.67A79.83,79.83,0,0,1,248,128Z";
-const MUTED: &str = "M155.51,24.81a8,8,0,0,0-8.42.88L77.25,80H32A16,16,0,0,0,16,96v64a16,16,0,0,0,16,16H77.25l69.84,54.31A8,8,0,0,0,160,224V32A8,8,0,0,0,155.51,24.81ZM32,96H72v64H32ZM144,207.64,88,164.09V91.91l56-43.55Zm101.66-61.3a8,8,0,0,1-11.32,11.32L216,139.31l-18.34,18.35a8,8,0,0,1-11.32-11.32L204.69,128l-18.35-18.34a8,8,0,0,1,11.32-11.32L216,116.69l18.34-18.35a8,8,0,0,1,11.32,11.32L227.31,128Z";
-
 /// How often a player reads where it's at while it plays or loads: the media element's
 /// `timeupdate`. Frames come on the window's own frames instead.
 const TICK: Duration = Duration::from_millis(100);
 
-/// A glyph's path by name (`media/<name>.svg` among the app's drawings).
-pub fn glyph(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "play" => PLAY,
-        "pause" => PAUSE,
-        "speaker" => SPEAKER,
-        "muted" => MUTED,
-        _ => return None,
-    })
-}
+pub use crate::media_glyphs::glyph;
 
 /// Every player, by what it plays, and the one playing now.
 #[derive(Default)]
@@ -620,7 +605,7 @@ pub fn controls(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut
     let mute = p.mute_key.as_ref().map(|k| key_look(Button::root(k, cx), &l).flex_none().px(u(6.)).aria_label(if p.muted { "Unmute" } else { "Mute" }).child(glyph_of(if silent { "muted" } else { "speaker" }).text_color(l.ink)));
     // Drawn as the track is: a line, its filled part and a round thumb.
     let loud = p.loudness.as_ref().map(|s| {
-        let thumb = Slider::thumb(s, 0, cx).aria_label("Volume").size(u(12.)).rounded_full().border_1().border_color(l.key_border).bg(l.bg).hover(|st| st.bg(l.hover));
+        let thumb = Slider::thumb(s, 0, cx).aria_label("Volume").size(u(12.)).rounded_full().border_1().border_color(l.key_border).bg(l.bg).hover(crate::kit::lit(&l));
         let line = Slider::track(s, cx).h(px(3.)).w_full().rounded_full().bg(l.line1).child(Slider::indicator(s, cx).rounded_full().bg(l.ink)).child(thumb);
         Slider::root(s, cx).flex_none().w(u(56.)).child(Slider::control(s, cx).flex().items_center().h(u(24.)).child(line))
     });
@@ -660,7 +645,7 @@ fn transport(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut Ap
         .border_1()
         .border_color(l.key_border)
         .bg(l.bg)
-        .hover(|s| s.bg(l.hover));
+        .hover(crate::kit::lit(&l));
     let line = Slider::track(&track, cx)
         .h(px(3.))
         .w_full()

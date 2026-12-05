@@ -192,6 +192,7 @@ pub fn audio(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
 }
 
 /// Pauses every widget's video and sound (the chat's starting: one plays at a time).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn pause_all() {
     PLAYERS.with(|p| {
         for v in p.borrow().iter().filter_map(Weak::upgrade) {

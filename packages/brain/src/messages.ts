@@ -65,6 +65,28 @@ export const ReplyRef = Schema.Union([Quote, MessageRef, AskRef])
 export type ReplyRef = typeof ReplyRef.Type
 
 /**
+ * A message's words as the agent reads them: the user's reply to each of what it replies to, then
+ * its general words, a blank line apart. A reply on a card, a quote or a message can carry all of
+ * what they said, its own text empty (Dec 4: "the whole point is the printer swaps its own
+ * nozzle", on an ask, read as an empty message), so every read of a message's words for the agent
+ * goes through this, never `text` alone.
+ */
+export const wordsOf = (text: string, refs: readonly ReplyRef[] | null | undefined) =>
+  [...(refs ?? []).map((r) => (r.reply ?? "").trim()), text.trim()]
+    .filter((s) => s !== "")
+    .join("\n\n")
+
+/**
+ * wordsOf in SQL, for a row of `messages` named `m` (its alias, or the table's name): use it as
+ * `${saidSql("m")} AS text` wherever the agent reads a message's words.
+ */
+export const saidSql = (m: string) =>
+  `(SELECT coalesce(group_concat(w, char(10, 10)), '') FROM (
+     SELECT trim(json_extract(j.value, '$.reply')) AS w FROM message_replies r, json_each(r.refs) j
+       WHERE r.seq = ${m}.seq AND trim(coalesce(json_extract(j.value, '$.reply'), '')) != ''
+     UNION ALL SELECT trim(${m}.text) WHERE trim(${m}.text) != ''))`
+
+/**
  * The model that wrote something of the agent's: its id as the provider resolved it at run time
  * (not a tier or alias), its display name, the provider and the account it ran on.
  */
@@ -398,7 +420,7 @@ const spaceExists = (db: Database, id: SpaceId) =>
 const latestExchange = (db: Database, space: SpaceId) => {
   const last = db
     .query<{ seq: number; text: string; title: string | null }, [SpaceId]>(
-      "SELECT seq, text, title FROM messages WHERE space = ? AND source NOT IN ('agent', 'peer') ORDER BY seq DESC LIMIT 1",
+      `SELECT seq, ${saidSql("messages")} AS text, title FROM messages WHERE space = ? AND source NOT IN ('agent', 'peer') ORDER BY seq DESC LIMIT 1`,
     )
     .get(space)
   if (!last) {
@@ -527,7 +549,10 @@ export interface Message {
 
 const COLUMNS = "seq, time, space, source, text, title, turn, widget, attachments, item"
 
-/** A space's last `limit` messages (before seq `before`, when given), oldest first, each peer's with its name. */
+/**
+ * A space's last `limit` messages (before seq `before`, when given), oldest first, each peer's with
+ * its name, each's text its words as the agent reads them (wordsOf).
+ */
 export const spaceMessages = (
   db: Database,
   space: SpaceId,
@@ -537,7 +562,8 @@ export const spaceMessages = (
   db
     .query<Message, [string, number, number]>(
       `SELECT m.*, s.name AS "from" FROM (
-         SELECT ${COLUMNS} FROM messages WHERE space = ? AND seq < ? ORDER BY seq DESC LIMIT ?
+         SELECT ${COLUMNS.replace("text", `${saidSql("messages")} AS text`)} FROM messages
+           WHERE space = ? AND seq < ? ORDER BY seq DESC LIMIT ?
        ) m LEFT JOIN message_senders s ON s.seq = m.seq ORDER BY m.seq DESC`,
     )
     .all(space, before, limit)
@@ -599,7 +625,7 @@ export const messages: Projection = {
       name: "messages",
       description:
         'Chat messages: seq, time, space, source ("agent" for yours, "peer" for another agent\'s; else the user\'s client), text.',
-      select: "SELECT seq, time, space, source, text FROM messages",
+      select: `SELECT seq, time, space, source, ${saidSql("messages")} AS text FROM messages`,
       columns: ["seq", "time", "space", "source", "text"],
       time: "time",
       order: "seq",

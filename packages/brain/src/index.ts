@@ -100,6 +100,8 @@ export {
   AskRef,
   ReplyRef,
   repliesOf,
+  saidSql,
+  wordsOf,
   saidBy,
   MoveMessage,
   PostMessage,

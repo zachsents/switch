@@ -40,6 +40,12 @@ pub fn identifier() -> Option<String> {
 
 /// Whether an app with bundle id `id` runs, besides this one: Electrobun still open (its held
 /// answers may yet be undone there).
+#[cfg(not(target_os = "macos"))]
+fn running(_id: &str) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
 fn running(id: &str) -> bool {
     use objc2_app_kit::NSRunningApplication;
     use objc2_foundation::NSString;

@@ -2,6 +2,9 @@
 //! app (apps/desktop), reading the same core the same way. PORTING.md says what's in it and what
 //! the full port still takes.
 
+// A release build on Windows is a windowed app, with no console beside it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use base::{color_panel, native_menu, webview};
 
 mod a2ui;
@@ -43,7 +46,13 @@ mod markdown;
 mod math;
 mod marks;
 mod menu;
+#[cfg(target_os = "macos")]
 mod media;
+// Elsewhere (Windows) nothing plays video or sound in place yet: the same calls, no player.
+#[cfg(not(target_os = "macos"))]
+#[path = "media_elsewhere.rs"]
+mod media;
+mod media_glyphs;
 mod model;
 mod mutations;
 mod model3d;

@@ -61,17 +61,33 @@ pub fn button(id: impl Into<ElementId>, look: Btn, on: bool, l: &Look) -> Statef
     let d = div().id(id.into()).role(gpui::Role::Button).flex().flex_none().items_center().justify_center().gap(u(6.)).whitespace_nowrap();
     let key = |d: Stateful<Div>| d.h(u(22.)).rounded(u(4.)).px(u(8.)).text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM);
     let d = match look {
-        Btn::Key => key(d).border_1().border_color(l.key_border).bg(l.bg).text_color(l.ink).when(on, |d| d.hover(|s| s.bg(l.hover)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
+        Btn::Key => key(d).border_1().border_color(l.key_border).bg(l.bg).text_color(l.ink).when(on, |d| d.hover(crate::kit::lit(&l)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
         Btn::Go => key(d).border_1().border_color(l.go_border).bg(l.go).text_color(l.white).when(on, |d| d.hover(|s| s.bg(l.go_press)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
-        Btn::Danger => key(d).border_1().border_color(l.key_border).bg(l.bg).text_color(l.red).when(on, |d| d.hover(|s| s.bg(l.hover)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
-        Btn::Flat | Btn::Plate => d.h(u(22.)).rounded(u(4.)).px(u(6.)).text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink2).when(on, |d| d.hover(|s| s.bg(l.hover)).active(|s| s.bg(l.hover))),
-        Btn::Row => d.relative().h(u(24.)).w_full().justify_start().gap(u(8.)).px(u(8.)).text_size(u(13.)).line_height(u(16.)).text_color(l.ink).when(on, |d| d.hover(|s| s.bg(l.hover)).active(|s| s.bg(l.hover))),
+        Btn::Danger => key(d).border_1().border_color(l.key_border).bg(l.bg).text_color(l.red).when(on, |d| d.hover(crate::kit::lit(&l)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
+        Btn::Flat | Btn::Plate => d.h(u(22.)).rounded(u(4.)).px(u(6.)).text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink2).when(on, |d| d.hover(crate::kit::lit(&l)).active(|s| s.bg(l.hover))),
+        Btn::Row => d.relative().h(u(24.)).w_full().justify_start().gap(u(8.)).px(u(8.)).text_size(u(13.)).line_height(u(16.)).text_color(l.ink).when(on, |d| d.hover(crate::kit::lit(&l)).active(|s| s.bg(l.hover))),
         Btn::Bare => d,
     };
     // Each takes Tab, Space and Enter, and shows its focus as a ring that moves nothing; focused,
     // one shown only under the pointer shows too.
     let d = d.focus_visible(|s| s.shadow(ring(l)).opacity(1.));
     d.when(on, |d| d.tab_index(0)).when(!on, |d| d.opacity(0.4))
+}
+
+/// The one hover (DESIGN.md rule 1): under the pointer the background lights to `hover`, instantly;
+/// nothing else changes. `.hover(lit(l))` on anything a click acts on.
+pub fn lit(l: &Look) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement + Clone + 'static {
+    let c = l.hover;
+    move |s: gpui::StyleRefinement| s.bg(c)
+}
+
+/// The hover over what draws its own ground (a cover, a picture, a filled inset), where `lit`'s
+/// background would sit hidden under it: the ink washed over it under the pointer, instantly. A
+/// child laid over the whole of it, after its picture and before what sits on the picture (a
+/// plate), rounded as it is.
+pub fn wash(l: &Look) -> Div {
+    let c = l.wash;
+    div().absolute().top_0().left_0().size_full().hover(move |s| s.bg(c))
 }
 
 /// Keyboard focus (`focused`): a hairline in ink3 just inside the edge, an outline that moves
@@ -161,7 +177,7 @@ fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if picked { l.ink } else { l.ink2 })
                 .when(picked, |d| d.bg(l.hover))
-                .hover(|s| s.bg(l.hover))
+                .hover(crate::kit::lit(&l))
                 .when(i > 0, |d| d.border_l_1().border_color(l.line1))
                 .focus_visible(move |s| s.shadow(r))
                 .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
@@ -411,7 +427,7 @@ fn trigger(id: ElementId, open: bool, on: bool, focus: &gpui::FocusHandle, l: &L
             d.track_focus(focus).tab_index(0).focus_visible(move |s| s.shadow(r))
         })
         .when(open, |d| d.bg(l.hover))
-        .when(on, |d| d.hover(|s| s.bg(l.hover)))
+        .when(on, |d| d.hover(crate::kit::lit(&l)))
         .when(!on, |d| d.opacity(0.4))
 }
 

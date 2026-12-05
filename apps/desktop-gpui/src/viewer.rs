@@ -15,8 +15,12 @@ use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, Global, ImageSource, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PinchEvent, Pixels, Point, Render,
     RenderImage, ScrollEvent, Size, Styled, StyledImage, Subscription, Window, WindowBounds,
-    WindowHandle, WindowOptions, div, img, point, prelude::*, px, size, surface,
+    WindowHandle, WindowOptions, div, img, point, prelude::*, px, size,
 };
+#[cfg(target_os = "macos")]
+use gpui::surface;
+#[cfg(not(target_os = "macos"))]
+use crate::media::surface;
 
 use crate::attached::{FileKind, kind_of};
 use crate::look::{Look, SANS, u};

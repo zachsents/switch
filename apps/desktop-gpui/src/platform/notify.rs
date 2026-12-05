@@ -4,13 +4,21 @@
 //! macOS's prompt, as the first one comes. Whether one is shown at all (where the user sends them,
 //! quiet while the app is open) is the extension's to say.
 
+//!
+//! Elsewhere (Windows) they're gpui's system notifications (toasts), each tagged with its space.
+
+#[cfg(target_os = "macos")]
 use block2::RcBlock;
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::App;
+#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
 use objc2::runtime::Bool;
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSError, NSString};
+#[cfg(target_os = "macos")]
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotificationRequest, UNNotificationSettings, UNNotificationSound,
     UNUserNotificationCenter,
@@ -20,10 +28,12 @@ use crate::nav::{Nav, Page};
 
 /// Whether this runs as the app (from its bundle): macOS's notification center won't serve a bare
 /// binary, and throws when asked to.
+#[cfg(target_os = "macos")]
 fn bundled() -> bool {
     std::env::current_exe().is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
 }
 
+#[cfg(target_os = "macos")]
 fn center() -> Option<Retained<UNUserNotificationCenter>> {
     bundled().then(UNUserNotificationCenter::currentNotificationCenter)
 }
@@ -32,9 +42,16 @@ fn center() -> Option<Retained<UNUserNotificationCenter>> {
 /// brings the window forward at its space. Set before the app finishes launching, as macOS wants.
 pub fn start(cx: &mut App) {
     let (opened, mut clicks) = unbounded::<String>();
+    #[cfg(target_os = "macos")]
     if let Some(center) = center() {
         base::notify::take_clicks(&center, opened);
     }
+    // A toast's tag is its space (after a `#` that keeps each one apart).
+    #[cfg(not(target_os = "macos"))]
+    cx.on_system_notification_response(move |response, _| {
+        let space = response.tag.split_once('#').map(|(s, _)| s.to_string()).unwrap_or_default();
+        let _ = opened.unbounded_send(space);
+    });
     cx.spawn(async move |cx| {
         while let Some(space) = clicks.next().await {
             let _ = cx.update(|cx| {
@@ -56,6 +73,7 @@ pub struct Notice {
     pub space: Option<String>,
 }
 
+#[cfg(target_os = "macos")]
 fn add(center: &UNUserNotificationCenter, n: &Notice) {
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(&n.title));
@@ -82,7 +100,8 @@ fn add(center: &UNUserNotificationCenter, n: &Notice) {
 }
 
 /// Shows a notification, asking macOS's say first if it hasn't been asked.
-pub fn post(n: Notice) {
+#[cfg(target_os = "macos")]
+pub fn post(n: Notice, _cx: &App) {
     let Some(center) = center() else { return };
     let n = std::sync::Arc::new(n);
     let settled = RcBlock::new(move |settings: std::ptr::NonNull<UNNotificationSettings>| {
@@ -102,4 +121,12 @@ pub fn post(n: Notice) {
         center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge, &answered);
     });
     center.getNotificationSettingsWithCompletionHandler(&settled);
+}
+
+/// Shows a notification as a toast.
+#[cfg(not(target_os = "macos"))]
+pub fn post(n: Notice, cx: &App) {
+    let body = [n.subtitle, n.body].into_iter().flatten().collect::<Vec<_>>().join("\n");
+    let tag = format!("{}#{}", n.space.unwrap_or_default(), uuid::Uuid::new_v4());
+    cx.show_system_notification(gpui::SystemNotification { tag: tag.into(), title: n.title.into(), body: body.into(), actions: vec![] });
 }

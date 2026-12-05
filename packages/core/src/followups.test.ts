@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { Effect, Layer, ManagedRuntime } from "effect"
 
-import { messages, messageSenders, SpaceId, user } from "@switch/brain"
+import { messageReplies, messages, messageSenders, SpaceId, user } from "@switch/brain"
 import type { Effort } from "@switch/brain"
 import { Models, ModelError } from "@switch/models"
 import type { Input, ModelsShape, Question } from "@switch/models"
@@ -17,7 +17,7 @@ const SHOP = SpaceId.make("shop")
 
 const shop = () => {
   const db = new Database(":memory:")
-  for (const p of [messages, messageSenders, user]) {
+  for (const p of [messages, messageSenders, messageReplies, user]) {
     db.run(p.create)
   }
   const post = db.query(

@@ -168,7 +168,7 @@ pub fn tick_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui:
         .border_1()
         .border_color(if on { l.ink } else { l.key_border })
         .bg(if on { l.ink } else { l.bg })
-        .when(!on, |d| d.hover(move |s| s.bg(l.hover)))
+        .when(!on, |d| d.hover(crate::kit::lit(&l)))
         .when(on, |d| d.child(check_mark(l.bg)))
 }
 
@@ -187,7 +187,7 @@ fn ring_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div
         .border_1()
         .border_color(if on { l.ink } else { l.key_border })
         .bg(if on { l.ink } else { l.bg })
-        .when(!on, |d| d.hover(move |s| s.bg(l.hover)))
+        .when(!on, |d| d.hover(crate::kit::lit(&l)))
         .when(on, |d| d.child(div().size(px(5.)).rounded_full().bg(l.bg)))
 }
 
@@ -216,6 +216,7 @@ pub fn check_box(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
         .text_size(u(13.))
         .line_height(u(16.))
         .text_color(l.ink)
+        .hover(kit::lit(&l))
         .on_click(move |_, _, cx| set(Value::Bool(!on), cx))
         .child(tick)
         .child(div().flex_1().min_w_0().child(label));
@@ -266,7 +267,7 @@ pub fn choice_picker(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
     };
     let label = ctx.scope.words(c, "label");
     let option_line = |d: gpui::Stateful<gpui::Div>| {
-        d.flex().h(u(24.)).items_center().gap(u(10.)).px(u(8.)).text_size(u(13.)).line_height(u(16.)).text_color(l.ink).border_b(px(l.w2)).border_color(l.line2)
+        d.flex().h(u(24.)).items_center().gap(u(10.)).px(u(8.)).text_size(u(13.)).line_height(u(16.)).text_color(l.ink).border_b(px(l.w2)).border_color(l.line2).hover(kit::lit(&l))
     };
     let choices: Vec<AnyElement> = if ctx.scope.text(c, "displayStyle") == "chips" {
         // Base UI's Toggle: a key pressed in while chosen.
@@ -423,7 +424,7 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
                 .border_1()
                 .border_color(l.key_border)
                 .bg(l.bg)
-                .hover(move |s| s.bg(lk.hover))
+                .hover(crate::kit::lit(&lk))
                 .when(on, |d| d.track_focus(&focus.clone().tab_index(0).tab_stop(true)).focus_visible(move |s| s.shadow(kit::ring(&lk))).on_key_down(keys))
                 // VoiceOver's: a step up or down, or a value set.
                 .when(on, |d| {
@@ -582,7 +583,7 @@ fn day(picker: &Entity<DatePicker>, date: SharedString, l: &Look, cx: &App) -> A
     DatePicker::day(picker, date, 0, cx)
         .with(move |el, st| {
             el.when(st.selected, |el| el.bg(l.ink).text_color(l.bg))
-                .when(!st.selected, |el| el.text_color(if st.disabled || st.outside { l.ink3 } else { l.ink }).hover(|s| s.bg(l.hover)))
+                .when(!st.selected, |el| el.text_color(if st.disabled || st.outside { l.ink3 } else { l.ink }).hover(crate::kit::lit(&l)))
                 .when(st.today && !st.selected, |el| el.border_1().border_color(l.ink3))
                 .when(st.unavailable, |el| el.line_through())
                 .child(st.label.clone())
@@ -607,7 +608,7 @@ fn calendar(picker: &Entity<DatePicker>, l: &Look, cx: &App) -> Option<AnyElemen
             .flex()
             .items_center()
             .rounded(u(4.))
-            .hover(|s| s.bg(l.hover))
+            .hover(crate::kit::lit(&l))
             .focus(move |s| s.bg(l.hover))
             .child(glyph)
     };

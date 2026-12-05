@@ -30,6 +30,7 @@ import {
   typeOf,
   unlessBypassed,
   whoOf,
+  saidSql,
 } from "@switch/brain"
 import type { Found, ModelTag, Blobs, BlobsShape } from "@switch/brain"
 import { WidgetGiven } from "@switch/gateway"
@@ -143,7 +144,7 @@ const SAID_BY = { agent: "I", peer: "Another agent", user: "User" } as const
 const lastSaid = (db: Database, space: string) =>
   db
     .query<{ source: string; text: string }, [string]>(
-      "SELECT source, text FROM messages WHERE space = ? ORDER BY seq DESC LIMIT 8",
+      `SELECT source, ${saidSql("messages")} AS text FROM messages WHERE space = ? ORDER BY seq DESC LIMIT 8`,
     )
     .all(space)
     .toReversed()

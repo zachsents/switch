@@ -38,6 +38,7 @@ import {
   SpaceCreated,
   ThreadId,
   PEER,
+  saidSql,
 } from "@switch/brain"
 import type { Line, Rejected, SpaceId, StoredEvent } from "@switch/brain"
 import { Models } from "@switch/models"
@@ -91,7 +92,7 @@ export type Held = {
 export const chatIn = (db: Database, parent: SpaceId): Held[] => {
   const said = db
     .query<{ seq: number; source: string; text: string }, [SpaceId]>(
-      "SELECT seq, source, text FROM messages WHERE space = ? ORDER BY seq",
+      `SELECT seq, source, ${saidSql("messages")} AS text FROM messages WHERE space = ? ORDER BY seq`,
     )
     .all(parent)
     .flatMap((m) => {

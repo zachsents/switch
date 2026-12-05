@@ -46,12 +46,14 @@ pub fn open(command: &Command, cx: &mut App) -> Task<Result<(), String>> {
 }
 
 /// A value as one single-quoted word for zsh.
+#[cfg(target_os = "macos")]
 fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// The script Terminal runs (the extension's `terminal.ts`): it removes itself, clears the window,
 /// goes to the folder and puts the command at a prompt to edit; ↵ runs it, and a login shell stays.
+#[cfg(target_os = "macos")]
 fn script(command: &Command) -> String {
     let mut lines = vec!["#!/bin/zsh".to_string(), r#"rm -f -- "$0"; rmdir -- "$0:h" 2>/dev/null; print -n "\e[H\e[2J\e[3J""#.to_string()];
     if let Some(cwd) = command.cwd.as_deref().filter(|c| !c.is_empty()) {
@@ -68,6 +70,12 @@ fn script(command: &Command) -> String {
     lines.join("\n") + "\n"
 }
 
+#[cfg(not(target_os = "macos"))]
+fn in_terminal(_command: &Command) -> Result<(), String> {
+    Err("No terminal app here".into())
+}
+
+#[cfg(target_os = "macos")]
 fn in_terminal(command: &Command) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();

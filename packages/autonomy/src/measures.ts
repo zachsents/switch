@@ -11,7 +11,7 @@
 // of stuff on my own." A second or more of reading on a busy brain, so the core runs it in a child
 // (`switch measure`, core/measure.ts), never on its thread.
 import type { Database } from "bun:sqlite"
-import { allSpaces, seqAt } from "@switch/brain"
+import { allSpaces, seqAt, saidSql } from "@switch/brain"
 
 import { field, jsonOf, text } from "./json.ts"
 import { repeats } from "./said.ts"
@@ -401,7 +401,7 @@ const corrections = (db: Database, d: Days) => {
   const nowRevised = revised.filter((r) => inDay(r.seq, d) === "now")
   const said = db
     .query<{ seq: number; time: number; space: string; text: string }, [number]>(
-      `SELECT seq, time, space, text FROM messages WHERE ${USER} AND seq >= ? ORDER BY seq`,
+      `SELECT seq, time, space, ${saidSql("messages")} AS text FROM messages WHERE ${USER} AND seq >= ? ORDER BY seq`,
     )
     .all(seqAt(db, d.now - 3 * DAY))
   // Asked again: the same words as one of theirs in the same space within the day before.

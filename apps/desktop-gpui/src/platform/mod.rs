@@ -7,6 +7,11 @@
 // some not yet ported.
 #![allow(dead_code)]
 
+#[cfg(target_os = "macos")]
+pub mod appkit;
+// Windows' counterpart of the same calls.
+#[cfg(windows)]
+#[path = "win32.rs"]
 pub mod appkit;
 pub mod dictation;
 pub mod extension;
@@ -17,11 +22,34 @@ pub mod lifecycle;
 pub mod mesh;
 pub mod notify;
 pub mod oauth;
+#[cfg(target_os = "macos")]
 pub mod pasteboard;
+/// No pasteboard of files or share picker here yet: Copy and Share do nothing.
+#[cfg(not(target_os = "macos"))]
+pub mod pasteboard {
+    pub fn copy(_at: &std::path::Path) -> bool {
+        false
+    }
+    pub fn pointer() -> Option<(f64, f64)> {
+        None
+    }
+    pub fn share(_at: &std::path::Path, _at_point: Option<(f64, f64)>) -> bool {
+        false
+    }
+}
 pub mod quicklook;
 pub mod snapshot;
 pub mod standalone;
+#[cfg(target_os = "macos")]
 pub mod tapbacks;
+/// Messages' tapbacks are the Mac's: elsewhere `tapback.rs` draws its own.
+#[cfg(not(target_os = "macos"))]
+pub mod tapbacks {
+    pub const GLYPH: f32 = 0.55;
+    pub fn glyph(_t: &str) -> Option<std::sync::Arc<gpui::Image>> {
+        None
+    }
+}
 pub mod timing;
 pub mod update;
 pub mod watch;
@@ -72,14 +100,34 @@ fn sweep_quiet_folders() {
     for d in all.flatten() {
         let name = d.file_name().to_string_lossy().to_string();
         let Some(pid) = name.strip_prefix("switch-gpui-quiet-").and_then(|p| p.parse::<i32>().ok()) else { continue };
-        // SAFETY: kill with signal 0 only asks whether the process is there.
-        let alive = unsafe { kill(pid, 0) } == 0;
+        let alive = running(pid);
         if !alive {
             let _ = std::fs::remove_dir_all(d.path());
         }
     }
 }
 
-unsafe extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
+/// Whether process `pid` runs.
+#[cfg(unix)]
+fn running(pid: i32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // SAFETY: kill with signal 0 only asks whether the process is there.
+    unsafe { kill(pid, 0) == 0 }
+}
+
+#[cfg(windows)]
+fn running(pid: i32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: opens the process only to see that it's there, and closes it.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+        if h.is_null() {
+            return false;
+        }
+        CloseHandle(h);
+        true
+    }
 }

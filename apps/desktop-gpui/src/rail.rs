@@ -243,7 +243,7 @@ fn bare_row(id: impl Into<SharedString>, l: &Look) -> gpui::Stateful<gpui::Div> 
         .min_w_0()
         .border_t(px(l.w2))
         .border_color(l.line2)
-        .hover(|s| s.bg(l.hover))
+        .hover(crate::kit::lit(&l))
         .active(|s| s.bg(l.hover))
 }
 
@@ -305,7 +305,7 @@ impl Rail {
             if banners {
                 let cover = cover.as_ref().and_then(|c| Pictures::get(c, gpui::ImageFormat::Jpeg, cx).map(|i| (c, i)));
                 rows.push(
-                    // Its cover is its look under the pointer: it doesn't light.
+                    // Under the pointer its cover lights as a row does: the wash over it, under its plates.
                     focusable(div().id(ElementId::Name(format!("banner-{id}").into())).track_focus(&focus).key_context("Row"), l)
                         .role(gpui::Role::Button)
                         .aria_label(space_name.clone())
@@ -322,6 +322,7 @@ impl Rail {
                         .on_click(go)
                         .on_mouse_down(gpui::MouseButton::Right, menu)
                         .children(cover.map(|(_, i)| img(i).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover)))
+                        .child(crate::kit::wash(l))
                         .when(ringed, |d| d.child(div().absolute().top_0().left_0().size_full().border_2().border_color(l.ink2)))
                         .child(placed(format!("space-{id}"), &self.places))
                         .child(

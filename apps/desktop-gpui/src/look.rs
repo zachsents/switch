@@ -13,6 +13,9 @@ pub struct Look {
     pub dark: bool,
     pub bg: Hsla,
     pub hover: Hsla,
+    /// The same light over what draws its own ground (a cover, a picture, a filled inset): the ink,
+    /// washed over it, a step stronger than `hover` so it reads on a busy picture.
+    pub wash: Hsla,
     pub line1: Hsla,
     pub line_section: Hsla,
     pub line2: Hsla,
@@ -43,9 +46,16 @@ pub struct Look {
 
 impl Global for Look {}
 
+#[cfg(target_os = "macos")]
 pub const SIGN: &str = "DIN Condensed";
+/// Windows' own DIN (Bahnschrift, DIN 1451), condensed.
+#[cfg(not(target_os = "macos"))]
+pub const SIGN: &str = "Bahnschrift Condensed";
 pub const SANS: &str = ".SystemUIFont";
+#[cfg(target_os = "macos")]
 pub const MONO: &str = "Menlo";
+#[cfg(not(target_os = "macos"))]
+pub const MONO: &str = "Consolas";
 
 /// A length on the 16 px rem, so the theme's text size scales everything.
 pub fn u(px: f32) -> Rems {
@@ -128,6 +138,7 @@ impl Look {
             dark,
             bg: h(bg),
             hover: h(mix(bg, ink, 0.08)),
+            wash: h(ink).opacity(0.12),
             line1: h(line1),
             line_section: h(hex(&section.color).unwrap_or(0)),
             line2: h(line2),

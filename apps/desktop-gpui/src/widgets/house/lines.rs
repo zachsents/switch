@@ -167,7 +167,7 @@ pub fn check(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
         .size(px(14.))
         .rounded_full()
         .border(px(1.5))
-        .map(|d| if done { d.border_color(l.ink3).bg(l.ink3) } else { d.border_color(l.ink2).hover(|s| s.bg(l.hover)) })
+        .map(|d| if done { d.border_color(l.ink3).bg(l.ink3) } else { d.border_color(l.ink2).hover(crate::kit::lit(&l)) })
         .when(pending, |d| d.opacity(0.4))
         .when(!pending, |d| crate::kit::focusable(d, &l).on_click(move |_, _, cx| run(&key, &tool, args.clone(), Map::new(), state.clone(), |_| {}, cx)));
     line_base()

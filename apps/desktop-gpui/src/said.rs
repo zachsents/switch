@@ -238,7 +238,8 @@ fn reply_insets(replies: &[Reply], right: bool, here: &str, words: bool, key: &s
                             Reply::Quote { seq, .. } | Reply::Message { seq, .. } => Nav::open_at(here.clone(), Some(*seq), cx),
                             Reply::Ask { id, .. } => window.dispatch_action(Box::new(crate::commands::OpenItem(id.clone())), cx),
                         })
-                        .child(body),
+                        .child(body)
+                        .child(crate::kit::wash(l).rounded(px(10.))),
                 )
                 .when(!reply.is_empty(), |d| d.child(div().whitespace_normal().child(markdown::plain_linked(&reply, format!("{key}.r{i}"), reply_key, &sh.sel, sh.on_link.clone()))))
         }))

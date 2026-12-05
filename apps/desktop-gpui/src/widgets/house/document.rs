@@ -40,7 +40,7 @@ pub fn document(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyE
             .h(u(32.))
             .px(u(8.))
             .cursor_pointer()
-            .hover(|st| st.bg(l.hover))
+            .hover(crate::kit::lit(&l))
             .on_click(move |_, _, cx| {
                 window::open(View { app: app.clone(), name: widget.clone(), input: Some(input.clone()) }, cx);
             })

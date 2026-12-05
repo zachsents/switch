@@ -21,6 +21,8 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8], mode: Option<u32>) -> s
     }
     let part = path.with_extension(format!("{}.part", std::process::id()));
     std::fs::write(&part, data)?;
+    #[cfg(not(unix))]
+    let _ = mode;
     #[cfg(unix)]
     if let Some(mode) = mode {
         use std::os::unix::fs::PermissionsExt;
@@ -60,6 +62,13 @@ pub static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 });
 
 /// The app's own state folder: ~/Library/Application Support/<id>.
+#[cfg(target_os = "macos")]
 pub fn support() -> PathBuf {
     home().join("Library/Application Support").join(&*ID)
+}
+
+/// The app's own state folder elsewhere: the system's data folder (%APPDATA% on Windows), <id>.
+#[cfg(not(target_os = "macos"))]
+pub fn support() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(home).join(&*ID)
 }

@@ -7,7 +7,7 @@ import { Brain } from "./brain.ts"
 import { EventId, SpaceId } from "./ids.ts"
 import { defineCommand, defineEvent, on } from "./defs.ts"
 import type { Projection, StoredEvent } from "./defs.ts"
-import { MessageMoved } from "./messages.ts"
+import { MessageMoved, saidSql } from "./messages.ts"
 import { defineRead } from "./reads.ts"
 import type { Read } from "./reads.ts"
 import { allSpaces, HOME, spaceAliases } from "./spaces.ts"
@@ -467,7 +467,7 @@ const LABELS = 12
 const routedOf = (db: Database) => {
   const seen = seenOf(db, [])
   const latest = db.query<{ source: string; text: string }, [string, number]>(
-    "SELECT source, text FROM messages WHERE space = ? AND widget IS NULL ORDER BY seq DESC LIMIT ?",
+    `SELECT source, ${saidSql("messages")} AS text FROM messages WHERE space = ? AND widget IS NULL ORDER BY seq DESC LIMIT ?`,
   )
   return {
     seen,

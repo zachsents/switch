@@ -11,10 +11,16 @@ name = "base"
 path = "src/lib.rs"
 
 [dependencies]
-block2.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
+raw-window-handle.workspace = true
+serde_json.workspace = true
+url.workspace = true
+
+# The Objective-C classes: macOS only.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-core-graphics.workspace = true
@@ -22,9 +28,6 @@ objc2-foundation.workspace = true
 objc2-quartz-core.workspace = true
 objc2-user-notifications.workspace = true
 objc2-web-kit.workspace = true
-raw-window-handle.workspace = true
-serde_json.workspace = true
-url.workspace = true
 
 [features]
 # What the app's `shot` feature takes from here: Copy sent to a page.

@@ -210,7 +210,7 @@ pub fn pick(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
         .gap(u(6.))
         .px(u(8.))
         .when(!ctx.last, |d| d.border_r(px(l.w1)).border_color(l.line1))
-        .hover(|s| s.bg(l.hover))
+        .hover(crate::kit::lit(&l))
         .when(open, |d| d.bg(l.hover))
         .on_click(move |_, window, cx| opener(window, cx))
         .when(!sw.is_empty(), |d| d.child(swatch(&sw, 12., false, &l)))
@@ -269,7 +269,7 @@ fn choices(c: &Value, ctx: &Ctx, groups: &[Group], custom: Option<Group>, call: 
                         .text_size(u(12.))
                         .whitespace_nowrap()
                         .text_color(l.ink)
-                        .hover(|s| s.bg(l.hover))
+                        .hover(crate::kit::lit(&l))
                         .on_click(move |_, window, cx| {
                             if let Some(h) = &hex {
                                 h.update(cx, |h, cx| h.clear(Default::default(), window, cx));
