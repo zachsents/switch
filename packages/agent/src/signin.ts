@@ -109,7 +109,7 @@ export interface SignIn {
 // A login's home goes in its CLI's variable; null leaves the CLI in the one it uses by itself.
 const env = (cli: Cli, home: string | null) =>
   childEnv({ env: processEnv() }, cli.drop, {
-    BROWSER: "/usr/bin/true",
+    BROWSER: WINDOWS ? "none" : "/usr/bin/true",
     ...cli.env,
     ...(home === null ? {} : { [cli.home]: home }),
   })
@@ -121,6 +121,91 @@ const until = (check: () => boolean, ms: number) => {
     check() || Date.now() >= end ? Effect.void : Effect.andThen(Effect.sleep("100 millis"), look),
   )
   return look
+}
+
+const WINDOWS = process.platform === "win32"
+
+/** A sign-in's process: what it shows goes to `heard`, what's typed to `write`. */
+interface SignInProc {
+  readonly exited: Promise<number>
+  readonly write: (text: string) => void
+  readonly close: () => void
+  readonly kill: (signal?: NodeJS.Signals) => void
+}
+
+/** In a terminal of its own, as the CLIs want it. */
+const inTerminal = (
+  command: string,
+  cli: Cli,
+  home: string,
+  heard: (data: Uint8Array) => void,
+): SignInProc => {
+  const proc = Bun.spawn([command, ...cli.signIn], {
+    cwd: home,
+    env: env(cli, home),
+    terminal: {
+      cols: 500,
+      rows: 50,
+      data: (_terminal, data) => {
+        heard(data)
+      },
+    },
+  })
+  return {
+    exited: proc.exited,
+    write: (text) => {
+      proc.terminal?.write(text)
+    },
+    close: () => {
+      proc.terminal?.close()
+    },
+    kill: (signal) => {
+      proc.kill(signal)
+    },
+  }
+}
+
+/**
+ * On Windows, through pipes: Bun has no terminal there, and the CLIs show the page and take the code
+ * on pipes as well.
+ */
+const piped = (
+  command: string,
+  cli: Cli,
+  home: string,
+  heard: (data: Uint8Array) => void,
+): SignInProc => {
+  const proc = Bun.spawn([command, ...cli.signIn], {
+    cwd: home,
+    env: env(cli, home),
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const read = async (stream: ReadableStream<Uint8Array>) => {
+    for await (const chunk of stream) {
+      heard(chunk)
+    }
+  }
+  void read(proc.stdout).catch(() => null)
+  void read(proc.stderr).catch(() => null)
+  return {
+    exited: proc.exited,
+    write: (text) => {
+      void (async () => {
+        await proc.stdin.write(text)
+        await proc.stdin.flush()
+      })().catch(() => null)
+    },
+    close: () => {
+      void (async () => {
+        await proc.stdin.end()
+      })().catch(() => null)
+    },
+    kill: (signal) => {
+      proc.kill(signal)
+    },
+  }
 }
 
 /** Signs `provider`'s login in `home` in, with its CLI at `command`. */
@@ -136,22 +221,15 @@ export const startSignIn = (
     let shown = ""
     let done = false
     let collecting = true
-    const proc = Bun.spawn([command, ...cli.signIn], {
-      cwd: home,
-      env: env(cli, home),
-      terminal: {
-        cols: 500,
-        rows: 50,
-        data: (_terminal, data) => {
-          if (collecting) {
-            shown = (shown + decoder.decode(data, { stream: true })).slice(-65_536)
-          }
-        },
-      },
-    })
+    const heard = (data: Uint8Array) => {
+      if (collecting) {
+        shown = (shown + decoder.decode(data, { stream: true })).slice(-65_536)
+      }
+    }
+    const proc = WINDOWS ? piped(command, cli, home, heard) : inTerminal(command, cli, home, heard)
     const exited = proc.exited.then((code) => {
       done = true
-      proc.terminal?.close()
+      proc.close()
       return code
     })
     // Each whole once something follows it: the page, then a device sign-in's code.
@@ -204,9 +282,9 @@ export const startSignIn = (
           return yield* new SignInFailed({ reason: "Invalid sign-in code" })
         }
         // Words and Return together read as a paste, and the Return is lost.
-        proc.terminal?.write(code.trim())
+        proc.write(code.trim())
         yield* Effect.sleep("500 millis")
-        proc.terminal?.write("\r")
+        proc.write(WINDOWS ? "\r\n" : "\r")
         yield* until(() => done, 30_000)
         if (!done) {
           yield* cancel

@@ -6,7 +6,8 @@
     ".": "./src/index.ts",
     "./acp-install": "./src/acp-install.ts",
     "./acp-registry": "./src/acp-registry.ts",
-    "./provider-probe": "./src/provider-probe.ts"
+    "./provider-probe": "./src/provider-probe.ts",
+    "./windows": "./src/windows.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

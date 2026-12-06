@@ -203,10 +203,11 @@ impl SettingsWindow {
                     .flex_none()
                     .h(u(30.))
                     .items_center()
-                    .pl(l.z(72.))
+                    .pl(if cfg!(target_os = "macos") { l.z(72.) } else { crate::kit::lights(72.) })
                     .border_b(px(l.w1))
                     .border_color(l.line1)
-                    .child(div().id("settings-title").role(gpui::Role::Heading).aria_level(1).aria_label("Settings").font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(18.)).pt(u(2.)).child("SETTINGS")),
+                    .child(div().id("settings-title").role(gpui::Role::Heading).aria_level(1).aria_label("Settings").font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(18.)).pt(u(2.)).child("SETTINGS"))
+                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(crate::kit::caption_keys(window, &l))),
             )
             .child(
                 div()

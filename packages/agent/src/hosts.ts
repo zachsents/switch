@@ -18,6 +18,7 @@ import type { Subscription } from "@switch/models"
 import { Context, Data, Effect, Layer, Option, Redacted, Schema } from "effect"
 
 import type { InstalledAgent } from "./acp-install.ts"
+import { processTable, startedAt as startedOnWindows, writeAndClose } from "./windows.ts"
 
 export interface Proc {
   readonly pid: number
@@ -153,7 +154,7 @@ export const guarded = (
   Object.assign(out, extra)
   if (machine.guard) {
     out.CLAUDE_ENV_FILE = machine.guard.envFile
-    out.PATH = `${machine.guard.bin}:${out.PATH ?? ""}`
+    out.PATH = `${machine.guard.bin}${path.delimiter}${out.PATH ?? ""}`
   }
   return out
 }
@@ -168,14 +169,24 @@ const toChild = async (send: () => number | Promise<number>) => {
   }
 }
 
-const startedAt = (pid: number) =>
-  Bun.spawnSync(["ps", "-p", String(pid), "-o", "lstart="])
-    .stdout.toString()
-    .trim()
+const WINDOWS = process.platform === "win32"
 
-/** Every process's parent and start (as `ps` says it), by pid. */
+const startedAt = (pid: number) =>
+  WINDOWS
+    ? startedOnWindows(pid)
+    : Bun.spawnSync(["ps", "-p", String(pid), "-o", "lstart="])
+        .stdout.toString()
+        .trim()
+
+/** Every process's parent and start (as `ps` says it; on Windows, its FILETIME), by pid. */
 const table = () => {
   const out = new Map<number, { readonly ppid: number; readonly started: string }>()
+  if (WINDOWS) {
+    for (const [pid, row] of processTable()) {
+      out.set(pid, { ppid: row.ppid, started: row.started })
+    }
+    return out
+  }
   for (const row of Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid=,lstart="])
     .stdout.toString()
     .split("\n")) {
@@ -214,6 +225,25 @@ const parentOf = (pid: number) =>
       .stdout.toString()
       .trim(),
   )
+
+/**
+ * Whether `pid`'s parent is gone: launchd's or init's now. Windows gives no orphan a new parent: its
+ * parent's pid is gone, or another's, started after it.
+ */
+const orphaned = (pid: number) => {
+  if (!WINDOWS) {
+    return parentOf(pid) === 1
+  }
+  const procs = table()
+  const parent = procs.get(procs.get(pid)?.ppid ?? 0)
+  const own = procs.get(pid)?.started ?? ""
+  return (
+    parent === undefined ||
+    parent.started === "" ||
+    own === "" ||
+    BigInt(parent.started) > BigInt(own)
+  )
+}
 
 const signal = (pids: readonly number[], sig: NodeJS.Signals) => {
   for (const pid of pids) {
@@ -295,8 +325,12 @@ export const localMachine = (
             child.kill("SIGKILL")
             throw new Error("No pipe for the secret")
           }
-          writeSync(fd, Redacted.value(options.secret))
-          closeSync(fd)
+          if (WINDOWS) {
+            writeAndClose(fd, Redacted.value(options.secret))
+          } else {
+            writeSync(fd, Redacted.value(options.secret))
+            closeSync(fd)
+          }
         }
         writeFileAtomic(
           record(child.pid),
@@ -354,7 +388,7 @@ export const localMachine = (
         } else if (r.started !== "" && startedAt(r.pid) === r.started) {
           // Still held by a live parent: another run's own (a core running beside this one), not
           // left behind; a run that died leaves its children to launchd.
-          if (parentOf(r.pid) !== 1) {
+          if (!orphaned(r.pid)) {
             continue
           }
           trees.push([r.pid, ...descendants(r.pid)])
@@ -447,6 +481,8 @@ export interface HostsShape {
   readonly detach: (machine: Machine) => Effect.Effect<void>
   /** Called with each machine that goes, for what ran there to carry on elsewhere. */
   readonly onGone: (f: (machine: string) => Effect.Effect<void>) => void
+  /** Called with each machine that links in, for what waits for a host to start there at once. */
+  readonly onAttach: (f: (machine: string) => Effect.Effect<void>) => void
 }
 
 // Ported from Switchboard's accounts.rs: a running turn counts for about what one takes of a
@@ -491,6 +527,7 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
   let lent: Host[] = []
   let same: ReadonlyMap<string, string> = new Map()
   const gone: ((machine: string) => Effect.Effect<void>)[] = []
+  const attached: ((machine: string) => Effect.Effect<void>)[] = []
   // By account.
   const running = new Map<string, number>()
   const limited = new Map<string, number>()
@@ -643,11 +680,14 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
       return [...out.values()].map((h) => state(h, now))
     }),
     attach: (machine, more) =>
-      Effect.sync(() => {
-        hosts = [...hosts.filter((h) => h.machine.id !== machine.id), ...more]
-        machines.set(machine.id, machine)
-        relend()
-      }),
+      Effect.andThen(
+        Effect.sync(() => {
+          hosts = [...hosts.filter((h) => h.machine.id !== machine.id), ...more]
+          machines.set(machine.id, machine)
+          relend()
+        }),
+        Effect.forEach(attached, (f) => f(machine.id), { discard: true }),
+      ),
     detach: (machine) =>
       Effect.suspend(() => {
         const was = hosts.length
@@ -663,6 +703,9 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
       }),
     onGone: (f) => {
       gone.push(f)
+    },
+    onAttach: (f) => {
+      attached.push(f)
     },
   }
 }

@@ -1231,7 +1231,7 @@ impl ChatView {
         let pressing = !self.focus.is_focused(window);
         // A message picked takes its own letters (R replies, T reacts…): they're its bindings',
         // which come after this listener, so none goes to the box meanwhile.
-        if self.picked.is_some() && !m.platform {
+        if self.picked.is_some() && !crate::commands::primary(m) {
             return;
         }
         if self.typed_outside(e, pressing, window, cx) {
@@ -1264,7 +1264,7 @@ impl ChatView {
             return false;
         }
         let b = self.chatbox.clone();
-        if m.platform && k.key == "v" && !m.shift {
+        if crate::commands::primary(m) && k.key == "v" && !m.shift {
             b.update(cx, |b, cx| b.paste_outside(window, cx));
             return true;
         }

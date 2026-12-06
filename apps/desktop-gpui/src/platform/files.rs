@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -292,8 +293,10 @@ fn fetch_to(net: &Net, url: &str, name: &str, dir: PathBuf) -> Fetch {
 }
 
 /// What Preview opens of 3D files (tried on macOS 26: STL and OBJ, not 3MF).
+#[cfg(target_os = "macos")]
 const PREVIEW_OPENS: [&str; 2] = ["stl", "obj"];
 
+#[cfg(target_os = "macos")]
 fn open_path(at: &Path, url: &str) {
     let ext = at.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "3mf"
@@ -313,6 +316,12 @@ fn open_path(at: &Path, url: &str) {
     } else {
         let _ = Command::new("/usr/bin/open").arg(at).spawn();
     }
+}
+
+/// Opens a file with its default app (a 3D file in what's set for it: 3D Viewer, a slicer).
+#[cfg(windows)]
+fn open_path(at: &Path, _url: &str) {
+    super::helpers::open_external(at.as_os_str());
 }
 
 /// Runs a file's ask; true once it's done (an Open, once the file is fetched and opened), false when
@@ -339,9 +348,9 @@ pub fn actions(url: &str, name: &str) -> Vec<Vec<(&'static str, Do)>> {
     let copy = if looks_like_picture(url, name) { "Copy Image" } else { "Copy" };
     let mut keep = vec![(copy, Do::Copy), ("Download", Do::Download)];
     if downloaded(url).is_some() {
-        keep.push(("Show in Finder", Do::Show));
+        keep.push((if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in Explorer" }, Do::Show));
     }
-    vec![vec![("Open", Do::Open), ("Quick Look", Do::Look)], keep, vec![("Share…", Do::Share)]]
+    vec![vec![("Open", Do::Open), (if cfg!(target_os = "macos") { "Quick Look" } else { "Preview" }, Do::Look)], keep, vec![("Share…", Do::Share)]]
 }
 
 /// Where a file went in Downloads, while it's still there.

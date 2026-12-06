@@ -16,10 +16,17 @@ pub mod notify;
 #[cfg(target_os = "macos")]
 pub mod webview;
 
-// Elsewhere (Windows): the same calls, without AppKit's panels and WebKit's pages.
+// Elsewhere (Windows): the same calls, without AppKit's panels; pages in WebView2 on Windows.
 #[cfg(not(target_os = "macos"))]
 mod elsewhere;
 #[cfg(not(target_os = "macos"))]
-pub use elsewhere::{color_panel, native_menu, webview};
+pub use elsewhere::{color_panel, native_menu};
+#[cfg(not(any(target_os = "macos", windows)))]
+pub use elsewhere::webview;
+#[cfg(windows)]
+#[path = "webview_windows.rs"]
+pub mod webview;
+#[cfg(windows)]
+mod webview_prompt;
 
 pub use kept::{Kept, KeptLocal};

@@ -13,6 +13,7 @@
 // or one that left the run's group. Stopping a run ends its group and all that carries its mark;
 // it's started again, or another set of it started, once nothing of the copy before runs.
 import {
+  appendFileSync,
   closeSync,
   copyFileSync,
   existsSync,
@@ -25,8 +26,10 @@ import {
   statSync,
   truncateSync,
 } from "node:fs"
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { yielding } from "@switch/agent"
+import { endJob, intoJob, jobPids, posixShell, startedAt, terminate } from "@switch/agent/windows"
 import { writeFileAtomic } from "@switch/brain/files"
 import { Option, Schema } from "effect"
 
@@ -42,6 +45,14 @@ const TAIL_BYTES = 256 * 1024
 
 // `$1` is the script, `$2` where its exit code goes once it ends on its own.
 const WRAP = '"$1"; code=$?; printf %s "$code" > "$2.tmp"; mv "$2.tmp" "$2"'
+
+// On Windows a run is its job (windows.ts): the shell waits for a line on stdin, sent once it's in
+// its job, so nothing it starts is outside it. The job is what a process group and the mark are
+// elsewhere: all the run started, found by name after the host that started it is gone, and ended
+// whole. Its shell's pid and start are kept in the script's folder (`shell.<gen>`). The shell opens
+// the log itself (`$3`): a file Windows opens to append can't be handed to a child.
+const WINDOWS = process.platform === "win32"
+const WRAP_WINDOWS = `read -r _; exec >>"$3" 2>&1; ${WRAP}`
 
 /** A run of a script: one per set. */
 const runOf = (s: ScriptSpec) => `${s.id}:${s.gen}`
@@ -65,8 +76,11 @@ const PS =
     ? ["ps", "-A", "-E", "-ww", "-o", "pid=,pgid=,command="]
     : ["ps", "axeww", "-o", "pid=,pgid=,command="]
 
-/** Every process, by pid. */
+/** Every process, by pid; on Windows none: runs are found by their jobs. */
 const processes = (): Table => {
+  if (WINDOWS) {
+    return new Map()
+  }
   const out = new Map<number, Seen>()
   for (const row of Bun.spawnSync(PS).stdout.toString().split("\n")) {
     const m = /^\s*(?<pid>\d+)\s+(?<pgid>\d+)\s+(?<command>.+?)\s*$/u.exec(row)
@@ -88,6 +102,8 @@ interface Copy {
   readonly pid: number
   readonly gen: number
   readonly group: number | null
+  /** On Windows, the run's job it's in. */
+  readonly job?: string
 }
 
 const signalGroup = (pid: number, sig: NodeJS.Signals) => {
@@ -98,8 +114,17 @@ const signalGroup = (pid: number, sig: NodeJS.Signals) => {
   }
 }
 
-/** Each group whole, each copy in none by its pid. */
+/** Each group whole, each copy in none by its pid. On Windows, each job whole, at once. */
 const signal = (copies: readonly Copy[], sig: NodeJS.Signals) => {
+  if (WINDOWS) {
+    for (const job of new Set(copies.flatMap((c) => (c.job === undefined ? [] : [c.job])))) {
+      endJob(job)
+    }
+    for (const c of copies.filter((x) => x.job === undefined)) {
+      terminate(c.pid)
+    }
+    return
+  }
   for (const group of new Set(copies.flatMap((c) => (c.group === null ? [] : [c.group])))) {
     signalGroup(group, sig)
   }
@@ -152,8 +177,28 @@ export const makeScripts = (options: {
   // Scripts with a stop under way: what's left of each is killed once the grace is up.
   const stopping = new Set<string>()
 
+  // On Windows: each run's job, by the folder it's for, and its shell as `shell.<gen>` has it.
+  const jobOf = (id: string, gen: number) =>
+    `switch-run-${createHash("sha256").update(folderOf(id)).digest("hex").slice(0, 32)}-${gen}`
+  const shellsOf = (id: string) => {
+    const out: { readonly pid: number; readonly gen: number; readonly started: string }[] = []
+    for (const name of existsSync(folderOf(id)) ? readdirSync(folderOf(id)) : []) {
+      const gen = /^shell\.(?<gen>\d+)$/u.exec(name)?.groups?.gen
+      if (gen !== undefined) {
+        const [pid = "", started = ""] = readFileSync(path.join(folderOf(id), name), "utf-8").split(
+          " ",
+        )
+        out.push({ pid: Number(pid), gen: Number(gen), started })
+      }
+    }
+    return out
+  }
+
   /** The shells running script `id`, each with the run it's for: by the command line WRAP gives it. */
   const runsOf = (id: string, procs: Table) => {
+    if (WINDOWS) {
+      return shellsOf(id).filter((r) => r.started !== "" && startedAt(r.pid) === r.started)
+    }
     const named = `/bin/sh -c ${WRAP} script ${runFile(id)} ${path.join(folderOf(id), "code.")}`
     const out: { readonly pid: number; readonly gen: number }[] = []
     for (const [pid, p] of procs) {
@@ -189,6 +234,10 @@ export const makeScripts = (options: {
     mkdirSync(folder, { recursive: true })
     const run = runFile(s.id)
     writeFileAtomic(run, s.run.startsWith("#!") ? s.run : `#!/bin/sh\n${s.run}`, { mode: 0o700 })
+    if (WINDOWS) {
+      startOnWindows(s, restarts, run)
+      return
+    }
     const out = openSync(logFile(s.id), "a")
     const child = Bun.spawn(
       yielding(["/bin/sh", "-c", WRAP, "script", run, codeFile(s.id, s.gen)]),
@@ -210,6 +259,39 @@ export const makeScripts = (options: {
     })
   }
 
+  const startOnWindows = (s: ScriptSpec, restarts: number, run: string) => {
+    const shell = posixShell()
+    if (shell === null) {
+      appendFileSync(logFile(s.id), "No POSIX shell: Git for Windows isn't installed\n")
+      writeFileAtomic(codeFile(s.id, s.gen), "127")
+      report(s, 0, restarts)
+      return
+    }
+    const child = Bun.spawn(
+      [shell, "-c", WRAP_WINDOWS, "script", run, codeFile(s.id, s.gen), logFile(s.id)],
+      {
+        cwd: folderOf(s.id),
+        env: { ...options.env(), SWITCH_SCRIPT: s.name, [MARK]: runOf(s), ...s.env },
+        detached: true,
+        stdio: ["pipe", "ignore", "ignore"],
+      },
+    )
+    intoJob(jobOf(s.id, s.gen), child.pid)
+    writeFileAtomic(
+      path.join(folderOf(s.id), `shell.${s.gen}`),
+      `${child.pid} ${startedAt(child.pid)}`,
+    )
+    void child.stdin.write("go\n")
+    void child.stdin.end()
+    child.unref()
+    starts.set(runOf(s), { pid: child.pid, restarts })
+    report(s, child.pid, restarts)
+    void child.exited.then(() => {
+      settle(processes())
+      return null
+    })
+  }
+
   /**
    * Every process of script `id`, with its set: its runs' shells and their groups, what carries a
    * run's mark (in a group of its own or not), and the group of its last shell, `last`, once that
@@ -222,6 +304,16 @@ export const makeScripts = (options: {
     procs: Table,
     last?: { readonly pid: number; readonly gen: number },
   ) => {
+    if (WINDOWS) {
+      return shellsOf(id).flatMap((r) =>
+        jobPids(jobOf(id, r.gen)).map((pid) => ({
+          pid,
+          gen: r.gen,
+          group: null,
+          job: jobOf(id, r.gen),
+        })),
+      )
+    }
     const groups = new Map(runsOf(id, procs).map((r) => [r.pid, r.gen]))
     const mark = ` ${MARK}=${id}:`
     const run = ` ${runFile(id)}`

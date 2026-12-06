@@ -175,14 +175,18 @@ pub fn sections(accounts: &[AccountView], clis: &[CliView], capabilities: &[Capa
             Row { account, label, cli, standing }
         })
         .collect();
-    unique(rows.iter().map(|r| section_of(&r.account).to_string()))
+    // A provider whose only account is such a login keeps its section, empty, to add one: a first
+    // run's Claude once its CLI is in.
+    let all = ordered(accounts);
+    unique(all.iter().map(|a| section_of(a).to_string()))
         .into_iter()
         .map(|key| {
             let own: Vec<Row> = rows.iter().filter(|r| section_of(&r.account) == key).cloned().collect();
             let models = unique(own.iter().flat_map(|r| cap(&r.account.id).map(|c| c.models.clone()).unwrap_or_default()));
+            let first = all.iter().find(|a| section_of(a) == key);
             Section {
-                provider: own.first().map(|r| r.account.provider.clone()).unwrap_or_else(|| key.clone()),
-                cli: own.iter().find_map(|r| r.cli.clone()),
+                provider: own.first().map(|r| r.account.provider.clone()).or_else(|| first.map(|a| a.provider.clone())).unwrap_or_else(|| key.clone()),
+                cli: own.iter().find_map(|r| r.cli.clone()).or_else(|| first.and_then(|a| clis.iter().find(|c| c.provider == a.provider).cloned())),
                 key,
                 rows: own,
                 models,

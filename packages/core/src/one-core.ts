@@ -3,6 +3,7 @@
 // hand beside it) does that to turns still running in the first, before its port turns out taken,
 // and a turn cut that way and then paused for an update was never carried on. So the core holds an
 // exclusive lock beside its brain for as long as it runs; the kernel lets it go when it exits.
+import { holdFile } from "@switch/agent/windows"
 import { dlopen, FFIType } from "bun:ffi"
 import { openSync } from "node:fs"
 import { platform } from "node:os"
@@ -20,6 +21,21 @@ const EVERY_MS = 250
  * keeps it.
  */
 export const holdBrain = (brain: string) =>
+  platform() === "win32" ? holdOnWindows(brain) : holdOnUnix(brain)
+
+/** On Windows, the lock file opened shared with no one: the kernel closes it as the core ends. */
+const holdOnWindows = (brain: string) =>
+  Effect.gen(function* holding() {
+    const until = Date.now() + WAIT_MS
+    while (!holdFile(`${brain}-core.lock`)) {
+      if (Date.now() > until) {
+        yield* Effect.die(new Error(`Another core runs on ${brain}`))
+      }
+      yield* Effect.sleep(EVERY_MS)
+    }
+  })
+
+const holdOnUnix = (brain: string) =>
   Effect.gen(function* holding() {
     const libc = dlopen(platform() === "darwin" ? "libSystem.B.dylib" : "libc.so.6", {
       flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },

@@ -313,6 +313,22 @@ final class Phone {
     }
   }
 
+  /// The user's tapback on words of line `seq` (a paragraph), as desktop's on words it selects:
+  /// the one they have there again takes it off. Shows at once; put back if the brain says no.
+  func react(_ seq: Int, _ reaction: Reaction, was: Reaction?, words: String) {
+    let chosen = reaction == was ? nil : reaction
+    let quote: JSON = .object(["text": .string(words)])
+    brain.react(seq, agent: false, words: quote, chosen)
+    let payload: [String: JSON] = ["seq": .number(Double(seq)), "reaction": chosen.map { JSON.string($0.rawValue) } ?? .null, "quote": quote]
+    Task {
+      do {
+        try await command("message.react", .object(payload))
+      } catch {
+        brain.react(seq, agent: false, words: quote, was)
+      }
+    }
+  }
+
   /// The user's tapback on line `seq`, or on its file `file`, shown at once.
   private func show(_ seq: Int, _ file: Int?, _ r: Reaction?) {
     if let file { brain.react(seq, agent: false, file: file, r) } else { brain.react(seq, agent: false, r) }

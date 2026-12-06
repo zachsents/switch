@@ -4,6 +4,8 @@ import { link, chmod, mkdir, realpath, rename, rm } from "node:fs/promises"
 import path from "node:path"
 import { Schema } from "effect"
 
+import { lockFile } from "./windows.ts"
+
 const RELEASES = "https://downloads.claude.ai/claude-code-releases"
 const Version = Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+$/u))
 const Manifest = Schema.Struct({
@@ -19,14 +21,14 @@ const Receipt = Schema.Struct({
 })
 export const cliDirectory = (state: string) => path.join(state, "providers", "cli", "bin")
 export const cliCommand = (state: string, provider: string) =>
-  Bun.which(provider, { PATH: `${process.env.PATH ?? ""}:${cliDirectory(state)}` })
+  Bun.which(provider, { PATH: `${process.env.PATH ?? ""}${path.delimiter}${cliDirectory(state)}` })
 
-const run = async (argv: readonly string[]) => {
+const run = async (argv: readonly string[], env: Readonly<Record<string, string>> = {}) => {
   const child = Bun.spawn([...argv], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, FX_SOUND: "off" },
+    env: { ...process.env, FX_SOUND: "off", ...env },
   })
   const timer = setTimeout(() => {
     child.kill("SIGKILL")
@@ -45,6 +47,26 @@ const run = async (argv: readonly string[]) => {
     clearTimeout(timer)
   }
 }
+/** On Windows, a valid Authenticode signature by Anthropic, as Windows itself checks it. */
+const verifyAuthenticode = async (file: string) => {
+  const said = await run(
+    [
+      "powershell.exe",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      '$s = Get-AuthenticodeSignature -LiteralPath $env:SWITCH_VERIFY; "$($s.Status)`n$($s.SignerCertificate.Subject)"',
+    ],
+    { SWITCH_VERIFY: file },
+  )
+  const [status = "", subject = ""] = said
+    .trim()
+    .split("\n")
+    .map((line) => line.trim())
+  if (status !== "Valid" || !/^CN="?Anthropic,? PBC"?,/u.test(subject)) {
+    throw new Error("Claude publisher mismatch")
+  }
+}
 export const cliVersion = async (command: string) => {
   const reported = await run([command, "--version"])
   return reported.trim().slice(0, 160)
@@ -56,14 +78,25 @@ const get = async (url: string) => {
   }
   return response
 }
+const WINDOWS = process.platform === "win32"
 export const canInstallClaude = () =>
-  process.platform === "darwin" && (process.arch === "arm64" || process.arch === "x64")
+  (process.platform === "darwin" || WINDOWS) && (process.arch === "arm64" || process.arch === "x64")
 
 // The helper holds a kernel lock while stdin is open. A killed core closes its pipe, so
 // installation can be retried after a crash; the lock file itself is intentionally persistent.
 /** Holds `file` locked until released: by a process the kernel ends with this one, so a crash
  * never leaves it held. */
 export const acquireInstall = async (file: string, busy: string) => {
+  if (WINDOWS) {
+    const release = lockFile(file)
+    if (release === null) {
+      throw new Error(busy)
+    }
+    return async () => {
+      release()
+      await Promise.resolve()
+    }
+  }
   const child = Bun.spawn(["/usr/bin/lockf", "-k", "-t", "0", file, "/bin/cat"], {
     stdin: "pipe",
     stdout: "pipe",
@@ -116,11 +149,13 @@ export const installClaude = async (state: string) => {
   const scratch = path.join(root, `.claude-${crypto.randomUUID()}`)
   try {
     await mkdir(scratch, { mode: 0o700 })
-    const response = await get(`${RELEASES}/${version}/${platform}/claude`)
+    // Windows' build is claude.exe, signed with Authenticode rather than a Developer ID.
+    const name = WINDOWS ? "claude.exe" : "claude"
+    const response = await get(`${RELEASES}/${version}/${platform}/${name}`)
     if (response.body === null) {
       throw new Error("Claude download empty")
     }
-    const file = path.join(scratch, "claude")
+    const file = path.join(scratch, name)
     const writer = Bun.file(file).writer()
     const hash = new Bun.CryptoHasher("sha256")
     let size = 0
@@ -140,15 +175,19 @@ export const installClaude = async (state: string) => {
     if (hash.digest("hex") !== release.checksum) {
       throw new Error("Claude checksum mismatch")
     }
-    await chmod(file, 0o755)
-    await run(["/usr/bin/codesign", "--verify", "--strict", file])
-    const signature = await run(["/usr/bin/codesign", "--display", "--verbose=2", file])
-    if (
-      !/^Authority=Developer ID Application: Anthropic(?: PBC|, PBC) \([A-Z0-9]+\)$/mu.test(
-        signature,
-      )
-    ) {
-      throw new Error("Claude publisher mismatch")
+    if (WINDOWS) {
+      await verifyAuthenticode(file)
+    } else {
+      await chmod(file, 0o755)
+      await run(["/usr/bin/codesign", "--verify", "--strict", file])
+      const signature = await run(["/usr/bin/codesign", "--display", "--verbose=2", file])
+      if (
+        !/^Authority=Developer ID Application: Anthropic(?: PBC|, PBC) \([A-Z0-9]+\)$/mu.test(
+          signature,
+        )
+      ) {
+        throw new Error("Claude publisher mismatch")
+      }
     }
     const reported = await cliVersion(file)
     if (!reported.startsWith(`${version} `)) {
@@ -168,9 +207,9 @@ export const installClaude = async (state: string) => {
     if ((await realpath(bin)) !== path.join(canonical, "bin")) {
       throw new Error("Unsafe CLI launcher directory")
     }
-    const launcher = path.join(bin, "claude")
+    const launcher = path.join(bin, name)
     // Hard link only inside the managed root; never replace an existing executable.
-    await link(path.join(directory, "claude"), launcher)
+    await link(path.join(directory, name), launcher)
   } finally {
     await rm(scratch, { recursive: true, force: true })
     await releaseLock()

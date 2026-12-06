@@ -65,6 +65,10 @@ fn whole_percent(part: f64) -> String {
 
 #[cfg(not(target_os = "macos"))]
 fn whole_percent(part: f64) -> String {
+    #[cfg(windows)]
+    if let Some(s) = crate::platform::icu::number(part, 0, true) {
+        return s;
+    }
     format!("{}%", number(part * 100., 0))
 }
 
@@ -94,10 +98,14 @@ fn tag() -> String {
     id.split('@').next().unwrap_or_default().replace('_', "-")
 }
 
-/// A figure grouped in thousands with commas, rounded half away from zero to at most `places`
-/// places, where there's no Foundation formatter (English's way).
+/// A figure grouped as the PC's locale groups (Windows' ICU); else in thousands with commas, rounded
+/// half away from zero to at most `places` places (English's way).
 #[cfg(not(target_os = "macos"))]
 pub fn number(v: f64, places: usize) -> String {
+    #[cfg(windows)]
+    if let Some(s) = crate::platform::icu::number(v, places, false) {
+        return s;
+    }
     if !v.is_finite() {
         return if v.is_nan() { "NaN".into() } else if v < 0. { "-∞".into() } else { "∞".into() };
     }
@@ -117,9 +125,18 @@ pub fn number(v: f64, places: usize) -> String {
     if fraction.is_empty() { format!("{sign}{grouped}") } else { format!("{sign}{grouped}.{fraction}") }
 }
 
-/// A day as English writes the template, where there's no Foundation formatter.
+/// A day as the PC's locale writes the template (Windows' ICU), else as English does.
 #[cfg(not(target_os = "macos"))]
 pub fn day(d: NaiveDate, template: &'static str) -> String {
+    #[cfg(windows)]
+    {
+        use chrono::TimeZone;
+        // Noon that day, here: the day it is whatever the zone.
+        let noon = d.and_hms_opt(12, 0, 0).and_then(|t| chrono::Local.from_local_datetime(&t).single()).map(|t| t.timestamp_millis() as f64);
+        if let Some(s) = noon.and_then(|ms| crate::platform::icu::date(template, ms)) {
+            return s;
+        }
+    }
     let format = match template {
         "MMM" => "%b",
         "EEEMMMdy" => "%a, %b %-d, %Y",
@@ -131,6 +148,9 @@ pub fn day(d: NaiveDate, template: &'static str) -> String {
 /// The system's locale as a BCP 47 tag.
 #[cfg(not(target_os = "macos"))]
 fn tag() -> String {
+    #[cfg(windows)]
+    return crate::platform::icu::tag();
+    #[cfg(not(windows))]
     sys_locale::get_locale().unwrap_or_else(|| "en".into())
 }
 

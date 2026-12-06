@@ -5,9 +5,9 @@
 // (Nov 24: sqlite3WalDefaultHook under sqlite3_step in its samples).
 import type { FileSink, Subprocess } from "bun"
 import { yielding } from "@switch/agent"
+import { self } from "./self.ts"
 
 /** This build run again: the compiled `switch`, else bun on its main.ts. */
-const self = Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main]
 
 /** A child that stopped isn't started again sooner than this after the last start. */
 const AGAIN_MS = 10_000

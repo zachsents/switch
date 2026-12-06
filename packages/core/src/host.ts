@@ -22,6 +22,7 @@ import { appendFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { localMachine, startedBy } from "@switch/agent"
+import { posixBin } from "@switch/agent/windows"
 import { writeFileAtomic } from "@switch/brain/files"
 import type { Login, Proc } from "@switch/agent"
 import { chain, isJson, readOnly, switchboard } from "switch-ext-kit"
@@ -39,6 +40,7 @@ import { packFolder } from "./pack.ts"
 import { saved } from "./paired.ts"
 import { makeScripts } from "./script-host.ts"
 import type { Link, Spec, ToCore, ToHost } from "./link.ts"
+import { compiled } from "./self.ts"
 
 const PING_MS = 60_000
 const MISSES = 3
@@ -111,8 +113,12 @@ const filterOf = (s: Spec): Filter =>
 const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 const stub = (command: string) => `#!/bin/sh
 unset BUN_BE_BUN
-exec ${[process.execPath, ...(Bun.main.startsWith("/$bunfs/") ? [] : [Bun.main]), ...(command === "" ? [] : [command])].map(quoted).join(" ")} "$@"
+exec ${[process.execPath, ...(compiled ? [] : [Bun.main]), ...(command === "" ? [] : [command])].map(quoted).join(" ")} "$@"
 `
+
+// On Windows, the same for cmd and PowerShell (`sb.cmd`); Git's sh takes the extensionless one.
+const stubCmd = (command: string) =>
+  `@echo off\r\nset BUN_BE_BUN=\r\n${[process.execPath, ...(compiled ? [] : [Bun.main]), ...(command === "" ? [] : [command])].map((a) => `"${a}"`).join(" ")} %*\r\n`
 
 const rotate = (log: string) => {
   if (existsSync(log) && statSync(log).size > MAX_LOG) {
@@ -228,6 +234,10 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   writeFileAtomic(path.join(bin, "sb"), stub("sb"), { mode: 0o755 })
   // A script's `switch event`.
   writeFileAtomic(path.join(bin, "switch"), stub(""), { mode: 0o755 })
+  if (process.platform === "win32") {
+    writeFileAtomic(path.join(bin, "sb.cmd"), stubCmd("sb"))
+    writeFileAtomic(path.join(bin, "switch.cmd"), stubCmd(""))
+  }
   const wantFile = path.join(root, "want.json")
   const machine = localMachine(root)
   const reaped = yield* machine.reap
@@ -273,7 +283,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       )
       env.SWITCH_URL = options.core
       env.SWITCH_MACHINE = options.machine
-      env.PATH = `${bin}:${env.PATH ?? ""}`
+      // On Windows, Git's POSIX tools too: its sh, run bare, puts none of them on PATH.
+      const posix = process.platform === "win32" ? posixBin() : null
+      env.PATH = [bin, ...(posix === null ? [] : [posix]), env.PATH ?? ""].join(path.delimiter)
       return env
     },
     emit,
@@ -333,7 +345,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       // Some only call `sb` when it holds a credential.
       env.SB_TOKEN = "switch"
       env.SWITCH_CORE = options.core
-      env.PATH = `${bin}:${env.PATH ?? ""}`
+      env.PATH = `${bin}${path.delimiter}${env.PATH ?? ""}`
     }
     // Its mark, which all it starts inherits: what a Mac's runaway stopper knows it by (runaway.ts).
     env.SWITCH_EXTENSION = s.name

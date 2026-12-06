@@ -10,9 +10,9 @@ import { measures, regressions, unsaved } from "@switch/autonomy/measures"
 import type { Regression } from "@switch/autonomy/measures"
 import { Brain, defineRead, HOME, ThreadId } from "@switch/brain"
 import { Effect, Layer, Option, Schema } from "effect"
+import { self } from "./self.ts"
 
 /** This build run again: the compiled `switch`, else bun on its main.ts. */
-const self = Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main]
 
 /** `switch measure <brain> [regressions]`. */
 export const measure = ([brain = "", what = ""]: readonly string[]) => {

@@ -55,7 +55,18 @@ export const stageNode = async (destination: string, platform: string, architect
         `import sys,tarfile,zipfile,shutil,os,pathlib
 archive,member,target=sys.argv[1:]
 if archive.endswith('.zip'):
- with zipfile.ZipFile(archive) as z, z.open(member) as src, open(target,'wb') as dst: shutil.copyfileobj(src,dst)
+ with zipfile.ZipFile(archive) as z:
+  with z.open(member) as src, open(target,'wb') as dst: shutil.copyfileobj(src,dst)
+  prefix=member.split('/')[0]+'/node_modules/npm/'
+  for entry in z.infolist():
+   if not entry.filename.startswith(prefix): continue
+   suffix=pathlib.PurePosixPath(entry.filename[len(prefix):])
+   if '..' in suffix.parts or suffix.is_absolute(): raise ValueError('Unsafe npm runtime')
+   output=os.path.join(os.path.dirname(target),'npm',*suffix.parts)
+   if entry.is_dir(): os.makedirs(output,exist_ok=True)
+   else:
+    os.makedirs(os.path.dirname(output),exist_ok=True)
+    with z.open(entry) as src, open(output,'wb') as dst: shutil.copyfileobj(src,dst)
 else:
  with tarfile.open(archive) as t:
   m=t.getmember(member)

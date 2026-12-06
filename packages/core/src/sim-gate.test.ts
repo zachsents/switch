@@ -25,11 +25,37 @@ fake(
   "sysctl",
   `case "$2" in
   hw.logicalcpu) echo 10 ;;
+  hw.memsize) echo 17179869184 ;;
   kern.memorystatus_vm_pressure_level) echo 1 ;;
+  vm.swapusage) echo "total = 3072.00M  used = $(cat "${dir}/swap" 2> /dev/null || echo 1887.19M)  free = 1184.81M  (encrypted)" ;;
   vm.loadavg) cat "${dir}/load" ;;
 esac`,
 )
-fake("ps", `echo " 1.0 /usr/libexec/mds_stores"`)
+// ps: the CPU of what indexes, every process's command line (\`procs\`), or each one's executable.
+const procs = (text: string) => {
+  writeFileSync(path.join(dir, "procs"), text)
+}
+procs("  101 /usr/libexec/mds_stores\n")
+const indexing = (text: string) => {
+  fake(
+    "ps",
+    `case "$*" in
+  *args=*) cat "${dir}/procs" ;;
+  *%cpu=*) printf '%s\\n' ${text} ;;
+  *) awk '{ print $2 }' "${dir}/procs" ;;
+esac`,
+  )
+}
+indexing(`" 1.0 /usr/libexec/mds_stores"`)
+// vm_stat: 16 KB pages; 6 GB in use unless \`used\` says otherwise (in pages).
+fake(
+  "vm_stat",
+  `echo "Mach Virtual Memory Statistics: (page size of 16384 bytes)"
+echo "Pages purgeable:                                    0."
+echo "Pages wired down:                              131072."
+echo "Anonymous pages:                        $(cat "${dir}/used" 2> /dev/null || echo 262144)."
+echo "Pages occupied by compressor:                       0."`,
+)
 fake(
   "xcrun",
   `if [ "$1 $2 $3 $4" = "simctl list devices booted" ]; then echo "    Switch shared (UP-1) (Booted)"; exit 0; fi
@@ -96,9 +122,77 @@ test("a Mac's turns boot a simulator only once it has eased", () => {
 
 test("Spotlight reindexing holds a boot back even at a low load", () => {
   const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
-  fake("ps", `echo " 95.0 /usr/libexec/mds_stores"; echo " 60.0 /usr/libexec/mediaanalysisd"`)
+  indexing(`" 95.0 /usr/libexec/mds_stores" " 60.0 /usr/libexec/mediaanalysisd"`)
   load("{ 6.0 8.0 9.0 }")
   expect(run(bin, ["xcrun", "simctl", "boot", "DOWN-1"]).code).toBe(75)
+  indexing(`" 1.0 /usr/libexec/mds_stores"`)
+})
+
+test("another heavy job, too much in use or swap holds a boot back", () => {
+  const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
+  load("{ 6.0 8.0 9.0 }")
+  const boot = () => run(bin, ["xcrun", "simctl", "boot", "DOWN-1"])
+  for (const job of [
+    "/Users/u/.rustup/toolchains/x/bin/cargo build --release",
+    "/Users/u/.rustup/toolchains/x/bin/rustc --crate-name app src/main.rs -C opt-level=3 -C codegen-units=16",
+    "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -scheme App build",
+    "/Applications/Blender.app/Contents/MacOS/Blender -b scene.blend -a",
+  ]) {
+    procs(`  101 /usr/libexec/mds_stores\n  202 ${job}\n`)
+    const out = boot()
+    expect(out.code).toBe(75)
+    expect(out.ran).toBe(false)
+    expect(out.stderr).toContain("heavy:")
+  }
+
+  // A debug build, or a shell naming one, is no heavy job.
+  procs(
+    "  101 /usr/libexec/mds_stores\n  202 /Users/u/.cargo/bin/rustc --crate-name app -C opt-level=0\n  303 /bin/sh /x/bin/xcodebuild test\n",
+  )
+  expect(boot().code).toBe(0)
+
+  // 10 GB in use on 16 still takes an 8 GB simulator (macOS compresses and reclaims); 15 doesn't.
+  writeFileSync(path.join(dir, "used"), String(524_288))
+  expect(boot().code).toBe(0)
+  writeFileSync(path.join(dir, "used"), String(851_968))
+  expect(boot().code).toBe(75)
+  rmSync(path.join(dir, "used"))
+
+  // Swap at 4 GB or more holds it back, in M or G.
+  for (const [swap, code] of [
+    ["3900.00M", 0],
+    ["4200.00M", 75],
+    ["4.50G", 75],
+  ] as const) {
+    writeFileSync(path.join(dir, "swap"), swap)
+    const out = boot()
+    expect(out.code).toBe(code)
+    if (code === 75) {
+      expect(out.stderr).toContain("swap at 4 GB")
+    }
+  }
+  rmSync(path.join(dir, "swap"))
+  procs("  101 /usr/libexec/mds_stores\n")
+})
+
+test("a turn's release build waits while a simulator is up", () => {
+  const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
+  fake("cargo", `echo "cargo $*" >> "${ran}"`)
+  const cargo = (argv: readonly string[]) => {
+    rmSync(ran, { force: true })
+    const out = Bun.spawnSync(["cargo", ...argv], {
+      env: { PATH: `${bin}:${fakes}:/usr/bin:/bin`, SWITCH_HEAVY_WAIT: "0" },
+    })
+    return { code: out.exitCode, ran: Bun.file(ran).size > 0 }
+  }
+  procs("  101 /usr/libexec/mds_stores\n  404 /Library/Developer/CoreSimulator/x/launchd_sim\n")
+  expect(cargo(["build", "--release"])).toEqual({ code: 75, ran: false })
+  expect(cargo(["build", "--profile", "release"])).toEqual({ code: 75, ran: false })
+  expect(cargo(["build"])).toEqual({ code: 0, ran: true })
+  expect(cargo(["clean", "--release"])).toEqual({ code: 0, ran: true })
+
+  procs("  101 /usr/libexec/mds_stores\n")
+  expect(cargo(["build", "--release"])).toEqual({ code: 0, ran: true })
 })
 
 test("only Macs get it", () => {

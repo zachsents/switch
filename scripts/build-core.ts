@@ -1,6 +1,6 @@
 // Cursor is filesystem-loaded, as in T3 Code's cli-external-packages and platform staging.
 // Stage the installed dependency closure with its real versions and package boundaries intact.
-import { cp, mkdir, readFile, readdir, realpath, rm, symlink } from "node:fs/promises"
+import { cp, mkdir, readFile, readdir, realpath, rename, rm, symlink } from "node:fs/promises"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { stageNode } from "./node-runtime.ts"
@@ -135,7 +135,9 @@ const sdk = await stage(sdkRoot)
 const link = path.join(runtime, "node_modules", "@cursor", "sdk")
 await mkdir(path.dirname(link), { recursive: true })
 await symlink(path.relative(path.dirname(link), sdk), link)
-const platform = target === undefined ? process.platform : target.split("-")[1]
+// Bun's targets name Windows `windows`; Node's packages, `win32`.
+const named = target?.split("-")[1]
+const platform = named === "windows" ? "win32" : (named ?? process.platform)
 const architecture = target === undefined ? process.arch : target.split("-")[2]
 // The SDK finds sdk-* siblings by name, in addition to normal Node resolution. Only the target's:
 // the server installs every target's platform packages, to build each one (scripts/ship.sh).
@@ -155,9 +157,21 @@ if (!helpers.includes(`sdk-${platform}-${architecture}`)) {
     `Cursor platform runtime missing: ${platform}-${architecture}; build on the target platform`,
   )
 }
+// Windows takes no symbolic links without a privilege: there, the packages are copied in place of
+// their links (each under node_modules/@cursor, the SDK's platform package its sibling), and the
+// store goes. And the build says what it is, for the app to tell an update of its core.
+if (platform === "win32") {
+  const scope = path.join(runtime, "node_modules", "@cursor")
+  const flat = path.join(runtime, ".cursor-flat")
+  await cp(scope, flat, { recursive: true, dereference: true })
+  await rm(path.join(runtime, "node_modules"), { recursive: true, force: true })
+  await mkdir(path.join(runtime, "node_modules"), { recursive: true })
+  await rename(flat, scope)
+  await Bun.write(path.join(destination, "version"), `${release || "dev"}-${Date.now()}\n`)
+}
 await Bun.write(
   path.join(runtime, "package.json"),
   JSON.stringify({ private: true, type: "module" }),
 )
-await stageNode(runtime, platform ?? process.platform, architecture ?? process.arch)
+await stageNode(runtime, platform, architecture ?? process.arch)
 console.log(`Built ${destination}`)

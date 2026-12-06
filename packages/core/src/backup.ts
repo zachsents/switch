@@ -6,6 +6,7 @@ import path from "node:path"
 import { Sessions } from "@switch/agent"
 import { openSurprises, resolveSurprise } from "@switch/autonomy"
 import { Brain, defineRead, HOME } from "@switch/brain"
+import { posixBin, posixShell } from "@switch/agent/windows"
 import { Effect, Layer, Semaphore } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
@@ -13,6 +14,18 @@ import { CoreConfig } from "./config.ts"
 import { troubled } from "./trouble.ts"
 
 const SURPRISE = "backup:"
+
+/**
+ * On Windows: Git for Windows' sh at its nice's lowest priority, or a command that says it's missing.
+ * Git carries no flock: the lane below and the brain's one core keep backups one at a time.
+ */
+const windowsBackup = (args: readonly string[]) => {
+  const shell = posixShell()
+  const bin = posixBin()
+  return shell === null || bin === null
+    ? ["cmd.exe", "/d", "/c", "echo No POSIX shell: Git for Windows isn't installed 1>&2 & exit 1"]
+    : [path.join(bin, "nice.exe"), "-n", "19", shell, ...args]
+}
 /** When the nightly one runs, by this machine's clock. */
 const NIGHTLY = Temporal.PlainTime.from("03:30")
 
@@ -27,17 +40,18 @@ const run = (label: string, brain: string | null) =>
     const script = path.join(c.dir, "current", "backup.sh")
     const lock = path.join(c.dir, "backup.lock")
     const result = yield* Effect.promise(async () => {
+      const args = [script, label, ...(brain === null || brain === "" ? [] : [brain])]
       const proc = Bun.spawn(
         // At background priority: it mustn't starve the machine's work.
-        [
-          ...(process.platform === "darwin"
-            ? ["/usr/sbin/taskpolicy", "-b", "/usr/bin/lockf", "-t", "3600", lock]
-            : ["nice", "-n", "19", "ionice", "-c", "3", "flock", "-w", "3600", lock]),
-          "/bin/sh",
-          script,
-          label,
-          ...(brain === null || brain === "" ? [] : [brain]),
-        ],
+        process.platform === "win32"
+          ? windowsBackup(args)
+          : [
+              ...(process.platform === "darwin"
+                ? ["/usr/sbin/taskpolicy", "-b", "/usr/bin/lockf", "-t", "3600", lock]
+                : ["nice", "-n", "19", "ionice", "-c", "3", "flock", "-w", "3600", lock]),
+              "/bin/sh",
+              ...args,
+            ],
         { stdout: "ignore", stderr: "pipe", env: { ...process.env, SWITCH_DIR: c.dir } },
       )
       const said = await new Response(proc.stderr).text()

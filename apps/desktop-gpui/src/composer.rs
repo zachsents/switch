@@ -335,7 +335,7 @@ impl ComposerView {
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let m = &k.modifiers;
-        if k.key == "enter" && m.platform && !m.shift && !m.control && !m.alt {
+        if k.key == "enter" && crate::commands::primary_only(m) {
             cx.stop_propagation();
             window.prevent_default();
             // The send comes as the box's event, after this key; the flag goes once it has.

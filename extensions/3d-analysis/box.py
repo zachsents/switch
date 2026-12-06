@@ -3,7 +3,7 @@
 It rents through hetzner.py with cfd's ssh key (cfd.keypair, cfd.hetzner_key, cfd.ssh_argv), labels the box temp=true,
 made_by=box and delete_by=<YYYYMMDDTHHMMZ>, and its own loop deletes any box of its past that delete-by. box_start
 reuses a live box of its own rather than renting a second; box_delete takes it down and checks Hetzner holds nothing
-of it. Renting is the user's money: box_start speaks for the user.
+of it. Renting a short-lived box is the agent's call (the user, Nov 17): its delete-by holds the spend.
 """
 
 import datetime
@@ -211,7 +211,7 @@ def view(b):
 # Tools
 
 
-@app.tool(name="box_start", speaks_for_person=True, schema={
+@app.tool(name="box_start", schema={
     "type": "object",
     "properties": {
         "hours": {"type": "number", "description": "Its delete-by, in hours from now (default 4, at most 24 after it was made): the box is deleted then, whatever it's doing. A reused box's delete-by only moves later."},

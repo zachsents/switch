@@ -44,8 +44,72 @@ pub fn open_if_new(cx: &mut App) {
     }
 }
 
+#[cfg(not(windows))]
 fn tools_in() -> bool {
     Command::new("/usr/bin/xcode-select").arg("-p").output().is_ok_and(|o| o.status.success())
+}
+
+/// The Mac's Command Line Tools: their installer's dialog. Answers once it's asked.
+#[cfg(not(windows))]
+fn install_tools() -> bool {
+    let _ = Command::new("/usr/bin/xcode-select").arg("--install").spawn();
+    false
+}
+
+/// Opens Chrome at `url`.
+#[cfg(not(windows))]
+fn open_chrome(url: &str) {
+    let _ = Command::new("/usr/bin/open").args(["-a", "Google Chrome", url]).spawn();
+}
+
+/// Shows `at` in its folder.
+#[cfg(not(windows))]
+fn reveal(at: &std::path::Path) {
+    let _ = Command::new("/usr/bin/open").arg("-R").arg(at).spawn();
+}
+
+/// On Windows, a console program run with no window.
+#[cfg(windows)]
+fn hidden(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = Command::new(program);
+    c.creation_flags(0x0800_0000);
+    c
+}
+
+/// On Windows the developer tools are Git for Windows (git, and the POSIX shell scripts run under)
+/// and Python: each answering for itself, not the Store's stand-in for Python.
+/// Where winget puts them for this user or every user: found before PATH has them (it's this
+/// process's, from before they were installed).
+#[cfg(windows)]
+fn tools_in() -> bool {
+    let runs = |program: &str, arg: &str| hidden(program).arg(arg).output().is_ok_and(|o| o.status.success());
+    let (programs, local) = (std::env::var("ProgramFiles").unwrap_or_default(), std::env::var("LOCALAPPDATA").unwrap_or_default());
+    let at = |root: &str, rest: &str| std::path::Path::new(root).join(rest).exists();
+    let git = runs("git", "--version") || at(&programs, "Git\\cmd\\git.exe") || at(&local, "Programs\\Git\\cmd\\git.exe");
+    let python = runs("py", "--version") || runs("python", "--version") || at(&local, "Programs\\Python\\Launcher\\py.exe") || at(&programs, "Python Launcher\\py.exe");
+    git && python
+}
+
+/// Git for Windows and Python, for this user alone (no admin), by winget. Blocks until both are in.
+#[cfg(windows)]
+fn install_tools() -> bool {
+    for id in ["Git.Git", "Python.Python.3.13"] {
+        let _ = hidden("winget").args(["install", "--id", id, "-e", "--source", "winget", "--scope", "user", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]).output();
+    }
+    // The core started again: it takes PATH as a login now would (platform/keeper.rs), with them.
+    crate::platform::standalone::restart();
+    tools_in()
+}
+
+#[cfg(windows)]
+fn open_chrome(url: &str) {
+    let _ = hidden("cmd").args(["/c", "start", "", "chrome", url]).spawn();
+}
+
+#[cfg(windows)]
+fn reveal(at: &std::path::Path) {
+    let _ = Command::new("explorer").arg(format!("/select,{}", at.display())).spawn();
 }
 
 fn machine() -> String {
@@ -156,11 +220,12 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
             .when(tools == Some(false), |d| {
                 let pg = page.clone();
                 d.child(kit::press(kit::button("setup-tools", Btn::Go, true, &l), true, move |_, _, cx| {
-                    let _ = Command::new("/usr/bin/xcode-select").arg("--install").spawn();
                     pg.update(cx, |p, cx| {
                         p.tools = None;
                         cx.notify();
                     });
+                    let job = cx.background_executor().spawn(async move { Ok::<_, String>(install_tools()) });
+                    land(&pg, job, |p, got, _| p.tools = got.ok().filter(|in_| *in_), cx);
                 })
                 .aria_label("Install").child("Install"))
             })
@@ -175,7 +240,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         let (pg, nm) = (page.clone(), name.clone());
         rows.push(
             line(&l)
-                .child(div().w(u(120.)).flex_none().child("This Mac"))
+                .child(div().w(u(120.)).flex_none().child(if cfg!(target_os = "macos") { "This Mac" } else { "This PC" }))
                 .child(div().flex_1().min_w_0().child(gpui::Styled::w_full(ui_sdk::components::input::Input::root(&name, cx).aria_label("Name"))))
                 .when_some(named, |d, n| d.child(data(n, None, &l)))
                 .child(kit::press(kit::button("setup-name", Btn::Key, true, &l), true, move |_, _, cx| {
@@ -252,7 +317,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
                 rows.push(
                     step("", "Chrome Web Store", &l)
                         .child(kit::press(kit::button("setup-chrome-store", Btn::Go, true, &l), true, move |_, _, _| {
-                            let _ = Command::new("/usr/bin/open").args(["-a", "Google Chrome", &url]).spawn();
+                            open_chrome(&url);
                         })
                         .aria_label("Add to Chrome").child("Add to Chrome"))
                         .into_any_element(),
@@ -262,14 +327,14 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
             rows.extend([
                 step("1", "chrome://extensions", &l)
                     .child(kit::press(kit::button("setup-chrome-open", Btn::Key, true, &l), true, |_, _, _| {
-                        let _ = Command::new("/usr/bin/open").args(["-a", "Google Chrome", "chrome://extensions"]).spawn();
+                        open_chrome("chrome://extensions");
                     })
                     .aria_label("Open").child("Open"))
                     .into_any_element(),
                 step("2", "Developer mode on", &l).into_any_element(),
                 step("3", "Load unpacked", &l)
                     .child(kit::press(kit::button("setup-chrome-folder", Btn::Key, true, &l), true, move |_, _, _| {
-                        let _ = Command::new("/usr/bin/open").arg("-R").arg(&f).spawn();
+                        reveal(&f);
                     })
                     .aria_label("Show folder").child("Show folder"))
                     .into_any_element(),

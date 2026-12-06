@@ -206,6 +206,7 @@ fn keys_fixtures() -> Vec<(&'static str, Vec<Value>)> {
 }
 
 /// What has the window's keys, by its class: a page's web view or gpui's own view.
+#[cfg(target_os = "macos")]
 fn keys_holder(window: &Window) -> String {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Ok(h) = HasWindowHandle::window_handle(window) else { return "?".into() };
@@ -214,7 +215,48 @@ fn keys_holder(window: &Window) -> String {
     view.window().and_then(|w| w.firstResponder()).map(|r| r.class().name().to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// What has the window's keys, by its window's class: a page's (WebView2's) or gpui's own.
+#[cfg(windows)]
+fn keys_holder(_window: &Window) -> String {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    let mut buf = [0u16; 128];
+    // SAFETY: the focused window of this thread's queue, if any; its class name read into `buf`.
+    let n = unsafe { GetClassNameW(GetFocus(), buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// A real key, or a click at `at` (gpui's points), as the system's input, as a person's would be.
+#[cfg(windows)]
+fn send_native(window: &Window, key: Option<&str>, at: (f64, f64)) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEINPUT, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, SendInput};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    let Some(h) = crate::platform::appkit::hwnd(window) else { return };
+    let s = f64::from(window.scale_factor());
+    let input = |i: INPUT_0, kind| INPUT { r#type: kind, Anonymous: i };
+    let inputs: Vec<INPUT> = match key {
+        Some(k) => k
+            .encode_utf16()
+            .flat_map(|c| [0, KEYEVENTF_KEYUP].map(|up| input(INPUT_0 { ki: KEYBDINPUT { wVk: 0, wScan: c, dwFlags: KEYEVENTF_UNICODE | up, time: 0, dwExtraInfo: 0 } }, INPUT_KEYBOARD)))
+            .collect(),
+        None => {
+            let mut p = POINT { x: (at.0 * s) as i32, y: (at.1 * s) as i32 };
+            // SAFETY: gpui's live window; the pointer moved to the click's place on screen.
+            unsafe {
+                ClientToScreen(h, &mut p);
+                SetCursorPos(p.x, p.y);
+            }
+            [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|f| input(INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: f, time: 0, dwExtraInfo: 0 } }, INPUT_MOUSE)).to_vec()
+        }
+    };
+    // SAFETY: well-formed inputs, their size as the call asks.
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+}
+
 /// A real key, or a click at `at` (gpui's points), put in AppKit's queue as a person's would be.
+#[cfg(target_os = "macos")]
 fn send_native(window: &Window, key: Option<&str>, at: (f64, f64)) {
     use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -576,6 +618,7 @@ pub fn shot(cx: &mut App) {
                 // its tree; `ax:name` saves it.
                 "a11y" => {
                     let _ = cx.update_window(window.into(), |_, window, _| {
+                        #[cfg(target_os = "macos")]
                         if let Some(w) = crate::platform::appkit::ns_window(window)
                             && let Some(v) = w.contentView()
                         {

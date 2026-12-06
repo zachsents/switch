@@ -65,7 +65,10 @@ export const fxCompletion = (s: Start): Effect.Effect<Runner> =>
       JSON.stringify({ first_call_tool_choice: "none", max_agent_steps: 1, context: false }),
     )
     const cleanup = Effect.gen(function* cleaning() {
-      const removed = yield* s.host.machine.spawn(["/bin/rm", "-rf", "--", directory], {
+      const remove = s.host.machine.provides.includes("win32")
+        ? ["cmd.exe", "/d", "/c", "rmdir", "/s", "/q", directory]
+        : ["/bin/rm", "-rf", "--", directory]
+      const removed = yield* s.host.machine.spawn(remove, {
         cwd: s.cwd,
         env,
       })

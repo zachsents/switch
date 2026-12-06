@@ -21,8 +21,14 @@
 //! A build for a public feed (GitHub Releases, scripts/release.sh) also carries the feed's public key
 //! (`SWITCH_UPDATE_KEY`, Ed25519): its update.json is then taken only with a good `sig` over what it
 //! names. Either way, an update goes in only when it's signed by the same team as the app running.
+//!
+//! On Windows (update_windows.rs) the same, from the same release: `update-windows.json` beside the
+//! Mac's names the app folder zipped, signed with the same key over its own words; the new exe's
+//! Authenticode signer must be the running one's, and the folder is swapped in by a small script
+//! once the app has quit, the old one put back if the new one doesn't start.
 
 use std::path::PathBuf;
+#[cfg(not(windows))]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -33,7 +39,7 @@ use crate::settings::{UpdateNow, Updates as Told};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::helpers::{bundle, now_ms, support, write_atomic};
+use super::helpers::{now_ms, support, write_atomic};
 use crate::local::local;
 use crate::net::Net;
 
@@ -82,7 +88,7 @@ struct Info {
 
 /// What the feed's key signs: every field the app acts on.
 fn signed_part(i: &Info) -> String {
-    format!("switch-update\n{}\n{}\n{}\n{}", i.version, i.hash, i.url, i.sha256)
+    format!("{}\n{}\n{}\n{}\n{}", sys::SIGNED, i.version, i.hash, i.url, i.sha256)
 }
 
 /// The update.json is the feed's own, when the build names a key.
@@ -96,22 +102,82 @@ fn verified(i: &Info) -> Result<(), String> {
     key.verify_strict(signed_part(i).as_bytes(), &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| "the update's signature doesn't match".to_string())
 }
 
-/// The team a signed app is signed by.
-fn team(app: &std::path::Path) -> Option<String> {
-    let out = Command::new("/usr/bin/codesign").args(["-dv", "--verbose=2"]).arg(app).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stderr).to_string();
-    text.lines().find_map(|l| l.strip_prefix("TeamIdentifier=")).map(str::to_string).filter(|t| t != "not set")
+/// The Mac's side: `update.json`, the app as `ditto` packs it, its team, and its swap.
+#[cfg(not(windows))]
+mod sys {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use super::super::helpers::bundle;
+
+    pub const MANIFEST: &str = "update.json";
+    /// The words the feed's key signs first.
+    pub const SIGNED: &str = "switch-update";
+
+    /// The app this runs as.
+    pub fn live() -> Option<PathBuf> {
+        bundle()
+    }
+
+    /// The app unpacked from the zip, beside it.
+    pub fn unpack(zip: &Path, dir: &Path) -> Result<PathBuf, String> {
+        let unpacked = dir.join("app");
+        let ok = Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(zip).arg(&unpacked).status().is_ok_and(|s| s.success());
+        if !ok {
+            return Err("the update didn't unpack".into());
+        }
+        std::fs::read_dir(&unpacked).map_err(|e| e.to_string())?.flatten().map(|d| d.path()).find(|p| p.extension().is_some_and(|x| x == "app")).ok_or_else(|| "the update holds no app".into())
+    }
+
+    pub fn same_signer(app: &Path) -> Result<(), String> {
+        same_team(app)
+    }
+
+    /// Once this app has quit: the new one moved in where it was, the old one put back if that
+    /// fails, and whichever is there opened.
+    pub fn swap(live: &Path, app: &Path, _hash: &str) -> Result<(), String> {
+        let script = r#"pid=$1; live=$2; new=$3
+while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+aside="$live.old-$$"
+if mv "$live" "$aside" && mv "$new" "$live"; then rm -rf "$aside"; elif [ -d "$aside" ] && [ ! -e "$live" ]; then mv "$aside" "$live"; fi
+xattr -dr com.apple.quarantine "$live" 2>/dev/null
+open "$live""#;
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", script, "switch-update", &std::process::id().to_string()])
+            .arg(live)
+            .arg(app)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        // Its own group: it outlives the app.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        command.spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// The team a signed app is signed by.
+    fn team(app: &std::path::Path) -> Option<String> {
+        let out = Command::new("/usr/bin/codesign").args(["-dv", "--verbose=2"]).arg(app).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stderr).to_string();
+        text.lines().find_map(|l| l.strip_prefix("TeamIdentifier=")).map(str::to_string).filter(|t| t != "not set")
+    }
+
+    /// The new app's signature holds, by the running app's team (when it has one).
+    fn same_team(app: &std::path::Path) -> Result<(), String> {
+        let Some(mine) = bundle().and_then(|b| team(&b)) else { return Ok(()) };
+        let ok = Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(app).status().is_ok_and(|s| s.success());
+        if !ok || team(app).as_deref() != Some(mine.as_str()) {
+            return Err("the update isn't signed by this app's team".into());
+        }
+        Ok(())
+    }
 }
 
-/// The new app's signature holds, by the running app's team (when it has one).
-fn same_team(app: &std::path::Path) -> Result<(), String> {
-    let Some(mine) = bundle().and_then(|b| team(&b)) else { return Ok(()) };
-    let ok = Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(app).status().is_ok_and(|s| s.success());
-    if !ok || team(app).as_deref() != Some(mine.as_str()) {
-        return Err("the update isn't signed by this app's team".into());
-    }
-    Ok(())
-}
+// Windows' side: `update-windows.json`, the app's folder, its Authenticode signer, and its swap.
+#[cfg(windows)]
+#[path = "update_windows.rs"]
+mod sys;
 
 /// The last version put in, when, how many in a row haven't taken, and whether this one's outcome is
 /// still to be seen (`open`, until the next launch).
@@ -228,6 +294,8 @@ pub fn start(cx: &mut App) {
     if FEED.is_none() || crate::outbox::quiet() {
         return;
     }
+    #[cfg(windows)]
+    sys::sweep_later();
     cx.spawn(async move |cx| {
         loop {
             check_quietly(cx);
@@ -301,7 +369,7 @@ fn check(cx: &mut App) {
 /// The feed's newest, downloaded, checked and unpacked; None when there's none to have.
 async fn fetch(feed: &str) -> Result<Option<Ready>, String> {
     let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
-    let info: Info = http.get(format!("{feed}/update.json")).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+    let info: Info = http.get(format!("{feed}/{}", sys::MANIFEST)).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
     if info.hash.is_empty() || info.hash == HASH || info.version == VERSION {
         return Ok(None);
     }
@@ -327,14 +395,10 @@ async fn fetch(feed: &str) -> Result<Option<Ready>, String> {
     if !got.eq_ignore_ascii_case(&info.sha256) {
         return Err("the update's checksum doesn't match".into());
     }
-    let unpacked = dir.join("app");
-    let ok = Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&zip).arg(&unpacked).status().is_ok_and(|s| s.success());
+    let app = sys::unpack(&zip, &dir);
     let _ = std::fs::remove_file(&zip);
-    if !ok {
-        return Err("the update didn't unpack".into());
-    }
-    let app = std::fs::read_dir(&unpacked).map_err(|e| e.to_string())?.flatten().map(|d| d.path()).find(|p| p.extension().is_some_and(|x| x == "app")).ok_or("the update holds no app")?;
-    same_team(&app)?;
+    let app = app?;
+    sys::same_signer(&app)?;
     Ok(Some(Ready { info, app, at: Instant::now() }))
 }
 
@@ -342,6 +406,11 @@ fn apply(cx: &mut App) {
     let e = entity(cx);
     let Some(at) = e.read(cx).ready.as_ref().map(|r| r.at) else { return };
     if held(cx) || !local().auto_update {
+        let on = if held(cx) { "they're typing or dictating" } else { "updates are manual" };
+        if e.read(cx).held_on != on {
+            log::info!("Update holds: {on}");
+            e.update(cx, |u, _| u.held_on = on.to_string());
+        }
         return;
     }
     if at.elapsed() >= HOLD_MAX {
@@ -415,30 +484,12 @@ fn put_in(asked: bool, cx: &mut App) {
     if !asked && t.as_ref().is_some_and(|t| now_ms() < t.at + wait) {
         return;
     }
-    let Some(live) = bundle() else { return };
+    let Some(live) = sys::live() else { return };
     keep_tried(&Tried { hash: want.hash.clone(), at: now_ms(), failed: t.map(|t| t.failed).unwrap_or(0), open: true });
-    // Once this app has quit: the new one moved in where it was, the old one put back if that
-    // fails, and whichever is there opened.
-    let script = r#"pid=$1; live=$2; new=$3
-while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-aside="$live.old-$$"
-if mv "$live" "$aside" && mv "$new" "$live"; then rm -rf "$aside"; elif [ -d "$aside" ] && [ ! -e "$live" ]; then mv "$aside" "$live"; fi
-xattr -dr com.apple.quarantine "$live" 2>/dev/null
-open "$live""#;
-    let mut command = Command::new("/bin/sh");
-    command
-        .args(["-c", script, "switch-update", &std::process::id().to_string()])
-        .arg(&live)
-        .arg(&app)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // Its own group: it outlives the app.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let spawned = command.spawn();
-    if spawned.is_ok() {
-        cx.quit();
+    let spawned = sys::swap(&live, &app, &want.hash);
+    match spawned {
+        Ok(()) => cx.quit(),
+        Err(e) => report(&e),
     }
 }
 
@@ -449,13 +500,17 @@ pub fn apply_now(cx: &mut App) {
     }
 }
 
+#[cfg(windows)]
+pub use sys::headless;
+
+#[cfg(not(windows))]
 /// `--update`, without a window: the feed's newest fetched, checked and put in where this app is,
 /// then the core it carries (platform::standalone). Answers what it did.
 pub fn headless() -> Result<String, String> {
     let feed = FEED.ok_or("this build has no feed")?.trim_end_matches('/').to_string();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let Some(ready) = rt.block_on(fetch(&feed))? else { return Ok(format!("{} is the newest", label(VERSION, HASH))) };
-    let live = bundle().ok_or("not in an app")?;
+    let live = sys::live().ok_or("not in an app")?;
     let aside = live.with_extension(format!("old-{}", std::process::id()));
     std::fs::rename(&live, &aside).map_err(|e| e.to_string())?;
     if let Err(e) = std::fs::rename(&ready.app, &live) {

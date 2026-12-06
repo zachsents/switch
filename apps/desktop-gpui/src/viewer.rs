@@ -276,7 +276,7 @@ impl Viewer {
 
     fn wheel(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let d = e.delta.pixel_delta(window.line_height());
-        if e.modifiers.platform {
+        if crate::commands::primary(&e.modifiers) {
             self.zoom_to(self.zoom * (f32::from(d.y) * 0.01).exp(), e.position, window, cx);
         } else if self.zoom > 1. {
             self.pan = self.pan + d;

@@ -339,6 +339,8 @@ const CARRIED = [LIMIT_CUT, CUT, PAUSE, MOVE, SIGNED_OUT_CUT, REFRESH_CUT]
 const SIGNALLED = new Set([143, 137, -1])
 /** How often work waiting for a host looks again: an account's limit may lift, its machine link back, or the profile change. A cut turn's carry-on waits for it too, so the core serves its tools first. */
 const WAIT_RETRY = "5 seconds"
+/** How many waiting threads a drain starts at once: their sessions launch side by side, without a burst of a dozen hitting the core and hosts together. */
+const DRAIN_STARTS = 4
 /** How long work finds every host at a limit before they're told it waits: a machine linking back in may still take it. */
 const LIMIT_GRACE = 30_000
 /** Cut-offs in a row a thread carries on from; then it fails, so a turn that kills its host can't loop. */
@@ -536,6 +538,40 @@ const claudeOnly = (): Subscription => "claude"
 
 /** A session on a lapsing token takes no new turn with less than this left of it. */
 const FRESH_MS = 2 * 60 * MINUTE
+
+/** A turn's start this slow is logged with where its time went. */
+const SLOW_START_MS = 5000
+
+/** Where a turn's start spent its time, in ms by step. */
+type Steps = Map<string, number>
+
+const timed = <A, E, R>(steps: Steps, name: string, effect: Effect.Effect<A, E, R>) =>
+  Effect.suspend(() => {
+    const t0 = performance.now()
+    return Effect.ensuring(
+      effect,
+      Effect.sync(() => {
+        steps.set(name, (steps.get(name) ?? 0) + performance.now() - t0)
+      }),
+    )
+  })
+
+/** `host`, its calls to its machine and its login timed into `steps`. */
+const timedHost = (host: Host, steps: Steps): Host => ({
+  ...host,
+  ...(host.token !== undefined && { token: timed(steps, "token", host.token) }),
+  machine: {
+    ...host.machine,
+    spawn: (argv, options) => timed(steps, "spawn", host.machine.spawn(argv, options)),
+    writeFile: (file, text, secret) =>
+      timed(steps, "write", host.machine.writeFile(file, text, secret)),
+    exists: (file) => timed(steps, "exists", host.machine.exists(file)),
+    realpath: (dir) => timed(steps, "realpath", host.machine.realpath(dir)),
+  },
+})
+
+const stepsText = (steps: Steps) =>
+  [...steps].map(([name, ms]) => `${name} ${(ms / 1000).toFixed(1)}`).join(", ")
 
 /**
  * Whether the login a session started on has a newer token now. A Claude refresh revokes the
@@ -775,16 +811,18 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     host: Host,
     effort: string,
     selected: ReturnType<typeof route>,
+    steps: Steps,
   ) => Effect.Effect<Live> = Effect.fnUntraced(function* launching(
     t: Thread,
     host: Host,
     effort: string,
     selected: ReturnType<typeof route>,
+    steps: Steps,
   ) {
     // A folder of its own (a task's), else the project's on this machine, else the default; and
     // the machine's home when it hasn't that.
     const folders = config.folders ? yield* config.folders(t) : new Map<string, string>()
-    const m = host.machine
+    const m = timedHost(host, steps).machine
     const wanted = t.cwd === config.cwd ? (folders.get(m.id) ?? t.cwd) : t.cwd
     const cwd = (yield* m.realpath(wanted)) ?? (yield* m.realpath(m.home)) ?? m.home
     const { provider, id: model } = selected
@@ -815,10 +853,11 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     return yield* Effect.acquireUseRelease(
       adapters[provider]
         .start({
-          host: workOn(host, t.thread),
+          host: timedHost(workOn(host, t.thread), steps),
           cwd,
           session: same ? t.session : null,
-          history: () => brain.read(historyRead, t.thread, full, keepTokens),
+          history: () =>
+            timed(steps, "history", brain.read(historyRead, t.thread, full, keepTokens)),
           model,
           effort,
           system: [(yield* config.system).trim(), SYSTEM, stable]
@@ -1296,18 +1335,26 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   }
 
   // Under the thread's lock.
-  const ready = Effect.fnUntraced(function* readying(t: Thread, effort: string | undefined) {
+  const ready = Effect.fnUntraced(function* readying(
+    t: Thread,
+    effort: string | undefined,
+    steps: Steps = new Map(),
+  ) {
     const live = lives.get(t.thread)
     // A thread stays on its host while its session is live or its prompt cache warm.
     const warmCache = live !== undefined || Date.now() - t.endedAt < ttl
     const folders = config.folders ? yield* config.folders(t) : new Map<string, string>()
     const selected = yield* selection(t.model)
-    const host = yield* hosts.pick(
-      warmCache ? t.host : null,
-      selected.provider,
-      new Set(folders.keys()),
-      completionAccounts.get(t.thread) ?? selected.account,
-      completionEligible.get(t.thread),
+    const host = yield* timed(
+      steps,
+      "pick",
+      hosts.pick(
+        warmCache ? t.host : null,
+        selected.provider,
+        new Set(folders.keys()),
+        completionAccounts.get(t.thread) ?? selected.account,
+        completionEligible.get(t.thread),
+      ),
     )
     // A session started on a token that lapses soon, or that its login has replaced since (a
     // refresh revokes it), starts again on a fresh one, in the same session.
@@ -1316,14 +1363,18 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       live.host.id === host.id &&
       live.model === selected.id &&
       (live.runner.until ?? Number.POSITIVE_INFINITY) - Date.now() > FRESH_MS &&
-      !(yield* superseded(live))
+      !(yield* timed(steps, "token", superseded(live)))
     ) {
       return live
     }
     if (live) {
-      yield* close(live)
+      yield* timed(steps, "close", close(live))
     }
-    return yield* launch(t, host, effort ?? (yield* defaultEffort), selected)
+    return yield* timed(
+      steps,
+      "launch",
+      launch(t, host, effort ?? (yield* defaultEffort), selected, steps),
+    )
   })
 
   // Work no host can take waits in the record, and the first turn that starts takes it all in. The
@@ -1372,6 +1423,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     givenImages: readonly Image[] = [],
     givenFrom: "owed" | "sensed" | "steer" = "steer",
   ) {
+    const t0 = performance.now()
+    const steps: Steps = new Map()
     const t = yield* read(thread)
     if (!t) {
       return yield* Effect.die(new Error(`No thread ${thread}`))
@@ -1391,7 +1444,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       own,
     )
     yield* cancelTimer(thread)
-    const live = yield* Effect.catchTag(ready(t, effort), "NoHost", (e) =>
+    const live = yield* Effect.catchTag(ready(t, effort, steps), "NoHost", (e) =>
       Effect.andThen(wait(thread, own, e), Effect.fail(e)),
     )
     limitedSince.delete(thread)
@@ -1399,7 +1452,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       live.effort = effort
       yield* live.runner.effort(effort)
     }
-    const note = config.delta ? yield* config.delta(t, text) : ""
+    const note = config.delta ? yield* timed(steps, "delta", config.delta(t, text)) : ""
     const delta = [note.trim(), wakeText.trim()].filter((s) => s !== "").join("\n")
     const since = t.endedAt > 0 ? ` since="${new Date(t.endedAt).toISOString()}"` : ""
     const block = delta === "" ? "" : `<brain-delta${since}>\n${delta}\n</brain-delta>`
@@ -1414,6 +1467,12 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       owes,
       rows.map((r) => r.seq),
     )
+    const ms = performance.now() - t0
+    if (ms >= SLOW_START_MS) {
+      yield* Effect.logWarning(
+        `slow start: ${thread} on ${live.host.id} in ${(ms / 1000).toFixed(1)} s: ${stepsText(steps)}`,
+      )
+    }
     const uuid = crypto.randomUUID()
     turn.pending.set(uuid, "queued")
     // A turn a wake starts owes the user nothing, unless it picks up a reply owed to them.
@@ -1455,19 +1514,28 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   // Starts what waits for the thread, or joins it to the running turn. Null when nothing waits (or
   // the thread isn't open yet: what waits starts with its first turn).
   const kick = (thread: ThreadId): Effect.Effect<TurnId | null, NoHost> =>
-    lock(thread).withPermit(
-      Effect.gen(function* kicking() {
-        const t = yield* read(thread)
-        const queued = yield* brain.read(waitingRowsRead, thread)
-        if (once.has(thread) || t === null || queued.length === 0) {
-          return null
-        }
-        const live = lives.get(thread)
-        return live?.turn
-          ? yield* injectWaiting(live, live.turn, queued)
-          : yield* start(thread, "", "")
-      }),
-    )
+    Effect.suspend(() => {
+      const asked = performance.now()
+      return lock(thread).withPermit(
+        Effect.gen(function* kicking() {
+          const held = performance.now() - asked
+          if (held >= SLOW_START_MS) {
+            yield* Effect.logWarning(
+              `slow start: ${thread} waited ${(held / 1000).toFixed(1)} s for its lock`,
+            )
+          }
+          const t = yield* read(thread)
+          const queued = yield* brain.read(waitingRowsRead, thread)
+          if (once.has(thread) || t === null || queued.length === 0) {
+            return null
+          }
+          const live = lives.get(thread)
+          return live?.turn
+            ? yield* injectWaiting(live, live.turn, queued)
+            : yield* start(thread, "", "")
+        }),
+      )
+    })
 
   // A send with an id: recorded, then started or joined to the running turn.
   const sendRecorded = (thread: ThreadId, id: string, text: string, options: SendOptions) =>
@@ -1693,12 +1761,20 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   )
 
   // What waits for a host starts as soon as one can take it: a limit lifting, a machine linking
-  // back, or another profile selected.
+  // back, or another profile selected. Several at once: each start launches its session on a host
+  // (seconds), and a deploy's carry-on one after another left the last of a dozen paused tasks
+  // waiting 35 s (Dec 5). Each thread's own lock still keeps its start whole.
   const drain = Effect.gen(function* draining() {
-    for (const thread of yield* brain.read(threadsWaitingRead)) {
-      yield* Effect.ignore(kick(thread))
-    }
+    yield* Effect.forEach(
+      yield* brain.read(threadsWaitingRead),
+      (thread) => Effect.ignore(kick(thread)),
+      { concurrency: DRAIN_STARTS, discard: true },
+    )
   })
+
+  // A machine linking in (the core just restarted, or it came back) takes what waits at once, not
+  // at the next look (WAIT_RETRY): a deploy's carry-ons waited up to 5 s more for it (Dec 5).
+  hosts.onAttach(() => Effect.asVoid(fork(drain)))
 
   // Another profile: turns under way on a provider it doesn't run them on pause, as for an update,
   // and carry on at once on the one it does.

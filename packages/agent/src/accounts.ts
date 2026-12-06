@@ -208,6 +208,10 @@ export const logins: Projection = {
 /** A token in this Mac's Keychain, as Switchboard keeps `claude setup-token` logins. */
 export const keychainToken = (service: string, account: string) =>
   Effect.sync((): Credential | null => {
+    // The Keychain is a Mac's: elsewhere there's no such login.
+    if (process.platform !== "darwin") {
+      return null
+    }
     const out = Bun.spawnSync(
       ["security", "find-generic-password", "-s", service, "-a", account, "-w"],
       {
@@ -243,7 +247,7 @@ export interface Login {
  */
 export const discover = (bin?: string): Login[] => {
   const home = homedir()
-  const PATH = [process.env.PATH ?? "", ...(bin === undefined ? [] : [bin])].join(":")
+  const PATH = [process.env.PATH ?? "", ...(bin === undefined ? [] : [bin])].join(path.delimiter)
   const has = (command: string) => Bun.which(command, { PATH }) !== null
   const out: Login[] = has("claude") ? [{ id: "claude", provider: "claude" }] : []
   if (

@@ -31,7 +31,11 @@ const unzip = (bytes: Uint8Array) =>
   withDir((dir) => {
     const file = path.join(dir, "in.zip")
     writeFileSync(file, bytes)
-    const listed = Bun.spawnSync(["unzip", "-Z1", file], { stderr: "pipe" })
+    // Windows has no unzip; its tar (bsdtar) reads a zip.
+    const windows = process.platform === "win32"
+    const listed = Bun.spawnSync(windows ? ["tar", "-tf", file] : ["unzip", "-Z1", file], {
+      stderr: "pipe",
+    })
     if (!listed.success) {
       return null
     }
@@ -40,7 +44,14 @@ const unzip = (bytes: Uint8Array) =>
       .split("\n")
       .filter((n) => n !== "" && !n.endsWith("/"))
     return new Map(
-      names.map((name) => [name, Bun.spawnSync(["unzip", "-p", file, name]).stdout] as const),
+      names.map(
+        (name) =>
+          [
+            name,
+            Bun.spawnSync(windows ? ["tar", "-xOf", file, name] : ["unzip", "-p", file, name])
+              .stdout,
+          ] as const,
+      ),
     )
   })
 

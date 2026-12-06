@@ -29,6 +29,8 @@ struct Said: View {
   var onInset: ((Reply) -> Void)?
   /// Set once it's in the log: the tapbacks in its menu.
   var onReact: ((Reaction) -> Void)?
+  /// Set with it on the agent's: a tapback on one of its paragraphs, by its words (`was`, theirs there).
+  var onWords: ((String, Reaction, Reaction?) -> Void)?
   /// Set with it: any emoji, from the emoji keyboard.
   var onEmoji: (() -> Void)?
   /// The user's last message: Edit puts it back in the box.
@@ -130,9 +132,28 @@ struct Said: View {
 
   @ViewBuilder private var words: some View {
     if agent {
-      AgentWords(text: text, marks: marks, more: detail?.isEmpty == false) { onRead?(whole) }
+      AgentWords(text: text, marks: marks, more: detail?.isEmpty == false, paragraph: paragraph) { onRead?(whole) }
     } else {
       UserWords(text: text, marks: marks) { onRead?(text) }
+    }
+  }
+
+  /// A paragraph's long-press menu: the tapbacks on its words alone, theirs there chosen, and Copy.
+  private var paragraph: ((String) -> AnyView)? {
+    guard let onWords else { return nil }
+    let marks = marks
+    let ink = ink
+    return { words in
+      let was = marks.last { $0.mine && $0.text == words }?.reaction
+      return AnyView(
+        Group {
+          TapbackMenu(mine: was, ink: ink) { r in onWords(words, r, was) }
+          Button {
+            UIPasteboard.general.string = words
+          } label: {
+            Label("Copy", systemImage: "doc.on.doc")
+          }
+        })
     }
   }
 
@@ -209,6 +230,7 @@ private struct AgentWords: View {
   let marks: [WordMark]
   /// It has a detail.
   let more: Bool
+  var paragraph: ((String) -> AnyView)?
   let read: () -> Void
   @State private var full: CGFloat = 0
 
@@ -218,7 +240,7 @@ private struct AgentWords: View {
   var body: some View {
     let clamped = full > most
     VStack(alignment: .leading, spacing: 2) {
-      Markdown(text, fill: false, marks: marks)
+      Markdown(text, fill: false, marks: marks, paragraph: paragraph)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self, of: \.size.height) { full = $0 }
         .frame(maxHeight: clamped ? most : nil, alignment: .top)

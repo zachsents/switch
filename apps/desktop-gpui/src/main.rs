@@ -5,7 +5,11 @@
 // A release build on Windows is a windowed app, with no console beside it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use base::{color_panel, native_menu, webview};
+#[cfg(target_os = "macos")]
+use base::{color_panel, native_menu};
+use base::webview;
+#[cfg(not(target_os = "macos"))]
+use platform::menus::{color_panel, native_menu};
 
 mod a2ui;
 mod app;
@@ -40,6 +44,11 @@ mod items;
 mod json;
 mod kit;
 mod links;
+#[cfg(not(windows))]
+mod local;
+// What launching at login and updating by themselves are on Windows.
+#[cfg(windows)]
+#[path = "local_windows.rs"]
 mod local;
 mod look;
 mod markdown;
@@ -48,8 +57,12 @@ mod marks;
 mod menu;
 #[cfg(target_os = "macos")]
 mod media;
-// Elsewhere (Windows) nothing plays video or sound in place yet: the same calls, no player.
-#[cfg(not(target_os = "macos"))]
+// Windows plays them with Media Foundation, the same calls and look.
+#[cfg(windows)]
+#[path = "media_windows.rs"]
+mod media;
+// Elsewhere nothing plays video or sound in place: the same calls, no player.
+#[cfg(not(any(target_os = "macos", windows)))]
 #[path = "media_elsewhere.rs"]
 mod media;
 mod media_glyphs;
@@ -62,6 +75,9 @@ mod outbox;
 mod own;
 mod palette;
 mod pictures;
+// Windows' Quick Look.
+#[cfg(windows)]
+mod preview;
 mod platform;
 mod queries;
 mod rail;
@@ -98,6 +114,11 @@ gpui::actions!(switch_app, [Quit]);
 fn main() {
     let started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // `--dictation`: Windows' dictation helper, as dictation.rs runs it (the Mac's is a Swift one).
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--dictation") {
+        std::process::exit(platform::dictation_windows::run());
+    }
     // `--install-core`: the core this app carries put in and started, without a window.
     if std::env::args().nth(1).as_deref() == Some("--install-core") {
         match platform::standalone::ensure() {
@@ -120,6 +141,9 @@ fn main() {
         }
         return;
     }
+    // On Windows: the user's one copy, or this launch's link handed to the one that runs.
+    #[cfg(windows)]
+    platform::instance::claim();
     // The core this app carries, put in or kept running, beside the window.
     if !outbox::quiet() {
         std::thread::spawn(|| {
@@ -132,6 +156,9 @@ fn main() {
     platform::before_run(&application);
     // `switchboard://` links the app is opened with, or sent while it runs.
     let (links_tx, mut links_rx) = futures::channel::mpsc::unbounded::<String>();
+    // On Windows they come through the app's own pipe (and "" from a second launch: come forward).
+    #[cfg(windows)]
+    platform::instance::serve(links_tx.clone());
     application.on_open_urls(move |urls| {
         for u in urls {
             let _ = links_tx.unbounded_send(u);
@@ -168,7 +195,9 @@ fn main() {
                 // The window comes back for it, and the link opens once the brain is read.
                 cx.update(|cx| {
                     platform::lifecycle::show_main(cx);
-                    links::when_ready(url, cx)
+                    if !url.is_empty() {
+                        links::when_ready(url, cx)
+                    }
                 });
             }
         })
@@ -187,7 +216,8 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Switchboard".into()),
+                    // Windows shows it, on the taskbar: the app's name.
+                    title: Some(if cfg!(windows) { platform::lifecycle::app_name() } else { "Switchboard".into() }.into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(10.), px(8.))),
                 }),

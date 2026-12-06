@@ -32,6 +32,10 @@ const ARCHIVES = {
     bytes: 129_938_239,
     sha256: "176ee5c55486c22de43128871189061365ea28e881fc96016fd18e7cb59437c8",
   },
+  win64: {
+    bytes: 127_876_264,
+    sha256: "9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e",
+  },
 } as const
 type Platform = keyof typeof ARCHIVES
 
@@ -41,6 +45,7 @@ const PLATFORMS: Readonly<Record<string, Platform>> = {
   "darwin-x64": "mac-x64",
   "linux-x64": "linux64",
   "linux-arm64": "linux-arm64",
+  "win32-x64": "win64",
 }
 
 /** How long a call waits for the browser to be fetched before saying it's still coming. */
@@ -379,7 +384,14 @@ const install = async (dir: string, root: string, platform: Platform) => {
   // Unpacked beside its place, then moved in, so a half-unpacked one is never taken for it.
   const unpacking = `${root}.unpacking`
   rmSync(unpacking, { recursive: true, force: true })
-  const unzip = Bun.spawnSync(["unzip", "-q", "-o", zip, "-d", unpacking])
+  // Windows has no unzip; its tar (bsdtar) unpacks a zip, into a folder that's there.
+  const windows = process.platform === "win32"
+  if (windows) {
+    mkdirSync(unpacking, { recursive: true })
+  }
+  const unzip = Bun.spawnSync(
+    windows ? ["tar", "-xf", zip, "-C", unpacking] : ["unzip", "-q", "-o", zip, "-d", unpacking],
+  )
   rmSync(zip, { force: true })
   if (unzip.exitCode !== 0) {
     throw new Error(`The preview browser didn't unpack: ${unzip.stderr.toString().trim()}`)
@@ -452,7 +464,11 @@ const make = (config: { readonly dir: string }): PreviewShape => {
     if (platform === undefined) {
       throw new Error(`No preview browser for ${process.platform}-${process.arch}`)
     }
-    const exe = path.join(root, `chrome-headless-shell-${platform}`, "chrome-headless-shell")
+    const exe = path.join(
+      root,
+      `chrome-headless-shell-${platform}`,
+      process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell",
+    )
     if (!existsSync(exe)) {
       installing ??= fetchOnce(platform)
       const done = await Promise.race([

@@ -36,6 +36,7 @@ const CLI = [
   "/opt/homebrew/bin/tailscale",
   "/usr/bin/tailscale",
   "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+  "C:\\Program Files\\Tailscale\\tailscale.exe",
 ].find((p) => existsSync(p))
 
 const ALLOW_MS = 10 * 60_000

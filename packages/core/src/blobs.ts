@@ -18,6 +18,7 @@ import { HttpRouter } from "effect/http"
 
 import { LIGHT, LIGHT_GZ, stlTriangles } from "./light-size.ts"
 import { web } from "./web.ts"
+import { self } from "./self.ts"
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -165,7 +166,6 @@ const LIGHT_MAX = 1024 ** 3
 const lightening = new Map<string, Promise<string | null>>()
 
 /** This build run again: the compiled `switch`, else bun on its main.ts. */
-const self = Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main]
 
 /**
  * A model's light copy, kept gzipped beside its data (a dot file, so no name it's given meets it),

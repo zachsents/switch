@@ -35,9 +35,13 @@ fn localized(skeleton: &'static str, ms: f64) -> String {
     })
 }
 
-/// A time as English writes a CLDR skeleton, where there's no Foundation to read the locale from.
+/// A time as the PC's locale writes a CLDR skeleton (Windows' ICU); English's where it can't.
 #[cfg(not(target_os = "macos"))]
 fn localized(skeleton: &'static str, ms: f64) -> String {
+    #[cfg(windows)]
+    if let Some(s) = crate::platform::icu::date(skeleton, ms) {
+        return s;
+    }
     let format = match skeleton {
         "EEEEMMMd" => "%A, %b %-d",
         "jmm" => "%-I:%M %p",

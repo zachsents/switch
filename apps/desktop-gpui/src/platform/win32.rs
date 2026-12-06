@@ -42,11 +42,17 @@ pub fn set_alpha(window: &Window, alpha: f64) {
     }
 }
 
-/// Shows the window and brings it forward.
+/// Shows the window and brings it forward. A window made unseen is shown the first time by gpui,
+/// which puts it where and as big as it was made (Windows' own show would leave it at the
+/// system's default place and size).
 pub fn show(window: &Window) {
     if let Some(h) = hwnd(window) {
         // SAFETY: gpui's live window, on the thread that made it.
         unsafe {
+            if IsWindowVisible(h) == 0 && IsIconic(h) == 0 {
+                window.activate_window();
+                return;
+            }
             ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
             SetForegroundWindow(h);
         }
@@ -103,7 +109,7 @@ pub fn set_appearance(_a: crate::theme::Appearance) {}
 pub fn bring_all_to_front() {}
 
 pub fn app_name() -> String {
-    "Switch".into()
+    super::instance::NAME.into()
 }
 
 pub fn keep_frames_through_full_screen() {}
@@ -148,4 +154,43 @@ pub fn pointer() -> Option<(f64, f64)> {
     let mut p = POINT { x: 0, y: 0 };
     // SAFETY: the cursor's position, written where asked.
     (unsafe { GetCursorPos(&mut p) } != 0).then_some((f64::from(p.x), f64::from(p.y)))
+}
+
+/// Drags the window by the press under way, as its caption would: Windows' own move loop, which
+/// runs until the button's let go (gpui's `start_window_move` is the Mac's alone). It's posted, so
+/// the loop starts after the event that asked for it, never inside gpui's handling of it.
+pub fn start_move(window: &mut Window) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{HTCAPTION, PostMessageW, WM_NCLBUTTONDOWN};
+    let Some(h) = hwnd(window) else { return };
+    let mut p = POINT { x: 0, y: 0 };
+    // SAFETY: gpui's live window; the press is handed to the system as a press on the caption.
+    unsafe {
+        GetCursorPos(&mut p);
+        ReleaseCapture();
+        let at = ((p.y as u32 & 0xffff) << 16) | (p.x as u32 & 0xffff);
+        PostMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, at as isize);
+    }
+}
+
+thread_local! {
+    static LATER: std::cell::RefCell<Vec<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+/// Runs `f` on this (the main) thread from the message loop, once gpui's handling of the event
+/// under way is over: for what runs a modal loop of its own (Windows' share window), which would
+/// otherwise call back into gpui while it's busy.
+pub fn later(f: impl FnOnce() + 'static) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+    unsafe extern "system" fn fire(_: HWND, _: u32, id: usize, _: u32) {
+        // SAFETY: the thread's own timer, killed as it fires.
+        unsafe { KillTimer(std::ptr::null_mut(), id) };
+        let due = LATER.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        for f in due {
+            f();
+        }
+    }
+    LATER.with(|l| l.borrow_mut().push(Box::new(f)));
+    // SAFETY: a thread timer (no window) with a procedure, fired by this thread's message loop.
+    unsafe { SetTimer(std::ptr::null_mut(), 0, 0, Some(fire)) };
 }

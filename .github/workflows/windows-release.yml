@@ -1,0 +1,226 @@
+# Switch for Windows, for a release scripts/release.sh has made (apps/desktop-gpui/scripts/release.sh
+# runs this after the Mac's and waits for it): the app built for release (gpui's shaders need the
+# Windows SDK's fxc, so on Windows), the core it carries (`core\`), the app's exe and the core's
+# signed with Microsoft Artifact Signing, the folder zipped for updates, the installer built and
+# signed, and both uploaded to the release. The update's manifest (update-windows.json) is signed
+# on the core machine, with the feed's key, which never comes here.
+#
+# Signing is on once the repository's variables name it (AZURE_CLIENT_ID, AZURE_TENANT_ID,
+# ARTIFACT_SIGNING_ENDPOINT, ARTIFACT_SIGNING_ACCOUNT, ARTIFACT_SIGNING_PROFILE; OIDC through the
+# `release` environment, subject repo:zachsents/switch:environment:release); until
+# ARTIFACT_SIGNING_PROFILE is set everything is built and uploaded unsigned.
+name: Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The release's version, e.g. 0.1.0 (its tag is v<version>)"
+        required: true
+      hash:
+        description: "The commit it's built from, in the source repo (SWITCH_BUILD_HASH)"
+        required: true
+      feed:
+        description: "The update feed baked in (SWITCH_GPUI_UPDATES)"
+        required: true
+      update_key:
+        description: "The feed's Ed25519 public key, base64 (SWITCH_UPDATE_KEY)"
+        required: true
+      app_id:
+        description: "The app's id (SWITCH_APP_ID)"
+        default: ax.switch.desktop
+      scheme:
+        description: "The link scheme it registers (SWITCH_APP_SCHEME)"
+        default: switchboard
+      extensions_repo:
+        description: "SWITCH_EXTENSIONS_REPO"
+        default: ""
+      extensions_hide:
+        description: "SWITCH_EXTENSIONS_HIDE"
+        default: ""
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: windows-release-${{ inputs.version }}
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    environment: release
+    env:
+      VERSION: ${{ inputs.version }}
+      TAG: v${{ inputs.version }}
+      NAME: Switch
+      # The app's folder, at a short path: the core's packages nest deep, and Windows' tools (Inno
+      # Setup's among them) stop at 260 characters.
+      APP_DIR: C:\sw\app
+      SWITCH_APP_NAME: Switch
+      SWITCH_APP_VERSION: ${{ inputs.version }}
+      SWITCH_BUILD_HASH: ${{ inputs.hash }}
+      SWITCH_GPUI_UPDATES: ${{ inputs.feed }}
+      SWITCH_UPDATE_KEY: ${{ inputs.update_key }}
+      SWITCH_APP_ID: ${{ inputs.app_id }}
+      SWITCH_APP_SCHEME: ${{ inputs.scheme }}
+      SWITCH_EXTENSIONS_REPO: ${{ inputs.extensions_repo }}
+      SWITCH_EXTENSIONS_HIDE: ${{ inputs.extensions_hide }}
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      GH_TOKEN: ${{ github.token }}
+      SIGNING: ${{ vars.ARTIFACT_SIGNING_PROFILE != '' }}
+    steps:
+      - name: Check the inputs
+        shell: pwsh
+        run: |
+          if ($env:VERSION -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "a version is like 0.1.0" }
+          if ($env:SWITCH_BUILD_HASH -notmatch '^[0-9a-f]{40}$') { throw "the hash is a full commit" }
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json tagName | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "no release $env:TAG to add to" }
+
+      - uses: actions/checkout@v5
+        with:
+          ref: v${{ inputs.version }}
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      # The Rust build, cached by its lockfile (saved below once the app has built, so a run that
+      # failed before it never leaves an empty one): a release after the first takes minutes.
+      - name: Restore the Rust build
+        id: rust
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/desktop-gpui/target
+          key: windows-release-rust-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}
+          restore-keys: windows-release-rust-
+
+      - name: Install the packages
+        run: bun install --frozen-lockfile
+
+      - name: Build the core
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:APP_DIR | Out-Null
+          bun scripts/build-core.ts "$env:APP_DIR\core" bun-windows-x64
+          if ($LASTEXITCODE -ne 0) { throw "the core didn't build" }
+
+      # Dictation's whisper.cpp (whisper-rs-sys) is built by CMake with MSVC, its bindings by bindgen
+      # on libclang: the runner has both (CMake, LLVM at C:\Program Files\LLVM).
+      - name: Build the app
+        id: app
+        shell: pwsh
+        working-directory: apps/desktop-gpui
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        run: |
+          cmake --version | Select-Object -First 1
+          & "$env:LIBCLANG_PATH\clang.exe" --version | Select-Object -First 1
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { throw "the app didn't build" }
+          Copy-Item target\release\switch-gpui.exe "$env:APP_DIR\$env:NAME.exe"
+          # The core's keeper beside the core it keeps (platform/keeper.rs).
+          Copy-Item target\release\switch-keeper.exe "$env:APP_DIR\core\switch-keeper.exe"
+
+      - name: Save the Rust build
+        if: steps.app.outcome == 'success' && steps.rust.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/desktop-gpui/target
+          key: windows-release-rust-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}
+
+      - name: Azure login (signing)
+        if: env.SIGNING == 'true'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          # The CI app signs with the account's profile and holds no subscription role.
+          allow-no-subscriptions: true
+
+      - name: Sign the app and its core
+        if: env.SIGNING == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: |
+            C:\sw\app\Switch.exe
+            C:\sw\app\core\switch.exe
+            C:\sw\app\core\switch-keeper.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
+      - name: Zip the app for updates
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Push-Location $env:APP_DIR
+          7z a -tzip -mx=7 "$env:GITHUB_WORKSPACE\out\$env:NAME-$env:VERSION-windows.zip" * | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "the zip failed" }
+          Pop-Location
+
+      - name: Build the installer
+        shell: pwsh
+        working-directory: apps/desktop-gpui/windows
+        run: |
+          # Microsoft's Evergreen bootstrapper, run by the installer when the runtime is missing.
+          Invoke-WebRequest -Uri https://go.microsoft.com/fwlink/p/?LinkId=2124703 -OutFile MicrosoftEdgeWebview2Setup.exe
+          $sig = Get-AuthenticodeSignature MicrosoftEdgeWebview2Setup.exe
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "the WebView2 bootstrapper isn't Microsoft's" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $scheme = @(); if ($env:SWITCH_APP_SCHEME) { $scheme = @("/DScheme=$env:SWITCH_APP_SCHEME") }
+          & $iscc /Q "/DAppDir=$env:APP_DIR" "/DVersion=$env:VERSION" "/DAppId=$env:SWITCH_APP_ID" "/DAppName=$env:NAME" "/DAppExe=$env:NAME.exe" "/DOut=$env:GITHUB_WORKSPACE\out" @scheme switch.iss
+          if ($LASTEXITCODE -ne 0) { throw "the installer didn't build" }
+
+      - name: Sign the installer
+        if: env.SIGNING == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\out\Switch-Setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
+      - name: Upload to the release
+        shell: pwsh
+        run: |
+          Get-ChildItem out | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
+          gh release upload $env:TAG out\Switch-Setup.exe "out\$env:NAME-$env:VERSION-windows.zip" --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "the upload failed" }

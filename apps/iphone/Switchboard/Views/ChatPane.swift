@@ -277,6 +277,7 @@ struct ChatPane: View {
           insets: l.line.replyTo.map(inset).filter { if case .ask = $0.reply { !$0.name.isEmpty } else { true } }, marks: WordMark.of(l.line.parts, agent: l.line.agent, ink: mine),
           onInset: { go($0) },
           onReact: held ? { r in phone.react(l.line.seq, r, was: l.line.reactions.user) } : nil,
+          onWords: held && l.line.agent ? { [seq = l.line.seq] words, r, was in phone.react(seq, r, was: was, words: words) } : nil,
           onEmoji: held ? { emojiFor = (seq: l.line.seq, file: nil) } : nil,
           onEdit: edit && Self.fresh(l.line) ? { editing = (l.line.seq, l.line.text) } : nil,
           onUnsend: held && Self.fresh(l.line) ? { phone.unsend(l.line.seq) } : nil,

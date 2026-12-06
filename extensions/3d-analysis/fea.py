@@ -5,8 +5,8 @@ fea_run checks the parts and the load here (fea_spec.py) before renting anything
 delete-by), puts the engine (fea_box/engine.py: gmsh meshing sized to the walls, a CalculiX deck with the supports, the
 load and any rigid contact, the solve, the numbers and pictures) and its scheduler (fea_box/runner.py) on it, watches
 status.json over ssh, fetches the results here, records the study and each part (fea_study and fea_case events), and
-deletes the box once it's idle, checking Hetzner holds nothing of it. Renting is the user's money: fea_run and fea_add
-speak for the user; the loop only watches, fetches and deletes.
+deletes the box once it's idle, checking Hetzner holds nothing of it. Renting a short-lived box is the agent's call
+(the user, Nov 17), so no tool here goes through the outbound gate; max_usd and the delete-by hold the spend, and the loop deletes.
 """
 
 import contextlib
@@ -902,7 +902,7 @@ def check(parts, load=None, material="petg", mesh=None):
         shutil.rmtree(folder, ignore_errors=True)
 
 
-@app.tool(name="fea_run", speaks_for_person=True, schema={
+@app.tool(name="fea_run", schema={
     "type": "object",
     "properties": {
         "parts": PARTS_SCHEMA, "load": LOAD_SCHEMA, "material": MATERIAL_SCHEMA, "mesh": MESH_SCHEMA,
@@ -1088,7 +1088,7 @@ def live(st):
                          (" yet (status says how setting it up goes)" if st["state"] in ("booting", "installing") else ""))
 
 
-@app.tool(name="fea_add", speaks_for_person=True, schema={
+@app.tool(name="fea_add", schema={
     "type": "object",
     "properties": {
         "study": {"type": "string", "description": "The study (its id or name)."},

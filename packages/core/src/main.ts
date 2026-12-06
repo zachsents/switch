@@ -10,6 +10,14 @@
 // `deny`, `revoke` and `rotate` manage credentials.
 import path from "node:path"
 
+// Windows names it Path; every child's environment here is built with PATH. Its variables are one
+// whatever their case, so this renames it.
+if (process.platform === "win32" && process.env.PATH !== undefined) {
+  const value = process.env.PATH
+  delete process.env.PATH
+  process.env.PATH = value
+}
+
 // Filesystem-loaded SDK workers travel with the release and every installed host bundle.
 if (process.env.SWITCH_PROVIDER_RUNTIME === undefined) {
   const beside = path.join(path.dirname(process.execPath), "provider-runtime")

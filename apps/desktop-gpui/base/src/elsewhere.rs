@@ -19,6 +19,7 @@ pub mod native_menu {
     pub fn about() {}
 }
 
+#[cfg(not(windows))]
 pub mod webview {
     use std::rc::Rc;
 

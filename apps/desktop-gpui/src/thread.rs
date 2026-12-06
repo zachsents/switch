@@ -617,7 +617,7 @@ impl ThreadView {
             return false;
         }
         let b = self.steer.clone();
-        if m.platform && k.key == "v" && !m.shift {
+        if crate::commands::primary(m) && k.key == "v" && !m.shift {
             b.update(cx, |b, cx| b.paste_outside(window, cx));
             return true;
         }

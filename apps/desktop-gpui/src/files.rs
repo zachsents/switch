@@ -283,15 +283,21 @@ pub fn system_type(_name: &str) -> String {
     String::new()
 }
 
-/// Elsewhere a paste is gpui's: its words, no files yet.
-#[cfg(not(target_os = "macos"))]
+/// Files on the clipboard join it as chips (files Explorer copied, a picture's data), as the
+/// desktop's paste takes `clipboardData.files`.
+#[cfg(windows)]
 pub fn pasted() -> Vec<Chosen> {
-    vec![]
+    use crate::platform::pasteboard;
+    let paths = pasteboard::pasted_paths();
+    if !paths.is_empty() {
+        return choose_paths(&paths);
+    }
+    pasteboard::pasted_picture().map(|png| choose(vec![("image.png".to_string(), "image/png".to_string(), png)])).unwrap_or_default()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 pub fn pasted_words() -> bool {
-    true
+    crate::platform::pasteboard::has_words()
 }
 
 /// A TIFF's picture as PNG.

@@ -364,6 +364,7 @@ pub fn shot(cx: &mut App) {
             }
             // AppKit asks the window for its accessibility, as VoiceOver would: gpui builds its tree.
             let _ = cx.update_window(window.into(), |_, window, _| {
+                #[cfg(target_os = "macos")]
                 if let Some(w) = crate::platform::appkit::ns_window(window)
                     && let Some(v) = w.contentView()
                 {

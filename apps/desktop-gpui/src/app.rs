@@ -78,6 +78,22 @@ pub fn sideways(handle: Option<gpui::ScrollHandle>) -> impl Fn(&gpui::ScrollEven
 const SWIPE_PX: f32 = 140.;
 const PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// Edit ▸ Copy from the menus (Windows' own windows) reaches a page that had the keys as they were
+/// opened, as the Mac's reaches the page with the keys through AppKit.
+#[cfg(windows)]
+fn page_copy<E: InteractiveElement>(d: E) -> E {
+    d.capture_action(|_: &ui_sdk::native::text_field::Copy, window, cx| {
+        if crate::webview::copy_from_menu(window) {
+            cx.stop_propagation();
+        }
+    })
+}
+
+#[cfg(not(windows))]
+fn page_copy<E>(d: E) -> E {
+    d
+}
+
 fn dark(a: WindowAppearance) -> bool {
     matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
@@ -116,6 +132,9 @@ impl Root {
         // theme follows it.
         crate::platform::appkit::set_appearance(Held::theme(cx).appearance);
         let look = Look::of(&Held::theme(cx), dark(window.appearance()));
+        // Pages (WebView2) in the appearance the app shows, as their media query says.
+        #[cfg(windows)]
+        base::webview::set_appearance(Some(look.dark));
         let was = Look::get(cx);
         let same = was.bg == look.bg && was.zoom == look.zoom && was.dark == look.dark && was.line1 == look.line1 && was.line2 == look.line2 && was.line_section == look.line_section && was.w1 == look.w1 && was.w2 == look.w2 && was.w_section == look.w_section && was.go == look.go && was.yellow == look.yellow && was.orange == look.orange && was.red == look.red;
         if !same {
@@ -315,6 +334,7 @@ impl Render for Root {
         };
         crate::menu::window_roles(div(), true)
             .key_context("Switch")
+            .map(page_copy)
             .on_action(|d: &Do, window, cx| {
                 // Dictation answers ⌘D where it listens, a global action.
                 if d.0 == crate::commands::Command::Dictate {

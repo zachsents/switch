@@ -248,7 +248,7 @@ const layerHosts = Layer.unwrap(
     })
     const machine = {
       ...local,
-      env: { ...local.env, PATH: `${local.env.PATH ?? ""}:${cliDirectory(c.dir)}` },
+      env: { ...local.env, PATH: `${local.env.PATH ?? ""}${path.delimiter}${cliDirectory(c.dir)}` },
     }
     return Layer.merge(
       Hosts.layer(hostsOf(yield* loadLogins(c), machine)),

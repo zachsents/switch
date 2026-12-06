@@ -55,6 +55,7 @@ SIGNED_OUT_S = 600
 SIGNED_OUT_AGAIN_H = 6
 CANCEL_PAUSE_S = 15 * 60
 HEARTBEAT_S = 600
+REQUESTS_CAPTURE_S = 30 * 60
 KEEP = 6  # messages kept per conversation
 PAGE_JS = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "page.js")).read()
 
@@ -62,7 +63,7 @@ poll_lock = threading.Lock()
 wake = threading.Event()
 convs = {}  # entity -> its latest facts
 status = {"state": "starting", "polls": 0, "errors": 0, "vitals_at": 0, "signed_out_event_at": 0, "account": None,
-          "caught_up": False, "caught_up_at": int(time.time() * 1000), "said_caught_up": None}
+          "caught_up": False, "caught_up_at": int(time.time() * 1000), "said_caught_up": None, "requests_capture_at": 0}
 """`caught_up`: whether the last look read the whole inbox and the message requests; `caught_up_at`: when a
 look last did; `said_caught_up`: what the latest heartbeat said of it."""
 
@@ -182,8 +183,9 @@ def capture():
     # From a fresh inbox into requests: the message requests.
     answers = steps([{"op": "navigate", "url": BASE + "/direct/inbox/"}, {"op": "wait", "seconds": 4},
                      js({"op": "hook"}), js({"op": "go", "href": "/direct/requests/"}), {"op": "wait", "seconds": 4},
-                     js({"op": "templates"}), {"op": "navigate", "url": PARK}], timeout=90)
-    got = next((a.get("templates") for a in answers if "templates" in a), {}) or {}
+                     js({"op": "templates"}), {"op": "wait", "seconds": 6}, js({"op": "templates"}),
+                     {"op": "navigate", "url": PARK}], timeout=90)
+    got = next((a.get("templates") for a in reversed(answers) if "templates" in a), {}) or {}
     log(f"captured: {', '.join(f'{k} ({v['age_s']}s old)' for k, v in got.items()) or 'nothing'}")
     if "inbox" not in got:
         raise RuntimeError("the inbox page never ran its inbox query")
@@ -320,6 +322,13 @@ def poll():
         status["caught_up"] = False  # until this look reads everything
         backfill = not convs
         a = page({"op": "read", "requests": True})
+        if a.get("requests_error") and now_ms() - status["requests_capture_at"] > REQUESTS_CAPTURE_S * 1000:
+            # The inbox replays but the message requests' query doesn't (Instagram moved on from the captured
+            # one): capture the queries again, at most every REQUESTS_CAPTURE_S, rather than stay behind.
+            status["requests_capture_at"] = now_ms()
+            log(f"message requests: {a['requests_error']}; capturing again")
+            capture()
+            a = page({"op": "read", "requests": True})
         me = a.get("me") or {}
         status["account"] = me.get("username") or status["account"]
         if status["account"] and SWITCH:
@@ -347,12 +356,31 @@ def poll():
 # State, from the brain: the latest facts of each conversation.
 
 
-def load_state():
+def state_rows():
+    """Each conversation's latest recorded facts, as (entity, facts): in Switch from its own thread events
+    (`switch/read`), else from Switchboard's stream."""
+    if SWITCH:
+        rows = app.ask("switch/read", {"where": [{"field": "type", "op": "==", "value": "instagram-dms.thread"}],
+                                       "latest": "payload.data.entity", "limit": 500})
+        for row in rows.get("rows") or []:
+            data = ((row.get("payload") or {}).get("data") or {}) if isinstance(row, dict) else {}
+            facts = data.get("facts")
+            if isinstance(facts, str):
+                try:
+                    facts = json.loads(facts)
+                except ValueError:
+                    facts = None
+            yield data.get("entity"), facts
+        return
     code, out, err = sb("query", f'stream("{STREAM}") | where kind == "observation" | latest by body.entity | project entity = body.entity, facts = body.facts')
     if code != 0:
         raise RuntimeError(f"couldn't read {STREAM}: {(err or out).strip()[:300]}")
     for row in json.loads(out).get("rows", []):
-        entity, facts = (row.get("entity"), row.get("facts")) if isinstance(row, dict) else row
+        yield (row.get("entity"), row.get("facts")) if isinstance(row, dict) else row
+
+
+def load_state():
+    for entity, facts in state_rows():
         if entity and isinstance(facts, dict):
             convs.setdefault(entity, facts)  # what a look has read since is newer
     log(f"{len(convs)} conversations known from {STREAM}")
@@ -403,10 +431,13 @@ def due():
 
 
 def loop():
-    try:
-        load_state()
-    except Exception as e:  # REVIEW: without state the first poll backfills quietly, so nothing wakes twice
-        log(f"state: {e}")
+    for attempt in range(6):  # the core may still be coming up, as it is after a deploy
+        try:
+            load_state()
+            break
+        except Exception as e:  # REVIEW: without state the first poll backfills quietly, so nothing wakes twice
+            log(f"state: {e}")
+            time.sleep(10 * (attempt + 1))
     while True:
         wait_s, live = interval()
         try:

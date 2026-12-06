@@ -10,11 +10,15 @@ struct Markdown: View {
   let fill: Bool
   /// Tapbacks on its words, drawn on them.
   let marks: [WordMark]
+  /// A paragraph's own long-press menu, given its words as they show: set on the agent's bubble
+  /// when it has more than one, so a tapback (a yes, a no) can answer one paragraph alone.
+  let paragraph: ((String) -> AnyView)?
 
-  init(_ text: String, fill: Bool = true, marks: [WordMark] = []) {
+  init(_ text: String, fill: Bool = true, marks: [WordMark] = [], paragraph: ((String) -> AnyView)? = nil) {
     self.text = text
     self.fill = fill
     self.marks = marks
+    self.paragraph = paragraph
   }
 
   var body: some View {
@@ -30,13 +34,14 @@ struct Markdown: View {
           ForEach(Array(blocks.enumerated()), id: \.offset) { n, block in
             Group {
               switch block.kind {
-              case .text: texts[n]
+              case .text: texts[n].modifier(ParagraphMenu(words: words(n), menu: menu))
               case .item(let depth, _):
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                   Text("•")
                   texts[n]
                 }
                 .padding(.leading, CGFloat(depth) * 14)
+                .modifier(ParagraphMenu(words: words(n), menu: menu))
               case .code(let words):
                 Text(words).font(SIS.data(12)).frame(maxWidth: .infinity, alignment: .leading)
               case .image(let alt, let link):
@@ -56,6 +61,20 @@ struct Markdown: View {
     .textRenderer(WordMark.Renderer())
     .textSelection(.enabled)
     .frame(maxWidth: fill ? .infinity : nil, alignment: .leading)
+  }
+
+  /// The paragraph menu, when it has more than one paragraph of words to choose from.
+  private var menu: ((String) -> AnyView)? {
+    guard let paragraph else { return nil }
+    let parsed = Markdown.parsed(text)
+    return parsed.attributed.compactMap { $0 }.count > 1 ? paragraph : nil
+  }
+
+  /// Block `n`'s words as they show, without their styling: what a tapback on it is on.
+  private func words(_ n: Int) -> String {
+    let parsed = Markdown.parsed(text)
+    guard n < parsed.attributed.count, let a = parsed.attributed[n] else { return "" }
+    return String(a.characters).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   /// What a text parses to: its blocks, each one's styled words, and the formulas held out of them.
@@ -228,5 +247,21 @@ struct ReplyImage: View {
     // A folder per link: djb2 of it, steady across launches.
     let key = String(url.absoluteString.utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }, radix: 16)
     return try await Blobs.file(url, folder: key, name: name(url, alt: alt))
+  }
+}
+
+/// A paragraph's long press: its own menu over it, lifted alone, instead of its bubble's.
+private struct ParagraphMenu: ViewModifier {
+  let words: String
+  let menu: ((String) -> AnyView)?
+
+  func body(content: Content) -> some View {
+    if let menu, !words.isEmpty {
+      content
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contextMenu { menu(words) }
+    } else {
+      content
+    }
   }
 }

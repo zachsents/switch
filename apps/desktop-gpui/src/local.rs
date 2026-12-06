@@ -139,7 +139,7 @@ pub fn set_local(login: Option<bool>, auto: Option<bool>) -> Local {
     })();
     let mut now = local();
     if let Err(e) = done {
-        now.error = Some(if e.is_empty() { "Could not save this Mac's settings. Try again.".into() } else { e });
+        now.error = Some(if e.is_empty() { format!("Could not save this {}'s settings. Try again.", crate::platform::helpers::MACHINE) } else { e });
     }
     now
 }

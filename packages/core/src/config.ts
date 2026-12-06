@@ -11,6 +11,7 @@ import { Config, Context, Effect, Layer, Option, Schema } from "effect"
 
 import { spec } from "./link.ts"
 import type { Spec } from "./link.ts"
+import { compiled } from "./self.ts"
 
 const extensionOptions = Schema.Record(
   Schema.String,
@@ -134,6 +135,7 @@ const TAILSCALE = [
   "/opt/homebrew/bin/tailscale",
   "/usr/bin/tailscale",
   "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+  "C:\\Program Files\\Tailscale\\tailscale.exe",
 ].find((p) => existsSync(p))
 
 const selfOf = Schema.decodeUnknownOption(
@@ -165,7 +167,6 @@ const tailnetName = () => {
 const hereName = () => tailnetName() ?? firstLabel(hostname()) ?? "localhost"
 
 // Compiled, this binary is bun too, with BUN_BE_BUN set; under bun, bun is what runs it.
-const compiled = Bun.main.startsWith("/$bunfs/")
 /** How to run bun, for an extension's package: adding it and running its entry. */
 export const BUN: { readonly argv: readonly string[]; readonly env: Record<string, string> } = {
   argv: [process.execPath],

@@ -50,7 +50,13 @@ pub fn bundle() -> Option<PathBuf> {
     Some(PathBuf::from(&s[..at + 4]))
 }
 
+/// The app's id on Windows, as its build names it (`SWITCH_APP_ID`, bundle.sh's); `switch.local.dev`
+/// for a build that names none.
+#[cfg(windows)]
+pub static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| option_env!("SWITCH_APP_ID").filter(|s| !s.is_empty()).unwrap_or("switch.local.dev").to_string());
+
 /// The app's id, as its bundle says; `switch.local.dev` outside one.
+#[cfg(not(windows))]
 pub static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     bundle()
         .and_then(|app| {
@@ -72,3 +78,27 @@ pub fn support() -> PathBuf {
 pub fn support() -> PathBuf {
     dirs::data_dir().unwrap_or_else(home).join(&*ID)
 }
+
+/// Opens a file or an address with what the system opens it with: its default app, the browser.
+pub fn open_external(target: &std::ffi::OsStr) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/usr/bin/open").arg(target).spawn();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide: Vec<u16> = target.encode_wide().chain(std::iter::once(0)).collect();
+        let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: nul-terminated strings that outlive the call; no window, folder or parameters.
+        let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+        if (r as isize) <= 32 {
+            log::warn!("open {}: ShellExecute answered {}", target.to_string_lossy(), r as isize);
+        }
+    }
+}
+
+/// What this computer is called in the app's words: "Mac", "PC".
+pub const MACHINE: &str = if cfg!(target_os = "macos") { "Mac" } else { "PC" };

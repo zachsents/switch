@@ -1,6 +1,6 @@
 // Selected-agent managed installs follow T3 Code's AcpRegistrySupport exact pins and checksums.
 import { statSync } from "node:fs"
-import { chmod, mkdir, readFile, readdir, realpath, rm } from "node:fs/promises"
+import { chmod, copyFile, link, mkdir, readFile, readdir, realpath, rm } from "node:fs/promises"
 import path from "node:path"
 import { writeFileAtomic } from "@switch/brain/files"
 import { Effect, Schema } from "effect"
@@ -151,6 +151,14 @@ for out,name,hard in links:
  if hard: os.link(resolved,out)
  else: os.symlink(name,out)
 `
+const WINDOWS = process.platform === "win32"
+/** Python 3: on Windows its launcher (`py -3`), else `python`; `python3` there is the Store's stand-in. */
+const python = () => {
+  if (!WINDOWS) {
+    return ["python3"]
+  }
+  return Bun.which("py") === null ? ["python"] : ["py", "-3"]
+}
 const binaryInstall = async (agent: RegistryAgent, target: string, directory: string) => {
   const binary = agent.distribution.binary?.[target]
   if (binary === undefined) {
@@ -179,7 +187,7 @@ const binaryInstall = async (agent: RegistryAgent, target: string, directory: st
     if (binary.sha256 !== undefined && digest !== binary.sha256.toLowerCase()) {
       throw new Error("Registry checksum mismatch")
     }
-    await run(["python3", "-c", extract, archive, directory], process.env)
+    await run([...python(), "-c", extract, archive, directory], process.env)
     const command = await realpath(path.resolve(directory, binary.cmd))
     if (!relative(await realpath(directory), command)) {
       throw new Error("Registry executable escaped installation")
@@ -196,6 +204,20 @@ const binaryInstall = async (agent: RegistryAgent, target: string, directory: st
     await rm(archive, { force: true })
   }
 }
+/**
+ * On Windows npm's launcher is a .cmd, which no process starts by itself: its script, run by a Node
+ * linked into the installation (so its receipt names a program inside it, as elsewhere).
+ */
+const windowsScript = async (node: string, directory: string, root: string, script?: string) => {
+  if (script === undefined) {
+    throw new Error("Registry npm executable ambiguous")
+  }
+  const own = path.join(directory, "npm", "node.exe")
+  await link(node, own).catch(async () => {
+    await copyFile(node, own)
+  })
+  return path.join(root, script)
+}
 const npmInstall = async (agent: RegistryAgent, directory: string, runtime: string) => {
   const distribution = agent.distribution.npx
   if (distribution === undefined) {
@@ -204,7 +226,7 @@ const npmInstall = async (agent: RegistryAgent, directory: string, runtime: stri
   const at = distribution.package.lastIndexOf("@")
   const name = distribution.package.slice(0, at)
   const pinned = distribution.package.slice(at + 1).replace(/^v/u, "")
-  const node = path.join(runtime, "node")
+  const node = path.join(runtime, WINDOWS ? "node.exe" : "node")
   await run(
     [
       node,
@@ -219,9 +241,10 @@ const npmInstall = async (agent: RegistryAgent, directory: string, runtime: stri
       "--",
       distribution.package,
     ],
-    { ...process.env, PATH: `${runtime}:${process.env.PATH ?? ""}` },
+    { ...process.env, PATH: `${runtime}${path.delimiter}${process.env.PATH ?? ""}` },
   )
-  const root = path.join(directory, "npm", "lib", "node_modules", name)
+  // A global prefix holds node_modules at its top on Windows, its launchers beside it.
+  const root = path.join(directory, "npm", ...(WINDOWS ? [] : ["lib"]), "node_modules", name)
   const manifest: unknown = JSON.parse(await readFile(path.join(root, "package.json"), "utf-8"))
   const decoded = Schema.decodeUnknownSync(
     Schema.Struct({
@@ -244,14 +267,18 @@ const npmInstall = async (agent: RegistryAgent, directory: string, runtime: stri
   if (bin === undefined) {
     throw new Error("Registry npm executable ambiguous")
   }
-  const command = await realpath(path.join(directory, "npm", "bin", bin))
+  const command = await realpath(
+    WINDOWS
+      ? await windowsScript(node, directory, root, bins[bin])
+      : path.join(directory, "npm", "bin", bin),
+  )
   if (!relative(await realpath(directory), command)) {
     throw new Error("Registry npm executable escaped installation")
   }
   return {
-    command,
-    args: distribution.args ?? [],
-    env: { ...distribution.env, PATH: `${runtime}:${process.env.PATH ?? ""}` },
+    command: WINDOWS ? path.join(directory, "npm", "node.exe") : command,
+    args: [...(WINDOWS ? [command] : []), ...(distribution.args ?? [])],
+    env: { ...distribution.env, PATH: `${runtime}${path.delimiter}${process.env.PATH ?? ""}` },
     integrity: `npm:${distribution.package}`,
   }
 }
@@ -288,10 +315,13 @@ const packageInstall = async (
     throw new Error("Registry Python pin mismatch")
   }
   const bins = await readdir(environment.UV_TOOL_BIN_DIR)
-  const bin =
-    [agent.id, agent.id.replace(/-acp$/u, ""), identity[0]].find(
-      (name) => name !== undefined && bins.includes(name),
-    ) ?? (bins.length === 1 ? bins[0] : undefined)
+  // On Windows each is <name>.exe.
+  const exe = WINDOWS ? ".exe" : ""
+  const named = [agent.id, agent.id.replace(/-acp$/u, ""), identity[0]].find(
+    (name) => name !== undefined && bins.includes(`${name}${exe}`),
+  )
+  const only = bins.length === 1 ? bins[0] : undefined
+  const bin = named === undefined ? only : `${named}${exe}`
   if (bin === undefined) {
     throw new Error("Registry Python executable ambiguous")
   }

@@ -8,6 +8,9 @@
 #   <out>/update.json                   {"version","hash","url","sha256","sig"}, signed with the
 #                                       feed's Ed25519 key (src/platform/update.rs checks it)
 #
+# Published, the release then gets Windows' (scripts/release-windows.sh): the installer, the zip
+# and update-windows.json, built and signed on a GitHub runner, the manifest signed here.
+#
 # The app reads updates from the feed `releasesFeed` names, a folder whose update.json is the
 # newest (GitHub Releases' https://github.com/<owner>/<repo>/releases/latest/download). With
 # `releasesRepo` set, the commit goes out first (scripts/publish.sh, unless it's out already) and
@@ -131,9 +134,12 @@ if [ -n "$REPO" ]; then
   target=$(git -C "$src" log FETCH_HEAD --grep "^Source: $sha\$" --format=%H -1)
   [ -n "$target" ] || target=$(SWITCH_PUBLIC=$public sh "$src/scripts/publish.sh" "$sha")
   gh release create "v$version" --repo "$REPO" --target "$target" --latest --title "Switch $version" \
-    --notes "Open $NAME.dmg and drag Switch to Applications. macOS 14 or later, Apple silicon." \
+    --notes "Mac: open $NAME.dmg and drag Switch to Applications (macOS 14 or later, Apple silicon). Windows: run $NAME-Setup.exe (Windows 10 or later, x64)." \
     "$out/$NAME.dmg" "$out/$zip" "$out/update.json" >/dev/null
   say "published: https://github.com/$REPO/releases/tag/v$version"
+  # Windows: built and signed on GitHub's runner, its manifest signed here.
+  SWITCH_APP_ID=$APP_ID SWITCH_APP_SCHEME=switchboard SWITCH_EXTENSIONS_REPO=$(conf extensionsRepo) SWITCH_EXTENSIONS_HIDE=$(conf extensionsHide) \
+    sh "$src/apps/desktop-gpui/scripts/release-windows.sh" "$version" "$sha" "$REPO" "$FEED" "$pub" "$UPDATE_KEY"
 fi
 exit 0
 }

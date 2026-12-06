@@ -728,14 +728,260 @@ The app builds for `x86_64-pc-windows-msvc` from the same code: what's the Mac's
 `platform/appkit.rs`'s calls (`platform/win32.rs`), Credential Manager for the credential (keyring),
 gpui's toasts for notifications, the window's picture from gpui's frame, image-crate thumbnails,
 PowerShell in a ConPTY for terminals, Ctrl for ⌘ in every binding and the keys shown
-(`commands::key_binding`, `platform_glyphs`), Bahnschrift and Consolas for DIN and Menlo, and
-caption keys at the band's right end. Built with `cargo xwin build --target
+(`commands::key_binding`, `platform_glyphs`), and in the views' own key handlers
+(`commands::primary`), Consolas for Menlo, and caption keys at the band's right end. Built with `cargo xwin build --target
 x86_64-pc-windows-msvc` (a debug build compiles gpui's shaders as it starts, from gpui's source path;
 a release build compiles them with the Windows SDK's fxc, so it builds on Windows).
 
-Not on Windows yet: pages and widgets' web views (`base/src/elsewhere.rs`; WebView2 would be the
-counterpart), video and sound (`media_elsewhere.rs`; Media Foundation), dictation and Quick Look
-(Swift helpers), Copy and Share of a file and pasting files (`pasteboard`), native popup menus and
-the color panel, Messages' tapback glyphs (drawn ones instead), locale-aware dates and figures
-(English's), the carried core and launch at login (launchd), and updates (the feed and its swap are
-the Mac's app bundle).
+What the Mac's AppKit and helpers do, on Windows (each checked on a real Windows Server 2025 desktop
+at 1600x1000, driven by real pointer and keys):
+
+- Files to and from the clipboard (`platform/clipboard_win.rs`, `pasteboard` there): Copy puts a
+  file on it as Explorer's Copy does (CF_HDROP, a copy not a move), a picture also as PNG and a DIB,
+  so it pastes into Paint or a browser as the picture and into Explorer as the file. A paste in the
+  chat takes files Explorer copied, else a picture's data (PNG, else a DIB made PNG), as chips
+  (`files::pasted`). Share opens Windows' share window for the file
+  (IDataTransferManagerInterop, from the message loop after the menu's click: `appkit::later`).
+  Checked: two files pasted from Explorer became chips and sent; Copy Image pasted as a 320x200
+  picture and as the file; Download, Open (the default app, ShellExecute) and Show in Explorer.
+  Windows Server shows its share window with no targets ("couldn't show you all the ways"), as it
+  does for Explorer's own Share; Windows 11 lists its apps there.
+- Right-click menus, the menu bar's menus, the color panel and About (`platform/menus_win.rs`, as
+  `native_menu` and `color_panel`): each a window of the app's own drawing (gpui's pop-up kind: out
+  of the taskbar, on top, rounded by DWM as Windows 11's menus are), in the app's look. A menu opens
+  at the pointer, flips at the display's edge, takes ↑↓, ↵, Esc, ←/→ through submenus (a submenu's
+  name heads it, a click goes back) and a letter, shows each item's shortcut as the window binds it
+  (Ctrl+Shift+N), and goes when another window takes the front. Windows has no menu bar: the band's
+  first key (≡) and F10 open the menu bar's menus as one menu, the Mac's own items (Hide Others,
+  Show All, Bring All to Front) left out. The color panel is UI SDK for gpui's color picker (area,
+  hue, swatch, hex), one window whose choice reaches whoever opened it last, as AppKit's shared
+  panel's. Checked: a space's menu (Copy Link copied its link), a file's menu, ≡ and F10 into Help ▸
+  About and View, the theme's swatches into the panel.
+- Every window's strip (Settings, a widget's, an ask's, a terminal's, the reader's): Windows' caption
+  keys at its right end (`kit::caption_keys`, `kit::close_key` for a panel), no room for traffic
+  lights at its left (`kit::lights`), and dragging by Windows' own move loop (`appkit::start_move`,
+  WM_NCLBUTTONDOWN on the caption, posted so it starts after gpui's event). A window made unseen
+  (the composer) is shown the first time by gpui, where and as big as it was made.
+- The terminal's program in front and its folder (`terminal/proc_win.rs`): ConPTY has no process
+  group, so the program in front is the shell's newest descendant (conhost aside), its folder read
+  from its process parameters; a console's default title (the program's path) isn't taken as a title.
+  The terminal's own Copy, Paste and Select All are Ctrl+Shift+C/V/A (Ctrl+C is the shell's), Leave
+  Ctrl+Alt+Esc. Checked: `ping` in front showed "PING C:\test", the folder "~" at home.
+- Open in Terminal (`asks/terminal.rs`): Windows Terminal (`wt.exe`) where it's installed, else a
+  PowerShell console of its own, in the command's folder with the command typed at the prompt
+  (PSReadLine's buffer) waiting for ↵, the script removing itself. Checked from an item's card.
+- Days, times and figures in the PC's language (`platform/icu_win.rs`): Windows' own ICU
+  (icuin.dll) with CLDR's skeletons, as Foundation's formatters on a Mac; the clock (12 or 24 hours)
+  as the user set it. Checked with the culture set to de-DE.
+- The sign face: Datto's D-DIN Condensed (DIN 1451, OFL; `fonts/`) carried by the app as
+  "Switch Sign", its width marked normal and renamed as the OFL asks of a changed copy: gpui asks
+  DirectWrite for normal widths only, so Windows' Bahnschrift Condensed was never found.
+- "This Mac" reads "This PC" where the app names the machine (`helpers::MACHINE`), "Show in
+  Finder" "Show in Explorer", "Quick Look" "Preview".
+- Messages' tapback glyphs are the Mac's own art: on Windows `tapback.rs` draws its own.
+
+- Video and sound (`media_windows.rs`, `platform/media_engine.rs`): `media.rs`'s calls, look and
+  behavior (one plays at a time, tiles, the full screen's keys, a sound's line) on Media
+  Foundation's media engine, one per player on a thread of its own, its sound to the default output.
+  A video's engine runs in frame-server mode on a Direct3D 11 device (the GPU's, else WARP) and each
+  new frame comes back as a gpui picture, as gpui's surface is the Mac's alone. Checked: mp4 (H.264,
+  AAC), mov, mp3, m4a and wav play with sound and keep time; a video full screen plays with its keys.
+  webm (VP9, Opus) can't without the Store's VP9 and WebM extensions (Windows 11 usually has them):
+  then a tile stays on its black frame, its key does nothing, and the preview window shows the file
+  with "Windows can't play this video" and Open.
+- Dictation (`platform/dictation_windows.rs`): the app itself as `switch-gpui --dictation` speaks
+  `native/dictation.swift`'s protocol to `dictation.rs`, so the composer's keys, meter, Ctrl+D and
+  errors are the Mac's. It hears the default microphone through WASAPI (cpal) and recognizes on the
+  PC with whisper.cpp (whisper-rs; base.en, or base for another system language), its ~148 MB model
+  fetched from Hugging Face at a pinned commit and checked by SHA-256 the first time, into
+  `%LOCALAPPDATA%\Switch\speech`. The phrase under way is read again about twice a second (its
+  words volatile) and is final once a pause ends it. Windows.Media.SpeechRecognition was tried
+  first: its dictation needs Online speech recognition on (Microsoft's cloud) and hears only a
+  microphone. No microphone is "No microphone"; one Windows' privacy settings keep from desktop apps
+  is "Microphone not allowed", its key opening Settings' Microphone page.
+  `SWITCH_DICTATION_WAV=<file.wav>` hears a file instead, at its own pace. whisper.cpp is built for
+  x86-64-v3 (AVX2, `.cargo/config.toml`), which every PC Windows 11 runs on has; its C++ needs clang
+  19 or MSVC (the MSVC STL), and bindgen libclang. Checked: whisper.cpp's JFK sample and a spoken
+  sentence came out word for word; live words and the meter in the composer, ✓ kept them, ✕ dropped
+  them; "No microphone" on the real device path.
+- Quick Look is the preview window (`preview.rs`, `platform/preview_win.rs`), opened by
+  `quicklook::show` wherever the Mac opens Quick Look (a file's menu's Preview, a picture in the
+  agent's words). A picture fits it; a video plays and a sound shows its icon and line; a PDF's
+  pages (Windows.Data.Pdf) run down it; text and code show in the monospace; a 3D file turns as in a
+  chat (`model3d.rs`, whose wgpu runs on Direct3D 12 here, on WARP where there's no GPU); other files
+  show in their type's own preview handler (IPreviewHandler, Explorer's preview pane's: RTF, fonts,
+  mail, Office's once it's in) in a child window of its own, else as their icon, name and size with
+  Open. ← and → (↑ and ↓ too) go through the files it was given, Esc or Space closes it, its strip
+  has the name, Open and the caption keys. `SWITCH_GPUI_PREVIEW=<files by commas>` opens one.
+  Checked, light and dark: a sent message's PDF and .docx from the file's menu, and a picture, mp4,
+  webm, mp3, PDF, Rust source, STL, RTF and a font stepped through with the arrows.
+
+- Web content (`base/src/webview_windows.rs`, the `webview` module on Windows): `webview.rs`'s API
+  on WebView2 (webview2-com), each page a WebView2 controller in a child window of gpui's (a "clip"
+  window the size of what shows of the element, the page inside it at its own place, so a chat's list
+  or the widget column cuts it at their edges), point by point as the Mac's section above has it:
+  - Placed in the frame's paint, once every page and overlay has said where it is, and hidden on a
+    frame that doesn't draw it. A window's move reaches the screen a composition after a frame gpui
+    shows from the same paint, so the move waits for the composition that takes it (DwmFlush) and
+    gpui's frame lands on the same one. Checked by screen capture after each of a run of wheel
+    notches over a chat with an agent's page: before, the rows led the page by a step in about 4 of
+    10 captures; now in 1 of 36. At 150 % the page sits on its row as at 100 %.
+  - `covering()` hides a page under it (Ctrl+K's palette checked over a chat's page); `cutting()` cuts its
+    box out of the page's window region, so it shows and takes the clicks (Latest ↓ over a page,
+    clicked: the chat went to its end).
+  - The wheel: WebView2 takes it in its own process, so the page's script hands the up and down of a
+    page at its own height back as the wheel's own message to gpui's window; a part of the page that
+    scrolls itself keeps it until it's at its end in the wheel's way. Checked with a real wheel: two
+    notches down and up over the page's own list scrolled it, the third went on to the chat; the
+    widget column and a page in a widget's window too.
+  - The keys are a page's only once clicked or handed over (`focus`, a live screen opened): one it
+    takes on its own goes back to gpui's window, and a click anywhere on gpui's window takes them
+    back. `SWITCH_GPUI_PAGES=keys` and `framed-keys` (real clicks and keys, `SendInput`): untouched,
+    gpui's window had them and the page heard nothing; clicked, the page's (Chrome_WidgetWin_1) and
+    it heard "b"; after a click on the app, gpui's and it heard nothing. The ask's controller takes
+    them as it opens.
+  - Sandboxed as A2UI's frame: each page is served from its own address on a host that isn't on the
+    network (`http://page.switch.invalid/<n>`) by the controller's resource handler, a sandboxed one
+    with a CSP `sandbox` header (an opaque origin: no storage, no same origin) and the catalog's CSP
+    first in its head; every other load is refused unless its CSP's domains name it; any navigation
+    but its own document, a frame of its own from its `frameDomains` and a framed page's address is
+    cancelled; no new windows (a link goes through `ui/open-link`); no downloads; a sandboxed page in a private profile;
+    camera, microphone, location and clipboard only as `Sandbox` says, every other permission
+    refused; no WebRTC (its peer connections taken out of every frame as it starts, and its UDP off).
+    `SWITCH_GPUI_PAGES=sandbox`: each trick's CSP first, fetch, image, storage and clipboard refused,
+    the allowed one's fetch went, navigation refused and "still here". `web`, with a listener: the
+    allowed frame's request came, the other frame's and the clicked link's never did (the refused
+    frame still opens a bare TCP connection to its host, no request sent); a secure context
+    (`isSecureContext`, `crypto.subtle`, `getUserMedia`, the clipboard there). `keys`, with a
+    listener on 3478/UDP and 3479/TCP: `RTCPeerConnection` undefined and nothing arrived.
+  - `alert`, `confirm` and `prompt` as Windows' own dialogs over the window (a message box, and a
+    dialog with a field for `prompt`). Checked: all three answered, the page heard OK, true and the
+    typed words.
+  - Its accessibility name is its window's: UI Automation finds the page as a pane named by
+    `set_title` ("MCP App" for the probe).
+  - Copy: Ctrl+C and the page's own right-click menu copy what's selected; Edit ▸ Copy from the
+    band's menus reaches the page that had the keys as the menus were opened (as the user's own act,
+    through DevTools' `Runtime.evaluate` with a gesture). Checked: a word double-clicked in a page,
+    then ≡ ▸ Edit ▸ Copy, was on the clipboard; after a click on the app, it wasn't.
+  - `passthrough` makes the window transparent to clicks (the ask's live view: a click on it opened
+    the controller); `messages()`, `post()`, `eval()` as on the Mac (`bridge`: every line as the
+    Mac's).
+  - The appearance the app shows, as the page's `prefers-color-scheme` (DevTools' media emulation;
+    the profile's preference alone doesn't reach a private profile). Checked by Light or Dark both
+    ways.
+  - A sound's page, laid out at no height, is still shown to WebView2 as an empty pixel: a page never
+    shown loads no media. Checked: an AudioPlayer's length showed, Play ran its time to 0:06 and
+    WebView2 said its document played sound from start to end.
+  - No WebView2 runtime: `WebView::new` answers None and pages stay empty, the app as before
+    (checked with WEBVIEW2_BROWSER_EXECUTABLE_FOLDER pointing nowhere).
+  The pages' data is in `%LOCALAPPDATA%\Switch\WebView2`. `SWITCH_GPUI_PAGES` probes build on
+  Windows now (`shot.rs`'s and the galleries' AppKit parts behind cfg).
+
+### The carried core (a PC of its own)
+
+A PC is a Switch of its own as a Mac is with the release build: the app carries the core and runs
+it under this user's `~/.switch`, nothing tunneled.
+
+- **Layout** (agreed with the installer's): `<app dir>\core\` is `scripts/build-core.ts <dir>
+  bun-windows-x64`'s output: `switch.exe`, `provider-runtime\` (the Cursor SDK's packages copied
+  flat, no symbolic links, and Node with npm) and `version` (the build's commit and time, which the
+  app compares). Beside them `switch-keeper.exe`, cargo's second binary (`src/keeper.rs`), built
+  with the app and signed like `core\switch.exe` (the app also takes it from beside its own exe).
+- **Install, start, swap** (`platform/standalone_windows.rs`, standalone.rs's counterpart): at each
+  launch (and `switch-gpui --install-core`) the carried core is copied to `~\.switch\app\core` when
+  its `version` differs: the running one stopped, `brain.db` (and its WAL) copied to
+  `~\.switch\backups\<time>-update.db` (three kept), the old folder kept as `core.prev`, and put
+  back if the new one doesn't serve within a minute. It only touches a `~\.switch` it made
+  (`~\.switch\standalone`), and writes the first `config.json` (the first free port from 4871,
+  `provides: always-on, browser`) as the Mac's does. Setup's machine name restarts it.
+- **Kept running** (`platform/keeper.rs`): `switch-keeper.exe`, a windowless process, as launchd's
+  KeepAlive: HKCU's Run key (`Switch Core`) starts it at login, the app starts it when it isn't
+  running; no admin, no service, no Task Scheduler. It runs `switch.exe` with no window, its output
+  to `%LOCALAPPDATA%\switch\logs\core.log` (10 MB, then `core.log.1`), with PATH as a login now
+  would have it (the registry's), so Git or Python installed since are found; a core that ends is
+  started again, ten seconds apart at most. One keeper per `~\.switch` (a named mutex); a named
+  event asks it to stop: Ctrl+C to the core's hidden console (its graceful end, as SIGTERM), a kill
+  after 30 seconds. The app starts it with CreateProcess inheriting nothing, out of the app's job:
+  std's spawn handed it the app's own redirected output, held open as long as the keeper ran.
+- **Setup** (`settings/setup.rs`): developer tools are Git for Windows and Python (found on PATH or
+  where winget puts them), installed for this user by winget (`--scope user`), the core restarted
+  after so it sees them; Chrome's links open Chrome; Show folder is Explorer's `/select`.
+- **The core on Windows** (`packages/agent/src/windows.ts`, kernel32, ntdll and crypt32 through
+  bun:ffi): the brain's one-core lock is its file opened shared with no one; process records and
+  reaping read the process table (Toolhelp; a start is its FILETIME, an orphan one whose parent is
+  gone or younger); connections' secrets are files in `~\.switch\keychain` as on Linux, each sealed
+  to the user by DPAPI; scripts run under Git for Windows' `sh`, each run in a named job object (a
+  process group and its mark elsewhere) found after the host restarts and ended whole, the shell
+  opening its own log (an append handle can't be a child's output); `sb`/`switch` stubs also as
+  `.cmd`; PATH is joined with `;` and named `PATH` for children; backups run `backup.sh` under Git's
+  sh at nice 19 (Git carries no flock: the core's lane and one core per brain keep them one at a
+  time); the preview browser is Chrome for Testing's win64 headless shell, unpacked by Windows' tar,
+  which also reads iPhone passes' zips.
+- **Providers**: Claude Code is installed by the core itself (`managed-cli.ts`): `claude.exe` from
+  Anthropic's release feed, its SHA-256 the manifest's, its Authenticode signature valid and
+  Anthropic's; installs are locked by a file held shared with no one. A sign-in runs over pipes
+  (`signin.ts`; Bun has no terminal on Windows): the page's address is read and the code written
+  back. A login's token reaches its turn on fd 3 as elsewhere, written to the pipe's handle (Bun
+  gives the handle on Windows). ACP registry agents: Python is `py -3`, npm packages run by a Node
+  linked into their folder (npm's launchers are `.cmd`). Providers lists a provider whose only
+  account is a CLI's signed-out own login, empty, so Add account reaches it (on the Mac too: a first
+  run's Claude once its CLI was in had no section to sign in from).
+- Checked on Windows Server 2025, the core built on Linux (`bun-windows-x64`): a fresh first run
+  (the app installed and started the core, minted its credential, opened Setup), a swap to a newer
+  core in 7 s with the brain copied aside, a new core that didn't serve put back ("The new core
+  didn't start; the one before it runs"), a restart from Setup's name (graceful), the keeper back at
+  the next launch after being killed; Git and Python installed from Setup; the clock extension
+  added from Setup and running; a script with output, `switch event`, a replacement that ended the
+  old run's job (its `sleep` children too) and a run that outlived the core; DPAPI sealing; backups'
+  runner; Claude Code installed from Providers and a sign-in as far as Claude's login page and the
+  code box (a wrong code: "Code not taken"). Not checked: an agent turn (no Claude login on the
+  test machine); `backup.sh` itself, which needs a backups folder in `deploy.json` and its tools
+  (as on a Mac of its own); taking another core's release as a host on Windows (ship.sh builds no
+  Windows target).
+
+### Installing and updating
+
+- **The exe's identity** (`build.rs`'s `windows_resources`, `windows/icon.ico` from the desktop's
+  `icon.iconset`): the app's icon as resource 1 (gpui gives it to every window and the taskbar), and
+  a version resource naming the app and its version (`SWITCH_APP_NAME`, `SWITCH_APP_VERSION`); the
+  manifest is gpui's own. `platform/instance.rs`: the app's id (`SWITCH_APP_ID`, `helpers::ID`) as
+  its AppUserModelID (`set_app_identity`, the Start menu shortcut's), its title on the taskbar the
+  app's name, the `switchboard://` scheme registered in HKCU only when the build names one
+  (`SWITCH_APP_SCHEME`, as bundle.sh's), and the uninstall entry's version kept at the one running.
+- **One copy per user** (`instance.rs`): the first copy owns a named pipe (`\\.\pipe\<id>.<user>`,
+  made as its first instance); a second launch hands it its link, or nothing (the window comes
+  forward, as the Dock's reopen), and exits. main.rs's link loop takes both.
+- **Launch at login** (`local_windows.rs`, main.rs's `local` on Windows): the HKCU Run entry
+  (named by the app's id) that opens the app, off when Startup apps turned it off; Updates'
+  Automatic or Manual in `%APPDATA%\<id>\local.json` as on the Mac.
+- **Installer** (`windows/switch.iss`, Inno Setup): per user, no admin, the app's folder
+  (`Switch.exe` and the core it carries, `core\` with `switch-keeper.exe`) in
+  `%LOCALAPPDATA%\Programs\Switch`, a Start menu entry, an uninstaller (which stops the app first,
+  and also takes the Run entry and the scheme), and Microsoft's WebView2 Evergreen bootstrapper run
+  when the runtime is missing. Installing over a running app closes it (Restart Manager). The core runs from its installed
+  copy (standalone.rs), never from the app's folder, so the folder can be swapped whole.
+- **Updates** (`platform/update.rs`, its Windows side `update_windows.rs`): the same feed, holds and
+  Settings as the Mac's. The release carries `update-windows.json` beside the Mac's update.json, the
+  same fields signed by the same Ed25519 key over `switch-update-windows\n<version>\n<hash>\n<url>\n<sha256>`
+  (so neither platform's manifest passes for the other's), naming `Switch-<version>-windows.zip`,
+  the app's folder. It's downloaded, its sha256 checked, unpacked beside the folder
+  (`Switch.update`), and its exe's Authenticode signer must be the running exe's (when that one is
+  signed). Once the app quits, a PowerShell script moves the folder aside (`Switch.old`), the new one
+  in (the uninstaller carried over), opens it, and keeps it once its record of the try is closed
+  (`settle`) within two minutes; otherwise it stops it and puts the old folder back and opens it,
+  which counts the try as failed. Its log: `%APPDATA%\<id>\update-swap.log`.
+- **Release** (`.github/workflows/windows-release.yml`, `scripts/release-windows.sh`): release.sh,
+  once the Mac's release is out, dispatches the public repo's workflow (on main, so its Rust cache
+  is the next release's; it checks out the tag) and waits; on `windows-2025` it builds the core
+  (`build-core.ts … bun-windows-x64`) and the app (`--locked`, release; CMake and the runner's
+  LLVM for whisper.cpp; target and cargo's registry cached by the lockfile, saved once a build
+  passes), at the short path `C:\sw\app` (the core's packages nest ~200 characters deep), signs
+  `Switch.exe`, `core\switch.exe` and `core\switch-keeper.exe` with Microsoft
+  Artifact Signing, zips the folder, builds and signs `Switch-Setup.exe`, and uploads both; then the
+  core machine hashes the zip and signs `update-windows.json` with the feed's key (never on GitHub).
+  Signing turns on once the repo's variable `ARTIFACT_SIGNING_PROFILE` is set, with
+  `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` (`azure/login` with no subscription),
+  `ARTIFACT_SIGNING_ENDPOINT` and `ARTIFACT_SIGNING_ACCOUNT` beside it (OIDC through the job's
+  `release` environment: the federated credential's subject is
+  `repo:zachsents/switch:environment:release`); until then it builds unsigned, and an unsigned app
+  takes any update the feed's key signed (a signed one, from then on, only its own signer's).

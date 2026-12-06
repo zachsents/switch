@@ -213,6 +213,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
             // VoiceOver would), saved as JSON.
             if let Some(name) = page.strip_prefix("ax:") {
                 let _ = cx.update_window(last, |_, window, _| {
+                    #[cfg(target_os = "macos")]
                     if let Some(w) = crate::platform::appkit::ns_window(window)
                         && let Some(v) = w.contentView()
                     {
@@ -330,8 +331,13 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                 if page.starts_with("key:hotkey") || page.starts_with("key:nsc:") {
                     // Where the composer stands, and who has the front.
                     let up = cx.update(|cx| crate::composer::window(cx));
-                    let front = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication().and_then(|a| a.localizedName()).map(|n| n.to_string()).unwrap_or_default();
-                    let active = objc2_app_kit::NSRunningApplication::currentApplication().isActive();
+                    #[cfg(target_os = "macos")]
+                    let (front, active) = (
+                        objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication().and_then(|a| a.localizedName()).map(|n| n.to_string()).unwrap_or_default(),
+                        objc2_app_kit::NSRunningApplication::currentApplication().isActive(),
+                    );
+                    #[cfg(not(target_os = "macos"))]
+                    let (front, active) = (String::new(), true);
                     eprintln!("composer: {} front: {front} active: {active}", if up.is_some() { "up" } else { "closed" });
                     if let Some(w) = up {
                         last = w;
@@ -341,7 +347,10 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                     // Where the focus went, as the key contexts down to it.
                     let at: Vec<String> = window.context_stack().iter().map(|c| format!("{c:?}")).collect();
                     // And AppKit's first responder, which the keyboard's keys go to.
+                    #[cfg(target_os = "macos")]
                     let responder = crate::platform::appkit::ns_window(window).and_then(|w| w.firstResponder()).map(|r| r.class().name().to_string_lossy().into_owned()).unwrap_or_default();
+                    #[cfg(not(target_os = "macos"))]
+                    let responder = String::new();
                     eprintln!("focus: {:?} {} [{responder}]", window.focused(cx), at.join(" > "));
                     window.render_to_image()
                 });
@@ -699,6 +708,7 @@ fn fixture(which: &str, arg: &str, cx: &mut App) {
     });
 }
 
+#[cfg(target_os = "macos")]
 /// Puts a file on the general pasteboard for a paste to find, as `key:clip-…` asks.
 fn clip(how: &str, path: &str) {
     use objc2_app_kit::NSPasteboard;
@@ -723,6 +733,7 @@ fn clip(how: &str, path: &str) {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// The app's main window, made key so the keyboard's events reach it, as a click on it would.
 fn ns_window() -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     let mtm = objc2_foundation::MainThreadMarker::new()?;
@@ -734,6 +745,7 @@ fn ns_window() -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     Some(w)
 }
 
+#[cfg(target_os = "macos")]
 /// Posts keystrokes for `text` (letters and spaces) as the keyboard would, ⌘ held if `cmd`.
 fn ns_keys(text: &str, cmd: bool) {
     use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
@@ -757,6 +769,7 @@ fn ns_keys(text: &str, cmd: bool) {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// Posts a click at (`x`, `y`) in the window's points, from its top left, as the mouse would.
 fn ns_click(x: f64, y: f64) {
     use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
@@ -776,6 +789,7 @@ fn ns_click(x: f64, y: f64) {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// Posts real AppKit input to `window` for `key:nsv:…`, as the mouse, the trackpad and the keyboard
 /// send it: mouse events made for the window; the trackpad's magnify and the wheel as Quartz events
 /// (a magnify can't be made otherwise), turned into AppKit's and put in the app's queue.
@@ -908,6 +922,7 @@ fn ns_to(window: &gpui::Window, what: &str) {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// The composer's key, as the keyboard sends it: a Quartz event posted to the system, which takes
 /// it for the hotkey before any app; `app` (a name) brought to the front first.
 fn hotkey(app: Option<&str>) {
@@ -939,6 +954,7 @@ fn hotkey(app: Option<&str>) {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// Real AppKit input to the composer's window, put in the app's queue without the app taking the
 /// front (`key:nsc:…`).
 fn ns_composer(what: &str, cx: &mut gpui::App) {
@@ -1011,3 +1027,17 @@ fn ns_composer(what: &str, cx: &mut gpui::App) {
         _ => {}
     }
 }
+
+// Elsewhere, AppKit's input and pasteboard aren't there: the steps that post it do nothing.
+#[cfg(not(target_os = "macos"))]
+fn clip(_how: &str, _path: &str) {}
+#[cfg(not(target_os = "macos"))]
+fn ns_keys(_text: &str, _cmd: bool) {}
+#[cfg(not(target_os = "macos"))]
+fn ns_click(_x: f64, _y: f64) {}
+#[cfg(not(target_os = "macos"))]
+fn ns_to(_window: &gpui::Window, _what: &str) {}
+#[cfg(not(target_os = "macos"))]
+fn hotkey(_app: Option<&str>) {}
+#[cfg(not(target_os = "macos"))]
+fn ns_composer(_what: &str, _cx: &mut gpui::App) {}
