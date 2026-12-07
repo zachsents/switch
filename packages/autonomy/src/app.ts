@@ -43,6 +43,7 @@ import { ItemLink, itemCall, PreparedAsk, preparedFields } from "./prepared-ask.
 import { sensedIn, theirsIn } from "./bypass.ts"
 import { callerOf, gave } from "./caller.ts"
 import { turnBlobs } from "./turn-files.ts"
+import { bannerOf } from "./banner.ts"
 import {
   brief,
   DropExpectation,
@@ -1801,14 +1802,28 @@ const coverTool = tool(
         Effect.map((f) => f.hash),
         Effect.mapError((reason) => new Rejected({ reason })),
       )
-      const image = given === "" ? null : (hashOf(given) ?? (yield* stored))
+      const original = given === "" ? null : (hashOf(given) ?? (yield* stored))
+      // Shown as a banner: the picture made one, the original kept beside it in the event.
+      const at = original === null ? null : yield* blobs.path(original)
+      const banner = at === null ? null : yield* bannerOf(at)
+      const made =
+        banner === null
+          ? null
+          : (yield* blobs
+              .put(new Blob([banner]).stream())
+              .pipe(Effect.mapError((reason) => new Rejected({ reason })))).hash
+      const image = made ?? original
       yield* brain
         .ingest([
           {
             id: EventId.make(`space.cover_set:${crypto.randomUUID()}`),
             type: SpaceCoverSet.type,
             source: "agent",
-            payload: { id: space, image },
+            payload: {
+              id: space,
+              image,
+              ...(made !== null && original !== null && { original }),
+            },
           },
         ])
         .pipe(Effect.mapError((e) => new Rejected({ reason: e.reason })))

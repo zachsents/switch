@@ -183,9 +183,10 @@ impl Model {
 
     /// As connection.ts says it: connecting at each attempt, open once it opens, and down when a
     /// close lasts (`DOWN`) with no open since.
-    fn set_link(&mut self, link: Link, _cx: &mut Context<Self>) {
+    fn set_link(&mut self, link: Link, cx: &mut Context<Self>) {
         if link == Link::Open {
             self.dropped = None;
+            crate::pictures::Pictures::reached(cx);
         }
         self.link = link;
     }

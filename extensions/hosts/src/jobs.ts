@@ -359,7 +359,8 @@ export const check = (): Job[] => {
   }
   const old = jobs.filter((j) => j.ended !== undefined && now - j.ended.at > KEEP_MS)
   for (const j of old) {
-    if (j.by === "start" && j.log !== null) {
+    // Only a job's own folder in HOME, whatever the state file says its log is.
+    if (j.by === "start" && j.log !== null && path.dirname(path.dirname(j.log)) === HOME) {
       rmSync(path.dirname(j.log), { recursive: true, force: true })
     }
   }

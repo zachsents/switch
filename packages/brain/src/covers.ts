@@ -29,11 +29,16 @@ export const SpaceCovered = defineEvent(
   }),
 )
 
-/** A space's cover set to an image, or cleared (null). */
+/** A space's cover set to an image, or cleared (null); `original`, the picture it was made from
+ *  as a banner, kept. */
 export const SpaceCoverSet = defineEvent(
   "space.cover_set",
   1,
-  Schema.Struct({ id: SpaceId, image: Schema.NullOr(BlobHash) }),
+  Schema.Struct({
+    id: SpaceId,
+    image: Schema.NullOr(BlobHash),
+    original: Schema.optionalKey(BlobHash),
+  }),
 )
 
 /** A space's cover: the image's blob, at /blobs/<hash>. */

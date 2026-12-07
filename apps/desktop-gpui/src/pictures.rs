@@ -77,6 +77,10 @@ pub struct Pictures {
     failed: HashSet<From>,
     /// Fetched again once after failing, as the desktop's query retries once.
     retried: HashSet<From>,
+    /// Failed for want of an answer (no credential yet, the core out of reach): fetched again once
+    /// the link to the core opens. A picture drawn from the held snapshot at launch asks before
+    /// the credential is checked, and would stay empty till the app quit.
+    unreached: HashSet<From>,
     /// Who waits on bytes being fetched.
     waiting: HashMap<From, Vec<(u32, Option<ImageFormat>)>>,
 }
@@ -334,6 +338,7 @@ impl Pictures {
             loading: HashSet::new(),
             failed: HashSet::new(),
             retried: HashSet::new(),
+            unreached: HashSet::new(),
             waiting: HashMap::new(),
         });
         cx.set_global(PicturesHandle(e));
@@ -384,6 +389,21 @@ impl Pictures {
         });
     }
 
+    /// The link to the core is open: each picture that failed for want of an answer is fetched
+    /// again as it's next drawn.
+    pub fn reached(cx: &mut App) {
+        Self::entity(cx).update(cx, |p, cx| {
+            if p.unreached.is_empty() {
+                return;
+            }
+            for from in p.unreached.drain() {
+                p.failed.remove(&from);
+                p.retried.remove(&from);
+            }
+            cx.notify();
+        });
+    }
+
     /// Whether a blob's picture couldn't be had: a file card shows instead.
     pub fn failed(hash: &str, cx: &App) -> bool {
         Self::entity(cx).read(cx).failed.contains(&From::Blob(hash.to_string()))
@@ -426,14 +446,15 @@ impl Pictures {
         if waiters.len() > 1 {
             return;
         }
-        let job: gpui::Task<Option<Vec<u8>>> = match &from {
+        // The bytes, or the status the core answered with (0: no answer).
+        let job: gpui::Task<Result<Vec<u8>, u16>> = match &from {
             // One sent from here is read from its link on this Mac.
             From::Blob(hash) => match crate::own::of_blob(hash) {
                 // Gone meanwhile, it's fetched on the retry.
-                Some(path) => cx.background_executor().spawn(async move { std::fs::read(path).ok() }),
+                Some(path) => cx.background_executor().spawn(async move { std::fs::read(path).map_err(|_| 404) }),
                 None => {
-                    let job = cx.global::<Net>().fetch(format!("/blobs/{hash}"));
-                    cx.background_executor().spawn(async move { job.await.ok().flatten() })
+                    let job = cx.global::<Net>().fetch_status(format!("/blobs/{hash}"));
+                    cx.background_executor().spawn(async move { job.await.unwrap_or(Err(0)) })
                 }
             },
             From::File(path) => {
@@ -443,12 +464,15 @@ impl Pictures {
                     if let Some(id) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
                         crate::files::kept(&id).await;
                     }
-                    std::fs::read(path).ok()
+                    std::fs::read(path).map_err(|_| 404)
                 })
             }
         };
         cx.spawn(async move |this, cx| {
-            let bytes = job.await;
+            let got = job.await;
+            // Unanswered, or the credential not yet taken (401 while it's checked again).
+            let unreached = matches!(got, Err(0 | 401));
+            let bytes = got.ok();
             this.update(cx, |p, cx| {
                 let waiters = p.waiting.remove(&from).unwrap_or_default();
                 match bytes {
@@ -476,6 +500,9 @@ impl Pictures {
                     None => {
                         for (px, _) in waiters {
                             p.loading.remove(&(from.clone(), px));
+                        }
+                        if unreached {
+                            p.unreached.insert(from.clone());
                         }
                         p.failed.insert(from);
                         cx.notify();

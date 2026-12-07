@@ -2,7 +2,7 @@
 // simulator's boot back while the Mac is busy, so no script (an old checkout's, a harness's) boots
 // one on top of a reindex; what boots nothing, or a simulator already up, runs as ever.
 import { afterAll, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -196,5 +196,8 @@ test("a turn's release build waits while a simulator is up", () => {
 })
 
 test("only Macs get it", () => {
-  expect(guardOf(path.join(dir, "linux"), ["always-on"], "linux")).toBeUndefined()
+  // Linux gets only what refuses a delete of the home folder (wipe-guard.test.ts).
+  const linux = guardOf(path.join(dir, "linux"), ["always-on"], "linux")?.bin ?? ""
+  expect(existsSync(path.join(linux, "rm"))).toBe(true)
+  expect(existsSync(path.join(linux, "xcrun"))).toBe(false)
 })

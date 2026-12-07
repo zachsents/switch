@@ -14,7 +14,7 @@
 import { parseJSONRPCMessage } from "@modelcontextprotocol/server"
 import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/server"
 import type { Database } from "bun:sqlite"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import {
   Brain,
@@ -40,7 +40,7 @@ import type { Installed } from "@switch/brain"
 import { Hosts, hostsOf, Sessions } from "@switch/agent"
 import { Gateway, inProcess } from "@switch/gateway"
 import type { Plug } from "@switch/gateway"
-import { defineApp, readManifest, tool } from "switch-ext-kit"
+import { defineApp, readManifest, removeWithin, tool } from "switch-ext-kit"
 import type { Json } from "switch-ext-kit"
 import { Context, Effect, FiberMap, Layer, Option, Queue, Schema, Semaphore, Stream } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
@@ -266,7 +266,7 @@ export const fetchExtension = (dir: string, from: string, folder?: string) =>
         }),
         () =>
           Effect.sync(() => {
-            rmSync(at, { recursive: true, force: true })
+            removeWithin(path.join(dir, "fetch"), at)
           }),
       )
       const packed =

@@ -16,6 +16,7 @@ import {
 } from "node:fs"
 import path from "node:path"
 import { Context, Effect, Layer } from "effect"
+import { removeWithin } from "switch-ext-kit"
 
 import { BlobHash, kindOf, safeName, typeOf } from "./attachment.ts"
 import { redactPicture } from "./redact.ts"
@@ -191,7 +192,7 @@ const make = (config: BlobsConfig): BlobsShape => {
       if (statSync(data).nlink > 1) {
         return false
       }
-      rmSync(folder(hash), { recursive: true, force: true })
+      removeWithin(dir, folder(hash))
       return true
     })
 

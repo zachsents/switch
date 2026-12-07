@@ -134,6 +134,16 @@ export {
   standIns,
 } from "./laptop.ts"
 export type { Reader } from "./laptop.ts"
+export {
+  allowed,
+  kept,
+  removeWithin,
+  resolved,
+  wipeRefusal,
+  WIPERS,
+  wipes,
+  wipeStandIns,
+} from "./wipe.ts"
 export type { Message, Received, Sender } from "./messages.ts"
 export { openSealed, seal, SEALED_DOMAIN, sealedInfo, sealedKey } from "./sealed.ts"
 export type { SealedAnswer } from "./sealed.ts"

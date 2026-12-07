@@ -31,13 +31,13 @@ export interface Proc {
 }
 
 /**
- * What keeps a turn's shell off heavy work: on the user's own laptop, all of it; on another Mac, a
- * simulator's boot while the Mac is busy.
+ * What keeps a turn's shell off deleting the top of the disk or the home folder, everywhere; off
+ * heavy work on the user's own laptop; on another Mac, off a simulator's boot while the Mac is busy.
  */
 export interface Guard {
   /**
-   * A PreToolUse hook command that refuses heavy shell commands, saying where to run them: on the
-   * laptop, all heavy work; on a Mac that provides `no-builds`, an agent's cargo builds.
+   * A PreToolUse hook command that refuses a shell command deleting what must stay; on the laptop,
+   * all heavy work too, saying where to run it; on a Mac that provides `no-builds`, cargo builds.
    */
   readonly hook?: string
   /** PATH stand-ins that hold back what a script runs. */
@@ -137,8 +137,8 @@ export const processEnv = (): Record<string, string> => {
 }
 
 /**
- * A child CLI's environment on `machine`: its own, without what `drop` matches; on the user's
- * laptop, with the stand-ins first on PATH and sourced before each shell command.
+ * A child CLI's environment on `machine`: its own, without what `drop` matches; with its
+ * guard's stand-ins first on PATH and sourced before each shell command.
  */
 export const guarded = (
   machine: Pick<Machine, "env" | "guard">,

@@ -74,11 +74,13 @@ test("the deploy's lanes, which carry no mark, build as ever", () => {
   }
 })
 
-test("a Mac that doesn't provide no-builds refuses no cargo build and has no hook", () => {
+test("a Mac that doesn't provide no-builds refuses no cargo build", () => {
   const guard = guardOf(path.join(dir, "host"), ["always-on"], "darwin")
   // Its cargo stand-in only holds a release build back while a simulator is up (sim-gate.ts).
   expect(readFileSync(path.join(guard?.bin ?? "", "cargo"), "utf-8")).not.toContain("SWITCH_WORK")
-  expect(guard?.hook).toBeUndefined()
+  // Its hook only refuses deletes of what must stay (wipe-guard.test.ts).
+  expect(guard?.hook).toContain("--wipes")
+  expect(guard?.hook).not.toContain("--no-builds")
 })
 
 const main = path.join(import.meta.dir, "main.ts")

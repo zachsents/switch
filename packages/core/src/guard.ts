@@ -1,3 +1,8 @@
+// On every machine that runs turns but Windows, an agent's delete or move away of the disk's root, a
+// folder at its top, the home folder or a folder directly in it is refused: by PATH stand-ins for
+// rm, mv, find, rsync and trash that check what each target expanded to, and by the hook for what
+// calls them past the stand-ins (switch-ext-kit's wipe.ts). On Dec 7 a turn's `rm -rf "$PWD"`,
+// after a `cd` that never ran, deleted most of a home folder.
 // On another Mac, a simulator's boot is held back while the Mac is busy, and a turn's release build
 // while a simulator is up (sim-gate.ts), and
 // on one whose config provides `no-builds` (where the deploy builds), an agent's cargo builds are
@@ -15,6 +20,7 @@ import path from "node:path"
 import type { Guard } from "@switch/agent"
 import { writeFileAtomic } from "@switch/brain/files"
 import {
+  allowed,
   buildRefusal,
   cargoBuild,
   cargoStandIn,
@@ -23,6 +29,9 @@ import {
   PERSONAL,
   refusal,
   standIns,
+  wipeRefusal,
+  wipes,
+  wipeStandIns,
 } from "switch-ext-kit"
 import { Option, Schema } from "effect"
 
@@ -38,24 +47,37 @@ const envFileOf = (root: string, bin: string) => {
   return envFile
 }
 
+/** Where a machine lists the folders an agent may delete whole though `kept` protects them. */
+export const allowFileOf = (dir: string) => path.join(dir, "delete-allow")
+
 /**
- * This machine's guard, made under `dir`: on the user's laptop, all heavy work refused; on another
- * Mac, a simulator boots only once the Mac has eased (sim-gate.ts), and where it provides
- * `no-builds`, an agent's cargo builds are refused.
+ * This machine's guard, made under `dir`: on every machine but Windows, a delete or move away of
+ * the disk's root, a folder at its top, the home folder or a folder directly in it refused
+ * (switch-ext-kit's wipe.ts: PATH stand-ins and the hook); on the user's laptop, all heavy work
+ * refused too; on another Mac, a simulator boots only once the Mac has eased (sim-gate.ts), and
+ * where it provides `no-builds`, an agent's cargo builds are refused.
  */
 export const guardOf = (
   dir: string,
   provides: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): Guard | undefined => {
+  if (platform === "win32") {
+    return undefined
+  }
+  const allow = allowFileOf(dir)
+  const self = compiled ? [process.execPath] : [process.execPath, Bun.main]
+  const hookOf = (...args: string[]) =>
+    [...self, "guard", `--allow=${allow}`, ...args].map(quote).join(" ")
   if (provides.includes(PERSONAL)) {
     const root = path.join(dir, "laptop-guard")
-    const bin = standIns(path.join(root, "bin"))
-    const self = compiled ? [process.execPath] : [process.execPath, Bun.main]
-    return { hook: [...self, "guard"].map(quote).join(" "), bin, envFile: envFileOf(root, bin) }
+    const bin = wipeStandIns(standIns(path.join(root, "bin")), allow)
+    return { hook: hookOf(), bin, envFile: envFileOf(root, bin) }
   }
   if (platform !== "darwin") {
-    return undefined
+    const root = path.join(dir, "wipe-guard")
+    const bin = wipeStandIns(path.join(root, "bin"), allow)
+    return { hook: hookOf("--wipes"), bin, envFile: envFileOf(root, bin) }
   }
   const root = path.join(dir, "sim-gate")
   const noBuilds = provides.includes(NO_BUILDS)
@@ -63,9 +85,9 @@ export const guardOf = (
   if (noBuilds) {
     cargoStandIn(bin, true)
   }
-  const self = compiled ? [process.execPath] : [process.execPath, Bun.main]
+  wipeStandIns(bin, allow)
   return {
-    ...(noBuilds && { hook: [...self, "guard", "--no-builds"].map(quote).join(" ") }),
+    hook: hookOf(noBuilds ? "--no-builds" : "--wipes"),
     bin,
     envFile: envFileOf(root, bin),
   }
@@ -93,31 +115,44 @@ const decodeInput = Schema.decodeUnknownOption(
   ),
 )
 
-/** `switch guard [machines]`: a PreToolUse hook's answer, on stdout. */
+/**
+ * `switch guard --allow=<file> [--no-builds | --wipes | machines]`: a PreToolUse hook's answer, on
+ * stdout. Every mode refuses a delete of what `kept` protects; `--no-builds` refuses an agent's
+ * cargo builds too, and on the laptop (machines, or nothing), all heavy work.
+ */
 export const guard = async () => {
   const input = decodeInput(await Bun.stdin.text())
   if (Option.isNone(input) || input.value.tool_name !== "Bash") {
     return
   }
   const { command } = input.value.tool_input
-  if (process.argv[3] === "--no-builds") {
-    const built =
-      command === undefined || (process.env.SWITCH_WORK ?? "") === ""
-        ? null
-        : cargoBuild(command, input.value.cwd === undefined ? {} : { cwd: input.value.cwd })
+  if (command === undefined) {
+    return
+  }
+  const cwd = input.value.cwd === undefined ? {} : { cwd: input.value.cwd }
+  const args = process.argv.slice(3)
+  const allowFile = args.find((a) => a.startsWith("--allow="))?.slice("--allow=".length)
+  const wiped = wipes(command, { ...cwd, allow: allowed(allowFile) })
+  if (wiped !== null) {
+    deny(wipeRefusal(wiped.program, wiped.why, allowFile))
+    return
+  }
+  const mode = args.find((a) => !a.startsWith("--allow=")) ?? ""
+  if (mode === "--wipes") {
+    return
+  }
+  if (mode === "--no-builds") {
+    const built = (process.env.SWITCH_WORK ?? "") === "" ? null : cargoBuild(command, cwd)
     if (built !== null) {
       deny(buildRefusal(`run ${built}`))
     }
     return
   }
-  const found =
-    command === undefined
-      ? null
-      : heavy(command, input.value.cwd === undefined ? {} : { cwd: input.value.cwd })
+  const found = heavy(command, cwd)
   if (found === null) {
     return
   }
-  const elsewhere = (process.argv[3] ?? "").split(",").filter((m) => m !== "")
+  const elsewhere = mode.split(",").filter((m) => m !== "")
   deny(refusal(`run ${found}`, elsewhere))
 }
 

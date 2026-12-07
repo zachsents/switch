@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs"
 import path from "node:path"
 import { Effect, Semaphore } from "effect"
+import { removeWithin } from "switch-ext-kit"
 
 /** One pack at a time in a process: extensions starting together share a clone and its fetches. */
 const one = Semaphore.makeUnsafe(1)
@@ -90,7 +91,7 @@ const treeOf = (clone: string, commit: string, folder: string) =>
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {
-          rmSync(scratch, { recursive: true, force: true })
+          removeWithin(path.dirname(clone), scratch)
         }),
       ),
     )

@@ -25,14 +25,14 @@ import { localMachine, startedBy } from "@switch/agent"
 import { posixBin } from "@switch/agent/windows"
 import { writeFileAtomic } from "@switch/brain/files"
 import type { Login, Proc } from "@switch/agent"
-import { chain, isJson, readOnly, switchboard } from "switch-ext-kit"
+import { chain, isJson, readOnly, removeWithin, switchboard, wipeStandIns } from "switch-ext-kit"
 import type { Filter, Json } from "switch-ext-kit"
 import { Cause, Effect, Exit, FiberMap, Option, Queue, Redacted, Schema, Stream } from "effect"
 import type { Scope } from "effect"
 import { Socket } from "effect/socket"
 
 import { BUN } from "./config.ts"
-import { guardOf } from "./guard.ts"
+import { allowFileOf, guardOf } from "./guard.ts"
 import { decodeToHost, SILENT_MS, spec } from "./link.ts"
 import { RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
 import { EVERY_MS, runaways } from "./runaway.ts"
@@ -186,7 +186,7 @@ const runAdd = (dir: string, source: string) =>
       const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()])
       return { code, err }
     } finally {
-      rmSync(tmp, { recursive: true, force: true })
+      removeWithin(tmpdir(), tmp)
     }
   })
 
@@ -212,7 +212,7 @@ export const addPackage = (dir: string, source: string) =>
         Effect.onExit((exit) =>
           Effect.sync(() => {
             if (!Exit.isSuccess(exit) || exit.value.code !== 0) {
-              rmSync(next, { recursive: true, force: true })
+              removeWithin(path.dirname(dir), next)
             }
           }),
         ),
@@ -222,7 +222,9 @@ export const addPackage = (dir: string, source: string) =>
         yield* Effect.fail(`Can't add ${source}: ${last ?? `bun exited ${done.code}`}`)
       }
       writeFileAtomic(path.join(next, ".source"), source)
-      rmSync(dir, { recursive: true, force: true })
+      if (existsSync(dir)) {
+        removeWithin(path.dirname(dir), dir)
+      }
       renameSync(next, dir)
     }
   })
@@ -260,6 +262,11 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     }
   }
   const guard = options.turns ? guardOf(root, options.provides) : undefined
+  // A script's shell, as a turn's, can't delete the top of the disk or the home folder (wipe.ts).
+  const wipeBin =
+    process.platform === "win32"
+      ? null
+      : wipeStandIns(path.join(root, "wipe-guard", "bin"), allowFileOf(root))
   const turns = new Map<string, Proc>()
 
   const running = new Map<string, Running>()
@@ -285,7 +292,12 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       env.SWITCH_MACHINE = options.machine
       // On Windows, Git's POSIX tools too: its sh, run bare, puts none of them on PATH.
       const posix = process.platform === "win32" ? posixBin() : null
-      env.PATH = [bin, ...(posix === null ? [] : [posix]), env.PATH ?? ""].join(path.delimiter)
+      env.PATH = [
+        ...(wipeBin === null ? [] : [wipeBin]),
+        bin,
+        ...(posix === null ? [] : [posix]),
+        env.PATH ?? "",
+      ].join(path.delimiter)
       return env
     },
     emit,
@@ -699,7 +711,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     } else {
       ok = false
     }
-    rmSync(into, { recursive: true, force: true })
+    removeWithin(extensionsDir, into)
     rmSync(file, { force: true })
     emit({ t: "unpacked", id: m.id, ok })
   }

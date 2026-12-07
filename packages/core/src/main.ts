@@ -5,7 +5,8 @@
 // model's light copy for the core (light-mesh.ts), off its thread. `switch measure <brain>` prints
 // reflection's measures (measure.ts), off it too. `switch checkpoint <brain>` checkpoints the
 // brain's WAL as the core commits (checkpointer.ts), off its thread as well.
-// `switch guard` is the hook that keeps a turn's shell off heavy work on the user's own laptop: it
+// `switch guard` is the hook that keeps a turn's shell off deleting the top of the disk or home
+// folder, and off heavy work on the user's own laptop: it
 // runs before each shell command, so it loads only what it needs. `switch pairings`, `approve`,
 // `deny`, `revoke` and `rotate` manage credentials.
 import path from "node:path"

@@ -226,7 +226,27 @@ export interface Swept {
   readonly worktree?: string
 }
 
+/**
+ * Whether `folder` is too high to sweep, however it was found (a marker at the top of the home
+ * folder, a path made wrong): the disk's root, a folder at its top, the home folder, what holds it,
+ * or a folder directly in it. Build folders sit deeper.
+ */
+const tooHigh = (folder: string) => {
+  const real = realpathSync(folder)
+  const top = realpathSync(home)
+  const rel = path.relative(real, top)
+  return (
+    path.dirname(real) === "/" ||
+    path.dirname(real) === top ||
+    rel === "" ||
+    (!rel.startsWith("..") && !path.isAbsolute(rel))
+  )
+}
+
 const remove = async (folder: string) => {
+  if (tooHigh(folder)) {
+    throw new Error(`Refused to sweep ${folder}: it's too high to be a build folder`)
+  }
   const before = (await sizes([folder]))(folder)
   rmSync(folder, { recursive: true, force: true })
   const after = existsSync(folder) ? (await sizes([folder]))(folder) : 0

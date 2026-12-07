@@ -378,7 +378,10 @@ export class Recorders {
     }
     if (framesOf(rec.frames).length === 0) {
       log(id, `no frames in ${path.basename(rec.frames)}; nothing to encode`)
-      rmSync(rec.frames, { recursive: true, force: true })
+      // Only a frames folder, whatever the saved state says it is.
+      if (rec.frames.endsWith(".frames")) {
+        rmSync(rec.frames, { recursive: true, force: true })
+      }
       if (seen) {
         const reason = "no frames"
         this.tell(live.rec, { status: "failed", reason })

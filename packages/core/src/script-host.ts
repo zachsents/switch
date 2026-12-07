@@ -22,7 +22,6 @@ import {
   readdirSync,
   readFileSync,
   readSync,
-  rmSync,
   statSync,
   truncateSync,
 } from "node:fs"
@@ -32,6 +31,7 @@ import { yielding } from "@switch/agent"
 import { endJob, intoJob, jobPids, posixShell, startedAt, terminate } from "@switch/agent/windows"
 import { writeFileAtomic } from "@switch/brain/files"
 import { Option, Schema } from "effect"
+import { removeWithin } from "switch-ext-kit"
 
 import { scriptSpec } from "./link.ts"
 import type { ScriptSpec, ToCore } from "./link.ts"
@@ -229,7 +229,7 @@ export const makeScripts = (options: {
     const folder = folderOf(s.id)
     // A new run starts clean; one started again keeps its log.
     if (restarts === 0) {
-      rmSync(folder, { recursive: true, force: true })
+      removeWithin(dir, folder)
     }
     mkdirSync(folder, { recursive: true })
     const run = runFile(s.id)
@@ -421,7 +421,7 @@ export const makeScripts = (options: {
     for (const id of readdirSync(dir)) {
       if (id !== "want.json" && !ids.has(id)) {
         stop(id, leftOf(id, procs, undefined))
-        rmSync(folderOf(id), { recursive: true, force: true })
+        removeWithin(dir, folderOf(id))
       }
     }
     wanted.clear()

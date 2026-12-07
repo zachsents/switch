@@ -128,8 +128,25 @@ const signer = async (bundle: string) => {
     : { identifier, team }
 }
 
+/** The core went away while a build came down (a deploy's own swap, the network): worth another try. */
+class UnreachedError extends Error {
+  override name = "UnreachedError"
+}
+
 /** A release's build fetched whole into `file`, and its SHA-256. */
 const fetchBuild = async (url: string, release: string, file: string) => {
+  try {
+    return await download(url, release, file)
+  } catch (error) {
+    // Bun's fetch fails a dropped connection with a TypeError; any other error is the build's.
+    if (!(error instanceof TypeError)) {
+      throw error
+    }
+    throw new UnreachedError(`The core went away mid-download: ${error.message}`, { cause: error })
+  }
+}
+
+const download = async (url: string, release: string, file: string) => {
   const build = new URL(url)
   const token = build.searchParams.get("token") ?? ""
   build.protocol = build.protocol === "wss:" ? "https:" : "http:"
@@ -250,7 +267,10 @@ const swapArchive = async (release: string) => {
 
 /** The release being staged, or staged: one asked for again waits on the same. */
 let staged: { readonly release: string; readonly ready: Promise<void> } | null = null
-/** A release that failed to come in, not tried again until the host restarts. */
+/**
+ * A release that failed to come in, not tried again until the host restarts. One whose download
+ * the core cut off isn't: the next link to the core takes it again.
+ */
 let failed: string | null = null
 
 /**
@@ -282,10 +302,25 @@ const stage = async (url: string, release: string, want: string | null) => {
 /** A release staged, or staged now, then swapped in: true once it's in place, to exit. */
 const take = (url: string, release: string, want: string | null) =>
   Effect.tryPromise(async () => {
-    await stage(url, release, want)
+    try {
+      await stage(url, release, want)
+    } catch (error) {
+      if (!(error instanceof UnreachedError)) {
+        throw error
+      }
+      staged = null
+      return false
+    }
     await (process.platform === "darwin" ? swapBundle(release) : swapArchive(release))
+    return true
   }).pipe(
-    Effect.as(true),
+    Effect.tap((taken) =>
+      taken
+        ? Effect.void
+        : Effect.logWarning(
+            `Couldn't download ${release}: staying on ${RELEASE} until the core is back`,
+          ),
+    ),
     Effect.catchCause((cause) =>
       Effect.sync(() => {
         failed = release
