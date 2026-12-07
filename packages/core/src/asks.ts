@@ -4,7 +4,8 @@
 //   wakes when the user answers, does, dismisses or reopens it, it closes itself, or the agent's work
 //   in another thread or space closes it (the work that closed it isn't told); the extension that
 //   raised one is called at its `answerTo` tool. An approved item's `send` runs here, with the
-//   drafts as the user left them, and its result is recorded (`item.ran`). Both wait for their
+//   drafts as the user left them, and its result is recorded (`item.ran`) and told to the work that
+//   staged it too (whose wait hangs on the item); one that failed is that work's to redo (`wakesFor`). Both wait for their
 //   app to connect first (`reach`), so one approved as the core restarts runs once it's back.
 // - The outbound gate (Switchboard's, with its thresholds): an agent's or an extension's call to a
 // tool
@@ -307,6 +308,24 @@ const gateRead = defineRead("core/asks/gate", (db, call: Outbound, now: number) 
 /** An item by id, else null. */
 const itemRead = defineRead("core/asks/item", (db, id: string) => getItem(db, id))
 
+/**
+ * The work that staged an item: the threads whose expectation hangs on it (expect's `item`), in any
+ * state, since one may have woken as they answered, before its send ran.
+ */
+export const stagedBy = (db: Database, id: string) =>
+  db
+    .query<{ thread: ThreadId }, [string]>(
+      `SELECT DISTINCT thread FROM expectations WHERE thread IS NOT NULL
+         AND json_extract(when_q, '$.from') = 'items'
+         AND EXISTS (SELECT 1 FROM json_each(when_q, '$.where') w
+           WHERE json_extract(w.value, '$.field') = 'id' AND json_extract(w.value, '$.value') = ?)
+       ORDER BY set_seq`,
+    )
+    .all(id)
+    .map((r) => r.thread)
+
+const stagedByRead = defineRead("core/asks/staged-by", (db, id: string) => stagedBy(db, id))
+
 /** Whether an item already ran, and whether a send of it was under way as the core stopped. */
 const sendStateRead = defineRead("core/asks/send-state", (db, id: ItemId) => ({
   ran: getItem(db, id)?.ran ?? null,
@@ -561,6 +580,53 @@ const closedLine = (i: ActionItem, status: string, why: string | undefined, sour
 const ranLine = (ok: boolean, output: string) =>
   ok ? `\nSent: ${output}` : `\nSending it failed: ${output}`
 
+/** How an approved send went, as its line and as recorded. */
+const outcome = (ok: boolean, output: string) => ({
+  line: ranLine(ok, output),
+  ran: { ok, output },
+})
+
+/** Where the line on how an item closed goes: a thread, the text it wakes with, its wake's key. */
+export interface Wake {
+  readonly thread: ThreadId
+  readonly text: string
+  readonly key: string
+}
+
+/**
+ * Who hears how an answered item went: its space's thread and the spaces following it (not one
+ * raised by an extension, which is called instead), and, once its send ran, the work that staged
+ * it, whose own wake came as they answered, before the result. An approved send that failed (a held
+ * page gone stale, a call cut off) is that work's to finish, at once: it redoes it and commits once;
+ * the others hear it was handed on, so it isn't redone twice. Dec 6-7, three approved browser clicks
+ * on pages that had expired by then ended as "Sending it failed" in the space alone.
+ */
+export const wakesFor = (
+  i: ActionItem,
+  line: string,
+  ran: { readonly ok: boolean; readonly output: string } | null,
+  staged: readonly ThreadId[],
+  by?: ThreadId,
+): Wake[] => {
+  const spaces = [...new Set([...(i.app === undefined ? [i.space] : []), ...i.followers])]
+  const told = spaces.map((space) => ({ thread: threadOf(space), key: space }))
+  const workers = ran === null ? [] : staged.filter((t) => t !== by)
+  const failed = ran !== null && !ran.ok
+  const owners = failed && workers.length === 0 ? told.map((t) => t.thread) : workers
+  const redo = `${line}\nThey approved it: it's yours to finish now, without asking again. Check first whether it went through anyway; if not, stage it fresh (the page it acted on may have expired or changed) and commit it once.`
+  const handed = `${line}\nHanded to the work that staged it (${workers.join(", ")}) to redo; nothing to do here.`
+  const textOf = (thread: ThreadId) => {
+    if (!failed) {
+      return line
+    }
+    return owners.includes(thread) ? redo : handed
+  }
+  const all = [...told, ...workers.map((t) => ({ thread: t, key: t }))]
+  return all
+    .filter((w, n) => w.thread !== by && all.findIndex((x) => x.thread === w.thread) === n)
+    .map((w) => ({ thread: w.thread, text: textOf(w.thread), key: w.key }))
+}
+
 const outputText = (r: CallToolResult) =>
   r.content
     .map((c) => (c.type === "text" ? c.text : `[${c.type}]`))
@@ -577,18 +643,25 @@ export const asksWorker = Layer.effectDiscard(
 
     // Each wake's id is the event's, so one read again after a restart wakes no one twice.
     // All but the work that did it (Switchboard's core/watches.rs:362-381).
-    const wake = (e: StoredEvent, i: ActionItem, text: string, by?: ThreadId) =>
-      Effect.forEach(
-        [...new Set([...(i.app === undefined ? [i.space] : []), ...i.followers])].filter(
-          (space) => threadOf(space) !== by,
-        ),
-        (space) =>
-          Effect.ignore(
-            sessions.wake(threadOf(space), text, "steer", `asks:${String(e.seq)}:${space}`),
-            { log: "Warn" },
-          ),
-        { discard: true },
-      )
+    const wake = (
+      e: StoredEvent,
+      i: ActionItem,
+      text: string,
+      by?: ThreadId,
+      ran: { readonly ok: boolean; readonly output: string } | null = null,
+    ) =>
+      Effect.gen(function* waking() {
+        const staged = ran === null ? [] : yield* brain.read(stagedByRead, i.id)
+        yield* Effect.forEach(
+          wakesFor(i, text, ran, staged, by),
+          (w) =>
+            Effect.ignore(
+              sessions.wake(w.thread, w.text, "steer", `asks:${String(e.seq)}:${w.key}`),
+              { log: "Warn" },
+            ),
+          { discard: true },
+        )
+      })
 
     // Recorded first, by an id derived from the event that closed it; the extension runs its tool
     // once per id (switch-ext-kit's ONCE), so a replay after a restart doesn't act twice.
@@ -639,27 +712,27 @@ export const asksWorker = Layer.effectDiscard(
     const send = (i: ActionItem, a: Answer) =>
       Effect.gen(function* sending() {
         if (!i.send) {
-          return ""
+          return { line: "", ran: null }
         }
         if (readOnly) {
-          return "\nNot sent: Switch is read-only."
+          return { line: "\nNot sent: Switch is read-only.", ran: null }
         }
         const was = yield* brain.read(sendStateRead, i.id)
         if (was.ran !== null) {
-          return ranLine(was.ran.ok, was.ran.output)
+          return outcome(was.ran.ok, was.ran.output)
         }
         if (was.sending) {
           const output =
             "Switch restarted while sending it, so whether it went is unknown. Check before sending it again."
           yield* ran(i, false, output)
-          return ranLine(false, output)
+          return outcome(false, output)
         }
         const call = { app: i.send.app, tool: i.send.tool, args: finalArgs(i, a) }
         const went = yield* brain.read(wentOutRead, call, i.id, Date.now())
         if (went !== null) {
           const output = `Not sent again: it went out already. ${went}`
           yield* ran(i, true, output)
-          return `\n${output}`
+          return { line: `\n${output}`, ran: { ok: true, output } }
         }
         // Its app first, before it's marked going out: approved as the core restarted, it waits for
         // the extension to connect again; a restart meanwhile reads the answer again from the cursor.
@@ -699,7 +772,7 @@ export const asksWorker = Layer.effectDiscard(
         const ok = result.isError !== true
         const output = outputText(result)
         yield* ran(i, ok, output)
-        return ranLine(ok, output)
+        return outcome(ok, output)
       })
 
     /** Every other open item that would send what just went out closes itself. */
@@ -760,11 +833,11 @@ export const asksWorker = Layer.effectDiscard(
           }
           // Their drafts as they left them, on the card or in a draft's copy.
           const a = yield* copies.approved(i, given)
-          const sent = a.approved === true ? yield* send(i, a) : ""
+          const sent = a.approved === true ? yield* send(i, a) : { line: "", ran: null }
           if (a.sealed !== true) {
             yield* callExtension(e, i, { item: i.id, status: "answered", answer: a })
           }
-          yield* wake(e, i, `${answerLine(i, a)}${sent}`)
+          yield* wake(e, i, `${answerLine(i, a)}${sent.line}`, undefined, sent.ran)
           return
         }
         if (e.type === ItemClosed.type) {

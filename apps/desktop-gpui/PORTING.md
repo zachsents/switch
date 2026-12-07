@@ -977,8 +977,12 @@ it under this user's `~/.switch`, nothing tunneled.
   (`build-core.ts … bun-windows-x64`) and the app (`--locked`, release; CMake and the runner's
   LLVM for whisper.cpp; target and cargo's registry cached by the lockfile, saved once a build
   passes), at the short path `C:\sw\app` (the core's packages nest ~200 characters deep), signs
-  `Switch.exe`, `core\switch.exe` and `core\switch-keeper.exe` with Microsoft
-  Artifact Signing, zips the folder, builds and signs `Switch-Setup.exe`, and uploads both; then the
+  every program in it that isn't signed yet (`Switch.exe`, `core\switch.exe`,
+  `core\switch-keeper.exe`, and what the Cursor SDK carries unsigned: `cursorsandbox.exe`, `rg.exe`,
+  tree-sitter's `.node` modules; Node's `node.exe` keeps its own) with Microsoft Artifact Signing
+  (`windows/sign.ps1`), zips the folder, builds `Switch-Setup.exe` with Inno Setup signing it and the
+  uninstaller inside it (ISCC's sign tool, the same script), checks every signature holds, and
+  uploads both; then the
   core machine hashes the zip and signs `update-windows.json` with the feed's key (never on GitHub).
   Signing turns on once the repo's variable `ARTIFACT_SIGNING_PROFILE` is set, with
   `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` (`azure/login` with no subscription),

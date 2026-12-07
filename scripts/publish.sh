@@ -2,7 +2,8 @@
 # Publishes a commit of this repo (default main) to the public repo as one commit on top of the last
 # published one: its tree, and its subjects since then. The full history and its messages stay
 # here. Refuses a tree gitleaks or the denylist (scripts/denylist.sh) flags, and drops a subject
-# the denylist matches. Credits who a pull request came from (scripts/take.sh) and closes it.
+# the denylist matches. Refuses a ref that doesn't contain the last published one, which would roll
+# the public tree back. Credits who a pull request came from (scripts/take.sh) and closes it.
 #   sh scripts/publish.sh [ref]
 set -eu
 cd "$(dirname "$0")/.."
@@ -31,6 +32,12 @@ if [ -z "$parent" ]; then
 else
   git fetch -q "$public" main
   last=$(git log -1 --format=%B FETCH_HEAD | sed -n 's/^Source: //p')
+  # An older ref (a task's branch, a commit that was live before others landed) would roll the
+  # public tree back, and every extension pinned to it would lose what landed since.
+  if [ -n "$last" ] && ! git merge-base --is-ancestor "$last" "$sha" 2>/dev/null; then
+    echo "$sha doesn't contain $last, the last published: publishing it would roll the public tree back. Publish main (or a ref past it)." >&2
+    exit 1
+  fi
   git log --no-merges --format=%s "$last..$sha" | grep -v -i -E -f "$tmp/deny" >"$tmp/msg" || echo Switch >"$tmp/msg"
   printf '\nSource: %s\n' "$sha" >>"$tmp/msg"
   git log --no-merges --format='%(trailers:key=Co-authored-by,valueonly)' "$last..$sha" |

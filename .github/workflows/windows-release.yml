@@ -1,9 +1,10 @@
 # Switch for Windows, for a release scripts/release.sh has made (apps/desktop-gpui/scripts/release.sh
 # runs this after the Mac's and waits for it): the app built for release (gpui's shaders need the
-# Windows SDK's fxc, so on Windows), the core it carries (`core\`), the app's exe and the core's
-# signed with Microsoft Artifact Signing, the folder zipped for updates, the installer built and
-# signed, and both uploaded to the release. The update's manifest (update-windows.json) is signed
-# on the core machine, with the feed's key, which never comes here.
+# Windows SDK's fxc, so on Windows), the core it carries (`core\`), every program in it no one signed
+# signed with Microsoft Artifact Signing (windows/sign.ps1), the folder zipped for updates, the
+# installer and its uninstaller built and signed, and both uploaded to the release. The update's
+# manifest (update-windows.json) is signed on the core machine, with the feed's key, which never
+# comes here.
 #
 # Signing is on once the repository's variables name it (AZURE_CLIENT_ID, AZURE_TENANT_ID,
 # ARTIFACT_SIGNING_ENDPOINT, ARTIFACT_SIGNING_ACCOUNT, ARTIFACT_SIGNING_PROFILE; OIDC through the
@@ -71,6 +72,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       GH_TOKEN: ${{ github.token }}
       SIGNING: ${{ vars.ARTIFACT_SIGNING_PROFILE != '' }}
+      ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+      ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+      ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
     steps:
       - name: Check the inputs
         shell: pwsh
@@ -149,30 +153,23 @@ jobs:
           # The CI app signs with the account's profile and holds no subscription role.
           allow-no-subscriptions: true
 
+      - name: Install the signing module
+        if: env.SIGNING == 'true'
+        shell: pwsh
+        run: Install-Module -Name ArtifactSigning -RequiredVersion 0.1.8 -Force -Repository PSGallery
+
+      # Every program in the folder that no one signed: the app's exe and the core's, and what the
+      # core's packages carry unsigned (the Cursor SDK's cursorsandbox.exe and rg.exe, tree-sitter's
+      # .node modules). What its maker signed (Node's node.exe) keeps its maker's signature.
       - name: Sign the app and its core
         if: env.SIGNING == 'true'
-        uses: azure/artifact-signing-action@v2
-        with:
-          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
-          files: |
-            C:\sw\app\Switch.exe
-            C:\sw\app\core\switch.exe
-            C:\sw\app\core\switch-keeper.exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-          exclude-environment-credential: true
-          exclude-workload-identity-credential: true
-          exclude-managed-identity-credential: true
-          exclude-shared-token-cache-credential: true
-          exclude-visual-studio-credential: true
-          exclude-visual-studio-code-credential: true
-          exclude-azure-cli-credential: false
-          exclude-azure-powershell-credential: true
-          exclude-azure-developer-cli-credential: true
-          exclude-interactive-browser-credential: true
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem $env:APP_DIR -Recurse -File -Include *.exe,*.dll,*.node |
+            Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne 'Valid' } |
+            ForEach-Object FullName
+          pwsh -NoProfile -File apps/desktop-gpui/windows/sign.ps1 @files
+          if ($LASTEXITCODE -ne 0) { throw "signing failed" }
 
       - name: Zip the app for updates
         shell: pwsh
@@ -193,30 +190,23 @@ jobs:
           if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "the WebView2 bootstrapper isn't Microsoft's" }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           $scheme = @(); if ($env:SWITCH_APP_SCHEME) { $scheme = @("/DScheme=$env:SWITCH_APP_SCHEME") }
-          & $iscc /Q "/DAppDir=$env:APP_DIR" "/DVersion=$env:VERSION" "/DAppId=$env:SWITCH_APP_ID" "/DAppName=$env:NAME" "/DAppExe=$env:NAME.exe" "/DOut=$env:GITHUB_WORKSPACE\out" @scheme switch.iss
+          # Signed, the installer and the uninstaller inside it are signed by sign.ps1 as ISCC makes
+          # them (the workspace's path has no spaces: ISCC's command line takes no escaped quotes).
+          $sign = @(); if ($env:SIGNING -eq 'true') { $sign = @('/DSign', ('/Ssign=pwsh -NoProfile -File ' + (Resolve-Path sign.ps1) + ' $f')) }
+          & $iscc /Q "/DAppDir=$env:APP_DIR" "/DVersion=$env:VERSION" "/DAppId=$env:SWITCH_APP_ID" "/DAppName=$env:NAME" "/DAppExe=$env:NAME.exe" "/DOut=$env:GITHUB_WORKSPACE\out" @scheme @sign switch.iss
           if ($LASTEXITCODE -ne 0) { throw "the installer didn't build" }
 
-      - name: Sign the installer
+      - name: Check the signatures
         if: env.SIGNING == 'true'
-        uses: azure/artifact-signing-action@v2
-        with:
-          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
-          files: ${{ github.workspace }}\out\Switch-Setup.exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-          exclude-environment-credential: true
-          exclude-workload-identity-credential: true
-          exclude-managed-identity-credential: true
-          exclude-shared-token-cache-credential: true
-          exclude-visual-studio-credential: true
-          exclude-visual-studio-code-credential: true
-          exclude-azure-cli-credential: false
-          exclude-azure-powershell-credential: true
-          exclude-azure-developer-cli-credential: true
-          exclude-interactive-browser-credential: true
+        shell: pwsh
+        run: |
+          $bad = @()
+          Get-ChildItem $env:APP_DIR, out -Recurse -File -Include *.exe,*.dll,*.node | ForEach-Object {
+            $s = Get-AuthenticodeSignature -LiteralPath $_.FullName
+            "{0,-6} {1}  {2}" -f $s.Status, $_.FullName, $s.SignerCertificate.Subject
+            if ($s.Status -ne 'Valid') { $bad += $_.FullName }
+          }
+          if ($bad) { throw "not signed: $($bad -join ', ')" }
 
       - name: Upload to the release
         shell: pwsh

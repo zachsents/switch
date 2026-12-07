@@ -4,7 +4,7 @@
 ; Evergreen bootstrapper). Built by .github/workflows/windows-release.yml:
 ;
 ;   ISCC /DAppDir=<the app's folder> /DVersion=0.1.0 /DAppId=ax.switch.desktop [/DScheme=switchboard]
-;        /DOut=<folder> windows\switch.iss
+;        /DOut=<folder> [/DSign "/Ssign=pwsh -NoProfile -File <path>\sign.ps1 $f"] windows\switch.iss
 ;
 ; AppId is the app's id (SWITCH_APP_ID): the uninstall entry is "<id>_is1", which the app keeps at
 ; its version after each update (src/platform/instance.rs). A running app is closed to install over
@@ -53,6 +53,11 @@ Compression=lzma2/max
 SolidCompression=yes
 CloseApplications=force
 RestartApplications=no
+#ifdef Sign
+; The installer and its uninstaller signed as the app is: ISCC's /Ssign=<command> (sign.ps1).
+SignTool=sign
+SignedUninstaller=yes
+#endif
 
 [Files]
 Source: "{#AppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
