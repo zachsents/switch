@@ -78,7 +78,12 @@ pub fn open(items: Vec<Item>, at: usize, window: &mut Window, cx: &mut App) {
         },
         move |window, cx| {
             crate::platform::appkit::still(window);
+            // Simple full screen is AppKit's; Windows' full screen is gpui's borderless one, which
+            // covers the whole monitor, the taskbar too.
+            #[cfg(target_os = "macos")]
             window.toggle_simple_fullscreen();
+            #[cfg(not(target_os = "macos"))]
+            window.toggle_fullscreen();
             cx.new(|cx| Viewer::new(items, at, window, cx))
         },
     );

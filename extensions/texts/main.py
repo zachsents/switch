@@ -59,6 +59,11 @@ SMS_SETTLE_S = 600
 FILE_GRACE_S = 60
 """How long a file's message may go without its attachment before the file counts as dropped."""
 DUPLICATE_S = 15 * 60
+STALE_S = float(os.environ.get("TEXTS_STALE_S") or 24 * 3600)
+"""How long chat.db may go without a new message before Messages on this Mac counts as not syncing:
+when it stops (signed out of iMessage), the texts go to the user's other devices and none comes here."""
+IDS_ACCOUNTS = os.environ.get("TEXTS_IDS_ACCOUNTS") or os.path.expanduser("~/Library/IdentityServices/Persistence/accounts.data")
+"""identityservicesd's record of this Mac's Apple registrations, iMessage's among them."""
 MAX_FILE_BYTES = 100 * 1024 * 1024
 
 app = sbmcp.Server(NAME, instructions=(
@@ -1262,13 +1267,54 @@ def failing():
     return "; ".join(now) or None
 
 
+def imessage_registration():
+    """This Mac's iMessage registration as identityservicesd last recorded it: {"registered", "failed_at",
+    "succeeded_at"} (UTC datetimes), or None when it can't be read. Registered while its last success is
+    no older than its last failure."""
+    try:
+        import gzip
+        import plistlib
+        with open(IDS_ACCOUNTS, "rb") as f:
+            raw = f.read()
+        data = plistlib.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
+        accounts = (data.get("com.apple.ids.service.com.apple.madrid") or {}).get("Accounts") or {}
+        account = next(iter(accounts.values()), None)
+        if account is None:
+            return {"registered": False, "failed_at": None, "succeeded_at": None}
+        ok, bad = account.get("RegistrationSuccessDate"), account.get("RegistrationFailureDate")
+        return {"registered": bool(ok) and (not bad or ok >= bad), "failed_at": bad, "succeeded_at": ok}
+    except Exception:
+        return None
+
+
+def stale(con, now=None):
+    """Why Messages on this Mac seems to have stopped receiving, or None: chat.db has had no new message
+    for STALE_S, with what identityservicesd says of the Mac's iMessage registration."""
+    now = now or time.time()
+    newest = con.execute("SELECT max(date) FROM message WHERE item_type = 0").fetchone()[0]
+    newest_ms = apple_ms(newest) if newest else None
+    if newest_ms is None or now - newest_ms / 1000 < STALE_S:
+        return None
+    hours = int((now - newest_ms / 1000) // 3600)
+    why = f"no new text in chat.db for {hours} h (newest {local(newest_ms)})"
+    reg = imessage_registration()
+    if reg and not reg["registered"]:
+        last = reg["succeeded_at"]
+        when = f", last registered {local(int(last.replace(tzinfo=timezone.utc).timestamp() * 1000))}" if last else ""
+        return f"{why}: this Mac isn't registered for iMessage{when} (signed out), so texts reach the user's other devices but not this one; sign back in to iMessage in Messages here"
+    return f"{why}: Messages on this Mac may have stopped syncing (iMessage registration {'looks fine' if reg else 'unreadable'})"
+
+
 def heartbeat():
     """Says how it is, in vitals/texts: what keeps its --health-every promise. `failing` is what's
     wrong now, cleared once it works again."""
     try:
         con = connect()
         con.execute("SELECT 1 FROM message LIMIT 1").fetchone()
-        con.close()
+        try:
+            mark("sync", stale(con))
+        finally:
+            con.close()
         db_ok = True
     except sqlite3.Error as e:
         db_ok = False

@@ -954,7 +954,8 @@ it under this user's `~/.switch`, nothing tunneled.
 - **Launch at login** (`local_windows.rs`, main.rs's `local` on Windows): the HKCU Run entry
   (named by the app's id) that opens the app, off when Startup apps turned it off; Updates'
   Automatic or Manual in `%APPDATA%\<id>\local.json` as on the Mac.
-- **Installer** (`windows/switch.iss`, Inno Setup): per user, no admin, the app's folder
+- **Installer** (`windows/switch.iss`, Inno Setup): one click (Install, its progress under the app's
+  icon, `windows/setup/`, then the app opens), per user, no admin, the app's folder
   (`Switch.exe` and the core it carries, `core\` with `switch-keeper.exe`) in
   `%LOCALAPPDATA%\Programs\Switch`, a Start menu entry, an uninstaller (which stops the app first,
   and also takes the Run entry and the scheme), and Microsoft's WebView2 Evergreen bootstrapper run

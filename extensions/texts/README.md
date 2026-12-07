@@ -13,3 +13,6 @@ on the first machine with what it needs (`messages`).
 ## Setup
 
 Runs on a Mac signed in to Messages, which must provide `messages`. Its process needs Full Disk Access to read Messages' database.
+
+Its heartbeat fails (`sync`) once chat.db has had no new message for 24 h (`TEXTS_STALE_S`), naming the cause when
+identityservicesd shows the Mac's iMessage registration lapsed: signed out, texts reach the user's other devices but not this one.

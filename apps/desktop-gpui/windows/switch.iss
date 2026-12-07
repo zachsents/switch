@@ -36,6 +36,9 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 DisableWelcomePage=yes
+; One click, as the Mac's drag to Applications: no pages to answer, the progress, then the app opens.
+DisableFinishedPage=yes
+WizardSmallImageFile=setup\small-55.bmp,setup\small-64.bmp,setup\small-69.bmp,setup\small-83.bmp,setup\small-92.bmp,setup\small-110.bmp,setup\small-119.bmp,setup\small-138.bmp
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -51,16 +54,12 @@ SolidCompression=yes
 CloseApplications=force
 RestartApplications=no
 
-[Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-
 [Files]
 Source: "{#AppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedsWebView2
 
 [Icons]
 Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppId}"
-Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppId}"; Tasks: desktopicon
 
 [Registry]
 #ifdef Scheme
@@ -76,7 +75,7 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppId}"; ValueType: none;
 
 [Run]
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Installing the WebView2 runtime..."; Flags: waituntilterminated; Check: NeedsWebView2
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: not WizardSilent
 
 [UninstallDelete]
 ; What an update leaves beside the folder, and what it put in that the installer didn't.
