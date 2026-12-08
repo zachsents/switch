@@ -1,9 +1,17 @@
 // This Mac's login Keychain through the `security` tool: one generic item per account under a
 // service, each a JSON object. What goes in is piped to `security -i`, so no secret is ever in a
-// command line. With $SWITCH_SECRETS_KEYFILE set (a test vault), a file only its owner reads
-// stands in for it. Ported from switch-ext-browser's vault.ts.
+// command line. Elsewhere (Linux, the core's machine) a file only its owner reads stands in for it,
+// key.json beside the store, which the core's encrypted backups carry with the store: Dec 7, the
+// vault's key was only in one Mac's login Keychain, and went with it. $SWITCH_SECRETS_KEYFILE
+// names another file (a test vault). Ported from switch-ext-browser's vault.ts.
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import path from "node:path"
+
+/** The store's folder: $SWITCH_SECRETS_DIR, else $SWITCH_DIR/secrets, else ~/.switch/secrets. */
+export const storeDir = (): string =>
+  process.env.SWITCH_SECRETS_DIR ??
+  path.join(process.env.SWITCH_DIR ?? path.join(homedir(), ".switch"), "secrets")
 
 /** Writes a file only its owner reads, whole or not at all. */
 export const writePrivate = (file: string, text: string) => {
@@ -34,7 +42,9 @@ const run = async (args: readonly string[], stdin: string | null = null) => {
 
 const hex = (text: string) => Buffer.from(text, "utf-8").toString("hex")
 
-const keyFile = () => process.env.SWITCH_SECRETS_KEYFILE
+const keyFile = () =>
+  process.env.SWITCH_SECRETS_KEYFILE ??
+  (process.platform === "darwin" ? undefined : path.join(storeDir(), "key.json"))
 
 const fileItems = (file: string): Record<string, unknown> => {
   if (!existsSync(file)) {

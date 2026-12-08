@@ -31,6 +31,9 @@ import sbmcp
 app = mail.app
 HERE = (os.environ.get("SB_INSTANCE") or "google@local").split("@", 1)[-1]
 """The machine this runs on: a folder here is written directly, one elsewhere goes there with sb cp."""
+FILES_MAC = (os.environ.get("GMAIL_FILES_MAC") or "").strip() or HERE
+"""Where attachments go when no machine is said: GMAIL_FILES_MAC (where turns run, when this runs on a server
+that takes none), else this one."""
 ROOT = "~/gmail-attachments"
 IMAGES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/heic", "image/heif", "image/tiff", "image/bmp"}
 PARALLEL = 6
@@ -197,8 +200,8 @@ def default_folder(acct, m):
 
 
 def machine(mac):
-    """The machine a folder is on, as sb names it: this one when none is said."""
-    mac = (mac or HERE).strip()
+    """The machine a folder is on, as sb names it: FILES_MAC when none is said."""
+    mac = (mac or FILES_MAC).strip()
     for prefix in ("macos@", "server@"):
         if mac.startswith(prefix):
             mac = mac[len(prefix):]
@@ -490,7 +493,7 @@ app.tool(counted, name="attachments", read_only=True, description=DESCRIPTION, s
         "thread": {"type": "string", "description": "Or a thread's id (facts.thread_id): the files of every message in it, oldest first."},
         "account": {"type": "string", "description": "The connected account it's in, like me@example.com (default: whichever has it)."},
         "folder": {"type": "string", "description": "Where they go, made when missing: a full path or one from ~ on mac, like ~/jobs/pendant/in (default ~/gmail-attachments/<date>-<sender>-<message id>)."},
-        "mac": {"type": "string", "description": "The machine the folder is on: local (default, where this runs), laptop, or switchboard for the server. Another machine must be awake."},
+        "mac": {"type": "string", "description": "The machine the folder is on: local (where this runs; the default unless GMAIL_FILES_MAC names another), laptop, or switchboard for the server. Another machine must be awake."},
         "only": {"description": "Only files whose names have these words, match this glob (*.stl) or /regex/; a list for any of several."},
         "inline": {"type": "boolean", "description": "Also the images shown in the body (default true); false for attached files alone."},
         "blobs": {"type": "boolean", "description": "Store each as a blob too (default true)."},

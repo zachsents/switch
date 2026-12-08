@@ -66,6 +66,36 @@ Releases (the dmg anyone can download, and the feed its copies update from): on 
 the core inside, signs, notarizes, signs `update.json` with `updateKey`, publishes the commit and
 puts all three on GitHub Releases of `releasesRepo` as the latest.
 
+## A machine lost
+
+Every machine but the core's is an appendage: the brain, blobs, connections and the core's backups
+are on the core's machine. What only an appendage holds, its own stores (its extensions' homes and
+databases, the secrets store, a server's repository, its logins' credentials, its config), it
+pushes there hourly: `scripts/host-backup.sh install <user@core> <machine>`, once, on it (a launchd
+job, or a systemd timer), into the core's `~/.switch/hosts/<machine>`, which the core's backups
+carry; they fail once a push is two days old. Turns that land on a machine that lost its agent
+program or its own login carry on on another, and it's held out until it's back.
+
+To rebuild one: `scripts/install-host.sh <ssh name> <core url> <provides>`; on it, with its host
+stopped, `sh scripts/host-backup.sh restore <user@core> <machine>`, then its `install`; then what
+lives in its macOS account rather than `~/.switch`, by hand there: the permissions in
+PERMISSIONS.md, Claude Code's own login (`claude auth login`), Chrome signed in to sync (passwords
+come back; the browser extension's `sign_in` signs sites in again from them) with Switch's
+extension on, Messages signed in for texts, the desktop app paired again (its credential is in
+the Keychain), and any other agent CLI's own login.
+
+The secrets vault lives on the core's machine, beside the brain: its store (`~/.switch/secrets`), its
+key (`key.json` there, 0600) and its escrow (`escrow.json`) go in the core's backups. Its key is
+also escrowed to the user's recovery password in their own password manager
+(extensions/secrets/README.md), so a backup without it, or one whose key file is gone, still opens.
+The core's machine lost: restore its backup (scripts/restore.sh, from the second copy's pulled
+`switch.restic`, its passphrase from `~/.config/switch/backup.pass`, kept on the server too);
+the vault comes back with it. A store back without its key: pipe the recovery password to
+`bun src/main.ts recover` in the secrets extension's folder, with `SWITCH_SECRETS_DIR` its store.
+A vault on a Mac keeps its key in that Mac's login Keychain, which no backup carries: escrow it. A server Mac also needs the Developer ID identity in its signing
+keychain (`security export -k login.keychain -t identities -f pkcs12` from a Mac that has it),
+the notary key and `deploy.json`.
+
 ## Rollback
 
 A bad Switch deploy is rolled back by the watch on its own. By hand:

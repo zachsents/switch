@@ -101,17 +101,6 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                 }
                 continue;
             }
-            // `expect-box:<words>`: the main window's message box (its page's) holds those words.
-            if let Some(want) = page.strip_prefix("expect-box:") {
-                let want = want.to_string();
-                let got = cx.update_window(window, |root, _, cx| root.downcast::<crate::app::Root>().ok().and_then(|r| r.read(cx).box_text(cx))).ok().flatten();
-                match got {
-                    Some(g) if g == want => eprintln!("expect: ok, the box holds {want:?}"),
-                    Some(g) => eprintln!("expect: failed, the box holds {g:?}, not {want:?}"),
-                    None => eprintln!("expect: failed, the page has no box"),
-                }
-                continue;
-            }
             // `react:<space>:<back>:<agent>:<user>[:<words>]`: the line that many back from the
             // chat's last (0 the last) given those tapbacks (`-` none) and, when given, those words
             // (here only).

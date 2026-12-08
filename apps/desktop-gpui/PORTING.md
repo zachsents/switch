@@ -544,14 +544,6 @@ for the parent). `widgets/page.rs` answers the MCP Apps bridge.
   the mini (`keys`, `framed-keys`, AppKit events through the app's queue): before, the page heard
   every key, even after a click on the app; now it hears none until clicked, then none after a
   click on the app.
-- A refused page doesn't leave the keys on the window: AppKit takes them from the app's view
-  before asking the page, and a refusal left them on the window itself, where every key beeped (a
-  live view loading, reconnecting or coming back on screen while the message box had the keys; a
-  standalone AppKit check on the mini showed the window as first responder after the page's load).
-  The app's view takes them back right after, and when a page that had them is hidden or goes; the
-  main window, like an ask's, also takes them when no view has them
-  (`scripts/check-relay-typing.sh` focuses Home's box, adds an ask with a stand-in live view, and
-  types).
 - An app's page: frames from its `frameDomains` load (its CSP's `frame-src`, WebKit's rules, and
   the guard letting a frame of its own go there); a link to a new window or the top is stopped as
   it's clicked, before WebKit reaches for it; a CSP host matches whole, not as the start of a

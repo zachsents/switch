@@ -177,15 +177,6 @@ impl Root {
         cx.notify();
     }
 
-    /// The words in the page's box (a space's), for a test's check.
-    #[cfg(feature = "shot")]
-    pub fn box_text(&self, cx: &gpui::App) -> Option<String> {
-        match self.boxed.as_ref()? {
-            Page::Space(space) => self.chats.get(space).map(|c| c.read(cx).chatbox.read(cx).text(cx)),
-            Page::Thread(..) => None,
-        }
-    }
-
     /// The cursor in the page's box: a space's, or a running task's steer box.
     fn focus_page_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The page shown, which may be Home for a space not yet known.
@@ -258,9 +249,6 @@ impl Render for Root {
                 crate::webview::keys_to_app(window);
             }
         }
-        // And when no view has them (a page that refused them, or had them and went), as the ask
-        // window does: a page that has them keeps them.
-        crate::webview::keys_from_nothing(window);
         let l = Look::get(cx);
         let page = Nav::entity(cx).read(cx).page.clone();
         let m = model(cx).read(cx);

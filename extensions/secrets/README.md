@@ -11,9 +11,33 @@ A [Switch](https://switch.ax) extension, built on [switch-ext-kit](../../package
 ## Install
 
 Ask Switch's agent to install `github:zachsents/switch` with path `extensions/secrets`, or add it in the desktop's Extensions
-view. It runs on the core's always-on machine (`needs: ["always-on"]`), a Mac: the vault key is in
-that Mac's login Keychain. Its store is `$SWITCH_SECRETS_DIR`, else `$SWITCH_DIR/secrets`, else
-`~/.switch/secrets`.
+view. It runs on an always-on machine (`needs: ["always-on"]`), best the core's own, beside the brain,
+where the core's encrypted backups carry its store. On a Mac the vault key is in its login Keychain;
+elsewhere (Linux, as the core's machine) it's `key.json` beside the store, 0600, which the backups
+carry with it. Its store is `$SWITCH_SECRETS_DIR`, else `$SWITCH_DIR/secrets`, else `~/.switch/secrets`.
+Then escrow its key (below), so no one machine holds the only copy.
+
+Clients keep no copy of their own: the browser and the `macos` extensions get each value sealed to
+them when they fill a field, and the apps sync sealed blobs they open with the key sealed to them.
+
+## Escrow and recovery
+
+The vault key is escrowed to a **recovery password** the user keeps in their own password manager
+(Apple Passwords, which syncs it to their phone), never stored by Switch. `escrow.json` beside the
+store holds the vault key (and this extension's key pair, as `key.json` keeps them) sealed with
+switch-ext-kit's HPKE (item `escrow:<vault id>`, use `vault-key`) to an X25519 key whose private
+half is scrypt (N 2^17, r 8, p 1, its salt in the file) of the password; only the public half is
+kept, so every new key version (a rotation) is escrowed by itself. The heartbeat's `facts.escrow`
+says whether the key version now is escrowed.
+
+To escrow: the user makes a strong password in their password manager and puts it in the vault by
+sealed ask (`ask`, name `vault-recovery`), then `run` with `stdin: "{{vault-recovery}}"` runs
+`bun src/main.ts escrow` in the extension's folder, which reads it on stdin. To recover a store put
+back without its key (a backup restored on another machine): with the store at
+`$SWITCH_SECRETS_DIR`, pipe the password to `bun src/main.ts recover`; it writes the key where this
+machine keeps it (`key.json`, or the Keychain), checked against the escrow, then the extension
+starts as usual. A drill (a backup restored to a scratch folder, recovered and used) runs the same
+way with `run`, and never prints the password.
 
 ## The vault
 
@@ -47,7 +71,7 @@ An item's **name** is lowercase letters, digits and `. _ / @ -` (`github`, `card
 
 - **Vault key** `VK`: 32 random bytes, made once, kept in the vault Mac's login Keychain (service
   `Switch secrets`, account `vault:<vault id>`, beside this extension's own key pair), piped to
-  `security -i` so it's never in argv. A Keychain that can't be read is an error, never a new key.
+  `security -i` so it's never in argv; off a Mac, in `key.json` (above). A Keychain that can't be read is an error, never a new key.
   Rotated (a new key version) whenever a device is revoked; a rotation cut short finishes at the
   next start.
 - **Subkeys**, HKDF-SHA256 over `VK` with an empty salt and 32 bytes out: the item key
@@ -72,7 +96,7 @@ An item's **name** is lowercase letters, digits and `. _ / @ -` (`github`, `card
   which alone holds `VK`. The statement is the NUL-joined words of the call, listed with each tool
   below. Until a device is enrolled, approvals go through the user's queue (an approval item) or
   the vault Mac's own terminal (`bun src/main.ts approve <code>`, which hands the code to the
-  running extension; `status` lists devices and extensions).
+  running extension; `status` lists devices, extensions and the escrow).
 
 ## Devices and sync
 

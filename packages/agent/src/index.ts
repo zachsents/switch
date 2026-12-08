@@ -22,6 +22,7 @@ export {
   ThreadUpdates,
   postsOf,
   updatesOn,
+  NOT_STARTED,
   TurnDelta,
   TurnEnded,
   TurnInjected,

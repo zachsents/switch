@@ -793,10 +793,16 @@ export const LIMIT_OFF = "Cut off by a usage limit"
  * up (a refresh revokes the token it replaces); it carries on in its session, on the new one.
  */
 export const REFRESHED = "Cut off by a token refresh"
+/**
+ * What a turn ends on when its machine couldn't start the provider's program at all (gone, or not
+ * starting there): it carries on on another host, and that one is held out until it starts again.
+ */
+export const NOT_STARTED = "Its machine couldn't start the agent"
 
 /** Whether a turn's end only pauses its work: a later turn of its thread carries it on. */
 export const carriedOn = (end: Pick<TurnEnd, "status" | "result">) =>
-  end.status === "limited" || [PAUSED, MOVED, CUT_OFF, LIMIT_OFF, REFRESHED].includes(end.result)
+  end.status === "limited" ||
+  [PAUSED, MOVED, CUT_OFF, LIMIT_OFF, REFRESHED, NOT_STARTED].includes(end.result)
 
 export const threads: Projection = {
   name: "threads",

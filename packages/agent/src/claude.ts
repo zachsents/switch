@@ -1,5 +1,5 @@
 // One Claude Code process in stream-json mode: what it's launched with, and what it says.
-import { Effect, Stream } from "effect"
+import { Effect, Option, Stream } from "effect"
 
 import { builtIns } from "./built-ins.ts"
 import type { Permissions } from "./events.ts"
@@ -144,6 +144,29 @@ export const loginFound = (host: Host) =>
         }
       }).pipe(Effect.orElseSucceed(() => null))
     : Effect.succeed(null)
+
+/**
+ * Whether Claude Code starts on the host's machine, as its turns start it (`claude --version`):
+ * null when it didn't answer in time, which says nothing. Dec 7: the program was deleted from a
+ * machine, and every turn placed there failed before saying a word.
+ */
+export const programStarts = (host: Host) =>
+  Effect.gen(function* starting() {
+    const proc = yield* host.machine.spawn(["claude", "--version"], {
+      cwd: host.machine.home,
+      env: env(host, false),
+    })
+    proc.end()
+    const code = yield* Effect.promise(async () => await proc.exited).pipe(
+      Effect.timeoutOption("30 seconds"),
+      Effect.ensuring(
+        Effect.sync(() => {
+          proc.kill()
+        }),
+      ),
+    )
+    return Option.isSome(code) ? code.value === 0 : null
+  }).pipe(Effect.catchCause(() => Effect.succeed(false)))
 
 const args = (l: Launch) => {
   const out = [

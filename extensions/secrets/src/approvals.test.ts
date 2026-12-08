@@ -168,6 +168,7 @@ beforeAll(async () => {
   const pair = await newKeyPair()
   v = {
     db: openDb(folder),
+    at: folder,
     keys: await keysOf("vault-test", 1, newVaultKey()),
     extensionKey: pair.key,
     extensionSecret: pair.secretKey,

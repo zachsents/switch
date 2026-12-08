@@ -472,3 +472,9 @@ if [ -f "$S/backup-pulled" ]; then
   age=$((($(date +%s) - $(cat "$S/backup-pulled")) / 3600))
   [ "$age" -lt 48 ] || fail "The second copy of the backups hasn't pulled in $age hours"
 fi
+# Each machine's own stores (scripts/host-backup.sh, into hosts/<machine>) come in within two days.
+for pushed in "$S"/hosts/*/.pushed; do
+  [ -f "$pushed" ] || continue
+  age=$((($(date +%s) - $(cat "$pushed")) / 3600))
+  [ "$age" -lt 48 ] || fail "$(basename "$(dirname "$pushed")")'s own stores haven't reached the core in $age hours (host-backup.sh)"
+done

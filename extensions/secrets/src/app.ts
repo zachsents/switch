@@ -8,6 +8,7 @@ import { AppEvents, Asks, defineApp, defineEvent, tool } from "switch-ext-kit"
 import * as approvals from "./approvals.ts"
 import type { Gate } from "./approvals.ts"
 import { answer, AnswerInput, approval, ask, AskInput } from "./asks.ts"
+import { readEscrow } from "./escrow.ts"
 import { ALL_SOURCES, preview, taken } from "./legacy.ts"
 import { KINDS } from "./model.ts"
 import * as ops from "./ops.ts"
@@ -34,6 +35,8 @@ export const Heartbeat = defineEvent(
       failing: Schema.NullOr(Schema.String),
       items: Schema.Finite,
       devices: Schema.Finite,
+      /** Whether the vault key is escrowed to the user's recovery password (src/escrow.ts). */
+      escrow: Schema.optionalKey(Schema.Boolean),
     }),
   }),
 )
@@ -45,16 +48,18 @@ export const heartbeat = (v: Vault) =>
     const beat = Effect.gen(function* one() {
       let failing: string | null = null
       let active = 0
+      let escrow = false
       try {
         active = store.devices(v).filter((d) => d.status === "active").length
+        escrow = readEscrow(v.at)?.version === v.keys.version
       } catch (error) {
         failing = `vault unreadable: ${error instanceof Error ? error.message : String(error)}`
       }
       yield* events.emit(
         Heartbeat.make({
           entity: "sense:secrets",
-          summary: `${v.items.size} items, ${active} devices`,
-          facts: { failing, items: v.items.size, devices: active },
+          summary: `${v.items.size} items, ${active} devices${escrow ? "" : ", key not escrowed"}`,
+          facts: { failing, items: v.items.size, devices: active, escrow },
         }),
       )
     })

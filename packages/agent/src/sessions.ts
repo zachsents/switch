@@ -30,7 +30,7 @@ import { modelName } from "@switch/models"
 import type { Profile, Subscription } from "@switch/models"
 
 import { accountOf, allAccounts, reportAccount } from "./accounts.ts"
-import { loginFound } from "./claude.ts"
+import { loginFound, programStarts } from "./claude.ts"
 import type { CliMessage } from "./claude.ts"
 import { delegation as makeDelegation } from "./delegate.ts"
 import type { DelegateArgs, Delegation, TaskInfo, TaskStatus } from "./delegate.ts"
@@ -40,6 +40,7 @@ import {
   LIMIT_OFF,
   MOVED,
   PAUSED,
+  NOT_STARTED,
   REFRESHED,
   STOPPED,
   Delegate,
@@ -327,6 +328,9 @@ const PAUSE =
 // A turn whose login turned out signed out carries on the same way on another account.
 const SIGNED_OUT_CUT =
   "Your last turn's account turned out to be signed out, and it carries on here on another. Pick up where it left off."
+// A turn its machine couldn't start the program for carries on the same way on another host.
+const NOT_STARTED_CUT =
+  "Your last turn couldn't start on its machine (its agent program didn't run there), and it carries on here on another. Pick up where it left off."
 // A turn its login's token refresh cut off carries on the same way, on the new token.
 const REFRESH_CUT =
   "Your last turn was cut off when its account's sign-in token was refreshed, and carries on here on the new one. Pick up where it left off."
@@ -334,7 +338,7 @@ const REFRESH_CUT =
 const MOVE =
   "Your last turn was moved to another model profile partway, and carries on here. Pick up where it left off, without redoing what's done."
 /** What a carried-on turn's wake opens with. */
-const CARRIED = [LIMIT_CUT, CUT, PAUSE, MOVE, SIGNED_OUT_CUT, REFRESH_CUT]
+const CARRIED = [LIMIT_CUT, CUT, PAUSE, MOVE, SIGNED_OUT_CUT, REFRESH_CUT, NOT_STARTED_CUT]
 /** A process ended by SIGTERM or SIGKILL, or with its host's link (remote.ts ends those with -1). */
 const SIGNALLED = new Set([143, 137, -1])
 /** How often work waiting for a host looks again: an account's limit may lift, its machine link back, or the profile change. A cut turn's carry-on waits for it too, so the core serves its tools first. */
@@ -346,6 +350,14 @@ const LIMIT_GRACE = 30_000
 /** Cut-offs in a row a thread carries on from; then it fails, so a turn that kills its host can't loop. */
 const MAX_CUTS = 3
 const MINUTE = 60_000
+/** How often a host held out for its machine's trouble is looked at again (`holdUntil`). */
+const HELD_LOOK = 5 * MINUTE
+/** Why a host is held out when its machine can't start the agent's program. */
+const CANT_START = "Can't start"
+
+/** Whether the host's machine starts its program now; null for a provider that can't be asked. */
+const startsThere = (host: Host) =>
+  providerOf(host) === "claude" ? programStarts(host) : Effect.succeed(null)
 
 /**
  * The turns in a row whose process was cut off under a running core (a turn that kills its host),
@@ -413,6 +425,9 @@ const carryWhy = (db: Database, thread: ThreadId, end: Pick<Ended, "status" | "r
   }
   if (end.result === MOVED) {
     return MOVE
+  }
+  if (end.result === NOT_STARTED) {
+    return NOT_STARTED_CUT
   }
   if (end.result === LIMIT_OFF) {
     return LIMIT_CUT
@@ -496,6 +511,8 @@ interface Live {
   readonly runner: Runner
   turn: Running | null
   stderr: string
+  /** Whether its program said anything yet: one that exits before a word may never have started. */
+  heard: boolean
   effort: string
   /** The model id it runs, as its provider names it. */
   readonly model: string
@@ -891,6 +908,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             runner,
             turn: null,
             stderr: "",
+            heard: false,
             effort,
             model,
             resolved: null,
@@ -940,10 +958,19 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             : null
         if (found === true) {
           yield* Effect.logWarning(`${live.host.id}: a turn found no login, but it's there now`)
+        } else if (providerOf(live.host) === "claude" && live.host.token === undefined) {
+          // Held out until its login is found there again, not for a while: Dec 7, a Mac's login
+          // was lost with its Keychain, and each time a 10-minute hold lapsed the next turn went
+          // back to it and failed (6 turns in 90 minutes).
+          yield* holdUntil(live.host.id, "Signed out", loginFound)
         } else {
           yield* hosts.limit(live.host.id, Date.now() + 10 * MINUTE, "Signed out")
           yield* report(live.host.id)
         }
+      } else if (end.result === NOT_STARTED) {
+        // It carries on on another host (its end recorded that); this one waits until it starts.
+        yield* close(live)
+        yield* holdUntil(live.host.id, CANT_START, startsThere)
       } else if (end.result === REFRESHED) {
         // Its process holds the revoked token: its carry-on starts one on the login as it is now.
         yield* close(live)
@@ -1139,6 +1166,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   })
 
   const output = Effect.fnUntraced(function* outputting(live: Live, batch: readonly CliMessage[]) {
+    live.heard = true
     yield* learn(live.host.id, batch)
     const own = batch.some((m) => m.type === "assistant" || m.type === "stream_event")
     const t = live.turn ?? (own ? yield* adopt(live) : null)
@@ -1208,6 +1236,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           end = endOf(t, "interrupted", t.cutBy ?? STOPPED)
         } else if (cut) {
           end = endOf(t, "interrupted", CUT_OFF)
+        } else if (!live.heard && code !== 0 && (yield* startsThere(live.host)) === false) {
+          // Not a word, and the program doesn't start there now: the machine is what failed.
+          yield* Effect.logWarning(`${live.host.id}: the agent can't start: ${end.result}`)
+          end = endOf(t, "interrupted", NOT_STARTED)
         } else {
           end = yield* refreshedEnd(live, end)
         }
@@ -1707,7 +1739,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     for (const a of yield* brain.read(accountsRead)) {
       if (hosts.get(a.host)) {
         yield* hosts.learn(a.host, a.windows)
-        if (a.limitedUntil > Date.now() && a.problem !== "Signed out") {
+        if (a.problem === CANT_START) {
+          // Held until its machine starts the program, which no reset time says.
+          yield* holdUntil(a.host, CANT_START, startsThere)
+        } else if (a.limitedUntil > Date.now() && a.problem !== "Signed out") {
           yield* hosts.limit(a.host, a.limitedUntil, a.problem)
           yield* fork(comeBack(a.host, a.limitedUntil))
         }
@@ -1717,6 +1752,49 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       yield* report(h.id)
     }
   })
+
+  // A host held out for something of its machine's (signed out, its program gone): looked at
+  // again every few minutes, by `back`, and up again once that says so. One look per host at once.
+  const held = new Set<string>()
+  const holdUntil = (
+    id: string,
+    problem: string,
+    back: (host: Host) => Effect.Effect<boolean | null>,
+  ) =>
+    Effect.gen(function* holding() {
+      yield* hosts.limit(id, Number.MAX_SAFE_INTEGER, problem)
+      yield* report(id)
+      if (held.has(id)) {
+        return
+      }
+      held.add(id)
+      const still = hosts.states.pipe(
+        Effect.map(
+          (states) => states.find((s) => s.account === hosts.account(id))?.problem === problem,
+        ),
+      )
+      const looking = Effect.gen(function* looking() {
+        while (yield* still) {
+          yield* Effect.sleep(HELD_LOOK)
+          const host = hosts.get(id)
+          // Its machine away: it's looked at again once it links back in.
+          if (host !== undefined && (yield* back(host)) === true && (yield* still)) {
+            yield* hosts.limit(id, 0)
+            yield* report(id)
+            yield* Effect.logInfo(`${id}: takes turns again (it was held out: ${problem})`)
+          }
+        }
+      })
+      yield* fork(
+        looking.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              held.delete(id)
+            }),
+          ),
+        ),
+      )
+    })
 
   const comeBack = (id: string, until: number) =>
     Effect.andThen(Effect.sleep(Math.max(0, until - Date.now()) + 1000), report(id))

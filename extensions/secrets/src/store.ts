@@ -4,7 +4,6 @@
 // the vault's sequence, which is how devices sync (`since`).
 import { Database } from "bun:sqlite"
 import { chmodSync, mkdirSync } from "node:fs"
-import { homedir } from "node:os"
 import path from "node:path"
 
 import { Option, Schema } from "effect"
@@ -20,15 +19,16 @@ import {
   unb64,
 } from "./crypto.ts"
 import type { Keys } from "./crypto.ts"
-import { keychainRead, keychainWrite } from "./keychain.ts"
+import { readEscrow, refreshEscrow } from "./escrow.ts"
+import { keychainRead, keychainWrite, storeDir } from "./keychain.ts"
 import { Item } from "./model.ts"
 import type { ItemId } from "./model.ts"
 
-export const dir = (): string =>
-  process.env.SWITCH_SECRETS_DIR ??
-  path.join(process.env.SWITCH_DIR ?? path.join(homedir(), ".switch"), "secrets")
+export const dir = storeDir
 
 const SERVICE = "Switch secrets"
+/** The Keychain service (or key.json's prefix) the vault key is kept under. */
+export const KEY_SERVICE = SERVICE
 
 const keyFields = {
   version: Schema.Finite,
@@ -121,6 +121,8 @@ create index if not exists approvals_digest on approvals (digest, status);
 /** The vault as this process holds it: its file, its keys, and every item opened. */
 export interface Vault {
   readonly db: Database
+  /** The store's folder. */
+  readonly at: string
   keys: Keys
   readonly extensionKey: string
   readonly extensionSecret: string
@@ -184,7 +186,9 @@ export const openVault = async (at = dir()): Promise<Vault> => {
   const count = db.query<{ n: number }, []>("select count(*) as n from items").get()?.n ?? 0
   if (kept === null) {
     if (count > 0) {
-      throw new Error("This Mac's Keychain has no key for the vault here: it can't be opened")
+      throw new Error(
+        "There's no key for the vault here: `bun src/main.ts recover` puts it back from its escrow",
+      )
     }
     const pair = await newKeyPair()
     kept = {
@@ -198,6 +202,7 @@ export const openVault = async (at = dir()): Promise<Vault> => {
   const keys = await keysOf(vault, kept.version, unb64(kept.key))
   const v: Vault = {
     db,
+    at,
     keys,
     extensionKey: kept.extensionKey,
     extensionSecret: kept.extensionSecret,
@@ -226,6 +231,12 @@ export const openVault = async (at = dir()): Promise<Vault> => {
     await reseal(v, previous)
     const { previous: _, ...rest } = kept
     await keychainWrite(SERVICE, `vault:${vault}`, rest)
+    kept = rest
+  }
+  // A key version the escrow doesn't hold yet (a rotation cut short before it was escrowed).
+  const escrowed = readEscrow(at)
+  if (escrowed !== null && escrowed.version !== kept.version) {
+    await refreshEscrow(at, vault, kept.version, kept)
   }
   return v
 }
@@ -434,7 +445,10 @@ export const rotate = async (v: Vault) => {
   for (const d of devices(v).filter((x) => x.status === "active")) {
     v.db.run("update devices set sealed = ? where id = ?", [await sealKeyTo(v, d), d.id])
   }
-  await keychainWrite(SERVICE, account, { ...kept, version, key: b64(raw) })
+  const { previous: _, ...rest } = kept
+  const next = { ...rest, version, key: b64(raw) }
+  await keychainWrite(SERVICE, account, next)
+  await refreshEscrow(v.at, from.vault, version, next)
 }
 
 export const extensions = (v: Pick<Vault, "db">): Extension[] =>
