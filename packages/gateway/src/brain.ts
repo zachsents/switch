@@ -23,7 +23,6 @@ import {
   RemoveMessage,
   RemoveWidget,
   RestoreMessage,
-  ReviseMessage,
   SetSpaceFolder,
   UnsendMessage,
   SpaceId,
@@ -424,34 +423,11 @@ const own = (space: string | undefined, seq: number | undefined) =>
 const CHANGES =
   "Within 10 minutes of sending it; past that it can't change, and a short new message corrects it."
 
-const edit = tool(
-  "edit_message",
-  {
-    closed: true,
-    description: `Edit a message you sent, in place: its words become \`text\`, marked Edited, the earlier words a click away. A wrong fact or a mistake in what you said is corrected this way, never by a separate "correction" message. \`seq\`: your message (say returns it), by default your latest in the space. ${CHANGES}`,
-    input: Schema.Struct({
-      text: Schema.String,
-      space: Schema.optionalKey(Schema.String),
-      seq: Schema.optionalKey(Schema.Finite),
-      bypass: Bypass,
-    }),
-  },
-  (input) =>
-    Effect.gen(function* editing() {
-      const seq = yield* own(input.space, input.seq)
-      const dashed = yield* dashesIn("edit_message", [input.text], input.bypass)
-      if (dashed !== null) {
-        return yield* new Rejected({ reason: dashed })
-      }
-      return yield* command(ReviseMessage.type, { seq, text: input.text.trim() })
-    }),
-)
-
 const unsend = tool(
   "unsend_message",
   {
     closed: true,
-    description: `Unsend a message you sent: when it was wrong as a whole or sent by mistake (a part of it wrong is an edit). It shows as unsent where it was, its words kept and a click away, and is read as taken back. \`seq\`: your message (say returns it), by default your latest in the space. ${CHANGES}`,
+    description: `Unsend a message you sent: when it was wrong as a whole or sent by mistake (a part of it wrong is an edit, autonomy edit_message). It shows as unsent where it was, its words kept and a click away, and is read as taken back. \`seq\`: your message (say returns it), by default your latest in the space. ${CHANGES}`,
     input: Schema.Struct({
       space: Schema.optionalKey(Schema.String),
       seq: Schema.optionalKey(Schema.Finite),
@@ -775,7 +751,6 @@ export const brainApp = defineApp<Blobs | Brain | Gateway | Pages | Preview>({
     moveSpace,
     archive,
     react,
-    edit,
     unsend,
     move,
     remove,

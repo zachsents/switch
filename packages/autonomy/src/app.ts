@@ -17,6 +17,7 @@ import {
   localFiles,
   machines,
   PostMessage,
+  ReviseMessage,
   unheardTask,
   Query,
   safeName,
@@ -1471,8 +1472,8 @@ const lastAskIn = (db: Database, thread: string) => {
  */
 const saidLately = (db: Database, space: string, since: number) =>
   db
-    .query<{ text: string; time: number }, [string, number]>(
-      `SELECT text, time FROM (SELECT text, time FROM messages WHERE space = ? AND source = 'agent'
+    .query<{ seq: number; text: string; time: number }, [string, number]>(
+      `SELECT seq, text, time FROM (SELECT seq, text, time FROM messages WHERE space = ? AND source = 'agent'
          ORDER BY seq DESC LIMIT 50) WHERE time > ?`,
     )
     .all(space, since)
@@ -1509,6 +1510,138 @@ export const unheard = () =>
     check: true,
   })
 
+/** A message of the agent's that edit_message may change: `seq`, else its latest in `space`. */
+const ownMessageRead = defineRead(
+  "autonomy/app/own-message",
+  (db, space: string, seq: number | undefined) =>
+    (seq === undefined
+      ? db
+          .query<{ seq: number; source: string; space: string }, [string]>(
+            "SELECT seq, source, space FROM messages WHERE space = ? AND source = 'agent' ORDER BY seq DESC LIMIT 1",
+          )
+          .get(space)
+      : db
+          .query<{ seq: number; source: string; space: string }, [number]>(
+            "SELECT seq, source, space FROM messages WHERE seq = ?",
+          )
+          .get(seq)) ?? null,
+)
+
+/**
+ * What a message's words go through before they reach the user, said or edited alike (Dec 8, his
+ * words: "its clear message edits dont get held to the same standard as original messages"): the
+ * caller's turn, a task's unheard say, a repeat of what was said lately, the reply check, and files
+ * named in it. Its after checks (after.ts) read it once it's in the chat, posted or revised.
+ * `editing`: the message an edit changes, which it never counts as repeating.
+ */
+const spoken = (
+  name: "say" | "edit_message",
+  input: {
+    readonly text: string
+    readonly detail?: string | undefined
+    readonly files?: readonly string[] | undefined
+    readonly bypass?: string | undefined
+  },
+  editing: number | null,
+) =>
+  Effect.gen(function* speaking() {
+    const brain = yield* Brain
+    const text = input.text.trim()
+    if (text === "") {
+      return yield* new Rejected({
+        reason:
+          editing === null
+            ? "say needs text: what you say to the user"
+            : "No words: unsend it instead",
+        check: true,
+      })
+    }
+    const thread = yield* callerOf(`autonomy_${name}`, gave("text", input.text))
+    if (thread === null) {
+      return yield* new Rejected({ reason: `${name} works from a turn`, check: true })
+    }
+    const at = yield* brain.read(placeOfRead, thread)
+    const space = yield* spaceId(at.space)
+    if (yield* brain.read(unheardTaskRead, thread)) {
+      return yield* unheard()
+    }
+    // In an extension's side thread (brain's ids.ts), what's said goes back to the extension,
+    // read from this call in the record: never a message in the space's chat.
+    const side = sideOfThread(thread) !== null
+    if (side && (editing !== null || (input.files ?? []).length > 0)) {
+      return yield* new Rejected({
+        reason:
+          editing === null
+            ? "In a side thread, say takes words only"
+            : "Nothing to edit in a side thread",
+        check: true,
+      })
+    }
+    const now = Date.now()
+    const lately = side ? [] : yield* brain.read(saidLatelyRead, space, now - REPEAT_MS)
+    const again = lately.find((m) => m.seq !== editing && repeats(text, m.text))
+    if (again !== undefined) {
+      return { dropped: dropped(now - again.time, again.text) } as const
+    }
+    // A turn the agent started itself (none of the user's words in it) is also asked whether what
+    // it says is filler (gate.ts FILLER); one the senses woke, whether it's news they need now.
+    const own = at.turn === null || (yield* brain.read(theirsInRead, at.turn)) === 0
+    const sensed = at.turn !== null && (yield* brain.read(sensedInRead, at.turn))
+    const verdict = yield* brain
+      .read(sayContextRead, { own, sensed, thread, turn: at.turn, space, text })
+      .pipe(
+        Effect.flatMap((read) =>
+          gate("reply", {
+            key: `reply:${at.turn ?? thread}`,
+            space,
+            text,
+            context: read.context,
+            preferences: read.preferences,
+            ...(at.turn !== null && { turn: TurnId.make(at.turn) }),
+            ...(own && { also: [sensed ? NEWS : FILLER] }),
+            own: [text, input.detail ?? ""],
+            bypass: sensed ? undefined : input.bypass,
+            work: thread,
+            firm: sensed,
+          }),
+        ),
+        Effect.orElseSucceed(() => UNGATED),
+      )
+    if (!verdict.pass) {
+      return yield* new Rejected({
+        reason: `Before this goes to the user: ${verdict.reasons.join(" ")}${sensed ? "" : ` ${BYPASS}`}`,
+        check: true,
+      })
+    }
+    if (side) {
+      return { side: true, thread } as const
+    }
+    // Paths on the machine this turn runs on.
+    const blobs = yield* turnBlobs(thread)
+    const attachments = yield* Effect.all(
+      (input.files ?? []).map((file) =>
+        blobs.putFile(file).pipe(
+          Effect.map((stored) => ({
+            blob: stored.hash,
+            name: safeName(file),
+            type: typeOf(file),
+            size: stored.size,
+          })),
+          Effect.mapError((reason) => new Rejected({ reason })),
+        ),
+      ),
+    )
+    const inline = yield* localFiles(blobs, text)
+    return {
+      side: false,
+      thread,
+      at,
+      space,
+      text: inline.text,
+      attachments: [...attachments, ...inline.attachments],
+    } as const
+  })
+
 const sayTool = tool(
   "say",
   {
@@ -1526,101 +1659,86 @@ const sayTool = tool(
   (input) =>
     Effect.gen(function* saying() {
       const brain = yield* Brain
-      const text = input.text.trim()
-      if (text === "") {
-        return yield* new Rejected({
-          reason: "say needs text: what you say to the user",
-          check: true,
-        })
+      const out = yield* spoken("say", input, null)
+      if ("dropped" in out) {
+        return { said: false, why: out.dropped }
       }
-      const thread = yield* callerOf("autonomy_say", gave("text", input.text))
-      if (thread === null) {
-        return yield* new Rejected({ reason: "say works from a turn", check: true })
+      if (out.side) {
+        return { said: true, thread: out.thread }
       }
-      const at = yield* brain.read(placeOfRead, thread)
-      const space = yield* spaceId(at.space)
-      if (yield* brain.read(unheardTaskRead, thread)) {
-        return yield* unheard()
-      }
-      // In an extension's side thread (brain's ids.ts), what's said goes back to the extension,
-      // read from this call in the record: never a message in the space's chat.
-      const side = sideOfThread(thread) !== null
-      if (side && (input.files ?? []).length > 0) {
-        return yield* new Rejected({
-          reason: "In a side thread, say takes words only",
-          check: true,
-        })
-      }
-      const now = Date.now()
-      const lately = side ? [] : yield* brain.read(saidLatelyRead, space, now - REPEAT_MS)
-      const again = lately.find((m) => repeats(text, m.text))
-      if (again !== undefined) {
-        return { said: false, why: dropped(now - again.time, again.text) }
-      }
-      // A turn the agent started itself (none of the user's words in it) is also asked whether what
-      // it says is filler (gate.ts FILLER); one the senses woke, whether it's news they need now.
-      const own = at.turn === null || (yield* brain.read(theirsInRead, at.turn)) === 0
-      const sensed = at.turn !== null && (yield* brain.read(sensedInRead, at.turn))
-      const verdict = yield* brain
-        .read(sayContextRead, { own, sensed, thread, turn: at.turn, space, text })
-        .pipe(
-          Effect.flatMap((read) =>
-            gate("reply", {
-              key: `reply:${at.turn ?? thread}`,
-              space,
-              text,
-              context: read.context,
-              preferences: read.preferences,
-              ...(at.turn !== null && { turn: TurnId.make(at.turn) }),
-              ...(own && { also: [sensed ? NEWS : FILLER] }),
-              own: [text, input.detail ?? ""],
-              bypass: sensed ? undefined : input.bypass,
-              work: thread,
-              firm: sensed,
-            }),
-          ),
-          Effect.orElseSucceed(() => UNGATED),
-        )
-      if (!verdict.pass) {
-        return yield* new Rejected({
-          reason: `Before this goes to the user: ${verdict.reasons.join(" ")}${sensed ? "" : ` ${BYPASS}`}`,
-          check: true,
-        })
-      }
-      if (side) {
-        return { said: true, thread }
-      }
-      // Paths on the machine this turn runs on.
-      const blobs = yield* turnBlobs(thread)
-      const attachments = yield* Effect.all(
-        (input.files ?? []).map((file) =>
-          blobs.putFile(file).pipe(
-            Effect.map((stored) => ({
-              blob: stored.hash,
-              name: safeName(file),
-              type: typeOf(file),
-              size: stored.size,
-            })),
-            Effect.mapError((reason) => new Rejected({ reason })),
-          ),
-        ),
-      )
-      const inline = yield* localFiles(blobs, text)
-      const model = yield* brain.read(modelOfTurnRead, at.turn)
-      const all = [...attachments, ...inline.attachments]
+      const model = yield* brain.read(modelOfTurnRead, out.at.turn)
       const receipt = yield* brain.dispatch({
         id: crypto.randomUUID(),
         type: PostMessage.type,
         source: "agent",
         payload: {
-          space,
-          text: inline.text,
-          ...(at.turn !== null && { turn: at.turn }),
+          space: out.space,
+          text: out.text,
+          ...(out.at.turn !== null && { turn: out.at.turn }),
           ...(model !== null && { model }),
-          ...carried(all, input.gallery, input.detail),
+          ...carried(out.attachments, input.gallery, input.detail),
         },
       })
       return { said: true, seq: receipt.seq }
+    }),
+)
+
+/** How long an agent's message stays its to change (brain's CHANGE_MS), in its tools' words. */
+const CHANGES =
+  "Within 10 minutes of sending it; past that it can't change, and a short new message corrects it."
+
+// An edit is a say in place: the same checks (`spoken`), and its after checks read it as they read
+// a new message (after.ts), so its links come back when the new words drop them.
+export const editTool = tool(
+  "edit_message",
+  {
+    closed: true,
+    description: `Edit a message you sent, in place: its words become \`text\`, marked Edited, the earlier words a click away. A wrong fact or a mistake in what you said is corrected this way, never by a separate "correction" message. It goes through the same checks as say. \`seq\`: your message (say returns it), by default your latest in the space. ${CHANGES}`,
+    input: Schema.Struct({
+      text: Schema.String,
+      space: Schema.optionalKey(Schema.String),
+      seq: Schema.optionalKey(Schema.Finite),
+      bypass: Bypass,
+    }),
+  },
+  (input) =>
+    Effect.gen(function* editing() {
+      const brain = yield* Brain
+      const at = yield* spaceId(input.space)
+      const said = yield* brain.read(ownMessageRead, at, input.seq)
+      if (said === null) {
+        return yield* new Rejected({ reason: "No such message", check: true })
+      }
+      if (said.source !== "agent") {
+        return yield* new Rejected({
+          reason: "Only your own messages: the user's are theirs to change",
+          check: true,
+        })
+      }
+      const out = yield* spoken("edit_message", input, said.seq)
+      if ("dropped" in out) {
+        return { edited: false, why: out.dropped }
+      }
+      if (out.side) {
+        return yield* new Rejected({ reason: "Nothing to edit in a side thread", check: true })
+      }
+      if (out.attachments.length > 0) {
+        return yield* new Rejected({
+          reason: "An edit changes words only: say the files in a new message",
+          check: true,
+        })
+      }
+      const receipt = yield* brain.dispatch({
+        id: crypto.randomUUID(),
+        type: ReviseMessage.type,
+        source: "agent",
+        payload: {
+          seq: said.seq,
+          text: out.text,
+          ...(out.at.turn !== null && { turn: out.at.turn }),
+        },
+      })
+      return { edited: true, seq: said.seq, at: receipt.seq }
     }),
 )
 
@@ -1880,6 +1998,7 @@ export const autonomyApp = defineApp<
     "What you say to the user, or nothing; expectations, waiting, surprises, action items, memory, wake rules, your dials, spaces' covers and pictures.",
   tools: [
     sayTool,
+    editTool,
     updateTool,
     nothingTool,
     expect,

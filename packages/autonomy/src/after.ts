@@ -1,9 +1,11 @@
 // After checks (gate.ts's CHECKS whose mode is "after"): each message of the agent's is read once
-// it's in the user's chat, whatever posted it, so no reply waits on them. When a check's criterion
-// passes, a fix turn runs on a thread of its own, on the check's tier, looking things up only; what
-// it finds revises the message in place (message.revised): no new message, no notification, shown
-// as edited. The fix scores the check's decision: used when it changed the message, noise when it
-// found nothing. The user's rules reach both the check and its fix.
+// it's in the user's chat, whatever posted it, and again each time the agent edits it (Dec 8: an
+// edit dropped the links this pass had added, and nothing read it again), so no reply waits on
+// them. When a check's criterion passes, a fix turn runs on a thread of its own, on the check's
+// tier, looking things up only; what it finds revises the message in place (message.revised): no
+// new message, no notification, shown as edited. The fix scores the check's decision: used when it
+// changed the message, noise when it found nothing. The user's rules reach both the check and its
+// fix.
 import type { Database } from "bun:sqlite"
 import { Sessions } from "@switch/agent"
 import { Brain, defineRead, EventId, MessagePosted, MessageRevised, ThreadId } from "@switch/brain"
@@ -15,6 +17,10 @@ import { field, jsonOf, list, text } from "./json.ts"
 import { rulesAt } from "./rules.ts"
 
 const decodePosted = Schema.decodeUnknownOption(MessagePosted.payload)
+const decodeRevised = Schema.decodeUnknownOption(MessageRevised.payload)
+
+/** A fix's own revision (`revised:<check>:<seq>`), which no check reads again. */
+const FIXED = "revised:"
 
 /** A message posted this long before a restart, and not read yet, is read then. */
 const CATCH_UP_MS = 10 * 60_000
@@ -132,20 +138,60 @@ const textRead = defineRead(
       .get(seq)?.text ?? null,
 )
 
-/** One posted message through each after check, and a check that fires through its fix. */
+/** A message's space and whether it shows a widget, for a revision of it; null when it's gone. */
+const placeRead = defineRead(
+  "autonomy/after/place",
+  (db, seq: number) =>
+    db
+      .query<{ space: SpaceId; widget: number }, [number]>(
+        "SELECT space, widget IS NOT NULL AS widget FROM messages WHERE seq = ? AND source = 'agent'",
+      )
+      .get(seq) ?? null,
+)
+
+/**
+ * The words an event put in the chat for the after checks to read: a message posted, or the
+ * agent's own edit of one (keyed by its event too, so each edit is read on its own); null for
+ * anything else.
+ */
+const saidIn = Effect.fnUntraced(function* saying(e: StoredEvent) {
+  const brain = yield* Brain
+  if (e.type === MessageRevised.type) {
+    const revised = Option.getOrNull(decodeRevised(e.payload))
+    if (revised === null || e.id.startsWith(FIXED)) {
+      return null
+    }
+    const place = yield* brain.read(placeRead, revised.seq)
+    return place === null || place.widget !== 0
+      ? null
+      : {
+          seq: revised.seq,
+          key: `${revised.seq}:${e.seq}`,
+          space: place.space,
+          text: revised.text,
+          turn: revised.turn,
+        }
+  }
+  const posted = Option.getOrNull(decodePosted(e.payload))
+  // A widget's message is only its title.
+  return posted === null || posted.widget !== undefined
+    ? null
+    : { seq: e.seq, key: `${e.seq}`, space: posted.space, text: posted.text, turn: posted.turn }
+})
+
+/** A message's words, posted or edited, through each after check; one that fires, through its fix. */
 const read = Effect.fnUntraced(function* checking(e: StoredEvent) {
   const brain = yield* Brain
   const sessions = yield* Sessions
-  const posted = Option.getOrNull(decodePosted(e.payload))
-  // A widget's message is only its title.
-  if (posted === null || posted.widget !== undefined || posted.text.trim() === "") {
+  const posted = yield* saidIn(e)
+  if (posted === null || posted.text.trim() === "") {
     return
   }
   const { space } = posted
   for (const check of AFTER_MESSAGE) {
     const preferences = yield* brain.read(rulesRead, space, posted.text)
     const verdict = yield* gate(check.name, {
-      key: `${check.name}:${e.seq}`,
+      key: `${check.name}:${posted.key}`,
       space,
       text: posted.text,
       context: "",
@@ -162,27 +208,31 @@ const read = Effect.fnUntraced(function* checking(e: StoredEvent) {
       ]
         .filter((s) => s !== "")
         .join("\n\n")
-      const turn = yield* sessions.send(ThreadId.make(`${check.name}-${e.seq}`), "", {
-        title: check.name,
-        model: check.tier,
-        permissions: { tools: [], mode: "dontAsk", delegate: false, apps: "look" },
-        once: true,
-        note: asked,
-        sensed: true,
-      })
+      const turn = yield* sessions.send(
+        ThreadId.make(`${check.name}-${posted.key.replace(":", "-")}`),
+        "",
+        {
+          title: check.name,
+          model: check.tier,
+          permissions: { tools: [], mode: "dontAsk", delegate: false, apps: "look" },
+          once: true,
+          note: asked,
+          sensed: true,
+        },
+      )
       const end = yield* sessions.ended(turn)
       if (end.status === "done") {
         // Its words as they are now, should they have changed meanwhile.
-        const now = yield* brain.read(textRead, e.seq)
+        const now = yield* brain.read(textRead, posted.seq)
         const fixed = now === null ? null : linked(now, linksOf(end.result))
         yield* brain.ingest([
           ...(now !== null && fixed !== null && fixed !== now
             ? [
                 {
-                  id: EventId.make(`revised:${check.name}:${e.seq}`),
+                  id: EventId.make(`${FIXED}${check.name}:${posted.key}`),
                   type: MessageRevised.type,
                   source: "agent",
-                  payload: { seq: e.seq, text: fixed, was: now },
+                  payload: { seq: posted.seq, text: fixed, was: now },
                 },
               ]
             : []),
@@ -229,7 +279,7 @@ export const afterChecks = Effect.gen(function* watching() {
   yield* brain.changes(Math.min(head, ...[...missed].map((s) => s - 1))).pipe(
     Stream.filter(
       (e) =>
-        e.type === MessagePosted.type &&
+        (e.type === MessagePosted.type || e.type === MessageRevised.type) &&
         e.source === "agent" &&
         // An imported message was said elsewhere, long ago.
         !e.id.startsWith("sb:") &&

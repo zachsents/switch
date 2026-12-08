@@ -1,4 +1,5 @@
-export { autonomyApp, placeOf } from "./app.ts"
+export { autonomyApp, editTool, placeOf } from "./app.ts"
+export { afterChecks } from "./after.ts"
 export {
   autonomyConfig,
   autonomyMemory,

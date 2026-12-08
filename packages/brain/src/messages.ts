@@ -176,13 +176,19 @@ export const MessageEdited = defineEvent(
 )
 
 /**
- * A message of the agent's, revised in place once it's in the chat (an after check's fix): the
- * same message with new words, shown as edited. Nothing after it changes, and no one is told again.
+ * A message of the agent's, revised in place once it's in the chat (an after check's fix, or the
+ * agent's own edit, with its turn): the same message with new words, shown as edited. Nothing after
+ * it changes, and no one is told again.
  */
 export const MessageRevised = defineEvent(
   "message.revised",
   1,
-  Schema.Struct({ seq: Schema.Number, text: Schema.String, was: Schema.String }),
+  Schema.Struct({
+    seq: Schema.Number,
+    text: Schema.String,
+    was: Schema.String,
+    turn: Schema.optionalKey(TurnId),
+  }),
 )
 
 /** How long after it's sent a message can still be edited or unsent, as iMessage allows. */
@@ -252,7 +258,12 @@ export const UnsendMessage = defineCommand({
 /** The agent's own edit of a message of its: new words in place, shown as edited. */
 export const ReviseMessage = defineCommand({
   type: "message.revise",
-  payload: Schema.Struct({ seq: Schema.Number, text: Schema.String }),
+  payload: Schema.Struct({
+    seq: Schema.Number,
+    text: Schema.String,
+    /** The turn that edited it, whose reading its after checks are given (autonomy's after.ts). */
+    turn: Schema.optionalKey(TurnId),
+  }),
   load: (db, p) => changing(db, p.seq),
   decide: ({ said, now }, p) => {
     if (!said || said.source !== "agent") {
@@ -267,7 +278,16 @@ export const ReviseMessage = defineCommand({
     }
     return p.text === said.text
       ? { events: [] }
-      : { events: [MessageRevised.make({ seq: p.seq, text: p.text, was: said.text })] }
+      : {
+          events: [
+            MessageRevised.make({
+              seq: p.seq,
+              text: p.text,
+              was: said.text,
+              ...(p.turn !== undefined && { turn: p.turn }),
+            }),
+          ],
+        }
   },
 })
 
