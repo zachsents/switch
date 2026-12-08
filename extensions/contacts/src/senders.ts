@@ -8,12 +8,17 @@ import type { SourceRecord } from "./merge.ts"
 import { phoneKey } from "./text.ts"
 import type { Stated } from "./store.ts"
 
-/** The brain's event types that carry someone's messages. */
+/**
+ * The brain's event types that carry someone's messages. Every one is followed, so none holds the
+ * cursor (`behind_ms`), even one it takes no one from: the calls Switch places for the user
+ * (`phone-call.call`) name whom it called as the agent's brief put it, never as that person says.
+ */
 export const FOLLOWS = [
   "texts.message",
   "google.gmail.message",
   "instagram-dms.thread",
   "slack.message",
+  "phone-call.call",
 ] as const
 
 /** One message's record. */

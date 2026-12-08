@@ -18,8 +18,9 @@ app = sbmcp.Server(NAME, version="2", instructions=(
     "In Switch, authorize refreshes/reuses existing grants and completes routine authorized consent itself; "
     "only an unavailable private credential, passkey or human check needs the user. Never ask for a code in chat. "
     "Gmail: every inbox he connects: inbox and sent mail recorded as gmail-message:<account>-<id> in comms/gmail "
-    "(promotions, social and forums left out), each inbox as gmail-account:<account>, followed once a minute; search and "
-    "read any mail; for an email in his name, approval writes it into Drafts and answers one approval card's parts "
+    "(promotions, social and forums left out), each inbox as gmail-account:<account>, followed by Gmail's push within seconds (gmail_push); search and "
+    "read any mail; keep it: gmail_labels, gmail_label_create, gmail_label, gmail_archive, gmail_mark, gmail_star, "
+    "gmail_trash, gmail_untrash, gmail_filters, gmail_filter_create, gmail_filter_delete, each for one or many; for an email in his name, approval writes it into Drafts and answers one approval card's parts "
     "(drafts, Send, resolve_when), draft writes one, send sends what he approved and checks Sent; drafts and discard; "
     "enable_send gives a read-only inbox send access with one tap of his; gmail_connect and gmail_accounts. "
     "Drive: upload puts a file (or a zipped folder) from any Mac or the server on his Drive and returns a link anyone with "
@@ -45,6 +46,11 @@ app = sbmcp.Server(NAME, version="2", instructions=(
         "https://www.googleapis.com/auth/gmail.readonly",
         # Drafts and sending (mail.SEND_SCOPE), asked for in the same consent so nothing waits on a second one.
         "https://www.googleapis.com/auth/gmail.compose",
+        # Labels, archive, read, stars and trash (gmail_manage.py), and filters; never a permanent delete.
+        "https://www.googleapis.com/auth/gmail.modify",
+        "https://www.googleapis.com/auth/gmail.settings.basic",
+        # Gmail's push, read from a Pub/Sub subscription (gmail_push.py).
+        "https://www.googleapis.com/auth/pubsub",
         "https://www.googleapis.com/auth/drive.file",
         "https://www.googleapis.com/auth/spreadsheets",
     ]}])

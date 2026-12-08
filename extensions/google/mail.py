@@ -8,8 +8,9 @@ gmail.readonly, nothing else) and records its mail into `comms/gmail`: one
 domains, which Gmail tabs as promotions too), recorded again whenever its
 labels change (read, archived, starred) and `gone` when it's deleted, plus a
 `gmail-account:<account>` observation with each inbox's unread counts. It
-follows each mailbox with history.list once a minute, which costs a single
-small call when nothing changed.
+follows each mailbox with history.list whenever Gmail's push says it changed
+(gmail_push.py), and every 15 minutes to fill a gap; every minute while push
+isn't working. Labels, archive, read, stars, trash and filters are gmail_manage.py.
 
 Secrets never touch the log (google_oauth.py): the OAuth client and each
 account's refresh token live in `secrets.json` in its own `SB_HOME` on a
@@ -37,11 +38,13 @@ import email.message
 import email.parser
 import email.policy
 import email.utils
+import hashlib
 import zoneinfo
 import mimetypes
 import html
 import json
 import os
+import random
 import re
 import secrets
 import subprocess
@@ -69,9 +72,18 @@ STREAM = "comms/gmail"
 KEYCHAIN = "switchboard-gmail"
 SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 SEND_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
-"""Asked for only when an account is connected with send: drafts and sending, nothing that deletes."""
+"""Drafts and sending."""
+MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
+"""Labels, archiving, read and starred, trash (gmail_manage.py); never a permanent delete, which this scope can't do."""
+SETTINGS_SCOPE = "https://www.googleapis.com/auth/gmail.settings.basic"
+"""Filters (gmail_manage.py)."""
+PUBSUB_SCOPE = "https://www.googleapis.com/auth/pubsub"
+"""Reading Gmail's push notifications from a Pub/Sub subscription (gmail_push.py)."""
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 POLL_S = int(os.environ.get("GMAIL_POLL_SECONDS", "60"))
+"""How often every mailbox is looked at while push isn't working (not set up, or its subscription failing)."""
+SWEEP_S = int(os.environ.get("GMAIL_SWEEP_SECONDS", str(15 * 60)))
+"""How often every mailbox is looked at while push works: only to fill a gap a lost notification would leave."""
 BACKFILL_DAYS = int(os.environ.get("GMAIL_BACKFILL_DAYS", "14"))
 HEARTBEAT_S = 15 * 60
 SKIPPED_TABS = {"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"}
@@ -96,6 +108,8 @@ app.event("account", "An inbox's state: connected or not, and its unread counts"
 app.event("ask", "Something the person must do: connect an account again, or let it send from one", stream="asks", kind="ask")
 app.event("ask.resolved", "A card of its own that isn't needed anymore, closed", stream="asks", kind="resolved")
 app.event("heartbeat", "Which accounts it follows, and what it can't see", stream="vitals/gmail", kind="observation", retention="signal")
+app.event("failure", "A Gmail or Pub/Sub call that failed: where, its status, Google's answer (redacted) and whether it was the "
+          "first of its kind lately", stream="google/failures", kind="observation")
 
 
 def log(msg):
@@ -141,12 +155,56 @@ google = Google(INSTANCE, HOME, KEYCHAIN, [SCOPE])
 
 
 class HttpError(Exception):
-    def __init__(self, status, body):
+    def __init__(self, status, body, headers=None):
         super().__init__(f"HTTP {status}: {body[:300]}")
-        self.status, self.body = status, body
+        self.status, self.body, self.headers = status, body, headers or {}
 
 
-def http(method, url, data=None, token=None, body=None):
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+BEARER = re.compile(r"(?i)(bearer\s+|access_token=|refresh_token=|ya29\.)[\w.~+/=-]+")
+failures = {}
+"""Each failing call's kind (method, endpoint, status) -> when it was last recorded and how many since, so a storm
+records the first and then one a minute with its count, not every one."""
+
+
+def redact(text):
+    """No addresses or credentials in what's kept about a failure."""
+    return EMAIL.sub("<email>", BEARER.sub(r"\1<redacted>", text or ""))
+
+
+def endpoint(url):
+    """A call's address as kept about a failure: its path, its parameters by name only (a search's words stay out)."""
+    parts = urllib.parse.urlsplit(url)
+    names = sorted({k for k, _ in urllib.parse.parse_qsl(parts.query)})
+    return redact(f"{parts.netloc}{parts.path}") + (f"?{'&'.join(names)}" if names else "")
+
+
+def record_failure(method, url, status, body, headers):
+    """A failed Google call, recorded as gmail.failure, queryable: where, its status, Google's answer (redacted, cut to
+    600 characters), the headers that help (request id, retry-after) and whether it's the first lately. A 404 is the
+    answer for a message deleted or a history too old, not a failure."""
+    if status == 404:
+        return
+    where = endpoint(url)
+    key = (method, re.sub(r"/[A-Za-z0-9_-]{10,}(?=/|$|:)", "/<id>", where), status)
+    now = time.time()
+    last, count = failures.get(key, (0, 0))
+    first = now - last > 3600
+    if not first and now - last < 60:
+        failures[key] = (last, count + 1)
+        return
+    failures[key] = (now, 0)
+    useful = {k.lower(): v for k, v in (headers or {}).items() if k.lower() in ("retry-after", "x-goog-request-id", "x-request-id", "www-authenticate")}
+    try:
+        app.emit("failure", {"entity": "gmail-failure:" + hashlib.sha1(repr(key).encode()).hexdigest()[:12], "summary": f"{method} {where}: HTTP {status}"[:200],
+                             "facts": {"method": method, "endpoint": where, "status": status, "body": redact(body)[:600],
+                                       "headers": {k: redact(v)[:200] for k, v in useful.items()}, "first": first,
+                                       "since_last": count, "at": int(now * 1000)}})
+    except Exception as e:  # noqa: BLE001  (recording a failure never makes a second one)
+        log(f"couldn't record a failure: {e}")
+
+
+def http(method, url, data=None, token=None, body=None, timeout=30):
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -158,10 +216,16 @@ def http(method, url, data=None, token=None, body=None):
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=30) as res:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
             return json.loads(res.read() or b"{}")
     except urllib.error.HTTPError as e:
-        raise HttpError(e.code, e.read().decode(errors="replace")) from None
+        text = e.read().decode(errors="replace")
+        record_failure(method, url, e.code, text, dict(e.headers or {}))
+        raise HttpError(e.code, text, dict(e.headers or {})) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        if not (isinstance(e, TimeoutError) and timeout > 30):  # a long pull that found nothing isn't a failure
+            record_failure(method, url, 0, f"{type(e).__name__}: {e}", {})
+        raise
 
 
 # Accounts
@@ -204,6 +268,9 @@ class Account:
 
     def can_send(self):
         return SEND_SCOPE in google.granted(self.address)
+
+    def can(self, scope):
+        return scope in google.granted(self.address)
 
 
 accounts = {}
@@ -538,29 +605,47 @@ caught_up = {"now": False, "at": time.time()}
 
 
 def heartbeat():
+    import gmail_push
     live = [a for a in accounts.values() if a.connected]
     behind_ms = 0 if caught_up["now"] else int((time.time() - caught_up["at"]) * 1000)
+    push = gmail_push.status()
+    failing = (f"can't see its accounts: {blind}" if blind else
+               f"push isn't working ({push['failing']}): looking every {POLL_S} s instead" if push["failing"] else None)
     record("observation", {
         "entity": "sense:gmail",
-        "summary": f"Can't see its accounts: {blind}" if blind else f"Following {len(live)} of {len(accounts)} Gmail accounts",
-        "facts": {"accounts": sorted(accounts), "connected": sorted(a.address for a in live), "blind": blind, "behind_ms": behind_ms, "checked_at": int(time.time() * 1000),
+        "summary": f"Can't see its accounts: {blind}" if blind else
+                   f"Following {len(live)} of {len(accounts)} Gmail accounts, " + ("by push" if push["live"] else f"every {POLL_S} s"),
+        "facts": {"accounts": sorted(accounts), "connected": sorted(a.address for a in live), "blind": blind, "behind_ms": behind_ms,
+                  "failing": failing, "push": push, "checked_at": int(time.time() * 1000),
                   **({"attachments": sys.modules["gmail_files"].STATS} if "gmail_files" in sys.modules else {})},
     }, ["sense:gmail"], stream="vitals/gmail")
+    return failing
 
 
 IDLE = bool(os.environ.get("GMAIL_IDLE"))
 """Answers its actions but doesn't follow the mailboxes (no sync, no heartbeat, no grants waited on): for the overlap
 while the gmail appendage it replaces still follows them, so nothing is recorded twice."""
 
+pushed = set()
+"""The accounts a push notification said changed since they were last read (gmail_push.py adds them and sets wake)."""
+
 
 def loop():
-    beat = looked = 0
+    """Follows every mailbox: an account is read when Gmail's push says it changed (gmail_push.py), and all of them
+    every SWEEP_S as well, only to fill a gap a lost notification would leave. While push isn't working (not set up,
+    or its subscription failing), every POLL_S instead, and the heartbeat says why."""
+    import gmail_push
+    beat = looked = swept = 0
+    reported = None
+    # periodic: while idle it answers actions only, taking up the accounts again every 15 minutes for them
     while IDLE:
         try:
             load_brain()  # the accounts and their tokens, for the actions
         except RuntimeError as e:
             log(str(e))
         time.sleep(HEARTBEAT_S)
+    # gap-filler: Gmail's push (gmail_push.reader) wakes this at once for a change; the clock is only the sweep for a
+    # lost notification (every 15 minutes, jittered), or every minute while push isn't set up or its pull is failing
     while True:
         if time.time() - looked > (POLL_S if not accounts else HEARTBEAT_S):
             try:
@@ -568,16 +653,27 @@ def loop():
                 looked = time.time()
             except RuntimeError as e:
                 log(str(e))
+        sweep = time.time() - swept >= (SWEEP_S * 0.9 if gmail_push.live() else POLL_S)
+        with state_lock:
+            changed = set(pushed)
+            pushed.clear()
+        targets = [a for a in list(accounts.values()) if sweep or a.address.lower() in changed]
         started = time.time()
-        read = [sync(acct) if acct.connected else False for acct in list(accounts.values())]
-        save_cursors()
+        read = [sync(acct) if acct.connected else False for acct in targets]
+        if sweep:
+            swept = started
+        if targets:
+            save_cursors()
+        gmail_push.renew([a for a in accounts.values() if a.connected])
         was, caught_up["now"] = caught_up["now"], all(read)
         if caught_up["now"]:
             caught_up["at"] = started
-        if time.time() - beat > HEARTBEAT_S or caught_up["now"] != was:
+        failing = gmail_push.status()["failing"]
+        if time.time() - beat > HEARTBEAT_S or caught_up["now"] != was or failing != reported:
             heartbeat()
-            beat = time.time()
-        wake.wait(POLL_S)
+            beat, reported = time.time(), failing
+        every = SWEEP_S * random.uniform(0.9, 1.1) if gmail_push.live() else POLL_S
+        wake.wait(max(1, swept + every - time.time()))
         wake.clear()
 
 
@@ -1908,6 +2004,7 @@ def act(action, args):
             acct = Account(address, old.history_id if old else None)
             acct.access_token, acct.expires_at = t["access_token"], time.time() + t.get("expires_in", 3600)
             accounts[address] = acct
+            pushed.add(address.lower())
         report(acct, force=True)
         wake.set()
         return {"address": address, "connected": True, "can_send": acct.can_send(),
@@ -1921,6 +2018,8 @@ def act(action, args):
             # Reads the last couple of weeks again, for mail the first backfill's limits left out.
             for a in accounts.values():
                 a.history_id = None
+        with state_lock:
+            pushed.update(a.lower() for a in accounts)
         wake.set()
         return {"syncing": sorted(accounts)}
     if action == "search":

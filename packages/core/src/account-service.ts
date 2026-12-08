@@ -42,6 +42,7 @@ import { Context, Effect, Layer, Semaphore } from "effect"
 import type { AccountView } from "./account-schema.ts"
 import { CoreConfig } from "./config.ts"
 import { addedOf } from "./logins.ts"
+import { profilesState } from "./profiles.ts"
 
 /** A sign-in under way, in a fresh home that's no account yet. */
 interface Flow {
@@ -59,6 +60,8 @@ const fail = (message: string) => Effect.fail(new Error(message))
 const label = (provider: LoginProvider) => PROVIDER_LAUNCHES[provider].label
 /** The core's logins, as recorded. */
 const loginsRead = defineRead("core/account-service/logins", allLogins)
+/** The catalog: the email each login last reported. */
+const catalogRead = defineRead("core/account-service/catalog", profilesState)
 
 /** The core's own machine, where accounts added here sign in: there before any login is, as on a
  * new Mac whose CLI Providers installs. */
@@ -431,7 +434,14 @@ const make = Effect.gen(function* making() {
     )
   const list = Effect.gen(function* listing() {
     const states = yield* hosts.states
-    const emails = new Map((yield* ownedLogins).map((a) => [a.id, a.email]))
+    // Who each is: the email its login reports, else the one it last reported (a login signed
+    // out is still who it was), so none is known by its id alone.
+    const emails = new Map([
+      ...(yield* brain.read(catalogRead)).accounts.flatMap((a) =>
+        a.email !== undefined && a.email !== "" ? [[a.host, a.email] as const] : [],
+      ),
+      ...(yield* ownedLogins).flatMap((a) => (a.email === "" ? [] : [[a.id, a.email] as const])),
+    ])
     const accounts = states.map((s): AccountView => {
       let status: AccountView["status"] = "connected"
       if (!s.up) {
