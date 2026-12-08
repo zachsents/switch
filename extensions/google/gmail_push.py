@@ -112,12 +112,18 @@ def setup(project, topic="gmail", subscription="gmail-switch"):
     account that may; then every mailbox watched into it."""
     topic_path, sub_path = f"projects/{project}/topics/{topic}", f"projects/{project}/subscriptions/{subscription}"
 
-    def make(acct):
+    def ensure(acct, path, body):
+        """Made only when it isn't there: looked for first, since a PUT on one already there is a 409, which would be
+        recorded as a failure though it's the answer wanted (a 404 is not recorded)."""
         try:
-            pubsub(acct, "PUT", topic_path, {})
+            pubsub(acct, "GET", path)
         except HttpError as e:
-            if e.status != 409:
+            if e.status != 404:
                 raise
+            pubsub(acct, "PUT", path, body)
+
+    def make(acct):
+        ensure(acct, topic_path, {})
         policy = pubsub(acct, "GET", f"{topic_path}:getIamPolicy")  # Pub/Sub reads a policy with GET
         bindings = policy.setdefault("bindings", [])
         publisher = next((b for b in bindings if b.get("role") == "roles/pubsub.publisher"), None)
@@ -126,13 +132,9 @@ def setup(project, topic="gmail", subscription="gmail-switch"):
         elif GMAIL_PUBLISHER not in publisher.get("members", []):
             publisher.setdefault("members", []).append(GMAIL_PUBLISHER)
         pubsub(acct, "POST", f"{topic_path}:setIamPolicy", {"policy": policy})
-        try:
-            # Kept as long as it's in use (no expiry), each notification for up to a day, a minute to acknowledge one.
-            pubsub(acct, "PUT", sub_path, {"topic": topic_path, "ackDeadlineSeconds": 60, "messageRetentionDuration": "86400s",
-                                           "expirationPolicy": {}})
-        except HttpError as e:
-            if e.status != 409:
-                raise
+        # Kept as long as it's in use (no expiry), each notification for up to a day, a minute to acknowledge one.
+        ensure(acct, sub_path, {"topic": topic_path, "ackDeadlineSeconds": 60, "messageRetentionDuration": "86400s",
+                                "expirationPolicy": {}})
         return acct.address
 
     try:
