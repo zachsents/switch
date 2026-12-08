@@ -73,6 +73,42 @@ export const Heartbeat = defineEvent(
   }),
 )
 
+/** Something that went wrong in the Chrome extension (chrome.ts `ExtensionError`), on this Mac. */
+export const ExtensionErrorEvent = defineEvent(
+  "browser.extension_error",
+  1,
+  Schema.Struct({
+    machine: Schema.String,
+    browser: Schema.NullOr(Schema.String),
+    source: Schema.String,
+    message: Schema.String,
+    stack: Schema.String,
+    host: Schema.String,
+    version: Schema.String,
+    build: Schema.NullOr(Schema.String),
+  }),
+)
+
+/**
+ * Whether the Chrome extension runs clean: failing while it has reported an error in the last
+ * half hour, so the agent hears of it (a surprise) rather than only Chrome's Errors page showing it.
+ */
+export const ChromeHeartbeat = defineEvent(
+  "browser.chrome.heartbeat",
+  1,
+  Schema.Struct({
+    entity: Schema.String,
+    summary: Schema.String,
+    facts: Schema.Struct({
+      failing: Schema.NullOr(Schema.String),
+      machine: Schema.String,
+      /** Its errors in the last half hour, and the release that reported the newest. */
+      errors: Schema.Finite,
+      version: Schema.NullOr(Schema.String),
+    }),
+  }),
+)
+
 /** A web page's new picture, for its preview widget. */
 export const PreviewEvent = defineEvent(
   "browser.preview",
@@ -87,6 +123,22 @@ export const PreviewEvent = defineEvent(
 
 const LOOK_MS = 60_000
 const BEAT_MS = 5 * 60_000
+/** An error the Chrome extension reported keeps its heartbeat failing this long. */
+const ERRORS_MS = 30 * 60_000
+
+/** What the Chrome extension's heartbeat says of the errors it reported lately. */
+const chromeBeat = (recent: readonly chrome.ExtensionError[]) => {
+  const newest = recent.at(-1) ?? null
+  const failing =
+    newest === null
+      ? null
+      : `The Chrome extension ${newest.version}${newest.build === null ? "" : ` (${newest.build})`} reported ${recent.length} error${recent.length === 1 ? "" : "s"} in the last 30m; newest: ${newest.message.slice(0, 200)}`
+  return {
+    entity: "sense:browser",
+    summary: failing ?? "No errors",
+    facts: { failing, machine, errors: recent.length, version: newest?.version ?? null },
+  }
+}
 
 const summaryOf = (b: chrome.Bridge) => {
   if (b.failing !== null) {
@@ -96,24 +148,53 @@ const summaryOf = (b: chrome.Bridge) => {
 }
 
 /**
- * Emits each change of what's in front, as the extension says it, and the heartbeat: the bridge
- * looked at each minute, a beat every five and at once when what's failing changes. Both come from
- * this one loop, so the beat stops if it does.
+ * Emits each change of what's in front, as the extension says it, each error it reports (once while
+ * it recurs), and the heartbeats: the bridge looked at each minute, and the Chrome extension's
+ * errors, each beating every five minutes and at once when what's failing changes. All come from
+ * this one loop, so the beats stop if it does.
  */
 export const watch = Effect.gen(function* watching() {
   const events = yield* AppEvents
-  const pages = yield* Queue.unbounded<chrome.Page>()
+  const heard = yield* Queue.unbounded<
+    { readonly page: chrome.Page } | { readonly error: chrome.ExtensionError }
+  >()
   chrome.onPage((page) => {
-    Queue.offerUnsafe(pages, page)
+    Queue.offerUnsafe(heard, { page })
+  })
+  chrome.onError((reported) => {
+    Queue.offerUnsafe(heard, { error: reported })
   })
   let last = ""
   let lookedAt = 0
   let sent: string | null = null
   let sentAt = 0
+  let recent: (chrome.ExtensionError & { readonly at: number })[] = []
+  let chromeSent: string | null = null
+  let chromeSentAt = 0
   for (;;) {
-    const page = yield* Effect.timeoutOption(Queue.take(pages), LOOK_MS)
-    if (page._tag === "Some") {
-      const payload = { machine, ...page.value, url: redactUrl(page.value.url) }
+    const next = yield* Effect.timeoutOption(Queue.take(heard), LOOK_MS)
+    const page = next._tag === "Some" && "page" in next.value ? next.value.page : null
+    if (next._tag === "Some" && "error" in next.value) {
+      const { error } = next.value
+      const again = recent.some(
+        (e) =>
+          e.source === error.source && e.message === error.message && e.version === error.version,
+      )
+      recent.push({ ...error, at: Date.now() })
+      // Recorded once while it keeps recurring: each new start of the worker says it again.
+      if (!again) {
+        yield* Effect.ignore(events.emit(ExtensionErrorEvent.make({ machine, ...error })))
+      }
+    }
+    recent = recent.filter((e) => Date.now() - e.at < ERRORS_MS)
+    const told = chromeBeat(recent)
+    if (told.facts.failing !== chromeSent || Date.now() - chromeSentAt >= BEAT_MS) {
+      chromeSent = told.facts.failing
+      chromeSentAt = Date.now()
+      yield* Effect.ignore(events.emit(ChromeHeartbeat.make(told)))
+    }
+    if (page !== null) {
+      const payload = { machine, ...page, url: redactUrl(page.url) }
       const key = JSON.stringify(payload)
       if (key !== last) {
         last = key
@@ -535,6 +616,6 @@ export const browserApp = defineApp<ModelsService | AsksService>({
     previewTool,
     ...challengeTools,
   ],
-  events: [PageEvent, Heartbeat, PreviewEvent],
+  events: [PageEvent, Heartbeat, ChromeHeartbeat, ExtensionErrorEvent, PreviewEvent],
   widgets: [tabWidget, previewWidget],
 })

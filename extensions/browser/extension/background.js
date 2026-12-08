@@ -1,14 +1,73 @@
 // The browser extension's half in Chrome (or another Chromium browser), over native messaging to
 // its half on this Mac. Eyes: it reports the page in front, and whether an agent is driving it.
 // Hands (hands.js): agents drive tabs here through the debugger. Ported from Switchboard's
-// extension.
+// extension. What goes wrong in it (an uncaught error, a rejection nobody caught, a console error
+// or warning) goes to the Mac half too, which records it and raises it to the agent: otherwise only
+// Chrome's Errors page would ever show it.
+
+/** The native messaging port to the Mac half, while it's up. */
+let port = null
+
+/** What went wrong, waiting for the port; each distinct one is sent once per worker. */
+const errors = { waiting: [], seen: new Set() }
+
+/** Sends what went wrong to the Mac half: its message, its stack trimmed, and its page's host only. */
+function reportError(source, message, stack, url) {
+  const text = String(message ?? "").slice(0, 500)
+  const key = `${source} ${text}`
+  if (!text || errors.seen.has(key) || errors.seen.size >= 50) return
+  errors.seen.add(key)
+  let host = ""
+  try {
+    host = url ? new URL(url).host : ""
+  } catch {}
+  const manifest = chrome.runtime.getManifest()
+  const error = {
+    type: "error",
+    source,
+    message: text,
+    stack: String(stack ?? "")
+      .split("\n")
+      .slice(0, 8)
+      .join("\n")
+      .slice(0, 1500),
+    host,
+    version: manifest.version,
+    build: manifest.version_name ?? null,
+  }
+  try {
+    if (port) return port.postMessage(error)
+  } catch {}
+  if (errors.waiting.length < 20) errors.waiting.push(error)
+}
+
+const describe = (value) =>
+  value instanceof Error ? `${value.name}: ${value.message}` : String(value)
+self.addEventListener("error", (event) =>
+  reportError(
+    "worker",
+    event.error ? describe(event.error) : event.message,
+    event.error?.stack,
+    event.filename,
+  ),
+)
+self.addEventListener("unhandledrejection", (event) =>
+  reportError("worker", `Uncaught (in promise) ${describe(event.reason)}`, event.reason?.stack, ""),
+)
+for (const level of ["error", "warn"]) {
+  const original = console[level].bind(console)
+  console[level] = (...args) => {
+    original(...args)
+    const error = args.find((a) => a instanceof Error)
+    reportError(`console.${level}`, args.map(describe).join(" "), error?.stack, "")
+  }
+}
 
 importScripts("hands.js")
 
 const HOST = "ax.switch.browser"
 /** Installed from the Chrome Web Store (the store adds update_url), not loaded unpacked from the Mac half's files. */
 const fromStore = "update_url" in chrome.runtime.getManifest()
-let port = null
 
 function connect() {
   if (port) return
@@ -20,6 +79,9 @@ function connect() {
   }
   port.onMessage.addListener(onMessage)
   port.onDisconnect.addListener(() => {
+    // Why it went (the Mac half isn't here, or its relay ended): read, so Chrome doesn't count it an
+    // error. It connects again on its own.
+    void chrome.runtime.lastError
     port = null
     setTimeout(connect, 10000)
   })
@@ -32,6 +94,7 @@ function connect() {
     release: manifest.version,
     store: fromStore,
   })
+  for (const error of errors.waiting.splice(0)) port.postMessage(error)
 }
 
 // The browser stops an idle worker, and the retry above with it: the alarm wakes it, and it connects again as it starts.

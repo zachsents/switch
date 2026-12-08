@@ -179,6 +179,26 @@ export const onPage = (listener: (page: Page) => void) => {
   pageListeners.push(listener)
 }
 
+/** Something that went wrong in the Chrome extension, as it said: its page's host only, never the URL. */
+export interface ExtensionError {
+  /** Where: `worker` (uncaught in its service worker), `console.error` or `console.warn`. */
+  readonly source: string
+  readonly message: string
+  readonly stack: string
+  readonly host: string
+  /** Its release (the manifest's version), and the hash of its files when loaded unpacked. */
+  readonly version: string
+  readonly build: string | null
+  readonly browser: string | null
+}
+
+const errorListeners: ((error: ExtensionError) => void)[] = []
+
+/** Follows what goes wrong in the Chrome extension. */
+export const onError = (listener: (error: ExtensionError) => void) => {
+  errorListeners.push(listener)
+}
+
 const links: Link[] = []
 const waiting = new Map<string, (reply: Json) => void>()
 const listeners: Listener[] = []
@@ -218,6 +238,19 @@ const heard = (link: Link, message: Json) => {
     }
     for (const listener of pageListeners) {
       listener(page)
+    }
+  } else if (type === "error") {
+    const error: ExtensionError = {
+      source: str(message.source).slice(0, 40),
+      message: str(message.message).slice(0, 500),
+      stack: str(message.stack).split("\n").slice(0, 8).join("\n").slice(0, 1500),
+      host: str(message.host).slice(0, 200),
+      version: str(message.version).slice(0, 40),
+      build: str(message.build).slice(0, 40) || null,
+      browser: link.browser?.name ?? null,
+    }
+    for (const listener of errorListeners) {
+      listener(error)
     }
   } else if (type === "reply") {
     const id = str(message.id)
