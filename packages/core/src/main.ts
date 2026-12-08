@@ -1,7 +1,8 @@
 // `bun run core`, or the compiled `switch`: the daemon. `switch host` is a machine's extension host alone,
 // reporting to the core its config names, and running the agent turns the core places there.
 // `switch prepare` readies the brain for this build. `switch sb` is what old appendages call `sb`.
-// `switch event <name> [json]` is a script's event (scripts.ts). `switch light <model> <copy>` makes a
+// `switch event <name> [json]` is a script's event (scripts.ts). `switch error <surface> <message>
+// [stack file]` records a failure (a deploy's) through the core on this machine (error-cli.ts). `switch light <model> <copy>` makes a
 // model's light copy for the core (light-mesh.ts), off its thread. `switch measure <brain>` prints
 // reflection's measures (measure.ts), off it too. `switch checkpoint <brain>` checkpoints the
 // brain's WAL as the core commits (checkpointer.ts), off its thread as well.
@@ -42,6 +43,9 @@ if (command === "sb") {
 } else if (command === "event") {
   const { event } = await import("./event.ts")
   await event(process.argv.slice(3))
+} else if (command === "error") {
+  const { errorCli } = await import("./error-cli.ts")
+  await errorCli(process.argv.slice(3))
 } else if (command === "light") {
   const { light } = await import("./light-mesh.ts")
   await light(process.argv.slice(3))

@@ -23,6 +23,7 @@ import {
   Brain,
   bypassOf,
   defineRead,
+  ERROR_KINDS,
   EventId,
   eventFromJsonSchema,
   Fingerprints,
@@ -33,6 +34,7 @@ import {
   redactPicture,
   Query,
   redactRecord,
+  reportError,
   SIDE,
   sideOfThread,
   spaceFor,
@@ -268,6 +270,39 @@ const occurrence = Schema.toStandardSchemaV1(
 )
 
 /** An extension's event on its way into the brain, and whom to acknowledge it to once it's there. */
+const Reported = Schema.Struct({
+  message: Schema.String,
+  surface: Schema.optionalKey(Schema.String),
+  stack: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.Literals(ERROR_KINDS)),
+  machine: Schema.optionalKey(Schema.String),
+  version: Schema.optionalKey(Schema.String),
+  count: Schema.optionalKey(Schema.Number),
+  test: Schema.optionalKey(Schema.Boolean),
+})
+const decodeReported = Schema.decodeUnknownOption(Reported)
+
+/** An event an extension says a failure with: `<name>.error`, or a part's, `<name>.<part>_error`. */
+const ERROR_EVENT = /^(?<name>[^.]+)\.(?:(?<part>[\w-]+)_)?error$/u
+
+/**
+ * An extension's error event, as an error report: its surface its own (`extension:<name>`, with
+ * `/<part>` for a part's), unless it names one.
+ */
+const reportedBy = (app: string, event: string, data: unknown) => {
+  const named = ERROR_EVENT.exec(event)
+  const r = decodeReported(data)
+  if (named === null || Option.isNone(r)) {
+    return
+  }
+  const part = named.groups?.part
+  reportError({
+    ...r.value,
+    surface: r.value.surface ?? `extension:${app}${part === undefined ? "" : `/${part}`}`,
+    machine: r.value.machine ?? "",
+  })
+}
+
 interface Arrival {
   readonly event: Incoming
   readonly from: Client
@@ -909,6 +944,8 @@ export class Gateway extends Context.Service<
           streaks.set(app, n)
           if (n >= CALLS_FAILING) {
             failing(app, "calls", `${n} calls in a row failed; the last, ${tool}: ${clip(why)}`)
+            // Again and again is the extension failing, not a caller's mistake: a record of it.
+            reportError({ surface: `extension:${app}`, message: `${tool}: ${why}` })
           }
         }
         const callWorked = (app: string) => {
@@ -1309,6 +1346,9 @@ export class Gateway extends Context.Service<
                 "notifications/events/event",
                 { params: occurrence },
                 (o) => {
+                  // An extension's own report of a failure (its error event, as the browser's
+                  // Chrome extension sends one), as every part's: a record in the errors table.
+                  reportedBy(plug.name, o.name, o.data)
                   Queue.offerUnsafe(inbox, {
                     event: {
                       id: EventId.make(`${plug.name}:${o.eventId}`),

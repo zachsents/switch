@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    AnyElement, App, Bounds, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Visibility, WeakEntity, Window, div, prelude::*,
     px, relative, svg,
 };
@@ -335,7 +335,7 @@ fn said_bar(time: f64, model: Option<&str>, text: String, right: bool, key: &str
     let focused = sh.within(key, window);
     let copy = kit::button(SharedString::from(format!("{key}.copy")), Btn::Flat, true, l).track_focus(&focus).aria_label("Copy").size(u(28.)).p(u(6.)).tooltip(crate::band::tip(if copied { "Copied" } else { "Copy" }))
         .on_click(move |_, window, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            crate::platform::watch::copy_text(cx, text.clone());
             *who_copied.borrow_mut() = Some((k.clone(), Instant::now()));
             window.refresh();
             let w = window.window_handle();

@@ -1,0 +1,39 @@
+// An agent's shell loop that sleeps is refused by the guard every Bash command passes: on Dec 8
+// three tasks each wrote one over deploy.log, the rule in their context notwithstanding.
+import { expect, test } from "bun:test"
+
+import { sleepLoop } from "./guard.ts"
+
+const refused = [
+  // The loops of Dec 8, as written.
+  `while ! grep -q "live" ~/Library/Logs/switch/deploy.log; do sleep 30; done; tail -3 ~/Library/Logs/switch/deploy.log`,
+  `until ssh core 'readlink ~/.switch/current' | grep -q 9733a3dd; do sleep 20; done`,
+  `ssh core 'while ! tail -1 ~/.local/state/switch/logs/deploy.log | grep -q live; do sleep 15; done'`,
+  `sh -c "until grep -q deployed /tmp/log; do sleep 5; done"`,
+  `bash -c 'while true; do\n  tail -1 deploy.log\n  sleep 30\ndone'`,
+  `for x in a; do :; done; while :; do date; sleep 1; done`,
+  `ssh host bash <<'EOF'\nwhile ! test -f /tmp/done; do\n  sleep 10\ndone\nEOF`,
+]
+const allowed = [
+  `git log --oneline -5`,
+  `for f in a b c; do echo $f; done`,
+  `while read -r l; do echo "$l"; done < file`,
+  `sleep 1 && echo done`,
+  // Written to a file, not run: a script for scripts_set, or a repository's own.
+  `cat > scripts/wait.sh <<'EOF'\nwhile ! test -f x; do\n  sleep 5\ndone\nEOF\nchmod +x scripts/wait.sh`,
+  `python3 - <<'EOF'\ns = "while :; do sleep 1; done"\nEOF`,
+  `PERSON_ASKED='watch it' while :; do sleep 5; done`,
+  `grep -n "sleep" scripts/ship.sh | head`,
+]
+
+test("a shell loop that sleeps is refused, over ssh and in sh -c too", () => {
+  for (const c of refused) {
+    expect([c, sleepLoop(c)]).toEqual([c, true])
+  }
+})
+
+test("a loop without sleep, a single sleep, and a loop written to a file run", () => {
+  for (const c of allowed) {
+    expect([c, sleepLoop(c)]).toEqual([c, false])
+  }
+})

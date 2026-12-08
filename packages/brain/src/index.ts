@@ -255,3 +255,19 @@ export type { CoverRow } from "./covers.ts"
 export { LINE_INKS, lineInks } from "./inks.ts"
 export type { Ink } from "./inks.ts"
 export type { BlobsConfig, BlobsShape, Stored } from "./blobs.ts"
+export {
+  describeError,
+  ERROR_KINDS,
+  errorKey,
+  errorReport,
+  ErrorReported,
+  flushErrors,
+  lastLines,
+  reportError,
+  reportEvents,
+  scrub,
+  sendErrorsTo,
+  trimMessage,
+  trimStack,
+} from "./errors.ts"
+export type { ErrorInput, ErrorKind, ErrorReport } from "./errors.ts"

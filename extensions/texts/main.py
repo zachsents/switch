@@ -1,4 +1,4 @@
-"""texts: sends texts from the Mac mini's Messages (iMessage, RCS or SMS, files included) and says
+"""texts: sends texts from this Mac's Messages (iMessage, RCS or SMS, files included) and says
 whether each one landed: sent, delivered, read, or why not, read from Messages' own database.
 
 An appendage: an MCP server its keeper runs and hosts as texts@<machine>. Its tools are its
@@ -67,7 +67,7 @@ IDS_ACCOUNTS = os.environ.get("TEXTS_IDS_ACCOUNTS") or os.path.expanduser("~/Lib
 MAX_FILE_BYTES = 100 * 1024 * 1024
 
 app = sbmcp.Server(NAME, instructions=(
-    "Texts from the user's Messages on the Mac mini: send (iMessage, RCS or SMS, files included) and see "
+    "Texts from the user's Messages on this Mac: send (iMessage, RCS or SMS, files included) and see "
     "whether each one was delivered and read. send speaks for the user: only words he asked for or approved "
     "(approval builds the card). check says where any send, message or conversation stands."))
 app.event("send", "A text sent through this tool, each time where it stands changes (sent, delivered, read, failed)",
@@ -587,7 +587,7 @@ return out as text
 """Messages' accounts and whether each is connected (Tahoe refuses `service type of every account`)."""
 
 SCRIPT_ERRORS = {
-    "-1712": ("Messages didn't answer within 30 s. Usually a macOS prompt is waiting on the Mac mini's screen "
+    "-1712": ("Messages didn't answer within 30 s. Usually a macOS prompt is waiting on this Mac's screen "
               "(device:local facts.prompts_waiting) or Messages is stuck; nothing was sent"),
     "-1743": ("macOS doesn't let this Mac's Switchboard appendage drive Messages (Automation is off for it): "
               "request_access automation on macos@local, and the user turns Messages on"),
@@ -830,7 +830,7 @@ SEND_SCHEMA = {
 
 @app.tool(schema=SEND_SCHEMA, speaks_for_person=True, open_world=True)
 def send(to, text="", files=None, service="auto", key=None, again=False, wait_seconds=20, about=None, dry_run=False, ctx=None):
-    """Text someone from the user's Messages on the Mac mini (iMessage, RCS or SMS, as their conversation
+    """Text someone from the user's Messages on this Mac (iMessage, RCS or SMS, as their conversation
     goes), with files if given, and answer whether it landed: each part's status (sending, sent,
     delivered, read, failed, not_sent), when, over which service, the words as Messages has them, and
     each file's transfer, with a summary to say as it is. Speaks for the user: only words he asked for

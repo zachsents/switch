@@ -92,7 +92,7 @@ const tokenOf = (again: boolean) =>
       if (token === "") {
         return yield* Effect.fail(
           new RuntimeError(
-            "no GitHub token: gh auth token gave nothing (gh auth login on this Mac)",
+            "no GitHub token: gh auth token gave nothing (gh auth login on this machine, or set GH_TOKEN)",
           ),
         )
       }
@@ -164,7 +164,9 @@ export const get = (
       }
       return { parsed, changed: true }
     }
-    return yield* Effect.fail(new RuntimeError("GitHub: not signed in (gh auth login on this Mac)"))
+    return yield* Effect.fail(
+      new RuntimeError("GitHub: not signed in (gh auth login on this machine, or set GH_TOKEN)"),
+    )
   })
 
 /** A change sent to GitHub (POST, PATCH, DELETE): its answer, never cached. */
@@ -211,7 +213,9 @@ export const send = (
       }
       return raw === "" ? {} : yield* parseJson(raw)
     }
-    return yield* Effect.fail(new RuntimeError("GitHub: not signed in (gh auth login on this Mac)"))
+    return yield* Effect.fail(
+      new RuntimeError("GitHub: not signed in (gh auth login on this machine, or set GH_TOKEN)"),
+    )
   })
 
 /** `get`, its answer decoded as `schema`. */

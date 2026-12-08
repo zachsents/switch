@@ -54,7 +54,7 @@
           "user-read-recently-played",
           "user-top-read"
         ],
-        "multiple": false
+        "multiple": true
       }
     ],
     "widgets": [

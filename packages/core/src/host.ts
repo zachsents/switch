@@ -23,6 +23,8 @@ import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { keepAwake, localMachine, startedBy } from "@switch/agent"
 import { posixBin } from "@switch/agent/windows"
+import { lastLines, reportError } from "@switch/brain"
+import type { ErrorReport } from "@switch/brain"
 import { writeFileAtomic } from "@switch/brain/files"
 import type { Login, Proc } from "@switch/agent"
 import { chain, isJson, readOnly, removeWithin, switchboard, wipeStandIns } from "switch-ext-kit"
@@ -98,6 +100,8 @@ interface Running {
 export interface HostShape {
   /** A link to the core, until the scope closes. */
   readonly connect: Effect.Effect<Link, never, Scope.Scope>
+  /** Failures this host's process saw, to the core: false while it has no link, so they wait. */
+  readonly report: (reports: readonly ErrorReport[]) => boolean
 }
 
 const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
@@ -533,7 +537,16 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
           ),
         )
         emit({ t: "down", extension: s.name, run: r.run, reason })
-        yield* Effect.logWarning(`${s.name}: ${reason}`)
+        yield* Effect.logInfo(`${s.name}: ${reason}`)
+        // It went down by itself: a crash, with what its log said last.
+        const from = s.package?.from ?? s.package?.source ?? ""
+        reportError({
+          surface: `extension:${s.name}`,
+          kind: "crash",
+          message: reason,
+          stack: lastLines(path.join(options.dir, "extensions", s.name, "log")),
+          version: from.includes("#") ? (from.split("#").at(-1) ?? "").slice(0, 12) : "",
+        })
         failures = Date.now() - started > STABLE_MS ? 0 : failures + 1
         yield* Effect.sleep(Math.min(1000 * 2 ** failures, MAX_BACKOFF_MS))
       }
@@ -859,7 +872,15 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     return session
   })
 
-  const shape: HostShape = { connect }
+  const report = (reports: readonly ErrorReport[]) => {
+    if (link === null) {
+      return false
+    }
+    Queue.offerUnsafe(link, { t: "errors", reports: [...reports] })
+    return true
+  }
+
+  const shape: HostShape = { connect, report }
   return shape
 })
 

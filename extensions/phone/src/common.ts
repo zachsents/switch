@@ -138,15 +138,20 @@ const ME_CARD =
 export const callerName = Effect.gen(function* naming() {
   const config = existsSync(CONFIG) ? obj(yield* readJson(CONFIG)) : {}
   let card: Json = {}
-  if (!(truthy(config.name) && truthy(config.name_ja))) {
+  if (!(truthy(config.name) && truthy(config.name_ja)) && process.platform === "darwin") {
+    // Only a Mac has a My Card; elsewhere (the NUC) the name comes from config.json alone.
     const said = yield* Effect.promise(async () => {
-      const proc = Bun.spawn(["/usr/bin/osascript", "-l", "JavaScript", "-e", ME_CARD], {
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 60_000,
-      })
-      const stdout = await new Response(proc.stdout).text()
-      return { code: await proc.exited, stdout }
+      try {
+        const proc = Bun.spawn(["/usr/bin/osascript", "-l", "JavaScript", "-e", ME_CARD], {
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 60_000,
+        })
+        const stdout = await new Response(proc.stdout).text()
+        return { code: await proc.exited, stdout }
+      } catch {
+        return { code: 1, stdout: "" }
+      }
     })
     if (said.code === 0 && said.stdout.trim()) {
       card = obj(
@@ -160,7 +165,7 @@ export const callerName = Effect.gen(function* naming() {
   const name = String(or(config.name, card.name, "")).trim()
   if (!name) {
     return yield* fail(
-      'no name for the user: set "name" in the phone extension\'s config.json or fill in My Card in Contacts',
+      'no name for the user: set "name" in the phone extension\'s config.json or (on a Mac) fill in My Card in Contacts',
     )
   }
   return [name, String(or(config.name_ja, card.name_ja, name)).trim()] as const

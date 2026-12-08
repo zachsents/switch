@@ -323,7 +323,8 @@ impl Model {
                         m.go_on_reaching(space, cx);
                     }
                     (PageOf::Thread(thread), Ok(v)) => m.brain.take_thread_page(thread, &v, first),
-                    (PageOf::Chat(space), Err(_)) => {
+                    (PageOf::Chat(space), Err(reason)) => {
+                        crate::platform::watch::error_once("chat-page", &format!("A chat didn't load: {reason}"), space);
                         if let Some(c) = m.brain.chats.get_mut(space) {
                             c.fetching = false;
                             if first {
@@ -490,6 +491,7 @@ impl Model {
         // One that doesn't read is kept as "Not sent", never sent: its words stay to take back.
         if let Err(why) = crate::checks::checked("message.post", &e.payload) {
             log::warn!("a message didn't go: {why}");
+            crate::platform::watch::error("Send failed: a message didn't pass its check", &why);
             e.rejected = Some(why);
         }
         outbox::keep(e);

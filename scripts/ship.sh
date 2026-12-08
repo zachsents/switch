@@ -59,7 +59,17 @@ BUILDERS=${SWITCH_BUILDERS-$(conf builders)}
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$S/releases" "$S/backups" "$LOGS"
 
-say() { echo "[ship $(date +%H:%M:%S)] $*"; }
+say() {
+  echo "[ship $(date +%H:%M:%S)] $*"
+  case "$*" in *FAILED* | "rolled back"*) failed "$*" ;; esac
+}
+# A deploy's failure is a record, as every part's (packages/core/src/errors.ts): its line, and the
+# ship log's last lines for its stack, through the live core. Never what fails the deploy.
+failed() {
+  [ -n "${SWITCH_SHIP_DIR:-}" ] && return 0
+  [ -x "$S/current/switch" ] || return 0
+  SWITCH_URL="http://127.0.0.1:$PORT" timeout 20 "$S/current/switch" error deploy "$1" "$LOGS/ship.log" >/dev/null 2>&1 &
+}
 # The live core has the machine first: its job is Interactive, and the rest of a deploy gives way
 # (behind, in os.sh). The build and signing at utility QoS: below the core, yet on every core, since
 # at background (efficiency cores, throttled I/O) a build took 2-10 min instead of 30-60 s and each

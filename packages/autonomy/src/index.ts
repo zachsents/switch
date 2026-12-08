@@ -128,7 +128,15 @@ export { Images } from "./image.ts"
 export type { Drawing, Drawn, ImagesShape } from "./image.ts"
 export { alarmsOf, rulesAboutLayer, rulesAt, wakeRuleMemory, wakeRuleName } from "./rules.ts"
 export type { Alarm, AlarmLine } from "./rules.ts"
-export { adjust, dialNumber, dialOf, DIALS, SettingSet, settingsConfig } from "./settings.ts"
+export {
+  adjust,
+  dialNumber,
+  dialOf,
+  DIALS,
+  SettingSet,
+  settingsConfig,
+  troubleSpace,
+} from "./settings.ts"
 export type { DialKey } from "./settings.ts"
 export { callerOf, gave } from "./caller.ts"
 export { isQuery, prepare as prepareQuery, run as runQueryText } from "./records-query.ts"

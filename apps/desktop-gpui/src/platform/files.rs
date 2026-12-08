@@ -376,12 +376,19 @@ pub fn act(ask: FileAsk, cx: &mut App) -> Task<bool> {
             let pointer = if ask.r#do == Do::Share { pasteboard::pointer() } else { None };
             cx.spawn(async move |cx| match f.await {
                 Ok(at) => match ask.r#do {
-                    Do::Copy => cx.update(|_| pasteboard::copy(&at)),
+                    Do::Copy => cx.update(|_| {
+                        let ok = pasteboard::copy(&at);
+                        if !ok {
+                            super::watch::error_once("copy-file", "Copy failed: the pasteboard took nothing", &ask.name);
+                        }
+                        ok
+                    }),
                     Do::Share => cx.update(|_| pasteboard::share(&at, pointer)),
                     _ => quicklook::show(&[at], 0).map_err(|e| log::warn!("File {}: {e}", ask.name)).is_ok(),
                 },
                 Err(e) => {
                     log::warn!("File {}: {e}", ask.name);
+                    super::watch::error_once("file-fetch", &format!("A file didn't load: {e}"), &ask.name);
                     false
                 }
             })

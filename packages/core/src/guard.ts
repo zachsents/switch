@@ -16,6 +16,10 @@
 // variables, `sh -c`, `eval` and scripts, saying where to run it instead; and PATH stand-ins, put
 // first before each shell command, for what a script runs deeper down. A command led by
 // PERSON_ASKED='<the user's words>' runs.
+// On every machine, an agent's shell loop that sleeps (`while`/`until` … `sleep` … `done`, over ssh
+// or in `sh -c` too) is refused, pointing at a watch instead: on Dec 8, with the rule in every
+// task's context, three tasks still each wrote a loop over deploy.log within minutes. A script set
+// through scripts_set isn't a shell command, and stays allowed.
 import path from "node:path"
 import type { Guard } from "@switch/agent"
 import { writeFileAtomic } from "@switch/brain/files"
@@ -37,6 +41,21 @@ import { Option, Schema } from "effect"
 
 import { simGate } from "./sim-gate.ts"
 import { compiled } from "./self.ts"
+
+// A heredoc's lines, unless a shell (sh, bash, zsh, ssh) runs them: what `cat` or `tee` writes to a
+// file, or `python` reads, is data, not this command's loop.
+const HEREDOC =
+  /^(?<head>[^\n]*?)<<-?\s*(?<q>['"]?)(?<tag>\w+)\k<q>[^\n]*\n[\s\S]*?\n\s*\k<tag>\s*(?=\n|$)/gmu
+const RUNS = /(?:^|[\s|;&(/])(?:sh|bash|zsh|ssh)(?=\s|$)/u
+const LOOP = /\b(?:while|until)\b[\s\S]*?\bdo\b[\s\S]*?\bsleep\b[\s\S]*?\bdone\b/u
+
+/** Whether a shell command loops with sleep: polling, which a watch does without a turn. */
+export const sleepLoop = (command: string) =>
+  !/^\s*PERSON_ASKED=/u.test(command) &&
+  LOOP.test(command.replaceAll(HEREDOC, (all, head: string) => (RUNS.test(head) ? all : head)))
+
+export const SLEEP_LOOP =
+  "A loop that sleeps is polling: wait for a deploy with autonomy expect `when` on the `deploy.landed` event (payload.release is the live sha), or for anything else, a script (scripts_set) that fires an event when it happens, and expect on that."
 
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
@@ -135,6 +154,10 @@ export const guard = async () => {
   const wiped = wipes(command, { ...cwd, allow: allowed(allowFile) })
   if (wiped !== null) {
     deny(wipeRefusal(wiped.program, wiped.why, allowFile))
+    return
+  }
+  if (sleepLoop(command)) {
+    deny(SLEEP_LOOP)
     return
   }
   const mode = args.find((a) => !a.startsWith("--allow=")) ?? ""

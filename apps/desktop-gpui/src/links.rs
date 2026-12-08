@@ -191,7 +191,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|ask: &PageAsk, cx| match ask.r#do {
         PageDo::Read => open_page(ask.url.clone(), cx),
         PageDo::Browse => cx.open_url(&ask.url),
-        PageDo::Copy => cx.write_to_clipboard(gpui::ClipboardItem::new_string(ask.url.clone())),
+        PageDo::Copy => crate::platform::watch::copy_text(cx, ask.url.clone()),
     });
 }
 

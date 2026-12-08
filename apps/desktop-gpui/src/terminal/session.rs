@@ -24,7 +24,7 @@ use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui::{App, AppContext, ClipboardItem, Context, Entity};
+use gpui::{App, AppContext, Context, Entity};
 use serde_json::{Value, json};
 
 use super::colors::Palette;
@@ -246,7 +246,7 @@ impl Session {
                 self.title = None;
                 cx.notify();
             }
-            Event::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Event::ClipboardStore(_, text) => crate::platform::watch::copy_text(cx, text),
             Event::ClipboardLoad(_, format) => {
                 let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
                 self.write(format(&text).into_bytes());

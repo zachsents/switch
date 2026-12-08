@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    App, AppContext, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
 };
 
@@ -92,7 +92,7 @@ impl Render for Reading {
             .on_action(cx.listener(|this, _: &ui_sdk::native::text_field::Copy, _, cx| {
                 let t = this.sel.text();
                 if !t.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    crate::platform::watch::copy_text(cx, t);
                 }
             }))
             // The scroll keys: PageUp, PageDown, Home, End, the arrows, Space.
@@ -105,7 +105,7 @@ impl Render for Reading {
             .on_action(cx.listener(|this, _: &CopyWords, _, cx| {
                 let t = this.sel.text();
                 if !t.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    crate::platform::watch::copy_text(cx, t);
                 }
             }))
             .size_full()

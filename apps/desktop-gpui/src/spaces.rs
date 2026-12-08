@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use gpui::{App, ClipboardItem};
+use gpui::App;
 use serde_json::Value;
 
 use crate::brain::{Brain, HOME, SpaceRow};
@@ -96,7 +96,7 @@ pub fn new_space_id(name: &str) -> String {
 }
 
 pub fn copy_link(id: &str, cx: &mut App) {
-    cx.write_to_clipboard(ClipboardItem::new_string(space_link(id)));
+    crate::platform::watch::copy_text(cx, space_link(id));
 }
 
 /// A palette command, shown at once (and put back if the brain says no); `done` runs once it lands,

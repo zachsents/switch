@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement, KeyDownEvent, IntoElement,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, InteractiveElement, KeyDownEvent, IntoElement,
     ListAlignment, ListState, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, Window, actions, div, list, prelude::*, px,
 };
@@ -168,6 +168,9 @@ impl ThreadView {
                         Ok(Err(why)) => Some(why),
                         Err(_) => Some("Can't reach the core".into()),
                     };
+                    if let Some(why) = &b.error {
+                        crate::platform::watch::error("Send failed: a steer didn't go", why);
+                    }
                     cx.notify();
                 })
                 .ok();
@@ -720,13 +723,13 @@ impl ThreadView {
             .on_action(cx.listener(|this, _: &ui_sdk::native::text_field::Copy, _, cx| {
                 let t = this.sh.sel.text();
                 if !t.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    crate::platform::watch::copy_text(cx, t);
                 }
             }))
             .on_action(cx.listener(|this, _: &CopyThread, _, cx| {
                 let t = this.sh.sel.text();
                 if !t.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    crate::platform::watch::copy_text(cx, t);
                 }
             }))
             .flex()

@@ -17,6 +17,7 @@ import type { Database } from "bun:sqlite"
 import { Brain, defineRead } from "@switch/brain"
 import { Effect } from "effect"
 
+import { troubleSpace } from "./settings.ts"
 import { openSurprises, resolve, SENSED, troubled } from "./surprise.ts"
 import type { Raise, Waker } from "./surprise.ts"
 
@@ -487,7 +488,9 @@ const lookAt = (db: Database, now: number): Found => {
   heartbeats(db, all, extensions, types, now, found)
   quiet(db, all, types, now, found)
   gatewayTrouble(db, all, extensions, found)
-  return found
+  // Trouble in Switch wakes the space its dial names (Home unless it names one).
+  const space = troubleSpace(db)
+  return { ...found, raise: found.raise.map((r) => ({ ...r, space: r.space ?? space })) }
 }
 
 /**

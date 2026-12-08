@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
     Hsla, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, actions, div, list, prelude::*, px,
 };
@@ -614,7 +614,7 @@ impl ChatView {
     /// C or ⌘C on the line picked: its words, as its Copy.
     fn copy_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((line, key)) = self.picked_line() else { return };
-        cx.write_to_clipboard(ClipboardItem::new_string(line.general()));
+        crate::platform::watch::copy_text(cx, line.general());
         *self.sh.copied.borrow_mut() = Some((key, std::time::Instant::now()));
         window.refresh();
         cx.notify();
@@ -1418,13 +1418,13 @@ impl ChatView {
             .on_action(cx.listener(|this, _: &ui_sdk::native::text_field::Copy, _, cx| {
                 let t = this.sh.sel.text();
                 if !t.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    crate::platform::watch::copy_text(cx, t);
                 }
             }))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
                 let t = this.sh.sel.text();
                 if !t.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    crate::platform::watch::copy_text(cx, t);
                 }
             }))
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {

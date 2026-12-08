@@ -1,10 +1,10 @@
 // Spotify's tools: playback on any of the user's devices, search, their playlists, library and
 // history, through the Web API. Each fails with Spotify's own error (playback control needs Premium).
 import { Effect, Schema } from "effect"
-import { BASIC_CATALOG, defineApp, SWITCH_CATALOG, tool } from "switch-ext-kit"
+import { BASIC_CATALOG, defineApp, SWITCH_CATALOG, tool as kitTool } from "switch-ext-kit"
 
 import pkg from "../package.json"
-import { Spotify } from "./api.ts"
+import { CurrentAccount, Spotify } from "./api.ts"
 import type { Query } from "./api.ts"
 import { Paused, Playing, Seeked, spotifyEvents, Started } from "./events.ts"
 import { nowPlaying, playback } from "./player.ts"
@@ -22,6 +22,42 @@ import {
   str,
   uriOf,
 } from "./shape.ts"
+
+const account = Schema.optionalKey(Schema.String)
+
+/**
+ * A tool of this extension: its own input and an optional `account`, which of the connected Spotify
+ * accounts it's for (see `accounts`). Left out, it's the only one connected, or an error naming
+ * them; with `first`, the first connected (the widget's keys, which pass nothing).
+ */
+const tool = <F extends Schema.Struct.Fields, A, E>(
+  name: string,
+  options: {
+    readonly description: string
+    readonly readOnly?: boolean
+    readonly appOnly?: boolean
+    readonly first?: boolean
+    readonly input?: Schema.Struct<F>
+  },
+  run: (input: Schema.Struct.Type<F>) => Effect.Effect<A, E, Spotify>,
+) => {
+  const { first, input, ...rest } = options
+  return kitTool(
+    name,
+    { ...rest, input: Schema.Struct({ ...input?.fields, account }) },
+    (given: { readonly account?: string }) =>
+      Effect.gen(function* acting() {
+        const spotify = yield* Spotify
+        const chosen = given.account ?? (first === true ? (yield* spotify.accounts)[0] : undefined)
+        return yield* Effect.provideService(
+          // oxlint-disable-next-line no-unsafe-type-assertion
+          run(given as Schema.Struct.Type<F>),
+          CurrentAccount,
+          chosen ?? "",
+        )
+      }),
+  )
+}
 
 const call = (
   method: "GET" | "POST" | "PUT" | "DELETE",
@@ -61,16 +97,30 @@ const now = tool(
 
 const playingNow = tool(
   "playing",
-  { description: "What the widget draws.", readOnly: true, appOnly: true },
+  { description: "What the widget draws.", readOnly: true, appOnly: true, first: true },
   () => nowPlaying,
 )
 
-const toggle = tool("toggle", { description: "Play or pause.", appOnly: true }, () =>
+const toggle = tool("toggle", { description: "Play or pause.", appOnly: true, first: true }, () =>
   Effect.gen(function* toggling() {
     const state = yield* playback
     yield* call("PUT", state.playing ? "/me/player/pause" : "/me/player/play")
     return { playing: !state.playing }
   }),
+)
+
+const accounts = tool(
+  "accounts",
+  {
+    description:
+      "The connected Spotify accounts, as every other tool's account names them. Tools without account use the only one connected; with several, say which.",
+    readOnly: true,
+  },
+  () =>
+    Effect.gen(function* listing() {
+      const spotify = yield* Spotify
+      return { accounts: yield* spotify.accounts }
+    }),
 )
 
 const devices = tool(
@@ -119,7 +169,7 @@ const pause = tool("pause", { description: "Pause.", input: Schema.Struct({ devi
 
 const next = tool(
   "next",
-  { description: "Skip to the next track.", input: Schema.Struct({ device }) },
+  { description: "Skip to the next track.", first: true, input: Schema.Struct({ device }) },
   (input) =>
     Effect.as(call("POST", "/me/player/next", { query: onDevice(input.device) }), {
       skipped: true,
@@ -128,7 +178,7 @@ const next = tool(
 
 const previous = tool(
   "previous",
-  { description: "Back to the previous track.", input: Schema.Struct({ device }) },
+  { description: "Back to the previous track.", first: true, input: Schema.Struct({ device }) },
   (input) =>
     Effect.as(call("POST", "/me/player/previous", { query: onDevice(input.device) }), {
       back: true,
@@ -626,12 +676,13 @@ export const spotifyApp = defineApp<Spotify>({
   name: "spotify",
   version: "1",
   instructions:
-    "The user's Spotify: playback on any of their devices, search, playlists, library and history. URIs (spotify:track:…) or open.spotify.com links. Not connected: put the Client ID of the user's Spotify developer app in with connections_client, then connections_request spotify.",
+    "The user's Spotify: playback on any of their devices, search, playlists, library and history. URIs (spotify:track:…) or open.spotify.com links. Several accounts can be connected: each tool takes an optional account (see accounts), needed when more than one is. Not connected: put the Client ID of the user's Spotify developer app in with connections_client, then connections_request spotify.",
   connections: pkg.extension.connections,
   tools: [
     now,
     playingNow,
     toggle,
+    accounts,
     devices,
     play,
     pause,

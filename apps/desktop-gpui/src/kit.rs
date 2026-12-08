@@ -1144,7 +1144,7 @@ pub fn selecting(id: impl Into<SharedString>, window: &mut Window, cx: &mut App,
             if t.is_empty() {
                 cx.propagate();
             } else {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
+                crate::platform::watch::copy_text(cx, t);
             }
         })
         .on_action(move |_: &ui_sdk::native::text_field::SelectAll, window, _| {

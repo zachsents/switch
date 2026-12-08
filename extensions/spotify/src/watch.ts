@@ -1,13 +1,15 @@
-// Playback events from polling the player, since the Web API pushes nothing: every 5 seconds while
+// Playback events from polling each connected account's player, since the Web API pushes nothing:
+// every 5 seconds while
 // something plays, every 10 otherwise (paused, nothing playing), every minute while it can't read
 // it (not connected, offline), and as long as Spotify asks after a 429. A call that changes the player (from the agent or the widget) has it
 // read again half a second and two seconds later, once Spotify has caught up. The first reading
 // only sets where things stand. A heartbeat every 5 minutes from this loop, and at once when what's
-// failing changes.
-import { Cause, Effect, Exit, Layer } from "effect"
+// failing changes: one for all the accounts, saying each's own. Accounts connected or gone are
+// found within a minute.
+import { Cause, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { AppEvents } from "switch-ext-kit"
 
-import { Spotify } from "./api.ts"
+import { CurrentAccount, Spotify } from "./api.ts"
 import { SpotifyError } from "./error.ts"
 import { DeviceChanged, Heartbeat, Paused, Playing, Seeked, Started } from "./events.ts"
 import { playback } from "./player.ts"
@@ -51,90 +53,163 @@ export const jumped = (last: Playback, now: Playback, ms: number) => {
 }
 
 /** What changed between two readings `ms` apart, as events. */
-export const changes = (last: Playback, now: Playback, ms: number) => [
+export const changes = (account: string, last: Playback, now: Playback, ms: number) => [
   ...(now.item !== null && now.item.uri !== last.item?.uri
-    ? [Playing.make({ item: now.item, device: now.device, context: now.context })]
+    ? [Playing.make({ account, item: now.item, device: now.device, context: now.context })]
     : []),
-  ...(now.playing && !last.playing ? [Started.make({ item: now.item, device: now.device })] : []),
-  ...(!now.playing && last.playing ? [Paused.make({ item: last.item, device: last.device })] : []),
+  ...(now.playing && !last.playing
+    ? [Started.make({ account, item: now.item, device: now.device })]
+    : []),
+  ...(!now.playing && last.playing
+    ? [Paused.make({ account, item: last.item, device: last.device })]
+    : []),
   ...(now.device !== null && now.device.id !== last.device?.id
-    ? [DeviceChanged.make({ device: now.device, from: last.device })]
+    ? [DeviceChanged.make({ account, device: now.device, from: last.device })]
     : []),
   ...(now.item !== null && now.progress_ms !== null && jumped(last, now, ms)
-    ? [Seeked.make({ item: now.item, progress_ms: now.progress_ms })]
+    ? [Seeked.make({ account, item: now.item, progress_ms: now.progress_ms })]
     : []),
 ]
+
+/** What one account's polling loop knows, for the heartbeat. */
+interface Standing {
+  last: Playback | null
+  failing: string | null
+}
 
 export const watching = Layer.effectDiscard(
   Effect.forkScoped(
     Effect.gen(function* polling() {
       const events = yield* AppEvents
       const spotify = yield* Spotify
+      const scope = yield* Scope.Scope
       const emit = (draft: Parameters<typeof events.emit>[0]) =>
         Effect.ignore(events.emit(draft), { log: "Warn" })
-      let last: Playback | null = null
-      let lastAt = 0
-      let soon: number[] = []
+      const standing = new Map<string, Standing>()
+      /** Why no account can be read at all (none connected, the host not answering). */
+      let unlisted: string | null = null
       let failing: string | null = null
       let beatAt = 0
+      /** What's failing across the accounts, in one line, or null. */
+      const problem = () => {
+        if (unlisted !== null) {
+          return unlisted
+        }
+        if (standing.size === 0) {
+          return "Can't read the player: Spotify isn't connected"
+        }
+        const bad = [...standing].flatMap(([account, s]) =>
+          s.failing === null ? [] : [standing.size === 1 ? s.failing : `${account}: ${s.failing}`],
+        )
+        return bad.length === 0 ? null : bad.join("; ")
+      }
       /** A heartbeat when what's failing changed or the last is 5 minutes old. */
-      const beat = (now: string | null) =>
+      const beat = () =>
         Effect.gen(function* beating() {
+          const now = problem()
           const at = Date.now()
           if (now === failing && at - beatAt < BEAT_MS) {
             return
           }
           failing = now
           beatAt = at
-          const playing = last?.playing === true
+          const each = [...standing].map(([account, s]) => ({
+            account,
+            failing: s.failing,
+            playing: s.last?.playing === true,
+            device: s.last?.device?.name ?? null,
+          }))
+          const playing = each.find((e) => e.playing)
           yield* emit(
             Heartbeat.make({
               entity: "sense:spotify",
-              summary: now ?? (playing ? "Playing" : "Not playing"),
-              facts: { failing: now, playing, device: last?.device?.name ?? null },
+              summary: now ?? (playing === undefined ? "Not playing" : "Playing"),
+              facts: {
+                failing: now,
+                playing: playing !== undefined,
+                device: (playing ?? each.find((e) => e.device !== null))?.device ?? null,
+                accounts: each,
+              },
             }),
           )
         })
       // gap-filler: Spotify's Web API pushes nothing about playback (no webhook, no socket), and the
-      // desktop app's own notice covers only the player on this Mac, not a phone or a speaker; so the
-      // player is read every 5 s while playing, 10 s otherwise, a minute while failing, and at once
-      // after a call here changes it (spotify.changed).
-      for (;;) {
-        const read = yield* Effect.exit(playback)
-        if (Exit.isFailure(read)) {
-          const error = Cause.squash(read.cause)
-          yield* beat(problemOf(error))
-          const asked = error instanceof SpotifyError ? error.retryAfter : undefined
-          // A long wait Spotify asks for still beats every 5 minutes.
-          let left = asked === undefined ? FAILED_MS : asked * 1000
-          while (left > 0) {
-            const step = Math.min(left, BEAT_MS)
-            yield* Effect.sleep(step)
-            left -= step
-            yield* beat(failing)
+      // desktop app's own notice covers only the player on this Mac, not a phone or a speaker; so
+      // each account's player is read every 5 s while playing, 10 s otherwise, a minute while
+      // failing, and at once after a call here changes it (spotify.changed).
+      const follow = (account: string, own: Standing) =>
+        Effect.gen(function* following() {
+          let lastAt = 0
+          let soon: number[] = []
+          for (;;) {
+            const read = yield* Effect.exit(
+              Effect.provideService(playback, CurrentAccount, account),
+            )
+            if (Exit.isFailure(read)) {
+              const error = Cause.squash(read.cause)
+              own.failing = problemOf(error)
+              yield* beat()
+              const asked = error instanceof SpotifyError ? error.retryAfter : undefined
+              // A long wait Spotify asks for still beats every 5 minutes.
+              let left = asked === undefined ? FAILED_MS : asked * 1000
+              while (left > 0) {
+                const step = Math.min(left, BEAT_MS)
+                yield* Effect.sleep(step)
+                left -= step
+                yield* beat()
+              }
+              continue
+            }
+            const now = read.value
+            const at = Date.now()
+            for (const draft of own.last === null
+              ? []
+              : changes(account, own.last, now, at - lastAt)) {
+              yield* emit(draft)
+            }
+            own.last = now
+            own.failing = null
+            lastAt = at
+            yield* beat()
+            const [next, ...rest] = soon
+            soon = rest
+            const wait = Effect.sleep(next ?? untilNext(now.playing))
+            const changed = yield* Effect.raceFirst(
+              Effect.as(wait, false),
+              Effect.as(spotify.changed(account), true),
+            )
+            if (changed) {
+              const [first = 0, ...after] = SOON_MS
+              soon = after
+              yield* Effect.sleep(first)
+            }
           }
-          continue
+        })
+      // Accounts come and go: each connected one has its loop, found again every minute.
+      const loops = new Map<string, Fiber.Fiber<never>>()
+      for (;;) {
+        const listed = yield* Effect.exit(spotify.accounts)
+        if (Exit.isFailure(listed)) {
+          unlisted = problemOf(Cause.squash(listed.cause))
+        } else {
+          unlisted = null
+          for (const account of listed.value) {
+            if (!loops.has(account)) {
+              const own: Standing = { last: null, failing: null }
+              standing.set(account, own)
+              loops.set(account, yield* Effect.forkIn(follow(account, own), scope))
+            }
+          }
+          for (const [account, fiber] of loops) {
+            if (!listed.value.includes(account)) {
+              loops.delete(account)
+              standing.delete(account)
+              yield* Fiber.interrupt(fiber)
+            }
+          }
         }
-        const now = read.value
-        const at = Date.now()
-        for (const draft of last === null ? [] : changes(last, now, at - lastAt)) {
-          yield* emit(draft)
-        }
-        last = now
-        lastAt = at
-        yield* beat(null)
-        const [next, ...rest] = soon
-        soon = rest
-        const wait = Effect.sleep(next ?? untilNext(now.playing))
-        const changed = yield* Effect.raceFirst(
-          Effect.as(wait, false),
-          Effect.as(spotify.changed, true),
-        )
-        if (changed) {
-          const [first = 0, ...after] = SOON_MS
-          soon = after
-          yield* Effect.sleep(first)
-        }
+        yield* beat()
+        yield* Effect.sleep(FAILED_MS)
       }
     }),
   ),

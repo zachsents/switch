@@ -54,6 +54,7 @@ const SEEN_MS = 10 * 60_000
  */
 const DEPLOY = new Set([
   "/pause",
+  "/errors",
   "/backup",
   "/scripts",
   "/hosts/next",

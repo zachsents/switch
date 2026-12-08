@@ -1,0 +1,335 @@
+// Errors as records (brain errors.ts has the shape and why): one table, a row per error by its
+// fingerprint, with its surface, machine, version, message, trimmed stack, count and when it was
+// first and last seen. What feeds it:
+// - `error.reported`: the core's own failures (what it logs as an error, or a warning that carries a
+//   failure), each host's (its process, and an extension that went down by itself, with the end of
+//   its log), the gateway's (a tool's calls failing again and again), a deploy's (`switch error`),
+//   an extension's own report (its `<name>.error` or `<name>.<part>_error` event, as the browser's
+//   Chrome half's `browser.extension_error`);
+// - `client.crashed`: the desktop and iPhone apps' crashes, hangs and errors, failed actions too;
+// - `script.ended` with a code other than 0: a script a task left running that failed.
+// errors-watch.ts raises the new and the spiking to the agent, and what went silent.
+import { existsSync, rmSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import path from "node:path"
+import type { Database } from "bun:sqlite"
+import {
+  Brain,
+  errorKey,
+  ErrorReported,
+  lastLines,
+  reportEvents,
+  on,
+  reportError,
+  sendErrorsTo,
+  trimMessage,
+  trimStack,
+} from "@switch/brain"
+import type { ErrorInput, ErrorKind, ErrorReport, Projection } from "@switch/brain"
+import { Cause, Effect, Layer, Logger, Option, Schema } from "effect"
+import { HttpRouter } from "effect/http"
+
+import { CoreConfig } from "./config.ts"
+import { RELEASE } from "./release.ts"
+import { ClientCrashed } from "./reports.ts"
+import { ScriptEnded } from "./scripts.ts"
+import { web } from "./web.ts"
+
+const HOUR = 3_600_000
+
+export interface ErrorRow {
+  readonly key: string
+  readonly surface: string
+  readonly machine: string
+  readonly version: string
+  readonly kind: ErrorKind
+  readonly message: string
+  readonly stack: string
+  readonly count: number
+  readonly first_at: number
+  readonly last_at: number
+  readonly first_seq: number
+  readonly last_seq: number
+  /** 1 when its latest time was a deliberate one, proving the path. */
+  readonly test: number
+}
+
+/** One time (or several, counted) of an error, into its row and its hour. */
+const keep = (db: Database, r: ErrorReport, seq: number, time: number) => {
+  const key = errorKey(r)
+  const at = Math.min(r.at, time)
+  db.query(
+    `INSERT INTO errors (key, surface, machine, version, kind, message, stack, count, first_at,
+       last_at, first_seq, last_seq, test)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (key) DO UPDATE SET machine = excluded.machine, version = excluded.version,
+       message = excluded.message, stack = CASE WHEN excluded.stack = '' THEN errors.stack ELSE excluded.stack END,
+       count = errors.count + excluded.count, last_at = excluded.last_at, last_seq = excluded.last_seq,
+       test = excluded.test`,
+  ).run(
+    key,
+    r.surface,
+    r.machine,
+    r.version,
+    r.kind,
+    r.message,
+    r.stack,
+    r.count,
+    at,
+    time,
+    seq,
+    seq,
+    r.test === true ? 1 : 0,
+  )
+  db.query(
+    `INSERT INTO error_hours (key, hour, n) VALUES (?, ?, ?)
+     ON CONFLICT (key, hour) DO UPDATE SET n = n + excluded.n`,
+  ).run(key, Math.floor(time / HOUR), r.count)
+}
+
+const clientStack = (p: typeof ClientCrashed.payload.Type) => {
+  if (p.frames !== undefined && p.frames.length > 0) {
+    return p.frames.map((f) => `${f.binaryName} +${String(f.offset)}`).join("\n")
+  }
+  return p.report ?? ""
+}
+
+/** A failed script's tail: its last lines, the end of its output. */
+const tailOf = (data: unknown) => {
+  const tail =
+    typeof data === "object" && data !== null && "tail" in data && typeof data.tail === "string"
+      ? data.tail
+      : ""
+  return tail.split("\n").slice(-14).join("\n")
+}
+
+const codeOf = (data: unknown) =>
+  typeof data === "object" && data !== null && "code" in data && typeof data.code === "number"
+    ? data.code
+    : null
+
+export const errors: Projection = {
+  name: "errors",
+  version: 1,
+  tables: ["errors", "error_hours"],
+  create: `
+    CREATE TABLE errors (key TEXT PRIMARY KEY, surface TEXT NOT NULL, machine TEXT NOT NULL,
+      version TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL, stack TEXT NOT NULL,
+      count INTEGER NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+      first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, test INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX errors_last ON errors (last_seq);
+    CREATE TABLE error_hours (key TEXT NOT NULL, hour INTEGER NOT NULL, n INTEGER NOT NULL,
+      PRIMARY KEY (key, hour));`,
+  on: [
+    on(ErrorReported, (db, p, e) => {
+      keep(db, p, e.seq, e.time)
+    }),
+    on(ClientCrashed, (db, p, e) => {
+      keep(
+        db,
+        {
+          surface: p.client,
+          machine: p.device,
+          version: p.build,
+          kind: p.kind,
+          message: trimMessage(p.summary),
+          stack: trimStack(clientStack(p)),
+          count: 1,
+          at: p.at,
+          ...(p.summary.startsWith("Test error") && { test: true }),
+        },
+        e.seq,
+        e.time,
+      )
+    }),
+    on(ScriptEnded, (db, p, e) => {
+      const code = codeOf(p.data)
+      if (code === null || code === 0) {
+        return
+      }
+      const machine =
+        db
+          .query<{ machine: string }, [string, string]>(
+            "SELECT machine FROM scripts WHERE name = ? AND space = ?",
+          )
+          .get(p.script, p.space)?.machine ?? ""
+      keep(
+        db,
+        {
+          surface: `script:${p.script}`,
+          machine,
+          version: "",
+          kind: "error",
+          message: `Exited ${String(code)}`,
+          stack: trimStack(tailOf(p.data)),
+          count: 1,
+          at: e.time,
+        },
+        e.seq,
+        e.time,
+      )
+    }),
+  ],
+  snapshot: () => null,
+  sources: [
+    {
+      name: "errors",
+      description:
+        "Every failure Switch's parts report, one row per error by its fingerprint: key, surface (core, host, deploy, desktop, iphone, extension:<name>, chrome:<name>, script:<name>), machine, version, kind (crash, error, hang), message, stack, count, first_at, last_at, seen (first or repeat), test.",
+      select: `SELECT key, surface, machine, version, kind, message, stack, count, first_at, last_at,
+          CASE WHEN first_seq = last_seq THEN 'first' ELSE 'repeat' END AS seen, test, last_seq FROM errors`,
+      columns: [
+        "key",
+        "surface",
+        "machine",
+        "version",
+        "kind",
+        "message",
+        "stack",
+        "count",
+        "first_at",
+        "last_at",
+        "seen",
+        "test",
+        "last_seq",
+      ],
+      time: "last_at",
+      order: "last_seq",
+      depends: ["error.", "client.crashed", "script.ended"],
+    },
+  ],
+}
+
+export const errorsConfig = { events: [ErrorReported], projections: [errors], commands: [] }
+
+const FAILED = /fail|couldn'?t|can'?t|cannot|error|timed out|refused|denied|exited/iu
+
+const partOf = (m: unknown) => {
+  if (typeof m === "string") {
+    return m
+  }
+  return m instanceof Error ? `${m.name}: ${m.message}` : JSON.stringify(m)
+}
+
+const textOf = (message: unknown) =>
+  (Array.isArray(message) ? message : [message]).map(partOf).join(" ")
+
+/**
+ * What a process logs that's a failure, as an error report: an error always, a warning when it
+ * carries a failure (a cause, or words that say one). `surface` is the process's own.
+ */
+export const failureLogger = (surface: string) =>
+  Logger.make(({ logLevel, message, cause }) => {
+    if (logLevel !== "Error" && logLevel !== "Fatal" && logLevel !== "Warn") {
+      return
+    }
+    const failed = Cause.hasFails(cause) || Cause.hasDies(cause)
+    const text = textOf(message)
+    if (logLevel === "Warn" && !failed && !FAILED.test(text)) {
+      return
+    }
+    const why = failed ? Cause.pretty(cause) : ""
+    const [first = "", ...rest] = why.split("\n")
+    reportError({
+      surface,
+      kind: logLevel === "Fatal" ? "crash" : "error",
+      message: failed && text !== "" ? `${text}: ${first}` : text || first,
+      stack: rest.join("\n"),
+    })
+  })
+
+/** Where a service writes what it logs (DEPLOY.md). */
+const logOf = (name: string) =>
+  process.platform === "darwin"
+    ? path.join(homedir(), "Library", "Logs", "switch", name)
+    : path.join(homedir(), ".local", "state", "switch", "logs", name)
+
+/**
+ * A mark that this process runs, gone when it stops: one left by a run before (a crash, the OOM
+ * killer, a kill) is said once it's back, with its log's last lines. In a scope.
+ */
+export const markRunning = (dir: string, surface: "core" | "host", log: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const mark = path.join(dir, `${surface}.running`)
+      if (existsSync(mark)) {
+        reportError({
+          surface,
+          kind: "crash",
+          message: `The ${surface} ended without stopping`,
+          stack: lastLines(logOf(log)),
+        })
+      }
+      writeFileSync(mark, String(process.pid))
+      return mark
+    }),
+    (mark) =>
+      Effect.sync(() => {
+        rmSync(mark, { force: true })
+      }),
+  )
+
+/** The core's own failures into the brain, and its process's uncaught ones too. */
+export const errorsReporter = Layer.effectDiscard(
+  Effect.gen(function* reporting() {
+    const brain = yield* Brain
+    const c = yield* CoreConfig
+    if (c.canary) {
+      return
+    }
+    sendErrorsTo(
+      async (reports) =>
+        await Effect.runPromise(
+          brain.ingest(reportEvents(reports, "core")).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ),
+        ),
+      { machine: c.machine, version: RELEASE ?? "dev" },
+    )
+    yield* markRunning(c.dir, "core", "core.log")
+  }),
+)
+
+const Posted = Schema.Struct({
+  surface: Schema.String,
+  message: Schema.String,
+  stack: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.Literals(["crash", "error", "hang"])),
+  machine: Schema.optionalKey(Schema.String),
+  version: Schema.optionalKey(Schema.String),
+  test: Schema.optionalKey(Schema.Boolean),
+})
+const decodePosted = Schema.decodeUnknownOption(Schema.fromJsonString(Posted))
+
+/** POST /errors: a failure from the core's own machine (a deploy's, `switch error`), as admin. */
+export const errorsRoute = Layer.unwrap(
+  Effect.gen(function* routing() {
+    const brain = yield* Brain
+    const c = yield* CoreConfig
+    return HttpRouter.add(
+      "POST",
+      "/errors",
+      web(async (request) => {
+        const asked = decodePosted(await request.text())
+        if (Option.isNone(asked) || asked.value.surface.trim() === "") {
+          return Response.json({ error: "Give a surface and a message" }, { status: 400 })
+        }
+        const r: ErrorInput = asked.value
+        const report = {
+          surface: r.surface,
+          machine: r.machine ?? c.machine,
+          version: r.version ?? RELEASE ?? "dev",
+          kind: r.kind ?? "error",
+          message: trimMessage(r.message),
+          stack: trimStack(r.stack ?? ""),
+          count: 1,
+          at: Date.now(),
+          ...(r.test === true && { test: true }),
+        } satisfies ErrorReport
+        await Effect.runPromise(Effect.ignore(brain.ingest(reportEvents([report], "core"))))
+        return Response.json({ key: errorKey(report) })
+      }),
+    )
+  }),
+)

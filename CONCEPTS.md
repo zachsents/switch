@@ -138,6 +138,10 @@ Every host runs exactly the core's release, wherever the landing came from: forw
 ## Stack
 - **Runtime and language:** Bun and TypeScript everywhere, with Effect, but the desktop app, which is Rust. Ship with `bun build --compile`, and AOT when it's stable.
 - **The core's thread only serves.** Heavy work (a model's light copy, a zip, a backup) never runs on it: one stalled second stalls every socket, turn stream and host. It goes to a child, often `switch` itself with a subcommand, below the core's Interactive priority (utility or background).
+- **Failures are records.** Every part (the core, hosts, extensions, deploys, scripts, the desktop
+  and iPhone apps, the Chrome extension) reports a failure in one shape, kept once by its
+  fingerprint with a count in the core's `errors` table, personal data and keys stripped. A new or
+  spiking one, or a part gone silent, is trouble that wakes the space the `trouble.space` dial names.
 - **A runaway is stopped.** macOS swaps out a process that outgrows the memory until the disk is full. So each Mac's host looks every 5 s and SIGKILLs an agent's process whose footprint (compressed and swapped included) passes half the Mac's memory, and raises a surprise for its work. An agent's process carries a mark everything it starts inherits, detached or not: `SWITCH_WORK` (a turn's, a script's) or `SWITCH_EXTENSION`. What launchd keeps (the core, the hosts) and unmarked processes (the user's own) are never stopped. Something that needs that much runs smaller, or on a box rented for it.
 - **What makes something on the disk removes it.** A deploy keeps the last 3 releases (and the live and previous) and its brain backups (the last 2, compressed). A turn deletes what its work left beyond its outputs: builds and repository copies in /tmp, downloads, intermediates, merged worktrees.
 - **Desktop app:** Rust on gpui (Zed's), with UI SDK for gpui (Vercel UI SDK's behaviors, ported 1:1), in `apps/desktop-gpui`; web content in WKWebView where it's a page's own. The Electrobun app (`apps/desktop`) is kept only for a rollback. No Electron.

@@ -2,13 +2,16 @@
 // readied for this build.
 import { BunRuntime } from "@effect/platform-bun"
 import { discover } from "@switch/agent"
-import { Effect, Layer } from "effect"
+import { sendErrorsTo } from "@switch/brain"
+import { Effect, Layer, Logger } from "effect"
 
 import { CoreConfig, osName } from "./config.ts"
+import { failureLogger, markRunning } from "./errors.ts"
 import { dial, makeHost } from "./host.ts"
 import { holdBrain } from "./one-core.ts"
 import { credential } from "./paired.ts"
 import { redactLogs } from "./redaction.ts"
+import { RELEASE } from "./release.ts"
 import { layerServer, prepare } from "./server.ts"
 
 const host = Effect.gen(function* hosting() {
@@ -27,6 +30,9 @@ const host = Effect.gen(function* hosting() {
       turns: { logins: c.logins.length > 0 ? c.logins : discover() },
     }),
   })
+  // Its own failures go to the core over its link, waiting while it has none.
+  sendErrorsTo(made.report, { machine: c.machine, version: RELEASE ?? "dev" })
+  yield* markRunning(c.dir, "host", "host.log")
   const address = Effect.gen(function* addressing() {
     const url = new URL("/hosts", core)
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
@@ -38,6 +44,7 @@ const host = Effect.gen(function* hosting() {
   Effect.scoped,
   // It took the core's release: what it ran is stopped, and launchd or systemd starts the new one.
   Effect.andThen(Effect.sync(() => process.exit(0))),
+  Effect.provide(Logger.layer([failureLogger("host")], { mergeWithExisting: true })),
   Effect.provide(CoreConfig.layer),
 )
 
@@ -84,7 +91,10 @@ export const run = (command: string | undefined) => {
       Effect.gen(function* serving() {
         yield* holdBrain((yield* CoreConfig).brain)
         return yield* Layer.launch(layerServer())
-      }).pipe(Effect.provide(CoreConfig.layer)),
+      }).pipe(
+        Effect.provide(Logger.layer([failureLogger("core")], { mergeWithExisting: true })),
+        Effect.provide(CoreConfig.layer),
+      ),
     )
   } else {
     // Only a bare `switch` is the core: one started by `switch --help` would reap the live core's

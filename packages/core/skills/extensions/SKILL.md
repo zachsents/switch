@@ -68,6 +68,11 @@ switch-ext-kit's README (`node_modules/switch-ext-kit/README.md`).
   moves on without it (messages, mail) says `facts.behind_ms` (0 when its last look read everything
   there was, else how long since one did), and beats at once when either changes. Ten minutes behind
   is trouble.
+- **Failures** are records in the core's `errors` table (brain_query from "errors"), as every part
+  of Switch's: a crash (with its log's end), a tool's calls failing again and again. One it catches
+  itself (a part of it apart from its process, like a browser's half) it emits as an error event
+  (`<name>.error`, or a part's `<name>.<part>_error`: `message`, and `stack`, `surface`, `version`,
+  `machine` when it has them).
 - **Where it runs**: the first machine that provides its `needs`, unless placed (`extensions_place`).
   Its working folder is its own and outlives updates: state there by relative path; what it
   prints on stderr is `log` there. Something it starts to outlive it runs from elsewhere.

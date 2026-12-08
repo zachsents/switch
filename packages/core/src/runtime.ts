@@ -29,6 +29,7 @@ import {
   Rejected,
   RemoveExtension,
   ReportMachine,
+  reportEvents,
   ExtensionPlaced,
   extensionPlacements,
   ExtensionInstalled,
@@ -886,6 +887,16 @@ export const runtimeLayer = (options: {
               const at: Connected | null = host
               if (at !== null && m.t === "script") {
                 return reported(at.machine, m).pipe(Effect.provideService(Brain, brain))
+              }
+              if (at !== null && m.t === "errors") {
+                return Effect.ignore(
+                  brain.ingest(
+                    reportEvents(
+                      m.reports.map((r) => ({ ...r, machine: r.machine || at.machine })),
+                      `host:${at.machine}`,
+                    ),
+                  ),
+                )
               }
               if (at !== null && m.t === "runaway") {
                 return stoppedRunaway(at.machine, m).pipe(

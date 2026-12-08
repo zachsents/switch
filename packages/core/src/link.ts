@@ -4,6 +4,7 @@ import { InstalledAgent } from "@switch/agent/acp-install"
 // whole, tagged with its run, one per time it was started, so nothing meant for one run reaches the
 // next. Agent turns the core places on another machine run there as processes the host starts,
 // their stdio relayed here, as T3 Code runs a thread in a remote environment's own server.
+import { ErrorReported } from "@switch/brain"
 import { SUBSCRIPTIONS } from "@switch/models"
 import { Schema } from "effect"
 import type { Stream } from "effect"
@@ -195,6 +196,8 @@ const toCore = Schema.Union([
     work: Schema.optionalKey(Schema.String),
     extension: Schema.optionalKey(Schema.String),
   }),
+  /** Failures this host's process saw itself (brain errors.ts), counted. */
+  Schema.Struct({ t: Schema.Literal("errors"), reports: Schema.Array(ErrorReported.payload) }),
   Schema.Struct({ t: Schema.Literal("packed"), id: Schema.String, ...piece }),
   Schema.Struct({ t: Schema.Literal("unpacked"), id: Schema.String, ok: Schema.Boolean }),
   Schema.Struct({

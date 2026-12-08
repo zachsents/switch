@@ -25,7 +25,8 @@ const read = async (player: unknown) => {
   const got = await Effect.runPromise(
     Effect.provideService(nowPlaying, Spotify, {
       call: () => Effect.succeed(player),
-      changed: Effect.void,
+      accounts: Effect.succeed(["a"]),
+      changed: () => Effect.void,
     }),
   )
   return got

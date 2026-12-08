@@ -32,7 +32,7 @@ interface Hit {
 }
 
 const SKIP =
-  /(?:^|\/)(?:node_modules|dist|build|\.git|\.venv|venv|tests?|__tests__|fixtures)\/|\.(?:test|spec|d)\.tsx?$|(?:^|\/)test_[^/]*\.py$/u
+  /(?:^|\/)(?:node_modules|dist|build|\.git|\.hutch|\.venv|venv|tests?|__tests__|fixtures)\/|\.(?:test|spec|d)\.tsx?$|(?:^|\/)test_[^/]*\.py$/u
 const CODE = /\.(?:tsx?|mts|py)$/u
 const MARK = /(?:\/\/|#|\*)\s*(?:gap-filler|periodic|timer):\s*\S.{7,}/u
 const SLEEPY = /^(?:sleep|delay|wait|pause|nap|snooze)$/iu

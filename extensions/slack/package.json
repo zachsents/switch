@@ -1,0 +1,62 @@
+{
+  "name": "switch-ext-slack",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Slack in any number of workspaces, through an app of the user's own in each: messages pushed over Socket Mode into the brain, and every read, search and action as tools.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zachsents/switch",
+    "directory": "extensions/slack"
+  },
+  "files": [
+    "src",
+    "app-manifest.json",
+    "README.md"
+  ],
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "typecheck": "tsgo --noEmit",
+    "lint": "oxlint --type-aware --fix --fix-suggestions",
+    "format": "oxfmt --write .",
+    "fix": "bun run lint && bun run format",
+    "captions": "ui-captions src",
+    "no-poll": "no-poll src",
+    "check": "bun run typecheck && bun run captions && bun run no-poll && bun run fix"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "effect": "^4.1.5",
+    "switch-ext-kit": "^0.2.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@typescript/native-preview": "^7.0.0-dev.20260707.2",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "oxlint-tsgolint": "^7.0.2008",
+    "ultracite": "^8.3.1"
+  },
+  "extension": {
+    "name": "slack",
+    "main": "src/main.ts",
+    "needs": [
+      "always-on"
+    ],
+    "heartbeat": 900000,
+    "connections": [
+      {
+        "provider": "slack",
+        "kind": "session",
+        "label": "Slack",
+        "scopes": [],
+        "multiple": true,
+        "session": {
+          "signIn": "connect",
+          "status": "connection_status"
+        }
+      }
+    ]
+  }
+}

@@ -19,6 +19,8 @@ Extensions view (⌘K, Extensions).
 2. Give Switch its Client ID (`connections_client`, provider `spotify`). PKCE: there's no secret.
 3. Connect Spotify in Switch (Connections).
 
+Any number of Spotify accounts can be connected. Every tool takes an optional `account` (the `accounts` tool lists them): left out, it is the only one connected, or an error naming them when there are several. The playing widget and its keys follow the first connected account. Events carry the `account` they are for.
+
 ## Develop
 
 ```sh

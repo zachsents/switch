@@ -200,7 +200,7 @@ pub fn act_on(id: &str, op: &Op, cx: &mut App) {
     match op {
         Op::Copy => {
             if let Some(text) = s.read(cx).term.lock().selection_to_string() {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                crate::platform::watch::copy_text(cx, text);
             }
         }
         Op::Paste => {

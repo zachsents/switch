@@ -119,6 +119,8 @@ import { guardHook, guardOf } from "./guard.ts"
 import { makeHost } from "./host.ts"
 import { notifier, notifyConfig } from "./notify.ts"
 import { reportsConfig } from "./reports.ts"
+import { errorsConfig, errorsReporter, errorsRoute } from "./errors.ts"
+import { errorsWatch } from "./errors-watch.ts"
 import { scriptsApp } from "./scripts-app.ts"
 import { usageApp } from "./usage.ts"
 import { eventsRoute, scriptsConfig, scriptsRetire, scriptsRoute } from "./scripts.ts"
@@ -180,6 +182,7 @@ export const brainParts: readonly {
   viewConfig,
   credentialsConfig,
   reportsConfig,
+  errorsConfig,
   systemConfig,
   extensionRunsConfig,
   stallsConfig,
@@ -674,6 +677,7 @@ const layerRoutes = HttpRouter.serve(
     queryRoute,
     routeRoute,
     eventsRoute,
+    errorsRoute,
     scriptsRoute,
     modelsRoute,
     accountsRoute,
@@ -745,6 +749,7 @@ const layerWorkers = Layer.unwrap(
             alarmsWorker,
             superviseWorker,
             regressionsWatch(c.brain),
+            errorsWatch,
           ),
     ),
   ),
@@ -771,6 +776,7 @@ export const layerServer = (
     layerScriptsApp,
     layerWorkers,
     stallsWatch,
+    errorsReporter,
     layerPagesListener,
     LateSessions.fill,
   ).pipe(

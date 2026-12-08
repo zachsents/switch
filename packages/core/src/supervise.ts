@@ -27,12 +27,14 @@ const QUEUED_MS = 2 * MIN
 const QUIET_MS = 10 * MIN
 /** Walking a list of independent items alone this long, still at it, is serial. */
 const SERIAL_MS = 5 * MIN
+/** Results shown one after another that say a task is walking a list. */
+const WALKED = 3
 /** A subagent's call runs this long at most before it's idle. */
 const SUBAGENT_MS = 60 * MIN
 /** A loop left in a task's shell is looked for this far back. */
 const POLL_BACK_MS = 3 * 3_600_000
 /** How sure the decision model must be. */
-const SAME_AT = 0.7
+export const SAME_AT = 0.3
 const SHOWS_AT = 0.6
 
 export const PREFIX = "task:"
@@ -136,6 +138,30 @@ const allowance = (b: Json) => {
 }
 
 const ITEM = /\bi-[0-9a-f]{10}\b/gu
+const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"])
+/** Files most changes touch, which say nothing about the work. */
+const SHARED_FILES = /(?:^|\/)(?:package\.json|bun\.lock|Cargo\.(?:toml|lock)|[A-Z]+\.md)$/u
+/** A file from its repository's root: worktrees and checkouts of one repository name it the same. */
+const rooted = (file: string) =>
+  file.replace(/^.*?\/(?:worktrees\/[^/]+|code\/[^/]+|\.switch\/src|tmp\/[^/]+)\//u, "")
+
+/** What two tasks both work on: the items they touch, the files they change. */
+export const anchorsOf = (
+  a: { readonly items: readonly string[]; readonly files: readonly string[] },
+  b: { readonly items: readonly string[]; readonly files: readonly string[] },
+) => ({
+  items: a.items.filter((i) => b.items.includes(i)),
+  files: a.files.filter((x) => b.files.includes(x)),
+})
+const anchored = (x: { readonly items: readonly string[]; readonly files: readonly string[] }) =>
+  x.items.length > 0 || x.files.length > 0
+const anchorText = (x: { readonly items: readonly string[]; readonly files: readonly string[] }) =>
+  [
+    x.items.length > 0 ? `items ${x.items.join(", ")}` : "",
+    x.files.length > 0 ? `files ${x.files.slice(0, 5).join(", ")}` : "",
+  ]
+    .filter((w) => w !== "")
+    .join(" and ")
 
 /** A running task as the supervisor reads it. */
 export interface Watched {
@@ -148,6 +174,8 @@ export interface Watched {
   /** What it last said it's doing. */
   readonly said: string
   readonly items: readonly string[]
+  /** The files it changed, from its repository's root. */
+  readonly files: readonly string[]
   readonly startedAt: number
   readonly turnAt: number
   /** Its turn has nothing but its start: no host began it. */
@@ -156,6 +184,8 @@ export interface Watched {
   readonly lastWhat: string
   readonly pending: { readonly name: string; readonly at: number; readonly allow: number } | null
   readonly outcomeAt: number | null
+  /** How many results it has shown: items closed or put up, messages, sends, commits. */
+  readonly outcomes: number
   /** Its latest subagent's call: fanning out. */
   readonly fannedAt: number | null
 }
@@ -228,6 +258,16 @@ const watchedOf = (db: Database, t: TaskRow, upto: number): Watched | null => {
       }
     }
   }
+  const files = new Set(
+    all.flatMap((e) => {
+      if (e.body.kind !== "tool" || !EDITS.has(str(e.body.name))) {
+        return []
+      }
+      const input = inputOf(e.body)
+      const file = rooted(str(input.file_path) || str(input.notebook_path))
+      return file === "" || SHARED_FILES.test(file) ? [] : [file]
+    }),
+  )
   return {
     thread: t.thread,
     parent: t.parent,
@@ -237,6 +277,7 @@ const watchedOf = (db: Database, t: TaskRow, upto: number): Watched | null => {
     brief: clip(str(first.body.text), 700),
     said: said ? clip(str(said.body.text), 400) : "",
     items: [...named].slice(0, 20),
+    files: [...files].slice(0, 200),
     startedAt: first.time,
     turnAt: inTurn[0]?.time ?? last.time,
     unbegun: inTurn.length === 1 && inTurn[0]?.body.kind === "user",
@@ -246,6 +287,7 @@ const watchedOf = (db: Database, t: TaskRow, upto: number): Watched | null => {
       ? { name: toolName(open.body), at: open.time, allow: allowance(open.body) }
       : null,
     outcomeAt: outcome ? outcome.time : null,
+    outcomes: all.filter((e) => e.body.kind === "tool" && isOutcome(e.body)).length,
     fannedAt: fanned ? fanned.time : null,
   }
 }
@@ -374,7 +416,12 @@ export const factsOf = (
   for (const [i, a] of watched.entries()) {
     const above = lineageOf(rows, a.thread)
     for (const b of watched.slice(i + 1)) {
-      if (!above.has(b.thread) && !lineageOf(rows, b.thread).has(a.thread)) {
+      // Only two tasks on one thing (an item, a file) can be the same work: a shared topic isn't.
+      if (
+        !above.has(b.thread) &&
+        !lineageOf(rows, b.thread).has(a.thread) &&
+        anchored(anchorsOf(a, b))
+      ) {
         pairs.push([a.thread, b.thread])
       }
     }
@@ -461,7 +508,10 @@ const ofTask = (t: Watched, now: number, shows: number): Finding[] => {
     return out
   }
   const solo = now - Math.max(t.fannedAt ?? 0, t.startedAt)
-  if (solo >= SERIAL_MS && idle < 2 * MIN) {
+  // Walking a list shows as results one after another; a chain of dependent steps (a change, its
+  // deploy, its check) shows none until its end, and isn't serial (Dec 8: it fired on a code task
+  // waiting on its deploy).
+  if (solo >= SERIAL_MS && idle < 2 * MIN && t.outcomes >= WALKED) {
     out.push(
       finding(
         t,
@@ -493,13 +543,12 @@ const overlaps = (f: Facts, same: ReadonlyMap<string, number>): Finding[] => {
       return []
     }
     const [old, dup] = ta.startedAt <= tb.startedAt ? [ta, tb] : [tb, ta]
-    const shared = dup.items.filter((i) => old.items.includes(i))
-    const touch = shared.length > 0 ? `; both touch ${shared.join(", ")}` : ""
+    const touch = `; both work on ${anchorText(anchorsOf(dup, old))}`
     return [
       finding(
         dup,
         `overlap:${pairKey(a, b)}`,
-        `${link(dup)} (space ${dup.space}) is on the same work as ${link(old)} (space ${old.space}), started ${mins(dup.startedAt - old.startedAt)} earlier${touch}. One goes on: steer the other's findings into it (task_steer reaches a task in any space) and cancel the other, or tell each its part.`,
+        `${link(dup)} (space ${dup.space}) is making the same thing as ${link(old)} (space ${old.space}), started ${mins(dup.startedAt - old.startedAt)} earlier${touch}. One goes on: steer the other's findings into it (task_steer reaches a task in any space) and cancel the other, or tell each its part.`,
       ),
     ]
   })
@@ -559,7 +608,7 @@ const card = (t: Watched, n: number) =>
   `Task ${n} (${t.thread}, space ${t.space}): "${t.title}"\nBrief: ${t.brief}\nLast said: ${t.said || "nothing yet"}${t.items.length > 0 ? `\nItems it touched: ${t.items.join(", ")}` : ""}`
 
 const SAME =
-  "Do these two tasks overlap: is some part of one the same work as some part of the other (the same entity, item, machine, account or problem, worked on or fixed by both), so they duplicate effort or could step on each other? A part is enough: a broad task that includes the other's problem overlaps it. Two tasks that only share a broad area (both on Switch, both on one project) with different problems don't."
+  "Do tasks 1 and 2 work the same problem themselves: both fixing the same fault, resolving the same item, changing the same files for the same end, so finishing one would do or undo part of the other? A task that only mentions the other's item, or needs what the other makes (signs in an account the other's code uses), doesn't. Sharing a topic, a machine, an extension, a repository or an area of work (an audit beside a fix) doesn't."
 const SHOWS =
   "Is this task's goal made of separate pieces whose results each show outside the task as it finishes them (items in the user's queue closed or put up, messages sent, several fixes each committed), so they should appear one at a time rather than together at the end? A single build, fix, investigation or report is not."
 
@@ -573,32 +622,30 @@ const yesNo = (instructions: string): Question => ({
 export const judge = (f: Facts, same: Map<string, number>, shows: Map<string, number>) =>
   Effect.gen(function* judging() {
     const models = yield* Models
-    const index = new Map(f.running.map((t, i) => [t.thread, i + 1]))
     const byId = new Map(f.running.map((t) => [t.thread, t]))
-    const sharedNote = (a: ThreadId, b: ThreadId) => {
-      const theirs = byId.get(b)?.items ?? []
-      const both = (byId.get(a)?.items ?? []).filter((i) => theirs.includes(i))
-      return both.length > 0 ? ` (both touch ${both.join(", ")})` : ""
+    // Each pair on its own, with only its two tasks before the model: read among all the running
+    // ones, every pair blurred into the rest.
+    for (const [a, b] of f.pairs) {
+      const ta = byId.get(a)
+      const tb = byId.get(b)
+      if (!ta || !tb || same.has(pairKey(a, b))) {
+        continue
+      }
+      const item = `${card(ta, 1)}\n\n${card(tb, 2)}\n\nBoth work on ${anchorText(anchorsOf(ta, tb))}.`
+      const d = yield* models.decide({ stable: GUIDE, item }, { same: yesNo(SAME) })
+      same.set(pairKey(a, b), d.answers.same?.probabilities.yes ?? 0)
     }
-    const pairs = f.pairs.filter(([a, b]) => !same.has(pairKey(a, b)))
+    const index = new Map(f.running.map((t, i) => [t.thread, i + 1]))
     const tasks = f.running.filter((t) => !shows.has(t.thread))
-    if (pairs.length === 0 && tasks.length === 0) {
+    if (tasks.length === 0) {
       return
     }
     const questions: Record<string, Question> = {}
-    for (const [i, [a, b]] of pairs.entries()) {
-      questions[`p${i}`] = yesNo(
-        `Tasks ${index.get(a)} and ${index.get(b)}${sharedNote(a, b)}: ${SAME}`,
-      )
-    }
     for (const [i, t] of tasks.entries()) {
       questions[`t${i}`] = yesNo(`Task ${index.get(t.thread)}: ${SHOWS}`)
     }
     const item = f.running.map((t, i) => card(t, i + 1)).join("\n\n")
     const d = yield* models.decide({ stable: GUIDE, item }, questions)
-    for (const [i, [a, b]] of pairs.entries()) {
-      same.set(pairKey(a, b), d.answers[`p${i}`]?.probabilities.yes ?? 0)
-    }
     for (const [i, t] of tasks.entries()) {
       shows.set(t.thread, d.answers[`t${i}`]?.probabilities.yes ?? 0)
     }

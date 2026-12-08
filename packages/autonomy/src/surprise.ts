@@ -178,7 +178,17 @@ export const SENSED = ["stopped:", "crashing:", "failing:", "quiet:", "calls:", 
 /** Trouble in Switch itself (the senses watch's, a push that reached no phone, trouble.ts, and speed
  * that regressed, measures.ts), and on a machine it runs on (a resource alarm, core alarms.ts; work
  * left unsaved there, measures.ts `unsaved`). */
-export const TROUBLE = [...SENSED, "push:", "alarm:", "regressed:", "unsaved:"]
+export const TROUBLE = [
+  ...SENSED,
+  "push:",
+  "alarm:",
+  "regressed:",
+  "unsaved:",
+  // An error a part of Switch reported, one spiking, a part gone silent (core errors-watch.ts).
+  "error:",
+  "spike:",
+  "silent:",
+]
 export const isTrouble = (id: string) => TROUBLE.some((p) => id.startsWith(p))
 
 /** Why trouble isn't dismissed: dismissed, it went unseen for a day though nothing was fixed. */

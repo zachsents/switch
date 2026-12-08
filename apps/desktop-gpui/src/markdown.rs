@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Font, FontFeatures, FontStyle, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, Font, FontFeatures, FontStyle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, TextRun, UnderlineStyle,
     Window, div, img, prelude::*, px,
 };
@@ -948,7 +948,7 @@ fn words(w: &Inline, n: &mut u32, cx: &Ctx, l: &Look, bold_all: bool, color: gpu
     }).collect();
     let text = text.looks(copies, l.hover).links(links, move |i, window, cx| match acts.get(i) {
         Some(Act::Link(url)) => on_link(url, window, cx),
-        Some(Act::Copy(words)) => cx.write_to_clipboard(ClipboardItem::new_string(words.clone())),
+        Some(Act::Copy(words)) => crate::platform::watch::copy_text(cx, words.clone()),
         Some(Act::Mark(id)) => {
             if let Some(f) = &on_mark {
                 f(id, window, cx);
@@ -1161,7 +1161,7 @@ fn block((list, i): (&[Block], usize), n: &mut u32, cx: &Ctx, l: &Look, color: g
                 .on_scroll(crate::app::sideways(Some(h.clone())))
                 .on_click(move |e, _, cx| {
                     if e.is_keyboard() || sel.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(whole.clone()));
+                        crate::platform::watch::copy_text(cx, whole.clone());
                     }
                 })
                 .child(SelText::new(SharedString::from(format!("{}.c{}", cx.id, k.1)), k, &cx.sel, SharedString::from(c.clone()), None).copies_all())

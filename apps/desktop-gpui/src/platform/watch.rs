@@ -136,6 +136,36 @@ pub fn error(summary: &str, report: &str) {
     add("error", now_ms(), clip(summary, 200), screen, trail, Some(clip(report, CLIP)));
 }
 
+base::kept! {
+    /// When each kind of failure was last reported: one that keeps failing is said once an hour.
+    static ONCE: Mutex<std::collections::HashMap<String, f64>> = Mutex::default();
+}
+
+/// A failure that may repeat (a load, a link): reported at most once an hour by its kind.
+pub fn error_once(kind: &str, summary: &str, report: &str) {
+    let now = now_ms();
+    let due = ONCE.lock().map(|mut o| {
+        let due = o.get(kind).is_none_or(|at| now - at > 3_600_000.);
+        if due {
+            o.insert(kind.to_string(), now);
+        }
+        due
+    });
+    if due.unwrap_or(false) {
+        error(summary, report);
+    }
+}
+
+/// Copies text, and reports a copy that didn't reach the clipboard: ⌘C that copied nothing is a
+/// failure, not a silence.
+pub fn copy_text(cx: &mut App, text: String) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+    let got = cx.read_from_clipboard().and_then(|i| i.text()).map(|g| g.replace("\r\n", "\n"));
+    if got.as_deref() != Some(text.replace("\r\n", "\n").as_str()) {
+        error_once("copy", "Copy failed: the clipboard didn't take the text", &format!("{} characters; the clipboard has {}", text.chars().count(), got.map_or("nothing".into(), |g| format!("{} other characters", g.chars().count()))));
+    }
+}
+
 /// The space on screen in a focused window, else None.
 pub fn in_front() -> Option<String> {
     if !FOCUSED.load(Ordering::Relaxed) {
@@ -289,6 +319,12 @@ fn carry_over() {
 
 pub fn start(cx: &mut App) {
     carry_over();
+    // A `test-error` file beside its reports asks for a deliberate one, proving the path.
+    let test = file().with_file_name("test-error");
+    if std::env::var_os("SWITCH_TEST_ERROR").is_some() || test.exists() {
+        let _ = std::fs::remove_file(&test);
+        error("Test error from the desktop app", "a deliberate error, proving the path to the brain");
+    }
     LAST_BEAT.store(now_ms() as u64, Ordering::Relaxed);
     // Only a window on screen can hang: a hidden or occluded one has nothing to answer. And when
     // this check itself runs late, the whole Mac stalled (asleep, busy), so the silence says nothing.

@@ -42,6 +42,11 @@ final class Crashes: NSObject, MXMetricManagerSubscriber {
   func start() {
     guard !listening else { return }
     listening = true
+    // A launch argument or default `SwitchTestError` asks for a deliberate one, proving the path.
+    if UserDefaults.standard.bool(forKey: "SwitchTestError") {
+      UserDefaults.standard.removeObject(forKey: "SwitchTestError")
+      failed("test", "Test error from the iPhone app", "a deliberate error, proving the path to the brain")
+    }
     MXMetricManager.shared.add(self)
     take(MXMetricManager.shared.pastDiagnosticPayloads.flatMap(Self.reports))
   }
@@ -49,6 +54,28 @@ final class Crashes: NSObject, MXMetricManagerSubscriber {
   nonisolated func didReceive(_ payloads: [MXDiagnosticPayload]) {
     let reports = payloads.flatMap(Self.reports)
     Task { @MainActor in self.take(reports) }
+  }
+
+  /// When each kind of failure was last reported: one that keeps failing is said once an hour.
+  private var reportedAt: [String: Date] = [:]
+
+  /// A failure that isn't a crash (the link that won't come up, a frame that won't read): a
+  /// `client.crashed` of kind error, as every part of Switch reports one, kept in the Outbox until
+  /// the core has it, so one hit while it can't reach the core arrives once it can.
+  func failed(_ kind: String, _ summary: String, _ detail: String = "") {
+    if let at = reportedAt[kind], Date().timeIntervalSince(at) < 3600 { return }
+    reportedAt[kind] = Date()
+    let launch = Trail.shared.launch(pid: getpid())
+    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+    Outbox.shared.add(
+      .emit, "client.crashed",
+      [
+        "client": "iphone", "device": .string(Phone.shared.device), "kind": "error", "build": .string(build),
+        "at": .number(Date().timeIntervalSince1970 * 1000), "summary": .string(summary),
+        "screen": .string(launch?.screen ?? ""), "trail": .array((launch?.steps ?? []).map(JSON.string)),
+        "report": .string(detail),
+      ],
+      id: "error-\(UUID().uuidString)")
   }
 
   private func take(_ reports: [Report]) {

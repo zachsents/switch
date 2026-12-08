@@ -374,6 +374,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
     let mut scheduled: HashMap<String, Arc<tokio::sync::Notify>> = HashMap::new();
     let mut watched: Vec<String> = vec![];
     let mut backoff = BACKOFF_MIN;
+    let mut down_since: Option<std::time::Instant> = None;
     pick_up(&net, &mut scheduled, &waiting, Duration::ZERO);
     loop {
         send(Incoming::Link(Link::Connecting));
@@ -400,6 +401,15 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
                 if let Ok(Err(e)) = &other {
                     log::info!("sync socket didn't open: {e}");
                 }
+                // Down past a few minutes is a failure, not a blip: reported once it's back.
+                let down = *down_since.get_or_insert_with(std::time::Instant::now);
+                if down.elapsed() > Duration::from_secs(180) {
+                    let why = match &other {
+                        Ok(Err(e)) => e.to_string(),
+                        _ => "timed out".into(),
+                    };
+                    crate::platform::watch::error_once("connect", &format!("Can't reach the core: {why}"), &format!("down {} s", down.elapsed().as_secs()));
+                }
                 send(Incoming::Closed);
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(BACKOFF_MAX);
@@ -407,6 +417,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
             }
         };
         backoff = BACKOFF_MIN;
+        down_since = None;
         send(Incoming::Link(Link::Open));
         let (mut sink, mut stream) = ws.split();
         if !watched.is_empty() {
@@ -498,6 +509,7 @@ fn answered(net: &Net, send: &impl Fn(Incoming), waiting: &mut HashMap<String, (
             if kind == "rejected" {
                 // A message stays, with what was said, for its "Not sent"; nothing goes again.
                 if outbox::find(&id).is_some_and(|e| e.name == "message.post") {
+                    crate::platform::watch::error("Send failed: the core refused a message", &reason);
                     outbox::update(&id, |e| e.rejected = Some(reason.clone()));
                 } else {
                     outbox::drop(&id, false);

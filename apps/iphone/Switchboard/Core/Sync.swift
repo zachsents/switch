@@ -73,6 +73,10 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   private var lastFrame = Date.distantPast
   private var cursor: Int?
   private var failures = 0
+  /// Since when it's failed to come up, and the last word on why: down past a few minutes is a
+  /// failure reported (Crashes.swift), not a blip.
+  private var downSince: Date?
+  private var lastFailure = ""
   private var retry: Task<Void, Never>?
   private var establishing: Task<Void, Never>?
   private var down: Task<Void, Never>?
@@ -231,6 +235,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     guard t === task else { return }
     opened = Date()
     lastFrame = Date()
+    downSince = nil
+    lastFailure = ""
     establishing?.cancel()
     down?.cancel()
     setLink(.open)
@@ -245,7 +251,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
       Task { @MainActor in
         guard let self, self.generation == gen else { return }
         switch result {
-        case .failure:
+        case .failure(let error):
+          self.lastFailure = error.localizedDescription
           // Refused at the upgrade: the token may have been revoked. Retried meanwhile.
           if (t.response as? HTTPURLResponse)?.statusCode == 401 { self.unauthorized() }
           self.lost(gen, failed: self.opened == nil)
@@ -255,7 +262,11 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
           // the next frame is asked for only once this one is in.
           let read = await Self.read(message)
           guard self.generation == gen else { return }
-          if let read { self.handle(read) }
+          if let read {
+            self.handle(read)
+          } else {
+            Crashes.shared.failed("frame", "A frame from the core didn't read", Self.size(message))
+          }
           self.receive(t, gen)
         }
       }
@@ -315,11 +326,31 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     }
   }
 
+  /// A frame's size, for a report of one that didn't read.
+  private static func size(_ message: URLSessionWebSocketTask.Message) -> String {
+    switch message {
+    case .string(let text): return "\(text.utf8.count) bytes of text"
+    case .data(let data): return "\(data.count) bytes"
+    @unknown default: return "unknown"
+    }
+  }
+
   /// The socket is gone: show it after a moment, and try again on the supervisor's schedule.
   private func lost(_ gen: Int, failed: Bool) {
     guard gen == generation, retry == nil, !stopped else { return }
     let lived = opened.map { Date().timeIntervalSince($0) } ?? 0
     let wasOpen = opened != nil
+    if failed {
+      let since = downSince ?? Date()
+      downSince = since
+      let status = (task?.response as? HTTPURLResponse)?.statusCode
+      let down = Int(Date().timeIntervalSince(since))
+      if down > 180 {
+        Crashes.shared.failed(
+          "connect", "Can't reach the core\(lastFailure.isEmpty ? "" : ": \(lastFailure)")",
+          "down \(down) s, \(failures) tries\(status.map { ", status \($0)" } ?? "")")
+      }
+    }
     task?.cancel(with: .goingAway, reason: nil)
     task = nil
     opened = nil

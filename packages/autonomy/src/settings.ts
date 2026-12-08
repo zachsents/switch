@@ -3,7 +3,17 @@
 // the user wants, and each change shows in its space's chat as a "Remembered" line whose Undo puts
 // the dial back.
 import type { Database } from "bun:sqlite"
-import { Brain, defineEvent, defineRead, EFFORTS, EventId, HOME, on, SpaceId } from "@switch/brain"
+import {
+  Brain,
+  defineEvent,
+  defineRead,
+  EFFORTS,
+  EventId,
+  HOME,
+  on,
+  SpaceId,
+  spaceNamed,
+} from "@switch/brain"
 import type { Projection } from "@switch/brain"
 import { Effect, Schema } from "effect"
 import { Rejected } from "switch-ext-kit"
@@ -51,6 +61,12 @@ export const DIALS: Readonly<Record<string, Dial>> = {
   identity: {
     label: "Identity",
     what: 'who you are to the user (a voice, a manner), after the built-in identity at the top of every session, never in place of it; "" for none',
+    default: "",
+    text: true,
+  },
+  "trouble.space": {
+    label: "Trouble wakes",
+    what: 'the space whose work Switch\'s own trouble wakes (an error a part of Switch reported, one spiking, a part gone silent, an extension in trouble), by its name or id; "" for Home',
     default: "",
     text: true,
   },
@@ -200,6 +216,12 @@ export const settingsConfig = {
 /** A dial's value now: as set, else its default. */
 export const dialOf = (db: Database, key: DialKey) =>
   storedDial(db, key) ?? DIALS[key]?.default ?? 0
+
+/** The space Switch's own trouble wakes: the dial's, while it names one that's there, else Home. */
+export const troubleSpace = (db: Database): SpaceId => {
+  const named = String(dialOf(db, "trouble.space")).trim()
+  return (named === "" ? null : spaceNamed(db, named)) ?? HOME
+}
 
 /** A numeric dial's value now. */
 export const dialNumber = (db: Database, key: DialKey) => {

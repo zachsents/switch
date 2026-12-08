@@ -21,7 +21,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment,
     ListOffset, ListState, MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred,
     div, img, list, point, prelude::*, px,
 };
@@ -2549,7 +2549,7 @@ impl Render for Reader {
             .on_action(cx.listener(|this, _: &ui_sdk::native::text_field::Copy, _, cx| {
                 let t = [&this.sel, &this.panel_sel, &this.note_sel].into_iter().find(|s| !s.is_empty()).map(|s| s.text()).unwrap_or_default();
                 if !t.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    crate::platform::watch::copy_text(cx, t);
                 }
             }))
             .on_action(cx.listener(|this, _: &Contents, window, cx| this.toggle_toc(window, cx)))
