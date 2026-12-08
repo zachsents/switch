@@ -196,6 +196,8 @@ const toCore = Schema.Union([
     work: Schema.optionalKey(Schema.String),
     extension: Schema.optionalKey(Schema.String),
   }),
+  /** The command lines of its processes that loop with sleep, every minute (loops.ts). */
+  Schema.Struct({ t: Schema.Literal("loops"), commands: Schema.Array(Schema.String) }),
   /** Failures this host's process saw itself (brain errors.ts), counted. */
   Schema.Struct({ t: Schema.Literal("errors"), reports: Schema.Array(ErrorReported.payload) }),
   Schema.Struct({ t: Schema.Literal("packed"), id: Schema.String, ...piece }),

@@ -907,6 +907,7 @@ def heartbeat():
 
 @app.background
 def beat():
+    # periodic: the google-oauth heartbeat vital is on a clock (--health-every)
     while True:
         heartbeat()
         time.sleep(HEARTBEAT_S)
@@ -914,6 +915,7 @@ def beat():
 
 @app.background
 def watch():
+    # gap-filler: a connect settles when a resolve_when query turns true or its card closes; neither has a push to listen to here
     while True:
         time.sleep(WATCH_S)
         if connects():

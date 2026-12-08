@@ -644,7 +644,7 @@ Answer this instead; what you said to the old words is gone from their chat.`,
   }
 
   // Fetches the gateway key and opens its connection now, not on the user's first message.
-  yield* Effect.forkDetach(effortOf("hi", { rules: "", fallback: "medium" }))
+  yield* Effect.forkDetach(effortOf("hi", { rules: "", fallback: "medium" }, [], false))
   // A canary's copy of the brain is caught up on nothing: only what comes after it starts.
   const { canary } = yield* CoreConfig
   // One at a time, from its cursor, so a space's messages reach its session in order and what

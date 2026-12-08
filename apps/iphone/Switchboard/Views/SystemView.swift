@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// System (apps/desktop/src/mainview/ui/system-page.tsx): what the agent runs on and how full each
+/// System (the desktop's `src/settings/system.rs`): what the agent runs on and how full each
 /// subscription is, what it spends by day, its recent turns with model and effort, what each Mac
 /// lets extensions do, and the brain's own counts.
 struct SystemView: View {

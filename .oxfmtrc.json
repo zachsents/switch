@@ -7,7 +7,7 @@
     "**/dist/**",
     "**/build/**",
     "*.md",
-    "apps/desktop-gpui/**",
+    "apps/desktop/**",
     "extensions/**",
     "packages/kit/**"
   ]

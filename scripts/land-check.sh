@@ -40,8 +40,7 @@ t0=$(date +%s)
   [ -d "$dir/.git" ] || { rm -rf "$dir" && git clone -q --shared --no-checkout "$repo" "$dir"; } &&
     cd "$dir" && git checkout -q --force --detach "$sha" && git clean -qfd &&
     bun install --frozen-lockfile --filter '!./extensions/*' &&
-    { [ -d apps/desktop/.hutch/devkit ] || (cd apps/desktop && bunx electrobun prepare); } &&
-    bun run check
+    BUN_BE_BUN=1 bun run check   # a `bun` found in Bun's shared node shim may be a core's binary (ship.sh)
 } >"$log" 2>&1
 rc=$?
 if [ "$rc" != 0 ]; then

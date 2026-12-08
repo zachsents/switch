@@ -21,10 +21,8 @@ extension.
   into the hooks of any checkout you work from that lacks it) refuses such a push.
 - Work in a worktree of your own, never in a checkout the user works in, nor the deploy's copy on
   the core machine (`~/.switch/src`):
-  `git -C ~/.switch/repo.git worktree add <path> -b <name> main && cd <path> && bun install`, then
-  `(cd apps/desktop && bunx electrobun prepare)`, which the checks' lint needs.
-- The desktop app is `apps/desktop-gpui` (Rust, gpui and UI SDK for gpui): change it there, never
-  in `apps/desktop`, the old Electrobun app kept only for a rollback. `PORTING.md` says where each
+  `git -C ~/.switch/repo.git worktree add <path> -b <name> main && cd <path> && bun install`.
+- The desktop app is `apps/desktop` (Rust, gpui and UI SDK for gpui). `PORTING.md` says where each
   part is. Build it with `cargo build` in it (one `CARGO_TARGET_DIR` for every worktree on a Mac,
   debug builds); `sh scripts/bundle.sh` makes the app. A change shared by the desktop and the
   iPhone goes in both.
@@ -60,8 +58,8 @@ Land on main → checks → deploy → canary → automatic rollback. No pull re
    release itself as it links to the new core, wherever the landing was made.
    The desktop app ships in its own lane after the core: built, signed, notarized and published
    to its feed, and each Mac's app updates itself when it won't interrupt.
-4. Once it's live, publish it (`sh scripts/publish.sh`, on a Mac with the denylist) when it changed
-   an extension or anything public you want out now.
+4. Once it's live, the deploy publishes it to the public repository itself (gitleaks and the
+   denylist gating it); `ship.log` on the core's machine says `published <sha>`.
 5. Remove your worktree (`git worktree remove <path>`) and its branch. Its
    `node_modules` and build output (several GB once the desktop is built) stay on the disk
    otherwise; on a laptop, dozens of finished worktrees fill it within days.

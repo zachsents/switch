@@ -20,10 +20,10 @@ extensions stay on your Mac, in `~/.switch`.
 ```sh
 bun install
 bun run core                       # the core, keeping its brain in ~/.switch
-cd apps/desktop-gpui && sh scripts/bundle.sh && open "build/Switch GPUI.app"
+cd apps/desktop && sh scripts/bundle.sh && open "build/Switch GPUI.app"
 ```
 
-- `apps`: the clients. `desktop-gpui` (macOS, Rust), `iphone` (SwiftUI), `desktop` (old, kept for rollback).
+- `apps`: the clients. `desktop` (macOS, Rust), `iphone` (SwiftUI).
 - `packages`: the core and its parts (brain, agent, autonomy, gateway, models), and `kit`, the extension kit.
 - `extensions`: extensions, each installable alone.
 - `scripts`: checks, build, release and backups.

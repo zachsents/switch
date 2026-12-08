@@ -2,6 +2,8 @@
 // relay (relay.ts) as the Chrome extension's native messaging host; the relay says which browser
 // started it and passes the browser's messages to this process over a local socket. The extension
 // answers the hands' calls (`call`) and sends what its tabs' debugger sessions report (`events`).
+// A `{"type":"test-error"}` line on the socket from anything else on this Mac (`nc -U`) has each
+// connected Chrome extension throw a test error through its own error reporting.
 // Ported from Switchboard's chrome.rs.
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -42,6 +44,12 @@ const IDS = (() => {
 })()
 /** The extension's page in the Chrome Web Store, once it's listed there. */
 export const STORE_URL = IDS.store ? `https://chromewebstore.google.com/detail/${IDS.store}` : null
+
+/** The extension's name, as its manifest says: what one too old to say its own is called. */
+const NAME = (() => {
+  const manifest: unknown = JSON.parse(readFileSync(path.join(SOURCE, "manifest.json"), "utf-8"))
+  return (isJson(manifest) ? str(manifest.name) : "") || "Switch"
+})()
 
 /** A browser the extension can run in: its app's name, bundle id and user data folder. */
 interface Chromium {
@@ -186,10 +194,14 @@ export interface ExtensionError {
   readonly message: string
   readonly stack: string
   readonly host: string
+  /** The Chrome extension's name, as its manifest says. */
+  readonly extension: string
   /** Its release (the manifest's version), and the hash of its files when loaded unpacked. */
   readonly version: string
   readonly build: string | null
   readonly browser: string | null
+  /** A deliberate one (`test-error`), proving the path. */
+  readonly test: boolean
 }
 
 const errorListeners: ((error: ExtensionError) => void)[] = []
@@ -205,6 +217,13 @@ const listeners: Listener[] = []
 let hello: (() => void)[] = []
 
 const newest = () => links.at(-1)
+
+const drop = (link: Link) => {
+  const at = links.indexOf(link)
+  if (at !== -1) {
+    links.splice(at, 1)
+  }
+}
 
 /** Whether the extension is connected now. */
 export const connected = () => links.length > 0
@@ -245,13 +264,23 @@ const heard = (link: Link, message: Json) => {
       message: str(message.message).slice(0, 500),
       stack: str(message.stack).split("\n").slice(0, 8).join("\n").slice(0, 1500),
       host: str(message.host).slice(0, 200),
+      extension: str(message.extension).slice(0, 60) || NAME,
       version: str(message.version).slice(0, 40),
       build: str(message.build).slice(0, 40) || null,
       browser: link.browser?.name ?? null,
+      test: message.test === true,
     }
     for (const listener of errorListeners) {
       listener(error)
     }
+  } else if (type === "test-error") {
+    // Not a relay: whoever asked is answered with how many extensions were asked to throw one.
+    drop(link)
+    const told = links.filter((l) => l.release !== null)
+    for (const l of told) {
+      send(l, { type: "test-error" })
+    }
+    link.socket.end(`${JSON.stringify({ type: "test-error", sent: told.length })}\n`)
   } else if (type === "reply") {
     const id = str(message.id)
     waiting.get(id)?.(message)
@@ -302,10 +331,7 @@ export const serve = () => {
       }
     })
     const gone = () => {
-      const at = links.indexOf(link)
-      if (at !== -1) {
-        links.splice(at, 1)
-      }
+      drop(link)
     }
     socket.on("close", gone)
     socket.on("error", gone)

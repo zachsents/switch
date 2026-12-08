@@ -1,5 +1,5 @@
 #!/bin/sh
-# A build Mac: compiles the desktop app (apps/desktop-gpui) for the deploy's app lane (ship.sh app),
+# A build Mac: compiles the desktop app (apps/desktop) for the deploy's app lane (ship.sh app),
 # which runs where the core runs and signs, notarizes and publishes what comes back. Any Mac with
 # Rust and Xcode's tools can be one; deploy.json's `builders` lists them in the order they're
 # tried, so losing one loses only a build host.
@@ -51,7 +51,7 @@ build() {
     target=$HOME/.switch/gpui-target.local
     echo "the build tree's drive can't be written; building in $target" >&2
   fi
-  cd "$B/apps/desktop-gpui"
+  cd "$B/apps/desktop"
   CARGO_TARGET_DIR=$target SWITCH_APP_NAME=Switchboard SWITCH_APP_ID=$id SWITCH_APP_VERSION=$version \
     SWITCH_BUILD_HASH=$sha SWITCH_GPUI_UPDATES=$feed SWITCH_APP_SCHEME=switchboard \
     /usr/sbin/taskpolicy -c utility sh scripts/bundle.sh >&2

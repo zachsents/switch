@@ -1367,6 +1367,7 @@ def heartbeat(look=True):
 @app.background
 def beat():
     n = 0
+    # periodic: the Sheets heartbeat (--health-every) and the token re-check (CHECK_EVERY_S) are on a clock; Sheets has no push to say a token was revoked
     while True:
         if n % max(1, int(HEARTBEAT_S // 30)) == 0:
             heartbeat()

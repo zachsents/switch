@@ -77,6 +77,7 @@ import {
   releaseOf,
 } from "./release.ts"
 import { remoteMachine } from "./remote.ts"
+import { loopsEvents } from "./loops.ts"
 import { stoppedRunaway } from "./runaway.ts"
 import type { Remote } from "./remote.ts"
 import { reported, ScriptEnded, ScriptRetired, ScriptSet, scriptsFor } from "./scripts.ts"
@@ -899,6 +900,12 @@ export const runtimeLayer = (options: {
                     ),
                   ),
                 )
+              }
+              if (at !== null && m.t === "loops") {
+                return Effect.ignore(brain.ingest(loopsEvents(at.machine, m.commands)), {
+                  log: "Warn",
+                  message: "A host's loops couldn't be recorded",
+                })
               }
               if (at !== null && m.t === "runaway") {
                 return stoppedRunaway(at.machine, m).pipe(

@@ -23,7 +23,7 @@ const FONTS = {
   "--font-sign": '"DIN Condensed", "DINCondensed-Bold", "Barlow Condensed", sans-serif',
 }
 
-/** Switch's default theme as a page's variables (apps/desktop/src/mainview/index.css). */
+/** Switch's default theme as a page's variables (the desktop's `src/look.rs`). */
 export const PAGE_THEME: Record<Appearance, Record<string, string>> = {
   light: {
     "--color-bg": "#ffffff",

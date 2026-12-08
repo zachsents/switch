@@ -314,6 +314,7 @@ def heartbeat():
 
 
 def loop():
+    # periodic: the google-drive heartbeat and token check are on a clock (HEARTBEAT_S), woken early by `wake` when accounts change
     while True:
         load_accounts()
         for acct in list(accounts.values()):
@@ -503,6 +504,7 @@ def send_bytes(acct, local, meta, mime, ctx):
         session = start_session(acct, meta, mime, size)
         offset, failures = 0, 0
         with open(local, "rb") as f:
+            # gap-filler: the sleep inside is the backoff after a failed upload chunk; Drive's resumable upload has no event for when it is ready again
             while True:
                 if ctx.cancelled.is_set():
                     raise RuntimeError("cancelled before the upload finished")

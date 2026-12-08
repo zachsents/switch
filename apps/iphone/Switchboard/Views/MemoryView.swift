@@ -23,7 +23,7 @@ struct Memory: Identifiable, Hashable {
   var rank: Int { ["feedback": 0, "user": 1, "project": 2, "reference": 3][type] ?? 4 }
 }
 
-/// Memory (apps/desktop/src/mainview/ui/memory-page.tsx): what the agent remembers, everywhere first,
+/// Memory (the desktop's `src/settings/memory.rs`): what the agent remembers, everywhere first,
 /// then each space in the tree, rules first. A tap opens one to edit or forget.
 struct MemoryView: View {
   let phone: Phone

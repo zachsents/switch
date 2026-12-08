@@ -12,6 +12,27 @@
 // `deny`, `revoke` and `rotate` manage credentials.
 import path from "node:path"
 
+// Compiled, this binary is bun too (BUN_BE_BUN), and running an extension's entry that way makes
+// Bun's shared node shim, /tmp/bun-node-<uid>-<Bun's revision>/{bun,node}, links to it. Every bun of
+// the same revision then puts that folder first on its scripts' PATH, so their `bun run` found this
+// binary as `switch` ("Unknown command run") and a deploy's checks failed whenever an extension had
+// started since (Dec 8, d8190f27). Called by one of those names, it's the bun it stands for.
+if (
+  (Bun.main.startsWith("/$bunfs/") || Bun.main.startsWith("B:/~BUN/")) &&
+  process.env.BUN_BE_BUN === undefined &&
+  ["bun", "node", "bunx"].includes(path.basename(process.argv0).replace(/\.exe$/u, ""))
+) {
+  const name = path.basename(process.argv0).replace(/\.exe$/u, "")
+  const child = Bun.spawnSync(
+    [process.execPath, ...(name === "bunx" ? ["x"] : []), ...process.argv.slice(2)],
+    {
+      env: { ...process.env, BUN_BE_BUN: "1" },
+      stdio: ["inherit", "inherit", "inherit"],
+    },
+  )
+  process.exit(child.exitCode ?? 1)
+}
+
 // Windows names it Path; every child's environment here is built with PATH. Its variables are one
 // whatever their case, so this renames it.
 if (process.platform === "win32" && process.env.PATH !== undefined) {

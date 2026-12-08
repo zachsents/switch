@@ -72,7 +72,7 @@ Each message also gets a cheap pre-read: fix misheard names, title it, split a b
   1. **Core:** a 2k-token global field plus a 1k field per space, inherited down the tree, always loaded. The agent compresses them to fit. (Measured: .experiments/recall; 4k global did no better.)
   2. **Situational:** before each message, full-text and vector search, then a decision model keeps what applies, loosely: tightening it trades recall for noise one for one. These are fast and cheap enough to use inline anywhere.
   3. **Triggered:** memories tied to an action ("before deploying") are injected right before that tool call.
-  - Too specific: "If Electrobun lacks HMR, report reload time."
+  - Too specific: "If gpui lacks HMR, report reload time."
   - General: "Serve the intent; report hard offhand asks instead of building half-baked substitutes."
   - Each memory records the lesson, why it holds, and how to apply it.
 
@@ -144,7 +144,7 @@ Every host runs exactly the core's release, wherever the landing came from: forw
   spiking one, or a part gone silent, is trouble that wakes the space the `trouble.space` dial names.
 - **A runaway is stopped.** macOS swaps out a process that outgrows the memory until the disk is full. So each Mac's host looks every 5 s and SIGKILLs an agent's process whose footprint (compressed and swapped included) passes half the Mac's memory, and raises a surprise for its work. An agent's process carries a mark everything it starts inherits, detached or not: `SWITCH_WORK` (a turn's, a script's) or `SWITCH_EXTENSION`. What launchd keeps (the core, the hosts) and unmarked processes (the user's own) are never stopped. Something that needs that much runs smaller, or on a box rented for it.
 - **What makes something on the disk removes it.** A deploy keeps the last 3 releases (and the live and previous) and its brain backups (the last 2, compressed). A turn deletes what its work left beyond its outputs: builds and repository copies in /tmp, downloads, intermediates, merged worktrees.
-- **Desktop app:** Rust on gpui (Zed's), with UI SDK for gpui (Vercel UI SDK's behaviors, ported 1:1), in `apps/desktop-gpui`; web content in WKWebView where it's a page's own. The Electrobun app (`apps/desktop`) is kept only for a rollback. No Electron.
+- **Desktop app:** Rust on gpui (Zed's), with UI SDK for gpui (Vercel UI SDK's behaviors, ported 1:1), in `apps/desktop`; web content in WKWebView where it's a page's own. No Electron.
 - **UI:** gpui and UI SDK for gpui on the desktop; React, Base UI and Tailwind v4 only in what stays web (the old app, pages).
 - **Models:** small ones through Vercel AI Gateway; heavy ones on the user's subscriptions (Claude Code, Codex, Antigravity).
 - **iPhone:** native Swift, for Live Activities, Wallet and widgets.

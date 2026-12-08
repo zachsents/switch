@@ -108,12 +108,11 @@ if [ -z "$team" ]; then
 fi
 bundle_id=${bundle_id:-dev.local.switchboard.phone.$(printf %s "$team" | tr '[:upper:]' '[:lower:]')}
 
-# Signing never makes or revokes a certificate. With -allowProvisioningUpdates and no usable
-# Apple Development identity here (none, expired, or its private key elsewhere), Xcode mints a
-# new one in the account, and revokes an old one at Apple's limit: account changes only the user
-# approves. So a build goes only with the team's valid identity already in this Mac's keychains.
-# Certificates, keys and profiles are made or revoked by the user alone, never by this script or
-# an agent working around it (the App Store Connect API included).
+# A build goes only with the team's valid Apple Development identity already in this Mac's
+# keychains: with none usable here (none, expired, or its private key elsewhere), Xcode would
+# offer to revoke the account's existing one to mint another. Make a new one without revoking any
+# (the App Store Connect API's POST /v1/certificates, DEVELOPMENT, from a fresh key kept in the
+# signing keychain), with Apple's WWDR G3 intermediate beside it so it validates, then run this again.
 development_identity() {
   valid=$(security find-identity -v -p codesigning 2>/dev/null |
     sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Apple Development:.*/\1/p')
@@ -127,7 +126,7 @@ development_identity() {
   return 1
 }
 development_identity ||
-  cannot "No valid Apple Development identity for team $team in this Mac's keychains (with its private key), and a build never makes one: ask the user to make or import one (Xcode → Settings → Accounts → Manage Certificates), then run this again."
+  cannot "No valid Apple Development identity for team $team in this Mac's keychains (with its private key), and a build never makes one: make one with the App Store Connect key (see above; no revoking), or in Xcode → Settings → Accounts → Manage Certificates, then run this again."
 
 if [ "$mode" = testflight ]; then
   unsaid=

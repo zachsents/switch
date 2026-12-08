@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The grid's parts (apps/desktop/src/mainview/ui/parts.tsx): a section under a heavy rule, its
+// The grid's parts (the desktop's `src/kit.rs`): a section under a heavy rule, its
 // heading, its lines on hairlines; keys; figures.
 
 /// A section of the board: a heavy rule, its heading, then its lines.

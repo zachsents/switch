@@ -15,15 +15,14 @@ Design: CONCEPTS.md. Read it first.
 - Never create, revoke or delete a certificate, key or profile in the user's Apple Developer account (Xcode, the App Store Connect API, anything): ask the user. A build signs only with an identity already on the Mac (`scripts/ios.sh` stops otherwise).
 
 ## Layout
-- `apps/desktop-gpui`: the desktop app. Rust, on gpui (Zed's) and UI SDK for gpui; the core it reads stays TypeScript. `sh scripts/bundle.sh` builds it; `PORTING.md` has what each part is and where, `DESIGN.md` its look. The ship's `app` lane builds, signs and publishes it, and every Mac's app updates itself.
-- `apps/desktop`: the old Electrobun app, kept only for a rollback (`scripts/ship.sh app-electrobun`). Don't change it: a change to the desktop goes in `apps/desktop-gpui`.
+- `apps/desktop`: the desktop app. Rust, on gpui (Zed's) and UI SDK for gpui; the core it reads stays TypeScript. `sh scripts/bundle.sh` builds it; `PORTING.md` has what each part is and where, `DESIGN.md` its look. The ship's `app` lane builds, signs and publishes it, and every Mac's app updates itself.
 - `packages/brain`: Effect.
 - `packages/core/skills`: the agent's skills (Claude Code's SKILL.md), listed in every turn, read with `skills_read`.
 - `packages/kit`: switch-ext-kit, the extension kit, published to npm; an installed extension resolves it there.
 - `extensions/<name>`: the public extensions, each a package with its own `bun run check`, installed alone (`github:zachsents/switch` with `path`). Root lint and format skip them and the kit.
 - Public: `sh scripts/publish.sh` puts main on GitHub as one commit, its tree only; history and messages stay on the core machine. `sh scripts/take.sh <n>` takes a public pull request in, crediting its author; the publish that carries it closes it.
 
-## Rust (`apps/desktop-gpui`)
+## Rust (`apps/desktop`)
 - Proven crates over hand-rolled code; UI SDK for gpui's components and behaviors before anything of the app's own.
 - Build with one shared target (`CARGO_TARGET_DIR`) across worktrees, debug builds unless a release is needed; the Swift helpers build with it (`build.rs`).
 - The same UI rules: one background, grid not cards, the copy rules above. `ui-captions` reads TypeScript and Swift, not Rust yet: hold the Rust app's copy to them by hand.

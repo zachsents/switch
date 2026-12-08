@@ -55,6 +55,7 @@ const SEEN_MS = 10 * 60_000
 const DEPLOY = new Set([
   "/pause",
   "/errors",
+  "/errors/test-log",
   "/backup",
   "/scripts",
   "/hosts/next",
@@ -133,7 +134,7 @@ const grants = (c: Caller, need: string) =>
  * widgets' tools, old appendages' queries): a host stores its turns' files, and its machine's `sb`
  * reaches the core with its credential.
  */
-const needOf = (method: string, pathname: string, params: URLSearchParams) => {
+export const needOf = (method: string, pathname: string, params: URLSearchParams) => {
   // Delegation checks its own per-thread token.
   if (
     method === "OPTIONS" ||

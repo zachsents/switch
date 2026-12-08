@@ -48,9 +48,9 @@ secs() { echo $(($(date +%s) - $1)); }
 # feeds, browser, iPhone builds, its extensions' folders and the vault, which stay with the host
 # here), what lasts only while running, node_modules and the brain (sent on its own).
 excludes() {
-  for x in /brain.db /brain.db-wal /brain.db-shm /releases/ /current /previous /src/ /app-src/ /release-src/ \
-    /gpui-src/ /gpui-target/ /backups/ /canary/ /updates/ /updates.old/ /updates.new/ /updates-gpui/ \
-    /updates-gpui.old/ /iphone-builds/ /preview/ /procs/ /repo.git/ /fetch/ /blobs/tmp/ /shots/ /rollback/ \
+  for x in /brain.db /brain.db-wal /brain.db-shm /releases/ /current /previous /src/ /release-src/ \
+    /gpui-src/ /gpui-target/ /backups/ /canary/ /updates-gpui/ \
+    /updates-gpui.old/ /iphone-builds/ /preview/ /procs/ /repo.git/ /fetch/ /blobs/tmp/ /shots/ \
     /bin/ /host/ /browser/ /deploy.json /deploy.local /config.json /landings /landings.lock /tripped \
     /backup-last /backup-pulled /ax.switch.host.plist.retired /keychain/ /extensions/ /secrets/ /brain.seed.zst \
     /config.json.core /forward.ts /core.env node_modules/ '*.lock' /extensions/*/pkg/; do

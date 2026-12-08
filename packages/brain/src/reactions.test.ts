@@ -41,8 +41,8 @@ test("the core still refuses a reaction that's neither", () => {
 const root = path.join(import.meta.dir, "../../..")
 const read = async (file: string) => await Bun.file(path.join(root, file)).text()
 
-test("desktop-gpui's tapbacks are the brain's", async () => {
-  const rust = await read("apps/desktop-gpui/src/tapback.rs")
+test("the desktop's tapbacks are the brain's", async () => {
+  const rust = await read("apps/desktop/src/tapback.rs")
   const list = /pub const REACTIONS: \[&str; \d+\] = \[(?<list>[^\]]*)\]/u.exec(rust)?.groups?.list
   expect([...(list ?? "").matchAll(/"(?<name>\w+)"/gu)].map((m) => m.groups?.name)).toEqual([
     ...REACTIONS,

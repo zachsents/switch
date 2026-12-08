@@ -1035,6 +1035,7 @@ def waiter(address):
     """Waits on a grant's card, and does what its answer says: Approve (or Done) presses Google's Continue, from a fresh
     consent when the held page went stale; anything else lets the tab go."""
     try:
+        # gap-filler: waits on the card via `sb wait` (event-driven); the 60s sleep inside is only the retry backoff after `sb wait` itself failed, and there is no event for the core coming back
         while True:
             g = grants().get(address)
             if not g:

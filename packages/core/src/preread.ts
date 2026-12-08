@@ -1,7 +1,16 @@
 // The pre-read (CONCEPTS: Attention). Only the effort comes before the turn: one decision-model
 // call (~200 ms). The rest (misheard names, a title, a brain dump's split) runs beside the turn
 // and reaches it as a note. Neither holds a message up: on any failure it goes as it is, untitled.
-import { allSpaces, EFFORTS, HOME, saidBy, SpaceId, spaceMessages, userName } from "@switch/brain"
+import {
+  allSpaces,
+  EFFORTS,
+  HOME,
+  reportError,
+  saidBy,
+  SpaceId,
+  spaceMessages,
+  userName,
+} from "@switch/brain"
 import type { Effort } from "@switch/brain"
 import type { Database } from "bun:sqlite"
 import { Models } from "@switch/models"
@@ -165,6 +174,39 @@ const STABLE =
 
 const isEffort = (v: unknown): v is Effort => EFFORTS.some((e) => e === v)
 
+/** How long a stretch of picks the timeout rate is over. */
+const PICKS_WINDOW_MS = 10 * 60_000
+/** At least this many picks in the window before its rate means anything. */
+const PICKS_MIN = 4
+
+/**
+ * Picks and their timeouts over the last PICKS_WINDOW_MS. A pick that runs out of its budget falls
+ * back to the default effort and the turn runs as usual: a handled timeout, counted here, and
+ * trouble only when most picks in the window time out (the decision model slow or down).
+ */
+export const effortPicks = () => {
+  const picks: { at: number; timedOut: boolean }[] = []
+  let reportedAt = 0
+  return {
+    /** Counts a pick; answers the window's tally, and whether it's now trouble to report. */
+    add: (timedOut: boolean, now = Date.now()) => {
+      picks.push({ at: now, timedOut })
+      while (picks.length > 0 && (picks[0]?.at ?? now) <= now - PICKS_WINDOW_MS) {
+        picks.shift()
+      }
+      const late = picks.filter((p) => p.timedOut).length
+      const often = picks.length >= PICKS_MIN && late * 2 > picks.length
+      const report = timedOut && often && now - reportedAt >= PICKS_WINDOW_MS
+      if (report) {
+        reportedAt = now
+      }
+      return { picks: picks.length, late, report }
+    },
+  }
+}
+
+const pickTally = effortPicks()
+
 /**
  * The effort for a message, given the user's rules and default effort and the last lines of its
  * conversation, and what deciding cost. A message that leans on those lines (a short follow-up) is
@@ -175,6 +217,8 @@ export const effortOf = (
   user: { readonly rules: string; readonly fallback: Effort },
   /** The conversation's last lines before it (lastLines), oldest first. */
   recent: readonly string[] = [],
+  /** false for a warm-up, which isn't a pick the timeout rate counts. */
+  counted = true,
 ) =>
   Effect.gen(function* deciding() {
     const models = yield* Models
@@ -198,7 +242,33 @@ export const effortOf = (
     return { effort: follows ? atLeast(picked, user.fallback) : picked, cost: d.cost }
   }).pipe(
     Effect.timeout("1500 millis"),
-    Effect.tapError((e) => Effect.logWarning(`Effort failed: ${String(e)}`)),
+    // Out of budget: the default effort, and the turn goes on. Counted, and reported only when it's
+    // most picks of late; a warm-up (`counted` false) isn't a pick.
+    Effect.tapError((e) =>
+      Effect.sync(() => {
+        if (!counted) {
+          return
+        }
+        const t = pickTally.add(true)
+        if (t.report) {
+          reportError({
+            surface: "core",
+            kind: "error",
+            message: `Effort picks timing out: ${String(t.late)} of ${String(t.picks)} in 10 min fell back to the default effort`,
+            stack: String(e),
+          })
+        }
+      }).pipe(
+        Effect.andThen(Effect.logInfo(`Effort pick fell back to ${user.fallback}: ${String(e)}`)),
+      ),
+    ),
+    Effect.tap(() =>
+      Effect.sync(() => {
+        if (counted) {
+          pickTally.add(false)
+        }
+      }),
+    ),
     Effect.orElseSucceed(() => ({ effort: user.fallback, cost: 0 })),
   )
 

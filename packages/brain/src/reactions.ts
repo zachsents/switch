@@ -9,7 +9,7 @@ import type { Projection } from "./defs.ts"
 // emoji. The event's source says whose: "agent", else the user's.
 
 /**
- * The tapbacks: iMessage's six, then yes and no. The one list: desktop-gpui's `tapback::REACTIONS`
+ * The tapbacks: iMessage's six, then yes and no. The one list: the desktop's `tapback::REACTIONS`
  * and the iPhone's `Tapback` follow it (reactions.test.ts holds them to it).
  */
 export const REACTIONS = [

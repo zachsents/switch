@@ -33,12 +33,13 @@ import {
   Bypass,
   bypassOf,
   defineRead,
+  describeSources,
   emDashRefusal,
   stringsIn,
   unheardTask,
   unlessBypassed,
 } from "@switch/brain"
-import type { Space, Blobs } from "@switch/brain"
+import type { Space, Blobs, QuerySource } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
 
 import { answer, Caller, defineApp, Rejected, tool } from "switch-ext-kit"
@@ -130,56 +131,63 @@ const foldersRead = defineRead("gateway/brain/folders", (db) =>
     .all(),
 )
 
-const QUERY = `Query the brain: a source, then conditions. Rows newest first.
-- from: "events" (the log: seq, id, time, type, source, payload; default), "spaces", "messages", "work" (threads and tasks), "items", "expectations", "surprises", "memories", "leads", "errors" (every failure a part of Switch reported, one row per error by its fingerprint: surface, machine, version, message, stack, count, seen).
-- where: [{"field": ..., "op": ..., "value": ...}]: field a column or a path into JSON ("payload.data.facts.state"); op one of ==, !=, >, >=, <, <=, contains, startsWith, in (a list), exists (true/false), and == when left out ({"field": "type", "value": "x"}). On the log, narrow by type, seq, id, time or since.
-- since: minutes back. latest: keep each key's newest row (a field), then having: conditions on those (an entity's current state). fields: what to return. oldest: oldest first. limit: default 50, at most 500.
+// Each source's real columns come from the sources themselves, so the description can't drift
+// from them: guessed columns (items.created_at, work.id, memories.text) were most failed queries.
+const queryDescription = (
+  sources: readonly QuerySource[],
+) => `Query the brain: a source, then conditions. Rows newest first.
+- from: a source (default "events"), with its exact columns in brackets; only these, no others:
+${describeSources(sources)}
+- where: [{"field": ..., "op": ..., "value": ...}]: field one of the source's columns, or a path into a JSON one ("payload.data.facts.state"); op one of ==, !=, >, >=, <, <=, contains, startsWith, in (a list), exists (true/false), and == when left out ({"field": "type", "value": "x"}).
+- events is big: every query on it narrows by type, seq, id or time in where, or since; one on payload or source alone is refused.
+- since: minutes back, a number. latest: keep each key's newest row (a field), then having: conditions on those (an entity's current state). fields: what to return. oldest: oldest first. limit: default 50, at most 500.
 - type, source, space, after: shorthands for the log (type a prefix; space is payload.space; after a seq).
 Example: {"where": [{"field": "type", "op": "==", "value": "<extension>.<event>"}], "latest": "payload.data.entity", "having": [{"field": "payload.data.facts.state", "op": "==", "value": "open"}]}`
 
-const query = tool(
-  "query",
-  {
-    description: QUERY,
-    readOnly: true,
-    input: Schema.Struct({
-      from: Schema.optionalKey(Schema.String),
-      where: Schema.optionalKey(Schema.Array(Condition)),
-      since: Schema.optionalKey(Schema.Finite),
-      latest: Schema.optionalKey(Schema.String),
-      having: Schema.optionalKey(Schema.Array(Condition)),
-      fields: Schema.optionalKey(Schema.Array(Schema.String)),
-      oldest: Schema.optionalKey(Schema.Boolean),
-      limit: Schema.optionalKey(Schema.Finite),
-      type: Schema.optionalKey(Schema.String),
-      source: Schema.optionalKey(Schema.String),
-      space: Schema.optionalKey(SpaceId),
-      after: Schema.optionalKey(Schema.Finite),
-    }),
-  },
-  (input) =>
-    Effect.gen(function* querying() {
-      const brain = yield* Brain
-      const { type, source, space, after, ...rest } = input
-      const where: Condition[] = [...(rest.where ?? [])]
-      if (type !== undefined) {
-        where.push({ field: "type", op: "startsWith", value: type })
-      }
-      if (source !== undefined) {
-        where.push({ field: "source", op: "==", value: source })
-      }
-      if (space !== undefined) {
-        const id = yield* brain.read(spaceNamedRead, space)
-        where.push({ field: "payload.space", op: "==", value: id ?? space })
-      }
-      if (after !== undefined) {
-        where.push({ field: "seq", op: ">", value: after })
-      }
-      const found = yield* brain.query({ ...rest, where })
-      // The log's rows keep the shape this tool has always answered with.
-      return (rest.from ?? "events") === "events" ? { events: found.rows } : found
-    }),
-)
+const queryTool = (sources: readonly QuerySource[]) =>
+  tool(
+    "query",
+    {
+      description: queryDescription(sources),
+      readOnly: true,
+      input: Schema.Struct({
+        from: Schema.optionalKey(Schema.String),
+        where: Schema.optionalKey(Schema.Array(Condition)),
+        since: Schema.optionalKey(Schema.Finite),
+        latest: Schema.optionalKey(Schema.String),
+        having: Schema.optionalKey(Schema.Array(Condition)),
+        fields: Schema.optionalKey(Schema.Array(Schema.String)),
+        oldest: Schema.optionalKey(Schema.Boolean),
+        limit: Schema.optionalKey(Schema.Finite),
+        type: Schema.optionalKey(Schema.String),
+        source: Schema.optionalKey(Schema.String),
+        space: Schema.optionalKey(SpaceId),
+        after: Schema.optionalKey(Schema.Finite),
+      }),
+    },
+    (input) =>
+      Effect.gen(function* querying() {
+        const brain = yield* Brain
+        const { type, source, space, after, ...rest } = input
+        const where: Condition[] = [...(rest.where ?? [])]
+        if (type !== undefined) {
+          where.push({ field: "type", op: "startsWith", value: type })
+        }
+        if (source !== undefined) {
+          where.push({ field: "source", op: "==", value: source })
+        }
+        if (space !== undefined) {
+          const id = yield* brain.read(spaceNamedRead, space)
+          where.push({ field: "payload.space", op: "==", value: id ?? space })
+        }
+        if (after !== undefined) {
+          where.push({ field: "seq", op: ">", value: after })
+        }
+        const found = yield* brain.query({ ...rest, where })
+        // The log's rows keep the shape this tool has always answered with.
+        return (rest.from ?? "events") === "events" ? { events: found.rows } : found
+      }),
+  )
 
 const spaces = tool(
   "spaces",
@@ -739,31 +747,33 @@ const folders = tool(
     }),
 )
 
-export const brainApp = defineApp<Blobs | Brain | Gateway | Pages | Preview>({
-  name: brainName,
-  version: "1",
-  instructions: "Switch's brain: one ordered log of everything, its spaces, and who the user is.",
-  tools: [
-    query,
-    spaces,
-    create,
-    rename,
-    moveSpace,
-    archive,
-    react,
-    unsend,
-    move,
-    remove,
-    widgets,
-    place,
-    unplace,
-    show,
-    previewHtml,
-    publish,
-    pagesTool,
-    who,
-    describe,
-    folder,
-    folders,
-  ],
-})
+/** The brain's app, its query tool describing `sources` (the brain's own). */
+export const brainApp = (sources: readonly QuerySource[]) =>
+  defineApp<Blobs | Brain | Gateway | Pages | Preview>({
+    name: brainName,
+    version: "1",
+    instructions: "Switch's brain: one ordered log of everything, its spaces, and who the user is.",
+    tools: [
+      queryTool(sources),
+      spaces,
+      create,
+      rename,
+      moveSpace,
+      archive,
+      react,
+      unsend,
+      move,
+      remove,
+      widgets,
+      place,
+      unplace,
+      show,
+      previewHtml,
+      publish,
+      pagesTool,
+      who,
+      describe,
+      folder,
+      folders,
+    ],
+  })

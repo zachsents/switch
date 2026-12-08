@@ -53,7 +53,9 @@ app = sbmcp.Server(NAME, version="2", instructions=(
         "https://www.googleapis.com/auth/pubsub",
         "https://www.googleapis.com/auth/drive.file",
         "https://www.googleapis.com/auth/spreadsheets",
-    ]}])
+    ]}],
+    # A Google account connected or gone: Sheets learns its accounts again (main.take_in).
+    reaches={"follows": ["connection.added", "connection.removed", "connection.scopes_changed"]})
 
 local = {}
 """Every tool's function by its name here, so one product can call another's in this process (oauth's connect calls

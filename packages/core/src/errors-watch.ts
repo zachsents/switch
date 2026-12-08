@@ -3,8 +3,10 @@
 // itself once it's over.
 // - error:<key>: an error not seen before, or back after a day without it. It closes after a day
 //   without it (a deliberate test one, after ten minutes), or sooner once what failed works again
-//   (`working`): an extension that crashed linked and quiet for WORKING_MS, a script that failed
-//   retired or set again, a host that failed linked from its machine again.
+//   (`working`): an extension that crashed linked and quiet for WORKING_MS (the browser extension,
+//   for a `chrome:` one), a script that failed retired or set again, a host that failed linked from
+//   its machine again, and a failure of the core's, a host's or a deploy's from an older release
+//   than the one running (fixed by it). One that comes back is raised again.
 // - spike:<key>: one happening far more than it did: SPIKE_MIN or more in the last two hours, and
 //   SPIKE_TIMES its usual rate over the day before. It closes once it isn't.
 // - silent:<surface>@<machine>: a part that should be reporting and isn't. A desktop app the user
@@ -23,6 +25,7 @@ import { Effect, Layer } from "effect"
 import { threadOf } from "./context.ts"
 import type { ErrorRow } from "./errors.ts"
 import { macs } from "./presence.ts"
+import { RELEASE } from "./release.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -40,7 +43,12 @@ export interface Health {
   readonly linked: ReadonlySet<string>
   /** Each script by name: retired, or when it was last set. */
   readonly scripts: ReadonlyMap<string, { readonly retired: boolean; readonly setAt: number }>
+  /** The core's release now running, "" when it doesn't know (a dev build). */
+  readonly release: string
 }
+
+/** Surfaces whose rows carry the release they failed on: the core's, its hosts', its deploys'. */
+const RELEASED = new Set(["core", "host", "deploy"])
 
 /**
  * Whether the part an error came from works again, so its surprise closes before a day is up: it
@@ -48,17 +56,30 @@ export interface Health {
  * after it failed, or a host's machine has an extension linked through it again.
  */
 export const working = (
-  r: Pick<ErrorRow, "surface" | "machine" | "last_at">,
+  r: Pick<ErrorRow, "surface" | "machine" | "last_at" | "version">,
   health: Health,
   now: number,
 ) => {
   if (now - r.last_at < WORKING_MS) {
     return false
   }
+  // Seen last on an older release and not since on this one: the release that's running fixed it.
+  if (
+    RELEASED.has(r.surface) &&
+    health.release !== "" &&
+    r.version !== "" &&
+    r.version !== health.release
+  ) {
+    return true
+  }
   const apps = [...health.linked]
   if (r.surface.startsWith("extension:")) {
     const name = r.surface.slice("extension:".length).split("/")[0] ?? ""
     return apps.some((a) => a === name || a === `${name}-${r.machine}`)
+  }
+  // The Chrome extension's: the browser extension, its Mac half, linked again.
+  if (r.surface.startsWith("chrome:")) {
+    return apps.some((a) => a === "browser" || a === `browser-${r.machine}`)
   }
   if (r.surface.startsWith("script:")) {
     const s = health.scripts.get(r.surface.slice("script:".length))
@@ -250,6 +271,7 @@ export const errorsWatch = Layer.effectDiscard(
       const health: Health = {
         linked: new Set(gateway.tools().map((t) => t.app)),
         scripts: yield* brain.read(scriptsRead),
+        release: RELEASE ?? "",
       }
       for (const o of got.ofOpen) {
         const over = o.row?.test === 1 ? TEST_OVER_MS : OVER_MS
@@ -310,6 +332,7 @@ export const errorsWatch = Layer.effectDiscard(
       Effect.andThen(
         // A start's own churn (hosts and apps linking again) settles first.
         Effect.sleep("2 minutes"),
+        // periodic: errors are looked at every EVERY_MS; the error rows have no change event to wait on
         Effect.forever(
           Effect.andThen(
             Effect.ignore(errorsLook, { log: "Warn", message: "Errors couldn't be looked at" }),
@@ -322,6 +345,7 @@ export const errorsWatch = Layer.effectDiscard(
       Effect.andThen(
         // Hosts and apps link again after a start: a desktop isn't away until they've had time.
         Effect.sleep("5 minutes"),
+        // periodic: absence is a clock matter (a part silent too long); nothing is emitted when a part says nothing
         Effect.forever(
           Effect.andThen(
             Effect.ignore(silentLook, {

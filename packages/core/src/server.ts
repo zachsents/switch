@@ -124,6 +124,7 @@ import { errorsWatch } from "./errors-watch.ts"
 import { scriptsApp } from "./scripts-app.ts"
 import { usageApp } from "./usage.ts"
 import { eventsRoute, scriptsConfig, scriptsRetire, scriptsRoute } from "./scripts.ts"
+import { loopsConfig } from "./loops.ts"
 import { itemChecks } from "./item-checks.ts"
 import { takeInLayer } from "./take-in.ts"
 import { enrich } from "./outbound.ts"
@@ -193,6 +194,7 @@ export const brainParts: readonly {
   profilesConfig,
   pagesConfig,
   scriptsConfig,
+  loopsConfig,
   notifyConfig,
   asksConfig,
   draftConfig,
@@ -413,7 +415,8 @@ const layerGateway = Layer.unwrap(
 const layerBrainApp = Layer.effectDiscard(
   Effect.gen(function* brainPlug() {
     const gateway = yield* Gateway
-    yield* Effect.forkScoped(gateway.keep(yield* inProcess(brainApp)))
+    const brain = yield* Brain
+    yield* Effect.forkScoped(gateway.keep(yield* inProcess(brainApp(brain.sources))))
   }),
 )
 

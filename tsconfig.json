@@ -21,9 +21,6 @@
     },
     {
       "path": "packages/migrate"
-    },
-    {
-      "path": "apps/desktop"
     }
   ]
 }

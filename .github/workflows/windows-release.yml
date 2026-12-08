@@ -1,4 +1,4 @@
-# Switch for Windows, for a release scripts/release.sh has made (apps/desktop-gpui/scripts/release.sh
+# Switch for Windows, for a release scripts/release.sh has made (apps/desktop/scripts/release.sh
 # runs this after the Mac's and waits for it): the app built for release (gpui's shaders need the
 # Windows SDK's fxc, so on Windows), the core it carries (`core\`), every program in it no one signed
 # signed with Microsoft Artifact Signing (windows/sign.ps1), the folder zipped for updates, the
@@ -102,8 +102,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            apps/desktop-gpui/target
-          key: windows-release-rust-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}
+            apps/desktop/target
+          key: windows-release-rust-${{ hashFiles('apps/desktop/Cargo.lock') }}
           restore-keys: windows-release-rust-
 
       - name: Install the packages
@@ -121,7 +121,7 @@ jobs:
       - name: Build the app
         id: app
         shell: pwsh
-        working-directory: apps/desktop-gpui
+        working-directory: apps/desktop
         env:
           LIBCLANG_PATH: C:\Program Files\LLVM\bin
         run: |
@@ -141,8 +141,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            apps/desktop-gpui/target
-          key: windows-release-rust-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}
+            apps/desktop/target
+          key: windows-release-rust-${{ hashFiles('apps/desktop/Cargo.lock') }}
 
       - name: Azure login (signing)
         if: env.SIGNING == 'true'
@@ -168,7 +168,7 @@ jobs:
           $files = Get-ChildItem $env:APP_DIR -Recurse -File -Include *.exe,*.dll,*.node |
             Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne 'Valid' } |
             ForEach-Object FullName
-          pwsh -NoProfile -File apps/desktop-gpui/windows/sign.ps1 @files
+          pwsh -NoProfile -File apps/desktop/windows/sign.ps1 @files
           if ($LASTEXITCODE -ne 0) { throw "signing failed" }
 
       - name: Zip the app for updates
@@ -182,7 +182,7 @@ jobs:
 
       - name: Build the installer
         shell: pwsh
-        working-directory: apps/desktop-gpui/windows
+        working-directory: apps/desktop/windows
         run: |
           # Microsoft's Evergreen bootstrapper, run by the installer when the runtime is missing.
           Invoke-WebRequest -Uri https://go.microsoft.com/fwlink/p/?LinkId=2124703 -OutFile MicrosoftEdgeWebview2Setup.exe

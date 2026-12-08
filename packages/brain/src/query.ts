@@ -423,9 +423,12 @@ export const dependsOf = (sources: readonly QuerySource[], q: Query): readonly s
 export const touches = (depends: readonly string[] | null, type: string) =>
   depends === null || depends.some((d) => type.startsWith(d))
 
-/** A few words on each source, for a tool's description. */
+/**
+ * Each source's columns, from its own definition, then a few words on it: a tool's description, so
+ * a query names real columns rather than guessed ones.
+ */
 export const describeSources = (sources: readonly QuerySource[]) =>
-  sources.map((s) => `${s.name}: ${s.description}`).join("\n")
+  sources.map((s) => `- ${s.name} [${s.columns.join(", ")}]: ${s.description}`).join("\n")
 
 /**
  * The first seq at or after `time` (ms), from the time index: with it, a query of one type since a

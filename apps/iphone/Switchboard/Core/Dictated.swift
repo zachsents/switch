@@ -1,7 +1,6 @@
 import Foundation
 
-// What the user dictated rather than typed, as the desktop keeps it (apps/desktop/src/mainview/
-// dictation/words.ts): speech recognition mishears words, names most of all, so a message says
+// What the user dictated rather than typed, as the desktop keeps it (the desktop's `src/platform/words.rs`): speech recognition mishears words, names most of all, so a message says
 // which of its words were dictated (`dictated` beside `text`), and the agent weighs them by how
 // they sound. A field keeps its dictated stretches through every edit: what they type over or add
 // counts as typed.

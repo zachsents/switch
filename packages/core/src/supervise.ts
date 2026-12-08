@@ -17,6 +17,7 @@ import type { Question } from "@switch/models"
 import { Effect, Layer, Schedule } from "effect"
 
 import { threadOf } from "./context.ts"
+import { bare, HostLoops } from "./loops.ts"
 
 const MIN = 60_000
 /** Idle this long, past what its call in flight may take, is stalled. */
@@ -29,6 +30,9 @@ const QUIET_MS = 10 * MIN
 const SERIAL_MS = 5 * MIN
 /** Results shown one after another that say a task is walking a list. */
 const WALKED = 3
+/** A task raised for its pace (serial, batching) isn't raised for it again this soon: its space
+ * steered it, and the steer needs time to take. */
+const PACE_COOLDOWN_MS = 15 * MIN
 /** A subagent's call runs this long at most before it's idle. */
 const SUBAGENT_MS = 60 * MIN
 /** A loop left in a task's shell is looked for this far back. */
@@ -188,6 +192,14 @@ export interface Watched {
   readonly outcomes: number
   /** Its latest subagent's call: fanning out. */
   readonly fannedAt: number | null
+  /** When it started each subagent. */
+  readonly subagents: readonly number[]
+  /** When it showed each result. */
+  readonly outcomeTimes: readonly number[]
+  /** Its expectations, from set to closed (or now): waiting on a watch, not working. */
+  readonly waits: readonly (readonly [number, number])[]
+  /** When it was last raised for its pace. */
+  readonly pacedAt: number | null
 }
 
 export interface Queued {
@@ -230,7 +242,7 @@ const whatOf = (b: Json) => {
   return kind
 }
 
-const watchedOf = (db: Database, t: TaskRow, upto: number): Watched | null => {
+const watchedOf = (db: Database, t: TaskRow, upto: number, now: number): Watched | null => {
   const all = entriesOf(db, t.thread, upto)
   const [first] = all
   const last = all.at(-1)
@@ -245,9 +257,13 @@ const watchedOf = (db: Database, t: TaskRow, upto: number): Watched | null => {
   const open = inTurn.findLast((e) => e.body.kind === "tool" && !answered.has(str(e.body.id)))
   const outcome = all.findLast((e) => e.body.kind === "tool" && isOutcome(e.body))
   const said = all.findLast((e) => e.body.kind === "text")
-  const fanned = all.findLast(
+  const fans = all.filter(
     (e) => e.body.kind === "tool" && (e.body.name === "Agent" || e.body.name === "Task"),
   )
+  const fanned = fans.at(-1)
+  const outcomeTimes = all
+    .filter((e) => e.body.kind === "tool" && isOutcome(e.body))
+    .map((e) => e.time)
   const named = new Set<string>()
   for (const e of all) {
     if (e.body.kind === "tool" || e.body.kind === "user") {
@@ -287,8 +303,23 @@ const watchedOf = (db: Database, t: TaskRow, upto: number): Watched | null => {
       ? { name: toolName(open.body), at: open.time, allow: allowance(open.body) }
       : null,
     outcomeAt: outcome ? outcome.time : null,
-    outcomes: all.filter((e) => e.body.kind === "tool" && isOutcome(e.body)).length,
+    outcomes: outcomeTimes.length,
     fannedAt: fanned ? fanned.time : null,
+    subagents: fans.map((e) => e.time),
+    outcomeTimes,
+    waits: db
+      .query<{ set_at: number; closed_at: number | null }, [string, number]>(
+        "SELECT set_at, closed_at FROM expectations WHERE thread = ? AND set_at <= ?",
+      )
+      .all(t.thread, now)
+      .map((w) => [w.set_at, Math.min(w.closed_at ?? now, now)] as const),
+    pacedAt:
+      db
+        .query<{ at: number | null }, [string, number]>(
+          `SELECT max(raised_at) AS at FROM surprises WHERE thread = ? AND raised_at <= ?
+             AND (id LIKE 'task:serial:%' OR id LIKE 'task:batching:%')`,
+        )
+        .get(t.thread, now)?.at ?? null,
   }
 }
 
@@ -374,6 +405,68 @@ const pollsOf = (db: Database, rows: readonly TaskRow[], now: number, upto: numb
   })
 }
 
+/** A machine's sleep loops as its host last listed them, bared (loops.ts); null if it never has. */
+const loopsOn = (db: Database, machine: string) => {
+  const row = db
+    .query<{ commands: string }, [string, string]>(
+      `SELECT json_extract(payload, '$.commands') AS commands FROM events
+       WHERE type = ? AND json_extract(payload, '$.machine') = ? ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(HostLoops.type, machine)
+  if (!row) {
+    return null
+  }
+  const commands: unknown = JSON.parse(row.commands)
+  return Array.isArray(commands) ? commands.map((c) => bare(str(c))) : []
+}
+
+/**
+ * Open poll surprises whose loops are all gone: each loop the task left, in the background or
+ * unanswered, is on no list its machine's host last sent. One whose machine never sent stays.
+ */
+const goneOf = (db: Database, open: readonly { id: string; thread: string | null }[]) => {
+  const tools = db.query<{ seq: number; body: string }, [string]>(
+    `SELECT seq, body FROM thread_items WHERE thread = ? AND body LIKE '%sleep%' ORDER BY seq`,
+  )
+  const answered = db.query<{ one: number }, [string, number, string]>(
+    `SELECT 1 AS one FROM thread_items WHERE thread = ? AND seq > ?
+       AND json_extract(body, '$.kind') = 'result' AND json_extract(body, '$.id') = ? LIMIT 1`,
+  )
+  const host = db.query<{ host: string | null }, [string]>(
+    "SELECT host FROM threads WHERE thread = ?",
+  )
+  const lists = new Map<string, string[] | null>()
+  const listOf = (machine: string) => {
+    if (!lists.has(machine)) {
+      lists.set(machine, loopsOn(db, machine))
+    }
+    return lists.get(machine) ?? null
+  }
+  return open.flatMap((s) => {
+    if (s.thread === null || !s.id.startsWith(`${PREFIX}poll:`)) {
+      return []
+    }
+    const { thread } = s
+    const ranOn = (host.get(thread)?.host ?? "").split(":")[0] ?? ""
+    const running = tools.all(thread).some((r) => {
+      const body: unknown = JSON.parse(r.body)
+      if (!isJson(body) || body.kind !== "tool" || !isPoll(body)) {
+        return false
+      }
+      const input = inputOf(body)
+      if (input.run_in_background !== true && answered.get(thread, r.seq, str(body.id))) {
+        return false
+      }
+      const machine = /^macos-(?<machine>.+)_exec$/u.exec(toolName(body))?.groups?.machine ?? ranOn
+      const list = listOf(machine)
+      // Its first words, bared, as the host's list holds the whole command line around them.
+      const needle = bare(str(input.command)).slice(0, 160)
+      return list === null || list.some((c) => c.includes(needle))
+    })
+    return running ? [] : [s.id]
+  })
+}
+
 /** The thread `from` and every thread above it. */
 const lineageOf = (rows: readonly TaskRow[], from: ThreadId) => {
   const byId = new Map(rows.map((r) => [r.thread, r]))
@@ -395,6 +488,8 @@ export interface Facts {
   /** Open supervisor surprises, and the tasks they're about that no longer go on. */
   readonly open: readonly string[]
   readonly over: readonly string[]
+  /** Open poll surprises whose loops no longer run. */
+  readonly gone: readonly string[]
 }
 
 /**
@@ -411,7 +506,7 @@ export const factsOf = (
   const live = rows.filter((r) =>
     running === undefined ? r.status === "running" : running.includes(r.thread),
   )
-  const watched = live.flatMap((r) => watchedOf(db, r, upto) ?? [])
+  const watched = live.flatMap((r) => watchedOf(db, r, upto, now) ?? [])
   const pairs: (readonly [ThreadId, ThreadId])[] = []
   for (const [i, a] of watched.entries()) {
     const above = lineageOf(rows, a.thread)
@@ -445,6 +540,7 @@ export const factsOf = (
         (s) => s.thread !== null && !going.has(s.thread) && !s.id.startsWith(`${PREFIX}poll:`),
       )
       .map((s) => s.id),
+    gone: goneOf(db, open),
   }
 }
 
@@ -476,6 +572,21 @@ const finding = (
   text,
 })
 
+/** Of the time from `from` to `now`, what a task spent working: not waiting on a watch of its own. */
+export const working = (from: number, now: number, waits: Watched["waits"]) => {
+  let waited = 0
+  let at = from
+  for (const [a, b] of [...waits].toSorted((x, y) => x[0] - y[0])) {
+    const start = Math.max(a, at)
+    const end = Math.min(b, now)
+    if (end > start) {
+      waited += end - start
+      at = end
+    }
+  }
+  return now - from - waited
+}
+
 /** One running task's findings: never begun, stalled, walking its list alone, holding results. */
 const ofTask = (t: Watched, now: number, shows: number): Finding[] => {
   if (t.unbegun) {
@@ -504,14 +615,33 @@ const ofTask = (t: Watched, now: number, shows: number): Finding[] => {
       ),
     )
   }
-  if (shows < SHOWS_AT) {
-    return out
+  return shows < SHOWS_AT ? out : [...out, ...ofPace(t, now)]
+}
+
+/** A task's pace: a list walked alone, or results held for a batch. */
+const ofPace = (t: Watched, now: number): Finding[] => {
+  // Its pace was raised lately: its space steered it, and the steer takes time (Dec 8: a task raised
+  // as batching at 14:31 was raised as serial at 14:33).
+  if (t.pacedAt !== null && now - t.pacedAt < PACE_COOLDOWN_MS) {
+    return []
   }
-  const solo = now - Math.max(t.fannedAt ?? 0, t.startedAt)
+  const out: Finding[] = []
+  const idle = now - t.lastAt
+  // Waiting on a watch of its own (its deploy landing) is no walking.
+  const waiting = t.waits.some(([, until]) => until >= now)
+  // Time waiting on a watch of its own (a deploy landing) is no walking, nor holding results (Dec
+  // 8: a task that had fanned out ten subagents, then waited on its deploy, was raised as serial and
+  // as batching).
+  const alone = Math.max(t.fannedAt ?? 0, t.startedAt)
+  const solo = working(alone, now, t.waits)
   // Walking a list shows as results one after another; a chain of dependent steps (a change, its
   // deploy, its check) shows none until its end, and isn't serial (Dec 8: it fired on a code task
   // waiting on its deploy).
-  if (solo >= SERIAL_MS && idle < 2 * MIN && t.outcomes >= WALKED) {
+  // Each subagent still at work lands as about one result of its own (its branch merged, its item
+  // closed): those are its, not the task's walking. A background one's end the log never sees.
+  const theirs = t.subagents.filter((at) => now - at < SUBAGENT_MS).length
+  const walked = t.outcomeTimes.filter((at) => at >= alone).length - theirs
+  if (!waiting && solo >= SERIAL_MS && idle < 2 * MIN && walked >= WALKED) {
     out.push(
       finding(
         t,
@@ -520,13 +650,13 @@ const ofTask = (t: Watched, now: number, shows: number): Finding[] => {
       ),
     )
   }
-  const quiet = now - (t.outcomeAt ?? t.startedAt)
-  if (now - t.startedAt >= QUIET_MS && quiet >= QUIET_MS) {
+  const quiet = working(t.outcomeAt ?? t.startedAt, now, t.waits)
+  if (working(t.startedAt, now, t.waits) >= QUIET_MS && quiet >= QUIET_MS) {
     out.push(
       finding(
         t,
         `batching:${t.thread}:${t.outcomeAt ?? 0}`,
-        `${link(t)} has run ${mins(now - t.startedAt)} and shown nothing for ${mins(quiet)} (no item closed or put up, no message, no commit), though its goal shows one result at a time: it's holding results for a batch. Steer it to finish and show each as it's done (task_steer); the user waits on each.`,
+        `${link(t)} has worked ${mins(working(t.startedAt, now, t.waits))} and shown nothing for ${mins(quiet)} (no item closed or put up, no message, no commit), though its goal shows one result at a time: it's holding results for a batch. Steer it to finish and show each as it's done (task_steer); the user waits on each.`,
       ),
     )
   }
@@ -667,7 +797,7 @@ export const superviseWorker = Layer.effectDiscard(
         log: "Warn",
         message: "The supervisor couldn't judge tasks",
       })
-      for (const id of f.over) {
+      for (const id of [...f.over, ...f.gone]) {
         yield* resolveSurprise(id)
       }
       const open = new Set(f.open)

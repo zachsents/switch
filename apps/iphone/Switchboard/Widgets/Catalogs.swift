@@ -17,7 +17,7 @@ func schema(_ name: String, _ properties: [String: String]) -> Schema {
   return try! Schema(instance: text, remoteSchemas: A2UICommonSchema.allSchemas)
 }
 
-/// Switch's own catalog, as desktop's (apps/desktop/src/mainview/widgets/catalog.tsx): the house
+/// Switch's own catalog, as desktop's (the desktop's `src/widgets/house/`): the house
 /// components, drawn the way the board draws its lines.
 enum SwitchCatalog {
   static let id = "https://switch.ax/catalogs/v1/catalog.json"

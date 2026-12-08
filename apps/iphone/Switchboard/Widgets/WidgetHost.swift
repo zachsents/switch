@@ -19,7 +19,7 @@ struct Offered: Hashable {
   }
 }
 
-/// The iPhone as a widget host (apps/desktop/src/mainview/widgets/host.ts): each placed widget's
+/// The iPhone as a widget host (the desktop's `src/widgets/host.rs`): each placed widget's
 /// A2UI messages from the core's `/widgets`, rendered by Google's A2UISwiftUI with the basic
 /// catalog in the house's drawing, Switch's catalog and the MCP catalog, whose `McpApp` runs in a WKWebView.
 @MainActor @Observable

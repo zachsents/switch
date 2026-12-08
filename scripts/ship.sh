@@ -18,8 +18,7 @@
 #   ship.sh settle                   under landings.lock: the landings the live release has dropped
 #   ship.sh compress                 deploy backups compressed, under tidy.lock
 #   ship.sh tidy                     after a deploy: backups compacted, old ones and old releases gone
-#   ship.sh app <sha>                the desktop app (apps/desktop-gpui), in its own lane
-#   ship.sh app-electrobun <sha>     the old Electrobun app (apps/desktop), for a rollback only
+#   ship.sh app <sha>                the desktop app (apps/desktop), in its own lane
 #   ship.sh bundle <dir>             <dir>/switch and provider-runtime as "Switch Host.app", signed
 #   ship.sh present                  where the brain is: what says the person is using Switch now
 #   ship.sh hold <sha> [out]         holds <sha> while they are, then says why it went (hold.json)
@@ -46,14 +45,11 @@ PRESSURE=${SWITCH_PRESSURE:-10}
 # A canary that takes longer than this to serve, and twice the canaries before it, is slow.
 CANARY_SLOW=${SWITCH_CANARY_SLOW:-15}
 # Who this install is lives in ~/.switch/deploy.json, never here (DEPLOY.md lists its keys).
-expand() { case $1 in "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
-SERVER=$(conf server)
 # The host bundle's id: the old client's host id keeps its macOS permissions (PERMISSIONS.md).
-# A public release (apps/desktop-gpui/scripts/release.sh) names its own: SWITCH_HOST_ID.
+# A public release (apps/desktop/scripts/release.sh) names its own: SWITCH_HOST_ID.
 BUNDLE_ID=${SWITCH_HOST_ID:-$(conf hostId)}
 APP_ID=$(conf appId)
 TAILSCALE=$(tailscale_cli)
-FEED_PORT=8443
 # The Macs that compile the desktop app, by ssh name, the first that answers (scripts/build-mac.sh).
 BUILDERS=${SWITCH_BUILDERS-$(conf builders)}
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -260,7 +256,7 @@ compress() {
 
 # After a deploy: any backup still whole compressed; then the last 2 backups kept (each is about
 # 500 MB, and a rollback needs only the newest), the last 3 releases (and the live one and the previous, which a rollback
-# needs), the update feed and the one before it.
+# needs).
 tidy() {
   tidy_backups
   tidy_releases
@@ -289,7 +285,7 @@ tidy_releases() {
     [ "$r" = "$live" ] || [ "$r" = "$prev" ] || [ ! -f "$S/releases/$r/stores-before" ] ||
       rm -f "$S/releases/$r"/host-*.zip "$S/releases/$r"/host-*.tar.gz "$S/releases/$r"/host-*.tar.gz.sha256
   done
-  rm -rf "$S/canary" "$S/updates.new"
+  rm -rf "$S/canary"
 }
 
 # The schema of every store the core keeps (the brain, the vault, the rest), one line each. A
@@ -480,22 +476,21 @@ wait_for_turns() {
   done
 }
 
-# A swap restarts the core, which drops the person's link and cuts their turns for ~10 s: while
-# they're using Switch it holds, after the canary, and goes once they're away. Their words to it
-# (messages from them, not an agent's), their space turns running and a Mac they're at (its
-# attention event: unlocked, input in the last few minutes) say they're here. A Mac's input counter
-# can't tell their keys from automation's (UI tests and scripts post real HID events), so a Mac and
-# a space turn count only while they've written in the last SESSION_MIN: automation alone never
-# holds a deploy. Landings while it holds wait for the next ship, which follows this one at once.
-# HOLD_MAX_MIN after the oldest landing still waiting it goes anyway; urgent goes at once: a commit
-# since the live release with "[urgent]" in its subject or a "Deploy: urgent" trailer,
-# ~/.switch/ship-now, or SWITCH_URGENT=1. Why it held and why it went, in the release's hold.json,
-# go in its deploy.landed record.
+# A swap restarts the core, which drops the person's link and cuts their turns for ~10 s: after the
+# canary it holds for a gap between their turns (between_turns): none of their space turns running,
+# and nothing they wrote in the last HOLD_GAP_S, so a reply isn't cut off as it starts. It never
+# waits for them to go quiet: that held a release for as long as they chatted (Dec 8: 0f27e9ad from
+# 14:35, its "they wrote N min ago" starting over with each message). HOLD_MAX_MIN after the hold
+# began it goes anyway, and wait_for_turns pauses what runs. Urgent goes at once: a commit since the
+# live release with "[urgent]" in its subject or a "Deploy: urgent" trailer, ~/.switch/ship-now, or
+# SWITCH_URGENT=1. Landings while it holds wait for the next ship, which follows this one at once.
+# Why it held and why it went, in the release's hold.json, go in its deploy.landed record.
 QUIET_MIN=${SWITCH_QUIET_MIN:-15}
 SESSION_MIN=${SWITCH_SESSION_MIN:-120}
 HERE_MIN=${SWITCH_HERE_MIN:-5}
-HOLD_MAX_MIN=${SWITCH_HOLD_MAX_MIN:-240}
-HOLD_POLL=${SWITCH_HOLD_POLL:-30}
+HOLD_MAX_S=${SWITCH_HOLD_MAX_S:-$((${SWITCH_HOLD_MAX_MIN:-15} * 60))}
+HOLD_GAP_S=${SWITCH_HOLD_GAP_S:-45}
+HOLD_POLL=${SWITCH_HOLD_POLL:-5}
 # Who writes as the person: the desktop app, the iPhone, and the name the old clients used.
 PERSON_SOURCES="'desktop', 'iphone', 'user'"
 
@@ -529,8 +524,22 @@ present() {
       ELSE '' END;" 2>/dev/null || true
 }
 
-# The person's presence.
-presence() { present; }
+# What keeps their turns from a gap a swap fits in, or nothing: a turn of theirs in a space running,
+# or words of theirs in the last HOLD_GAP_S (its turn is about to start).
+between_turns() {
+  [ -f "$S/brain.db" ] || return 0
+  sqlite3 -readonly -cmd ".timeout 5000" "$S/brain.db" "
+    WITH now(ms) AS (SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000),
+    last(ms) AS (SELECT coalesce(max(time), 0) FROM messages WHERE source IN ($PERSON_SOURCES)),
+    turns AS (SELECT group_concat(substr(thread, 7), ', ') AS spaces FROM threads
+      WHERE status = 'running' AND thread GLOB 'space:*')
+    SELECT CASE
+      WHEN (SELECT spaces FROM turns) IS NOT NULL
+        THEN 'their turn in ' || (SELECT spaces FROM turns) || ' is running'
+      WHEN (SELECT ms FROM last) > (SELECT ms FROM now) - $HOLD_GAP_S * 1000
+        THEN 'they just wrote'
+      ELSE '' END;" 2>/dev/null || true
+}
 
 # Why <sha> goes at once, if it does.
 urgent() {
@@ -542,32 +551,22 @@ urgent() {
     awk '/\[urgent\]/ { print $1 " says [urgent]"; exit } tolower($0) ~ /^urgent/ { print "a Deploy: urgent trailer"; exit }'
 }
 
-# When the oldest landing the live release doesn't have reached the server (epoch s), or now.
-held_since() {
-  live=$(live)
-  oldest=$(sort -n "$S/landings" 2>/dev/null | while read -r landed landing; do
-    git -C "$S/repo.git" merge-base --is-ancestor "$landing" "$live" 2>/dev/null || { echo "$landed"; break; }
-  done)
-  echo "${oldest:-$(date +%s)}"
-}
-
-# Holds <sha> while the person is using Switch (above), then writes why it went to <out> (hold.json).
+# Holds <sha> for a gap between the person's turns (above), then writes why it went to <out> (hold.json).
 hold() {
   sha=$1 out=$2
   on='' said='' t=$(date +%s)
   while :; do
-    since=$(held_since)
-    age=$(($(date +%s) - since))
+    age=$(($(date +%s) - t))
     why=$(urgent "$sha")
     if [ -n "$why" ]; then went="urgent ($why)"; break; fi
-    if [ "$age" -ge $((HOLD_MAX_MIN * 60)) ]; then went="held $((age / 60)) min, the most it waits"; break; fi
-    busy=$(presence "$sha")
+    if [ "$age" -ge "$HOLD_MAX_S" ]; then went="held $((age / 60)) min, the most it waits"; break; fi
+    busy=$(between_turns)
     if [ -z "$busy" ]; then
-      if [ -n "$on" ]; then went="they're away"; else went="they weren't using Switch"; fi
+      if [ -n "$on" ]; then went="between their turns"; else went="no turn of theirs running"; fi
       break
     fi
     [ -n "$on" ] || on=$busy
-    [ "$said" = "$busy" ] || { say "holding $sha while they use Switch: $busy"; said=$busy; }
+    [ "$said" = "$busy" ] || { say "holding $sha for a gap between their turns: $busy"; said=$busy; }
     sleep "$HOLD_POLL"
   done
   rm -f "$S/ship-now"
@@ -635,11 +634,6 @@ watch() {
   done
   touch "$S/releases/$sha/proven"
   say "$sha proven"
-}
-
-# The feed's address: this machine's tailnet name, with its tailnet's domain.
-feed() {
-  echo "https://$(tailnet_self):$FEED_PORT"
 }
 
 # "Switch Host.app" from <dir>'s switch and provider-runtime (scripts/build-core.ts, for a Mac's
@@ -769,7 +763,7 @@ notarize() {
   return $ok
 }
 
-# Its own lane: the desktop app (apps/desktop-gpui, in Rust), compiled on a build Mac (the first of
+# Its own lane: the desktop app (apps/desktop, in Rust), compiled on a build Mac (the first of
 # `builders` that answers, scripts/build-mac.sh; this one, when it's a Mac and none is named), then
 # signed, notarized and published here to its update feed, ~/.switch/updates-gpui, served on the
 # tailnet's port 8446 (units), as the live app (appId, the switchboard scheme). Builds the newest
@@ -855,45 +849,14 @@ builder() {
   fi
 }
 
-# The Electrobun desktop app (apps/desktop), kept for a rollback only: `ship.sh app-electrobun <sha>`
-# builds and publishes it to its old feed (~/.switch/updates, port 8443), which the Electrobun app
-# reads. Nothing runs it on its own.
-app_electrobun() {
-  sha=$1
-  src=$S/app-src
-  [ -d "$src" ] || git -C "$S/src" worktree add -q --detach "$src" "$sha"
-  t=$(now)
-  git -C "$src" checkout -q --detach --force "$sha"
-  (cd "$src" && bun install --frozen-lockfile --filter '!./extensions/*' >/dev/null)
-  # Its own Keychain signing (Electrobun's), on a Mac that has the identity: deploy.json's identity,
-  # team, keychain, keychainPassFile and notary*.
-  IDENTITY=$(conf identity) TEAM=$(conf team) NOTARY_KEY=$(expand "$(conf notaryKey)")
-  NOTARY_KEY_ID=$(conf notaryKeyId) NOTARY_ISSUER=$(conf notaryIssuer) keychain=$(expand "$(conf keychain)")
-  [ -z "$keychain" ] || security unlock-keychain -p "$(cat "$(expand "$(conf keychainPassFile)")")" "$keychain"
-  rel=$S/releases/$sha
-  (
-    cd "$src/apps/desktop"
-    ELECTROBUN_DEVELOPER_ID=$IDENTITY ELECTROBUN_TEAMID=$TEAM SWITCH_APP_ID=$APP_ID \
-      ELECTROBUN_APPLEAPIKEY=$NOTARY_KEY_ID ELECTROBUN_APPLEAPIKEYPATH=$NOTARY_KEY ELECTROBUN_APPLEAPIISSUER=$NOTARY_ISSUER \
-      SWITCH_UPDATES=$(feed) VITE_BRAIN=ws://$SERVER:$PORT \
-      SWITCH_APP_VERSION="0.1.$(date +%s)" bun run build >"$LOGS/app-build.log" 2>&1
-  )
-  mkdir -p "$S/updates.new"
-  cp "$src/apps/desktop/artifacts/"* "$S/updates.new/"
-  mkdir -p "$rel" && rm -rf "$rel/Switchboard.app" && ditto "$src/apps/desktop/build/stable-macos-arm64/Switchboard.app" "$rel/Switchboard.app"
-  rm -rf "$S/updates.old" && { [ ! -d "$S/updates" ] || mv "$S/updates" "$S/updates.old"; } && mv "$S/updates.new" "$S/updates"
-  say "app-electrobun $sha published in $(since "$t") s"
-}
-
 units() {
   if [ "$OS" != Darwin ]; then
     units_linux
     return 0
   fi
-  # Both desktop apps' update feeds (~/.switch/updates, the Electrobun app's, port 8443, and
-  # ~/.switch/updates-gpui, the desktop app's, 8446): on loopback, and to the tailnet as HTTPS
-  # (their updaters take nothing else) through Tailscale Serve on its own port.
-  for feed in "updates 4880 $FEED_PORT" "updates-gpui 4881 8446"; do
+  # The desktop app's update feed (~/.switch/updates-gpui): on loopback, and to the tailnet as HTTPS
+  # on port 8446 (its updater takes nothing else) through Tailscale Serve.
+  for feed in "updates-gpui 4881 8446"; do
     set -- $feed
     "$TAILSCALE" serve --bg --https="$3" "http://127.0.0.1:$2" >/dev/null
     mkdir -p "$S/$1"
@@ -915,7 +878,7 @@ PLIST
   launchctl bootout "$DOMAIN/ax.switch.migrate" 2>/dev/null || true
   rm -f "$HOME/Library/LaunchAgents/ax.switch.migrate.plist" "$HOME/Library/LaunchAgents/ax.switch.migrate.plist.loaded"
   # Loaded again only when its settings changed (kept as .loaded, as Switchboard's install-agent).
-  for label in ax.switch.updates ax.switch.updates-gpui; do
+  for label in ax.switch.updates-gpui; do
     plist=$HOME/Library/LaunchAgents/$label.plist
     if cmp -s "$plist" "$plist.loaded" && launchctl print "$DOMAIN/$label" >/dev/null 2>&1; then continue; fi
     launchctl bootout "$DOMAIN/$label" 2>/dev/null || true
@@ -929,14 +892,13 @@ PLIST
   done
 }
 
-# On Linux: both desktop apps' update feeds (~/.switch/updates, the Electrobun app's, and
-# ~/.switch/updates-gpui, the desktop app's, which its lane publishes), each on
+# On Linux: the desktop app's update feed (~/.switch/updates-gpui, which its lane publishes), on
 # loopback as a systemd user unit and to the tailnet through Tailscale Serve on its port, as on a
 # Mac. Tailscale Serve needs this user as its operator (`sudo tailscale set --operator=$USER`).
 units_linux() {
-  mkdir -p "$S/updates" "$S/updates-gpui" "$HOME/.config/systemd/user" "$LOGS"
+  mkdir -p "$S/updates-gpui" "$HOME/.config/systemd/user" "$LOGS"
   changed=''
-  for feed in "updates 4880 $FEED_PORT" "updates-gpui 4881 8446"; do
+  for feed in "updates-gpui 4881 8446"; do
     set -- $feed
     unit=$HOME/.config/systemd/user/switch-$1.service
     cat > "$unit.new" <<UNIT
@@ -957,7 +919,7 @@ UNIT
     "$TAILSCALE" serve --bg --https="$3" "http://127.0.0.1:$2" >/dev/null 2>&1 || say "Tailscale Serve refused port $3 (is $(id -un) its operator?)"
   done
   systemctl --user daemon-reload
-  for u in switch-updates.service switch-updates-gpui.service; do
+  for u in switch-updates-gpui.service; do
     systemctl --user enable "$u" >/dev/null 2>&1 || true
     case " $changed " in
       *" $u "*) systemctl --user restart "$u" ;;
@@ -1284,13 +1246,14 @@ build() {
   for t in $targets; do platforms="$platforms --os=${t%-*} --cpu=${t#*-}"; done
   # shellcheck disable=SC2086
   behind bun install --frozen-lockfile --filter '!./extensions/*' $platforms >/dev/null   # extensions install alone
-  [ -d apps/desktop/.hutch/devkit ] || (cd apps/desktop && behind bunx electrobun prepare >/dev/null)
-  behind bun run check >"$LOGS/check.log" 2>&1 || { tail -20 "$LOGS/check.log"; say "FAILED checks"; exit 1; }
+  # BUN_BE_BUN: a `bun` its scripts find in Bun's shared node shim may be the live core's binary
+  # (packages/core/src/main.ts), which is bun only with it.
+  BUN_BE_BUN=1 behind bun run check >"$LOGS/check.log" 2>&1 || { tail -20 "$LOGS/check.log"; say "FAILED checks"; exit 1; }
   say "checks passed ($(since "$t0") s)"
 
   rm -rf "$rel" && mkdir -p "$rel"
   behind bun build --compile packages/migrate/src/main.ts --outfile "$rel/switch-migrate" >/dev/null
-  cp scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh "$rel/"
+  cp scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh scripts/publish.sh "$rel/"
   # Each target's binary and provider runtime, as the hosts take them: a Mac's as "Switch Host.app",
   # signed and zipped (kept unpacked until it's notarized), any other's as scripts/install-host.sh
   # lays it out. A Mac's that won't build or sign fails the deploy, since its hosts couldn't follow
@@ -1366,10 +1329,33 @@ go_live() {
   say "swapped in $(perl -e "printf '%.1f', $td - $tw") s; live core served $(since "$td") s after start"
 }
 
-# After a deploy: the swap's backup tested, the backup, the tidy and the watch; the desktop app's lane.
+# After a deploy: the swap's backup tested, the backup, the tidy and the watch; the desktop app's
+# lane, and the public repository's.
 lanes() {
   after "$sha" "$prev" "$(ms "$t0")"
   nohup sh "$rel/ship.sh" app-bg "$sha" >>"$LOGS/ship.log" 2>&1 </dev/null &
+  nohup sh "$rel/ship.sh" publish-bg "$sha" >>"$LOGS/ship.log" 2>&1 </dev/null &
+}
+
+# The public repository follows the live release: each one published as it goes live, by its own
+# scripts/publish.sh (gitleaks and the denylist refuse a tree they flag), so it never trails what
+# runs. One at a time (publish.lock), and only while it's live; ~/.switch/publish-hold holds it.
+# git reaches GitHub with gh's sign-in.
+publish() {
+  sha=$1
+  [ -z "${SWITCH_SHIP_DIR:-}" ] || return 0
+  [ ! -f "$S/publish-hold" ] || { say "publish $sha held"; return 0; }
+  [ "$(live)" = "$sha" ] || { say "publish: $sha isn't live any more; the live one publishes"; return 0; }
+  gh=$(command -v gh || true)
+  n=0
+  [ -z "$gh" ] || n=1
+  if out=$(env GIT_DIR="$S/repo.git" GIT_CONFIG_COUNT=$n GIT_CONFIG_KEY_0=credential.https://github.com.helper \
+    GIT_CONFIG_VALUE_0="!$gh auth git-credential" sh "$(dirname "$SELF")/publish.sh" "$sha" 2>&1); then
+    say "published $sha to the public repository as $(echo "$out" | tail -1)"
+  else
+    echo "$out" | tail -8
+    say "publish $sha FAILED"
+  fi
 }
 
 # Sourced with SWITCH_SHIP_LIB set (scripts/ship.test.ts), it only defines its functions.
@@ -1394,7 +1380,9 @@ case ${1:-} in
   app) app "$2" ;;
   app-bg) lk 0 "$S/app.lock" sh "$SELF" app-low "$2" ;;
   app-low) background sh "$SELF" app "$2" ;;
-  app-electrobun) app_electrobun "$2" ;;
+  publish) publish "$2" ;;
+  publish-bg) lk - "$S/publish.lock" sh "$SELF" publish-low "$2" ;;
+  publish-low) background sh "$SELF" publish "$2" ;;
   bundle) bundle "$2" || exit 1 ;;
   notarize) notarize "$2" || exit 1 ;;
   canary) canary "$S/releases/$2" ;;

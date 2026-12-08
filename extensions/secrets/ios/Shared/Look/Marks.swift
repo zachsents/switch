@@ -1,7 +1,7 @@
 import SwiftUI
 
 // The marks every screen shares (SIS rev D), on Aicher's 16-unit grid, as the desktop draws them
-// (apps/desktop/src/mainview/ui/marks.tsx). Needs you is a yellow hand, live an orange runner,
+// (the desktop's `src/marks.rs`). Needs you is a yellow hand, live an orange runner,
 // unexpected a red triangle, stopped a red octagon. A space's ring is a station on its line.
 
 private func grid(_ size: CGFloat, _ build: (inout Path, CGFloat) -> Void) -> Path {

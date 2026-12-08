@@ -97,10 +97,10 @@ trap 'rm -rf "$work"' EXIT
 # Folders never walked: what's rebuilt, the core's own, and session files.
 prune() {
   find "$S" \( -path "$S/releases" -o -path "$S/current" -o -path "$S/previous" -o -path "$S/src" \
-    -o -path "$S/app-src" -o -path "$S/release-src" -o -path "$S/release-out" -o -path "$S/gpui-src" \
+    -o -path "$S/release-src" -o -path "$S/release-out" -o -path "$S/gpui-src" \
     -o -path "$S/gpui-target" -o -path "$S/gpui-target.local" -o -path "$S/extension-src" \
-    -o -path "$S/backups" -o -path "$S/rollback" -o -path "$S/canary" -o -path "$S/updates" \
-    -o -path "$S/updates.old" -o -path "$S/updates.new" -o -path "$S/updates-gpui" \
+    -o -path "$S/backups" -o -path "$S/canary" \
+    -o -path "$S/updates-gpui" \
     -o -path "$S/updates-gpui.old" -o -path "$S/iphone-builds" -o -path "$S/preview" \
     -o -path "$S/procs" -o -path "$S/fetch" -o -path "$S/blobs" -o -path "$S/host-targets" \
     -o -path "$S/simulator" -o -path "$S/shots" -o -path "$S/extensions/*/pkg" \
@@ -111,7 +111,6 @@ cat >"$work/exclude" <<'EOF'
 /current
 /previous
 /src/
-/app-src/
 /release-src/
 /release-out/
 /gpui-src/
@@ -119,11 +118,7 @@ cat >"$work/exclude" <<'EOF'
 /gpui-target.local/
 /extension-src/
 /backups/
-/rollback/
 /canary/
-/updates/
-/updates.old/
-/updates.new/
 /updates-gpui/
 /updates-gpui.old/
 /iphone-builds/

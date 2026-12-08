@@ -73,7 +73,10 @@ export const Heartbeat = defineEvent(
   }),
 )
 
-/** Something that went wrong in the Chrome extension (chrome.ts `ExtensionError`), on this Mac. */
+/**
+ * Something that went wrong in the Chrome extension (chrome.ts `ExtensionError`), on this Mac: its
+ * errors row's surface is `chrome:<the Chrome extension's name>`.
+ */
 export const ExtensionErrorEvent = defineEvent(
   "browser.extension_error",
   1,
@@ -86,8 +89,33 @@ export const ExtensionErrorEvent = defineEvent(
     host: Schema.String,
     version: Schema.String,
     build: Schema.NullOr(Schema.String),
+    surface: Schema.optionalKey(Schema.String),
+    /** A deliberate one (`test-error`), proving the path. */
+    test: Schema.optionalKey(Schema.Boolean),
   }),
 )
+
+/** The surface a Chrome extension's errors are kept under: `chrome:<its name>`, `chrome:switch`. */
+export const chromeSurface = (name: string) =>
+  `chrome:${name
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/gu, "-")
+    .replaceAll(/^-|-$/gu, "")}`
+
+/** An error the Chrome extension reported, as its event. */
+export const extensionErrorEvent = (error: chrome.ExtensionError) =>
+  ExtensionErrorEvent.make({
+    machine,
+    browser: error.browser,
+    source: error.source,
+    message: error.message,
+    stack: error.stack,
+    host: error.host,
+    version: error.version,
+    build: error.build,
+    surface: chromeSurface(error.extension),
+    ...(error.test && { test: true }),
+  })
 
 /**
  * Whether the Chrome extension runs clean: failing while it has reported an error in the last
@@ -126,8 +154,25 @@ const BEAT_MS = 5 * 60_000
 /** An error the Chrome extension reported keeps its heartbeat failing this long. */
 const ERRORS_MS = 30 * 60_000
 
+type Recent = readonly (chrome.ExtensionError & { readonly at: number })[]
+
+/**
+ * An error the Chrome extension reported: whether it's recorded (once while it keeps recurring, as
+ * each new start of the worker says it again), and the recent ones its heartbeat counts. A test one
+ * is recorded each time and never fails the heartbeat.
+ */
+export const takeError = (recent: Recent, error: chrome.ExtensionError, now: number) => {
+  if (error.test) {
+    return { recent, record: true }
+  }
+  const again = recent.some(
+    (e) => e.source === error.source && e.message === error.message && e.version === error.version,
+  )
+  return { recent: [...recent, { ...error, at: now }], record: !again }
+}
+
 /** What the Chrome extension's heartbeat says of the errors it reported lately. */
-const chromeBeat = (recent: readonly chrome.ExtensionError[]) => {
+export const chromeBeat = (recent: readonly chrome.ExtensionError[]) => {
   const newest = recent.at(-1) ?? null
   const failing =
     newest === null
@@ -168,7 +213,7 @@ export const watch = Effect.gen(function* watching() {
   let lookedAt = 0
   let sent: string | null = null
   let sentAt = 0
-  let recent: (chrome.ExtensionError & { readonly at: number })[] = []
+  let recent: Recent = []
   let chromeSent: string | null = null
   let chromeSentAt = 0
   for (;;) {
@@ -176,14 +221,10 @@ export const watch = Effect.gen(function* watching() {
     const page = next._tag === "Some" && "page" in next.value ? next.value.page : null
     if (next._tag === "Some" && "error" in next.value) {
       const { error } = next.value
-      const again = recent.some(
-        (e) =>
-          e.source === error.source && e.message === error.message && e.version === error.version,
-      )
-      recent.push({ ...error, at: Date.now() })
-      // Recorded once while it keeps recurring: each new start of the worker says it again.
-      if (!again) {
-        yield* Effect.ignore(events.emit(ExtensionErrorEvent.make({ machine, ...error })))
+      const { recent: kept, record } = takeError(recent, error, Date.now())
+      recent = kept
+      if (record) {
+        yield* Effect.ignore(events.emit(extensionErrorEvent(error)))
       }
     }
     recent = recent.filter((e) => Date.now() - e.at < ERRORS_MS)

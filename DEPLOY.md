@@ -6,7 +6,7 @@ Names in `<angle brackets>` come from local config, never this repo.
 | Where | What | Unit | Lives in |
 | --- | --- | --- | --- |
 | server | the core, port 4871, its own host inside | `ax.switch.core` | `/Applications/Switch Host.app`, `~/.switch` |
-| server | both desktop apps' update feeds: HTTPS on the tailnet, ports 8443 and 8446 (Tailscale Serve), to 127.0.0.1:4880 and 4881 | `ax.switch.updates`, `ax.switch.updates-gpui` | `~/.switch/updates`, `~/.switch/updates-gpui` |
+| server | the desktop app's update feed: HTTPS on the tailnet, port 8446 (Tailscale Serve), to 127.0.0.1:4881 | `ax.switch.updates-gpui` | `~/.switch/updates-gpui` |
 | workstation | the extension host, reporting to the server | `ax.switch.host` | `/Applications/Switch Host.app` |
 | workstation | the desktop app, as `<appId>` | — | `/Applications/Switchboard.app` |
 
@@ -16,7 +16,7 @@ The core can run on a Linux machine instead (an always-on box that does nothing 
 | Where | What | Unit | Lives in |
 | --- | --- | --- | --- |
 | core machine (Linux) | the core, port 4871, its own host inside | `switch-core.service` (systemd, as the user; linger on) | `~/.switch/current/switch`, `~/.switch` |
-| core machine | both update feeds, ports 8443 and 8446 (Tailscale Serve) | `switch-updates.service`, `switch-updates-gpui.service` | `~/.switch/updates`, `~/.switch/updates-gpui` |
+| core machine | the update feed, port 8446 (Tailscale Serve) | `switch-updates-gpui.service` | `~/.switch/updates-gpui` |
 | core machine | providers' webhooks: `/in` alone, public on port 10000 (Tailscale Funnel, `tailscale funnel --bg --https=10000 --set-path=/in http://127.0.0.1:<pages port>/in`), its address as config.json's `hooks.url` | tailscaled | — |
 | core machine | the repository, the deploys: checks, every host's build, signing and notarizing, the desktop app's lane | — | `~/.switch/repo.git`, `~/.switch/releases` |
 | build Macs | the desktop app compiled for its lane (`scripts/build-mac.sh`) | — | `~/.switch/gpui-build`, `~/.switch/gpui-target` |
@@ -52,8 +52,8 @@ then once, on it, `sh scripts/build-mac.sh install <user@core>` (the core's buil
 alone).
 
 `~/.switch/deploy.json` on the core's machine holds the instance: `hostId`, `appId`, `builders`,
-`backups` (a folder on the backup disk) and `backupsSize` (the backup image's cap, default `40g`);
-on a Mac core, `server` (its ssh and tailnet name) too. On a workstation it holds `server`, and `core`
+`backups` (a folder on the backup disk) and `backupsSize` (the backup image's cap, default `40g`).
+On a workstation it holds `server`, and `core`
 when the core runs on another machine.
 
 Backups: every store (the brain, blobs, extensions' folders, every other database, `logins/`, the
@@ -75,17 +75,18 @@ the checks a deploy runs: as it's about to move, on a workstation or on the core
 `scripts/land-check.sh` runs `bun run check` on the commit and the hook refuses it if they fail. Each host takes the core's release itself as it links (CONCEPTS: Loop);
 `scripts/install-host.sh` puts a first one on a machine.
 
-A deploy holds, after its canary, while the person is using Switch (`ship.sh present`: they wrote in
-the last 15 min, or wrote in the last 2 h and a space turn of theirs runs or a Mac sees them at it;
-a Mac's input alone never holds, since automation's keys count there too). A ship that has begun
-always finishes (live, or failed): landings meanwhile wait, and the newest of them ships right after
-it, all at once (`ship.sh` next_round). A held one goes once they're away, or 4 h after the oldest
-landing waiting. To ship one now:
+A deploy holds, after its canary, for a gap between the person's turns (`ship.sh` between_turns:
+none of their space turns running and nothing they wrote in the last 45 s), never for them to go
+quiet, and at most 15 min; then it goes, the turns still running paused and carried on by the new
+core. A ship that has begun always finishes (live, or failed): landings meanwhile wait, and the
+newest of them ships right after it, all at once (`ship.sh` next_round). To ship one now:
 `[urgent]` in a commit's subject or a `Deploy: urgent` trailer, or `touch ~/.switch/ship-now` on the
-core's machine. Why each held and went is its deploy.landed record's `held`.
+core's machine. Why each held and went is its deploy.landed record's `held`. Each release, once
+live, is published to the public repository by its own `scripts/publish.sh` (`ship.sh publish`,
+gitleaks and the denylist gating it), so it never trails what runs; `~/.switch/publish-hold` holds it.
 
 Releases (the dmg anyone can download, and the feed its copies update from): on a Mac that can sign
-(Signing, above), `sh apps/desktop-gpui/scripts/release.sh <version>` (like `0.1.0`) builds main as Switch.app with
+(Signing, above), `sh apps/desktop/scripts/release.sh <version>` (like `0.1.0`) builds main as Switch.app with
 the core inside, signs, notarizes, signs `update.json` with `updateKey`, publishes the commit and
 puts all three on GitHub Releases of `releasesRepo` as the latest.
 

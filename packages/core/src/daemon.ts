@@ -6,13 +6,25 @@ import { sendErrorsTo } from "@switch/brain"
 import { Effect, Layer, Logger } from "effect"
 
 import { CoreConfig, osName } from "./config.ts"
-import { failureLogger, markRunning } from "./errors.ts"
+import { failureLogger, logTestError, markRunning } from "./errors.ts"
 import { dial, makeHost } from "./host.ts"
 import { holdBrain } from "./one-core.ts"
 import { credential } from "./paired.ts"
 import { redactLogs } from "./redaction.ts"
 import { RELEASE } from "./release.ts"
 import { layerServer, prepare } from "./server.ts"
+
+/** SIGUSR2: a deliberate error through this process's own logger, proving its path. In a scope. */
+export const testOnSignal = Effect.gen(function* listening() {
+  const run = Effect.runForkWith(yield* Effect.context())
+  const onSignal = () => {
+    run(logTestError("host"))
+  }
+  yield* Effect.acquireRelease(
+    Effect.sync(() => process.on("SIGUSR2", onSignal)),
+    () => Effect.sync(() => process.off("SIGUSR2", onSignal)),
+  )
+})
 
 const host = Effect.gen(function* hosting() {
   const c = yield* CoreConfig
@@ -33,6 +45,7 @@ const host = Effect.gen(function* hosting() {
   // Its own failures go to the core over its link, waiting while it has none.
   sendErrorsTo(made.report, { machine: c.machine, version: RELEASE ?? "dev" })
   yield* markRunning(c.dir, "host", "host.log")
+  yield* testOnSignal
   const address = Effect.gen(function* addressing() {
     const url = new URL("/hosts", core)
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:"

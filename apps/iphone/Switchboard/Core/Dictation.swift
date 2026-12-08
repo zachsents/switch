@@ -5,8 +5,7 @@ import os
 
 nonisolated let dictationLog = Logger(subsystem: "switch.dictation", category: "dictation")
 
-// Dictation into the message box (Views/Box.swift), as the desktop does it (apps/desktop/src/
-// native/dictation.swift): Apple's SpeechAnalyzer with its DictationTranscriber, on the device,
+// Dictation into the message box (Views/Box.swift), as the desktop does it (the desktop's `native/dictation.swift`): Apple's SpeechAnalyzer with its DictationTranscriber, on the device,
 // reporting words as they're heard (a guess at the phrase under way, then each phrase final) and
 // how loud the user is. There's one microphone, so one dictation at a time, app-wide: starting one
 // in a field finishes any other first.

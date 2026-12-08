@@ -289,7 +289,7 @@ const ERROR_EVENT = /^(?<name>[^.]+)\.(?:(?<part>[\w-]+)_)?error$/u
  * An extension's error event, as an error report: its surface its own (`extension:<name>`, with
  * `/<part>` for a part's), unless it names one.
  */
-const reportedBy = (app: string, event: string, data: unknown) => {
+export const reportedBy = (app: string, event: string, data: unknown) => {
   const named = ERROR_EVENT.exec(event)
   const r = decodeReported(data)
   if (named === null || Option.isNone(r)) {

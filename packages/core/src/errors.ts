@@ -5,7 +5,7 @@
 //   failure), each host's (its process, and an extension that went down by itself, with the end of
 //   its log), the gateway's (a tool's calls failing again and again), a deploy's (`switch error`),
 //   an extension's own report (its `<name>.error` or `<name>.<part>_error` event, as the browser's
-//   Chrome half's `browser.extension_error`);
+//   Chrome half's `browser.extension_error`, kept as `chrome:<the Chrome extension's name>`);
 // - `client.crashed`: the desktop and iPhone apps' crashes, hangs and errors, failed actions too;
 // - `script.ended` with a code other than 0: a script a task left running that failed.
 // errors-watch.ts raises the new and the spiking to the agent, and what went silent.
@@ -26,8 +26,8 @@ import {
   trimStack,
 } from "@switch/brain"
 import type { ErrorInput, ErrorKind, ErrorReport, Projection } from "@switch/brain"
-import { Cause, Effect, Layer, Logger, Option, Schema } from "effect"
-import { HttpRouter } from "effect/http"
+import { Cause, Effect, Layer, Logger, Option, References, Schema } from "effect"
+import { HttpRouter, HttpServerResponse } from "effect/http"
 
 import { CoreConfig } from "./config.ts"
 import { RELEASE } from "./release.ts"
@@ -216,10 +216,11 @@ const textOf = (message: unknown) =>
 
 /**
  * What a process logs that's a failure, as an error report: an error always, a warning when it
- * carries a failure (a cause, or words that say one). `surface` is the process's own.
+ * carries a failure (a cause, or words that say one). `surface` is the process's own. One
+ * annotated `test` (`logTestError`) is a deliberate one.
  */
 export const failureLogger = (surface: string) =>
-  Logger.make(({ logLevel, message, cause }) => {
+  Logger.make(({ logLevel, message, cause, fiber }) => {
     if (logLevel !== "Error" && logLevel !== "Fatal" && logLevel !== "Warn") {
       return
     }
@@ -235,8 +236,15 @@ export const failureLogger = (surface: string) =>
       kind: logLevel === "Fatal" ? "crash" : "error",
       message: failed && text !== "" ? `${text}: ${first}` : text || first,
       stack: rest.join("\n"),
+      ...(fiber.getRef(References.CurrentLogAnnotations).test === true && { test: true }),
     })
   })
+
+/** A deliberate error logged, proving a process's failure logger reaches the errors table. */
+export const logTestError = (surface: string) =>
+  Effect.logError(`Test error from the ${surface}'s logger`).pipe(
+    Effect.annotateLogs({ test: true }),
+  )
 
 /** Where a service writes what it logs (DEPLOY.md). */
 const logOf = (name: string) =>
@@ -302,12 +310,18 @@ const Posted = Schema.Struct({
 })
 const decodePosted = Schema.decodeUnknownOption(Schema.fromJsonString(Posted))
 
-/** POST /errors: a failure from the core's own machine (a deploy's, `switch error`), as admin. */
+/**
+ * POST /errors: a failure from the core's own machine (a deploy's, `switch error`), as admin.
+ * POST /errors/test-log: a deliberate one through the core's own logger.
+ */
 export const errorsRoute = Layer.unwrap(
   Effect.gen(function* routing() {
     const brain = yield* Brain
     const c = yield* CoreConfig
-    return HttpRouter.add(
+    const testLog = HttpRouter.add("POST", "/errors/test-log", () =>
+      logTestError("core").pipe(Effect.as(HttpServerResponse.text("Logged"))),
+    )
+    const posted = HttpRouter.add(
       "POST",
       "/errors",
       web(async (request) => {
@@ -331,5 +345,6 @@ export const errorsRoute = Layer.unwrap(
         return Response.json({ key: errorKey(report) })
       }),
     )
+    return Layer.mergeAll(posted, testLog)
   }),
 )

@@ -15,6 +15,10 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
+// Beside it, as in a release: ship.sh finds os.sh beside whatever sources it.
+for (const f of ["ship.sh", "os.sh"]) {
+  spawnSync("cp", [path.join(import.meta.dir, f), root])
+}
 const S = path.join(root, "switch")
 const repo = path.join(S, "repo.git")
 const git = (...args: string[]) => {
@@ -47,10 +51,6 @@ const setup = () => {
   mkdirSync(path.join(S, "releases", "base"), { recursive: true })
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", repo])
   spawnSync("ln", ["-sfn", path.join(S, "releases", "base"), path.join(S, "current")])
-  // Beside it, as in a release: ship.sh finds os.sh beside whatever sources it.
-  for (const f of ["ship.sh", "os.sh"]) {
-    spawnSync("cp", [path.join(import.meta.dir, f), root])
-  }
   writeFileSync(
     ship,
     `set -eu
@@ -135,3 +135,63 @@ test(
   },
   { timeout: 40_000 },
 )
+
+// The hold against Dec 8's afternoon: the person chatting all along, a message every few minutes
+// and a turn of theirs running after each. It held 0f27e9ad from 14:35 past 15:24 while each new
+// message started "they wrote N min ago" over. Now it waits only for a gap between their turns.
+const brain = path.join(S, "brain.db")
+const sql = (q: string) => {
+  const r = spawnSync("sqlite3", [brain, q], { encoding: "utf-8" })
+  if (r.status !== 0) {
+    throw new Error(`sqlite3: ${r.stderr}`)
+  }
+}
+const hold = (env: Record<string, string> = {}) => {
+  mkdirSync(S, { recursive: true })
+  const out = path.join(root, "hold.json")
+  rmSync(out, { force: true })
+  // Beside ship.sh, which finds os.sh beside whatever sources it.
+  const script = path.join(root, "hold.sh")
+  writeFileSync(
+    script,
+    `SWITCH_SHIP_LIB=1\n. '${path.join(root, "ship.sh")}'\nhold held '${out}'\n`,
+  )
+  const t = Date.now()
+  const r = spawnSync("sh", [script], {
+    encoding: "utf-8",
+    env: { ...process.env, SWITCH_SHIP_DIR: S, SWITCH_HOLD_POLL: "1", ...env },
+  })
+  return { said: `${r.stdout}${r.stderr}`, took: Date.now() - t, went: readFileSync(out, "utf-8") }
+}
+const minutesAgo = (m: number) => `CAST(strftime('%s', 'now') AS INTEGER) * 1000 - ${m * 60_000}`
+
+test("a hold while they chat goes at the first gap between their turns, never waits for them to go quiet", () => {
+  rmSync(brain, { force: true })
+  sql(`CREATE TABLE messages (source TEXT, time INTEGER, title TEXT); CREATE TABLE threads (thread TEXT, status TEXT);
+    INSERT INTO messages VALUES ('desktop', ${minutesAgo(11)}, NULL), ('iphone', ${minutesAgo(6)}, NULL), ('desktop', ${minutesAgo(3)}, NULL);
+    INSERT INTO threads VALUES ('space:switchboard', 'done');`)
+  // Wrote 3 min ago, no turn of theirs running: the old rule held this for 15 min more.
+  const gap = hold()
+  expect(gap.went).toContain('"went": "no turn of theirs running"')
+  expect(gap.took).toBeLessThan(3000)
+
+  // Their turn runs, then ends: it goes as it ends.
+  sql(
+    `UPDATE threads SET status = 'running'; INSERT INTO messages VALUES ('desktop', ${minutesAgo(2)}, NULL);`,
+  )
+  spawn("sh", ["-c", `sleep 2; sqlite3 '${brain}' "UPDATE threads SET status = 'done'"`], {
+    stdio: "ignore",
+  })
+  const turn = hold()
+  expect(turn.went).toContain('"on": "their turn in switchboard is running"')
+  expect(turn.went).toContain('"went": "between their turns"')
+  expect(turn.took).toBeLessThan(6000)
+
+  // Turns back to back and words each minute: the most it waits, then it goes.
+  sql(
+    `UPDATE threads SET status = 'running'; INSERT INTO messages VALUES ('desktop', ${minutesAgo(0)}, NULL);`,
+  )
+  const cap = hold({ SWITCH_HOLD_MAX_S: "3" })
+  expect(cap.went).toContain("the most it waits")
+  expect(cap.took).toBeLessThan(7000)
+}, 30_000)

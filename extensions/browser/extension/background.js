@@ -3,7 +3,8 @@
 // Hands (hands.js): agents drive tabs here through the debugger. Ported from Switchboard's
 // extension. What goes wrong in it (an uncaught error, a rejection nobody caught, a console error
 // or warning) goes to the Mac half too, which records it and raises it to the agent: otherwise only
-// Chrome's Errors page would ever show it.
+// Chrome's Errors page would ever show it. A `test-error` from the Mac half throws one marked a test
+// through that same path, proving it.
 
 /** The native messaging port to the Mac half, while it's up. */
 let port = null
@@ -11,12 +12,18 @@ let port = null
 /** What went wrong, waiting for the port; each distinct one is sent once per worker. */
 const errors = { waiting: [], seen: new Set() }
 
-/** Sends what went wrong to the Mac half: its message, its stack trimmed, and its page's host only. */
-function reportError(source, message, stack, url) {
+/**
+ * Sends what went wrong to the Mac half: its message, its stack trimmed, and its page's host only.
+ * A test one goes every time.
+ */
+function reportError(source, message, stack, url, test = false) {
   const text = String(message ?? "").slice(0, 500)
   const key = `${source} ${text}`
-  if (!text || errors.seen.has(key) || errors.seen.size >= 50) return
-  errors.seen.add(key)
+  if (!text) return
+  if (!test) {
+    if (errors.seen.has(key) || errors.seen.size >= 50) return
+    errors.seen.add(key)
+  }
   let host = ""
   try {
     host = url ? new URL(url).host : ""
@@ -32,8 +39,10 @@ function reportError(source, message, stack, url) {
       .join("\n")
       .slice(0, 1500),
     host,
+    extension: manifest.name,
     version: manifest.version,
     build: manifest.version_name ?? null,
+    test,
   }
   try {
     if (port) return port.postMessage(error)
@@ -49,6 +58,7 @@ self.addEventListener("error", (event) =>
     event.error ? describe(event.error) : event.message,
     event.error?.stack,
     event.filename,
+    event.error?.test === true,
   ),
 )
 self.addEventListener("unhandledrejection", (event) =>
@@ -154,6 +164,16 @@ async function reloadOnce() {
 async function onMessage(message) {
   if (message.type === "call") return answer(message)
   if (message.type === "reload") return reloadOnce()
+  if (message.type === "test-error") return throwTest()
+}
+
+/** Throws a deliberate error, uncaught, so the worker's own error reporting sends it marked a test. */
+function throwTest() {
+  const error = new Error("Test error from the Chrome extension")
+  error.test = true
+  setTimeout(() => {
+    throw error
+  })
 }
 
 /** One of the hands' calls, answered with its result or why it failed. */

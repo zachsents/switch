@@ -12,6 +12,7 @@ is one tool here that hands the call to the part its arguments are for, so every
 - Installing it: sb install --dir <checkout> --test 'python3 -I run_tests.py' --try status
 """
 import inspect
+import sys
 
 import authentication
 import authorize
@@ -148,17 +149,29 @@ app.tool(sync, name="sync", schema={"type": "object", "properties": {"backfill":
 @app.background
 def take_in():
     """In Switch: each part's grants kept from before are handed to the user's connections once its client is up,
-    and Sheets learns its accounts from them (again every ten minutes)."""
-    import time
+    and Sheets learns its accounts from them, again whenever a Google account is connected or removed."""
+    import threading
     import google_oauth
     if not google_oauth.SWITCH:
         return
     app._ready.wait()
+    changed = threading.Event()
+
+    def heard(event):
+        p = event.get("payload") or {}
+        if p.get("provider") == "google" or str(p.get("id", "")).startswith("google:"):
+            changed.set()
+
+    try:
+        app.follow(["connection.added", "connection.removed", "connection.scopes_changed"], heard)
+    except Exception as e:  # an older core without follow: the accounts as they are now, and no more
+        print(f"take_in: can't follow connections: {e}", file=sys.stderr)
     while True:
         for module in PARTS.values():
             module.google.stored()
         sheets.load_accounts()
-        time.sleep(600)
+        changed.wait()
+        changed.clear()
 
 
 if __name__ == "__main__":

@@ -98,7 +98,7 @@ const hook = (command: string, env: Record<string, string>) => {
 test("the hook refuses an agent's cargo build in the turn's command line, by any path", () => {
   for (const command of [
     "cargo build",
-    "cd apps/desktop-gpui && ~/.cargo/bin/cargo build 2>&1 | tail -40",
+    "cd apps/desktop && ~/.cargo/bin/cargo build 2>&1 | tail -40",
     "CARGO_TARGET_DIR=/tmp/t nice cargo clippy -p x",
     "sh -c 'cargo test autolink'",
   ]) {

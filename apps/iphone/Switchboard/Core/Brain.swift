@@ -751,7 +751,7 @@ nonisolated struct Snapshot: Sendable {
 }
 
 /// The brain as the app reads it: the snapshot's projections, then the log folded in, as the
-/// desktop's store does (apps/desktop/src/mainview/brain/store.ts and adapter.ts).
+/// desktop's store does (the desktop's `src/brain.rs`).
 @MainActor @Observable
 final class Brain {
   nonisolated static let homeSpace = Space(id: HOME, name: "Home", parent: nil, about: "", ephemeral: false, archived: false, ink: nil, made: 0)

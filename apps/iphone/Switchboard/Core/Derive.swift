@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// What a space's page shows, read from the brain (apps/desktop/src/mainview/brain/derive.ts).
+/// What a space's page shows, read from the brain (the desktop's `src/derive.rs`).
 extension Brain {
   var live: [Space] { spaces.values.filter { !$0.archived } }
 

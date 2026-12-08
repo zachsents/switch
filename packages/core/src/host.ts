@@ -37,6 +37,7 @@ import { BUN } from "./config.ts"
 import { allowFileOf, guardOf } from "./guard.ts"
 import { decodeToHost, SILENT_MS, spec } from "./link.ts"
 import { RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
+import { LOOPS_MS, runningLoops } from "./loops.ts"
 import { EVERY_MS, runaways } from "./runaway.ts"
 import { packFolder } from "./pack.ts"
 import { saved } from "./paired.ts"
@@ -355,6 +356,20 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
             ),
           ),
         ),
+      ),
+    ),
+  )
+
+  // The sleep loops running here, so the core closes a task's poll surprise once its loop is gone
+  // (loops.ts).
+  yield* Effect.forkScoped(
+    // periodic: a loop ending (killed, or its shell gone) sends no word.
+    Effect.forever(
+      Effect.andThen(
+        Effect.sleep(LOOPS_MS),
+        Effect.sync(() => {
+          emit({ t: "loops", commands: runningLoops() })
+        }),
       ),
     ),
   )
