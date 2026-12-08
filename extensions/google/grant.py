@@ -1,10 +1,10 @@
 """Granting a connected Gmail account send access, with one tap of the user's: Google's consent driven in a background tab
-of a Mac's Chrome (the Mac mini's, signed in to his Google accounts), through the macOS appendage's browser action.
+of a Mac's Chrome (one signed in to the user's Google accounts), through the macOS appendage's browser action.
 
 The driving stops on Google's last page, the one whose Continue grants Switchboard "Manage drafts and send emails":
-that click is the user's, so the tab is held there and an approval goes in his queue. His Approve presses it (from a fresh
-consent when the held page went stale meanwhile). A step only a person can do on the way (a passkey, a prompt on his
-phone, a CAPTCHA) goes up instead as a card with that tab live on it, which he finishes from wherever he is.
+that click is the user's, so the tab is held there and an approval goes in the user's queue. The user's Approve presses it (from a fresh
+consent when the held page went stale meanwhile). A step only a person can do on the way (a passkey, a prompt on the user's
+phone, a CAPTCHA) goes up instead as a card with that tab live on it, which the user finishes from wherever the user is.
 
 `classify` reads a page and says the next move; it's pure, so it's tested without a browser. `Tab` is one session in
 the Mac's Chrome, spoken to with `sb request`; `drive` walks Google's pages with them.

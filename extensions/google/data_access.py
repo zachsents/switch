@@ -3,7 +3,7 @@ justification per group of sensitive and restricted scopes, how a restricted API
 one step instead of by hand in the console.
 
 Google has no API for this page (Google Auth Platform's Data Access, console.cloud.google.com/auth/scopes), so it's
-driven in a background tab of the Mac mini's Chrome, signed in to the user's Google accounts, the way a person would:
+driven in a background tab of a Mac's Chrome, signed in to the user's Google accounts, the way a person would:
 
 - `consent_scopes(project)` reads the page: every scope by tier (non-sensitive, sensitive, restricted by API), each
   justification box's words, the restricted APIs' uses, the video link. It records what it saw as
@@ -647,7 +647,7 @@ def set_scopes(project, scopes=None, justifications=None, video=None, uses=None,
            "page": summary(after), "approval": approval_parts(pid, plan, shot),
            "note": (f"{project}'s Data Access is filled, unsaved, in a held tab ({session} on {mac}). Put the approval "
                     f"parts on the user's card: Approve runs save_consent_scopes, which saves it and checks Google kept it. "
-                    f"On a card that also does something else (an email), call save_consent_scopes yourself once he "
+                    f"On a card that also does something else (an email), call save_consent_scopes yourself once the user "
                     f"approved.")}
     if plan.get("said"):
         out["page_said"] = plan["said"]
@@ -694,7 +694,7 @@ def save_plan(pid, discard=False, confirm=False, tab=None, progress=lambda m: No
         keep_plan(pid, {**plan, "confirm": out["confirm"]})
         return {"apply": pid, "project": project, "confirm": out["confirm"], "buttons": out.get("buttons"),
                 "note": ("Google asked this before saving, and I pressed nothing. If the user's approval covers it, call "
-                         "save_consent_scopes again with confirm: true; otherwise tell him what it says.")}
+                         "save_consent_scopes again with confirm: true; otherwise tell the user what it says.")}
     if out.get("error"):
         keep_plan(pid, {**plan, "last_error": out["error"]})
         raise RuntimeError(f"Save didn't go through: {out['error']} (the filled tab is still held; save_consent_scopes tries again)")
@@ -732,7 +732,7 @@ MAC_ARG = {"type": "string", "description": "The Mac whose Chrome drives the con
 @app.tool(name="consent_scopes", read_only=True, schema={"type": "object", "required": ["project"], "properties": {
     "project": PROJECT, "account": ACCOUNT, "mac": MAC_ARG,
     "words": {"type": "boolean", "description": "Answer each justification box's words too, not only its length."}}},
-    description=("An OAuth app's Data Access page (Google Auth Platform) as it is now, read in the Mac mini's Chrome: "
+    description=("An OAuth app's Data Access page (Google Auth Platform) as it is now, read in a Mac's Chrome: "
                  "every scope by tier (non-sensitive, sensitive, restricted by API), each justification box (sensitive, "
                  "and one per restricted API like drive and gmail), each restricted API's uses, the demo video link, "
                  "and any fill of it waiting on the user's approval. Records it as google-consent:<project>."))
@@ -764,7 +764,7 @@ def consent_scopes(project, account=None, mac=None, words=False):
     "justifications": {"type": "object", "additionalProperties": {"anyOf": [{"type": "string"}, {"type": "object", "properties": {"file": {"type": "string"}}}]},
                        "description": ("Each justification box's words, by box: sensitive (one for every sensitive scope) "
                                        "and each restricted API's (drive, gmail), at most 1000 characters each; a value may "
-                                       "be {\"file\": path} on the Mac mini (like ~/Documents/.../field-gmail.txt). Boxes "
+                                       "be {\"file\": path} on that Mac (like ~/Documents/.../field-gmail.txt). Boxes "
                                        "left out keep their words.")},
     "video": {"type": "string", "description": "The demo video's YouTube link (https://youtu.be/...)."},
     "uses": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}},
@@ -774,7 +774,7 @@ def consent_scopes(project, account=None, mac=None, words=False):
     "dry_run": {"type": "boolean", "description": "Only read the page and say what would change; touches nothing."},
 }}, description=(
     "Make an OAuth app's Data Access page (Google Auth Platform's consent-screen scopes) say exactly this in one step, in "
-    "the Mac mini's Chrome: ticks and unticks the Add or remove scopes picker's rows (pasting scopes it doesn't list "
+    "a Mac's Chrome: ticks and unticks the Add or remove scopes picker's rows (pasting scopes it doesn't list "
     "into Manually add scopes) and presses its Update, types each justification and the video link, picks the "
     "restricted APIs' uses, then reads the whole page back and checks it says what was asked. It stops before Save, "
     "holds the tab, and answers what changed with an approval card's parts (assists: Save, which runs "
@@ -790,7 +790,7 @@ def set_consent_scopes(project, scopes=None, justifications=None, video=None, us
     "apply": {"type": "string", "description": "The fill's id, as set_consent_scopes answered it."},
     "discard": {"type": "boolean", "description": "Drop the edits unsaved and let the tab go (The user declined, or it's moot)."},
     "confirm": {"type": "boolean", "description": "Press the confirming button of a dialog Google showed on Save, once the approval covers what it says."}}},
-    description=("Press Save on a Data Access page set_consent_scopes filled, once the user approved it (his card's Approve "
+    description=("Press Save on a Data Access page set_consent_scopes filled, once the user approved it (their card's Approve "
                  "runs this): fills it again first if the tab lost its edits, saves, reloads the page and checks Google "
                  "kept every scope and word, records google-consent:<project> with saved_apply (which closes the card), "
                  "and lets the tab go. A dialog Google shows on Save is answered back, unpressed. With discard: drop it "

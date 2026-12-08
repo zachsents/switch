@@ -1,7 +1,7 @@
 """google-sheets: any of the user's Google Sheets, read in one call: a tab's cells exactly as the sheet shows them, as
 CSV, rows or records, by the sheet's id or link and the tab's name.
 
-It reads through the Mac mini's Chrome, which is signed in to every one of the user's Google accounts, so any sheet one of
+It reads through a Mac's Chrome (GOOGLE_SHEETS_BROWSERS), signed in to every one of the user's Google accounts, so any sheet one of
 them can open is readable with no consent or token of its own: Docs picks the account that has access, or `account`
 names one. A background tab on docs.google.com asks Sheets' own export for the tab (`/export?format=csv&gid=`, which
 gives each cell as displayed; gviz's CSV guesses a type per column and blanks the cells that don't fit, so it isn't
@@ -49,8 +49,8 @@ HOME = home_of("sheets")
 """Where it keeps what lasts between runs: its keeper's SB_HOME, or .home by hand."""
 HEARTBEAT_S = float(os.environ.get("GOOGLE_SHEETS_HEARTBEAT_S") or 600)
 """How often it says how it is, in vitals/google-sheets: what --health-every 1800000 promises, with room."""
-BROWSERS = [b for b in (os.environ.get("GOOGLE_SHEETS_BROWSERS") or "macos@local,macos@laptop").split(",") if b]
-"""Whose Chrome reads the sheets, in order: the Mac mini's (always awake), else the Air's."""
+BROWSERS = [b for b in (os.environ.get("GOOGLE_SHEETS_BROWSERS") or "macos@local").split(",") if b]
+"""Whose Chrome reads the sheets, in order (comma-separated): GOOGLE_SHEETS_BROWSERS, else this machine's."""
 SESSION = "google-sheets"
 HOME_PAGE = "https://docs.google.com/robots.txt"
 """A light page on docs.google.com, so the tab's requests to Sheets are same-origin and carry its sign-ins."""
@@ -674,7 +674,7 @@ READ_SCHEMA = {"type": "object", "required": ["sheet"], "properties": {
     "values), by the sheet's id or link and the tab's name: as CSV (default), rows (each with its row number in the "
     "sheet) or records (keyed by the header row), with a range, rows matching words, and paging. Answers the "
     "spreadsheet's title, the tab, its link, how many rows and columns, and the cells; past max_chars, as many rows "
-    "as fit, how to page on, and the whole tab's CSV as a blob. Through the Mac mini's Chrome, signed in to all of "
+    "as fit, how to page on, and the whole tab's CSV as a blob. Through a Mac's Chrome, signed in to all of "
     "The user's Google accounts: any sheet one of them can open."))
 def read_tool(sheet, tab=None, range=None, format="csv", header=1, match=None, offset=0, limit=None,
               max_chars=DEFAULT_CHARS, account=None, fresh=False, ctx=None):
@@ -725,7 +725,7 @@ CHECK_EVERY_S = 6 * 3600
 SHOWN_CELLS = 100
 """The most cells a write answers before and after for (the record keeps the first 40)."""
 NOT_CONNECTED = ("no Google account is connected for writing yet: connect gives the consent link, which the user opens "
-                 "once (any browser, his phone's too) to let Switchboard edit the sheets that account can edit")
+                 "once (any browser, the user's phone's too) to let Switchboard edit the sheets that account can edit")
 
 google = Google(INSTANCE, HOME, KEYCHAIN, SCOPES)
 
@@ -1217,7 +1217,7 @@ INPUT = prop("string", "user (default: as if typed, so =formulas, numbers, dates
              "formats them) or raw (stored exactly as given).", enum=["user", "raw"])
 WRITE_ACCOUNT = prop("string", "Write as this connected account (accounts lists them). Default: the one that wrote this "
                      "sheet last, else whichever can open it.")
-SPEAKS = (" Writing a sheet someone else owns or shares with the user changes it for them too: only with his say.")
+SPEAKS = (" Writing a sheet someone else owns or shares with the user changes it for them too: only with the user's say.")
 
 
 @app.tool(name="write", destructive=True, idempotent=True, schema={"type": "object", "required": ["sheet", "range", "values"], "properties": {

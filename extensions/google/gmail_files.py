@@ -5,9 +5,6 @@ those, not attachments), into a folder on any Mac or the server: each named as t
 (the same bytes already there are kept as they are, other bytes beside them get " (2)"), each stored as a blob for
 show, an ask or another appendage, the first few images shown to the caller. It also names the Google Drive links in
 the body, which is where Gmail puts files over 25 MB. It changes nothing in Gmail.
-
-Before it, this was throwaway python that dug the OAuth token out of the appendage's secrets (Nov 17, Austin's
-Nutmeg.blend), or a download through the Mac mini's Chrome (Nov 14).
 """
 import base64
 import concurrent.futures
@@ -21,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import zoneinfo
@@ -209,7 +207,9 @@ def machine(mac):
 
 
 def keeper(mac):
-    return f"server@{mac}" if mac == "switchboard" else f"macos@{mac}"
+    """The appendage that holds a machine's files: this one's by its platform, any other a Mac's (Switch's sb goes by the
+    machine alone)."""
+    return f"server@{mac}" if mac == HERE and sys.platform != "darwin" else f"macos@{mac}"
 
 
 def sha256(data):
@@ -451,14 +451,14 @@ def summarize(files, links, left_out, who, subject, place):
         s = f"{who}'s “{subject}” carries no files" + (" that fit only" if left_out else "") + "."
     if links:
         s += (f" Its body links {len(links)} Google Drive {'files or folders' if len(links) != 1 else 'file or folder'} "
-              f"(where Gmail puts files over 25 MB): open {'them' if len(links) != 1 else 'it'} in the Mac mini's Chrome.")
+              f"(where Gmail puts files over 25 MB): open {'them' if len(links) != 1 else 'it'} in a browser signed in to that account.")
     return s
 
 
 DESCRIPTION = (
     "Gmail: save a message's attachments to a folder in one step: every file it carries, the images it shows in the body "
     "included (a customer's pasted photos are those, which read lists apart as images_in_body), downloaded through the Gmail "
-    "API into a folder on any Mac or the server (default ~/gmail-attachments/<date>-<sender>-<id> on the Mac mini), each "
+    "API into a folder on any Mac or the server (default ~/gmail-attachments/<date>-<sender>-<id> on GMAIL_FILES_MAC, else where this runs), each "
     "named as sent and never written over (the same bytes already there are kept; other bytes get \" (2)\"), each also a "
     "blob (for show, an ask's blobs, slicer, mesh, jlc3dp), the first few images shown to you. Give the message as id (its "
     "facts.message_id, its gmail-message entity, or a Gmail link with the id), or thread for every message in a thread "
@@ -493,7 +493,7 @@ app.tool(counted, name="attachments", read_only=True, description=DESCRIPTION, s
         "thread": {"type": "string", "description": "Or a thread's id (facts.thread_id): the files of every message in it, oldest first."},
         "account": {"type": "string", "description": "The connected account it's in, like me@example.com (default: whichever has it)."},
         "folder": {"type": "string", "description": "Where they go, made when missing: a full path or one from ~ on mac, like ~/jobs/pendant/in (default ~/gmail-attachments/<date>-<sender>-<message id>)."},
-        "mac": {"type": "string", "description": "The machine the folder is on: local (where this runs; the default unless GMAIL_FILES_MAC names another), laptop, or switchboard for the server. Another machine must be awake."},
+        "mac": {"type": "string", "description": "The machine the folder is on: local (where this runs; the default unless GMAIL_FILES_MAC names another), or another machine by its name. Another machine must be awake."},
         "only": {"description": "Only files whose names have these words, match this glob (*.stl) or /regex/; a list for any of several."},
         "inline": {"type": "boolean", "description": "Also the images shown in the body (default true); false for attached files alone."},
         "blobs": {"type": "boolean", "description": "Store each as a blob too (default true)."},

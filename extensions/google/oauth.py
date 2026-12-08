@@ -6,15 +6,15 @@ the same Web OAuth client of the user's own Google Cloud project, whose consent 
 through the core's /oauth/callback to the appendage's own `finish`. Each keeps that client in its SB_HOME's
 secrets.json (`oauth-client`) and its accounts' refresh tokens beside it, through the same google_oauth.py. Setting
 one up used to be done by hand every time: copy the module and the client's secret over, enable the API in the Cloud
-console, call its connect, walk Google's pages in the Mac mini's Chrome, and put the card up. This does it in one step:
+console, call its connect, walk Google's pages in a Mac's Chrome, and put the card up. This does it in one step:
 
 - `setup(appendage, apis, address)`: gives an appendage on this server the shared client (written straight into its
-  secrets.json, never through a record), enables its APIs in the Cloud project (the console in the Mac mini's Chrome,
+  secrets.json, never through a record), enables its APIs in the Cloud project (the console in a Mac's Chrome,
   as the user), and with an address, connects it (`connect`).
 - `connect(appendage, address)`: calls the appendage's own connect, drives Google's sign-in and consent up to the
   last page (boxes ticked, Continue unpressed), holds that tab and puts one approval in the user's queue whose Approve
-  runs `grant` (Continue pressed, the account checked connected). A step only he can take on the way (a passkey, a
-  prompt on his phone) goes up as a card with the tab live on it. The card closes itself once the account is in.
+  runs `grant` (Continue pressed, the account checked connected). A step only the user can take on the way (a passkey, a
+  prompt on the user's phone) goes up as a card with the tab live on it. The card closes itself once the account is in.
 - `kit(folder)`: the shared google_oauth.py and how to wire a new Google appendage to it.
 - `status`: the client, every Google appendage here (has the client, its google_oauth.py current or not), their
   accounts, and the connects waiting on the user.
@@ -68,6 +68,8 @@ OWNER = os.environ.get("GOOGLE_CLOUD_OWNER") or "me@example.com"
 """The Google account that owns the Cloud project, which the console is opened as."""
 MAC = os.environ.get("GOOGLE_OAUTH_MAC") or "local"
 """The Mac whose Chrome drives Google's pages: always awake, signed in to the user's Google accounts."""
+DEFAULT_ABOUT = [a for a in (os.environ.get("GOOGLE_OAUTH_ABOUT") or "").split(",") if a] or None
+"""The entities its cards and records are about when a call names none (GOOGLE_OAUTH_ABOUT, comma-separated)."""
 HOLD_HOURS = 72
 """How long a connect waits on the user, its tab held all the while."""
 KIT = os.path.join(HERE, "kit", "google_oauth.py")
@@ -472,13 +474,13 @@ def consent_url(c):
 
 def card(c, outcome, shot, replaces=None):
     """The card for the user: an approval whose Approve runs grant (the page is ready), or a task with the tab live on it
-    (a step only he can take). Its resolve_when closes it once the account is connected."""
+    (a step only the user can take). Its resolve_when closes it once the account is connected."""
     product, address = product_of(c["name"]), c["address"]
     why = (c.get("why") or "").strip()
     why = f" {why.rstrip('.')}." if why else ""
     portal = {"target": f"macos@{c['mac']}", "session": c["session"]}
     show = {"label": "Show the tab", "target": f"macos@{c['mac']}", "action": "browser", "args": {"op": "show", "session": c["session"]}}
-    project = c.get("project") or "switchboard-gmail-sense"
+    project = c.get("project") or PROJECT or "its Cloud project"
     if outcome["state"] == "ready":
         grants = outcome.get("grants") or []
         listed = "\n".join(f"- {g}" for g in grants) if grants else "- what " + c["instance"] + " asks for (Google lists it on the page)"
@@ -486,7 +488,7 @@ def card(c, outcome, shot, replaces=None):
             "type": "approval",
             "title": f"Connect {address} to {product}"[:60],
             "text": (f"**Let Switchboard's {product} use {address}?**{why}\n\n"
-                     f"I've gone through Google's consent on the Mac mini (pictured): signed in, past the unverified-app "
+                     f"I've gone through Google's consent on the consent Mac (pictured): signed in, past the unverified-app "
                      f"warning (it's your own Switchboard project, {project}) and every box ticked. Approve presses its "
                      f"Continue, which lets {c['instance']} do this as {address}:\n{listed}\n\n"
                      f"Nothing goes anywhere but your own Switchboard, and you can take it back any time at "
@@ -499,7 +501,7 @@ def card(c, outcome, shot, replaces=None):
             "type": "task",
             "title": f"Finish connecting {address}"[:60],
             "text": (f"**Finish connecting {address} to Switchboard's {product}.**{why} I went through Google's pages in "
-                     f"the Mac mini's Chrome, but {outcome['why'][0].lower() + outcome['why'][1:]}. Finish that in the "
+                     f"the consent Mac's Chrome, but {outcome['why'][0].lower() + outcome['why'][1:]}. Finish that in the "
                      f"tab, then press Continue on Google's last page: the card closes itself once {address} is in."),
             "assists": [show],
             "portal": portal,
@@ -512,7 +514,7 @@ def card(c, outcome, shot, replaces=None):
     if replaces:
         body["notify"] = False
     ask_id = new_id()
-    app.emit("ask", body, about=c.get("about") or ["ws:switchboard"], id=ask_id,
+    app.emit("ask", body, about=c.get("about") or DEFAULT_ABOUT, id=ask_id,
              refs=[f"supersedes:{replaces}"] if replaces else None)
     if replaces:
         app.emit("ask.resolved", {"note": "Replaced by a new card", "replaced_by": ask_id}, refs=[f"answers:{replaces}"])
@@ -523,7 +525,7 @@ def observe(c, status, summary):
     app.emit("connect", {"entity": f"google-connect:{c['id']}", "summary": summary,
                          "facts": {"status": status, "appendage": c["instance"], "address": c["address"], "ask": c.get("ask"),
                                    "page": c.get("page"), "why": c.get("why")}},
-             about=["ws:switchboard"])
+             about=DEFAULT_ABOUT)
 
 
 def connect_account(appendage, address, args=None, require=None, entity=None, why=None, about=None, mac=None,
@@ -536,7 +538,7 @@ def connect_account(appendage, address, args=None, require=None, entity=None, wh
     instance = a.get("instance") or f"{name}@{HOST}"
     session = f"google-connect-{slug(name)}-{slug(address)}"[:80]
     c = {"id": new_id(), "name": name, "instance": instance, "connect_action": a.get("connect_action"), "address": address, "args": args or {}, "require": require or {},
-         "entity": entity, "why": why, "about": about or ["ws:switchboard"], "mac": mac or MAC, "session": session,
+         "entity": entity, "why": why, "about": about or DEFAULT_ABOUT, "mac": mac or MAC, "session": session,
          "work": work, "at": int(time.time() * 1000), "project": project()}
     # One card per account and appendage: one already waiting is the answer.
     for cid, other in connects().items():
@@ -555,7 +557,7 @@ def connect_account(appendage, address, args=None, require=None, entity=None, wh
     outcome = consent.drive(tab, url, address, host, time.time() + 120, approved=False, progress=progress)
     c["page"] = outcome.get("where")
     if outcome["state"] == "granted":
-        # Google needed no consent from him (a sign-in that granted nothing new): it's done.
+        # Google needed no consent from the user (a sign-in that granted nothing new): it's done.
         tab.release()
         ok = wait_connected(c, 45)
         observe(c, "connected" if ok else "unconfirmed", f"{address} went through without a consent page")
@@ -576,11 +578,11 @@ def connect_account(appendage, address, args=None, require=None, entity=None, wh
     observe(c, "waiting_on_user", f"{address} for {instance}: " + ("approval up" if c["state"] == "ready" else outcome["why"]))
     state["last_connect"] = {"connect": c["id"], "appendage": instance, "address": address, "state": c["state"], "at": c["at"]}
     if c["state"] == "ready":
-        note = (f"\"{body['title']}\" is in the user's queue (ask {c['ask']}), Google's last page held in the Mac mini's Chrome: "
-                f"his Approve presses its Continue (grant) and checks the account connected; the card closes itself "
+        note = (f"\"{body['title']}\" is in the user's queue (ask {c['ask']}), Google's last page held in the consent Mac's Chrome: "
+                f"the user's Approve presses its Continue (grant) and checks the account connected; the card closes itself "
                 f"once it is. Wait on that ask (the brain's wait op) or follow it.")
     else:
-        note = (f"Google stopped on a step only the user can take ({outcome['why']}), so his queue has a card with that tab "
+        note = (f"Google stopped on a step only the user can take ({outcome['why']}), so the user's queue has a card with that tab "
                 f"live on it (ask {c['ask']}); it closes itself once the account is connected. Wait on it or follow it.")
     return {"state": "waiting_on_user", "connect": c["id"], "ask": c["ask"], "resolve_when": c["resolve_when"],
             "grants": outcome.get("grants"), "page": outcome.get("where"), "note": note}
@@ -616,7 +618,7 @@ def grant_connect(cid, progress=lambda m: None):
     progress("Pressing Google's Continue")
     outcome = consent.drive(tab, None, c["address"], host, time.time() + 60, approved=True, progress=progress)
     if outcome["state"] != "granted":
-        # The held page went stale (or he left it elsewhere): a fresh consent, approved this time.
+        # The held page went stale (or the user left it elsewhere): a fresh consent, approved this time.
         progress("The held page had gone stale; going through a fresh consent")
         url, _ = consent_url(c)
         outcome = consent.drive(tab, url, c["address"], host, time.time() + 120, approved=True, progress=progress)
@@ -624,7 +626,7 @@ def grant_connect(cid, progress=lambda m: None):
         settle(cid, c, "connected", f"{c['address']} connected to {c['instance']}")
         return {"connected": True, "account": c["address"], "appendage": c["instance"],
                 "note": f"Pressed Continue: {c['address']} is connected to {c['instance']} now."}
-    # Still not in: a card with the tab live on it, in place of the one he approved.
+    # Still not in: a card with the tab live on it, in place of the one the user approved.
     tab.hold(HOLD_HOURS)
     why = outcome.get("why") or "Google came back to Switchboard, but the account doesn't show connected"
     if outcome["state"] == "granted":
@@ -662,7 +664,7 @@ REQUIRE = {"type": "object", "description": "Facts its account entity must have 
 ARGS = {"type": "object", "description": "More arguments for the appendage's own connect, like {\"send\": true} for gmail."}
 WHY = {"type": "string", "description": "A sentence for the card on why it's needed now, like \"So I can fix the books sheet myself.\""}
 MAC_ARG = {"type": "string", "description": "The Mac whose Chrome drives Google's pages (default local)."}
-ABOUT = {"type": "array", "items": {"type": "string"}, "description": "Entities the card is about (default ws:switchboard)."}
+ABOUT = {"type": "array", "items": {"type": "string"}, "description": "Entities the card is about (default GOOGLE_OAUTH_ABOUT's, comma-separated)."}
 
 
 def tracked(fn):
@@ -690,8 +692,8 @@ def tracked(fn):
 }}, description=(
     "Set up a Google appendage on this server in one step: gives it the shared OAuth client (written into its own "
     "secrets.json as `oauth-client`, mode 600, never through a record; its accounts' tokens stay), enables the APIs it "
-    "calls in the Cloud project (switchboard-gmail-sense, through the console in the Mac mini's Chrome as "
-    "me@example.com), and with address, connects that account as connect does (Google's consent driven up to its "
+    "calls in the Cloud project (the client's, or GOOGLE_CLOUD_PROJECT; through the console in a Mac's Chrome as "
+    "its owner, GOOGLE_CLOUD_OWNER), and with address, connects that account as connect does (Google's consent driven up to its "
     "last page and one approval card for the user, whose Approve presses Continue). Each step is skipped when it's done "
     "already. The appendage needs a connect action answering {url} (google_oauth's consent_url; kit has the module) and "
     "the account entity <kind>-account:<address> (its name without google-) with facts.connected."))
@@ -736,7 +738,7 @@ def _setup(appendage, apis, address, args, require, why, about, mac, dry_run, ct
                            + ("; APIs " + ", ".join(f"{x['api']} {x['state']}" for x in out.get("apis", [])) if apis else ""),
                            "facts": {"appendage": a.get("instance"), "client": out.get("client"), "fingerprint": facts["fingerprint"],
                                      "apis": {x["api"]: x["state"] for x in out.get("apis", [])}, "google_oauth_py": seen["google_oauth_py"]}},
-                 about=["ws:switchboard"])
+                 about=DEFAULT_ABOUT)
         state["last_setup"] = {"appendage": a.get("instance"), "at": int(time.time() * 1000)}
     if address:
         out["connect"] = connect_account(name, address, args, require, None, why, about, mac, dry_run,
@@ -753,10 +755,10 @@ def _setup(appendage, apis, address, args, require, why, about, mac, dry_run, ct
 }}, description=(
     "Connect a Google account to a Google appendage (a new account, or more scopes for one, through the appendage's own "
     "connect and args), with one approval of the user's: gets the consent link from the appendage, drives Google's sign-in "
-    "and consent in the Mac mini's Chrome (the account chooser, the password Chrome saved, the unverified-app warning, "
-    "every scope's box) up to the last page, holds that tab, and puts one approval in his queue: what it grants in "
+    "and consent in a Mac's Chrome (the account chooser, the password Chrome saved, the unverified-app warning, "
+    "every scope's box) up to the last page, holds that tab, and puts one approval in the user's queue: what it grants in "
     "Google's words, a picture of the page, the tab live on it, Approve pressing Continue (grant) and resolve_when "
-    "closing it once the account shows connected. A step only he can take (a passkey, a prompt on his phone, a CAPTCHA) "
+    "closing it once the account shows connected. A step only the user can take (a passkey, a prompt on the user's phone, a CAPTCHA) "
     "goes up as a card with the tab live on it instead. Answers the ask to wait on or follow; one already waiting is "
     "answered rather than asked twice, and an account connected already asks nothing."))
 def connect(appendage, address, args=None, require=None, entity=None, why=None, about=None, mac=None, again=False, dry_run=False, ctx=None):
@@ -769,9 +771,9 @@ def connect(appendage, address, args=None, require=None, entity=None, why=None, 
 
 @app.tool(name="grant", schema={"type": "object", "required": ["connect"], "properties": {
     "connect": {"type": "string", "description": "The connect's id, as connect answered it."}}},
-    description=("Press Google's Continue on a connect's held consent page, once the user approved it (his card's Approve "
+    description=("Press Google's Continue on a connect's held consent page, once the user approved it (their card's Approve "
                  "runs this): from a fresh consent when the held page went stale, then checks the account connected and "
-                 "lets the tab go. Only from his approval of that card, or when he asked for exactly that connection."))
+                 "lets the tab go. Only from the user's approval of that card, or when the user asked for exactly that connection."))
 def grant(connect, ctx=None):
     return tracked(grant_connect)(connect, progress=ctx.progress if ctx else (lambda m: None))
 
@@ -779,7 +781,7 @@ def grant(connect, ctx=None):
 @app.tool(name="discard", schema={"type": "object", "required": ["connect"], "properties": {
     "connect": {"type": "string", "description": "The connect's id, as connect answered it."},
     "why": {"type": "string", "description": "A few words on why, for the card."}}},
-    description="Drop a connect waiting on the user (it's moot, or he declined): closes its card if it's open and lets its tab go. Nothing is granted.")
+    description="Drop a connect waiting on the user (it's moot, or the user declined): closes its card if it's open and lets its tab go. Nothing is granted.")
 def discard(connect, why=None):
     c = connects().get(connect)
     if not c:
@@ -793,7 +795,7 @@ def discard(connect, why=None):
     "mac": MAC_ARG,
     "dry_run": {"type": "boolean", "description": "Only say which are enabled and which would be."}}},
     description=("Enable Google APIs in Switchboard's Cloud project, each through its console "
-                 "page in the Mac mini's Chrome as me@example.com, skipping those enabled already. setup does this "
+                 "page in a Mac's Chrome as its owner (GOOGLE_CLOUD_OWNER), skipping those enabled already. setup does this "
                  "for an appendage's apis."))
 def enable_apis(apis, mac=None, dry_run=False, ctx=None):
     return {"apis": tracked(enable)(apis, dry_run, mac, ctx.progress if ctx else (lambda m: None)), "project": project()}
@@ -896,7 +898,7 @@ def heartbeat():
     scopes = scopes() if scopes else {}
     summary = f"Failing: {failing}" if failing else f"Ready: {len(connects())} connect(s) waiting on the user"
     if scopes.get("waiting"):
-        summary += f", {len(scopes['waiting'])} Data Access fill(s) waiting on his approval"
+        summary += f", {len(scopes['waiting'])} Data Access fill(s) waiting on the user's approval"
     app.emit("heartbeat", {"entity": "sense:google-oauth", "summary": summary,
                            "facts": {**state, **facts, "waiting": len(connects()), "failing": failing,
                                      **({"consent_scopes": {k: scopes[k] for k in ("reads", "fills", "saves", "failed", "last_error", "last_save")},

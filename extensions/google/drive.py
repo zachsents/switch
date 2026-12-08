@@ -46,7 +46,7 @@ INSTANCE = os.environ.get("SB_INSTANCE", "google-drive@dev")
 HOME = home_of("drive")
 os.makedirs(HOME, mode=0o700, exist_ok=True)
 MACHINE = INSTANCE.split("@", 1)[-1]
-RECEIVER = os.environ.get("DRIVE_RECEIVER") or (("server@" if MACHINE == "switchboard" else "macos@") + MACHINE)
+RECEIVER = os.environ.get("DRIVE_RECEIVER") or (("macos@" if sys.platform == "darwin" else "server@") + MACHINE)
 """The appendage a Mac sends files to for this one: the keeper of the machine it runs on (the server's, or this Mac's)."""
 KEYCHAIN = "switchboard-google-drive"
 SCOPE = "https://www.googleapis.com/auth/drive.file"
@@ -809,10 +809,10 @@ app.tool(upload, name="upload", description=(
     "A folder goes up as one zip. It lands in the Drive's Switchboard folder (or folder within it), resumably, and is "
     "checked byte for byte (MD5). With link (the default) it's shared view-only with anyone who has the link (not "
     "findable), and the link is opened signed out to prove it works before it's returned: opens_signed_out says so. "
-    "Nobody is told: the link goes only where you send it, with the user's approval when it goes to someone in his name."),
+    "Nobody is told: the link goes only where you send it, with the user's approval when it goes to someone in the user's name."),
     schema={"type": "object", "properties": {
         "path": {"type": "string", "description": "The file or folder: a path on the Mac named in mac, or on the server without it."},
-        "mac": {"type": "string", "description": "The Mac it's on, like laptop (or macos@laptop). Leave out for a path on the server."},
+        "mac": {"type": "string", "description": "The Mac it's on, by its machine name (or macos@<name>). Leave out for a path on the server."},
         "blob": {"type": "string", "description": "Or a blob already stored (sha256:...), with name."},
         "name": {"type": "string", "description": "Its name on Drive (default: the file's own; a folder's is <folder>.zip)."},
         "account": ACCOUNT,

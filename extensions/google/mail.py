@@ -4,7 +4,7 @@
 Reads each connected Google account through the Gmail API (scope
 gmail.readonly, nothing else) and records its mail into `comms/gmail`: one
 `gmail-message:<account>-<id>` observation per message in the inbox or sent
-(promotions, social and forums tabs left out, but for mail from his own
+(promotions, social and forums tabs left out, but for mail from the user's own
 domains, which Gmail tabs as promotions too), recorded again whenever its
 labels change (read, archived, starred) and `gone` when it's deleted, plus a
 `gmail-account:<account>` observation with each inbox's unread counts. It
@@ -23,7 +23,7 @@ gmail.compose), `draft` writes an email into Gmail's Drafts without sending it (
 it answers the way Gmail does, or a new email, from any send-as address, attachments included) and hands back the
 approval ask that sends it, and `approval` does that for several emails at once (one card, one Approve & send that
 sends them all, closing once every one is sent); `send` sends it once the user approves (or composes and sends at once), from the server so
-no Mac's browser has to be awake, with the card's words if he edited them there, or the draft's if he edited it in
+no Mac's browser has to be awake, with the card's words if the user edited them there, or the draft's if the user edited it in
 Gmail instead; `discard` drops a draft. It never sends the same `key` twice, and it only says sent once Gmail
 labels the message SENT, and its answer says where it went (to, cc, in its thread or not) in a sentence; a bounce
 that comes back into its thread records it again as bounced. A reply-all reaches whom Gmail's own Reply all would
@@ -418,11 +418,11 @@ def observation(acct, m):
 
 
 SHARED_DOMAINS = {"gmail.com", "googlemail.com"}
-"""Domains anyone's address can be at: mail from one is never his own for that."""
+"""Domains anyone's address can be at: mail from one is never the user's own for that."""
 
 
 def own_domains(acct):
-    """The domains his own addresses on an account are at (it and its send-as aliases), past the shared ones."""
+    """The domains the user's own addresses on an account are at (it and its send-as aliases), past the shared ones."""
     try:
         send_as = send_as_of(acct)
     except (HttpError, TokenError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
@@ -443,13 +443,13 @@ def tabbed(m):
 
 
 def from_own_domain(acct, m):
-    """Sent from one of his own domains (a shop's alerts, a site's forms): Gmail tabs those as promotions too."""
+    """Sent from one of the user's own domains (a shop's alerts, a site's forms): Gmail tabs those as promotions too."""
     address = email.utils.parseaddr(header(m.get("payload", {}).get("headers", []), "From"))[1].lower()
     return "@" in address and address.rpartition("@")[2] in own_domains(acct)
 
 
 def wanted(m, acct=None):
-    """Followed and not in a left-out tab, unless (with its account) it came from one of his own domains."""
+    """Followed and not in a left-out tab, unless (with its account) it came from one of the user's own domains."""
     return followed(m) and (not tabbed(m) or (acct is not None and from_own_domain(acct, m)))
 
 
@@ -500,7 +500,7 @@ def list_ids(acct, q, limit):
 
 
 def own_tabbed_ids(acct):
-    """The last couple of weeks of inbox mail from his own domains that Gmail put in a left-out tab."""
+    """The last couple of weeks of inbox mail from the user's own domains that Gmail put in a left-out tab."""
     domains = sorted(own_domains(acct))
     if not domains:
         return []
@@ -814,7 +814,7 @@ def sendable(address):
 
 GRANTS_PATH = os.path.join(HOME, "grants.json")
 GRANT_MAC = os.environ.get("GMAIL_GRANT_MAC", "local")
-"""The Mac whose Chrome drives Google's consent: the Mac mini, always awake and signed in to the user's Google accounts."""
+"""The Mac whose Chrome drives Google's consent (GMAIL_GRANT_MAC): one always awake and signed in to the user's Google accounts."""
 GRANT_HOURS = 72
 """How long a grant waits on the user, its tab held all the while."""
 grant_lock = threading.RLock()
@@ -875,7 +875,7 @@ def callback_host():
 
 def grant_ask(address, outcome, tab, why=None, replaces=None):
     """Puts the grant in the user's queue: an approval whose Approve presses Google's Continue (the page is ready), or a card
-    with the tab live on it when a step on the way is his alone. Returns its id."""
+    with the tab live on it when a step on the way is the user's alone. Returns its id."""
     ask_id, entity = new_id(), f"gmail-account:{slug(address)}"
     because = f" {why.rstrip('.')}." if why else " Until then an email from it can't go on an Approve & send card, so it has to go out by hand."
     if outcome["state"] == "ready":
@@ -889,7 +889,7 @@ def grant_ask(address, outcome, tab, why=None, replaces=None):
     else:
         body = {
             "type": "task",
-            "text": (f"**Finish letting me send email from {address}.** I went through Google's pages in the Mac mini's "
+            "text": (f"**Finish letting me send email from {address}.** I went through Google's pages in the consent Mac's "
                      f"Chrome, but {outcome['why'][0].lower() + outcome['why'][1:]}. Finish that in the tab, then Continue "
                      f"on Google's last page (\"Manage drafts and send emails\").{because}"),
             "portal": {"target": f"macos@{tab.mac}", "session": tab.session},
@@ -923,7 +923,7 @@ def enable_send(args, progress=lambda m: None):
             if address not in waiting:
                 start_waiter(address)
             return {"account": address, "can_send": False, "state": "waiting_on_user", "ask": g["ask"],
-                    "note": (f"It's already in the user's queue (ask {g['ask']}): once he approves, I press Google's Continue "
+                    "note": (f"It's already in the user's queue (ask {g['ask']}): once the user approves, I press Google's Continue "
                              "and it can send. Wait on that ask (the brain's wait op) or follow it, then call again.")}
     tab = grant.Tab(args.get("mac") or GRANT_MAC, f"gmail-send-{slug(address)}")
     outcome = grant.drive(tab, google.consent_url(address, [SEND_SCOPE]), address, callback_host(), time.time() + 100,
@@ -941,12 +941,12 @@ def enable_send(args, progress=lambda m: None):
     start_waiter(address)
     if outcome["state"] == "ready":
         note = (f"I've put \"Let me send email from {address}?\" in the user's queue (ask {ask_id}), with Google's last page "
-                "held in the Mac mini's Chrome: his Approve presses its Continue and it can send. Wait on that ask (the "
-                "brain's wait op) or follow it, then call again. An email that can't wait for him goes out through Gmail "
-                "in the Mac mini's Chrome, as before.")
+                "held in the consent Mac's Chrome: the user's Approve presses its Continue and it can send. Wait on that ask (the "
+                "brain's wait op) or follow it, then call again. An email that can't wait for the user goes out through Gmail "
+                "in the consent Mac's Chrome, as before.")
     else:
-        note = (f"Google stopped on a step only the user can take ({outcome['why']}), so his queue has a card with that tab "
-                f"live on it (ask {ask_id}); once he finishes, it can send. Wait on that ask or follow it, then call again.")
+        note = (f"Google stopped on a step only the user can take ({outcome['why']}), so the user's queue has a card with that tab "
+                f"live on it (ask {ask_id}); once the user finishes, it can send. Wait on that ask or follow it, then call again.")
     return {"account": address, "can_send": False, "state": "waiting_on_user", "ask": ask_id, "page": outcome.get("where"), "note": note}
 
 
@@ -1007,7 +1007,7 @@ def waiter(address):
                 log(f"grant for {address}: The user said {choice}; pressing Google's Continue")
                 outcome = grant.drive(tab, None, address, callback_host(), time.time() + 60, approved=True)
                 if outcome["state"] != "granted":
-                    # The held page went stale (or he left it elsewhere): a fresh consent, approved this time.
+                    # The held page went stale (or the user left it elsewhere): a fresh consent, approved this time.
                     outcome = grant.drive(tab, google.consent_url(address, [SEND_SCOPE]), address, callback_host(),
                                           time.time() + 100, approved=True)
                 if outcome["state"] == "granted" and wait_granted(address):
@@ -1089,7 +1089,7 @@ LINK = re.compile(r"https?://\S+")
 
 
 def carries(text, words):
-    """Whether a sent message's text is the draft's words: the same words (however wrapped), or, when he touched them
+    """Whether a sent message's text is the draft's words: the same words (however wrapped), or, when the user touched them
     up in Gmail, every link the draft carried (a payment link, a file's link) still in it."""
     own = split_quote(text)[0]
     if same(own, words):
@@ -1149,13 +1149,25 @@ def same(a, b):
     return re.sub(r"\s+", " ", a or "").strip() == re.sub(r"\s+", " ", b or "").strip()
 
 
-ZONE = os.environ.get("GMAIL_TZ", "America/Los_Angeles")
-"""The zone Gmail shows the user's times in (his account's), for the "On <date> … wrote:" line, as Gmail's own reply writes it."""
+def local_zone():
+    """This machine's zone, by its IANA name (TZ, else /etc/localtime's target), or UTC."""
+    tz = (os.environ.get("TZ") or "").lstrip(":")
+    if not tz:
+        path = os.path.realpath("/etc/localtime")
+        tz = path.split("zoneinfo/", 1)[1] if "zoneinfo/" in path else ""
+    try:
+        return zoneinfo.ZoneInfo(tz).key if tz else "UTC"
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return "UTC"
+
+
+ZONE = os.environ.get("GMAIL_TZ") or local_zone()
+"""The zone Gmail shows the user's times in (GMAIL_TZ: the account's, else this machine's), for the "On <date> … wrote:" line, as Gmail's own reply writes it."""
 
 
 def attribution(m):
     """When a message was sent and who sent it, as Gmail's "On <date> <who> wrote:" line has them: (when, name, address),
-    the time in his zone, as Gmail's own reply says it, whatever zone the sender's Date header was in."""
+    the time in the user's zone, as Gmail's own reply says it, whatever zone the sender's Date header was in."""
     h = m.get("payload", {}).get("headers", [])
     try:
         d = email.utils.parsedate_to_datetime(header(h, "Date"))
@@ -1246,7 +1258,7 @@ QUOTE_START = re.compile(r'(?i)<div[^>]*class="gmail_quote\b')
 
 
 def quote_of_html(page):
-    """The gmail_quote a message's HTML ends with (ours, or Gmail's own in a draft he edited there), or ""."""
+    """The gmail_quote a message's HTML ends with (ours, or Gmail's own in a draft the user edited there), or ""."""
     m = QUOTE_START.search(page or "")
     if not m:
         return ""
@@ -1278,7 +1290,7 @@ def addresses(value):
 
 
 SEND_AS_S = 600
-"""How long an account's send-as addresses are taken as read: they change only when he adds an alias."""
+"""How long an account's send-as addresses are taken as read: they change only when the user adds an alias."""
 send_as_seen = {}
 
 
@@ -1293,8 +1305,8 @@ def send_as_of(acct):
 
 def recipients(acct, orig, send_as, reply_all=False, to=None, cc=None):
     """Who a reply to `orig` goes to, as (to, cc) lists of addresses, the way Gmail's own Reply and Reply all do: to
-    whoever wrote it (its Reply-To when it has one, which takes the sender's place), or for a message of his own, to
-    whom it went. With reply_all, the others it went to stay in To and those it copied stay in Cc. Never one of his
+    whoever wrote it (its Reply-To when it has one, which takes the sender's place), or for a message of the user's own, to
+    whom it went. With reply_all, the others it went to stay in To and those it copied stay in Cc. Never one of the user's
     own addresses (unless it went to nobody else), never anyone twice. A `to` given is who it's to instead (with
     reply_all, everyone else on it goes in Cc); a `cc` given is added to Cc."""
     h = orig.get("payload", {}).get("headers", [])
@@ -1323,13 +1335,13 @@ def recipients(acct, orig, send_as, reply_all=False, to=None, cc=None):
 
 
 def own(send_as, value):
-    """The first of the addresses in a header value that is one of his send-as addresses, as that alias."""
+    """The first of the addresses in a header value that is one of the user's send-as addresses, as that alias."""
     by = {x["sendAsEmail"].lower(): x for x in send_as}
     return next((by[a.lower()] for _, a in addresses(value) if a and a.lower() in by), None)
 
 
 def sender_of(acct, address):
-    """A send-as address as a From header, with the name his addresses go out under; refuses one that isn't his."""
+    """A send-as address as a From header, with the name the user's addresses go out under; refuses one that isn't the user's."""
     send_as = send_as_of(acct)
     alias = next((s for s in send_as if s["sendAsEmail"].lower() == address.lower()), None)
     if not alias:
@@ -1339,10 +1351,10 @@ def sender_of(acct, address):
 
 
 def thread_alias(acct, orig, send_as):
-    """Which of his send-as addresses a reply to `orig` goes from, and why, the way the thread already speaks: the
+    """Which of the user's send-as addresses a reply to `orig` goes from, and why, the way the thread already speaks: the
     address they wrote to (To, then Cc, then Delivered-To) on their latest message in the thread, `orig` first, else
-    the From of his latest message there. What they write to outranks what he last sent from, so one reply that went
-    from the wrong address isn't followed. None when nothing in the thread names one of his send-as addresses."""
+    the From of the user's latest message there. What they write to outranks what the user last sent from, so one reply that went
+    from the wrong address isn't followed. None when nothing in the thread names one of the user's send-as addresses."""
     msgs = [m for m in acct.get(f"threads/{orig['threadId']}", format="metadata",
                                 metadataHeaders=["From", "To", "Cc", "Delivered-To"]).get("messages", [])
             if "DRAFT" not in m.get("labelIds", [])]
@@ -1357,7 +1369,7 @@ def thread_alias(acct, orig, send_as):
     for m in (m for m in newest if "SENT" in m.get("labelIds", [])):
         alias = own(send_as, header(m.get("payload", {}).get("headers", []), "From"))
         if alias:
-            return alias, "the address his earlier messages in this thread came from"
+            return alias, "the address the user's earlier messages in this thread came from"
     return None
 
 
@@ -1380,7 +1392,7 @@ def build(acct, args):
     else:
         alias = next((s for s in send_as if s.get("isDefault")), None) or {"sendAsEmail": acct.address}
         why = "the account's default address"
-    # An address with no name of its own goes out under the name his other addresses use, not bare.
+    # An address with no name of its own goes out under the name the user's other addresses use, not bare.
     name = alias.get("displayName") or next((s["displayName"] for s in send_as if s.get("displayName")), "")
     m, thread, answered, quote, quote_html = email.message.EmailMessage(), None, None, "", ""
     m["From"] = email.utils.formataddr((name, alias["sendAsEmail"]))
@@ -1446,7 +1458,7 @@ def rewrite(acct, draft, text, body, sender=None):
         elif old[field]:
             m[field] = old[field]
     quote = split_quote(text)[1]
-    # The quote stays as it was: the draft's own gmail_quote (Gmail's, if he edited it there), else made from its text.
+    # The quote stays as it was: the draft's own gmail_quote (Gmail's, if the user edited it there), else made from its text.
     page = next((p.get_content() for p in old.walk() if p.get_content_type() == "text/html" and not p.get_filename()), "")
     compose(m, body, quote, quote_of_html(page))
     kept = files(old)
@@ -1529,7 +1541,7 @@ def sent_since(acct, draft_id, mine):
 
 
 def words_of(d):
-    """A draft's own words as he'd see them in Gmail's composer, above the quote of what it answers: read from its HTML
+    """A draft's own words as the user would see them in Gmail's composer, above the quote of what it answers: read from its HTML
     (each div or break a line; Gmail rewraps the text part it saves), else its text."""
     page = html_of(d["message"].get("payload", {}))
     if not page.strip():
@@ -1567,7 +1579,7 @@ def make_draft(args):
     subject), unless the user has edited it in Gmail since."""
     acct = sendable(args["account"])
     if not (args.get("body") or "").strip():
-        raise ValueError("body is required: the words, exactly as he'll approve them")
+        raise ValueError("body is required: the words, exactly as the user will approve them")
     m, thread, envelope = build(acct, args)
     made = made_drafts()
     replace = args.get("replace") or next((i for i, v in made.items() if v["account"] == acct.address and (
@@ -1581,7 +1593,7 @@ def make_draft(args):
         else:
             words = split_quote(text_of(old["message"].get("payload", {})))[0]
             if not args.get("replace") and replace in made and not same(words, made[replace]["body"]):
-                raise ValueError(f"The user edited my draft {replace} in Gmail since I wrote it, so I left it alone. His "
+                raise ValueError(f"The user edited my draft {replace} in Gmail since I wrote it, so I left it alone. The user's "
                                  f"words now: {words!r}. Give replace: \"{replace}\" to write over it anyway.")
             d = acct.put(f"drafts/{replace}", {"id": replace, "message": raw(m, thread)})
     if d is None:
@@ -1605,7 +1617,7 @@ def make_draft(args):
                  "args": {"account": acct.address, "draft": d["id"], "body": "{{draft:reply}}", "key": f"draft:{d['id']}"}},
                 {"label": "Open in Gmail", "url": link},
             ],
-            # This draft going out closes it, not any other reply in its thread (his own, say).
+            # This draft going out closes it, not any other reply in its thread (the user's own, say).
             "resolve_when": f'stream("comms/gmail") | where at > {at} and body.facts.sent == true and body.facts.draft_id == "{d["id"]}"',
         },
     }
@@ -1666,7 +1678,7 @@ def card_blob(a):
 
 def make_approval(args):
     """Several emails at once, for one approval: writes each into Gmail's Drafts (or takes a draft as it stands),
-    sending nothing, and hands back one approval whose Approve & send sends them all, each with his words from the
+    sending nothing, and hands back one approval whose Approve & send sends them all, each with the user's words from the
     card, and whose resolve_when holds once every one of them is sent. All or nothing: if one can't be written, the
     drafts this call made are taken back."""
     emails, default = args.get("emails"), args.get("account")
@@ -1715,7 +1727,7 @@ def make_approval(args):
                     raise ValueError(f"draft {e['draft']} has no words yet: give body")
                 mine = made_drafts().get(d["id"])
                 if rewritten or not mine:
-                    # Kept as one I wrote, so his later edits in Gmail, or a send from there, are seen as his.
+                    # Kept as one I wrote, so the user's later edits in Gmail, or a send from there, are seen as the user's.
                     keep_draft(d["id"], {**(mine or {}), "account": acct.address, "thread": shown["thread_id"], "body": words,
                                          "at": (mine or {}).get("at", at), "to": shown["to"], "subject": shown["subject"]})
                 info = {"draft_id": d["id"], "thread_id": shown["thread_id"], "account": acct.address, "to": shown["to"],
@@ -1797,13 +1809,13 @@ def make_approval(args):
                                    " ".join(f"To {who(w['people'])}: from {w['info']['from_address']}." for w in written))},
         **({"notes": notes} if notes else {}),
         "how": ("Put approval on one ask as it is: the brain's ask {type: approval, text: what they're for and why now, "
-                "with approval.from_line in it so he sees which address it goes from, "
+                "with approval.from_line in it so the user sees which address it goes from, "
                 "drafts, assists, resolve_when, blobs (add your own, like photos), about}. Approve & send runs every Send, "
-                "in order, with his words from the card, and answers with sent (the Sends that ran) once all have gone; "
+                "in order, with the user's words from the card, and answers with sent (the Sends that ran) once all have gone; "
                 "one that fails leaves the ask open, and pressing again sends only what hasn't gone (each Send's key). "
-                "A draft whose words he clears on the card is left out, not sent empty (its Send answers skipped). An "
-                "answer without sent (approved from a notification) means you send each: send {account, draft, body: his "
-                "words for it, key: draft:<id>}. If he declines, discard them (discard {account, draft})."),
+                "A draft whose words the user clears on the card is left out, not sent empty (its Send answers skipped). An "
+                "answer without sent (approved from a notification) means you send each: send {account, draft, body: the user's "
+                "words for it, key: draft:<id>}. If the user declines, discard them (discard {account, draft})."),
     }
 
 
@@ -1850,7 +1862,7 @@ def send(args):
                     **({"summary": "Nothing sent now: that key went before. " + before["summary"]} if before.get("summary") else {})}
         words, already, thread, expected = None, False, None, None
         if (args.get("draft") or args.get("draft_thread")) and args.get("body") is not None and not args["body"].strip():
-            # He cleared its words on the card: that's leaving this one out, never an empty email.
+            # The user cleared its words on the card: that's leaving this one out, never an empty email.
             return {"sent": False, "skipped": True, "draft": args.get("draft"), "thread_id": args.get("draft_thread"),
                     "why": "Its words were cleared on the card, so I sent nothing; the draft stays in Gmail."}
         if args.get("draft") or args.get("draft_thread"):
@@ -1875,7 +1887,7 @@ def send(args):
                     if sender:
                         rewrite(acct, d, text, current, sender)
                 elif mine and same(body, mine["body"]):
-                    words = "as edited in Gmail"  # The card's words untouched, the draft edited in Gmail: his words there go.
+                    words = "as edited in Gmail"  # The card's words untouched, the draft edited in Gmail: the user's words there go.
                     if sender:
                         rewrite(acct, d, text, current, sender)
                 else:
@@ -1984,12 +1996,12 @@ def answer(acct, m):
     latest_id = latest(acct, m["threadId"])
     others = len(all_to) + len(all_cc) > len(to)
     call = {"account": acct.address, "emails": [{"thread": m["threadId"], **({"reply_all": True} if others else {}),
-                                                 "body": "<his words>"}]}
+                                                 "body": "<the user's words>"}]}
     how = (f"To answer it in the user's name: approval {json.dumps(call)} writes the reply into Drafts and gives the card's "
            "drafts, Send and resolve_when (put them on one approval ask as they are); Approve & send sends it and checks "
-           "it's in Sent. Words he already approved go out with send {account, thread, reply_all, body, key}.")
+           "it's in Sent. Words the user already approved go out with send {account, thread, reply_all, body, key}.")
     if not acct.can_send():
-        how += " This account can only read so far: approval and send start enable_send themselves (one tap of his) and say which ask to wait on."
+        how += " This account can only read so far: approval and send start enable_send themselves (one tap of the user's) and say which ask to wait on."
     if latest_id != m["id"]:
         how += f" A reply in the thread answers its latest message ({latest_id}), not this one; reply_to: \"{m['id']}\" answers this one."
     return {"thread": m["threadId"], "reply": {"to": to}, **({"reply_all": {"to": all_to, "cc": all_cc}} if others else {}),
@@ -2111,7 +2123,7 @@ TOOLS = [
     },
     {
         "name": "draft",
-        "description": "Write an email in the user's name into Gmail's Drafts, sending nothing: a reply or reply-all in a thread (thread or reply_to; to its sender, or with reply_all everyone on it as Gmail's Reply all does; Re: its subject, Gmail's quote under the words) or a new email (to, subject), from any send-as address, attachments included, on an account with send access. It shows in the thread in Gmail on any device, for him to read or edit there. Writing again in the same thread updates the draft I made there (unless he has edited it in Gmail since; replace: its id writes over it anyway). On an account that can only read, it starts enable_send instead and says which ask to wait on. A reply goes from the alias the thread uses (the one of his send-as addresses their message was sent to, else the From of his earlier messages there) unless from says otherwise. Returns the draft (draft_id, thread_id, envelope with from_address and from_why, link) and approval: the drafts (each label saying the address it goes from), from_line (a sentence for the card's text saying which address it goes from), assists (Send, Open in Gmail) and resolve_when to put on the approval ask as they are, so Approve & send or Send sends exactly his version and the ask closes itself once it's sent, from the card or from Gmail.",
+        "description": "Write an email in the user's name into Gmail's Drafts, sending nothing: a reply or reply-all in a thread (thread or reply_to; to its sender, or with reply_all everyone on it as Gmail's Reply all does; Re: its subject, Gmail's quote under the words) or a new email (to, subject), from any send-as address, attachments included, on an account with send access. It shows in the thread in Gmail on any device, for the user to read or edit there. Writing again in the same thread updates the draft I made there (unless the user has edited it in Gmail since; replace: its id writes over it anyway). On an account that can only read, it starts enable_send instead and says which ask to wait on. A reply goes from the alias the thread uses (the one of the user's send-as addresses their message was sent to, else the From of the user's earlier messages there) unless from says otherwise. Returns the draft (draft_id, thread_id, envelope with from_address and from_why, link) and approval: the drafts (each label saying the address it goes from), from_line (a sentence for the card's text saying which address it goes from), assists (Send, Open in Gmail) and resolve_when to put on the approval ask as they are, so Approve & send or Send sends exactly the user's version and the ask closes itself once it's sent, from the card or from Gmail.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -2121,7 +2133,7 @@ TOOLS = [
                 },
                 "from": {
                     "type": "string",
-                    "description": "One of that account's send-as addresses, like alias@example.com. Default for a reply: the alias the thread uses (the one of his addresses their message was sent to, else the From of his earlier messages there); else the account's default."
+                    "description": "One of that account's send-as addresses, like alias@example.com. Default for a reply: the alias the thread uses (the one of the user's addresses their message was sent to, else the From of the user's earlier messages there); else the account's default."
                 },
                 "thread": {
                     "type": "string",
@@ -2133,7 +2145,7 @@ TOOLS = [
                 },
                 "reply_all": {
                     "type": "boolean",
-                    "description": "For a reply: everyone on the message it answers, as Gmail's Reply all does: the others it went to stay in To and those it copied in Cc, never one of his own addresses (a cc given is added to them)."
+                    "description": "For a reply: everyone on the message it answers, as Gmail's Reply all does: the others it went to stay in To and those it copied in Cc, never one of the user's own addresses (a cc given is added to them)."
                 },
                 "quote": {
                     "type": "boolean",
@@ -2154,7 +2166,7 @@ TOOLS = [
                 },
                 "body": {
                     "type": "string",
-                    "description": "Plain text, his words alone (the quote goes under them on its own)."
+                    "description": "Plain text, the user's words alone (the quote goes under them on its own)."
                 },
                 "attachments": {
                     "type": "array",
@@ -2174,7 +2186,7 @@ TOOLS = [
     },
     {
         "name": "approval",
-        "description": "Several emails in the user's name for one approval, in one step: writes each into Gmail's Drafts (a reply in a thread or a new email, each with draft's arguments; {draft: <id>} takes one already written, with new words if you give body), sending nothing, and hands back approval to put on one brain ask (type approval) as it is: drafts (a field each on the card, named after who it's to, its label saying the address it goes from: a reply from the alias the thread uses unless its from says otherwise), from_line (a sentence for the card's text saying which address each goes from), a Send for each (they fold into the card's one Approve & send, which sends them all with his edits, never twice), Open drafts in Gmail, the attachments as blobs for the card, and resolve_when, which holds once every one is sent, from the card or from Gmail. A draft he empties on the card is left out, not sent. On an account that can only read, it starts enable_send instead and says which ask to wait on. All or nothing: if one can't be written, the drafts this made are taken back. discard drops stale drafts (an earlier round's) first.",
+        "description": "Several emails in the user's name for one approval, in one step: writes each into Gmail's Drafts (a reply in a thread or a new email, each with draft's arguments; {draft: <id>} takes one already written, with new words if you give body), sending nothing, and hands back approval to put on one brain ask (type approval) as it is: drafts (a field each on the card, named after who it's to, its label saying the address it goes from: a reply from the alias the thread uses unless its from says otherwise), from_line (a sentence for the card's text saying which address each goes from), a Send for each (they fold into the card's one Approve & send, which sends them all with the user's edits, never twice), Open drafts in Gmail, the attachments as blobs for the card, and resolve_when, which holds once every one is sent, from the card or from Gmail. A draft the user empties on the card is left out, not sent. On an account that can only read, it starts enable_send instead and says which ask to wait on. All or nothing: if one can't be written, the drafts this made are taken back. discard drops stale drafts (an earlier round's) first.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -2201,7 +2213,7 @@ TOOLS = [
                             "bcc": {"description": "Address or list of addresses."},
                             "subject": {"type": "string"},
                             "from": {"type": "string", "description": "A send-as address of its account (default for a reply: the alias the thread uses)."},
-                            "body": {"type": "string", "description": "Plain text, his words alone."},
+                            "body": {"type": "string", "description": "Plain text, the user's words alone."},
                             "attachments": {"type": "array", "description": "Paths on the server, or blobs as {blob, name, type?}; they go on the card too.", "items": {}}
                         }
                     }
@@ -2219,7 +2231,7 @@ TOOLS = [
     },
     {
         "name": "send",
-        "description": "Send an email in the user's name from a connected account with send access (gmail-account facts.can_send), from the server, so no Mac needs to be awake and no browser is driven: a Gmail draft (draft: its id, as draft returned it, or draft_thread: its thread's id), a reply or reply-all in a thread (thread or reply_to, with reply_all), or a new email (to, subject). With a draft and body, body is what he approved: when it differs from the draft, the draft's words become body (its quote and attachments stay); when only the draft was edited, in Gmail, his Gmail words go. It speaks for him: only for words he asked for or approved, from an approval ask's button with the text as {{draft:<name>}}. Give key so a second press never sends twice. A reply goes from the alias the thread uses (the one of his send-as addresses their message was sent to, else the From of his earlier messages there) unless from says otherwise; with a draft, from rewrites its From. Returns the sent message once Gmail marks it SENT: the From and who it went to (to, cc, bcc) as Gmail has them in Sent (from_mismatch when the From isn't the address meant), in_thread (whether a reply landed in the thread it answers), which words went, and summary, where it went in a sentence to say as it is; if a bounce comes back into its thread, the message is recorded again with facts.bounced. On an account that can only read, it starts enable_send and says which ask to wait on.",
+        "description": "Send an email in the user's name from a connected account with send access (gmail-account facts.can_send), from the server, so no Mac needs to be awake and no browser is driven: a Gmail draft (draft: its id, as draft returned it, or draft_thread: its thread's id), a reply or reply-all in a thread (thread or reply_to, with reply_all), or a new email (to, subject). With a draft and body, body is what the user approved: when it differs from the draft, the draft's words become body (its quote and attachments stay); when only the draft was edited, in Gmail, the user's Gmail words go. It speaks for the user: only for words the user asked for or approved, from an approval ask's button with the text as {{draft:<name>}}. Give key so a second press never sends twice. A reply goes from the alias the thread uses (the one of the user's send-as addresses their message was sent to, else the From of the user's earlier messages there) unless from says otherwise; with a draft, from rewrites its From. Returns the sent message once Gmail marks it SENT: the From and who it went to (to, cc, bcc) as Gmail has them in Sent (from_mismatch when the From isn't the address meant), in_thread (whether a reply landed in the thread it answers), which words went, and summary, where it went in a sentence to say as it is; if a bounce comes back into its thread, the message is recorded again with facts.bounced. On an account that can only read, it starts enable_send and says which ask to wait on.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -2229,7 +2241,7 @@ TOOLS = [
                 },
                 "from": {
                     "type": "string",
-                    "description": "One of that account's send-as addresses, like alias@example.com. Default for a reply: the alias the thread uses (the one of his addresses their message was sent to, else the From of his earlier messages there); else the account's default."
+                    "description": "One of that account's send-as addresses, like alias@example.com. Default for a reply: the alias the thread uses (the one of the user's addresses their message was sent to, else the From of the user's earlier messages there); else the account's default."
                 },
                 "thread": {
                     "type": "string",
@@ -2241,7 +2253,7 @@ TOOLS = [
                 },
                 "reply_all": {
                     "type": "boolean",
-                    "description": "For a reply: everyone on the message it answers, as Gmail's Reply all does: the others it went to stay in To and those it copied in Cc, never one of his own addresses (a cc given is added to them)."
+                    "description": "For a reply: everyone on the message it answers, as Gmail's Reply all does: the others it went to stay in To and those it copied in Cc, never one of the user's own addresses (a cc given is added to them)."
                 },
                 "quote": {
                     "type": "boolean",
@@ -2289,7 +2301,7 @@ TOOLS = [
     },
     {
         "name": "enable_send",
-        "description": "Give a Gmail account send access (drafts and sending) when it can only read, with one tap of the user's: it starts Google's consent and drives it in a background tab of the Mac mini's Chrome (signed in to his Google accounts) up to the last page (\"Manage drafts and send emails\"), holds that tab, and puts one approval in his queue whose Approve presses its Continue; once Google comes back, the account's facts.can_send turns true and the card closes itself. A step only he can take on the way (a passkey, a phone prompt, a CAPTCHA) goes up as a card with the tab live on it instead. draft, approval and send start this themselves when they meet an account that can only read, and say which ask to wait on. Answers can_send, and while it waits on him the ask's id: wait on it (the brain's wait op) or follow it, then do what needed sending.",
+        "description": "Give a Gmail account send access (drafts and sending) when it can only read, with one tap of the user's: it starts Google's consent and drives it in a background tab of a Mac's Chrome (GMAIL_GRANT_MAC, signed in to the user's Google accounts) up to the last page (\"Manage drafts and send emails\"), holds that tab, and puts one approval in the user's queue whose Approve presses its Continue; once Google comes back, the account's facts.can_send turns true and the card closes itself. A step only the user can take on the way (a passkey, a phone prompt, a CAPTCHA) goes up as a card with the tab live on it instead. draft, approval and send start this themselves when they meet an account that can only read, and say which ask to wait on. Answers can_send, and while it waits on the user the ask's id: wait on it (the brain's wait op) or follow it, then do what needed sending.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -2317,7 +2329,7 @@ TOOLS = [
     },
     {
         "name": "drafts",
-        "description": "The Gmail drafts in an account (or one thread), newest first: who each is to, its words, whether I made it and whether he has edited it in Gmail since, and its link.",
+        "description": "The Gmail drafts in an account (or one thread), newest first: who each is to, its words, whether I made it and whether the user has edited it in Gmail since, and its link.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -2340,7 +2352,7 @@ TOOLS = [
     },
     {
         "name": "draft_words",
-        "description": "A Gmail draft's own words, as he'd see them in Gmail (above the quote of what it answers): read them, or with text, write them in place of its words (its recipients, subject, quote and attachments stay), sending nothing. Switch's core calls it to keep an approval card's draft and the Gmail draft one version: his edits in either reach the other. Returns text, or gone once it's sent or deleted.",
+        "description": "A Gmail draft's own words, as the user would see them in Gmail (above the quote of what it answers): read them, or with text, write them in place of its words (its recipients, subject, quote and attachments stay), sending nothing. Switch's core calls it to keep an approval card's draft and the Gmail draft one version: the user's edits in either reach the other. Returns text, or gone once it's sent or deleted.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -2353,7 +2365,7 @@ TOOLS = [
     },
     {
         "name": "discard",
-        "description": "Delete a Gmail draft, sending nothing: one I made (by its id, or draft_thread: its thread), or any draft by its id. For an approval he declined or a reply that's moot. Returns what it was.",
+        "description": "Delete a Gmail draft, sending nothing: one I made (by its id, or draft_thread: its thread), or any draft by its id. For an approval the user declined or a reply that's moot. Returns what it was.",
         "input_schema": {
             "type": "object",
             "properties": {

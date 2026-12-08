@@ -1,9 +1,9 @@
-"""Google's sign-in and consent, driven in a background tab of a Mac's Chrome (the Mac mini's, signed in to the user's
+"""Google's sign-in and consent, driven in a background tab of a Mac's Chrome (one signed in to the user's
 Google accounts) through the macOS appendage's browser action, for any Switchboard Google appendage's scopes.
 
 The driving stops on Google's last page, the one whose Continue grants the scopes: that click is the user's, so the tab is
-held there and an approval goes in his queue, whose Approve presses it. A step only a person can do on the way (a
-passkey, a prompt on his phone, a CAPTCHA) goes up instead as a card with that tab live on it.
+held there and an approval goes in the user's queue, whose Approve presses it. A step only a person can do on the way (a
+passkey, a prompt on the user's phone, a CAPTCHA) goes up instead as a card with that tab live on it.
 
 Grown from gmail's grant.py (its send-access grant), made general: the last page is the one that lists the scopes
 (Google's granular consent, with a box each), or a sign-in confirmation that leads nowhere else. `classify` reads a

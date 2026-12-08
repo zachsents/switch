@@ -121,8 +121,8 @@ shared("read", [("sheets_read", has("sheet")), ("gmail_read", has("id"))], read_
 
 shared("discard", [("oauth_discard", has("connect")), ("gmail_discard", has("account", "draft", "draft_thread"))], description=(
     "Gmail: delete a draft, sending nothing (account, and draft or draft_thread): one I made, or any draft by its id; "
-    "for an approval he declined or a reply that's moot. Returns what it was. Or, with connect: drop a connect waiting "
-    "on the user (it's moot, or he declined): closes its card if it's open and lets its tab go. Nothing is granted."))
+    "for an approval the user declined or a reply that's moot. Returns what it was. Or, with connect: drop a connect waiting "
+    "on the user (it's moot, or the user declined): closes its card if it's open and lets its tab go. Nothing is granted."))
 
 shared("connect", [("oauth_connect", has("appendage")), ("gmail_connect", lambda a: True)], description=(
     "With appendage: " + specs["oauth_connect"]["description"] + " Without it (address, send): Gmail's own consent "
