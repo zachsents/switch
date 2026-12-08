@@ -37,7 +37,7 @@ import {
   UpdateExtension,
 } from "@switch/brain"
 import type { Installed } from "@switch/brain"
-import { Hosts, hostsOf, Sessions } from "@switch/agent"
+import { AccountRemoved, allAccounts, Hosts, hostsOf, Sessions } from "@switch/agent"
 import { Gateway, inProcess } from "@switch/gateway"
 import type { Plug } from "@switch/gateway"
 import { defineApp, readManifest, removeWithin, tool } from "switch-ext-kit"
@@ -208,6 +208,8 @@ const lastRuns = (db: Database) =>
 // ——— The reads (reads.ts), run in a reader thread ———
 
 /** What the log last said of each extension's run on each machine. */
+/** Each account as last logged. */
+const accountsRead = defineRead("core/runtime/accounts", allAccounts)
 const lastRunsRead = defineRead("core/runtime/last-runs", (db) => lastRuns(db))
 
 /** Every installed extension that reads. */
@@ -796,6 +798,24 @@ export const runtimeLayer = (options: {
               away = r
               const logins = m.turns.logins.map((l) => ({ ...l, id: `${m.machine}:${l.id}` }))
               yield* turnHosts.attach(r.machine, hostsOf(logins, r.machine))
+              // A login the machine no longer offers (taken out of its config) is retired: no
+              // account of it is left behind, signed out under its id.
+              const offered = new Set(logins.map((l) => l.id))
+              const retired = (yield* brain.read(accountsRead)).filter(
+                (a) => a.host.startsWith(`${m.machine}:`) && !offered.has(a.host),
+              )
+              if (retired.length > 0) {
+                yield* Effect.ignore(
+                  brain.ingest(
+                    retired.map((a) => ({
+                      id: EventId.make(`account-retired:${a.host}:${linked}`),
+                      type: AccountRemoved.type,
+                      source: "runtime",
+                      payload: { host: a.host },
+                    })),
+                  ),
+                )
+              }
             })
           const hello = (m: Extract<ToCore, { t: "hello" }>) =>
             Effect.gen(function* greeting() {

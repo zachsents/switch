@@ -19,6 +19,8 @@ import authorize
 import drive
 import mail
 import gmail_files  # noqa: F401  (Gmail's attachments tool)
+import gmail_manage  # noqa: F401  (Gmail's labels, archive, read, stars, trash, filters and push tools)
+import gmail_push  # noqa: F401  (Gmail's push: its subscription read as notifications come)
 import oauth  # noqa: F401  (its tools and loops)
 import data_access  # noqa: F401  (an OAuth app's Data Access page: consent_scopes, set_consent_scopes, save_consent_scopes)
 import scope_audit  # noqa: F401  (an OAuth app's scopes checked against its code, Console and justifications)

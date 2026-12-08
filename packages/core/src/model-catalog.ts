@@ -359,14 +359,23 @@ export class Profiles extends Context.Service<
           }
         }
         yield* hosts.merge(same)
+        const was = (yield* brain.read(profilesRead)).accounts
+        // A login signed out, or that couldn't say who it is now, is still who it last said it
+        // was: its email stays, so it's shown and known by it, never by its id.
+        const before = new Map(
+          was.flatMap((a) =>
+            a.email !== undefined && a.email !== "" ? [[a.host, a.email] as const] : [],
+          ),
+        )
         const accounts = probed
           .filter((a) => !same.has(a.host))
           .map((a) => {
+            const email = "email" in a && a.email !== "" ? a.email : before.get(a.host)
+            const who = email === undefined ? a : { ...a, email }
             const others = [...same].filter(([, to]) => to === a.host).map(([from]) => from)
-            return others.length > 0 ? { ...a, same: others } : a
+            return others.length > 0 ? { ...who, same: others } : who
           })
         // The catalog as it was read last is no news: a poll of /models records nothing.
-        const was = (yield* brain.read(profilesRead)).accounts
         if (canonical(was) === canonical(accounts)) {
           return
         }

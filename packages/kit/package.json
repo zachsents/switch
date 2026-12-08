@@ -9,7 +9,8 @@
     "directory": "packages/kit"
   },
   "bin": {
-    "ui-captions": "./bin/ui-captions.ts"
+    "ui-captions": "./bin/ui-captions.ts",
+    "no-poll": "./bin/no-poll.ts"
   },
   "files": [
     "src",

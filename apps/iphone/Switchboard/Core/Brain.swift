@@ -377,7 +377,7 @@ nonisolated struct Job: Identifiable, Hashable {
 nonisolated struct Account: Identifiable, Hashable {
   let host: String
   /// What it's shown as: the email its login reports, else its provider's name.
-  let label: String
+  var label: String
   let provider: String
   let up: Bool
   let problem: String
@@ -391,15 +391,20 @@ nonisolated struct Account: Identifiable, Hashable {
     let used: Double
   }
 
-  /// `account.state` doesn't carry the label: `was` is the one the snapshot gave.
+  /// `account.state` doesn't carry the label: `was` is the one the snapshot gave, else its
+  /// provider's name, never its id.
   init(_ j: JSON, was: String? = nil) {
     host = j["host"].str
-    label = j["label"].str.isEmpty ? (was ?? j["host"].str) : j["label"].str
     provider = j["provider"].str
+    label = j["label"].str.isEmpty ? (was ?? Account.providerName(provider)) : j["label"].str
     up = j["up"].bool == true
     problem = j["problem"].str
     limitedUntil = j["limitedUntil"].number ?? 0
     windows = j["windows"].array.map { Window(name: $0["name"].str, used: $0["used"].number ?? 0) }
+  }
+
+  static func providerName(_ provider: String) -> String {
+    ["claude": "Claude", "codex": "Codex", "fx": "FX"][provider] ?? provider.capitalized
   }
 }
 
@@ -1078,6 +1083,14 @@ final class Brain {
       activities[id] = p["phase"].str == "end" ? nil : Job(p)
     case "account.state":
       accounts[p["host"].str] = Account(p, was: accounts[p["host"].str]?.label)
+    case "account.removed":
+      accounts[p["host"].str] = nil
+    // A login found to be another's account is that account's now; each is shown by its email.
+    case "model.catalog":
+      for a in p["accounts"].array {
+        for from in a["same"].array { accounts[from.str] = nil }
+        if !a["email"].str.isEmpty { accounts[a["host"].str]?.label = a["email"].str }
+      }
     case "memory.written", "setting.set":
       let space = p["space"].str
       guard !space.isEmpty, !p["decision"].str.isEmpty || e.type == "setting.set" else { return }

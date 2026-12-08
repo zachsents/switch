@@ -2,7 +2,7 @@
 //! down the left, the one open beside it. ⌘, (or a section asked for from the app) brings it forward
 //! at that section; Esc and ⌘W close it.
 
-mod accounts;
+pub(crate) mod accounts;
 mod act;
 mod calls;
 pub mod connection_actions;

@@ -965,7 +965,11 @@ fn credential_of(c: &Value, status: Option<CredentialStatus>, at: f64) -> Creden
 fn subscription_of(a: &Value, label: Option<String>) -> Subscription {
     let host = gs(a, "host");
     Subscription {
-        label: opt(a, "label").or(label).unwrap_or_else(|| host.clone()),
+        // Never its id: a login's label is its email, else its provider's name.
+        label: opt(a, "label").or(label).unwrap_or_else(|| {
+            let provider = gs(a, "provider");
+            crate::settings::accounts::launch_label(&provider).map(str::to_string).unwrap_or(provider)
+        }),
         provider: gs(a, "provider"),
         up: gb(a, "up"),
         problem: gs(a, "problem"),
@@ -1528,11 +1532,15 @@ impl Brain {
             "account.removed" => {
                 self.subscriptions.shift_remove(&gs(p, "host"));
             }
-            // A login found to be another's account is that account's now.
+            // A login found to be another's account is that account's now; each is shown by the
+            // email its login reports.
             "model.catalog" => {
                 for a in list(get(p, "accounts")) {
                     for from in list(get(a, "same")) {
                         self.subscriptions.shift_remove(&s(from));
+                    }
+                    if let (Some(email), Some(sub)) = (opt(a, "email").filter(|e| !e.is_empty()), self.subscriptions.get_mut(&gs(a, "host"))) {
+                        sub.label = email;
                     }
                 }
             }
