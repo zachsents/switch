@@ -40,3 +40,13 @@ test("picks older than ten minutes drop out of the rate", () => {
   expect(later.picks).toBe(1)
   expect(later.late).toBe(0)
 })
+
+test("each step's tally is its own", () => {
+  const picks = effortPicks()
+  const reads = effortPicks()
+  const t0 = 1_000_000_000
+  for (let i = 0; i < 4; i += 1) {
+    picks.add(true, t0 + i * 1000)
+  }
+  expect(reads.add(true, t0 + 5000).report).toBe(false)
+})

@@ -117,6 +117,42 @@ const strip = (s: string) =>
     .replace(/^```(?:json)?\s*/u, "")
     .replace(/\s*```$/u, "")
 
+/** How long a stretch of calls a fallback rate is over. */
+const FALLBACK_WINDOW_MS = 10 * 60_000
+/** At least this many calls in the window before its rate means anything. */
+const FALLBACK_MIN = 4
+
+/**
+ * Calls of a step with a fallback (the effort pick, the pre-read) and how many fell back, over the
+ * last FALLBACK_WINDOW_MS. One that falls back is handled and the turn runs as usual: counted
+ * here, and trouble only when most calls in the window fall back (its model slow or down), said
+ * at most once a window.
+ */
+export const fallbacks = () => {
+  const calls: { at: number; fell: boolean }[] = []
+  let reportedAt = 0
+  return {
+    /** Counts a call; answers the window's tally, and whether it's now trouble to report. */
+    add: (fell: boolean, now = Date.now()) => {
+      calls.push({ at: now, fell })
+      while (calls.length > 0 && (calls[0]?.at ?? now) <= now - FALLBACK_WINDOW_MS) {
+        calls.shift()
+      }
+      const late = calls.filter((c) => c.fell).length
+      const often = calls.length >= FALLBACK_MIN && late * 2 > calls.length
+      const report = fell && often && now - reportedAt >= FALLBACK_WINDOW_MS
+      if (report) {
+        reportedAt = now
+      }
+      return { picks: calls.length, late, report }
+    },
+  }
+}
+export const effortPicks = fallbacks
+
+const pickTally = fallbacks()
+const readTally = fallbacks()
+
 export const preRead = (
   text: string,
   /** Which of its words were dictated, if any were. */
@@ -139,7 +175,25 @@ export const preRead = (
     } satisfies Read
   }).pipe(
     Effect.timeout("6 seconds"),
-    Effect.tapError((e) => Effect.logWarning(`Pre-read failed: ${String(e)}`)),
+    // It runs beside the turn, which already has their words as they wrote them: one that fails
+    // only goes without its fixes, title and parts. Counted, and reported only when it's most
+    // pre-reads of late.
+    Effect.tapError((e) =>
+      Effect.sync(() => {
+        const t = readTally.add(true)
+        if (t.report) {
+          reportError({
+            surface: "core",
+            kind: "error",
+            message: `Pre-reads failing: ${String(t.late)} of ${String(t.picks)} in 10 min went without one`,
+            stack: String(e),
+          })
+        }
+      }).pipe(
+        Effect.andThen(Effect.logInfo(`Pre-read fell back to the words as written: ${String(e)}`)),
+      ),
+    ),
+    Effect.tap(() => Effect.sync(() => readTally.add(false))),
     Effect.orElseSucceed((): Read => ({
       text,
       title: "",
@@ -173,39 +227,6 @@ const STABLE =
   "is as hard as working out what it refers to, never a quick one-liner."
 
 const isEffort = (v: unknown): v is Effort => EFFORTS.some((e) => e === v)
-
-/** How long a stretch of picks the timeout rate is over. */
-const PICKS_WINDOW_MS = 10 * 60_000
-/** At least this many picks in the window before its rate means anything. */
-const PICKS_MIN = 4
-
-/**
- * Picks and their timeouts over the last PICKS_WINDOW_MS. A pick that runs out of its budget falls
- * back to the default effort and the turn runs as usual: a handled timeout, counted here, and
- * trouble only when most picks in the window time out (the decision model slow or down).
- */
-export const effortPicks = () => {
-  const picks: { at: number; timedOut: boolean }[] = []
-  let reportedAt = 0
-  return {
-    /** Counts a pick; answers the window's tally, and whether it's now trouble to report. */
-    add: (timedOut: boolean, now = Date.now()) => {
-      picks.push({ at: now, timedOut })
-      while (picks.length > 0 && (picks[0]?.at ?? now) <= now - PICKS_WINDOW_MS) {
-        picks.shift()
-      }
-      const late = picks.filter((p) => p.timedOut).length
-      const often = picks.length >= PICKS_MIN && late * 2 > picks.length
-      const report = timedOut && often && now - reportedAt >= PICKS_WINDOW_MS
-      if (report) {
-        reportedAt = now
-      }
-      return { picks: picks.length, late, report }
-    },
-  }
-}
-
-const pickTally = effortPicks()
 
 /**
  * The effort for a message, given the user's rules and default effort and the last lines of its
