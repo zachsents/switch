@@ -21,7 +21,7 @@ import {
 } from "@switch/autonomy"
 import type { Alarm, AlarmLine } from "@switch/autonomy"
 import { Sessions } from "@switch/agent"
-import { Brain, defineRead, HOME, ThreadId } from "@switch/brain"
+import { Brain, defineRead, HOME, machines, ThreadId } from "@switch/brain"
 import type { StoredEvent } from "@switch/brain"
 import { Gateway } from "@switch/gateway"
 import { Effect, Layer, Schema, Stream } from "effect"
@@ -223,15 +223,21 @@ const ring = (alarm: Alarm, id: string, machine: string, e: StoredEvent, v: numb
     )
   })
 
-/** Every alarm, and the ids of those open on `machine`. */
-const alarmsRead = defineRead("core/alarms/alarms", (db, machine: string) => ({
-  alarms: alarmsOf(db),
-  open: new Set(
-    openSurprises(db)
-      .filter((s) => s.id.startsWith(PREFIX) && s.id.endsWith(`:${machine}`))
+/**
+ * Every alarm, the ids of those open on `machine`, and of those open on a machine the core doesn't
+ * know (a name a Mac reported before it was linked, which no reading will ever clear).
+ */
+const alarmsRead = defineRead("core/alarms/alarms", (db, machine: string) => {
+  const known = new Set(machines(db).map((m) => m.machine))
+  const alarmed = openSurprises(db).filter((s) => s.id.startsWith(PREFIX))
+  return {
+    alarms: alarmsOf(db),
+    open: alarmed.filter((s) => s.id.endsWith(`:${machine}`)).map((s) => s.id),
+    unknown: alarmed
+      .filter((s) => !known.has(s.id.slice(s.id.lastIndexOf(":") + 1)))
       .map((s) => s.id),
-  ),
-}))
+  }
+})
 
 /** A reading against every alarm: each past its line rings, once; each open one that's over ends. */
 const read = (e: StoredEvent) =>
@@ -241,7 +247,9 @@ const read = (e: StoredEvent) =>
     if (typeof machine !== "string" || machine === "") {
       return
     }
-    const { alarms, open } = yield* brain.read(alarmsRead, machine)
+    const got = yield* brain.read(alarmsRead, machine)
+    const { alarms } = got
+    const open = new Set(got.open)
     const live = new Set<string>()
     for (const alarm of alarms) {
       const id = `${PREFIX}${alarm.name}:${machine}`
@@ -255,11 +263,14 @@ const read = (e: StoredEvent) =>
         yield* ring(alarm, id, machine, e, v)
       }
     }
-    // An alarm retired while it rang is over.
+    // An alarm retired while it rang is over, and so is one on a machine the core doesn't know.
     for (const id of open) {
       if (!live.has(id)) {
         yield* resolveSurprise(id)
       }
+    }
+    for (const id of got.unknown) {
+      yield* resolveSurprise(id)
     }
   })
 

@@ -10,7 +10,8 @@
     "./windows": "./src/windows.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test src"
   },
   "dependencies": {
     "@cursor/sdk": "1.4.2",

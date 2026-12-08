@@ -474,44 +474,14 @@ Packaging:
 
 - `build.rs` builds the Swift helpers beside the binary and compiles `snapshot.m` in.
 - `scripts/bundle.sh` makes the app: icon, helpers in `Contents/MacOS`, the microphone's
-  entitlement and prompt, its name, id, version and update feed from the environment, signed with a
-  Developer ID (hardened, timestamped) when given one, else ad hoc. It registers the `switchboard`
-  scheme only when told (`SWITCH_APP_SCHEME`): a test copy beside the live app would take its links.
-- `scripts/ship.sh` (on the server, from this branch; never main's deploy): builds a commit, signs
-  with the deploy's identity, notarizes and staples, and publishes to `~/.switch/updates-gpui`
-  (`update.json` and the zip), served by `ax.switch.updates-gpui` on loopback and Tailscale Serve on
-  port 8446. It's "Switch GPUI" under `<appId>.gpui` beside the live app; `SWITCH_GPUI_LIVE=1`
-  builds it as the live app (its name, `appId`, the scheme), for the cutover. The live app's
-  Electrobun updater can't install it: the cutover installs it once by hand, and it updates itself
-  from then on. Not yet run on the server: the plan below.
-
-### The update feed's first run (a plan; not run: the user's call at cutover)
-
-On the server (the mini), as its user, with nothing else of the cutover needed first:
-
-1. Check the ports are free: `tailscale serve status` has nothing on 8446, and
-   `lsof -nP -iTCP:4881 -sTCP:LISTEN` shows nothing. (8443 is the Electrobun app's feed; 8444 is
-   taken by something else, which is why this one is 8446.) Free disk: the build's target in
-   `~/.switch/gpui-target` takes about 3 GB.
-2. The branch is on the server: `git -C ~/.switch/repo.git rev-parse gpui-desktop` (every landing
-   pushes it there).
-3. Run the lane from the branch itself:
-   `git -C ~/.switch/repo.git show gpui-desktop:apps/desktop-gpui/scripts/ship.sh | sh -s "$(git -C ~/.switch/repo.git rev-parse gpui-desktop)"`.
-   For the cutover build, `SWITCH_GPUI_LIVE=1` in front of `sh` (the live name, `appId`, the
-   `switchboard` scheme); without it, "Switch GPUI" under `<appId>.gpui`, beside the live app.
-   It checks out `~/.switch/gpui-src` at the commit, builds (utility QoS), signs with the deploy's
-   identity, notarizes and staples (Apple being slow leaves it signed, not stapled), packs the zip,
-   writes `update.json` and swaps `~/.switch/updates-gpui` in whole, then sets up the feed: the
-   `ax.switch.updates-gpui` LaunchAgent (python's http.server on 127.0.0.1:4881) and Tailscale Serve
-   on 8446. Its log: `~/Library/Logs/switch/gpui-build.log`.
-4. Check it: `curl -s https://<server>.<tailnet>:8446/update.json` from another Mac on the tailnet
-   names the version, commit and SHA-256; `codesign --verify --deep --strict` and
-   `spctl -a -vv` on `~/.switch/gpui-src/apps/desktop-gpui/build/<name>.app` pass.
-5. Install the app once by hand on each Mac (the Electrobun app's updater can't install it): the
-   zip from the feed, unzipped into /Applications. From then on it updates itself from the feed.
-6. Each later release: step 3 again. Undo: `launchctl bootout gui/$(id -u)/ax.switch.updates-gpui`,
-   `tailscale serve --https=8446 off`, remove `~/.switch/updates-gpui`, `~/.switch/gpui-src` (a
-   worktree of repo.git: `git -C ~/.switch/repo.git worktree remove`) and `~/.switch/gpui-target`.
+  entitlement and prompt, its name, id, version and update feed from the environment, signed ad hoc.
+  It registers the `switchboard` scheme only when told (`SWITCH_APP_SCHEME`): a test copy beside
+  the live app would take its links.
+- The deploy's app lane (`ship.sh app`, where the core runs) has a build Mac compile it
+  (`scripts/build-mac.sh`, the first of deploy.json's `builders` that answers), then signs it with
+  the Developer ID (`scripts/sign.sh`, rcodesign), notarizes and staples it, and publishes it to
+  `~/.switch/updates-gpui` (`update.json` and the zip), served on loopback and Tailscale Serve on
+  port 8446, as the live app (its name, `appId`, the scheme). Each Mac's app updates itself from it.
 
 ## Web content (`base/src/webview.rs`)
 
@@ -544,6 +514,14 @@ for the parent). `widgets/page.rs` answers the MCP Apps bridge.
   the mini (`keys`, `framed-keys`, AppKit events through the app's queue): before, the page heard
   every key, even after a click on the app; now it hears none until clicked, then none after a
   click on the app.
+- A refused page doesn't leave the keys on the window: AppKit takes them from the app's view
+  before asking the page, and a refusal left them on the window itself, where every key beeped (a
+  live view loading, reconnecting or coming back on screen while the message box had the keys; a
+  standalone AppKit check on the mini showed the window as first responder after the page's load).
+  The app's view takes them back right after, and when a page that had them is hidden or goes; the
+  main window, like an ask's, also takes them when no view has them
+  (`scripts/check-relay-typing.sh` focuses Home's box, adds an ask with a stand-in live view, and
+  types).
 - An app's page: frames from its `frameDomains` load (its CSP's `frame-src`, WebKit's rules, and
   the guard letting a frame of its own go there); a link to a new window or the top is stopped as
   it's clicked, before WebKit reaches for it; a CSP host matches whole, not as the start of a
@@ -642,7 +620,7 @@ YES`, or a crashed run's restore prompt holds the next one.
 ## The cutover
 
 The Rust app takes the Electrobun app's place on each Mac by being installed as
-`/Applications/Switchboard.app`, built as the live app (`ship.sh` with `SWITCH_GPUI_LIVE=1`: the
+`/Applications/Switchboard.app`, built as the live app (the deploy's app lane: the
 live name, bundle id and the switchboard scheme). What it keeps is its bundle's own
 (`~/Library/Application Support/<id>/gpui`: outbox, marks, kept snapshot, theme), so a side-by-side
 or test build never shares an outbox, a mark or a credential with it. Only the copy installed at

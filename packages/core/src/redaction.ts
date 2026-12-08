@@ -8,6 +8,7 @@ import { Database } from "bun:sqlite"
 import {
   Brain,
   defineRead,
+  machines,
   ownSecret,
   ownShape,
   redact,
@@ -111,6 +112,13 @@ const boxesOf = (lines: typeof PictureText.Type.lines) => {
   })
 }
 
+/** The machines that are always on. */
+const steadyRead = defineRead("core/redaction/steady", (db) =>
+  machines(db)
+    .filter((m) => m.provides.includes("always-on"))
+    .map((m) => m.machine),
+)
+
 /** The picture redacted by the first of `readers` that reads it; as it is when none does. */
 const redactedBy = async (
   gateway: Gateway["Service"],
@@ -148,18 +156,24 @@ const redactedBy = async (
 export const pictureRedaction = Layer.effectDiscard(
   Effect.gen(function* picturing() {
     const gateway = yield* Gateway
+    const brain = yield* Brain
     const { machine } = yield* CoreConfig
-    redactPicturesWith(
-      async (picture) =>
-        await redactedBy(
-          gateway,
-          gateway
-            .pictureReaders()
-            .toSorted((a, b) => Number(b.machine === machine) - Number(a.machine === machine)),
-          picture,
-          Buffer.from(picture).toString("base64"),
-        ),
-    )
+    redactPicturesWith(async (picture) => {
+      // This machine's reader first, then an always-on Mac's: a laptop's goes to sleep mid-read.
+      const steady = new Set(await Effect.runPromise(brain.read(steadyRead)))
+      const rank = (r: PictureReader) => {
+        if (r.machine === machine) {
+          return 2
+        }
+        return steady.has(r.machine) ? 1 : 0
+      }
+      return await redactedBy(
+        gateway,
+        gateway.pictureReaders().toSorted((a, b) => rank(b) - rank(a)),
+        picture,
+        Buffer.from(picture).toString("base64"),
+      )
+    })
   }),
 )
 

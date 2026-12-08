@@ -4,8 +4,9 @@
 # microphone's entitlement and prompt (the desktop's electrobun.config.ts and native/post-build.ts).
 # Open it to run it against the core this Mac's Switch config names.
 #
-# A test build sits beside the live app, under its own name and id. A release (scripts/ship.sh)
-# names them, and signs:
+# A test build sits beside the live app, under its own name and id. A release (the deploy's app lane,
+# scripts/build-mac.sh, or scripts/release.sh) names them, and signs it after (scripts/sign.sh, with
+# build/app.entitlements); here it's signed ad hoc:
 #   SWITCH_APP_NAME      the app's name (default "Switch GPUI")
 #   SWITCH_APP_ID        its bundle id (default switch.gpui.demo)
 #   SWITCH_APP_VERSION   its version, which updates compare (baked in too)
@@ -13,7 +14,6 @@
 #   SWITCH_GPUI_UPDATES  its update feed (baked in; none is the dev channel, which never updates)
 #   SWITCH_APP_SCHEME    a URL scheme it opens ("switchboard" once it's the live app; none beside it,
 #                        so links still open the live one)
-#   SWITCH_SIGN_IDENTITY a Developer ID to sign with, hardened (ad hoc without one)
 #   SWITCH_CORE_APP      a signed "Switch Host.app" to carry, for a Mac of its own: the app puts it
 #                        in and runs it (src/platform/standalone.rs)
 #   SWITCH_UPDATE_KEY    the feed's Ed25519 public key (baked in): update.json is checked with it
@@ -72,13 +72,5 @@ cat > "$ENT" <<PLIST
 <key>com.apple.security.device.audio-input</key><true/>
 </dict></plist>
 PLIST
-if [ -n "${SWITCH_SIGN_IDENTITY:-}" ]; then
-  for helper in switch-dictation switch-quicklook; do
-    codesign --force --options runtime --timestamp --entitlements "$ENT" --identifier "$ID.$helper" --sign "$SWITCH_SIGN_IDENTITY" "$APP/Contents/MacOS/$helper"
-  done
-  codesign --force --options runtime --timestamp --entitlements "$ENT" --sign "$SWITCH_SIGN_IDENTITY" "$APP"
-  codesign --verify --deep --strict "$APP"
-else
-  codesign -s - --force --deep --entitlements "$ENT" "$APP" >/dev/null 2>&1 || true
-fi
+codesign -s - --force --deep --entitlements "$ENT" "$APP" >/dev/null 2>&1 || true
 echo "$HERE/$APP"

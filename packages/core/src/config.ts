@@ -6,6 +6,7 @@ import { homedir, hostname } from "node:os"
 import path from "node:path"
 import type { Login } from "@switch/agent"
 import type { BlobsConfig } from "@switch/brain"
+import { writeFileAtomic } from "@switch/brain/files"
 import { SUBSCRIPTIONS } from "@switch/models"
 import { Config, Context, Effect, Layer, Option, Schema } from "effect"
 
@@ -57,7 +58,7 @@ const file = Schema.Struct({
       port: Schema.optionalKey(Schema.Number),
     }),
   ),
-  /** This machine's name to the core: its Tailscale name when unset. */
+  /** This machine's name to the core: its tailnet name, kept here the first time it's known. */
   machine: Schema.optionalKey(Schema.String),
   /**
    * What this machine offers beyond its OS ("messages", "lan:printers", "browser"), and where
@@ -166,6 +167,34 @@ const tailnetName = () => {
 /** This machine as an address can name it: its tailnet name, else its host name. */
 const hereName = () => tailnetName() ?? firstLabel(hostname()) ?? "localhost"
 
+/** How long a first start waits for Tailscale to answer, as it may not yet at boot. */
+const TAILNET_WAIT_MS = 60_000
+
+/**
+ * This machine's name to the core, decided once and kept as the config file's `machine`: its tailnet
+ * name, waited for while Tailscale comes up. Re-derived at every start, a Mac would become a second
+ * machine whenever Tailscale wasn't up yet and its host name had changed (macOS adds `-2` on a
+ * clash). With no tailnet, its host name, lowercased as the core names machines, and not kept.
+ */
+const machineName = (at: string) => {
+  const until = TAILSCALE === undefined ? 0 : Date.now() + TAILNET_WAIT_MS
+  let named = tailnetName()
+  while (named === null && Date.now() < until) {
+    Bun.sleepSync(2000)
+    named = tailnetName()
+  }
+  if (named === null) {
+    return (firstLabel(hostname()) ?? "localhost").toLowerCase()
+  }
+  const kept: unknown = existsSync(at) ? JSON.parse(readFileSync(at, "utf-8")) : {}
+  if (typeof kept === "object" && kept !== null && !Array.isArray(kept)) {
+    writeFileAtomic(at, `${JSON.stringify({ ...kept, machine: named }, null, 2)}\n`, {
+      mode: 0o600,
+    })
+  }
+  return named
+}
+
 // Compiled, this binary is bun too, with BUN_BE_BUN set; under bun, bun is what runs it.
 /** How to run bun, for an extension's package: adding it and running its entry. */
 export const BUN: { readonly argv: readonly string[]; readonly env: Record<string, string> } = {
@@ -211,7 +240,8 @@ const load = Effect.gen(function* loading() {
   const canary = yield* Config.Boolean("SWITCH_CANARY").pipe(Config.withDefault(false))
   const reachable = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host
   const here = hereName()
-  const machine = yield* Config.String("SWITCH_MACHINE").pipe(Config.withDefault(f.machine ?? here))
+  const given = yield* Config.String("SWITCH_MACHINE").pipe(Config.option)
+  const machine = Option.getOrElse(given, () => f.machine ?? machineName(expand(at)))
   return {
     host,
     port,

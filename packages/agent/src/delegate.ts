@@ -56,6 +56,7 @@ export interface DelegationHandlers {
 }
 
 const str = { type: "string" } as const
+const taskRef = { ...str, description: "Its id (task-…) or its link." }
 
 const TOOLS = [
   {
@@ -107,16 +108,16 @@ const TOOLS = [
   {
     name: "task_status",
     description:
-      "How a delegated task stands, with its result once it's done: completed when nothing of it goes on; waiting when its turn ended while its work goes on (a watch of its own open, a script it set running) or a usage limit holds it.",
-    inputSchema: { type: "object", properties: { taskId: str }, required: ["taskId"] },
+      "How a task stands, any task, with its result once it's done: completed when nothing of it goes on; waiting when its turn ended while its work goes on (a watch of its own open, a script it set running) or a usage limit holds it.",
+    inputSchema: { type: "object", properties: { taskId: taskRef }, required: ["taskId"] },
   },
   {
     name: "task_steer",
     description:
-      "Tell a delegated task something: it hears it between tool calls while running, or as a follow-up once done.",
+      "Tell a task something, any task: it hears it between tool calls while running, or as a follow-up once done.",
     inputSchema: {
       type: "object",
-      properties: { taskId: str, text: str },
+      properties: { taskId: taskRef, text: str },
       required: ["taskId", "text"],
     },
   },
@@ -136,7 +137,7 @@ const TOOLS = [
       "Stop a delegated task and everything it delegated. What it set up waiting (expectations) is retired with it.",
     inputSchema: {
       type: "object",
-      properties: { taskId: str, why: str },
+      properties: { taskId: taskRef, why: str },
       required: ["taskId"],
     },
   },
@@ -155,6 +156,18 @@ interface Rpc {
 const parseRpc: (json: string) => Rpc = JSON.parse
 
 const text = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v : null)
+
+/**
+ * A task's id as the brain keeps it (`task-` and 12 hex digits), from any form an agent has seen:
+ * bare, prefixed, or its page's link (`switchboard://thread/task-…`, `switch://task/…`).
+ */
+export const taskIdOf = (raw: string) => {
+  const id = raw
+    .trim()
+    .replace(/^switch(?:board)?:\/\/(?:thread|task)\//u, "")
+    .replace(/[?#].*$/u, "")
+  return /^[0-9a-f]{12}$/u.test(id) ? `task-${id}` : id
+}
 
 const toArgs = (a: Readonly<Record<string, unknown>>): DelegateArgs | string => {
   const task = text(a.task)
@@ -218,7 +231,7 @@ export const delegation = Effect.fnUntraced(function* serving(handlers: Delegati
     if (taskId === null) {
       return Effect.fail("taskId is required")
     }
-    const task = ThreadId.make(taskId)
+    const task = ThreadId.make(taskIdOf(taskId))
     if (name === "task_status") {
       return handlers.status(thread, task)
     }

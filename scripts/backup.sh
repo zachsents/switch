@@ -200,14 +200,17 @@ trap done_ EXIT
 trap 'stopping=1; exit 1' INT TERM HUP
 
 SNAP=$MNT/snapshots
+# A snapshot keeps each copied folder's own mode, and a folder its owner can't write (a tool's
+# read-only temp tree) can't be emptied: made writable first, so dropping it never fails.
+drop() { chmod -R u+w "$1" 2>/dev/null || true; rm -rf "$1"; }
 mkdir -p "$SNAP"
 rm -f "$SNAP"/.brain.db*
 # What a run cut short (a deploy restarts the core that runs it) copied is carried on from.
 partial=$(ls -1d "$SNAP"/*.partial 2>/dev/null | sort | tail -1)
 if [ -n "$partial" ]; then
-  rm -rf "$SNAP/.resume"
+  drop "$SNAP/.resume"
   mv "$partial" "$SNAP/.resume"
-  rm -rf "$SNAP"/*.partial
+  for p in "$SNAP"/*.partial; do [ ! -e "$p" ] || drop "$p"; done
 fi
 
 # Room left in the image, as a percentage of its cap: what's used in it against the cap, never
@@ -239,11 +242,11 @@ prune() {
     echo "$(week_of "${s%%-*}") $s"
   done | awk -v w="$(weeks_ago 7)" '$1 >= w && !seen[$1]++ { print $2 }' >>"$keep"
   snapshots | while read -r s; do
-    grep -qxF "$s" "$keep" || { rm -rf "${SNAP:?}/$s"; say "dropped $s"; }
+    grep -qxF "$s" "$keep" || { drop "${SNAP:?}/$s"; say "dropped $s"; }
   done
   while [ "$(free_pct)" -lt 20 ] && [ "$(snapshots | wc -l)" -gt 1 ]; do
     s=$(snapshots | head -1)
-    rm -rf "${SNAP:?}/$s"
+    drop "${SNAP:?}/$s"
     say "dropped $s for room"
   done
 }

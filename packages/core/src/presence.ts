@@ -35,13 +35,16 @@ export interface Mac {
 // cache, a second or more of the core's thread before each turn in a space and each push (Nov 24).
 export const macs = (db: Database, now: number): Mac[] =>
   db
-    .query<{ payload: string; time: number }, [number]>(
-      `SELECT payload, time FROM events WHERE seq IN (
+    .query<{ payload: string; time: number; source: string }, [number]>(
+      `SELECT payload, time, source FROM events WHERE seq IN (
          SELECT max(seq) FROM events INDEXED BY events_attention
           WHERE type GLOB '*.attention' AND type IN (${extensionsEvent("attention")}) AND seq >= ?
-          GROUP BY json_extract(payload, '$.machine'))`,
+          GROUP BY json_extract(payload, '$.machine')) ORDER BY seq DESC`,
     )
     .all(seqAt(db, now - 7 * 24 * 3_600_000))
+    // One Mac each: a name its extension reported before (another host name) is the same Mac, and
+    // only its latest counts.
+    .filter((r, i, all) => all.findIndex((o) => o.source === r.source) === i)
     .flatMap((r) =>
       Option.match(decode(r.payload), {
         onNone: () => [],

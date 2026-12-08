@@ -83,6 +83,8 @@ const toHost = Schema.Union([
   /** The core is done with this run's session: what it asked is cancelled. */
   Schema.Struct({ t: Schema.Literal("close"), ...at }),
   Schema.Struct({ t: Schema.Literal("beat") }),
+  /** Turns run here now (true) or none do: the machine is held awake while they do. */
+  Schema.Struct({ t: Schema.Literal("awake"), on: Schema.Boolean }),
   /**
    * Said first on every link: the core's release (null in dev), and each target's build it carries,
    * by its SHA-256 (null: a signed bundle, checked by its signature). release.ts.
@@ -217,8 +219,16 @@ export const decodeToCore = Schema.decodeUnknownOption(Schema.fromJsonString(toC
  */
 export const SILENT_MS = 75_000
 
+/**
+ * A host beats every 20 s: one heard from nothing for this long is asleep, or its link is going,
+ * and gets no new turn (agent hosts.ts `reachable`), well before it's dead (SILENT_MS).
+ */
+export const QUIET_MS = 45_000
+
 /** One host's link, as the core holds it. */
 export interface Link {
   readonly send: (m: ToHost) => void
   readonly receive: Stream.Stream<ToCore>
+  /** When anything last came over it (ms); unset for one that's never quiet (the core's own). */
+  readonly heard?: () => number
 }

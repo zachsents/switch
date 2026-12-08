@@ -83,7 +83,26 @@ define_class!(
                 let b = self.bounds();
                 down && here && p.x >= 0. && p.y >= 0. && p.x < b.size.width && p.y < b.size.height
             });
-            (clicked || self.ivars().granted.get()) && unsafe { msg_send![super(self), becomeFirstResponder] }
+            if clicked || self.ivars().granted.get() {
+                return unsafe { msg_send![super(self), becomeFirstResponder] };
+            }
+            // Refused, but AppKit has already taken the keys from the app's view by now, and leaves
+            // them on the window, where every key beeps: a page focusing itself as it loads (each
+            // time a live view appears, reconnects or comes back on screen) took the keys from the
+            // message box the user was typing in. The app's view takes them back once this is done.
+            unsafe {
+                let _: () = msg_send![self, performSelector: objc2::sel!(switchKeysBack), withObject: std::ptr::null::<objc2::runtime::AnyObject>(), afterDelay: 0f64];
+            }
+            false
+        }
+
+        #[unsafe(method(switchKeysBack))]
+        fn switch_keys_back(&self) {
+            // SAFETY: the page's clip and gpui's view over it, on the main thread.
+            let app = unsafe { self.superview().and_then(|clip| clip.superview()) };
+            if let (Some(w), Some(app)) = (self.window(), app) {
+                keys_back(&w, &app);
+            }
         }
 
         #[unsafe(method(hitTest:))]
@@ -223,7 +242,22 @@ pub struct WebView {
 impl Drop for WebView {
     fn drop(&mut self) {
         unsafe { self.controller.removeScriptMessageHandlerForName(&NSString::from_str(BRIDGE)) };
+        // A page that had the keys leaves them on the window as it goes: they go back to the app.
+        // SAFETY: gpui's view the clip was put in, on the main thread.
+        let (w, app) = (self.web.window(), unsafe { self.clip.superview() });
         self.clip.removeFromSuperview();
+        if let (Some(w), Some(app)) = (w, app) {
+            keys_back(&w, &app);
+        }
+    }
+}
+
+/// The app's view (gpui's, which the pages are put in) takes the keys when no view has them: AppKit
+/// leaves them on the window itself when a page that had them is hidden or goes, or when a page
+/// refuses them after the app's view gave them up. A view that has them keeps them.
+fn keys_back(w: &objc2_app_kit::NSWindow, app: &NSView) {
+    if w.firstResponder().is_none_or(|r| r.downcast_ref::<objc2_app_kit::NSWindow>().is_some()) {
+        w.makeFirstResponder(Some(&**app));
     }
 }
 
@@ -714,6 +748,11 @@ impl WebView {
             None => {
                 if !self.clip.isHidden() {
                     self.clip.setHidden(true);
+                    // Hidden with the keys (scrolled away, covered), it leaves them on the window.
+                    // SAFETY: gpui's view the clip was put in, on the main thread.
+                    if let (Some(w), Some(app)) = (self.web.window(), unsafe { self.clip.superview() }) {
+                        keys_back(&w, &app);
+                    }
                 }
                 self.shown.set(None);
             }

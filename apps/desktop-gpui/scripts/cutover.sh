@@ -2,7 +2,7 @@
 # cutover.sh: puts the Rust desktop app in the Electrobun app's place on this Mac, and back.
 # PORTING.md ("The cutover") says when; this does it, one Mac at a time, run there by the user.
 #
-#   cutover.sh install <Switchboard.app | .zip>   the live build (ship.sh with SWITCH_GPUI_LIVE=1)
+#   cutover.sh install <Switchboard.app | .zip>   the live build (the deploy's app lane)
 #   cutover.sh rollback                           Electrobun back, as it was
 #
 # install:
@@ -55,7 +55,7 @@ install() {
   [ -d "$NEW" ] || die "No app in $1"
 
   # 1. The live build: the installed app's id, the switchboard scheme, signed.
-  [ "$(id_of "$NEW")" = "$ID" ] || die "$NEW is $(id_of "$NEW"), not $ID: build it with SWITCH_GPUI_LIVE=1"
+  [ "$(id_of "$NEW")" = "$ID" ] || die "$NEW is $(id_of "$NEW"), not $ID: take the app lane's build"
   plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw -o - "$NEW/Contents/Info.plist" 2>/dev/null | grep -qx switchboard \
     || die "$NEW doesn't open switchboard links"
   codesign --verify --deep --strict "$NEW" || die "$NEW's signature doesn't verify"

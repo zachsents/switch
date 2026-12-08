@@ -1118,6 +1118,7 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
           send: (m) => {
             Queue.offerUnsafe(out, JSON.stringify(m))
           },
+          heard: () => heard,
           receive: Stream.fromEffectRepeat(
             reader.pull.pipe(
               Effect.map((frames) => {

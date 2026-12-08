@@ -3,7 +3,7 @@
 // extensions and expectations all give the same JSON. Live queries run again when an event that can
 // change their rows lands, and each minute when they look back from now.
 import type { Database } from "bun:sqlite"
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 
 import { Rejected } from "./defs.ts"
 
@@ -40,7 +40,8 @@ export const OPS = [
 export const Condition = Schema.Struct({
   /** A column, or a path into a JSON one: `payload.data.facts.state`. */
   field: Schema.String,
-  op: Schema.Literals(OPS),
+  /** `==` when left out: `{field, value}` is an equality. */
+  op: Schema.Literals(OPS).pipe(Schema.withDecodingDefaultKey(Effect.succeed("==" as const))),
   /** A list for `in`; true or false for `exists`. */
   value: Schema.optionalKey(Schema.Unknown),
 })

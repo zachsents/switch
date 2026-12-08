@@ -21,12 +21,13 @@ case "$os-$arch" in
   *) echo "No build for $os $arch" >&2; exit 1 ;;
 esac
 if [ "$os" = Darwin ]; then
-  # The bundle signed by the server's ship, staged beside the one it replaces.
-  server=${SWITCH_SERVER:-$(plutil -extract server raw -o - ~/.switch/deploy.json 2>/dev/null || true)}
-  [ -n "$server" ] || { echo "No server: set SWITCH_SERVER or server in ~/.switch/deploy.json" >&2; exit 1; }
+  # The live release's bundle, signed by the ship on the core's machine (deploy.json's `core`, else
+  # `server`), staged beside the one it replaces.
+  server=${SWITCH_SERVER:-$(plutil -extract core raw -o - ~/.switch/deploy.json 2>/dev/null || plutil -extract server raw -o - ~/.switch/deploy.json 2>/dev/null || true)}
+  [ -n "$server" ] || { echo "No core machine: set SWITCH_SERVER, or core or server in ~/.switch/deploy.json" >&2; exit 1; }
   live=$(ssh "$server" 'basename "$(readlink ~/.switch/current)"')
   ssh "$host" 'rm -rf "/Applications/Switch Host.app.new" && mkdir -p "/Applications/Switch Host.app.new"'
-  ssh "$server" "cd ~/.switch/releases/$live && ditto -c -k --keepParent 'Switch Host.app' -" |
+  ssh "$server" "cat ~/.switch/releases/$live/host-darwin-arm64.zip" |
     ssh "$host" 'ditto -x -k - "/Applications/Switch Host.app.new"'
 else
   release=$root/dist/host-$target

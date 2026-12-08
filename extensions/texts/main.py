@@ -1293,10 +1293,21 @@ def stale(con, now=None):
     now = now or time.time()
     newest = con.execute("SELECT max(date) FROM message WHERE item_type = 0").fetchone()[0]
     newest_ms = apple_ms(newest) if newest else None
-    if newest_ms is None or now - newest_ms / 1000 < STALE_S:
+    if newest_ms is None:
+        # An empty chat.db (Messages made a new one, as after a wipe): stale since it was made.
+        try:
+            st = os.stat(DB)
+            made = getattr(st, "st_birthtime", st.st_mtime)
+        except OSError:
+            return None
+        if now - made < STALE_S:
+            return None
+        why = f"chat.db has no texts at all since it was made {local(int(made * 1000))}"
+    elif now - newest_ms / 1000 < STALE_S:
         return None
-    hours = int((now - newest_ms / 1000) // 3600)
-    why = f"no new text in chat.db for {hours} h (newest {local(newest_ms)})"
+    else:
+        hours = int((now - newest_ms / 1000) // 3600)
+        why = f"no new text in chat.db for {hours} h (newest {local(newest_ms)})"
     reg = imessage_registration()
     if reg and not reg["registered"]:
         last = reg["succeeded_at"]

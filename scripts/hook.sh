@@ -1,15 +1,15 @@
 #!/bin/sh
-# Git's reference-transaction hook for a checkout of Switch, and for the server's ~/.switch/repo.git:
+# Git's reference-transaction hook for a checkout of Switch, and for the core machine's ~/.switch/repo.git:
 # when main moves (a landing, from any worktree, or a push), deploys it in the background with main's
 # own scripts/deploy.sh. It never slows the git command.
 #   ln -sf "$PWD/scripts/hook.sh" "$(git rev-parse --git-common-dir)/hooks/reference-transaction"
-# On the server, every scripts/ship.sh installs it in ~/.switch/repo.git (a ship without it fails).
+# On the core's machine, every scripts/ship.sh installs it in ~/.switch/repo.git (a ship without it fails).
 [ "$1" = committed ] || exit 0
 grep -q ' refs/heads/main$' || exit 0
 repo=$(git rev-parse --path-format=absolute --git-common-dir)
-log=$HOME/Library/Logs/switch/deploy.log
+if [ "$(uname -s)" = Darwin ]; then log=$HOME/Library/Logs/switch/deploy.log; else log=${XDG_STATE_HOME:-$HOME/.local/state}/switch/logs/deploy.log; fi
 mkdir -p "$(dirname "$log")"
-script=$(mktemp -t switch-deploy)
+script=$(mktemp "${TMPDIR:-/tmp}/switch-deploy.XXXXXX")
 git --git-dir="$repo" show main:scripts/deploy.sh > "$script" 2>/dev/null || exit 0
 echo "[hook $(date '+%F %T')] main is $(git --git-dir="$repo" rev-parse --short main)" >> "$log"
 # A session of its own: a landing from an agent's turn on the server outlives the core the ship stops.

@@ -5,6 +5,7 @@ import type { Database } from "bun:sqlite"
 import path from "node:path"
 import { BunHttpServer } from "@effect/platform-bun"
 import type { Machine, Memory, Thread, Triage } from "@switch/agent"
+import { turnHostsUnreachable } from "./trouble.ts"
 import {
   cliDirectory,
   agentConfig,
@@ -353,6 +354,8 @@ const layerSessions = Layer.unwrap(
           Effect.provideService(Hosts, hosts),
           Effect.ignore({ log: "Warn" }),
         ),
+      unreachable: (machines) =>
+        turnHostsUnreachable(machines).pipe(Effect.provideService(Brain, brain)),
     })
   }),
 )

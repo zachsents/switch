@@ -194,8 +194,18 @@ fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| host_name())
 }
 
-/// This Mac as the core names machines: its Tailscale name, else its host name.
+/// The machine name this Mac's host keeps in its config (`machine`, decided once by the core's config.ts).
+fn kept_machine() -> Option<String> {
+    let text = std::fs::read_to_string(home().join(".switch/config.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    Some(gs(&v, "machine")).filter(|m| !m.is_empty())
+}
+
+/// This Mac as the core names machines: as its host keeps it, else its Tailscale name, else its host name.
 pub fn machine_name() -> String {
+    if let Some(kept) = std::env::var("SWITCH_MACHINE").ok().filter(|m| !m.is_empty()).or_else(kept_machine) {
+        return kept;
+    }
     let fallback = host_name().split('.').next().unwrap_or("mac").to_lowercase();
     let tailscale = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", r"C:\Program Files\Tailscale\tailscale.exe"].into_iter().find(|p| std::path::Path::new(p).exists());
     let Some(tailscale) = tailscale else { return fallback };

@@ -131,6 +131,11 @@ export interface SessionsConfig {
   ) => Effect.Effect<void>
   /** A task's report, read as its turn ends: why it goes back to the task first, or null. */
   readonly report?: ReportsShape["read"]
+  /**
+   * No machine that takes turns is heard (each asleep, its link quiet): these are all there are,
+   * and work waits for one. Said again with none once one takes a turn.
+   */
+  readonly unreachable?: (machines: readonly string[]) => Effect.Effect<void>
 }
 
 export interface SendOptions {
@@ -649,6 +654,15 @@ const taskEndRead = defineRead(
   "agent/sessions/task-end",
   (db, task: ThreadId, status: string, turn: string) => taskEnd(db, task, status, turn),
 )
+// When a task was opened, from its delegation's command id, kept after its thread's row is gone.
+const openedRead = defineRead("agent/sessions/opened", (db, task: ThreadId) => {
+  const row = db
+    .query<{ time: number }, [string]>(
+      "SELECT e.time FROM commands c JOIN events e ON e.seq = c.seq WHERE c.id = ?",
+    )
+    .get(`delegate:${task}`)
+  return row ? row.time : null
+})
 const stillGoingRead = defineRead("agent/sessions/still-going", (db, thread: ThreadId) =>
   stillGoing(db, thread),
 )
@@ -1366,6 +1380,20 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       : inject(live, t, "steer", m.text, m.wakeText, true, false, m.images, took, m.owes)
   }
 
+  // The machines that could take turns but aren't heard, as last said (config.unreachable); null
+  // before anything is, so the first turn clears what a run before left open.
+  let quiet: string | null = null
+  const unreachable = (machines: readonly string[]) =>
+    Effect.suspend(() => {
+      const key = machines.join(" ")
+      const tell = config.unreachable
+      if (key === quiet || tell === undefined) {
+        return Effect.void
+      }
+      quiet = key
+      return tell(machines)
+    })
+
   // Under the thread's lock.
   const ready = Effect.fnUntraced(function* readying(
     t: Thread,
@@ -1387,7 +1415,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         completionAccounts.get(t.thread) ?? selected.account,
         completionEligible.get(t.thread),
       ),
-    )
+    ).pipe(Effect.tapError((e) => unreachable(e.unreachable)))
+    yield* unreachable([])
     // A session started on a token that lapses soon, or that its login has replaced since (a
     // refresh revokes it), starts again on a fresh one, in the same session.
     if (
@@ -1899,10 +1928,27 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         )
     })
 
-  // Delegation: a task is a child thread.
+  // Delegation: a task is a child thread. Any task, whoever started it, answers: an agent sees others' tasks (Elsewhere, Running, a link) and
+  // asks after them. One with no record says whether it was ever opened.
+  const known = (task: ThreadId) =>
+    Effect.flatMap(read(task), (t) => {
+      if (t?.parent) {
+        return Effect.succeed(t)
+      }
+      return Effect.flatMap(brain.read(openedRead, task), (at) =>
+        Effect.fail(
+          at === null
+            ? `No task ${task}: none by that id was ever started`
+            : `No task ${task}: started ${new Date(at).toISOString()}, its record since removed`,
+        ),
+      )
+    })
+
   const owned = (parent: ThreadId, task: ThreadId) =>
-    Effect.flatMap(read(task), (t) =>
-      t?.parent === parent ? Effect.succeed(t) : Effect.fail(`No task ${task}`),
+    Effect.flatMap(known(task), (t) =>
+      t.parent === parent
+        ? Effect.succeed(t)
+        : Effect.fail(`Task ${task} is ${t.parent}'s: only it cancels it; task_steer reaches it`),
     )
 
   const delegateTask = (parent: ThreadId, a: DelegateArgs): Effect.Effect<TaskInfo, string> =>
@@ -2012,11 +2058,11 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       return info(yield* owned(parent, task))
     })
 
-  const steerTask = (parent: ThreadId, task: ThreadId, text: string) =>
+  const steerTask = (_parent: ThreadId, task: ThreadId, text: string) =>
     Effect.gen(function* steering() {
-      yield* owned(parent, task)
+      yield* known(task)
       yield* Effect.catchTag(send(task, text), "NoHost", () => Effect.void)
-      return info(yield* owned(parent, task))
+      return info(yield* known(task))
     }).pipe(
       Effect.mapError((e) => {
         if (typeof e === "string") {
@@ -2029,9 +2075,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const delegation: Delegation = yield* makeDelegation({
     delegate: delegateTask,
     // Its turn over while its work goes on (a watch of its own, a script it set), it's waiting.
-    status: (parent, task) =>
+    status: (_parent, task) =>
       Effect.gen(function* standing() {
-        const t = info(yield* owned(parent, task))
+        const t = info(yield* known(task))
         return (yield* brain.read(stillGoingRead, task)) ? { ...t, status: "waiting" } : t
       }),
     cancel: cancelTask,

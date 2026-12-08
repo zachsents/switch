@@ -133,7 +133,7 @@ const foldersRead = defineRead("gateway/brain/folders", (db) =>
 
 const QUERY = `Query the brain: a source, then conditions. Rows newest first.
 - from: "events" (the log: seq, id, time, type, source, payload; default), "spaces", "messages", "work" (threads and tasks), "items", "expectations", "surprises", "memories", "leads".
-- where: [{field, op, value}]: field a column or a path into JSON ("payload.data.facts.state"); op one of ==, !=, >, >=, <, <=, contains, startsWith, in (a list), exists (true/false). On the log, narrow by type, seq, id, time or since.
+- where: [{"field": ..., "op": ..., "value": ...}]: field a column or a path into JSON ("payload.data.facts.state"); op one of ==, !=, >, >=, <, <=, contains, startsWith, in (a list), exists (true/false), and == when left out ({"field": "type", "value": "x"}). On the log, narrow by type, seq, id, time or since.
 - since: minutes back. latest: keep each key's newest row (a field), then having: conditions on those (an entity's current state). fields: what to return. oldest: oldest first. limit: default 50, at most 500.
 - type, source, space, after: shorthands for the log (type a prefix; space is payload.space; after a seq).
 Example: {"where": [{"field": "type", "op": "==", "value": "<extension>.<event>"}], "latest": "payload.data.entity", "having": [{"field": "payload.data.facts.state", "op": "==", "value": "open"}]}`

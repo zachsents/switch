@@ -63,7 +63,9 @@ for (const [name, provides, platform] of [
     ]) {
       fill()
       const r = sh(bin, script)
-      expect({ script, code: r.code, intact: intact() }).toEqual({ script, code: 1, intact: true })
+      // GNU xargs says 123 for a command that failed; BSD's passes its 1 on.
+      const code = r.code === 123 && script.includes("xargs") ? 1 : r.code
+      expect({ script, code, intact: intact() }).toEqual({ script, code: 1, intact: true })
       expect(r.stderr).toContain("Refused: ")
     }
   })
@@ -136,7 +138,8 @@ test("the hook refuses the turn's command line before it runs, in every mode", (
       expect({ mode, command, why: hook(command, mode) }).toEqual({ mode, command, why: null })
     }
   }
-})
+  // Each case starts the core's main once: seconds apiece on a small machine.
+}, 120_000)
 
 test("Switch's own deletes go only below the root they meant", () => {
   fill()

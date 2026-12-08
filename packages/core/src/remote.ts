@@ -3,6 +3,7 @@
 import type { Guard, Machine, Proc } from "@switch/agent"
 import { Effect, Redacted } from "effect"
 
+import { QUIET_MS } from "./link.ts"
 import type { Link, ToCore } from "./link.ts"
 
 const encoder = new TextEncoder()
@@ -188,6 +189,10 @@ export const remoteMachine = (
     blob: (file) => Effect.map(ask("blob", file), (v) => (typeof v === "string" ? v : null)),
     // Its host stops what it ran for a core that's gone.
     reap: Effect.succeed(0),
+    reachable: () => link.heard === undefined || Date.now() - link.heard() < QUIET_MS,
+    awake: (on) => {
+      link.send({ t: "awake", on })
+    },
   }
 
   return {

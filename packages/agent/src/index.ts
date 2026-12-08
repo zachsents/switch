@@ -61,6 +61,8 @@ export {
   yielding,
 } from "./hosts.ts"
 export type { Credential, Guard, Host, HostState, Machine, Proc, Window } from "./hosts.ts"
+export { caffeinate, keepAwake } from "./awake.ts"
+export type { Hold } from "./awake.ts"
 export {
   accountOf,
   reportAccount,

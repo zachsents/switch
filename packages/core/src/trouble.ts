@@ -6,7 +6,7 @@
 // surprises, core docs.md), counted while it's open; only a newly open one wakes its space.
 import { openSurprises, resolveSurprise, troubledWith } from "@switch/autonomy"
 import { Sessions } from "@switch/agent"
-import { Brain, defineRead } from "@switch/brain"
+import { Brain, defineRead, HOME } from "@switch/brain"
 import type { SpaceId, ThreadId } from "@switch/brain"
 import { Effect } from "effect"
 
@@ -63,3 +63,27 @@ export const pushWorks = Effect.gen(function* resolving() {
     yield* resolveSurprise(s.id)
   }
 })
+
+const UNREACHABLE = "turn-host:unreachable"
+
+/**
+ * No turn host is heard (each machine that takes turns asleep, its link quiet): one surprise
+ * naming them, while work waits. It closes once one takes a turn again (`machines` empty).
+ */
+export const turnHostsUnreachable = (machines: readonly string[]) =>
+  (machines.length === 0
+    ? resolveSurprise(UNREACHABLE)
+    : troubledWith(
+        {
+          id: UNREACHABLE,
+          space: HOME,
+          thread: null,
+          kind: "stopped",
+          text: `No turn host is reachable: ${machines.join(", ")} not heard (asleep or its link quiet); turns wait for one`,
+          count: true,
+        },
+        // Raised from where sessions place turns, so it can't kick one: its wake waits in the
+        // record, and starts with the first host heard again (sessions look again every few seconds).
+        { threadOf, kick: () => Effect.void },
+      )
+  ).pipe(Effect.ignore({ log: "Warn", message: "An unreachable turn host couldn't be raised" }))

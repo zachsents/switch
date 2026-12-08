@@ -18,6 +18,7 @@ import type { Subscription } from "@switch/models"
 import { Context, Data, Effect, Layer, Option, Redacted, Schema } from "effect"
 
 import type { InstalledAgent } from "./acp-install.ts"
+import { keepAwake } from "./awake.ts"
 import { processTable, startedAt as startedOnWindows, writeAndClose } from "./windows.ts"
 
 export interface Proc {
@@ -82,6 +83,10 @@ export interface Machine {
   readonly blob?: (file: string) => Effect.Effect<string | null>
   /** Kills what a previous run left running here, with everything it started. */
   readonly reap: Effect.Effect<number>
+  /** Whether its link is heard now: a machine asleep isn't, and gets no new turn. Always when unset. */
+  readonly reachable?: () => boolean
+  /** Turns run on it (true) or none do: it's held awake while they do (awake.ts). */
+  readonly awake?: (on: boolean) => void
 }
 
 /** A login's token for one session, and until when it's good (ms; Infinity when it doesn't lapse). */
@@ -305,8 +310,10 @@ export const localMachine = (
   mkdirSync(records, { recursive: true })
   const record = (pid: number) => path.join(records, `${pid}.json`)
   const env = processEnv()
+  const held = keepAwake()
   return {
     id: about.id ?? "local",
+    awake: held.set,
     home: homedir(),
     provides: about.provides ?? [],
     env,
@@ -408,6 +415,8 @@ export const localMachine = (
 export class NoHost extends Data.TaggedError("NoHost")<{
   /** When the soonest usage limit lifts, if every host is limited. */
   readonly resetAt: number | null
+  /** The machines that could take it but aren't heard now (asleep, their link quiet), when no other can. */
+  readonly unreachable: readonly string[]
   /**
    * Whether it's for usage limits: every host that could take it is down, at least one on a limit.
    * False when there's none at all, such as while the machines link back in after the core restarts.
@@ -534,6 +543,11 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
   const lastUsed = new Map<string, number>()
   const windows = new Map<string, readonly Window[]>()
   const problems = new Map<string, string>()
+  // Turns running on each machine, by its id: one with any is held awake. Where each host's last
+  // turn began, so its end counts there though the host has gone since.
+  const busy = new Map<string, number>()
+  const busyBy = new Map<string, string>()
+  const machineOf = (id: string) => find(id)?.machine
   const relend = () => {
     lent = [...machines.values()]
       .flatMap((m) => lender(m))
@@ -594,13 +608,17 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
       Effect.suspend(() => {
         const now = Date.now()
         const want = wanted === undefined ? undefined : account(wanted)
-        const able = all().filter(
+        const fit = all().filter(
           (h) =>
             !h.machine.provides.includes(NO_TURNS) &&
             (provider === undefined || providerOf(h) === provider) &&
             (want === undefined || accountOfHost(h) === want) &&
             (eligible === undefined || eligible.has(h.id) || eligible.has(accountOfHost(h))),
         )
+        // A machine not heard now (asleep) would only hold the turn until its link drops.
+        const able = fit.filter((h) => h.machine.reachable?.() !== false)
+        const unreachable =
+          able.length === 0 ? [...new Set(fit.map((h) => h.machine.id))].toSorted() : []
         const states = able
           .filter(
             (h) =>
@@ -641,6 +659,7 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
           new NoHost({
             resetAt: resets.length > 0 ? Math.min(...resets) : null,
             limited: states.some((s) => s.problem === ""),
+            unreachable,
           }),
         )
       }),
@@ -649,11 +668,30 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
         const a = account(id)
         running.set(a, (running.get(a) ?? 0) + 1)
         lastUsed.set(a, Date.now())
+        const m = machineOf(id)
+        if (m !== undefined) {
+          busyBy.set(id, m.id)
+          const n = (busy.get(m.id) ?? 0) + 1
+          busy.set(m.id, n)
+          if (n === 1) {
+            m.awake?.(true)
+          }
+        }
       }),
     end: (id) =>
       Effect.sync(() => {
         const a = account(id)
         running.set(a, Math.max(0, (running.get(a) ?? 0) - 1))
+        const at = busyBy.get(id) ?? machineOf(id)?.id
+        if (at !== undefined) {
+          const n = Math.max(0, (busy.get(at) ?? 0) - 1)
+          busy.set(at, n)
+          if (n === 0) {
+            busy.delete(at)
+            const m = machines.get(at) ?? hosts.find((h) => h.machine.id === at)?.machine
+            m?.awake?.(false)
+          }
+        }
       }),
     limit: (id, until, problem) =>
       Effect.sync(() => {
@@ -685,6 +723,10 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
           hosts = [...hosts.filter((h) => h.machine.id !== machine.id), ...more]
           machines.set(machine.id, machine)
           relend()
+          // Linked again with turns still running there: held awake as before.
+          if ((busy.get(machine.id) ?? 0) > 0) {
+            machine.awake?.(true)
+          }
         }),
         Effect.forEach(attached, (f) => f(machine.id), { discard: true }),
       ),

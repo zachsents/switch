@@ -21,7 +21,7 @@ import {
 import { appendFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
-import { localMachine, startedBy } from "@switch/agent"
+import { keepAwake, localMachine, startedBy } from "@switch/agent"
 import { posixBin } from "@switch/agent/windows"
 import { writeFileAtomic } from "@switch/brain/files"
 import type { Login, Proc } from "@switch/agent"
@@ -268,6 +268,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       ? null
       : wipeStandIns(path.join(root, "wipe-guard", "bin"), allowFileOf(root))
   const turns = new Map<string, Proc>()
+  // Held awake while the core runs turns here (its "awake"), so idle sleep never cuts one.
+  const held = keepAwake()
 
   const running = new Map<string, Running>()
   const wanted = new Map<string, Spec>()
@@ -677,9 +679,11 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       emit({ t: "packed", id: m.id, data: "", done: true, ok: false })
       return
     }
+    // A Mac's tar would add an AppleDouble `._` file beside each file with extended attributes.
     const p = Bun.spawn(["tar", "-czf", "-", "--exclude", "./pkg", "-C", folder, "."], {
       stdout: "pipe",
       stderr: "ignore",
+      env: { ...process.env, COPYFILE_DISABLE: "1" },
     })
     for await (const chunk of p.stdout) {
       emit({
@@ -751,6 +755,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         if (r !== undefined && r.run === m.run) {
           cancelOpen(r)
         }
+      } else if (m.t === "awake") {
+        held.set(m.on)
       } else if (m.t === "scripts") {
         scripts.want(m.scripts)
       } else if (m.t === "tail") {
@@ -828,6 +834,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         }
         // Nothing reads them now: the core carries them on from the record.
         stopTurns()
+        held.set(false)
       }).pipe(Effect.andThen(Queue.shutdown(q))),
     )
     const session: Link = {

@@ -1,14 +1,14 @@
 #!/bin/sh
-# The loop on the server (CONCEPTS: Loop), run by scripts/deploy.sh in ~/.switch/src at <sha>:
+# The loop on the core's machine (CONCEPTS: Loop), run by scripts/deploy.sh in ~/.switch/src at <sha>:
 # checks, compile, sign, canary, running turns let finish or paused once the pressure builds, swap,
 # then a watch that rolls back.
 # Apart from Switchboard: its own folder (~/.switch), port (4871), units (ax.switch.*; on Linux,
 # switch-*.service) and logs (~/Library/Logs/switch; on Linux, ~/.local/state/switch/logs).
-# The core on another machine (deploy.json's `core`, its ssh target, like user@server, a Linux one):
-# this Mac still checks, builds and signs every release, and the core's machine lands it, by this
-# script's own copy in the release, sent there: `ship.sh land <sha>` runs the canary, waits for
-# turns (`turns`), swaps, and watches, there. Nothing of the core then lives here: this ~/.switch
-# keeps the repository, the releases it built and the landings.
+# It runs where the core runs, a Mac or Linux, and needs no other machine: every host's build is
+# compiled here (a Mac's too, by Bun), and a Mac's bundle signed and notarized here by rcodesign
+# (scripts/sign.sh), with the Developer ID kept in ~/.switch/keychain/signing. Only the desktop app
+# needs a Mac to compile it: its lane sends the source to the first build Mac that answers
+# (deploy.json's `builders`, scripts/build-mac.sh), and signs and publishes what comes back here.
 #   ship.sh <sha>                    the loop; the release's own copy keeps watching after it
 #   ship.sh watch <sha> <prev>       N minutes of health after a swap, then it's proven
 #   ship.sh rollback <sha> <prev>    puts <prev> back if <sha> is still live
@@ -20,9 +20,7 @@
 #   ship.sh tidy                     after a deploy: backups compacted, old ones and old releases gone
 #   ship.sh app <sha>                the desktop app (apps/desktop-gpui), in its own lane
 #   ship.sh app-electrobun <sha>     the old Electrobun app (apps/desktop), for a rollback only
-#   ship.sh bundle|notarize <release>  signs, or notarizes, a release's host bundle
-#   ship.sh land <sha> <prev>        on the core's machine: canary, swap and watch of a release
-#                                    sent there (with `canary`, `turns`, `units`, `healthy`, `live`)
+#   ship.sh bundle <dir>             <dir>/switch and provider-runtime as "Switch Host.app", signed
 #   ship.sh present                  where the brain is: what says the person is using Switch now
 #   ship.sh hold <sha> [out]         holds <sha> while they are, then says why it went (hold.json)
 #   ship.sh landed <sha> <prev> [shipped]  the landing's times into the brain (deploy.landed), once
@@ -50,21 +48,14 @@ CANARY_SLOW=${SWITCH_CANARY_SLOW:-15}
 # Who this install is lives in ~/.switch/deploy.json, never here (DEPLOY.md lists its keys).
 expand() { case $1 in "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
 SERVER=$(conf server)
-IDENTITY=$(conf identity)
-TEAM=$(conf team)
 # The host bundle's id: the old client's host id keeps its macOS permissions (PERMISSIONS.md).
 # A public release (apps/desktop-gpui/scripts/release.sh) names its own: SWITCH_HOST_ID.
 BUNDLE_ID=${SWITCH_HOST_ID:-$(conf hostId)}
 APP_ID=$(conf appId)
-SIGNING_KEYCHAIN=$(expand "$(conf keychain)")
 TAILSCALE=$(tailscale_cli)
 FEED_PORT=8443
-# The core's machine when it isn't this one: its ssh target (deploy.json's `core`).
-CORE_AT=$(conf core)
-KEYCHAIN_PASS=$(expand "$(conf keychainPassFile)")
-NOTARY_KEY=$(expand "$(conf notaryKey)")
-NOTARY_KEY_ID=$(conf notaryKeyId)
-NOTARY_ISSUER=$(conf notaryIssuer)
+# The Macs that compile the desktop app, by ssh name, the first that answers (scripts/build-mac.sh).
+BUILDERS=${SWITCH_BUILDERS-$(conf builders)}
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$S/releases" "$S/backups" "$LOGS"
 
@@ -261,8 +252,7 @@ compress() {
 # 500 MB, and a rollback needs only the newest), the last 3 releases (and the live one and the previous, which a rollback
 # needs), the update feed and the one before it.
 tidy() {
-  # A core on another machine tidies its own backups; this one keeps the releases it built.
-  [ -n "$CORE_AT" ] || tidy_backups
+  tidy_backups
   tidy_releases
 }
 
@@ -432,10 +422,6 @@ SQL
 # Turns running, and those starting: a message of the user's the core hasn't read yet (its turn
 # starts before the read lands), in the last few minutes so one it never read can't hold a deploy.
 running_turns() {
-  if [ -n "$CORE_AT" ]; then
-    on_core 'sh ~/.switch/current/ship.sh turns' 2>/dev/null || echo 0
-    return 0
-  fi
   sqlite3 -readonly "$S/brain.db" "SELECT (SELECT count(*) FROM threads WHERE status = 'running')
     + (SELECT count(*) FROM messages WHERE source != 'agent' AND title IS NULL
        AND time > (strftime('%s', 'now') - 300) * 1000);" 2>/dev/null || echo 0
@@ -540,16 +526,8 @@ present() {
       ELSE '' END;" 2>/dev/null || true
 }
 
-# The person's presence, read where the core is (the release's own copy there: the live one's may
-# not know `present`).
-presence() {
-  if [ -n "$CORE_AT" ]; then
-    # Unreachable reads as here: a blip never ships into someone's work (the cap still holds).
-    on_core "sh ~/.switch/releases/$1/ship.sh present" 2>/dev/null || echo "the core's machine didn't answer"
-  else
-    present
-  fi
-}
+# The person's presence.
+presence() { present; }
 
 # Why <sha> goes at once, if it does.
 urgent() {
@@ -668,12 +646,10 @@ feed() {
   echo "https://$(tailnet_self):$FEED_PORT"
 }
 
-unlock_signing() {
-  [ -z "$SIGNING_KEYCHAIN" ] || security unlock-keychain -p "$(cat "$KEYCHAIN_PASS")" "$SIGNING_KEYCHAIN"
-}
-
-# "Switch Host.app": the binary and the Swift helpers, signed as the old Switchboard host is (same
-# identifier and Developer ID, so the same designated requirement), hardened, with what TCC asks.
+# "Switch Host.app" from <dir>'s switch and provider-runtime (scripts/build-core.ts, for a Mac's
+# target): signed as the old Switchboard host is (same identifier and Developer ID, so the same
+# designated requirement), hardened, with what TCC asks. On any machine: its icon is made here, and
+# rcodesign signs it (scripts/sign.sh).
 bundle() {
   rel=$1
   app="$rel/Switch Host.app"
@@ -682,11 +658,7 @@ bundle() {
   mv "$rel/switch" "$app/Contents/MacOS/switch"
   mv "$rel/provider-runtime" "$app/Contents/Resources/provider-runtime"
   ln -s "Switch Host.app/Contents/Resources/provider-runtime" "$rel/provider-runtime"
-  iconutil -c icns apps/desktop/assets/brand/icon.iconset -o "$app/Contents/Resources/AppIcon.icns"
-  # Each packages/**/macos/<name>.swift is one helper, beside the binary, run as its child.
-  find packages -path '*/node_modules' -prune -o -path '*/macos/*.swift' -print | while read -r swift; do
-    swiftc -O -o "$app/Contents/MacOS/$(basename "$swift" .swift)" "$swift"
-  done
+  icns "$(dirname "$SELF")/../apps/desktop/assets/brand/icon.iconset" "$app/Contents/Resources/AppIcon.icns"
   cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -698,7 +670,7 @@ bundle() {
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>$(date +%s)</string>
-<key>CFBundleShortVersionString</key><string>$(basename "$rel" | cut -c1-8)</string>
+<key>CFBundleShortVersionString</key><string>$(git rev-parse --short=8 HEAD 2>/dev/null || basename "$rel" | cut -c1-8)</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSAppleEventsUsageDescription</key><string>Switch drives apps on this Mac.</string>
@@ -724,37 +696,90 @@ PLIST
 <key>com.apple.security.personal-information.location</key><true/>
 </dict></plist>
 PLIST
-  unlock_signing
-  for helper in "$app"/Contents/MacOS/*; do
-    [ "$(basename "$helper")" = switch ] && continue
-    codesign --force --options runtime --timestamp --entitlements "$ent" \
-      --identifier "$BUNDLE_ID.$(basename "$helper")" --sign "$IDENTITY" "$helper"
-  done
-  find "$app/Contents/Resources/provider-runtime" -type f | while IFS= read -r native; do
-    if file -b "$native" | grep -q 'Mach-O'; then
-      codesign --force --options runtime --timestamp --entitlements "$ent" --sign "$IDENTITY" "$native"
-    fi
-  done
-  codesign --force --options runtime --timestamp --entitlements "$ent" --sign "$IDENTITY" "$app"
-  codesign --verify --deep --strict "$app"
+  sh "$(dirname "$SELF")/sign.sh" app "$app" "$ent"
 }
 
-# Notarized and stapled, beside the canary. Apple being slow or down never blocks a deploy.
+# A macOS icon (.icns) from an .iconset folder's PNGs, as iconutil makes it, on any machine.
+icns() {
+  python3 - "$1" "$2" <<'PY'
+import os, struct, sys
+src, out = sys.argv[1:]
+types = {"16x16": b"icp4", "16x16@2x": b"ic11", "32x32": b"icp5", "32x32@2x": b"ic12", "128x128": b"ic07",
+         "128x128@2x": b"ic13", "256x256": b"ic08", "256x256@2x": b"ic14", "512x512": b"ic09", "512x512@2x": b"ic10"}
+chunks = b""
+for size, kind in types.items():
+    path = os.path.join(src, f"icon_{size}.png")
+    if os.path.exists(path):
+        data = open(path, "rb").read()
+        chunks += kind + struct.pack(">I", len(data) + 8) + data
+open(out, "wb").write(b"icns" + struct.pack(">I", len(chunks) + 8) + chunks)
+PY
+}
+
+# A bundle zipped as ditto packs it (the bundle's folder inside, its links kept), which a Mac's host
+# unpacks with `ditto -x -k` (packages/core/src/release.ts), on any machine. Written beside, then
+# renamed into place: a host may be fetching the one it replaces.
+zip_app() {
+  if [ "$OS" = Darwin ]; then
+    ditto -c -k --keepParent "$1" "$2.part"
+  else
+    python3 - "$1" "$2.part" <<'PY'
+import os, stat, sys, time, zipfile
+app, out = sys.argv[1:]
+base = os.path.dirname(os.path.abspath(app))
+def info(path, name):
+    # Its own, not from_file's: that follows a link to a folder and names the link as a folder.
+    st = os.lstat(path)
+    folder = stat.S_ISDIR(st.st_mode)
+    i = zipfile.ZipInfo(name + "/" if folder else name, time.localtime(max(st.st_mtime, 315532800))[:6])
+    i.create_system = 3
+    i.external_attr = (st.st_mode & 0xFFFF) << 16 | (0x10 if folder else 0)
+    return i, st
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    i, _ = info(app, os.path.basename(os.path.abspath(app)))
+    z.writestr(i, b"")
+    for root, dirs, files in os.walk(os.path.abspath(app)):
+        for name in sorted(dirs) + sorted(files):
+            path = os.path.join(root, name)
+            rel = os.path.relpath(path, base)
+            i, st = info(path, rel)
+            if stat.S_ISLNK(st.st_mode):
+                i.compress_type = zipfile.ZIP_STORED
+                z.writestr(i, os.readlink(path))
+            elif stat.S_ISDIR(st.st_mode):
+                z.writestr(i, b"")
+            else:
+                with open(path, "rb") as f:
+                    z.writestr(i, f.read(), zipfile.ZIP_DEFLATED)
+PY
+  fi
+  mv "$2.part" "$2"
+}
+
+# Each Mac bundle of the release notarized and stapled, then packed again for the hosts that haven't
+# fetched it yet (the signature is the same; the ticket is new), after the canary. Apple being slow
+# or down never blocks a deploy: those hosts take it signed.
 notarize() {
-  [ -n "$NOTARY_KEY_ID" ] || return 1
-  zip=$1/host.zip
-  ditto -c -k --keepParent "$1/Switch Host.app" "$zip"
-  ok=1
-  if xcrun notarytool submit "$zip" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --timeout 5m | grep -q 'status: Accepted'; then ok=0; fi
-  rm -f "$zip"
-  [ "$ok" = 0 ] || return 1
-  xcrun stapler staple "$1/Switch Host.app"
+  rel=$1 ok=0
+  for out in "$rel"/host-darwin-*/; do
+    [ -d "$out/Switch Host.app" ] || continue
+    if sh "$(dirname "$SELF")/sign.sh" notarize "$out/Switch Host.app" 5; then
+      zip_app "$out/Switch Host.app" "${out%/}.zip"
+    else
+      ok=1
+    fi
+    rm -rf "$out"
+  done
+  return $ok
 }
 
-# Its own lane: the desktop app (apps/desktop-gpui, in Rust), built, signed, notarized and published
-# to its update feed by its own lane (apps/desktop-gpui/scripts/ship.sh, as the live app: the
-# switchboard scheme, appId) at ~/.switch/updates-gpui, served on the tailnet's port 8446. Builds the
-# newest release when it's done, so pushes coalesce. Each Mac's app updates itself from the feed.
+# Its own lane: the desktop app (apps/desktop-gpui, in Rust), compiled on a build Mac (the first of
+# `builders` that answers, scripts/build-mac.sh; this one, when it's a Mac and none is named), then
+# signed, notarized and published here to its update feed, ~/.switch/updates-gpui, served on the
+# tailnet's port 8446 (units), as the live app (appId, the switchboard scheme). Builds the newest
+# live release when it's done, so pushes coalesce. Each Mac's app updates itself from the feed.
+#   ~/.switch/updates-gpui/update.json         {"version","hash","url","sha256"}
+#   ~/.switch/updates-gpui/Switch-<sha>.zip    the app, as ditto packs it
 app() {
   sha=$1
   # ~/.switch/app-hold holds the desktop app back: the core still ships, the feed doesn't move.
@@ -762,29 +787,58 @@ app() {
     say "app $sha held"
     return 0
   fi
-  # A core on another machine serves the feed there: the app is built to read it there, and the
-  # feed here (which the apps built before still read) carries the same build.
-  there=''
-  if [ -n "$CORE_AT" ]; then
-    there=$(on_core 'tailscale status --self --json' | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
-  fi
   while :; do
     t=$(now)
-    if git -C "$S/repo.git" show "$sha:apps/desktop-gpui/scripts/ship.sh" |
-      SWITCH_GPUI_LIVE=1 SWITCH_GPUI_FEED=${there:+https://$there:8446} sh -s "$sha" >"$LOGS/app-build.log" 2>&1; then
-      say "app $sha published in $(since "$t") s"
-      if [ -n "$CORE_AT" ]; then
-        rsync -a --delete -e 'ssh -o BatchMode=yes' "$S/updates-gpui/" "$CORE_AT:.switch/updates-gpui/" ||
-          say "app $sha: the feed on $CORE_AT didn't take it"
-      fi
+    if app_build "$sha" >"$LOGS/app-build.log" 2>&1; then
+      say "app $sha published in $(since "$t") s ($(tail -1 "$LOGS/app-build.log"))"
     else
       tail -5 "$LOGS/app-build.log"
       say "app $sha FAILED"
     fi
     newest=$(git -C "$S/repo.git" rev-parse main)
-    [ "$newest" != "$sha" ] && [ -d "$S/releases/$newest/Switch Host.app" ] || break
+    [ "$newest" != "$sha" ] && [ -f "$S/releases/$newest/landed.json" ] || break
     sha=$newest
   done
+}
+
+app_build() {
+  sha=$1
+  version="0.1.$(date +%s)"
+  url="https://$(tailnet_self):8446"
+  work=$S/app-work
+  rm -rf "$work" && mkdir -p "$work"
+  built=''
+  for b in ${BUILDERS:-$( [ "$OS" = Darwin ] && echo local)}; do
+    echo "building $sha on $b"
+    if git -C "$S/repo.git" archive "$sha" | builder "$b" "build $sha $APP_ID $version $url" | tar -x -C "$work" &&
+      [ -d "$work/Switchboard.app" ]; then
+      built=$b
+      break
+    fi
+    rm -rf "$work" && mkdir -p "$work"
+  done
+  [ -n "$built" ] || { echo "no build Mac answered (${BUILDERS:-none named})"; return 1; }
+  sh "$(dirname "$SELF")/sign.sh" app "$work/Switchboard.app" "$work/app.entitlements"
+  sh "$(dirname "$SELF")/sign.sh" notarize "$work/Switchboard.app" 15 || echo "not notarized (signed)"
+  feed=$S/updates-gpui
+  rm -rf "$feed.new" && mkdir -p "$feed.new"
+  zip=Switch-$sha.zip
+  zip_app "$work/Switchboard.app" "$feed.new/$zip"
+  if [ "$OS" = Darwin ]; then sum=$(shasum -a 256 "$feed.new/$zip"); else sum=$(sha256sum "$feed.new/$zip"); fi
+  printf '{"version":"%s","hash":"%s","url":"%s","sha256":"%s"}\n' "$version" "$sha" "$zip" "${sum%% *}" >"$feed.new/update.json"
+  rm -rf "$feed.old" && { [ ! -d "$feed" ] || mv "$feed" "$feed.old"; } && mv "$feed.new" "$feed"
+  rm -rf "$work"
+  echo "built on $built, $version"
+}
+
+# A build Mac's build: the source on stdin, the app back on stdout. Its key opens only this there
+# (build-mac.sh install).
+builder() {
+  if [ "$1" = local ]; then
+    SSH_ORIGINAL_COMMAND=$2 sh "$(dirname "$SELF")/build-mac.sh"
+  else
+    ssh -i "$HOME/.ssh/switch-build" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 "$1" "$2"
+  fi
 }
 
 # The Electrobun desktop app (apps/desktop), kept for a rollback only: `ship.sh app-electrobun <sha>`
@@ -797,7 +851,11 @@ app_electrobun() {
   t=$(now)
   git -C "$src" checkout -q --detach --force "$sha"
   (cd "$src" && bun install --frozen-lockfile --filter '!./extensions/*' >/dev/null)
-  unlock_signing
+  # Its own Keychain signing (Electrobun's), on a Mac that has the identity: deploy.json's identity,
+  # team, keychain, keychainPassFile and notary*.
+  IDENTITY=$(conf identity) TEAM=$(conf team) NOTARY_KEY=$(expand "$(conf notaryKey)")
+  NOTARY_KEY_ID=$(conf notaryKeyId) NOTARY_ISSUER=$(conf notaryIssuer) keychain=$(expand "$(conf keychain)")
+  [ -z "$keychain" ] || security unlock-keychain -p "$(cat "$(expand "$(conf keychainPassFile)")")" "$keychain"
   rel=$S/releases/$sha
   (
     cd "$src/apps/desktop"
@@ -818,28 +876,32 @@ units() {
     units_linux
     return 0
   fi
-  # The update feed: on loopback, and to the tailnet as HTTPS (Electrobun's updater takes nothing
-  # else) through Tailscale Serve on its own port, beside whatever else the machine serves.
-  "$TAILSCALE" serve --bg --https=$FEED_PORT http://127.0.0.1:4880 >/dev/null
-  mkdir -p "$S/updates"
-  cat > "$HOME/Library/LaunchAgents/ax.switch.updates.plist" <<PLIST
+  # Both desktop apps' update feeds (~/.switch/updates, the Electrobun app's, port 8443, and
+  # ~/.switch/updates-gpui, the desktop app's, 8446): on loopback, and to the tailnet as HTTPS
+  # (their updaters take nothing else) through Tailscale Serve on its own port.
+  for feed in "updates 4880 $FEED_PORT" "updates-gpui 4881 8446"; do
+    set -- $feed
+    "$TAILSCALE" serve --bg --https="$3" "http://127.0.0.1:$2" >/dev/null
+    mkdir -p "$S/$1"
+    cat > "$HOME/Library/LaunchAgents/ax.switch.$1.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>ax.switch.updates</string>
-<key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>-m</string><string>http.server</string><string>4880</string><string>--bind</string><string>127.0.0.1</string><string>--directory</string><string>$S/updates</string></array>
+<key>Label</key><string>ax.switch.$1</string>
+<key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>-m</string><string>http.server</string><string>$2</string><string>--bind</string><string>127.0.0.1</string><string>--directory</string><string>$S/$1</string></array>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>
-<key>StandardOutPath</key><string>$LOGS/updates.log</string>
-<key>StandardErrorPath</key><string>$LOGS/updates.log</string>
+<key>StandardOutPath</key><string>$LOGS/$1.log</string>
+<key>StandardErrorPath</key><string>$LOGS/$1.log</string>
 </dict></plist>
 PLIST
+  done
   # Legacy sync is off: imports only run at an operator's explicit request.
   launchctl disable "$DOMAIN/ax.switch.migrate"
   launchctl bootout "$DOMAIN/ax.switch.migrate" 2>/dev/null || true
   rm -f "$HOME/Library/LaunchAgents/ax.switch.migrate.plist" "$HOME/Library/LaunchAgents/ax.switch.migrate.plist.loaded"
   # Loaded again only when its settings changed (kept as .loaded, as Switchboard's install-agent).
-  for label in ax.switch.updates; do
+  for label in ax.switch.updates ax.switch.updates-gpui; do
     plist=$HOME/Library/LaunchAgents/$label.plist
     if cmp -s "$plist" "$plist.loaded" && launchctl print "$DOMAIN/$label" >/dev/null 2>&1; then continue; fi
     launchctl bootout "$DOMAIN/$label" 2>/dev/null || true
@@ -854,7 +916,7 @@ PLIST
 }
 
 # On Linux: both desktop apps' update feeds (~/.switch/updates, the Electrobun app's, and
-# ~/.switch/updates-gpui, the desktop app's, which the build Mac's app lane sends here), each on
+# ~/.switch/updates-gpui, the desktop app's, which its lane publishes), each on
 # loopback as a systemd user unit and to the tailnet through Tailscale Serve on its port, as on a
 # Mac. Tailscale Serve needs this user as its operator (`sudo tailscale set --operator=$USER`).
 units_linux() {
@@ -915,22 +977,8 @@ end_round() {
   fi
 }
 
-# The core's machine, when it's another (CORE_AT): a command run there, by ssh.
-on_core() { ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 "$CORE_AT" "$1"; }
-
-# The release the core runs: here, or on its machine.
-live() {
-  if [ -n "$CORE_AT" ]; then
-    on_core 'basename "$(readlink ~/.switch/current 2>/dev/null || echo none)"' 2>/dev/null || echo none
-  else
-    basename "$(readlink "$S/current" 2>/dev/null || echo none)"
-  fi
-}
-
-# The core machine's target, as Bun names it ("linux-x64").
-core_target() {
-  on_core 'uname -sm' | awk '{ os = tolower($1); cpu = $2; sub(/x86_64|amd64/, "x64", cpu); sub(/aarch64/, "arm64", cpu); print os "-" cpu }'
-}
+# The release the core runs.
+live() { basename "$(readlink "$S/current" 2>/dev/null || echo none)"; }
 
 # The canaries before this one: the median of how soon each served, from the last 10 deploys'
 # records (deploy.landed), or nothing before there are 3.
@@ -1154,7 +1202,7 @@ ship() {
   trap end_round EXIT
   t0=$(now)
   rel=$S/releases/$sha
-  say "ship $sha${CORE_AT:+, for the core on $CORE_AT}"
+  say "ship $sha"
   deploy_hook
   # Live already: building it again would replace the live release (and its proven mark) and swap
   # the core for nothing, and a failed swap would then roll back past a release that's proven.
@@ -1163,32 +1211,25 @@ ship() {
     lk - "$S/landings.lock" sh "$SELF" settle
     exit 0
   fi
-  [ -n "$IDENTITY" ] && [ -n "$BUNDLE_ID" ] && [ -n "$SERVER" ] || { say "FAILED: ~/.switch/deploy.json needs server, identity and hostId"; exit 1; }
+  [ -n "$BUNDLE_ID" ] || { say "FAILED: ~/.switch/deploy.json needs hostId"; exit 1; }
+  missing=$(sh "$(dirname "$SELF")/sign.sh" check)
+  [ -z "$missing" ] || { say "FAILED: can't sign a Mac's bundle here: $missing (DEPLOY.md: Signing)"; exit 1; }
   # Room for what a deploy writes at most: a release the size of the live one, and the brain once
   # more (the canary's clone, then the swap's, each holding every page its build's prepare rewrites).
-  # The core's machine checks its own room for the brain.
   free=$(df -k "$S" | awk 'NR==2 { print $4 }')
   release=$(du -sk "$S/releases/$(live)/" 2>/dev/null | cut -f1)
-  brain=0
-  [ -n "$CORE_AT" ] || brain=$(size "$S/brain.db")
+  brain=$(size "$S/brain.db")
   need=$((${release:-0} + brain / 1024))
   if [ "$free" -lt "$need" ]; then
     say "FAILED: $((free / 1048576)) GB free, a deploy needs $((need / 1048576 + 1)) GB (a release and the brain once more)"
     exit 1
   fi
   # Every host runs this release (packages/core/src/release.ts), so it carries a build for each
-  # target a host has said it runs (the core keeps them in host-targets), beside the bundle for this
-  # Mac's own: each one's platform packages are installed too. A core on another machine needs its
-  # own target's build, whatever its hosts said.
-  if [ -n "$CORE_AT" ]; then
-    ct=$(core_target)
-    case $ct in linux-x64 | linux-arm64) ;; *) say "FAILED: the core's machine $CORE_AT runs $ct, which has no build"; exit 1 ;; esac
-    targets=$( { on_core 'cat ~/.switch/host-targets 2>/dev/null' || true; echo "$ct"; } | grep -v "^darwin-" | sort -u)
-  else
-    ct=''
-    targets=$(grep -v "^darwin-" "$S/host-targets" 2>/dev/null || true)
-  fi
-  platforms="--os=darwin --cpu=$(uname -m | sed s/x86_64/x64/)"
+  # target a host has said it runs (the core keeps them in host-targets) and for this machine's,
+  # which the core runs: each one's platform packages are installed too.
+  native=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
+  targets=$( { cat "$S/host-targets" 2>/dev/null || true; echo "$native"; } | sort -u)
+  platforms=''
   for t in $targets; do platforms="$platforms --os=${t%-*} --cpu=${t#*-}"; done
   # shellcheck disable=SC2086
   behind bun install --frozen-lockfile --filter '!./extensions/*' $platforms >/dev/null   # extensions install alone
@@ -1197,28 +1238,48 @@ ship() {
   say "checks passed ($(since "$t0") s)"
 
   rm -rf "$rel" && mkdir -p "$rel"
-  behind bun scripts/build-core.ts "$rel" >/dev/null
   behind bun build --compile packages/migrate/src/main.ts --outfile "$rel/switch-migrate" >/dev/null
-  cp scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh "$rel/"
-  behind sh "$SELF" bundle "$rel" >"$LOGS/bundle.log" 2>&1 || { tail -5 "$LOGS/bundle.log"; say "FAILED to sign the bundle"; exit 1; }
-  # The bundle as the Macs' hosts take it (packages/core/src/release.ts), packed once as it's built,
-  # signed, so they can fetch it ahead (as the workstation's deploy once did); notarization staples
-  # this server's own copy later.
-  behind ditto -c -k --keepParent "$rel/Switch Host.app" "$rel/host-darwin-$(uname -m | sed s/x86_64/x64/).zip"
-  # Each other target's binary and provider runtime, as scripts/install-host.sh lays them out. One
-  # that won't build is said, and its hosts stay where they are; the core still ships.
+  cp scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh "$rel/"
+  # Each target's binary and provider runtime, as the hosts take them: a Mac's as "Switch Host.app",
+  # signed and zipped (kept unpacked until it's notarized), any other's as scripts/install-host.sh
+  # lays it out. A Mac's that won't build or sign fails the deploy, since its hosts couldn't follow
+  # the core; another's is said, and its hosts stay where they are.
   for t in $targets; do
     out=$rel/host-$t
+    case $t in
+      darwin-*)
+        if behind bun scripts/build-core.ts "$out" "bun-$t" >"$LOGS/build-$t.log" 2>&1 &&
+          behind sh "$SELF" bundle "$out" >>"$LOGS/build-$t.log" 2>&1 && zip_app "$out/Switch Host.app" "$out.zip"; then
+          continue
+        fi
+        tail -5 "$LOGS/build-$t.log"
+        say "FAILED to build and sign the $t bundle"
+        exit 1
+        ;;
+    esac
+    # Without a Mac's extended attributes (bsdtar's flags), which Linux's tar warns of.
+    flags=''
+    [ "$OS" != Darwin ] || flags='--no-xattrs --no-mac-metadata'
+    # shellcheck disable=SC2086
     if behind bun scripts/build-core.ts "$out" "bun-$t" >"$LOGS/build-$t.log" 2>&1 &&
-      COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "$out.tar.gz" -C "$out" switch provider-runtime; then
-      shasum -a 256 "$out.tar.gz" | cut -c1-64 > "$out.tar.gz.sha256"
+      COPYFILE_DISABLE=1 tar $flags -czf "$out.tar.gz" -C "$out" switch provider-runtime; then
+      if [ "$OS" = Darwin ]; then sum=$(shasum -a 256 "$out.tar.gz"); else sum=$(sha256sum "$out.tar.gz"); fi
+      echo "${sum%% *}" > "$out.tar.gz.sha256"
     else
       tail -5 "$LOGS/build-$t.log"
+      [ "$t" != "$native" ] || { say "FAILED: no $t build for the core"; exit 1; }
       say "NO $t build: its hosts stay on their release"
       rm -f "$out.tar.gz"
     fi
     rm -rf "$out"
   done
+  # The core's own: this machine's build, laid out as the release runs it (core_bin).
+  if [ "$OS" = Darwin ]; then
+    ditto "$rel/host-$native/Switch Host.app" "$rel/Switch Host.app"
+    ln -s "Switch Host.app/Contents/Resources/provider-runtime" "$rel/provider-runtime"
+  else
+    tar -xzf "$rel/host-$native.tar.gz" -C "$rel"
+  fi
   say "$sha built and signed ($(since "$t0") s)"
 
   # Landings coalesce: one a newer push overtook skips its canary; the newest ships next.
@@ -1228,16 +1289,12 @@ ship() {
     rm -rf "$rel"
     exit 0
   fi
-  if [ -n "$CORE_AT" ]; then
-    ship_there
-    return 0
-  fi
 
   canary "$rel" "$t0"
   # The hosts on other machines fetch this release ahead, while it's notarized and waits for turns.
   told=$(curl -sf -m 10 -X POST "http://127.0.0.1:$PORT/hosts/next?release=$sha" || true)
   say "${told:-no} hosts told $sha comes next"
-  if background sh "$SELF" notarize "$rel" >"$LOGS/notarize.log" 2>&1; then say "notarized ($(since "$t0") s)"; else say "NOT notarized; shipping signed"; fi
+  if background sh "$SELF" notarize "$rel" >"$LOGS/notarize.log" 2>&1; then say "notarized ($(since "$t0") s)"; else say "NOT notarized; its Macs take it signed"; fi
 
   prev=$(live)
   [ "$prev" = none ] && prev=''
@@ -1268,60 +1325,6 @@ ship() {
   lk - "$S/landings.lock" sh "$rel/ship.sh" settle
   # The swap's backup tested, the backup, the tidy and the watch.
   after "$sha" "$prev" "$(ms "$t0")"
-  nohup sh "$rel/ship.sh" app-bg "$sha" >>"$LOGS/ship.log" 2>&1 </dev/null &
-}
-
-# The rest of a ship whose core is on another machine (CORE_AT): the release sent there (its own
-# target's binary unpacked beside the scripts and every host's build, which its core serves), then
-# the canary, the swap and the watch run there by the release's own ship.sh, while the pressure is
-# counted here, where the landings and the repository are. Its desktop app lane runs here.
-ship_there() {
-  there=.switch/releases/$sha
-  [ -f "$rel/host-$ct.tar.gz" ] || { say "FAILED: no $ct build for the core's machine"; exit 1; }
-  on_core "mkdir -p ~/.switch/releases" || { say "FAILED: can't reach $CORE_AT"; exit 1; }
-  rsync -a --delete --exclude 'Switch Host.app' --exclude switch-migrate --exclude provider-runtime --exclude host.entitlements \
-    -e 'ssh -o BatchMode=yes' "$rel/" "$CORE_AT:$there/" ||
-    { say "FAILED to send $sha to $CORE_AT"; exit 1; }
-  on_core "cd ~/$there && tar -xzf host-$ct.tar.gz && [ -x switch ]" || { say "FAILED to unpack $sha on $CORE_AT"; exit 1; }
-  say "$sha sent to $CORE_AT ($(since "$t0") s)"
-  if ! on_core "sh ~/$there/ship.sh canary $sha"; then
-    touch "$rel/bad"
-    say "FAILED canary on $CORE_AT; live core untouched"
-    exit 1
-  fi
-  told=$(on_core "curl -sf -m 10 -X POST 'http://127.0.0.1:$PORT/hosts/next?release=$sha'" || true)
-  say "${told:-no} hosts told $sha comes next"
-  prev=$(live)
-  [ "$prev" = none ] && prev=''
-  [ "$prev" = "$sha" ] && prev=$(on_core 'cat ~/.switch/previous 2>/dev/null' || echo '')
-  [ -n "$prev" ] && echo "$prev" > "$S/previous"
-  on_core "sh ~/$there/ship.sh unit" || { say "FAILED: no core unit on $CORE_AT"; exit 1; }
-  hold "$sha" "$rel/hold.json"
-  on_core "cat > ~/$there/hold.json" <"$rel/hold.json" || say "the hold's record didn't reach $CORE_AT"
-  wait_for_turns "$sha"
-  tw=$(now)
-  if ! on_core "flock -w 600 ~/.switch/brain.lock sh ~/$there/ship.sh swap $sha $sha pause"; then
-    if [ "$(live)" != "$sha" ]; then
-      say "FAILED: $sha's swap failed before it went live; ${prev:-the last release} still serves"
-      exit 1
-    fi
-    say "$sha's swap failed after it went live"
-  fi
-  td=$(now)
-  on_core "sh ~/$there/ship.sh units" || say "the feeds' units on $CORE_AT failed"
-  if ! on_core "sh ~/$there/ship.sh healthy 60" >/dev/null 2>&1; then
-    say "live core unhealthy after the swap"
-    on_core "sh ~/$there/ship.sh rollback $sha $prev" || true
-    exit 1
-  fi
-  say "swapped in $(perl -e "printf '%.1f', $td - $tw") s; live core served $(since "$td") s after start"
-  say "DEPLOYED $sha on $CORE_AT in $(since "$t0") s"
-  # This Mac's current names the live release too, as built here: its scripts (this Mac's own
-  # backup, a move back) run it, and tidy here keeps the live release, never the one it named.
-  ln -sfn "$rel" "$S/current"
-  lk - "$S/landings.lock" sh "$SELF" settle
-  on_core "sh ~/$there/ship.sh after $sha '$prev' $(ms "$t0")" || say "the backup and watch on $CORE_AT didn't start"
-  nohup sh "$rel/ship.sh" tidy-bg >>"$LOGS/ship.log" 2>&1 </dev/null &
   nohup sh "$rel/ship.sh" app-bg "$sha" >>"$LOGS/ship.log" 2>&1 </dev/null &
 }
 

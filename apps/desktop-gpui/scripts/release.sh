@@ -1,5 +1,6 @@
 #!/bin/sh
-# A release for a Mac of its own, run on the core machine: Switch.app with the core inside it
+# A release for a Mac of its own, run on a Mac that can sign (scripts/sign.sh: rcodesign and the
+# Developer ID's folder, as the core's machine keeps them): Switch.app with the core inside it
 # (src/platform/standalone.rs), signed with the deploy's Developer ID, notarized and stapled, as a
 # disk image to hand someone, and as an update for the copies already out there:
 #
@@ -19,8 +20,7 @@
 #
 #   release.sh <version> [sha] [out]    e.g. release.sh 0.1.0 (sha: main)
 #
-# Who this install is, in ~/.switch/deploy.json, never here: identity, keychain, notary* (as the
-# ship's), and for releases: releasesFeed, releasesRepo, releaseAppId (default ax.switch.desktop),
+# Who this install is, in ~/.switch/deploy.json, never here; for releases: releasesFeed, releasesRepo, releaseAppId (default ax.switch.desktop),
 # releaseHostId (default ax.switch.host), updateKey (the Ed25519 private key, PEM),
 # extensionsRepo (owner/repo) and extensionsHide (what Setup offers from its extensions/).
 set -eu
@@ -29,12 +29,6 @@ S=$HOME/.switch
 LOGS=$HOME/Library/Logs/switch
 conf() { plutil -extract "$1" raw -o - "$S/deploy.json" 2>/dev/null || true; }
 expand() { case $1 in "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
-IDENTITY=$(conf identity)
-SIGNING_KEYCHAIN=$(expand "$(conf keychain)")
-KEYCHAIN_PASS=$(expand "$(conf keychainPassFile)")
-NOTARY_KEY=$(expand "$(conf notaryKey)")
-NOTARY_KEY_ID=$(conf notaryKeyId)
-NOTARY_ISSUER=$(conf notaryIssuer)
 FEED=${SWITCH_RELEASES_FEED:-$(conf releasesFeed)}
 REPO=${SWITCH_RELEASES_REPO-$(conf releasesRepo)}
 APP_ID=$(conf releaseAppId)
@@ -53,10 +47,10 @@ sha=$(git -C "$S/repo.git" rev-parse "${2:-main}^{commit}")
 out=${3:-$S/release-out}
 NAME=Switch
 if [ -n "$REPO" ] && gh release view "v$version" --repo "$REPO" >/dev/null 2>&1; then say "FAILED: v$version is out already"; exit 1; fi
-[ -n "$IDENTITY" ] || { say "FAILED: ~/.switch/deploy.json needs identity"; exit 1; }
+missing=$(git -C "$S/repo.git" show "$sha:scripts/sign.sh" | sh -s check)
+[ -z "$missing" ] || { say "FAILED: can't sign here: $missing"; exit 1; }
 [ -n "$FEED" ] || { say "FAILED: ~/.switch/deploy.json needs releasesFeed"; exit 1; }
 [ -f "$UPDATE_KEY" ] || { say "FAILED: ~/.switch/deploy.json needs updateKey, a PEM file"; exit 1; }
-[ -z "$SIGNING_KEYCHAIN" ] || security unlock-keychain -p "$(cat "$KEYCHAIN_PASS")" "$SIGNING_KEYCHAIN"
 
 src=$S/release-src
 [ -d "$src" ] || git -C "$S/repo.git" worktree add -q --detach "$src" "$sha"
@@ -82,24 +76,17 @@ say "building the app $version"
 (
   cd apps/desktop-gpui
   CARGO_TARGET_DIR=$S/gpui-target SWITCH_APP_NAME=$NAME SWITCH_APP_ID=$APP_ID SWITCH_APP_VERSION=$version \
-    SWITCH_BUILD_HASH=$sha SWITCH_GPUI_UPDATES=$FEED SWITCH_APP_SCHEME=switchboard SWITCH_SIGN_IDENTITY=$IDENTITY \
+    SWITCH_BUILD_HASH=$sha SWITCH_GPUI_UPDATES=$FEED SWITCH_APP_SCHEME=switchboard \
     SWITCH_CORE_APP="$core/Switch Host.app" SWITCH_UPDATE_KEY=$pub \
     SWITCH_EXTENSIONS_REPO=$(conf extensionsRepo) SWITCH_EXTENSIONS_HIDE=$(conf extensionsHide) \
     behind sh scripts/bundle.sh >"$LOGS/release-app.log" 2>&1
 ) || { tail -20 "$LOGS/release-app.log"; say "FAILED to build the app"; exit 1; }
 app=$src/apps/desktop-gpui/build/$NAME.app
 rm -rf "$(dirname "$core")"
-
-notarize() {
-  [ -n "$NOTARY_KEY_ID" ] || return 1
-  xcrun notarytool submit "$1" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --timeout 30m | tee -a "$LOGS/release-notary.log" | grep -q 'status: Accepted'
-}
+sh scripts/sign.sh app "$app" apps/desktop-gpui/build/app.entitlements || { say "FAILED to sign the app"; exit 1; }
 
 rm -rf "$out" && mkdir -p "$out"
-ditto -c -k --keepParent "$app" "$out/notarize.zip"
-notarize "$out/notarize.zip" || { say "FAILED: the app wasn't notarized ($LOGS/release-notary.log)"; exit 1; }
-rm -f "$out/notarize.zip"
-xcrun stapler staple "$app" >/dev/null
+sh scripts/sign.sh notarize "$app" 30 >>"$LOGS/release-notary.log" 2>&1 || { say "FAILED: the app wasn't notarized ($LOGS/release-notary.log)"; exit 1; }
 say "app notarized"
 
 # The disk image: the app beside a link to Applications, signed, notarized, stapled.
@@ -108,9 +95,8 @@ ditto "$app" "$stage/$NAME.app"
 ln -s /Applications "$stage/Applications"
 hdiutil create -quiet -volname "$NAME" -srcfolder "$stage" -ov -format UDZO "$out/$NAME.dmg"
 rm -rf "$stage"
-codesign --force --timestamp --sign "$IDENTITY" "$out/$NAME.dmg"
-notarize "$out/$NAME.dmg" || { say "FAILED: the disk image wasn't notarized"; exit 1; }
-xcrun stapler staple "$out/$NAME.dmg" >/dev/null
+sh scripts/sign.sh file "$out/$NAME.dmg"
+sh scripts/sign.sh notarize "$out/$NAME.dmg" 30 >>"$LOGS/release-notary.log" 2>&1 || { say "FAILED: the disk image wasn't notarized"; exit 1; }
 say "disk image notarized"
 
 # The update: the stapled app zipped, named and signed.
