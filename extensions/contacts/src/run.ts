@@ -6,17 +6,19 @@ import type { Followed } from "switch-ext-kit"
 import { Duration, Effect, Layer, Queue, Schedule, Stream } from "effect"
 
 import { importApple, importGoogle, importOffered, takeSenders } from "./ingest.ts"
+import type { Tally } from "./ingest.ts"
 import { CORE_AWAY, askForGoogle, brainEvents, tokensThrough } from "./core.ts"
 import type { Where } from "./core.ts"
 import { parse, rec } from "./json.ts"
 import { FOLLOWS, seenOf } from "./senders.ts"
-import { googleConnected } from "./google.ts"
+import { googleAccountsNow, notConnected, primaryOf } from "./google.ts"
 import { attempt, beat, setFailing, setNote, several, why } from "./heartbeat.ts"
 import { keepEvent, kept, keptLine, tried } from "./kept.ts"
 import { take } from "./merge.ts"
 import { contactEvents } from "./model.ts"
-import { push } from "./push.ts"
-import { load, markImported, save } from "./state.ts"
+import { APPLE, inGoogle, push } from "./push.ts"
+import type { Book } from "./push.ts"
+import { googleImported, load, markImported, save } from "./state.ts"
 import { batchId } from "./store.ts"
 
 const MINUTE = 60_000
@@ -37,15 +39,44 @@ const tracked = (part: string) => ({
 })
 
 /**
- * Apple and Google, each the first time it can be read (`again`: once more), merged only where a
- * card is surely someone already there. Google waits for its connection; `ask` asks for it.
+ * When a book whose push had errors is pushed again, though nothing changed: `apple`, `google
+ * <account>`, or `google` for the accounts themselves (a core away, or none connected yet).
  */
-export const importBooks = (again: boolean, ask: boolean) =>
+const pushAgain = new Map<string, number>()
+
+/** Google accounts seen connected: a part of one gone is no one's trouble any more. */
+const seen = new Set<string>()
+
+const forgetGone = (accounts: readonly string[]) => {
+  for (const a of seen) {
+    if (!accounts.includes(a)) {
+      seen.delete(a)
+      pushAgain.delete(`google ${a}`)
+      setFailing(`google import ${a}`, null)
+      setFailing(`push to google ${a}`, null)
+    }
+  }
+  for (const a of accounts) {
+    seen.add(a)
+  }
+}
+
+/**
+ * Apple and each Google account, each the first time it can be read (`again`: once more; `only`:
+ * that Google account alone), merged only where a card is surely someone already there. Google
+ * waits for a connection; `ask` asks for one.
+ */
+export const importBooks = (again: boolean, ask: boolean, only?: string) =>
   Effect.gen(function* importing() {
-    const { imported } = load()
+    // A core away says nothing of the accounts: no ask, and Google waits for the next round.
+    const reached = yield* Effect.result(googleAccountsNow)
+    const accounts = reached._tag === "Success" ? reached.success : []
+    if (only !== undefined && reached._tag === "Success" && !accounts.includes(only)) {
+      return yield* Effect.fail(notConnected(only, accounts))
+    }
     const appleImport = tracked("apple import")
     const apple =
-      again || imported.apple === undefined
+      again || load().imported.apple === undefined
         ? yield* importApple.pipe(
             Effect.tap(() =>
               Effect.sync(() => {
@@ -56,33 +87,39 @@ export const importBooks = (again: boolean, ask: boolean) =>
             Effect.catch(appleImport.failed),
           )
         : null
-    // A core away says nothing of the account: no ask, and Google waits for the next round.
-    const reached = yield* Effect.result(googleConnected)
-    const connected = reached._tag === "Success" && reached.success
-    if (reached._tag === "Success" && !connected && ask) {
-      yield* askForGoogle
+    if (reached._tag === "Failure") {
+      return { apple, google: { error: reached.failure.message } }
     }
-    const googleImport = tracked("google import")
-    const google =
-      (again || imported.google === undefined) && connected
-        ? yield* importGoogle.pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                markImported("google")
-              }),
-            ),
-            Effect.tap(googleImport.ok),
-            Effect.catch(googleImport.failed),
-          )
-        : null
-    const missing = reached._tag === "Failure" ? reached.failure.message : "Google isn't connected"
-    return { apple, google: connected ? google : { error: missing } }
+    forgetGone(accounts)
+    if (accounts.length === 0) {
+      if (ask) {
+        yield* askForGoogle
+      }
+      return { apple, google: { error: "Google isn't connected" } }
+    }
+    const google: Record<string, Tally | { error: string } | null> = {}
+    for (const account of only === undefined ? accounts : [only]) {
+      const googleImport = tracked(`google import ${account}`)
+      google[account] =
+        again || googleImported(load(), account) === undefined
+          ? yield* importGoogle(account).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  markImported({ google: account })
+                }),
+              ),
+              Effect.tap(googleImport.ok),
+              Effect.catch(googleImport.failed),
+            )
+          : null
+    }
+    return { apple, google }
   })
 
 /** The books (each once) and other sources, with counts. */
-export const importAll = (again: boolean) =>
+export const importAll = (again: boolean, account?: string) =>
   Effect.gen(function* importing() {
-    const { apple, google } = yield* importBooks(again, true)
+    const { apple, google } = yield* importBooks(again, true, account)
     const others = yield* importOffered().pipe(
       Effect.catch((error) => Effect.succeed(failed(error))),
     )
@@ -221,51 +258,73 @@ const sense = Effect.gen(function* sensing() {
   yield* look
 })
 
-/** When a book whose push had errors is pushed again, though nothing changed. */
-const pushAgain = new Map<"apple" | "google", number>()
+const NO_GOOGLE = "no Google account connected; not pushed"
+
+/** One book's push, its errors the trouble of `push to <key>` until one goes clean. */
+const pushTo = (key: string, book: Book, creates: boolean, now: number) =>
+  Effect.gen(function* pushingTo() {
+    const exit = yield* Effect.exit(
+      push(book, batchId(`push-${book.target}`), undefined, false, creates),
+    )
+    const s = load()
+    const imported = book.target === "apple" ? s.imported.apple : googleImported(s, book.account)
+    let error: string | null = null
+    if (exit._tag === "Failure") {
+      error = why(exit.cause)
+    } else if (imported !== undefined) {
+      error = several(exit.value.errors)
+    }
+    setFailing(`push to ${key}`, error)
+    if (error === null) {
+      pushAgain.delete(key)
+    } else {
+      pushAgain.set(key, now + (error.includes(CORE_AWAY) ? MINUTE : 10 * MINUTE))
+    }
+  })
 
 /**
- * Google before its push: a core away is trouble that passes (tried again in a minute), and no
- * account connected is no trouble at all, only a note: Google is a book changes may go to, and the
- * connections list already says it's missing.
+ * Every Google account's push, new cards only in the primary one. A core away is trouble that
+ * passes (tried again in a minute), and no account connected is no trouble at all, only a note:
+ * Google is a book changes may go to, and the connections list already says it's missing.
  */
-const googleReady = Effect.map(Effect.result(googleConnected), (r) => {
-  if (r._tag === "Failure") {
-    return { ready: false, error: r.failure.message, note: null }
-  }
-  return r.success
-    ? { ready: true, error: null, note: null }
-    : { ready: false, error: null, note: "no Google account connected; not pushed" }
-})
+const pushGoogles = (moved: boolean, now: number) =>
+  Effect.gen(function* pushingGoogle() {
+    const reached = yield* Effect.result(googleAccountsNow)
+    if (reached._tag === "Failure") {
+      setFailing("push to google", reached.failure.message)
+      pushAgain.set("google", now + MINUTE)
+      return
+    }
+    const accounts = reached.success
+    forgetGone(accounts)
+    setFailing("push to google", null)
+    setNote("push to google", accounts.length === 0 ? NO_GOOGLE : null)
+    if (accounts.length === 0) {
+      // Not connected yet: looked at again in a while, so what changed meanwhile goes once it is.
+      pushAgain.set("google", now + 10 * MINUTE)
+      return
+    }
+    pushAgain.delete("google")
+    const primary = primaryOf(accounts)
+    for (const account of accounts) {
+      const key = `google ${account}`
+      if (moved || (pushAgain.get(key) ?? Infinity) <= now) {
+        yield* pushTo(key, inGoogle(account), account === primary, now)
+      }
+    }
+  })
 
 const outward = Effect.gen(function* pushing() {
   const log = yield* Log
   const head = (yield* log.snapshot).seq
   const moved = head > load().pushedThrough
   const now = Date.now()
-  for (const t of ["apple", "google"] as const) {
-    if (moved || (pushAgain.get(t) ?? Infinity) <= now) {
-      const pre = t === "google" ? yield* googleReady : { ready: true, error: null, note: null }
-      setNote(`push to ${t}`, pre.note)
-      let error: string | null = pre.error
-      if (pre.ready) {
-        const exit = yield* Effect.exit(push(t, batchId(`push-${t}`)))
-        if (exit._tag === "Failure") {
-          error = why(exit.cause)
-        } else if (load().imported[t] !== undefined) {
-          error = several(exit.value.errors)
-        }
-      }
-      setFailing(`push to ${t}`, error)
-      if (error === null && pre.ready) {
-        pushAgain.delete(t)
-      } else if (error === null) {
-        // Not connected yet: looked at again in a while, so what changed meanwhile goes once it is.
-        pushAgain.set(t, now + 10 * MINUTE)
-      } else {
-        pushAgain.set(t, now + (error.includes(CORE_AWAY) ? MINUTE : 10 * MINUTE))
-      }
-    }
+  if (moved || (pushAgain.get("apple") ?? Infinity) <= now) {
+    yield* pushTo("apple", APPLE, true, now)
+  }
+  const googleDue = [...pushAgain].some(([k, t]) => k.startsWith("google") && t <= now)
+  if (moved || googleDue) {
+    yield* pushGoogles(moved, now)
   }
   if (moved) {
     const s = load()
@@ -291,8 +350,8 @@ const facts = Effect.gen(function* counting() {
 const AGAIN = Duration.minutes(1)
 
 /**
- * A loop: `task` every `interval` until `done`, its failure the part's trouble, and a beat if
- * what's failing changed (`round`: the senders loop, whose beat is due every five minutes). A task
+ * A loop: `task` every `interval`, its failure the part's trouble, and a beat if what's failing
+ * changed (`round`: the senders loop, whose beat is due every five minutes). A task
  * that failed is tried again a minute later, so a core that was briefly away isn't its trouble for
  * an interval.
  */
@@ -301,16 +360,15 @@ const every = <E, R>(
   task: Effect.Effect<unknown, E, R>,
   interval: Duration.Input,
   round = false,
-  done = () => false,
 ) =>
   Effect.forkScoped(
     Effect.gen(function* running() {
       // periodic: the senders round is the heartbeat, with how far behind the followed messages
       // it is and the skipped tried again; the messages themselves come as the brain's events.
       // gap-filler: other extensions' `<name>.contact` events, hourly, as this extension follows
-      // only the message types it was granted; and a book's first import until it's in (Apple's
-      // permission and Google's connection reach it by no event), then never again.
-      while (!done()) {
+      // only the message types it was granted; and each book's first import (Apple's permission
+      // and a Google account's connection, one added later too, reach it by no event).
+      for (;;) {
         const error = yield* attempt(task)
         setFailing(part, error)
         setFailing("skipped", keptLine())
@@ -347,16 +405,11 @@ const pushing = Effect.gen(function* pushes() {
   }
 })
 
-const booksIn = () => {
-  const { imported } = load()
-  return imported.apple !== undefined && imported.google !== undefined
-}
-
 /**
  * The log forwarded, and, unless CONTACTS_LOOPS=0: senders as their messages come; what was skipped
  * and how far behind the messages it is every 5 minutes, with the heartbeat; other sources every
- * hour; a book not yet imported every 10 minutes (Google once it's connected); changes out as the
- * log moves.
+ * hour; a book not yet imported every 10 minutes (each Google account once it's connected);
+ * changes out as the log moves.
  */
 export const background = Layer.effectDiscard(
   Effect.gen(function* starting() {
@@ -368,7 +421,7 @@ export const background = Layer.effectDiscard(
     yield* Effect.forkScoped(following)
     yield* every("senders", sense, "5 minutes", true)
     yield* every("other sources", importOffered("keys"), "1 hour")
-    yield* every("books", importBooks(false, false), "10 minutes", false, booksIn)
+    yield* every("books", importBooks(false, false), "10 minutes")
     yield* Effect.forkScoped(pushing)
   }),
 )

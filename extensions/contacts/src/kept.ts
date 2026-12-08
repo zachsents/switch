@@ -22,7 +22,13 @@ const KeptRecord = Schema.Struct({
   matching: Schema.Literals(["model", "keys", "exact"]),
   record: Schema.Struct({
     source: Schema.String,
-    ref: optional(Schema.Struct({ service: Schema.String, value: Schema.String })),
+    ref: optional(
+      Schema.Struct({
+        service: Schema.String,
+        value: Schema.String,
+        label: optional(Schema.String),
+      }),
+    ),
     fields: Schema.Array(
       Schema.Struct({
         kind: Schema.Literals(KINDS),

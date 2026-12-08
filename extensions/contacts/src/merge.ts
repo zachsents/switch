@@ -23,8 +23,8 @@ import type { Stated } from "./store.ts"
 /** One record from a source: an address book card, a CRM contact, a sender. */
 export interface SourceRecord {
   readonly source: string
-  /** Its id there, kept as a `ref` field so a second import finds it. */
-  readonly ref?: { readonly service: string; readonly value: string }
+  /** Its id there, kept as a `ref` field so a second import finds it; `label` the account it's in. */
+  readonly ref?: { readonly service: string; readonly value: string; readonly label?: string }
   readonly fields: readonly Stated[]
   /** The user typed these (their own address book). */
   readonly user: boolean
@@ -317,7 +317,12 @@ export const take = (
     const { ref: source } = record
     const ref = source
       ? make(
-          { kind: "ref", value: source.value, service: source.service },
+          {
+            kind: "ref",
+            value: source.value,
+            service: source.service,
+            ...(source.label === undefined ? {} : { label: source.label }),
+          },
           record.source,
           false,
           now,

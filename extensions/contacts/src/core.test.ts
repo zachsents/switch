@@ -1,16 +1,16 @@
 import { describe, expect, test } from "bun:test"
 
-import { googleAccountIn } from "./core.ts"
+import { googleAccountsIn } from "./core.ts"
 
 const SCOPE = "https://www.googleapis.com/auth/contacts"
 
-describe("googleAccountIn", () => {
+describe("googleAccountsIn", () => {
   test("a core that didn't answer is no answer, not no account", () => {
-    expect(googleAccountIn(null, SCOPE)).toBeUndefined()
-    expect(googleAccountIn({ error: "gone" }, SCOPE)).toBeUndefined()
+    expect(googleAccountsIn(null, SCOPE)).toBeUndefined()
+    expect(googleAccountsIn({ error: "gone" }, SCOPE)).toBeUndefined()
   })
 
-  test("the first Google account that granted the scope", () => {
+  test("every Google account that granted the scope, in order", () => {
     const r = {
       connections: [
         { provider: "spotify", account: "z", scopes: [SCOPE] },
@@ -19,12 +19,12 @@ describe("googleAccountIn", () => {
         { provider: "google", account: "c@x.com", scopes: [SCOPE] },
       ],
     }
-    expect(googleAccountIn(r, SCOPE)).toBe("b@x.com")
+    expect(googleAccountsIn(r, SCOPE)).toEqual(["b@x.com", "c@x.com"])
   })
 
-  test("none granted it: null", () => {
+  test("none granted it: empty", () => {
     const r = { connections: [{ provider: "google", account: "a@x.com", scopes: [] }] }
-    expect(googleAccountIn(r, SCOPE)).toBeNull()
-    expect(googleAccountIn({ connections: [] }, SCOPE)).toBeNull()
+    expect(googleAccountsIn(r, SCOPE)).toEqual([])
+    expect(googleAccountsIn({ connections: [] }, SCOPE)).toEqual([])
   })
 })

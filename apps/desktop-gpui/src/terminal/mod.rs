@@ -199,7 +199,9 @@ pub fn act_on(id: &str, op: &Op, cx: &mut App) {
     let Some(s) = session(id, cx) else { return };
     match op {
         Op::Copy => {
-            if let Some(text) = s.read(cx).term.lock().selection_to_string() {
+            // The selection is read first, so the terminal's lock is let go before the copy.
+            let text = s.read(cx).term.lock().selection_to_string();
+            if let Some(text) = text {
                 crate::platform::watch::copy_text(cx, text);
             }
         }

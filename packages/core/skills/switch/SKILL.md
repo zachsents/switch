@@ -49,6 +49,11 @@ Land on main → checks → deploy → canary → automatic rollback. No pull re
 2. Merge into `~/.switch/repo.git`'s main (`git update-ref refs/heads/main HEAD <old main>` from
    your worktree, once main is in your branch), never a push to GitHub. The repository's hook
    deploys whenever main moves: the core machine checks, compiles, signs, swaps, runs a canary turn and watches; a failing canary rolls back.
+   Landing runs the checks a deploy runs (`bun run check`, a minute or two) on your commit first and
+   refuses it if they fail (`[land] REFUSED`, the log in `~/.switch/land-check.log`): fix and land
+   again, never around it. When the core machine's main has moved past yours (a landing made there), the hook merges the two
+   itself and deploys the merge (`deploy.log` says `merged`); only a merge that conflicts is refused,
+   and then you merge it in and land again. A landing during a deploy ships right after it.
 3. Confirm your commit went live: `~/Library/Logs/switch/deploy.log` where the hook ran says
    `<sha> live`; on the core machine `readlink ~/.switch/current` ends in it. If a deploy is
    running, wait for it. If the canary failed, fix forward. Every machine's host takes the live

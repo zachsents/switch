@@ -1,6 +1,6 @@
 // The rest of Switch, reached the way an agent reaches it: the core's apps over MCP (`/apps`), and
 // its loopback routes. What Contacts asks of it: events in the brain, the user's connected Google
-// account and a fresh token for it, or an action item asking the user to connect one.
+// accounts and a fresh token for each, or an action item asking the user to connect one.
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client"
 import { Effect } from "effect"
 import type { HostShape } from "switch-ext-kit"
@@ -152,28 +152,36 @@ export const brainEvents = (where: readonly Where[], after: number) =>
 export const CORE_AWAY = "Can't reach the core"
 
 /**
- * In `connections_list`'s result, the first Google account that granted `scope` (null when there's
- * none); undefined when there's no result to read, so a core away is never taken for no account.
+ * In `connections_list`'s result, every Google account that granted `scope`, in its order (empty
+ * when there's none); undefined when there's no result to read, so a core away is never taken for
+ * no account.
  */
-export const googleAccountIn = (r: Json | null, scope: string): string | null | undefined => {
+export const googleAccountsIn = (r: Json | null, scope: string): string[] | undefined => {
   if (r === null || !Array.isArray(r.connections)) {
     return undefined
   }
+  const out: string[] = []
   for (const c of r.connections) {
     const one = rec(c)
     const scopes = Array.isArray(one.scopes) ? one.scopes : []
-    if (one.provider === "google" && str(one.account) !== "" && scopes.includes(scope)) {
-      return str(one.account)
+    const account = str(one.account)
+    if (
+      one.provider === "google" &&
+      account !== "" &&
+      scopes.includes(scope) &&
+      !out.includes(account)
+    ) {
+      out.push(account)
     }
   }
-  return null
+  return out
 }
 
-/** The first connected Google account that granted `scope`, or null; fails when the core is away. */
-export const googleAccount = (scope: string): Effect.Effect<string | null, Error> =>
+/** Every connected Google account that granted `scope`; fails when the core is away. */
+export const googleAccounts = (scope: string): Effect.Effect<string[], Error> =>
   Effect.flatMap(callCore("connections_list", {}), (r) => {
-    const account = googleAccountIn(r, scope)
-    return account === undefined ? Effect.fail(new Error(CORE_AWAY)) : Effect.succeed(account)
+    const accounts = googleAccountsIn(r, scope)
+    return accounts === undefined ? Effect.fail(new Error(CORE_AWAY)) : Effect.succeed(accounts)
   })
 
 /** Asks the user to connect a Google account: an action item with a Connect button. */

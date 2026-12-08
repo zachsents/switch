@@ -68,14 +68,19 @@ a canary core on it (see its header).
 
 Deploys: `bun run deploy` on a workstation, or the hook when main moves
 (`ln -s ../../scripts/hook.sh .git/hooks/reference-transaction`), which pushes main to the core
-machine's repo.git (a main that diverged from it is refused, said in the log: merge the core's main
-in). Each host takes the core's release itself as it links (CONCEPTS: Loop);
+machine's repo.git. A main that diverged from it (tasks land on both) is merged with the core's
+there and then, the merge pushed and this main moved to it; only one that conflicts is refused, said
+in the log: merge the core's main in. A main behind the core's follows it. Main never takes a commit that fails
+the checks a deploy runs: as it's about to move, on a workstation or on the core's machine (a push),
+`scripts/land-check.sh` runs `bun run check` on the commit and the hook refuses it if they fail. Each host takes the core's release itself as it links (CONCEPTS: Loop);
 `scripts/install-host.sh` puts a first one on a machine.
 
 A deploy holds, after its canary, while the person is using Switch (`ship.sh present`: they wrote in
 the last 15 min, or wrote in the last 2 h and a space turn of theirs runs or a Mac sees them at it;
-a Mac's input alone never holds, since automation's keys count there too). Landings coalesce while
-it holds, and it goes once they're away, or 4 h after the oldest landing waiting. To ship one now:
+a Mac's input alone never holds, since automation's keys count there too). A ship that has begun
+always finishes (live, or failed): landings meanwhile wait, and the newest of them ships right after
+it, all at once (`ship.sh` next_round). A held one goes once they're away, or 4 h after the oldest
+landing waiting. To ship one now:
 `[urgent]` in a commit's subject or a `Deploy: urgent` trailer, or `touch ~/.switch/ship-now` on the
 core's machine. Why each held and went is its deploy.landed record's `held`.
 

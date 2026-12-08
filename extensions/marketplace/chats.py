@@ -3,11 +3,15 @@
 Replies from Marketplace sellers (and buyers of what the user sells) land in their personal
 Messenger, which has no API. This sense reads them from the Marketplace inbox
 (facebook.com/marketplace/inbox) in the user's own Chrome, signed in to Facebook, through the
-browser extension: one background tab (session `marketplace-chats`) that loads the inbox, reads the
+browser extension: one background tab (session `marketplace-chats-<account>`) that loads the inbox, reads the
 Buying and Selling tabs, and goes back to about:blank, every 10 to 14 minutes at random (20 to 28 at
 night), one at a time with every other look at Meta on this Mac (the saved searches' scans and the
 instagram extension's, meta_turn) and 5 to 12 minutes clear of the last (server.facebook_turn):
 Facebook flags an account whose looks come fast or on a steady beat.
+
+Each look reads the inbox of the account Chrome is signed in to Facebook as then (accounts.py): every chat is that
+account's, and the other accounts' chats wait for Chrome to be signed in as them. A send or draft for an account
+refuses while Chrome is signed in as another, before anything is typed.
 
 It emits each conversation as `fb-marketplace-chat:<person>-<listing>-<hash>` (a chat event),
 again whenever its latest message or read state changes: who and which listing, the latest
@@ -40,12 +44,16 @@ import sys
 import threading
 import time
 
+import accounts
 import sbmcp
+from accounts import WrongAccount
 from browser import Browser, BrowserError
-from server import app, facebook_turn, session_live, write_atomic
+from server import app, facebook_turn, write_atomic
 
 
-TAB = Browser(app, session="marketplace-chats")
+tabs = {}
+_as = {"want": None}
+"""The account the work under poll_lock is for (None: whoever Chrome is signed in as): its tab, and every answer checked against it."""
 HOME = sbmcp.home()
 STATE = os.path.join(HOME, "sends.json")
 CHATS = os.path.join(HOME, "chats.json")
@@ -65,12 +73,12 @@ PAGE_JS = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "page_ch
 poll_lock = threading.RLock()  # one conversation with Facebook's chats at a time: polls and sends
 wake = threading.Event()
 chats = {}  # entity -> its latest facts
-just_sent = []  # (listing title, words, epoch ms) this sent lately: the inbox shows them without "You: "
+just_sent = []  # (account, listing title, words, epoch ms) this sent lately: the inbox shows them without "You: "
 ASKED = os.path.join(HOME, "signin-asked")
 """There while the user has been asked to sign in or clear a checkpoint, so a restart never asks again."""
 status = {"state": "starting", "polls": 0, "errors": 0, "since": None, "asked_signin": os.path.exists(ASKED),
           "sends": 0, "send_failures": 0, "last_send": None, "last_send_error": None,
-          "caught_up_at": int(time.time() * 1000), "due_at": int(time.time() * 1000)}
+          "caught_up_at": int(time.time() * 1000), "due_at": int(time.time() * 1000), "read_at": {}}
 """caught_up_at: when the loop's last look that read the whole inbox began (its start, before any).
 due_at: when the look after that one was due; behind is only past it, so a slow schedule (20
 minutes at night) is never lag by itself."""
@@ -93,27 +101,60 @@ def now_ms():
 # The page, through the browser extension.
 
 
+def tab():
+    """The tab of the account the work is for (or that Chrome was last signed in as)."""
+    account = _as["want"] or accounts.current()
+    name = f"marketplace-chats-{account}" if account else "marketplace-chats"
+    if name not in tabs:
+        tabs[name] = Browser(app, session=name)
+    return tabs[name]
+
+
+class as_account:
+    """The work inside is for this account (None: any): under poll_lock, every page answer is checked to be its."""
+
+    def __init__(self, want):
+        self.want = want
+
+    def __enter__(self):
+        poll_lock.acquire()
+        self.before = _as["want"]
+        _as["want"] = self.want or self.before
+        return self
+
+    def __exit__(self, *exc):
+        _as["want"] = self.before
+        poll_lock.release()
+
+
 def js(op):
     return {"op": "js", "code": PAGE_JS.replace("__MPW_ARGS__", json.dumps(op))}
 
 
 def steps(ops, timeout=120):
-    """Runs browser ops in order; returns every @@MPW@@ answer of page_chats.js in order."""
+    """Runs browser ops in order; returns every @@MPW@@ answer of page_chats.js in order. An answer from another
+    account than the work is for stops it (WrongAccount) before the next op."""
     answers = []
+    t = tab()
     for op in ops:
         try:
-            out = TAB.op(op, timeout=timeout)
+            out = t.op(op, timeout=timeout)
         except BrowserError as e:
             if any(a.get("signed_in") is False for a in answers):
                 return answers
             raise RuntimeError(str(e)[:400]) from None
         if isinstance(out, str):
-            answers += [json.loads(m) for m in re.findall(r"@@MPW@@(\{.*\})", out)]
+            got = [json.loads(m) for m in re.findall(r"@@MPW@@(\{.*\})", out)]
+            for a in got:
+                if a.get("user") and a.get("signed_in") is not False:
+                    a["user"] = accounts.seen(a["user"], a.get("name"))
+                    accounts.check(a["user"], _as["want"])
+            answers += got
     return answers
 
 
 def read_inbox(full):
-    """Both tabs' rows and docked chats, or {'signed_in': False}."""
+    """Both tabs' rows and docked chats and whose they are (user), or {'signed_in': False}."""
     for settle in (2.5, 5):
         answers = steps([
             {"op": "navigate", "url": INBOX.format("BUYER")},
@@ -129,15 +170,19 @@ def read_inbox(full):
         out = [a for a in answers if a.get("signed_in") is False]
         if out:
             held = next((a["checkpoint"] for a in out if a.get("checkpoint")), None)
+            if not held:
+                accounts.signed_out()
             return {"signed_in": False, "why": f"{CHECKPOINT}: {held}" if held else signed_out_why()}
         reads = [a for a in answers if "tab" in a]
-        tabs = {}
+        read = {}
         for a, side in zip(reads, ("BUYER", "SELLER")):
             if a.get("tab") == {"BUYER": "Buying", "SELLER": "Selling"}[side] and not a.get("stale") and (a.get("same") or a.get("rows")):
-                tabs[side] = a
-        if len(tabs) == 2:
-            session_live("facebook")
-            return {"signed_in": True, "tabs": tabs}
+                read[side] = a
+        if len(read) == 2:
+            user = next((a["user"] for a in reads if a.get("user")), None)
+            if not user:
+                raise RuntimeError("the inbox didn't say which account it is")
+            return {"signed_in": True, "tabs": read, "user": user}
         # Slow to load: once more, with longer waits, and then it's a failed poll.
         full = True
     raise RuntimeError(f"the inbox didn't load both tabs ({[(a.get('tab'), len(a.get('rows') or []), a.get('stale')) for a in reads]})")
@@ -147,16 +192,16 @@ def signed_out_why():
     """Why the inbox read signed out, from Facebook's home page: a checkpoint holding the account
     (its first line), else signed out. It only looks: a checkpoint's button is the user's to press."""
     try:
-        at = TAB.op({"op": "navigate", "url": FB + "/"}) or {}
+        at = tab().op({"op": "navigate", "url": FB + "/"}) or {}
         if "/checkpoint/" in str(at.get("url", "")):
-            said = TAB.js("((document.querySelector('[role=\"main\"]') || document.body).innerText"
+            said = tab().js("((document.querySelector('[role=\"main\"]') || document.body).innerText"
                           ".split('\\n').map((l) => l.trim()).find(Boolean) || '').slice(0, 160)")
             return f"{CHECKPOINT}: {said or 'it asks for something'}"
     except BrowserError as e:  # REVIEW: it's signed out either way; only the why is lost
         log(f"looking for a checkpoint failed: {e}")
     finally:
         try:
-            TAB.op({"op": "navigate", "url": "about:blank"})
+            tab().op({"op": "navigate", "url": "about:blank"})
         except BrowserError:
             pass
     return "Facebook is signed out in Chrome"
@@ -182,8 +227,8 @@ def slug(s, n):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:n].strip("-")
 
 
-def entity_of(side, row):
-    h = hashlib.sha1(f"{side}|{row['name']}|{row['listing']}".encode()).hexdigest()[:6]
+def entity_of(account, side, row):
+    h = hashlib.sha1(accounts.scoped(account, f"{side}|{row['name']}|{row['listing']}").encode()).hexdigest()[:6]
     return f"fb-marketplace-chat:{slug(row['name'], 24)}-{slug(row['listing'], 40)}-{h}"
 
 
@@ -241,9 +286,9 @@ def when_of(label, now=None):
     return None
 
 
-def observe(side, row, logs, backfill):
+def observe(account, side, row, logs, backfill):
     """The conversation's new facts, or None when nothing changed."""
-    key = entity_of(side, row)
+    key = entity_of(account, side, row)
     prev = chats.get(key)
     log_ = log_of(row, logs)
     msgs = [{"by": "me" if m["by"] == "You" else "them", "text": m["text"], "at": m["at"]} for m in log_["msgs"]][-8:] if log_ else None
@@ -260,7 +305,7 @@ def observe(side, row, logs, backfill):
         last_from = "them"
     elif log_ and log_["msgs"] and log_["msgs"][-1]["text"] == row["snippet"]:
         last_from = "me" if log_["msgs"][-1]["by"] == "You" else "them"
-    elif any(t == row["listing"] and same_words(w, row["snippet"]) and now_ms() - at < 3600_000 for t, w, at in just_sent):
+    elif any(a == account and t == row["listing"] and same_words(w, row["snippet"]) and now_ms() - at < 3600_000 for a, t, w, at in just_sent):
         last_from = "me"
     elif log_ and any(m["text"] == row["snippet"] for m in log_["msgs"]):
         # A docked chat that has moved on since the row: who wrote the row's line.
@@ -305,6 +350,7 @@ def observe(side, row, logs, backfill):
     if event in ("message", "attachment"):
         waiting_on = {"them": "you", "me": "them"}.get(last_from)
     facts = {
+        "account": account,
         "side": SIDES[side],
         "person": row["name"],
         "person_full": (log_ or {}).get("person") or (prev or {}).get("person_full"),
@@ -338,45 +384,56 @@ def summary_of(f):
 
 
 def poll(full=False):
+    """Reads the inbox of the account Chrome is signed in as: (state, that account)."""
     with poll_lock:
-        backfill = not chats
-        inbox = read_inbox(full or backfill)
+        mine = {accounts.owner(f) for f in chats.values()}
+        inbox = read_inbox(full or not (accounts.current() in mine))
         if not inbox["signed_in"]:
             status["why"] = inbox["why"]
-            return "signed_out"
-        updates, need_open = [], {}
-        for side, a in inbox["tabs"].items():
-            if a.get("same"):
+            return "signed_out", None
+        # An account with no chats kept yet is read whole and recorded quietly (a backfill); one read only "same" is
+        # read whole the next time.
+        account = inbox["user"]
+        backfill = account not in mine
+        with as_account(account):
+            return "ok", record(account, inbox, backfill)
+
+
+def record(account, inbox, backfill):
+    """Records what the inbox read of an account's chats; answers the account."""
+    updates, need_open = [], {}
+    for side, a in inbox["tabs"].items():
+        if a.get("same"):
+            continue
+        for row in a["rows"]:
+            key, facts = observe(account, side, row, a["logs"], backfill)
+            if facts is None:
                 continue
-            for row in a["rows"]:
-                key, facts = observe(side, row, a["logs"], backfill)
-                if facts is None:
-                    continue
-                # Read, changed, and no docked chat says who wrote it: worth opening only when
-                # the other side owed a reply (an offer out), to tell their answer from the user's follow-up.
-                if facts["last_from"] is None and not row["unread"] and not backfill and (chats.get(key) or {}).get("waiting_on") == "them":
-                    need_open.setdefault(side, []).append(row)
-                updates.append((key, facts))
-        # Read rows whose latest message changed and no docked chat says who wrote it: open them.
-        opened = {}
-        for side, rows in need_open.items():
-            try:
-                logs = open_read_chats(side, rows[:OPEN_PER_POLL])
-            except Exception as e:  # REVIEW: the row is still recorded, its sender unknown
-                log(f"opening {len(rows)} read chats failed: {e}")
-                continue
-            for row in rows[:OPEN_PER_POLL]:
-                key, facts = observe(side, row, logs, backfill)
-                if facts:
-                    opened[key] = facts
-        for key, facts in updates:
-            facts = opened.get(key, facts)
-            chats[key] = facts
-            emit_chat(key, facts, importance=0.7 if facts["new_from_them"] else 0.3)
-        if updates:
-            save_chats()
-            log(f"{len(updates)} chats changed" + (" (backfill)" if backfill else ""))
-        return "ok"
+            # Read, changed, and no docked chat says who wrote it: worth opening only when
+            # the other side owed a reply (an offer out), to tell their answer from the user's follow-up.
+            if facts["last_from"] is None and not row["unread"] and not backfill and (chats.get(key) or {}).get("waiting_on") == "them":
+                need_open.setdefault(side, []).append(row)
+            updates.append((key, facts))
+    # Read rows whose latest message changed and no docked chat says who wrote it: open them.
+    opened = {}
+    for side, rows in need_open.items():
+        try:
+            logs = open_read_chats(side, rows[:OPEN_PER_POLL])
+        except Exception as e:  # REVIEW: the row is still recorded, its sender unknown
+            log(f"opening {len(rows)} read chats failed: {e}")
+            continue
+        for row in rows[:OPEN_PER_POLL]:
+            key, facts = observe(account, side, row, logs, backfill)
+            if facts:
+                opened[key] = facts
+    for key, facts in updates:
+        facts = opened.get(key, facts)
+        chats[key] = facts
+        emit_chat(key, facts, importance=0.7 if facts["new_from_them"] else 0.3)
+    if updates:
+        save_chats()
+        log(f"{len(updates)} chats changed" + (" (backfill)" if backfill else ""))
+    return account
 
 
 def emit_chat(key, facts, importance=0.3):
@@ -434,9 +491,16 @@ def vitals(state, detail=None, live=False):
         "last_send": status["last_send"],
         "last_send_error": status["last_send_error"],
         "detail": detail,
+        "account": accounts.current(),
+        # Each account's own: only the one Chrome is signed in as is read; the others wait (read_at says since when).
+        "accounts": {k: {"name": a.get("name"), "signed_in": k == accounts.current(), "read_at": status["read_at"].get(k),
+                         "recent": sum(1 for f in recent if accounts.owner(f) == k),
+                         "unread_from_them": sum(1 for f in waiting if accounts.owner(f) == k)}
+                     for k, a in accounts.known().items()},
     }
     summary = {
-        "ok": f"Watching {len(recent)} recent Marketplace chats; {len(waiting)} unread from the other side",
+        "ok": f"Watching {len(recent)} recent Marketplace chats; {len(waiting)} unread from the other side"
+              + (f"; reading {accounts.label(accounts.current())}'s" if len(accounts.known()) > 1 else ""),
         "signed_out": status.get("why") or "Facebook is signed out in Chrome",
         "error": f"Can't read the Marketplace inbox: {detail}",
     }.get(state, state)
@@ -471,8 +535,9 @@ def loop():
         try:
             with facebook_turn():
                 t = now_ms()
-                state = poll(full=full)
+                state, account = poll(full=full)
             if state == "ok":
+                status["read_at"][account] = t
                 status["caught_up_at"] = t
                 status["due_at"] = now_ms() + int(wait_s * 1000)
                 status["last_error"] = None
@@ -568,28 +633,32 @@ def first(answers, *what):
     return a
 
 
-def find_chat(chat):
-    """A known chat's facts, from its entity, "Person · Listing", or words of its listing or person."""
+def find_chat(chat, account=None):
+    """A known chat's facts, from its entity, "Person · Listing", or words of its listing or person (of the account's
+    chats, when it's given)."""
     c = str(chat).strip()
     if c in chats:
         return c, chats[c]
     if not c.startswith("fb-marketplace-chat:"):
+        mine = [(k, f) for k, f in chats.items() if not account or accounts.owner(f) == account]
         if " · " in c:
             person, listing = c.split(" · ", 1)
-            hits = [(k, f) for k, f in chats.items() if f.get("person") == person.strip() and f.get("listing") == listing.strip()]
+            hits = [(k, f) for k, f in mine if f.get("person") == person.strip() and f.get("listing") == listing.strip()]
         else:
             w = c.lower()
-            hits = [(k, f) for k, f in chats.items() if w in (f.get("listing") or "").lower() or w in (f.get("person_full") or f.get("person") or "").lower()]
+            hits = [(k, f) for k, f in mine if w in (f.get("listing") or "").lower() or w in (f.get("person_full") or f.get("person") or "").lower()]
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
-            raise ValueError(f"{chat!r} fits {len(hits)} chats: " + "; ".join(f"{f.get('person')} · {f.get('listing')}" for _, f in hits[:6]))
+            raise ValueError(f"{chat!r} fits {len(hits)} chats: " + "; ".join(f"{f.get('person')} · {f.get('listing')}"
+                                                                         + (f" ({accounts.label(accounts.owner(f))})" if len(accounts.known()) > 1 else "")
+                                                                         for _, f in hits[:6]))
     raise ValueError(f"no Marketplace chat known as {chat!r} (check lists them)")
 
 
-def chat_of_listing(title, seller=None):
-    """The chat recorded for a listing's title, if there is one (the seller's first name breaking a tie)."""
-    hits = [(k, f) for k, f in chats.items() if title and f.get("listing") == title]
+def chat_of_listing(title, seller=None, account=None):
+    """The account's chat recorded for a listing's title, if there is one (the seller's first name breaking a tie)."""
+    hits = [(k, f) for k, f in chats.items() if title and f.get("listing") == title and (not account or accounts.owner(f) == account)]
     if len(hits) > 1 and seller:
         hits = [(k, f) for k, f in hits if seller.startswith(f.get("person") or "\0") or (f.get("person_full") or "") == seller] or hits
     return hits[0] if hits else (None, None)
@@ -707,14 +776,14 @@ def open_inbox_chat(facts):
     return a["chat"]
 
 
-def chat_after_send(title, text):
+def chat_after_send(account, title, text):
     """Reads the inbox so the chat is recorded with the words sent; its entity, if found."""
-    just_sent[:] = [x for x in just_sent if now_ms() - x[2] < 3600_000] + [(title, text, now_ms())]
+    just_sent[:] = [x for x in just_sent if now_ms() - x[3] < 3600_000] + [(account, title, text, now_ms())]
     try:
         poll(full=True)
     except Exception as e:  # REVIEW: the send stands; the next poll records the chat
         log(f"reading the inbox after a send: {e}")
-    hits = [(k, f) for k, f in chats.items() if f.get("listing") == title]
+    hits = [(k, f) for k, f in chats.items() if f.get("listing") == title and accounts.owner(f) == account]
     hits.sort(key=lambda kf: (not same_words(kf[1].get("last_message", "").removeprefix("You: "), text), -(kf[1].get("seen_at") or 0)))
     if not hits:
         return None
@@ -740,7 +809,16 @@ def send_record(key, result):
              about=ents, importance=0.6 if result["status"] == "sent" else 0.4)
 
 
-def send(text, listing=None, chat=None, key=None, since=None, again=False, dry_run=False, ctx=None):
+def chat_account(chat, account):
+    """A known chat (entity, facts) and its account, the one asked for (when given) checked against it."""
+    want = accounts.pick(account) if account else None
+    k, facts = find_chat(chat, want)
+    if want and accounts.owner(facts) != want:
+        raise ValueError(f"that chat is {accounts.label(accounts.owner(facts))}'s, not {accounts.label(want)}'s")
+    return k, facts, accounts.owner(facts)
+
+
+def send(text, listing=None, chat=None, key=None, since=None, again=False, dry_run=False, ctx=None, account=None):
     """Message a Marketplace seller (or buyer) in the user's name and confirm it's in the chat."""
     text = (text or "").strip()
     if not text:
@@ -749,14 +827,19 @@ def send(text, listing=None, chat=None, key=None, since=None, again=False, dry_r
         raise ValueError(f"{len(text)} characters is more than Messenger takes in one message (2000)")
     if bool(listing) == bool(chat):
         raise ValueError("give listing (its id or link) or chat (one check lists), one of them")
+    if chat:
+        known_chat = chat_account(chat, account)
+        acct = known_chat[2]
+    else:
+        acct = accounts.pick(account) or accounts.current()
     if not key and not dry_run:
-        key = "mp-" + hashlib.sha1(f"{listing or chat}|{text}".encode()).hexdigest()[:12]
+        key = "mp-" + hashlib.sha1(accounts.scoped(acct, f"{listing or chat}|{text}").encode()).hexdigest()[:12]
     if key and not dry_run:
         before = load_sends().get(key)
         if before and before.get("status") in ("sent", "already"):
             return {**before, "sent": True, "already": True, "summary": f"Already sent with this key, at {before.get('at_label')}: nothing sent again"}
-    with poll_lock:
-        result = {"key": key, "text": text, "mode": None, "listing_id": None, "title": None, "person": None, "chat": None}
+    with as_account(acct):
+        result = {"key": key, "account": acct, "text": text, "mode": None, "listing_id": None, "title": None, "person": None, "chat": None}
         title = None
         try:
             if listing:
@@ -781,15 +864,15 @@ def send(text, listing=None, chat=None, key=None, since=None, again=False, dry_r
                     a = first(steps([js({"op": "send_box", "text": text})]), "pressed")
                     if a.get("error"):
                         raise RuntimeError(f"the listing's Send: {a['error']}, so nothing was sent")
-                elif info["mode"] == "again" or (info["mode"] == "none" and chat_of_listing(title, info.get("seller"))[0]):
-                    known = chat_of_listing(title, info.get("seller"))[1] or {}
+                elif info["mode"] == "again" or (info["mode"] == "none" and chat_of_listing(title, info.get("seller"), acct)[0]):
+                    known = chat_of_listing(title, info.get("seller"), acct)[1] or {}
                     if dry_run and known.get("unread"):
                         raise Refused("held", "Dry run stopped: the chat is unread, and opening it would show them Seen")
                     ctx and ctx.progress("Opening the chat")
                     if info["mode"] == "again":
                         c = open_listing_chat(lid, info, ctx)
                     else:
-                        k, facts = chat_of_listing(title, info.get("seller"))
+                        k, facts = chat_of_listing(title, info.get("seller"), acct)
                         result["chat"] = k
                         c = open_inbox_chat(facts)
                     result["mode"] = "chat"
@@ -804,7 +887,7 @@ def send(text, listing=None, chat=None, key=None, since=None, again=False, dry_r
                     raise Refused("held", "Not sent: the listing has no message box (it's the user's own, or sold, or gone); give chat instead if they've talked",
                                   own=info.get("own"))
             else:
-                k, facts = find_chat(chat)
+                k, facts, _ = known_chat
                 title = facts["listing"]
                 result.update(chat=k, title=title, person=facts.get("person_full") or facts.get("person"), mode="chat", side=facts.get("side"))
                 if dry_run and facts.get("unread"):
@@ -821,7 +904,9 @@ def send(text, listing=None, chat=None, key=None, since=None, again=False, dry_r
             ctx and ctx.progress("Checking it's in the chat")
             found = confirm(text, title)
             tidy(title)
-        except Refused as r:
+        except (Refused, WrongAccount) as r:
+            if isinstance(r, WrongAccount):
+                r = Refused("other_account", f"Not sent: {r}")
             tidy(title) if title else None
             result.update(status=r.status, sent=r.status == "already", summary=r.summary, at=now_ms(), **r.facts)
             if r.status == "already":
@@ -841,7 +926,8 @@ def send(text, listing=None, chat=None, key=None, since=None, again=False, dry_r
             raise
         t = now_ms()
         result.update(status="sent", sent=True, at=t, at_label=found["at"], messages=found.get("msgs"))
-        result["chat"] = chat_after_send(title, text) or result.get("chat")
+        result["account"] = acct or accounts.current()
+        result["chat"] = chat_after_send(result["account"], title, text) or result.get("chat")
         result["summary"] = f"Sent to {result.get('person') or 'them'} on Marketplace at {found['at']} ({title}), and it's in the chat"
         status["sends"] += 1
         status["last_send"] = t
@@ -850,7 +936,7 @@ def send(text, listing=None, chat=None, key=None, since=None, again=False, dry_r
         return result
 
 
-def draft(text, listing=None, chat=None):
+def draft(text, listing=None, chat=None, account=None):
     """What sending these words would go into, sending nothing: the listing, the person, the mode, warnings,
     and the key and since to give send."""
     text = (text or "").strip()
@@ -861,7 +947,11 @@ def draft(text, listing=None, chat=None):
     key = "mp-" + os.urandom(6).hex()
     since = now_ms()
     warnings, facts, info, lid, k = [], None, {}, None, None
-    with poll_lock:
+    if chat:
+        k, facts, acct = chat_account(chat, account)
+    else:
+        acct = accounts.pick(account) or accounts.current()
+    with as_account(acct):
         if listing:
             lid = listing_id(listing)
             try:
@@ -871,9 +961,7 @@ def draft(text, listing=None, chat=None):
                     steps([{"op": "navigate", "url": "about:blank"}])
                 except Exception:
                     pass
-            k, facts = chat_of_listing(info["title"], info.get("seller"))
-        else:
-            k, facts = find_chat(chat)
+            k, facts = chat_of_listing(info["title"], info.get("seller"), acct)
     if listing:
         title, person = info["title"], info.get("seller")
         if info["mode"] == "none" and not facts:
@@ -891,9 +979,11 @@ def draft(text, listing=None, chat=None):
         warnings.append(f"{facts.get('person')} marked it sold.")
     url = f"{FB}/marketplace/item/{lid}/" if lid else INBOX.format({"buying": "BUYER", "selling": "SELLER"}.get((facts or {}).get("side"), "BUYER"))
     send_args = {"text": text, "key": key, "since": since}
+    if acct and len(accounts.known()) > 1:
+        send_args["account"] = acct
     send_args.update({"listing": lid} if listing else {"chat": k})
     return {
-        "key": key, "since": since, "text": text, "title": title, "person": person, "mode": mode,
+        "key": key, "since": since, "account": acct, "text": text, "title": title, "person": person, "mode": mode,
         "price": info.get("price"), "place": info.get("place"), "photo": info.get("photo"), "url": url,
         "chat": k if facts else None, "latest": (facts or {}).get("last_message"), "warnings": warnings,
         "send": send_args,
@@ -905,7 +995,9 @@ def chats_view():
     t = now_ms()
     recent = sorted((f for f in chats.values() if t - (f.get("last_at") or 0) < 7 * 86400_000
                      and not f.get("closed") and f.get("event") != "sold"), key=lambda f: -(f.get("last_at") or 0))[:10]
-    rows = [{"label": f.get("person_full") or f.get("person") or "", "detail": f.get("listing") or "",
+    several = len(accounts.known()) > 1
+    rows = [{"label": f.get("person_full") or f.get("person") or "",
+             "detail": (f.get("listing") or "") + (f" · {accounts.label(accounts.owner(f))}" if several else ""),
              "mark": "needsYou" if f.get("waiting_on") == "you" else ""} for f in recent]
     return {"rows": rows, "empty": "" if rows else "Nothing new"}
 
@@ -915,15 +1007,25 @@ def chats_view():
 
 def act(action, args):
     if action == "check":
-        state = poll(full=True)
+        want = accounts.pick(args["account"]) if args.get("account") else None
+        state, read = poll(full=True)
         if state != status["state"]:
             wake.set()  # the loop looks again now and beats what it finds, not at its signed-out pace
+        if state == "ok":
+            status["read_at"][read] = now_ms()
         t = now_ms()
         days = float(args.get("days", 7))
-        recent = sorted((f for f in chats.values() if t - (f.get("last_at") or 0) < days * 86400_000), key=lambda f: -(f.get("last_at") or 0))
-        return {"state": state, "chats": [
-            {k: f.get(k) for k in ("side", "person", "person_full", "listing", "last_from", "last_message", "unread", "waiting_on", "event", "time_label", "unanswered", "messages")}
+        recent = sorted((f for f in chats.values() if t - (f.get("last_at") or 0) < days * 86400_000
+                         and (not want or accounts.owner(f) == want)), key=lambda f: -(f.get("last_at") or 0))
+        out = {"state": state, "read": read, "chats": [
+            {"account": accounts.owner(f),
+             **{k: f.get(k) for k in ("side", "person", "person_full", "listing", "last_from", "last_message", "unread", "waiting_on", "event", "time_label", "unanswered", "messages")}}
             for f in recent]}
+        if want and state == "ok" and read != want:
+            out["state"] = "other_account"
+            out["note"] = (f"Chrome is signed in to Facebook as {accounts.label(read)}, so {accounts.label(want)}'s chats are as "
+                           f"last read ({status['read_at'].get(want) or 'not this run'})")
+        return out
     raise ValueError(f"unknown action {action}")
 
 
@@ -931,10 +1033,14 @@ def act(action, args):
 TOOLS = [
     {
         "name": "check",
-        "description": "Read the Marketplace inbox now (both Buying and Selling) and return the chats active in the last few days, newest first: person, listing, latest message and who sent it, unread, what's unanswered and recent messages.",
+        "description": "Read the Marketplace inbox now (both Buying and Selling, of the Facebook account Chrome is signed in as) and return the chats active in the last few days, newest first: account, person, listing, latest message and who sent it, unread, what's unanswered and recent messages.",
         "input_schema": {
             "type": "object",
             "properties": {
+                "account": {
+                    "type": "string",
+                    "description": "Only this Facebook account's chats (its id or name; default: every account's)."
+                },
                 "days": {
                     "type": "number",
                     "description": "How far back to list chats (default 7)."
@@ -957,6 +1063,7 @@ for spec in TOOLS:
 
 
 
+ACCOUNT = {"type": "string", "description": "The Facebook account (its id or name, as accounts lists them): needed only when there are several and chat doesn't say. Chrome must be signed in as it."}
 TEXT = {"type": "string", "description": "The words, exactly as the user asked for or approved them. Line breaks are kept."}
 LISTING = {"type": "string", "description": "The listing: its id or its facebook.com/marketplace/item/ link."}
 CHAT = {"type": "string", "description": "Or a chat the user already has (to reply, or about their own listing): its fb-marketplace-chat:... entity, \"Person · Listing\" as check names it, or words of its listing or person."}
@@ -967,7 +1074,7 @@ app.tool(draft, name="draft",
                       "answers the mode (first message or chat), the latest message, warnings (they wrote something "
                       "unread or unanswered, it's sold, there's no message box), and send's arguments with a key, so it "
                       "never goes twice, and since, so it holds back if they write first."),
-         schema={"type": "object", "properties": {"text": TEXT, "listing": LISTING, "chat": CHAT}, "required": ["text"]},
+         schema={"type": "object", "properties": {"text": TEXT, "listing": LISTING, "chat": CHAT, "account": ACCOUNT}, "required": ["text"]},
          read_only=True)
 
 app.tool(chats_view, name="chats_view", read_only=True)
@@ -981,8 +1088,8 @@ app.widget("chats", "Marketplace chats", lambda: sbmcp.surface("chats", [
     {"id": "empty", "component": "Text", "catalogId": BASIC_CATALOG, "text": {"@path": "/empty"}, "variant": "caption"},
 ]), tool="chats_view", refresh=["marketplace.chat"])
 
-app.tool(lambda text, listing=None, chat=None, key=None, since=None, again=False, dry_run=False, ctx=None:
-         send(text, listing, chat, key, since, again, dry_run, ctx), name="send",
+app.tool(lambda text, listing=None, chat=None, key=None, since=None, again=False, dry_run=False, account=None, ctx=None:
+         send(text, listing, chat, key, since, again, dry_run, ctx, account), name="send",
          description=("Message a Marketplace seller (or buyer) in the user's name and confirm it's in the chat: opens the listing "
                       "in the user's Chrome (or the chat from the inbox), puts the words in the first-message box or the chat's "
                       "composer, reads them back, sends, and waits for the chat to show them sent by You; then closes the chat's "
@@ -990,7 +1097,7 @@ app.tool(lambda text, listing=None, chat=None, key=None, since=None, again=False
                       "nothing) when they wrote after since, or the same words went to that chat in the last 15 minutes (unless "
                       "again); the same key never sends twice. Speaks for the user: only words they asked for or approved."),
          schema={"type": "object", "properties": {
-             "text": TEXT, "listing": LISTING, "chat": CHAT,
+             "text": TEXT, "listing": LISTING, "chat": CHAT, "account": ACCOUNT,
              "key": {"type": "string", "description": "Never sends twice with the same key: draft's key."},
              "since": {"type": "integer", "description": "Epoch ms the words were drafted: hold back if they wrote after it (draft sets it)."},
              "again": {"type": "boolean", "description": "Send even though the same words went to this chat in the last 15 minutes."},

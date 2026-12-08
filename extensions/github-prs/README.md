@@ -11,7 +11,11 @@ on the first machine with what it needs (`always-on`).
 
 ## Setup
 
-`gh auth login` on the machine that runs it.
+Connect any number of GitHub accounts (Connections, or ask Switch's agent to connect GitHub): each is
+a token, fine-grained or classic, that reads pull requests and Actions, adds repository webhooks, and
+writes pull requests for comment, review and merge. The machine that runs it counts as one more
+account, `local`, while it has `gh auth login` or `GH_TOKEN` and no connection is the same login.
+Every tool takes an optional `account`, needed only when several could be meant.
 
 ## Develop
 

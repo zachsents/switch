@@ -68,7 +68,9 @@ import type { Link, Spec, ToCore, ToHost } from "./link.ts"
 import { packFolder } from "./pack.ts"
 import {
   buildsOf,
+  decodeAppPublished,
   decodeLanded,
+  DeployAppPublished,
   DeployLanded,
   noteTarget,
   RELEASE_NAME,
@@ -1262,6 +1264,33 @@ export const deployedRoute = HttpRouter.add("POST", "/deployed", (request) =>
       ]),
     )
     return HttpServerResponse.text(relinkedAt === null ? "unlinked" : "landed")
+  }),
+)
+
+/**
+ * POST /app-published: the deploy (scripts/ship.sh) on this machine says the desktop app went out
+ * to its update feed (deploy.app_published), so a wait on an app update expects on it instead of
+ * watching the feed.
+ */
+export const appPublishedRoute = HttpRouter.add("POST", "/app-published", (request) =>
+  Effect.gen(function* published() {
+    const brain = yield* Brain
+    const body = yield* Effect.orElseSucceed(request.json, () => null)
+    const app = decodeAppPublished(body)
+    if (Option.isNone(app)) {
+      return HttpServerResponse.text("Bad app", { status: 400 })
+    }
+    yield* Effect.orDie(
+      brain.ingest([
+        {
+          id: EventId.make(`deploy-app-published:${app.value.release}:${app.value.version}`),
+          type: DeployAppPublished.type,
+          source: "core",
+          payload: app.value,
+        },
+      ]),
+    )
+    return HttpServerResponse.text("recorded")
   }),
 )
 

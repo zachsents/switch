@@ -16,5 +16,7 @@ Switch runs it on the first machine with what it needs (`always-on`).
 ## Setup
 
 - Install the browser extension (`extensions/browser`), and sign in to Facebook in that Chrome (the `Facebook` connection is that session).
+- Any number of Facebook accounts: each account Chrome is seen signed in as becomes a connection, with its own tabs, saved searches and chats.
+  Chrome holds one Facebook sign-in at a time, so only that account is read; the others' scans and chats wait for it. Nothing switches accounts in Chrome.
 - Nothing else: saved searches, chats, sends and photos stay in the extension's `home`. A search with no `near` uses the
   location the Facebook account's Marketplace is set to.

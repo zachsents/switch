@@ -47,9 +47,12 @@ UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, li
 
 
 def blender():
-    """Blender: config's blender, else the app where macOS keeps it, else on PATH."""
+    """Blender: config's blender, else where macOS keeps the app, else on PATH, else where Linux keeps it (the same
+    places as scenes.PLACES, which this process can't import: it needs numpy)."""
     for p in (config().get("blender"), "/Applications/Blender.app/Contents/MacOS/Blender",
-              os.path.expanduser("~/Applications/Blender.app/Contents/MacOS/Blender"), shutil.which("blender")):
+              os.path.expanduser("~/Applications/Blender.app/Contents/MacOS/Blender"), shutil.which("blender"),
+              "/opt/homebrew/bin/blender", os.path.expanduser("~/.local/bin/blender"), "/snap/bin/blender",
+              "/usr/local/bin/blender", "/usr/bin/blender"):
         if p and os.access(os.path.expanduser(p), os.X_OK):
             return os.path.expanduser(p)
     return "blender"

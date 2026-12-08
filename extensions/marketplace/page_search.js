@@ -7,7 +7,8 @@
 //   {op: "details", pdp: {doc_id, variables}, media?: {doc_id, variables}, ids, concurrency}
 //                       each listing's own page query: description, condition, seller, where;
 //                       with media, its photo viewer's query too: every photo (and video)
-//   {op: "whoami"}      whether Facebook is signed in here
+//   {op: "whoami"}      whether Facebook is signed in here, and as whom
+// Every answer carries the signed-in account's id (user).
 // It reads only: no message, offer, save or click goes out. What it makes is kept in
 // window.__mpsOut, and the op answers its length, for search.py to read in slices (a
 // script's answer is kept small).
@@ -15,6 +16,7 @@
   const args = __MPS_ARGS__;
   const user = (document.cookie.match(/(?:^|;\s*)c_user=(\d+)/) || [])[1] || null;
   const done = (o) => {
+    o = { ...o, user };
     // Plain ASCII, and every run of 12 or more digits broken by ~ every four digits (a literal
     // ~ is escaped, so search.py takes every ~ out again): browsers' tools may hide what looks
     // like a card number, and a 16-digit listing id can pass for one.
@@ -24,6 +26,18 @@
     return String(window.__mpsOut.length);
   };
   if (!user || location.pathname.startsWith("/checkpoint/")) return done({ signed_in: false, url: location.href });
+  // The signed-in account's name, from the page's own data (a bare page has none).
+  const whoName = () => {
+    for (const s of document.querySelectorAll("script")) {
+      const t = s.textContent;
+      const i = t.indexOf('"CurrentUserInitialData"');
+      const m = i < 0 ? null : t.slice(i, i + 4000).match(/"NAME":"((?:[^"\\]|\\.)*)"/);
+      if (m) {
+        try { return JSON.parse('"' + m[1] + '"'); } catch (e) {}
+      }
+    }
+    return null;
+  };
 
   async function tokens() {
     const t = window.__mpsTok;
@@ -123,7 +137,7 @@
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  if (args.op === "whoami") return done({ signed_in: true, user, url: location.href });
+  if (args.op === "whoami") return done({ signed_in: true, name: whoName(), url: location.href });
 
   if (args.op === "templates") {
     // The queries this page's server preloaded, as Facebook's own client sends them.
@@ -155,7 +169,7 @@
       if (r.width > 0 && r.height > 0) { b.click(); minimized++; }
     }
     return done({
-      signed_in: true, user, url: location.href, place, minimized, sample,
+      signed_in: true, name: whoName(), url: location.href, place, minimized, sample,
       search: found.CometMarketplaceSearchContentContainerQuery || null,
       pdp: found.MarketplacePDPContainerQuery || null,
       media: found.MarketplacePDPC2CMediaViewerWithImagesQuery || null,

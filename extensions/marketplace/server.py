@@ -16,8 +16,11 @@ app = sbmcp.Server("marketplace", version="1", instructions=(
     "(new_from_them marks the first sight of a new message from the other side); it never opens an unread chat, and check "
     "reads the inbox now. To message a seller or buyer (an offer, a question, a reply), in the user's name: draft reads the "
     "listing and chat and says what sending would go into (sending nothing); send sends the words, confirms they're in the "
-    "chat, and emits a send event. status says how the search half stands."),
-    connections=[{"provider": "facebook", "kind": "session", "label": "Facebook", "scopes": [], "multiple": False}],
+    "chat, and emits a send event. status says how the search half stands. "
+    "Any number of Facebook accounts (accounts lists them): each saved search and chat is one account's, and a tool's "
+    "account says which (needed only when there are several and nothing else says). Chrome holds one Facebook sign-in at "
+    "a time, so only that account is read or acted for; the others wait, and nothing switches accounts in Chrome."),
+    connections=[{"provider": "facebook", "kind": "session", "label": "Facebook", "scopes": [], "multiple": True}],
     reaches={"calls": ["browser_act", "browser_run"]}, notifies=True)
 
 app.event("listing", "A listing a saved search found: new, or its price changed", stream="market/marketplace", kind="observation")
@@ -28,22 +31,6 @@ app.event("chat", "A Marketplace chat, buying or selling: a new message, who's w
 app.event("ask", "Something the user must do: sign in to Facebook again", stream="asks", kind="ask")
 app.event("send", "A message sent (or held back) to a Marketplace seller or buyer in the user's name", stream="comms/marketplace-sends", kind="observation")
 app.event("heartbeat", "How it is itself (sense:marketplace-search for the search, sense:marketplace-chats for the chats)", stream="vitals/marketplace", kind="observation", retention="signal")
-
-
-_live = set()
-
-
-def session_live(provider):
-    """The browser is signed in for it: the user's connection for it says so, once (a session holds no secret here)."""
-    if provider in _live:
-        return
-    try:
-        if not app.accounts(provider):
-            app.adopt(provider, "default", {})
-            app.log(f"{provider}: the browser's sign-in is the connection")
-        _live.add(provider)
-    except Exception as e:  # noqa: BLE001  (never stops the work it was seen in)
-        app.log(f"{provider}: couldn't record the sign-in: {e}")
 
 
 GAP_S = (300, 720)

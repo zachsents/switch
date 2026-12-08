@@ -1,7 +1,7 @@
 # switch-ext-contacts
 
-People and companies in one set: the Apple and Google address books, other extensions' contacts and
-everyone who messages the user, merged, with every field's source and confidence. Switch is the
+People and companies in one set: the Apple address book and every connected Google account's,
+other extensions' contacts and everyone who messages the user, merged, with every field's source and confidence. Switch is the
 source of truth: each book is imported once (a card merges into someone only on a shared phone,
 email or handle and the same name), then gets what Switch holds. Every change is a batch that can be
 undone, including what went out to Apple or Google. Its widget: a person card for chat.
@@ -33,8 +33,15 @@ Every two minutes changes go out. A value the book holds that Switch once held t
 Switch's; one Switch never saw is the user's edit there, left alone and recorded as a conflict. A
 person merged from several cards in one book keeps the first-linked card, which gets everything;
 the rest are deleted, each kept whole in the log so undo brings it back. Nothing goes to a book
-before it's been imported, and nothing already there changes without a backup of both books from
-the last hour in `contacts-backup/<time>/` (`apple.vcf`, `apple.json`, `google.json`).
+before it's been imported, and nothing already there changes without a backup of it from the last
+hour in `contacts-backup/<time>/` (`apple.vcf`, `apple.json`, `google-<account>.json`).
+
+Each Google account is a book of its own: its cards are linked by resource name and account (a
+`ref` field's label), imported once each, pushed each. New cards go to Apple and the primary
+account (the first connected, or the one the single-account version used); the others' linked
+cards are kept current. Tools that target Google take an `account`, needed only when several are
+connected. Links, pushes and conflicts from the single-account version, which name no account,
+belong to the account it used: the first connected when this version first sees one.
 
 A [Switch](https://switch.ax) extension, built on
 [switch-ext-kit](../../packages/kit).
@@ -46,10 +53,10 @@ Extensions view (⌘K, Extensions). It runs on a Mac (it reads Contacts through 
 
 ## Setup
 
-- Connect a Google account with contacts access when Switch asks.
+- Connect one or more Google accounts with contacts access when Switch asks.
 - Allow the host to control Contacts the first time it reads them.
-- Apple is imported as soon as Contacts answers, Google as soon as it's connected (or run the
-  `import` tool). Everyone who messages the user comes in as their messages land in the brain
+- Apple is imported as soon as Contacts answers, each Google account as soon as it's connected
+  (or run the `import` tool). Everyone who messages the user comes in as their messages land in the brain
   (texts, Gmail, Instagram, Slack, a business's conversations), other sources every hour, and
   changes go out every two minutes (`CONTACTS_LOOPS=0` turns these off). A record or event that fails is kept
   in `contacts-skipped.json` and tried again every five minutes; `contacts.heartbeat` says what's

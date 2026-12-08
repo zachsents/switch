@@ -766,6 +766,16 @@ def list_accounts():
 
 
 def connect(address=None, default=False):
+    if SWITCH:
+        from authorize import authorize  # noqa: PLC0415  (made after the server)
+        if not address:
+            raise ValueError("Name the existing account to authorize; a new one connects through Switch's Connect button (connections_request)")
+        result = authorize(address)
+        if result.get("connected") and default:
+            with lock:
+                state["default"] = address
+                save_state()
+        return {**result, "account": address}
     url = google.consent_url(address)
     with lock:
         started = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
@@ -837,10 +847,10 @@ app.tool(files, name="files", description="What this tool has put on a Drive, ne
 app.tool(list_accounts, name="accounts", description="The connected Drives: which is the default, whether each still works, and its storage.",
          schema={"type": "object", "properties": {}}, read_only=True)
 app.tool(connect, name="connect", description=(
-    "Start connecting a Google account's Drive (scope drive.file: it adds files and sees only those): returns the consent "
-    "URL; resolve_when on drive-account:<account with non-alphanumerics as hyphens, like me-example-com> having "
-    "facts.connected == true. "
-    + (CONNECT if SWITCH else "Google sends the browser back to Switchboard's own callback, which finishes it.")),
+    "Connect a Google account's Drive (scope drive.file: it adds files and sees only those). "
+    + (CONNECT if SWITCH else "Returns the consent URL; resolve_when on drive-account:<account with non-alphanumerics as "
+       "hyphens, like me-example-com> having facts.connected == true. Google sends the browser back to Switchboard's own "
+       "callback, which finishes it.")),
     schema={"type": "object", "properties": {
         "address": {"type": "string", "description": "The account to suggest on Google's chooser."},
         "default": {"type": "boolean", "description": "Make it the default Drive once connected (the first one is anyway)."}}})

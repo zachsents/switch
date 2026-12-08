@@ -69,6 +69,19 @@ const LOST_RETRY_MS = 250
  * linked up to 25 s after the new core served.
  */
 const RESTART_MS = 120_000
+/**
+ * A core that can't be reached for this long is a failure; less is a restart (a deploy's swap
+ * takes about a minute), retried quietly.
+ */
+export const DOWN_REPORTED_MS = 180_000
+/** How long a signalled extension waits for the host's own stop to show before it's a crash. */
+const STOPPED_GRACE_MS = 3000
+
+/** Exits by a signal (SIGTERM, SIGKILL, SIGINT, SIGHUP), as a shell or Bun says them. */
+export const signalled = (reason: string) => /^Exited (?:143|137|130|129)$/u.test(reason)
+
+/** Whether a failed attempt to reach the core is trouble: only once it's been away past a restart. */
+export const downTooLong = (reached: number, now: number) => now - reached >= DOWN_REPORTED_MS
 const RESTART_RETRY_MS = 1000
 /** How long a host waits for the core to say its release; one from before releases says nothing. */
 const RELEASE_WAIT_MS = 5000
@@ -296,6 +309,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       )
       env.SWITCH_URL = options.core
       env.SWITCH_MACHINE = options.machine
+      // The CLI by its path, for a script whose own PATH leaves the host's bin out (script-host.ts).
+      env.SWITCH_CLI = path.join(bin, "switch")
       // On Windows, Git's POSIX tools too: its sh, run bare, puts none of them on PATH.
       const posix = process.platform === "win32" ? posixBin() : null
       env.PATH = [
@@ -538,7 +553,12 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         )
         emit({ t: "down", extension: s.name, run: r.run, reason })
         yield* Effect.logInfo(`${s.name}: ${reason}`)
-        // It went down by itself: a crash, with what its log said last.
+        // Killed by a signal: the host's own stop (launchd or systemd stopping it, a swap, a
+        // reinstall) signals its children as it goes, and its interruption lands within the grace
+        // and ends this pass unreported. An exit nothing in the host asked for outlives it: a crash.
+        if (signalled(reason)) {
+          yield* Effect.sleep(STOPPED_GRACE_MS)
+        }
         const from = s.package?.from ?? s.package?.source ?? ""
         reportError({
           surface: `extension:${s.name}`,
@@ -981,9 +1001,15 @@ export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>
       const url = yield* address
       const shown = url.replace(/token=[^&]+/u, "token=…")
       const linked: { at: number | null } = { at: null }
+      // A core down for a restart (a deploy's swap) is retried quietly; only one still away past
+      // DOWN_REPORTED_MS is a failure, logged as one and so reported.
+      const away = reached
       const taken = yield* link1(host, url, linked).pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning(`Core at ${shown}`, cause).pipe(Effect.as(false)),
+          (linked.at === null && downTooLong(away, Date.now())
+            ? Effect.logWarning(`Core at ${shown}`, cause)
+            : Effect.logInfo(`Core at ${shown} not reached yet, retrying`)
+          ).pipe(Effect.as(false)),
         ),
       )
       if (taken) {

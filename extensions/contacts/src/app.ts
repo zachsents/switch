@@ -28,7 +28,7 @@ import {
 } from "./model.ts"
 import type { Field, Person } from "./model.ts"
 import { batchId, commit, makeAll, missing } from "./store.ts"
-import { backup, linksOf, push } from "./push.ts"
+import { APPLE, backup, linksOf, push, pushGoogle } from "./push.ts"
 import { importAll } from "./run.ts"
 import { FOLLOWS } from "./senders.ts"
 import { labelOf, pretty, score } from "./text.ts"
@@ -280,10 +280,13 @@ const importTool = tool(
   "import",
   {
     description:
-      "Take every source in: Apple and Google the first time (`again`: once more, for cards made there since), merged only into someone who surely is the same (a shared phone, email or handle and the same name); and other extensions' contacts. Returns counts per source.",
-    input: Schema.Struct({ again: Schema.optionalKey(Schema.Boolean) }),
+      "Take every source in: Apple and each connected Google account the first time (`again`: once more, for cards made there since; `account`: that Google account alone), merged only into someone who surely is the same (a shared phone, email or handle and the same name); and other extensions' contacts. Returns counts per source, Google's per account.",
+    input: Schema.Struct({
+      again: Schema.optionalKey(Schema.Boolean),
+      account: Schema.optionalKey(Schema.String),
+    }),
   },
-  (input) => importAll(input.again === true),
+  (input) => importAll(input.again === true, input.account),
 )
 
 const logTool = tool(
@@ -479,15 +482,17 @@ const linkTool = tool(
   "link",
   {
     description:
-      "Link a person to a card in Apple (its id, `…:ABPerson`) or Google (`people/c…`), so pushes go to that card; `unlink` takes a link off. A card linked to someone else can't be linked again: merge the two people instead. A person linked to several cards in one book keeps the first and the push deletes the rest after giving the first everything.",
+      "Link a person to a card in Apple (its id, `…:ABPerson`) or a Google account (`people/c…`; `account` the Google account it's in, needed when several are connected), so pushes go to that card; `unlink` takes a link off. A card linked to someone else can't be linked again: merge the two people instead. A person linked to several cards in one book keeps the first and the push deletes the rest after giving the first everything.",
     input: Schema.Struct({
       person: Schema.String,
       target: Schema.Literals(["apple", "google"]),
       record: Schema.String,
+      account: Schema.optionalKey(Schema.String),
       unlink: Schema.optionalKey(Schema.Boolean),
     }),
   },
-  (input) => linkCard(input.person, input.target, input.record, input.unlink === true),
+  (input) =>
+    linkCard(input.person, input.target, input.record, input.unlink === true, input.account),
 )
 
 const normalizeTool = tool(
@@ -503,7 +508,7 @@ const backupTool = tool(
   "backup",
   {
     description:
-      "Back both address books up whole now: Apple as vCards and JSON (notes and groups included), Google as JSON, in a new folder under contacts-backup.",
+      "Back every address book up whole now: Apple as vCards and JSON (notes and groups included), each Google account as JSON, in a new folder under contacts-backup.",
   },
   () => backup,
 )
@@ -512,18 +517,23 @@ const pushTool = tool(
   "push",
   {
     description:
-      "Send what changed to Apple and Google now, instead of at the next two-minute pass. A book gets nothing until it's been imported; anything already there changes only after a backup from the last hour. `dry`: what it would send.",
+      "Send what changed to Apple and every connected Google account now, instead of at the next two-minute pass (`account`: that Google account alone). New cards go to Apple and the first Google account; the others' linked cards are kept current. A book gets nothing until it's been imported; anything already there changes only after a backup from the last hour. `dry`: what it would send.",
     input: Schema.Struct({
       target: Schema.optionalKey(Schema.Literals(["apple", "google"])),
+      account: Schema.optionalKey(Schema.String),
       dry: Schema.optionalKey(Schema.Boolean),
     }),
   },
   (input) =>
-    Effect.all(
-      (input.target === undefined ? (["apple", "google"] as const) : [input.target]).map((t) =>
-        push(t, batchId(`push-${t}`), undefined, input.dry === true),
-      ),
-    ).pipe(Effect.map((reports) => ({ reports }))),
+    Effect.gen(function* pushing() {
+      const dry = input.dry === true
+      const apple =
+        input.target === "google" || input.account !== undefined
+          ? []
+          : [yield* push(APPLE, batchId("push-apple"), undefined, dry)]
+      const google = input.target === "apple" ? [] : yield* pushGoogle(input.account, dry)
+      return { reports: [...apple, ...google] }
+    }),
 )
 
 const component = (id: string, rest: Record<string, unknown>) => ({ id, ...rest })
@@ -531,10 +541,10 @@ const component = (id: string, rest: Record<string, unknown>) => ({ id, ...rest 
 export const contactsApp = defineApp<LogService | ModelsService>({
   name: "contacts",
   version: "1",
-  connections: [{ provider: "google", scopes: [SCOPE], multiple: false }],
+  connections: [{ provider: "google", scopes: [SCOPE], multiple: true }],
   reaches: { follows: [...FOLLOWS] },
   instructions:
-    "The user's people and companies, merged from Apple, Google, other sources and everyone who messages them; Switch is the source of truth and pushes changes out to Apple and Google every two minutes. Every field keeps its source and confidence; every change is a batch `undo` reverts, including what it sent. `set` edits single fields and labels; `update` adds or removes list fields (phones, emails, handles, links); `merge` folds duplicates; `link` ties a person to a card.",
+    "The user's people and companies, merged from Apple, every connected Google account, other sources and everyone who messages them; Switch is the source of truth and pushes changes out to Apple and Google every two minutes. Every field keeps its source and confidence; every change is a batch `undo` reverts, including what it sent. `set` edits single fields and labels; `update` adds or removes list fields (phones, emails, handles, links); `merge` folds duplicates; `link` ties a person to a card.",
   tools: [
     search,
     get,

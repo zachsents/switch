@@ -401,7 +401,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
                 if let Ok(Err(e)) = &other {
                     log::info!("sync socket didn't open: {e}");
                 }
-                // Down past a few minutes is a failure, not a blip: reported once it's back.
+                // Down past a few minutes is a failure, not a blip: reported while it lasts, once.
                 let down = *down_since.get_or_insert_with(std::time::Instant::now);
                 if down.elapsed() > Duration::from_secs(180) {
                     let why = match &other {

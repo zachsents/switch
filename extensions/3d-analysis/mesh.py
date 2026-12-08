@@ -829,7 +829,9 @@ def support_model(file, ctx, plate=None, hidden=None, show=True):
         res = run_worker({"op": "support_model", "file": got["path"], "plate": plate, "out": out, "sheet": out + ".png",
                           "title": got["name"], "hidden": hidden}, ctx)
         res.pop("ok", None)
-        res["usdz"] = {"file": keep(res.pop("usdz"), tmp), "name": stem + ".usdz"}
+        usdz = res.pop("usdz", None)
+        if usdz:
+            res["usdz"] = {"file": keep(usdz, tmp), "name": stem + ".usdz"}
         res["glb"] = {"file": keep(res.pop("glb"), tmp), "name": stem + ".glb"}
         res["3mf"] = {"file": keep(res.pop("3mf"), tmp), "name": stem + ".3mf"}
         made = res.get("sheet") and os.path.exists(res["sheet"])
@@ -1943,7 +1945,7 @@ def health_facts():
         problems.append(f"mesh-python: {state['mesh_python'].get('problem')}")
     blender = (state["env"] or {}).get("blender") or {}
     if state["env"] and not blender.get("path"):
-        problems.append("Blender isn't here, so .blend, FBX and USD files can't be read (brew install --cask blender)")
+        problems.append("Blender isn't here, so .blend, FBX and USD files can't be read (macOS: brew install --cask blender; Linux: README)")
     elif not state["env"]:
         problems.append("its environment is being built" if state["warming"] else "its environment isn't checked yet")
     os.makedirs(HOME, exist_ok=True)

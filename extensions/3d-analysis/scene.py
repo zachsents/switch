@@ -730,9 +730,9 @@ def world(hdri="interior", strength=0.12, rotate=200, color=None):
         bg.inputs["Color"].default_value = srgb(color)
         return
     env = nt.nodes.new("ShaderNodeTexEnvironment")
-    v = f"{bpy.app.version[0]}.{bpy.app.version[1]}"
-    path = os.path.join(os.path.dirname(bpy.app.binary_path), "..", "Resources", v, "datafiles", "studiolights",
-                        "world", f"{hdri}.exr")
+    # Blender's own studio lights, wherever this build keeps its datafiles (the app's Resources on macOS, beside the
+    # binary in Linux's tarball).
+    path = os.path.join(bpy.utils.system_resource("DATAFILES", path="studiolights/world"), f"{hdri}.exr")
     env.image = bpy.data.images.load(os.path.abspath(path))
     mp = nt.nodes.new("ShaderNodeMapping")
     mp.inputs["Rotation"].default_value = (0, 0, math.radians(rotate))

@@ -4,7 +4,14 @@
   "private": true,
   "description": "Instagram DMs as a Switch extension: the inbox read through the browser extension without opening a chat, so nothing shows Seen.",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/zachsents/switch", "directory": "extensions/instagram" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zachsents/switch",
+    "directory": "extensions/instagram"
+  },
+  "scripts": {
+    "check": "uvx ruff check --no-cache --select E9,F63,F7,F82 --exclude home . && python3 check.py"
+  },
   "extension": {
     "name": "instagram-dms",
     "command": [
@@ -21,7 +28,7 @@
         "kind": "session",
         "label": "Instagram",
         "scopes": [],
-        "multiple": false
+        "multiple": true
       }
     ],
     "reaches": {

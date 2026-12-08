@@ -18,7 +18,7 @@ def uv():
         (p for p in ("/opt/homebrew/bin/uv", "/usr/local/bin/uv", os.path.expanduser("~/.local/bin/uv")) if os.access(p, os.X_OK)),
         None)
     if not found:
-        raise RuntimeError("uv isn't installed on this Mac (brew install uv)")
+        raise RuntimeError("uv isn't installed here (macOS: brew install uv; Linux: curl -LsSf https://astral.sh/uv/install.sh | sh)")
     return found
 
 

@@ -506,8 +506,11 @@ def op_support_model(job):
             parts.append((name, mk))
     base = job["out"]
     usda(parts, base + ".usda")
-    subprocess.run(["/usr/bin/usdzip", os.path.basename(base) + ".usdz", os.path.basename(base) + ".usda"], check=True,
-                   capture_output=True, cwd=os.path.dirname(os.path.abspath(base)))
+    usdz = None
+    if os.access("/usr/bin/usdzip", os.X_OK):  # macOS's; elsewhere the .glb and .3mf go without it
+        subprocess.run(["/usr/bin/usdzip", os.path.basename(base) + ".usdz", os.path.basename(base) + ".usda"], check=True,
+                       capture_output=True, cwd=os.path.dirname(os.path.abspath(base)))
+        usdz = base + ".usdz"
     scene = trimesh.Scene()
     for name, m in parts:
         m = m.copy()
@@ -523,7 +526,7 @@ def op_support_model(job):
             mk.pop(k)
         if mk["where"] == "under":
             mk["gap"] = gaps.get(mk["zone"])
-    return {"ok": True, "plate": number, "usdz": base + ".usdz", "glb": base + ".glb", "3mf": base + ".3mf", "sheet": job.get("sheet") if shot else None,
+    return {"ok": True, "plate": number, "usdz": usdz, "glb": base + ".glb", "3mf": base + ".3mf", "sheet": job.get("sheet") if shot else None,
             "views": shot, "marks": mks, "triangles": {n: int(len(m.faces)) for n, m in parts}, "words": mark_words(mks)}
 
 

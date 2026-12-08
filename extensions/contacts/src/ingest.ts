@@ -1,5 +1,5 @@
-// Taking sources in. Apple and Google once, as the first import: after that Switch is the source of
-// truth and only pushes out. Other sources' records and message senders keep flowing in.
+// Taking sources in. Apple and each Google account once, as the first import: after that Switch is
+// the source of truth and only pushes out. Other sources' records and message senders keep flowing in.
 import { Log } from "switch-ext-kit"
 import { Effect } from "effect"
 
@@ -121,8 +121,9 @@ export const importApple = Effect.gen(function* importing() {
   return { ...tally, related }
 })
 
-/** Every saved Google contact, the same way. */
-export const importGoogle = googleBook.pipe(Effect.flatMap((rs) => takeAll("google", rs, "exact")))
+/** Every saved contact of a Google account, the same way, each linked to its card in that account. */
+export const importGoogle = (account: string) =>
+  googleBook(account).pipe(Effect.flatMap((rs) => takeAll("google", rs, "exact")))
 
 /** What other extensions publish, one tally per source. */
 export const importOffered = (matching: Matching = "model") =>

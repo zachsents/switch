@@ -5,6 +5,8 @@
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
+import { Schema } from "effect"
+import { writeFileAtomic } from "switch-ext-kit"
 
 const on = (name: string) =>
   ["1", "on", "true", "yes"].includes((process.env[name] ?? "").toLowerCase())
@@ -53,7 +55,66 @@ const parseEnv = (text: string) => {
   return out
 }
 
+/** The printers added by `add_printer`, kept whole in the extension's folder (access codes in it: 0600). */
+const REGISTRY = path.resolve("printers.json")
+
+const AddedSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  model: Schema.String,
+  host: Schema.String,
+  serial: Schema.String,
+  accessCode: Schema.String,
+})
+export type Added = typeof AddedSchema.Type
+
+const decodeAdded = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ printers: Schema.Array(AddedSchema) })),
+)
+
+/** The printers added by tool, read fresh. */
+export const added = (): readonly Added[] => {
+  if (!existsSync(REGISTRY)) {
+    return []
+  }
+  const read = decodeAdded(readFileSync(REGISTRY, "utf-8"))
+  return read._tag === "Some" ? read.value.printers : []
+}
+
+const keepAdded = (printers: readonly Added[]) => {
+  writeFileAtomic(REGISTRY, `${JSON.stringify({ printers }, null, 2)}\n`, 0o600)
+}
+
+/** The model a serial's first three characters say, else a plain Bambu. */
+export const modelOf = (serial: string) => MODELS[serial.slice(0, 3)] ?? "Bambu"
+
+/** Whether an env file (not the registry) sets this printer up. */
+export const hasEnvFile = (id: string) => existsSync(path.join(CONFIG_DIR, `${id}.env`))
+
+/** Keeps a printer added by tool. */
+export const addPrinter = (p: Added) => {
+  keepAdded([...added().filter((x) => x.id !== p.id), p])
+}
+
+/** Forgets a printer added by tool; false when it wasn't one. */
+export const removePrinter = (id: string) => {
+  const all = added()
+  if (!all.some((x) => x.id === id)) {
+    return false
+  }
+  keepAdded(all.filter((x) => x.id !== id))
+  return true
+}
+
+const updateAdded = (id: string, change: Partial<Added>) => {
+  keepAdded(added().map((x) => (x.id === id ? { ...x, ...change } : x)))
+}
+
 export const readConnection = (id: string): Connection => {
+  const own = added().find((x) => x.id === id)
+  if (own) {
+    return { host: own.host, serial: own.serial, accessCode: own.accessCode }
+  }
   const env = parseEnv(readFileSync(path.join(CONFIG_DIR, `${id}.env`), "utf-8"))
   const host = env.BAMBU_HOST ?? ""
   const serial = env.BAMBU_SERIAL ?? ""
@@ -66,6 +127,16 @@ export const readConnection = (id: string): Connection => {
 
 /** The printers set up, by id. */
 export const configured = (): Printer[] => {
+  const own = added().map((x): Printer => ({
+    id: x.id,
+    name: x.name,
+    model: x.model,
+    jobOutcomes: true,
+  }))
+  return [...fromFiles(), ...own.filter((o) => !hasEnvFile(o.id))]
+}
+
+const fromFiles = (): Printer[] => {
   if (!existsSync(CONFIG_DIR)) {
     return []
   }
@@ -94,6 +165,14 @@ export const configured = (): Printer[] => {
 
 /** Sets one key in a printer's env file, its other lines as they were. */
 const writeKey = (id: string, key: string, value: string) => {
+  if (added().some((x) => x.id === id)) {
+    if (key === "NAME") {
+      updateAdded(id, { name: value })
+    } else if (key === "BAMBU_HOST") {
+      updateAdded(id, { host: value })
+    }
+    return
+  }
   const file = path.join(CONFIG_DIR, `${id}.env`)
   const lines = readFileSync(file, "utf-8").replace(/\n$/u, "").split("\n")
   const at = lines.findIndex((l) => l.includes("=") && l.split("=")[0]?.trim() === key)

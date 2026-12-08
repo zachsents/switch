@@ -59,6 +59,7 @@ const DEPLOY = new Set([
   "/scripts",
   "/hosts/next",
   "/deployed",
+  "/app-published",
   "/redactions/sweep",
 ])
 /** A host's link, and its release's build (release.ts). */

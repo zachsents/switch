@@ -4,6 +4,7 @@ import { Log } from "switch-ext-kit"
 import type { Draft } from "switch-ext-kit"
 import { Effect } from "effect"
 
+import { pickAccount } from "./google.ts"
 import { splitName } from "./names.ts"
 import { everyone, holders, normOf, PersonUpdated, ranked, readPerson } from "./model.ts"
 import type { Field, Kind, Person, PersonType, Target } from "./model.ts"
@@ -119,43 +120,71 @@ export const setFields = (
     return { id: p.id, batch }
   })
 
-/** Links a person to a card in a book, or takes the link off. */
-export const linkCard = (person: string, target: Target, record: string, unlink: boolean) =>
-  books.withPermit(
-    Effect.gen(function* linking() {
-      const log = yield* Log
-      const { p, others } = yield* log.read((db) => ({
-        p: readPerson(db, person),
-        others: holders(db, "ref", normOf("ref", record, target)),
-      }))
-      if (p === null) {
-        return yield* Effect.fail(new Error(`No person ${person}`))
-      }
-      const batch = batchId(unlink ? "unlink" : "link")
-      if (unlink) {
-        const removed = p.fields.filter(
-          (f) => f.kind === "ref" && f.service === target && f.value === record,
-        )
-        yield* commit(
-          batch,
-          [PersonUpdated.make({ id: p.id, added: [], removed, batch, reason: "unlink" })],
-          true,
-        )
-        return { id: p.id, batch }
-      }
-      const elsewhere = others.filter((id) => id !== p.id)
-      if (elsewhere.length > 0) {
-        return yield* Effect.fail(
-          new Error(`${record} is already linked to ${elsewhere.join(", ")}: merge them instead`),
-        )
-      }
-      const ref = make({ kind: "ref", value: record, service: target }, "user", false)
-      yield* commit(batch, [
-        PersonUpdated.make({ id: p.id, added: [ref], removed: [], batch, reason: "link" }),
-      ])
+/**
+ * Links a person to a card in a book, or takes the link off. A Google card's account is `account`,
+ * needed only when several are connected.
+ */
+export const linkCard = (
+  person: string,
+  target: Target,
+  record: string,
+  unlink: boolean,
+  account?: string,
+) =>
+  Effect.gen(function* linkingIn() {
+    const label = target === "google" && !unlink ? yield* pickAccount(account) : undefined
+    return yield* books.withPermit(linking(person, target, record, unlink, label))
+  })
+
+const linking = (
+  person: string,
+  target: Target,
+  record: string,
+  unlink: boolean,
+  label: string | undefined,
+) =>
+  Effect.gen(function* linkingOne() {
+    const log = yield* Log
+    const { p, others } = yield* log.read((db) => ({
+      p: readPerson(db, person),
+      others: holders(db, "ref", normOf("ref", record, target)),
+    }))
+    if (p === null) {
+      return yield* Effect.fail(new Error(`No person ${person}`))
+    }
+    const batch = batchId(unlink ? "unlink" : "link")
+    if (unlink) {
+      const removed = p.fields.filter(
+        (f) => f.kind === "ref" && f.service === target && f.value === record,
+      )
+      yield* commit(
+        batch,
+        [PersonUpdated.make({ id: p.id, added: [], removed, batch, reason: "unlink" })],
+        true,
+      )
       return { id: p.id, batch }
-    }),
-  )
+    }
+    const elsewhere = others.filter((id) => id !== p.id)
+    if (elsewhere.length > 0) {
+      return yield* Effect.fail(
+        new Error(`${record} is already linked to ${elsewhere.join(", ")}: merge them instead`),
+      )
+    }
+    const ref = make(
+      {
+        kind: "ref",
+        value: record,
+        service: target,
+        ...(label === undefined ? {} : { label }),
+      },
+      "user",
+      false,
+    )
+    yield* commit(batch, [
+      PersonUpdated.make({ id: p.id, added: [ref], removed: [], batch, reason: "link" }),
+    ])
+    return { id: p.id, batch }
+  })
 
 /** Every field made normal and every name split, once: one batch, so one undo takes it back. */
 export const normalizeAll = Effect.gen(function* normalizing() {

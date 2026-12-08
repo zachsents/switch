@@ -39,7 +39,7 @@ export const KINDS = [
   "space",
   "url",
   "birthday",
-  /** Their record in an address book or CRM: `service` is apple, google or the source extension; `value` its id. */
+  /** Their record in an address book or CRM: `service` is apple, google or the source extension; `value` its id; `label` a Google record's account. */
   "ref",
   /** The last time they and the user traded a message, as epoch ms. */
   "last_contact",
@@ -186,6 +186,10 @@ export const SenderUnknown = defineEvent(
 const TARGETS = ["apple", "google"] as const
 export type Target = (typeof TARGETS)[number]
 
+/** A book as the conflicts table keys it: apple, google (the legacy account) or `google:<account>`. */
+export const bookOf = (target: Target, account?: string) =>
+  account === undefined ? target : `${target}:${account}`
+
 /** One value written: `was` what it replaced; `value` "" when it was taken out. */
 const write = Schema.Struct({
   key: Schema.String,
@@ -200,6 +204,8 @@ export const Pushed = defineEvent(
   Schema.Struct({
     id: Schema.String,
     target: Schema.Literals(TARGETS),
+    /** The Google account the record is in; none for Apple and the legacy account. */
+    account: Schema.optionalKey(Schema.String),
     remote: Schema.String,
     created: Schema.Boolean,
     written: Schema.Array(write),
@@ -219,6 +225,7 @@ export const Conflicted = defineEvent(
   Schema.Struct({
     id: Schema.String,
     target: Schema.Literals(TARGETS),
+    account: Schema.optionalKey(Schema.String),
     remote: Schema.String,
     key: Schema.String,
     ours: Schema.String,
@@ -354,8 +361,9 @@ export const people: Projection = {
   name: "contacts",
   // 2: what went out is kept per record (`remote`), so merging two people pushed to the same
   // book no longer collides. 3: names match without case or decoration. 4: what's written for
-  // someone merged away lands on who they were merged into.
-  version: 4,
+  // someone merged away lands on who they were merged into. 5: a Google conflict is kept per
+  // account (`google:<account>`; plain `google` the legacy account's).
+  version: 5,
   tables: ["people", "fields", "pushed", "conflicts", "batches"],
   create: `
     CREATE TABLE people (id TEXT PRIMARY KEY, created INTEGER NOT NULL, updated INTEGER NOT NULL,
@@ -440,7 +448,7 @@ export const people: Projection = {
       db.query(
         `INSERT INTO conflicts (person, target, key, ours, theirs, at) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (person, target, key) DO UPDATE SET ours = excluded.ours, theirs = excluded.theirs, at = excluded.at`,
-      ).run(p.id, p.target, p.key, p.ours, p.theirs, e.time)
+      ).run(p.id, bookOf(p.target, p.account), p.key, p.ours, p.theirs, e.time)
     }),
     on(Enriched, (db, p, e) => {
       noteBatch(db, p.batch, p.reason, e.time)

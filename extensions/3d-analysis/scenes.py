@@ -8,7 +8,7 @@ part is closed when its bodies are; a body painted in two colours on one surface
 says so. Then the parts are put at the size asked (or the file's own units, read as best they can be), turned with the
 side asked on the bed, and written as STLs with their colours and a picture.
 
-It runs in the worker's environment (numpy, trimesh, scipy); Blender is found on this Mac.
+It runs in the worker's environment (numpy, trimesh, scipy); Blender is found where scenes.PLACES says.
 """
 
 import json
@@ -48,13 +48,20 @@ class NoBlender(geom.Unreadable):
     pass
 
 
+PLACES = ("/Applications/Blender.app/Contents/MacOS/Blender",
+          os.path.expanduser("~/Applications/Blender.app/Contents/MacOS/Blender"), shutil.which("blender"),
+          "/opt/homebrew/bin/blender", os.path.expanduser("~/.local/bin/blender"), "/snap/bin/blender",
+          "/usr/local/bin/blender", "/usr/bin/blender")
+"""Where Blender is looked for after a path given: the app on macOS, PATH, Homebrew; on Linux a wrapper or link in
+~/.local/bin (the official tarball unpacked under ~/.local/opt, say), the snap, or the distro's."""
+
+
 def blender():
-    for p in (os.environ.get("MESH_BLENDER"), "/Applications/Blender.app/Contents/MacOS/Blender",
-              os.path.expanduser("~/Applications/Blender.app/Contents/MacOS/Blender"), shutil.which("blender"),
-              "/opt/homebrew/bin/blender"):
+    for p in (os.environ.get("MESH_BLENDER"), *PLACES):
         if p and os.access(p, os.X_OK):
             return p
-    raise NoBlender("reading this needs Blender, which isn't on this Mac (brew install --cask blender)")
+    raise NoBlender("reading this needs Blender, which isn't on this machine (macOS: brew install --cask blender; "
+                    "Linux: the official tarball, linked as ~/.local/bin/blender)")
 
 
 def blender_version():

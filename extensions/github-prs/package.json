@@ -37,6 +37,15 @@
     "needs": [
       "always-on"
     ],
-    "heartbeat": 300000
+    "heartbeat": 300000,
+    "connections": [
+      {
+        "provider": "github",
+        "kind": "key",
+        "label": "GitHub",
+        "scopes": [],
+        "multiple": true
+      }
+    ]
   }
 }

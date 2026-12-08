@@ -1,6 +1,7 @@
 // Steering first: a new task that's the same work as one already running in the same folder is
 // refused, so the parent steers that one instead. The same: the same title, two telling words in
-// both titles, or a file the new one names that the running one named or edited.
+// both titles, or a file the new one names that the running one named or edited (a repository or a
+// log isn't one).
 import type { Database } from "bun:sqlite"
 import type { ThreadId } from "@switch/brain"
 
@@ -29,7 +30,13 @@ const normal = (title: string) =>
 
 const PATH = /(?:~|\.{0,2})?\/?(?:[\w.-]+\/)+[\w.-]+\.[a-z0-9]{1,8}\b/giu
 
-const pathsIn = (text: string) => new Set([...text.matchAll(PATH)].map((m) => m[0]))
+// A repository or a log names where work happens, not what it changes: every Switch task's brief
+// names ~/.switch/repo.git (Dec 8: "Message edits go through the same checks as new messages" was
+// refused as "No-poll: local-event extensions" for it).
+const PLACE = /\.(?:git|log)$/u
+
+const pathsIn = (text: string) =>
+  new Set([...text.matchAll(PATH)].map((m) => m[0]).filter((p) => !PLACE.test(p)))
 
 const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"])
 

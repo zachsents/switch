@@ -2,7 +2,9 @@
 // in the space the `trouble.space` dial names, never the user's chat (trouble.ts), and each closes
 // itself once it's over.
 // - error:<key>: an error not seen before, or back after a day without it. It closes after a day
-//   without it (a deliberate test one, after ten minutes).
+//   without it (a deliberate test one, after ten minutes), or sooner once what failed works again
+//   (`working`): an extension that crashed linked and quiet for WORKING_MS, a script that failed
+//   retired or set again, a host that failed linked from its machine again.
 // - spike:<key>: one happening far more than it did: SPIKE_MIN or more in the last two hours, and
 //   SPIKE_TIMES its usual rate over the day before. It closes once it isn't.
 // - silent:<surface>@<machine>: a part that should be reporting and isn't. A desktop app the user
@@ -29,6 +31,53 @@ const EVERY_MS = 30_000
 /** An error not seen this long is over; one seen again after is back. */
 const OVER_MS = DAY
 const TEST_OVER_MS = 10 * MINUTE
+/** An error whose part works again (`working`) and that hasn't come back this long is over. */
+export const WORKING_MS = 30 * MINUTE
+
+/** What shows a part works again: the gateway's linked apps, and each script's state by name. */
+export interface Health {
+  /** Apps linked to the gateway now (an extension's name, `<name>-<machine>` for one per Mac). */
+  readonly linked: ReadonlySet<string>
+  /** Each script by name: retired, or when it was last set. */
+  readonly scripts: ReadonlyMap<string, { readonly retired: boolean; readonly setAt: number }>
+}
+
+/**
+ * Whether the part an error came from works again, so its surprise closes before a day is up: it
+ * hasn't failed for WORKING_MS, and an extension is linked again, a script was retired or set again
+ * after it failed, or a host's machine has an extension linked through it again.
+ */
+export const working = (
+  r: Pick<ErrorRow, "surface" | "machine" | "last_at">,
+  health: Health,
+  now: number,
+) => {
+  if (now - r.last_at < WORKING_MS) {
+    return false
+  }
+  const apps = [...health.linked]
+  if (r.surface.startsWith("extension:")) {
+    const name = r.surface.slice("extension:".length).split("/")[0] ?? ""
+    return apps.some((a) => a === name || a === `${name}-${r.machine}`)
+  }
+  if (r.surface.startsWith("script:")) {
+    const s = health.scripts.get(r.surface.slice("script:".length))
+    return s !== undefined && (s.retired || s.setAt > r.last_at)
+  }
+  if (r.surface === "host") {
+    return r.machine !== "" && apps.some((a) => a.endsWith(`-${r.machine}`))
+  }
+  return false
+}
+
+const scriptsRead = defineRead("core/errors-watch/scripts", (db: Database) => {
+  const rows = db
+    .query<{ name: string; status: string; set_at: number }, []>(
+      "SELECT name, status, set_at FROM scripts ORDER BY set_at",
+    )
+    .all()
+  return new Map(rows.map((s) => [s.name, { retired: s.status === "retired", setAt: s.set_at }]))
+})
 const SPIKE_MIN = 20
 const SPIKE_TIMES = 5
 /** The desktop app away this long while the user's at its Mac is silent. */
@@ -198,9 +247,18 @@ export const errorsWatch = Layer.effectDiscard(
           yield* resolveSurprise(id)
         }
       }
+      const health: Health = {
+        linked: new Set(gateway.tools().map((t) => t.app)),
+        scripts: yield* brain.read(scriptsRead),
+      }
       for (const o of got.ofOpen) {
         const over = o.row?.test === 1 ? TEST_OVER_MS : OVER_MS
-        if (o.row === null || o.row === undefined || now - o.row.last_at > over) {
+        if (
+          o.row === null ||
+          o.row === undefined ||
+          now - o.row.last_at > over ||
+          working(o.row, health, now)
+        ) {
           yield* resolveSurprise(o.id)
         }
       }

@@ -15,7 +15,7 @@
     ],
     "shim": "switchboard",
     "needs": [
-      "macos"
+      "always-on"
     ],
     "heartbeat": 1800000,
     "reaches": {

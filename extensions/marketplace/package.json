@@ -24,7 +24,7 @@
         "kind": "session",
         "label": "Facebook",
         "scopes": [],
-        "multiple": false
+        "multiple": true
       }
     ],
     "widgets": [

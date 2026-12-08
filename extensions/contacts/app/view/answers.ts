@@ -47,7 +47,10 @@ export const Person = Schema.Struct({
   type: Schema.optionalKey(Schema.NullOr(personType)),
   labels: Schema.optionalKey(Schema.Array(Schema.String)),
   links: Schema.optionalKey(
-    Schema.Struct({ apple: Schema.Array(Schema.String), google: Schema.Array(Schema.String) }),
+    Schema.Struct({
+      apple: Schema.Array(Schema.String),
+      google: Schema.Array(Schema.Struct({ account: Schema.String, record: Schema.String })),
+    }),
   ),
   fields: Schema.Array(field),
   conflicts: Schema.Array(

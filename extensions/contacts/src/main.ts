@@ -1,13 +1,13 @@
 // Contacts as a stdio MCP server: `bun src/main.ts`. With a word, a one-off that needs no models:
-//   push [apple|google] [--dry]  send what changed (backs both books up first, the first time)
-//   backup                       both address books to <dir>/contacts-backup/<date>/
+//   push [apple|google] [--account <a>] [--dry]  send what changed (backs a book up first)
+//   backup                       every address book to <dir>/contacts-backup/<date>/
 //   undo <batch>
 // Importing decides with the host's models: the `import` tool.
 import { Models, serveStdio } from "switch-ext-kit"
 import { Effect, Layer } from "effect"
 
 import { contactsApp } from "./app.ts"
-import { backup, push } from "./push.ts"
+import { APPLE, backup, push, pushGoogle } from "./push.ts"
 import { background } from "./run.ts"
 import { batchId, logLayer, moveLegacy } from "./store.ts"
 import { undo } from "./undo.ts"
@@ -26,10 +26,15 @@ const cli = (word: string, args: readonly string[]) =>
     } else if (word === "push") {
       const dry = args.includes("--dry")
       const only = args.find((a) => a === "apple" || a === "google")
-      const targets: readonly ("apple" | "google")[] =
-        only === undefined ? ["apple", "google"] : [only]
-      for (const t of targets) {
-        yield* say(yield* push(t, batchId(`push-${t}`), undefined, dry))
+      const at = args.indexOf("--account")
+      const account = at === -1 ? undefined : args[at + 1]
+      if (only !== "google" && account === undefined) {
+        yield* say(yield* push(APPLE, batchId("push-apple"), undefined, dry))
+      }
+      if (only !== "apple") {
+        for (const report of yield* pushGoogle(account, dry)) {
+          yield* say(report)
+        }
       }
     } else if (word === "undo") {
       yield* say(yield* undo(args[0] ?? ""))

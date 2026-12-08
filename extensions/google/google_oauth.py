@@ -162,8 +162,9 @@ OPENS = ("Opens in a browser on the machine this runs on (its Chrome, through th
          "Switch's loopback redirect here, which finishes it. To connect from the user's own device, use Switch's Connect "
          "button (connections_request) instead.")
 """What a consent link from connect says in Switch."""
-CONNECT = ("In Switch it opens in a browser on the machine this runs on (Google comes back to Switch's loopback redirect "
-           "here); for the user's own device, Switch's Connect button (connections_request) instead.")
+CONNECT = ("In Switch it authorizes an existing account (address) for every scope Switch's extensions declare, through the "
+           "core's consent driven in the user's browser, wherever it runs: connected, or the step only the user can take. "
+           "For a new account, Switch's Connect button (connections_request).")
 """What a connect tool's description says in Switch."""
 
 

@@ -203,7 +203,7 @@ const discover = tool(
   "discover",
   {
     description:
-      "Listen for Bambu printers' LAN broadcasts: IP, serial, model, firmware, and which configured printer each is. Adding one is the user's: an <id>.env in the printers' folder with BAMBU_HOST, BAMBU_SERIAL, BAMBU_ACCESS_CODE (from its screen) and NAME, then the extension restarted.",
+      "Listen for Bambu printers' LAN broadcasts: IP, serial, model, firmware, and which configured printer each is. `add_printer` sets one up.",
     readOnly: true,
   },
   () => run(["discover"], MINUTE),

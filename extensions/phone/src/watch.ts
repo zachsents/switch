@@ -242,7 +242,9 @@ const hookUp = Effect.gen(function* hooking() {
     writeFileAtomic(HOOK, JSON.stringify(kept), 0o600)
   }
   const settings = obj(obj(yield* eleven("GET", "/v1/convai/settings")).webhooks)
-  const current = str(settings.post_call_webhook_id)
+  // null (or missing) when the workspace has none.
+  const current =
+    typeof settings.post_call_webhook_id === "string" ? settings.post_call_webhook_id : ""
   if (current !== "" && current !== kept.id) {
     return yield* Effect.fail(
       new Error(`the workspace's post-call webhook is another one (${current}); not replaced`),

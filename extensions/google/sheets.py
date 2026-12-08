@@ -1171,6 +1171,11 @@ def append(sheet, rows, tab=None, header=1, input="user", account=None, dry_run=
 
 
 def connect(address=None):
+    if SWITCH:
+        from authorize import authorize  # noqa: PLC0415  (made after the server)
+        if not address:
+            raise ValueError("Name the existing account to authorize; a new one connects through Switch's Connect button (connections_request)")
+        return {**authorize(address), "account": address}
     url = google.consent_url(address)
     opens = OPENS if SWITCH else "Opens in any browser, a phone's included: Google comes back to Switchboard's own callback, which finishes it."
     out = {"url": url, "note": (
@@ -1289,10 +1294,10 @@ def list_accounts():
 
 app.tool(connect, name="connect", schema={"type": "object", "properties": {
     "address": prop("string", "The account to suggest on Google's chooser, like me@example.com.")}}, description=(
-    "Start connecting a Google account for writing its Sheets (scope spreadsheets): returns the consent URL, with "
-    "resolve_when on sheets-account:<account with non-alphanumerics as hyphens, like me-example-com> having facts.connected == true "
-    "(returned as resolve_when when address is given). "
-    + (CONNECT if SWITCH else "Google sends the browser back to Switchboard's own callback, which finishes it.")
+    "Connect a Google account for writing its Sheets (scope spreadsheets). "
+    + (CONNECT if SWITCH else "Returns the consent URL, with resolve_when on sheets-account:<account with non-alphanumerics "
+       "as hyphens, like me-example-com> having facts.connected == true (returned as resolve_when when address is given). "
+       "Google sends the browser back to Switchboard's own callback, which finishes it.")
     + " Reading needs none of this."))
 app.tool(finish, name="finish", description="Finish a consent with the code Google sent back. The core's OAuth callback calls this.",
          schema={"type": "object", "properties": {"code": {"type": "string"}, "state": {"type": "string"},

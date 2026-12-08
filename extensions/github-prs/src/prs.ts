@@ -126,6 +126,8 @@ export interface Watched {
   hook?: number | null
   /** The address its hook was made for. */
   hook_address?: string
+  /** The account it's read as: one that found it, or the one a `pr` call named it as. */
+  account?: string
 }
 
 /** full_name -> how it's watched. */

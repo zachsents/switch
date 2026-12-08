@@ -1,12 +1,15 @@
-// Google Contacts, through the People API, on the account the user connected in Switch: the core
-// holds the grant and hands out short-lived tokens.
+// Google Contacts, through the People API, on every account the user connected in Switch: the core
+// holds the grants and hands out short-lived tokens. A card is known by its resource name and the
+// account it's in (a ref's label; none is the legacy account, from before there were several).
 import { Effect } from "effect"
 
 import { handleOfUrl } from "./apple.ts"
-import { accessToken, askForGoogle, googleAccount } from "./core.ts"
+import { accessToken, googleAccounts } from "./core.ts"
 import { isJson, parse, rec, recs, str, text } from "./json.ts"
 import type { Json } from "./json.ts"
 import type { SourceRecord } from "./merge.ts"
+import type { Field } from "./model.ts"
+import { load, settleLegacy } from "./state.ts"
 import type { Stated } from "./store.ts"
 
 export const SCOPE = "https://www.googleapis.com/auth/contacts"
@@ -14,29 +17,53 @@ const PEOPLE = "https://people.googleapis.com/v1"
 export const FIELDS =
   "names,nicknames,emailAddresses,phoneNumbers,organizations,urls,addresses,biographies,relations,birthdays,imClients,memberships,metadata"
 
-let account: string | null = null
-
 /**
- * Whether a Google account with contacts access is connected, without asking for one; fails when the
- * core is away, which says nothing about the account.
+ * The connected Google accounts with contacts access, in the core's order, without asking for one;
+ * fails when the core is away, which says nothing about the accounts.
  */
-export const googleConnected = Effect.map(googleAccount(SCOPE), (a) => {
-  account ??= a
-  return a !== null
-})
+export const googleAccountsNow = Effect.tap(googleAccounts(SCOPE), (accounts) =>
+  Effect.sync(() => {
+    settleLegacy(accounts)
+  }),
+)
 
-/**
- * The user's connected Google account's token, or an action item asking for one. A core that's away
- * (a deploy's swap) fails as that, and asks nothing: the account is likely still there.
- */
-const bearer = async () => {
-  account ??= await Effect.runPromise(googleAccount(SCOPE))
-  if (account === null) {
-    await Effect.runPromise(askForGoogle)
-    throw new Error("No Google account connected for contacts")
-  }
-  return await accessToken(account)
+/** The account new cards go to: the legacy one while it's connected, else the first. */
+export const primaryOf = (accounts: readonly string[]) => {
+  const { legacy } = load()
+  return legacy !== undefined && accounts.includes(legacy) ? legacy : accounts[0]
 }
+
+/** The account a Google ref's card is in. */
+export const refAccount = (f: Pick<Field, "label">, legacy = load().legacy) =>
+  f.label ?? legacy ?? ""
+
+/** `given` isn't one of the connected `accounts`. */
+export const notConnected = (given: string, accounts: readonly string[]) =>
+  new Error(`No Google account ${given} is connected (connected: ${accounts.join(", ") || "none"})`)
+
+/**
+ * The account a call is for: the one given, else the only one connected; several and none given
+ * fails, naming them.
+ */
+export const pickAccount = (given: string | undefined) =>
+  Effect.gen(function* picking() {
+    const accounts = yield* googleAccountsNow
+    if (given !== undefined) {
+      return accounts.includes(given) ? given : yield* Effect.fail(notConnected(given, accounts))
+    }
+    const [only] = accounts
+    if (only === undefined) {
+      return yield* Effect.fail(new Error("No Google account connected for contacts"))
+    }
+    if (accounts.length > 1) {
+      return yield* Effect.fail(
+        new Error(
+          `Several Google accounts are connected (${accounts.join(", ")}): say which with account`,
+        ),
+      )
+    }
+    return only
+  })
 
 /** One call, tried again after a rate limit, up to five times. */
 const call = async (
@@ -63,8 +90,12 @@ const call = async (
   return out === "" ? {} : parse(out)
 }
 
-const api = async (method: string, path: string, body?: unknown): Promise<unknown> =>
-  await call(await bearer(), method, path, body, 0)
+const api = async (
+  account: string,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<unknown> => await call(await accessToken(account), method, path, body, 0)
 
 const s = str
 
@@ -89,8 +120,13 @@ const onePerson = (v: unknown) => {
 }
 
 /** One page of saved contacts, and the pages after it, one after another. */
-const pages = async (token: string, out: GooglePerson[]): Promise<GooglePerson[]> => {
+const pages = async (
+  account: string,
+  token: string,
+  out: GooglePerson[],
+): Promise<GooglePerson[]> => {
   const raw = await api(
+    account,
     "GET",
     `/people/me/connections?personFields=${FIELDS}&pageSize=1000${token === "" ? "" : `&pageToken=${token}`}`,
   )
@@ -105,14 +141,15 @@ const pages = async (token: string, out: GooglePerson[]): Promise<GooglePerson[]
   if (typeof r.nextPageToken !== "string") {
     return out
   }
-  return await pages(r.nextPageToken, out)
+  return await pages(account, r.nextPageToken, out)
 }
 
-/** Every saved contact (My Contacts), raw. */
-export const googlePeople = Effect.tryPromise({
-  try: async () => await pages("", []),
-  catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-})
+/** Every saved contact (My Contacts) of an account, raw. */
+export const googlePeople = (account: string) =>
+  Effect.tryPromise({
+    try: async () => await pages(account, "", []),
+    catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+  })
 
 const nameFields = (g: GooglePerson): Stated[] => {
   const fields: Stated[] = []
@@ -208,9 +245,13 @@ const groupFields = (g: GooglePerson, names: ReadonlyMap<string, string>): State
       : [{ kind: "group" as const, value: name }]
   })
 
-export const toRecord = (g: GooglePerson, groups: ReadonlyMap<string, string>): SourceRecord => ({
+export const toRecord = (
+  g: GooglePerson,
+  groups: ReadonlyMap<string, string>,
+  account: string,
+): SourceRecord => ({
   source: "google",
-  ref: { service: "google", value: g.resourceName },
+  ref: { service: "google", value: g.resourceName, label: account },
   fields: [...nameFields(g), ...reachFields(g), ...otherFields(g), ...groupFields(g, groups)],
   user: true,
   create: true,
@@ -219,40 +260,42 @@ export const toRecord = (g: GooglePerson, groups: ReadonlyMap<string, string>): 
 /** The label Switch puts the contacts it makes under. */
 export const SWITCH_LABEL = "Switch"
 
-/** The user's own labels: resource name → name. */
-export const googleGroups = Effect.tryPromise({
-  try: async () => {
-    const r = rec(await api("GET", "/contactGroups?pageSize=1000"))
-    const out = new Map<string, string>()
-    for (const g of recs(r.contactGroups)) {
-      if (g.groupType === "USER_CONTACT_GROUP" && s(g.name) !== "") {
-        out.set(s(g.resourceName), s(g.name))
-      }
-    }
-    return out
-  },
-  catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-})
-
-/** Every saved contact, as records, with their labels. */
-export const googleBook = Effect.gen(function* reading() {
-  const people = yield* googlePeople
-  const groups = yield* googleGroups
-  return people.map((g) => toRecord(g, groups))
-})
-
-/** A label's resource name, made if there isn't one. */
-export const googleGroupNamed = (name: string) =>
+/** An account's own labels: resource name → name. */
+export const googleGroups = (account: string) =>
   Effect.tryPromise({
     try: async () => {
-      const r = rec(await api("GET", "/contactGroups?pageSize=1000"))
+      const r = rec(await api(account, "GET", "/contactGroups?pageSize=1000"))
+      const out = new Map<string, string>()
+      for (const g of recs(r.contactGroups)) {
+        if (g.groupType === "USER_CONTACT_GROUP" && s(g.name) !== "") {
+          out.set(s(g.resourceName), s(g.name))
+        }
+      }
+      return out
+    },
+    catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+  })
+
+/** Every saved contact of an account, as records tagged with it, with their labels. */
+export const googleBook = (account: string) =>
+  Effect.gen(function* reading() {
+    const people = yield* googlePeople(account)
+    const groups = yield* googleGroups(account)
+    return people.map((g) => toRecord(g, groups, account))
+  })
+
+/** A label's resource name, made if there isn't one. */
+export const googleGroupNamed = (account: string, name: string) =>
+  Effect.tryPromise({
+    try: async () => {
+      const r = rec(await api(account, "GET", "/contactGroups?pageSize=1000"))
       const found = recs(r.contactGroups).find(
         (g) => g.groupType === "USER_CONTACT_GROUP" && s(g.name) === name,
       )
       if (found !== undefined) {
         return s(found.resourceName)
       }
-      const made = rec(await api("POST", "/contactGroups", { contactGroup: { name } }))
+      const made = rec(await api(account, "POST", "/contactGroups", { contactGroup: { name } }))
       return s(made.resourceName)
     },
     catch: (e) => (e instanceof Error ? e : new Error(String(e))),
@@ -260,13 +303,14 @@ export const googleGroupNamed = (name: string) =>
 
 /** Puts contacts under a label, or takes them out. */
 export const googleGroupMembers = (
+  account: string,
   group: string,
   add: readonly string[],
   remove: readonly string[],
 ) =>
   Effect.tryPromise({
     try: async () => {
-      await api("POST", `/${group}/members:modify`, {
+      await api(account, "POST", `/${group}/members:modify`, {
         resourceNamesToAdd: add,
         resourceNamesToRemove: remove,
       })
@@ -274,18 +318,24 @@ export const googleGroupMembers = (
     catch: (e) => (e instanceof Error ? e : new Error(String(e))),
   })
 
-export const googleGet = (resource: string) =>
+export const googleGet = (account: string, resource: string) =>
   Effect.tryPromise({
-    try: async () => onePerson(await api("GET", `/${resource}?personFields=${FIELDS}`)),
+    try: async () => onePerson(await api(account, "GET", `/${resource}?personFields=${FIELDS}`)),
     catch: (e) => (e instanceof Error ? e : new Error(String(e))),
   })
 
 /** Replaces the named fields of a contact, given its etag: callers pass the old values plus ours. */
-export const googleUpdate = (g: GooglePerson, fields: readonly string[], body: Json) =>
+export const googleUpdate = (
+  account: string,
+  g: GooglePerson,
+  fields: readonly string[],
+  body: Json,
+) =>
   Effect.tryPromise({
     try: async () =>
       onePerson(
         await api(
+          account,
           "PATCH",
           `/${g.resourceName}:updateContact?updatePersonFields=${fields.join(",")}&personFields=${FIELDS}`,
           { ...body, etag: g.etag, resourceName: g.resourceName },
@@ -294,23 +344,26 @@ export const googleUpdate = (g: GooglePerson, fields: readonly string[], body: J
     catch: (e) => (e instanceof Error ? e : new Error(String(e))),
   })
 
-let switchGroup: string | null = null
+/** Each account's Switch label, once found. */
+const switchGroups = new Map<string, string>()
 
-const groupOf = async () => {
-  if (switchGroup !== null) {
-    return switchGroup
+const groupOf = async (account: string) => {
+  const had = switchGroups.get(account)
+  if (had !== undefined) {
+    return had
   }
-  switchGroup = await Effect.runPromise(googleGroupNamed(SWITCH_LABEL))
-  return switchGroup
+  const found = await Effect.runPromise(googleGroupNamed(account, SWITCH_LABEL))
+  switchGroups.set(account, found)
+  return found
 }
 
-/** A new contact, in the Switch label. */
-export const googleCreate = (body: Json) =>
+/** A new contact, in the account's Switch label. */
+export const googleCreate = (account: string, body: Json) =>
   Effect.tryPromise({
     try: async () => {
-      const group = await groupOf()
+      const group = await groupOf(account)
       return onePerson(
-        await api("POST", `/people:createContact?personFields=${FIELDS}`, {
+        await api(account, "POST", `/people:createContact?personFields=${FIELDS}`, {
           ...body,
           memberships: [{ contactGroupMembership: { contactGroupResourceName: group } }],
         }),
@@ -320,7 +373,7 @@ export const googleCreate = (body: Json) =>
   })
 
 /** A deleted contact made again from the copy kept when it went, under the labels it had. */
-export const googleRestore = (copy: Json) =>
+export const googleRestore = (account: string, copy: Json) =>
   Effect.tryPromise({
     try: async () => {
       const body: Json = {}
@@ -330,15 +383,17 @@ export const googleRestore = (copy: Json) =>
         }
       }
       body.memberships = recs(copy.memberships).filter((m) => isJson(m.contactGroupMembership))
-      return onePerson(await api("POST", `/people:createContact?personFields=${FIELDS}`, body))
+      return onePerson(
+        await api(account, "POST", `/people:createContact?personFields=${FIELDS}`, body),
+      )
     },
     catch: (e) => (e instanceof Error ? e : new Error(String(e))),
   })
 
-export const googleDelete = (resource: string) =>
+export const googleDelete = (account: string, resource: string) =>
   Effect.tryPromise({
     try: async () => {
-      await api("DELETE", `/${resource}:deleteContact`)
+      await api(account, "DELETE", `/${resource}:deleteContact`)
     },
     catch: (e) => (e instanceof Error ? e : new Error(String(e))),
   })

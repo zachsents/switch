@@ -750,7 +750,9 @@ NUMBER = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)\s*(mm|cm|in|inch|inches|\"|″
 
 
 def ocr(path):
-    """The text on a photo, from macOS Vision: each line with its box in the photo's pixels."""
+    """The text on a photo, from macOS Vision: each line with its box in the photo's pixels. None off a Mac."""
+    if sys.platform != "darwin":
+        return []
     import Quartz
     import Vision
     from Foundation import NSURL

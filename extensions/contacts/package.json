@@ -72,7 +72,7 @@
         "scopes": [
           "https://www.googleapis.com/auth/contacts"
         ],
-        "multiple": false
+        "multiple": true
       }
     ],
     "widgets": [

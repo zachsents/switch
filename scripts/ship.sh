@@ -461,9 +461,9 @@ settle() {
 }
 
 # The swap restarts the core, which cuts off every turn: it waits for them to end while the pressure
-# builds, then the swap pauses them. Whatever landed by then ships in that one pause: this release
-# makes way for the newest, once a round (~/.switch/tripped names it). That one ships even if more
-# land while it builds; they wait for the next round.
+# builds, then the swap pauses them. This release ships in that pause, whatever landed since: a
+# release in flight is never given up for a newer landing (each would be given up in turn while
+# landings came faster than a ship, and none went live); the newest ships right after it.
 wait_for_turns() {
   sha=$1
   # A landing deploy.sh didn't record (shipped by hand): it counts from now.
@@ -472,13 +472,6 @@ wait_for_turns() {
   while [ "$(running_turns)" -gt 0 ]; do
     p=$(pressure)
     if [ "$p" -ge "$PRESSURE" ]; then
-      newest=$(git -C "$S/repo.git" rev-parse main 2>/dev/null || echo "$sha")
-      if [ "$newest" != "$sha" ] && [ ! -s "$S/tripped" ]; then
-        say "pressure $p/$PRESSURE: $sha makes way for $newest, which ships in this pause"
-        echo "$newest" > "$S/tripped"
-        rm -rf "$S/releases/$sha"
-        exit 0
-      fi
       say "pressure $p/$PRESSURE: pausing $(running_turns) turns"
       return 0
     fi
@@ -493,7 +486,7 @@ wait_for_turns() {
 # attention event: unlocked, input in the last few minutes) say they're here. A Mac's input counter
 # can't tell their keys from automation's (UI tests and scripts post real HID events), so a Mac and
 # a space turn count only while they've written in the last SESSION_MIN: automation alone never
-# holds a deploy. Landings coalesce while it holds: a newer main replaces the held release.
+# holds a deploy. Landings while it holds wait for the next ship, which follows this one at once.
 # HOLD_MAX_MIN after the oldest landing still waiting it goes anyway; urgent goes at once: a commit
 # since the live release with "[urgent]" in its subject or a "Deploy: urgent" trailer,
 # ~/.switch/ship-now, or SWITCH_URGENT=1. Why it held and why it went, in the release's hold.json,
@@ -575,13 +568,6 @@ hold() {
     fi
     [ -n "$on" ] || on=$busy
     [ "$said" = "$busy" ] || { say "holding $sha while they use Switch: $busy"; said=$busy; }
-    # A newer landing takes its place, and holds in turn; the oldest landing's wait still counts.
-    newest=$(git -C "$S/repo.git" rev-parse main 2>/dev/null || echo "$sha")
-    if [ "$newest" != "$sha" ]; then
-      say "$sha makes way for $newest, which holds in its place"
-      rm -rf "$S/releases/$sha"
-      exit 0
-    fi
     sleep "$HOLD_POLL"
   done
   rm -f "$S/ship-now"
@@ -790,6 +776,16 @@ notarize() {
 # live release when it's done, so pushes coalesce. Each Mac's app updates itself from the feed.
 #   ~/.switch/updates-gpui/update.json         {"version","hash","url","sha256"}
 #   ~/.switch/updates-gpui/Switch-<sha>.zip    the app, as ditto packs it
+# The app's publish, recorded in the brain (deploy.app_published {release, version}) so a wait on
+# an app update expects on it, never watches the feed.
+app_published() {
+  version=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$S/updates-gpui/update.json" 2>/dev/null)
+  [ -n "$version" ] || { say "app $1: no version in the feed to record"; return 0; }
+  curl -sf -m 15 --retry 4 --retry-all-errors --retry-delay 3 -X POST -H 'content-type: application/json' \
+    --data "{\"release\": \"$1\", \"version\": \"$version\"}" "http://127.0.0.1:$PORT/app-published" >/dev/null ||
+    say "app $1: the core didn't record its publish"
+}
+
 app() {
   sha=$1
   # ~/.switch/app-hold holds the desktop app back: the core still ships, the feed doesn't move.
@@ -801,6 +797,7 @@ app() {
     t=$(now)
     if app_build "$sha" >"$LOGS/app-build.log" 2>&1; then
       say "app $sha published in $(since "$t") s ($(tail -1 "$LOGS/app-build.log"))"
+      app_published "$sha"
     else
       tail -5 "$LOGS/app-build.log"
       say "app $sha FAILED"
@@ -817,16 +814,23 @@ app_build() {
   url="https://$(tailnet_self):8446"
   work=$S/app-work
   rm -rf "$work" && mkdir -p "$work"
-  built=''
+  built='' broke=''
+  # The next build Mac is tried only when one can't be reached (ssh's 255): a source that doesn't
+  # compile fails the same on each, and was once said as none answering.
   for b in ${BUILDERS:-$( [ "$OS" = Darwin ] && echo local)}; do
     echo "building $sha on $b"
-    if git -C "$S/repo.git" archive "$sha" | builder "$b" "build $sha $APP_ID $version $url" | tar -x -C "$work" &&
-      [ -d "$work/Switchboard.app" ]; then
+    git -C "$S/repo.git" archive "$sha" | builder "$b" "build $sha $APP_ID $version $url" >"$work.tar"
+    rc=$?
+    if [ "$rc" = 0 ] && tar -x -C "$work" -f "$work.tar" && [ -d "$work/Switchboard.app" ]; then
       built=$b
       break
     fi
     rm -rf "$work" && mkdir -p "$work"
+    [ "$rc" = 255 ] || { broke="$b (exit $rc)"; break; }
+    echo "$b didn't answer"
   done
+  rm -f "$work.tar"
+  [ -z "$broke" ] || { echo "the app didn't build on $broke: its log is above"; return 1; }
   [ -n "$built" ] || { echo "no build Mac answered (${BUILDERS:-none named})"; return 1; }
   sh "$(dirname "$SELF")/sign.sh" app "$work/Switchboard.app" "$work/app.entitlements"
   sh "$(dirname "$SELF")/sign.sh" notarize "$work/Switchboard.app" 15 || echo "not notarized (signed)"
@@ -977,14 +981,28 @@ deploy_hook() {
   [ -x "$hook" ] && [ "$(cat "$hook")" = "$HOOK" ] || { say "FAILED: no deploy hook in $S/repo.git"; exit 1; }
 }
 
-# A round the pressure tripped is over once its release is live or its own ship ends (deployed,
-# failed or live already).
-end_round() {
-  round=$(cat "$S/tripped" 2>/dev/null) || return 0
-  live=$(live)
-  if [ "$round" = "$sha" ] || git -C "$S/repo.git" merge-base --is-ancestor "$round" "$live" 2>/dev/null; then
-    rm -f "$S/tripped"
-  fi
+# Landings coalesce between ships, never during one: a ship that has begun goes live (or fails),
+# whatever lands meanwhile, and as it ends (deployed, failed or live already) the newest landing
+# ships next, all of those at once. Giving up a release in flight for the newest starved deploys:
+# with a landing a minute and a ship taking ten, each was overtaken and none went live (Dec 8).
+# A deploy waiting on ship.lock ships main whichever landing it came for (scripts/deploy.sh), and
+# one is started here too, in case none waits (it gave up, or its session died); the one that comes
+# second finds main live and stops. A release that failed is named in ~/.switch/failed, so the
+# deploys waiting don't each build it again.
+next_round() {
+  status=$?
+  [ "$status" = 0 ] || [ "$(live)" = "${sha:-}" ] || echo "${sha:-}" > "$S/failed"
+  newest=$(git -C "$S/repo.git" rev-parse main 2>/dev/null) || return 0
+  [ "$newest" != "${sha:-}" ] && [ "$newest" != "$(live)" ] || return 0
+  say "$newest landed while ${sha:-a ship} ran; it ships next"
+  deploy_next "$newest"
+}
+
+# Main's own scripts/deploy.sh for <sha>, as the repository's hook runs it, in a session of its own.
+deploy_next() {
+  script=$(mktemp)
+  git -C "$S/repo.git" show "$1:scripts/deploy.sh" >"$script" 2>/dev/null || { rm -f "$script"; return 0; }
+  detach "$SELF" next "$script" "$1"
 }
 
 # The release the core runs.
@@ -1209,10 +1227,12 @@ detach() {
 
 ship() {
   sha=$1
-  trap end_round EXIT
+  trap next_round EXIT
   t0=$(now)
   rel=$S/releases/$sha
   say "ship $sha"
+  # The mark of the rounds a release once gave up its place in (they're gone), and of the last failure.
+  rm -f "$S/tripped" "$S/failed"
   deploy_hook
   # Live already: building it again would replace the live release (and its proven mark) and swap
   # the core for nothing, and a failed swap would then roll back past a release that's proven.
@@ -1221,6 +1241,23 @@ ship() {
     lk - "$S/landings.lock" sh "$SELF" settle
     exit 0
   fi
+  preflight
+  build
+  ready
+  prev=$(live)
+  [ "$prev" = none ] && prev=''
+  [ "$prev" = "$sha" ] && prev=$(cat "$S/previous" 2>/dev/null || echo '')
+  [ -n "$prev" ] && echo "$prev" > "$S/previous"
+  hold "$sha" "$rel/hold.json"
+  wait_for_turns "$sha"
+  go_live
+  say "DEPLOYED $sha in $(since "$t0") s"
+  lk - "$S/landings.lock" sh "$rel/ship.sh" settle
+  lanes
+}
+
+# What a ship needs before it builds: the host's id, signing, and room.
+preflight() {
   [ -n "$BUNDLE_ID" ] || { say "FAILED: ~/.switch/deploy.json needs hostId"; exit 1; }
   missing=$(sh "$(dirname "$SELF")/sign.sh" check)
   [ -z "$missing" ] || { say "FAILED: can't sign a Mac's bundle here: $missing (DEPLOY.md: Signing)"; exit 1; }
@@ -1234,6 +1271,10 @@ ship() {
     say "FAILED: $((free / 1048576)) GB free, a deploy needs $((need / 1048576 + 1)) GB (a release and the brain once more)"
     exit 1
   fi
+}
+
+# The checks, then $sha built and signed into $rel, for every host's target.
+build() {
   # Every host runs this release (packages/core/src/release.ts), so it carries a build for each
   # target a host has said it runs (the core keeps them in host-targets) and for this machine's,
   # which the core runs: each one's platform packages are installed too.
@@ -1291,28 +1332,20 @@ ship() {
     tar -xzf "$rel/host-$native.tar.gz" -C "$rel"
   fi
   say "$sha built and signed ($(since "$t0") s)"
+}
 
-  # Landings coalesce: one a newer push overtook skips its canary; the newest ships next.
-  newest=$(git -C "$S/repo.git" rev-parse main 2>/dev/null || echo "$sha")
-  if [ "$newest" != "$sha" ] && [ ! -s "$S/tripped" ]; then
-    say "$sha superseded by $newest before its canary"
-    rm -rf "$rel"
-    exit 0
-  fi
-
+# $rel's canary, the hosts told it comes next, and its Mac bundle notarized.
+ready() {
   canary "$rel" "$t0"
   # The hosts on other machines fetch this release ahead, while it's notarized and waits for turns.
   told=$(curl -sf -m 10 -X POST "http://127.0.0.1:$PORT/hosts/next?release=$sha" || true)
   say "${told:-no} hosts told $sha comes next"
   if background sh "$SELF" notarize "$rel" >"$LOGS/notarize.log" 2>&1; then say "notarized ($(since "$t0") s)"; else say "NOT notarized; its Macs take it signed"; fi
+}
 
-  prev=$(live)
-  [ "$prev" = none ] && prev=''
-  [ "$prev" = "$sha" ] && prev=$(cat "$S/previous" 2>/dev/null || echo '')
-  [ -n "$prev" ] && echo "$prev" > "$S/previous"
+# $sha swapped in for $prev, healthy, or rolled back.
+go_live() {
   [ -f "$(unit_file)" ] || core_unit
-  hold "$sha" "$rel/hold.json"
-  wait_for_turns "$sha"
   # The swap holds brain.lock, so migrate never writes while the core changes hands.
   tw=$(now)
   if ! lk 600 "$S/brain.lock" sh "$rel/ship.sh" swap "$sha" "$sha" pause; then
@@ -1331,12 +1364,16 @@ ship() {
     exit 1
   fi
   say "swapped in $(perl -e "printf '%.1f', $td - $tw") s; live core served $(since "$td") s after start"
-  say "DEPLOYED $sha in $(since "$t0") s"
-  lk - "$S/landings.lock" sh "$rel/ship.sh" settle
-  # The swap's backup tested, the backup, the tidy and the watch.
+}
+
+# After a deploy: the swap's backup tested, the backup, the tidy and the watch; the desktop app's lane.
+lanes() {
   after "$sha" "$prev" "$(ms "$t0")"
   nohup sh "$rel/ship.sh" app-bg "$sha" >>"$LOGS/ship.log" 2>&1 </dev/null &
 }
+
+# Sourced with SWITCH_SHIP_LIB set (scripts/ship.test.ts), it only defines its functions.
+[ -z "${SWITCH_SHIP_LIB:-}" ] || return 0
 
 case ${1:-} in
   swap) swap "$2" "$3" "${4:-}" ;;
@@ -1371,6 +1408,8 @@ case ${1:-} in
   landed) landed "$2" "${3:-}" "${4:-}" ;;
   live) live ;;
   clone) clone_file "$2" "$3" ;;
+  # deploy_next's deploy, by main's scripts/deploy.sh (a temporary copy), as the repository's hook runs it.
+  next) cd "$S/repo.git" && GIT_DIR=$S/repo.git sh "$2" "$3" >>"$LOGS/deploy.log" 2>&1 || true; rm -f "$2" ;;
   "") echo "usage: ship.sh <sha> | watch <sha> <prev> | rollback <sha> <prev> | app <sha>" >&2; exit 2 ;;
   *) ship "$1" ;;
 esac

@@ -17,15 +17,19 @@ A [Switch](https://switch.ax) extension: a Python MCP server (`sbmcp.py`, Switch
 
 ## Install
 
-Ask Switch's agent to install `github:zachsents/switch` with path `extensions/3d-analysis`, or add it in the desktop's Extensions view (⌘K, Extensions). Switch runs it on a machine with what it needs (`macos`).
+Ask Switch's agent to install `github:zachsents/switch` with path `extensions/3d-analysis`, or add it in the desktop's Extensions view (⌘K, Extensions). Switch runs it on an always-on machine (`always-on`): its background loop deletes the Hetzner boxes it rented once they're done or past their delete-by, so it shouldn't sleep. macOS or Linux; on Linux a few things are less (below).
 
 ## Setup
 
 The machine must have:
 
-- `uv` (`brew install uv`). Mesh builds its pinned environment (trimesh with Embree, numpy, scipy, shapely, matplotlib, manifold3d, cascadio...) with it on first start, and photo work adds pyobjc's Vision and Quartz to it.
-- Blender (`brew install --cask blender`), for `render` and for reading .blend, FBX and USD files in `convert` and `scene`.
-- `ssh`, `ssh-keygen` and `tar`, for the Hetzner boxes (macOS has them).
+- `uv` (`brew install uv`; on Linux `curl -LsSf https://astral.sh/uv/install.sh | sh`, into `~/.local/bin`, no sudo). Mesh builds its pinned environment (trimesh with Embree, numpy, scipy, shapely, matplotlib, manifold3d, cascadio...) with it on first start, and photo work on a Mac adds pyobjc's Vision and Quartz to it.
+- Blender (`brew install --cask blender`), for `render` and for reading .blend, FBX and USD files in `convert` and `scene`. It's found at config's `blender`, else `/Applications` or `~/Applications`' Blender.app, else `blender` on PATH, else `/opt/homebrew/bin`, `~/.local/bin`, `/snap/bin`, `/usr/local/bin`, `/usr/bin` (`scenes.PLACES`).
+- `ssh`, `ssh-keygen`, `tar` and `rsync`, for the Hetzner boxes (macOS has them; so does Ubuntu).
+
+On Linux, without sudo: unpack the official tarball (`blender-<version>-linux-x64.tar.xz` from download.blender.org) under `~/.local/opt` and put a `~/.local/bin/blender` that runs it. Blender links libGL, and even `-b` wants an EGL context, so a machine without them (a server Ubuntu: no `libgl1`, `libegl1`, Mesa) needs them too: `apt-get download libglvnd0 libgl1 libglx0 libopengl0 libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri mesa-libgallium libgbm1 libdrm2 libllvm<n> ...` (whatever `apt-cache depends` lists that isn't installed), `dpkg -x` each into a folder beside Blender, and have the wrapper set `LD_LIBRARY_PATH` to its `usr/lib/x86_64-linux-gnu`, `__EGL_VENDOR_LIBRARY_DIRS` to its `usr/share/glvnd/egl_vendor.d`, and `LIBGL_DRIVERS_PATH`/`GBM_BACKENDS_PATH` to `dri`/`gbm` under it.
+
+What Linux does less: `render` runs Cycles on the CPU (no Metal; a preview shot took 2+ minutes on a 4-core NUC, a full one far longer); `photos` reads no text on a listing's photos (that's macOS Vision), so a drawing's printed sizes aren't picked up, though measuring off a photo works; `support_model` makes no `.usdz` (`usdzip` is macOS's), only the `.glb` and `.3mf`.
 - switch-ext-browser (`extensions/browser`), for `photos` on pages that turn curl away. It uses the user's own browser and never solves a human check.
 
 Connections:

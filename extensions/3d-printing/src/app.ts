@@ -14,15 +14,30 @@ import {
   answer,
   AppEvents,
   BASIC_CATALOG,
+  Asks,
   Caller,
   defineApp,
+  openSealed,
+  sealedKey,
   surface,
   SWITCH_CATALOG,
   tool,
+  writeFileAtomic,
 } from "switch-ext-kit"
-import type { Draft, WidgetDef } from "switch-ext-kit"
+import type { AsksService, Draft, WidgetDef } from "switch-ext-kit"
 import { Camera, eyeFor } from "./camera.ts"
-import { COMMANDS, configured, readConnection, SIM, writeHost, writeName } from "./config.ts"
+import {
+  addPrinter,
+  COMMANDS,
+  configured,
+  hasEnvFile,
+  modelOf,
+  readConnection,
+  removePrinter,
+  SIM,
+  writeHost,
+  writeName,
+} from "./config.ts"
 import type { Printer } from "./config.ts"
 import { presetFor } from "./filaments.ts"
 import { ftpsCard } from "./files.ts"
@@ -220,6 +235,10 @@ export class Printers extends Context.Service<
     readonly recorders: Recorders
     /** Each printer's print start, watched to its first layer, by printer id. */
     readonly starts: Map<string, Start>
+    /** Starts a printer's session, camera and reports, as it is when the extension starts. */
+    readonly add: (printer: Printer) => void
+    /** Stops a printer's session and camera and forgets its state. */
+    readonly drop: (id: string) => void
   }
 >()("switch/printers/Printers") {
   static readonly layer = (options: { readonly activities?: LiveActivities } = {}) =>
@@ -233,11 +252,7 @@ export class Printers extends Context.Service<
           Effect.runFork(Effect.ignore(events.emit(draft)))
         }
 
-        const entries: Entry[] = PRINTERS.map((printer) => {
-          const link = new Link(printer.id, SIM ? simDial : mqttDial, COMMANDS)
-          const camera = new Camera(printer.id, SIM ? simEye : eyeFor(printer.model))
-          return { printer, link, camera }
-        })
+        const entries: Entry[] = []
         const holds = new Map<string, Hold>()
         const view = (e: Entry): View => {
           const v = viewOf(e.printer, e.link.raw, e.link.online(), texts, Date.now())
@@ -535,10 +550,36 @@ export class Printers extends Context.Service<
           })()
           beat()
         }
-        for (const e of entries) {
-          e.link.subscribe(() => {
+        const add = (printer: Printer) => {
+          const link = new Link(printer.id, SIM ? simDial : mqttDial, COMMANDS)
+          const camera = new Camera(printer.id, SIM ? simEye : eyeFor(printer.model))
+          const e: Entry = { printer, link, camera }
+          entries.push(e)
+          link.subscribe(() => {
             react(e)
           })
+          return e
+        }
+        const drop = (id: string) => {
+          const at = entries.findIndex((x) => x.printer.id === id)
+          const e = entries[at]
+          if (!e) {
+            return
+          }
+          entries.splice(at, 1)
+          clearTimeout(wakes.get(id)?.timer)
+          wakes.delete(id)
+          holds.delete(id)
+          starts.delete(id)
+          seen.delete(id)
+          downSince.delete(id)
+          broken.delete(id)
+          e.camera.stop()
+          e.link.close()
+          beat()
+        }
+        for (const printer of PRINTERS) {
+          add(printer)
         }
         // periodic: the heartbeat, every BEAT_MS whatever the printers do
         const beater = setInterval(beat, BEAT_MS)
@@ -568,6 +609,10 @@ export class Printers extends Context.Service<
           sent,
           recorders,
           starts,
+          add: (printer) => {
+            add(printer)
+          },
+          drop,
         }
       }),
     )
@@ -1717,6 +1762,200 @@ const rename = tool(
     }),
 )
 
+// ── Adding and removing printers ──
+
+const PENDING = path.resolve("pending-printers.json")
+const USE = "Printer access code"
+
+const Pending = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    secretKey: Schema.String,
+    name: Schema.String,
+    model: Schema.String,
+    host: Schema.String,
+    serial: Schema.String,
+  }),
+)
+const decodePending = Schema.decodeUnknownOption(Schema.fromJsonString(Pending))
+
+const pending = (): typeof Pending.Type => {
+  if (!existsSync(PENDING)) {
+    return {}
+  }
+  const read = decodePending(readFileSync(PENDING, "utf-8"))
+  return read._tag === "Some" ? read.value : {}
+}
+
+const keepPending = (all: typeof Pending.Type) => {
+  writeFileAtomic(PENDING, `${JSON.stringify(all, null, 2)}\n`, 0o600)
+}
+
+/** A printer's id: its name as lowercase words joined by dashes. */
+const idOf = (name: string) =>
+  name
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/gu, "-")
+    .replaceAll(/^-+|-+$/gu, "")
+
+const HOST = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/u
+const SERIAL = /^[A-Za-z0-9]{8,24}$/u
+
+const fail = (words: string) => Effect.fail(new Error(words))
+
+/** Why a name can't be used for another printer, or null. */
+const nameTaken = (printers: typeof Printers.Service, name: string) => {
+  const id = idOf(name)
+  const lower = name.toLowerCase()
+  if (id === "") {
+    return "A printer needs a name"
+  }
+  if (
+    hasEnvFile(id) ||
+    printers.entries.some((x) => x.printer.id === id || x.printer.name.toLowerCase() === lower)
+  ) {
+    return `Another printer is called ${name}`
+  }
+  return null
+}
+
+const addTool = tool(
+  "add_printer",
+  {
+    description:
+      "Sets up a Bambu printer on the LAN: its name, IP address (or host) and serial (from `discover`, or its screen), and optionally its model (P1P, P1S, X1C, A1, A1 mini, H2C, P2S...; else read from the serial). The access code (from the printer's screen) is never an argument: this opens a card where the user types it, sealed so it never passes through chat or a model. The printer connects once they do; its widget is listed from the extension's next start.",
+    input: Schema.Struct({
+      name: Schema.String,
+      host: Schema.String,
+      serial: Schema.String,
+      model: Schema.optionalKey(Schema.String),
+    }),
+  },
+  (input) =>
+    Effect.gen(function* adding() {
+      const printers = yield* Printers
+      const asks = yield* Asks
+      const name = input.name.trim()
+      const host = input.host.trim()
+      const serial = input.serial.trim().toUpperCase()
+      if (/[\r\n]/u.test(name)) {
+        return yield* fail("A printer needs a name on one line")
+      }
+      const taken = nameTaken(printers, name)
+      if (taken !== null) {
+        return yield* fail(taken)
+      }
+      if (!HOST.test(host)) {
+        return yield* fail(`${host} isn't an address`)
+      }
+      if (!SERIAL.test(serial)) {
+        return yield* fail(`${serial} isn't a serial`)
+      }
+      if (printers.entries.some((x) => readConnection(x.printer.id).serial === serial)) {
+        return yield* fail(`A printer with serial ${serial} is already set up`)
+      }
+      const model = input.model?.trim() ?? modelOf(serial)
+      const pair = yield* Effect.promise(async () => await sealedKey())
+      const opened = yield* asks.open({
+        title: `Access code for ${name}`,
+        kind: "sealed",
+        body: `${name} at ${host}: its access code, from the printer's screen.`,
+        answerTo: "printer_code",
+        sealed: { key: pair.key, use: USE },
+      })
+      keepPending({
+        ...pending(),
+        [opened.id]: { secretKey: pair.secretKey, name, model, host, serial },
+      })
+      return { item: opened.id, name, host, serial, model, waitingFor: "access code" }
+    }),
+)
+
+const codeTool = tool(
+  "printer_code",
+  {
+    description: "The core hands back the sealed access code of an Access code card.",
+    appOnly: true,
+    input: Schema.Struct({
+      item: Schema.String,
+      status: Schema.optionalKey(Schema.String),
+      use: Schema.optionalKey(Schema.String),
+      enc: Schema.optionalKey(Schema.String),
+      ct: Schema.optionalKey(Schema.String),
+    }),
+  },
+  (input) =>
+    Effect.gen(function* opening() {
+      const printers = yield* Printers
+      const all = pending()
+      const p = all[input.item]
+      if (p === undefined || input.enc === undefined || input.ct === undefined) {
+        return { ok: false }
+      }
+      const { enc, ct } = input
+      const secret = yield* Effect.tryPromise({
+        try: async () => await openSealed(p.secretKey, input.item, input.use ?? USE, { enc, ct }),
+        catch: () => new Error("Can't open it"),
+      })
+      const accessCode = secret.trim()
+      if (accessCode === "" || /\s/u.test(accessCode)) {
+        return yield* fail("An access code is one word, as the printer shows it")
+      }
+      const taken = nameTaken(printers, p.name)
+      if (taken !== null) {
+        return yield* fail(taken)
+      }
+      const { [input.item]: _, ...rest } = all
+      const id = idOf(p.name)
+      yield* Effect.try({
+        try: () => {
+          addPrinter({
+            id,
+            name: p.name,
+            model: p.model,
+            host: p.host,
+            serial: p.serial,
+            accessCode,
+          })
+          keepPending(rest)
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      })
+      printers.add({ id, name: p.name, model: p.model, jobOutcomes: true })
+      return { ok: true, printer: id }
+    }),
+)
+
+const removeTool = tool(
+  "remove_printer",
+  {
+    description:
+      "Forgets a printer added with add_printer: its session and camera stop and its widget goes. Its job history stays. A printer set up by an <id>.env file is removed by deleting that file; not here. Not while it's printing.",
+    input: which,
+  },
+  (input) =>
+    Effect.gen(function* removing() {
+      const printers = yield* Printers
+      const e = yield* find(printers, input.printer)
+      const { id, name } = e.printer
+      if (hasEnvFile(id)) {
+        return yield* fail(`${name} is set up by ${id}.env; delete that file to remove it`)
+      }
+      if (isActive(printers.view(e).state)) {
+        return yield* fail(`${name} is printing; stop it first`)
+      }
+      const gone = yield* Effect.try({
+        try: () => removePrinter(id),
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      })
+      if (!gone) {
+        return yield* fail(`${name} wasn't added with add_printer`)
+      }
+      printers.drop(id)
+      return { removed: name }
+    }),
+)
+
 /** The longest wait answers in; past it, a watch on the printers' events (job_finished...). */
 const WAIT_MAX_MIN = 5
 
@@ -1863,7 +2102,7 @@ const printerWidget = (p: Printer): WidgetDef => ({
     ]),
 })
 
-export const printersApp = defineApp<Printers>({
+export const printersApp = defineApp<Printers | AsksService>({
   name: APP,
   version: "1",
   instructions: [
@@ -1872,6 +2111,7 @@ export const printersApp = defineApp<Printers>({
     "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); print (dryRun first to see the plan): it follows the start to the first layer and recovers its known pauses itself, so read its start; when it's still watching, wait until printing (short; it answers at once on a pause or error). Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
     "Swapping the external spool: heat to the old filament's temperature, unload, have the new one fed in, extrude until it runs clean, then set_filament.",
     "After a spool swap, set_filament on that slot or the external spool right away: print matches the plate against what the printer reports.",
+    "add_printer opens a card where the user types the printer's access code (sealed: never ask for it in chat); remove_printer forgets one added that way. A new printer's widget is listed from the extension's next start.",
     "stock: the filaments on hand (type and RRGGBB), which the widgets' slot swap offers first; set it whenever what's on hand changes.",
   ].join("\n"),
   tools: [
@@ -1891,6 +2131,9 @@ export const printersApp = defineApp<Printers>({
     hold,
     unloadTool,
     rename,
+    addTool,
+    codeTool,
+    removeTool,
     speed,
     light,
     extrudeTool,

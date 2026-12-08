@@ -55,6 +55,16 @@ const WRAP = '"$1"; code=$?; printf %s "$code" > "$2.tmp"; mv "$2.tmp" "$2"'
 const WINDOWS = process.platform === "win32"
 const WRAP_WINDOWS = `read -r _; exec >>"$3" 2>&1; ${WRAP}`
 
+/**
+ * A script's file. A sh script (no `#!` of its own) gets `switch` as a shell function first, calling
+ * the CLI by its path ($SWITCH_CLI): a script that sets its own PATH (`export PATH=/opt/homebrew/bin:…`)
+ * would otherwise lose the host's bin, and with it every `switch event` it fires.
+ */
+export const runText = (run: string): string =>
+  run.startsWith("#!")
+    ? run
+    : `#!/bin/sh\nswitch() { if [ -n "\${SWITCH_CLI:-}" ]; then "$SWITCH_CLI" "$@"; else command switch "$@"; fi; }\n${run}`
+
 /** A run's exit code file, by its path under the scripts' folder. */
 const CODE = /(?:^|[\\/])code\.\d+$/u
 
@@ -237,7 +247,7 @@ export const makeScripts = (options: {
     }
     mkdirSync(folder, { recursive: true })
     const run = runFile(s.id)
-    writeFileAtomic(run, s.run.startsWith("#!") ? s.run : `#!/bin/sh\n${s.run}`, { mode: 0o700 })
+    writeFileAtomic(run, runText(s.run), { mode: 0o700 })
     if (WINDOWS) {
       startOnWindows(s, restarts, run)
       return

@@ -21,11 +21,26 @@
 //   {op: "sent", text, listing}          whether the chat shows the words sent by You
 //   {op: "close_chat", listing}          close that chat's popup
 //   {op: "open_any", name, listing}      open an inbox chat to reply in it, unread or not
-// Each answer is one line, "@@MPW@@" and JSON.
+// Each answer is one line, "@@MPW@@" and JSON, with the signed-in account's id (user; read's, its name too).
 (() => {
   const args = __MPW_ARGS__;
   const norm = (s) => (s || "").replace(/[  ]/g, " ").replace(/\s+/g, " ").trim();
-  const answer = (o) => "@@MPW@@" + JSON.stringify(o);
+  // Each answer says whose it is: the signed-in account's id (c_user), every four digits broken by ~ so the
+  // browser's tools never take it for a card number (chats.py takes each ~ out).
+  const user = ((document.cookie.match(/(?:^|;\s*)c_user=(\d+)/) || [])[1] || "").replace(/(\d{4})(?=\d)/g, "$1~") || null;
+  const answer = (o) => "@@MPW@@" + JSON.stringify({ ...o, user });
+  // The signed-in account's name, from the page's own data.
+  const whoName = () => {
+    for (const s of document.querySelectorAll("script")) {
+      const t = s.textContent;
+      const i = t.indexOf('"CurrentUserInitialData"');
+      const m = i < 0 ? null : t.slice(i, i + 4000).match(/"NAME":"((?:[^"\\]|\\.)*)"/);
+      if (m) {
+        try { return JSON.parse('"' + m[1] + '"'); } catch (e) {}
+      }
+    }
+    return null;
+  };
   const main = document.querySelector('[role="main"]');
   // Held at a checkpoint ("We suspect automated behavior on your account"), every page is that one;
   // its button is the user's to press. Signed out, the inbox sends the tab to Marketplace's public
@@ -129,19 +144,20 @@
   } else if (args.op === "read") {
     const selected = main && [...main.querySelectorAll('[role="tab"]')].find((e) => e.getAttribute("aria-selected") === "true");
     out.tab = selected ? norm(selected.innerText) : null;
+    out.name = whoName();
     out.rows = rowButtons().slice(0, args.limit || 15).map(row);
     if (args.after_switch && window.__mpwBefore === JSON.stringify(out.rows.slice(0, 3).map((r) => [r.name, r.listing])))
       return answer({ signed_in: true, stale: true, tab: out.tab });
     out.logs = logs().map(({ title, person, msgs }) => ({ title, person, msgs }));
     // Unchanged since this tab's last read: say only that (sessionStorage outlives the reload).
     const digest = JSON.stringify([out.tab, out.rows, out.logs]);
-    const key = "mpw-digest-" + out.tab;
+    const key = "mpw-digest-" + user + "-" + out.tab;
     let before = null;
     try {
       before = sessionStorage.getItem(key);
       sessionStorage.setItem(key, digest);
     } catch (e) {}
-    if (!args.full && before === digest) out = { signed_in: true, same: true, tab: out.tab };
+    if (!args.full && before === digest) out = { signed_in: true, same: true, tab: out.tab, name: out.name };
   } else if (args.op === "open") {
     const bs = rowButtons();
     const b = bs.find((x) => {

@@ -1,12 +1,23 @@
 #!/bin/sh
 # Git's reference-transaction hook for a checkout of Switch, and for the core machine's ~/.switch/repo.git:
 # when main moves (a landing, from any worktree, or a push), deploys it in the background with main's
-# own scripts/deploy.sh. It never slows the git command.
+# own scripts/deploy.sh. Before it moves (prepared), main's scripts/land-check.sh runs the checks a
+# deploy runs on the new commit, and a failure refuses the update: a broken commit never lands.
 #   ln -sf "$PWD/scripts/hook.sh" "$(git rev-parse --git-common-dir)/hooks/reference-transaction"
 # On the core's machine, every scripts/ship.sh installs it in ~/.switch/repo.git (a ship without it fails).
-[ "$1" = committed ] || exit 0
-grep -q ' refs/heads/main$' || exit 0
+case $1 in committed | prepared) ;; *) exit 0 ;; esac
+moved=$(grep ' refs/heads/main$') || exit 0
 repo=$(git rev-parse --path-format=absolute --git-common-dir)
+if [ "$1" = prepared ]; then
+  new=$(echo "$moved" | awk '{ print $2 }' | tail -1)
+  case $new in *[!0]*) ;; *) exit 0 ;; esac   # main deleted, or nothing
+  check=$(mktemp "${TMPDIR:-/tmp}/switch-land-check.XXXXXX")
+  git --git-dir="$repo" show main:scripts/land-check.sh >"$check" 2>/dev/null || { rm -f "$check"; exit 0; }
+  sh "$check" "$repo" "$new" </dev/null
+  rc=$?
+  rm -f "$check"
+  exit $rc
+fi
 if [ "$(uname -s)" = Darwin ]; then log=$HOME/Library/Logs/switch/deploy.log; else log=${XDG_STATE_HOME:-$HOME/.local/state}/switch/logs/deploy.log; fi
 mkdir -p "$(dirname "$log")"
 script=$(mktemp "${TMPDIR:-/tmp}/switch-deploy.XXXXXX")

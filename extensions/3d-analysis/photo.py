@@ -43,7 +43,8 @@ HOME = part_home("photo")
 HEARTBEAT_S = float(os.environ.get("PHOTO_MEASURE_HEARTBEAT_S") or 1800)
 SESSION = "photo-measure"
 WORKER = os.path.join(HERE, "photo_worker.py")
-WITH = ["--with", "pyobjc-framework-Vision", "--with", "pyobjc-framework-Quartz"]
+# macOS Vision reads the text on photos; elsewhere (no pyobjc to install) photos are measured without it.
+WITH = ["--with", "pyobjc-framework-Vision", "--with", "pyobjc-framework-Quartz"] if sys.platform == "darwin" else []
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 MAX_PHOTOS = 30
 CACHE_S = 6 * 3600

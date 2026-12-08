@@ -13,7 +13,7 @@
     "name": "analysis",
     "command": ["python3", "./main.py"],
     "shim": "switchboard",
-    "needs": ["macos"],
+    "needs": ["always-on"],
     "heartbeat": 600000,
     "connections": [
       {"provider": "hetzner", "kind": "key", "label": "Hetzner Cloud", "scopes": [], "multiple": false},

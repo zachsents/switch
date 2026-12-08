@@ -11,6 +11,10 @@ details reads the first few listings' own pages too (description, condition, sel
 listing reads one listing's page and its photo viewer's query, and brings its photos back as
 files: each downloaded from Facebook's CDN here (its links are signed, so no sign-in is needed),
 kept a few days in its home, and the first few shown to the asker inline.
+
+Each look is one Facebook account's (accounts.py), in that account's own tab: the one asked for, checked on every
+answer, else whoever Chrome is signed in as. Each saved search is one account's, scanned only while Chrome is signed
+in as it; Marketplace's queries and location are kept per account.
 """
 
 import concurrent.futures
@@ -29,17 +33,19 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
+import accounts
 import sbmcp
+from accounts import WrongAccount
 from browser import Browser, BrowserError
-from server import app, facebook_turn, session_live
+from server import app, facebook_turn
 
 NAME = "marketplace-search"
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = sbmcp.home()
 """Where it keeps what lasts between runs."""
 STATE = os.path.join(HOME, "state.json")
-TAB = Browser(app, session="marketplace-search")
-"""Its own tab in the user's Chrome, through the browser extension."""
+tabs = {}
+"""Each account's own tab in the user's Chrome, through the browser extension, by its session's name."""
 HEARTBEAT_S = 600
 """How often it says how it is, in vitals/marketplace."""
 IDLE_S = 6 * 3600
@@ -76,7 +82,11 @@ since its other orders loosen the match until a table saw search brings ladders.
 
 
 lock = threading.RLock()  # the state file
-browsing = threading.RLock()  # one conversation with the tab at a time
+browsing = threading.RLock()  # one conversation with a tab at a time
+_who = {"want": None}
+"""The account the work under browsing is for (None: any): its tab, and every answer checked against it."""
+WAIT_OTHER_S = 900
+"""How often the scheduler looks again for a due saved search of an account Chrome isn't signed in as (no look at Facebook)."""
 health = {"started_at": int(time.time() * 1000), "calls": 0, "failed": 0, "last_error": None, "last_search": None,
           "searches": 0, "signed_in": None, "photos": 0, "photo_failures": 0, "last_photo_error": None}
 
@@ -92,10 +102,50 @@ def now_ms():
 # The world outside: the tab in the user's Chrome, and OpenStreetMap for places the table lacks.
 
 
-def browser(args, timeout=60):
-    """One browser op on this extension's own tab."""
+class as_account:
+    """The work inside is for this account (None: any): its tab, under browsing, every answer checked to be its."""
+
+    def __init__(self, want):
+        self.want = want
+
+    def __enter__(self):
+        browsing.acquire()
+        self.before = _who["want"]
+        _who["want"] = self.want or self.before
+        return self
+
+    def __exit__(self, *exc):
+        _who["want"] = self.before
+        browsing.release()
+
+
+def for_any(account, fn):
+    """fn() for the account asked for; without one, for whoever Chrome is signed in as (again once, when that turns
+    out to have changed since the last look)."""
+    if account:
+        with as_account(accounts.pick(account)):
+            return fn()
     try:
-        return TAB.op(args, timeout)
+        with as_account(accounts.current()):
+            return fn()
+    except WrongAccount:
+        with as_account(accounts.current()):
+            return fn()
+
+
+def tab():
+    """The tab of the account the work is for (or that Chrome was last signed in as)."""
+    account = _who["want"] or accounts.current()
+    name = f"{NAME}-{account}" if account else NAME
+    if name not in tabs:
+        tabs[name] = Browser(app, session=name)
+    return tabs[name]
+
+
+def browser(args, timeout=60):
+    """One browser op on the account's own tab."""
+    try:
+        return tab().op(args, timeout)
     except BrowserError as e:
         raise Unavailable(f"The browser: {str(e)[:300]}") from None
 
@@ -127,12 +177,13 @@ def fetch_photo(url, timeout=20):
 # The tab
 
 
-_tab = {"at": 0.0}
+_tab = {}
+"""When each tab last loaded a page, by its session's name."""
 
 
 def navigate(url, timeout=60):
     browser({"op": "navigate", "url": url}, timeout)
-    _tab["at"] = time.time()
+    _tab[tab().session] = time.time()
 
 
 def page(op, timeout=90):
@@ -153,25 +204,33 @@ def page(op, timeout=90):
 
 def on_facebook(op, timeout=90):
     """page(op) on a bare facebook.com page, loading it first when the tab may have gone or wandered."""
-    if time.time() - _tab["at"] > 900:
+    if time.time() - _tab.get(tab().session, 0.0) > 900:
         navigate(BARE)
     got = page(op, timeout)
     if got.get("signed_in") is False and not str(got.get("url", "")).startswith(FB):
         navigate(BARE)
         got = page(op, timeout)
-    health["signed_in"] = got.get("signed_in")
-    if got.get("signed_in") is True:
-        session_live("facebook")
-    if got.get("signed_in") is False:
-        raise Unavailable("Facebook isn't signed in in Chrome")
+    whose(got)
     return got
+
+
+def whose(got):
+    """The account a page's answer is from (kept, and checked against the one the work is for); raises when signed out."""
+    health["signed_in"] = got.get("signed_in")
+    if got.get("signed_in") is False:
+        if "/checkpoint/" not in str(got.get("url", "")):
+            accounts.signed_out()
+        raise Unavailable("Facebook isn't signed in in Chrome")
+    user = accounts.seen(got.get("user"), got.get("name"))
+    accounts.check(user, _who["want"])
+    return user
 
 
 # State
 
 
 def blank():
-    return {"templates": None, "places": {}, "cities": {}, "watches": {}}
+    return {"templates": {}, "places": {}, "cities": {}, "watches": {}}
 
 
 def load():
@@ -182,6 +241,12 @@ def load():
         return blank()
     for k, v in blank().items():
         s.setdefault(k, v)
+    t = s["templates"] or {}
+    if "search" in t:
+        # From when there was one account: its queries are that account's (the first's, accounts.py).
+        user = str(t.get("user") or "").replace("~", "")
+        t = {user: t} if user else {}
+    s["templates"] = t
     return s
 
 
@@ -211,11 +276,15 @@ def update(fn):
 
 def templates(force=False, progress=None):
     """The search and listing queries as Marketplace's page sends them, and the account's own
-    location: read off a real search page and a listing's page, kept for TEMPLATE_DAYS."""
+    location: read off a real search page and a listing's page, kept for TEMPLATE_DAYS, each account's
+    (the one the work is for, else the one Chrome was last signed in as)."""
+    account = _who["want"] or accounts.current()
     with lock:
-        t = load()["templates"]
+        every = load()["templates"]
+    t = every.get(account) if account else None
     if t and not force and now_ms() - t["at"] < TEMPLATE_DAYS * 86400000 and t.get("search"):
         return t
+    t = t or next((x for x in every.values() if x.get("pdp")), None)
     if progress:
         progress("Reading Marketplace's search query off its page")
     with browsing:
@@ -223,7 +292,7 @@ def templates(force=False, progress=None):
         a = page({"op": "templates"})
         if a.get("signed_in") is False:
             navigate(BARE)
-            raise Unavailable("Facebook isn't signed in in Chrome")
+        user = whose(a)
         if not a.get("search"):
             navigate(BARE)
             raise Unavailable("Marketplace's search page didn't carry its search query (it may have changed): " + ", ".join(a.get("names") or [])[:300])
@@ -234,8 +303,8 @@ def templates(force=False, progress=None):
             pdp, media = b.get("pdp"), b.get("media")
         navigate(BARE)
     t = {"search": a["search"], "pdp": pdp or (t or {}).get("pdp"), "media": media or (t or {}).get("media"),
-         "place": a.get("place"), "at": now_ms(), "user": a.get("user")}
-    update(lambda s: s.__setitem__("templates", t))
+         "place": a.get("place"), "at": now_ms(), "user": user}
+    update(lambda s: s["templates"].__setitem__(user, t))
     return t
 
 
@@ -491,6 +560,7 @@ def search_now(d, details=0, photos=False, progress=None):
     out["searched"] = {"queries": d["queries"], "near": center["name"], "lat": round(center["lat"], 4),
                        "lon": round(center["lon"], 4), "radius_miles": radius_mi}
     out["per_query"] = per_query
+    out["account"] = t.get("user")
     return out
 
 
@@ -689,6 +759,7 @@ SEARCH_PROPS = {
     "sort": {"type": "string", "enum": list(SORTS), "description": "relevance (Facebook's order, best rank across queries; default), newest, price, price_desc, miles."},
     "pages": {"type": "integer", "description": "Pages of about 20 listings per query (default 3, at most 8)."},
 }
+ACCOUNT = {"type": "string", "description": "The Facebook account to read as (its id or name, as accounts lists them; default: whoever Chrome is signed in as). Chrome must be signed in as it."}
 
 
 @app.tool(read_only=True, schema={
@@ -698,13 +769,14 @@ SEARCH_PROPS = {
         "details": {"type": "integer", "description": "Also read the first this many listings' own pages: description, condition, seller rating, exact miles (default 0, at most 40; about 0.4 s each)."},
         "photos": {"type": "boolean", "description": "Each listing's photo link too."},
         "limit": {"type": "integer", "description": "Most listings to answer (default 60)."},
+        "account": ACCOUNT,
     },
     "required": ["queries"],
 })
 @counted
 def search(queries, near=None, radius_miles=None, min_price=None, max_price=None, condition=None, days=None,
            shipping=False, include=None, exclude=None, pending=False, beyond=False, sort="relevance", pages=3,
-           details=0, photos=False, limit=60, ctx=None):
+           details=0, photos=False, limit=60, account=None, ctx=None):
     """Facebook Marketplace listings for several queries at once, anywhere, at any radius, read
     through the user's Chrome: merged and deduped (the same listing, and the same item a seller
     relisted), filtered, each with price (and was-price), place, approximate miles, when it was
@@ -712,7 +784,7 @@ def search(queries, near=None, radius_miles=None, min_price=None, max_price=None
     the top ones' description, condition and seller rating. Saves nothing; watch keeps a search."""
     d = build(queries, near, radius_miles, min_price, max_price, condition, days, shipping, include, exclude,
               pending, beyond, sort, pages)
-    out = search_now(d, details=details, photos=photos, progress=ctx.progress if ctx else None)
+    out = for_any(account, lambda: search_now(d, details=details, photos=photos, progress=ctx.progress if ctx else None))
     out["describes"] = describe(d)
     n = max(1, int(limit or 60))
     if len(out["listings"]) > n:
@@ -809,6 +881,7 @@ LISTING_SCHEMA = {
         "photos": {"type": "integer", "description": f"How many of its photos to download as files (default all of them, up to {PHOTO_MAX}; 0 for none, which answers their links)."},
         "show": {"type": "integer", "description": f"How many of those to show you inline (default {SHOW}; 0 for none). Every one downloaded is a file either way."},
         "save_to": {"type": "string", "description": "Also copy them into this folder on this machine (made when missing), like ~/Desktop/dryer."},
+        "account": ACCOUNT,
     },
     "required": ["listing"],
 }
@@ -831,13 +904,17 @@ def listing_media(t, lid, progress=None):
 
 @app.tool(read_only=True, schema=LISTING_SCHEMA)
 @counted
-def listing(listing, near="", photos=None, show=None, save_to=None, ctx=None):
+def listing(listing, near="", photos=None, show=None, save_to=None, account=None, ctx=None):
     """One Marketplace listing in full, read from its own page through the user's Chrome: title,
     price, description, condition and the item's other attributes, place and miles from near (default
     the user's Marketplace location), when it was listed, pickup or shipping (and its price), pending or
     sold, the seller (rating when it's public, since when) and whether the user has messaged them; and its
     photos as files: each downloaded here (path), with its size and Facebook's caption, the first few
     shown to you inline. listing is its id or link."""
+    return for_any(account, lambda: listing_now(listing, near, photos, show, save_to, ctx))
+
+
+def listing_now(listing, near, photos, show, save_to, ctx):
     progress = ctx.progress if ctx else None
     lid = listing_id(listing)
     center = where(near or None)
@@ -891,7 +968,7 @@ def slug(name):
 def emit_listing(w, r, change, prev=None):
     facts = {k: r.get(k) for k in ("id", "title", "price", "was", "place", "miles", "listed", "age", "delivery", "url",
                                    "queries", "seller", "condition", "description", "seller_rating", "pending") if r.get(k) is not None}
-    facts.update({"change": change, "watch": w["name"]})
+    facts.update({"change": change, "watch": w["name"], "account": accounts.owner(w)})
     if prev is not None:
         facts["prev_price"] = prev
     where_ = f" in {r['place']}" if r.get("place") else ""
@@ -923,12 +1000,13 @@ def push(text, w):
 
 
 def scan_watch(name, progress=None):
-    """Runs a saved search now: records what's new and price changes since its last scan."""
+    """Runs a saved search now, as its account: records what's new and price changes since its last scan."""
     with lock:
         w = load()["watches"].get(name)
     if not w:
         raise LookupError(f"No saved search {name!r}")
-    out = search_now(w["def"], details=w.get("details") or 0, progress=progress)
+    with as_account(accounts.owner(w)):
+        out = search_now(w["def"], details=w.get("details") or 0, progress=progress)
     seen = dict(w.get("seen") or {})
     baseline = not w.get("scans")
     changes, lines = [], []
@@ -984,7 +1062,7 @@ def scan_watch(name, progress=None):
     else:
         summary = f"{w['title']}: nothing new ({out['fit']} fit)"
     app.emit("scan", {"entity": f"marketplace-watch:{w['name']}", "kind": "marketplace-watch", "name": w["title"], "summary": summary,
-                      "facts": {"definition": w["def"], "describes": describe(w["def"]), "baseline": baseline,
+                      "facts": {"definition": w["def"], "describes": describe(w["def"]), "account": accounts.owner(w), "baseline": baseline,
                                 "changed": bool(changes) and not baseline, "changes": changes[:30], "fit": out["fit"],
                                 "found": out["found"], "left_out": out["left_out"], "per_query": out["per_query"],
                                 "every_hours": w["every_hours"], "next_scan": w["next_scan"]}},
@@ -1006,13 +1084,14 @@ def scan_watch(name, progress=None):
         "details": {"type": "integer", "description": "Read the first this many listings' own pages each scan (default 0)."},
         "every_hours": {"type": "number", "description": "How often to scan, in hours (default 6, at least 2; each scan comes up to a quarter later, at random)."},
         "notify": {"type": "boolean", "description": "Notify the user when a scan finds a new listing or a price cut (default false: it's only recorded)."},
+        "account": {"type": "string", "description": "The Facebook account it's for (its id or name, as accounts lists them): needed only when there are several and it isn't replacing one. It's scanned while Chrome is signed in as it."},
     },
     "required": ["name", "queries"],
 })
 @counted
 def watch(name, queries, near=None, radius_miles=None, min_price=None, max_price=None, condition=None, days=None,
           shipping=False, include=None, exclude=None, pending=False, beyond=False, sort="newest", pages=2, details=0,
-          every_hours=6, notify=False, ctx=None):
+          every_hours=6, notify=False, account=None, ctx=None):
     """Save a Marketplace search (or replace one of the same name) and scan it now; that first scan
     marks what's there already. After that it's scanned every every_hours, and each new listing or
     price change that fits is emitted as a listing event (with notify, the user hears of new ones and
@@ -1021,12 +1100,20 @@ def watch(name, queries, near=None, radius_miles=None, min_price=None, max_price
               pending, beyond, sort or "newest", pages or 2)
     key = slug(name)
     every = max(MIN_EVERY_H, float(every_hours or 6))
+    with lock:
+        old = load()["watches"].get(key)
+    if account:
+        acct = accounts.pick(account)
+        if old and accounts.owner(old) and accounts.owner(old) != acct:
+            raise ValueError(f"{old['title']!r} is {accounts.label(accounts.owner(old))}'s saved search: give this one another name")
+    else:
+        acct = accounts.owner(old) if old else accounts.pick()
 
     def put(s):
         old = s["watches"].get(key) or {}
         same = old.get("def") == d
         s["watches"][key] = {
-            "name": key, "title": str(name).strip(), "def": d, "every_hours": every,
+            "name": key, "title": str(name).strip(), "account": acct, "def": d, "every_hours": every,
             "notify": bool(notify), "details": max(0, min(int(details or 0), 20)),
             "seen": old.get("seen") if same else {}, "scans": old.get("scans", 0) if same else 0,
             "created": old.get("created") or now_ms(),
@@ -1060,10 +1147,10 @@ def unwatch(name: str):
 
 @app.tool(read_only=True)
 def watches():
-    "The saved searches: what each looks for, how often and when it last and next scans, and how many listings fit."
+    "The saved searches: whose each is, what it looks for, how often and when it last and next scans, and how many listings fit."
     with lock:
         ws = load()["watches"]
-    return {"watches": [{"name": k, "title": w["title"], "describes": describe(w["def"]), "every_hours": w["every_hours"],
+    return {"watches": [{"name": k, "title": w["title"], "account": accounts.owner(w), "describes": describe(w["def"]), "every_hours": w["every_hours"],
                          "last_scan": w.get("last_scan"), "next_scan": w.get("next_scan"), "scans": w.get("scans", 0),
                          "fit": sum(1 for v in (w.get("seen") or {}).values() if v.get("fits")),
                          "notify": w.get("notify"), "last_error": w.get("last_error")}
@@ -1086,7 +1173,10 @@ def watches_view():
         new, cuts = counts(w, now_ms() - DAY_MS)
         values = [x for x in (f"{new} new" if new else "", f"{cuts} cheaper" if cuts else "") if x]
         error = w.get("last_error")
-        rows.append({"label": w["title"], "detail": error or describe(w["def"]), "alert": bool(error),
+        detail = error or describe(w["def"])
+        if len(accounts.known()) > 1:
+            detail = f"{accounts.label(accounts.owner(w))} · {detail}"
+        rows.append({"label": w["title"], "detail": detail, "alert": bool(error),
                      "mark": "warn" if error else "", "values": values})
     return {"rows": rows, "empty": "" if rows else "No watches"}
 
@@ -1105,13 +1195,14 @@ app.widget("watches", "Marketplace", lambda: sbmcp.surface("watches", [
 
 @app.tool(read_only=True)
 def status():
-    "How the search half itself is: calls answered and failed, its last error, whether Facebook is signed in, how old its copy of Marketplace's queries is, and its saved searches."
+    "How the search half itself is: calls answered and failed, its last error, whether Facebook is signed in and as whom, each account's copy of Marketplace's queries (how old) and location, and its saved searches."
     with lock:
         s = load()
-    t = s.get("templates") or {}
-    return {**health, "session": TAB.session, "templates_at": t.get("at"), "has_listing_query": bool(t.get("pdp")),
-            "has_photo_query": bool(t.get("media")), "marketplace_location": t.get("place"), "watches": len(s["watches"]),
-            "photo_folder": PHOTOS}
+    return {**health, "accounts": accounts.listed(),
+            "queries": {k: {"at": t.get("at"), "has_listing_query": bool(t.get("pdp")), "has_photo_query": bool(t.get("media")),
+                            "marketplace_location": t.get("place"), "session": f"{NAME}-{k}"}
+                        for k, t in s["templates"].items()},
+            "watches": len(s["watches"]), "photo_folder": PHOTOS}
 
 
 # Background: saved searches and the heartbeat
@@ -1122,17 +1213,27 @@ def next_at(every_hours):
     return now_ms() + int(max(MIN_EVERY_H, float(every_hours)) * 3600000 * random.uniform(1.0, 1.25))
 
 
+def readable(w):
+    """Whether a saved search can be scanned now: Chrome is signed in as its account (or not known to be as another)."""
+    cur = accounts.current()
+    return not cur or accounts.owner(w) in (None, cur)
+
+
 def due_watches():
+    """The saved searches due now that can be scanned now, most overdue first; another account's wait for Chrome."""
     with lock:
         ws = load()["watches"]
-    return sorted((k for k, w in ws.items() if (w.get("next_scan") or 0) <= now_ms()), key=lambda k: ws[k].get("next_scan") or 0)
+    return sorted((k for k, w in ws.items() if (w.get("next_scan") or 0) <= now_ms() and readable(w)),
+                  key=lambda k: ws[k].get("next_scan") or 0)
 
 
 def soonest_s():
-    """Seconds until the soonest saved search is due (0 when one is), IDLE_S with none."""
+    """Seconds until the soonest saved search is due (0 when one is), IDLE_S with none; one of an account Chrome isn't
+    signed in as is looked for again WAIT_OTHER_S on."""
     with lock:
         ws = load()["watches"]
-    at = min((w.get("next_scan") or 0 for w in ws.values()), default=None)
+    at = min(((w.get("next_scan") or 0) if readable(w) else max(w.get("next_scan") or 0, now_ms() + WAIT_OTHER_S * 1000)
+              for w in ws.values()), default=None)
     return IDLE_S if at is None else min(IDLE_S, max(0.0, (at - now_ms()) / 1000))
 
 
@@ -1146,6 +1247,8 @@ def run_due():
             return
         try:
             scan_watch(key)
+        except WrongAccount as e:
+            app.log(f"scan {key} waits: {e}")  # Chrome turned out to be another account's: it waits for its own
         except Exception as e:
             err = f"{type(e).__name__}: {e}"[:400]
             health["last_error"] = err
@@ -1164,9 +1267,10 @@ def heartbeat():
     with lock:
         s = load()
     error = health["last_error"]
-    facts = {**health, "watches": {k: {"last_scan": w.get("last_scan"), "next_scan": w.get("next_scan"), "last_error": w.get("last_error")}
+    facts = {**health, "account": accounts.current(),
+             "watches": {k: {"account": accounts.owner(w), "last_scan": w.get("last_scan"), "next_scan": w.get("next_scan"), "last_error": w.get("last_error")}
                                    for k, w in s["watches"].items()},
-             "templates_at": (s.get("templates") or {}).get("at")}
+             "templates_at": {k: t.get("at") for k, t in s["templates"].items()}}
     prune_photos()
     summary = f"{len(s['watches'])} saved searches" + (f"; last error: {error}" if error else "; ready")
     app.emit("heartbeat", {"entity": f"sense:{NAME}", "summary": summary, "facts": facts})

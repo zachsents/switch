@@ -1,17 +1,32 @@
-// It finds the repos where the user's GitHub account authored a pull request in the last two weeks
-// (and any repo a `pr` call names), and gives each a webhook to this extension's address: GitHub
-// pushes each change (a pull request, a review, a check, a run), and only then is that repo's pull
-// requests and Actions runs read, with ETags. A repo where the login can't add a hook (someone
-// else's) is read on a clock instead, every 10 s while busy and every 2 min while quiet. What lasts
-// between runs is in home/state.json, the hooks' secret in home/hook-secret.
+// It finds the repos where any of the user's GitHub accounts authored a pull request in the last two
+// weeks (and any repo a `pr` call names), each read as one of those accounts, and gives each a
+// webhook to this extension's address: GitHub pushes each change (a pull request, a review, a check,
+// a run), and only then is that repo's pull requests and Actions runs read, with ETags. A repo where
+// its account can't add a hook (someone else's) is read on a clock instead, every 10 s while busy
+// and every 2 min while quiet. What lasts between runs is in home/state.json, the hooks' secret in
+// home/hook-secret.
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { Cause, Effect, Option, Schema } from "effect"
 import { isJson, writeFileAtomic } from "switch-ext-kit"
+import type { HostService } from "switch-ext-kit"
 import { hookUrl, signedBy } from "./hooks/hooks.ts"
 import type { Post, Reply } from "./hooks/hooks.ts"
 
-import { env, Found, getAs, Hooks, LookupError, Pulls, Runs, send, stats, User } from "./github.ts"
+import {
+  Account,
+  accounts,
+  env,
+  Found,
+  getAs,
+  Hooks,
+  LookupError,
+  Pulls,
+  Runs,
+  send,
+  standings,
+  stats,
+} from "./github.ts"
 import type { Pull } from "./github.ts"
 import {
   asked,
@@ -236,33 +251,57 @@ const poll = (repo: string) =>
     return out
   })
 
-/** The repos to watch: where the user's account authored a pull request lately, the extra ones, and the ones a pr call named. */
+/** The repos where an account authored a pull request lately, as owner/name. */
+const authored = (account: string, since: string) =>
+  Effect.gen(function* searching() {
+    const { parsed: found } = yield* getAs(Found, "search/issues", {
+      q: `is:pr author:@me updated:>=${since}`,
+      per_page: 100,
+      sort: "updated",
+    })
+    return (found.items ?? []).flatMap((i) => {
+      const url = i.repository_url ?? ""
+      const at = url.indexOf(REPOS)
+      return at === -1 ? [] : [url.slice(at + REPOS.length)]
+    })
+  }).pipe(Effect.provideService(Account, account))
+
+/**
+ * The repos to watch, each read as one account: where any account authored a pull request lately
+ * (as the one already reading it if that one found it too, else the first that did), the extra
+ * ones, and the ones a pr call named. A repo of an account it couldn't search stays as it was.
+ */
 const discover = Effect.gen(function* discovering() {
   const t = now()
   if (t < discovered.next) {
-    return
+    return true
   }
   // A failed look tries again in a minute.
   discovered.next = t + RETRY_S
   const since = Temporal.Instant.fromEpochMilliseconds(Math.trunc((t - WINDOW_DAYS * DAY_S) * 1000))
     .toString()
     .slice(0, "YYYY-MM-DD".length)
-  const { parsed: found } = yield* getAs(Found, "search/issues", {
-    q: `is:pr author:@me updated:>=${since}`,
-    per_page: 100,
-    sort: "updated",
-  })
-  const names = new Set(
-    (found.items ?? []).flatMap((i) => {
-      const url = i.repository_url ?? ""
-      const at = url.indexOf(REPOS)
-      return at === -1 ? [] : [url.slice(at + REPOS.length)]
-    }),
-  )
-  if (!filled(stats.login)) {
-    const user = yield* Effect.option(getAs(User, "user"))
-    if (Option.isSome(user)) {
-      stats.login = user.value.parsed.login ?? null
+  const all = yield* accounts
+  const [first] = all
+  if (first === undefined) {
+    return yield* Effect.fail(
+      new LookupError(
+        "no GitHub account: connect one (connections_request github), or gh auth login on the machine it runs on",
+      ),
+    )
+  }
+  /** repo -> the accounts that found it, in order. */
+  const finders = new Map<string, string[]>()
+  const unsearched = new Set<string>()
+  for (const account of all) {
+    const got = yield* Effect.result(authored(account, since))
+    if (got._tag === "Failure") {
+      unsearched.add(account)
+      failed(`finding repos as ${account}`, got.failure)
+      continue
+    }
+    for (const repo of got.success) {
+      finders.set(repo, [...(finders.get(repo) ?? []), account])
     }
   }
   for (const [repo, until] of asked) {
@@ -270,23 +309,50 @@ const discover = Effect.gen(function* discovering() {
       asked.delete(repo)
     }
   }
-  for (const repo of [...EXTRA, ...asked.keys()]) {
-    names.add(repo)
+  const owner = (repo: string) => {
+    const was = repos.get(repo)?.account
+    const by = finders.get(repo) ?? []
+    if (filled(was) && (by.includes(was) || (by.length === 0 && all.includes(was)))) {
+      return was
+    }
+    return by[0] ?? first
+  }
+  const names = new Map<string, string>()
+  for (const repo of [...finders.keys(), ...EXTRA, ...asked.keys()]) {
+    names.set(repo, owner(repo))
+  }
+  for (const [repo, r] of repos) {
+    if (!names.has(repo) && filled(r.account) && unsearched.has(r.account)) {
+      names.set(repo, r.account)
+    }
   }
   for (const [repo, r] of repos) {
     if (!names.has(repo)) {
-      if (typeof r.hook === "number") {
-        yield* Effect.ignore(send("DELETE", `repos/${repo}/hooks/${r.hook}`))
+      if (typeof r.hook === "number" && filled(r.account) && all.includes(r.account)) {
+        yield* Effect.ignore(
+          Effect.provideService(
+            send("DELETE", `repos/${repo}/hooks/${r.hook}`),
+            Account,
+            r.account,
+          ),
+        )
       }
       repos.delete(repo)
     }
   }
-  for (const repo of names) {
-    yield* hooked(repo)
+  for (const [repo, account] of names) {
+    const r = entry(repo)
+    if (r.account !== account) {
+      // Read as another account now: its hook is that one's to make, if it can.
+      r.account = account
+      delete r.hook
+    }
+    yield* Effect.provideService(hooked(repo), Account, account)
   }
   discovered.at = t
   discovered.next = t + DISCOVER_S
-  discovered.repos = [...names].toSorted()
+  discovered.repos = [...names.keys()].toSorted()
+  return unsearched.size === 0
 })
 
 /**
@@ -372,7 +438,6 @@ const squashed = (cause: Cause.Cause<unknown>) => Cause.squash(cause)
 /** One pass of the loop: find the repos (now and then), poll the ones that are due. */
 const tick = Effect.gen(function* ticking() {
   let ok = yield* discover.pipe(
-    Effect.as(true),
     Effect.catchCause((cause) =>
       Effect.sync(() => {
         failed("finding repos", squashed(cause))
@@ -382,6 +447,7 @@ const tick = Effect.gen(function* ticking() {
   )
   for (const repo of due()) {
     const polled = yield* poll(repo).pipe(
+      Effect.provideService(Account, repos.get(repo)?.account ?? ""),
       Effect.as(true),
       Effect.catchCause((cause) =>
         Effect.sync(() => {
@@ -430,6 +496,7 @@ export const save = () => {
         {
           max_updated: v.max_updated,
           watched_since: v.watched_since,
+          ...(v.account !== undefined && { account: v.account }),
           ...(v.hook !== undefined && { hook: v.hook, hook_address: v.hook_address }),
         },
       ]),
@@ -456,6 +523,7 @@ const Saved = Schema.Struct({
           watched_since: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
           hook: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
           hook_address: Schema.optionalKey(Schema.String),
+          account: Schema.optionalKey(Schema.String),
         }),
       ),
     ),
@@ -490,6 +558,9 @@ const load = () => {
     const r = entry(repo)
     r.max_updated = kept.max_updated ?? null
     r.watched_since = kept.watched_since ?? null
+    if (kept.account !== undefined) {
+      r.account = kept.account
+    }
     if (kept.hook !== undefined && kept.hook_address !== undefined) {
       r.hook = kept.hook
       r.hook_address = kept.hook_address
@@ -502,8 +573,14 @@ const heartbeat = Effect.gen(function* beating() {
   const t = now()
   const n = repos.size
   const busy = [...repos.values()].filter((r) => t < r.busy_until).length
-  const facts = { ...stats, repos: n, busy_repos: busy, known: known.size }
-  const said = `Watching ${n} repos (${busy} busy), ${known.size} pull requests known`
+  const facts = {
+    ...stats,
+    accounts: Object.fromEntries(standings),
+    repos: n,
+    busy_repos: busy,
+    known: known.size,
+  }
+  const said = `Watching ${n} repos as ${standings.size} accounts (${busy} busy), ${known.size} pull requests known`
   const emit = yield* Emit
   yield* emit(
     Heartbeat.record({
@@ -515,7 +592,7 @@ const heartbeat = Effect.gen(function* beating() {
 })
 
 /** A sense that dies takes the server with it, so its host starts it again. */
-const guarded = (name: string, loop: Effect.Effect<never, unknown, Emit>) =>
+const guarded = (name: string, loop: Effect.Effect<never, unknown, Emit | HostService>) =>
   loop.pipe(
     Effect.catchCause((cause) =>
       Effect.sync(() => {

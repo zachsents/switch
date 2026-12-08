@@ -1,12 +1,14 @@
-// Runs in an instagram.com tab, through the macOS appendage's browser js op.
-// It reads the user's DMs the way the inbox page does (its own GraphQL queries),
+// Runs in an instagram.com tab, through the browser extension's act tool (its js op).
+// It reads the signed-in account's DMs the way the inbox page does (its own GraphQL queries),
 // and never opens a chat: opening one marks it read and shows "Seen".
 //
 // The queries are Instagram's own, captured from the page itself: `hook` wraps
 // XMLHttpRequest, the inbox and requests pages are then visited inside the app,
 // and each query's request (its doc id, variables and the page's tokens) is kept
-// in this origin's localStorage, where the page's own tokens already live. They
-// never leave the page: answers carry messages, never tokens.
+// in this origin's localStorage, where the page's own tokens already live, under
+// the signed-in account's id, so each account keeps its own. They never leave
+// the page: answers carry messages, never tokens. Every answer says who is
+// signed in (`me`: pk, and username once the inbox page has shown it).
 //
 // main.py replaces __IGDM_ARGS__ with one of:
 //   {op: "hook"}                    start capturing the DM queries
@@ -22,12 +24,19 @@
   const answer = (o) => "@@IGDM@@" + JSON.stringify(o);
   const clip = (s, n) => (s == null ? s : String(s).length > n ? String(s).slice(0, n) + "…" : String(s));
   const cookie = (k) => (document.cookie.match(new RegExp("(?:^|; )" + k + "=([^;]+)")) || [])[1];
-  const load = () => {
+  const parse = (k) => {
     try {
-      return JSON.parse(localStorage.getItem(KEY) || "{}");
+      return JSON.parse(localStorage.getItem(k) || "{}") || {};
     } catch (e) {
       return {};
     }
+  };
+  // One account's queries; those captured before each account kept its own (one shared key) count when they're its.
+  const load = (pk) => {
+    const all = parse(KEY + "-" + pk);
+    const old = parse(KEY);
+    for (const k in old) if (!all[k] && old[k] && old[k].pk === pk) all[k] = old[k];
+    return all;
   };
   const QUERIES = {
     inbox: "PolarisDirectInboxQuery",
@@ -38,13 +47,13 @@
 
   if (!cookie("ds_user_id")) return answer({ signed_in: false, url: location.href });
   const me = { pk: cookie("ds_user_id") };
-  try {
-    const acct = JSON.parse(localStorage.getItem(KEY + "-account") || "{}");
-    if (acct.pk === me.pk) me.username = acct.username;
-  } catch (e) {}
+  for (const k of [KEY + "-account-" + me.pk, KEY + "-account"]) {
+    const acct = parse(k);
+    if (!me.username && acct.pk === me.pk && acct.username) me.username = acct.username;
+  }
 
   function replay(name, patch) {
-    const t = load()[name];
+    const t = load(me.pk)[name];
     if (!t) return { missing: name };
     if (t.pk !== me.pk) return { missing: name, error: "captured for another account" };
     const p = new URLSearchParams(t.b);
@@ -131,7 +140,7 @@
     return nodes.map((t) => thread(t, folder));
   }
 
-  const out = { signed_in: true, url: location.href };
+  const out = { signed_in: true, url: location.href, me };
   if (args.op === "hook") {
     if (!window.__sbIgdmHooked) {
       window.__sbIgdmHooked = true;
@@ -155,7 +164,8 @@
           x.addEventListener("load", () => {
             try {
               const u = JSON.parse(x.responseText).data.viewer.xdt_user;
-              localStorage.setItem(KEY + "-account", JSON.stringify({ pk: cookie("ds_user_id"), username: u.username }));
+              const pk = cookie("ds_user_id");
+              localStorage.setItem(KEY + "-account-" + pk, JSON.stringify({ pk, username: u.username }));
             } catch (e) {}
           });
         }
@@ -164,9 +174,10 @@
             if (x.status !== 200 || !/^\{"data"/.test(x.responseText || "")) return;
             const h = Object.assign({}, x.__sbH);
             delete h["X-CSRFToken"];
-            const all = load();
-            all[which] = { b: String(b || ""), h, at: Date.now(), pk: cookie("ds_user_id") };
-            localStorage.setItem(KEY, JSON.stringify(all));
+            const pk = cookie("ds_user_id");
+            const all = load(pk);
+            all[which] = { b: String(b || ""), h, at: Date.now(), pk };
+            localStorage.setItem(KEY + "-" + pk, JSON.stringify(all));
           });
         }
         return S.apply(this, arguments);
@@ -174,11 +185,10 @@
     }
     out.hooked = true;
   } else if (args.op === "templates") {
-    const all = load();
+    const all = load(me.pk);
     out.templates = {};
     for (const k in all)
       if (all[k].pk === me.pk) out.templates[k] = { doc_id: new URLSearchParams(all[k].b).get("doc_id"), age_s: Math.round((Date.now() - all[k].at) / 1000) };
-    out.me = me;
   } else if (args.op === "go") {
     const a = document.querySelector('a[href="' + args.href + '"]') || document.querySelector('a[href^="' + args.href + '"]');
     if (a) a.click();
@@ -193,13 +203,11 @@
       if (req.data) out.threads = out.threads.concat(threadsOf(req.data, "requests") || []);
       else out.requests_error = req.missing ? "not captured" : req.error;
     }
-    out.me = me;
   } else if (args.op === "thread") {
     const r = replay("thread", { thread_fbid: String(args.key), __relay_internal__pv__IGDInitialMessagePageCountrelayprovider: args.count || 20 });
     if (!r.data) return answer(Object.assign(out, { need_capture: !!r.missing || !!r.failed }, r));
     const t = r.data.get_slide_thread_nullable && r.data.get_slide_thread_nullable.as_ig_direct_thread;
     out.thread = t ? thread(t, null) : null;
-    out.me = me;
   } else if (args.op === "compose") {
     const box = document.querySelector('[role="textbox"][contenteditable="true"]');
     if (box) box.focus();

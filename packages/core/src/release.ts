@@ -426,4 +426,22 @@ export const DeployLanded = defineEvent(
   }),
 )
 
-export const releaseConfig = { events: [DeployLanded], projections: [], commands: [] }
+/**
+ * The desktop app published to its update feed (scripts/ship.sh, `POST /app-published`): the release
+ * it was built from and the feed's version. What a wait on an app update expects on.
+ */
+export const appPublished = { release: Schema.String, version: Schema.String }
+
+export const decodeAppPublished = Schema.decodeUnknownOption(Schema.Struct(appPublished))
+
+export const DeployAppPublished = defineEvent(
+  "deploy.app_published",
+  1,
+  Schema.Struct(appPublished),
+)
+
+export const releaseConfig = {
+  events: [DeployLanded, DeployAppPublished],
+  projections: [],
+  commands: [],
+}

@@ -141,6 +141,7 @@ export const watching = Layer.effectDiscard(
         Effect.gen(function* following() {
           let lastAt = 0
           let soon: number[] = []
+          // gap-filler: Spotify pushes nothing about playback (see above); woken early by spotify.changed
           for (;;) {
             const read = yield* Effect.exit(
               Effect.provideService(playback, CurrentAccount, account),
@@ -187,6 +188,7 @@ export const watching = Layer.effectDiscard(
         })
       // Accounts come and go: each connected one has its loop, found again every minute.
       const loops = new Map<string, Fiber.Fiber<never>>()
+      // gap-filler: accounts connected or removed are found again each minute (no connection event reaches this extension)
       for (;;) {
         const listed = yield* Effect.exit(spotify.accounts)
         if (Exit.isFailure(listed)) {

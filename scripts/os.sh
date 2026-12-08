@@ -44,10 +44,11 @@ lk() {
   if [ "$OS" = Darwin ]; then
     if [ "$t" = - ]; then lockf -k "$f" "$@"; else lockf -t "$t" "$f" "$@"; fi
   else
+    # -o: what the command starts in the background (a ship's lanes) doesn't hold the lock after it.
     case $t in
-      -) flock "$f" "$@" ;;
-      0) flock -n "$f" "$@" ;;
-      *) flock -w "$t" "$f" "$@" ;;
+      -) flock -o "$f" "$@" ;;
+      0) flock -n -o "$f" "$@" ;;
+      *) flock -w "$t" -o "$f" "$@" ;;
     esac
   fi
 }

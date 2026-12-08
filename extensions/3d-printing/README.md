@@ -19,8 +19,9 @@ On the machine that runs it:
   (RTSPS on port 322, which the printer opens only while "LAN Only Liveview" is on).
 - One `<id>.env` per printer in `~/.config/bambu` (or `$PRINTERS_CONFIG`), chmod 600:
   `BAMBU_HOST`, `BAMBU_SERIAL`, `BAMBU_ACCESS_CODE` (from the printer's screen) and `NAME` for
-  what to call it (rename sets it). Adding a printer is writing its file and restarting the
-  extension; `discover` lists the printers on the LAN with their host and serial. A printer that
+  what to call it (rename sets it). `add_printer` (name, host, serial, optional model; the access code is typed on a sealed card) adds one
+  without a file and `remove_printer` forgets it; they are kept in `printers.json` in the extension's folder (0600),
+  and it connects at once (its widget is listed from the next start). A file also adds one, at start; `discover` lists the printers on the LAN with their host and serial. A printer that
   moves (DHCP) and stays unreachable 10 minutes is found again by its serial and its file's host
   rewritten.
 - `PRINTERS_TIMELAPSES`: colon-separated folders for timelapses. The first on a mounted, writable
