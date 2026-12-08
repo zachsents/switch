@@ -287,7 +287,7 @@ class Account:
 
 accounts = {}
 """Connected accounts by address."""
-followed = threading.Event()
+accounts_ready = threading.Event()
 """Set once accounts are taken up (load_brain found some): what reads with them (gmail_push's reader) waits for it."""
 known = {}
 """What's been recorded of each message entity (its facts, as JSON), so nothing repeats."""
@@ -367,7 +367,7 @@ def load_brain():
     for row in (brain('entities | where id startswith "gmail-message:" | project id, facts') if asked else []):
         known.setdefault(row["id"], json.dumps(row["facts"], sort_keys=True))
     accounts.update(found)
-    followed.set()
+    accounts_ready.set()
     log(f"following {', '.join(sorted(found))}")
 
 
@@ -2087,7 +2087,7 @@ def act(action, args):
             acct = Account(address, old.history_id if old else None)
             acct.access_token, acct.expires_at = t["access_token"], time.time() + t.get("expires_in", 3600)
             accounts[address] = acct
-            followed.set()
+            accounts_ready.set()
             pushed.add(address.lower())
         report(acct, force=True)
         wake.set()

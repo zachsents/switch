@@ -240,7 +240,7 @@ def reader():
     time (5 s up to 5 minutes) before the next; after three in a row, the heartbeat says push is failing and the loop
     looks every minute until a pull works again."""
     app._ready.wait()
-    mail.followed.wait()  # no account is taken up yet at start: a pull before then can only fail
+    mail.accounts_ready.wait()  # no account is taken up yet at start: a pull before then can only fail
     # gap-filler: not a clock: each pull is held open until Pub/Sub has a notification; the waits are a failure's
     # backoff, or for push to be set up (changed)
     while True:
