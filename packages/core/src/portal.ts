@@ -3,14 +3,14 @@
 // own engine (its `portal` tool opens and closes each view), and the user drives it from the card.
 // The core relays it, on the user's own connection only (`/portal/<item>`, a client's credential),
 // and keeps nothing: frames and input (which may be a password) pass through memory, never a
-// record, a blob or a log line. A view ends when the item closes (checked every second), when either
+// record, a blob or a log line. A view ends when the item closes (as its event lands), when either
 // side lets go, or after ten minutes with no input in it (Switchboard's `IDLE_MS`). `/portal` is the
 // viewer itself: a page with no data in it, which the apps load with the item and their credential
 // in its fragment.
 import { getItem } from "@switch/autonomy"
 import { Brain, defineRead } from "@switch/brain"
 import { Gateway } from "@switch/gateway"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Schema, Stream } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 import { Socket } from "effect/socket"
 
@@ -18,7 +18,6 @@ import { viewerHtml } from "./portal-page.ts" with { type: "macro" }
 
 /** How long a view stays open with nothing done in it. */
 const IDLE_MS = 10 * 60_000
-const CHECK_MS = 1000
 /** An input record's message type, at byte 5 of the engine's header (screen-relay's PROTOCOL.md). */
 const INPUT = 3
 
@@ -44,6 +43,12 @@ const portalRead = defineRead("core/portal/open", (db, id: string) => {
   const i = getItem(db, id)
   return i?.status === "open" ? (i.portal ?? null) : null
 })
+
+const headRead = defineRead(
+  "core/portal/head",
+  (db) =>
+    db.query<{ seq: number | null }, []>("SELECT max(seq) AS seq FROM events").get()?.seq ?? 0,
+)
 
 /** GET /portal/:item (a WebSocket): the item's view relayed; `?watch=1` only shows it. */
 export const portalRoute = HttpRouter.add("GET", "/portal/:item", (request) =>
@@ -114,17 +119,23 @@ export const portalRoute = HttpRouter.add("GET", "/portal/:item", (request) =>
             }),
           ),
         )
-        const watch = Effect.gen(function* watching() {
-          for (;;) {
-            yield* Effect.sleep(CHECK_MS)
-            if ((yield* isOpen) === null) {
-              return ended(4000, "Closed")
-            }
-            if (Date.now() - input > IDLE_MS) {
-              return ended(4001, "Idle")
-            }
-          }
+        // Closed: read again as each event lands. Idle: a deadline moved by each input.
+        const closed = Stream.concat(
+          Stream.succeed(0),
+          brain.changes(yield* brain.read(headRead)),
+        ).pipe(
+          Stream.mapEffect(() => isOpen),
+          Stream.filter((p) => p === null),
+          Stream.runHead,
+          Effect.as(ended(4000, "Closed")),
+        )
+        const idle: Effect.Effect<Socket.CloseEvent> = Effect.suspend(() => {
+          const left = input + IDLE_MS - Date.now()
+          return left <= 0
+            ? Effect.succeed(ended(4001, "Idle"))
+            : Effect.andThen(Effect.sleep(left), idle)
         })
+        const watch = Effect.race(closed, idle)
         const why = yield* Effect.raceAll([
           watch,
           down.pipe(

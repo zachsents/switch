@@ -1,11 +1,8 @@
 """The marketplace extension's one MCP server, which search.py and chats.py both declare their tools on."""
 import os
-import random
-import threading
-import time
 from contextlib import contextmanager
 
-import browser
+import meta_turn
 import sbmcp
 
 app = sbmcp.Server("marketplace", version="1", instructions=(
@@ -49,12 +46,10 @@ def session_live(provider):
         app.log(f"{provider}: couldn't record the sign-in: {e}")
 
 
-GAP_S = (240, 480)
+GAP_S = (300, 720)
 """How far, at random, a background look (the chats' loop, a saved search's scan) stays from the last time anything
-here spoke to Facebook, so its looks never come back to back and keep no steady beat (Facebook flags automation)."""
-_background = threading.Lock()
-TOUCHED = os.path.join(sbmcp.home(), "facebook-at")
-"""When a background look last spoke to Facebook, kept across restarts: a restart (an update, a deploy) never looks at once."""
+on this Mac spoke to Meta (Facebook or Instagram, meta_turn), so its looks never come back to back and keep no steady
+beat (Facebook flags automation)."""
 
 
 def write_atomic(path, text):
@@ -64,21 +59,9 @@ def write_atomic(path, text):
     os.replace(tmp, path)
 
 
-try:
-    with open(TOUCHED, encoding="utf-8") as f:
-        browser.LAST["at"] = max(browser.LAST["at"], float(f.read().strip() or 0))
-except (OSError, ValueError):
-    pass
-
-
 @contextmanager
 def facebook_turn():
-    """A background look's turn at Facebook: one at a time, each GAP_S (at random) after the last word to it."""
-    with _background:
-        gap = random.uniform(*GAP_S)
-        while (left := browser.LAST["at"] + gap - time.time()) > 0:
-            time.sleep(left)
-        try:
-            yield
-        finally:
-            write_atomic(TOUCHED, str(browser.LAST["at"]))
+    """A background look's turn at Facebook: one at a time across every extension driving Meta here, GAP_S (at random)
+    after the last word to it. The touch is kept across restarts, so a restart (an update, a deploy) never looks at once."""
+    with meta_turn.turn(GAP_S):
+        yield

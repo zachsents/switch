@@ -23,6 +23,7 @@ import { decode } from "./barcodes.ts"
 import { textedCode } from "./codes.ts"
 import { fillBoxes, readText } from "./pictures.ts"
 import { capture, hands } from "./hands.ts"
+import { listen } from "./follow.ts"
 import * as vault from "./vault.ts"
 import { load, noteDisk } from "./load.ts"
 import { thisMac } from "./look.ts"
@@ -182,16 +183,32 @@ const strip = ({ pid: _, ...g }: Glance) => g
 const samePlace = (a: Glance | null, b: Glance) =>
   a !== null && a.bundle === b.bundle && a.window === b.window
 
-const attentionLooked = watched("attention", 60_000, 5)
+// Each look follows macOS's word that something changed (follow.ts); a ticking title goes once per
+// five seconds, its last value looked at again once those pass.
+const attentionLooked = watched("attention", 20 * 60_000, 5)
+const attentionChanged = listen(
+  ["front", "window", "title", "lock", "idle", "input", "session", "wake", "access"],
+  IDLE_S,
+)
+const TITLE_MS = 5000
+// gap-filler: a look every ten minutes with no word from macOS, for a change no notification covers
+// (a window's title in an app that doesn't post it); everything else comes as it happens.
+const QUIET_MS = 10 * 60_000
 
 const watchAttention = Effect.gen(function* watching() {
   const events = yield* AppEvents
   let last = ""
   let lastAt = 0
+  let held = false
   for (;;) {
-    yield* Effect.sleep("2 seconds")
+    const wait = held ? Math.max(0, lastAt + TITLE_MS - Date.now()) : QUIET_MS
+    const woke = yield* task(async () => await attentionChanged(wait)).pipe(
+      Effect.orElseSucceed(() => ({ came: [], failing: null })),
+    )
+    held = false
     const looked = yield* Effect.result(task(glance))
-    yield* attentionLooked(looked._tag === "Failure" ? said(looked.failure) : null)
+    const failing = looked._tag === "Failure" ? said(looked.failure) : woke.failing
+    yield* attentionLooked(failing === null ? null : `follow: ${failing}`)
     if (looked._tag === "Failure") {
       continue
     }
@@ -212,8 +229,12 @@ const watchAttention = Effect.gen(function* watching() {
       ...(on && seen.window !== undefined ? { window: seen.window } : {}),
     }
     const key = JSON.stringify(payload)
+    if (key === last) {
+      continue
+    }
     // Presence and the lock count at once; titles that tick, once per five seconds.
-    if (key === last || (!stateChanged(last, payload) && Date.now() - lastAt < 5000)) {
+    if (!stateChanged(last, payload) && Date.now() - lastAt < TITLE_MS) {
+      held = true
       continue
     }
     last = key
@@ -246,6 +267,7 @@ const watchVitals = Effect.gen(function* watching() {
   const events = yield* AppEvents
   let sent: Reading | null = null
   let sentAt = 0
+  // periodic: vitals are a sample of CPU, memory, disk and battery each minute, and the beat.
   for (;;) {
     const r = yield* Effect.result(task(async () => await read(machine)))
     yield* vitalsLooked(r._tag === "Failure" ? said(r.failure) : null)
@@ -273,6 +295,8 @@ const watchRepos = Effect.gen(function* watching() {
   let sent = ""
   let sentAt = 0
   yield* Effect.sleep("2 minutes")
+  // gap-filler: unsaved work spans every repository on the disk; watching each one's files for a
+  // count read once an hour costs more than the look.
   for (;;) {
     const r = yield* Effect.result(
       Effect.tryPromise({
@@ -306,6 +330,7 @@ const access = async () => {
 }
 
 const permissionsLooked = watched("permissions", 16 * 60_000)
+const accessChanged = listen(["access"], IDLE_S)
 
 const watchPermissions = Effect.gen(function* watching() {
   const events = yield* AppEvents
@@ -317,7 +342,9 @@ const watchPermissions = Effect.gen(function* watching() {
       last = JSON.stringify(a.success)
       yield* events.emit(Permissions.make(a.success)).pipe(Effect.ignore)
     }
-    yield* Effect.sleep("5 minutes")
+    // gap-filler: Accessibility says when it changes (follow.ts's "access"); Screen Recording and
+    // Full Disk Access post nothing, so they're looked at again every five minutes.
+    yield* task(async () => await accessChanged(5 * 60_000)).pipe(Effect.ignore)
   }
 })
 
@@ -384,6 +411,7 @@ const straysLooked = watched("strays", 16 * 60_000)
 
 const watchStrays = Effect.gen(function* watching() {
   const events = yield* AppEvents
+  // periodic: a sweep for strays, stopped by their age and rules, not a look for a change.
   for (;;) {
     yield* Effect.sleep("5 minutes")
     const swept = yield* Effect.result(task(sweep))

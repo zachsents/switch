@@ -18,6 +18,7 @@ let clock: ReturnType<typeof setInterval> | undefined
 
 const subscribe = (tick: () => void) => {
   ticks.add(tick)
+  // periodic: a clock for the times on screen (countdowns, ages), only while one is shown
   clock ??= setInterval(() => {
     now = Date.now()
     for (const t of ticks) {

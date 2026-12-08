@@ -6,7 +6,8 @@
 // home gone. Each provider's own login, in the home its CLI uses by itself, is never touched.
 // `account.added` and `account.removed` are recorded first; the home and the hosts follow them
 // (logins.ts reads them back at start).
-import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, watch } from "node:fs"
+import { homedir } from "node:os"
 import path from "node:path"
 import {
   accountOf,
@@ -38,7 +39,7 @@ import type { Host, Login, Machine, SignIn } from "@switch/agent"
 import { Brain, defineRead, EventId } from "@switch/brain"
 import { isLoginProvider, LOGIN_PROVIDERS, PROVIDER_LAUNCHES } from "@switch/models"
 import type { LoginProvider } from "@switch/models"
-import { Context, Effect, Layer, Semaphore } from "effect"
+import { Context, Effect, Layer, Queue, Semaphore, Stream } from "effect"
 import type { AccountView } from "./account-schema.ts"
 import { CoreConfig } from "./config.ts"
 import { addedOf } from "./logins.ts"
@@ -55,6 +56,20 @@ interface Flow {
   readonly timer: ReturnType<typeof setTimeout>
 }
 const WAIT_MS = 10 * 60_000
+/**
+ * Where this machine's own logins keep their credentials as a file: Codex's always, Claude's
+ * off a Mac (on one it's the Keychain's).
+ */
+const credentialFiles = (): readonly (readonly [LoginProvider, string])[] => {
+  const claude = process.env.CLAUDE_CONFIG_DIR ?? path.join(homedir(), ".claude")
+  const codex = process.env.CODEX_HOME ?? path.join(homedir(), ".codex")
+  return [
+    ...(process.platform === "darwin"
+      ? []
+      : [["claude", path.join(claude, ".credentials.json")] as const]),
+    ["codex", path.join(codex, "auth.json")] as const,
+  ]
+}
 const validId = (id: string) => /^[a-z0-9][a-z0-9-]{0,31}$/u.test(id)
 const fail = (message: string) => Effect.fail(new Error(message))
 const label = (provider: LoginProvider) => PROVIDER_LAUNCHES[provider].label
@@ -236,8 +251,47 @@ const make = Effect.gen(function* making() {
     })
   const checkAllOwn = Effect.forEach(LOGIN_PROVIDERS, checkOwn, { discard: true })
   yield* checkAllOwn
+  // A login whose credentials are a file is looked at as the file changes; the rest (Claude's in
+  // a Mac's Keychain, fx's) only by asking its CLI.
+  const kicks = yield* Queue.sliding<LoginProvider>(LOGIN_PROVIDERS.length)
+  const watched = new Set<LoginProvider>()
+  for (const [provider, at] of credentialFiles()) {
+    const folder = path.dirname(at)
+    if (!existsSync(folder)) {
+      continue
+    }
+    const w = watch(folder, (_, name) => {
+      if (name === path.basename(at)) {
+        Queue.offerUnsafe(kicks, provider)
+      }
+    })
+    w.on("error", () => {
+      w.close()
+    })
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        w.close()
+      }),
+    )
+    watched.add(provider)
+  }
   yield* Effect.forkScoped(
-    Effect.forever(Effect.andThen(Effect.sleep("1 minute"), Effect.ignore(checkAllOwn))),
+    Stream.fromQueue(kicks).pipe(Stream.runForEach((p) => Effect.ignore(checkOwn(p)))),
+  )
+  let looks = 0
+  yield* Effect.forkScoped(
+    // gap-filler: a Keychain (Claude's on a Mac) or fx's store says nothing as a login signs in or
+    // out, so its CLI is asked each minute; a watched file's login, every ten, in case it moved.
+    Effect.forever(
+      Effect.andThen(
+        Effect.sleep("1 minute"),
+        Effect.suspend(() => {
+          looks += 1
+          const now = LOGIN_PROVIDERS.filter((p) => !watched.has(p) || looks % 10 === 0)
+          return Effect.ignore(Effect.forEach(now, checkOwn, { discard: true }))
+        }),
+      ),
+    ),
   )
   // Each account added here goes to every machine linked in, lent: its own home there, its login
   // the core's. hosts.add and hosts.remove lend again.

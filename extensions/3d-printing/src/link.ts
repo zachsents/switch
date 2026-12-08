@@ -1,6 +1,7 @@
 // One printer's MQTT session (TLS on 8883, user bblp, the access code as the password), held for as
 // long as the extension runs, beside any other client's. It reconnects with backoff, asks for a
-// full report when the printer goes quiet, and drops a session gone silent. The wire is pluggable,
+// full report when the printer goes quiet, and drops a session gone silent (an idle timer every
+// report re-arms, so a printer that reports wakes nothing else). The wire is pluggable,
 // so the simulator speaks the same requests and reports.
 import mqtt from "mqtt"
 
@@ -114,7 +115,7 @@ export class Link {
   private sequence = 30_000 + Math.floor(Math.random() * 10_000)
   private readonly listeners = new Set<() => void>()
   private readonly replies = new Map<string, (reply: Reply) => void>()
-  private readonly watchdog: ReturnType<typeof setInterval>
+  private idle: ReturnType<typeof setTimeout> | undefined
 
   readonly id: string
   /** Whether anything but a status request may be sent. */
@@ -125,9 +126,6 @@ export class Link {
     this.id = id
     this.dial = dial
     this.commands = commands
-    this.watchdog = setInterval(() => {
-      this.check()
-    }, 5000)
     this.open()
   }
 
@@ -210,7 +208,7 @@ export class Link {
 
   close() {
     this.closed = true
-    clearInterval(this.watchdog)
+    clearTimeout(this.idle)
     clearTimeout(this.retry)
     this.wire?.close()
     this.wire = undefined
@@ -228,6 +226,23 @@ export class Link {
     this.wire?.publish(encode(pushall(this.nextSeq())))
   }
 
+  /** The idle timer, at the next silence that matters: the next full report to ask for, or the drop. */
+  private arm() {
+    clearTimeout(this.idle)
+    this.idle = undefined
+    if (this.closed || !this.wire || !this.connected) {
+      return
+    }
+    const at = Math.min(Math.max(this.seenAt, this.lastPushall) + QUIET_MS, this.seenAt + SILENT_MS)
+    // periodic: not a look for changes: an idle timeout every report pushes back, for a printer gone silent
+    this.idle = setTimeout(
+      () => {
+        this.check()
+      },
+      Math.max(0, at - Date.now()) + 1,
+    )
+  }
+
   private open() {
     const session: { wire?: Wire; dead: boolean } = { dead: false }
     const mine = () => !session.dead && session.wire !== undefined && this.wire === session.wire
@@ -241,6 +256,7 @@ export class Link {
         this.problem = ""
         this.seenAt = Date.now()
         this.pushall()
+        this.arm()
         this.notify()
       },
       message: (text) => {
@@ -255,6 +271,7 @@ export class Link {
         if (m.reply) {
           this.replies.get(m.reply.seq)?.(m.reply)
         }
+        this.arm()
         this.notify()
       },
       down: (problem) => {
@@ -308,5 +325,6 @@ export class Link {
     } else if (quiet > QUIET_MS && Date.now() - this.lastPushall > QUIET_MS) {
       this.pushall()
     }
+    this.arm()
   }
 }

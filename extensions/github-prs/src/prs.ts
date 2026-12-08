@@ -118,6 +118,14 @@ export interface Watched {
   max_updated: string | null
   watched_since: number | null
   no_actions_until?: number
+  /**
+   * Its webhook to this extension (GitHub's id): its changes come pushed, and it's read only then.
+   * null: it can't have one (the login can't add a hook there), so it's read on a clock.
+   * undefined: not tried yet at this address.
+   */
+  hook?: number | null
+  /** The address its hook was made for. */
+  hook_address?: string
 }
 
 /** full_name -> how it's watched. */

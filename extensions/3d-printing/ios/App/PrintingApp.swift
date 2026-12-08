@@ -21,7 +21,10 @@ struct PrintingApp: App {
     }
     .onChange(of: phase) { _, now in
       model.active = now == .active
-      if now == .active { model.core.wake() }
+      if now == .active {
+        model.core.wake()
+        Task { await model.load() }
+      }
     }
   }
 }
@@ -95,7 +98,7 @@ struct Printer: Identifiable, Hashable {
 }
 
 /// The app: the core, where the user is, and the printers as last read (`status`), read again on
-/// each of the extension's events and every few seconds while the app's in front.
+/// each of the extension's events (the socket replays what it missed while down) and on coming to the front.
 @MainActor @Observable
 final class Model {
   let core = Core(app: "printers")
@@ -112,12 +115,7 @@ final class Model {
       ]
     ) { [weak self] _, _ in Task { await self?.load() } }
     core.start()
-    Task {
-      while true {
-        if active { await load() }
-        try? await Task.sleep(for: .seconds(5))
-      }
-    }
+    Task { await load() }
     // A page to open at launch (`-open switch-printing://printer/<id>`), as a link would.
     if let link = UserDefaults.standard.string(forKey: "open"), let url = URL(string: link) { open(url: url) }
   }

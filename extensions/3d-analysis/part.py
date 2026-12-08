@@ -275,7 +275,7 @@ class _Builder:
             self.proc.stdin.write(json.dumps(job) + "\n")
             self.proc.stdin.flush()
             self._killed = False
-            timer = threading.Timer(TIMEOUT_S, self._kill)
+            timer = threading.Timer(TIMEOUT_S, self._kill)  # periodic: a one-shot deadline on one build
             timer.start()
             try:
                 line = self.proc.stdout.readline()
@@ -400,6 +400,7 @@ def build(script, params, data, values, preview=False, builder=None):
     is the script's quick look at them. A set being built already (ahead of the user) is waited for, not built
     twice."""
     key = _key(script, data, values, preview)
+    # gap-filler: none at all: it waits on the Event the other build sets as it ends; TIMEOUT_S only bounds a stuck one
     while True:
         meta = _built(key)
         if meta:
@@ -665,6 +666,7 @@ def change(script, values, params=None, by="user"):
     if by == "user":
         if p["rest"]:
             p["rest"].cancel()
+        # periodic: a one-shot debounce: told once the user's changes rest REST_S
         p["rest"] = threading.Timer(REST_S, _told, args=(script, title, now, built.get("model"), by))
         p["rest"].daemon = True
         p["rest"].start()

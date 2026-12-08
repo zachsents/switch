@@ -112,6 +112,16 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                 }
                 continue;
             }
+            // `expect-clip:<words>`: the pasteboard holds those words.
+            if let Some(want) = page.strip_prefix("expect-clip:") {
+                let got = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text())).unwrap_or_default();
+                if got == want {
+                    eprintln!("expect: ok, the pasteboard holds {want:?}");
+                } else {
+                    eprintln!("expect: failed, the pasteboard holds {got:?}, not {want:?}");
+                }
+                continue;
+            }
             // `react:<space>:<back>:<agent>:<user>[:<words>]`: the line that many back from the
             // chat's last (0 the last) given those tapbacks (`-` none) and, when given, those words
             // (here only).
@@ -282,7 +292,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                     } else {
                         // `key:clip-<png|tiff|file|mixed>:<path>`: the pasteboard holds that file as a
                         // picture's data (PNG, TIFF), as a copied file, or as words and a PNG,
-                        // set the moment before the next step pastes it.
+                        // set the moment before the next step pastes it; `key:clip-none`: nothing.
                         if let Some(spec) = rest.strip_prefix("clip-") {
                             let (how, path) = spec.split_once(':').unwrap_or((spec, ""));
                             clip(how, path);
@@ -303,7 +313,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                         // `viewer`): `click:<x>:<y>`, `dbl:<x>:<y>`, `drag:<x>:<y>:<x2>:<y2>`,
                         // `pinch:<x>:<y>:<by>` (a trackpad's magnify, `by` in all), `wheel:<x>:<y>:<dy>`
                         // and `cmdwheel:<x>:<y>:<dy>` (pixels, ⌘ held for the second), and
-                        // `key:<escape|left|right|space>`.
+                        // `key:<escape|left|right|space|cmd-c>`.
                         if let Some(what) = rest.strip_prefix("nsv:") {
                             ns_to(window, what);
                             return;
@@ -328,6 +338,11 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                         // `key:paste`: Edit ▸ Paste, as the menu sends it (⌘V is the menu's key).
                         if rest == "paste" {
                             window.dispatch_action(Box::new(ui_sdk::native::text_field::Paste), cx);
+                            return;
+                        }
+                        // `key:copy`: Edit ▸ Copy, as the menu sends it.
+                        if rest == "copy" {
+                            window.dispatch_action(Box::new(ui_sdk::native::text_field::Copy), cx);
                             return;
                         }
                         let k = gpui::Keystroke::parse(Box::leak(rest.into_boxed_str())).map_err(|_| ());
@@ -731,6 +746,7 @@ fn clip(how: &str, path: &str) {
     match how {
         "png" => drop(pb.setData_forType(Some(&data), &NSString::from_str("public.png"))),
         "tiff" => drop(pb.setData_forType(Some(&data), &NSString::from_str("public.tiff"))),
+        "none" => {}
         "mixed" => {
             pb.setString_forType(&NSString::from_str("words with it"), &NSString::from_str("public.utf8-plain-text"));
             pb.setData_forType(Some(&data), &NSString::from_str("public.png"));
@@ -915,16 +931,17 @@ fn ns_to(window: &gpui::Window, what: &str) {
             }
         }
         "key" => {
-            let (code, ch): (u16, String) = match parts.get(1).copied().unwrap_or_default() {
-                "escape" => (53, "\u{1b}".into()),
-                "left" => (123, "\u{f702}".into()),
-                "right" => (124, "\u{f703}".into()),
-                _ => (49, " ".into()),
+            let (code, ch, flags): (u16, String, NSEventModifierFlags) = match parts.get(1).copied().unwrap_or_default() {
+                "escape" => (53, "\u{1b}".into(), NSEventModifierFlags::empty()),
+                "left" => (123, "\u{f702}".into(), NSEventModifierFlags::empty()),
+                "right" => (124, "\u{f703}".into(), NSEventModifierFlags::empty()),
+                "cmd-c" => (8, "c".into(), NSEventModifierFlags::Command),
+                _ => (49, " ".into(), NSEventModifierFlags::empty()),
             };
             let c = NSString::from_str(&ch);
             for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
                 let e: Option<objc2::rc::Retained<NSEvent>> = unsafe {
-                    objc2::msg_send![objc2::class!(NSEvent), keyEventWithType: kind, location: NSPoint::new(0., 0.), modifierFlags: NSEventModifierFlags::empty(), timestamp: 0f64, windowNumber: n, context: std::ptr::null::<objc2::runtime::AnyObject>(), characters: &*c, charactersIgnoringModifiers: &*c, isARepeat: false, keyCode: code]
+                    objc2::msg_send![objc2::class!(NSEvent), keyEventWithType: kind, location: NSPoint::new(0., 0.), modifierFlags: flags, timestamp: 0f64, windowNumber: n, context: std::ptr::null::<objc2::runtime::AnyObject>(), characters: &*c, charactersIgnoringModifiers: &*c, isARepeat: false, keyCode: code]
                 };
                 post(e);
             }

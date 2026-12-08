@@ -26,6 +26,7 @@ import json
 import mimetypes
 import os
 import re
+import select
 import shutil
 import sqlite3
 import subprocess
@@ -48,7 +49,6 @@ STAGE = os.environ.get("TEXTS_STAGE") or os.path.expanduser("~/Pictures/Switchbo
 """Where files wait to be sent: Messages is sandboxed, and a file sent from outside the folders it
 may read (Pictures, Downloads, Documents) leaves an empty attachment bubble and no file."""
 HEARTBEAT_S = float(os.environ.get("TEXTS_HEARTBEAT_S") or 600)
-TICK_S = float(os.environ.get("TEXTS_TICK_S") or 3)
 APPLE_EPOCH = 978307200
 WATCH_FOR_S = 48 * 3600
 """How long a send that hasn't landed is watched for its receipt."""
@@ -103,6 +103,67 @@ def connect():
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
     con.row_factory = sqlite3.Row
     return con
+
+
+class Changes:
+    """chat.db's changes as they happen: a kqueue on the database, its write-ahead log (where Messages
+    writes each message and receipt first) and their folder (which sees the log made, swapped or
+    taken away), each file opened again once it's renamed or deleted. `count` goes up on each change;
+    `next` blocks until it moves past what a caller saw, or a timeout."""
+
+    VNODE = select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME | select.KQ_NOTE_REVOKE
+    GONE = select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME | select.KQ_NOTE_REVOKE
+
+    def __init__(self, path):
+        self.paths = [os.path.dirname(path), path, path + "-wal"]
+        self.count = 0
+        self.trouble = None
+        self.cond = threading.Condition()
+
+    def start(self):
+        threading.Thread(target=self._run, name="chat.db changes", daemon=True).start()
+
+    def poke(self):
+        """Wakes every waiter, as a change would (a cancelled call, say)."""
+        with self.cond:
+            self.count += 1
+            self.cond.notify_all()
+
+    def next(self, seen, timeout):
+        """The change count once it's past `seen`, or `seen` again after `timeout` seconds."""
+        with self.cond:
+            self.cond.wait_for(lambda: self.count != seen, max(0.0, timeout))
+            return self.count
+
+    def _run(self):
+        kq = select.kqueue()
+        fds = {}
+        while True:
+            for p in self.paths:
+                if p in fds:
+                    continue
+                try:
+                    fd = os.open(p, getattr(os, "O_EVTONLY", 0x8000))
+                except OSError:
+                    continue  # the log isn't there now: the folder's change says when it is
+                fds[p] = fd
+                kq.control([select.kevent(fd, filter=select.KQ_FILTER_VNODE, flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                          fflags=self.VNODE)], 0)
+            self.trouble = None if self.paths[1] in fds else f"can't watch {self.paths[1]}"
+            # gap-filler: with chat.db missing or unreadable there's nothing to hold a watch on, so
+            # it looks again each minute until there is (the folder's own change wakes it sooner).
+            timeout = None if self.paths[1] in fds else 60
+            events = kq.control(None, 16, timeout)
+            for ev in events:
+                if ev.fflags & self.GONE:
+                    for p, fd in list(fds.items()):
+                        if fd == ev.ident:
+                            os.close(fd)
+                            fds.pop(p)
+            self.poke()
+
+
+CHANGES = Changes(DB)
 
 
 def messages_running():
@@ -562,6 +623,8 @@ def find_row(dest, after, kind, text, taken, name=None, within=10.0):
     """The message row Messages made for a part just sent: from me, in that conversation, after
     `after`, its words matching (a text) or showing a file (a file)."""
     deadline = time.time() + within
+    half = deadline - within / 2
+    seen_change = CHANGES.count
     while True:
         con = connect()
         try:
@@ -588,9 +651,10 @@ def find_row(dest, after, kind, text, taken, name=None, within=10.0):
                     return files[0], "order"
         finally:
             con.close()
-        if time.time() >= deadline:
+        now = time.time()
+        if now >= deadline:
             return None, None
-        time.sleep(0.4)
+        seen_change = CHANGES.next(seen_change, (half if now < half else deadline) - now)
 
 
 RANK = {"failed": 0, "not_sent": 0, "sending": 1, "sent": 2, "delivered": 3, "read": 4}
@@ -843,12 +907,15 @@ def send(to, text="", files=None, service="auto", key=None, again=False, wait_se
         evaluate(sending)
         save()
     deadline = time.time() + wait_seconds
+    seen_change = CHANGES.count
+    if ctx:
+        threading.Thread(target=lambda: ctx.cancelled.wait(wait_seconds) and CHANGES.poke(), daemon=True).start()
     while RANK.get(sending["status"], 0) in (RANK["sending"], RANK["sent"]) and time.time() < deadline:
         if ctx and ctx.cancelled.is_set():
             break
         if sending["status"] == "sent" and sending.get("service") == "SMS":
             break
-        time.sleep(0.5)
+        seen_change = CHANGES.next(seen_change, deadline - time.time())
         evaluate(sending)
         if sending["status"] == "sent" and not sending.get("_said"):
             sending["_said"] = True
@@ -1064,17 +1131,28 @@ def status(probe=False):
 
 # Watching
 
-def watch_once(now=None):
-    """Looks again at each send still being watched, records what changed, and stops watching the
-    settled ones. Answers what failed, if anything."""
+SEND_MARKS = (FILE_GRACE_S + 1, 600, SMS_SETTLE_S, READ_FOR_S, WATCH_FOR_S)
+"""The ages at which a send's standing can change with nothing written to chat.db: a file's grace
+running out, a cut-off call left to the watch, an SMS settling, a watch ending."""
+
+
+def next_due(send):
+    """When a watched send next needs a look though chat.db hasn't changed, or None."""
+    marks = [send["started"] + m for m in SEND_MARKS if send["started"] + m > send.get("_looked", 0)]
+    return min(marks) if marks else None
+
+
+def watch_once(now=None, changed_db=True):
+    """Looks again at each send still being watched (all of them when chat.db changed, else those
+    whose next mark has passed), records what changed, and stops watching the settled ones. Answers
+    what failed, if anything."""
     now = now or time.time()
     changed, trouble = False, None
     for send in list(SENDS.values()):
         if not send.get("watch") or (send.get("_live") and now - send["started"] < 600):
             continue  # a send still in its call is the call's to record (unless the call died)
-        age = now - send["started"]
-        every = 3 if age < 120 else 20 if age < 1800 else 120 if age < 6 * 3600 else 600
-        if now - send.get("_looked", 0) < every:
+        due = next_due(send)
+        if not changed_db and (due is None or now < due):
             continue
         send["_looked"] = now
         with SEND_LOCK:
@@ -1088,7 +1166,6 @@ def watch_once(now=None):
             changed = True
     if changed:
         save()
-    sweep_staged()
     return trouble
 
 
@@ -1099,7 +1176,6 @@ MESSAGES = os.path.join(HOME, "messages.json")
 BACKFILL = int(os.environ.get("TEXTS_BACKFILL") or 40)
 """How many of the latest messages it records the first time it runs."""
 UNREAD_FOR_S = 48 * 3600
-READ_EVERY_S = 30
 SKIPPED_KEPT = 50
 seen = {"rowid": None, "unread": {}, "read_at": 0, "skipped": {}}
 """`skipped`: each message it couldn't record, by guid: its row, when it was sent, and why. Tried
@@ -1206,18 +1282,23 @@ MESSAGE_PAGE = 200
 """How many messages one look reads at most; the rest wait for the next."""
 
 
-def messages_once(now=None):
+def messages_once(now=None, changed_db=True):
     """Records each message since the last it saw, and each unread one once the user reads it. One it
-    can't record is skipped (kept with why), never the end of the rest. True when it read every message
-    chat.db had."""
+    can't record is skipped (kept with why), never the end of the rest. Unread ones are read again
+    when chat.db changed (a read receipt is a write to it). True when it read every message chat.db had."""
     now = now or time.time()
     con = connect()
     try:
         if not retried["done"]:
             retried["done"] = True
             retry_skipped(con)
-        if seen["rowid"] is None:
-            top = con.execute("SELECT max(ROWID) FROM message").fetchone()[0] or 0
+        top = con.execute("SELECT max(ROWID) FROM message").fetchone()[0] or 0
+        if seen["rowid"] is None or seen["rowid"] > top:
+            # A chat.db made anew (Messages set up again, a restore) numbers its rows from 1: a cursor
+            # past its last row would skip everything it gets. Start again from its recent rows.
+            if seen["rowid"] is not None:
+                app.log(f"chat.db was made anew (last row {top}, cursor {seen['rowid']}): reading from its start")
+                seen["unread"] = {}
             seen["rowid"] = max(0, top - BACKFILL)
         rows = con.execute(MESSAGE_ROWS + "WHERE m.ROWID > ? AND m.item_type = 0 AND m.associated_message_type = 0 "
                            "ORDER BY m.ROWID LIMIT ?", (seen["rowid"], MESSAGE_PAGE)).fetchall()
@@ -1228,7 +1309,7 @@ def messages_once(now=None):
             except Exception as e:
                 skip(row, e)
             seen["rowid"] = row["rowid"]
-        if seen["unread"] and now - seen["read_at"] >= READ_EVERY_S:
+        if seen["unread"] and changed_db:
             seen["read_at"] = now
             marks = ",".join("?" * len(seen["unread"]))
             for row in con.execute(MESSAGE_ROWS + f"WHERE m.ROWID IN ({marks})", list(seen["unread"].values())).fetchall():
@@ -1347,15 +1428,21 @@ def heartbeat():
 
 @app.background
 def watch():
-    last_beat, said = 0, None
+    """Looks at chat.db each time it changes (its kqueue), and between changes only when a send's
+    mark or the heartbeat is due."""
+    CHANGES.start()
+    last_beat, said, seen_change, changed_db = 0, None, CHANGES.count, True
     while True:
+        more = False
         try:
-            trouble = watch_once()
+            trouble = watch_once(changed_db=changed_db)
         except Exception as e:  # one bad look shouldn't end the watch
             trouble = f"{type(e).__name__}: {e}"
         mark("watch", trouble)
+        mark("changes", CHANGES.trouble)
         try:
-            state["caught_up"] = messages_once()
+            state["caught_up"] = messages_once(changed_db=changed_db)
+            more = not state["caught_up"]
             mark("messages", None)
         except Exception as e:
             state["caught_up"] = False
@@ -1365,8 +1452,15 @@ def watch():
         if time.time() - last_beat >= HEARTBEAT_S or said != (failing(), state["caught_up"]):
             said = (failing(), state["caught_up"])
             heartbeat()
+            sweep_staged()
             last_beat = time.time()
-        time.sleep(TICK_S)
+        dues = [d for d in (next_due(x) for x in list(SENDS.values()) if x.get("watch")) if d]
+        until = min([last_beat + HEARTBEAT_S, *dues])
+        if more:
+            until = time.time()  # a page left unread: read on at once
+        before = seen_change
+        seen_change = CHANGES.next(seen_change, until - time.time())
+        changed_db = seen_change != before or more
 
 
 authentication.register(app, connect, describe, MESSAGE_COLUMNS, APPLE_EPOCH)

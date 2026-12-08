@@ -120,6 +120,8 @@ export const watchDisk = Effect.gen(function* watching() {
   // does, what each work holds every ten.
   let censusFailed: string | null = null
   let worksFailed: string | null = null
+  // periodic: free space sampled each minute for its trend, the census every six hours and what
+  // each work holds every ten minutes; a measure over time, not a look for a change.
   for (;;) {
     const now = Date.now()
     look.sample(now, free())

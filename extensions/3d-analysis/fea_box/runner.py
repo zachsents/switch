@@ -3,7 +3,8 @@
 of its own, started only once that share is free, so a heavy case runs alone), keeps status.json current for the fea appendage to read over ssh, and once a round's cases are all
 finished draws the study's comparison. Standard library only (the box's python3).
 
-  runner.py serve  --home /root/fea     # the loop (its systemd unit runs this)
+  runner.py serve  --home /root/fea     # passes as things change (its systemd unit runs this)
+  runner.py wait   --home DIR --after T [--timeout S]   # status.json once it's newer than T
   runner.py once   --home DIR           # one pass, for tests
   runner.py files  --home DIR [--case NAME]... [--frd]   # what a fetch takes, as JSON
 
@@ -22,8 +23,11 @@ import subprocess
 import sys
 import time
 
+from changes import Changes
+
 TERMINAL = ("done", "failed", "cancelled")
-POLL_S = float(os.environ.get("FEA_RUNNER_POLL_S") or 3)
+SAFETY_S = 3600  # the longest it waits with nothing changing (a missed inotify event, an overflow)
+OWN = ("status.json", "state.json", "runner-error.json", "compare.")  # what it writes itself: not a change to act on
 
 
 def now():
@@ -311,12 +315,40 @@ class Runner:
         return out
 
     def serve(self):
+        """A pass each time something moves: study.json or a request dropped, a case's progress, result or exit
+        written, a job's process ending (its pidfd), or a running case reaching its time limit."""
+        changes = Changes(ignore=OWN)
         while True:
+            pids, due = [], SAFETY_S
             try:
                 self.once()
+                study = self.study() or {}
+                changes.watch(self.home)
+                changes.watch(self.jobs)
+                for name, cfg in (study.get("cases") or {}).items():
+                    changes.watch(self.job_dir(name))
+                    changes.watch(os.path.join(self.cases, name))
+                    st = self.state(name)
+                    if st["state"] == "running":
+                        pids.append(st.get("pid"))
+                        limit = float(cfg.get("timeout_s") or 5400) + 900
+                        due = min(due, (st.get("started") or now()) + limit - now() + 1)
             except Exception as e:  # keep serving; say what went wrong where the appendage reads
                 write_json(os.path.join(self.home, "runner-error.json"), {"at": now(), "error": f"{type(e).__name__}: {e}"})
-            time.sleep(POLL_S)
+            changes.next(max(1.0, due), [p for p in pids if p])
+
+
+def wait_status(home, after, timeout):
+    """status.json once the runner has written one newer than `after` (its `updated`), or as it is at `timeout`."""
+    path = os.path.join(home, "status.json")
+    changes = Changes()
+    changes.watch(home)
+    end = now() + timeout
+    while True:
+        status = read_json(path) or {}
+        if (status.get("updated") or 0) > after or now() >= end:
+            return status
+        changes.next(end - now())
 
 
 def sh(s):
@@ -348,13 +380,18 @@ def files(home, cases=None, frd=False):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["serve", "once", "files"])
+    ap.add_argument("cmd", choices=["serve", "once", "files", "wait"])
     ap.add_argument("--home", required=True)
+    ap.add_argument("--after", type=float, default=0)
+    ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--case", action="append")
     ap.add_argument("--frd", action="store_true")
     a = ap.parse_args()
     if a.cmd == "files":
         print(json.dumps(files(a.home, a.case, a.frd)))
+        return
+    if a.cmd == "wait":
+        print(json.dumps(wait_status(a.home, a.after, a.timeout)))
         return
     r = Runner(a.home)
     if a.cmd == "once":

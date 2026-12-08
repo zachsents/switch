@@ -27,11 +27,14 @@ export const holdBrain = (brain: string) =>
 const holdOnWindows = (brain: string) =>
   Effect.gen(function* holding() {
     const until = Date.now() + WAIT_MS
-    while (!holdFile(`${brain}-core.lock`)) {
-      if (Date.now() > until) {
-        yield* Effect.die(new Error(`Another core runs on ${brain}`))
-      }
+    let held = holdFile(`${brain}-core.lock`)
+    // A lock has no wait to listen on but a blocking call, which would hold the thread: a bounded retry.
+    while (!held && Date.now() <= until) {
       yield* Effect.sleep(EVERY_MS)
+      held = holdFile(`${brain}-core.lock`)
+    }
+    if (!held) {
+      yield* Effect.die(new Error(`Another core runs on ${brain}`))
     }
   })
 
@@ -42,10 +45,13 @@ const holdOnUnix = (brain: string) =>
     })
     const fd = openSync(`${brain}-core.lock`, "a", 0o600)
     const until = Date.now() + WAIT_MS
-    while (libc.symbols.flock(fd, LOCK_NOW) !== 0) {
-      if (Date.now() > until) {
-        yield* Effect.die(new Error(`Another core runs on ${brain}`))
-      }
+    let held = libc.symbols.flock(fd, LOCK_NOW) === 0
+    // A blocking flock would hold the thread: a retry bounded by WAIT_MS instead.
+    while (!held && Date.now() <= until) {
       yield* Effect.sleep(EVERY_MS)
+      held = libc.symbols.flock(fd, LOCK_NOW) === 0
+    }
+    if (!held) {
+      yield* Effect.die(new Error(`Another core runs on ${brain}`))
     }
   })

@@ -18,7 +18,7 @@ import time
 import urllib.error
 
 import mail
-from mail import PUBSUB_SCOPE, HttpError, app, http, log
+from mail import PUBSUB_SCOPE, HttpError, app, log
 
 PUBSUB = "https://pubsub.googleapis.com/v1"
 GMAIL_PUBLISHER = "serviceAccount:gmail-api-push@system.gserviceaccount.com"
@@ -101,7 +101,7 @@ def as_reader(fn):
 
 
 def pubsub(acct, method, path, body=None, timeout=30):
-    return http(method, f"{PUBSUB}/{path}", token=acct.token(), body=body, timeout=timeout)
+    return acct.call(method, f"{PUBSUB}/{path}", body=body, timeout=timeout)
 
 
 # Setting it up

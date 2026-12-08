@@ -537,6 +537,8 @@ export const approachWatch = (kick: (thread: ThreadId) => Effect.Effect<void>) =
         yield* kick(ThreadId.make(thread))
       }
     })
+    // periodic: a check-in on running work, spaced by time (how long it's run, how long since
+    // it was last asked about), not by what lands.
     yield* Effect.forever(
       Effect.andThen(Effect.ignore(look, { log: "Warn" }), Effect.sleep(EVERY_MS)),
     )

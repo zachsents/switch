@@ -206,6 +206,8 @@ const settle = () => {
     linger = null
   }
   if (grants.size > 0) {
+    // periodic: not a look, one timer at the next grant's expiry (a TTL), so the engine stops once none
+    // is left.
     linger = setTimeout(settle, Math.min(...grants.values()) - now + 1000)
     return
   }

@@ -19,7 +19,7 @@ import {
 import type { Read, SpaceId } from "@switch/brain"
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server"
 import type { CallToolResult, Tool } from "@modelcontextprotocol/server"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema, Stream } from "effect"
 
 import { threadOf } from "./context.ts"
 
@@ -217,19 +217,17 @@ const peerServer = (brain: typeof Brain.Service) => {
     return { space: space.id, seq: r.seq }
   }
 
-  // The answer to what was posted at `seq`: once the turn that took it in ends, what it said.
+  // The answer to what was posted at `seq`: once the turn that took it in ends, what it said. Looked
+  // at again as each event commits, never on a clock; what it said so far once `seconds` pass.
   const answer = async (space: SpaceId, seq: number, seconds: number) => {
-    const until = Date.now() + seconds * 1000
-    const look = async () => await read(answerRead, space, seq)
-    const poll = async (): Promise<Awaited<ReturnType<typeof look>>> => {
-      const now = await look()
-      if (now.done || Date.now() >= until) {
-        return now
-      }
-      await Bun.sleep(1000)
-      return await poll()
-    }
-    return await poll()
+    const look = brain.read(answerRead, space, seq)
+    const ended = Stream.concat(Stream.succeed(seq), brain.changes(seq)).pipe(
+      Stream.mapEffect(() => look),
+      Stream.filter((a) => a.done),
+      Stream.runHead,
+    )
+    const got = await run(ended.pipe(Effect.timeoutOption(seconds * 1000)))
+    return Option.isSome(got) && Option.isSome(got.value) ? got.value.value : await run(look)
   }
 
   const call = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {

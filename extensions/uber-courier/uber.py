@@ -152,6 +152,8 @@ class Tab:
 
     def until(self, code, seconds=12, every=0.7, what="the page", then=""):
         end = time.time() + seconds
+        # gap-filler: a bounded wait (seconds) for Uber's page to show something; the browser's tools give no event
+        # when a page's script state changes, so it reads the condition until it holds or the time's up.
         while True:
             got = self.js(code)
             if got:
@@ -314,6 +316,12 @@ def save_state(st):
     save(PART, st)
 
 
+changed = threading.Event()
+"""Set whenever a delivery's courier changes here, so an idle watcher wakes for a newly booked one."""
+IDLE_S = 6 * 3600
+"""How long the watcher sleeps with nothing to follow, unless a courier changes (changed) first."""
+
+
 def update(key, **facts):
     """Changes a delivery's courier in state and records it as uber-courier:<key>; answers it whole."""
     with _state_lock:
@@ -327,6 +335,7 @@ def update(key, **facts):
                 st["deliveries"].pop(old, None)
         save_state(st)
     record(c)
+    changed.set()
     return dict(c)
 
 
@@ -1272,6 +1281,8 @@ def _confirm(key, max_total, again, by=None):
         mended += [what for *_, what in gaps]
         rv, back = ready_to_press(tab, c, ceiling, key)
     trip, presses = None, 0
+    # gap-filler: not a watch: Confirm delivery pressed at most twice (the second only after filling a blank Uber
+    # named), each answered by Uber's page, which has no event to wait on; every path out breaks or raises.
     while True:
         presses += 1
         update(key, pressed_at=now_ms())
@@ -1857,6 +1868,8 @@ def wait(delivery: str, until: str = "delivered", minutes: float = 30, ctx=None)
     start = now_ms() / 1000
     end = start + max(0.5, min(float(minutes or 30), 120)) * 60
     first, said = None, None
+    # gap-filler: Uber's rider site has no push or webhook for a trip; bounded by `minutes` (at most 120), read at
+    # the trip's own pace (next_read_s: 30 s to 2 min by its ETA), asked for by a caller waiting on one step.
     while True:
         c = lookup(key)
         first = first or c
@@ -1942,8 +1955,10 @@ def watch_once(force=False):
     hunt = [c["delivery"] for c in st.values() if c.get("status") == "unknown" and now - (c.get("pressed_at") or 0) < 2 * 3600000]
     if not follow and not hunt:
         release_trips_tab()
-        health["watch_next"] = now + 60000
+        health["watch_idle"] = True
+        health["watch_next"] = now + int(IDLE_S * 1000)
         return
+    health["watch_idle"] = False
     try:
         trips = survey(list(follow), past=3 if hunt else 0)
     except CourierError as e:
@@ -2037,6 +2052,7 @@ def heartbeat():
 
 @app.background
 def beat():
+    # periodic: the heartbeat is on a clock by design (the manifest's heartbeat promise).
     while True:
         heartbeat()
         time.sleep(HEARTBEAT_S)
@@ -2044,11 +2060,19 @@ def beat():
 
 @app.background
 def watch():
+    """Sleeps until the next read is due (watch_next), or, with nothing to follow, until a courier changes here."""
+    time.sleep(10)
+    # gap-filler: Uber's rider site has no push or webhook for a trip, so a booked courier's trip is read at its own
+    # pace (40 s finding a driver, then 30 s to 2 min by its ETA); with nothing booked it reads nothing and sleeps
+    # until a delivery changes here (changed).
     while os.environ.get("ERRANDS_UBER_WATCH") != "0":
-        time.sleep(10)
         try:
             watch_once()
         except Exception as e:  # a bad round never takes the server down
             health["watch_error"] = f"{type(e).__name__}: {e}"[:300]
+        changed.clear()
+        woke = changed.wait(max(5.0, (health.get("watch_next", 0) - now_ms()) / 1000))
+        if woke and health.get("watch_idle"):
+            health["watch_next"] = 0
 
 

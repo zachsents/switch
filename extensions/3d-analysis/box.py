@@ -286,6 +286,7 @@ def job_result(b, job, wait_until):
     """Waits for a job on the box until `wait_until` (epoch s): its exit and output (head and tail), or how far it got."""
     d = f"/root/jobs/{job}"
     code = None
+    # gap-filler: only for a job started before the lock, which says nothing as it ends; a locked one answers at once
     while True:
         # the job holds {d}/lock while it runs: flock answers the moment it ends, in one call (a job started before
         # the lock, with no lock file, is looked at every 5 s instead)
@@ -424,6 +425,7 @@ def delete_now(b, wait_s=120):
             raise
     end = time.time() + wait_s
     left = None
+    # gap-filler: Hetzner says nothing as it finishes deleting; asked each 5 s, for at most wait_s
     while True:
         left = cfd.leftovers(b["id"])
         if left is not None and b.get("ip"):  # its IPv4 kept apart from the server would still bill
@@ -489,6 +491,7 @@ def health():
 
 @app.background
 def loop():
+    # periodic: a TTL sweep, deleting boxes past their delete-by
     while True:
         try:
             if hetzner.token():

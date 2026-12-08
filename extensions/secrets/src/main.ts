@@ -6,10 +6,18 @@
 //   escrow           escrows the vault key to the recovery password on stdin (src/escrow.ts)
 //   recover          puts the vault key back from the escrow beside the store and the recovery
 //                    password on stdin: a store restored from a backup without its key
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  watch,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import path from "node:path"
 
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Queue } from "effect"
 import { Models, serveStdio } from "switch-ext-kit"
 
 import { announce, heartbeat, secretsApp } from "./app.ts"
@@ -131,9 +139,6 @@ const app = secretsApp(vault)
 /** Approves each code left by `approve`, and says how it went beside it. */
 const approvals = (v: Vault) =>
   Effect.promise(async () => {
-    if (!existsSync(ASKED)) {
-      return
-    }
     for (const code of readdirSync(ASKED).filter((f) => /^\d{6}$/u.test(f))) {
       const said = await serial(async () => {
         try {
@@ -149,16 +154,38 @@ const approvals = (v: Vault) =>
     }
   })
 
+/** Approves the codes left before it ran, then each one `approve` leaves, as the folder changes. */
+const approving = (v: Vault) =>
+  Effect.gen(function* watching() {
+    mkdirSync(ASKED, { recursive: true, mode: 0o700 })
+    const left = yield* Queue.sliding<null>(1)
+    const watcher = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        watch(ASKED, () => {
+          Queue.offerUnsafe(left, null)
+        }),
+      ),
+      (w) =>
+        Effect.sync(() => {
+          w.close()
+        }),
+    )
+    watcher.on("error", () => {
+      Queue.offerUnsafe(left, null)
+    })
+    yield* Effect.ignore(approvals(v))
+    for (;;) {
+      yield* Queue.take(left)
+      yield* Effect.ignore(approvals(v))
+    }
+  })
+
 const background = Layer.effectDiscard(
   Effect.gen(function* starting() {
     yield* Effect.forkScoped(announce)
     yield* Effect.forkScoped(heartbeat(vault))
     yield* Effect.forkScoped(redactions(vault))
-    yield* Effect.forkScoped(
-      Effect.forever(Effect.andThen(approvals(vault), Effect.sleep("1 second"))).pipe(
-        Effect.ignore,
-      ),
-    )
+    yield* Effect.forkScoped(approving(vault))
   }),
 )
 

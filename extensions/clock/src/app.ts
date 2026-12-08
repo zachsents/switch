@@ -228,6 +228,7 @@ export class Clocks extends Context.Service<
           )
         })
         yield* Effect.forkScoped(
+          // periodic: the heartbeat, every BEAT ms while the extension runs.
           Effect.forever(
             Effect.andThen(Effect.ignore(beat, { log: "Warn" }), Effect.sleep(`${BEAT} millis`)),
           ),

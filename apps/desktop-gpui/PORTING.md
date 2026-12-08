@@ -34,6 +34,10 @@ Run: `sh scripts/bundle.sh && open "build/Switch GPUI.app"`.
   the selection under its glyphs. A drag selects across bubbles (and scrolls the column past its
   edges), a double-click a word, a triple-click a paragraph, ⇧ extends, ⌘C copies (runs of one line
   a line apart, lines a paragraph apart). A run never drawn (scrolled past too fast) isn't copied.
+  Words with a selection of their own (`kit::selecting`: an ask's, a widget's, a setting's) take
+  ⌘C and ⌘A in their `Selectable` context, before the chat's or a thread's column around them,
+  whose copy knows only its own selection (an ask's words in the chat copied nothing);
+  `scripts/check-copy.sh` drags over an ask's line and copies it, in the chat and in its window.
 - The words bar and tapbacks are one menu (`tapback.rs`), floated with gpui's `anchored`, over the
   bubble or the words' first line, under them when there's no room above.
 - More shows for a reply's detail and for agent words past 24 lines. The TS writes `more ?? clamped`,

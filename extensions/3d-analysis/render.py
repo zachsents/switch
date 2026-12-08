@@ -416,7 +416,7 @@ def run_blender(job_path, ctx, timeout=1500):
                          start_new_session=True)
     tail, last_sample, step = [], 0.0, ["starting Blender"]
     deadline = time.time() + timeout
-    killer = threading.Timer(timeout, p.kill)
+    killer = threading.Timer(timeout, p.kill)  # periodic: a one-shot deadline, killing a render past its timeout
     killer.start()
     guard = MemoryGuard(p, step)
     try:
@@ -751,6 +751,7 @@ def heartbeat():
 
 @app.background
 def beat():
+    # periodic: the heartbeat, and a sweep of renders past their keep (a TTL)
     while True:
         with contextlib.suppress(Exception):
             sweep()

@@ -22,6 +22,7 @@ import {
   MessageReacted,
   MessageRead,
   MessageUnsent,
+  onKick,
   PEER,
   react,
   spaceFor,
@@ -29,7 +30,7 @@ import {
   saidSql,
 } from "@switch/brain"
 import type { Effort, Rejected, ReplyRef, SpaceId, StoredEvent, ThreadId } from "@switch/brain"
-import { Effect, Layer, Option, Schema, Stream } from "effect"
+import { Effect, Layer, Option, Queue, Schema, Stream } from "effect"
 
 import { attached } from "./attached.ts"
 import { CoreConfig } from "./config.ts"
@@ -679,18 +680,27 @@ const triage = Effect.gen(function* triaging() {
   const { from } = t
   const read = canary || from === undefined ? null : yield* from
   const seq = read ?? (yield* brain.read(headRead))
+  // The wake rules' bursts, looked at after each batch (which may start or join one) and at the
+  // time the next comes due, rather than every five seconds as Switchboard's ponderer ticked.
+  const { due } = t
+  const kick = yield* Queue.sliding<true>(1)
   const wakeAll = (wakes: readonly Wake[]) =>
     Effect.forEach(
       new Set(wakes.map((w) => w.thread)),
       (thread) => Effect.forkDetach(sessions.kick(thread)),
       { discard: true },
-    )
-  // The wake rules' bursts, looked at every five seconds as Switchboard's ponderer ticked (ponder.rs:132).
-  const { due } = t
+    ).pipe(Effect.andThen(Queue.offer(kick, true)))
   if (due !== undefined) {
-    yield* Effect.forkScoped(
-      Effect.forever(Effect.sleep("5 seconds").pipe(Effect.andThen(due), Effect.flatMap(wakeAll))),
-    )
+    const step = Effect.gen(function* stepping() {
+      const got = yield* due
+      yield* Effect.forEach(
+        new Set(got.wakes.map((w) => w.thread)),
+        (thread) => Effect.forkDetach(sessions.kick(thread)),
+        { discard: true },
+      )
+      return got.next
+    })
+    yield* Effect.forkScoped(onKick("Wake rules", kick, step))
   }
   const { urgent } = t
   if (urgent !== undefined) {

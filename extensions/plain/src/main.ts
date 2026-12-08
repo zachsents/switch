@@ -131,6 +131,7 @@ const beat = () => {
     })
   }
 }
+// periodic: each subscription's heartbeat, on its own clock.
 const beating = setInterval(beat, BEAT)
 
 /** A request to one child as the client's own: its answer under the client's id. */

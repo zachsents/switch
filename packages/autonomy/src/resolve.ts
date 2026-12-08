@@ -4,9 +4,9 @@
 // on the time. The first row it finds closes the item as resolved, with what it found, and whoever
 // waits on it hears (core/asks.ts). Nothing here asks a model; an item whose `resolveWhen` isn't a
 // query is left to triage, which reads it as words.
-import { Brain, defineRead } from "@switch/brain"
+import { Brain, defineRead, onKick } from "@switch/brain"
 import type { BrainShape, StoredEvent } from "@switch/brain"
-import { Effect, Stream } from "effect"
+import { Effect, Queue, Stream } from "effect"
 
 import { CloseItem, getItem, items } from "./items.ts"
 import type { ActionItem } from "./items.ts"
@@ -101,18 +101,26 @@ export const resolveWatch = Effect.gen(function* watching() {
   for (const i of yield* brain.read(openRead)) {
     keep(i.id, i)
   }
+  // A step runs as a watch is made or marked dirty, and at the time the next is due.
+  const kick = yield* Queue.sliding<true>(1)
   const arrived = (e: StoredEvent) =>
     Effect.gen(function* arriving() {
       noteType(e)
       const id = field(e.payload, "id")
       if (e.type.startsWith("item.") && typeof id === "string") {
         keep(id, yield* brain.read(itemRead, id))
+        yield* Queue.offer(kick, true)
         return
       }
+      let dirtied = false
       for (const watch of watches.values()) {
         if (!watch.dirty && wakes(watch.prepared, e)) {
           watch.dirty = true
+          dirtied = true
         }
+      }
+      if (dirtied) {
+        yield* Queue.offer(kick, true)
       }
     })
   yield* Effect.forkScoped(
@@ -131,7 +139,7 @@ export const resolveWatch = Effect.gen(function* watching() {
       },
     })
 
-  // Runs what's due, one at a time, and closes what found something.
+  // Runs what's due, one at a time, and closes what found something; returns when the next is due.
   const step = Effect.gen(function* stepping() {
     for (const [id, watch] of watches) {
       const now = Date.now()
@@ -157,8 +165,11 @@ export const resolveWatch = Effect.gen(function* watching() {
         watch.failing = null
       }
     }
+    const due = [...watches.values()].flatMap((w) => [
+      ...(w.dirty ? [w.next] : []),
+      ...(w.prepared.timely ? [w.ran === null ? 0 : w.ran + TIMELY_MS] : []),
+    ])
+    return due.length === 0 ? null : Math.min(...due)
   })
-  yield* Effect.forever(
-    Effect.andThen(Effect.ignore(step, { log: "Warn" }), Effect.sleep("1 second")),
-  )
+  return yield* onKick("resolve_when", kick, step)
 })

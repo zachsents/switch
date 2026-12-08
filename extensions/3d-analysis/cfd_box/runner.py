@@ -3,7 +3,8 @@
 convergence from its solver log and monitors, runs the unconverged ones further, and keeps status.json
 current for the cfd appendage to read over ssh. Standard library only (the box's python3).
 
-  runner.py serve  --home /root/cfd     # the loop (its systemd unit runs this)
+  runner.py serve  --home /root/cfd     # passes as things change (its systemd unit runs this)
+  runner.py wait   --home DIR --after T [--timeout S]   # status.json once it's newer than T
   runner.py once   --home DIR           # one pass, for tests
   runner.py status --home DIR           # status.json as it would write it now
   runner.py files  --home DIR [--fields] [--include GLOB]... [--exclude GLOB]...   # what a fetch takes
@@ -28,7 +29,11 @@ import subprocess
 import sys
 import time
 
+from changes import Changes
+
 TERMINAL = ("done", "failed", "cancelled")
+SAFETY_S = 3600  # the longest it waits with nothing changing (a missed inotify event, an overflow)
+OWN = ("status.json", "state.json", "runner.log")  # what it writes itself: not a change to act on
 PHASES = ("build", "run", "extend", "post")
 TAIL_BYTES = 512 * 1024
 NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
@@ -629,14 +634,40 @@ class Runner:
                 "state": "done" if done else "running", "counts": counts, "slots": slots, "cores_used": used,
                 "load": load, "cases": cases}
 
-    def serve(self, every=10.0):
+    def serve(self, every=30.0):
+        """A pass each time something moves (study.json or a request dropped, a phase's exit status or stage
+        written, a phase's process ending), and while a solver runs, a sample of its log each `every` s."""
         self.log("runner started")
+        changes = Changes(ignore=OWN)
         while True:
+            pids = []
             try:
                 self.tick()
+                changes.watch(self.home)
+                changes.watch(self.jobs)
+                for name in self.cases():
+                    changes.watch(self.job_dir(name))
+                    st = self.state(name)
+                    if st.get("state") not in TERMINAL + ("queued",):
+                        pids.append(self.pid_of(name, st.get("phase")))
             except Exception as e:  # one bad pass (a case folder half-written) mustn't stop the matrix
                 self.log(f"pass failed: {type(e).__name__}: {e}")
-            time.sleep(every)
+            # periodic: a solver's log grows without closing (no event marks its progress), so a running matrix's
+            # residuals and time are sampled each `every` s; with nothing running it waits only on changes
+            changes.next(every if pids else SAFETY_S, [p for p in pids if p])
+
+
+def wait_status(home, after, timeout):
+    """status.json once the runner has written one newer than `after` (its `updated`), or as it is at `timeout`."""
+    path = os.path.join(home, "status.json")
+    changes = Changes()
+    changes.watch(home)
+    end = now() + timeout
+    while True:
+        status = read_json(path) or {}
+        if (status.get("updated") or 0) > after or now() >= end:
+            return status
+        changes.next(end - now())
 
 
 def compact(m):
@@ -704,14 +735,19 @@ def fetch_files(cases_dir, names, fields=False, include=(), exclude=()):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["serve", "once", "status", "files"])
+    ap.add_argument("cmd", choices=["serve", "once", "status", "files", "wait"])
     ap.add_argument("--home", default="/root/cfd")
-    ap.add_argument("--every", type=float, default=10.0)
+    ap.add_argument("--every", type=float, default=30.0)
+    ap.add_argument("--after", type=float, default=0)
+    ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--fields", action="store_true")
     ap.add_argument("--include", action="append", default=[])
     ap.add_argument("--exclude", action="append", default=[])
     ap.add_argument("--case", action="append", default=[])
     a = ap.parse_args(argv)
+    if a.cmd == "wait":
+        print(json.dumps(wait_status(a.home, a.after, a.timeout)))
+        return None
     r = Runner(a.home)
     if a.cmd == "serve":
         r.serve(a.every)
@@ -719,6 +755,7 @@ def main(argv=None):
         print(json.dumps(r.tick()))
     elif a.cmd == "status":
         print(json.dumps(r.status()))
+
     else:
         names = a.case or list(r.cases())
         files = fetch_files(r.study["cases_dir"], names, a.fields, a.include, a.exclude)

@@ -327,7 +327,7 @@ const exitOf = (j: Job) => {
   return Number.isNaN(code) ? null : code
 }
 
-/** When a job started here ended: its exit file's time, as the look comes up to 15 s after. */
+/** When a job started here ended: its exit file's time, as the look may come a moment after. */
 const endOf = (j: Job) => {
   try {
     return j.exitFile === null ? null : statSync(j.exitFile).mtimeMs

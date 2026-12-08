@@ -881,7 +881,11 @@ export const asksWorker = Layer.effectDiscard(
       Effect.gen(function* syncing() {
         const open = yield* brain.read(copiedOpenRead)
         yield* Effect.forEach(open, (i) => copies.sync(i.id), { discard: true })
-      }).pipe(Effect.repeat(Schedule.spaced("1 minute"))),
+      }).pipe(
+        // gap-filler: the copy lives in another service (an email draft in his mailbox) and its
+        // extension sends no word when he edits it there; open copied drafts only, once a minute.
+        Effect.repeat(Schedule.spaced("1 minute")),
+      ),
     )
   }),
 )

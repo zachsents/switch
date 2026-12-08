@@ -557,6 +557,7 @@ class Server:
 
     def _heartbeats(self, over):
         beat = {}
+        # periodic: a subscription's keep-alive is a heartbeat on a clock by design, not a look for changes.
         while not over.wait(1):
             now = time.monotonic()
             with self._subs_lock:

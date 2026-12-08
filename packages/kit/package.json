@@ -9,8 +9,8 @@
     "directory": "packages/kit"
   },
   "bin": {
-    "ui-captions": "./bin/ui-captions.ts",
-    "no-poll": "./bin/no-poll.ts"
+    "no-poll": "./bin/no-poll.ts",
+    "ui-captions": "./bin/ui-captions.ts"
   },
   "files": [
     "src",
@@ -33,9 +33,10 @@
     "lint": "oxlint --type-aware --disable-nested-config --fix --fix-suggestions",
     "format": "oxfmt --write .",
     "fix": "bun run lint && bun run format",
-    "check": "bun run typecheck && bun run captions && bun run fix && bun run package",
+    "check": "bun run typecheck && bun run captions && bun run no-poll && bun run fix && bun run package",
     "package": "publint && attw --pack . --profile esm-only",
-    "captions": "bun bin/ui-captions.ts template"
+    "captions": "bun bin/ui-captions.ts template",
+    "no-poll": "bun bin/no-poll.ts template/src src"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",

@@ -58,6 +58,11 @@ const file = Schema.Struct({
       port: Schema.optionalKey(Schema.Number),
     }),
   ),
+  /**
+   * Webhooks: `url`, the public address (a proxy's, like Tailscale Funnel's, of `/in` on the pages
+   * port) a provider posts its events to, each extension at `/in/<name>/<its token>`.
+   */
+  hooks: Schema.optionalKey(Schema.Struct({ url: Schema.String })),
   /** This machine's name to the core: its tailnet name, kept here the first time it's known. */
   machine: Schema.optionalKey(Schema.String),
   /**
@@ -129,6 +134,8 @@ export interface CoreConfigShape {
   readonly pagesUrl: string
   /** Where pages are served alone, on 127.0.0.1, for a public proxy; none without one. */
   readonly pagesPort: number | null
+  /** The public address providers post webhooks to (its `/in`); none without one. */
+  readonly hooksUrl: string | null
 }
 
 const TAILSCALE = [
@@ -262,8 +269,13 @@ const load = Effect.gen(function* loading() {
     // Never the machine's name as the user gave it ("Zoe's Mac"), which an address can't hold.
     pagesUrl: f.pages?.url ?? `http://${here}:${port}`,
     pagesPort: f.pages?.port ?? null,
+    hooksUrl: hooksOf(f.hooks),
   } satisfies CoreConfigShape
 })
+
+/** The public webhook address as given, without a trailing slash. */
+const hooksOf = (hooks: { readonly url: string } | undefined) =>
+  hooks === undefined ? null : hooks.url.replace(/\/+$/u, "")
 
 export class CoreConfig extends Context.Service<CoreConfig, CoreConfigShape>()(
   "switch/CoreConfig",

@@ -90,6 +90,7 @@ export const backupWorker = Layer.effectDiscard(
       return
     }
     yield* Effect.forkScoped(
+      // periodic: the nightly backup, on the clock by design.
       Effect.forever(
         Effect.gen(function* waiting() {
           yield* Effect.sleep(untilNightly())

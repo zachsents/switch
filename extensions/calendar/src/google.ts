@@ -357,3 +357,47 @@ export const respond = (calendar: Calendar, id: string, answer: Response, notify
     })
     return toEvent(calendar, after)
   })
+
+/** A push channel Google made: what it watches, and when it stops on its own. */
+export interface Channel {
+  readonly resourceId: string
+  readonly expiration: number
+}
+
+/** A week: the most Google keeps a channel open. */
+const CHANNEL_TTL_S = 7 * 24 * 3600
+
+const channelOf = (r: Record<string, unknown>): Channel => ({
+  resourceId: str(r.resourceId),
+  expiration: Number(r.expiration ?? 0),
+})
+
+const watchBody = (id: string, address: string, token: string) => ({
+  id,
+  type: "web_hook",
+  address,
+  token,
+  params: { ttl: String(CHANNEL_TTL_S) },
+})
+
+/** Google posts to `address` whenever an event in `calendar` changes. */
+export const watchEvents = (calendar: Calendar, id: string, address: string, token: string) =>
+  Effect.map(
+    call(calendar.account, "POST", `${calendarPath(calendar.remote)}/events/watch`, {
+      body: watchBody(id, address, token),
+    }),
+    channelOf,
+  )
+
+/** Google posts to `address` whenever the account's list of calendars changes. */
+export const watchList = (account: string, id: string, address: string, token: string) =>
+  Effect.map(
+    call(account, "POST", "/users/me/calendarList/watch", {
+      body: watchBody(id, address, token),
+    }),
+    channelOf,
+  )
+
+/** Closes a channel Google would otherwise keep posting to until it expires. */
+export const stopChannel = (account: string, id: string, resourceId: string) =>
+  Effect.asVoid(call(account, "POST", "/channels/stop", { body: { id, resourceId } }))

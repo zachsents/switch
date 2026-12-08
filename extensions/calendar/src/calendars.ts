@@ -1,9 +1,13 @@
 // One calendar from many: each source synced into the store, what changed told to the brain, and
 // writes sent to the provider that holds the event, logged so each can be undone. Other people's
 // invites live in the providers, so they stay the source of truth: a write lands there first.
-import { Context, Effect, Layer, Schedule, Schema } from "effect"
+import { Context, Effect, Layer, Option, Queue, Schema } from "effect"
 
-import { AppEvents } from "switch-ext-kit"
+import { AppEvents, Host, isJson } from "switch-ext-kit"
+import type { Followed } from "switch-ext-kit"
+import { hookUrl } from "./hooks/hooks.ts"
+import type { Post, Reply } from "./hooks/hooks.ts"
+import { openChannels } from "./channels.ts"
 import * as core from "./core.ts"
 import {
   Conflict,
@@ -31,6 +35,22 @@ const TOLD_AHEAD = 60 * DAY
 /** A read reaches this far back; anything older is kept as it was. */
 const READ_BACK = 29 * DAY
 const SOON_MS = 10 * MINUTE
+/** A channel this close to Google closing it is made again. */
+const RENEW_MS = DAY
+/**
+ * Google's own advice: its pushes are not all delivered, so a sync now and then catches what one
+ * dropped. Jittered, so it lands at no fixed time.
+ */
+const SAFETY_MS = HOUR
+/** A sync that failed is tried again this long after. */
+const RETRY_MS = MINUTE
+/** The longest the clock sleeps with nothing coming up. */
+const CLOCK_MOST_MS = 6 * HOUR
+/** Every this often, the heartbeat its manifest promises. */
+const BEAT_MS = 5 * MINUTE
+/** What a sync is of: every account (`all`), one account's calendars (`list:<account>`), or one calendar. */
+type Due = string
+const ALL: Due = "all"
 
 const hhmm = (ms: number) =>
   new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
@@ -97,8 +117,12 @@ const make = (settings: Settings) =>
     /** Writes waiting to be told, by event id. */
     const writeOf = new Map<string, string>()
     let lastNext = ""
-    let lastTick = Date.now()
     const heart = makeHeart(events)
+    const kept = openChannels(settings.dir)
+    /** What Google pushed (or a connection changed) and is to be synced, in turn. */
+    const due = yield* Queue.unbounded<Due>()
+    /** Wakes the clock: what's on may have moved. */
+    const moved = yield* Queue.sliding<true>(1)
 
     const calendarOf = (id: string) => store.calendars().find((c) => c.id === id) ?? null
 
@@ -363,8 +387,24 @@ const make = (settings: Settings) =>
         )
       }
       pass.done()
-      lastTick = Date.now()
     })
+
+    /** When the clock has something to say next: an event's ten minutes before, its start, or midnight. */
+    const nextMoment = (now: number) => {
+      const midnight = new Date(now)
+      midnight.setHours(24, 0, 0, 0)
+      let at = Math.min(midnight.getTime(), now + CLOCK_MOST_MS)
+      for (const e of merged(now, now + 2 * DAY)) {
+        if (holds(e) && e.start > now) {
+          for (const t of [e.start - SOON_MS, e.start]) {
+            if (t > now && t < at) {
+              at = t
+            }
+          }
+        }
+      }
+      return at
+    }
 
     // Syncing
 
@@ -422,25 +462,196 @@ const make = (settings: Settings) =>
         return heart.beat(round, { accounts: googles.length, calendars, events: n }, line)
       })
 
-    /** One round of the sync loop: every source read and told, then the beat. */
+    /** Every source read and told, then the beat. */
     const syncRound = Effect.gen(function* syncing() {
-      const error = yield* attempt(sync)
-      heart.set("sync", error)
-      const quiet = Date.now() - lastTick
-      heart.set(
-        "clock loop",
-        quiet > 5 * MINUTE ? `no tick since ${new Date(lastTick).toISOString()}` : null,
+      const error = yield* attempt(
+        Effect.andThen(
+          sync,
+          Effect.suspend(() => channels),
+        ),
       )
-      yield* beat(true)
+      heart.set("sync", error)
+      yield* beat(false)
+      return error
     })
 
-    /** One round of the clock loop; a change in what's failing beats at once. */
-    const tickRound = Effect.gen(function* ticking() {
-      const error = yield* attempt(tick)
-      if (error !== null) {
-        heart.set("clock", error)
+    /** One calendar read and told: what Google pushed about it. */
+    const syncOne = (id: string) =>
+      Effect.gen(function* syncingOne() {
+        const c = store.calendars().find((x) => x.id === id)
+        if (c === undefined) {
+          yield* sync
+        } else {
+          const first = c.cursor === null
+          const failed = apply(c, yield* google.read(c, c.cursor))
+          if (first) {
+            initial.add(c.id)
+          }
+          yield* tell
+          if (failed.length > 0) {
+            yield* Effect.fail(new Error(`${c.name}: ${failed.join("; ")}`))
+          }
+        }
+      })
+
+    /** One account's calendars read and told: its list changed. */
+    const syncAccount = (account: string) =>
+      Effect.gen(function* syncingAccount() {
+        yield* syncGoogle(account)
+        yield* tell
+        yield* Effect.suspend(() => channels)
+      })
+
+    /** One sync of what's due; one that fails is due again a minute on. */
+    const syncDue = (what: Due) =>
+      Effect.gen(function* syncingDue() {
+        const error =
+          what === ALL
+            ? yield* syncRound
+            : yield* attempt(what.startsWith("list:") ? syncAccount(what.slice(5)) : syncOne(what))
+        heart.set(what === ALL ? "sync" : `sync ${what}`, error)
+        yield* Queue.offer(moved, true)
+        yield* beat(false)
+        if (error !== null) {
+          yield* Effect.forkScoped(Effect.andThen(Effect.sleep(RETRY_MS), Queue.offer(due, what)))
+        }
+      })
+
+    // Google's pushes
+
+    /**
+     * Every account's list and every calendar watched by a channel to this extension's webhook
+     * address; one near its end made again, one no longer wanted closed.
+     */
+    const channels = Effect.gen(function* watching() {
+      const address = hookUrl()
+      heart.set(
+        "push",
+        address === null ? "no webhook address: set hooks.url in the core's config" : null,
+      )
+      if (address === null) {
+        return
       }
-      yield* beat(false)
+      const want = new Map<
+        string,
+        { readonly account: string; readonly calendar: Calendar | null }
+      >()
+      for (const account of googles) {
+        want.set(`list:${account}`, { account, calendar: null })
+      }
+      for (const c of store.calendars()) {
+        if (c.provider === "google") {
+          want.set(c.id, { account: c.account, calendar: c })
+        }
+      }
+      const pass = heart.pass("push")
+      const now = Date.now()
+      for (const [key, w] of want) {
+        const had = kept.channels.get(key)
+        if (had !== undefined && had.address === address && had.expiration - now > RENEW_MS) {
+          continue
+        }
+        yield* pass.item(
+          key,
+          Effect.gen(function* opening() {
+            const id = crypto.randomUUID()
+            const made = yield* Effect.result(
+              w.calendar === null
+                ? google.watchList(w.account, id, address, kept.secret)
+                : google.watchEvents(w.calendar, id, address, kept.secret),
+            )
+            if (made._tag === "Failure") {
+              // A calendar Google won't push for (holidays, another's read-only one): the safety
+              // sync covers it, and it's tried again in a week.
+              const unsupported = made.failure.status === 400 || made.failure.status === 403
+              kept.channels.set(key, {
+                id,
+                resourceId: "",
+                expiration: now + (unsupported ? 7 * DAY : 0),
+                account: w.account,
+                address,
+                unsupported,
+              })
+              kept.save()
+              if (!unsupported) {
+                yield* Effect.fail(made.failure)
+              }
+            } else {
+              kept.channels.set(key, {
+                id,
+                resourceId: made.success.resourceId,
+                expiration: made.success.expiration,
+                account: w.account,
+                address,
+              })
+              kept.save()
+            }
+            if (had !== undefined && had.resourceId !== "" && made._tag === "Success") {
+              yield* Effect.ignore(google.stopChannel(had.account, had.id, had.resourceId))
+            }
+          }),
+        )
+      }
+      for (const [key, had] of kept.channels) {
+        if (!want.has(key)) {
+          if (had.resourceId !== "") {
+            yield* Effect.ignore(google.stopChannel(had.account, had.id, had.resourceId))
+          }
+          kept.channels.delete(key)
+          kept.save()
+        }
+      }
+      pass.done()
+    })
+
+    /** A post from Google: the calendar (or list) its channel watches is due a sync. */
+    const pushed = (post: Post) =>
+      Effect.gen(function* hearing() {
+        if (post.headers["x-goog-channel-token"] !== kept.secret) {
+          const unknown: Reply = { status: 404, body: "Unknown channel" }
+          return unknown
+        }
+        const key = kept.keyOf(post.headers["x-goog-channel-id"] ?? "")
+        // `sync` is Google saying the channel is open; nothing changed yet.
+        if (key !== null && post.headers["x-goog-resource-state"] !== "sync") {
+          yield* Queue.offer(due, key)
+        }
+        return null
+      })
+
+    /** A Google account connected or gone: every account read again. */
+    const connected = (e: Followed) =>
+      Effect.gen(function* hearingConnection() {
+        const p = isJson(e.payload) ? e.payload : {}
+        const { provider, id } = p
+        if (provider === "google" || (typeof id === "string" && id.startsWith("google:"))) {
+          yield* Queue.offer(due, ALL)
+        }
+      })
+
+    /** Syncs what's due, in turn, as it comes: what Google pushes, and a first sync of everything. */
+    const syncing = Effect.gen(function* draining() {
+      yield* Queue.offer(due, ALL)
+      for (;;) {
+        const first = yield* Queue.take(due)
+        const rest = yield* Queue.takeAll(due)
+        const all = new Set([first, ...rest])
+        for (const what of all.has(ALL) ? [ALL] : all) {
+          yield* syncDue(what)
+        }
+      }
+    })
+
+    /** What's on, said at each moment it changes: when Google's pushes move it, or the time comes. */
+    const clock = Effect.gen(function* ticking() {
+      // timer: sleeps until the next event's own moment (ten minutes before it, its start, or
+      // midnight), or until a sync moves what's on.
+      for (;;) {
+        heart.set("clock", yield* attempt(tick))
+        yield* beat(false)
+        const wait = Math.max(1000, nextMoment(Date.now()) - Date.now())
+        yield* Effect.raceFirst(Effect.sleep(wait), Queue.take(moved))
+      }
     })
 
     // Writing
@@ -822,7 +1033,13 @@ const make = (settings: Settings) =>
       sync,
       tick,
       syncRound,
-      tickRound,
+      syncing,
+      clock,
+      channels,
+      pushed,
+      connected,
+      due,
+      beat,
       merged,
       conflictsIn,
       create,
@@ -844,12 +1061,49 @@ export class Calendars extends Context.Service<
 >()("switch/calendar/Calendars") {
   static readonly layer = (settings: Settings) => Layer.effect(Calendars, make(settings))
 
-  /** Keeps every source in sync and the brain told, until the scope closes. */
+  /**
+   * Keeps every source in sync and the brain told, until the scope closes: synced as Google pushes,
+   * as a connection comes or goes, and told at each event's own moment.
+   */
   static readonly workers = Layer.effectDiscard(
     Effect.gen(function* working() {
       const c = yield* Calendars
-      yield* Effect.forkScoped(Effect.repeat(c.syncRound, Schedule.spaced("1 minute")))
-      yield* Effect.forkScoped(Effect.repeat(c.tickRound, Schedule.spaced("30 seconds")))
+      let stopped = false
+      yield* Effect.forkScoped(
+        Effect.onExit(c.syncing, () =>
+          Effect.sync(() => {
+            stopped = true
+          }),
+        ),
+      )
+      yield* Effect.forkScoped(c.clock)
+      const host = yield* Effect.serviceOption(Host)
+      if (Option.isSome(host)) {
+        yield* Effect.forkScoped(
+          Effect.ignore(host.value.follow(["connection.added", "connection.removed"], c.connected)),
+        )
+      }
+      yield* Effect.forkScoped(
+        Effect.gen(function* safety() {
+          // gap-filler: Google says its pushes aren't all delivered, and has no other way to
+          // hear what one dropped; an hourly sync, jittered, catches it.
+          for (;;) {
+            yield* Effect.sleep(SAFETY_MS * (0.8 + Math.random() * 0.4))
+            yield* Queue.offer(c.due, ALL)
+          }
+        }),
+      )
+      yield* Effect.forkScoped(
+        Effect.gen(function* beating() {
+          // periodic: the heartbeat its manifest promises, beaten only while the sync runs.
+          for (;;) {
+            yield* Effect.sleep(BEAT_MS)
+            if (!stopped) {
+              yield* c.beat(true)
+            }
+          }
+        }),
+      )
     }),
   )
 }

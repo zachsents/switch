@@ -4,7 +4,7 @@
 // leave this process. Sent at start and after each change, in place of the last.
 import { createHash, randomBytes, randomInt } from "node:crypto"
 
-import { Effect, Queue, Schema } from "effect"
+import { Effect, Queue, Schema, Stream } from "effect"
 import { Host } from "switch-ext-kit"
 
 import type { Field, Item } from "./model.ts"
@@ -140,10 +140,8 @@ export const redactions = (v: Vault) =>
       Queue.offerUnsafe(changes, seq)
     })
     yield* give(v)
-    for (;;) {
-      yield* Queue.take(changes)
-      yield* Effect.sleep("200 millis")
-      yield* Queue.clear(changes)
-      yield* give(v)
-    }
+    yield* Stream.fromQueue(changes).pipe(
+      Stream.debounce("200 millis"),
+      Stream.runForEach(() => give(v)),
+    )
   })

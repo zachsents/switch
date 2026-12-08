@@ -43,6 +43,7 @@ import { Models } from "@switch/models"
 import type { ModelError } from "@switch/models"
 import {
   Context,
+  Duration,
   Effect,
   FiberMap,
   Layer,
@@ -614,7 +615,15 @@ const surfaceOf = (messages: readonly unknown[]) =>
   messages.flatMap((m) => Option.toArray(created(m)))[0]?.createSurface.surfaceId ?? ""
 const decodeArgs = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
 
-const backoff = Schedule.min([Schedule.exponential("500 millis"), Schedule.spaced("30 seconds")])
+/** A retry's wait: from half a second, doubling, 30 s at the most. */
+const backoff = Schedule.exponential("500 millis").pipe(
+  Schedule.modifyDelay(({ duration }) =>
+    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+  ),
+)
+
+/** How long a link stays up for its end to be linked again at once, not after `backoff`. */
+const UP_MS = 5000
 
 /** How long a call waits for the app it calls to connect. */
 const APP_WAIT_MS = 60_000
@@ -1162,6 +1171,7 @@ export class Gateway extends Context.Service<
                         /* it went: asking again with the id picks the answer up */
                       })
                   }
+                  // periodic: a heartbeat; the waiting request needs a sign of life while the turn is quiet.
                   const beat = setInterval(() => {
                     tell(last)
                   }, ASK_BEAT_MS)
@@ -1414,17 +1424,18 @@ export class Gateway extends Context.Service<
 
         // Once it's let go, it's no longer listed, and whoever waits for it stops waiting.
         // A link that keeps failing to come up for LINK_FAILING_MS is failing; one that ends after
-        // it came up (a restart) isn't.
-        const keep = (plug: Plug, schedule: Schedule.Schedule<unknown> = backoff) => {
-          let up = false
+        // it came up (a restart) isn't, and is linked again at once: only failing to come up (or
+        // closing within UP_MS of it) waits, by `backoff`, which starts over each time it comes up.
+        const keep = (plug: Plug) => {
+          let up = 0
           let since: number | null = null
           const linked = () => {
-            up = true
+            up = Date.now()
             since = null
             failing(plug.name, "link", null)
           }
-          return Effect.suspend(() => {
-            up = false
+          const once = Effect.suspend(() => {
+            up = 0
             if (plug.instance) {
               instances.set(plug.name, plug.instance)
             }
@@ -1432,7 +1443,7 @@ export class Gateway extends Context.Service<
           }).pipe(
             Effect.tapError((why) =>
               Effect.sync(() => {
-                if (up) {
+                if (up > 0) {
                   return
                 }
                 since ??= Date.now()
@@ -1442,7 +1453,13 @@ export class Gateway extends Context.Service<
               }),
             ),
             Effect.tapError(Effect.logWarning),
-            Effect.retry(schedule),
+            Effect.catchIf(
+              () => up > 0 && Date.now() - up >= UP_MS,
+              () => Effect.void,
+            ),
+            Effect.retry(backoff),
+          )
+          return Effect.forever(once).pipe(
             Effect.orDie,
             Effect.ensuring(
               Effect.sync(() => {
@@ -1463,7 +1480,7 @@ export class Gateway extends Context.Service<
           )
 
         return {
-          keep: (plug) => keep(plug, Schedule.spaced("1 second")),
+          keep: (plug) => keep(plug),
           tools,
           widgets: () => [...listed()].flatMap(([app, c]) => c.widgets.map((w) => ({ ...w, app }))),
           needs: () => [...listed()].flatMap(([app, c]) => c.needs.map((n) => ({ ...n, app }))),

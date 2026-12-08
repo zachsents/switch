@@ -7,6 +7,7 @@
 // train landed shows merged, whatever GitHub shows for it.
 import { Effect, Schema } from "effect"
 import { defineApp, tool } from "switch-ext-kit"
+import { webhook } from "./hooks/hooks.ts"
 
 import { env, getAs, Pull, stats } from "./github.ts"
 import {
@@ -27,7 +28,7 @@ import {
   rollup,
 } from "./prs.ts"
 import type { Emit, Facts } from "./prs.ts"
-import { BUSY_FOR_S, BUSY_S, discovered, QUIET_S, runsOf, save } from "./sense.ts"
+import { BUSY_FOR_S, BUSY_S, discovered, pushed, QUIET_S, runsOf, save } from "./sense.ts"
 
 const DEFAULT_REPO = env("GITHUB_PRS_DEFAULT_REPO") ?? ""
 /** A repo a `pr` call named is watched this long after, whoever's pull requests it has. */
@@ -170,6 +171,6 @@ export const app = defineApp<Emit>({
   name: NAME,
   version: "1",
   instructions: INSTRUCTIONS,
-  tools: [pr, prs, status],
+  tools: [pr, prs, status, webhook(pushed)],
   events: [Pr, Heartbeat],
 })

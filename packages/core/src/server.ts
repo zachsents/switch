@@ -125,6 +125,7 @@ import { eventsRoute, scriptsConfig, scriptsRetire, scriptsRoute } from "./scrip
 import { itemChecks } from "./item-checks.ts"
 import { takeInLayer } from "./take-in.ts"
 import { enrich } from "./outbound.ts"
+import { inboundRoute } from "./inbound.ts"
 import { isPasskey, passkeyRoute } from "./passkey.ts"
 import { peerRoute } from "./peer.ts"
 import { portalPageRoute, portalRoute } from "./portal.ts"
@@ -503,6 +504,7 @@ const layerRuntime = Layer.unwrap(
         extensionOptions: c.extensionOptions,
         dir: c.dir,
         readOnly: c.readOnly,
+        hooksUrl: c.hooksUrl,
         extensions: !c.canary,
         machine: c.machine,
         // Turns elsewhere reach the core over the tailnet, so only when it listens there.
@@ -571,7 +573,13 @@ const widgetsRoute = Layer.unwrap(
 const publicFetch = Effect.gen(function* both() {
   const pages = yield* pagesRoute
   const passkey = yield* passkeyRoute
-  return async (request: Request) => await (isPasskey(request) ? passkey(request) : pages(request))
+  const inbound = yield* inboundRoute
+  return async (request: Request) => {
+    if (inbound.isInbound(request)) {
+      return await inbound.fetch(request)
+    }
+    return await (isPasskey(request) ? passkey(request) : pages(request))
+  }
 })
 const publishedRoute = Layer.unwrap(
   publicFetch.pipe(
@@ -579,6 +587,8 @@ const publishedRoute = Layer.unwrap(
       Layer.mergeAll(
         HttpRouter.add("GET", "/p/*", web(fetch)),
         HttpRouter.add("POST", "/p/passkey/*", web(fetch)),
+        HttpRouter.add("GET", "/in/*", web(fetch)),
+        HttpRouter.add("POST", "/in/*", web(fetch)),
       ),
     ),
   ),

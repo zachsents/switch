@@ -3,7 +3,9 @@
 // beside it (watch.ts).
 import { Schema } from "effect"
 import { defineApp, tool } from "switch-ext-kit"
+import { webhook } from "./hooks/hooks.ts"
 import type { AppEventsService, HostService } from "switch-ext-kit"
+import { pushed } from "./watch.ts"
 
 import { health } from "./common.ts"
 import { Call, Heartbeat, Line } from "./events.ts"
@@ -140,6 +142,6 @@ export const phoneApp = defineApp<HostService | AppEventsService>({
     { provider: "twilio", kind: "key", label: "Twilio", scopes: [], multiple: false },
     { provider: "elevenlabs", kind: "key", label: "ElevenLabs", scopes: [], multiple: false },
   ],
-  tools: [call, result, status],
+  tools: [call, result, status, webhook(pushed)],
   events: [Call, Line, Heartbeat],
 })

@@ -448,6 +448,20 @@ const mac = (key: string, name: string, generation: number) =>
 export const extensionToken = (dir: string, name: string, generation: number) =>
   `sws_${name}.${mac(keyOf(dir), name, generation)}`
 
+/**
+ * The secret in an extension's webhook address (`/in/<name>/<token>`), the same every time it runs:
+ * a provider that posts there is one the extension gave it to.
+ */
+export const hookToken = (dir: string, name: string) =>
+  new Bun.CryptoHasher("sha256", keyOf(dir)).update(`hook:${name}`).digest("base64url")
+
+/** Whether `token` is `name`'s webhook token. */
+export const isHookToken = (dir: string, name: string, token: string) => {
+  const want = Buffer.from(hookToken(dir, name))
+  const got = Buffer.from(token)
+  return want.length === got.length && timingSafeEqual(want, got)
+}
+
 /** The extension a token is for, if it is one of this core's in its current generation. */
 export const extensionOf = (dir: string, token: string, generation: (name: string) => number) => {
   const { name = "", sig = "" } = EXTENSION.exec(token)?.groups ?? {}

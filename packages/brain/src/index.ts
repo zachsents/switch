@@ -204,7 +204,16 @@ export { LayoutCell, LayoutSaved, LayoutWidget, layouts, layoutsConfig } from ".
 export type { Layout } from "./layouts.ts"
 export { recordOf, recordsOf } from "./records.ts"
 export { PrefSet, prefs, prefsConfig } from "./prefs.ts"
-export { cursorOf, passed, react, ReactorPassed, reactorsConfig, startOf } from "./reactors.ts"
+export {
+  cursorOf,
+  passed,
+  react,
+  onKick,
+  ReactorPassed,
+  reactorsConfig,
+  startOf,
+  whenDue,
+} from "./reactors.ts"
 export type { ReactOptions } from "./reactors.ts"
 export {
   installedExtensions,

@@ -17,6 +17,7 @@ import inspect
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import socket
@@ -69,7 +70,9 @@ def apply_config(config):
     REMOTE_PYTHON = config.get("remote_python") or "/usr/bin/python3"
     HOSTS = [h.strip() for h in config.get("hosts") or [] if h.strip()]
     """Where to reach the drive's Mac (user@address) when it isn't plugged in here."""
-    DRIVE_EVERY_S = float(config.get("check_minutes") or 5) * 60
+    DRIVE_EVERY_S = float(config.get("check_minutes") or 30) * 60
+    """While the drive is plugged in here, how often its free space is read again with nothing else said (its
+    plugging in and out comes as it happens)."""
     WAIT_FOR_DRIVE_S = float(config.get("wait_minutes") or 30) * 60
     """How long a job waits for the drive's Mac to come back (asleep, off the network) before an item gives up,
     its originals kept."""
@@ -289,6 +292,7 @@ def drive(op, timeout=900, on_progress=None, **req):
         script = f.read() + f"\n_main({json.dumps(json.dumps(req))})\n"
     p = subprocess.Popen(ssh_cmd(target, REMOTE_PYTHON, "-"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    # periodic: not a loop, one deadline: the call is killed once it has run past its timeout.
     timer = threading.Timer(timeout, p.kill)
     timer.start()
     answer, err = None, []
@@ -1581,27 +1585,93 @@ def resume():
             start(j)
 
 
+class Changes:
+    """kqueue on what the drive and the config can change: /Volumes (a drive mounted or ejected adds or
+    removes its entry), the volume's own folder when it's elsewhere, this extension's folder (config.json
+    written whole and renamed in) and config.json itself (edited in place). wait() returns at the first
+    change or the deadline. Where there's no kqueue (not a Mac), it only waits for the deadline."""
+
+    DIR = select.KQ_NOTE_WRITE | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME if hasattr(select, "kqueue") else 0
+    FILE = DIR | select.KQ_NOTE_EXTEND | select.KQ_NOTE_ATTRIB if hasattr(select, "kqueue") else 0
+
+    def __init__(self):
+        self.kq = select.kqueue() if hasattr(select, "kqueue") else None
+        self.fds = {}
+
+    def watched(self):
+        paths = {"/Volumes": self.DIR, HOME: self.DIR, CONFIG_PATH: self.FILE}
+        if VOLUME:
+            parent = os.path.dirname(VOLUME)
+            paths[parent if parent != "/" else VOLUME] = self.DIR
+        return paths
+
+    def arm(self):
+        """Opens what isn't open yet; what went away (renamed over, ejected) is opened again."""
+        want = self.watched()
+        for path in [p for p in self.fds if p not in want]:
+            os.close(self.fds.pop(path))
+        for path, flags in want.items():
+            if path in self.fds:
+                continue
+            try:
+                fd = os.open(path, os.O_RDONLY | getattr(os, "O_EVTONLY", 0))
+            except OSError:
+                continue
+            self.fds[path] = fd
+            self.kq.control([select.kevent(fd, select.KQ_FILTER_VNODE, select.KQ_EV_ADD | select.KQ_EV_CLEAR, flags)], 0)
+
+    def wait(self, timeout):
+        if self.kq is None:
+            time.sleep(max(timeout, 0))
+            return False
+        self.arm()
+        got = self.kq.control(None, 16, max(timeout, 0))
+        gone = select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME
+        for ev in got:
+            if ev.fflags & gone:
+                for path, fd in list(self.fds.items()):
+                    if fd == ev.ident:
+                        os.close(self.fds.pop(path))
+        return bool(got)
+
+
 @app.background
 def beat():
+    """Looks at the drive and the config when kqueue says they changed. On a clock only: backups
+    (another Mac writes them over the network: gap-filler), the plugged-in drive's free space (written by
+    anything on this Mac: gap-filler, half-hourly) and the daily spot check (periodic)."""
     resume()
+    changes = Changes()
     last_backups = 0.0
+    last_drive = 0.0
+    changed = True
+    # gap-filler: backups land from other Macs over the network and free space moves with anything on
+    # this one, neither with an event here; the drive and config wake it through kqueue (Changes).
     while True:
         try:
             refresh_config()
-            observe_drive()
+            if changed or (mounted_here() and time.time() - last_drive >= DRIVE_EVERY_S):
+                last_drive = time.time()
+                observe_drive()
             spot_check()
         except Exception as e:
             state["last_error"] = f"drive: {type(e).__name__}: {e}"
-        if BACKUPS and (mounted_here() or HOSTS) and time.time() - last_backups >= BACKUP_EVERY_S:
-            last_backups = time.time()
-            try:
-                mind_backups()
-            except Unreachable:
-                pass
-            except Exception as e:
-                state["last_error"] = f"backups: {type(e).__name__}: {e}"
-        time.sleep(min(DRIVE_EVERY_S, BACKUP_EVERY_S))
-
+        due = [SPOT_CHECK_EVERY_S]
+        if mounted_here():
+            due.append(last_drive + DRIVE_EVERY_S - time.time())
+        if BACKUPS and (mounted_here() or HOSTS):
+            if time.time() - last_backups >= BACKUP_EVERY_S:
+                last_backups = time.time()
+                try:
+                    mind_backups()
+                except Unreachable:
+                    pass
+                except Exception as e:
+                    state["last_error"] = f"backups: {type(e).__name__}: {e}"
+            due.append(last_backups + BACKUP_EVERY_S - time.time())
+        changed = changes.wait(min(due))
+        if changed:
+            time.sleep(1)  # a mount or a write settles before it's read
 
 
 def heartbeat():
@@ -1631,6 +1701,7 @@ def heartbeat():
 
 @app.background
 def beats():
+    # periodic: the heartbeat, its manifest's every five minutes.
     while True:
         heartbeat()
         time.sleep(HEARTBEAT_S)

@@ -602,6 +602,8 @@ export const promisesKernel = (config: { readonly threadOf: (space: SpaceId) => 
       return through
     })
 
+    // gap-filler: not a clock: each pass waits for an agent's message to land (brain.changes); its
+    // sleeps gather a burst into one read and back off a failed one.
     yield* Effect.forever(
       Effect.gen(function* pass() {
         const ready = yield* brain.read(readyRead, readTo)

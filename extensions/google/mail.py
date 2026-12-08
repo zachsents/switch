@@ -253,18 +253,30 @@ class Account:
         self.expires_at = time.time() + lasts
         return self.access_token
 
+    def call(self, method, url, **k):
+        """A call with this account's token; one refused for scopes it lacked is made once more with a fresh token,
+        since a token kept here from before a new consent carries only the scopes granted then."""
+        held = self.access_token
+        try:
+            return http(method, url, token=self.token(), **k)
+        except HttpError as e:
+            if not (held and e.status == 403 and ("insufficient authentication scopes" in e.body or "SCOPE_INSUFFICIENT" in e.body)):
+                raise
+            self.access_token = None
+            return http(method, url, token=self.token(), **k)
+
     def get(self, path, **params):
         query = urllib.parse.urlencode([(k, v) for k, vs in params.items() for v in (vs if isinstance(vs, list) else [vs]) if v is not None])
-        return http("GET", f"{API}/{path}" + (f"?{query}" if query else ""), token=self.token())
+        return self.call("GET", f"{API}/{path}" + (f"?{query}" if query else ""))
 
     def post(self, path, body):
-        return http("POST", f"{API}/{path}", token=self.token(), body=body)
+        return self.call("POST", f"{API}/{path}", body=body)
 
     def put(self, path, body):
-        return http("PUT", f"{API}/{path}", token=self.token(), body=body)
+        return self.call("PUT", f"{API}/{path}", body=body)
 
     def delete(self, path):
-        return http("DELETE", f"{API}/{path}", token=self.token())
+        return self.call("DELETE", f"{API}/{path}")
 
     def can_send(self):
         return SEND_SCOPE in google.granted(self.address)

@@ -2,7 +2,7 @@
 // value; they use one (a command's environment, a file, a request) or ask the user for one. The
 // rest are for the user's devices and other extensions, which only ever get ciphertext: called
 // through the core (`/widgets/secrets/<tool>`), never offered to the agent.
-import { Effect, Queue, Schema } from "effect"
+import { Effect, Queue, Schema, Stream } from "effect"
 import { AppEvents, Asks, defineApp, defineEvent, tool } from "switch-ext-kit"
 
 import * as approvals from "./approvals.ts"
@@ -63,6 +63,7 @@ export const heartbeat = (v: Vault) =>
         }),
       )
     })
+    // periodic: the heartbeat itself, its vault's counts and failure said on a clock
     for (;;) {
       yield* Effect.ignore(beat, { log: "Warn" })
       yield* Effect.sleep(`${BEAT} millis`)
@@ -82,13 +83,12 @@ export const announce = Effect.gen(function* announcing() {
   ops.onChange((seq) => {
     Queue.offerUnsafe(seqs, seq)
   })
-  for (;;) {
-    const first = yield* Queue.take(seqs)
-    yield* Effect.sleep("200 millis")
-    const rest = yield* Queue.clear(seqs)
-    const seq = Math.max(first, ...rest)
-    yield* Effect.ignore(events.emit({ type: Changed.type, payload: { seq } }))
-  }
+  yield* Stream.fromQueue(seqs).pipe(
+    Stream.debounce("200 millis"),
+    Stream.runForEach((seq) =>
+      Effect.ignore(events.emit({ type: Changed.type, payload: { seq } })),
+    ),
+  )
 })
 
 /** Asking for approvals from the tool call running now. */

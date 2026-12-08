@@ -4,11 +4,13 @@ import { Effect, Schema } from "effect"
 
 import { AppEvents, defineEvent, tool } from "switch-ext-kit"
 import * as device from "./device.ts"
+import { listen } from "./follow.ts"
 import { said, watch } from "./health.ts"
 import * as procs from "./procs.ts"
 import { profile } from "./profile.ts"
 
 const machine = process.env.SWITCH_MACHINE ?? "mac"
+const FULL_MS = 30 * 60_000
 
 const task = <A>(f: () => Promise<A>) =>
   Effect.tryPromise({ try: f, catch: (e) => (e instanceof Error ? e : new Error(String(e))) })
@@ -26,18 +28,24 @@ const lookAgain = async (was: device.Facts): Promise<device.Facts> => {
   }
 }
 
-export const deviceLooked = watch("device", 3 * 60_000, 2)
+export const deviceLooked = watch("device", 45 * 60_000, 2)
+const deviceChanged = listen(["prompts", "power", "wake", "access"], 120)
 
-/** Prompts on screen looked for every half minute; the rest every five, an event when it changes. */
+/**
+ * Prompts looked at when a prompter's windows come or go, the rest when the power source changes or
+ * the Mac wakes (follow.ts); an event when it changes.
+ */
 export const watchDevice = Effect.gen(function* watching() {
   const events = yield* AppEvents
   let last = ""
   let full = 0
   let facts: device.Facts | null = null
+  let came: readonly string[] = []
   for (;;) {
     const now = Date.now()
     const was: device.Facts | null = facts
-    const due: boolean = was === null || now - full >= 300_000
+    const onlyPrompts = came.length > 0 && came.every((k) => k === "prompts")
+    const due: boolean = was === null || !onlyPrompts || now - full >= FULL_MS
     const read = yield* Effect.result(
       task(async (): Promise<device.Facts> =>
         due || was === null ? await device.read(machine) : await lookAgain(was),
@@ -55,7 +63,12 @@ export const watchDevice = Effect.gen(function* watching() {
         yield* events.emit(Device.make(read.success)).pipe(Effect.ignore)
       }
     }
-    yield* Effect.sleep("30 seconds")
+    // gap-filler: sleep settings and Automation grants post no notification, so with no word from
+    // macOS the whole Mac is read again every half hour.
+    const woke = yield* task(async () => await deviceChanged(FULL_MS)).pipe(
+      Effect.orElseSucceed(() => ({ came: [], failing: null })),
+    )
+    ;({ came } = woke)
   }
 })
 

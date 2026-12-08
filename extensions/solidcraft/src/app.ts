@@ -199,6 +199,7 @@ export const beating = (upstream: Upstream | null, missing: string) =>
         )
       })
       yield* Effect.forkScoped(
+        // periodic: the heartbeat, every BEAT ms, with what the SolidCraft session says of itself.
         Effect.forever(
           Effect.andThen(Effect.ignore(beat, { log: "Warn" }), Effect.sleep(`${BEAT} millis`)),
         ),

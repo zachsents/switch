@@ -1301,6 +1301,7 @@ const resolve = tool(
 
 export const beat = Effect.gen(function* beating() {
   const events = yield* AppEvents
+  // periodic: the heartbeat, every BEAT ms, with how many documents it holds.
   for (;;) {
     const n = (yield* docRows).length
     yield* Effect.ignore(

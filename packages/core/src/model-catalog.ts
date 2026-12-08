@@ -5,7 +5,7 @@ import { homeEnv, Hosts, museEnv, providerOf } from "@switch/agent"
 import type { Host } from "@switch/agent"
 import { Brain, defineRead, EventId } from "@switch/brain"
 import { defaultProfiles } from "@switch/models"
-import { Cause, Context, Effect, Layer, Schema } from "effect"
+import { Cause, Context, Effect, Layer, Queue, Schema, Stream } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 
 import { CoreConfig } from "./config.ts"
@@ -423,22 +423,28 @@ export class Profiles extends Context.Service<
           .pipe(Effect.orDie)
       }
       // Read again whenever the logins change (a machine linking in, an account added or gone), so
-      // a login of an account already here is one with it.
+      // a login of an account already here is one with it: as the hosts say they changed.
       let seen = ""
+      const kick = yield* Queue.sliding<true>(1)
+      hosts.onChange(() => {
+        Queue.offerUnsafe(kick, true)
+      })
+      yield* Queue.offer(kick, true)
       yield* Effect.forkScoped(
-        Effect.forever(
-          Effect.gen(function* watching() {
-            const ids = hosts.all
-              .filter((h) => h.lent !== true)
-              .map((h) => h.id)
-              .toSorted()
-              .join(" ")
-            if (ids !== seen) {
-              seen = ids
-              yield* Effect.exit(refresh)
-            }
-            yield* Effect.sleep("1 minute")
-          }),
+        Stream.fromQueue(kick).pipe(
+          Stream.runForEach(() =>
+            Effect.gen(function* watching() {
+              const ids = hosts.all
+                .filter((h) => h.lent !== true)
+                .map((h) => h.id)
+                .toSorted()
+                .join(" ")
+              if (ids !== seen) {
+                seen = ids
+                yield* Effect.exit(refresh)
+              }
+            }),
+          ),
         ),
       )
       return { current: brain.read(currentRead), refresh }

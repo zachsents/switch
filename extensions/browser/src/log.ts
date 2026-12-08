@@ -36,7 +36,35 @@ export class Log {
   /** The session moved to a tab the page opened. */
   moved = false
 
+  private readonly waiting = new Set<() => void>()
+
+  /** Each report, as it arrives; whoever waits on the next one hears it. */
   apply(method: string, params: Json) {
+    this.take(method, params)
+    this.wake()
+  }
+
+  /** Wakes whoever waits on the next report (or on a change of its own, like a dialog answered). */
+  wake() {
+    for (const w of this.waiting) {
+      w()
+    }
+  }
+
+  /** Resolves at the tab's next report, or after `ms` at most. */
+  async next(ms: number) {
+    const woken = Promise.withResolvers<null>()
+    const wake = () => {
+      woken.resolve(null)
+    }
+    this.waiting.add(wake)
+    const timer = setTimeout(wake, Math.max(0, ms))
+    await woken.promise
+    clearTimeout(timer)
+    this.waiting.delete(wake)
+  }
+
+  private take(method: string, params: Json) {
     const text = (name: string) => str(params[name])
     const main = () => this.mainFrame === null || this.mainFrame === text("frameId")
     if (

@@ -29,6 +29,6 @@
         "browser_act"
       ]
     },
-    "heartbeat": 1080000
+    "heartbeat": 1800000
   }
 }

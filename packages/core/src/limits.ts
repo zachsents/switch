@@ -7,8 +7,8 @@
 // work over too. similar to a redeploy").
 import type { Database } from "bun:sqlite"
 import { getThread, Hosts, route, Sessions } from "@switch/agent"
-import { CloseItem, ItemAnswered, OpenItem } from "@switch/autonomy"
-import { Brain, defineRead, HOME, ItemId, PostMessage, react } from "@switch/brain"
+import { CloseItem, ItemAnswered, ItemOpened, OpenItem } from "@switch/autonomy"
+import { Brain, defineRead, HOME, ItemId, PostMessage, react, whenDue } from "@switch/brain"
 import type { SpaceId, ThreadId } from "@switch/brain"
 import type { Profile } from "@switch/models"
 import { Effect, Layer, Option, Schema } from "effect"
@@ -188,35 +188,41 @@ export const limitsWorker = Layer.effectDiscard(
           }),
       ),
     )
+    // Looked at as room may have changed (the hosts say so: a turn ended, a limit set or reset,
+    // a machine come or gone) and as the suggestion opens or the active profile moves.
+    const lift = Effect.gen(function* lifting() {
+      const open = yield* brain.read(suggestionRead)
+      if (open === null) {
+        return null
+      }
+      // The active profile's turns can run again, or no other has room any more.
+      const { active, roomy } = yield* roomyOthers("heavy").pipe(
+        Effect.provideService(Hosts, hosts),
+        Effect.provideService(Brain, brain),
+      )
+      const lifted = yield* roomFor(active, "heavy").pipe(Effect.provideService(Hosts, hosts))
+      if (lifted || roomy.length === 0) {
+        yield* Effect.ignore(
+          brain.dispatch({
+            id: crypto.randomUUID(),
+            type: CloseItem.type,
+            source: "core",
+            payload: {
+              id: ItemId.make(open),
+              status: "resolved",
+              why: lifted ? "Room again" : "No other profile has room",
+            },
+          }),
+        )
+      }
+      return null
+    })
     yield* Effect.forkScoped(
-      Effect.forever(
-        Effect.gen(function* lifting() {
-          yield* Effect.sleep("30 seconds")
-          const open = yield* brain.read(suggestionRead)
-          if (open === null) {
-            return
-          }
-          // The active profile's turns can run again, or no other has room any more.
-          const { active, roomy } = yield* roomyOthers("heavy").pipe(
-            Effect.provideService(Hosts, hosts),
-            Effect.provideService(Brain, brain),
-          )
-          const lifted = yield* roomFor(active, "heavy").pipe(Effect.provideService(Hosts, hosts))
-          if (lifted || roomy.length === 0) {
-            yield* Effect.ignore(
-              brain.dispatch({
-                id: crypto.randomUUID(),
-                type: CloseItem.type,
-                source: "core",
-                payload: {
-                  id: ItemId.make(open),
-                  status: "resolved",
-                  why: lifted ? "Room again" : "No other profile has room",
-                },
-              }),
-            )
-          }
-        }),
+      whenDue(
+        "Usage limit suggestion",
+        (e) => e.type === ItemOpened.type || e.type === ProfileSelected.type,
+        lift,
+        hosts.onChange,
       ),
     )
   }),

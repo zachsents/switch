@@ -42,8 +42,8 @@ TAB = Browser(app, session="marketplace-search")
 """Its own tab in the user's Chrome, through the browser extension."""
 HEARTBEAT_S = 600
 """How often it says how it is, in vitals/marketplace."""
-TICK_S = 300
-"""About how often it looks for saved searches that are due (at random, up to half again)."""
+IDLE_S = 6 * 3600
+"""How long the scheduler sleeps with no saved search: a saved one wakes it (changed)."""
 MIN_EVERY_H = 2.0
 """The shortest a saved search's schedule may be: Facebook flags an account that searches too often."""
 TEMPLATE_DAYS = 3
@@ -193,12 +193,17 @@ def save(s):
     os.replace(tmp, STATE)
 
 
+changed = threading.Event()
+"""Set when the saved searches change, so the scheduler sleeps again until the new soonest one."""
+
+
 def update(fn):
     with lock:
         s = load()
         out = fn(s)
         save(s)
-        return out
+    changed.set()
+    return out
 
 
 # Marketplace's own queries
@@ -1123,8 +1128,18 @@ def due_watches():
     return sorted((k for k, w in ws.items() if (w.get("next_scan") or 0) <= now_ms()), key=lambda k: ws[k].get("next_scan") or 0)
 
 
+def soonest_s():
+    """Seconds until the soonest saved search is due (0 when one is), IDLE_S with none."""
+    with lock:
+        ws = load()["watches"]
+    at = min((w.get("next_scan") or 0 for w in ws.values()), default=None)
+    return IDLE_S if at is None else min(IDLE_S, max(0.0, (at - now_ms()) / 1000))
+
+
 def run_due():
-    """Scans the most overdue saved search, in its own turn at Facebook: one a tick, so scans never come back to back."""
+    """Scans the most overdue saved search, in its own turn at Facebook: one a turn, so scans never come back to back."""
+    if not due_watches():
+        return
     with facebook_turn():
         key = next(iter(due_watches()), None)
         if not key:
@@ -1159,6 +1174,7 @@ def heartbeat():
 
 @app.background
 def beat():
+    # periodic: the heartbeat is on a clock by design (the manifest's heartbeat promise).
     while True:
         heartbeat()
         time.sleep(HEARTBEAT_S)
@@ -1166,11 +1182,14 @@ def beat():
 
 @app.background
 def scheduler():
+    """Sleeps until the soonest saved search is due (or the saved searches change), then scans it in a turn at Facebook."""
     time.sleep(30)
+    # periodic: saved searches are on a schedule of their own (each every_hours, jittered); this sleeps to the next one.
     while True:
         try:
             run_due()
         except Exception as e:
             app.log("scheduler:", e)
-        time.sleep(TICK_S * random.uniform(1.0, 1.5))
+        changed.clear()
+        changed.wait(max(60.0, soonest_s()))
 

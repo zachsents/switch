@@ -1,0 +1,10 @@
+[
+  {
+    "id": "i-check-copy",
+    "space": "home",
+    "status": "open",
+    "title": "Load Cookie Reject in Chrome",
+    "body": "1. Open `chrome://extensions` in Chrome.\n2. Turn on **Developer mode** at the top right.\n3. Press Load unpacked and pick the [folder](https://example.com/folder).",
+    "kind": "task"
+  }
+]

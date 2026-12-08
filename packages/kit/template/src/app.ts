@@ -58,6 +58,9 @@ export class Notes extends Context.Service<
         )
       })
       yield* Effect.forkScoped(
+        // periodic: the heartbeat its manifest promises. A real sense listens to its source's own
+        // events (a webhook, a socket, a file watch); only one with none at all
+        // looks again on a clock, marked `gap-filler:` with why.
         Effect.forever(
           Effect.andThen(Effect.ignore(beat, { log: "Warn" }), Effect.sleep(`${BEAT} millis`)),
         ),

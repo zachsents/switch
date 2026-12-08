@@ -108,6 +108,8 @@ export const targeted = (args: Json) =>
 const matching = async (tab: Tab, pattern: string, index: number, ms: number) => {
   const re = matcher(pattern)
   const deadline = Date.now() + ms
+  // gap-filler: an element appearing in the DOM is no report of the debugger this follows; a bounded
+  // wait the call asked for, looked at every 400 ms.
   for (;;) {
     const snapshot = await tab.snapshot(2000, false, false)
     const found = snapshot.elements.filter((e) => re.test(line(e)))[index]
@@ -450,6 +452,8 @@ const wait = async (tab: Tab, args: Json) => {
   const gone = args.gone === true
   const seconds = Math.min(Math.max(num(args.timeout) ?? num(args.seconds) ?? 10, 0.5), 120)
   const deadline = Date.now() + seconds * 1000
+  // gap-filler: text appearing or going is no report of the debugger this follows; the wait the agent
+  // asked for (at most two minutes), looked at every 400 ms.
   for (;;) {
     const s = await tab.snapshot(400, false, true)
     const hit = s.outline.split("\n").find((l) => re.test(l))

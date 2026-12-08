@@ -111,6 +111,24 @@ attributes, the ink from classes), A2UI `text`/`label` properties in TypeScript,
 allowlist (`ui-captions.allow`: a path, a tab, words from the string) is for real information only,
 such as a permission that's off. An extension runs it in its check, as the template does.
 
+## Listening, not polling
+
+A sense listens to its source's own events whenever the source has them: a webhook, a socket, a push
+channel, MQTT, a file watch (fs.watch, kqueue), a process's exit, the brain's events (`follow`).
+
+- **Webhooks**: the core gives each extension a public address (`SWITCH_HOOK_URL`, when the core's
+  config has `hooks.url`), and hands every post to it to the extension's `webhook` tool (appOnly):
+  `{ method, headers, query, body }`, header names lowercased, the body as text. What it answers
+  (`{ status, body, headers }`) goes back to the provider. Switch's `packages/hooks` has the helpers
+  (`hookUrl`, `webhook`, `signedBy` for an HMAC-SHA256 signature), linked into an extension's src.
+- **A clock only where nothing pushes**: a loop that looks again every so often is a gap-filler,
+  sparse, jittered and one at a time, against a platform that notices automation most of all.
+  `no-poll` (this package's bin, in the template's `check`) fails on a fixed-interval loop
+  (setInterval, `Schedule.spaced`, `Effect.forever` around a sleep, a sleep in an unbounded loop, a
+  self re-arming setTimeout, Python's `while True: sleep`) unless a comment on its line or right above
+  it says why: `gap-filler: <why the source has no events>`, `periodic: <why the work is on a clock>`
+  (a heartbeat, a sample), or `timer: <the known moment it sleeps until>`.
+
 ## Its state
 
 Its host runs it in a folder of its own, its working directory, and moves that folder with it to

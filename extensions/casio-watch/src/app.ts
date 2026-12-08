@@ -35,6 +35,7 @@ export const Face: Layer.Layer<never, never, AppEventsService> = Layer.effectDis
       }),
     )
     yield* Effect.forkScoped(
+      // periodic: the heartbeat, every BEAT ms while the face is served.
       Effect.forever(
         Effect.andThen(Effect.ignore(beat, { log: "Warn" }), Effect.sleep(`${BEAT} millis`)),
       ),

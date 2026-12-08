@@ -32,6 +32,8 @@ const AT_LEAST = 120
 const AT_MOST = 5000
 /** …and never longer than this. */
 const LOAD_AT_MOST = 15_000
+/** The least a still page is given before it is asked again, its DOM moving meanwhile. */
+const STILL_AGAIN = 40
 /** A debugger command's longest wait. */
 const CDP_MS = 30_000
 
@@ -346,23 +348,23 @@ export class Tab {
       const r = await sent
       return isJson(r) ? r : {}
     }
+    // A dialog opening is the debugger's report (Page.javascriptDialogOpening), heard as it comes.
     const watch = { on: true }
     const opened = (async () => {
-      for (;;) {
-        await Bun.sleep(40)
-        if (!watch.on) {
-          return {}
-        }
+      while (watch.on) {
         if (this.log.dialog !== null) {
           return { dialog: true }
         }
+        await this.log.next(ms)
       }
+      return {}
     })()
     try {
       const r = await Promise.race([sent, opened])
       return isJson(r) ? r : {}
     } finally {
       watch.on = false
+      this.log.wake()
     }
   }
 
@@ -410,7 +412,9 @@ export class Tab {
     } finally {
       if (this.log.dialog === null) {
         // Not waited on: a page still busy past the timeout mustn't hold the answer longer.
-        this.cdp("Runtime.releaseObjectGroup", { objectGroup: SCRIPT_GROUP }).catch(() => {})
+        this.cdp("Runtime.releaseObjectGroup", { objectGroup: SCRIPT_GROUP }).catch(() => {
+          /* empty */
+        })
       }
     }
   }
@@ -454,7 +458,8 @@ export class Tab {
           throw error
         }
         this.s.world = null
-        await Bun.sleep(150)
+        // The new document's context comes as the debugger's report; a moment at most.
+        await this.log.next(150)
       }
     }
   }
@@ -486,11 +491,13 @@ export class Tab {
   async settle(since: number) {
     let leaving = false
     for (;;) {
-      const elapsed = Date.now() - since
+      const now = Date.now()
+      const elapsed = now - since
       const { log } = this
       const loading = log.loadingSince !== null
       const busy = [...log.inflight.values()].some((started) => started >= since)
       const stopped = log.stopped !== null && log.stopped >= since
+      const limit = since + (loading || leaving ? LOAD_AT_MOST : AT_MOST) - now
       if (
         log.dialog !== null ||
         elapsed > LOAD_AT_MOST ||
@@ -498,21 +505,28 @@ export class Tab {
       ) {
         return
       }
-      if (elapsed >= AT_LEAST && !loading && !busy) {
+      // Each wait ends at the debugger's next report (a load, a request done, a dialog) or at the
+      // moment the page could next be still: no look on a clock.
+      let wait = limit
+      if (elapsed < AT_LEAST) {
+        wait = AT_LEAST - elapsed
+      } else if (!loading && !busy) {
         try {
           const quiet = await this.page("quiet()", 3000)
           if (isJson(quiet)) {
             const away = num(quiet.away)
             leaving = away !== null && away <= Date.now() - since && !stopped
-            if (quiet.ready !== "loading" && (num(quiet.idle) ?? 0) >= QUIET_MS && !leaving) {
+            const idle = num(quiet.idle) ?? 0
+            if (quiet.ready !== "loading" && idle >= QUIET_MS && !leaving) {
               return
             }
+            wait = Math.max(QUIET_MS - idle, STILL_AGAIN)
           }
         } catch {
-          // Mid-navigation: looked at again next time round.
+          // Mid-navigation: the new document's report wakes it.
         }
       }
-      await Bun.sleep(80)
+      await log.next(Math.min(wait, Math.max(limit, 0) + 1))
     }
   }
 

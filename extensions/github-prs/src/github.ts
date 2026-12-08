@@ -167,6 +167,53 @@ export const get = (
     return yield* Effect.fail(new RuntimeError("GitHub: not signed in (gh auth login on this Mac)"))
   })
 
+/** A change sent to GitHub (POST, PATCH, DELETE): its answer, never cached. */
+export const send = (
+  method: string,
+  pathname: string,
+  body?: unknown,
+): Effect.Effect<unknown, Error> =>
+  Effect.gen(function* sending() {
+    const url = `${API}/${pathname.replace(/^\/+/u, "")}`
+    for (const attempt of [1, 2]) {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${yield* tokenOf(attempt === 2)}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "switchboard-github-prs",
+        ...(body !== undefined && { "Content-Type": "application/json" }),
+      }
+      const { status, raw } = yield* Effect.tryPromise({
+        try: async () => {
+          const res = await fetch(url, {
+            method,
+            headers,
+            ...(body !== undefined && { body: JSON.stringify(body) }),
+            signal: AbortSignal.timeout(FETCH_MS),
+          })
+          return { status: res.status, raw: await res.text() }
+        },
+        catch: (e) => (e instanceof Error ? e : new RuntimeError(String(e))),
+      })
+      stats.requests += 1
+      if (status === 401 && attempt === 1) {
+        continue
+      }
+      if (status === 404) {
+        return yield* Effect.fail(
+          new LookupError(`GitHub has no ${pathname} (or this login can't change it)`),
+        )
+      }
+      if (status >= 400) {
+        return yield* Effect.fail(
+          new RuntimeError(`GitHub ${method} ${pathname} answered ${status}: ${raw.slice(0, 200)}`),
+        )
+      }
+      return raw === "" ? {} : yield* parseJson(raw)
+    }
+    return yield* Effect.fail(new RuntimeError("GitHub: not signed in (gh auth login on this Mac)"))
+  })
+
 /** `get`, its answer decoded as `schema`. */
 export const getAs = <A>(
   schema: Schema.Codec<A, unknown>,
@@ -228,3 +275,10 @@ export const Found = Schema.Struct({
 export const User = Schema.Struct({ login: text })
 export const Comments = Schema.Array(Schema.Struct({ body: text }))
 export const Compared = Schema.Struct({ status: text })
+
+/** A repository's webhook, as GitHub lists it. */
+export const Hook = Schema.Struct({
+  id: Schema.Int,
+  config: Schema.optionalKey(Schema.NullOr(Schema.Struct({ url: text }))),
+})
+export const Hooks = Schema.Array(Hook)

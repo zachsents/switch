@@ -980,6 +980,7 @@ def prune(now=None):
 
 @app.background
 def beat():
+    # periodic: the heartbeat, and pruning photos past their keep (a TTL)
     while True:
         try:
             prune()

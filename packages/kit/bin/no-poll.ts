@@ -15,6 +15,8 @@
 //   // gap-filler: <the source and why it has no event to listen to>
 //   // periodic: <why the work itself is on a clock, not a look for changes> (a heartbeat, a
 //   //           sample of CPU, a scheduled backup)
+//   // timer: <the known moment it sleeps until> (an event's start, a channel's expiry), woken
+//   //        early by the events that move it
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { parseSync, visitorKeys } from "oxc-parser"
@@ -30,9 +32,9 @@ interface Hit {
 }
 
 const SKIP =
-  /(?:^|\/)(?:node_modules|dist|build|\.git|\.venv|venv|tests?|__tests__|fixtures|template)\/|\.(?:test|spec|d)\.tsx?$|(?:^|\/)test_[^/]*\.py$/u
+  /(?:^|\/)(?:node_modules|dist|build|\.git|\.venv|venv|tests?|__tests__|fixtures)\/|\.(?:test|spec|d)\.tsx?$|(?:^|\/)test_[^/]*\.py$/u
 const CODE = /\.(?:tsx?|mts|py)$/u
-const MARK = /(?:\/\/|#|\*)\s*(?:gap-filler|periodic):\s*\S.{7,}/u
+const MARK = /(?:\/\/|#|\*)\s*(?:gap-filler|periodic|timer):\s*\S.{7,}/u
 const SLEEPY = /^(?:sleep|delay|wait|pause|nap|snooze)$/iu
 const NOT_SLEEP = /^(?:ws|socket|child|proc|process)\b/u
 
@@ -302,7 +304,7 @@ for (const f of found) {
 }
 if (found.length > 0) {
   console.log(
-    "A loop that looks again on a clock. Listen to the source's own events instead (a push channel, a webhook, a socket, MQTT, a file watch). Only where it has none, keep the loop sparse, jittered and serialized, and say so in a comment on the line or right above it: `// gap-filler: <why there's no event source>`, or `// periodic: <why the work itself is on a clock>` for a heartbeat, a sample or a schedule.",
+    "A loop that looks again on a clock. Listen to the source's own events instead (a push channel, a webhook, a socket, MQTT, a file watch). Only where it has none, keep the loop sparse, jittered and serialized, and say so in a comment on the line or right above it: `// gap-filler: <why there's no event source>`, `// periodic: <why the work itself is on a clock>` for a heartbeat, a sample or a schedule, or `// timer: <the known moment it sleeps until>`.",
   )
   process.exit(1)
 }

@@ -492,6 +492,11 @@ export interface HostsShape {
   readonly onGone: (f: (machine: string) => Effect.Effect<void>) => void
   /** Called with each machine that links in, for what waits for a host to start there at once. */
   readonly onAttach: (f: (machine: string) => Effect.Effect<void>) => void
+  /**
+   * Called as room may have changed: a host or machine come or gone, a limit set, a window learned,
+   * a turn ended, and once a limit or a window's reset passes. `f` must only take note (no work).
+   */
+  readonly onChange: (f: () => void) => void
 }
 
 // Ported from Switchboard's accounts.rs: a running turn counts for about what one takes of a
@@ -528,6 +533,9 @@ const placeOf = (s: HostState, folders: ReadonlySet<string> | undefined) =>
 
 const lendNone = (): readonly Host[] => []
 
+/** The longest a timer can wait (setTimeout's limit); one set further off fires early, harmlessly. */
+const MAX_TIMER_MS = 2 ** 31 - 1
+
 const makeHosts = (initial: readonly Host[]): HostsShape => {
   let hosts = [...initial]
   // Machines linked in, and the hosts of the accounts lent to each.
@@ -548,10 +556,33 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
   const busy = new Map<string, number>()
   const busyBy = new Map<string, string>()
   const machineOf = (id: string) => find(id)?.machine
+  // Who's told of a change, and one timer for the next limit or window to reset.
+  const listeners: (() => void)[] = []
+  let resetTimer: ReturnType<typeof setTimeout> | undefined
+  const changed = () => {
+    for (const f of listeners) {
+      f()
+    }
+    armResets()
+  }
+  // Armed for the next reset to come (a deadline, not a period): it fires once each passes.
+  const armResets = () => {
+    clearTimeout(resetTimer)
+    const now = Date.now()
+    const times = [
+      ...limited.values(),
+      ...[...windows.values()].flatMap((ws) => ws.map((w) => w.resetsAt)),
+    ].filter((t) => t > now && t < Number.MAX_SAFE_INTEGER)
+    if (times.length > 0) {
+      resetTimer = setTimeout(changed, Math.min(Math.min(...times) - now + 1000, MAX_TIMER_MS))
+      resetTimer.unref()
+    }
+  }
   const relend = () => {
     lent = [...machines.values()]
       .flatMap((m) => lender(m))
       .filter((l) => !hosts.some((h) => h.id === l.id))
+    changed()
   }
   const all = () => [...hosts, ...lent]
   const find = (id: string) => all().find((h) => h.id === id)
@@ -598,6 +629,7 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
     merge: (next) =>
       Effect.sync(() => {
         same = next
+        changed()
       }),
     lend: (f) =>
       Effect.sync(() => {
@@ -692,19 +724,25 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
             m?.awake?.(false)
           }
         }
+        changed()
       }),
     limit: (id, until, problem) =>
       Effect.sync(() => {
         const a = account(id)
         limited.set(a, until)
         problems.set(a, problem ?? "")
+        changed()
       }),
     learn: (id, next) =>
       Effect.sync(() => {
         const a = account(id)
         const before = windows.get(a) ?? []
         windows.set(a, next)
-        return windowsKey(before) !== windowsKey(next)
+        const moved = windowsKey(before) !== windowsKey(next)
+        if (moved) {
+          changed()
+        }
+        return moved
       }),
     states: Effect.sync(() => {
       const now = Date.now()
@@ -748,6 +786,9 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
     },
     onAttach: (f) => {
       attached.push(f)
+    },
+    onChange: (f) => {
+      listeners.push(f)
     },
   }
 }

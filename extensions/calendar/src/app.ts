@@ -4,6 +4,7 @@
 import { Effect, Schema } from "effect"
 
 import { BASIC_CATALOG, defineApp, SWITCH_CATALOG, tool } from "switch-ext-kit"
+import { webhook } from "./hooks/hooks.ts"
 import { Calendars } from "./calendars.ts"
 import * as google from "./google.ts"
 import type { Fields } from "./calendars.ts"
@@ -378,6 +379,14 @@ const sync = tool(
     }),
 )
 
+/** Google's pushes: the calendar a channel watches changed. */
+const pushed = webhook((post) =>
+  Effect.gen(function* hearing() {
+    const c = yield* Calendars
+    return yield* c.pushed(post)
+  }),
+)
+
 const status = tool(
   "status",
   {
@@ -511,7 +520,9 @@ export const calendarApp = defineApp<Calendars>({
     writes,
     sync,
     status,
+    pushed,
   ],
+  reaches: { follows: ["connection.added", "connection.removed"] },
   events: calendarEvents,
   widgets: [
     {

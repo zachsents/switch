@@ -285,6 +285,7 @@ class SimPrinter {
     let prepared = 0
     let ranOut = false
     clearInterval(this.tick)
+    // periodic: the simulated printer's own clock, a print advancing a step at a time
     this.tick = setInterval(() => {
       const now = String(this.raw.gcode_state)
       if (now === "PREPARE") {
@@ -358,6 +359,7 @@ const GREY = Buffer.from(
 )
 
 export const simEye: Eye = (_id, signal, onFrame) => {
+  // periodic: the simulated camera's frame rate
   const tick = setInterval(() => {
     onFrame(GREY)
   }, 1000)

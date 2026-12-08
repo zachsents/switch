@@ -21,7 +21,7 @@ import { CANCELED, isActive, RUN_OUT_STAGE } from "./state.ts"
 import type { View } from "./state.ts"
 
 /** A printer offline this long counts as gone; shorter drops are reconnects. */
-const GONE_MS = 30_000
+export const GONE_MS = 30_000
 /** A job's printer silent this long is lost (power or Wi-Fi). */
 export const LOST_MS = 5 * 60_000
 /** Stages a person pauses on (the screen, a pause in the G-code). */

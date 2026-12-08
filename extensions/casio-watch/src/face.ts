@@ -499,6 +499,7 @@ const draw = () => {
   frame()
   const loop = () => {
     frame()
+    // periodic: a clock face drawn each quarter second, on the quarter.
     setTimeout(loop, 250 - (Date.now() % 250))
   }
   loop()

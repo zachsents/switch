@@ -46,6 +46,6 @@ else
   prs=$(git log --no-merges --format='%(trailers:key=Public-PR,valueonly)' "$last..$sha" | grep -E '^[0-9]+$' | sort -un || true)
   commit=$(git commit-tree "$sha^{tree}" -p "$parent" -F "$tmp/msg")
 fi
-git push -q "$public" "$commit:refs/heads/main"
+SWITCH_PUBLISHING=1 git push -q "$public" "$commit:refs/heads/main"
 for n in ${prs:-}; do gh pr close "$n" -R "$repo" -c "Landed in $commit." >/dev/null || true; done
 echo "$commit"

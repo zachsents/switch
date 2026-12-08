@@ -57,6 +57,7 @@ import {
   ThreadId,
   touches,
   userOf,
+  whenDue,
   whoOf,
   saidSql,
 } from "@switch/brain"
@@ -465,7 +466,6 @@ export const brief = (found: Found) => {
 }
 
 const MINUTE = 60_000
-const MAX_SLEEP = MINUTE
 /** How often a broken watch's open surprise is looked at again. */
 const SWEEP_MS = 5 * MINUTE
 /** How often watches look at what landed. */
@@ -1186,34 +1186,36 @@ export const expectationWorker = (config: ExpectConfig) =>
     )
     yield* Effect.forkScoped(retire)
 
+    // The watches look over what landed as it lands, a batch at most every WATCH_MS; first over
+    // what landed since their cursor.
+    const head = yield* brain.read(headRead)
     yield* Effect.forkScoped(
-      Effect.forever(
-        Effect.andThen(Effect.ignore(watch, { log: "Warn" }), Effect.sleep(`${WATCH_MS} millis`)),
+      Effect.andThen(
+        Effect.ignore(watch, { log: "Warn" }),
+        brain.changes(head).pipe(
+          Stream.groupedWithin(4096, `${WATCH_MS} millis`),
+          Stream.runForEach(() => Effect.ignore(watch, { log: "Warn" })),
+        ),
       ),
     )
 
-    // A change to any expectation cuts the sleep short.
-    const changed = (after: number) =>
-      brain.changes(after).pipe(
-        Stream.filter((e) => e.type.startsWith("expectation.")),
-        Stream.take(1),
-        Stream.runDrain,
-      )
-    yield* Effect.forever(
+    // Run as any expectation changes, and at the time the next is due. One held back is next
+    // looked at when its rest or minute is up, not at its passed time. The broken watches' sweep
+    // is due every SWEEP_MS: what breaks one (a task it reads gone quiet) says nothing.
+    yield* whenDue(
+      "Expectations",
+      (e) => e.type.startsWith("expectation."),
       Effect.gen(function* timing() {
-        const from = yield* brain.read(headRead)
         yield* Effect.ignore(tick, { log: "Warn" })
-        // One held back is next looked at when its rest or minute is up, not at its passed time.
-        let next: number | null = null
+        let next = swept + SWEEP_MS
         for (const x of yield* brain.read(openRead)) {
           const own = dueAt(x)
           const t = own === null ? null : Math.max(own, later.get(keyOf(x)) ?? 0)
-          if (t !== null && (next === null || t < next)) {
+          if (t !== null && t < next) {
             next = t
           }
         }
-        const wait = next === null ? MAX_SLEEP : Math.min(MAX_SLEEP, Math.max(0, next - Date.now()))
-        yield* Effect.raceFirst(Effect.sleep(wait), changed(from))
+        return next
       }),
     )
   })

@@ -23,13 +23,14 @@ import {
   react,
   readThrough,
   SpaceId,
+  whenDue,
 } from "@switch/brain"
 import type { Incoming, Projection, StoredEvent } from "@switch/brain"
 import { Activity, Gateway } from "@switch/gateway"
 import type { Note } from "@switch/gateway"
 import { Models } from "@switch/models"
 import type { Question } from "@switch/models"
-import { Effect, Layer, Option, Schema } from "effect"
+import { Effect, Exit, Layer, Option, Schema } from "effect"
 
 import { spaceAboutRead } from "./asks.ts"
 import { threadOf } from "./context.ts"
@@ -524,34 +525,52 @@ export const notifier = (phone: Phone) =>
         })
 
       // A burst comes as one: what joins within 5 s of the last waits for the rest, 20 s at the
-      // most (monologue/src/notify.rs:41-44, 135-176), by the times each joined.
+      // most (monologue/src/notify.rs:41-44, 135-176), by the times each joined. Returns when the
+      // burst is due, or null when it went out or there's none.
       const flush = (ready: readonly Queued[]) =>
         Effect.gen(function* flushing() {
-          const now = Date.now()
+          if (ready.length === 0) {
+            return null
+          }
           const first = Math.min(...ready.map((q) => q.due))
           const last = Math.max(...ready.map((q) => q.due))
-          if (ready.length === 0 || now < Math.min(last + SETTLE_MS, first + LONGEST_MS)) {
-            return
+          const at = Math.min(last + SETTLE_MS, first + LONGEST_MS)
+          if (Date.now() < at) {
+            return at
           }
           const news = ready.map((q) => q.note)
           const [only] = news
           yield* send(news.length === 1 && only !== undefined ? only : together(news))
           yield* record(ready.map((q) => done(q.key)))
+          return null
         })
 
+      // Woken by the queue's own events and by a timer for the next thing due, never on a poll.
+      const QUEUE = new Set<string>([NotifyQueued.type, NotifyReady.type, NotifyDone.type])
       yield* Effect.forkScoped(
-        Effect.forever(
-          Effect.gen(function* ticking() {
-            yield* Effect.sleep("1 second")
+        whenDue(
+          "Notifications",
+          (e) => QUEUE.has(e.type),
+          Effect.gen(function* stepping() {
             const now = Date.now()
             const all = yield* brain.read(queuedRead)
-            yield* Effect.forEach(
+            const checks = yield* Effect.forEach(
               all.filter((q) => !q.ready && q.due <= now),
-              (q) => Effect.ignore(check(q), { log: "Warn" }),
-              { concurrency: "unbounded", discard: true },
+              (q) => Effect.exit(check(q)),
+              { concurrency: "unbounded" },
             )
-            yield* flush(all.filter((q) => q.ready))
-          }).pipe(Effect.ignore({ log: "Warn", message: "Notifications" })),
+            const failed = checks.filter(Exit.isFailure)
+            const later = all.filter((q) => !q.ready && q.due > now).map((q) => q.due)
+            if (failed.length > 0) {
+              yield* Effect.logWarning("Notifications", failed[0])
+              later.push(now + 5000)
+            }
+            const burst = yield* flush(all.filter((q) => q.ready))
+            if (burst !== null) {
+              later.push(burst)
+            }
+            return later.length === 0 ? null : Math.min(...later)
+          }),
         ),
       )
 

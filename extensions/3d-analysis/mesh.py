@@ -1993,6 +1993,7 @@ def beat():
     if warming:
         warm()
         heartbeat()
+    # periodic: the heartbeat, and a sweep of meshes past their keep (a TTL)
     while True:
         time.sleep(HEARTBEAT_S)
         try:

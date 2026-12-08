@@ -94,6 +94,8 @@ export const findCode = async ({
   sleep = Bun.sleep,
 }: Find): Promise<string | null> => {
   const until = Date.now() + wait
+  // gap-filler: a code arrives in another extension (texts, Gmail) and an extension has no subscription
+  // to another's events, only its tools; a bounded wait (`wait`), asked every EVERY.
   for (;;) {
     // A source failing (its Mac asleep, no Messages there) means the others, never its error.
     const answers = await Promise.all(

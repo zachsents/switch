@@ -13,7 +13,8 @@
     "format": "oxfmt --write .",
     "fix": "bun run lint && bun run format",
     "captions": "ui-captions src",
-    "check": "bun run typecheck && bun run captions && bun run fix"
+    "check": "bun run typecheck && bun run captions && bun run no-poll && bun run fix",
+    "no-poll": "no-poll src"
   },
   "extension": {
     "name": "hello",

@@ -22,6 +22,7 @@ export const stallsWatch = Layer.effectDiscard(
     const brain = yield* Brain
     let last = performance.now()
     yield* Effect.forkScoped(
+      // periodic: a stall detector; a tick that comes back late is the only sign the loop was held.
       Effect.forever(
         Effect.gen(function* tick() {
           yield* Effect.sleep(`${TICK_MS} millis`)

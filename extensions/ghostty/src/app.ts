@@ -54,6 +54,7 @@ export class Health extends Context.Service<
           }),
         )
       }).pipe(Effect.ignore({ log: "Warn" }))
+      // periodic: the heartbeat, every BEAT ms while the extension runs.
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(beat, Effect.sleep(`${BEAT} millis`))))
       return {
         settle: (now) =>

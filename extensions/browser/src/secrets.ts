@@ -191,6 +191,8 @@ const filledCard = async (tab: Tab, pick: string) => {
     throw new Error("The browser filled nothing")
   }
   const since = Date.now()
+  // gap-filler: the browser filling its own card form fires no event the debugger reports; a bounded
+  // wait (FILLING) looked at every 300 ms while a fill is under way.
   for (;;) {
     const filled = await tab.pageJson("cardFilled()")
     const has = (f: string) => (num(filled[f]) ?? 0) > 0

@@ -1724,6 +1724,8 @@ export const migrations = Layer.effectDiscard(
       const connections = yield* Connections
       // When each service is looked at again: after a failure, soon.
       const next = new Map<string, number>()
+      // gap-filler: an extension's own session signing in (only `verify` asking it tells), a
+      // Keychain item gone and an extension coming up with a legacy need send the core no word.
       for (;;) {
         yield* connections.repair.pipe(Effect.ignore)
         for (const n of connections.legacy()) {

@@ -147,6 +147,7 @@ def heartbeat():
 
 @app.background
 def beat():
+    # periodic: the heartbeat is on a clock by design (the manifest's heartbeat promise).
     while True:
         heartbeat()
         time.sleep(HEARTBEAT_S)

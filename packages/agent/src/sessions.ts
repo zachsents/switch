@@ -22,6 +22,7 @@ import {
   FiberSet,
   Layer,
   Option,
+  Queue,
   Semaphore,
   Stream,
 } from "effect"
@@ -346,8 +347,10 @@ const MOVE =
 const CARRIED = [LIMIT_CUT, CUT, PAUSE, MOVE, SIGNED_OUT_CUT, REFRESH_CUT, NOT_STARTED_CUT]
 /** A process ended by SIGTERM or SIGKILL, or with its host's link (remote.ts ends those with -1). */
 const SIGNALLED = new Set([143, 137, -1])
-/** How often work waiting for a host looks again: an account's limit may lift, its machine link back, or the profile change. A cut turn's carry-on waits for it too, so the core serves its tools first. */
+/** How long after the start work waiting for a host is first looked at: a cut turn's carry-on waits so the core serves its tools first. */
 const WAIT_RETRY = "5 seconds"
+/** How often waiting work looks again with no change heard (`drain`), give or take a tenth. */
+const WAIT_LOOK = 60_000
 /** How many waiting threads a drain starts at once: their sessions launch side by side, without a burst of a dozen hitting the core and hosts together. */
 const DRAIN_STARTS = 4
 /** How long work finds every host at a limit before they're told it waits: a machine linking back in may still take it. */
@@ -1835,6 +1838,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         ),
       )
       const looking = Effect.gen(function* looking() {
+        // gap-filler: a login signed in again, or its program installed, on a machine sends the
+        // core no word; only `back` asking it tells, so it's asked every few minutes.
         while (yield* still) {
           yield* Effect.sleep(HELD_LOOK)
           const host = hosts.get(id)
@@ -1912,7 +1917,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   })
 
   // A machine linking in (the core just restarted, or it came back) takes what waits at once, not
-  // at the next look (WAIT_RETRY): a deploy's carry-ons waited up to 5 s more for it (Dec 5).
+  // at a later look: a deploy's carry-ons waited up to 5 s more for it (Dec 5).
   hosts.onAttach(() => Effect.asVoid(fork(drain)))
 
   // Another profile: turns under way on a provider it doesn't run them on pause, as for an update,
@@ -2195,7 +2200,29 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   yield* restoreAccounts()
   if (config.recover !== false) {
     yield* recoverLeft()
-    yield* fork(Effect.forever(Effect.andThen(Effect.sleep(WAIT_RETRY), drain)))
+    // Work waiting for a host is looked at as room may have changed (the hosts say so: a turn
+    // ended, a limit set or reset, an account or machine come or gone), one drain at a time.
+    const drains = yield* Queue.sliding<true>(1)
+    hosts.onChange(() => {
+      Queue.offerUnsafe(drains, true)
+    })
+    yield* Queue.offer(drains, true)
+    yield* fork(
+      Effect.andThen(
+        Effect.sleep(WAIT_RETRY),
+        Stream.fromQueue(drains).pipe(Stream.runForEach(() => drain)),
+      ),
+    )
+    yield* fork(
+      // gap-filler: a quiet machine heard again (reachable once more) tells the hosts nothing, nor
+      // does a kick that failed for its own reason; a sparse, jittered look covers those.
+      Effect.forever(
+        Effect.andThen(
+          Effect.suspend(() => Effect.sleep(WAIT_LOOK + Math.random() * WAIT_LOOK * 0.1)),
+          Queue.offer(drains, true),
+        ),
+      ),
+    )
   }
 
   yield* Effect.addFinalizer(() =>

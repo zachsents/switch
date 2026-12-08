@@ -431,6 +431,11 @@ pub fn bindings() -> Vec<KeyBinding> {
         key_binding("cmd-.", crate::thread::StopTurn, Some("Thread")),
         key_binding("cmd-c", crate::thread::CopyThread, Some("Thread && !TextField")),
         key_binding("cmd-a", text_field::SelectAll, Some("Thread && !TextField")),
+        // Words with a selection of their own (an ask's, a widget's): theirs, not the column's
+        // around them, which knows nothing of it.
+        key_binding("cmd-c", text_field::Copy, Some("Selectable")),
+        key_binding("cmd-a", text_field::SelectAll, Some("Selectable")),
+        key_binding("cmd-c", text_field::Copy, Some("Reader && !TextField")),
     ];
     // F10 opens the menu bar's menus on Windows, as it opens a menu bar there.
     if cfg!(not(target_os = "macos")) {

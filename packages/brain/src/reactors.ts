@@ -3,7 +3,7 @@
 // carries ids derived from the event it reacts to (`<reactor>:<seq>`), so reading an event again
 // after a restart does nothing twice. A new reactor starts at the head: old history isn't news.
 import type { Database } from "bun:sqlite"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Fiber, Queue, Schema, Stream } from "effect"
 
 import { Brain } from "./brain.ts"
 import { defineEvent, on } from "./defs.ts"
@@ -130,7 +130,21 @@ export const react = <R>(
       at.handled = false
       return passed(name, through)
     })
-    yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(HANDLED_MS), save)))
+    // One save armed at a time, once there's something to save: none while nothing comes.
+    const armed = { on: false }
+    const arm = Effect.suspend(() => {
+      const due = at.handled || Date.now() - at.savedAt >= PASSED_MS
+      if (armed.on || options.fresh === true || !due) {
+        return Effect.void
+      }
+      armed.on = true
+      const later = Effect.sync(() => {
+        armed.on = false
+      })
+      return Effect.forkScoped(
+        Effect.sleep(HANDLED_MS).pipe(Effect.andThen(later), Effect.andThen(save)),
+      )
+    })
     return yield* brain.changes(from).pipe(
       Stream.runForEach((e) =>
         Effect.gen(function* one() {
@@ -142,7 +156,75 @@ export const react = <R>(
             at.handled = true
           }
           at.read = e.seq
+          yield* arm
         }),
       ),
     )
+  })
+
+/** A failed step tries again this long after. */
+const RETRY_MS = 5000
+
+/**
+ * Runs `step` at once, again whenever `kick` is offered, and at the time `step` names (epoch ms)
+ * when it names one: what comes due on a clock wakes at its time, not on a poll. One step at a
+ * time; kicks during one wake a single step after it. A failed step tries again a little later.
+ */
+export const onKick = <R>(
+  name: string,
+  kick: Queue.Queue<true>,
+  step: Effect.Effect<number | null, unknown, R>,
+) =>
+  Effect.gen(function* stepping() {
+    const timer: { fiber: Fiber.Fiber<boolean> | null } = { fiber: null }
+    const safe = step.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning(name, cause).pipe(Effect.map(() => Date.now() + RETRY_MS)),
+      ),
+    )
+    yield* Queue.offer(kick, true)
+    return yield* Stream.fromQueue(kick).pipe(
+      Stream.runForEach(() =>
+        Effect.gen(function* once() {
+          const next = yield* safe
+          if (timer.fiber !== null) {
+            yield* Fiber.interrupt(timer.fiber)
+          }
+          timer.fiber =
+            next === null
+              ? null
+              : yield* Effect.forkScoped(
+                  Effect.sleep(Math.max(0, next - Date.now())).pipe(
+                    Effect.andThen(Queue.offer(kick, true)),
+                  ),
+                )
+        }),
+      ),
+    )
+  })
+
+/**
+ * `onKick`, kicked by each event `wanted` picks as it commits, and by whatever `also` hands its
+ * kick to (another source's change callback).
+ */
+export const whenDue = <R>(
+  name: string,
+  wanted: (e: StoredEvent) => boolean,
+  step: Effect.Effect<number | null, unknown, R>,
+  also?: (kick: () => void) => void,
+) =>
+  Effect.gen(function* watching() {
+    const brain = yield* Brain
+    const kick = yield* Queue.sliding<true>(1)
+    also?.(() => {
+      Queue.offerUnsafe(kick, true)
+    })
+    const head = yield* brain.read(headRead)
+    yield* Effect.forkScoped(
+      brain.changes(head).pipe(
+        Stream.filter(wanted),
+        Stream.runForEach(() => Queue.offer(kick, true)),
+      ),
+    )
+    return yield* onKick(name, kick, step)
   })

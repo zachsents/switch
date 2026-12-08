@@ -557,6 +557,7 @@ class Server:
 
     def _heartbeats(self, over):
         beat = {}
+        # periodic: each subscription's heartbeat, on its own clock; the second is when one is looked at.
         while not over.wait(1):
             now = time.monotonic()
             with self._subs_lock:

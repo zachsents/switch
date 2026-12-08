@@ -5,8 +5,9 @@ Messenger, which has no API. This sense reads them from the Marketplace inbox
 (facebook.com/marketplace/inbox) in the user's own Chrome, signed in to Facebook, through the
 browser extension: one background tab (session `marketplace-chats`) that loads the inbox, reads the
 Buying and Selling tabs, and goes back to about:blank, every 10 to 14 minutes at random (20 to 28 at
-night), a few minutes clear of the saved searches' scans (server.facebook_turn): Facebook flags an
-account whose looks come fast or on a steady beat.
+night), one at a time with every other look at Meta on this Mac (the saved searches' scans and the
+instagram extension's, meta_turn) and 5 to 12 minutes clear of the last (server.facebook_turn):
+Facebook flags an account whose looks come fast or on a steady beat.
 
 It emits each conversation as `fb-marketplace-chat:<person>-<listing>-<hash>` (a chat event),
 again whenever its latest message or read state changes: who and which listing, the latest
@@ -462,6 +463,8 @@ def ask_signin():
 def loop():
     load_state()
     full = True
+    # gap-filler: Messenger has no API, push or feed for a personal account, so the inbox is read in the browser:
+    # sparse (10-28 min), jittered, and serialized with every Meta look on this Mac (meta_turn's lock and gap).
     while True:
         wait_s, live = interval()
         t = now_ms()

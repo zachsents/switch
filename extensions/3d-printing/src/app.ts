@@ -66,7 +66,7 @@ import type { Verdict } from "./wait.ts"
 import type { Raw, View } from "./state.ts"
 import { makingTools } from "./making.ts"
 import { INTERVAL_S, MIN_INTERVAL_S, plateStem, Recorders, timelapseRoot } from "./timelapse.ts"
-import { track } from "./track.ts"
+import { GONE_MS, track } from "./track.ts"
 import { BEAT_MS, heartbeat } from "./vitals.ts"
 import { plateRoute, tunnelUpload } from "./tunnel.ts"
 import type { Seen } from "./track.ts"
@@ -254,6 +254,27 @@ export class Printers extends Context.Service<
             : v
         }
 
+        /** A printer's work done again at `at` (a hold's end, settle or resend; the light's retry; the end of a
+         * drop's grace), which no report may mark: one timer per printer, at the earliest asked. */
+        const wakes = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>()
+        const wakeAt = (e: Entry, at: number) => {
+          const { id } = e.printer
+          const w = wakes.get(id)
+          if (w && w.at <= at) {
+            return
+          }
+          clearTimeout(w?.timer)
+          // periodic: a one-shot at a deadline on the clock (a hold or retry ending), only while one is pending
+          const timer = setTimeout(
+            () => {
+              wakes.delete(id)
+              react(e)
+            },
+            Math.max(0, at - Date.now()),
+          )
+          wakes.set(id, { at, timer })
+        }
+
         /** Keeps a printer's hold: its targets set again when they slip, the printer cooled when it runs out. */
         const keep = (e: Entry) => {
           const { id } = e.printer
@@ -277,6 +298,7 @@ export class Printers extends Context.Service<
             link.send(temps(link.nextSeq(), 0, h.bed === undefined ? undefined : 0)).catch(ignore)
             return
           }
+          wakeAt(e, h.until)
           const slipped =
             target(raw, "nozzle_target_temper") !== h.nozzle ||
             (h.bed !== undefined && target(raw, "bed_target_temper") !== h.bed)
@@ -289,6 +311,7 @@ export class Printers extends Context.Service<
             h.sentAt = now
             link.send(temps(link.nextSeq(), h.nozzle, h.bed)).catch(ignore)
           }
+          wakeAt(e, Math.max(h.slippedAt + SETTLE_MS, h.sentAt + RESEND_MS))
         }
 
         const seen = new Map<string, Seen>()
@@ -314,6 +337,8 @@ export class Printers extends Context.Service<
             jobs.set(lit.printer, lit)
             saveJobs(jobs)
             e.link.send(ledctrl(e.link.nextSeq(), true)).catch(ignore)
+          } else if (isActive(v.state) && v.light === false) {
+            wakeAt(e, j.lightAt + LIGHT_MS + 1)
           }
         }
 
@@ -449,7 +474,7 @@ export class Printers extends Context.Service<
 
         let beatAt = 0
         let lastFailing: string | null = null
-        /** The heartbeat, from the ticker: every BEAT_MS, and at once when what's failing changes. */
+        /** The heartbeat: every BEAT_MS, and at once when what's failing changes. */
         const beat = () => {
           const now = Date.now()
           const { draft, failing } = heartbeat(
@@ -484,30 +509,21 @@ export class Printers extends Context.Service<
           }
         }
 
-        for (const e of entries) {
-          e.link.subscribe(() => {
-            guard(e, "reports", step)
-            guard(e, "start", mind)
-            guard(e, "heat hold", keep)
-            guard(e, "light", keepLight)
-          })
-        }
-        const keeper = setInterval(() => {
-          for (const e of entries) {
-            guard(e, "heat hold", keep)
-            guard(e, "light", keepLight)
-          }
-        }, 2000)
-        // Offline only counts after GONE_MS, which no report marks.
-        const ticker = setInterval(() => {
-          for (const e of entries) {
-            guard(e, "reports", step)
-            guard(e, "start", mind)
-            if (e.link.online()) {
-              downSince.delete(e.printer.id)
-            } else if (!downSince.has(e.printer.id)) {
-              downSince.set(e.printer.id, Date.now())
-            }
+        /** All of a printer's work, on each of its reports and connection changes (a full report is asked
+         * for after 30 s of quiet, and a down printer's redials notify too), and at its deadlines. */
+        const react = (e: Entry) => {
+          const { id } = e.printer
+          guard(e, "reports", step)
+          guard(e, "start", mind)
+          guard(e, "heat hold", keep)
+          guard(e, "light", keepLight)
+          if (e.link.online()) {
+            downSince.delete(id)
+          } else if (!downSince.has(id)) {
+            const now = Date.now()
+            downSince.set(id, now)
+            // Offline only counts after GONE_MS, which no report marks.
+            wakeAt(e, now + GONE_MS + 1000)
           }
           void (async () => {
             try {
@@ -518,11 +534,20 @@ export class Printers extends Context.Service<
             }
           })()
           beat()
-        }, 5000)
+        }
+        for (const e of entries) {
+          e.link.subscribe(() => {
+            react(e)
+          })
+        }
+        // periodic: the heartbeat, every BEAT_MS whatever the printers do
+        const beater = setInterval(beat, BEAT_MS)
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
-            clearInterval(ticker)
-            clearInterval(keeper)
+            clearInterval(beater)
+            for (const w of wakes.values()) {
+              clearTimeout(w.timer)
+            }
             for (const e of entries) {
               e.camera.stop()
               e.link.close()

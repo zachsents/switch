@@ -8,7 +8,7 @@
 //    pairing is approved at once, so the apps and hosts move over on their own.
 import { existsSync } from "node:fs"
 import { Brain, defineRead } from "@switch/brain"
-import { Deferred, Effect, Layer, Option, Schema } from "effect"
+import { Deferred, Effect, Layer, Option, Schema, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
 import { CoreConfig } from "./config.ts"
@@ -140,6 +140,8 @@ const needOf = (method: string, pathname: string, params: URLSearchParams) => {
     pathname === "/delegate" ||
     // A published page: the token in its link is what lets it in.
     pathname.startsWith("/p/") ||
+    // A provider's webhook: the extension's token in its address is what lets it in (inbound.ts).
+    pathname.startsWith("/in/") ||
     // The live view's page, with no data in it: its stream wants a client's credential.
     pathname === "/portal"
   ) {
@@ -467,13 +469,36 @@ const pair = HttpRouter.add("POST", "/pair", (request) =>
   }),
 )
 
-/** GET /pair/<id>, with its token: waiting, approved, denied, or gone. */
+const headRead = defineRead(
+  "core/auth/head",
+  (db) =>
+    db.query<{ seq: number | null }, []>("SELECT max(seq) AS seq FROM events").get()?.seq ?? 0,
+)
+
+/** The longest `?wait=` holds a pairing's status: under the server's 10 s for an idle request. */
+const PAIR_WAIT_MAX_S = 8
+
+/**
+ * GET /pair/<id>, with its token: waiting, approved, denied, or gone. With `?wait=<s>`, one still
+ * waiting is answered once it changes or `s` pass (8 at the most): the host's wait is held, not
+ * asked again on a clock.
+ */
 const pairStatus = HttpRouter.add("GET", "/pair/:id", (request) =>
   Effect.gen(function* polling() {
     const brain = yield* Brain
     const url = new URL(request.url, "http://core")
     const id = url.pathname.split("/").at(-1) ?? ""
     const token = tokenOf(request, url.searchParams)
+    const hold = Math.min(Number(url.searchParams.get("wait") ?? "0") || 0, PAIR_WAIT_MAX_S)
+    if (hold > 0) {
+      const after = yield* brain.read(headRead)
+      yield* Stream.concat(Stream.succeed(after), brain.changes(after)).pipe(
+        Stream.mapEffect(() => brain.read(byIdRead, id)),
+        Stream.filter((now) => now?.status !== "pending"),
+        Stream.runHead,
+        Effect.timeoutOption(hold * 1000),
+      )
+    }
     const c = yield* brain.read(byIdRead, id)
     const gone = json({ status: "gone" }, 404)
     if (c === null || token === "" || (yield* brain.read(byHashRead, hashOf(token)))?.id !== id) {

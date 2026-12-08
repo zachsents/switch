@@ -875,6 +875,7 @@ export const reflecting = (config: ReflectConfig) =>
     const budget = config.budgetUsd ?? 2
     // Nothing until the core has been serving a while: a start is no time for a look.
     yield* Effect.sleep(`${SETTLE} millis`)
+    // periodic: scheduled work (a look once it's due, upkeep at 4 am), checked each minute.
     yield* Effect.forever(
       Effect.gen(function* minute() {
         yield* Effect.sleep(`${MINUTE} millis`)

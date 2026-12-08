@@ -94,6 +94,8 @@ const frameLoop = async () => {
     img?.removeAttribute("src")
     say(error instanceof Error ? error.message : "Nothing held")
   }
+  // periodic: a live picture of the tab, a frame every half second while busy and two otherwise, only
+  // while the widget shows it.
   setTimeout(
     () => {
       frameLoop().catch(ignore)

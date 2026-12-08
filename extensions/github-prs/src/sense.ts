@@ -1,13 +1,17 @@
-// Polling: it finds the repos where the user's GitHub account authored a pull request in the last two
-// weeks (and any repo a `pr` call names), and polls each one's pull requests and Actions runs with
-// ETags, so an unchanged answer (a 304) costs nothing against the rate limit: every 10 s while a repo
-// is busy, every 2 min while it's quiet. What lasts between runs is in home/state.json.
+// It finds the repos where the user's GitHub account authored a pull request in the last two weeks
+// (and any repo a `pr` call names), and gives each a webhook to this extension's address: GitHub
+// pushes each change (a pull request, a review, a check, a run), and only then is that repo's pull
+// requests and Actions runs read, with ETags. A repo where the login can't add a hook (someone
+// else's) is read on a clock instead, every 10 s while busy and every 2 min while quiet. What lasts
+// between runs is in home/state.json, the hooks' secret in home/hook-secret.
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { Cause, Effect, Option, Schema } from "effect"
-import { writeFileAtomic } from "switch-ext-kit"
+import { isJson, writeFileAtomic } from "switch-ext-kit"
+import { hookUrl, signedBy } from "./hooks/hooks.ts"
+import type { Post, Reply } from "./hooks/hooks.ts"
 
-import { env, Found, getAs, LookupError, Pulls, Runs, stats, User } from "./github.ts"
+import { env, Found, getAs, Hooks, LookupError, Pulls, Runs, send, stats, User } from "./github.ts"
 import type { Pull } from "./github.ts"
 import {
   asked,
@@ -66,6 +70,45 @@ const REPOS = "/repos/"
 
 export const HOME = path.resolve("home")
 const STATE = path.join(HOME, "state.json")
+const SECRET = path.join(HOME, "hook-secret")
+/** What a repo's hook sends: whatever changes a pull request, its reviews or its checks. */
+const HOOK_EVENTS = [
+  "pull_request",
+  "pull_request_review",
+  "check_suite",
+  "check_run",
+  "workflow_run",
+  "status",
+  "push",
+]
+/** The path every address of this extension's shares, whatever the core's public address. */
+const OURS = "/in/github-prs/"
+
+/** The secret GitHub signs each delivery with, made once. */
+const secret = (() => {
+  let kept: string | null = null
+  return () => {
+    if (kept === null) {
+      kept = existsSync(SECRET) ? readFileSync(SECRET, "utf-8").trim() : ""
+      if (kept === "") {
+        kept = crypto.randomUUID().replaceAll("-", "")
+        mkdirSync(HOME, { recursive: true, mode: 0o700 })
+        writeFileAtomic(SECRET, kept, 0o600)
+      }
+    }
+    return kept
+  }
+})()
+
+/** Wakes the loop: a hook said a repo changed. */
+let poke = () => {
+  // Nothing waits yet.
+}
+const poked = Effect.callback<undefined>((resume) => {
+  poke = () => {
+    resume(Effect.undefined)
+  }
+})
 
 export const discovered: { at: number; next: number; repos: readonly string[] } = {
   at: 0,
@@ -183,7 +226,11 @@ const poll = (repo: string) =>
     r.polled_at = Math.trunc(t * 1000)
     r.watched_since ??= Math.trunc(t * 1000)
     r.error = null
-    r.next = t + (t < r.busy_until ? BUSY_S : QUIET_S)
+    // A hooked repo is read again when GitHub says it changed; only one without is read on a clock.
+    r.next =
+      typeof r.hook === "number"
+        ? Number.POSITIVE_INFINITY
+        : t + (t < r.busy_until ? BUSY_S : QUIET_S)
     stats.polls += 1
     stats.last_poll_at = Math.trunc(t * 1000)
     return out
@@ -226,18 +273,90 @@ const discover = Effect.gen(function* discovering() {
   for (const repo of [...EXTRA, ...asked.keys()]) {
     names.add(repo)
   }
-  for (const repo of repos.keys()) {
+  for (const [repo, r] of repos) {
     if (!names.has(repo)) {
+      if (typeof r.hook === "number") {
+        yield* Effect.ignore(send("DELETE", `repos/${repo}/hooks/${r.hook}`))
+      }
       repos.delete(repo)
     }
   }
   for (const repo of names) {
-    entry(repo)
+    yield* hooked(repo)
   }
   discovered.at = t
   discovered.next = t + DISCOVER_S
   discovered.repos = [...names].toSorted()
 })
+
+/**
+ * A repo given its webhook to this extension's address, once per address: GitHub's own if it has
+ * one already, an old address's moved to this one. A repo the login can't add one to is left
+ * without (hook null), read on a clock.
+ */
+const hooked = (repo: string) =>
+  Effect.gen(function* hooking() {
+    const r = entry(repo)
+    const address = hookUrl()
+    if (address === null || (r.hook !== undefined && r.hook_address === address)) {
+      return
+    }
+    const config = { url: address, content_type: "json", secret: secret(), insecure_ssl: "0" }
+    const made = yield* Effect.result(
+      Effect.gen(function* making() {
+        const { parsed } = yield* getAs(Hooks, `repos/${repo}/hooks`)
+        const had = parsed.find((h) => (h.config?.url ?? "").includes(OURS))
+        if (had === undefined) {
+          const created = yield* send("POST", `repos/${repo}/hooks`, {
+            name: "web",
+            active: true,
+            events: HOOK_EVENTS,
+            config,
+          })
+          const id = isJson(created) ? created.id : null
+          return typeof id === "number" ? id : null
+        }
+        yield* send("PATCH", `repos/${repo}/hooks/${had.id}`, {
+          active: true,
+          events: HOOK_EVENTS,
+          config,
+        })
+        return had.id
+      }),
+    )
+    r.hook = made._tag === "Success" ? made.success : null
+    r.hook_address = address
+    if (made._tag === "Failure" && !(made.failure instanceof LookupError)) {
+      // Not a repo it can't hook (GitHub's 404 to a login without admin there): tried again next look.
+      delete r.hook
+      failed(`hooking ${repo}`, made.failure)
+    }
+    // Read now: what changed before the hook was there.
+    r.next = Math.min(r.next, now())
+  })
+
+/** A delivery from a repo's hook: signed with its secret, it makes that repo due now. */
+export const pushed = (post: Post) =>
+  Effect.sync((): Reply | null => {
+    const signature = post.headers["x-hub-signature-256"] ?? ""
+    if (!signedBy(secret(), post.body, signature, "sha256=")) {
+      return { status: 401, body: "Bad signature" }
+    }
+    let body: unknown = null
+    try {
+      body = JSON.parse(post.body)
+    } catch {
+      return { status: 400, body: "Not JSON" }
+    }
+    const repository = isJson(body) ? body.repository : null
+    const name = isJson(repository) ? repository.full_name : null
+    const r = typeof name === "string" ? repos.get(name) : undefined
+    if (r !== undefined) {
+      r.next = 0
+      poke()
+    }
+    return null
+  })
 
 const due = () => {
   const t = now()
@@ -308,7 +427,11 @@ export const save = () => {
     repos: Object.fromEntries(
       [...repos].map(([k, v]) => [
         k,
-        { max_updated: v.max_updated, watched_since: v.watched_since },
+        {
+          max_updated: v.max_updated,
+          watched_since: v.watched_since,
+          ...(v.hook !== undefined && { hook: v.hook, hook_address: v.hook_address }),
+        },
       ]),
     ),
   })
@@ -331,6 +454,8 @@ const Saved = Schema.Struct({
         Schema.Struct({
           max_updated: Schema.optionalKey(Schema.NullOr(Schema.String)),
           watched_since: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+          hook: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+          hook_address: Schema.optionalKey(Schema.String),
         }),
       ),
     ),
@@ -365,6 +490,10 @@ const load = () => {
     const r = entry(repo)
     r.max_updated = kept.max_updated ?? null
     r.watched_since = kept.watched_since ?? null
+    if (kept.hook !== undefined && kept.hook_address !== undefined) {
+      r.hook = kept.hook
+      r.hook_address = kept.hook_address
+    }
   }
 }
 
@@ -396,15 +525,36 @@ const guarded = (name: string, loop: Effect.Effect<never, unknown, Emit>) =>
     ),
   )
 
+/** How long until something is due: a repo without a hook, or the next look for repos. */
+const untilDue = () => {
+  let { next } = discovered
+  for (const r of repos.values()) {
+    next = Math.min(next, r.next)
+  }
+  return Math.max(1, next - now()) * 1000
+}
+
 export const watch = guarded(
   "watch",
-  Effect.andThen(Effect.sync(load), Effect.forever(Effect.andThen(tick, Effect.sleep("1 second")))),
+  Effect.andThen(
+    Effect.sync(load),
+    // gap-filler: GitHub pushes nothing when the user opens a pull request in a repo not watched
+    // yet, nor for a repo the login can't add a hook to; the look for repos (every 10 min) and
+    // those repos alone are read on a clock. A hooked repo waits for GitHub's push (poke).
+    Effect.forever(
+      Effect.andThen(
+        tick,
+        Effect.suspend(() => Effect.raceFirst(Effect.sleep(untilDue()), poked)),
+      ),
+    ),
+  ),
 )
 
 export const beat = guarded(
   "beat",
   Effect.andThen(
     Effect.sleep(FIRST_BEAT_S * 1000),
+    // periodic: the heartbeat its manifest promises.
     Effect.forever(Effect.andThen(heartbeat, Effect.sleep(HEARTBEAT_S * 1000))),
   ),
 )

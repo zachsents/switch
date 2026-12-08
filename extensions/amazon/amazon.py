@@ -2877,6 +2877,8 @@ def heartbeat():
 
 @app.background
 def beat():
+    # periodic: the heartbeat, and a TTL sweep of checkouts held past their hold time (held_until), both on a clock
+    # by design; nothing outside changes to listen for.
     while True:
         try:
             expire_stale()

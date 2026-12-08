@@ -1445,6 +1445,8 @@ export const makeTriage = (config: TriageConfig) =>
           }
           // Read again later (`due`), not dropped.
           yield* Effect.logWarning(`Triage couldn't read a batch: ${String(woke.failure)}`)
+          deferrals += 1
+          deferredDue = Math.min(deferredDue, Date.now() + MINUTE_MS)
           yield* Effect.orDie(
             brain.ingest([
               {
@@ -1645,9 +1647,11 @@ export const makeTriage = (config: TriageConfig) =>
 
     // Batches deferred and not read since, read again in order, a few at a time so the wake rules'
     // bursts aren't held up behind them; the first that still can't be read leaves the rest for the
-    // next try, a minute on.
+    // next try, a minute on. None left: not read again until one is deferred.
     let deferredDue = 0
+    let deferrals = 0
     const again = Effect.gen(function* readingAgain() {
+      const before = deferrals
       const left = yield* brain.read(deferredRead, AGAIN_AT_ONCE)
       const out: Wake[] = []
       for (const d of left) {
@@ -1669,8 +1673,13 @@ export const makeTriage = (config: TriageConfig) =>
         }
         out.push(...woke.success)
       }
-      // A full handful: more wait, read on the next tick.
-      deferredDue = Math.max(deferredDue, left.length < AGAIN_AT_ONCE ? Date.now() + MINUTE_MS : 0)
+      if (deferredDue <= Date.now()) {
+        // A full handful: more wait, read on the next step.
+        deferredDue = left.length < AGAIN_AT_ONCE ? Number.POSITIVE_INFINITY : 0
+      }
+      if (deferrals !== before) {
+        deferredDue = Math.min(deferredDue, Date.now() + MINUTE_MS)
+      }
       return out
     })
 
@@ -1678,7 +1687,7 @@ export const makeTriage = (config: TriageConfig) =>
      * The bursts whose time has come, read and woken: one turn per space. One that couldn't be read
      * waits five minutes and is tried again, and is let go once it's six hours old (ponder.rs:164-180).
      */
-    const due = Effect.gen(function* dueing() {
+    const dueWakes = Effect.gen(function* dueing() {
       if (!refilled) {
         refilled = true
         yield* refill
@@ -1722,6 +1731,12 @@ export const makeTriage = (config: TriageConfig) =>
       }
       return out
     }).pipe(Effect.orElseSucceed((): Wake[] => []))
+    const due = dueWakes.pipe(
+      Effect.map((woke) => {
+        const next = Math.min(deferredDue, ...[...bursts.values()].map((b) => b.due))
+        return { wakes: woke, next: Number.isFinite(next) ? next : null }
+      }),
+    )
 
     // The general question, on the first record about a thing or on someone's message.
     const byGeneral = (t: Tagged, item: string) =>

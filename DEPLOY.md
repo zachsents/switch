@@ -17,6 +17,7 @@ The core can run on a Linux machine instead (an always-on box that does nothing 
 | --- | --- | --- | --- |
 | core machine (Linux) | the core, port 4871, its own host inside | `switch-core.service` (systemd, as the user; linger on) | `~/.switch/current/switch`, `~/.switch` |
 | core machine | both update feeds, ports 8443 and 8446 (Tailscale Serve) | `switch-updates.service`, `switch-updates-gpui.service` | `~/.switch/updates`, `~/.switch/updates-gpui` |
+| core machine | providers' webhooks: `/in` alone, public on port 10000 (Tailscale Funnel, `tailscale funnel --bg --https=10000 --set-path=/in http://127.0.0.1:<pages port>/in`), its address as config.json's `hooks.url` | tailscaled | — |
 | core machine | the repository, the deploys: checks, every host's build, signing and notarizing, the desktop app's lane | — | `~/.switch/repo.git`, `~/.switch/releases` |
 | build Macs | the desktop app compiled for its lane (`scripts/build-mac.sh`) | — | `~/.switch/gpui-build`, `~/.switch/gpui-target` |
 | server (Mac) | the old address, forwarded to the core machine (scripts/forward.ts), a host | `ax.switch.forward` | — |

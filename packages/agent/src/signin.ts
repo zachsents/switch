@@ -114,13 +114,43 @@ const env = (cli: Cli, home: string | null) =>
     ...(home === null ? {} : { [cli.home]: home }),
   })
 
-// Waits until `check` holds or `ms` pass, looking every tenth of a second.
-const until = (check: () => boolean, ms: number) => {
-  const end = Date.now() + ms
-  const look: Effect.Effect<void> = Effect.suspend(() =>
-    check() || Date.now() >= end ? Effect.void : Effect.andThen(Effect.sleep("100 millis"), look),
-  )
-  return look
+/**
+ * Waits on what a sign-in's process does: `until(check, ms)` ends once `check` holds, looked at
+ * each time `changed` is called (its output, its exit), or once `ms` pass.
+ */
+const watching = () => {
+  const waiters = new Set<() => void>()
+  const changed = () => {
+    for (const w of waiters) {
+      w()
+    }
+  }
+  const until = (check: () => boolean, ms: number) =>
+    Effect.suspend(() =>
+      check()
+        ? Effect.void
+        : Effect.asVoid(
+            Effect.callback<boolean>((resume) => {
+              const stop = () => {
+                clearTimeout(timer)
+                waiters.delete(look)
+              }
+              const look = () => {
+                if (check()) {
+                  stop()
+                  resume(Effect.succeed(true))
+                }
+              }
+              const timer = setTimeout(() => {
+                stop()
+                resume(Effect.succeed(false))
+              }, ms)
+              waiters.add(look)
+              return Effect.sync(stop)
+            }),
+          ),
+    )
+  return { changed, until }
 }
 
 const WINDOWS = process.platform === "win32"
@@ -221,15 +251,18 @@ export const startSignIn = (
     let shown = ""
     let done = false
     let collecting = true
+    const { changed, until } = watching()
     const heard = (data: Uint8Array) => {
       if (collecting) {
         shown = (shown + decoder.decode(data, { stream: true })).slice(-65_536)
+        changed()
       }
     }
     const proc = WINDOWS ? piped(command, cli, home, heard) : inTerminal(command, cli, home, heard)
     const exited = proc.exited.then((code) => {
       done = true
       proc.close()
+      changed()
       return code
     })
     // Each whole once something follows it: the page, then a device sign-in's code.

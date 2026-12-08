@@ -154,6 +154,7 @@ export const makeRtspsEye =
         return
       }
       onFrame(jpeg)
+      // periodic: a sample, a frame each `every` ms (the camera only answers a pull), while a view or timelapse holds it
       setTimeout(
         () => {
           if (!signal.aborted) {
@@ -180,11 +181,13 @@ export class Camera {
   readonly id: string
   private readonly eye: Eye
   private stream: AbortController | undefined
-  private lastAsked = 0
   private retryAt = 0
   /** Timelapses recording: the stream stays open while any does. */
   private holds = 0
-  private ticker: ReturnType<typeof setInterval> | undefined
+  /** Closes the stream once no one has looked for LINGER_MS (and nothing holds it). */
+  private linger: ReturnType<typeof setTimeout> | undefined
+  /** Opens a held stream again RETRY_MS after it failed. */
+  private retry: ReturnType<typeof setTimeout> | undefined
   private readonly waiting = new Set<() => void>()
 
   constructor(id: string, eye: Eye) {
@@ -194,8 +197,8 @@ export class Camera {
 
   /** The newest frame for someone looking now. */
   async frame(): Promise<Frame | undefined> {
-    this.lastAsked = Date.now()
     this.ensure()
+    this.lingerOn()
     if (this.stream && this.latest?.source !== "live") {
       await this.next(FIRST_MS)
     }
@@ -210,6 +213,9 @@ export class Camera {
 
   release() {
     this.holds = Math.max(0, this.holds - 1)
+    if (this.holds === 0) {
+      this.lingerOn()
+    }
   }
 
   stop() {
@@ -221,13 +227,16 @@ export class Camera {
     if (!this.stream && Date.now() >= this.retryAt) {
       this.openLive()
     }
-    this.ticker ??= setInterval(() => {
-      if (this.holds > 0) {
-        this.ensure()
-      } else if (Date.now() - this.lastAsked > LINGER_MS) {
+  }
+
+  private lingerOn() {
+    clearTimeout(this.linger)
+    this.linger = setTimeout(() => {
+      this.linger = undefined
+      if (this.holds === 0) {
         this.letGo()
       }
-    }, 1000)
+    }, LINGER_MS)
   }
 
   private async next(ms: number) {
@@ -272,6 +281,15 @@ export class Camera {
         if (this.stream === stop) {
           this.closeStream()
         }
+        if (this.holds > 0) {
+          clearTimeout(this.retry)
+          this.retry = setTimeout(() => {
+            this.retry = undefined
+            if (this.holds > 0) {
+              this.ensure()
+            }
+          }, RETRY_MS)
+        }
       },
     )
   }
@@ -286,8 +304,10 @@ export class Camera {
   }
 
   private letGo() {
-    clearInterval(this.ticker)
-    this.ticker = undefined
+    clearTimeout(this.linger)
+    clearTimeout(this.retry)
+    this.linger = undefined
+    this.retry = undefined
     this.closeStream()
   }
 }

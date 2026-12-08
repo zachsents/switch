@@ -2547,7 +2547,7 @@ impl Render for Reader {
                 }
             }))
             .on_action(cx.listener(|this, _: &ui_sdk::native::text_field::Copy, _, cx| {
-                let t = if this.sel.is_empty() { this.panel_sel.text() } else { this.sel.text() };
+                let t = [&this.sel, &this.panel_sel, &this.note_sel].into_iter().find(|s| !s.is_empty()).map(|s| s.text()).unwrap_or_default();
                 if !t.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(t));
                 }

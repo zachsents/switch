@@ -512,6 +512,8 @@ export const sensesWatch = (wake: Waker) =>
       }
     })
     yield* Effect.sleep(`${FIRST} millis`)
+    // periodic: what it finds is mostly absence (a heartbeat missed, an app gone quiet, a run that
+    // never came back), which only the clock shows.
     yield* Effect.forever(
       Effect.andThen(Effect.ignore(look, { log: "Warn" }), Effect.sleep(`${EVERY} millis`)),
     )

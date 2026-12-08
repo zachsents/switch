@@ -3,7 +3,9 @@
 // log's tail) in one call, `hosts-<machine>_status`. Jobs are watched by name: one it starts, or
 // one already running it's told of; each one's end is `hosts.job_ended`, and wakes a turn in the
 // space that asked unless told not to.
-import { Effect, Schema } from "effect"
+import path from "node:path"
+
+import { Effect, Queue, Schema } from "effect"
 
 import { AppEvents, Caller, defineApp, defineEvent, tool } from "switch-ext-kit"
 import {
@@ -125,19 +127,71 @@ const ended = (j: Job) => {
   })
 }
 
-/** Looks at the jobs, and tells of each that ended since the last look. */
-const look = Effect.suspend(() => Effect.forEach(check(), ended, { discard: true }))
-
 const BEAT_MS = 5 * 60_000
 let beatAt = 0
 let failing: string | null = null
 
-/** Every 15 s: each job's end within that of it. Its heartbeat goes from here. */
+/** A job's end, or a new job to follow: the watch looks once for each. */
+const pokes = Effect.runSync(Queue.unbounded<null>())
+const poke = () => Queue.offerUnsafe(pokes, null)
+
+const WAITPID = path.join(import.meta.dir, "waitpid.py")
+/** Jobs (`name/pid`) whose end the kernel will tell of, through waitpid.py. */
+const following = new Set<string>()
+/** Jobs it couldn't follow, why: their end is caught at the heartbeat's look. */
+const unfollowed = new Map<string, string>()
+
+/** Follows each running job to its end: the kernel tells (kqueue, pidfd), never a look on a clock. */
+const follow = () => {
+  const running = new Set(
+    all().flatMap((j) => (j.ended === undefined ? [`${j.name}/${j.pid}`] : [])),
+  )
+  for (const key of unfollowed.keys()) {
+    if (!running.has(key)) {
+      unfollowed.delete(key)
+    }
+  }
+  for (const j of all()) {
+    const key = `${j.name}/${j.pid}`
+    if (j.ended !== undefined || following.has(key) || unfollowed.has(key)) {
+      continue
+    }
+    following.add(key)
+    const p = Bun.spawn(["python3", WAITPID, String(j.pid)], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
+    })
+    const awaitEnd = async () => {
+      const code = await p.exited
+      following.delete(key)
+      if (code !== 0) {
+        const why = await new Response(p.stderr).text()
+        unfollowed.set(key, why.trim() || `exit ${code}`)
+      }
+      poke()
+    }
+    void awaitEnd()
+  }
+}
+
+/** Looks at the jobs, tells of each that ended since the last look, and follows the new ones. */
+const look = Effect.suspend(() => Effect.forEach(check(), ended, { discard: true })).pipe(
+  Effect.andThen(Effect.sync(follow)),
+)
+
+/** Each job's end as the kernel tells of it, and the heartbeat, from here. */
 export const watch = Effect.gen(function* watching() {
   const events = yield* AppEvents
   for (;;) {
     const r = yield* Effect.result(Effect.catchDefect(look, (d) => Effect.fail(d)))
-    const now = r._tag === "Failure" ? `jobs: ${said(r.failure)}` : null
+    const [blind] = unfollowed.values()
+    let now: string | null = null
+    if (r._tag === "Failure") {
+      now = `jobs: ${said(r.failure)}`
+    } else if (blind !== undefined) {
+      now = `job ends: ${blind.slice(0, 120)}`
+    }
     if (now !== failing || Date.now() - beatAt >= BEAT_MS) {
       failing = now
       beatAt = Date.now()
@@ -153,7 +207,8 @@ export const watch = Effect.gen(function* watching() {
         )
         .pipe(Effect.ignore)
     }
-    yield* Effect.sleep("15 seconds")
+    // periodic: the heartbeat's clock; a job's end comes as a poke from the kernel's word of it.
+    yield* Queue.take(pokes).pipe(Effect.timeoutOption(BEAT_MS))
   }
 })
 
@@ -268,6 +323,7 @@ const runTool = tool(
     Effect.gen(function* running() {
       const who = yield* asked(input.notify)
       const j = yield* attempt(() => start(input.name, input.command, input.cwd ?? null, who))
+      poke()
       return { name: j.name, pid: j.pid, log: j.log, running: alive(j) }
     }),
 )
@@ -299,6 +355,7 @@ const watchTool = tool(
           who,
         ),
       )
+      poke()
       return jobView(j, Date.now())
     }),
 )

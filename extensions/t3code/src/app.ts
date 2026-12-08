@@ -1,21 +1,21 @@
 // T3 Code's threads on this machine: a turn finishing, or a thread waiting on the user, as events.
-// T3 pushes nothing to an outside client, so its MCP endpoint is polled: each project's open
-// (unsettled) threads and their latest runs, compared with the last look, so a turn shorter than
-// the poll is still told. The last look is kept in a file, so is a turn that ends while the
+// T3's server pushes each change to its threads over its websocket (shell.ts); each wakes a look
+// through its MCP endpoint: each project's open (unsettled) threads and their latest runs, compared
+// with the last look, so a turn shorter than the look is still told. The last look is kept in a file, so is a turn that ends while the
 // extension is down. Each project, thread and turn is its own: one that fails is kept and tried
 // again the next look while the rest go on, and the heartbeat says so. Messages to threads, and new
 // threads, go through T3's CLI.
 import { readFileSync } from "node:fs"
 import path from "node:path"
-import { Cause, Context, Effect, Layer, Option, Ref, Schema } from "effect"
+import { Cause, Context, Effect, Layer, Option, Queue, Ref, Schema } from "effect"
 import { AppEvents, defineApp, defineEvent, tool, writeFileAtomic } from "switch-ext-kit"
 import type { Draft } from "switch-ext-kit"
 
 import { attempt, Heartbeat, makeHeart, some, why } from "./heartbeat.ts"
+import { makeShell } from "./shell.ts"
 import { makeT3 } from "./t3.ts"
 import type { T3, Unreachable } from "./t3.ts"
 
-const POLL = "4 seconds"
 /** A thread first seen with a turn that ended is told only if it ended this lately. */
 const FRESH = Temporal.Duration.from({ minutes: 10 })
 const UNDER_WAY = ["preparing", "queued", "starting", "running", "waiting"] as const
@@ -200,6 +200,10 @@ export class Watch extends Context.Service<
       Effect.gen(function* making() {
         const events = yield* AppEvents
         const t3 = makeT3(path.join(path.dirname(file), "t3code-session.json"))
+        const wakes = yield* Queue.sliding<null>(1)
+        const shell = makeShell(t3, () => {
+          Queue.offerUnsafe(wakes, null)
+        })
         const loaded = yield* Effect.sync(() => {
           try {
             return Option.some(decodeState(readFileSync(file, "utf-8")))
@@ -471,6 +475,7 @@ export class Watch extends Context.Service<
         let skipped = 0
         /** One look, whatever it meets, then the beat. */
         const round = Effect.gen(function* rounding() {
+          heart.set("push", shell.down())
           const got = yield* Effect.exit(look)
           if (got._tag === "Success") {
             skipped = got.value
@@ -496,7 +501,20 @@ export class Watch extends Context.Service<
           })
         })
 
-        yield* Effect.forkScoped(Effect.forever(Effect.andThen(round, Effect.sleep(POLL))))
+        yield* Effect.forkScoped(shell.follow)
+        yield* Effect.forkScoped(
+          Effect.gen(function* watching() {
+            for (;;) {
+              yield* round
+              // periodic: the heartbeat's look, every five minutes while T3's socket pushes each
+              // change (a wake at once). gap-filler: while the socket is down (T3 Code restarting,
+              // or a server that refuses this client), a look every 30 s.
+              yield* Queue.take(wakes).pipe(
+                Effect.timeoutOption(shell.live() ? "5 minutes" : "30 seconds"),
+              )
+            }
+          }),
+        )
 
         return { t3, read: Ref.get(ref), projectName }
       }),

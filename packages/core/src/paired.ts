@@ -1,5 +1,6 @@
 // A host's own credential for its core: kept in `<dir>/credential.json` (0600), made by pairing.
-// It asks with `POST /pair`, logs the code for the user to approve on a desktop, and polls. A
+// It asks with `POST /pair`, logs the code for the user to approve on a desktop, and waits on the
+// core's answer (`?wait=`, held until it changes). A
 // credential the core no longer takes is dropped and paired again.
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import path from "node:path"
@@ -14,6 +15,8 @@ const Status = Schema.Struct({ status: Schema.String })
 const decodeStatus = Schema.decodeUnknownOption(Status)
 
 const POLL_MS = 3000
+/** How long each status request asks the core to hold it (its most). */
+const WAIT_S = 8
 
 const fileOf = (dir: string) => path.join(dir, "credential.json")
 
@@ -49,6 +52,7 @@ const good = (core: string, token: string) =>
 
 const ask = (core: string, name: string) =>
   Effect.gen(function* asking() {
+    // gap-filler: not a clock: asked again only while the core can't be reached to ask.
     for (;;) {
       const asked = yield* fetchJson(new URL("/pair", core).href, {
         method: "POST",
@@ -65,9 +69,11 @@ const ask = (core: string, name: string) =>
 
 const wait = (core: string, pairing: string, token: string) =>
   Effect.gen(function* waiting() {
+    // gap-filler: not a clock: the core holds each request until the pairing changes; only one
+    // answered at once (an older core, or a failure) waits POLL_MS before the next.
     for (;;) {
-      yield* Effect.sleep(POLL_MS)
-      const polled = yield* fetchJson(new URL(`/pair/${pairing}`, core).href, {
+      const asked = Date.now()
+      const polled = yield* fetchJson(new URL(`/pair/${pairing}?wait=${WAIT_S}`, core).href, {
         headers: { authorization: `Bearer ${token}` },
       }).pipe(Effect.option)
       const status = polled.pipe(
@@ -77,6 +83,10 @@ const wait = (core: string, pairing: string, token: string) =>
       )
       if (status === "approved" || status === "denied" || status === "gone") {
         return status
+      }
+      const quick = POLL_MS - (Date.now() - asked)
+      if (quick > 0) {
+        yield* Effect.sleep(quick)
       }
     }
   })
@@ -92,6 +102,8 @@ export const credential = (dir: string, core: string, name: string) =>
       rmSync(fileOf(dir), { force: true })
       yield* Effect.logWarning("The core no longer takes this host's credential: pairing again")
     }
+    // gap-filler: not a clock: each pass waits on the pairing's answer; one denied waits ten
+    // minutes before it asks again.
     for (;;) {
       const asked = yield* ask(core, name)
       yield* Effect.logInfo(`Pairing with the core: approve ${asked.code} on a desktop`)

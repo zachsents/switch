@@ -1,0 +1,15 @@
+{
+  "name": "@switch/hooks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "effect": "^4.1.5",
+    "switch-ext-kit": "^0.2.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.4"
+  }
+}

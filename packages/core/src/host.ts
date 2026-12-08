@@ -48,8 +48,8 @@ const STABLE_MS = 60_000
 const MAX_BACKOFF_MS = 300_000
 const STOP_GRACE_MS = 10_000
 const MAX_LOG = 5 * 1024 * 1024
-/** How often scripts are looked at: one that ended or stopped, a log past its bound. */
-const SCRIPT_TICK_MS = 2000
+/** How often scripts are looked at for what nothing tells (a run killed, a log past its bound). */
+const SCRIPT_TICK_MS = 30_000
 // The link to the core, kept as T3's connection supervisor keeps its own (an attempt counts once
 // the core answers), on Switchboard's bounds: a beat every 20 s (the core echoes each), and a link
 // silent for SILENT_MS is dead (crates/sb/src/client.rs). A core busy for a few seconds is still
@@ -304,12 +304,23 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     },
     emit,
   })
+  yield* Effect.addFinalizer(() => Effect.sync(scripts.close))
+  // Runs end as their exit code lands or their spawned shell exits (script-host.ts).
   yield* Effect.forkScoped(
-    Effect.forever(Effect.andThen(Effect.sleep(SCRIPT_TICK_MS), Effect.sync(scripts.tick))),
+    // gap-filler: a run this host adopted that was killed (no exit code written, not its child)
+    // and a log growing past its bound send no word; jittered, one look at a time.
+    Effect.forever(
+      Effect.andThen(
+        Effect.suspend(() => Effect.sleep(SCRIPT_TICK_MS + Math.random() * 5000)),
+        Effect.sync(scripts.tick),
+      ),
+    ),
   )
   // An agent's process past half this machine's memory is stopped, and the core told (runaway.ts).
   const runaway = runaways()
   yield* Effect.forkScoped(
+    // periodic: a sample of agents' memory; a runaway grows by gigabytes a minute, and no event
+    // says one is growing.
     Effect.forever(
       Effect.andThen(
         Effect.sleep(EVERY_MS),
@@ -510,6 +521,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         }),
       )
       let failures = 0
+      // gap-filler: not a clock: each pass waits for the extension's process to end; the sleep is
+      // the restart's backoff.
       for (;;) {
         const started = Date.now()
         const reason = yield* Effect.scoped(once(r)).pipe(
@@ -906,6 +919,7 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
       })
       const beats = Effect.gen(function* beating() {
         let announced = false
+        // periodic: a heartbeat; the core echoes each, and a link silent past SILENT_MS is dead.
         for (;;) {
           yield* writer.write(JSON.stringify({ t: "beat" }))
           yield* Effect.sleep(BEAT_MS)
@@ -940,6 +954,8 @@ export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>
   Effect.gen(function* keeping() {
     let failures = 0
     let reached = Date.now()
+    // gap-filler: not a clock: each pass holds the link until it drops; the sleep is a retry's
+    // jittered backoff.
     for (;;) {
       const url = yield* address
       const shown = url.replace(/token=[^&]+/u, "token=…")

@@ -1118,7 +1118,7 @@ pub fn selecting(id: impl Into<SharedString>, window: &mut Window, cx: &mut App,
         .read(cx)
         .clone();
     sel.frame();
-    let (down, moved, up, copy, f) = (sel.clone(), sel.clone(), sel.clone(), sel.clone(), focus.clone());
+    let (down, moved, up, copy, all, f) = (sel.clone(), sel.clone(), sel.clone(), sel.clone(), sel.clone(), focus.clone());
     div()
         .id(ElementId::Name(format!("{id}-words").into()))
         .key_context("Selectable")
@@ -1138,11 +1138,18 @@ pub fn selecting(id: impl Into<SharedString>, window: &mut Window, cx: &mut App,
             up.release();
             window.refresh();
         })
+        // ⌘C and Edit ▸ Copy: its own words, or the column's around it when none are selected.
         .on_action(move |_: &ui_sdk::native::text_field::Copy, _, cx| {
             let t = copy.text();
-            if !t.is_empty() {
+            if t.is_empty() {
+                cx.propagate();
+            } else {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
             }
+        })
+        .on_action(move |_: &ui_sdk::native::text_field::SelectAll, window, _| {
+            all.select_all();
+            window.refresh();
         })
         .child(build(&sel, window, cx))
         .into_any_element()

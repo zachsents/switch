@@ -1,13 +1,15 @@
 // The Swift helper's source, compiled on the Mac that runs it (hands.ts). A raw string keeps its
 // backslashes; it holds no backtick and no dollar-brace.
 export const source = String.raw`// The macOS extension's hands: what needs Accessibility, CoreGraphics or AppKit, one call per run.
-// "hands <op> [json]" prints one JSON value, or {"error": ...} and exits 1. Ported from Switchboard's
+// "hands <op> [json]" prints one JSON value, or {"error": ...} and exits 1; "follow" runs on, a
+// line per change, until its standard input closes. Ported from Switchboard's
 // sb-macos (ax.rs, ui.rs, screen.rs). Accessibility and Screen Recording are the signed host app's,
 // which this runs under.
 import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import IOKit.ps
 
 struct Failure: Error { let message: String }
 
@@ -440,12 +442,193 @@ func ui(_ args: [String: Any]) throws -> Any {
   return done.count == 1 ? done[0] : ["done": done]
 }
 
+// MARK: Follow
+
+/// What changed, as macOS says it (no look on a clock): the app in front, its focused window and
+/// that window's title, the screen locked or asleep, input after an idle spell or none for idleAfter
+/// seconds, the prompters' windows, the power source. Changes within a quarter second go as one line,
+/// {"what": [kinds]}.
+final class Follower {
+  let idleAfter: Double
+  var kinds = Set<String>()
+  var flush: Timer?
+  var front: (pid: pid_t, observer: AXObserver)?
+  var window: AXUIElement?
+  var prompting: [pid_t: AXObserver] = [:]
+  var idleAt: Timer?
+  var input: Any?
+
+  init(idleAfter: Double) { self.idleAfter = idleAfter }
+
+  func poke(_ kind: String) {
+    kinds.insert(kind)
+    if flush != nil { return }
+    flush = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [unowned self] _ in
+      self.flush = nil
+      emit(["what": self.kinds.sorted()])
+      self.kinds.removeAll()
+    }
+  }
+
+  func observe(_ pid: pid_t, _ notes: [String], _ on: AXUIElement) -> AXObserver? {
+    var made: AXObserver?
+    let callback: AXObserverCallback = { _, element, note, _ in follower?.noted(element, note as String) }
+    guard AXObserverCreate(pid, callback, &made) == .success, let o = made else { return nil }
+    for n in notes { AXObserverAddNotification(o, on, n as CFString, nil) }
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
+    return o
+  }
+
+  func drop(_ o: AXObserver) {
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
+  }
+
+  func noted(_ element: AXUIElement, _ note: String) {
+    switch note {
+    case kAXFocusedWindowChangedNotification:
+      watchWindow()
+      poke("window")
+    case kAXTitleChangedNotification: poke("title")
+    default: poke("prompts")
+    }
+  }
+
+  /// The front app's focus and its focused window's title, followed while Accessibility allows.
+  func followFront() {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return }
+    let pid = app.processIdentifier
+    if front?.pid == pid { return }
+    if let f = front { drop(f.observer) }
+    front = nil
+    window = nil
+    let root = AXUIElementCreateApplication(pid)
+    guard let o = observe(pid, [kAXFocusedWindowChangedNotification], root) else { return }
+    front = (pid, o)
+    watchWindow()
+  }
+
+  func watchWindow() {
+    guard let f = front else { return }
+    if let w = window { AXObserverRemoveNotification(f.observer, w, kAXTitleChangedNotification as CFString) }
+    window = nil
+    guard let raw = attribute(AXUIElementCreateApplication(f.pid), "AXFocusedWindow") else { return }
+    let w = raw as! AXUIElement
+    AXObserverAddNotification(f.observer, w, kAXTitleChangedNotification as CFString, nil)
+    window = w
+  }
+
+  func isPrompter(_ app: NSRunningApplication) -> Bool {
+    prompters.contains(app.localizedName ?? "") || prompters.contains(app.executableURL?.lastPathComponent ?? "")
+  }
+
+  /// Each prompter's windows coming and going.
+  func followPrompters() {
+    guard AXIsProcessTrusted() else { return }
+    let live = NSWorkspace.shared.runningApplications.filter(isPrompter)
+    let pids = Set(live.map(\.processIdentifier))
+    for (pid, o) in prompting where !pids.contains(pid) {
+      drop(o)
+      prompting[pid] = nil
+    }
+    for app in live where prompting[app.processIdentifier] == nil {
+      let pid = app.processIdentifier
+      let notes = [kAXWindowCreatedNotification, kAXUIElementDestroyedNotification]
+      if let o = observe(pid, notes, AXUIElementCreateApplication(pid)) { prompting[pid] = o }
+    }
+  }
+
+  /// Idle: a deadline at the last input plus idleAfter, re-armed from the input's own clock; once
+  /// idle, the first input ends it.
+  func armIdle() {
+    idleAt?.invalidate()
+    idleAt = nil
+    let idle = idleSeconds()
+    if idle < idleAfter {
+      idleAt = Timer.scheduledTimer(withTimeInterval: idleAfter - idle + 0.5, repeats: false) { [unowned self] _ in self.armIdle() }
+      return
+    }
+    poke("idle")
+    if input != nil { return }
+    let kinds: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel, .flagsChanged]
+    input = NSEvent.addGlobalMonitorForEvents(matching: kinds) { [unowned self] _ in
+      if let m = self.input { NSEvent.removeMonitor(m) }
+      self.input = nil
+      self.poke("input")
+      self.armIdle()
+    }
+  }
+
+  func start() {
+    let ws = NSWorkspace.shared.notificationCenter
+    let on = { (name: Notification.Name, center: NotificationCenter, act: @escaping () -> Void) in
+      _ = center.addObserver(forName: name, object: nil, queue: .main) { _ in act() }
+    }
+    on(NSWorkspace.didActivateApplicationNotification, ws) { [unowned self] in
+      self.followFront()
+      self.poke("front")
+    }
+    for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+      on(name, ws) { [unowned self] in
+        let before = self.prompting.count
+        self.followPrompters()
+        if self.prompting.count != before { self.poke("prompts") }
+      }
+    }
+    on(NSWorkspace.didWakeNotification, ws) { [unowned self] in
+      self.armIdle()
+      self.poke("wake")
+    }
+    for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
+                 NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.sessionDidResignActiveNotification,
+                 NSWorkspace.activeSpaceDidChangeNotification] {
+      on(name, ws) { [unowned self] in
+        self.armIdle()
+        self.poke("session")
+      }
+    }
+    for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
+      on(Notification.Name(name), DistributedNotificationCenter.default()) { [unowned self] in self.poke("lock") }
+    }
+    // Accessibility granted or taken: what can be followed changes with it.
+    on(Notification.Name("com.apple.accessibility.api"), DistributedNotificationCenter.default()) { [unowned self] in
+      self.front = nil
+      self.followFront()
+      self.followPrompters()
+      self.poke("access")
+    }
+    if let source = IOPSNotificationCreateRunLoopSource({ _ in follower?.poke("power") }, nil) {
+      CFRunLoopAddSource(CFRunLoopGetMain(), source.takeRetainedValue(), .defaultMode)
+    }
+    followFront()
+    followPrompters()
+    armIdle()
+  }
+}
+
+var follower: Follower?
+
+/// Runs until its standard input closes (the extension that started it gone).
+func follow(_ idleAfter: Double) -> Never {
+  let app = NSApplication.shared
+  app.setActivationPolicy(.prohibited)
+  let f = Follower(idleAfter: idleAfter)
+  follower = f
+  f.start()
+  FileHandle.standardInput.readabilityHandler = { h in
+    if h.availableData.isEmpty { exit(0) }
+  }
+  emit(["what": ["start"]])
+  app.run()
+  exit(0)
+}
+
 let argv = CommandLine.arguments
 let op = argv.count > 1 ? argv[1] : ""
 let args = argv.count > 2 ? (try? JSONSerialization.jsonObject(with: Data(argv[2].utf8))) as? [String: Any] ?? [:] : [:]
 do {
   switch op {
   case "glance": emit(glance())
+  case "follow": follow(args["idle"] as? Double ?? 120)
   case "focused": emit(focused(pid_t(args["pid"] as? Int ?? 0)))
   case "ui": emit(try ui(args))
   case "windows": emit(windows(args["pid"] as? Int ?? 0))
@@ -457,7 +640,7 @@ do {
     emit(["locked": locked(), "password": passwordSetting() ?? NSNull()])
   case "access":
     emit(["accessibility": AXIsProcessTrusted(), "screenRecording": CGPreflightScreenCaptureAccess()])
-  default: throw fail("ops: glance, focused, ui, windows, prompts, open-screen, lock, access")
+  default: throw fail("ops: glance, follow, focused, ui, windows, prompts, open-screen, lock, access")
   }
 } catch let e as Failure {
   emit(["error": e.message])

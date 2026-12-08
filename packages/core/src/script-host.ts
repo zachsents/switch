@@ -24,6 +24,7 @@ import {
   readSync,
   statSync,
   truncateSync,
+  watch,
 } from "node:fs"
 import { createHash } from "node:crypto"
 import path from "node:path"
@@ -53,6 +54,9 @@ const WRAP = '"$1"; code=$?; printf %s "$code" > "$2.tmp"; mv "$2.tmp" "$2"'
 // the log itself (`$3`): a file Windows opens to append can't be handed to a child.
 const WINDOWS = process.platform === "win32"
 const WRAP_WINDOWS = `read -r _; exec >>"$3" 2>&1; ${WRAP}`
+
+/** A run's exit code file, by its path under the scripts' folder. */
+const CODE = /(?:^|[\\/])code\.\d+$/u
 
 /** A run of a script: one per set. */
 const runOf = (s: ScriptSpec) => `${s.id}:${s.gen}`
@@ -399,7 +403,18 @@ export const makeScripts = (options: {
     }
   }
 
-  /** Each tick: what ended or stopped, and logs past their bound. */
+  // A run's shell writes its exit code as it ends (`WRAP`): that file landing is the end of a run
+  // this host didn't start (one from the host before it), seen at once as a spawned one's is.
+  const ends = watch(dir, { recursive: true }, (_, name) => {
+    if (typeof name === "string" && CODE.test(name) && wanted.size > 0) {
+      settle(processes())
+    }
+  })
+  ends.on("error", () => {
+    ends.close()
+  })
+
+  /** Each tick: what ended or stopped with no word (a kill, a reboot), and logs past their bound. */
   const tick = () => {
     if (wanted.size === 0) {
       return
@@ -458,5 +473,12 @@ export const makeScripts = (options: {
     }
   }
 
-  return { want, tick, tail }
+  return {
+    want,
+    tick,
+    tail,
+    close: () => {
+      ends.close()
+    },
+  }
 }

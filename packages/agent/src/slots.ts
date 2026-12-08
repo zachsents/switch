@@ -26,8 +26,11 @@ export interface TriageShape {
   readonly wakes: (events: readonly StoredEvent[]) => Effect.Effect<readonly Wake[]>
   /** The fast path: wakes decided per event as they're committed, ahead of their batch. */
   readonly urgent?: (events: readonly StoredEvent[]) => Effect.Effect<readonly Wake[]>
-  /** The wake rules' bursts whose time has come, read: asked every few seconds. */
-  readonly due?: Effect.Effect<readonly Wake[]>
+  /**
+   * The wake rules' bursts whose time has come, read, and when the next comes due (epoch ms), or
+   * null: asked after each batch and again at that time.
+   */
+  readonly due?: Effect.Effect<{ readonly wakes: readonly Wake[]; readonly next: number | null }>
   /** What changed in a space after `seq`, triaged: about 500 characters. The raw events when unset. */
   readonly delta?: (space: SpaceId, seq: number) => Effect.Effect<string>
   /** Where it reads on from after a restart (the last event it read), or null to start at the head. */

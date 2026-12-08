@@ -46,6 +46,7 @@ const watchVitals = Effect.gen(function* watching() {
   const events = yield* AppEvents
   let sent: Reading | null = null
   let sentAt = 0
+  // periodic: vitals are a sample of CPU, memory, disk and temperature each minute, and the beat.
   for (;;) {
     const r = yield* Effect.result(Effect.try(() => read(machine)))
     yield* vitalsLooked(r._tag === "Failure" ? said(r.failure) : null)
@@ -72,6 +73,8 @@ const watchRepos = Effect.gen(function* watching() {
   let sent = ""
   let sentAt = 0
   yield* Effect.sleep("2 minutes")
+  // gap-filler: unsaved work spans every repository on the disk; watching each one's files for a
+  // count read once an hour costs more than the look.
   for (;;) {
     const r = yield* Effect.result(
       Effect.tryPromise({

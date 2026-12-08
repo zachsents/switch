@@ -95,6 +95,10 @@ export const watching = Layer.effectDiscard(
             }),
           )
         })
+      // gap-filler: Spotify's Web API pushes nothing about playback (no webhook, no socket), and the
+      // desktop app's own notice covers only the player on this Mac, not a phone or a speaker; so the
+      // player is read every 5 s while playing, 10 s otherwise, a minute while failing, and at once
+      // after a call here changes it (spotify.changed).
       for (;;) {
         const read = yield* Effect.exit(playback)
         if (Exit.isFailure(read)) {

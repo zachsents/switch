@@ -17,8 +17,8 @@ have seen his, what's unanswered, and the last few messages in full. An
 observation whose `new_from_them` is true is the first sight of a new message
 from the other side (`new_messages` lists them); a wake on that is what acts.
 
-Every 2 minutes while a conversation is live (The user wrote and waits on them, or
-they wrote in the last half hour), else every 5.
+Every 4 to 6 minutes while a conversation is live (The user wrote and waits on them, or
+they wrote in the last half hour), else every 10 to 15, one look at a time with marketplace's (meta_turn).
 
 Its keeper hosts it as an MCP server (sbmcp) (actions `check`, `thread`, `send`).
 """
@@ -33,9 +33,10 @@ import sys
 import threading
 import time
 
+import meta_turn
 import sbmcp
 
-app = sbmcp.Server('instagram-dms', version='5', reaches={'calls': ['browser_act']}, connections=[{'provider': 'instagram', 'kind': 'session', 'label': 'Instagram', 'scopes': [], 'multiple': False}], instructions="The user's Instagram DMs (the account signed in to Chrome on this Mac), read without opening a chat, so nothing shows Seen: replays the inbox page's own queries from a background tab every 2 minutes while a conversation is live, else every 5. Records each conversation as instagram-thread:<thread id> in comms/instagram whenever its latest message, read state or receipts change: who, the latest message and who sent it, unread, whether they've seen the user's, what's unanswered, the last few messages in full and a link; new_from_them (with new_messages) marks the first sight of a new message from the other side. Actions: check reads the inbox now; thread reads one conversation's history without opening it; send sends a DM in the user's name.")
+app = sbmcp.Server('instagram-dms', version='5', reaches={'calls': ['browser_act']}, connections=[{'provider': 'instagram', 'kind': 'session', 'label': 'Instagram', 'scopes': [], 'multiple': False}], instructions="The user's Instagram DMs (the account signed in to Chrome on this Mac), read without opening a chat, so nothing shows Seen: replays the inbox page's own queries from a background tab every 4 to 6 minutes while a conversation is live, else every 10 to 15, one at a time with every other look at Meta on this Mac (marketplace's) and a few minutes clear of the last. Records each conversation as instagram-thread:<thread id> in comms/instagram whenever its latest message, read state or receipts change: who, the latest message and who sent it, unread, whether they've seen the user's, what's unanswered, the last few messages in full and a link; new_from_them (with new_messages) marks the first sight of a new message from the other side. Actions: check reads the inbox now; thread reads one conversation's history without opening it; send sends a DM in the user's name.")
 app.event('thread', "A DM conversation: a new message, a read, who's waiting on whom", stream='comms/instagram', kind='observation')
 app.event('heartbeat', 'How the sense stands: polling, signed out, errors', stream='vitals/instagram-dms', kind='observation', retention='signal')
 
@@ -49,7 +50,11 @@ VITALS = "vitals/instagram-dms"
 SENSE = "sense:instagram-dms"
 BASE = "https://www.instagram.com"
 PARK = BASE + "/robots.txt"  # same origin, nothing on it runs or opens a chat
-LIVE_S, NORMAL_S = 120, 300
+LIVE_S, NORMAL_S = 240, 600
+JITTER = (1.0, 1.5)
+"""Each wait is its base times a random factor in this range: never sooner than the base, never on a beat."""
+GAP_S = (90, 240)
+"""How far, at random, a background look stays from the last time anything on this Mac touched Meta (meta_turn)."""
 LIVE_WAIT_H = 6
 SIGNED_OUT_S = 600
 SIGNED_OUT_AGAIN_H = 6
@@ -143,6 +148,14 @@ def switch_steps(ops, timeout):
 
 def steps(ops, timeout=120):
     """Runs browser ops as one request; returns every @@IGDM@@ answer in order."""
+    meta_turn.touched()
+    try:
+        return run_steps(ops, timeout)
+    finally:
+        meta_turn.touched()
+
+
+def run_steps(ops, timeout):
     if SWITCH:
         try:
             res = switch_steps(ops, timeout)
@@ -393,7 +406,7 @@ def interval():
         or (f.get("last_from") != "me" and t - (f.get("last_at") or 0) < 30 * 60_000)
         for f in convs.values()
     )
-    return (LIVE_S if live else NORMAL_S) * random.uniform(0.85, 1.15), live
+    return (LIVE_S if live else NORMAL_S) * random.uniform(*JITTER), live
 
 
 def vitals(state, detail=None, live=False, event=None):
@@ -438,10 +451,13 @@ def loop():
         except Exception as e:  # REVIEW: without state the first poll backfills quietly, so nothing wakes twice
             log(f"state: {e}")
             time.sleep(10 * (attempt + 1))
+    # gap-filler: Instagram has no API, push or feed for a personal account's DMs, so the inbox is read in the browser:
+    # sparse (4-15 min), jittered, and serialized with every Meta look on this Mac (meta_turn's lock and gap).
     while True:
         wait_s, live = interval()
         try:
-            state = poll()
+            with meta_turn.turn(GAP_S):
+                state = poll()
             status["polls"] += 1
             if status["state"] != state or due():
                 vitals(state, live=live)
@@ -468,7 +484,7 @@ def loop():
             if status["state"] != "error" or status["errors"] == 3 or due():
                 vitals("error", str(e)[:200])
             status["state"] = "error"
-            wait_s = min(60 * 2 ** (status["errors"] - 1), 900)
+            wait_s = min(60 * 2 ** (status["errors"] - 1), 900) * random.uniform(*JITTER)
         wake.wait(wait_s)
         wake.clear()
 

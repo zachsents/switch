@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs"
 import { AppEvents, Host, Log } from "switch-ext-kit"
 import type { Followed } from "switch-ext-kit"
-import { Duration, Effect, Layer, Stream } from "effect"
+import { Duration, Effect, Layer, Queue, Schedule, Stream } from "effect"
 
 import { importApple, importGoogle, importOffered, takeSenders } from "./ingest.ts"
 import { CORE_AWAY, askForGoogle, brainEvents, tokensThrough } from "./core.ts"
@@ -117,13 +117,12 @@ const forward = Effect.gen(function* forwarding() {
 })
 
 /** Forwarding for good: when it stops, that's its trouble, and it starts again a minute later. */
-const forwarding = Effect.forever(
-  Effect.gen(function* again() {
-    setFailing("forwarding", (yield* attempt(forward)) ?? "stopped")
-    yield* Effect.sleep("1 minute")
-    setFailing("forwarding", null)
-  }),
-)
+const forwarding = Effect.gen(function* again() {
+  setFailing("forwarding", null)
+  const error = (yield* attempt(forward)) ?? "stopped"
+  setFailing("forwarding", error)
+  return yield* Effect.fail(new Error(error))
+}).pipe(Effect.retry(Schedule.spaced("1 minute")))
 
 /** At most this many skipped are tried again a round. */
 const RETRIES = 50
@@ -292,33 +291,72 @@ const facts = Effect.gen(function* counting() {
 const AGAIN = Duration.minutes(1)
 
 /**
- * A loop: `task` every `interval`, its failure the part's trouble, and a beat if what's failing
- * changed (`round`: the senders loop, whose beat is due every five minutes). A task that failed is
- * tried again a minute later, so a core that was briefly away isn't its trouble for an interval.
+ * A loop: `task` every `interval` until `done`, its failure the part's trouble, and a beat if
+ * what's failing changed (`round`: the senders loop, whose beat is due every five minutes). A task
+ * that failed is tried again a minute later, so a core that was briefly away isn't its trouble for
+ * an interval.
  */
 const every = <E, R>(
   part: string,
   task: Effect.Effect<unknown, E, R>,
   interval: Duration.Input,
   round = false,
+  done = () => false,
 ) =>
   Effect.forkScoped(
-    Effect.forever(
-      Effect.gen(function* running() {
+    Effect.gen(function* running() {
+      // periodic: the senders round is the heartbeat, with how far behind the followed messages
+      // it is and the skipped tried again; the messages themselves come as the brain's events.
+      // gap-filler: other extensions' `<name>.contact` events, hourly, as this extension follows
+      // only the message types it was granted; and a book's first import until it's in (Apple's
+      // permission and Google's connection reach it by no event), then never again.
+      while (!done()) {
         const error = yield* attempt(task)
         setFailing(part, error)
         setFailing("skipped", keptLine())
         yield* beat(round, facts)
         const wait = Duration.fromInputUnsafe(interval)
         yield* Effect.sleep(error === null ? wait : Duration.min(wait, AGAIN))
-      }),
+      }
+    }),
+  )
+
+/** The push: the log's changes wake it (a burst at once), and a failed push is tried when due. */
+const pushing = Effect.gen(function* pushes() {
+  const log = yield* Log
+  const nudges = yield* Queue.sliding<null>(1)
+  const from = (yield* log.snapshot).seq
+  yield* Effect.forkScoped(
+    log.changes(from).pipe(
+      Stream.debounce("5 seconds"),
+      Stream.runForEach(() => Queue.offer(nudges, null)),
     ),
   )
+  for (;;) {
+    const error = yield* attempt(outward)
+    setFailing("push", error)
+    setFailing("skipped", keptLine())
+    yield* beat(false, facts)
+    const due = error === null ? Math.min(...pushAgain.values()) : Date.now() + MINUTE
+    const next = Queue.take(nudges)
+    // gap-filler: a push that failed, or a Google account not yet connected (its connection comes
+    // by no event this extension may follow), is tried again when due; a change wakes it at once.
+    yield* Number.isFinite(due)
+      ? next.pipe(Effect.timeoutOption(Math.max(0, due - Date.now())))
+      : next
+  }
+})
+
+const booksIn = () => {
+  const { imported } = load()
+  return imported.apple !== undefined && imported.google !== undefined
+}
 
 /**
  * The log forwarded, and, unless CONTACTS_LOOPS=0: senders as their messages come; what was skipped
  * and how far behind the messages it is every 5 minutes, with the heartbeat; other sources every
- * hour; a book not yet imported every 10 minutes (Google once it's connected); changes out every 2.
+ * hour; a book not yet imported every 10 minutes (Google once it's connected); changes out as the
+ * log moves.
  */
 export const background = Layer.effectDiscard(
   Effect.gen(function* starting() {
@@ -330,7 +368,7 @@ export const background = Layer.effectDiscard(
     yield* Effect.forkScoped(following)
     yield* every("senders", sense, "5 minutes", true)
     yield* every("other sources", importOffered("keys"), "1 hour")
-    yield* every("books", importBooks(false, false), "10 minutes")
-    yield* every("push", outward, "2 minutes")
+    yield* every("books", importBooks(false, false), "10 minutes", false, booksIn)
+    yield* Effect.forkScoped(pushing)
   }),
 )

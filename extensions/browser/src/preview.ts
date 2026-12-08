@@ -431,6 +431,8 @@ const schedule = () => {
     return
   }
   const dueAt = Math.min(...live.map((k) => Math.max(k.takenAt, k.triedAt) + k.every))
+  // periodic: each preview is taken again on the interval its asker set (`every`), one timer at the
+  // next due one.
   timer = setTimeout(
     () => {
       const fired = Date.now()

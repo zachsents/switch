@@ -638,6 +638,8 @@ export const superviseWorker = Layer.effectDiscard(
     yield* Effect.forkScoped(
       look.pipe(
         Effect.ignore({ log: "Warn", message: "The supervisor's look failed" }),
+        // periodic: most of what it flags is time passing with nothing done (a task stalled,
+        // queued or unclaimed too long), which no event says.
         Effect.repeat(Schedule.spaced("1 minute")),
       ),
     )

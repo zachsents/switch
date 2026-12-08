@@ -1,8 +1,7 @@
-// Whether the sense works: `calendar.heartbeat`, beaten by the sync loop itself, so it stops when
-// that loop does. Every five minutes, and at once when what's failing changes. A part that failed
-// once (a token the host was slow to hand over, Google's moment) is the beat's `last_error`; it is
-// `failing` only once it has failed MISSES times in a row over MISSING_MS, since the next round,
-// a minute on, mostly goes through.
+// Whether the sense works: `calendar.heartbeat`, every five minutes while the sync runs (it stops
+// when that does), and at once when what's failing changes. A part that failed once (a token the
+// host was slow to hand over, Google's moment) is the beat's `last_error`; it is `failing` only once
+// it has failed MISSES times in a row over MISSING_MS, a failed sync being tried again a minute on.
 import { Cause, Effect, Schema } from "effect"
 import { defineEvent } from "switch-ext-kit"
 import type { AppEventsShape } from "switch-ext-kit"

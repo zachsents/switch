@@ -9,7 +9,7 @@ import { Data, Effect, Option, Schema } from "effect"
 import { writeFileAtomic } from "switch-ext-kit"
 
 const T3_HOME = process.env.T3CODE_HOME ?? path.join(homedir(), ".t3")
-const RUNTIME_FILE = path.join(T3_HOME, "userdata", "server-runtime.json")
+export const RUNTIME_FILE = path.join(T3_HOME, "userdata", "server-runtime.json")
 const CLI = path.join(T3_HOME, "bin", "t3")
 const PROTOCOL = "2025-06-18"
 const SESSION_TTL = "30d"
@@ -126,25 +126,23 @@ export interface T3 {
   readonly call: (name: string, args: object) => Effect.Effect<unknown, Unreachable>
   /** Runs T3's CLI and answers with what it printed. */
   readonly cli: (args: readonly string[]) => Effect.Effect<string, Unreachable>
+  /** Whether T3 Code's server runs. */
+  readonly running: () => boolean
+  /** Where its websocket is and the credential it takes (not the MCP client's, which /ws refuses). */
+  readonly socketAuth: () => Promise<{ readonly origin: string; readonly token: string }>
+  /** Forgets the socket's credential, so the next is minted anew. */
+  readonly renewSocket: () => void
 }
 
-/** A client of the T3 Code server on this machine; `sessionFile` keeps its credential. */
-export const makeT3 = (sessionFile: string): T3 => {
-  let origin: string | undefined
-  let mcpSession: string | undefined
+/**
+ * A credential minted by T3's CLI, read-only, kept in `file` and renewed before it expires:
+ * `subject` mcp-client for the MCP endpoint, another for the websocket.
+ */
+const makeCredential = (file: string, subject: string, minted: (() => void) | null = null) => {
   let session: Session | undefined
+  let stale = false
   let issuing: Promise<Session> | undefined
-  let nextId = 1
-
-  const loadSession = () => Option.getOrUndefined(readSession(readText(sessionFile)))
-
-  // One at a time, so two callers that find it expired share one new session.
-  const issue = async () => {
-    issuing ??= mint().finally(() => {
-      issuing = undefined
-    })
-    return await issuing
-  }
+  const loadSession = () => Option.getOrUndefined(readSession(readText(file)))
 
   const mint = async () => {
     const old = session ?? loadSession()
@@ -153,7 +151,7 @@ export const makeT3 = (sessionFile: string): T3 => {
       "session",
       "issue",
       "--subject",
-      "mcp-client",
+      subject,
       "--scope",
       "orchestration:read",
       "--ttl",
@@ -163,22 +161,50 @@ export const makeT3 = (sessionFile: string): T3 => {
       "--json",
     ])
     const made = decodeSession(out)
-    writeFileAtomic(sessionFile, JSON.stringify(made), 0o600)
+    writeFileAtomic(file, JSON.stringify(made), 0o600)
     session = made
-    mcpSession = undefined
+    stale = false
+    minted?.()
     if (old) {
       await run(["auth", "session", "revoke", old.sessionId]).catch(() => "")
     }
     return made
   }
 
-  const credential = async () => {
+  // One at a time, so two callers that find it expired share one new session.
+  const issue = async () => {
+    issuing ??= mint().finally(() => {
+      issuing = undefined
+    })
+    return await issuing
+  }
+
+  const get = async () => {
     session ??= loadSession()
-    if (session === undefined || nearExpiry(session)) {
+    if (session === undefined || stale || nearExpiry(session)) {
       return await issue()
     }
     return session
   }
+
+  const forget = () => {
+    stale = true
+  }
+
+  return { get, issue, forget }
+}
+
+/** A client of the T3 Code server on this machine; `sessionFile` keeps its credential. */
+export const makeT3 = (sessionFile: string): T3 => {
+  let origin: string | undefined
+  let mcpSession: string | undefined
+  let nextId = 1
+  const mcp = makeCredential(sessionFile, "mcp-client", () => {
+    mcpSession = undefined
+  })
+  const socket = makeCredential(sessionFile.replace(/\.json$/u, "-socket.json"), "switch")
+  const credential = mcp.get
+  const { issue } = mcp
 
   const where = () => {
     origin ??= Option.getOrUndefined(
@@ -235,7 +261,6 @@ export const makeT3 = (sessionFile: string): T3 => {
     })
     nextId += 1
     if (r.status === 401) {
-      session = undefined
       await issue()
       return false
     }
@@ -286,6 +311,15 @@ export const makeT3 = (sessionFile: string): T3 => {
   }
 
   return {
+    running: serverAlive,
+    socketAuth: async () => {
+      // Read afresh: it may have restarted on another port.
+      origin = undefined
+      const at = where()
+      const { token } = await socket.get()
+      return { origin: at, token }
+    },
+    renewSocket: socket.forget,
     call: (name, args) =>
       Effect.tryPromise({
         try: async () => await callOnce(name, args),

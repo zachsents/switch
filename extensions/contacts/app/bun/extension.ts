@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { answer, AppEvents, defineApp, left, serve, tool, Viewed } from "switch-ext-kit"
 import type { Draft } from "switch-ext-kit"
-import { Effect, Queue, Schema } from "effect"
+import { Effect, Queue, Schedule, Schema } from "effect"
 import type { BrowserWindow } from "electrobun/main"
 
 import type { Command, Seen, Shown } from "../shared/commands.ts"
@@ -201,7 +201,10 @@ export const dialCore = (window: Window, core: string) => {
     yield* Effect.forkScoped(
       Effect.forever(Effect.flatMap(Queue.take(seen), (d) => Effect.ignore(events.emit(d)))),
     )
-    yield* Effect.forever(Effect.andThen(once, Effect.sleep("3 seconds")))
+    // Dialed again 3 s after the socket to the core closes: a reconnect, not a look.
+    yield* Effect.andThen(once, Effect.fail("closed")).pipe(
+      Effect.retry(Schedule.spaced("3 seconds")),
+    )
   }).pipe(Effect.scoped, Effect.provide(AppEvents.layer(app)))
   Effect.runFork(program)
 }

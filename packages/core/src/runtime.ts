@@ -42,13 +42,24 @@ import { Gateway, inProcess } from "@switch/gateway"
 import type { Plug } from "@switch/gateway"
 import { defineApp, readManifest, removeWithin, tool } from "switch-ext-kit"
 import type { Json } from "switch-ext-kit"
-import { Context, Effect, FiberMap, Layer, Option, Queue, Schema, Semaphore, Stream } from "effect"
+import {
+  Context,
+  Effect,
+  FiberMap,
+  Layer,
+  Option,
+  PubSub,
+  Queue,
+  Schema,
+  Semaphore,
+  Stream,
+} from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 import type { Socket } from "effect/socket"
 
 import { CoreConfig } from "./config.ts"
 import type { App, ExtensionOptions } from "./config.ts"
-import { CredentialIssued, extensionToken, generations } from "./credentials.ts"
+import { CredentialIssued, extensionToken, generations, hookToken } from "./credentials.ts"
 import { addPackage } from "./host.ts"
 import { decodeToCore, SILENT_MS } from "./link.ts"
 import { ExtensionDown, ExtensionUp } from "./extension-runs.ts"
@@ -92,8 +103,8 @@ interface Carry {
   readonly extension: string
   readonly from: Connected
   readonly to: Connected
-  /** When a piece last came: a host that says nothing for CARRY_QUIET_MS has let it drop. */
-  heard: number
+  /** A piece came: a host that says nothing for CARRY_QUIET_MS (and `more` once it's all sent) has let it drop. */
+  readonly heard: (more: number) => void
   readonly done: (ok: boolean) => void
 }
 
@@ -141,6 +152,8 @@ export class Runtime extends Context.Service<
     readonly tell: (m: ToHost) => Effect.Effect<number>
     /** When each host linked now linked. */
     readonly linked: Effect.Effect<readonly number[]>
+    /** `linked` now, then again each time a host links. */
+    readonly linking: Stream.Stream<readonly number[]>
   }
 >()("switch/Runtime") {}
 
@@ -403,6 +416,8 @@ export const runtimeLayer = (options: {
   readonly readOnly?: boolean
   /** Off: no extension runs at all. */
   readonly extensions: boolean
+  /** The public address webhooks reach the core at; none without one. */
+  readonly hooksUrl?: string | null
 }) =>
   Layer.effect(
     Runtime,
@@ -412,6 +427,7 @@ export const runtimeLayer = (options: {
       const turnHosts = yield* Hosts
       const sessions = yield* Sessions
       const hosts = new Map<string, Connected>()
+      const links = yield* PubSub.unbounded<true>()
       const waiters = new Set<Waiter>()
       /** Each host whose link ended, by machine: its "host gone", unless it links again first. */
       const leaving = yield* FiberMap.make<string>()
@@ -516,18 +532,19 @@ export const runtimeLayer = (options: {
         Effect.gen(function* carrying() {
           const id = crypto.randomUUID()
           const ok = yield* Effect.callback<boolean>((resume) => {
-            const quiet = setInterval(() => {
-              if (Date.now() - (carries.get(id)?.heard ?? 0) > CARRY_QUIET_MS) {
-                carries.get(id)?.done(false)
-              }
-            }, 5000)
+            let quiet: ReturnType<typeof setTimeout> | undefined
+            const heard = (more: number) => {
+              clearTimeout(quiet)
+              quiet = setTimeout(() => carries.get(id)?.done(false), CARRY_QUIET_MS + more)
+            }
+            heard(0)
             carries.set(id, {
               extension,
               from,
               to,
-              heard: Date.now(),
+              heard,
               done: (v) => {
-                clearInterval(quiet)
+                clearTimeout(quiet)
                 carries.delete(id)
                 resume(Effect.succeed(v))
               },
@@ -568,6 +585,10 @@ export const runtimeLayer = (options: {
                     env: {
                       ...a.spec.env,
                       SWITCH_TOKEN: extensionToken(options.dir, name, generation.get(name) ?? 0),
+                      // Where a provider posts this extension's events: its `webhook` tool hears them.
+                      ...(typeof options.hooksUrl === "string" && {
+                        SWITCH_HOOK_URL: `${options.hooksUrl}/in/${name}/${hookToken(options.dir, name)}`,
+                      }),
                     },
                   }
                 }),
@@ -681,7 +702,7 @@ export const runtimeLayer = (options: {
       const carried = (host: Connected, m: Extract<ToCore, { t: "packed" | "unpacked" }>) => {
         const c = carries.get(m.id)
         if (m.t === "packed" && c?.from === host) {
-          c.heard = Date.now() + (m.done ? UNPACK_MS : 0)
+          c.heard(m.done ? UNPACK_MS : 0)
           c.to.link.send({ ...m, t: "unpack", extension: c.extension })
         } else if (m.t === "unpacked" && c?.to === host) {
           c.done(m.ok)
@@ -836,6 +857,7 @@ export const runtimeLayer = (options: {
               }
               hosts.set(m.machine, fresh)
               host = fresh
+              yield* PubSub.publish(links, true)
               yield* Effect.logInfo(`${m.machine}: host linked`)
               if (m.target !== undefined) {
                 noteTarget(options.dir, m.target)
@@ -1005,6 +1027,14 @@ export const runtimeLayer = (options: {
             return hosts.size
           }),
         linked: Effect.sync(() => [...hosts.values()].map((h) => h.at)),
+        // Subscribed before it reads, so no link falls between.
+        linking: Stream.unwrap(
+          Effect.map(PubSub.subscribe(links), (subscription) =>
+            Stream.concat(Stream.succeed(true), Stream.fromSubscription(subscription)).pipe(
+              Stream.map(() => [...hosts.values()].map((h) => h.at)),
+            ),
+          ),
+        ),
         serve,
         dialed,
         tail: (machine, script, lines) =>
@@ -1118,9 +1148,6 @@ const TAIL_MS = 10_000
 
 const text = new TextDecoder()
 
-/** How often a host's link is checked for silence, as Switchboard's core checks (ws.rs). */
-const CHECK_MS = 15_000
-
 /** GET /hosts: a machine's extension host links in. One silent for SILENT_MS is dropped. */
 export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
   Effect.gen(function* linking() {
@@ -1150,10 +1177,10 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
             ),
           ).pipe(Stream.flattenIterable, Stream.ignore),
         }
-        const silent = Effect.gen(function* watching() {
-          while (Date.now() - heard <= SILENT_MS) {
-            yield* Effect.sleep(CHECK_MS)
-          }
+        // Silent: a deadline each frame moves on, looked at only once it's reached.
+        const silent: Effect.Effect<void> = Effect.suspend(() => {
+          const left = heard + SILENT_MS - Date.now()
+          return left < 0 ? Effect.void : Effect.andThen(Effect.sleep(left + 1), silent)
         })
         // Its release before anything else: a host on another takes it before its hello.
         link.send(releaseOf(c.dir))
@@ -1203,12 +1230,12 @@ export const deployedRoute = HttpRouter.add("POST", "/deployed", (request) =>
     if (Option.isNone(landed)) {
       return HttpServerResponse.text("Bad landing", { status: 400 })
     }
-    const until = Date.now() + RELINK_MS
-    let at = yield* runtime.linked
-    while (at.length < hosts && Date.now() < until) {
-      yield* Effect.sleep("500 millis")
-      at = yield* runtime.linked
-    }
+    yield* runtime.linking.pipe(
+      Stream.filter((linked) => linked.length >= hosts),
+      Stream.runHead,
+      Effect.timeoutOption(RELINK_MS),
+    )
+    const at = yield* runtime.linked
     // Every host this core has linked since it started.
     const relinkedAt = at.length >= hosts && at.length > 0 ? Math.max(...at) : null
     yield* Effect.orDie(

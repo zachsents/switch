@@ -159,6 +159,8 @@ export class Bot extends Context.Service<
         if (token === "") {
           yield* Deferred.succeed(started, null)
           // No loop runs until a bot is connected: it says so on its own beat.
+          // periodic: the heartbeat while no bot is connected; once one is, messages come on the plugin's
+          // getUpdates long poll (an event stream: each call held open until Telegram has one).
           yield* Effect.forever(
             Effect.andThen(
               Effect.suspend(() => emit(beat(false, pulse))),

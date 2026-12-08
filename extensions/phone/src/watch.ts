@@ -1,9 +1,13 @@
-// Watches for calls back to the line: each finished one becomes a record in comms/phone and a
-// notification. Its heartbeat (vitals/phone-call) says, from this loop, what is failing now.
+// Hears of calls back to the line from ElevenLabs' post-call webhook, posted to this extension's
+// address: each finished one becomes a record in comms/phone and a notification. On start it reads
+// what finished while it wasn't listening. Its heartbeat (vitals/phone-call) says what is failing now.
+import { createHmac, timingSafeEqual } from "node:crypto"
 import { readFileSync } from "node:fs"
 import path from "node:path"
-import { Cause, Effect, Exit, Layer, Option, Schema } from "effect"
-import { AppEvents, writeFileAtomic } from "switch-ext-kit"
+import { Cause, Effect, Exit, Layer, Option, Queue, Schema } from "effect"
+import { AppEvents, isJson, writeFileAtomic } from "switch-ext-kit"
+import { hookUrl } from "./hooks/hooks.ts"
+import type { Post, Reply } from "./hooks/hooks.ts"
 
 import {
   eleven,
@@ -22,7 +26,9 @@ import { Heartbeat } from "./events.ts"
 import { errorText, get, list, named, obj, or, str, textOr, truthy } from "./json.ts"
 
 const STATE = path.join(HOME, "watch-state.json")
-const EVERY_S = 120
+const HOOK = path.join(HOME, "webhook.json")
+/** How old a signed post may be: ElevenLabs' own tolerance. */
+const SIGNED_WITHIN_S = 30 * 60
 const HEARTBEAT_S = 300
 const LINE_EVERY_S = 6 * 3600
 
@@ -41,6 +47,9 @@ const Saved = Schema.Struct({
   warned_broken: Schema.optionalKey(Schema.Boolean),
   warned_low: Schema.optionalKey(Schema.Boolean),
 })
+/** ElevenLabs' webhook to this extension: its id, the secret it signs with, and the address. */
+const Hooked = Schema.Struct({ id: Schema.String, secret: Schema.String, address: Schema.String })
+const hookedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Hooked))
 const savedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Saved))
 
 interface State {
@@ -162,7 +171,7 @@ const take = (cid: string) =>
     }
   })
 
-/** New calls back, and those skipped before: one that fails is kept, with why, and tried again next time. */
+/** Calls back that finished while it wasn't listening, and those skipped before. */
 const once = (state: State) =>
   Effect.gen(function* checking() {
     const agent = yield* need(yield* secrets, "callback_agent_id")
@@ -188,16 +197,130 @@ const once = (state: State) =>
       }
     }
     for (const [cid, start] of todo) {
-      const done = yield* Effect.exit(take(cid))
-      if (Exit.isFailure(done)) {
-        skipped.set(cid, {
-          why: named(Cause.squash(done.cause)).slice(0, 300),
-          at: Math.trunc(now()),
-          start,
-        })
-        continue
+      yield* takeOne(state, cid, start)
+    }
+    save(state)
+  })
+
+/** The webhook as kept, null before one is made. */
+const hooked = (): typeof Hooked.Type | null => {
+  try {
+    return Option.getOrNull(hookedOf(readFileSync(HOOK, "utf-8")))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * ElevenLabs posting each finished conversation to this extension's address: a workspace webhook
+ * (its secret is only given when it's made, so one at this address without a kept secret is made
+ * again), set as the workspace's post-call webhook unless another one already is.
+ */
+const hookUp = Effect.gen(function* hooking() {
+  const address = hookUrl()
+  if (address === null) {
+    return yield* Effect.fail(new Error("no webhook address: set hooks.url in the core's config"))
+  }
+  let kept = hooked()
+  if (kept?.address !== address) {
+    const listed = obj(yield* eleven("GET", "/v1/workspace/webhooks"))
+    for (const raw of list(listed.webhooks)) {
+      const w = obj(raw)
+      if (str(w.webhook_url) === address) {
+        yield* eleven("DELETE", `/v1/workspace/webhooks/${str(w.webhook_id)}`)
       }
-      skipped.delete(cid)
+    }
+    const made = obj(
+      yield* eleven("POST", "/v1/workspace/webhooks", {
+        settings: { auth_type: "hmac", name: "Switch", webhook_url: address },
+      }),
+    )
+    kept = { id: str(made.webhook_id), secret: str(made.webhook_secret), address }
+    if (kept.id === "" || kept.secret === "") {
+      return yield* Effect.fail(new Error("ElevenLabs made no webhook (no id or secret)"))
+    }
+    writeFileAtomic(HOOK, JSON.stringify(kept), 0o600)
+  }
+  const settings = obj(obj(yield* eleven("GET", "/v1/convai/settings")).webhooks)
+  const current = str(settings.post_call_webhook_id)
+  if (current !== "" && current !== kept.id) {
+    return yield* Effect.fail(
+      new Error(`the workspace's post-call webhook is another one (${current}); not replaced`),
+    )
+  }
+  if (current === "") {
+    yield* eleven("PATCH", "/v1/convai/settings", {
+      webhooks: { post_call_webhook_id: kept.id, events: ["transcript"] },
+    })
+  }
+  return kept.id
+})
+
+/** Whether ElevenLabs signed `body`: `t=<time>,v0=<hex HMAC-SHA256 of "<time>.<body>">`, lately. */
+const signed = (secret: string, header: string, body: string) => {
+  const parts = new Map(
+    header.split(",").map((p) => {
+      const at = p.indexOf("=")
+      return [p.slice(0, at).trim(), p.slice(at + 1).trim()] as const
+    }),
+  )
+  const t = parts.get("t") ?? ""
+  const v0 = parts.get("v0") ?? ""
+  if (t === "" || v0 === "" || Math.abs(now() - Number(t)) > SIGNED_WITHIN_S) {
+    return false
+  }
+  const want = Buffer.from(createHmac("sha256", secret).update(`${t}.${body}`).digest("hex"))
+  const got = Buffer.from(v0)
+  return want.length === got.length && timingSafeEqual(want, got)
+}
+
+/** Finished calls back to record, in turn: from the webhook, and skipped ones tried again. */
+let heard: Queue.Queue<string> | null = null
+
+/** A post from ElevenLabs: a finished conversation of the callback agent, recorded once. */
+export const pushed = (post: Post) =>
+  Effect.gen(function* hearing() {
+    const kept = hooked()
+    if (
+      kept === null ||
+      !signed(kept.secret, post.headers["elevenlabs-signature"] ?? "", post.body)
+    ) {
+      const refused: Reply = { status: 401, body: "Bad signature" }
+      return refused
+    }
+    let body: unknown = null
+    try {
+      body = JSON.parse(post.body)
+    } catch {
+      body = null
+    }
+    const data = isJson(body) ? body.data : null
+    if (!isJson(body) || body.type !== "post_call_transcription" || !isJson(data)) {
+      return null
+    }
+    const agent = str(obj(yield* Effect.orElseSucceed(secrets, () => ({}))).callback_agent_id)
+    const cid = str(data.conversation_id)
+    if (cid !== "" && data.agent_id === agent && heard !== null) {
+      yield* Queue.offer(heard, cid)
+    }
+    return null
+  })
+
+/** One finished call back recorded; one that fails is kept, with why, and tried again later. */
+const takeOne = (state: State, cid: string, start: number) =>
+  Effect.gen(function* takingOne() {
+    if (state.seen.includes(cid)) {
+      return
+    }
+    const done = yield* Effect.exit(take(cid))
+    if (Exit.isFailure(done)) {
+      state.skipped.set(cid, {
+        why: named(Cause.squash(done.cause)).slice(0, 300),
+        at: Math.trunc(now()),
+        start,
+      })
+    } else {
+      state.skipped.delete(cid)
       state.seen = [...state.seen, cid].slice(-200)
       state.since = Math.max(state.since, start)
     }
@@ -272,42 +395,70 @@ const heartbeat = (state: State) =>
     )
   })
 
-/** The loop, beside the server for as long as it runs. */
+/** One part's work, its trouble marked or cleared. */
+const step = <R>(part: string, name: string, effect: Effect.Effect<unknown, unknown, R>) =>
+  Effect.gen(function* stepping() {
+    const done = yield* Effect.exit(effect)
+    if (Exit.isSuccess(done)) {
+      mark(part, null)
+    } else {
+      const e = Cause.squash(done.cause)
+      mark(part, named(e))
+      yield* progress(`watch: ${name}: ${errorText(e)}`)
+    }
+  })
+
+/** Beside the server for as long as it runs: calls back as ElevenLabs posts them, the line's health. */
 export const watching = Layer.effectDiscard(
-  Effect.forkScoped(
-    Effect.gen(function* watch() {
-      const state = load()
-      let lastBeat = 0
-      let said: string | null = null
-      for (;;) {
-        const steps = [
-          ["callbacks", "once", once],
-          ["line", "checkup", checkup],
-        ] as const
-        for (const [part, name, step] of steps) {
-          const done = yield* Effect.exit(step(state))
-          if (Exit.isSuccess(done)) {
-            if (part === "callbacks") {
-              mark(part, null)
-            }
-          } else {
-            const e = Cause.squash(done.cause)
-            mark(part, named(e))
-            yield* progress(`watch: ${name}: ${errorText(e)}`)
-          }
-        }
+  Effect.gen(function* watch() {
+    const state = load()
+    const queue = yield* Queue.unbounded<string>()
+    heard = queue
+    let said: string | null = null
+    let lastBeat = 0
+    const beat = (due: boolean) =>
+      Effect.gen(function* beating() {
         const trouble = failing(state)
-        if (now() - lastBeat >= HEARTBEAT_S || trouble !== said) {
-          const beat = yield* Effect.exit(heartbeat(state))
-          if (Exit.isSuccess(beat)) {
-            said = trouble
-            lastBeat = now()
-          } else {
-            yield* progress(`watch: heartbeat: ${errorText(Cause.squash(beat.cause))}`)
-          }
+        if (!due && trouble === said) {
+          return
         }
-        yield* Effect.sleep(EVERY_S * 1000)
-      }
-    }),
-  ),
+        const done = yield* Effect.exit(heartbeat(state))
+        if (Exit.isSuccess(done)) {
+          said = trouble
+          lastBeat = now()
+        } else {
+          yield* progress(`watch: heartbeat: ${errorText(Cause.squash(done.cause))}`)
+        }
+      })
+    // Calls back, in turn, as ElevenLabs posts them; first what finished while it wasn't listening.
+    yield* Effect.forkScoped(
+      Effect.gen(function* hearing() {
+        yield* step("webhook", "hook", hookUp)
+        yield* step("callbacks", "catch up", once(state))
+        yield* beat(false)
+        for (;;) {
+          const cid = yield* Queue.take(queue)
+          yield* takeOne(state, cid, Math.trunc(now()))
+          yield* beat(false)
+        }
+      }),
+    )
+    yield* Effect.forkScoped(
+      Effect.gen(function* keeping() {
+        // periodic: the heartbeat its manifest promises, the line's health every 6 hours (Twilio
+        // and ElevenLabs push nothing about credit or a number lapsing), a skipped call retried.
+        for (;;) {
+          yield* Effect.sleep(HEARTBEAT_S * 1000)
+          for (const [cid] of state.skipped) {
+            yield* Queue.offer(queue, cid)
+          }
+          if (FAILING.has("webhook")) {
+            yield* step("webhook", "hook", hookUp)
+          }
+          yield* step("line", "checkup", checkup(state))
+          yield* beat(now() - lastBeat >= HEARTBEAT_S - 30)
+        }
+      }),
+    )
+  }),
 )

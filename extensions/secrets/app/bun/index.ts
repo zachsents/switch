@@ -238,20 +238,12 @@ onHelper((e) => {
   }
 })
 
+// Each secrets.changed (an approval, a write on another device) and each time the core's socket
+// is back: a sync, or a fresh start after one that failed.
 watchChanges(() => {
-  void vault.sync()
+  void (vault.currentStatus().stage === "failed" ? vault.retry() : vault.sync())
 })
 await vault.start()
-// While it waits to be approved, ask again every few seconds; after, once a minute.
-setInterval(() => {
-  const { stage } = vault.currentStatus()
-  if (stage === "pending" || stage === "failed") {
-    void (stage === "failed" ? vault.retry() : vault.sync())
-  }
-}, 3000)
-setInterval(() => {
-  void vault.sync()
-}, 60_000)
 
 // A link opens in the browser, not in the window.
 Electrobun.events.on("new-window-open", (e: { readonly data: { readonly detail: unknown } }) => {

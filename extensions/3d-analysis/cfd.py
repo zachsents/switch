@@ -25,7 +25,8 @@ from server import app, config, part_home
 NAME = "cfd"
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = part_home(NAME)
-POLL_S = float(os.environ.get("CFD_POLL_S") or 30)
+FOLLOW_S = 600  # the longest one wait on the box lasts: a stall or a deadline is judged at least this often
+SSH_RETRY_S = 15  # a box that doesn't answer ssh yet, or a Hetzner deletion still going, is asked again this often
 HEARTBEAT_S = float(os.environ.get("CFD_HEARTBEAT_S") or 600)
 REAP_S = float(os.environ.get("CFD_REAP_S") or 600)
 BOX = (os.environ.get("CFD_BOX_ROOT") or "/root").rstrip("/")
@@ -88,6 +89,8 @@ def save(st):
     with open(tmp, "w") as f:
         json.dump(st, f, indent=1)
     os.replace(tmp, os.path.join(d, "study.json"))
+    if st["state"] in ACTIVE:
+        follow(st["id"])
 
 
 def all_studies():
@@ -278,8 +281,18 @@ def install_runner(st):
     start_runner(st)
 
 
-def read_status(st):
-    code, out, err = remote(st, f"cat {BOX_CFD}/status.json", timeout=30)
+def read_status(st, wait=0):
+    """The runner's status.json; with `wait`, once the runner writes a newer one than the study holds (it blocks on
+    the box's own inotify, for up to `wait` s). What a follower waited for is read by the step after it."""
+    got = fresh.pop(st["id"], None)
+    if got is not None and not wait:
+        return got
+    cmd = f"cat {BOX_CFD}/status.json"
+    if wait:
+        after = (st.get("status") or {}).get("updated") or 0
+        cmd = (f"python3 {BOX_CFD}/bin/runner.py wait --home {BOX_CFD} --after {after} --timeout {int(wait)} 2>/dev/null || "
+               f"{{ sleep {min(int(wait), 20)}; {cmd}; }}")  # a box set up before its runner could wait
+    code, out, err = remote(st, cmd, timeout=int(wait) + 30)
     if code != 0:
         raise RuntimeError(text(err).strip() or f"exit {code}")
     return json.loads(text(out))
@@ -1174,22 +1187,83 @@ def heartbeat():
     app.emit("heartbeat", {"entity": f"sense:{NAME}", "summary": f"{word}; last failed: {error}" if error else word, "facts": facts})
 
 
+followers = {}
+followers_guard = threading.Lock()
+fresh = {}  # a study's status a follower waited for, read by the step after it
+serving = threading.Event()  # set once the background loop runs (not in a check, which steps studies itself)
+
+
+def follow(sid):
+    """A thread of its own follows an active study until it's over (one per study)."""
+    with followers_guard:
+        if sid in followers or not serving.is_set():
+            return
+        followers[sid] = threading.Thread(target=following, args=(sid,), daemon=True, name=f"{NAME}-{sid}")
+        followers[sid].start()
+
+
+def until(st):
+    """Seconds to the study's next deadline on the clock: its delete-by, or the end of a done study's keep."""
+    t = now_ms()
+    due = [st.get("delete_by")]
+    if st["state"] == "done":
+        due.append((st.get("done_at") or t) + st["keep_minutes"] * 60_000)
+    if st["state"] == "installing":
+        due.append(st["created"] + 45 * 60_000)
+    left = [(d - t) / 1000 for d in due if d]
+    return max(1, min([FOLLOW_S] + left))
+
+
+def next_move(st):
+    """Waits for what moves the study next: the box's runner writing a new status, its first boot ending, or (where
+    nothing tells) the time to ask again."""
+    s = st["state"]
+    if s in ("running", "done"):
+        fresh[st["id"]] = read_status(st, wait=until(st))
+    elif s == "installing":
+        remote(st, f"timeout {int(until(st))} cloud-init status --wait > /dev/null 2>&1; true", timeout=int(until(st)) + 30)
+    elif s == "waiting":
+        left = hetzner.QUEUE_RETRY_S - (now_ms() - (st.get("tried_at") or 0)) / 1000
+        # gap-filler: Hetzner says nothing when capacity frees up; its rent is asked again each QUEUE_RETRY_S
+        time.sleep(max(0, left))
+    else:
+        # gap-filler: nothing tells when a new box's sshd comes up or Hetzner finishes deleting one; asked each SSH_RETRY_S
+        time.sleep(SSH_RETRY_S)
+
+
+def following(sid):
+    """One study followed to its end: each pass blocks on what moves it next, then steps it."""
+    # gap-filler: a study moves the moment its box's runner writes a new status or its first boot ends (each waited
+    # on over ssh); only what says nothing (a box not up or not answering, Hetzner's capacity and deletions) is
+    # asked again, after SSH_RETRY_S or QUEUE_RETRY_S
+    while True:
+        with followers_guard:
+            st = load(sid)
+            if st is None or st["state"] not in ACTIVE:
+                followers.pop(sid, None)
+                return
+        try:
+            next_move(st)
+        except Exception as e:  # noqa: BLE001
+            state["last_error"] = f"{sid}: following: {type(e).__name__}: {e}"
+            time.sleep(SSH_RETRY_S)
+        step(sid)
+        state["polls"] += 1
+
+
 @app.background
 def loop():
-    last_beat = last_reap = 0.0
+    serving.set()
+    for st in all_studies():
+        if st["state"] in ACTIVE:
+            follow(st["id"])
+    # periodic: the heartbeat, and the sweep of boxes past their delete-by (a TTL), are on a clock; studies move in
+    # their own followers
     while True:
-        for st in all_studies():
-            if st["state"] in ACTIVE:
-                step(st["id"])
-                state["polls"] += 1
-        t = time.time()
-        if hetzner.token() and t - last_reap >= REAP_S:
+        if hetzner.token():
             reap()
-            last_reap = t
-        if t - last_beat >= HEARTBEAT_S:
-            heartbeat()
-            last_beat = t
-        time.sleep(POLL_S)
+        heartbeat()
+        time.sleep(min(HEARTBEAT_S, REAP_S))
 
 
 OPENFOAM = [

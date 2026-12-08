@@ -99,6 +99,8 @@ export const regressionsWatch = (brainPath: string) =>
       yield* Effect.forkScoped(
         Effect.andThen(
           Effect.sleep(FIRST),
+          // periodic: a sample over time windows (speed against its baseline, work unsaved past a
+          // day), read in a child; what changes it is time as much as any event.
           Effect.forever(
             Effect.andThen(
               Effect.ignore(look, { log: "Warn", message: "Regressions couldn't be read" }),
