@@ -14,6 +14,15 @@ from server import app
 
 _lock = threading.Lock()
 
+LANDED_JS = r"""(() => {
+  if (location.protocol !== "chrome-error:") return { url: location.href };
+  const page = typeof loadTimeDataRaw === "object" && loadTimeDataRaw && loadTimeDataRaw.reloadButton;
+  const nav = performance.getEntriesByType("navigation")[0];
+  return { url: (page && page.reloadUrl) || (nav && nav.name) || "" };
+})()"""
+"""Where the tab was sent, read in the tab. Chrome's error page (the loopback redirect refused, as when the browser
+runs on another machine than this listener) still knows the URL it couldn't load."""
+
 
 def private(app_name, tool, args):
     """Credentialed local service transport; response bodies never become error messages."""
@@ -40,6 +49,9 @@ class Tab:
     def snap(self):
         return json.loads(self.op({"op": "js", "code": grant.SNAP_JS}))
 
+    def landed(self):
+        return json.loads(self.op({"op": "js", "code": LANDED_JS})).get("url", "")
+
     def click(self, match):
         self.op({"op": "click", "match": match})
 
@@ -52,28 +64,35 @@ def authorize(account):
             raise ValueError("No existing Google account")
         if not found["missing"]:
             return {"connected": True, "id": found["id"]}
-        result, expected = {}, {"state": ""}
+        result, expected = {}, {"state": "", "redirect": ""}
         callback_lock = threading.Lock()
+
+        def answer(url):
+            """Finishes the consent once with Google's answer, if `url` is this consent's redirect (False if it isn't).
+            The listener gets it when the browser runs on this machine; otherwise it's read from the tab (LANDED_JS)."""
+            parts = urllib.parse.urlsplit(url or "")
+            params = urllib.parse.parse_qs(parts.query)
+            if not expected["state"] or urllib.parse.urlunsplit((*parts[:3], "", "")) != expected["redirect"] \
+                    or params.get("state") != [expected["state"]]:
+                return False
+            with callback_lock:
+                if not result:
+                    try:
+                        result.update(private("connections", "finish", {
+                            "state": expected["state"], **{k: v[0] for k, v in params.items() if k in ("code", "error") and len(v) == 1}}))
+                    except (OSError, ValueError, KeyError):
+                        result["blocked"] = "authorization_failed"
+            return True
 
         class Callback(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_args):
                 pass
 
             def do_GET(self):
-                url = urllib.parse.urlsplit(self.path)
-                params = urllib.parse.parse_qs(url.query)
-                if url.path != "/oauth/callback" or params.get("state") != [expected["state"]]:
+                origin = urllib.parse.urlsplit(expected["redirect"])
+                if not answer(f"{origin.scheme}://{origin.netloc}{self.path}"):
                     self.send_error(400)
                     return
-                with callback_lock:
-                    if result:
-                        self.send_error(410)
-                        return
-                    try:
-                        result.update(private("connections", "finish", {
-                            "state": expected["state"], **{k: v[0] for k, v in params.items() if k in ("code", "error") and len(v) == 1}}))
-                    except (OSError, ValueError, KeyError):
-                        result["blocked"] = "authorization_failed"
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(b"Authorization received. You can close this tab.")
@@ -83,8 +102,9 @@ def authorize(account):
         session = "connection-google-" + __import__("hashlib").sha256(account.encode()).hexdigest()[:12]
         tab, counts, blocked = Tab(session), {}, "timed_out"
         try:
-            consent = private("connections", "connect", {"provider": "google", "account": account,
-                               "redirectUri": f"http://127.0.0.1:{listener.server_port}/oauth/callback"})
+            redirect = f"http://127.0.0.1:{listener.server_port}/oauth/callback"
+            consent = private("connections", "connect", {"provider": "google", "account": account, "redirectUri": redirect})
+            expected["redirect"] = redirect
             expected["state"] = urllib.parse.parse_qs(urllib.parse.urlsplit(consent["url"]).query)["state"][0]
             tab.op({"op": "navigate", "url": consent["url"]})
             started = time.time() * 1000
@@ -94,6 +114,8 @@ def authorize(account):
                     return result
                 try:
                     snapshot = tab.snap()
+                    if not snapshot.get("href", "").startswith("https://") and answer(tab.landed()):
+                        continue
                 except (ValueError, OSError):
                     time.sleep(0.8)
                     continue

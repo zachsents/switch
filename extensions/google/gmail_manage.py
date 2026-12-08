@@ -187,25 +187,44 @@ def trash_each(acct, ids, untrash=False):
             done.append(i)
         except HttpError as e:
             failed.append({"id": i, "error": str(e)[:160]})
-    return {"account": acct.address, "messages": len(done), **({"failed": failed} if failed else {})}
+    return done, {"account": acct.address, "messages": len(done), **({"failed": failed} if failed else {})}
+
+
+def back_in_inbox(was, labels):
+    """Whether an untrashed message goes back in the inbox, as Gmail's own Move to Inbox does: yes, unless it's known
+    to have been archived when it was trashed, or it's one the user sent or a draft (never in the inbox to begin with)."""
+    if was is not None:
+        return was
+    return not ({"SENT", "DRAFT", "CHAT"} & set(labels))
 
 
 @app.tool(name="gmail_trash", schema={"type": "object", "properties": SELECT},
     description="Move messages to Gmail's Trash (one or many: ids, or a search); gmail_untrash brings them back for "
-                "30 days. Nothing is deleted for good here.")
+                "30 days, to the inbox when they were in it. Nothing is deleted for good here.")
 def gmail_trash(**args):
     acct = account_for(args, MODIFY_SCOPE)
-    return trash_each(acct, chosen(acct, args))
+    ids = chosen(acct, args)
+    mail.note_trashed(acct.address, {i: "INBOX" in acct.get(f"messages/{i}", format="minimal").get("labelIds", [])
+                                     for i in ids})
+    return trash_each(acct, ids)[1]
 
 
 @app.tool(name="gmail_untrash", schema={"type": "object", "properties": SELECT},
-    description="Bring messages back out of Gmail's Trash (one or many: ids, or a search, which looks in the Trash too).")
+    description="Bring messages back out of Gmail's Trash (one or many: ids, or a search, which looks in the Trash too), "
+                "where they were: back in the inbox, as Gmail's Move to Inbox does, unless they'd been archived before "
+                "they were trashed (or are ones the user sent).")
 def gmail_untrash(**args):
     acct = account_for(args, MODIFY_SCOPE)
     ids = chosen(acct, args, trashed=True)
+    labels = {i: acct.get(f"messages/{i}", format="minimal").get("labelIds", []) for i in ids}
     if args.get("threads", True):
-        ids = [i for i in ids if "TRASH" in acct.get(f"messages/{i}", format="minimal").get("labelIds", [])] or ids
-    return trash_each(acct, ids, untrash=True)
+        ids = [i for i in ids if "TRASH" in labels[i]] or ids
+    done, result = trash_each(acct, ids, untrash=True)
+    was = mail.take_trashed(acct.address, done)
+    inbox = [i for i in done if back_in_inbox(was[i], labels[i])]
+    if inbox:
+        modify(acct, inbox, add=["INBOX"])
+    return {**result, "to_inbox": len(inbox), "archived": len(done) - len(inbox)}
 
 
 # Filters

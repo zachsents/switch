@@ -287,6 +287,8 @@ class Account:
 
 accounts = {}
 """Connected accounts by address."""
+followed = threading.Event()
+"""Set once accounts are taken up (load_brain found some): what reads with them (gmail_push's reader) waits for it."""
 known = {}
 """What's been recorded of each message entity (its facts, as JSON), so nothing repeats."""
 def brain(query):
@@ -365,6 +367,7 @@ def load_brain():
     for row in (brain('entities | where id startswith "gmail-message:" | project id, facts') if asked else []):
         known.setdefault(row["id"], json.dumps(row["facts"], sort_keys=True))
     accounts.update(found)
+    followed.set()
     log(f"following {', '.join(sorted(found))}")
 
 
@@ -523,6 +526,60 @@ def backfill(acct):
     acct.history_id = profile["historyId"]
 
 
+TRASHED_PATH = os.path.join(HOME, "trashed.json")
+"""Where each message trashed lately was before (in the inbox or archived), so untrash puts it back there: Gmail's
+untrash takes TRASH off and nothing else, while its trash took INBOX off. Kept as long as Gmail keeps the Trash."""
+TRASH_KEEP_MS = 31 * 86400_000
+trashed_lock = threading.Lock()
+
+
+def _trashed():
+    try:
+        with open(TRASHED_PATH) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def note_trashed(address, inbox_by_id):
+    """Remembers, per message id, whether it was in the inbox when it went to the Trash. One noted already (by the
+    trash tool, which read it first) isn't written over by the history that follows."""
+    if not inbox_by_id:
+        return
+    now = int(time.time() * 1000)
+    with trashed_lock:
+        stored = _trashed()
+        mine = {i: v for i, v in stored.get(address, {}).items() if now - v.get("at", 0) < TRASH_KEEP_MS}
+        for i, inbox in inbox_by_id.items():
+            mine.setdefault(i, {"inbox": bool(inbox), "at": now})
+        stored[address] = mine
+        fd = os.open(TRASHED_PATH + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(stored, f)
+        os.replace(TRASHED_PATH + ".new", TRASHED_PATH)
+
+
+def take_trashed(address, ids):
+    """Whether each message was in the inbox before its trash (None when it's not known), forgotten as it's read."""
+    with trashed_lock:
+        stored = _trashed()
+        mine = stored.get(address, {})
+        found = {i: (mine.pop(i)["inbox"] if i in mine else None) for i in ids}
+        stored[address] = mine
+        fd = os.open(TRASHED_PATH + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(stored, f)
+        os.replace(TRASHED_PATH + ".new", TRASHED_PATH)
+    return found
+
+
+def trashes_in(record):
+    """A history record's trashes: each message that got TRASH, and whether INBOX came off it in the same change."""
+    added = {x["message"]["id"] for x in record.get("labelsAdded", []) if "TRASH" in x.get("labelIds", [])}
+    unboxed = {x["message"]["id"] for x in record.get("labelsRemoved", []) if "INBOX" in x.get("labelIds", [])}
+    return {i: i in unboxed for i in added}
+
+
 def follow(acct):
     """Everything that changed since the last history id: new mail, label changes, deletions.
     Takes it a page at a time and keeps its place after each, so a burst too big for a minute's quota
@@ -538,11 +595,13 @@ def follow(acct):
                 return backfill(acct)
             raise
         history = res.get("history", [])
-        changed = {}
+        changed, trashes = {}, {}
         for h in history:
+            trashes.update(trashes_in(h))
             for k in ("messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved"):
                 for x in h.get(k, []):
                     changed[x["message"]["id"]] = None if k == "messagesDeleted" else x["message"]
+        note_trashed(acct.address, trashes)
         for message_id, hint in changed.items():
             observe(acct, message_id, hint)
         page = res.get("nextPageToken")
@@ -2028,6 +2087,7 @@ def act(action, args):
             acct = Account(address, old.history_id if old else None)
             acct.access_token, acct.expires_at = t["access_token"], time.time() + t.get("expires_in", 3600)
             accounts[address] = acct
+            followed.set()
             pushed.add(address.lower())
         report(acct, force=True)
         wake.set()
