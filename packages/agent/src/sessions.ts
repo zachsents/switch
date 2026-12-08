@@ -663,6 +663,38 @@ const openedRead = defineRead("agent/sessions/opened", (db, task: ThreadId) => {
     .get(`delegate:${task}`)
   return row ? row.time : null
 })
+// Who may cancel a task besides its parent: a thread above it, or its space's own thread (Dec 8:
+// the supervisor wakes the space a task is in to cancel a duplicate, and a task's parent may be
+// another task or a reflection's work).
+const mayCancelRead = defineRead(
+  "agent/sessions/may-cancel",
+  (db, by: ThreadId, task: ThreadId) => {
+    const parent = db.query<{ parent: string | null }, [string]>(
+      "SELECT parent FROM threads WHERE thread = ?",
+    )
+    const filed = db.query<{ home: string | null }, [string]>(
+      "SELECT home FROM thread_spaces WHERE thread = ?",
+    )
+    let space: string | null = null
+    let at: string | null = parent.get(task)?.parent ?? null
+    for (let hops = 0; at !== null && hops < 12; hops += 1) {
+      if (at === by) {
+        return true
+      }
+      if (space === null) {
+        const home = filed.get(at)?.home ?? null
+        if (at.startsWith("space:")) {
+          space = at
+        } else if (home !== null) {
+          space = `space:${home}`
+        }
+      }
+      at = parent.get(at)?.parent ?? null
+    }
+    const own = filed.get(task)?.home ?? null
+    return (own === null ? space : `space:${own}`) === by
+  },
+)
 const stillGoingRead = defineRead("agent/sessions/still-going", (db, thread: ThreadId) =>
   stillGoing(db, thread),
 )
@@ -1951,6 +1983,18 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         : Effect.fail(`Task ${task} is ${t.parent}'s: only it cancels it; task_steer reaches it`),
     )
 
+  // Its parent, a thread above it, or the thread of the space it's in.
+  const cancellable = (by: ThreadId, task: ThreadId) =>
+    Effect.flatMap(known(task), (t) =>
+      Effect.flatMap(brain.read(mayCancelRead, by, task), (may) =>
+        t.parent === by || may
+          ? Effect.succeed(t)
+          : Effect.fail(
+              `Task ${task} is ${t.parent}'s: it, a work above it or its space cancels it; task_steer reaches it`,
+            ),
+      ),
+    )
+
   const delegateTask = (parent: ThreadId, a: DelegateArgs): Effect.Effect<TaskInfo, string> =>
     Effect.gen(function* delegating() {
       const key = a.clientRequestId ?? crypto.randomUUID()
@@ -2046,16 +2090,20 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     why: string,
   ): Effect.Effect<TaskInfo, string> =>
     Effect.gen(function* cancelling() {
-      yield* owned(parent, task)
+      const t = yield* cancellable(parent, task)
       const children = yield* brain.read(childrenRead, task)
       for (const c of children) {
         yield* Effect.ignore(cancelTask(task, c.thread, why))
       }
       yield* stop(task)
       yield* ingest([
-        event(`dropped:${task}:${crypto.randomUUID()}`, TaskDropped.type, { task, parent, why }),
+        event(`dropped:${task}:${crypto.randomUUID()}`, TaskDropped.type, {
+          task,
+          parent: t.parent ?? parent,
+          why,
+        }),
       ])
-      return info(yield* owned(parent, task))
+      return info(yield* known(task))
     })
 
   const steerTask = (_parent: ThreadId, task: ThreadId, text: string) =>

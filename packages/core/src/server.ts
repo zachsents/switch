@@ -150,6 +150,7 @@ import { web } from "./web.ts"
 import { backupRoute, backupWorker } from "./backup.ts"
 import { measured, regressionsWatch } from "./measure.ts"
 import { stallsConfig, stallsWatch } from "./stalls.ts"
+import { superviseWorker } from "./supervise.ts"
 import { ownCredentials, pictureRedaction, sweepRoute } from "./redaction.ts"
 
 /** Everything the core's brain knows, for any process that opens the same file. */
@@ -732,6 +733,7 @@ const layerWorkers = Layer.unwrap(
             clocksWorker,
             backupWorker,
             alarmsWorker,
+            superviseWorker,
             regressionsWatch(c.brain),
           ),
     ),

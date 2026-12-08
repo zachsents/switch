@@ -134,7 +134,7 @@ const TOOLS = [
   {
     name: "task_cancel",
     description:
-      "Stop a delegated task and everything it delegated. What it set up waiting (expectations) is retired with it.",
+      "Stop a task (one you started, one under your work, or one in your space) and everything it delegated. What it set up waiting (expectations) is retired with it.",
     inputSchema: {
       type: "object",
       properties: { taskId: taskRef, why: str },

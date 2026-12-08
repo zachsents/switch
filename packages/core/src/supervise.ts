@@ -1,0 +1,645 @@
+// The supervisor: what goes wrong with tasks that nothing else flags, read from the work and the
+// log each minute, with no store of its own. A task idle 10 min (past a call known to take long),
+// waiting 2 min for a host, working 10 min with nothing to show when its goal shows as it goes, the
+// same work as another task (by meaning, across spaces), or a loop that sleeps and polls in its
+// shell, or a list of independent items walked one at a time with no subagent. Each finding is a surprise, raised once, that wakes the space the task is in with the
+// evidence; that space steers, merges or cancels. The user hears none of it. The user, Dec 8:
+// "theres a bunch of tasks running and shit like this keeps happening. its your job to manage all
+// of them, not mine" (a queue cleanup that held its results, two tasks in two spaces on one
+// iMessage sign-in, a task polling a deploy log every 30 s).
+import type { Database } from "bun:sqlite"
+import { Sessions } from "@switch/agent"
+import { openSurprises, resolveSurprise, spaceOfWork, troubledWith } from "@switch/autonomy"
+import type { SpaceId } from "@switch/brain"
+import { Brain, defineRead, HOME, ThreadId } from "@switch/brain"
+import { Models } from "@switch/models"
+import type { Question } from "@switch/models"
+import { Effect, Layer, Schedule } from "effect"
+
+import { threadOf } from "./context.ts"
+
+const MIN = 60_000
+/** Idle this long, past what its call in flight may take, is stalled. */
+const IDLE_MS = 10 * MIN
+/** Waiting for a host this long is stuck. */
+const QUEUED_MS = 2 * MIN
+/** Working this long with nothing to show, when its goal shows as it goes, is batching. */
+const QUIET_MS = 10 * MIN
+/** Walking a list of independent items alone this long, still at it, is serial. */
+const SERIAL_MS = 5 * MIN
+/** A subagent's call runs this long at most before it's idle. */
+const SUBAGENT_MS = 60 * MIN
+/** A loop left in a task's shell is looked for this far back. */
+const POLL_BACK_MS = 3 * 3_600_000
+/** How sure the decision model must be. */
+const SAME_AT = 0.7
+const SHOWS_AT = 0.6
+
+export const PREFIX = "task:"
+
+type Json = Readonly<Record<string, unknown>>
+const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)
+const str = (v: unknown) => (typeof v === "string" ? v : "")
+const num = (v: unknown) => (typeof v === "number" ? v : null)
+
+interface Entry {
+  readonly seq: number
+  readonly turn: string
+  readonly time: number
+  readonly body: Json
+}
+
+// Each entry's small fields only: a result's output and a long text stay in the brain.
+const entriesOf = (db: Database, thread: string, upto: number): Entry[] =>
+  db
+    .query<
+      {
+        seq: number
+        turn: string
+        time: number
+        kind: string
+        id: string | null
+        name: string | null
+        input: string | null
+        text: string | null
+      },
+      [string, number]
+    >(
+      `SELECT i.seq, i.turn, e.time, json_extract(i.body, '$.kind') AS kind,
+         json_extract(i.body, '$.id') AS id, json_extract(i.body, '$.name') AS name,
+         CASE WHEN json_extract(i.body, '$.kind') = 'tool' THEN json_extract(i.body, '$.input') END AS input,
+         substr(json_extract(i.body, '$.text'), 1, 1500) AS text
+       FROM thread_items i JOIN events e ON e.seq = i.seq
+       WHERE i.thread = ? AND i.seq <= ? ORDER BY i.seq`,
+    )
+    .all(thread, upto)
+    .map((r) => {
+      const input: unknown = r.input === null ? null : JSON.parse(r.input)
+      return {
+        seq: r.seq,
+        turn: r.turn,
+        time: r.time,
+        body: { kind: r.kind, id: r.id, name: r.name, input, text: r.text },
+      }
+    })
+
+/** A tool's own name: an app's tool called through call_tool goes by the app tool's name. */
+const toolName = (b: Json) => {
+  const name = str(b.name)
+  const input = isJson(b.input) ? b.input : {}
+  return name.endsWith("call_tool") && typeof input.name === "string" ? input.name : name
+}
+const inputOf = (b: Json): Json => {
+  const input = isJson(b.input) ? b.input : {}
+  return str(b.name).endsWith("call_tool") && isJson(input.arguments) ? input.arguments : input
+}
+
+/** What shows outside a task as it's done: an item closed or put up, a message, a send, a commit. */
+const OUTCOME_TOOL =
+  /close_item|action_item|autonomy_say|(?:^|_)(?:send|post|reply|publish|react)(?:_|$)|edit_message/u
+const OUTCOME_SHELL = /\bgit\s+(?:commit|merge|push)\b|\bgh\s+pr\s+(?:create|merge)\b/u
+const isOutcome = (b: Json) => {
+  const name = toolName(b)
+  if (OUTCOME_TOOL.test(name)) {
+    return true
+  }
+  return name === "Bash" && OUTCOME_SHELL.test(str(inputOf(b).command))
+}
+
+/** A loop that sleeps between looks: polling, where an event or a watch belongs. */
+const POLL = /\b(?:until|while)\b[\s\S]*\bdo\b[\s\S]*\bsleep\s+\d|\bwatch\s+-n\b/u
+/** A here-document's body: a script written to a file, not run in the turn. */
+const HEREDOC = /<<-?\s*(?<q>['"]?)(?<tag>\w+)\k<q>[\s\S]*?\n\s*\k<tag>\b/gu
+const isPoll = (b: Json) => {
+  const name = toolName(b)
+  const command = str(inputOf(b).command).replaceAll(HEREDOC, "")
+  return (name === "Bash" || name.endsWith("_exec")) && POLL.test(command)
+}
+
+/** How long a call in flight may take before its task reads as idle. */
+const allowance = (b: Json) => {
+  const name = toolName(b)
+  const input = inputOf(b)
+  if (name === "Agent" || name === "Task") {
+    return SUBAGENT_MS
+  }
+  if (name === "Bash") {
+    return input.run_in_background === true ? 0 : (num(input.timeout) ?? 120_000)
+  }
+  if (name.endsWith("_exec")) {
+    return (num(input.timeout_s) ?? 0) * 1000
+  }
+  if (name.includes("wait")) {
+    return (num(input.minutes) ?? 2) * MIN
+  }
+  return 0
+}
+
+const ITEM = /\bi-[0-9a-f]{10}\b/gu
+
+/** A running task as the supervisor reads it. */
+export interface Watched {
+  readonly thread: ThreadId
+  readonly parent: ThreadId | null
+  readonly title: string
+  readonly space: SpaceId
+  readonly host: string | null
+  readonly brief: string
+  /** What it last said it's doing. */
+  readonly said: string
+  readonly items: readonly string[]
+  readonly startedAt: number
+  readonly turnAt: number
+  /** Its turn has nothing but its start: no host began it. */
+  readonly unbegun: boolean
+  readonly lastAt: number
+  readonly lastWhat: string
+  readonly pending: { readonly name: string; readonly at: number; readonly allow: number } | null
+  readonly outcomeAt: number | null
+  /** Its latest subagent's call: fanning out. */
+  readonly fannedAt: number | null
+}
+
+export interface Queued {
+  readonly thread: ThreadId
+  readonly title: string
+  readonly space: SpaceId
+  readonly since: number
+  readonly status: string
+}
+
+export interface Poll {
+  readonly thread: ThreadId
+  readonly title: string
+  readonly space: SpaceId
+  readonly tool: string
+  readonly at: number
+  readonly command: string
+  readonly background: boolean
+  readonly machine: string
+}
+
+const clip = (text: string, n: number) => {
+  const flat = text.replaceAll(/\s+/gu, " ").trim()
+  return flat.length > n ? `${flat.slice(0, n)}…` : flat
+}
+
+const whatOf = (b: Json) => {
+  const kind = str(b.kind)
+  if (kind === "tool") {
+    const input = inputOf(b)
+    const cmd = str(input.command)
+    return `${toolName(b)}${cmd === "" ? "" : ` \`${clip(cmd, 80)}\``}`
+  }
+  if (kind === "result") {
+    return "a tool's result"
+  }
+  if (kind === "text") {
+    return `saying "${clip(str(b.text), 80)}"`
+  }
+  return kind
+}
+
+const watchedOf = (db: Database, t: TaskRow, upto: number): Watched | null => {
+  const all = entriesOf(db, t.thread, upto)
+  const [first] = all
+  const last = all.at(-1)
+  if (!first || !last) {
+    return null
+  }
+  const { turn } = last
+  const inTurn = all.filter((e) => e.turn === turn)
+  const answered = new Set(
+    inTurn.filter((e) => e.body.kind === "result").map((e) => str(e.body.id)),
+  )
+  const open = inTurn.findLast((e) => e.body.kind === "tool" && !answered.has(str(e.body.id)))
+  const outcome = all.findLast((e) => e.body.kind === "tool" && isOutcome(e.body))
+  const said = all.findLast((e) => e.body.kind === "text")
+  const fanned = all.findLast(
+    (e) => e.body.kind === "tool" && (e.body.name === "Agent" || e.body.name === "Task"),
+  )
+  const named = new Set<string>()
+  for (const e of all) {
+    if (e.body.kind === "tool" || e.body.kind === "user") {
+      for (const m of JSON.stringify(e.body.kind === "user" ? e.body.text : e.body.input).matchAll(
+        ITEM,
+      )) {
+        named.add(m[0])
+      }
+    }
+  }
+  return {
+    thread: t.thread,
+    parent: t.parent,
+    title: t.title,
+    space: spaceOfWork(db, t.thread) ?? HOME,
+    host: t.host,
+    brief: clip(str(first.body.text), 700),
+    said: said ? clip(str(said.body.text), 400) : "",
+    items: [...named].slice(0, 20),
+    startedAt: first.time,
+    turnAt: inTurn[0]?.time ?? last.time,
+    unbegun: inTurn.length === 1 && inTurn[0]?.body.kind === "user",
+    lastAt: last.time,
+    lastWhat: whatOf(last.body),
+    pending: open
+      ? { name: toolName(open.body), at: open.time, allow: allowance(open.body) }
+      : null,
+    outcomeAt: outcome ? outcome.time : null,
+    fannedAt: fanned ? fanned.time : null,
+  }
+}
+
+interface TaskRow {
+  readonly thread: ThreadId
+  readonly parent: ThreadId | null
+  readonly title: string
+  readonly status: string
+  readonly host: string | null
+  readonly ended_at: number
+}
+
+const taskRows = (db: Database) =>
+  db
+    .query<TaskRow, []>(
+      "SELECT thread, parent, title, status, host, ended_at FROM threads WHERE thread LIKE 'task-%' AND parent IS NOT NULL",
+    )
+    .all()
+
+/** Tasks waiting for a host: what waits for them, with nothing running to take it in. */
+const queuedOf = (db: Database, rows: readonly TaskRow[]): Queued[] => {
+  const oldest = db.query<{ time: number | null }, [string]>(
+    "SELECT min(e.time) AS time FROM thread_waiting w JOIN events e ON e.seq = w.seq WHERE w.thread = ?",
+  )
+  return rows.flatMap((t) => {
+    if (t.status === "running" || t.status === "limited") {
+      return []
+    }
+    const since = oldest.get(t.thread)?.time ?? null
+    return since === null
+      ? []
+      : [
+          {
+            thread: t.thread,
+            title: t.title,
+            space: spaceOfWork(db, t.thread) ?? HOME,
+            since,
+            status: t.status,
+          },
+        ]
+  })
+}
+
+/** Loops a task ran in its shell lately that sleep between looks. */
+const pollsOf = (db: Database, rows: readonly TaskRow[], now: number, upto: number): Poll[] => {
+  const recent = db.query<{ seq: number; body: string; time: number }, [string, number, number]>(
+    `SELECT i.seq, i.body, e.time FROM thread_items i JOIN events e ON e.seq = i.seq
+     WHERE i.thread = ? AND i.seq <= ? AND e.time > ? AND i.body LIKE '%sleep%' ORDER BY i.seq`,
+  )
+  const answered = db.query<{ one: number }, [string, number, string]>(
+    `SELECT 1 AS one FROM thread_items WHERE thread = ? AND seq > ?
+       AND json_extract(body, '$.kind') = 'result' AND json_extract(body, '$.id') = ? LIMIT 1`,
+  )
+  return rows.flatMap((t) => {
+    if (t.status !== "running" && t.status !== "limited" && t.ended_at < now - POLL_BACK_MS) {
+      return []
+    }
+    return recent.all(t.thread, upto, now - POLL_BACK_MS).flatMap((r) => {
+      const body: unknown = JSON.parse(r.body)
+      if (!isJson(body) || body.kind !== "tool" || !isPoll(body)) {
+        return []
+      }
+      const input = inputOf(body)
+      // A loop in the background outlives its turn; one in the turn's own shell counts while it runs.
+      if (input.run_in_background !== true && answered.get(t.thread, r.seq, str(body.id))) {
+        return []
+      }
+      const name = toolName(body)
+      const exec = /^macos-(?<machine>.+)_exec$/u.exec(name)
+      return [
+        {
+          thread: t.thread,
+          title: t.title,
+          space: spaceOfWork(db, t.thread) ?? HOME,
+          tool: str(body.id),
+          at: r.time,
+          command: clip(str(input.command), 400),
+          background: input.run_in_background === true,
+          machine: exec?.groups?.machine ?? (t.host ?? "").split(":")[0] ?? "",
+        },
+      ]
+    })
+  })
+}
+
+/** The thread `from` and every thread above it. */
+const lineageOf = (rows: readonly TaskRow[], from: ThreadId) => {
+  const byId = new Map(rows.map((r) => [r.thread, r]))
+  const out = new Set<string>()
+  let at: string | null = from
+  while (at !== null && !out.has(at)) {
+    out.add(at)
+    at = byId.get(ThreadId.make(at))?.parent ?? null
+  }
+  return out
+}
+
+export interface Facts {
+  readonly running: readonly Watched[]
+  readonly queued: readonly Queued[]
+  readonly polls: readonly Poll[]
+  /** Pairs of running tasks where neither is above the other. */
+  readonly pairs: readonly (readonly [ThreadId, ThreadId])[]
+  /** Open supervisor surprises, and the tasks they're about that no longer go on. */
+  readonly open: readonly string[]
+  readonly over: readonly string[]
+}
+
+/**
+ * What the supervisor reads, as of `now` and the log up to `upto`. `running` names the tasks to read
+ * as running (a look back at a past moment); by default, the ones whose status says so.
+ */
+export const factsOf = (
+  db: Database,
+  now: number,
+  upto = Number.MAX_SAFE_INTEGER,
+  running?: readonly string[],
+): Facts => {
+  const rows = taskRows(db)
+  const live = rows.filter((r) =>
+    running === undefined ? r.status === "running" : running.includes(r.thread),
+  )
+  const watched = live.flatMap((r) => watchedOf(db, r, upto) ?? [])
+  const pairs: (readonly [ThreadId, ThreadId])[] = []
+  for (const [i, a] of watched.entries()) {
+    const above = lineageOf(rows, a.thread)
+    for (const b of watched.slice(i + 1)) {
+      if (!above.has(b.thread) && !lineageOf(rows, b.thread).has(a.thread)) {
+        pairs.push([a.thread, b.thread])
+      }
+    }
+  }
+  const going = new Set(
+    rows.filter((r) => r.status === "running" || r.status === "limited").map((r) => r.thread),
+  )
+  const open = openSurprises(db)
+    .filter((s) => s.id.startsWith(PREFIX))
+    .map((s) => ({ id: s.id, thread: s.thread }))
+  return {
+    running: watched,
+    queued: queuedOf(db, rows),
+    polls: pollsOf(db, rows, now, upto),
+    pairs,
+    open: open.map((s) => s.id),
+    // A finding about a task that's over: resolved, so the same later is news again. A poll stays
+    // its while the loop may still run past the task's end.
+    over: open
+      .filter(
+        (s) => s.thread !== null && !going.has(s.thread) && !s.id.startsWith(`${PREFIX}poll:`),
+      )
+      .map((s) => s.id),
+  }
+}
+
+const factsRead = defineRead("core/supervise/facts", (db, now: number) => factsOf(db, now))
+
+export interface Finding {
+  readonly id: string
+  readonly task: ThreadId
+  readonly space: SpaceId
+  readonly text: string
+}
+
+const link = (t: { readonly thread: string; readonly title: string }) =>
+  `[${t.title}](switchboard://thread/${t.thread})`
+const clock = (ms: number) =>
+  new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+const mins = (ms: number) => `${Math.round(ms / MIN)} min`
+const ACT =
+  "Read it (task_status), then steer it (task_steer), merge it into the other, or cancel it (task_cancel). Nothing here is the user's."
+
+const finding = (
+  t: { readonly thread: ThreadId; readonly space: SpaceId },
+  id: string,
+  text: string,
+): Finding => ({
+  id: `${PREFIX}${id}`,
+  task: t.thread,
+  space: t.space,
+  text,
+})
+
+/** One running task's findings: never begun, stalled, walking its list alone, holding results. */
+const ofTask = (t: Watched, now: number, shows: number): Finding[] => {
+  if (t.unbegun) {
+    return now - t.turnAt >= QUEUED_MS
+      ? [
+          finding(
+            t,
+            `unclaimed:${t.thread}:${t.turnAt}`,
+            `${link(t)} was placed on ${t.host ?? "no host"} ${mins(now - t.turnAt)} ago and that host never began it. ${ACT}`,
+          ),
+        ]
+      : []
+  }
+  const out: Finding[] = []
+  const idle = now - t.lastAt
+  if (idle >= IDLE_MS + (t.pending?.allow ?? 0)) {
+    const inside =
+      t.pending === null
+        ? `its last step was ${t.lastWhat}`
+        : `it's been inside ${t.pending.name} since then, past what that call takes`
+    out.push(
+      finding(
+        t,
+        `stalled:${t.thread}:${t.lastAt}`,
+        `${link(t)} has done nothing for ${mins(idle)} on ${t.host ?? "no host"}: ${inside}. ${ACT}`,
+      ),
+    )
+  }
+  if (shows < SHOWS_AT) {
+    return out
+  }
+  const solo = now - Math.max(t.fannedAt ?? 0, t.startedAt)
+  if (solo >= SERIAL_MS && idle < 2 * MIN) {
+    out.push(
+      finding(
+        t,
+        `serial:${t.thread}`,
+        `${link(t)} has walked its list of independent items one at a time for ${mins(solo)}, with no subagent. Steer it (task_steer) to fan what's left out to parallel subagents in one message, one item or a small batch each, each with its own browser session if it browses, keeping the committal and item calls itself, made as each report lands.`,
+      ),
+    )
+  }
+  const quiet = now - (t.outcomeAt ?? t.startedAt)
+  if (now - t.startedAt >= QUIET_MS && quiet >= QUIET_MS) {
+    out.push(
+      finding(
+        t,
+        `batching:${t.thread}:${t.outcomeAt ?? 0}`,
+        `${link(t)} has run ${mins(now - t.startedAt)} and shown nothing for ${mins(quiet)} (no item closed or put up, no message, no commit), though its goal shows one result at a time: it's holding results for a batch. Steer it to finish and show each as it's done (task_steer); the user waits on each.`,
+      ),
+    )
+  }
+  return out
+}
+
+/** Pairs the model judged the same work: the newer is the duplicate, and its space settles it. */
+const overlaps = (f: Facts, same: ReadonlyMap<string, number>): Finding[] => {
+  const byId = new Map(f.running.map((t) => [t.thread, t]))
+  return f.pairs.flatMap(([a, b]) => {
+    const ta = byId.get(a)
+    const tb = byId.get(b)
+    if ((same.get(pairKey(a, b)) ?? 0) < SAME_AT || !ta || !tb) {
+      return []
+    }
+    const [old, dup] = ta.startedAt <= tb.startedAt ? [ta, tb] : [tb, ta]
+    const shared = dup.items.filter((i) => old.items.includes(i))
+    const touch = shared.length > 0 ? `; both touch ${shared.join(", ")}` : ""
+    return [
+      finding(
+        dup,
+        `overlap:${pairKey(a, b)}`,
+        `${link(dup)} (space ${dup.space}) is on the same work as ${link(old)} (space ${old.space}), started ${mins(dup.startedAt - old.startedAt)} earlier${touch}. One goes on: steer the other's findings into it (task_steer reaches a task in any space) and cancel the other, or tell each its part.`,
+      ),
+    ]
+  })
+}
+
+/** Each task's loops, as one finding named by its latest: a new loop is news again. */
+const pollings = (polls: readonly Poll[]): Finding[] =>
+  [...Map.groupBy(polls, (p) => p.thread).values()].flatMap((ps) => {
+    const last = ps.at(-1)
+    if (!last) {
+      return []
+    }
+    const loops = ps
+      .slice(-3)
+      .map(
+        (p) =>
+          `on ${p.machine || "its machine"} at ${clock(p.at)}${p.background ? ", in the background" : ""}: \`${p.command}\``,
+      )
+      .join("; ")
+    const count = ps.length === 1 ? "a loop" : `${ps.length} loops`
+    return [
+      finding(
+        last,
+        `poll:${last.thread}:${last.tool}`,
+        `${link(last)} left ${count} that sleep and poll, which Switch doesn't allow (a background one outlives its turn): ${loops}. Kill any still running by its exact pid on its machine (ps there, by its command line; never by a pattern), then steer the task to wait on an event instead: expect with when on the record it waits for (a deploy's \`deploy.landed\`, an item, a script's event), or a script that fires one.`,
+      ),
+    ]
+  })
+
+/** What the facts show, with the decision model's judgments: `same` per pair, `shows` per task. */
+export const findingsOf = (
+  f: Facts,
+  now: number,
+  same: ReadonlyMap<string, number>,
+  shows: ReadonlyMap<string, number>,
+): Finding[] => [
+  ...f.running.flatMap((t) => ofTask(t, now, shows.get(t.thread) ?? 0)),
+  ...overlaps(f, same),
+  ...f.queued
+    .filter((q) => now - q.since >= QUEUED_MS)
+    .map((q) =>
+      finding(
+        q,
+        `queued:${q.thread}:${q.since}`,
+        `${link(q)} has waited ${mins(now - q.since)} for a host to take its work (it reads ${q.status}); none has. See why (machines, accounts' limits) and get it a host, or cancel it.`,
+      ),
+    ),
+  ...pollings(f.polls),
+]
+
+export const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`)
+
+const GUIDE =
+  "You read the tasks an AI assistant has running for one person, each with its brief and what it last said. Answer each question about them."
+
+const card = (t: Watched, n: number) =>
+  `Task ${n} (${t.thread}, space ${t.space}): "${t.title}"\nBrief: ${t.brief}\nLast said: ${t.said || "nothing yet"}${t.items.length > 0 ? `\nItems it touched: ${t.items.join(", ")}` : ""}`
+
+const SAME =
+  "Do these two tasks overlap: is some part of one the same work as some part of the other (the same entity, item, machine, account or problem, worked on or fixed by both), so they duplicate effort or could step on each other? A part is enough: a broad task that includes the other's problem overlaps it. Two tasks that only share a broad area (both on Switch, both on one project) with different problems don't."
+const SHOWS =
+  "Is this task's goal made of separate pieces whose results each show outside the task as it finishes them (items in the user's queue closed or put up, messages sent, several fixes each committed), so they should appear one at a time rather than together at the end? A single build, fix, investigation or report is not."
+
+const yesNo = (instructions: string): Question => ({
+  instructions,
+  choices: [{ value: "yes" }, { value: "no" }],
+  predicate: true,
+})
+
+/** The decision model's judgments for what it hasn't judged: pairs' sameness, tasks' showing. */
+export const judge = (f: Facts, same: Map<string, number>, shows: Map<string, number>) =>
+  Effect.gen(function* judging() {
+    const models = yield* Models
+    const index = new Map(f.running.map((t, i) => [t.thread, i + 1]))
+    const byId = new Map(f.running.map((t) => [t.thread, t]))
+    const sharedNote = (a: ThreadId, b: ThreadId) => {
+      const theirs = byId.get(b)?.items ?? []
+      const both = (byId.get(a)?.items ?? []).filter((i) => theirs.includes(i))
+      return both.length > 0 ? ` (both touch ${both.join(", ")})` : ""
+    }
+    const pairs = f.pairs.filter(([a, b]) => !same.has(pairKey(a, b)))
+    const tasks = f.running.filter((t) => !shows.has(t.thread))
+    if (pairs.length === 0 && tasks.length === 0) {
+      return
+    }
+    const questions: Record<string, Question> = {}
+    for (const [i, [a, b]] of pairs.entries()) {
+      questions[`p${i}`] = yesNo(
+        `Tasks ${index.get(a)} and ${index.get(b)}${sharedNote(a, b)}: ${SAME}`,
+      )
+    }
+    for (const [i, t] of tasks.entries()) {
+      questions[`t${i}`] = yesNo(`Task ${index.get(t.thread)}: ${SHOWS}`)
+    }
+    const item = f.running.map((t, i) => card(t, i + 1)).join("\n\n")
+    const d = yield* models.decide({ stable: GUIDE, item }, questions)
+    for (const [i, [a, b]] of pairs.entries()) {
+      same.set(pairKey(a, b), d.answers[`p${i}`]?.probabilities.yes ?? 0)
+    }
+    for (const [i, t] of tasks.entries()) {
+      shows.set(t.thread, d.answers[`t${i}`]?.probabilities.yes ?? 0)
+    }
+  })
+
+export const superviseWorker = Layer.effectDiscard(
+  Effect.gen(function* supervising() {
+    const brain = yield* Brain
+    const sessions = yield* Sessions
+    const models = yield* Models
+    // Judged once each while the core runs; a restart judges again, and a raised one stays raised.
+    const same = new Map<string, number>()
+    const shows = new Map<string, number>()
+    const waker = { threadOf, kick: sessions.kick }
+    const look = Effect.gen(function* looking() {
+      const now = Date.now()
+      const f = yield* brain.read(factsRead, now)
+      yield* Effect.ignore(Effect.provideService(judge(f, same, shows), Models, models), {
+        log: "Warn",
+        message: "The supervisor couldn't judge tasks",
+      })
+      for (const id of f.over) {
+        yield* resolveSurprise(id)
+      }
+      const open = new Set(f.open)
+      for (const x of findingsOf(f, now, same, shows)) {
+        if (open.has(x.id)) {
+          continue
+        }
+        yield* troubledWith(
+          { id: x.id, space: x.space, thread: x.task, kind: "other", text: x.text },
+          waker,
+          threadOf(x.space),
+        )
+      }
+    })
+    yield* Effect.forkScoped(
+      look.pipe(
+        Effect.ignore({ log: "Warn", message: "The supervisor's look failed" }),
+        Effect.repeat(Schedule.spaced("1 minute")),
+      ),
+    )
+  }),
+)
