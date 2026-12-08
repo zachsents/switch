@@ -3,7 +3,7 @@
 // out of the `account.state` events as it's asked (each is a reading of the windows as a turn's
 // limits arrive), nothing kept; refreshed by them.
 import type { Database } from "bun:sqlite"
-import { allAccounts } from "@switch/agent"
+import { AccountAdded, allAccounts, allLogins } from "@switch/agent"
 import type { Account } from "@switch/agent"
 import { Brain, defineRead } from "@switch/brain"
 import { BASIC_CATALOG, defineApp, SWITCH_CATALOG, tool } from "switch-ext-kit"
@@ -23,9 +23,15 @@ const middle = (text: string, max = NAME) => {
   return `${text.slice(0, head)}…${text.slice(text.length - (max - 1 - head))}`
 }
 
-/** Each login's email as the catalog has it, by its id and the ids found the same account. */
+/** Each login's email as the catalog has it, by its id and the ids found the same account; else
+ * as its login recorded it when it was added, before the catalog reads it. */
 const emailsOf = (db: Database) => {
   const emails = new Map<string, string>()
+  for (const l of allLogins(db)) {
+    if (l.email !== undefined && l.email !== "") {
+      emails.set(l.id, l.email)
+    }
+  }
   for (const a of profilesState(db).accounts) {
     if (a.email !== undefined && a.email !== null && a.email !== "") {
       for (const host of [a.host, ...(a.same ?? [])]) {
@@ -326,8 +332,8 @@ const usageOf = (db: Database, input: UsageInput, now: number) => {
 /** The accounts' graphs, as of `now`. */
 const usageRead = defineRead("core/usage/usage", usageOf)
 
-/** What changes the graphs: a reading, an account gone, the emails the catalog finds. */
-const USAGE_REFRESH = ["account.state", "account.removed", CatalogUpdated.type]
+/** What changes the graphs: a reading, an account added or gone, the emails the catalog finds. */
+const USAGE_REFRESH = ["account.state", "account.removed", AccountAdded.type, CatalogUpdated.type]
 
 /** A line per account, its name and its trouble; under it a column per window, its name and when
  * it resets over its graph, the share used up to the limit. */

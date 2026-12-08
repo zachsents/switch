@@ -118,7 +118,7 @@ def setup(project, topic="gmail", subscription="gmail-switch"):
         except HttpError as e:
             if e.status != 409:
                 raise
-        policy = pubsub(acct, "POST", f"{topic_path}:getIamPolicy", {})
+        policy = pubsub(acct, "GET", f"{topic_path}:getIamPolicy")  # Pub/Sub reads a policy with GET
         bindings = policy.setdefault("bindings", [])
         publisher = next((b for b in bindings if b.get("role") == "roles/pubsub.publisher"), None)
         if publisher is None:
