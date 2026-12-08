@@ -131,8 +131,7 @@ const grants = (c: Caller, need: string) =>
 /**
  * What a route wants: a scope; `open` for pairing and CORS preflights (which carry no credential);
  * `any` for any credential; `shared` for what the apps, extensions and hosts all use (files,
- * widgets' tools, old appendages' queries): a host stores its turns' files, and its machine's `sb`
- * reaches the core with its credential.
+ * widgets' tools, old appendages' queries): a host stores its turns' files.
  */
 export const needOf = (method: string, pathname: string, params: URLSearchParams) => {
   // Delegation checks its own per-thread token.

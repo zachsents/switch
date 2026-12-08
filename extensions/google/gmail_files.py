@@ -25,10 +25,11 @@ import zoneinfo
 
 import mail
 import sbmcp
+import switch_core
 
 app = mail.app
 HERE = (os.environ.get("SB_INSTANCE") or "google@local").split("@", 1)[-1]
-"""The machine this runs on: a folder here is written directly, one elsewhere goes there with sb cp."""
+"""The machine this runs on: a folder here is written directly, one elsewhere goes there through the core's blobs."""
 FILES_MAC = (os.environ.get("GMAIL_FILES_MAC") or "").strip() or HERE
 """Where attachments go when no machine is said: GMAIL_FILES_MAC (where turns run, when this runs on a server
 that takes none), else this one."""
@@ -37,23 +38,6 @@ IMAGES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/heic", "i
 PARALLEL = 6
 """Downloads at once."""
 DRIVE_LINK = re.compile(r"https://(?:drive|docs)\.google\.com/[^\s\"'<>)\]]+")
-
-
-def sb(*args, timeout=600, binary=False):
-    r = subprocess.run(["sb", *args], capture_output=True, timeout=timeout)
-    if r.returncode != 0:
-        raise RuntimeError(f"sb {args[0]} {args[1] if len(args) > 1 else ''}: "
-                           f"{r.stderr.decode(errors='replace').strip()[-400:] or 'failed'}")
-    return r.stdout if binary else r.stdout.decode(errors="replace")
-
-
-def answer(out):
-    """What an sb command printed as JSON: its whole output (blob put prints it over several lines), else its last line
-    (cp says what it did on stderr and its JSON on one line)."""
-    try:
-        return json.loads(out)
-    except ValueError:
-        return json.loads(out.strip().splitlines()[-1])
 
 
 def b64(data):
@@ -198,7 +182,7 @@ def default_folder(acct, m):
 
 
 def machine(mac):
-    """The machine a folder is on, as sb names it: FILES_MAC when none is said."""
+    """The machine a folder is on, as Switch names it: FILES_MAC when none is said."""
     mac = (mac or FILES_MAC).strip()
     for prefix in ("macos@", "server@"):
         if mac.startswith(prefix):
@@ -207,7 +191,7 @@ def machine(mac):
 
 
 def keeper(mac):
-    """The appendage that holds a machine's files: this one's by its platform, any other a Mac's (Switch's sb goes by the
+    """The appendage that holds a machine's files: this one's by its platform, any other a Mac's (Switch goes by the
     machine alone)."""
     return f"server@{mac}" if mac == HERE and sys.platform != "darwin" else f"macos@{mac}"
 
@@ -254,21 +238,20 @@ class Local:
 
 
 class Remote:
-    """A folder on another Mac or the server, reached through its keeper (stat_file, exec) and sb cp."""
+    """A folder on another Mac or the server, reached through its keeper (stat_file, exec) and the core's blobs."""
 
     def __init__(self, mac, folder):
         self.mac, self.folder, self.shown = mac, folder.rstrip("/") or "/", folder
         self.listing = None
 
     def request(self, action, args, timeout=120):
-        out = answer(sb("request", keeper(self.mac), action, "--args", json.dumps(args), "--timeout", str(timeout),
-                        timeout=timeout + 30))
+        out = switch_core.request(keeper(self.mac), action, args, timeout)
         if not out.get("ok"):
             raise RuntimeError(f"{keeper(self.mac)} {action}: {out.get('error') or 'failed'}")
         return out.get("output") or {}
 
     def ready(self):
-        pass  # sb cp makes the folders a destination is in
+        pass  # sending a file makes the folders a destination is in
 
     def path(self, name):
         return f"{self.folder}/{name}"
@@ -283,8 +266,8 @@ class Remote:
         return (run.get("stdout") or "").split(" ", 1)[0].strip() or "unknown"
 
     def put(self, name, data, staged):
-        copied = answer(sb("cp", staged, f"{keeper(self.mac)}:{self.path(name)}", timeout=900))
-        return copied.get("to", "").split(":", 1)[-1] or self.path(name), copied.get("blob")
+        blob = switch_core.send_file(staged, self.mac, self.path(name))
+        return self.path(name), blob
 
 
 def sh(path):
@@ -391,8 +374,8 @@ def attachments(ctx=None, id=None, thread=None, account=None, folder=None, mac=N
                  "from": mail.header(m.get("payload", {}).get("headers", []), "From"),
                  **({"renamed_from": p["name"]} if name != p["name"] else {})}
         if blobs:
-            # sb cp went by a blob already; else put stores it (once, however often it's put).
-            entry["blob"] = blob or answer(sb("blob", "put", staged, timeout=600))["blob"]
+            # sending to a Mac went by a blob already; else put stores it (once, however often it's put).
+            entry["blob"] = blob or switch_core.blob_put(staged)
         if p["type"] in IMAGES and len(images) < int(show or 0):
             shown = preview(data, p["type"], name, scratch)
             if shown:

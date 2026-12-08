@@ -941,6 +941,9 @@ deploy_hook() {
   chmod +x "$hook.new"
   mv "$hook.new" "$hook"
   [ -x "$hook" ] && [ "$(cat "$hook")" = "$HOOK" ] || { say "FAILED: no deploy hook in $S/repo.git"; exit 1; }
+  # The hook checks a landing while main's lock is held (scripts/land-check.sh): a landing meanwhile
+  # waits for it rather than failing on the lock.
+  git -C "$S/repo.git" config core.filesRefLockTimeout 600000
 }
 
 # Landings coalesce between ships, never during one: a ship that has begun goes live (or fails),

@@ -6,6 +6,8 @@
 # broken commit never lands, so it never fails every deploy after it. Checked in ~/.switch/land-check,
 # a clone sharing the repository's objects whose node_modules stay between checks, one at a time.
 # A commit that passed here is remembered (~/.switch/land-checked) and not checked again.
+# main's lock is held meanwhile: repo.git's core.filesRefLockTimeout (ship.sh sets it) has another
+# landing wait for it, not fail.
 #   land-check.sh <repo> <sha>
 # SWITCH_LAND_UNCHECKED=<why> lets one through unchecked (a commit the core's gate passed already).
 set -u

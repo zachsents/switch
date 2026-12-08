@@ -88,7 +88,7 @@ const save = (state: State) => {
   writeFileAtomic(STATE, JSON.stringify({ ...state, skipped: Object.fromEntries(state.skipped) }))
 }
 
-/** A notification on the user's phone, as `sb notify` sent it: through the core's HTTP port. */
+/** A notification on the user's phone, through the core's HTTP port. */
 const notify = (title: string, text: string) =>
   Effect.promise(async () => {
     const core = textOr(process.env.SWITCH_URL, "")

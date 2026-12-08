@@ -7,14 +7,15 @@ consent when the held page went stale meanwhile). A step only a person can do on
 phone, a CAPTCHA) goes up instead as a card with that tab live on it, which the user finishes from wherever the user is.
 
 `classify` reads a page and says the next move; it's pure, so it's tested without a browser. `Tab` is one session in
-the Mac's Chrome, spoken to with `sb request`; `drive` walks Google's pages with them.
+the Mac's Chrome, spoken to through the core; `drive` walks Google's pages with them.
 """
 
 import json
 import re
-import subprocess
 import time
 import urllib.parse
+
+import switch_core
 
 SNAP_JS = r"""(() => {
   const seen = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" };
@@ -123,13 +124,11 @@ class Failed(Exception):
 
 
 def request(target, action, args, timeout_s=60):
-    """An appendage's action through `sb request`: its output (parsed when it's JSON), or Failed with its error."""
-    r = subprocess.run(["sb", "request", target, action, "--args", json.dumps(args), "--timeout", str(timeout_s)],
-                       capture_output=True, text=True, timeout=timeout_s + 30)
+    """An appendage's action through the core: its output (parsed when it's JSON), or Failed with its error."""
     try:
-        answer = json.loads(r.stdout)
-    except ValueError:
-        raise Failed(f"{target} {action}: {(r.stderr or r.stdout).strip()[-400:] or 'no answer'}") from None
+        answer = switch_core.request(target, action, args, timeout_s)
+    except switch_core.CoreError as e:
+        raise Failed(f"{target} {action}: {str(e)[-400:]}") from None
     if not answer.get("ok"):
         raise Failed(f"{target} {action}: {answer.get('error') or 'failed'}")
     return answer.get("output")

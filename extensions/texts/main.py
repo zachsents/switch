@@ -15,9 +15,7 @@ Each send is the entity text-send:<key> in comms/text-sends, observed again when
 (delivered, read, failed), so an expectation or an ask can wait on it.
 
 - Its tests: python3 -m unittest -q
-- What its keeper will find in it: sb probe -- python3 main.py
-- Installing it: sb install texts --dir . --on macos@local --test 'python3 -m unittest -q'
-  --try status --health-every 600000 -- python3 main.py
+- Installing it: extensions_install, from Switch's repository at extensions/texts
 """
 
 import glob
@@ -29,6 +27,7 @@ import re
 import select
 import shutil
 import sqlite3
+import switch_core
 import subprocess
 import threading
 import time
@@ -171,19 +170,17 @@ def messages_running():
 
 
 def fetch_blob(blob, dest):
-    done = subprocess.run(["sb", "blob", "get", blob, "-o", dest], capture_output=True, text=True, timeout=300)
-    if done.returncode != 0:
-        raise RuntimeError(f"couldn't fetch {blob}: {done.stderr.strip() or done.stdout.strip()}")
+    try:
+        switch_core.blob_get(blob, dest, timeout=300)
+    except switch_core.CoreError as e:
+        raise RuntimeError(f"couldn't fetch {blob}: {e}") from None
 
 
 def put_blob(path, mime):
-    done = subprocess.run(["sb", "blob", "put", "--type", mime, path], capture_output=True, text=True, timeout=300)
-    if done.returncode != 0:
-        raise RuntimeError(f"couldn't store {path} as a blob: {done.stderr.strip()}")
-    found = re.search(r"sha256:[0-9a-f]{64}", done.stdout)
-    if not found:
-        raise RuntimeError(f"sb blob put didn't say the blob: {done.stdout.strip()[:200]}")
-    return found.group()
+    try:
+        return switch_core.blob_put(path, mime, timeout=300)
+    except switch_core.CoreError as e:
+        raise RuntimeError(f"couldn't store {path} as a blob: {e}") from None
 
 
 def download(url, dest):

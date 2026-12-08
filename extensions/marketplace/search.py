@@ -21,7 +21,6 @@ import concurrent.futures
 import functools
 import gzip
 import shutil
-import subprocess
 import json
 import random
 import math
@@ -35,6 +34,7 @@ from datetime import datetime
 
 import accounts
 import sbmcp
+import switch_core
 from accounts import WrongAccount
 from browser import Browser, BrowserError
 from server import app, facebook_turn
@@ -990,9 +990,8 @@ def push(text, w):
     app.emit("notice", {"entity": f"marketplace-watch:{w['name']}", "summary": text, "name": w["title"]},
              about=[f"marketplace-watch:{w['name']}"], importance=0.8)
     try:
-        p = subprocess.run(["sb", "notify", "--title", "Marketplace", text], capture_output=True, text=True, timeout=30)
-        if p.returncode != 0:
-            health["last_error"] = f"notify failed: {(p.stderr or p.stdout).strip()[:300]}"
+        if not switch_core.notify("Marketplace", text):
+            health["last_error"] = "notify failed: the core didn't send it"
             app.log(health["last_error"])
     except Exception as e:
         health["last_error"] = f"notify failed: {e}"

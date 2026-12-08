@@ -1,5 +1,5 @@
 // Files to and from the brain's blob store, so a file moves between Slack and any machine: the core's
-// `/blobs`, reached with this extension's own token (`switch sb blob get|put` on any machine).
+// `/blobs`, reached with this extension's own token.
 import { readFileSync } from "node:fs"
 import path from "node:path"
 

@@ -47,7 +47,6 @@ import os
 import random
 import re
 import secrets
-import subprocess
 import sys
 import threading
 import time
@@ -57,6 +56,7 @@ import urllib.request
 
 import grant
 import sbmcp
+import switch_core
 from server import part, home as home_of
 from google_oauth import SWITCH, Disconnected, Google, TokenError
 
@@ -292,32 +292,19 @@ accounts_ready = threading.Event()
 known = {}
 """What's been recorded of each message entity (its facts, as JSON), so nothing repeats."""
 def brain(query):
-    r = subprocess.run(["sb", "query", query], capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError(f"sb query failed: {r.stderr.strip()}")
-    return json.loads(r.stdout)["rows"]
+    try:
+        return switch_core.query(query)["rows"]
+    except switch_core.CoreError as e:
+        raise RuntimeError(f"query failed: {e}")
 
 
 blind = None
-"""Why this credential can't see comms/gmail, when it can't: the brain would then show no accounts, as if none were connected."""
-
-
-def check_reads():
-    """Whether this credential may read its own stream, which is where it learns which accounts are connected (its manifest
-    subscribes to it). Without that, every query comes back empty rather than failing, so it says so instead of following nothing."""
-    global blind
-    r = subprocess.run(["sb", "whoami"], capture_output=True, text=True)
-    if r.returncode != 0:
-        return
-    reads = json.loads(r.stdout).get("scopes", {}).get("read", [])
-    pattern = lambda p: "^" + re.escape(p).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$"
-    was, blind = blind, None if any(re.match(pattern(p), STREAM) for p in reads) else f"this credential can't read {STREAM} (it reads {reads or 'nothing'})"
-    if blind and blind != was:
-        log(f"{blind}, so the brain shows it no accounts: reinstall it with read on {STREAM}")
+"""Why this credential can't see comms/gmail, when it can't: the brain would then show no accounts, as if none were connected.
+Its extension reads everything in Switch, so it's never set."""
 
 
 CURSORS = os.path.join(HOME, "history.json")
-"""In Switch, where each account's history was: Switch's brain isn't asked (its extensions have no `sb`)."""
+"""In Switch, where each account's history was: Switch's brain isn't asked."""
 
 
 def saved_accounts():
@@ -351,7 +338,6 @@ def load_brain():
     """Takes up what the brain knows: which accounts are connected, where each one's history was, and what's recorded.
     Run again from the loop, so accounts the brain didn't show at start (the core was still coming up) are picked up.
     In Switch, the accounts with a token here and the history it saved."""
-    check_reads()
     found = {}
     rows, asked = brain_or_saved('entities | where id startswith "gmail-account:" | project id, facts')
     if SWITCH and asked:
@@ -838,10 +824,11 @@ def attachment(a):
     if isinstance(a, str):
         a = {"path": a}
     if a.get("blob"):
-        r = subprocess.run(["sb", "blob", "get", a["blob"]], capture_output=True)
-        if r.returncode != 0:
-            raise ValueError(f"can't fetch {a['blob']}: {r.stderr.decode(errors='replace').strip()}")
-        data, name = r.stdout, a.get("name") or "attachment"
+        try:
+            data = switch_core.blob_get(a["blob"])
+        except switch_core.CoreError as e:
+            raise ValueError(f"can't fetch {a['blob']}: {e}")
+        name = a.get("name") or "attachment"
         SIZES[a["blob"]] = len(data)
     else:
         with open(os.path.expanduser(a["path"]), "rb") as f:
@@ -1032,10 +1019,9 @@ def start_waiter(address):
 
 
 def waiter(address):
-    """Waits on a grant's card, and does what its answer says: Approve (or Done) presses Google's Continue, from a fresh
-    consent when the held page went stale; anything else lets the tab go."""
+    """Holds a grant's tab until the grant lapses (nothing answers its card in Switch), then lets it go."""
     try:
-        # gap-filler: waits on the card via `sb wait` (event-driven); the 60s sleep inside is only the retry backoff after `sb wait` itself failed, and there is no event for the core coming back
+        # gap-filler: asks aren't in Switch, so nothing answers the card; it sleeps and looks again until the grant lapses
         while True:
             g = grants().get(address)
             if not g:
@@ -1047,42 +1033,7 @@ def waiter(address):
                 resolve(g["ask"], "Lapsed: nobody needed it for three days")
                 keep_grant(address, None)
                 return
-            r = subprocess.run(["sb", "wait", g["ask"], "--timeout", f"{int(min(left, 6 * 3600))}s"], capture_output=True, text=True)
-            if r.returncode == 2:
-                continue  # Still open: wait on.
-            if r.returncode != 0:
-                log(f"grant for {address}: sb wait failed ({r.stderr.strip()[-300:]}); trying again in a minute")
-                time.sleep(60)
-                continue
-            if grants().get(address, {}).get("ask") != g["ask"]:
-                continue  # A newer card took its place.
-            closed = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
-            closing = closed.get("closing") or {}
-            choice = ((closing.get("body") or {}).get("choice") or "").lower()
-            if granted_send(address):
-                tab.release()
-                finished(address, "granted from the card's tab" if g["state"] != "ready" else "granted")
-                return
-            if closing.get("kind") == "answer" and choice in ("approve", "approved", "yes", "done", "allow"):
-                log(f"grant for {address}: The user said {choice}; pressing Google's Continue")
-                outcome = grant.drive(tab, None, address, callback_host(), time.time() + 60, approved=True)
-                if outcome["state"] != "granted":
-                    # The held page went stale (or the user left it elsewhere): a fresh consent, approved this time.
-                    outcome = grant.drive(tab, google.consent_url(address, [SEND_SCOPE]), address, callback_host(),
-                                          time.time() + 100, approved=True)
-                if outcome["state"] == "granted" and wait_granted(address):
-                    tab.release()
-                    finished(address, "The user approved")
-                    return
-                tab.hold(GRANT_HOURS)
-                ask_id = grant_ask(address, {**outcome, "state": "person"} if outcome["state"] != "person" else outcome,
-                                   tab, g.get("why"), replaces=g["ask"])
-                keep_grant(address, {**g, "ask": ask_id, "state": "person", "at": int(time.time() * 1000)})
-                continue
-            log(f"grant for {address}: its card closed without a yes ({closed.get('closed_as')}); letting the tab go")
-            tab.release()
-            keep_grant(address, None)
-            return
+            time.sleep(max(1, min(left, 6 * 3600)))
     except Exception as e:  # noqa: BLE001 (a waiter that dies must not take the inbox sense with it)
         log(f"grant for {address} stopped: {e}")
     finally:
@@ -1727,11 +1678,10 @@ def card_blob(a):
     else:
         path = os.path.expanduser(a["path"])
         name = a.get("name") or os.path.basename(path)
-        r = subprocess.run(["sb", "blob", "put", path], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(r.stderr.strip() or f"sb blob put {path} failed")
-        stored = json.loads(r.stdout)
-        blob, size = stored["blob"], stored.get("bytes")
+        try:
+            blob, size = switch_core.blob_put(path), os.path.getsize(path)
+        except (switch_core.CoreError, OSError) as e:
+            raise RuntimeError(f"blob put {path} failed: {e}")
     return {"blob": blob, "type": a.get("type") or mimetypes.guess_type(name)[0] or "application/octet-stream", "name": name,
             **({"bytes": size} if size else {})}
 

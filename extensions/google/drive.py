@@ -28,7 +28,6 @@ import mimetypes
 import os
 import re
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -39,6 +38,7 @@ import uuid
 import zipfile
 
 import sbmcp
+import switch_core
 from server import part, home as home_of
 from google_oauth import CONNECT, OPENS, SWITCH, Disconnected, Google, TokenError
 
@@ -363,34 +363,6 @@ def folder(acct, sub=None):
 # Getting the file here
 
 
-def run_sb(args, ctx=None, timeout=None):
-    """Runs sb, passing what it says on stderr (a transfer's progress) on as the call's progress. Its stdout's JSON."""
-    p = subprocess.Popen(["sb", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    err = []
-
-    def relay():
-        for line in p.stderr:
-            line = line.strip()
-            if line:
-                err.append(line)
-                if ctx:
-                    ctx.progress(line)
-
-    t = threading.Thread(target=relay, daemon=True)
-    t.start()
-    try:
-        out = p.stdout.read()
-        p.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        raise RuntimeError(f"sb {args[0]} took too long")
-    t.join(timeout=5)
-    try:
-        return p.returncode, json.loads(out) if out.strip() else None, "\n".join(err)
-    except ValueError:
-        return p.returncode, None, (out + "\n" + "\n".join(err)).strip()
-
-
 def mac_instance(mac):
     mac = mac.strip()
     return mac if "@" in mac else f"macos@{mac}"
@@ -401,9 +373,10 @@ def receive(args, work, ctx):
     path, mac, blob = args.get("path"), args.get("mac"), args.get("blob")
     if blob:
         out = os.path.join(work, safe_name(args.get("name") or "file"))
-        code, _, err = run_sb(["blob", "get", blob, "-o", out], timeout=1800)
-        if code != 0 or not os.path.exists(out):
-            raise ValueError(f"can't fetch {blob}: {err or 'sb blob get failed'}")
+        try:
+            switch_core.blob_get(blob, out, 1800)
+        except (switch_core.CoreError, OSError) as e:
+            raise ValueError(f"can't fetch {blob}: {e}")
         return out, blob
     if not path:
         raise ValueError("give path (on the server, or on the Mac named in mac) or blob")
@@ -420,13 +393,11 @@ def receive(args, work, ctx):
         return local, f"{MACHINE}:{path}"
     dest = os.path.join(work, safe_name(os.path.basename(path.rstrip("/")) or "upload"))
     ctx.progress(f"Bringing {os.path.basename(path.rstrip('/'))} from {target.split('@')[-1]}")
-    code, res, err = run_sb(["request", target, "transfer_file", "--args", json.dumps({"path": path, "to": RECEIVER, "dest": dest}),
-                             "--timeout", "1800"], ctx, timeout=1900)
-    if not res or not res.get("ok"):
-        why = (res or {}).get("error") or err or "no answer"
-        raise ValueError(f"couldn't bring {path} from {target}: {why}")
-    written = (res.get("output") or {}).get("written") or {}
-    local = written.get("path") or dest
+    try:
+        switch_core.fetch_file(target.split("@")[-1], path, dest, 1800)
+    except (switch_core.CoreError, OSError) as e:
+        raise ValueError(f"couldn't bring {path} from {target}: {e}")
+    local = dest
     if not os.path.exists(local):
         raise ValueError(f"{target} said it sent {path}, but nothing arrived at {local}")
     return local, f"{target.split('@')[-1]}:{path}"

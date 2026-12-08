@@ -33,7 +33,6 @@ import json
 import os
 import re
 import secrets
-import subprocess
 import sys
 import threading
 import time
@@ -42,6 +41,7 @@ import urllib.parse
 import consent
 import sbmcp
 import server
+import switch_core
 from server import part, home as home_of
 
 NAME = "google"
@@ -111,10 +111,10 @@ def ask(target, action, args, timeout_s=60):
 
 def query(q):
     """The brain's rows for a query, as this appendage may read them."""
-    r = subprocess.run(["sb", "query", q], capture_output=True, text=True, timeout=60)
-    if r.returncode != 0:
-        raise RuntimeError(f"sb query: {(r.stderr or r.stdout).strip()[-300:]}")
-    return json.loads(r.stdout).get("rows", [])
+    try:
+        return switch_core.query(q).get("rows", [])
+    except switch_core.CoreError as e:
+        raise RuntimeError(f"query: {str(e)[-300:]}")
 
 
 def callback():
@@ -123,11 +123,7 @@ def callback():
     if SWITCH:
         import google_oauth  # noqa: PLC0415
         return google_oauth.relay.url()
-    r = subprocess.run(["sb", "whoami"], capture_output=True, text=True, timeout=30)
-    url = json.loads(r.stdout).get("oauth_callback") if r.returncode == 0 else None
-    if not url:
-        raise RuntimeError("this install has no public address for consent grants to come back to (sb whoami has no oauth_callback)")
-    return url
+    raise RuntimeError("this install has no public address for consent grants to come back to (no oauth_callback)")
 
 
 def tab_for(mac, session):
@@ -834,9 +830,10 @@ def kit(folder, update=False):
     if m and not folder.startswith("/"):
         machine, path = m.group(1), m.group(2)
         target = machine if "@" in machine else f"macos@{machine}"
-        r = subprocess.run(["sb", "cp", KIT, f"{target}:{path.rstrip('/')}/google_oauth.py"], capture_output=True, text=True, timeout=120)
-        if r.returncode != 0:
-            raise RuntimeError(f"sb cp to {target}: {(r.stderr or r.stdout).strip()[-300:]}")
+        try:
+            switch_core.send_file(KIT, target.split("@")[-1], f"{path.rstrip('/')}/google_oauth.py", 120)
+        except (switch_core.CoreError, OSError) as e:
+            raise RuntimeError(f"cp to {target}: {str(e)[-300:]}")
         return {"path": f"{target}:{path.rstrip('/')}/google_oauth.py", "sha256": sha[:12], "guide": GUIDE}
     path = os.path.join(os.path.expanduser(folder), "google_oauth.py")
     if os.path.exists(path):

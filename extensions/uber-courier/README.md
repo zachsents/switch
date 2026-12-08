@@ -3,7 +3,7 @@
 Uber couriers in the user's own browser: `quote`, `stage`, `confirm`, `track`, `wait`, `discard` and `status`. A [Switch](https://switch.ax) extension: a Python MCP server (`sbmcp.py`) that Switch runs through [switch-ext-kit](../../packages/kit)'s shim. It drives the user's browser through [switch-ext-browser](../browser)'s tools (`browser.py`), which must be installed.
 
 `confirm` books and speaks for the user; `stage` answers the approval to put up. Its `uber_courier` events are what a
-shop's orders follow. It notifies the user (`sb notify`) of a courier's driver.
+shop's orders follow. It notifies the user on their phone of a courier's driver.
 
 ## Setup
 

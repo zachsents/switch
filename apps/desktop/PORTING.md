@@ -853,7 +853,7 @@ it under this user's `~/.switch`, nothing tunneled.
   gone or younger); connections' secrets are files in `~\.switch\keychain` as on Linux, each sealed
   to the user by DPAPI; scripts run under Git for Windows' `sh`, each run in a named job object (a
   process group and its mark elsewhere) found after the host restarts and ended whole, the shell
-  opening its own log (an append handle can't be a child's output); `sb`/`switch` stubs also as
+  opening its own log (an append handle can't be a child's output); the `switch` stub also as
   `.cmd`; PATH is joined with `;` and named `PATH` for children; backups run `backup.sh` under Git's
   sh at nice 19 (Git carries no flock: the core's lane and one core per brain keep them one at a
   time); the preview browser is Chrome for Testing's win64 headless shell, unpacked by Windows' tar,

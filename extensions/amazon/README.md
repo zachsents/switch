@@ -4,7 +4,7 @@ Amazon in the user's own browser, signed in as the user: reorders, cart changes 
 
 `reorder`, `place` and a checkout's placing speak for the user. A checkout stops before Place your order and answers
 the approval to put up. Signing in, adding a card and human checks are the user's to do in the browser. It notifies
-the user (`sb notify`) when an order is placed.
+the user (a notification on their phone) when an order is placed.
 
 ## Setup
 

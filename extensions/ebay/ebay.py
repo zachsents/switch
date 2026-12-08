@@ -676,7 +676,11 @@ def comps(query, exclude=None, require=None, condition=None, variants=False, day
         out = {k: v for k, v in answer.items() if k != "_points"}
         out["sold"] = out["sold"][:max(0, int(limit if limit is not None else 25))]
         if chart:
-            drawn = draw_chart(query, [{**p, "title": ""} for p in answer["_points"]])
+            try:
+                drawn = draw_chart(query, [{**p, "title": ""} for p in answer["_points"]])
+            except Exception as e:  # the chart is optional: the comps still stand without it
+                out["chart_error"] = str(e)
+                drawn = None
             if drawn:
                 out["chart"] = drawn
                 with open(drawn["path"], "rb") as f:

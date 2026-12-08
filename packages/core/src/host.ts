@@ -95,7 +95,7 @@ export interface HostOptions {
   readonly machine: string
   readonly os: string
   readonly provides: readonly string[]
-  /** The core's HTTP address from this machine: for extensions that call it (`SWITCH_URL`) and `sb`. */
+  /** The core's HTTP address from this machine: for extensions that call it (`SWITCH_URL`). */
   readonly core: string
   /** Agent turns the core may run here, on these logins: a host on another machine than it. */
   readonly turns?: { readonly logins: readonly Login[] }
@@ -127,16 +127,16 @@ const filterOf = (s: Spec): Filter =>
     ...(s.readOnly === true ? [readOnly()] : []),
   ])
 
-// Switchboard's `sb` would act as the user in Switchboard; a shimmed appendage finds Switch's instead.
+// `switch` on a script's or a shimmed extension's PATH: this host's own binary.
 const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
-const stub = (command: string) => `#!/bin/sh
+const stub = () => `#!/bin/sh
 unset BUN_BE_BUN
-exec ${[process.execPath, ...(compiled ? [] : [Bun.main]), ...(command === "" ? [] : [command])].map(quoted).join(" ")} "$@"
+exec ${[process.execPath, ...(compiled ? [] : [Bun.main])].map(quoted).join(" ")} "$@"
 `
 
-// On Windows, the same for cmd and PowerShell (`sb.cmd`); Git's sh takes the extensionless one.
-const stubCmd = (command: string) =>
-  `@echo off\r\nset BUN_BE_BUN=\r\n${[process.execPath, ...(compiled ? [] : [Bun.main]), ...(command === "" ? [] : [command])].map((a) => `"${a}"`).join(" ")} %*\r\n`
+// On Windows, the same for cmd and PowerShell (`switch.cmd`); Git's sh takes the extensionless one.
+const stubCmd = () =>
+  `@echo off\r\nset BUN_BE_BUN=\r\n${[process.execPath, ...(compiled ? [] : [Bun.main])].map((a) => `"${a}"`).join(" ")} %*\r\n`
 
 const rotate = (log: string) => {
   if (existsSync(log) && statSync(log).size > MAX_LOG) {
@@ -251,12 +251,13 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   const root = path.join(options.dir, "host")
   const bin = path.join(root, "bin")
   mkdirSync(bin, { recursive: true })
-  writeFileAtomic(path.join(bin, "sb"), stub("sb"), { mode: 0o755 })
   // A script's `switch event`.
-  writeFileAtomic(path.join(bin, "switch"), stub(""), { mode: 0o755 })
+  writeFileAtomic(path.join(bin, "switch"), stub(), { mode: 0o755 })
+  // Hosts before Dec 8 also put `switch sb` here as `sb`, which is gone.
+  rmSync(path.join(bin, "sb"), { force: true })
+  rmSync(path.join(bin, "sb.cmd"), { force: true })
   if (process.platform === "win32") {
-    writeFileAtomic(path.join(bin, "sb.cmd"), stubCmd("sb"))
-    writeFileAtomic(path.join(bin, "switch.cmd"), stubCmd(""))
+    writeFileAtomic(path.join(bin, "switch.cmd"), stubCmd())
   }
   const wantFile = path.join(root, "want.json")
   const machine = localMachine(root)
@@ -401,8 +402,6 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       mkdirSync(home, { recursive: true, mode: 0o700 })
       env.SB_HOME = home
       env.SB_INSTANCE = `${s.name}@${options.machine}`
-      // Some only call `sb` when it holds a credential.
-      env.SB_TOKEN = "switch"
       env.SWITCH_CORE = options.core
       env.PATH = `${bin}${path.delimiter}${env.PATH ?? ""}`
     }

@@ -604,7 +604,7 @@ export const notifier = (phone: Phone) =>
           if (alerted !== null) {
             const space = yield* brain.read(spaceAboutRead, alerted.about ?? [])
             const { data } = alerted
-            // An app's own notification goes as `sb notify` sent it, at once.
+            // An app's own notification goes at once.
             yield* queue(
               e,
               {

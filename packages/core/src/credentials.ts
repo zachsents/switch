@@ -208,6 +208,32 @@ export const credentials: Projection = {
     }),
   ],
   snapshot: () => null,
+  // Every credential, for brain_query: never a hash.
+  sources: [
+    {
+      name: "pairings",
+      description:
+        "Every credential to the core: id (what `switch revoke` takes), name, kind (device, host, extension, tailnet, peer), scopes, status (pending, active, denied, revoked), code (a pending one's, for `switch approve`), at, until (when a lapsing one ends), device, seen (last used).",
+      select: `SELECT id, name, kind, scopes, status, code, at, until, device, seen, rowid AS n FROM credentials`,
+      columns: [
+        "id",
+        "name",
+        "kind",
+        "scopes",
+        "status",
+        "code",
+        "at",
+        "until",
+        "device",
+        "seen",
+        "n",
+      ],
+      json: ["scopes"],
+      time: "at",
+      order: "n",
+      depends: ["credential."],
+    },
+  ],
 }
 
 /** What clients list: everything but a lapsed or denied request. Never a hash. */

@@ -1,6 +1,6 @@
 // `bun run core`, or the compiled `switch`: the daemon. `switch host` is a machine's extension host alone,
 // reporting to the core its config names, and running the agent turns the core places there.
-// `switch prepare` readies the brain for this build. `switch sb` is what old appendages call `sb`.
+// `switch prepare` readies the brain for this build.
 // `switch event <name> [json]` is a script's event (scripts.ts). `switch error <surface> <message>
 // [stack file]` records a failure (a deploy's) through the core on this machine (error-cli.ts). `switch light <model> <copy>` makes a
 // model's light copy for the core (light-mesh.ts), off its thread. `switch measure <brain>` prints
@@ -8,8 +8,8 @@
 // brain's WAL as the core commits (checkpointer.ts), off its thread as well.
 // `switch guard` is the hook that keeps a turn's shell off deleting the top of the disk or home
 // folder, and off heavy work on the user's own laptop: it
-// runs before each shell command, so it loads only what it needs. `switch pairings`, `approve`,
-// `deny`, `revoke` and `rotate` manage credentials.
+// runs before each shell command, so it loads only what it needs. `switch approve`, `deny`,
+// `revoke` and `rotate` manage credentials (the brain's `pairings` source lists them).
 import path from "node:path"
 
 // Compiled, this binary is bun too (BUN_BE_BUN), and running an extension's entry that way makes
@@ -58,10 +58,7 @@ if (process.env.SWITCH_PROVIDER_RUNTIME === undefined) {
 
 const command = process.argv.at(2)
 
-if (command === "sb") {
-  const { sb } = await import("./sb.ts")
-  await sb(process.argv.slice(3))
-} else if (command === "event") {
+if (command === "event") {
   const { event } = await import("./event.ts")
   await event(process.argv.slice(3))
 } else if (command === "error") {

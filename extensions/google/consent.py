@@ -8,14 +8,15 @@ passkey, a prompt on the user's phone, a CAPTCHA) goes up instead as a card with
 Grown from gmail's grant.py (its send-access grant), made general: the last page is the one that lists the scopes
 (Google's granular consent, with a box each), or a sign-in confirmation that leads nowhere else. `classify` reads a
 page and says the next move; it's pure, so it's tested without a browser. `Tab` is one session in the Mac's Chrome,
-spoken to with `sb request`; `drive` walks Google's pages with them.
+spoken to through the core; `drive` walks Google's pages with them.
 """
 
 import json
 import re
-import subprocess
 import time
 import urllib.parse
+
+import switch_core
 
 SNAP_JS = r"""(() => {
   const seen = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" };
@@ -146,15 +147,11 @@ class Failed(Exception):
 
 
 def request(target, action, args, timeout_s=60):
-    """An appendage's action through `sb request`: its output (parsed when it's JSON), or Failed with its error."""
-    r = subprocess.run(["sb", "request", target, action, "--args", json.dumps(args), "--timeout", str(timeout_s)],
-                       capture_output=True, text=True, timeout=timeout_s + 30)
-    out = r.stdout
-    at = out.find("{")
+    """An appendage's action through the core: its output (parsed when it's JSON), or Failed with its error."""
     try:
-        answer = json.loads(out[at:] if at >= 0 else out)
-    except ValueError:
-        raise Failed(f"{target} {action}: {(r.stderr or r.stdout).strip()[-400:] or 'no answer'}") from None
+        answer = switch_core.request(target, action, args, timeout_s)
+    except switch_core.CoreError as e:
+        raise Failed(f"{target} {action}: {str(e)[-400:]}") from None
     if not answer.get("ok"):
         raise Failed(f"{target} {action}: {answer.get('error') or 'failed'}")
     return answer.get("output")

@@ -31,7 +31,6 @@ import os
 import re
 import secrets
 import sqlite3
-import subprocess
 import sys
 import threading
 import time
@@ -41,6 +40,7 @@ import urllib.request
 from http import client as httpclient
 
 import sbmcp
+import switch_core
 from server import part, home as home_of
 from google_oauth import CONNECT, OPENS, SWITCH, Disconnected, Google
 
@@ -187,20 +187,20 @@ def save_state():
 
 
 def browse(target, args, timeout=60):
-    cmd = ["sb", "request", target, "browser", "--args", json.dumps(args), "--timeout", str(int(timeout) + 15)]
+    name = target.split("@")[0]
+    app, tool = ("browser", "act") if name == "macos" else (name, "browser")
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 30)
-    except subprocess.TimeoutExpired:
+        res = switch_core.call(app, tool, args, int(timeout) + 15)
+    except TimeoutError:
         raise Unavailable(f"{target}'s browser didn't answer in {timeout + 30} s")
-    except OSError as e:
-        raise Unavailable(f"couldn't run sb to reach {target}: {e}")
-    try:
-        res = json.loads(p.stdout)
-    except ValueError:
-        raise Unavailable(f"{target}'s browser: {(p.stderr or p.stdout).strip()[:300]}")
-    if not res.get("ok"):
-        raise Unavailable(f"{target}'s browser: {str(res.get('error') or res.get('output'))[:300]}")
-    return answer_text(res.get("output"))
+    except switch_core.CoreError as e:
+        raise Unavailable(f"{target}'s browser: {str(e)[:300]}")
+    text = switch_core.text_of(res)
+    if res.get("isError"):
+        raise Unavailable(f"{target}'s browser: {(text or f'No tool {app}_{tool}')[:300]}")
+    if any(isinstance(c, dict) and c.get("type") == "image" for c in res.get("content") or []):
+        return text  # its pictures aren't read here
+    return answer_text(switch_core.output(res))
 
 
 def answer_text(out):
@@ -506,16 +506,14 @@ def export(sheet_id, gid, cells, account=None):
 
 
 def blob_of(text, name):
-    """The whole CSV as a blob, for a caller to fetch with sb blob get."""
+    """The whole CSV as a blob in the core's blobs, for a caller to fetch."""
     path = os.path.join(HOME, "tmp", re.sub(r"[^A-Za-z0-9._-]+", "-", name)[:80] or "tab.csv")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(text)
     try:
-        p = subprocess.run(["sb", "blob", "put", "--type", "text/csv", path], capture_output=True, text=True, timeout=60)
-        ref = re.search(r"sha256:[0-9a-f]{64}", p.stdout + p.stderr)
-        return ref.group(0) if ref else None
-    except (OSError, subprocess.TimeoutExpired):
+        return switch_core.blob_put(path, "text/csv", 60)
+    except (OSError, TimeoutError, switch_core.CoreError):
         return None
     finally:
         try:
@@ -633,7 +631,7 @@ def read(sheet, tab=None, rng=None, fmt="csv", header=1, match=None, offset=0, l
         rest = len(body) - len(shown)
         out["note"] = (f"{rest} more row{'s' if rest != 1 else ''} didn't fit in max_chars {cap}: page on with offset "
                        f"{(offset or 0) + len(shown)}, narrow with range or match, or take the whole tab as CSV from "
-                       f"its blob (sb blob get {out['blob']} -o tab.csv)" if out["blob"] else
+                       f"its blob ({out['blob']}, in the core's blobs)" if out["blob"] else
                        f"{rest} more rows didn't fit: page on with offset {(offset or 0) + len(shown)}")
     if shown:
         out["shown"] = {"from_row": shown[0][0], "to_row": shown[-1][0], "count": len(shown)}

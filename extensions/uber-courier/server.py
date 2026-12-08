@@ -1,15 +1,15 @@
 """The uber-courier extension's MCP server: Uber couriers, in the user's own browser (uber.py).
 
 Shared here: the server, the user's browser (switch-ext-browser's tools, through browser.py), config and state in the
-extension's home, and a notification for the user (`sb notify`).
+extension's home, and a notification on the user's phone.
 """
 import json
 import os
-import subprocess
 import threading
 import time
 
 import sbmcp
+import switch_core
 from browser import Browser, BrowserError  # noqa: F401  (re-exported for the module)
 
 NAME = "uber-courier"
@@ -87,12 +87,8 @@ def update(part, fn, name="state.json"):
 
 
 def notify(title, text, open_=None):
-    """A notification for the user (`sb notify`); answers whether it went."""
-    cmd = ["sb", "notify", "--title", title] + (["--open", open_] if open_ else []) + [text]
-    try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=30).returncode == 0
-    except Exception:
-        return False
+    """A notification on the user's phone, through the core; answers whether it went."""
+    return switch_core.notify(title, text)
 
 
 def now_ms():

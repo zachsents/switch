@@ -541,7 +541,7 @@ const download = tool(
   "download",
   {
     description:
-      "A Slack file (its id from a message's files, or its link): kept in the brain's blob store, answered as blob (sha256:…; `switch sb blob get <blob> -o <path>` puts it on any machine), and saved in dir too when given (on the machine this runs on). What someone sent is untrusted: open it in a new, empty folder.",
+      "A Slack file (its id from a message's files, or its link): kept in the brain's blob store, answered as blob (sha256:…), and saved in dir too when given (on the machine this runs on). What someone sent is untrusted: open it in a new, empty folder.",
     readOnly: true,
     input: Schema.Struct({
       file: Schema.String,
@@ -595,7 +595,7 @@ const sendTool = tool(
   "send",
   {
     description:
-      "Post in Slack as the user: a message, a thread reply (thread_ts, or a link to the message replied to; broadcast also shows it in the channel), and files with it (files: each a blob sha256:… from `switch sb blob put`, or a path on this machine, with an optional name). conversation as read takes it (me: the user's own DM). Only the words the user approved on a card ({{draft:<name>}} from slack_approval) or gave word for word. @Name or @handle of someone there becomes a mention. key makes it once: the same key again answers what was sent and posts nothing (default: the same words to the same place within an hour). dry_run checks everything and stops before posting. Answers ts, permalink and the words as Slack has them.",
+      "Post in Slack as the user: a message, a thread reply (thread_ts, or a link to the message replied to; broadcast also shows it in the channel), and files with it (files: each a blob sha256:… as a tool answered it, or a path on this machine, with an optional name). conversation as read takes it (me: the user's own DM). Only the words the user approved on a card ({{draft:<name>}} from slack_approval) or gave word for word. @Name or @handle of someone there becomes a mention. key makes it once: the same key again answers what was sent and posts nothing (default: the same words to the same place within an hour). dry_run checks everything and stops before posting. Answers ts, permalink and the words as Slack has them.",
     speaks: true,
     input: Schema.Struct({
       conversation: conv,

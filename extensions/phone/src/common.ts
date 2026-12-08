@@ -381,7 +381,7 @@ export const record = (body: Json, about?: readonly string[], importance?: numbe
     yield* Effect.orDie(events.emit(Call.record(body, { ...envelope, sender, message })))
   })
 
-/** A file of the core's blob store, as `sb blob put` stored it: through the core's HTTP port. */
+/** A file of the core's blob store, through the core's HTTP port. */
 const putBlob = (file: string, type: string) =>
   Effect.tryPromise({
     try: async () => {

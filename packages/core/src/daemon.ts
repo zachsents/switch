@@ -61,22 +61,21 @@ const host = Effect.gen(function* hosting() {
   Effect.provide(CoreConfig.layer),
 )
 
-// The CLI on the core's machine: `switch pairings`, `switch approve <code>`, `switch deny <code>`,
-// `switch revoke <id>`, `switch rotate extension:<name>`, through the core's own routes.
+// The CLI on the core's machine: `switch approve <code>`, `switch deny <code>`, `switch revoke <id>`,
+// `switch rotate extension:<name>`, through the core's own routes. The brain's `pairings` source lists
+// them.
 const admin = (verb: string, arg: string) =>
   Effect.gen(function* administering() {
     const c = yield* CoreConfig
     const res = yield* Effect.promise(
       async () =>
-        await (verb === "pairings"
-          ? fetch(`${c.local}/auth`)
-          : fetch(`${c.local}/auth/${verb}`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(
-                verb === "revoke" || verb === "rotate" ? { id: arg } : { code: arg },
-              ),
-            })),
+        await fetch(`${c.local}/auth/${verb}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(
+            verb === "revoke" || verb === "rotate" ? { id: arg } : { code: arg },
+          ),
+        }),
     )
     const said = yield* Effect.promise(async () => await res.text())
     yield* Effect.sync(() => {
@@ -90,7 +89,6 @@ export const run = (command: string | undefined) => {
   if (command === "host") {
     BunRuntime.runMain(host)
   } else if (
-    command === "pairings" ||
     command === "approve" ||
     command === "deny" ||
     command === "revoke" ||
@@ -113,7 +111,7 @@ export const run = (command: string | undefined) => {
     // Only a bare `switch` is the core: one started by `switch --help` would reap the live core's
     // turns as its own leftovers.
     console.error(
-      `Unknown command ${command}: switch [host [--extensions-only]|prepare|sb|event|guard|pairings|approve|deny|revoke|rotate]`,
+      `Unknown command ${command}: switch [host [--extensions-only]|prepare|event|guard|approve|deny|revoke|rotate]`,
     )
     process.exit(2)
   }

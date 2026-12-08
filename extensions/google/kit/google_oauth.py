@@ -1,6 +1,6 @@
 """Google OAuth for the Google senses: one way to connect an account, from any browser.
 
-A consent comes back through the install's own callback (`sb whoami`'s `oauth_callback`: the core's
+A consent comes back through the install's own callback (its `oauth_callback`: the core's
 `/oauth/callback` on its public address for pages), which hands the code to this sense's `finish`. So the person can
 allow access from whatever browser they're on, their phone's included, signed in to the account or not; no Mac's
 browser is in the way. The client is a Web-application client of the person's own Google Cloud project, with that
@@ -132,13 +132,7 @@ class Google:
     # Connecting
 
     def callback(self):
-        r = subprocess.run(["sb", "whoami"], capture_output=True, text=True)
-        url = json.loads(r.stdout).get("oauth_callback") if r.returncode == 0 else None
-        if not url:
-            raise RuntimeError("this install has no public address for consent grants to come back to (sb whoami has no oauth_callback)")
-        if url not in self.client().get("redirect_uris", [url]):
-            raise RuntimeError(f"the OAuth client doesn't list {url} among its redirect URIs: add it in Google Cloud")
-        return url
+        raise RuntimeError("this install has no public address for consent grants to come back to (no oauth_callback)")
 
     def _save_pending(self):
         path = os.path.join(self.home, "pending.json")

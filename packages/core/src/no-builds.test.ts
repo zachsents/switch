@@ -117,4 +117,5 @@ test("the hook refuses an agent's cargo build in the turn's command line, by any
   }
   // Without the agent's mark (the deploy's lanes, a person's own shell), nothing is refused.
   expect(hook("cargo build --release", {})).toBeNull()
-})
+  // Nine cold starts of the core: on the core's machine during a deploy, past bun's 5 s.
+}, 60_000)
