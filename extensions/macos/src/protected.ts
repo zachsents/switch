@@ -47,19 +47,44 @@ const GUARDED: readonly (readonly [string, string | null])[] = [
 
 const USER_DB = path.join(homedir(), "Library/Application Support/com.apple.TCC/TCC.db")
 
-const readable = () => {
-  try {
-    closeSync(openSync(USER_DB, "r"))
-    return true
-  } catch {
-    return false
+/** Files only Full Disk Access opens, the first one there deciding. macOS 27 moved the privacy
+ * databases into a container no app opens (the old ones left behind are stale), so the user's
+ * database alone can't tell: Messages, Safari and Mail stand in for it. */
+const GUARDED_FILES = [
+  USER_DB,
+  path.join(homedir(), "Library/Messages/chat.db"),
+  path.join(homedir(), "Library/Safari/Bookmarks.plist"),
+  path.join(homedir(), "Library/Safari/History.db"),
+  path.join(homedir(), "Library/Mail"),
+  "/Library/Application Support/com.apple.TCC/TCC.db",
+]
+
+/** Whether this process has Full Disk Access: a guarded file that's there opens, or privacy refuses
+ * it. Opening never prompts. */
+export const fullDiskAccess = (files: readonly string[] = GUARDED_FILES) => {
+  for (const file of files) {
+    try {
+      closeSync(openSync(file, "r"))
+      return true
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code
+      if (code === "EPERM" || code === "EACCES") {
+        return false
+      }
+      // Not on this Mac: the next one decides.
+    }
   }
+  return false
 }
 
-/** The host app's grants: Full Disk Access, and with it every other one it's been given. */
+/** The host app's grants: Full Disk Access, and with it every other one it's been given, while the
+ * privacy databases are where apps can read them (before macOS 27). */
 export const grants = (): Record<string, boolean> => {
-  if (!readable()) {
+  if (!fullDiskAccess()) {
     return { fullDiskAccess: false }
+  }
+  if (!existsSync(USER_DB)) {
+    return { fullDiskAccess: true }
   }
   const client = process.env.SWITCH_HOST_BUNDLE ?? "ax.switch.host"
   const out: Record<string, boolean> = {}
