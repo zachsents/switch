@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -57,14 +58,18 @@ class Tab:
 
 
 def _answers(account):
-    """Whether the account's grant still gives a token: a connection on record whose grant Google revoked or lapsed
-    (invalid_grant) needs consent again, though it lacks no scope."""
+    """Whether the account's grant still works: a connection on record whose grant Google revoked or lapsed
+    (invalid_grant) needs consent again, though it lacks no scope. The core hands out an access token it still holds
+    until that expires, revoked or not, so Google is asked whether the token is live (tokeninfo answers 400 if not)."""
     try:
-        app.token("google", account)
+        token, _expires = app.token("google", account)
+        urllib.request.urlopen("https://oauth2.googleapis.com/tokeninfo?" + urllib.parse.urlencode({"access_token": token}),
+                               timeout=20).close()
         return True
+    except urllib.error.HTTPError:
+        return False
     except Exception:  # noqa: BLE001  (any refusal of the core's means it doesn't answer)
         return False
-
 
 def authorize(account):
     with _lock:
