@@ -6,6 +6,7 @@ import { expect, test } from "bun:test"
 import { HOME, ThreadId } from "@switch/brain"
 
 import { sleepLoop } from "./guard.ts"
+import { fixtureBrain } from "./supervise-replay.ts"
 import { factsOf, findingsOf } from "./supervise.ts"
 import type { Watched } from "./supervise.ts"
 
@@ -35,6 +36,7 @@ const extensions: Watched = {
   items: [],
   files: [],
   startedAt: at(14, 5, 16),
+  runAt: at(14, 5, 16),
   turnAt: at(14, 32, 48),
   unbegun: false,
   lastAt: at(14, 33, 20),
@@ -191,4 +193,94 @@ test("the supervisor: a background loop the guard refused never ran, so it isn't
   // One that started in the background still counts until its host's list shows it gone.
   const started = "Command running in background with ID: b1."
   expect(polls(brain(ran, [[at(16, 56), []]], started).db, ran + MIN)).toEqual(["t1"])
+})
+
+// task-57c969c605ee: walked a list until about 17:00 (here 18:00), done, then steered one new item at 19:49;
+// raised at 19:50 as serial ("182 min") and batching ("241 min"). Every window (serial, batching,
+// poll) starts afresh at a resume, in one place (`runOf`).
+test("the supervisor: a finished task resumed on one new item fires nothing (Dec 8)", () => {
+  const start = at(17, 0)
+  const loop = "until grep -q live ~/Library/Logs/switch/deploy.log; do sleep 30; done"
+  const brainOf = (resumedTurn: string) => {
+    const rows: [number, string, Record<string, unknown>][] = [
+      [start, "a", { kind: "user", text: "make every part report its errors" }],
+      [
+        start + MIN,
+        "a",
+        { kind: "tool", id: "l", name: "Bash", input: { command: loop, run_in_background: true } },
+      ],
+      [
+        start + MIN + 500,
+        "a",
+        { kind: "result", id: "l", output: "Command running in background with ID: b1." },
+      ],
+      ...[5, 15, 25, 35, 45, 55].flatMap((m, i): [number, string, Record<string, unknown>][] => [
+        [
+          start + m * MIN,
+          "a",
+          { kind: "tool", id: `c${i}`, name: "Bash", input: { command: `git commit -m part${i}` } },
+        ],
+        [start + m * MIN + 500, "a", { kind: "result", id: `c${i}`, output: "ok" }],
+      ]),
+      [start + 60 * MIN, "a", { kind: "text", text: "done" }],
+      [at(19, 49), resumedTurn, { kind: "user", text: "one more: the desktop app's errors" }],
+      [
+        at(19, 49) + 30_000,
+        resumedTurn,
+        { kind: "tool", id: "r", name: "Read", input: { file_path: "/w/a.ts" } },
+      ],
+      [at(19, 49) + 31_000, resumedTurn, { kind: "result", id: "r", output: "…" }],
+    ]
+    let seq = 0
+    const events = rows.map(([time]) => {
+      seq += 1
+      return { seq, id: `e${seq}`, time, type: "turn", v: 1, source: "t", payload: "{}" }
+    })
+    // The old run's loop still shows on its machine: even so, the resumed run doesn't raise it.
+    events.push({
+      seq: seq + 1,
+      id: "loops",
+      time: at(19, 48),
+      type: "host.loops",
+      v: 1,
+      source: "t",
+      payload: JSON.stringify({ machine: "mini", commands: [`/bin/zsh -c ${loop}`] }),
+    })
+    return fixtureBrain({
+      threads: [
+        {
+          thread: "task-r",
+          parent: "space:s",
+          title: "Errors",
+          cwd: "/w",
+          model: "m",
+          permissions: "{}",
+          host: "mini:a",
+          status: "running",
+        },
+      ],
+      thread_items: rows.map(([, turn, body], i) => ({
+        seq: i + 1,
+        thread: "task-r",
+        turn,
+        body: JSON.stringify(body),
+      })),
+      events,
+    })
+  }
+  const kinds = (db: Database) => {
+    const now = at(19, 50)
+    const f = factsOf(db, now)
+    return findingsOf(
+      { ...f, pairs: [] },
+      now,
+      new Map(),
+      new Map(f.running.map((t) => [t.thread, 1])),
+    )
+      .map((x) => x.id.split(":")[1])
+      .toSorted((a = "", b = "") => a.localeCompare(b))
+  }
+  expect(kinds(brainOf("b"))).toEqual([])
+  // Counted as one run across the resume, as before: all three fire.
+  expect(kinds(brainOf("a"))).toEqual(["batching", "poll", "serial"])
 })

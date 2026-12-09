@@ -55,6 +55,25 @@ interface Entry {
   readonly body: Json
 }
 
+/**
+ * Where a task's current run began, the one place its windows (serial, batching, poll) start: its
+ * latest turn's first entry. A turn begins only when the task resumes from done or waiting, so a run
+ * never reaches back past it (Dec 8: a task done at 17:00, steered one new item at 19:49, was raised
+ * as 182 min serial and 241 min batching).
+ */
+const runOf = (db: Database) => {
+  const q = db.query<{ seq: number | null; time: number | null }, [string, number, string, number]>(
+    `SELECT i.seq, e.time FROM thread_items i JOIN events e ON e.seq = i.seq
+     WHERE i.thread = ? AND i.seq <= ? AND i.turn = (
+       SELECT turn FROM thread_items WHERE thread = ? AND seq <= ? ORDER BY seq DESC LIMIT 1)
+     ORDER BY i.seq LIMIT 1`,
+  )
+  return (thread: string, upto: number) => {
+    const row = q.get(thread, upto, thread, upto)
+    return { seq: row?.seq ?? 0, time: row?.time ?? 0 }
+  }
+}
+
 // Each entry's small fields only: a result's output and a long text stay in the brain.
 const entriesOf = (db: Database, thread: string, upto: number): Entry[] =>
   db
@@ -181,6 +200,8 @@ export interface Watched {
   /** The files it changed, from its repository's root. */
   readonly files: readonly string[]
   readonly startedAt: number
+  /** When its current run began (`runOf`): its pace counts from here. */
+  readonly runAt: number
   readonly turnAt: number
   /** Its turn has nothing but its start: no host began it. */
   readonly unbegun: boolean
@@ -255,13 +276,16 @@ const watchedOf = (db: Database, t: TaskRow, upto: number, now: number): Watched
     inTurn.filter((e) => e.body.kind === "result").map((e) => str(e.body.id)),
   )
   const open = inTurn.findLast((e) => e.body.kind === "tool" && !answered.has(str(e.body.id)))
-  const outcome = all.findLast((e) => e.body.kind === "tool" && isOutcome(e.body))
+  const run = runOf(db)(t.thread, upto)
+  // Its pace is this run's: results and subagents of a run before it are done with.
+  const mine = all.filter((e) => e.seq >= run.seq)
+  const outcome = mine.findLast((e) => e.body.kind === "tool" && isOutcome(e.body))
   const said = all.findLast((e) => e.body.kind === "text")
-  const fans = all.filter(
+  const fans = mine.filter(
     (e) => e.body.kind === "tool" && (e.body.name === "Agent" || e.body.name === "Task"),
   )
   const fanned = fans.at(-1)
-  const outcomeTimes = all
+  const outcomeTimes = mine
     .filter((e) => e.body.kind === "tool" && isOutcome(e.body))
     .map((e) => e.time)
   const named = new Set<string>()
@@ -295,6 +319,7 @@ const watchedOf = (db: Database, t: TaskRow, upto: number, now: number): Watched
     items: [...named].slice(0, 20),
     files: [...files].slice(0, 200),
     startedAt: first.time,
+    runAt: run.time,
     turnAt: inTurn[0]?.time ?? last.time,
     unbegun: inTurn.length === 1 && inTurn[0]?.body.kind === "user",
     lastAt: last.time,
@@ -467,10 +492,15 @@ const goneOf = (
 
 /** Loops a task ran in its shell lately that sleep between looks. */
 const pollsOf = (db: Database, rows: readonly TaskRow[], now: number, upto: number): Poll[] => {
-  const recent = db.query<{ seq: number; body: string; time: number }, [string, number, number]>(
+  const recent = db.query<
+    { seq: number; body: string; time: number },
+    [string, number, number, number]
+  >(
     `SELECT i.seq, i.body, e.time FROM thread_items i JOIN events e ON e.seq = i.seq
-     WHERE i.thread = ? AND i.seq <= ? AND e.time > ? AND i.body LIKE '%sleep%' ORDER BY i.seq`,
+     WHERE i.thread = ? AND i.seq <= ? AND i.seq >= ? AND e.time > ? AND i.body LIKE '%sleep%'
+     ORDER BY i.seq`,
   )
+  const run = runOf(db)
   const answered = db.query<{ body: string }, [string, number, string]>(
     `SELECT body FROM thread_items WHERE thread = ? AND seq > ?
        AND json_extract(body, '$.kind') = 'result' AND json_extract(body, '$.id') = ? LIMIT 1`,
@@ -480,7 +510,7 @@ const pollsOf = (db: Database, rows: readonly TaskRow[], now: number, upto: numb
     if (t.status !== "running" && t.status !== "limited" && t.ended_at < now - POLL_BACK_MS) {
       return []
     }
-    return recent.all(t.thread, upto, now - POLL_BACK_MS).flatMap((r) => {
+    return recent.all(t.thread, upto, run(t.thread, upto).seq, now - POLL_BACK_MS).flatMap((r) => {
       const body: unknown = JSON.parse(r.body)
       if (!isJson(body) || body.kind !== "tool" || !isPoll(body)) {
         return []
@@ -678,7 +708,7 @@ const ofPace = (t: Watched, now: number): Finding[] => {
   // Time waiting on a watch of its own (a deploy landing) is no walking, nor holding results (Dec
   // 8: a task that had fanned out ten subagents, then waited on its deploy, was raised as serial and
   // as batching).
-  const alone = Math.max(t.fannedAt ?? 0, t.startedAt)
+  const alone = Math.max(t.fannedAt ?? 0, t.runAt)
   const solo = working(alone, now, t.waits)
   // Walking a list shows as results one after another; a chain of dependent steps (a change, its
   // deploy, its check) shows none until its end, and isn't serial (Dec 8: it fired on a code task
@@ -696,13 +726,14 @@ const ofPace = (t: Watched, now: number): Finding[] => {
       ),
     )
   }
-  const quiet = working(t.outcomeAt ?? t.startedAt, now, t.waits)
-  if (working(t.startedAt, now, t.waits) >= QUIET_MS && quiet >= QUIET_MS) {
+  const quiet = working(t.outcomeAt ?? t.runAt, now, t.waits)
+  const worked = working(t.runAt, now, t.waits)
+  if (worked >= QUIET_MS && quiet >= QUIET_MS) {
     out.push(
       finding(
         t,
-        `batching:${t.thread}:${t.outcomeAt ?? 0}`,
-        `${link(t)} has worked ${mins(working(t.startedAt, now, t.waits))} and shown nothing for ${mins(quiet)} (no item closed or put up, no message, no commit), though its goal shows one result at a time: it's holding results for a batch. Steer it to finish and show each as it's done (task_steer); the user waits on each.`,
+        `batching:${t.thread}:${t.outcomeAt ?? t.runAt}`,
+        `${link(t)} has worked ${mins(worked)} and shown nothing for ${mins(quiet)} (no item closed or put up, no message, no commit), though its goal shows one result at a time: it's holding results for a batch. Steer it to finish and show each as it's done (task_steer); the user waits on each.`,
       ),
     )
   }

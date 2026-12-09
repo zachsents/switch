@@ -510,7 +510,10 @@ const load = (s: HostState) => s.used + s.running * TURN_SHARE
 const windowsKey = (ws: readonly Window[]) =>
   ws.map((w) => `${w.name}:${Math.round(w.used * 100)}:${w.resetsAt}`).join(" ")
 
-/** A machine that takes no turns, its logins only lent: a server that keeps the core alone. */
+/**
+ * A machine that takes no turns, its logins only lent: a server that keeps the core alone. It runs
+ * a completion only when no other machine can.
+ */
 export const NO_TURNS = "no-turns"
 
 /** Where a machine stands for turns, best first (Switchboard's place.rs). */
@@ -640,15 +643,19 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
       Effect.suspend(() => {
         const now = Date.now()
         const want = wanted === undefined ? undefined : account(wanted)
+        // A completion (`eligible`) may run on a machine that takes no turns, but only when no
+        // other machine heard now can: it has no tools, and a server alone keeps them going.
         const fit = all().filter(
           (h) =>
-            !h.machine.provides.includes(NO_TURNS) &&
+            (eligible !== undefined || !h.machine.provides.includes(NO_TURNS)) &&
             (provider === undefined || providerOf(h) === provider) &&
             (want === undefined || accountOfHost(h) === want) &&
             (eligible === undefined || eligible.has(h.id) || eligible.has(accountOfHost(h))),
         )
         // A machine not heard now (asleep) would only hold the turn until its link drops.
-        const able = fit.filter((h) => h.machine.reachable?.() !== false)
+        const heard = fit.filter((h) => h.machine.reachable?.() !== false)
+        const turning = heard.filter((h) => !h.machine.provides.includes(NO_TURNS))
+        const able = turning.length > 0 ? turning : heard
         const unreachable =
           able.length === 0 ? [...new Set(fit.map((h) => h.machine.id))].toSorted() : []
         const states = able

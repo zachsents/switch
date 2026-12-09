@@ -113,3 +113,27 @@ test("linked again with a turn still running: held awake again", async () => {
   expect(before.said).toEqual([true])
   expect(after.said).toEqual([true, false])
 })
+
+// Dec 8: with both Macs asleep, triage and reflection failed "No login is linked in" for a quarter
+// of an hour, the core's own logins on its no-turns server left out.
+const completing = (eligible: ReadonlySet<string>) =>
+  Effect.gen(function* pick() {
+    const h = yield* Hosts
+    return yield* h.pick(null, undefined, undefined, undefined, eligible)
+  })
+
+test("a completion runs on the no-turns server only when no other machine is heard", async () => {
+  const heard = { on: false }
+  const laptop = machine("laptop", ["laptop"], heard)
+  const server = machine("server", ["always-on", "no-turns"], { on: true })
+  const hosts = [hostOn("a", laptop.m), hostOn("s", server.m)]
+  const both = new Set(["a", "s"])
+  const asleep = await run(completing(both), hosts)
+  expect(asleep._tag === "Success" && asleep.success.id).toBe("s")
+  heard.on = true
+  const awake = await run(completing(both), hosts)
+  expect(awake._tag === "Success" && awake.success.id).toBe("a")
+  heard.on = false
+  const turn = await run(picking(null), hosts)
+  expect(turn._tag).toBe("Failure")
+})

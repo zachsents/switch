@@ -22,6 +22,7 @@ const task = (over: Partial<Watched>): Watched => ({
   items: [],
   files: [],
   startedAt: now - 30 * MIN,
+  runAt: now - 30 * MIN,
   turnAt: now - 30 * MIN,
   unbegun: false,
   lastAt: now - 10_000,
