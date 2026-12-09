@@ -716,13 +716,15 @@ def loop():
             pushed.clear()
         targets = [a for a in list(accounts.values()) if sweep or a.address.lower() in changed]
         started = time.time()
-        read = [sync(acct) if acct.connected else False for acct in targets]
+        read = [(acct, sync(acct)) for acct in targets if acct.connected]
         if sweep:
             swept = started
         if targets:
             save_cursors()
         gmail_push.renew([a for a in accounts.values() if a.connected])
-        was, caught_up["now"] = caught_up["now"], all(read)
+        # Caught up is every connected account read to its end: a disconnected one (its reconnect asked for) holds up
+        # neither the others nor this, as nothing of it can be read till it's back.
+        was, caught_up["now"] = caught_up["now"], all(ok for acct, ok in read if acct.connected)
         if caught_up["now"]:
             caught_up["at"] = started
         failing = gmail_push.status()["failing"]
