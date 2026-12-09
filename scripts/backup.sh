@@ -27,7 +27,8 @@
 # scripts/restore.sh puts a snapshot back.
 set -eu
 S=${SWITCH_DIR:-$HOME/.switch}
-. "$(cd "$(dirname "$0")" && pwd)/os.sh"
+OSSH=$(cd "$(dirname "$0")" && pwd)/os.sh
+. "$OSSH"
 SERVICE=ax.switch.backup
 PASSFILE=$HOME/.config/switch/backup.pass
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -412,8 +413,30 @@ elif [ -n "$deploys" ] && zst=$(held "$brain.zst"); then
   fi
 else
   [ -f "$brain" ] || fail "No brain at $brain"
-  sqlite3 "$brain" "VACUUM INTO '$(sq "$copy")';" 2>"$work/db.err" ||
-    fail "Can't copy the brain: $(why "$work/db.err")"
+  # Its consistent copy without the brain's size written through the cache: VACUUM INTO wrote it
+  # so, half a GB dirty at a time and all of it flushed at its end, and the core's commits waited
+  # behind that writeback and the journal (2.5 s on Dec 9 07:28). The file streamed past the cache
+  # and its WAL beside it, inside one read transaction (no checkpoint backfills past what the WAL
+  # holds, nor restarts it, meanwhile: the two open as one brain, as the canary's clone does), then
+  # the WAL folded into the copy.
+  rm -f "$copy" "$copy-wal" "$copy.ok"
+  cat >"$work/copy.sh" <<'COPY'
+. "$1"
+set -o pipefail
+uncached in "$2" | uncached out "$3" || exit 1
+if [ -f "$2-wal" ]; then cp "$2-wal" "$3-wal" || exit 1; fi
+touch "$3.ok"
+COPY
+  sqlite3 -readonly -bail -cmd ".timeout 10000" "$brain" >/dev/null 2>"$work/db.err" <<SQL
+BEGIN;
+SELECT count(*) FROM sqlite_schema;
+.system sh '$(sq "$work/copy.sh")' '$(sq "$OSSH")' '$(sq "$brain")' '$(sq "$copy")' 2>>'$(sq "$work/db.err")'
+COMMIT;
+SQL
+  [ -f "$copy.ok" ] || fail "Can't copy the brain: $(why "$work/db.err")"
+  sqlite3 -bail "$copy" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>"$work/db.err" ||
+    fail "Can't fold the WAL into the brain's copy: $(why "$work/db.err")"
+  rm -f "$copy-wal" "$copy-shm" "$copy.ok"
   read=$copy
   (set -o pipefail; uncached in "$copy" | zstd -q -T0 -10 -c | uncached out "$new/files/brain.db.zst") 2>"$work/zstd.err" ||
     fail "Can't compress the brain: $(why "$work/zstd.err")"
