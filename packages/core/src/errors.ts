@@ -204,6 +204,12 @@ export const errorsConfig = { events: [ErrorReported], projections: [errors], co
 
 const FAILED = /fail|couldn'?t|can'?t|cannot|error|timed out|refused|denied|exited/iu
 
+/**
+ * In a failure's words, that it was handled and counted where it happened (a fallback's tally),
+ * which reports it itself once it repeats: a warning carrying it isn't an error of its own.
+ */
+export const COUNTED = "(counted, not an error)"
+
 const partOf = (m: unknown) => {
   if (typeof m === "string") {
     return m
@@ -216,7 +222,7 @@ const textOf = (message: unknown) =>
 
 /**
  * What a process logs that's a failure, as an error report: an error always, a warning when it
- * carries a failure (a cause, or words that say one). `surface` is the process's own. One
+ * carries a failure (a cause, or words that say one) and wasn't counted elsewhere (COUNTED). `surface` is the process's own. One
  * annotated `test` (`logTestError`) is a deliberate one.
  */
 export const failureLogger = (surface: string) =>
@@ -226,7 +232,7 @@ export const failureLogger = (surface: string) =>
     }
     const failed = Cause.hasFails(cause) || Cause.hasDies(cause)
     const text = textOf(message)
-    if (logLevel === "Warn" && !failed && !FAILED.test(text)) {
+    if (logLevel === "Warn" && ((!failed && !FAILED.test(text)) || text.includes(COUNTED))) {
       return
     }
     const why = failed ? Cause.pretty(cause) : ""

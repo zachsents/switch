@@ -7,7 +7,7 @@ import { Effect, Logger } from "effect"
 
 import { needOf } from "./auth.ts"
 import { testOnSignal } from "./daemon.ts"
-import { failureLogger, logTestError } from "./errors.ts"
+import { COUNTED, failureLogger, logTestError } from "./errors.ts"
 
 const sink = () => {
   const sent: ErrorReport[] = []
@@ -63,4 +63,16 @@ test("POST /errors/test-log wants what /errors does", () => {
   const none = new URLSearchParams()
   expect(needOf("POST", "/errors/test-log", none)).toBe("admin")
   expect(needOf("POST", "/errors", none)).toBe("admin")
+})
+
+test("a warning about a failure counted where it happened isn't an error of its own", async () => {
+  const sent = sink()
+  await Effect.runPromise(
+    Effect.andThen(
+      Effect.logWarning(`Couldn't judge: No login is linked in ${COUNTED}`),
+      Effect.logWarning("Couldn't judge: something else"),
+    ).pipe(Effect.provide(logged("core"))),
+  )
+  await flushErrors()
+  expect(sent.map((r) => r.message)).toEqual(["Couldn't judge: something else"])
 })

@@ -1,10 +1,13 @@
 // The models' "turn" role on the real session runner: one Claude Code turn in a thread of its own,
-// with restricted native tools and no Switch tools, closed when it ends.
+// with restricted native tools and no Switch tools, closed when it ends. With no login linked in
+// at all (the machines linking back after the core restarts), it waits for one (ridingThrough).
 import { Sessions } from "@switch/agent"
-import type { SessionsShape } from "@switch/agent"
+import type { NoHost, SessionsShape } from "@switch/agent"
 import { Brain, completionThread, defineRead } from "@switch/brain"
 import { ClaudeCode, ModelError } from "@switch/models"
 import { Context, Deferred, Effect, Layer } from "effect"
+import { COUNTED } from "./errors.ts"
+import { fallbacks } from "./preread.ts"
 import { profilesState } from "./profiles.ts"
 
 /**
@@ -23,6 +26,53 @@ export class LateSessions extends Context.Service<LateSessions, Deferred.Deferre
   )
 }
 
+/** How long a completion waits for a login to link in when there's none at all. */
+export const HOST_WAIT_MS = 90_000
+
+export interface Waits {
+  readonly forMs?: number
+  /** The first wait; each next one doubles, to at most 5 s (default 500 ms). */
+  readonly firstWaitMs?: number
+  readonly now?: () => number
+  readonly sleep?: (ms: number) => Effect.Effect<void>
+}
+
+/**
+ * `attempt` again while it finds no login linked in at all (not one at its limit: that won't
+ * lift in seconds), for up to HOST_WAIT_MS: a core restarting drops every host's link, and they
+ * link back within seconds, so a background completion (a judge, reflection, triage) in that gap
+ * rides through it. Then the NoHost of the last try.
+ */
+export const ridingThrough = <A, E, R>(
+  attempt: Effect.Effect<A, E | NoHost, R>,
+  w: Waits = {},
+): Effect.Effect<A, E | NoHost, R> => {
+  const now = w.now ?? Date.now
+  const sleep = w.sleep ?? ((ms: number) => Effect.sleep(ms))
+  const until = now() + (w.forMs ?? HOST_WAIT_MS)
+  const trying = (wait: number): Effect.Effect<A, E | NoHost, R> =>
+    attempt.pipe(
+      Effect.catchIf(
+        (e): e is NoHost =>
+          typeof e === "object" && e !== null && "_tag" in e && e._tag === "NoHost",
+        (e) => {
+          const left = until - now()
+          if (e.limited || left <= 0) {
+            return Effect.fail(e)
+          }
+          return sleep(Math.min(wait, left)).pipe(Effect.andThen(trying(Math.min(wait * 2, 5000))))
+        },
+      ),
+    )
+  return trying(w.firstWaitMs ?? 500)
+}
+
+/**
+ * Completions, and those that found no login linked in even after waiting: one such is handled
+ * (its caller falls back), counted here, and an error only when most in a window do.
+ */
+const hostless = fallbacks()
+
 /** The profiles and the catalog: which accounts a completion may run on. */
 const profilesRead = defineRead("core/claude-code/profiles", profilesState)
 
@@ -40,41 +90,63 @@ export const claudeCodeLayer = Layer.effect(
       }) =>
         Effect.gen(function* running() {
           const sessions = yield* Deferred.await(late)
-          const thread = completionThread()
-          return yield* Effect.gen(function* completing() {
-            const split = request.model.indexOf(":")
-            const provider = request.model.slice(0, split)
-            const model = request.model.slice(split + 1)
-            const catalog = yield* brain.read(profilesRead)
-            const eligibleAccounts = new Set(
-              catalog.accounts
-                .filter(
-                  (account) =>
-                    account.available &&
-                    account.completion === true &&
-                    account.provider === provider &&
-                    account.models.includes(model),
-                )
-                .map((account) => account.host),
-            )
-            const turn = yield* sessions.send(
-              thread,
-              `<instructions>\n${request.system}\n</instructions>\n\n${request.prompt}`,
-              {
-                title: "Completion",
-                model: request.model,
-                ...(request.account === undefined ? {} : { account: request.account }),
-                permissions: { tools: [], mode: "dontAsk", delegate: false },
-                once: true,
-                eligibleAccounts,
-              },
-            )
-            const end = yield* sessions.ended(turn)
-            if (end.status !== "done") {
-              return yield* new ModelError({ reason: `Subscription ${end.status}: ${end.result}` })
-            }
-            return { text: end.result, ms: end.ms, cost: end.costUsd }
-          }).pipe(Effect.onInterrupt(() => Effect.ignore(sessions.interrupt(thread))))
+          // Each try its own thread: one that found no host never started.
+          const once = Effect.suspend(() => {
+            const thread = completionThread()
+            return Effect.gen(function* completing() {
+              const split = request.model.indexOf(":")
+              const provider = request.model.slice(0, split)
+              const model = request.model.slice(split + 1)
+              const catalog = yield* brain.read(profilesRead)
+              const eligibleAccounts = new Set(
+                catalog.accounts
+                  .filter(
+                    (account) =>
+                      account.available &&
+                      account.completion === true &&
+                      account.provider === provider &&
+                      account.models.includes(model),
+                  )
+                  .map((account) => account.host),
+              )
+              const turn = yield* sessions.send(
+                thread,
+                `<instructions>\n${request.system}\n</instructions>\n\n${request.prompt}`,
+                {
+                  title: "Completion",
+                  model: request.model,
+                  ...(request.account === undefined ? {} : { account: request.account }),
+                  permissions: { tools: [], mode: "dontAsk", delegate: false },
+                  once: true,
+                  eligibleAccounts,
+                },
+              )
+              const end = yield* sessions.ended(turn)
+              if (end.status !== "done") {
+                return yield* new ModelError({
+                  reason: `Subscription ${end.status}: ${end.result}`,
+                })
+              }
+              return { text: end.result, ms: end.ms, cost: end.costUsd }
+            }).pipe(Effect.onInterrupt(() => Effect.ignore(sessions.interrupt(thread))))
+          })
+          return yield* ridingThrough(once).pipe(
+            Effect.tap(() => Effect.sync(() => hostless.add(false))),
+            Effect.tapError((e) => {
+              if (typeof e !== "object" || e === null || !("_tag" in e) || e._tag !== "NoHost") {
+                return Effect.void
+              }
+              if (e.limited) {
+                return Effect.void
+              }
+              const tally = hostless.add(true)
+              return tally.report
+                ? Effect.logError(
+                    `Completions keep finding no login linked in: ${String(tally.late)} of ${String(tally.picks)} in 10 min, each after waiting ${String(HOST_WAIT_MS / 1000)} s`,
+                  )
+                : Effect.void
+            }),
+          )
         }).pipe(
           Effect.catchDefect(() =>
             Effect.fail(new ModelError({ reason: "Subscription completion failed" })),
@@ -83,7 +155,9 @@ export const claudeCodeLayer = Layer.effect(
             NoHost: (e) =>
               Effect.fail(
                 new ModelError({
-                  reason: e.limited ? "Every login is at its limit" : "No login is linked in",
+                  reason: e.limited
+                    ? "Every login is at its limit"
+                    : `No login is linked in (waited ${String(HOST_WAIT_MS / 1000)} s) ${COUNTED}`,
                 }),
               ),
             Rejected: (r) => Effect.fail(new ModelError({ reason: r.reason })),
