@@ -1365,7 +1365,9 @@ go_live() {
 # lane.
 lanes() {
   after "$sha" "$prev" "$(ms "$t0")"
-  nohup sh "$rel/ship.sh" app-bg "$sha" >>"$LOGS/ship.log" 2>&1 </dev/null &
+  # Detached like the other lanes: on Linux the deploy runs in a transient unit, whose end kills
+  # whatever it left in its cgroup, a nohup'd lane too (no app published from 553cb0c9 to f5a4d231).
+  detach "$rel/ship.sh" app-bg "$sha"
 }
 
 # Sourced with SWITCH_SHIP_LIB set (scripts/ship.test.ts), it only defines its functions.
