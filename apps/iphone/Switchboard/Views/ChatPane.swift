@@ -156,6 +156,7 @@ struct ChatPane: View {
       .scrollDismissesKeyboard(.interactively)
       .onScrollPhaseChange { _, now in
         let moving = now == .tracking || now == .interacting || now == .decelerating
+        Perf.shared.scrolling(moving)
         if moving, !touched, brain.chatHeld(id)?.more == false { paging = nil }
         if touched, !moving { following = atBottom }
         if moving { pinned = false }
@@ -185,6 +186,7 @@ struct ChatPane: View {
         settle(lines)
       }
       .onAppear {
+        Perf.shared.lines = lines.count
         if phone.chatAt[id] != nil { settle(lines) } else { toLatest() }
       }
       Box(

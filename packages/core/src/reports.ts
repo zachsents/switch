@@ -50,8 +50,31 @@ export const ClientReported = defineEvent(
   }),
 )
 
+/**
+ * How smooth the iPhone app runs, for finding what freezes it: a main-thread stall's sampled stacks
+ * (`stall`), the frames of opening a space or scrolling (`frames`), and MetricKit's daily metrics
+ * (`metrics`). Timings, counts and code addresses only: no words of a message, no names.
+ */
+export const ClientPerf = defineEvent(
+  "client.perf",
+  1,
+  Schema.Struct({
+    client: Schema.Literal("iphone"),
+    /** The install. */
+    device: Schema.String,
+    kind: Schema.Literals(["stall", "frames", "metrics"]),
+    build: Schema.String,
+    /** When it happened, in ms. */
+    at: Schema.Number,
+    /** The app image's UUID, which names the build's dSYM. */
+    binary: Schema.optionalKey(Schema.String),
+    /** What was measured, as the kind has it. */
+    data: Schema.Unknown,
+  }),
+)
+
 export const reportsConfig = {
-  events: [ClientCrashed, ClientReported],
+  events: [ClientCrashed, ClientReported, ClientPerf],
   projections: [],
   commands: [],
 }

@@ -194,6 +194,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     // the socket starts here, so what's kept goes now.
     _ = Phone.shared
     Crashes.shared.start()
+    Perf.shared.start()
     return true
   }
 

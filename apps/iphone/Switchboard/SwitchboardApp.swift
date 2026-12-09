@@ -443,6 +443,12 @@ final class Phone {
   }
 
   func open(_ route: Route) {
+    switch route {
+    case .space(let to): Perf.shared.opening(to == HOME ? "home" : "space", id: to)
+    case .thread(let to): Perf.shared.opening("thread", id: to)
+    case .memory: Perf.shared.opening("memory", id: "memory")
+    case .system: Perf.shared.opening("system", id: "system")
+    }
     if case .space(let to) = route {
       if to != here { switched("space", from: here, to: to) }
       Push.shared.seen(to)
