@@ -13,13 +13,14 @@
     "format": "oxfmt --write .",
     "fix": "bun run lint && bun run format",
     "check": "bun run denylist && bun run captions && bun run catalogs && bun run test && bun run fix",
-    "test": "bun test scripts/publish.test.ts scripts/ship.test.ts && bun run --cwd packages/gateway test && bun run --cwd packages/brain test && bun run --cwd packages/autonomy test && bun run --cwd packages/agent test && bun run --cwd packages/core test",
+    "test": "bun test scripts/ship.test.ts && bun run --cwd packages/gateway test && bun run --cwd packages/brain test && bun run --cwd packages/autonomy test && bun run --cwd packages/agent test && bun run --cwd packages/core test",
     "denylist": "sh scripts/denylist.sh",
     "captions": "ui-captions --allow scripts/ui-captions.allow apps/iphone",
     "core": "bun run --cwd packages/core start",
     "build": "bun run --cwd packages/core build",
-    "deploy": "sh scripts/deploy.sh",
-    "catalogs": "bun scripts/catalogs.ts"
+    "catalogs": "bun scripts/catalogs.ts",
+    "land": "sh scripts/land.sh",
+    "postinstall": "git rev-parse --is-inside-work-tree >/dev/null 2>&1 && git config core.hooksPath scripts/git-hooks || true"
   },
   "devDependencies": {
     "@types/bun": "^1.4.4",

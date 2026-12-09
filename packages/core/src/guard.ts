@@ -8,7 +8,7 @@
 // on one whose config provides `no-builds` (where the deploy builds), an agent's cargo builds are
 // refused: the hook reads the turn's command line, a `cargo` stand-in catches a script's, both only
 // for a process carrying the agent's mark (SWITCH_WORK), so the deploy's lanes, which carry none
-// (scripts/hook.sh), build as ever. On Dec 3 a task ran some twenty debug builds there by hand,
+// (scripts/deploy.sh), build as ever. On Dec 3 a task ran some twenty debug builds there by hand,
 // a rule in its context notwithstanding.
 // On the user's own laptop (its config provides `personal`), what keeps an agent turn's own shell
 // off heavy work, ported from Switchboard's `sb guard`: a PreToolUse hook (`switch guard`) that

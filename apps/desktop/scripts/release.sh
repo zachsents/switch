@@ -14,11 +14,11 @@
 #
 # The app reads updates from the feed `releasesFeed` names, a folder whose update.json is the
 # newest (GitHub Releases' https://github.com/<owner>/<repo>/releases/latest/download). With
-# `releasesRepo` set, the commit goes out first (scripts/publish.sh, unless it's out already) and
-# the three are published there as the latest release, v<version>, tagged on it; without it they
-# stay in <out>. The deploy's own Macs never read this feed: their app is the ship's (ship.sh app).
+# `releasesRepo` set, the three are published there as the latest release, v<version>, tagged on
+# the commit (the source repository's, deploy.json's `repo`, whose clone ~/.switch/release-src
+# builds it); without it they stay in <out>. The deploy's own Macs never read this feed: their app is the ship's (ship.sh app).
 #
-#   release.sh <version> [sha] [out]    e.g. release.sh 0.1.0 (sha: main)
+#   release.sh <version> [sha] [out]    e.g. release.sh 0.1.0 (sha: main on GitHub)
 #
 # Who this install is, in ~/.switch/deploy.json, never here; for releases: releasesFeed, releasesRepo, releaseAppId (default ax.switch.desktop),
 # releaseHostId (default ax.switch.host), updateKey (the Ed25519 private key, PEM),
@@ -43,17 +43,22 @@ behind() { /usr/sbin/taskpolicy -c utility "$@"; }
 
 version=${1:?usage: release.sh <version> [sha] [out]}
 echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { say "FAILED: a version is like 0.1.0"; exit 1; }
-sha=$(git -C "$S/repo.git" rev-parse "${2:-main}^{commit}")
+URL=$(conf repo)
+[ -n "$URL" ] || { say "FAILED: ~/.switch/deploy.json needs repo, the repository's https URL"; exit 1; }
+src=$S/release-src
+# Its own clone of the repository (an old worktree of another repository's is replaced).
+[ -d "$src/.git" ] || { rm -rf "$src" && git clone -q --no-checkout "$URL" "$src"; }
+git -C "$src" remote set-url origin "$URL"
+git -C "$src" fetch -q origin
+sha=$(git -C "$src" rev-parse "${2:-origin/main}^{commit}")
 out=${3:-$S/release-out}
 NAME=Switch
 if [ -n "$REPO" ] && gh release view "v$version" --repo "$REPO" >/dev/null 2>&1; then say "FAILED: v$version is out already"; exit 1; fi
-missing=$(git -C "$S/repo.git" show "$sha:scripts/sign.sh" | sh -s check)
+missing=$(git -C "$src" show "$sha:scripts/sign.sh" | sh -s check)
 [ -z "$missing" ] || { say "FAILED: can't sign here: $missing"; exit 1; }
 [ -n "$FEED" ] || { say "FAILED: ~/.switch/deploy.json needs releasesFeed"; exit 1; }
 [ -f "$UPDATE_KEY" ] || { say "FAILED: ~/.switch/deploy.json needs updateKey, a PEM file"; exit 1; }
 
-src=$S/release-src
-[ -d "$src" ] || git -C "$S/repo.git" worktree add -q --detach "$src" "$sha"
 git -C "$src" checkout -q --detach --force "$sha"
 git -C "$src" clean -qfd
 cd "$src"
@@ -115,11 +120,7 @@ require("node:fs").writeFileSync(to, JSON.stringify({ version, hash, url, sha256
 say "$version built at $out"
 
 if [ -n "$REPO" ]; then
-  public=https://github.com/$REPO.git
-  git -C "$src" fetch -q "$public" main
-  target=$(git -C "$src" log FETCH_HEAD --grep "^Source: $sha\$" --format=%H -1)
-  [ -n "$target" ] || target=$(SWITCH_PUBLIC=$public sh "$src/scripts/publish.sh" "$sha")
-  gh release create "v$version" --repo "$REPO" --target "$target" --latest --title "Switch $version" \
+  gh release create "v$version" --repo "$REPO" --target "$sha" --latest --title "Switch $version" \
     --notes "Mac: open $NAME.dmg and drag Switch to Applications (macOS 14 or later, Apple silicon). Windows: run $NAME-Setup.exe (Windows 10 or later, x64)." \
     "$out/$NAME.dmg" "$out/$zip" "$out/update.json" >/dev/null
   say "published: https://github.com/$REPO/releases/tag/v$version"

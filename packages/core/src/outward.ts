@@ -31,7 +31,8 @@ const OUTWARD_COMMANDS = [
   "curl -x delete",
   "--request post",
   "--data",
-  "bun run deploy",
+  "bun run land",
+  "scripts/land.sh",
   "npm publish",
 ]
 

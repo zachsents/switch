@@ -17,13 +17,15 @@ The core can run on a Linux machine instead (an always-on box that does nothing 
 | --- | --- | --- | --- |
 | core machine (Linux) | the core, port 4871, its own host inside | `switch-core.service` (systemd, as the user; linger on) | `~/.switch/current/switch`, `~/.switch` |
 | core machine | the update feed, port 8446 (Tailscale Serve) | `switch-updates-gpui.service` | `~/.switch/updates-gpui` |
+| core machine | the deploy's watch on main, every 20 s (`deploy.sh poll`) | `switch-deploy-watch.timer` (`ax.switch.deploy-watch` on a Mac) | — |
 | core machine | providers' webhooks: `/in` alone, public on port 10000 (Tailscale Funnel, `tailscale funnel --bg --https=10000 --set-path=/in http://127.0.0.1:<pages port>/in`), its address as config.json's `hooks.url` | tailscaled | — |
-| core machine | the repository, the deploys: checks, every host's build, signing and notarizing, the desktop app's lane | — | `~/.switch/repo.git`, `~/.switch/releases` |
+| core machine | the deploys: checks, every host's build, signing and notarizing, the desktop app's lane | — | `~/.switch/src` (its clone of the repository), `~/.switch/releases` |
 | build Macs | the desktop app compiled for its lane (`scripts/build-mac.sh`) | — | `~/.switch/gpui-build`, `~/.switch/gpui-target` |
 | server (Mac) | the old address, forwarded to the core machine (scripts/forward.ts), a host | `ax.switch.forward` | — |
 
-Deploys run where the core runs, and need no other machine: a landing anywhere is pushed to its
-`~/.switch/repo.git` (scripts/deploy.sh), and its `ship.sh` checks, builds every host's target there
+The repository is GitHub's, the only one (deploy.json's `repo`): changes land on its main, and
+deploys run where the core runs and need no other machine: its watch reads main every 20 s and
+deploys it as it moves (scripts/deploy.sh, in `~/.switch/src`, the deploy's own clone), and `ship.sh` checks, builds every host's target there
 (a Mac's too: Bun compiles it), signs and notarizes the Macs' bundle with rcodesign, runs the canary,
 the swap and the watch. Only the desktop app needs a Mac to compile it (Rust and Swift on Xcode's
 tools): its lane, after the core's, sends the source to the first of deploy.json's `builders` that
@@ -51,7 +53,8 @@ then keep only the Developer ID's certificate and key in it (openssl, `-certpbe 
 then once, on it, `sh scripts/build-mac.sh install <user@core>` (the core's build key let in to that
 alone).
 
-`~/.switch/deploy.json` on the core's machine holds the instance: `hostId`, `appId`, `builders`,
+`~/.switch/deploy.json` on the core's machine holds the instance: `repo` (the repository's https
+URL, which deploys fetch), `hostId`, `appId`, `builders`,
 `backups` (a folder on the backup disk) and `backupsSize` (the backup image's cap, default `40g`).
 On a workstation it holds `server`, and `core`
 when the core runs on another machine.
@@ -66,14 +69,18 @@ key the server's `authorized_keys` limits to `backup.sh serve`. A failure is a s
 one back: `sh scripts/restore.sh <new folder> [snapshot]`, which checks what it restored and starts
 a canary core on it (see its header).
 
-Deploys: `bun run deploy` on a workstation, or the hook when main moves
-(`ln -s ../../scripts/hook.sh .git/hooks/reference-transaction`), which pushes main to the core
-machine's repo.git. A main that diverged from it (tasks land on both) is merged with the core's
-there and then, the merge pushed and this main moved to it; only one that conflicts is refused, said
-in the log: merge the core's main in. A main behind the core's follows it. Main never takes a commit that fails
-the checks a deploy runs: as it's about to move, on a workstation or on the core's machine (a push),
-`scripts/land-check.sh` runs `bun run check` on the commit and the hook refuses it if they fail. Each host takes the core's release itself as it links (CONCEPTS: Loop);
-`scripts/install-host.sh` puts a first one on a machine.
+Landing: `sh scripts/land.sh` (`bun run land`) from a worktree of a clone of the repository merges
+main in, pushes the commits to `land/<branch>` where the GitHub checks run
+(`.github/workflows/check.yml`: `leaks`, gitleaks and the denylist over every commit, its message
+and author; `check`, the `bun run check` a deploy runs), and once both pass, pushes them to main.
+The repository's ruleset has main take only a commit whose two checks passed, never a force push
+or a deletion, so a commit that skipped the hooks below still can't reach main. Every clone's
+`bun install` points git at `scripts/git-hooks` (core.hooksPath): `pre-commit` runs gitleaks and the
+denylist on what's staged, `commit-msg` the denylist on the message and its author
+(`scripts/leaks.sh`; gitleaks must be installed). The denylist is `~/.switch/denylist` on each
+machine and the repository's `DENYLIST` secret for the check; commit as your GitHub noreply
+address. The core's machine deploys main as it moves; each host takes the core's release itself as
+it links (CONCEPTS: Loop); `scripts/install-host.sh` puts a first one on a machine.
 
 A deploy holds, after its canary, for a gap between the person's turns (`ship.sh` between_turns:
 none of their space turns running and nothing they wrote in the last 45 s), never for them to go
@@ -81,20 +88,19 @@ quiet, and at most 15 min; then it goes, the turns still running paused and carr
 core. A ship that has begun always finishes (live, or failed): landings meanwhile wait, and the
 newest of them ships right after it, all at once (`ship.sh` next_round). To ship one now:
 `[urgent]` in a commit's subject or a `Deploy: urgent` trailer, or `touch ~/.switch/ship-now` on the
-core's machine. Why each held and went is its deploy.landed record's `held`. Each release, once
-live, is published to the public repository by its own `scripts/publish.sh` (`ship.sh publish`,
-gitleaks and the denylist gating it), so it never trails what runs; `~/.switch/publish-hold` holds it.
+core's machine. Why each held and went is its deploy.landed record's `held`.
 
 Releases (the dmg anyone can download, and the feed its copies update from): on a Mac that can sign
 (Signing, above), `sh apps/desktop/scripts/release.sh <version>` (like `0.1.0`) builds main as Switch.app with
-the core inside, signs, notarizes, signs `update.json` with `updateKey`, publishes the commit and
-puts all three on GitHub Releases of `releasesRepo` as the latest.
+the core inside (from `~/.switch/release-src`, its clone of `repo`), signs, notarizes, signs
+`update.json` with `updateKey`, and puts all three on GitHub Releases of `releasesRepo` as the
+latest, tagged on the commit.
 
 ## A machine lost
 
 Every machine but the core's is an appendage: the brain, blobs, connections and the core's backups
 are on the core's machine. What only an appendage holds, its own stores (its extensions' homes and
-databases, the secrets store, a server's repository, its logins' credentials, its config), it
+databases, the secrets store, its logins' credentials, its config), it
 pushes there hourly: `scripts/host-backup.sh install <user@core> <machine>`, once, on it (a launchd
 job, or a systemd timer), into the core's `~/.switch/hosts/<machine>`, which the core's backups
 carry; they fail once a push is two days old. Turns that land on a machine that lost its agent

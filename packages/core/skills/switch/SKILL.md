@@ -14,14 +14,18 @@ extension.
 
 - Read its `CLAUDE.md` and `CONCEPTS.md` first. The code knows no one: nothing about the user,
   their accounts, machines or businesses, which are data.
-- Switch's repository is `~/.switch/repo.git` (on the core machine, and on a Mac that lands
-  there; a checkout whose remote is it works too): changes land on its main, whose hook deploys
-  them. The public repository on GitHub is never pushed to: `scripts/publish.sh` alone writes it, from
-  a live main. A clone of it is no place to work; its pre-push hook (`scripts/pre-push.sh`, copied
-  into the hooks of any checkout you work from that lacks it) refuses such a push.
+- Switch's one repository is on GitHub, public: https://github.com/zachsents/switch. Each machine
+  keeps a clone of it to make worktrees from, `~/.switch/clone`, never worked in itself.
 - Work in a worktree of your own, never in a checkout the user works in, nor the deploy's copy on
   the core machine (`~/.switch/src`):
-  `git -C ~/.switch/repo.git worktree add <path> -b <name> main && cd <path> && bun install`.
+  `[ -d ~/.switch/clone ] || git clone -q --no-checkout https://github.com/zachsents/switch.git ~/.switch/clone`, then
+  `git -C ~/.switch/clone fetch -q origin && git -C ~/.switch/clone worktree add <path> -b <name> origin/main && cd <path> && bun install`.
+  `bun install` sets the clone's hooks (`scripts/git-hooks`): every commit is refused when gitleaks
+  or the denylist (`~/.switch/denylist`) flags what it adds, its message or its author. Nothing
+  private goes in: no machine names, paths of a home folder, people or accounts. Commit as the
+  GitHub noreply address (`git config user.email <id>+<login>@users.noreply.github.com` and
+  `user.name <login>` in the clone, when it hasn't them). Never skip the hooks (`--no-verify`):
+  everything pushed is public at once.
 - The desktop app is `apps/desktop` (Rust, gpui and UI SDK for gpui). `PORTING.md` says where each
   part is. Build it with `cargo build` in it (one `CARGO_TARGET_DIR` for every worktree on a Mac,
   debug builds); `sh scripts/bundle.sh` makes the app. A change shared by the desktop and the
@@ -43,23 +47,21 @@ extension.
 
 Land on main → checks → deploy → canary → automatic rollback. No pull requests or trains.
 
-1. Bring main in (`git merge main`), settle conflicts keeping both sides, both checks clean.
-2. Merge into `~/.switch/repo.git`'s main (`git update-ref refs/heads/main HEAD <old main>` from
-   your worktree, once main is in your branch), never a push to GitHub. The repository's hook
-   deploys whenever main moves: the core machine checks, compiles, signs, swaps, runs a canary turn and watches; a failing canary rolls back.
-   Landing runs the checks a deploy runs (`bun run check`, a minute or two) on your commit first and
-   refuses it if they fail (`[land] REFUSED`, the log in `~/.switch/land-check.log`): fix and land
-   again, never around it. When the core machine's main has moved past yours (a landing made there), the hook merges the two
-   itself and deploys the merge (`deploy.log` says `merged`); only a merge that conflicts is refused,
-   and then you merge it in and land again. A landing during a deploy ships right after it.
-3. Confirm your commit went live: `~/Library/Logs/switch/deploy.log` where the hook ran says
-   `<sha> live`; on the core machine `readlink ~/.switch/current` ends in it. If a deploy is
-   running, wait for it. If the canary failed, fix forward. Every machine's host takes the live
-   release itself as it links to the new core, wherever the landing was made.
-   The desktop app ships in its own lane after the core: built, signed, notarized and published
-   to its feed, and each Mac's app updates itself when it won't interrupt.
-4. Once it's live, the deploy publishes it to the public repository itself (gitleaks and the
-   denylist gating it); `ship.log` on the core's machine says `published <sha>`.
-5. Remove your worktree (`git worktree remove <path>`) and its branch. Its
+1. Commit, both checks clean.
+2. `sh scripts/land.sh` from your worktree: it merges main in (a conflict stops it: settle it
+   keeping both sides, commit, run it again), pushes your commits to `land/<branch>` on GitHub,
+   waits for the GitHub checks there (`leaks`: gitleaks and the denylist over every commit;
+   `check`: the `bun run check` a deploy runs; a few minutes), and once both pass pushes them to
+   main. A failure is `[land] REFUSED` with the failing log: fix and land again, never around it.
+   Main takes nothing else (the repository's ruleset): never push to it any other way.
+3. The core's machine reads main every 20 s and deploys it: checks, compiles, signs, runs a canary,
+   holds for a gap between the user's turns, swaps and watches; a failing canary rolls back. A
+   landing during a deploy ships right after it, with any others. It's live once a
+   `deploy.landed` event names your commit (or main past it), or on the core machine
+   `readlink ~/.switch/current` ends in it and its `deploy.log` says `<sha> live`. If the canary
+   failed, fix forward. Every machine's host takes the live release itself as it links to the new
+   core. The desktop app ships in its own lane after the core: built, signed, notarized and
+   published to its feed, and each Mac's app updates itself when it won't interrupt.
+4. Remove your worktree (`git worktree remove <path>`) and its branch. Its
    `node_modules` and build output (several GB once the desktop is built) stay on the disk
    otherwise; on a laptop, dozens of finished worktrees fill it within days.

@@ -31,7 +31,7 @@ const normal = (title: string) =>
 const PATH = /(?:~|\.{0,2})?\/?(?:[\w.-]+\/)+[\w.-]+\.[a-z0-9]{1,8}\b/giu
 
 // A repository or a log names where work happens, not what it changes: every Switch task's brief
-// names ~/.switch/repo.git (Dec 8: "Message edits go through the same checks as new messages" was
+// names ~/.switch/clone (Dec 8: "Message edits go through the same checks as new messages" was
 // refused as "No-poll: local-event extensions" for it).
 const PLACE = /\.(?:git|log)$/u
 

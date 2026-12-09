@@ -1,0 +1,68 @@
+# The checks every commit passes before main takes it (the repository's ruleset requires both):
+#   leaks   gitleaks and the denylist (scripts/leaks.sh) over every commit the push or pull request
+#           brings, its messages and authors, and the tree it ends on. The denylist is private data,
+#           the DENYLIST secret; a pull request from a fork has no secrets, so its leaks fail until
+#           its branch is pushed here.
+#   check   `bun run check`, as the deploy runs it (denylist, UI copy, catalogs, tests, lint, format).
+# scripts/land.sh pushes a commit to land/<branch>, waits for these, then pushes it to main.
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  leaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: |
+          v=8.30.1
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v$v/gitleaks_${v}_linux_x64.tar.gz" | tar -xz -C /usr/local/bin gitleaks
+      - name: Scan
+        env:
+          DENYLIST: ${{ secrets.DENYLIST }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          printf '%s\n' "$DENYLIST" > "$RUNNER_TEMP/denylist"
+          export SWITCH_DENYLIST="$RUNNER_TEMP/denylist" SWITCH_DENYLIST_REQUIRED=1
+          if [ "$EVENT" = pull_request ]; then
+            range="$BASE..$HEAD"
+          elif [ "$REF" = refs/heads/main ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$HEAD"
+          else
+            range="origin/main..$HEAD"
+          fi
+          echo "Scanning $range"
+          sh scripts/leaks.sh range "$range"
+
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile --filter '!./extensions/*'
+      - run: bun run check

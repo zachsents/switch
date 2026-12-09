@@ -20,7 +20,9 @@ for (const f of ["ship.sh", "os.sh"]) {
   spawnSync("cp", [path.join(import.meta.dir, f), root])
 }
 const S = path.join(root, "switch")
-const repo = path.join(S, "repo.git")
+// The repository (GitHub's stand-in) landings push to, and the deploy's clone of it (~/.switch/src).
+const repo = path.join(root, "origin.git")
+const src = path.join(S, "src")
 const git = (...args: string[]) => {
   // An identity of its own: the core's machine has none.
   const id = {
@@ -43,13 +45,14 @@ const { sleep } = Bun
 
 // A ship: ship.sh's functions, its stages stood in for, timed (BUILD_S, READY_S) as a fraction of
 // the landings' pace. A deploy: deploy.sh's turn on ship.lock (its body, as it runs on the core's
-// machine): main as it is then, unless it's live or just failed.
+// machine): main as it is then, fetched, unless it's live or just failed.
 const ship = path.join(root, "run.sh")
 const deploy = path.join(root, "deploy.sh")
 const log = path.join(root, "ship.log")
 const setup = () => {
   mkdirSync(path.join(S, "releases", "base"), { recursive: true })
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", repo])
+  spawnSync("git", ["clone", "-q", repo, src])
   spawnSync("ln", ["-sfn", path.join(S, "releases", "base"), path.join(S, "current")])
   writeFileSync(
     ship,
@@ -75,7 +78,8 @@ export S='${S}'
 . '${root}/os.sh'
 lk - "$S/landings.lock" sh -c "echo \\"\\$(date +%s) $1\\" >> '$S/landings'"
 lk - "$S/ship.lock" sh -c '
-  m=$(git -C "$S/repo.git" rev-parse main)
+  git -C "$S/src" fetch -q origin
+  m=$(git -C "$S/src" rev-parse origin/main)
   [ "$m" != "$(basename "$(readlink "$S/current")")" ] || { echo "$m is live already"; exit 0; }
   [ "$m" != "$(cat "$S/failed" 2>/dev/null)" ] || { echo "$m failed already"; exit 0; }
   exec sh '"'${ship}'"' "$m"

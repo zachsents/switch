@@ -82,10 +82,9 @@ switch-ext-kit's README (`node_modules/switch-ext-kit/README.md`).
 ## Install and pin
 
 1. Run its checks (`bun run check` in its folder) and scan (`gitleaks dir --no-banner .`). In Switch,
-   land it as the `switch` skill says, then publish (`sh scripts/publish.sh`); in the private
-   monorepo, commit and push to main.
+   land it as the `switch` skill says; in the private monorepo, commit and push to main.
 2. `extensions_install` with `github:zachsents/switch#<commit>` and `path: "extensions/<name>"`
-   (the private monorepo's the same, with its folder). `<commit>` is the published one. An update
+   (the private monorepo's the same, with its folder). `<commit>` is the one on main. An update
    is the same with the new commit (or `extensions_update`, which fetches where it was installed
    from again). The result says where it runs; `extensions_list` shows it. The brain is the only
    record of what's installed and where: a deploy changes neither.

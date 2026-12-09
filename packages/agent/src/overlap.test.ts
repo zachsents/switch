@@ -1,6 +1,6 @@
 // A new task is refused as a running one's only when it's the same work: a repository or a log both
 // briefs name isn't. On Dec 8 "Message edits go through the same checks as new messages" was refused
-// as "No-poll: local-event extensions", both briefs naming ~/.switch/repo.git.
+// as "No-poll: local-event extensions", both briefs naming ~/.switch/clone.
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { ThreadId } from "@switch/brain"
@@ -36,10 +36,10 @@ const running = (title: string, brief: string, edited: readonly string[] = []) =
 test("a repository or a log both briefs name isn't the same work", () => {
   const db = running(
     "No-poll: local-event extensions",
-    "The real Switch repo is the bare ~/.switch/repo.git on this Mac; the lint is packages/kit/bin/no-poll.ts; see ~/Library/Logs/switch/deploy.log.",
+    "The real Switch repo is the bare ~/.switch/clone on this Mac; the lint is packages/kit/bin/no-poll.ts; see ~/Library/Logs/switch/deploy.log.",
   )
   const brief =
-    "In the Switch core (repo ~/.switch/repo.git), brain_edit_message skips the checks; watch ~/Library/Logs/switch/deploy.log."
+    "In the Switch core (repo ~/.switch/clone), brain_edit_message skips the checks; watch ~/Library/Logs/switch/deploy.log."
   expect(
     sameWork(
       db,

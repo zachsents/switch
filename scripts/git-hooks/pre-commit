@@ -1,0 +1,5 @@
+#!/bin/sh
+# Every clone's pre-commit hook (core.hooksPath, which `bun install` sets): gitleaks and the denylist
+# on what's staged (scripts/leaks.sh). The GitHub check runs the same on every push, so a commit
+# made without it is refused there.
+exec sh scripts/leaks.sh staged

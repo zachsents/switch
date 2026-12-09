@@ -50,7 +50,7 @@ secs() { echo $(($(date +%s) - $1)); }
 excludes() {
   for x in /brain.db /brain.db-wal /brain.db-shm /releases/ /current /previous /src/ /release-src/ \
     /gpui-src/ /gpui-target/ /backups/ /canary/ /updates-gpui/ \
-    /updates-gpui.old/ /iphone-builds/ /preview/ /procs/ /repo.git/ /fetch/ /blobs/tmp/ /shots/ \
+    /updates-gpui.old/ /iphone-builds/ /preview/ /procs/ /clone/ /fetch/ /blobs/tmp/ /shots/ \
     /bin/ /host/ /browser/ /deploy.json /deploy.local /config.json /landings /landings.lock /tripped \
     /backup-last /backup-pulled /ax.switch.host.plist.retired /keychain/ /extensions/ /secrets/ /brain.seed.zst \
     /config.json.core /forward.ts /core.env node_modules/ '*.lock' /extensions/*/pkg/; do

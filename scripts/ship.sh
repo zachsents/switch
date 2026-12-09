@@ -434,24 +434,24 @@ running_turns() {
 }
 
 # Minutes each landing the live release doesn't have yet has waited, summed: the pressure. A
-# landing's first record counts (the workstation's and the server's deploys both add it).
+# landing's first record counts.
 pressure() {
   live=$(live)
   at=$(date +%s)
   sort -k2,2 -k1,1n "$S/landings" 2>/dev/null | awk '!seen[$2]++' | while read -r landed landing; do
-    if ! git -C "$S/repo.git" merge-base --is-ancestor "$landing" "$live" 2>/dev/null; then
+    if ! git -C "$S/src" merge-base --is-ancestor "$landing" "$live" 2>/dev/null; then
       echo $(((at - landed) / 60))
     fi
   done | awk '{ p += $1 } END { print p + 0 }'
 }
 
-# The landings the live release has, and any repo.git doesn't know, dropped.
+# The landings the live release has, and any the deploy's clone doesn't know, dropped.
 settle() {
   live=$(live)
   [ -f "$S/landings" ] || return 0
   while read -r landed landing; do
-    git -C "$S/repo.git" cat-file -e "$landing^{commit}" 2>/dev/null || continue
-    git -C "$S/repo.git" merge-base --is-ancestor "$landing" "$live" 2>/dev/null || echo "$landed $landing"
+    git -C "$S/src" cat-file -e "$landing^{commit}" 2>/dev/null || continue
+    git -C "$S/src" merge-base --is-ancestor "$landing" "$live" 2>/dev/null || echo "$landed $landing"
   done < "$S/landings" > "$S/landings.new"
   mv "$S/landings.new" "$S/landings"
 }
@@ -546,8 +546,8 @@ urgent() {
   if [ -n "${SWITCH_URGENT:-}" ]; then echo "SWITCH_URGENT"; return 0; fi
   if [ -f "$S/ship-now" ]; then echo "ship-now"; return 0; fi
   live=$(live)
-  git -C "$S/repo.git" cat-file -e "$live^{commit}" 2>/dev/null || return 0
-  git -C "$S/repo.git" log --format='%h %s%n%(trailers:key=Deploy,valueonly)' "$live..$1" 2>/dev/null |
+  git -C "$S/src" cat-file -e "$live^{commit}" 2>/dev/null || return 0
+  git -C "$S/src" log --format='%h %s%n%(trailers:key=Deploy,valueonly)' "$live..$1" 2>/dev/null |
     awk '/\[urgent\]/ { print $1 " says [urgent]"; exit } tolower($0) ~ /^urgent/ { print "a Deploy: urgent trailer"; exit }'
 }
 
@@ -796,7 +796,7 @@ app() {
       tail -5 "$LOGS/app-build.log"
       say "app $sha FAILED"
     fi
-    newest=$(git -C "$S/repo.git" rev-parse main)
+    newest=$(git -C "$S/src" rev-parse origin/main)
     [ "$newest" != "$sha" ] && [ -f "$S/releases/$newest/landed.json" ] || break
     sha=$newest
   done
@@ -813,7 +813,7 @@ app_build() {
   # compile fails the same on each, and was once said as none answering.
   for b in ${BUILDERS:-$( [ "$OS" = Darwin ] && echo local)}; do
     echo "building $sha on $b"
-    git -C "$S/repo.git" archive "$sha" | builder "$b" "build $sha $APP_ID $version $url" >"$work.tar"
+    git -C "$S/src" archive "$sha" | builder "$b" "build $sha $APP_ID $version $url" >"$work.tar"
     rc=$?
     if [ "$rc" = 0 ] && tar -x -C "$work" -f "$work.tar" && [ -d "$work/Switchboard.app" ]; then
       built=$b
@@ -873,12 +873,27 @@ units() {
 </dict></plist>
 PLIST
   done
+  # The deploy's watch on main (scripts/deploy.sh poll), every 20 s, the live release's copy; what it
+  # starts outlives it (AbandonProcessGroup).
+  cat > "$HOME/Library/LaunchAgents/ax.switch.deploy-watch.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>ax.switch.deploy-watch</string>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>$S/current/deploy.sh</string><string>poll</string></array>
+<key>StartInterval</key><integer>20</integer>
+<key>RunAtLoad</key><true/>
+<key>AbandonProcessGroup</key><true/>
+<key>StandardOutPath</key><string>$LOGS/deploy.log</string>
+<key>StandardErrorPath</key><string>$LOGS/deploy.log</string>
+</dict></plist>
+PLIST
   # Legacy sync is off: imports only run at an operator's explicit request.
   launchctl disable "$DOMAIN/ax.switch.migrate"
   launchctl bootout "$DOMAIN/ax.switch.migrate" 2>/dev/null || true
   rm -f "$HOME/Library/LaunchAgents/ax.switch.migrate.plist" "$HOME/Library/LaunchAgents/ax.switch.migrate.plist.loaded"
   # Loaded again only when its settings changed (kept as .loaded, as Switchboard's install-agent).
-  for label in ax.switch.updates-gpui; do
+  for label in ax.switch.updates-gpui ax.switch.deploy-watch; do
     plist=$HOME/Library/LaunchAgents/$label.plist
     if cmp -s "$plist" "$plist.loaded" && launchctl print "$DOMAIN/$label" >/dev/null 2>&1; then continue; fi
     launchctl bootout "$DOMAIN/$label" 2>/dev/null || true
@@ -892,7 +907,7 @@ PLIST
   done
 }
 
-# On Linux: the desktop app's update feed (~/.switch/updates-gpui, which its lane publishes), on
+# On Linux: the deploy's watch on main, and the desktop app's update feed (~/.switch/updates-gpui, which its lane publishes), on
 # loopback as a systemd user unit and to the tailnet through Tailscale Serve on its port, as on a
 # Mac. Tailscale Serve needs this user as its operator (`sudo tailscale set --operator=$USER`).
 units_linux() {
@@ -918,32 +933,40 @@ UNIT
     if cmp -s "$unit.new" "$unit"; then rm -f "$unit.new"; else mv "$unit.new" "$unit"; changed="$changed switch-$1.service"; fi
     "$TAILSCALE" serve --bg --https="$3" "http://127.0.0.1:$2" >/dev/null 2>&1 || say "Tailscale Serve refused port $3 (is $(id -un) its operator?)"
   done
+  # The deploy's watch on main (scripts/deploy.sh poll), every 20 s, the live release's copy.
+  unit=$HOME/.config/systemd/user/switch-deploy-watch
+  cat > "$unit.service" <<UNIT
+[Unit]
+Description=Switch: the deploy's watch on main
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh $S/current/deploy.sh poll
+Environment=PATH=$PATH
+StandardOutput=append:$LOGS/deploy.log
+StandardError=append:$LOGS/deploy.log
+UNIT
+  cat > "$unit.timer.new" <<UNIT
+[Unit]
+Description=Switch: the deploy's watch on main, every 20 s
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=20
+AccuracySec=1
+
+[Install]
+WantedBy=timers.target
+UNIT
+  if cmp -s "$unit.timer.new" "$unit.timer"; then rm -f "$unit.timer.new"; else mv "$unit.timer.new" "$unit.timer"; changed="$changed switch-deploy-watch.timer"; fi
   systemctl --user daemon-reload
-  for u in switch-updates-gpui.service; do
+  for u in switch-updates-gpui.service switch-deploy-watch.timer; do
     systemctl --user enable "$u" >/dev/null 2>&1 || true
     case " $changed " in
       *" $u "*) systemctl --user restart "$u" ;;
       *) systemctl --user start "$u" ;;
     esac
   done
-}
-
-# The server's repo.git deploys whenever main moves, with main's own scripts/hook.sh: tasks land
-# there, on the server, with no workstation to deploy for them. Every ship puts it back, and a
-# ship without it fails, so a hook gone missing is caught at the next ship, not found later.
-HOOK='#!/bin/sh
-script=$(git show main:scripts/hook.sh 2>/dev/null) || exit 0
-exec sh -c "$script" hook "$@"'
-deploy_hook() {
-  hook=$S/repo.git/hooks/reference-transaction
-  mkdir -p "$(dirname "$hook")"
-  printf '%s\n' "$HOOK" > "$hook.new"
-  chmod +x "$hook.new"
-  mv "$hook.new" "$hook"
-  [ -x "$hook" ] && [ "$(cat "$hook")" = "$HOOK" ] || { say "FAILED: no deploy hook in $S/repo.git"; exit 1; }
-  # The hook checks a landing while main's lock is held (scripts/land-check.sh): a landing meanwhile
-  # waits for it rather than failing on the lock.
-  git -C "$S/repo.git" config core.filesRefLockTimeout 600000
 }
 
 # Landings coalesce between ships, never during one: a ship that has begun goes live (or fails),
@@ -957,17 +980,22 @@ deploy_hook() {
 next_round() {
   status=$?
   [ "$status" = 0 ] || [ "$(live)" = "${sha:-}" ] || echo "${sha:-}" > "$S/failed"
-  newest=$(git -C "$S/repo.git" rev-parse main 2>/dev/null) || return 0
+  git -C "$S/src" fetch -q origin 2>/dev/null || true
+  newest=$(git -C "$S/src" rev-parse origin/main 2>/dev/null) || return 0
   [ "$newest" != "${sha:-}" ] && [ "$newest" != "$(live)" ] || return 0
   say "$newest landed while ${sha:-a ship} ran; it ships next"
   deploy_next "$newest"
 }
 
-# Main's own scripts/deploy.sh for <sha>, as the repository's hook runs it, in a session of its own.
+# The live release's scripts/deploy.sh for <sha>, as the deploy-watch unit runs it, in a session of
+# its own: never ~/.switch/src's copy, which that deploy's checkout rewrites as it runs.
 deploy_next() {
-  script=$(mktemp)
-  git -C "$S/repo.git" show "$1:scripts/deploy.sh" >"$script" 2>/dev/null || { rm -f "$script"; return 0; }
-  detach "$SELF" next "$script" "$1"
+  if [ "$OS" != Darwin ]; then
+    systemd-run --user --quiet --collect -p StandardOutput=append:"$LOGS/deploy.log" -p StandardError=append:"$LOGS/deploy.log" \
+      --setenv=PATH="$PATH" sh "$S/current/deploy.sh" "$1"
+  else
+    nohup perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh "$S/current/deploy.sh" "$1" >>"$LOGS/deploy.log" 2>&1 </dev/null &
+  fi
 }
 
 # The release the core runs.
@@ -1198,7 +1226,6 @@ ship() {
   say "ship $sha"
   # The mark of the rounds a release once gave up its place in (they're gone), and of the last failure.
   rm -f "$S/tripped" "$S/failed"
-  deploy_hook
   # Live already: building it again would replace the live release (and its proven mark) and swap
   # the core for nothing, and a failed swap would then roll back past a release that's proven.
   if [ "$(live)" = "$sha" ] && [ ! -f "$rel/bad" ]; then
@@ -1256,7 +1283,7 @@ build() {
 
   rm -rf "$rel" && mkdir -p "$rel"
   behind bun build --compile packages/migrate/src/main.ts --outfile "$rel/switch-migrate" >/dev/null
-  cp scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh scripts/publish.sh "$rel/"
+  cp scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh scripts/deploy.sh "$rel/"
   # Each target's binary and provider runtime, as the hosts take them: a Mac's as "Switch Host.app",
   # signed and zipped (kept unpacked until it's notarized), any other's as scripts/install-host.sh
   # lays it out. A Mac's that won't build or sign fails the deploy, since its hosts couldn't follow
@@ -1333,38 +1360,10 @@ go_live() {
 }
 
 # After a deploy: the swap's backup tested, the backup, the tidy and the watch; the desktop app's
-# lane, and the public repository's.
+# lane.
 lanes() {
   after "$sha" "$prev" "$(ms "$t0")"
   nohup sh "$rel/ship.sh" app-bg "$sha" >>"$LOGS/ship.log" 2>&1 </dev/null &
-  nohup sh "$rel/ship.sh" publish-bg "$sha" >>"$LOGS/ship.log" 2>&1 </dev/null &
-}
-
-# The public repository follows the live release: each one published as it goes live, by its own
-# scripts/publish.sh (gitleaks and the denylist refuse a tree they flag), so it never trails what
-# runs. One at a time (publish.lock), and only while it's live; ~/.switch/publish-hold holds it.
-# git reaches GitHub with gh's sign-in.
-publish() {
-  sha=$1
-  [ -z "${SWITCH_SHIP_DIR:-}" ] || return 0
-  [ ! -f "$S/publish-hold" ] || { say "publish $sha held"; return 0; }
-  [ "$(live)" = "$sha" ] || { say "publish: $sha isn't live any more; the live one publishes"; return 0; }
-  gh=$(command -v gh || true)
-  n=0
-  [ -z "$gh" ] || n=1
-  if out=$(env GIT_DIR="$S/repo.git" GIT_CONFIG_COUNT=$n GIT_CONFIG_KEY_0=credential.https://github.com.helper \
-    GIT_CONFIG_VALUE_0="!$gh auth git-credential" sh "$(dirname "$SELF")/publish.sh" "$sha" 2>&1); then
-    say "published $sha to the public repository as $(echo "$out" | tail -1)"
-  else
-    # Published by hand past it meanwhile (publish.sh from a Mac): the public tree is ahead, not behind.
-    last=$(echo "$out" | sed -n "s/^$sha doesn't contain \([0-9a-f]*\), the last published.*/\1/p")
-    if [ -n "$last" ] && git -C "$S/repo.git" merge-base --is-ancestor "$sha" "$last" 2>/dev/null; then
-      say "publish $sha: the public repository is already past it ($last)"
-      return 0
-    fi
-    echo "$out" | tail -8
-    say "publish $sha FAILED"
-  fi
 }
 
 # Sourced with SWITCH_SHIP_LIB set (scripts/ship.test.ts), it only defines its functions.
@@ -1389,9 +1388,6 @@ case ${1:-} in
   app) app "$2" ;;
   app-bg) lk 0 "$S/app.lock" sh "$SELF" app-low "$2" ;;
   app-low) background sh "$SELF" app "$2" ;;
-  publish) publish "$2" ;;
-  publish-bg) lk - "$S/publish.lock" sh "$SELF" publish-low "$2" ;;
-  publish-low) background sh "$SELF" publish "$2" ;;
   bundle) bundle "$2" || exit 1 ;;
   notarize) notarize "$2" || exit 1 ;;
   canary) canary "$S/releases/$2" ;;
@@ -1405,8 +1401,6 @@ case ${1:-} in
   landed) landed "$2" "${3:-}" "${4:-}" ;;
   live) live ;;
   clone) clone_file "$2" "$3" ;;
-  # deploy_next's deploy, by main's scripts/deploy.sh (a temporary copy), as the repository's hook runs it.
-  next) cd "$S/repo.git" && GIT_DIR=$S/repo.git sh "$2" "$3" >>"$LOGS/deploy.log" 2>&1 || true; rm -f "$2" ;;
   "") echo "usage: ship.sh <sha> | watch <sha> <prev> | rollback <sha> <prev> | app <sha>" >&2; exit 2 ;;
   *) ship "$1" ;;
 esac

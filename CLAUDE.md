@@ -20,7 +20,7 @@ Design: CONCEPTS.md. Read it first.
 - `packages/core/skills`: the agent's skills (Claude Code's SKILL.md), listed in every turn, read with `skills_read`.
 - `packages/kit`: switch-ext-kit, the extension kit, published to npm; an installed extension resolves it there.
 - `extensions/<name>`: the public extensions, each a package with its own `bun run check`, installed alone (`github:zachsents/switch` with `path`). Root lint and format skip them and the kit.
-- Public: `sh scripts/publish.sh` puts main on GitHub as one commit, its tree only; history and messages stay on the core machine. `sh scripts/take.sh <n>` takes a public pull request in, crediting its author; the publish that carries it closes it.
+- One repository, public, on GitHub: changes land on its main with `sh scripts/land.sh` (its checks first: `leaks`, `check`), and the core's machine deploys main as it moves (DEPLOY.md). `bun install` sets the hooks (`scripts/git-hooks`: gitleaks and the denylist on every commit); nothing private goes in a file, a message or a commit's author.
 
 ## Rust (`apps/desktop`)
 - Proven crates over hand-rolled code; UI SDK for gpui's components and behaviors before anything of the app's own.

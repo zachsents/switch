@@ -10,6 +10,6 @@ Issues and pull requests are welcome.
 - Before a pull request: `bun run check` and `bun run typecheck`; for the desktop app, `cargo build`
   in `apps/desktop`.
 
-This repository is published from Switch's development repository, one commit per publish. An
-accepted pull request is taken in there with you credited, comes back in the next publish, and is
-closed then rather than merged.
+`bun install` sets this clone's git hooks (`scripts/git-hooks`), which need
+[gitleaks](https://github.com/gitleaks/gitleaks). A pull request is merged once its checks pass
+(`.github/workflows/check.yml`), and deploys from main.

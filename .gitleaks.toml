@@ -1,0 +1,10 @@
+# gitleaks' rules for this repository (scripts/leaks.sh), its defaults but for these files: a test
+# camera server's self-signed key, and the browser extension's public key (its id).
+[extend]
+useDefault = true
+
+[allowlist]
+paths = [
+  '''(^|/)extensions/3d-printing/src/testdata/key\.pem$''',
+  '''(^|/)extensions/browser/extension/manifest\.json$''',
+]

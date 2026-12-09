@@ -1,0 +1,4 @@
+#!/bin/sh
+# Every clone's commit-msg hook (core.hooksPath, which `bun install` sets): the denylist on the
+# message and on who the commit is by (scripts/leaks.sh).
+exec sh scripts/leaks.sh message "$1"
