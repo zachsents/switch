@@ -1,5 +1,5 @@
 // An extension that is only a widget: a Casio Wave Ceptor face, live. Its drawing is an MCP App
-// inside A2UI's `McpApp` component; it suggests Home.
+// inside A2UI's `McpApp` component, on no board until the user adds it.
 import { Effect, Layer, Schema } from "effect"
 import { AppEvents, defineApp, defineEvent, mcpApp } from "switch-ext-kit"
 import type { AppEventsService } from "switch-ext-kit"
