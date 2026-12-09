@@ -21,7 +21,7 @@ import {
 import { appendFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
-import { holdSteady, keepAwake, localMachine, startedBy } from "@switch/agent"
+import { caffeinate, keepAwake, localMachine, startedBy } from "@switch/agent"
 import { posixBin } from "@switch/agent/windows"
 import { lastLines, reportError } from "@switch/brain"
 import type { ErrorReport } from "@switch/brain"
@@ -89,6 +89,8 @@ export const downTooLong = (reached: number, now: number) => now - reached >= DO
 const RESTART_RETRY_MS = 1000
 /** How long a host waits for the core to say its release; one from before releases says nothing. */
 const RELEASE_WAIT_MS = 5000
+/** How long an always-on Mac stays held awake past its host, for a release swapped in. */
+const ALWAYS_ON_LINGER_S = 120
 /** Ids of the host's own requests (pings), never the core's. */
 const OWN = "host:"
 
@@ -292,10 +294,16 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   const turns = new Map<string, Proc>()
   // Held awake while the core runs turns here (its "awake"), so idle sleep never cuts one.
   const held = keepAwake()
-  // A desktop Mac is held out of sleep while its host runs and through the swap to the next one: one
-  // let go as a deploy swapped its host idle-slept in 5 s and stayed off the core (Dec 8).
-  if (compiled && !options.provides.includes("laptop")) {
-    holdSteady(process.pid)
+  // A machine that's always on is held awake as long as its host runs, and a few minutes past it
+  // for a swap: asleep between turns, its link goes quiet and the work waiting for it waits until
+  // something wakes it (a Mac mini set to sleep after a minute idle held turns up to 15 min).
+  // One started in a maintenance wake (a dark wake) says the user is active, which wakes the Mac
+  // fully: a hold alone doesn't keep a dark wake from going back to sleep.
+  if (options.provides.includes("always-on")) {
+    caffeinate(process.pid, ALWAYS_ON_LINGER_S)
+    if (process.platform === "darwin") {
+      Bun.spawn(["/usr/bin/caffeinate", "-u", "-t", "1"], { stdio: ["ignore", "ignore", "ignore"] })
+    }
   }
 
   const running = new Map<string, Running>()

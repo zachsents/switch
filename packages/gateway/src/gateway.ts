@@ -711,6 +711,22 @@ export const runTool = async (
   }
 }
 
+/** Why a link try ended, in words: an error's own and what it wraps, out to in. */
+const linkWhy = (why: unknown): string => {
+  const parts: string[] = []
+  let at: unknown = why
+  while (at !== undefined && at !== null && parts.length < 4) {
+    if (at instanceof Error) {
+      parts.push(`${at.name}: ${at.message}`)
+      at = at.cause
+    } else {
+      parts.push(typeof at === "string" ? at : JSON.stringify(at))
+      at = undefined
+    }
+  }
+  return parts.join(" <- ")
+}
+
 const clip = (text: string) => (text.length > 300 ? `${text.slice(0, 300)}…` : text)
 
 /** A failed call's words: its first text. */
@@ -1488,11 +1504,15 @@ export class Gateway extends Context.Service<
                 }
                 since ??= Date.now()
                 if (Date.now() - since >= LINK_FAILING_MS) {
-                  failing(plug.name, "link", clip(String(why)))
+                  failing(plug.name, "link", clip(linkWhy(why)))
                 }
               }),
             ),
-            Effect.tapError(Effect.logWarning),
+            // One try at linking that fails is retried (backoff), and one that keeps failing is
+            // `failing` above: a single one is a note, not a failure of its own.
+            Effect.tapError((why) =>
+              Effect.logInfo(`${plug.name} didn't link this time, trying again: ${linkWhy(why)}`),
+            ),
             Effect.catchIf(
               () => up > 0 && Date.now() - up >= UP_MS,
               () => Effect.void,
@@ -1822,6 +1842,9 @@ export const widgetRouter = ({
     const placement = url.searchParams.get("placement") ?? undefined
     const input =
       given ?? (await Effect.runPromise(brain.read(placedInputRead, app, named, placement)))
+    if (input === null) {
+      return new Response("No such placement", { status: 404, headers })
+    }
     const messages = await gateway.view(app, named, input).catch((): null => null)
     return messages === null
       ? new Response("No such widget", { status: 404, headers })
