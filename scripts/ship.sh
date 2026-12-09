@@ -907,9 +907,9 @@ PLIST
   done
 }
 
-# On Linux: the deploy's watch on main, and the desktop app's update feed (~/.switch/updates-gpui, which its lane publishes), on
-# loopback as a systemd user unit and to the tailnet through Tailscale Serve on its port, as on a
-# Mac. Tailscale Serve needs this user as its operator (`sudo tailscale set --operator=$USER`).
+# On Linux: the deploy's watch on main, and the desktop app's update feed (~/.switch/updates-gpui,
+# which its lane publishes), on loopback as a systemd user unit and to the tailnet through Tailscale
+# Serve on its port, as on a Mac. Tailscale Serve needs this user as its operator (`sudo tailscale set --operator=$USER`).
 units_linux() {
   mkdir -p "$S/updates-gpui" "$HOME/.config/systemd/user" "$LOGS"
   changed=''
