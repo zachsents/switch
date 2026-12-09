@@ -21,7 +21,7 @@ import { writeFileAtomic } from "@switch/brain/files"
 import { Cause, Effect, Option, Redacted, Schema, Semaphore } from "effect"
 
 import { DROP as CODEX_DROP } from "./codex.ts"
-import { guarded, providerOf } from "./hosts.ts"
+import { NO_TURNS, guarded, providerOf } from "./hosts.ts"
 import type { Credential, Host, Machine } from "./hosts.ts"
 
 const MINUTE = 60_000
@@ -529,6 +529,11 @@ export const lentHost = (owner: Host, machine: Machine): Host | null => {
       yield* lendTo(machine, home, login)
       return login.credential
     })
+    // Lent as it links (again, waking): a refresh while it slept left it the token that refresh
+    // revoked. Skipped when it holds the current one already (`lentUntil`).
+    if (machine.reachable?.() !== false && !machine.provides.includes(NO_TURNS)) {
+      Effect.runFork(Effect.ignore(token))
+    }
     return { ...lent, machine, token }
   }
   // Each process there starts on the login as it stands now.
