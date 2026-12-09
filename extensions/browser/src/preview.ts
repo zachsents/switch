@@ -64,7 +64,7 @@ export interface Shot {
   readonly takenAt: number
 }
 
-interface Kept extends Shot {
+export interface Kept extends Shot {
   readonly width: number
   /** Taken in the user's own browser, signed in as they are there. */
   readonly signedIn: boolean
@@ -420,26 +420,39 @@ const retake = async (url: string, width: number, signedIn: boolean, every: numb
   }
 }
 
+/** Whether a page is still asked for at `now`: within KEPT_FOR of its intervals since its last ask. */
+const askedFor = (k: Kept, now: number) => now - k.askedAt < KEPT_FOR * k.every
+
+/** When a page is next due: its interval after its last try. */
+const dueOf = (k: Kept) => Math.max(k.takenAt, k.triedAt) + k.every
+
+/**
+ * The pages to take again at `now`, judged then and not when the timer was set: a timer can fire
+ * late (the Mac asleep, the process held), past the time a page stopped being asked for.
+ */
+export const dueNow = (
+  pages: Iterable<Kept>,
+  now: number,
+  busy: (k: Kept) => boolean = () => false,
+): Kept[] => [...pages].filter((k) => askedFor(k, now) && !busy(k) && dueOf(k) <= now)
+
+const busy = (k: Kept) => taking.has(keyOf(k.url, k.width, k.signedIn))
+
 /** Each page still asked for is taken again once its interval is up, from its last try. */
 const schedule = () => {
   clearTimeout(timer)
   const now = Date.now()
-  const live = [...kept.values()].filter(
-    (k) => now - k.askedAt < KEPT_FOR * k.every && !taking.has(keyOf(k.url, k.width, k.signedIn)),
-  )
+  const live = [...kept.values()].filter((k) => askedFor(k, now) && !busy(k))
   if (live.length === 0) {
     return
   }
-  const dueAt = Math.min(...live.map((k) => Math.max(k.takenAt, k.triedAt) + k.every))
+  const dueAt = Math.min(...live.map(dueOf))
   // periodic: each preview is taken again on the interval its asker set (`every`), one timer at the
   // next due one.
   timer = setTimeout(
     () => {
-      const fired = Date.now()
-      for (const k of live) {
-        if (Math.max(k.takenAt, k.triedAt) + k.every <= fired) {
-          void retake(k.url, k.width, k.signedIn, k.every)
-        }
+      for (const k of dueNow(kept.values(), Date.now(), busy)) {
+        void retake(k.url, k.width, k.signedIn, k.every)
       }
       schedule()
     },
