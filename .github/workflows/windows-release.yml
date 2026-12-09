@@ -1,6 +1,6 @@
 # Switch for Windows, for a release scripts/release.sh has made (apps/desktop/scripts/release.sh
 # runs this after the Mac's and waits for it): the app built for release (gpui's shaders need the
-# Windows SDK's fxc, so on Windows), the core it carries (`core\`), every program in it no one signed
+# Windows SDK's fxc, so on Windows), the core it carries (`core\`), the programs Switch builds itself
 # signed with Microsoft Artifact Signing (windows/sign.ps1), the folder zipped for updates, the
 # installer and its uninstaller built and signed, and both uploaded to the release. The update's
 # manifest (update-windows.json) is signed on the core machine, with the feed's key, which never
@@ -158,16 +158,16 @@ jobs:
         shell: pwsh
         run: Install-Module -Name ArtifactSigning -RequiredVersion 0.1.8 -Force -Repository PSGallery
 
-      # Every program in the folder that no one signed: the app's exe and the core's, and what the
-      # core's packages carry unsigned (the Cursor SDK's cursorsandbox.exe and rg.exe, tree-sitter's
-      # .node modules). What its maker signed (Node's node.exe) keeps its maker's signature.
+      # Only the programs Switch builds: the app's exe and the core's (switch.exe, switch-keeper.exe).
+      # A package's own programs (the Cursor SDK's cursorsandbox.exe and rg.exe, tree-sitter's .node
+      # modules, Node's node.exe) ship as their maker did, signed or not: the company's certificate
+      # vouches only for Switch's code.
       - name: Sign the app and its core
         if: env.SIGNING == 'true'
         shell: pwsh
         run: |
-          $files = Get-ChildItem $env:APP_DIR -Recurse -File -Include *.exe,*.dll,*.node |
-            Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne 'Valid' } |
-            ForEach-Object FullName
+          $files = @("$env:APP_DIR\$env:NAME.exe") + @(Get-ChildItem "$env:APP_DIR\core" -File -Filter *.exe | ForEach-Object FullName)
+          if ($files.Count -lt 3) { throw "expected the app's exe and the core's two: $($files -join ', ')" }
           pwsh -NoProfile -File apps/desktop/windows/sign.ps1 @files
           if ($LASTEXITCODE -ne 0) { throw "signing failed" }
 
@@ -199,14 +199,30 @@ jobs:
       - name: Check the signatures
         if: env.SIGNING == 'true'
         shell: pwsh
+        # Switch's own programs signed by the company, the uninstaller among them (installed here to
+        # see it: Inno Setup writes unins000.exe only when it installs); no package's program with
+        # the company's certificate.
         run: |
+          $ours = @("$env:APP_DIR\$env:NAME.exe", "out\Switch-Setup.exe") + @(Get-ChildItem "$env:APP_DIR\core" -File -Filter *.exe | ForEach-Object FullName)
+          $trial = "C:\sw\trial"
+          Start-Process out\Switch-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$trial" -Wait
+          $ours += "$trial\unins000.exe"
+          # The publisher is whoever the profile's certificate names (its subject, as Switch.exe got it).
+          $publisher = (Get-AuthenticodeSignature -LiteralPath "$env:APP_DIR\$env:NAME.exe").SignerCertificate.Subject
+          if (-not $publisher) { throw "Switch.exe isn't signed" }
           $bad = @()
-          Get-ChildItem $env:APP_DIR, out -Recurse -File -Include *.exe,*.dll,*.node | ForEach-Object {
-            $s = Get-AuthenticodeSignature -LiteralPath $_.FullName
-            "{0,-6} {1}  {2}" -f $s.Status, $_.FullName, $s.SignerCertificate.Subject
-            if ($s.Status -ne 'Valid') { $bad += $_.FullName }
+          foreach ($f in $ours) {
+            $s = Get-AuthenticodeSignature -LiteralPath $f
+            "{0,-6} {1}  {2}" -f $s.Status, $f, $s.SignerCertificate.Subject
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -ne $publisher) { $bad += $f }
           }
-          if ($bad) { throw "not signed: $($bad -join ', ')" }
+          Get-ChildItem "$env:APP_DIR\core" -Recurse -File -Include *.exe,*.dll,*.node | Where-Object { $_.DirectoryName -ne "$env:APP_DIR\core" } | ForEach-Object {
+            $s = Get-AuthenticodeSignature -LiteralPath $_.FullName
+            "{0,-6} {1}  {2}  (as its maker shipped it)" -f $s.Status, $_.FullName, $s.SignerCertificate.Subject
+            if ($s.SignerCertificate.Subject -eq $publisher) { $bad += "$($_.FullName) (a package's, signed as ours)" }
+          }
+          Start-Process "$trial\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          if ($bad) { throw "signatures wrong: $($bad -join ', ')" }
 
       - name: Upload to the release
         shell: pwsh
