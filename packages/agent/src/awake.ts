@@ -11,15 +11,22 @@ export interface Hold {
  * Starts a hold: on macOS, a `caffeinate -i -w <pid>`; null where nothing idle-sleeps it. With
  * `lingerS`, the hold outlives the process by that long, in a process group of its own, so a host
  * swapped for a new release (a few seconds without one) doesn't let an idle Mac fall asleep then.
+ * With `system`, it also holds off system sleep (`-s`, PreventSystemSleep, honored on AC power):
+ * `-i` alone lets a Mac in a maintenance wake (a dark wake) go back to sleep in seconds.
  */
-export const caffeinate = (pid: number, lingerS = 0): Hold | null => {
+export const caffeinate = (pid: number, lingerS = 0, system = false): Hold | null => {
   if (process.platform !== "darwin") {
     return null
   }
-  const hold = ["/usr/bin/caffeinate", "-i", "-w", String(pid)]
+  const flags = system ? ["-s", "-i"] : ["-i"]
+  const hold = ["/usr/bin/caffeinate", ...flags, "-w", String(pid)]
   const p = Bun.spawn(
     lingerS > 0
-      ? ["/bin/sh", "-c", `${hold.join(" ")}; exec /usr/bin/caffeinate -i -t ${lingerS}`]
+      ? [
+          "/bin/sh",
+          "-c",
+          `${hold.join(" ")}; exec /usr/bin/caffeinate ${flags.join(" ")} -t ${lingerS}`,
+        ]
       : hold,
     { stdio: ["ignore", "ignore", "ignore"], detached: lingerS > 0 },
   )

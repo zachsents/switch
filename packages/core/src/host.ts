@@ -298,9 +298,10 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   // for a swap: asleep between turns, its link goes quiet and the work waiting for it waits until
   // something wakes it (a Mac mini set to sleep after a minute idle held turns up to 15 min).
   // One started in a maintenance wake (a dark wake) says the user is active, which wakes the Mac
-  // fully: a hold alone doesn't keep a dark wake from going back to sleep.
+  // fully. Its hold is a system one (-s): the mini, held with -i alone, still went back to sleep
+  // from dark wakes 16 s and 10 s after they began (Dec 8, 22:39 and 22:41).
   if (options.provides.includes("always-on")) {
-    caffeinate(process.pid, ALWAYS_ON_LINGER_S)
+    caffeinate(process.pid, ALWAYS_ON_LINGER_S, true)
     if (process.platform === "darwin") {
       Bun.spawn(["/usr/bin/caffeinate", "-u", "-t", "1"], { stdio: ["ignore", "ignore", "ignore"] })
     }
