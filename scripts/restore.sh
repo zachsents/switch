@@ -48,6 +48,16 @@ elif [ -d "$dest/switch.restic" ] && [ ! -d "$IMG" ]; then
   else
     restic -r "$dest/switch.restic" restore latest --target "$unpacked" -q || die "Can't take a snapshot out of $dest/switch.restic"
   fi
+  # One put in from inside itself (backup.sh, from Dec 9) has its files at the top: back under
+  # snapshots/<its name, its tag>, as one put in by its path is.
+  if [ -f "$unpacked/manifest" ]; then
+    if [ -z "$want" ]; then
+      want=$(restic -r "$dest/switch.restic" snapshots latest --json | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["tags"][0])') ||
+        die "Can't read the newest snapshot's name in $dest/switch.restic"
+    fi
+    mkdir -p "$unpacked/.s/snapshots/$want"
+    mv "$unpacked/manifest" "$unpacked/files" "$unpacked/.s/snapshots/$want/"
+  fi
   found=$(find "$unpacked" -name manifest -path '*/snapshots/*' | head -1)
   [ -n "$found" ] || die "No snapshot in $dest/switch.restic"
   MNT=$(dirname "$(dirname "$(dirname "$found")")")

@@ -437,9 +437,19 @@ rm -f "$copy" "$hold"
 } >"$new/manifest"
 mv "$new" "$SNAP/$name"
 # On Linux, the snapshot into the encrypted repository too, as it is, tagged with its name; the
-# repository keeps what prune keeps.
+# repository keeps what prune keeps. It goes in from inside itself (its files at the top), against
+# the repository's newest snapshot as its parent, ctime aside: a file the snapshot hard-links from
+# the last (its inode the same; only its link count, so its ctime, moved) is taken from the parent
+# unread, and only what changed is read. Under its own name each time it had no parent, and restic
+# read the whole snapshot (21 GB, past the 7 GB of memory) through the file cache every run, which
+# pushed the live brain out of it: the core's next reads waited on the disk (Dec 9 00:30).
 if [ "$OS" != Darwin ]; then
-  RESTIC_PASSWORD_FILE=$PASSFILE restic -r "$REPO" backup -q --host switch --tag "$name" -- "$SNAP/$name" >/dev/null 2>"$work/restic.err" ||
+  parent=$(RESTIC_PASSWORD_FILE=$PASSFILE restic -r "$REPO" snapshots --host switch --json 2>/dev/null |
+    python3 -c 'import json, sys
+s = json.load(sys.stdin) or []
+print(max(s, key=lambda x: x["time"])["id"] if s else "")' 2>/dev/null) || parent=''
+  (cd "$SNAP/$name" && RESTIC_PASSWORD_FILE=$PASSFILE restic -r "$REPO" backup -q --host switch --tag "$name" \
+    --ignore-ctime ${parent:+--parent "$parent"} -- .) >/dev/null 2>"$work/restic.err" ||
     fail "Can't put the snapshot in $REPO: $(why "$work/restic.err")"
 fi
 date +%s >"$S/backup-last"

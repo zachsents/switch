@@ -1062,11 +1062,20 @@ SQL
   fi
   prepared=$(since "$tp")
   say "canary brain prepared in $prepared s"
-  # Its brain read once through, so the turn test times the core, not a cold disk.
-  tc=$(now)
-  cat "$canary/brain.db" >/dev/null
-  warmed=$(since "$tc")
-  say "canary brain warmed in $warmed s"
+  # Its brain read once through, so the turn test times the core, not a cold disk: only where the
+  # two brains fit in memory together. Where they don't (an 8.2 GB brain in 7 GB), the read pushed
+  # the live brain out of the cache, and the live core's next reads waited on the disk the read kept
+  # busy, its thread held 1-12 s at a time while it ran (Dec 8 22:24, Dec 9 05:33). Unwarmed, the
+  # canary reads only what it needs, from the disk.
+  warmed=0
+  if [ $(($(size "$canary/brain.db") * 2)) -le $(($(memory) * 3 / 4)) ]; then
+    tc=$(now)
+    cat "$canary/brain.db" >/dev/null
+    warmed=$(since "$tc")
+    say "canary brain warmed in $warmed s"
+  else
+    say "canary brain left cold: it and the live one don't fit in memory together"
+  fi
   # Slow is past CANARY_SLOW s and twice the canaries before it (their median, from the deploys'
   # records), as Switchboard's canary judged its first words (scripts/canary.sh): a slow try gets
   # one more, and slow again fails.
@@ -1093,10 +1102,9 @@ SQL
   done
   printf '{"prepared": %s, "warmed": %s, "served": %s}\n' "$prepared" "$warmed" "$served" >"$rel/canary.json"
   rm -rf "$canary" 2>/dev/null || true
-  # Its copy, written and warmed beside the live brain, pushed most of the live one out of memory
-  # where the two don't fit (a 5 GB brain in 7 GB: 3.5 GB of it cached before, 1.4 GB after): read
-  # back in at background priority while the turns finish, so the swap's next core starts warm.
-  detach "$SELF" warm
+  # Its copy, warmed beside the live brain, pushed some of the live one out of memory: read back in
+  # at background priority while the turns finish, so the swap's next core starts warm.
+  [ "$warmed" = 0 ] || detach "$SELF" warm
   if [ "$ok" != 0 ]; then
     tail -5 "$LOGS/canary.log"
     touch "$rel/bad"

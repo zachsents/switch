@@ -7,6 +7,7 @@
 #   background …           at background priority (CPU and disk)
 #   uncached in|out <file> a whole file streamed past the file cache (stdout, or from stdin)
 #   size <file>            bytes, 0 when it isn't there
+#   memory                 the machine's memory, in bytes
 #   dev <path>             the device a path is on
 #   days_ago <n>           the date n days back, as YYYYMMDD
 #   weeks_ago <n>          the ISO week n weeks back, as YYYYWW
@@ -133,6 +134,10 @@ os.close(f)' "$2"
 
 size() {
   if [ "$OS" = Darwin ]; then stat -f %z "$1" 2>/dev/null || echo 0; else stat -c %s "$1" 2>/dev/null || echo 0; fi
+}
+
+memory() {
+  if [ "$OS" = Darwin ]; then sysctl -n hw.memsize; else awk '/^MemTotal:/ { print $2 * 1024 }' /proc/meminfo; fi
 }
 
 dev() {
