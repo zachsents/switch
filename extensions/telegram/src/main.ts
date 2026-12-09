@@ -63,6 +63,9 @@ const message = (params: Json): Draft => {
   )
 }
 
+/** What the kit says when no host linked in within its wait. */
+const NO_HOST = "No host connected"
+
 const failed = (error: unknown) =>
   Effect.sync(() => {
     process.stderr.write(`${NAME}: ${error instanceof Error ? error.message : String(error)}\n`)
@@ -192,7 +195,13 @@ export class Bot extends Context.Service<
             setTimeout(() => process.exit(0), 1000)
           }
         })
-      yield* Effect.forkScoped(host.follow([ADDED], added).pipe(Effect.catch(failed)))
+      // No host yet (a deploy restarting the core or the host) isn't a failure to end on: the kit
+      // follows again as one links in. Only a refusal is.
+      yield* Effect.forkScoped(
+        host
+          .follow([ADDED], added)
+          .pipe(Effect.catch((e) => (e.message === NO_HOST ? Effect.void : failed(e)))),
+      )
 
       return {
         call: (name, args) =>
