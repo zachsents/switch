@@ -1842,6 +1842,9 @@ export const widgetRouter = ({
     const placement = url.searchParams.get("placement") ?? undefined
     const input =
       given ?? (await Effect.runPromise(brain.read(placedInputRead, app, named, placement)))
+    if (input === null) {
+      return new Response("No such placement", { status: 404, headers })
+    }
     const messages = await gateway.view(app, named, input).catch((): null => null)
     return messages === null
       ? new Response("No such widget", { status: 404, headers })

@@ -83,11 +83,18 @@ const sizeOf = (row: Row | null) =>
 
 const sameSize = (a: Units | null, b: Units | null) => a?.cols === b?.cols && a?.rows === b?.rows
 
-/** What a placement's tool is called with: its input, else none; by id, else the widget's first. */
+/**
+ * What a placement's tool is called with: its input, else none; by id, else the widget's first.
+ * Null when `id` names no placement of this widget in a space: one removed keeps its row (space
+ * null), and a client still holding it must not draw (or keep taking) what it showed.
+ */
 export const placedInput = (db: Database, app: string, name: string, id?: string) => {
   const row = find(db, id ?? firstPlacement(app, name))
-  const input = row && row.app === app && row.name === name ? row.input : null
-  return input === null ? {} : decodeInput(input)
+  const live = row !== null && row.space !== null && row.app === app && row.name === name
+  if (!live) {
+    return id === undefined ? {} : null
+  }
+  return row.input === null ? {} : decodeInput(row.input)
 }
 
 const inSpace = (db: Database, space: SpaceId) =>
