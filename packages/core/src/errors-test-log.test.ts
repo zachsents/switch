@@ -86,10 +86,15 @@ const throwsDeep = () => {
   throw new SdkError("Connection closed")
 }
 
+const thrownLater = async () => {
+  await Promise.resolve()
+  throwsDeep()
+}
+
 test("an Effect.tryPromise failure logged records what was thrown, its stack and where", async () => {
   const sent = sink()
   await Effect.runPromise(
-    Effect.tryPromise(async () => Promise.resolve().then(throwsDeep)).pipe(
+    Effect.tryPromise(thrownLater).pipe(
       Effect.tapError(Effect.logWarning),
       Effect.withSpan("link macos"),
       Effect.ignore,
@@ -97,7 +102,7 @@ test("an Effect.tryPromise failure logged records what was thrown, its stack and
     ),
   )
   await Effect.runPromise(
-    Effect.tryPromise(async () => Promise.resolve().then(throwsDeep)).pipe(
+    Effect.tryPromise(thrownLater).pipe(
       Effect.catchCause((cause) => Effect.logError("Couldn't link", cause)),
       Effect.withLogSpan("relink"),
       Effect.provide(logged("core")),
