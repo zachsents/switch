@@ -76,3 +76,42 @@ test("a warning about a failure counted where it happened isn't an error of its 
   await flushErrors()
   expect(sent.map((r) => r.message)).toEqual(["Couldn't judge: something else"])
 })
+
+class SdkError extends Error {
+  override readonly name = "SdkError"
+  readonly code = "CONNECTION_CLOSED"
+}
+
+const throwsDeep = () => {
+  throw new SdkError("Connection closed")
+}
+
+test("an Effect.tryPromise failure logged records what was thrown, its stack and where", async () => {
+  const sent = sink()
+  await Effect.runPromise(
+    Effect.tryPromise(async () => Promise.resolve().then(throwsDeep)).pipe(
+      Effect.tapError(Effect.logWarning),
+      Effect.withSpan("link macos"),
+      Effect.ignore,
+      Effect.provide(logged("core")),
+    ),
+  )
+  await Effect.runPromise(
+    Effect.tryPromise(async () => Promise.resolve().then(throwsDeep)).pipe(
+      Effect.catchCause((cause) => Effect.logError("Couldn't link", cause)),
+      Effect.withLogSpan("relink"),
+      Effect.provide(logged("core")),
+    ),
+  )
+  await flushErrors()
+  const [bare, said] = sent
+  expect(bare?.message).toBe(
+    "UnknownError: An error occurred in Effect.tryPromise <- SdkError: Connection closed (CONNECTION_CLOSED) (in link macos)",
+  )
+  expect(bare?.stack).toContain("throwsDeep")
+  expect(said?.message).toContain(
+    "Couldn't link: UnknownError: An error occurred in Effect.tryPromise <- SdkError: Connection closed (CONNECTION_CLOSED)",
+  )
+  expect(said?.message).toContain("in relink")
+  expect(said?.stack).toContain("throwsDeep")
+})

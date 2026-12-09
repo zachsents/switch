@@ -26,7 +26,8 @@ import {
   trimStack,
 } from "@switch/brain"
 import type { ErrorInput, ErrorKind, ErrorReport, Projection } from "@switch/brain"
-import { Cause, Effect, Layer, Logger, Option, References, Schema } from "effect"
+import { Cause, Context, Effect, Layer, Logger, Option, References, Schema, Tracer } from "effect"
+import type { Fiber } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 
 import { CoreConfig } from "./config.ts"
@@ -210,12 +211,59 @@ const FAILED = /fail|couldn'?t|can'?t|cannot|error|timed out|refused|denied|exit
  */
 export const COUNTED = "(counted, not an error)"
 
-const partOf = (m: unknown) => {
-  if (typeof m === "string") {
-    return m
+/** An error's chain: it, then what it wraps (`cause`: an Effect UnknownError's thrown value), in. */
+const chainOf = (e: unknown): unknown[] => {
+  const chain: unknown[] = []
+  let at: unknown = e
+  while (at !== undefined && at !== null && chain.length < 8 && !chain.includes(at)) {
+    chain.push(at)
+    at = typeof at === "object" && "cause" in at ? at.cause : undefined
   }
-  return m instanceof Error ? `${m.name}: ${m.message}` : JSON.stringify(m)
+  return chain
 }
+
+const nameOf = (e: unknown) => {
+  if (e instanceof Error) {
+    const code = "code" in e ? e.code : undefined
+    const coded = typeof code === "string" && !e.message.includes(code) ? ` (${code})` : ""
+    return `${e.name}: ${e.message}${coded}`
+  }
+  return typeof e === "string" ? e : JSON.stringify(e)
+}
+
+/**
+ * An error as a report says it: its own words and what it wraps, out to in ("UnknownError: An
+ * error occurred in Effect.tryPromise <- SdkError: Connection closed (CONNECTION_CLOSED)"), and
+ * the stack of the innermost that has one, where it was actually thrown.
+ */
+export const unwrap = (e: unknown): { readonly text: string; readonly stack: string } => {
+  const chain = chainOf(e)
+  const thrown = chain.toReversed().find((c) => c instanceof Error && c.stack !== undefined)
+  const lines = thrown instanceof Error ? (thrown.stack ?? "").split("\n") : []
+  const stack = lines.filter((l) => /^\s+at /u.test(l)).join("\n")
+  return { text: chain.map(nameOf).join(" <- "), stack }
+}
+
+const partOf = (m: unknown) => (typeof m === "string" ? m : unwrap(m).text)
+
+/** Where a log line was raised: its fiber's span and log spans, by name. */
+const whereOf = (fiber: Fiber.Fiber<unknown, unknown>) => {
+  const span = Context.getOption(fiber.context, Tracer.ParentSpan)
+  const names = [
+    ...(Option.isSome(span) && span.value._tag === "Span" ? [span.value.name] : []),
+    ...fiber.getRef(References.CurrentLogSpans).map(([label]) => label),
+  ]
+  return names.length > 0 ? `in ${names.join(" > ")}` : ""
+}
+
+/** A cause's failures and defects, each unwrapped. */
+const causeOf = (cause: Cause.Cause<unknown>) =>
+  cause.reasons.flatMap((r) => {
+    if (Cause.isFailReason(r)) {
+      return [unwrap(r.error)]
+    }
+    return Cause.isDieReason(r) ? [unwrap(r.defect)] : []
+  })
 
 const textOf = (message: unknown) =>
   (Array.isArray(message) ? message : [message]).map(partOf).join(" ")
@@ -235,13 +283,21 @@ export const failureLogger = (surface: string) =>
     if (logLevel === "Warn" && ((!failed && !FAILED.test(text)) || text.includes(COUNTED))) {
       return
     }
-    const why = failed ? Cause.pretty(cause) : ""
-    const [first = "", ...rest] = why.split("\n")
+    // What failed, unwrapped to what was thrown, and where: never a bare wrapper's words.
+    const parts = Array.isArray(message) ? message : [message]
+    const why = [
+      ...parts.filter((m) => typeof m !== "string").map(unwrap),
+      ...(failed ? causeOf(cause) : []),
+    ]
+    const said = textOf(parts.filter((m) => typeof m === "string"))
+    const what = why.map((w) => w.text).filter((t) => t !== "" && !said.includes(t))
+    const where = whereOf(fiber)
+    const body = [said, what.join("; ")].filter((p) => p !== "").join(": ")
     reportError({
       surface,
       kind: logLevel === "Fatal" ? "crash" : "error",
-      message: failed && text !== "" ? `${text}: ${first}` : text || first,
-      stack: rest.join("\n"),
+      message: where === "" ? body : `${body} (${where})`,
+      stack: why.map((w) => w.stack).find((st) => st !== "") ?? "",
       ...(fiber.getRef(References.CurrentLogAnnotations).test === true && { test: true }),
     })
   })
