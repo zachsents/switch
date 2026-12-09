@@ -2,6 +2,9 @@
   "name": "switch-ext-google",
   "version": "0.1.0",
   "private": true,
+  "scripts": {
+    "check": "python3 -m unittest -q test_rate_limit"
+  },
   "description": "Gmail, Drive and Sheets as a Switch extension: every inbox followed, mail searched and read, files and cells.",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/zachsents/switch", "directory": "extensions/google" },

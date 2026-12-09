@@ -187,7 +187,7 @@ def record_failure(method, url, status, body, headers):
     if status == 404:
         return
     where = endpoint(url)
-    key = (method, re.sub(r"/[A-Za-z0-9_-]{10,}(?=/|$|:)", "/<id>", where), status)
+    key = (method, re.sub(r"/[A-Za-z0-9_-]{10,}(?=/|$|:|\?)", "/<id>", where), status)
     now = time.time()
     last, count = failures.get(key, (0, 0))
     first = now - last > 3600
@@ -205,7 +205,90 @@ def record_failure(method, url, status, body, headers):
         log(f"couldn't record a failure: {e}")
 
 
+RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}
+BACKOFF_S = 75
+"""How long a call rate-limited by Google keeps trying: past Gmail's per-minute window, so a burst only slows calls
+down, and only a limit still hit after it is a failure."""
+UNITS_PER_MINUTE = 12_000
+"""Each account's pace in Gmail's quota units: under its 15,000 a minute per user, so parallel reads queue here."""
+COST = (("/send", 100), ("batchModify", 50), ("batchDelete", 50), ("/threads/", 10), ("/drafts", 10), ("/history", 2),
+        ("/settings/", 1), ("/labels", 1), ("/profile", 1))
+"""A call's cost in quota units by its path, as Google's table gives it; any other is 5 (a message's get, list, modify)."""
+MAX_TRIES = 8
+"""At most this many tries of one call, whatever the waits."""
+now, nap = time.time, time.sleep
+"""The clock and the sleep http and pace go by: a test gives its own, so nothing else in the process is touched."""
+pace_lock = threading.Lock()
+paces = {}
+"""Each account (by a hash of its token) -> [units left, when last refilled, held until]: its budget, and how long every
+call of it waits once Google said it's over its limit."""
+
+
+def rate_limited(status, body):
+    """Whether Google refused a call for its rate (a 429, or a 403 for a per-minute or per-user limit), not for
+    permission: one that passes in a minute. A daily quota isn't: it holds until tomorrow."""
+    if status == 429:
+        return True
+    if status != 403:
+        return False
+    try:
+        err = json.loads(body)["error"]
+        reasons = {e.get("reason") for e in err.get("errors") or []}
+        message = err.get("message") or ""
+    except (ValueError, KeyError, TypeError, AttributeError):
+        reasons, message = set(), body or ""
+    if "per day" in message.lower():
+        return False
+    return bool(reasons & RATE_REASONS) or ("quota exceeded" in message.lower() and "per minute" in message.lower())
+
+
+def retry_after(headers, attempt):
+    """How long to wait before trying a rate-limited call again: Google's Retry-After when it gives one (seconds or a
+    date), else a backoff doubling from 2 s to 32 s, with jitter so parallel calls don't come back together."""
+    value = {k.lower(): v for k, v in (headers or {}).items()}.get("retry-after")
+    if value:
+        try:
+            return max(0.0, float(value))
+        except ValueError:
+            try:
+                return max(0.0, email.utils.parsedate_to_datetime(value).timestamp() - now())
+            except (TypeError, ValueError):
+                pass
+    return min(2 ** (attempt + 1), 32) * random.uniform(0.75, 1.25)
+
+
+def cost(method, url):
+    path = urllib.parse.urlsplit(url).path
+    return next((units for part, units in COST if part in path), 5)
+
+
+def pace(token, units, hold=0.0):
+    """Waits until this account may spend `units` more: its budget refills at UNITS_PER_MINUTE, and once Google said
+    it's over (hold, seconds) every call of it waits that out instead of piling on. It never waits past BACKOFF_S."""
+    if not token:
+        return
+    key = hashlib.sha256(token.encode()).hexdigest()[:16]
+    cap = UNITS_PER_MINUTE / 4
+    units = min(units, cap)
+    until = now() + BACKOFF_S
+    while True:
+        with pace_lock:
+            t = now()
+            left, at, held = paces.get(key, (cap, t, 0.0))
+            left = min(cap, left + max(0.0, t - at) * UNITS_PER_MINUTE / 60)
+            held = max(held, t + hold)
+            hold = 0.0
+            wait = held - t if held > t else 0.0 if left >= units else (units - left) * 60 / UNITS_PER_MINUTE
+            if wait <= 0 or t >= until:
+                paces[key] = (left - units, t, held)
+                return
+            paces[key] = (left, t, held)
+        nap(max(0.05, min(wait, 5, until - t)))
+
+
 def http(method, url, data=None, token=None, body=None, timeout=30):
+    """One call to Google. One refused for its rate is tried again, its wait held by every call of the account, for
+    up to BACKOFF_S: a burst slows down rather than fails, and only a limit that lasts past it is raised and recorded."""
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -215,18 +298,29 @@ def http(method, url, data=None, token=None, body=None, timeout=30):
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as res:
-            return json.loads(res.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        text = e.read().decode(errors="replace")
-        record_failure(method, url, e.code, text, dict(e.headers or {}))
-        raise HttpError(e.code, text, dict(e.headers or {})) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        if not (isinstance(e, TimeoutError) and timeout > 30):  # a long pull that found nothing isn't a failure
-            record_failure(method, url, 0, f"{type(e).__name__}: {e}", {})
-        raise
+    started, units = now(), cost(method, url)
+    for attempt in range(MAX_TRIES):
+        pace(token, units)
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as res:
+                return json.loads(res.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            text = e.read().decode(errors="replace")
+            got = dict(e.headers or {})
+            if rate_limited(e.code, text):
+                wait = retry_after(got, attempt)
+                if attempt < MAX_TRIES - 1 and now() + wait - started <= BACKOFF_S:
+                    if attempt == 0:
+                        log(f"rate-limited ({method} {endpoint(url)}): waiting {wait:.0f}s")
+                    pace(token, 0, hold=wait)
+                    continue
+            record_failure(method, url, e.code, text, got)
+            raise HttpError(e.code, text, got) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            if not (isinstance(e, TimeoutError) and timeout > 30):  # a long pull that found nothing isn't a failure
+                record_failure(method, url, 0, f"{type(e).__name__}: {e}", {})
+            raise
 
 
 # Accounts
