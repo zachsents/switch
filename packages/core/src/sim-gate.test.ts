@@ -67,10 +67,10 @@ const load = (text: string) => {
   writeFileSync(path.join(dir, "load"), text)
 }
 
-const run = (bin: string, argv: readonly string[]) => {
+const run = (bin: string, argv: readonly string[], env: Record<string, string> = {}) => {
   rmSync(ran, { force: true })
   const out = Bun.spawnSync([...argv], {
-    env: { PATH: `${bin}:${fakes}:/usr/bin:/bin` },
+    env: { PATH: `${bin}:${fakes}:/usr/bin:/bin`, ...env },
   })
   const file = Bun.file(ran)
   return { code: out.exitCode, stderr: out.stderr.toString(), ran: file.size > 0 }
@@ -118,6 +118,35 @@ test("a Mac's turns boot a simulator only once it has eased", () => {
   const out = run(bin, ["xcrun", "simctl", "boot", "DOWN-1"])
   expect(out.code).toBe(0)
   expect(out.ran).toBe(true)
+})
+
+// Dec 9: the shared simulator was shut down for overloading a Mac mini (its watcher's trip), and a
+// harness's next 8 walks each booted it again with xcodebuild, at load up to 94 for 26 min.
+test("after a trip, a script's xcodebuild doesn't boot the simulator again, even on a calm Mac", () => {
+  const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
+  const switchDir = path.join(dir, "switch")
+  mkdirSync(path.join(switchDir, "simulator"), { recursive: true })
+  writeFileSync(
+    path.join(switchDir, "simulator", "tripped"),
+    "2026-12-09 03:30:00 memory pressure level 2\n",
+  )
+  load("{ 6.0 8.0 9.0 }")
+  const walk = [
+    "xcodebuild",
+    "test-without-building",
+    "-xctestrun",
+    "x.xctestrun",
+    "-destination",
+    "id=DOWN-1",
+  ]
+  const out = run(bin, walk, { SWITCH_DIR: switchDir })
+  expect(out.code).toBe(75)
+  expect(out.ran).toBe(false)
+  expect(out.stderr).toContain("shut down for overloading this Mac (memory pressure level 2)")
+  // One already up runs; once simulator.sh up boots it again (the trip cleared), walks run.
+  expect(run(bin, [...walk.slice(0, -1), "id=UP-1"], { SWITCH_DIR: switchDir }).code).toBe(0)
+  rmSync(path.join(switchDir, "simulator", "tripped"))
+  expect(run(bin, walk, { SWITCH_DIR: switchDir }).code).toBe(0)
 })
 
 test("Spotlight reindexing holds a boot back even at a low load", () => {

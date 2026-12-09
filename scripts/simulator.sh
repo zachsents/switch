@@ -18,8 +18,12 @@
 #
 # Booted, it's watched every 10 s (the watcher's `tick`) and shut down at once when it loads the
 # Mac past what it can take: for the first 3 min after a boot, the 5-minute load over 3.5 per core,
-# memory pressure past normal or swap grown 512 MB since the boot; after that, the 5-minute load
-# over 2 per core or memory pressure past normal. A boot alone takes a 10-core Mac mini's 5-minute
+# memory pressure critical or swap grown 512 MB since the boot (a boot alone took a Mac mini to
+# pressure "warn" with 76% free); after that, the 5-minute load over 2 per core or memory pressure
+# past normal. After a trip it keeps watching for an hour, or until `up` boots it again past the
+# gate: a boot any other way (a script's xcodebuild against it, simctl) is shut down at once, and
+# the sim-gate stand-ins (packages/core/src/sim-gate.ts) refuse one while <dir>/tripped is there.
+# A boot outside `up` with no trip is watched as one of its own. A boot alone takes a 10-core Mac mini's 5-minute
 # load past 20 for a minute or two with memory calm, which is no overload; a run on top of it at
 # load5 34, swap growing, starved the Mac. What tripped it is in <dir>/tripped and its log.
 #
@@ -44,10 +48,11 @@ case ${1:-} in
   verdict)
     # Pure: the watcher's rule, apart from the Mac, so it can be tested.
     awk -v t="$2" -v l="$3" -v p="$4" -v w="$5" -v w0="$6" -v c="$7" 'BEGIN {
-      if (p >= 2) { printf "memory pressure level %d", p; exit }
       if (t < 180) {
+        if (p >= 4) { printf "memory pressure level %d (critical) in the boot%s first 3 min", p, "\047s"; exit }
         if (l > 3.5 * c) { printf "5-minute load %s over %s in the boot%s first 3 min", l, 3.5 * c, "\047s"; exit }
         if (w - w0 > 512) { printf "swap grew %d MB in the boot%s first 3 min", w - w0, "\047s"; exit }
+      } else if (p >= 2) { printf "memory pressure level %d", p
       } else if (l > 2 * c) { printf "5-minute load %s over %s", l, 2 * c }
     }'
     exit 0
@@ -128,9 +133,26 @@ holder=${SWITCH_WORK:-by-hand}
 swap() { sysctl -n vm.swapusage 2> /dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "used") { v = $(i + 2); m = (v ~ /G$/) ? 1024 : 1; sub(/[MG]$/, "", v); printf "%d", v * m } }'; }
 
 if [ "$1" = tick ]; then
-  # The watcher's 10 s: shut it down when it loads the Mac past what it takes, or once nothing
-  # holds it; 1 ends the watch.
+  # The watcher's 10 s: shut it down when it loads the Mac past what it takes, when it was booted
+  # past the gate after a trip, or once nothing holds it; 1 ends the watch.
   udid=$(shared)
+  tripped=
+  if [ -f "$dir/tripped" ]; then
+    if [ $(($(date +%s) - $(stat -f %m "$dir/tripped" 2> /dev/null || stat -c %Y "$dir/tripped"))) -lt 3600 ]; then
+      tripped=1
+    else
+      rm -f "$dir/tripped"
+    fi
+  fi
+  if [ -n "$udid" ] && [ ! -f "$dir/boot" ] && booted "$udid"; then
+    if [ -n "$tripped" ]; then
+      rm -f "$holders"/*
+      xcrun simctl shutdown "$udid" > /dev/null 2>&1 || true
+      say "shut down the shared simulator: booted outside simulator.sh up after a trip ($(cut -d' ' -f3- "$dir/tripped"))."
+      exit 0
+    fi
+    echo "$(date +%s) $(swap)" > "$dir/boot"
+  fi
   if [ -n "$udid" ] && [ -f "$dir/boot" ] && booted "$udid"; then
     read -r since swap0 < "$dir/boot" || true
     why=$(sh "$0" verdict $(($(date +%s) - ${since:-0})) \
@@ -143,12 +165,14 @@ if [ "$1" = tick ]; then
       rm -f "$dir/boot"
       printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$why" > "$dir/tripped"
       say "shut down the shared simulator: $why."
-      exit 1
+      exit 0
     fi
   fi
   prune
   if [ -n "$udid" ] && booted "$udid" && { held || busy "$udid"; }; then exit 0; fi
   [ -z "$udid" ] || ! booted "$udid" || { shut "$udid"; say "shut down the shared simulator: nothing holds it."; }
+  # After a trip it keeps watching, for a boot past the gate.
+  [ -z "$tripped" ] || exit 0
   exit 1
 fi
 

@@ -3,7 +3,8 @@
 // each shell command, so a script deep down (an old checkout's, a harness's) goes through them too.
 // A call that would boot one (`simctl boot`, `simctl bootstatus -b`, `xcodebuild test` against a
 // simulator that isn't up) runs only once scripts/sim-gate.sh says the Mac has eased, else exits 75
-// at once; scripts/simulator.sh waits on the same gate before it boots. The reverse too: a `cargo`
+// at once, and none boots while the shared one is shut down for overloading the Mac (its
+// \`tripped\`); scripts/simulator.sh waits on the same gate before it boots. Scripts get them too. The reverse too: a `cargo`
 // stand-in holds a release build back while a simulator is up, waiting for it to go down (10 min at
 // most, then 75), since the two together don't fit a Mac's memory.
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
@@ -45,6 +46,13 @@ esac
 if [ -n "$boots" ]; then
   # One that's up already boots nothing more.
   if [ -z "$target" ] || ! xcrun simctl list devices booted 2> /dev/null | grep -qF "($target)"; then
+    # Shut down for overloading the Mac (scripts/simulator.sh's watcher): only its \`up\` boots it
+    # again, past the gate. A harness's walks each booted it again here for 26 min on Dec 9.
+    tripped=\${SWITCH_DIR:-$HOME/.switch}/simulator/tripped
+    if [ -f "$tripped" ]; then
+      echo "simulator: it was shut down for overloading this Mac ($(cut -d' ' -f3- "$tripped")). Don't boot it here: come back in a later turn (a watch), and boot it only with scripts/simulator.sh up." >&2
+      exit 75
+    fi
     sh "$here/sim-gate.sh" 0 || exit 75
   fi
 fi

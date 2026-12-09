@@ -35,6 +35,7 @@ import { Socket } from "effect/socket"
 
 import { BUN } from "./config.ts"
 import { allowFileOf, guardOf } from "./guard.ts"
+import { simGate } from "./sim-gate.ts"
 import { decodeToHost, SILENT_MS, spec } from "./link.ts"
 import { RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
 import { LOOPS_MS, runningLoops } from "./loops.ts"
@@ -291,6 +292,10 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     process.platform === "win32"
       ? null
       : wipeStandIns(path.join(root, "wipe-guard", "bin"), allowFileOf(root))
+  // On a Mac, a script's xcrun and xcodebuild boot a simulator only past the gate, as a turn's do:
+  // a harness's walks once booted one again and again after it was shut down for overloading the Mac.
+  const simBin =
+    process.platform === "darwin" ? simGate(path.join(root, "sim-gate", "scripts"), false) : null
   const turns = new Map<string, Proc>()
   // Held awake while the core runs turns here (its "awake"), so idle sleep never cuts one.
   const held = keepAwake()
@@ -333,6 +338,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       // On Windows, Git's POSIX tools too: its sh, run bare, puts none of them on PATH.
       const posix = process.platform === "win32" ? posixBin() : null
       env.PATH = [
+        ...(simBin === null ? [] : [simBin]),
         ...(wipeBin === null ? [] : [wipeBin]),
         bin,
         ...(posix === null ? [] : [posix]),
