@@ -916,6 +916,19 @@ const Asked = Schema.Struct({
 })
 const decodeAsked = Schema.decodeUnknownOption(Asked)
 
+/** The entities a resolve_when waits on: the ids it quotes (`id == "gmail-account:x"`). */
+const awaited = (when: string) =>
+  [...when.matchAll(/"(?<entity>[\w.-]+:[^"\s]+)"/gu)].flatMap((m) =>
+    m.groups?.entity === undefined ? [] : [m.groups.entity],
+  )
+
+/** Whether an open card already waits on every entity `when` waits on; false when it names none. */
+const awaitedRead = defineRead("core/asks/awaited", (db, when: string) => {
+  const waits = awaited(when)
+  const open = new Set(items(db, { status: "open" }).flatMap((i) => awaited(i.resolveWhen ?? "")))
+  return waits.length > 0 && waits.every((entity) => open.has(entity))
+})
+
 /** An app's ask; what came over from Switchboard's own log was in its queue there already. */
 const askOf = (e: StoredEvent) =>
   e.source.startsWith("sb:") ? null : Option.getOrNull(decodeAsked(e.payload))
@@ -971,6 +984,11 @@ export const appAsks = Layer.effectDiscard(
           return
         }
         const { data } = asked
+        // A card already waits for what it waits on (its own resend after a restart, or one card
+        // the agent put up for several): that card is this one.
+        if (yield* brain.read(awaitedRead, data.resolve_when ?? "")) {
+          return
+        }
         const kind = KINDS.find((k) => k === data.type) ?? "task"
         const written = yield* models
           .complete("triage", TITLE, `A ${kind}:\n${text.slice(0, 1200)}`)
