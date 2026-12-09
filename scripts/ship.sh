@@ -1160,7 +1160,9 @@ stop_canary() {
 # A file's copy sharing its blocks where the filesystem can; else streamed past the file cache.
 clone_file() {
   if [ "$OS" = Darwin ]; then cp -c "$1" "$2"; return; fi
-  cp --reflink=always "$1" "$2" 2>/dev/null || (set -o pipefail; uncached in "$1" | uncached out "$2")
+  # The copy at background priority: its stream would otherwise share the disk evenly with the
+  # live core's page reads, which wait behind it.
+  cp --reflink=always "$1" "$2" 2>/dev/null || background sh -c '. "$1"; set -o pipefail; uncached in "$2" | uncached out "$3"' sh "$(dirname "$SELF")/os.sh" "$1" "$2"
 }
 
 # After the swap, on the core's machine: the swap's backup tested where it landed, every store to the
