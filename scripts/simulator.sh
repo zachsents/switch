@@ -17,8 +17,8 @@
 # and one device: older iOS runtimes and other simulators, each only while shut down.
 #
 # Booted, it's watched every 10 s (the watcher's `tick`) and shut down at once when it loads the
-# Mac past what it can take. A boot's grace lasts until its own load has passed: until the 5-minute
-# load is back under 2 per core, 6 min at most (a boot on a 10-core Mac mini peaked at load5 34 and
+# Mac past what it can take. A boot's grace lasts until its own load has passed: at least a minute,
+# and until the 1- and 5-minute loads are both under 2 per core, 6 min at most (a boot on a 10-core Mac mini peaked at load5 34 and
 # was back under 20 about 4 min in, falling 0.75 every 10 s with memory and swap calm); `up` returns
 # only once it has, so no work runs in it. In it, the 5-minute load over 3.5 per core stops it;
 # past the 6 min, so does a load still over 2 per core. At any time, critical memory pressure or
@@ -29,7 +29,7 @@
 # (packages/core/src/sim-gate.ts) refuse one while <dir>/tripped is there. A boot outside `up` with
 # no trip is watched as one of its own. What tripped it is in <dir>/tripped and its log.
 #
-#   sh scripts/simulator.sh verdict <s since boot> <settled 0|1> <load5> <pressure level> <swap MB>
+#   sh scripts/simulator.sh verdict <s since boot> <settled 0|1> <load1> <load5> <pressure level> <swap MB>
 #                                   <swap MB at boot> <cores>   prints "trip <why>", "settled" (its
 #                                   grace ends now), or nothing.
 set -eu
@@ -50,11 +50,13 @@ case ${1:-} in
   up | down | udid | tick) ;;
   verdict)
     # Pure: the watcher's rule, apart from the Mac, so it can be tested.
-    awk -v t="$2" -v g="$3" -v l="$4" -v p="$5" -v w="$6" -v w0="$7" -v c="$8" 'BEGIN {
+    awk -v t="$2" -v g="$3" -v l1="$4" -v l="$5" -v p="$6" -v w="$7" -v w0="$8" -v c="$9" 'BEGIN {
       if (p >= 4) { printf "trip memory pressure level %d (critical)", p; exit }
       if (w - w0 > 512) { printf "trip swap grew %d MB since the boot", w - w0; exit }
       if (g == 0) {
-        if (l <= 2 * c) { printf "settled"; exit }
+        # Passed, not yet begun: load5 lags a boot by a minute or more, so it was still under 2 per
+        # core as a warm boot finished (and rose to 26 after); the 1-minute load shows the burst.
+        if (t >= 60 && l1 <= 2 * c && l <= 2 * c) { printf "settled"; exit }
         if (t >= 360) { printf "trip the boot did not settle in 6 min (5-minute load %s, over %s)", l, 2 * c; exit }
         if (l > 3.5 * c) { printf "trip 5-minute load %s over %s in the boot", l, 3.5 * c }
         exit
@@ -97,7 +99,8 @@ for runtime, ds in json.load(sys.stdin)["devices"].items():
 }
 
 # The shared device's udid, if it's here.
-shared() { devices | awk -v n="$name" '{ u = $1; $1 = $2 = $3 = ""; sub(/^ +/, ""); if ($0 == n) { print u; exit } }'; }
+# (Reading to the end: an awk that exits early broke the list's pipe, a line in the log each time.)
+shared() { devices | awk -v n="$name" '{ u = $1; $1 = $2 = $3 = ""; sub(/^ +/, ""); if ($0 == n && !f) { print u; f = 1 } }'; }
 
 booted() { devices | awk -v u="$1" '$1 == u && $2 == "Booted" { found = 1 } END { exit !found }'; }
 
@@ -143,7 +146,7 @@ swap() { sysctl -n vm.swapusage 2> /dev/null | awk '{ for (i = 1; i < NF; i++) i
 judge() {
   read -r since swap0 settled < "$dir/boot" || true
   v=$(sh "$here/simulator.sh" verdict $(($(date +%s) - ${since:-0})) "$([ -n "${settled:-}" ] && echo 1 || echo 0)" \
-    "$(sysctl -n vm.loadavg | awk '{ print $3 }')" \
+    "$(sysctl -n vm.loadavg | awk '{ print $2 }')" "$(sysctl -n vm.loadavg | awk '{ print $3 }')" \
     "$(sysctl -n kern.memorystatus_vm_pressure_level 2> /dev/null || echo 1)" \
     "$(swap)" "${swap0:-0}" "$(sysctl -n hw.logicalcpu 2> /dev/null || echo 8)")
   case $v in

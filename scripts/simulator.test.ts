@@ -12,6 +12,7 @@ import path from "node:path"
 const verdict = (
   since: number,
   settled: 0 | 1,
+  load1: number,
   load5: number,
   level: number,
   swap: number,
@@ -23,37 +24,48 @@ const verdict = (
     [
       path.join(import.meta.dir, "simulator.sh"),
       "verdict",
-      ...[since, settled, load5, level, swap, swap0, cores].map(String),
+      ...[since, settled, load1, load5, level, swap, swap0, cores].map(String),
     ],
     { encoding: "utf-8" },
   ).stdout
 
 test("a boot's own load rides out its grace until load5 is back under 2 per core", () => {
   // Dec 9's boot: peak 33.6, then 23.94 at 188 s, falling.
-  expect(verdict(62, 0, 33.6, 1, 1207, 1207)).toBe("")
-  expect(verdict(188, 0, 23.94, 1, 1352, 1207)).toBe("")
-  expect(verdict(50, 0, 26, 2, 2368, 2368)).toBe("")
-  expect(verdict(240, 0, 19.8, 1, 1352, 1207)).toBe("settled")
+  expect(verdict(62, 0, 33.6, 33.6, 1, 1207, 1207)).toBe("")
+  expect(verdict(188, 0, 23.94, 23.94, 1, 1352, 1207)).toBe("")
+  expect(verdict(50, 0, 26, 26, 2, 2368, 2368)).toBe("")
+  expect(verdict(240, 0, 19.8, 19.8, 1, 1352, 1207)).toBe("settled")
+})
+
+// Dec 9, 04:54: a warm boot finished while load5 still lagged at about 15 (load1 already far over),
+// its grace was taken as over, and load5 rose to 26 on the boot alone: stopped as if by the work.
+test("a boot that has only begun isn't settled: load5 lags, the 1-minute load shows it", () => {
+  expect(verdict(25, 0, 70, 15, 1, 1343, 1343)).toBe("")
+  expect(verdict(45, 0, 8, 6, 1, 1343, 1343)).toBe("")
+  expect(verdict(60, 0, 8, 6, 1, 1343, 1343)).toBe("settled")
+  expect(verdict(150, 0, 22, 19, 1, 1343, 1343)).toBe("")
 })
 
 test("in the grace: load past 3.5 per core, or still over 2 per core at 6 min, stops it", () => {
-  expect(verdict(60, 0, 36, 1, 2560, 2560)).toBe("trip 5-minute load 36 over 35 in the boot")
-  expect(verdict(360, 0, 21, 1, 2560, 2560)).toBe(
+  expect(verdict(60, 0, 36, 36, 1, 2560, 2560)).toBe("trip 5-minute load 36 over 35 in the boot")
+  expect(verdict(360, 0, 21, 21, 1, 2560, 2560)).toBe(
     "trip the boot did not settle in 6 min (5-minute load 21, over 20)",
   )
 })
 
 test("critical pressure or swap growth stop it at any time", () => {
   for (const settled of [0, 1] as const) {
-    expect(verdict(60, settled, 10, 4, 2560, 2560)).toBe("trip memory pressure level 4 (critical)")
-    expect(verdict(60, settled, 10, 1, 3200, 2560)).toBe("trip swap grew 640 MB since the boot")
+    expect(verdict(60, settled, 10, 10, 4, 2560, 2560)).toBe(
+      "trip memory pressure level 4 (critical)",
+    )
+    expect(verdict(60, settled, 10, 10, 1, 3200, 2560)).toBe("trip swap grew 640 MB since the boot")
   }
 })
 
 test("after the grace, load5 over 2 per core or pressure past normal stops it", () => {
-  expect(verdict(200, 1, 21, 1, 2560, 2560)).toBe("trip 5-minute load 21 over 20")
-  expect(verdict(200, 1, 5, 2, 2560, 2560)).toBe("trip memory pressure level 2")
-  expect(verdict(600, 1, 20, 1, 2560, 2560)).toBe("")
+  expect(verdict(200, 1, 21, 21, 1, 2560, 2560)).toBe("trip 5-minute load 21 over 20")
+  expect(verdict(200, 1, 5, 5, 2, 2560, 2560)).toBe("trip memory pressure level 2")
+  expect(verdict(600, 1, 20, 20, 1, 2560, 2560)).toBe("")
 })
 
 // The watcher's tick on a Mac stood in for: xcrun (the device list, and shutdown noted in \`ran\`),
@@ -83,7 +95,7 @@ esac`,
 fake(
   "sysctl",
   `case "$2" in
-  vm.loadavg) echo "{ 30.0 $(cat "${root}/load5" 2> /dev/null || echo 12.0) 9.0 }" ;;
+  vm.loadavg) l=$(cat "${root}/load5" 2> /dev/null || echo 12.0); echo "{ $l $l 9.0 }" ;;
   kern.memorystatus_vm_pressure_level) echo 1 ;;
   vm.swapusage) echo "total = 4096.00M  used = 2368.00M  free = 1728.00M" ;;
   hw.logicalcpu) echo 10 ;;
