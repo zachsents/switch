@@ -18,7 +18,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs"
 import { userInfo } from "node:os"
 import path from "node:path"
 import { writeFileAtomic } from "@switch/brain/files"
-import { Cause, Effect, Option, Redacted, Schema, Semaphore } from "effect"
+import { Cause, Effect, Option, Redacted, Result, Schema, Semaphore } from "effect"
 
 import { DROP as CODEX_DROP } from "./codex.ts"
 import { NO_TURNS, guarded, providerOf } from "./hosts.ts"
@@ -165,7 +165,9 @@ const refreshClaude = (oauth: typeof ClaudeOauth.Type) =>
       signal: AbortSignal.timeout(30_000),
     })
     if (!response.ok) {
-      throw new Error(`Claude token refresh: ${response.status}`)
+      // Its error and description (`invalid_grant`, `Refresh token not found or invalid`), never a token.
+      const said = await response.text()
+      throw new Error(`Claude token refresh: ${response.status} ${said.slice(0, 200)}`)
     }
     return Schema.decodeUnknownSync(Refreshed)(await response.json())
   })
@@ -316,6 +318,31 @@ const lendTo = (machine: Machine, home: string, login: Lendable) => {
   )
 }
 
+/** A core beside the live one (a deploy's canary, a restore's check): it never refreshes a login. */
+const readOnlyLogins = () => process.env.SWITCH_CANARY === "true"
+
+/**
+ * A Claude login refreshed: null when it can't be now, or here. A canary (or a restore's check)
+ * reads the live logins but is stopped seconds after it starts: a refresh it began would rotate the
+ * login's one refresh token and be lost with it, leaving the live core a revoked one. Only the live
+ * core refreshes.
+ */
+const refreshed = (configDir: string, oauth: typeof ClaudeOauth.Type) =>
+  readOnlyLogins()
+    ? Effect.succeed(null)
+    : Effect.result(refreshClaude(oauth)).pipe(
+        Effect.flatMap((fresh) =>
+          Result.isSuccess(fresh)
+            ? Effect.succeed(fresh.success)
+            : Effect.as(
+                Effect.logWarning(
+                  `Claude login: refresh failed: ${path.basename(configDir)}: ${String(fresh.failure)}`,
+                ),
+                null,
+              ),
+        ),
+      )
+
 /**
  * A Claude login as it stands, refreshed first when its access token has under four hours left;
  * null when the login has none, or it lapses within minutes and can't be refreshed now.
@@ -323,77 +350,78 @@ const lendTo = (machine: Machine, home: string, login: Lendable) => {
 const claudeLogin = (configDir: string) =>
   locked(
     configDir,
-    Effect.gen(function* refreshing() {
-      // A refresh the Keychain didn't take is still the login: it's saved before anything else.
-      const unsaved = yield* heldOf(configDir)
-      if (unsaved !== null && (yield* writeClaude(configDir, unsaved.where, unsaved.whole))) {
-        release(configDir)
-      }
-      const stored = (yield* heldOf(configDir)) ?? (yield* readClaude(configDir))
-      if (stored === null) {
-        return null
-      }
-      const now = Date.now()
-      const kept: Lendable = { credential: credentialOf(stored.oauth), inner: stored.inner }
-      if (stored.oauth.expiresAt - now > CLAUDE_REFRESH_BEFORE) {
-        return kept
-      }
-      const fresh = yield* Effect.option(refreshClaude(stored.oauth))
-      if (Option.isNone(fresh)) {
-        yield* Effect.logWarning("Claude login: refresh failed")
-        return stored.oauth.expiresAt - now > 5 * MINUTE ? kept : null
-      }
-      const r = fresh.value
-      const oauth = {
-        ...stored.inner,
-        accessToken: r.access_token,
-        refreshToken: r.refresh_token ?? stored.oauth.refreshToken,
-        expiresAt: now + r.expires_in * 1000,
-        ...(r.refresh_token_expires_in !== undefined && {
-          refreshTokenExpiresAt: now + r.refresh_token_expires_in * 1000,
-        }),
-        ...(r.scope !== undefined && { scopes: r.scope.split(" ").filter((s) => s !== "") }),
-      }
-      // Written back only over the login it was refreshed from.
-      const again = (yield* heldOf(configDir)) ?? (yield* readClaude(configDir))
-      if (again?.oauth.refreshToken === stored.oauth.refreshToken) {
-        const whole = { ...again.whole, claudeAiOauth: oauth }
-        let saved = yield* writeClaude(configDir, again.where, whole)
-        for (let tries = 1; !saved && tries < 3; tries += 1) {
-          yield* Effect.sleep("1 second")
-          saved = yield* writeClaude(configDir, again.where, whole)
-        }
-        const unsavedLogin = parseStored(JSON.stringify(whole), again.where)
-        if (saved) {
+    // Refreshed and saved as one: a restart between the two would lose the rotated token.
+    Effect.uninterruptible(
+      Effect.gen(function* refreshing() {
+        // A refresh the Keychain didn't take is still the login: it's saved before anything else.
+        const unsaved = yield* heldOf(configDir)
+        if (unsaved !== null && (yield* writeClaude(configDir, unsaved.where, unsaved.whole))) {
           release(configDir)
-        } else if (unsavedLogin !== null) {
-          yield* Effect.logError("Claude login: refreshed but not saved; held beside it")
-          yield* Effect.ignore(
-            Effect.try(() => {
-              hold(configDir, unsavedLogin)
-            }),
-            { log: "Error", message: "Claude login: couldn't hold it" },
-          )
         }
-      }
-      const login: Lendable = {
-        credential: { secret: Redacted.make(r.access_token), until: oauth.expiresAt },
-        inner: oauth,
-      }
-      // The token it replaced is revoked: sessions on it, wherever it's lent, take this one up, in
-      // the background, so the turn that refreshed it never waits on another machine. One not heard
-      // (asleep) is left out: it's lent as its next session starts.
-      yield* Effect.forkDetach(
-        Effect.forEach(
-          [...(lentHomes.get(configDir)?.values() ?? [])].filter(
-            ({ machine }) => machine.reachable?.() !== false,
+        const stored = (yield* heldOf(configDir)) ?? (yield* readClaude(configDir))
+        if (stored === null) {
+          return null
+        }
+        const now = Date.now()
+        const kept: Lendable = { credential: credentialOf(stored.oauth), inner: stored.inner }
+        if (stored.oauth.expiresAt - now > CLAUDE_REFRESH_BEFORE) {
+          return kept
+        }
+        const r = yield* refreshed(configDir, stored.oauth)
+        if (r === null) {
+          return stored.oauth.expiresAt - now > 5 * MINUTE ? kept : null
+        }
+        const oauth = {
+          ...stored.inner,
+          accessToken: r.access_token,
+          refreshToken: r.refresh_token ?? stored.oauth.refreshToken,
+          expiresAt: now + r.expires_in * 1000,
+          ...(r.refresh_token_expires_in !== undefined && {
+            refreshTokenExpiresAt: now + r.refresh_token_expires_in * 1000,
+          }),
+          ...(r.scope !== undefined && { scopes: r.scope.split(" ").filter((s) => s !== "") }),
+        }
+        // Written back only over the login it was refreshed from.
+        const again = (yield* heldOf(configDir)) ?? (yield* readClaude(configDir))
+        if (again?.oauth.refreshToken === stored.oauth.refreshToken) {
+          const whole = { ...again.whole, claudeAiOauth: oauth }
+          let saved = yield* writeClaude(configDir, again.where, whole)
+          for (let tries = 1; !saved && tries < 3; tries += 1) {
+            yield* Effect.sleep("1 second")
+            saved = yield* writeClaude(configDir, again.where, whole)
+          }
+          const unsavedLogin = parseStored(JSON.stringify(whole), again.where)
+          if (saved) {
+            release(configDir)
+          } else if (unsavedLogin !== null) {
+            yield* Effect.logError("Claude login: refreshed but not saved; held beside it")
+            yield* Effect.ignore(
+              Effect.try(() => {
+                hold(configDir, unsavedLogin)
+              }),
+              { log: "Error", message: "Claude login: couldn't hold it" },
+            )
+          }
+        }
+        const login: Lendable = {
+          credential: { secret: Redacted.make(r.access_token), until: oauth.expiresAt },
+          inner: oauth,
+        }
+        // The token it replaced is revoked: sessions on it, wherever it's lent, take this one up, in
+        // the background, so the turn that refreshed it never waits on another machine. One not heard
+        // (asleep) is left out: it's lent as its next session starts.
+        yield* Effect.forkDetach(
+          Effect.forEach(
+            [...(lentHomes.get(configDir)?.values() ?? [])].filter(
+              ({ machine }) => machine.reachable?.() !== false,
+            ),
+            ({ machine, home }) => lendTo(machine, home, login),
+            { concurrency: "unbounded", discard: true },
           ),
-          ({ machine, home }) => lendTo(machine, home, login),
-          { concurrency: "unbounded", discard: true },
-        ),
-      )
-      return login
-    }),
+        )
+        return login
+      }),
+    ),
   )
 
 /**
