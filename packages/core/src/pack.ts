@@ -184,7 +184,8 @@ export const followTo = (dir: string, from: string, folder: string, release: str
     }
     const tree = (commit: string) =>
       treeOf(clone, commit, folder).pipe(
-        Effect.flatMap((t) => git("-C", clone, "rev-parse", `${t}^{tree}`)),
+        // `<commit>:<folder>` or a tree written: either names its tree as it is.
+        Effect.flatMap((t) => git("-C", clone, "rev-parse", t)),
         Effect.catch(() => Effect.succeed(null)),
       )
     const [was, now] = [yield* tree(pinned), yield* tree(release)]

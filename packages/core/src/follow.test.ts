@@ -61,6 +61,11 @@ test("follows a release that changes its folder or what it links to, never back"
     // Already there, or past it (a rollback): it stays.
     expect(await to(own, own)).toBeNull()
     expect(await to(own, first)).toBeNull()
+    // One with no links out of its folder moves as its own files change, and only then.
+    const plain = async (pinned: string, release: string) =>
+      await Effect.runPromise(followTo(dir, `github:o/r#${pinned}`, "extensions/two", release))
+    expect(await plain(linked, elsewhere)).toBe(elsewhere)
+    expect(await plain(elsewhere, own)).toBeNull()
     // A release its repository hasn't: another repository's extension stays.
     expect(await to(first, "f".repeat(40))).toBeNull()
   } finally {
