@@ -34,6 +34,8 @@ const allowed = [
   `python3 - <<'EOF'\ns = "while :; do sleep 1; done"\nEOF`,
   `PERSON_ASKED='watch it' while :; do sleep 5; done`,
   `grep -n "sleep" scripts/ship.sh | head`,
+  // A loop that names sleep, never running it (Dec 8: refused).
+  `ssh mini 'for p in $(pgrep -x sleep); do pp=$(ps -o ppid= -p $p); echo ...; done'`,
 ]
 
 test("a shell loop that sleeps is refused, over ssh and in sh -c too", () => {

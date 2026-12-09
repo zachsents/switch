@@ -678,6 +678,7 @@ export const spotifyApp = defineApp<Spotify>({
   instructions:
     "The user's Spotify: playback on any of their devices, search, playlists, library and history. URIs (spotify:track:…) or open.spotify.com links. Several accounts can be connected: each tool takes an optional account (see accounts), needed when more than one is. Not connected: put the Client ID of the user's Spotify developer app in with connections_client, then connections_request spotify.",
   connections: pkg.extension.connections,
+  reaches: { follows: ["connection.added", "connection.removed"] },
   tools: [
     now,
     playingNow,

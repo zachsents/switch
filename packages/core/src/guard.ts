@@ -52,8 +52,41 @@ import { compiled } from "./self.ts"
 const HEREDOC =
   /^(?<head>[^\n]*?)<<-?\s*(?<q>['"]?)(?<tag>\w+)\k<q>[^\n]*\n[\s\S]*?\n\s*\k<tag>\s*(?=\n|$)/gmu
 const RUNS = /(?:^|[\s|;&(/])(?:sh|bash|zsh|ssh)(?=\s|$)/u
-/** A shell loop that sleeps between looks. */
+/**
+ * The words of a shell loop that sleeps, loosely: for a process's command line (loops.ts), whose
+ * quoting is gone. A command's own text is read by `sleeps`.
+ */
 export const LOOP = /\b(?:while|until|for)\b[\s\S]*?\bdo\b[\s\S]*?\bsleep\b[\s\S]*?\bdone\b/u
+
+// Where a word is a command: a line's start, after a separator or an opening quote (ssh's or
+// `sh -c`'s words), or after a keyword that begins a list (`do sleep 5`).
+const CMD = String.raw`(?:^|[;&|(){}\n'"\x60]|\$\(|\b(?:do|then|else)\s)\s*`
+const OPENS = new RegExp(`${CMD}(?:while|until|for)\\s`, "gmu")
+const KEYWORDS = /(?:^|[;&|\n'"(])\s*(?<kw>do|done)(?=[\s;&|)'"]|$)/gmu
+// `sleep` run, not named: `pgrep -x sleep` or `grep sleep` names it (Dec 8: a loop over
+// `$(pgrep -x sleep)` was refused).
+const SLEEP = new RegExp(`${CMD}(?:command\\s+|exec\\s+)?(?:\\S*/)?sleep(?=\\s|$)`, "mu")
+
+/** Whether text runs `sleep` as a command inside the body of a while, until or for loop. */
+export const sleeps = (text: string) =>
+  [...text.matchAll(OPENS)].some((open) => {
+    const start = open.index + open[0].length
+    let depth = 0
+    let from = -1
+    for (const k of text.slice(start).matchAll(KEYWORDS)) {
+      const at = start + k.index + k[0].length
+      if (k.groups?.kw === "do") {
+        depth += 1
+        from = depth === 1 ? at : from
+      } else if (depth > 0) {
+        depth -= 1
+        if (depth === 0) {
+          return SLEEP.test(text.slice(from, at - "done".length))
+        }
+      }
+    }
+    return false
+  })
 
 // Where a command starts: the line's start, after a separator, or after a wrapper that runs the rest.
 const AT = String.raw`(?:^|[;&|(\n\x60]|\$\()\s*(?:(?:nohup|setsid|exec|time|command|caffeinate(?:\s+-\w+)*|env(?:\s+\w+=\S*)*)\s+)*`
@@ -108,7 +141,7 @@ export const sleepLoop = (command: string, cwd = process.cwd(), depth = 0): bool
     }
     return head
   })
-  if (LOOP.test(own)) {
+  if (sleeps(own)) {
     return true
   }
   if (depth > 1) {

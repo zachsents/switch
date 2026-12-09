@@ -17,7 +17,7 @@ import type { Question } from "@switch/models"
 import { Effect, Layer, Schedule } from "effect"
 
 import { threadOf } from "./context.ts"
-import { bare, HostLoops } from "./loops.ts"
+import { bare, HostLoops, LOOPS_MS } from "./loops.ts"
 
 const MIN = 60_000
 /** Idle this long, past what its call in flight may take, is stalled. */
@@ -363,6 +363,89 @@ const queuedOf = (db: Database, rows: readonly TaskRow[]): Queued[] => {
   })
 }
 
+/** A machine's sleep loops as its host last listed them by `upto`, bared (loops.ts); null if never. */
+const loopsOn = (db: Database, machine: string, upto: number) => {
+  const row = db
+    .query<{ commands: string; time: number }, [string, string, number]>(
+      `SELECT json_extract(payload, '$.commands') AS commands, time FROM events
+       WHERE type = ? AND json_extract(payload, '$.machine') = ? AND seq <= ?
+       ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(HostLoops.type, machine, upto)
+  if (!row) {
+    return null
+  }
+  const commands: unknown = JSON.parse(row.commands)
+  return {
+    at: row.time,
+    commands: Array.isArray(commands) ? commands.map((c) => bare(str(c))) : [],
+  }
+}
+
+/**
+ * Whether a loop a task ran at `at` on `machine` still runs: on the list its machine's host last
+ * sent, by its first words, bared. A list sent before the loop began doesn't know it yet, nor a
+ * machine whose host never sent one: a loop that new counts as running for a host's look or two.
+ */
+const liveness = (db: Database, now: number, upto = Number.MAX_SAFE_INTEGER) => {
+  const lists = new Map<string, ReturnType<typeof loopsOn>>()
+  return (machine: string, command: string, at: number) => {
+    if (!lists.has(machine)) {
+      lists.set(machine, loopsOn(db, machine, upto))
+    }
+    const list = lists.get(machine) ?? null
+    if (list === null || list.at < at) {
+      return now - at < 3 * LOOPS_MS
+    }
+    const needle = bare(command).slice(0, 160)
+    return list.commands.some((c) => c.includes(needle))
+  }
+}
+
+/**
+ * Open poll surprises whose loops are all gone: each loop the task left, in the background or
+ * unanswered, no longer runs (`liveness`).
+ */
+const goneOf = (
+  db: Database,
+  open: readonly { id: string; thread: string | null }[],
+  now: number,
+  upto: number,
+) => {
+  const tools = db.query<{ seq: number; body: string; time: number }, [string, number]>(
+    `SELECT i.seq, i.body, e.time FROM thread_items i JOIN events e ON e.seq = i.seq
+     WHERE i.thread = ? AND i.seq <= ? AND i.body LIKE '%sleep%' ORDER BY i.seq`,
+  )
+  const answered = db.query<{ one: number }, [string, number, number, string]>(
+    `SELECT 1 AS one FROM thread_items WHERE thread = ? AND seq > ? AND seq <= ?
+       AND json_extract(body, '$.kind') = 'result' AND json_extract(body, '$.id') = ? LIMIT 1`,
+  )
+  const host = db.query<{ host: string | null }, [string]>(
+    "SELECT host FROM threads WHERE thread = ?",
+  )
+  const live = liveness(db, now, upto)
+  return open.flatMap((s) => {
+    if (s.thread === null || !s.id.startsWith(`${PREFIX}poll:`)) {
+      return []
+    }
+    const { thread } = s
+    const ranOn = (host.get(thread)?.host ?? "").split(":")[0] ?? ""
+    const running = tools.all(thread, upto).some((r) => {
+      const body: unknown = JSON.parse(r.body)
+      if (!isJson(body) || body.kind !== "tool" || !isPoll(body)) {
+        return false
+      }
+      const input = inputOf(body)
+      if (input.run_in_background !== true && answered.get(thread, r.seq, upto, str(body.id))) {
+        return false
+      }
+      const machine = /^macos-(?<machine>.+)_exec$/u.exec(toolName(body))?.groups?.machine ?? ranOn
+      return live(machine, str(input.command), r.time)
+    })
+    return running ? [] : [s.id]
+  })
+}
+
 /** Loops a task ran in its shell lately that sleep between looks. */
 const pollsOf = (db: Database, rows: readonly TaskRow[], now: number, upto: number): Poll[] => {
   const recent = db.query<{ seq: number; body: string; time: number }, [string, number, number]>(
@@ -373,6 +456,7 @@ const pollsOf = (db: Database, rows: readonly TaskRow[], now: number, upto: numb
     `SELECT 1 AS one FROM thread_items WHERE thread = ? AND seq > ?
        AND json_extract(body, '$.kind') = 'result' AND json_extract(body, '$.id') = ? LIMIT 1`,
   )
+  const live = liveness(db, now, upto)
   return rows.flatMap((t) => {
     if (t.status !== "running" && t.status !== "limited" && t.ended_at < now - POLL_BACK_MS) {
       return []
@@ -389,6 +473,12 @@ const pollsOf = (db: Database, rows: readonly TaskRow[], now: number, upto: numb
       }
       const name = toolName(body)
       const exec = /^macos-(?<machine>.+)_exec$/u.exec(name)
+      const machine = exec?.groups?.machine ?? (t.host ?? "").split(":")[0] ?? ""
+      // Only a loop still running is news: one long gone, or one from before a restart, isn't
+      // (Dec 8: loops from 12:50 to 14:00, all gone, were raised again after a deploy at 15:49).
+      if (!live(machine, str(input.command), r.time)) {
+        return []
+      }
       return [
         {
           thread: t.thread,
@@ -398,72 +488,10 @@ const pollsOf = (db: Database, rows: readonly TaskRow[], now: number, upto: numb
           at: r.time,
           command: clip(str(input.command), 400),
           background: input.run_in_background === true,
-          machine: exec?.groups?.machine ?? (t.host ?? "").split(":")[0] ?? "",
+          machine,
         },
       ]
     })
-  })
-}
-
-/** A machine's sleep loops as its host last listed them, bared (loops.ts); null if it never has. */
-const loopsOn = (db: Database, machine: string) => {
-  const row = db
-    .query<{ commands: string }, [string, string]>(
-      `SELECT json_extract(payload, '$.commands') AS commands FROM events
-       WHERE type = ? AND json_extract(payload, '$.machine') = ? ORDER BY seq DESC LIMIT 1`,
-    )
-    .get(HostLoops.type, machine)
-  if (!row) {
-    return null
-  }
-  const commands: unknown = JSON.parse(row.commands)
-  return Array.isArray(commands) ? commands.map((c) => bare(str(c))) : []
-}
-
-/**
- * Open poll surprises whose loops are all gone: each loop the task left, in the background or
- * unanswered, is on no list its machine's host last sent. One whose machine never sent stays.
- */
-const goneOf = (db: Database, open: readonly { id: string; thread: string | null }[]) => {
-  const tools = db.query<{ seq: number; body: string }, [string]>(
-    `SELECT seq, body FROM thread_items WHERE thread = ? AND body LIKE '%sleep%' ORDER BY seq`,
-  )
-  const answered = db.query<{ one: number }, [string, number, string]>(
-    `SELECT 1 AS one FROM thread_items WHERE thread = ? AND seq > ?
-       AND json_extract(body, '$.kind') = 'result' AND json_extract(body, '$.id') = ? LIMIT 1`,
-  )
-  const host = db.query<{ host: string | null }, [string]>(
-    "SELECT host FROM threads WHERE thread = ?",
-  )
-  const lists = new Map<string, string[] | null>()
-  const listOf = (machine: string) => {
-    if (!lists.has(machine)) {
-      lists.set(machine, loopsOn(db, machine))
-    }
-    return lists.get(machine) ?? null
-  }
-  return open.flatMap((s) => {
-    if (s.thread === null || !s.id.startsWith(`${PREFIX}poll:`)) {
-      return []
-    }
-    const { thread } = s
-    const ranOn = (host.get(thread)?.host ?? "").split(":")[0] ?? ""
-    const running = tools.all(thread).some((r) => {
-      const body: unknown = JSON.parse(r.body)
-      if (!isJson(body) || body.kind !== "tool" || !isPoll(body)) {
-        return false
-      }
-      const input = inputOf(body)
-      if (input.run_in_background !== true && answered.get(thread, r.seq, str(body.id))) {
-        return false
-      }
-      const machine = /^macos-(?<machine>.+)_exec$/u.exec(toolName(body))?.groups?.machine ?? ranOn
-      const list = listOf(machine)
-      // Its first words, bared, as the host's list holds the whole command line around them.
-      const needle = bare(str(input.command)).slice(0, 160)
-      return list === null || list.some((c) => c.includes(needle))
-    })
-    return running ? [] : [s.id]
   })
 }
 
@@ -540,7 +568,7 @@ export const factsOf = (
         (s) => s.thread !== null && !going.has(s.thread) && !s.id.startsWith(`${PREFIX}poll:`),
       )
       .map((s) => s.id),
-    gone: goneOf(db, open),
+    gone: goneOf(db, open, now, upto),
   }
 }
 

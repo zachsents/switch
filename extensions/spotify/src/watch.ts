@@ -6,8 +6,8 @@
 // only sets where things stand. A heartbeat every 5 minutes from this loop, and at once when what's
 // failing changes: one for all the accounts, saying each's own. Accounts connected or gone are
 // found within a minute.
-import { Cause, Effect, Exit, Fiber, Layer, Scope } from "effect"
-import { AppEvents } from "switch-ext-kit"
+import { Cause, Effect, Exit, Fiber, Layer, Option, Queue, Scope } from "effect"
+import { AppEvents, Host } from "switch-ext-kit"
 
 import { CurrentAccount, Spotify } from "./api.ts"
 import { SpotifyError } from "./error.ts"
@@ -186,9 +186,27 @@ export const watching = Layer.effectDiscard(
             }
           }
         })
-      // Accounts come and go: each connected one has its loop, found again every minute.
+      // Accounts come and go: each connected one has its loop, listed again when a Spotify account
+      // is connected or removed (connection events), and a minute after a listing that failed.
       const loops = new Map<string, Fiber.Fiber<never>>()
-      // gap-filler: accounts connected or removed are found again each minute (no connection event reaches this extension)
+      const relist = yield* Queue.sliding<true>(1)
+      const host = yield* Effect.serviceOption(Host)
+      if (Option.isSome(host)) {
+        yield* Effect.forkIn(
+          Effect.ignore(
+            host.value.follow(["connection.added", "connection.removed"], (e) => {
+              const p = (e.payload ?? {}) as { readonly provider?: unknown; readonly id?: unknown }
+              return p.provider === "spotify" ||
+                (typeof p.id === "string" && p.id.startsWith("spotify:"))
+                ? Effect.asVoid(Queue.offer(relist, true))
+                : Effect.void
+            }),
+          ),
+          scope,
+        )
+      }
+      // gap-filler: only the backoff after a failed listing is on a clock (the host says nothing when it
+      // can list again); otherwise it waits on connection events.
       for (;;) {
         const listed = yield* Effect.exit(spotify.accounts)
         if (Exit.isFailure(listed)) {
@@ -211,7 +229,10 @@ export const watching = Layer.effectDiscard(
           }
         }
         yield* beat()
-        yield* Effect.sleep(FAILED_MS)
+        // A listing that failed is tried again a minute on (a backoff), else on the next connection event.
+        yield* unlisted === null
+          ? Queue.take(relist)
+          : Effect.raceFirst(Effect.sleep(FAILED_MS), Queue.take(relist))
       }
     }),
   ),

@@ -3,7 +3,9 @@
 // socket, MQTT, a file watch) whenever the source has them; a loop that looks again every so often
 // is only a gap-filler where none exists, sparse, jittered and one at a time.
 //
-//   no-poll [path…]     (paths default to .)
+//   no-poll [path…]           (paths default to .)
+//   no-poll --table [path…]   every clock loop, marked or not, one per line (tab-separated: file,
+//                             line, what, kind, reason; kind UNMARKED for one that fails), exit 0
 //
 // It flags, in TypeScript and Python: setInterval; Effect's Schedule.spaced, fixed, cron and
 // windowed outside a retry; Effect.forever around a sleep; a setTimeout that re-arms its own
@@ -282,7 +284,10 @@ const remarks = (lines: readonly string[], i: number): string => {
   return lines.slice(from, i + 1).join("\n")
 }
 
-const roots = process.argv.slice(2)
+const table = process.argv[2] === "--table"
+const roots = process.argv.slice(table ? 3 : 2)
+const KIND = /(?:\/\/|#|\*)\s*(gap-filler|periodic|timer):\s*([^\n]*)/u
+const rows: string[] = []
 const found: string[] = []
 for (const file of (roots.length > 0 ? roots : ["."]).flatMap(files)) {
   const source = readFileSync(file, "utf-8")
@@ -294,15 +299,23 @@ for (const file of (roots.length > 0 ? roots : ["."]).flatMap(files)) {
       continue
     }
     seen.add(h.at)
-    if (!MARK.test(remarks(lines, h.at - 1))) {
+    const said = remarks(lines, h.at - 1)
+    if (table) {
+      const kind = MARK.test(said) ? KIND.exec(said) : null
+      rows.push(
+        [path.relative(".", file), h.at, h.what, kind?.[1] ?? "UNMARKED", kind?.[2]?.trim() ?? ""].join(
+          "\t",
+        ),
+      )
+    } else if (!MARK.test(said)) {
       found.push(`${path.relative(".", file)}:${h.at}: ${h.what}`)
     }
   }
 }
-for (const f of found) {
+for (const f of table ? rows : found) {
   console.log(f)
 }
-if (found.length > 0) {
+if (!table && found.length > 0) {
   console.log(
     "A loop that looks again on a clock. Listen to the source's own events instead (a push channel, a webhook, a socket, MQTT, a file watch). Only where it has none, keep the loop sparse, jittered and serialized, and say so in a comment on the line or right above it: `// gap-filler: <why there's no event source>`, `// periodic: <why the work itself is on a clock>` for a heartbeat, a sample or a schedule, or `// timer: <the known moment it sleeps until>`.",
   )
