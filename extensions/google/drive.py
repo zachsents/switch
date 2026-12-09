@@ -38,6 +38,7 @@ import uuid
 import zipfile
 
 import sbmcp
+import reconnect
 import switch_core
 from server import part, home as home_of
 from google_oauth import CONNECT, OPENS, SWITCH, Disconnected, Google, TokenError
@@ -283,24 +284,28 @@ def check(acct):
 
 
 def ask_reconnect(acct):
-    """Puts connecting a dead account again in the person's queue, once; it closes itself when the account is back."""
+    """Puts connecting a dead account again in the person's queue: one card an account for all its senses
+    (reconnect.py), so an account Gmail already asked about gets none from here; it closes itself when it's back."""
     if acct.asked:
         return
-    try:
-        link = google.consent_url(acct.address)
-    except (RuntimeError, OSError) as e:
-        log(f"{acct.address}: can't make a link to connect it again ({e}); I'll try next time")
-        return
-    acct.asked = True
-    app.emit("ask", {
-        "type": "task",
-        "text": (f"Google stopped letting me put files on **{acct.address}**'s Drive ({acct.error}), so I can't share files "
-                 "by link from it. Connect it again from any browser, your phone's too: pick that account, then Allow. "
-                 "I only ever see the files I put there myself."),
-        "assists": [{"label": f"Connect {acct.address}", "url": link}],
-        "resolve_when": f'entities | where id == "{acct.entity}" and facts.connected == true',
-    }, about=[acct.entity])
 
+    def emit(ask_id):
+        try:
+            link = google.consent_url(acct.address)
+        except (RuntimeError, OSError) as e:
+            log(f"{acct.address}: can't make a link to connect it again ({e}); I'll try next time")
+            return False
+        app.emit("ask", {
+            "type": "task",
+            "text": (f"Google stopped letting me use **{acct.address}** ({acct.error}): its Drive, Gmail and Sheets. "
+                     "Connect it again from any browser, your phone's too: pick that account, then Allow."),
+            "assists": [{"label": f"Connect {acct.address}", "url": link}],
+            "resolve_when": f'entities | where id == "{acct.entity}" and facts.connected == true',
+        }, about=[acct.entity], id=ask_id)
+        return True
+
+    if reconnect.ask(acct.address, emit):
+        acct.asked = True
 
 def heartbeat():
     live = sorted(a.address for a in accounts.values() if a.connected)

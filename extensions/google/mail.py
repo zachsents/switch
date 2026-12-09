@@ -56,6 +56,7 @@ import urllib.request
 
 import grant
 import sbmcp
+import reconnect
 import switch_core
 from server import part, home as home_of
 from google_oauth import SWITCH, Disconnected, Google, TokenError
@@ -618,24 +619,29 @@ def report(acct, force=False):
 
 
 def ask_reconnect(acct):
-    """Puts reconnecting a dead account in the person's queue, once; it closes itself when the account is back."""
+    """Puts reconnecting a dead account in the person's queue: one card an account for all its senses (reconnect.py),
+    kept across restarts; it closes itself when the account is back."""
     if acct.asked_reconnect:
         return
-    try:
-        link = google.consent_url(acct.address)
-    except (RuntimeError, OSError) as e:
-        log(f"{acct.address}: can't make a link to connect it again ({e}); I'll try next time")
-        return
-    acct.asked_reconnect = True
-    record("ask", {
-        "type": "task",
-        "text": (f"Gmail stopped letting me read **{acct.address}** ({acct.error}). Connect it again from any browser, your "
-                 "phone's too: pick that account, then Continue past Google's \"hasn't verified this app\" page (it's your own "
-                 "app) and Allow read access."),
-        "assists": [{"label": f"Connect {acct.address}", "url": link}],
-        "resolve_when": f'entities | where id == "{acct.entity}" and facts.connected == true',
-    }, [acct.entity], stream="asks")
 
+    def emit(ask_id):
+        try:
+            link = google.consent_url(acct.address)
+        except (RuntimeError, OSError) as e:
+            log(f"{acct.address}: can't make a link to connect it again ({e}); I'll try next time")
+            return False
+        record("ask", {
+            "type": "task",
+            "text": (f"Google stopped letting me use **{acct.address}** ({acct.error}): its Gmail, Drive and Sheets. "
+                     "Connect it again from any browser, your phone's too: pick that account, then Continue past Google's "
+                     "\"hasn't verified this app\" page (it's your own app) and Allow."),
+            "assists": [{"label": f"Connect {acct.address}", "url": link}],
+            "resolve_when": f'entities | where id == "{acct.entity}" and facts.connected == true',
+        }, [acct.entity], stream="asks", id=ask_id)
+        return True
+
+    if reconnect.ask(acct.address, emit):
+        acct.asked_reconnect = True
 
 def sync(acct):
     """Whether it read the account's history to its end."""
