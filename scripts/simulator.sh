@@ -138,7 +138,7 @@ if [ "$1" = tick ]; then
   udid=$(shared)
   tripped=
   if [ -f "$dir/tripped" ]; then
-    if [ $(($(date +%s) - $(stat -f %m "$dir/tripped" 2> /dev/null || stat -c %Y "$dir/tripped"))) -lt 3600 ]; then
+    if [ -n "$(find "$dir/tripped" -mmin -60 2> /dev/null)" ]; then
       tripped=1
     else
       rm -f "$dir/tripped"
