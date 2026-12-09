@@ -1,0 +1,73 @@
+--- a/Makefile
++++ b/Makefile
+@@ -18,7 +18,7 @@
+ BACKEND_FLAGS_windows = -DNOMINMAX -D_WIN32_WINNT=0x0A00
+ BACKEND_DIR_macos = macos
+ BACKEND_FLAGS_macos = -mmacosx-version-min=12.3 -Werror=unguarded-availability-new
+-BACKEND_LIBS_macos = -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework ApplicationServices -framework AppKit -framework Foundation
++BACKEND_LIBS_macos = -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework ApplicationServices -framework AppKit -framework Carbon -framework Foundation
+ ifneq ($(filter-out $(AVAILABLE_BACKENDS),$(BACKENDS)),)
+ $(error Unknown BACKENDS '$(filter-out $(AVAILABLE_BACKENDS),$(BACKENDS))'; available: $(AVAILABLE_BACKENDS))
+ endif
+--- a/src/engine/backends/macos/input.mm	2026-12-09 00:17:04
++++ b/src/engine/backends/macos/input.mm	2026-12-09 00:17:29
+@@ -202,11 +202,59 @@
+     units[1] = UniChar(0xdc00 + ((codepoint - 0x10000) & 0x3ff));
+     return 2;
+   }
++  /// A key of the active keyboard layout that types a character, and the modifiers it takes.
++  struct Stroke { CGKeyCode key; bool shift; bool option; };
++  /// The key and modifiers the active layout (else an ASCII-capable one) types the codepoint with,
++  /// found by translating each key; none when no single keystroke makes it (a dead key's, an emoji).
++  static std::optional<Stroke> strokeFor(uint32_t codepoint) {
++    UniChar want[2];
++    const UniCharCount wanted = unicodeUnits(codepoint, want);
++    for (const bool ascii : {false, true}) {
++      TISInputSourceRef input = ascii ? TISCopyCurrentASCIICapableKeyboardLayoutInputSource()
++                                      : TISCopyCurrentKeyboardLayoutInputSource();
++      if (!input) continue;
++      std::optional<Stroke> found;
++      const auto data = static_cast<CFDataRef>(TISGetInputSourceProperty(input, kTISPropertyUnicodeKeyLayoutData));
++      const auto layout = data ? reinterpret_cast<const UCKeyboardLayout*>(CFDataGetBytePtr(data)) : nullptr;
++      // Plain first, then shift, option, both; the keypad never (its codes
++      // differ from the main block's, which a field may expect).
++      for (int mods = 0; layout && mods < 4 && !found; mods++) {
++        const UInt32 state = ((mods & 1) ? (shiftKey >> 8) : 0) | ((mods & 2) ? (optionKey >> 8) : 0);
++        for (UInt16 key = 0; key < 0x7f && !found; key++) {
++          if (key >= kVK_ANSI_KeypadDecimal && key <= kVK_ANSI_Keypad9) continue;
++          UInt32 dead = 0;
++          UniChar out[4];
++          UniCharCount length = 0;
++          if (UCKeyTranslate(layout, key, kUCKeyActionDown, state, LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask,
++                             &dead, 4, &length, out) != noErr) continue;
++          if (length == wanted && out[0] == want[0] && (wanted == 1 || out[1] == want[1]))
++            found = Stroke{CGKeyCode(key), (mods & 1) != 0, (mods & 2) != 0};
++        }
++      }
++      CFRelease(input);
++      if (found) return found;
++    }
++    return std::nullopt;
++  }
++  /// Types a character as the real keystroke the layout makes it with (shift and option pressed
++  /// around it), as a keyboard would, so a secure field and the login window, which read the key
++  /// rather than the event's text, get the character; only one no key makes goes as text.
+   void type(uint32_t codepoint) {
+     if (codepoint == '\n' || codepoint == '\t') {
+       const NativeKey key = NativeKey(codepoint == '\n' ? kVK_Return : kVK_Tab);
+       send(keyEvent(key, true, 0));
+       send(keyEvent(key, false, 0));
++      return;
++    }
++    if (const auto stroke = strokeFor(codepoint)) {
++      const CGEventFlags shift = stroke->shift ? kCGEventFlagMaskShift : 0;
++      const CGEventFlags both = shift | (stroke->option ? kCGEventFlagMaskAlternate : 0);
++      if (stroke->shift) send(keyEvent(NativeKey(kVK_Shift), true, shift));
++      if (stroke->option) send(keyEvent(NativeKey(kVK_Option), true, both));
++      send(keyEvent(NativeKey(stroke->key), true, both));
++      send(keyEvent(NativeKey(stroke->key), false, both));
++      if (stroke->option) send(keyEvent(NativeKey(kVK_Option), false, shift));
++      if (stroke->shift) send(keyEvent(NativeKey(kVK_Shift), false, 0));
+       return;
+     }
+     UniChar units[2];

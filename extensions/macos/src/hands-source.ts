@@ -7,6 +7,7 @@ export const source = String.raw`// The macOS extension's hands: what needs Acce
 // which this runs under.
 import AppKit
 import ApplicationServices
+import Carbon
 import CoreGraphics
 import Foundation
 import IOKit.ps
@@ -221,18 +222,68 @@ func pressKeys(_ combo: String) throws {
   post(code, flags: flags)
 }
 
-func typeText(_ s: String) {
-  let units = Array(s.utf16)
-  var i = 0
-  while i < units.count {
-    let chunk = Array(units[i..<min(i + 16, units.count)])
-    for down in [true, false] {
-      let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
-      e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-      e?.post(tap: .cghidEventTap)
+/// The key and modifiers the active keyboard layout (else an ASCII-capable one) types a character
+/// with, found by translating each key; nil when no single keystroke makes it (a dead key's, an emoji).
+func stroke(_ c: Character) -> (key: CGKeyCode, flags: CGEventFlags)? {
+  let want = Array(String(c).utf16)
+  for source in [TISCopyCurrentKeyboardLayoutInputSource(), TISCopyCurrentASCIICapableKeyboardLayoutInputSource()] {
+    guard let input = source?.takeRetainedValue(),
+      let raw = TISGetInputSourceProperty(input, kTISPropertyUnicodeKeyLayoutData)
+    else { continue }
+    let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+    let found: (CGKeyCode, CGEventFlags)? = data.withUnsafeBytes { bytes in
+      guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return nil }
+      // Plain first, then shift, option, both; the keypad never (its codes differ from the main block's).
+      for (state, flags) in [(0, []), (shiftKey >> 8, .maskShift), (optionKey >> 8, .maskAlternate),
+        ((shiftKey | optionKey) >> 8, [.maskShift, .maskAlternate])] as [(Int, CGEventFlags)] {
+        for key in 0..<0x7f where !(0x41...0x5c).contains(key) {
+          var dead: UInt32 = 0
+          var out = [UniChar](repeating: 0, count: 4)
+          var length = 0
+          let status = UCKeyTranslate(layout, UInt16(key), UInt16(kUCKeyActionDown), UInt32(state), UInt32(LMGetKbdType()),
+            OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, 4, &length, &out)
+          if status == noErr, Array(out[0..<length]) == want { return (CGKeyCode(key), flags) }
+        }
+      }
+      return nil
     }
-    usleep(20000)
-    i += 16
+    if let found { return found }
+  }
+  return nil
+}
+
+func keyEvent(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) {
+  let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+  e?.flags = flags
+  e?.post(tap: .cghidEventTap)
+}
+
+/// Types text as the real keystrokes the layout makes it with (shift and option pressed around
+/// each), as a keyboard would, so a secure field and the login window, which read the key rather
+/// than the event's text, get the right characters; only a character no key makes goes as text.
+func typeText(_ s: String) {
+  for c in s {
+    if c == "\n" || c == "\r\n" || c == "\t" {
+      post(c == "\t" ? 48 : 36)
+      continue
+    }
+    if let (key, flags) = stroke(c) {
+      let shift: CGEventFlags = flags.contains(.maskShift) ? .maskShift : []
+      if flags.contains(.maskShift) { keyEvent(56, true, shift) }
+      if flags.contains(.maskAlternate) { keyEvent(58, true, flags) }
+      keyEvent(key, true, flags)
+      keyEvent(key, false, flags)
+      if flags.contains(.maskAlternate) { keyEvent(58, false, shift) }
+      if flags.contains(.maskShift) { keyEvent(56, false, []) }
+    } else {
+      let units = Array(String(c).utf16)
+      for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+        e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        e?.post(tap: .cghidEventTap)
+      }
+    }
+    usleep(8000)
   }
 }
 

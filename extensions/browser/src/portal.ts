@@ -1,7 +1,8 @@
 // An ask's live view (Switchboard's portals, its SPEC §11.4): this Mac's screen, streamed as H.264 by
 // screen-relay's engine (pinned in package.json) on loopback, for the core to relay to the user's
-// own apps. The engine is built here from the package once, started when a view opens and stopped
-// once none is left. Every view gets a grant of its own, for one connection, which closing it
+// own apps. The engine is built here from the package once (with screen-relay-keys.patch: typed
+// characters go as the layout's real keystrokes, which a secure field and the login window read,
+// not as text they ignore), started when a view opens and stopped once none is left. Every view gets a grant of its own, for one connection, which closing it
 // revokes; the engine's own token never leaves this process. Opening one to drive brings its
 // session's tab to the front first, since the engine shows the whole screen. Nothing of what it
 // shows or what's typed in it passes through here.
@@ -10,7 +11,7 @@
 // Mac reaches it there; one on another machine can't, so its views go through a relay of this
 // process's own on the address this Mac reaches the core from, which takes only a connection that
 // carries a grant open here and passes it to the engine on loopback, frames untouched.
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { once } from "node:events"
 import {
   chmodSync,
@@ -18,6 +19,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -38,7 +40,11 @@ const VERSION = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ version: Schema.String })),
 )(readFileSync(path.join(PACKAGE, "package.json"), "utf-8")).version
 const Grant = Schema.Struct({ id: Schema.String, token: Schema.String })
-const DIR = path.join(chrome.HOME, "screen-relay", VERSION)
+/** What the pinned package's engine is built with: real keystrokes for typed characters. */
+const PATCH = path.join(import.meta.dir, "screen-relay-keys.patch")
+/** Each package and patch builds an engine of its own, so a changed patch builds anew. */
+const BUILD = `${VERSION}-${createHash("sha256").update(readFileSync(PATCH)).digest("hex").slice(0, 12)}`
+const DIR = path.join(chrome.HOME, "screen-relay", BUILD)
 const ENGINE = path.join(DIR, "relay-engine")
 const VIEWER = path.join(DIR, "viewer")
 const TOKEN = path.join(chrome.HOME, "screen-relay", "token")
@@ -61,6 +67,17 @@ const build = async () => {
     for (const part of ["Makefile", "src/engine"]) {
       cpSync(path.join(PACKAGE, part), path.join(work, part), { recursive: true })
     }
+    const patch = Bun.spawn(["patch", "-p1", "--forward", "-s", "-i", PATCH], {
+      cwd: work,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [patched, said] = await Promise.all([patch.exited, new Response(patch.stdout).text()])
+    if (patched !== 0) {
+      throw new Error(
+        `The screen engine's patch didn't apply to screen-relay ${VERSION}: ${said.trim()}`,
+      )
+    }
     const make = Bun.spawn(["make", "-j8", "relay-engine"], {
       cwd: work,
       env: { ...process.env, PATH: `${BREW}:${process.env.PATH ?? ""}` },
@@ -77,6 +94,12 @@ const build = async () => {
     mkdirSync(DIR, { recursive: true })
     cpSync(path.join(PACKAGE, "dist/viewer"), VIEWER, { recursive: true })
     renameSync(path.join(work, "relay-engine"), ENGINE)
+    // An engine of an earlier package or patch isn't run again.
+    for (const kept of readdirSync(path.dirname(DIR))) {
+      if (kept !== BUILD && kept !== path.basename(TOKEN)) {
+        rmSync(path.join(path.dirname(DIR), kept), { recursive: true, force: true })
+      }
+    }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
