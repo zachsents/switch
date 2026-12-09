@@ -219,6 +219,14 @@ interface Provider {
   readonly scopeWhenOmitted?: "requested"
   /** Without OpenID, who signed in: this URL's JSON, read with the new access token, names the account in `field`. */
   readonly profile?: { readonly url: string; readonly field: string }
+  /**
+   * Scopes an account is asked for and must hold only when `keeps` takes it; any other account,
+   * or one not known yet, goes without them.
+   */
+  readonly lapsing?: {
+    readonly scopes: readonly string[]
+    readonly keeps: (account: string) => boolean
+  }
 }
 
 const PROVIDERS: readonly Provider[] = [
@@ -230,6 +238,18 @@ const PROVIDERS: readonly Provider[] = [
     revoke: "https://oauth2.googleapis.com/revoke",
     identity: ["openid", "email"],
     extra: { access_type: "offline", prompt: "consent", include_granted_scopes: "true" },
+    // A Workspace domain's Google Cloud session control lapses a grant holding a Cloud scope every
+    // few hours (16 by default): its refresh answers invalid_grant, invalid_rapt, and the account
+    // needs consent again. Only a consumer account (Gmail) is asked for one; an extension that
+    // needs one (Gmail's push reads Pub/Sub) uses it through whichever account has it.
+    lapsing: {
+      scopes: [
+        "https://www.googleapis.com/auth/pubsub",
+        "https://www.googleapis.com/auth/cloud-platform",
+        "https://www.googleapis.com/auth/cloud-platform.read-only",
+      ],
+      keeps: (account) => /@(?:gmail|googlemail)\.com$/iu.test(account),
+    },
   },
   {
     name: "microsoft",
@@ -258,6 +278,27 @@ const providerOf = (name: string) => {
     throw new Error(`No provider ${name}`)
   }
   return p
+}
+
+/** Of `scopes`, those `account` is asked for and must hold: without any that would lapse for it. */
+export const scopesFor = (
+  provider: string,
+  account: string | undefined,
+  scopes: readonly string[],
+) => {
+  const lapsing = PROVIDERS.find((p) => p.name === provider)?.lapsing
+  return lapsing === undefined || (account !== undefined && lapsing.keeps(account))
+    ? scopes
+    : scopes.filter((scope) => !lapsing.scopes.includes(scope))
+}
+
+/** What a consent asks of `account`; leaving a scope out, it mustn't come back with those granted before. */
+const consentScopes = (p: Provider, account: string | undefined, asked: readonly string[]) => {
+  const kept = scopesFor(p.name, account, asked)
+  return {
+    scopes: [...new Set([...p.identity, ...kept])],
+    extra: kept.length < asked.length ? { ...p.extra, include_granted_scopes: "false" } : p.extra,
+  }
 }
 
 const grantedScopes = (
@@ -659,7 +700,7 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
         return all.map((c): ConnectionView => {
           const n = wanted.find((x) => x.provider === c.provider)
           // A key or a session has no scopes to grant.
-          const want = n?.kind === "oauth" ? n.scopes : []
+          const want = n?.kind === "oauth" ? scopesFor(c.provider, c.account, n.scopes) : []
           return { ...c, missing: want.filter((x) => !c.scopes.includes(x)) }
         })
       })
@@ -773,7 +814,10 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
           )
           if (
             need?.kind === "oauth" &&
-            (actual === undefined || need.scopes.some((scope) => !actual.scopes.includes(scope)))
+            (actual === undefined ||
+              scopesFor(provider, account, need.scopes).some(
+                (scope) => !actual.scopes.includes(scope),
+              ))
           ) {
             return
           }
@@ -832,11 +876,11 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
           }
           const scopes = grantedScopes(p, t, requested)
           const was = (yield* connected).find((connection) => connection.id === id)
-          const required = [
+          const required = scopesFor(p.name, account, [
             ...requested,
             ...(was?.scopes ?? []),
             ...(needs().find((need) => need.provider === p.name)?.scopes ?? []),
-          ]
+          ])
           if (required.some((scope) => !p.identity.includes(scope) && !scopes.includes(scope))) {
             return yield* Effect.fail(
               new Error("Permissions incomplete. Connect again and allow all requested access."),
@@ -1144,7 +1188,9 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
               c.provider === provider &&
               (account === undefined || c.account === account) &&
               c.missing.length === 0 &&
-              wanted.scopes.every((scope) => c.scopes.includes(scope)),
+              scopesFor(provider, c.account, wanted.scopes).every((scope) =>
+                c.scopes.includes(scope),
+              ),
           )
           for (const connection of ready) {
             const valid = yield* Effect.result(token(connection.id))
@@ -1153,7 +1199,9 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
               (yield* list).some(
                 (current) =>
                   current.id === connection.id &&
-                  wanted.scopes.every((scope) => current.scopes.includes(scope)),
+                  scopesFor(provider, current.account, wanted.scopes).every((scope) =>
+                    current.scopes.includes(scope),
+                  ),
               )
             ) {
               yield* closeAsks(provider, connection.account)
@@ -1187,7 +1235,9 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
                   (yield* list).some(
                     (current) =>
                       current.id === connection.id &&
-                      wanted.scopes.every((scope) => current.scopes.includes(scope)),
+                      scopesFor(provider, current.account, wanted.scopes).every((scope) =>
+                        current.scopes.includes(scope),
+                      ),
                   )
                 ) {
                   yield* closeAsks(provider, connection.account)
@@ -1312,7 +1362,7 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
             (c) => c.provider === provider && c.account === account,
           )
           const want = needs().find((n) => n.provider === provider)?.scopes ?? []
-          const scopes = [...new Set([...p.identity, ...(had?.scopes ?? []), ...want])]
+          const { scopes, extra } = consentScopes(p, account, [...(had?.scopes ?? []), ...want])
           const verifier = base64url(randomBytes(48))
           const state = base64url(randomBytes(24))
           const challenge = base64url(createHash("sha256").update(verifier).digest())
@@ -1325,7 +1375,7 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
             state,
             code_challenge: challenge,
             code_challenge_method: "S256",
-            ...p.extra,
+            ...extra,
             ...(account === undefined ? {} : { login_hint: account }),
           })) {
             url.searchParams.set(k, v)

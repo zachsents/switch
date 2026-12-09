@@ -49,7 +49,9 @@ app = sbmcp.Server(NAME, version="2", instructions=(
         # Labels, archive, read, stars and trash (gmail_manage.py), and filters; never a permanent delete.
         "https://www.googleapis.com/auth/gmail.modify",
         "https://www.googleapis.com/auth/gmail.settings.basic",
-        # Gmail's push, read from a Pub/Sub subscription (gmail_push.py).
+        # Gmail's push, read from a Pub/Sub subscription (gmail_push.py) by whichever account has it: the core asks
+        # only Gmail accounts for it, since a Workspace domain's Google Cloud session control lapses a grant holding a
+        # Cloud scope within hours.
         "https://www.googleapis.com/auth/pubsub",
         "https://www.googleapis.com/auth/drive.file",
         "https://www.googleapis.com/auth/spreadsheets",
