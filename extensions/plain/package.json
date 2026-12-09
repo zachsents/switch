@@ -2,7 +2,7 @@
   "name": "switch-ext-plain",
   "version": "0.1.0",
   "private": true,
-  "description": "plain's native macOS apps, Images and Recorder, as a Switch extension.",
+  "description": "plain's native macOS app Images as a Switch extension.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -12,7 +12,7 @@
   "type": "module",
   "scripts": {
     "start": "bun src/main.ts",
-    "apps": "cargo xtask install images && cargo xtask install recorder",
+    "apps": "cargo xtask install images",
     "typecheck": "tsgo --noEmit",
     "lint": "oxlint --type-aware --fix --fix-suggestions",
     "format": "oxfmt --write .",

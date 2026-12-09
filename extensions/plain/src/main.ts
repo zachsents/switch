@@ -1,4 +1,4 @@
-// The plain extension: Images' and Recorder's own MCP servers (`<app> mcp`, each relaying to its
+// The plain extension: plain's apps' own MCP servers (`<app> mcp`, each relaying to its
 // running app and launching it in the background when a tool needs it) as one server on stdio.
 // Their tools and event types carry the app's prefix (`images_crop_to`,
 // `plain.images.data.changed`).
@@ -13,10 +13,7 @@ import type { Json } from "switch-ext-kit"
 import { lines, parse, spawnChild } from "./child.ts"
 import type { Child } from "./child.ts"
 
-const APPS = [
-  { prefix: "images", name: "Images" },
-  { prefix: "recorder", name: "Recorder" },
-] as const
+const APPS = [{ prefix: "images", name: "Images" }] as const
 
 const EXTENSION = "plain"
 const field = (m: Json, key: string): Json => {
@@ -195,7 +192,7 @@ const events = async () => {
 }
 
 const INSTRUCTIONS =
-  "Images and Recorder: plain's apps on this computer, their tools named by app (images_, recorder_). Changes show in the app at once; an app that isn't running is launched in the background. Every tool returns the app's state after the change."
+  "Images: plain's apps on this computer, their tools named by app (images_). Changes show in the app at once; an app that isn't running is launched in the background. Every tool returns the app's state after the change."
 
 /** A response with its result changed, if it has one. */
 const mapResult = (r: Json, f: (result: Json) => Json): Json =>

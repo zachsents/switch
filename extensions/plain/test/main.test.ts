@@ -1,5 +1,5 @@
-// The extension as Switch runs it, over fake apps in a folder of their own: Images and Recorder
-// installed, and no Tasks, which plain no longer has.
+// The extension as Switch runs it, over fake apps in a folder of their own: Images installed,
+// and no Tasks or Recorder, which plain no longer has.
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -13,10 +13,7 @@ const root = path.join(import.meta.dir, "..")
 const apps = mkdtempSync(path.join(tmpdir(), "plain-apps-"))
 const fake = path.join(import.meta.dir, "fake-app.ts")
 
-for (const [name, prefix] of [
-  ["Images", "images"],
-  ["Recorder", "recorder"],
-] as const) {
+for (const [name, prefix] of [["Images", "images"]] as const) {
   const macos = path.join(apps, `${name}.app`, "Contents", "MacOS")
   mkdirSync(macos, { recursive: true })
   const binary = path.join(macos, prefix)
@@ -74,25 +71,22 @@ afterAll(() => {
   rmSync(apps, { recursive: true, force: true })
 })
 
-test("its heartbeat is healthy with Images and Recorder, and names no Tasks", async () => {
+test("its heartbeat is healthy with Images, and names no Tasks or Recorder", async () => {
   await ask("initialize", { protocolVersion: "2025-06-18" })
   send({ id: 0, method: "events/stream", params: { name: "plain.heartbeat" } })
   const data = await heartbeat.promise
-  expect(data.facts).toEqual({ failing: null, apps: 2 })
-  expect(data.summary).toBe("Images, Recorder")
+  expect(data.facts).toEqual({ failing: null, apps: 1 })
+  expect(data.summary).toBe("Images")
 })
 
-test("its tools are Images' and Recorder's, and they answer", async () => {
+test("its tools are Images', and they answer", async () => {
   const listed = await ask("tools/list")
   const names = (Array.isArray(listed.tools) ? listed.tools : []).map((t) =>
     isJson(t) ? t.name : null,
   )
-  expect(names.map(String).toSorted((a, b) => a.localeCompare(b))).toEqual([
-    "images_ping",
-    "recorder_ping",
-  ])
-  expect(await ask("tools/call", { name: "recorder_ping", arguments: {} })).toEqual({
-    content: [{ type: "text", text: "recorder pong" }],
+  expect(names.map(String).toSorted((a, b) => a.localeCompare(b))).toEqual(["images_ping"])
+  expect(await ask("tools/call", { name: "images_ping", arguments: {} })).toEqual({
+    content: [{ type: "text", text: "images pong" }],
   })
   expect(await ask("tools/call", { name: "tasks_show_list", arguments: {} })).toMatchObject({
     isError: true,
