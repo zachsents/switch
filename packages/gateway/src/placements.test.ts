@@ -59,10 +59,19 @@ const Drawn = Schema.Array(
 )
 
 /** What a placement draws: the input its data model was made from, asked for as a client does. */
-const drawn = async (placement: string) => {
-  const res = await route(
+const ask = async (placement: string) =>
+  await route(
     new Request(`http://core/widgets/browser/preview?placement=${encodeURIComponent(placement)}`),
   )
+
+/** The status a placement's request is answered with. */
+const status = async (placement: string) => {
+  const res = await ask(placement)
+  return res.status
+}
+
+const drawn = async (placement: string) => {
+  const res = await ask(placement)
   expect(res.status).toBe(200)
   const messages = Schema.decodeUnknownSync(Drawn)(await res.json())
   return messages.find((m) => m.updateDataModel)?.updateDataModel?.value.shown
@@ -109,7 +118,28 @@ test("two placements of one widget in one space each render and refresh with the
   expect(await drawn("browser/preview#2")).toEqual({ url: "https://example.org" })
   expect(await drawn("browser/preview")).toEqual({ url: "https://switch.ax" })
 
-  // Another widget's placement is none of this one's: called with nothing.
-  expect(await drawn("printers/camera")).toEqual({})
+  // Another widget's placement is none of this one's: refused, its tool not called.
+  expect(await status("printers/camera")).toBe(404)
   expect(called.every((name) => name === "preview")).toBe(true)
+})
+
+test("a removed placement is refused, never drawn with the input it had", async () => {
+  await command("space.create", { id: "shelf", name: "Shelf", parent: null })
+  await command("widget.place", {
+    app: "browser",
+    name: "preview",
+    space: "shelf",
+    another: true,
+    input: { url: "https://example.net", every: "5m" },
+  })
+  const id = "browser/preview#3"
+  expect(await drawn(id)).toEqual({ url: "https://example.net", every: "5m" })
+  await command("widget.remove", { app: "browser", name: "preview", id })
+
+  // A client still holding it asks again (a refresh, a wake): refused, and its tool isn't called.
+  const before = called.length
+  expect(await status(id)).toBe(404)
+  expect(called).toHaveLength(before)
+  // The others still draw their own.
+  expect(await drawn("browser/preview")).toEqual({ url: "https://switch.ax" })
 })
