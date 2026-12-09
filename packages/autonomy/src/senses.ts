@@ -37,6 +37,9 @@ const QUIET_INTERVALS = 3
 const BEHIND_MS = 10 * MINUTE
 /** The first look waits this long after start. */
 const FIRST = 3 * MINUTE
+/** How long after its version's install a run may still beat from the commit before it. */
+const STALE_MS = 10 * MINUTE
+
 /** Beats read per heartbeat. */
 const KEEP = 120
 
@@ -214,6 +217,38 @@ const versions = (db: Database) =>
       .map((r) => [r.extension, r.time]),
   )
 
+/** Each installed extension's commit (its version's after `#`), when its version names one. */
+const commits = (db: Database) =>
+  new Map(
+    db
+      .query<{ extension: string; version: string | null }, []>(
+        "SELECT extension, json_extract(body, '$.version') AS version FROM extensions",
+      )
+      .all()
+      .flatMap((r) => {
+        const commit = r.version?.split("#")[1] ?? ""
+        return commit === "" ? [] : [[r.extension, commit] as const]
+      }),
+  )
+
+/**
+ * The commit a heartbeat says its run's package was made from (its host stamps `commit` on each),
+ * when it's other than the one installed: the extension runs older (or other) code than it should.
+ */
+const staleOf = (payload: string, want: string | undefined): string | null => {
+  let p: unknown = null
+  try {
+    p = parse(payload)
+  } catch {
+    return null
+  }
+  const commit = isJson(p) && typeof p.commit === "string" ? p.commit : ""
+  if (want === undefined || commit === "" || commit.startsWith(want)) {
+    return null
+  }
+  return commit
+}
+
 /** A source's latest beat of a heartbeat, or null. */
 const lastBeat = (db: Database, type: string, source: string) =>
   db
@@ -387,11 +422,22 @@ const heartbeats = (
         r.type === "extension.up" &&
         (source === extension || source === `${extension}-${r.machine}`),
     )
+  const installedAt = versions(db)
+  const installedCommit = commits(db)
   for (const type of types) {
     const extension = type.split(".")[0] ?? type
     const beats = extensions.has(extension) ? beatsOf(db, type, now - HEALTHY_MS) : []
     for (const b of beats.filter((x) => up(extension, x.source))) {
       const key = `${type} from ${b.name}`
+      const want = installedCommit.get(extension)
+      const ran = staleOf(b.payload, want)
+      if (ran !== null && (b.times[0] ?? 0) - (installedAt.get(extension) ?? 0) > STALE_MS) {
+        found.raise.push({
+          id: `stale:${key}`,
+          kind: "broken",
+          text: `${key} runs ${ran.slice(0, 7)}, though ${extension} is installed at ${want ?? ""}`,
+        })
+      }
       const why = failureOf(b.payload, now - (b.times[0] ?? now))
       if (why !== null) {
         found.raise.push({

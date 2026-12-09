@@ -127,8 +127,59 @@ export interface HostShape {
 const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeWant = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(spec)))
 
-const filterOf = (s: Spec): Filter =>
+/**
+ * Each of its heartbeats (`<name>[.<part>].heartbeat`) carries `commit`, the commit its run's
+ * package was made from, so one running older code than it should can't hide (senses.ts): added
+ * to each heartbeat's payload schema as it lists its events, and to each beat.
+ */
+const isBeat = (name: unknown) => typeof name === "string" && name.endsWith(".heartbeat")
+
+export const stampCommit = (commit: string): Filter => {
+  const lists = new Set<unknown>()
+  return {
+    inbound: (m) => {
+      if (m.method === "events/list" && m.id !== undefined) {
+        lists.add(m.id)
+      }
+      return { forward: m, answer: null }
+    },
+    outbound: (m) => {
+      const params = isJson(m.params) ? m.params : null
+      if (m.method === "notifications/events/event" && params && isBeat(params.name)) {
+        return isJson(params.data)
+          ? { ...m, params: { ...params, data: { ...params.data, commit } } }
+          : m
+      }
+      if (m.method !== undefined || !lists.has(m.id)) {
+        return m
+      }
+      lists.delete(m.id)
+      const result = isJson(m.result) ? m.result : null
+      if (result === null || !Array.isArray(result.events)) {
+        return m
+      }
+      const events = result.events.map((e: unknown) => {
+        if (!isJson(e) || !isBeat(e.name) || !isJson(e.payloadSchema)) {
+          return e
+        }
+        const { payloadSchema: schema } = e
+        const properties = isJson(schema.properties) ? schema.properties : {}
+        return {
+          ...e,
+          payloadSchema: { ...schema, properties: { ...properties, commit: { type: "string" } } },
+        }
+      })
+      return { ...m, result: { ...result, events } }
+    },
+  }
+}
+
+/** The commit a package source names after its `#`, else "". */
+const commitIn = (source: string) => (source.includes("#") ? (source.split("#").at(-1) ?? "") : "")
+
+const filterOf = (s: Spec, commit = ""): Filter =>
   chain([
+    ...(commit === "" ? [] : [stampCommit(commit)]),
     ...(s.shim === "switchboard" ? [switchboard(s.name)] : []),
     ...(s.readOnly === true ? [readOnly()] : []),
   ])
@@ -487,12 +538,21 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       const pkg = r.spec.package
       let argv = r.spec.command ?? []
       let env = envOf(r.spec, folder)
+      let commit = ""
       if (pkg) {
         const at = path.join(folder, "pkg")
         const source =
           pkg.from === undefined || pkg.path === undefined
             ? Effect.succeed(pkg.source)
-            : packFolder(options.dir, pkg.from, pkg.path).pipe(Effect.map((p) => p.pack))
+            : packFolder(options.dir, pkg.from, pkg.path).pipe(
+                Effect.tap((packed) =>
+                  Effect.sync(() => {
+                    ;({ commit } = packed)
+                  }),
+                ),
+                Effect.map((p) => p.pack),
+              )
+        commit = commitIn(pkg.from ?? pkg.source)
         const added = yield* Effect.result(source.pipe(Effect.flatMap((s) => addPackage(at, s))))
         if (added._tag === "Failure") {
           return added.failure
@@ -511,7 +571,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       runs += 1
       r.run = runs
       r.proc = proc
-      r.filter = filterOf(r.spec)
+      r.filter = filterOf(r.spec, commit)
       r.missed = 0
       r.open.clear()
       yield* Effect.addFinalizer(() =>

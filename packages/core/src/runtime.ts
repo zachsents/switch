@@ -65,7 +65,7 @@ import { addPackage } from "./host.ts"
 import { decodeToCore, SILENT_MS } from "./link.ts"
 import { ExtensionDown, ExtensionUp } from "./extension-runs.ts"
 import type { Link, Spec, ToCore, ToHost } from "./link.ts"
-import { packFolder } from "./pack.ts"
+import { followTo, packFolder } from "./pack.ts"
 import {
   buildsOf,
   decodeAppPublished,
@@ -73,6 +73,7 @@ import {
   DeployAppPublished,
   DeployLanded,
   noteTarget,
+  RELEASE,
   RELEASE_NAME,
   releaseOf,
 } from "./release.ts"
@@ -144,6 +145,7 @@ export class Runtime extends Context.Service<
       from: string,
       machine?: string,
       folder?: string,
+      pin?: boolean,
     ) => Effect.Effect<Installed, Rejected>
     readonly update: (extension: string) => Effect.Effect<Installed, Rejected>
     readonly place: (extension: string, machine: string) => Effect.Effect<number, Rejected>
@@ -356,17 +358,18 @@ const runtimeApp = defineApp<Runtime>({
       "install",
       {
         description:
-          "Install an extension from a git URL (github:owner/repo, https://…, #commit to pin) or package name; an installed one moves to it. `path`: a folder of a monorepo `source`, installed alone. It runs on `machine`, else the first machine with what it needs.",
+          "Install an extension from a git URL (github:owner/repo, https://…, #commit) or package name; an installed one moves to it. `path`: a folder of a monorepo `source`, installed alone. It runs on `machine`, else the first machine with what it needs. One from Switch's own repository moves to each release that changes its folder as it goes live; `pin`: true keeps it at this commit instead (a deliberate exception).",
         input: Schema.Struct({
           source: Schema.String,
           path: Schema.optionalKey(Schema.String),
           machine: Schema.optionalKey(Schema.String),
+          pin: Schema.optionalKey(Schema.Boolean),
         }),
       },
       (input) =>
         Effect.gen(function* installing() {
           const r = yield* Runtime
-          return yield* r.install(input.source, input.machine, input.path)
+          return yield* r.install(input.source, input.machine, input.path, input.pin)
         }),
     ),
     tool(
@@ -1106,9 +1109,10 @@ export const runtimeLayer = (options: {
               .map((a) => ({ name: a.spec.name, needs: a.needs })),
           }
         }),
-        install: (from, machine, folder) =>
+        install: (from, machine, folder, pin) =>
           Effect.gen(function* installing() {
-            const found = yield* fetchExtension(options.dir, from, folder)
+            const fetched = yield* fetchExtension(options.dir, from, folder)
+            const found: Installed = pin === true ? { ...fetched, pinned: true } : fetched
             if (machine !== undefined && found.manifest.every === true) {
               return yield* Effect.fail(
                 new Rejected({ reason: `${found.extension} runs on every machine it can` }),
@@ -1145,7 +1149,8 @@ export const runtimeLayer = (options: {
             if (!was) {
               return yield* Effect.fail(new Rejected({ reason: `No extension ${extension}` }))
             }
-            const found = yield* fetchExtension(options.dir, was.from, was.path)
+            const fetched = yield* fetchExtension(options.dir, was.from, was.path)
+            const found: Installed = was.pinned === true ? { ...fetched, pinned: true } : fetched
             if (found.extension !== extension) {
               return yield* Effect.fail(
                 new Rejected({ reason: `${was.from} is ${found.extension} now, not ${extension}` }),
@@ -1156,6 +1161,45 @@ export const runtimeLayer = (options: {
           }),
         place,
         remove: (extension) => dispatch(RemoveExtension.type, { extension }),
+      }
+      // As a release goes live, each extension from its repository whose folder it changes moves
+      // to it, so "landed and live" means the extension runs it too; one pinned stays.
+      if (RELEASE !== null && options.extensions && options.readOnly !== true) {
+        const release = RELEASE
+        yield* Effect.forkScoped(
+          Effect.gen(function* following() {
+            for (const i of yield* brain.read(installedRead)) {
+              if (i.pinned === true || i.path === undefined) {
+                continue
+              }
+              const folder = i.path
+              yield* Effect.gen(function* moving() {
+                const to = yield* followTo(options.dir, i.from, folder, release)
+                if (to === null) {
+                  return
+                }
+                const from = `${i.from.split("#")[0] ?? ""}#${to}`
+                const found = yield* fetchExtension(options.dir, from, folder).pipe(
+                  Effect.mapError((r) => r.reason),
+                )
+                if (found.extension === i.extension) {
+                  yield* dispatch(UpdateExtension.type, found).pipe(
+                    Effect.mapError((r) => r.reason),
+                  )
+                  yield* Effect.logInfo(`${i.extension}: follows the release to ${to.slice(0, 7)}`)
+                } else {
+                  yield* Effect.fail(`${from} is ${found.extension} now`)
+                }
+              }).pipe(
+                Effect.catch((error) =>
+                  Effect.logError(
+                    `${i.extension} didn't follow release ${release.slice(0, 7)}: ${error}`,
+                  ),
+                ),
+              )
+            }
+          }),
+        )
       }
       const app = yield* inProcess(runtimeApp).pipe(Effect.provideService(Runtime, shape))
       yield* Effect.forkScoped(gateway.keep(app))
