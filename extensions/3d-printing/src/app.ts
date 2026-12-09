@@ -42,7 +42,7 @@ import type { Printer } from "./config.ts"
 import { presetFor } from "./filaments.ts"
 import { ftpsCard } from "./files.ts"
 import type { Card } from "./files.ts"
-import { history, loadJobs, record, saveJobs } from "./jobs.ts"
+import { history, loadJobs, printingMs, record, saveJobs } from "./jobs.ts"
 import type { Job, JobTimelapse } from "./jobs.ts"
 import { libraryJson } from "./lib.ts"
 import { Link, mqttDial } from "./link.ts"
@@ -199,6 +199,12 @@ const SENT_MS = 3_600_000
 const LIGHT_MS = 300_000
 /** Printers down this long are listened for by serial, at most every REHOME_MS. */
 const DOWN_MS = 600_000
+/**
+ * A gap this long between any two of the extension's looks is its own, not the printers': its machine
+ * asleep, or it stopped. While it runs, each printer's link reports, asks for a report or redials well
+ * inside it (a full report after 30 s of quiet, a drop at 75 s, a redial at most a minute apart).
+ */
+const READER_GAP_MS = 120_000
 const REHOME_MS = 1_800_000
 
 /** Each printer's last print's spool signature (the CLI's last-spool-<id>.json), in the extension's folder. */
@@ -363,7 +369,7 @@ export class Printers extends Context.Service<
           const now = Date.now()
           const stage = typeof e.link.raw.stg_cur === "number" ? e.link.raw.stg_cur : undefined
           const kept = jobs.get(v.id)
-          const out = track(seen.get(v.id), v, stage, now, kept, e.link.seenAt || now)
+          const out = track(seen.get(v.id), v, stage, now, kept, e.link.seenAt || now, readingSince)
           if (out.seen) {
             seen.set(v.id, out.seen)
           }
@@ -433,6 +439,23 @@ export class Printers extends Context.Service<
 
         /** Down printers heard at a new address (DHCP moved them) get their env file's host rewritten. */
         const downSince = new Map<string, number>()
+        /** When the extension last looked at any printer, and when its reading last resumed after a gap of
+         * its own (READER_GAP_MS): a printer's silence or drop is only counted from there. */
+        let lookedAt = Date.now()
+        let readingSince = lookedAt
+        const looked = () => {
+          const now = Date.now()
+          if (now - lookedAt > READER_GAP_MS) {
+            console.error(
+              `reading resumed after ${Math.round((now - lookedAt) / 1000)} s of our own`,
+            )
+            readingSince = now
+            for (const id of downSince.keys()) {
+              downSince.set(id, now)
+            }
+          }
+          lookedAt = now
+        }
         let rehomedAt = 0
         /** Why finding moved printers failed, until it next works or none is down. */
         let rehomeProblem: string | null = null
@@ -528,6 +551,7 @@ export class Printers extends Context.Service<
          * for after 30 s of quiet, and a down printer's redials notify too), and at its deadlines. */
         const react = (e: Entry) => {
           const { id } = e.printer
+          looked()
           guard(e, "reports", step)
           guard(e, "start", mind)
           guard(e, "heat hold", keep)
@@ -1525,7 +1549,7 @@ const jobsTool = tool(
   "jobs",
   {
     description:
-      "Printing history, newest first: each job's printer, plate, start and end, outcome (finished, failed, cancelled, stopped, lost, running), reason, layers, minutes and timelapse (recording, encoding, saved with its video and preview, failed, none).",
+      "Printing history, newest first: each job's printer, plate, start and end, outcome (finished, failed, cancelled, stopped, lost, running; paused true while a running one is paused), reason, layers, minutes printing (pauses left out) and timelapse (recording, encoding, saved with its video and preview, failed, none).",
     readOnly: true,
     input: Schema.Struct({
       printer: Schema.optionalKey(Schema.String),
@@ -1544,6 +1568,7 @@ const jobsTool = tool(
           const e = printers.entries.find((x) => x.printer.id === j.printer)
           const live =
             j.endedAt === null && e?.link.online() === true ? printers.view(e) : undefined
+          const printed = printingMs(j, j.endedAt ?? now)
           return {
             id: j.id,
             printer: j.printer,
@@ -1552,11 +1577,11 @@ const jobsTool = tool(
             startedAt: j.startedAt,
             endedAt: j.endedAt,
             outcome: j.outcome,
+            ...(j.endedAt === null && j.pausedAt !== undefined ? { paused: true } : {}),
             ...(j.reason === undefined ? {} : { reason: j.reason }),
             layer: live?.layer ?? j.layer,
             layers: live?.layers ?? j.layers,
-            minutes:
-              j.startedAt === null ? null : Math.round(((j.endedAt ?? now) - j.startedAt) / 60_000),
+            minutes: printed === null ? null : Math.round(printed / 60_000),
             timelapse: j.timelapse,
           }
         }),
