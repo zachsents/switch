@@ -363,6 +363,25 @@ const queuedOf = (db: Database, rows: readonly TaskRow[]): Queued[] => {
   })
 }
 
+/** What a refused call answers: a hook's or the harness's refusal, so the command never ran. */
+const REFUSED = /^(?:PreToolUse:\S+ hook error|<tool_use_error>)/u
+
+/**
+ * Whether a loop's call is over by its result: one in the turn's own shell once answered, one in
+ * the background never (it outlives its turn), unless refused, as it never ran (Dec 8: the guard
+ * refused a background loop and the supervisor raised it anyway).
+ */
+const over = (input: Json, result: { body: string } | null) => {
+  if (result === null) {
+    return false
+  }
+  if (input.run_in_background !== true) {
+    return true
+  }
+  const body: unknown = JSON.parse(result.body)
+  return isJson(body) && REFUSED.test(str(body.output).trimStart())
+}
+
 /** A machine's sleep loops as its host last listed them by `upto`, bared (loops.ts); null if never. */
 const loopsOn = (db: Database, machine: string, upto: number) => {
   const row = db
@@ -416,8 +435,8 @@ const goneOf = (
     `SELECT i.seq, i.body, e.time FROM thread_items i JOIN events e ON e.seq = i.seq
      WHERE i.thread = ? AND i.seq <= ? AND i.body LIKE '%sleep%' ORDER BY i.seq`,
   )
-  const answered = db.query<{ one: number }, [string, number, number, string]>(
-    `SELECT 1 AS one FROM thread_items WHERE thread = ? AND seq > ? AND seq <= ?
+  const answered = db.query<{ body: string }, [string, number, number, string]>(
+    `SELECT body FROM thread_items WHERE thread = ? AND seq > ? AND seq <= ?
        AND json_extract(body, '$.kind') = 'result' AND json_extract(body, '$.id') = ? LIMIT 1`,
   )
   const host = db.query<{ host: string | null }, [string]>(
@@ -436,7 +455,7 @@ const goneOf = (
         return false
       }
       const input = inputOf(body)
-      if (input.run_in_background !== true && answered.get(thread, r.seq, upto, str(body.id))) {
+      if (over(input, answered.get(thread, r.seq, upto, str(body.id)))) {
         return false
       }
       const machine = /^macos-(?<machine>.+)_exec$/u.exec(toolName(body))?.groups?.machine ?? ranOn
@@ -452,8 +471,8 @@ const pollsOf = (db: Database, rows: readonly TaskRow[], now: number, upto: numb
     `SELECT i.seq, i.body, e.time FROM thread_items i JOIN events e ON e.seq = i.seq
      WHERE i.thread = ? AND i.seq <= ? AND e.time > ? AND i.body LIKE '%sleep%' ORDER BY i.seq`,
   )
-  const answered = db.query<{ one: number }, [string, number, string]>(
-    `SELECT 1 AS one FROM thread_items WHERE thread = ? AND seq > ?
+  const answered = db.query<{ body: string }, [string, number, string]>(
+    `SELECT body FROM thread_items WHERE thread = ? AND seq > ?
        AND json_extract(body, '$.kind') = 'result' AND json_extract(body, '$.id') = ? LIMIT 1`,
   )
   const live = liveness(db, now, upto)
@@ -467,8 +486,7 @@ const pollsOf = (db: Database, rows: readonly TaskRow[], now: number, upto: numb
         return []
       }
       const input = inputOf(body)
-      // A loop in the background outlives its turn; one in the turn's own shell counts while it runs.
-      if (input.run_in_background !== true && answered.get(t.thread, r.seq, str(body.id))) {
+      if (over(input, answered.get(t.thread, r.seq, str(body.id)))) {
         return []
       }
       const name = toolName(body)

@@ -303,9 +303,13 @@ for (const file of (roots.length > 0 ? roots : ["."]).flatMap(files)) {
     if (table) {
       const kind = MARK.test(said) ? KIND.exec(said) : null
       rows.push(
-        [path.relative(".", file), h.at, h.what, kind?.[1] ?? "UNMARKED", kind?.[2]?.trim() ?? ""].join(
-          "\t",
-        ),
+        [
+          path.relative(".", file),
+          h.at,
+          h.what,
+          kind?.[1] ?? "UNMARKED",
+          kind?.[2]?.trim() ?? "",
+        ].join("\t"),
       )
     } else if (!MARK.test(said)) {
       found.push(`${path.relative(".", file)}:${h.at}: ${h.what}`)

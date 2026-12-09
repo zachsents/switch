@@ -1,5 +1,6 @@
 {
   "lockfileVersion": 1,
+  "configVersion": 0,
   "workspaces": {
     "": {
       "name": "switch",
@@ -525,7 +526,9 @@
       "name": "switch-ext-kit",
       "version": "0.2.1",
       "bin": {
-        "no-poll": "./bin/no-poll.ts",        "ui-captions": "./bin/ui-captions.ts"      },
+        "no-poll": "./bin/no-poll.ts",
+        "ui-captions": "./bin/ui-captions.ts",
+      },
       "dependencies": {
         "@modelcontextprotocol/server": "^2.4.0",
         "oxc-parser": "^0.159.0",

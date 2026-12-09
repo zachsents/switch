@@ -75,7 +75,11 @@ test("the supervisor: a task waiting on its deploy, its subagents' work merged, 
 })
 
 /** A brain with one task that left a background loop at `ran`, and its machine's lists of loops. */
-const brain = (ran: number, lists: readonly (readonly [number, readonly string[]])[]) => {
+const brain = (
+  ran: number,
+  lists: readonly (readonly [number, readonly string[]])[],
+  result?: string,
+) => {
   const db = new Database(":memory:")
   db.run(`CREATE TABLE threads (thread TEXT PRIMARY KEY, parent TEXT, title TEXT NOT NULL, cwd TEXT NOT NULL,
     model TEXT NOT NULL, permissions TEXT NOT NULL, host TEXT, session TEXT, status TEXT NOT NULL DEFAULT 'idle',
@@ -117,6 +121,16 @@ const brain = (ran: number, lists: readonly (readonly [number, readonly string[]
         input: { command, run_in_background: true },
       }),
     ],
+    ...(result === undefined
+      ? []
+      : [
+          [
+            ran + 100,
+            "task-p",
+            "turn.result",
+            JSON.stringify({ kind: "result", id: "t1", output: result }),
+          ] as [number, string, string, string],
+        ]),
   ]
   let seq = 0
   for (const [time, thread, type, body] of rows) {
@@ -167,4 +181,14 @@ test("the supervisor: an open poll surprise closes once its loop is gone", () =>
     [at(15, 49)],
   )
   expect(factsOf(running, at(15, 50)).gone).toEqual([])
+})
+
+test("the supervisor: a background loop the guard refused never ran, so it isn't raised (Dec 8)", () => {
+  const ran = at(18, 25, 37)
+  const refused =
+    "PreToolUse:Bash hook error: A loop that sleeps is polling: wait for a deploy with autonomy expect"
+  expect(polls(brain(ran, [[at(16, 56), []]], refused).db, ran + MIN)).toEqual([])
+  // One that started in the background still counts until its host's list shows it gone.
+  const started = "Command running in background with ID: b1."
+  expect(polls(brain(ran, [[at(16, 56), []]], started).db, ran + MIN)).toEqual(["t1"])
 })
