@@ -14,6 +14,7 @@ import {
   AppEvents,
   answer,
   defineApp,
+  Rejected,
   defineEvent,
   MCP_CATALOG,
   surface,
@@ -543,7 +544,7 @@ const readFileTool = tool(
       const from = Math.max(0, input.offset ?? 0)
       const part = bytes.subarray(from, from + Math.min(input.limit ?? MAX_TEXT, MAX_TEXT))
       if (part.includes(0)) {
-        throw new Error(`Binary, ${bytes.length} bytes`)
+        throw new Rejected({ reason: `Binary, ${bytes.length} bytes`, check: true })
       }
       return { text: part.toString("utf-8"), size: bytes.length, from, to: from + part.length }
     }),
@@ -867,7 +868,7 @@ const open = tool(
         opened.push(p)
       }
       if (opened.length === 0) {
-        throw new Error("open takes url, app or reveal")
+        throw new Rejected({ reason: "open takes url, app or reveal", check: true })
       }
       return { opened }
     }),

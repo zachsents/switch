@@ -46,6 +46,42 @@ export const why = (cause: Cause.Cause<unknown>) => {
 export const attempt = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.map(Effect.exit(effect), (exit) => (exit._tag === "Success" ? null : why(exit.cause)))
 
+/** What the kit says when no host linked in within its 30 s wait (a deploy restarting the core or host). */
+export const NO_HOST = "No host connected"
+
+/** How long a part rides out a host that isn't there yet before that's its trouble. */
+const GRACE_MS = 90_000
+
+/**
+ * `first`'s error as one line, null when it worked; but when it's that no host was there (a core
+ * or host restarting, whose link comes back within a minute), `again` is asked with backoff until
+ * a host answers or `graceMs` has passed, and only what that ends on is the trouble.
+ */
+export const throughRestart = <E1, R1, E2, R2>(
+  first: Effect.Effect<unknown, E1, R1>,
+  again: Effect.Effect<unknown, E2, R2>,
+  graceMs = GRACE_MS,
+  pauseMs = 1000,
+) =>
+  Effect.gen(function* riding() {
+    const until = Date.now() + graceMs
+    let error = yield* attempt(first)
+    let pause = pauseMs
+    while (error === NO_HOST && Date.now() < until) {
+      yield* Effect.sleep(Math.max(0, Math.min(pause, until - Date.now())))
+      pause *= 2
+      error = yield* attempt(
+        again.pipe(
+          Effect.timeoutOrElse({
+            duration: Math.max(0, until - Date.now()),
+            orElse: () => Effect.fail(new Error(NO_HOST)),
+          }),
+        ),
+      )
+    }
+    return error
+  })
+
 /** Several failures as one line: how many, and the first. */
 export const several = (errors: readonly string[]) => {
   const [first] = errors

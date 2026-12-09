@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 
+import { Rejected } from "switch-ext-kit"
+
 import { source } from "./hands-source.ts"
 import { masked } from "./vault.ts"
 
@@ -45,6 +47,18 @@ export const helper = async () => {
 const parse: (json: string) => unknown = JSON.parse
 
 /**
+ * What the helper said went wrong: a refusal of what the caller asked (the screen locked behind
+ * the password, no such element, a malformed step) as a check's `Rejected`, answered to the caller
+ * but never counted as the extension failing; anything else as the fault it is.
+ */
+export const failure = (op: string, code: number, said: unknown): Error => {
+  const o = typeof said === "object" && said !== null ? (said as Record<string, unknown>) : {}
+  const message =
+    typeof o.error === "string" && o.error !== "" ? o.error : `hands ${op} exited ${code}`
+  return o.refused === true ? new Rejected({ reason: message, check: true }) : new Error(message)
+}
+
+/**
  * Runs one op; fails with its error. `secrets` (reference → value, from the vault) go in on its
  * standard input, never its command line, and every secret that went in is masked in what it says.
  */
@@ -68,9 +82,7 @@ export const hands = async (
   const out = masked(raw)
   const value = out.trim() === "" ? null : parse(out)
   if (code !== 0) {
-    const said =
-      typeof value === "object" && value !== null && "error" in value ? String(value.error) : ""
-    throw new Error(said === "" ? `hands ${op} exited ${code}` : said)
+    throw failure(op, code, value)
   }
   return value
 }

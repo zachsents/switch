@@ -11,9 +11,15 @@ import CoreGraphics
 import Foundation
 import IOKit.ps
 
-struct Failure: Error { let message: String }
+/// What went wrong; refused: a no to what the caller asked (the screen locked, no such element,
+/// a malformed step), the helper working as it should, not a fault of its own.
+struct Failure: Error {
+  let message: String
+  var refused = false
+}
 
 func fail(_ message: String) -> Failure { Failure(message: message) }
+func refuse(_ message: String) -> Failure { Failure(message: message, refused: true) }
 
 func emit(_ value: Any) {
   let data = (try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])) ?? Data("null".utf8)
@@ -111,7 +117,7 @@ func outline(_ root: AXUIElement, _ depth: Int) -> String {
 func setAttribute(_ e: AXUIElement, _ name: String, _ value: Any) throws {
   let v: CFTypeRef
   if let b = value as? Bool { v = b as CFBoolean } else if let s = value as? String { v = s as CFString } else {
-    throw fail("set takes a string or a boolean")
+    throw refuse("set takes a string or a boolean")
   }
   let err = AXUIElementSetAttributeValue(e, name as CFString, v)
   if err != .success { throw fail("setting \(name) failed (\(err.rawValue))") }
@@ -178,7 +184,7 @@ func post(_ code: CGKeyCode, flags: CGEventFlags = []) {
 func openScreen() throws {
   if !locked() { return }
   let setting = passwordSetting()
-  if setting as? String == "immediately" { throw fail("The screen is locked behind the user's password") }
+  if setting as? String == "immediately" { throw refuse("The screen is locked behind the user's password") }
   post(53)
   for _ in 0..<30 {
     usleep(100_000)
@@ -187,7 +193,7 @@ func openScreen() throws {
       return
     }
   }
-  throw fail("The screen is locked behind the user's password")
+  throw refuse("The screen is locked behind the user's password")
 }
 
 let keycodes: [String: CGKeyCode] = [
@@ -201,7 +207,7 @@ let keycodes: [String: CGKeyCode] = [
 
 func pressKeys(_ combo: String) throws {
   let parts = combo.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-  guard let key = parts.last, let code = keycodes[key] else { throw fail("no key in \(combo)") }
+  guard let key = parts.last, let code = keycodes[key] else { throw refuse("no key in \(combo)") }
   var flags: CGEventFlags = []
   for m in parts.dropLast() {
     switch m {
@@ -209,7 +215,7 @@ func pressKeys(_ combo: String) throws {
     case "shift": flags.insert(.maskShift)
     case "option", "alt": flags.insert(.maskAlternate)
     case "ctrl", "control": flags.insert(.maskControl)
-    default: throw fail("no modifier \(m); use cmd, shift, option or ctrl")
+    default: throw refuse("no modifier \(m); use cmd, shift, option or ctrl")
     }
   }
   post(code, flags: flags)
@@ -333,7 +339,7 @@ func prompts(_ dismiss: Bool) -> [String: Any] {
 }
 
 func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
-  guard let op = s["op"] as? String else { throw fail("a step needs op: tree, find, press, set, focus, keys, type, wait") }
+  guard let op = s["op"] as? String else { throw refuse("a step needs op: tree, find, press, set, focus, keys, type, wait") }
   if !AXIsProcessTrusted() { throw fail("No Accessibility permission") }
   let keyed = ["keys", "type", "focus"].contains(op)
   if op == "type", let ref = s["secret"] as? String, locked() {
@@ -355,14 +361,14 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
   }
   if keyed { try openScreen() }
   let named = s["app"] as? String ?? defaultApp
-  guard let target = named.map(app) ?? front() else { throw fail("\(named ?? "No app") isn't running") }
+  guard let target = named.map(app) ?? front() else { throw refuse("\(named ?? "No app") isn't running") }
   let name = target.localizedName ?? named ?? ""
   let root = AXUIElementCreateApplication(target.processIdentifier)
   let m = Match(s["match"])
   let index = s["index"] as? Int ?? 0
   func nth() throws -> AXUIElement {
     let found = search(root, m)
-    guard index < found.count else { throw fail("\(found.count) elements in \(name) match; none at index \(index)") }
+    guard index < found.count else { throw refuse("\(found.count) elements in \(name) match; none at index \(index)") }
     return found[index]
   }
   if keyed && named != nil {
@@ -380,7 +386,7 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
   case "set" where s["secret"] is String:
     let e: AXUIElement
     if m.empty {
-      guard let raw = attribute(root, "AXFocusedUIElement") else { throw fail("Nothing has focus in \(name)") }
+      guard let raw = attribute(root, "AXFocusedUIElement") else { throw refuse("Nothing has focus in \(name)") }
       e = raw as! AXUIElement
     } else {
       e = try nth()
@@ -392,11 +398,11 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
     let secure = text(e, "AXSubrole") == "AXSecureTextField"
     if held != value.count && !(secure && held == 0) {
       try? setAttribute(e, "AXValue", "")
-      throw fail("\(describe(e, value: false)) held \(held) characters after setting it, not its \(value.count), so I emptied it: try type")
+      throw refuse("\(describe(e, value: false)) held \(held) characters after setting it, not its \(value.count), so I emptied it: try type")
     }
     return ["set": "AXValue", "on": describe(e, value: false), "secret": s["secret"] as! String, "characters": value.count]
   case "set":
-    guard let value = s["value"] else { throw fail("set needs value") }
+    guard let value = s["value"] else { throw refuse("set needs value") }
     let attr = s["attribute"] as? String ?? "AXValue"
     if m.empty {
       try setAttribute(root, attr, value)
@@ -407,7 +413,7 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
     return ["set": attr, "on": describe(e)]
   case "focus": return ["focused": name]
   case "keys":
-    guard let keys = s["keys"] as? String else { throw fail("keys needs keys, like cmd+shift+g") }
+    guard let keys = s["keys"] as? String else { throw refuse("keys needs keys, like cmd+shift+g") }
     try pressKeys(keys)
     return ["pressed": keys]
   case "type" where s["secret"] is String:
@@ -415,7 +421,7 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
     typeText(value)
     return ["typed": value.count, "secret": s["secret"] as! String]
   case "type":
-    guard let t = s["text"] as? String else { throw fail("type needs text") }
+    guard let t = s["text"] as? String else { throw refuse("type needs text") }
     typeText(t)
     return ["typed": t.count]
   case "wait":
@@ -425,10 +431,10 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
       let found = search(AXUIElementCreateApplication(target.processIdentifier), m)
       if !gone, index < found.count { return ["found": describe(found[index])] }
       if gone, index >= found.count { return ["gone": true] }
-      if Date() > deadline { throw fail(gone ? "It didn't go away in \(name) in time" : "Nothing matched in \(name) in time") }
+      if Date() > deadline { throw refuse(gone ? "It didn't go away in \(name) in time" : "Nothing matched in \(name) in time") }
       usleep(250_000)
     }
-  default: throw fail("no ui op \(op)")
+  default: throw refuse("no ui op \(op)")
   }
 }
 
@@ -437,7 +443,7 @@ var secrets: [String: String] = [:]
 
 func secret(_ s: [String: Any]) throws -> String {
   let ref = s["secret"] as? String ?? ""
-  guard let value = secrets[ref] else { throw fail("\(ref) didn't come from the vault") }
+  guard let value = secrets[ref] else { throw refuse("\(ref) didn't come from the vault") }
   return value
 }
 
@@ -453,7 +459,9 @@ func ui(_ args: [String: Any]) throws -> Any {
     do {
       done.append(try step(s, defaultApp))
     } catch let e as Failure where steps.count > 1 {
-      throw fail("step \(i + 1) (\(s["op"] as? String ?? "?")) failed: \(e.message). Done before it: \(done.count)")
+      throw Failure(
+        message: "step \(i + 1) (\(s["op"] as? String ?? "?")) failed: \(e.message). Done before it: \(done.count)",
+        refused: e.refused)
     }
   }
   return done.count == 1 ? done[0] : ["done": done]
@@ -657,10 +665,12 @@ do {
     emit(["locked": locked(), "password": passwordSetting() ?? NSNull()])
   case "access":
     emit(["accessibility": AXIsProcessTrusted(), "screenRecording": CGPreflightScreenCaptureAccess()])
-  default: throw fail("ops: glance, follow, focused, ui, windows, prompts, open-screen, lock, access")
+  default: throw refuse("ops: glance, follow, focused, ui, windows, prompts, open-screen, lock, access")
   }
 } catch let e as Failure {
-  emit(["error": e.message])
+  var said: [String: Any] = ["error": e.message]
+  if e.refused { said["refused"] = true }
+  emit(said)
   exit(1)
 }
 `

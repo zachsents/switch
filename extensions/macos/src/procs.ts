@@ -1,4 +1,6 @@
 // Execs under way on this Mac, which `cancel` stops with everything they started.
+import { Rejected } from "switch-ext-kit"
+
 const STOP_GRACE_MS = 10_000
 
 const kill = (pid: number, signal: NodeJS.Signals) => {
@@ -43,7 +45,7 @@ export const cancel = (id: string | undefined) => {
   }
   const e = execs.get(id)
   if (e === undefined) {
-    throw new Error(`No exec ${id} running`)
+    throw new Rejected({ reason: `No exec ${id} running`, check: true })
   }
   kill(e.pid, "SIGTERM")
   setTimeout(() => {
