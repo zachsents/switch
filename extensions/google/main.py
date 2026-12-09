@@ -170,6 +170,7 @@ def take_in():
         for module in PARTS.values():
             module.google.stored()
         sheets.load_accounts()
+        drive.wake.set()  # Drive reads its accounts again now, not at its next heartbeat
         changed.wait()
         changed.clear()
 

@@ -1356,6 +1356,12 @@ publish() {
     GIT_CONFIG_VALUE_0="!$gh auth git-credential" sh "$(dirname "$SELF")/publish.sh" "$sha" 2>&1); then
     say "published $sha to the public repository as $(echo "$out" | tail -1)"
   else
+    # Published by hand past it meanwhile (publish.sh from a Mac): the public tree is ahead, not behind.
+    last=$(echo "$out" | sed -n "s/^$sha doesn't contain \([0-9a-f]*\), the last published.*/\1/p")
+    if [ -n "$last" ] && git -C "$S/repo.git" merge-base --is-ancestor "$sha" "$last" 2>/dev/null; then
+      say "publish $sha: the public repository is already past it ($last)"
+      return 0
+    fi
     echo "$out" | tail -8
     say "publish $sha FAILED"
   fi

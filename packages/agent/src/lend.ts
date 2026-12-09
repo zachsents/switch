@@ -233,39 +233,52 @@ const lentUntil = new Map<string, number>()
 const lendToKeychain = (machine: Machine, home: string, text: string) =>
   machine.provides.includes("macos")
     ? Effect.gen(function* keychain() {
-        const user = machine.env.USER ?? path.basename(machine.home)
-        const hex = Buffer.from(text, "utf-8").toString("hex")
-        const proc = yield* machine.spawn(["/usr/bin/security", "-i"], {
-          cwd: machine.home,
-          env: machine.env,
-        })
-        proc.write(`add-generic-password -U -a "${user}" -s "${claudeService(home)}" -X "${hex}"\n`)
-        proc.end()
-        const [code] = yield* Effect.promise(
-          async () =>
-            await Promise.all([
-              proc.exited,
-              new Response(proc.stdout).text(),
-              new Response(proc.stderr).text(),
-            ]),
-        )
+        let code = yield* addToKeychain(machine, home, text)
+        // 45 is errSecDuplicateItem (-25299): `-U` found no item to update, and one was there by the
+        // time it added its own, made meanwhile (by Claude Code there): it's updated now.
+        for (let tries = 1; code === DUPLICATE && tries < 3; tries += 1) {
+          yield* Effect.sleep("200 millis")
+          code = yield* addToKeychain(machine, home, text)
+        }
         return code === 0 ? undefined : yield* Effect.fail(new Error(`security exited ${code}`))
       })
     : Effect.void
 
+/** `security`'s exit code for errSecDuplicateItem (-25299, its low byte). */
+const DUPLICATE = 45
+
+/** The login's Keychain item on `machine`, added or updated: `security`'s exit code. */
+const addToKeychain = (machine: Machine, home: string, text: string) =>
+  Effect.gen(function* keychain() {
+    const user = machine.env.USER ?? path.basename(machine.home)
+    const hex = Buffer.from(text, "utf-8").toString("hex")
+    const proc = yield* machine.spawn(["/usr/bin/security", "-i"], {
+      cwd: machine.home,
+      env: machine.env,
+    })
+    proc.write(`add-generic-password -U -a "${user}" -s "${claudeService(home)}" -X "${hex}"\n`)
+    proc.end()
+    const [code] = yield* Effect.promise(
+      async () =>
+        await Promise.all([
+          proc.exited,
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]),
+    )
+    return code
+  })
+
 /** A lent home given the login's current access token, unless it holds it already. */
 const lendTo = (machine: Machine, home: string, login: Lendable) => {
   const key = `${machine.id}\n${home}`
-  if (lentUntil.get(key) === login.credential.until) {
-    return Effect.void
-  }
   const oauth = Object.fromEntries(
     Object.entries(login.inner).filter(
       ([k]) => k !== "refreshToken" && k !== "refreshTokenExpiresAt",
     ),
   )
   const text = JSON.stringify({ claudeAiOauth: oauth })
-  return machine.writeFile(path.join(home, ".credentials.json"), text, true).pipe(
+  const lend = machine.writeFile(path.join(home, ".credentials.json"), text, true).pipe(
     Effect.andThen(lendToKeychain(machine, home, text)),
     // A machine whose link is down gets it as its next session starts.
     Effect.timeout("10 seconds"),
@@ -275,6 +288,12 @@ const lendTo = (machine: Machine, home: string, login: Lendable) => {
       }),
     ),
     Effect.ignore({ log: "Warn", message: `Claude login: not lent to ${machine.id}` }),
+  )
+  // One at a time to each home: sessions starting together there, and a refresh, all lend it, and
+  // two `security` writes to one item at once can collide.
+  return locked(
+    `lend\n${key}`,
+    Effect.suspend(() => (lentUntil.get(key) === login.credential.until ? Effect.void : lend)),
   )
 }
 

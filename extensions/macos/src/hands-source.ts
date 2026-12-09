@@ -336,6 +336,23 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
   guard let op = s["op"] as? String else { throw fail("a step needs op: tree, find, press, set, focus, keys, type, wait") }
   if !AXIsProcessTrusted() { throw fail("No Accessibility permission") }
   let keyed = ["keys", "type", "focus"].contains(op)
+  if op == "type", let ref = s["secret"] as? String, locked() {
+    // A secret typed on a screen locked behind the password is that password: it opens the screen.
+    let value = try secret(s)
+    post(53)
+    usleep(800_000)
+    typeText(value)
+    usleep(200_000)
+    post(36)
+    for _ in 0..<50 {
+      usleep(200_000)
+      if !locked() {
+        usleep(800_000)
+        return ["unlocked": true, "typed": value.count, "secret": ref]
+      }
+    }
+    throw fail("The screen stayed locked after typing \(ref) into it")
+  }
   if keyed { try openScreen() }
   let named = s["app"] as? String ?? defaultApp
   guard let target = named.map(app) ?? front() else { throw fail("\(named ?? "No app") isn't running") }
