@@ -339,12 +339,12 @@ export class Watch extends Context.Service<
         const tellWaiting = (now: Tracked) =>
           Effect.gen(function* asking() {
             const pending = yield* t3
-              .call("t3_pending_request_list", { threadId: now.thread })
+              .call("t3_pending_request", { action: "list", threadId: now.thread })
               .pipe(Effect.flatMap(decode(PendingList)))
             const questions: (typeof question.Type)[] = []
             for (const requestId of pending.requestIds) {
               const read = yield* t3
-                .call("t3_pending_request_read", { threadId: now.thread, requestId })
+                .call("t3_pending_request", { action: "read", threadId: now.thread, requestId })
                 .pipe(Effect.flatMap(decode(PendingRead)))
               for (const q of read.questions) {
                 questions.push({
