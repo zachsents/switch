@@ -68,7 +68,7 @@ background() {
 # F_NOCACHE. On Linux, a read is O_DIRECT, which leaves the cache as it was: dd's nocache drops what
 # it read, and the live brain read that way (the canary's copy, the swap's backup) was pushed out
 # of memory whole, so every core after a swap started on a cold disk (a 0.2 s read took 10-20 s).
-# A write is dd dropping what it wrote as it goes. A pipeline of it runs under pipefail, so a
+# A write is O_DIRECT as well (below). A pipeline of it runs under pipefail, so a
 # reader cut short fails the step, not a short backup.
 uncached() {
   if [ "$OS" = Darwin ]; then
@@ -94,7 +94,40 @@ while True:
     while v:
         v = v[os.write(1, v):]' "$2"
   else
-    dd of="$2" bs=1M oflag=nocache conv=fsync status=none
+    # O_DIRECT too: a buffered write of brain size (dd dropping it after) piled up dirty pages
+    # faster than the disk took them, and the core's own small writes queued behind their writeback
+    # and the journal, its thread held in the kernel for 1-6 s at a time (every canary's clone).
+    # The tail, short of a block, goes in whole and is cut back to its length.
+    python3 -c 'import mmap, os, sys
+B = 1 << 22
+try:
+    f = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_DIRECT, 0o644)
+except OSError:
+    f = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+b = mmap.mmap(-1, B)
+v = memoryview(b)
+total = 0
+while True:
+    n = 0
+    while n < B:
+        r = os.readv(0, [v[n:]])
+        if not r:
+            break
+        n += r
+    if n == 0:
+        break
+    w = 4096 * -(-n // 4096)
+    if w > n:
+        v[n:w] = bytes(w - n)
+    at = 0
+    while at < w:
+        at += os.write(f, v[at:w])
+    total += n
+    if n < B:
+        break
+os.ftruncate(f, total)
+os.fsync(f)
+os.close(f)' "$2"
   fi
 }
 
