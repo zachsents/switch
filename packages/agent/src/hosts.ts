@@ -516,6 +516,13 @@ const windowsKey = (ws: readonly Window[]) =>
  */
 export const NO_TURNS = "no-turns"
 
+/**
+ * How long the core runs before a turn may go to a machine that takes no turns, when no other is
+ * heard: past the machines linking back after it restarts, so a deploy's carry-ons still wait the
+ * seconds for theirs. A task placed on a Mac that slept sat 15 min for it (Dec 8).
+ */
+export const NO_TURNS_AFTER_MS = 90_000
+
 /** Where a machine stands for turns, best first (Switchboard's place.rs). */
 const rank = (m: Machine) => {
   if (m.provides.includes("always-on")) {
@@ -588,6 +595,7 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
     changed()
   }
   const all = () => [...hosts, ...lent]
+  const since = Date.now()
   const find = (id: string) => all().find((h) => h.id === id)
   const accountOfHost = (h: Host) => {
     const a = same.get(h.id) ?? h.account ?? h.id
@@ -643,11 +651,13 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
       Effect.suspend(() => {
         const now = Date.now()
         const want = wanted === undefined ? undefined : account(wanted)
-        // A completion (`eligible`) may run on a machine that takes no turns, but only when no
-        // other machine heard now can: it has no tools, and a server alone keeps them going.
+        // A machine that takes no turns runs one only when no other machine heard now can: a
+        // completion (`eligible`) at once, a turn once the core is past its restart (a machine
+        // asleep or gone would hold it for as long as it's away).
+        const spare = eligible !== undefined || now - since >= NO_TURNS_AFTER_MS
         const fit = all().filter(
           (h) =>
-            (eligible !== undefined || !h.machine.provides.includes(NO_TURNS)) &&
+            (spare || !h.machine.provides.includes(NO_TURNS)) &&
             (provider === undefined || providerOf(h) === provider) &&
             (want === undefined || accountOfHost(h) === want) &&
             (eligible === undefined || eligible.has(h.id) || eligible.has(accountOfHost(h))),
