@@ -15,6 +15,16 @@
 # 10 min at most, then exiting 75: come back later then,
 # never retry in a loop. With no iOS runtime here it downloads the newest only with 8 GB to spare after it. Up, it deletes what goes beyond one runtime
 # and one device: older iOS runtimes and other simulators, each only while shut down.
+#
+# Booted, it's watched every 10 s (the watcher's `tick`) and shut down at once when it loads the
+# Mac past what it can take: for the first 3 min after a boot, the 5-minute load over 3.5 per core,
+# memory pressure past normal or swap grown 512 MB since the boot; after that, the 5-minute load
+# over 2 per core or memory pressure past normal. A boot alone takes a 10-core Mac mini's 5-minute
+# load past 20 for a minute or two with memory calm, which is no overload; a run on top of it at
+# load5 34, swap growing, starved the Mac. What tripped it is in <dir>/tripped and its log.
+#
+#   sh scripts/simulator.sh verdict <s since boot> <load5> <pressure level> <swap MB> <swap MB at
+#                                   boot> <cores>   prints why it would be shut down, or nothing.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 min_gb=${SWITCH_MIN_FREE_GB:-8}
@@ -31,6 +41,17 @@ room() { sh "$here/room.sh" "$@"; }
 
 case ${1:-} in
   up | down | udid | tick) ;;
+  verdict)
+    # Pure: the watcher's rule, apart from the Mac, so it can be tested.
+    awk -v t="$2" -v l="$3" -v p="$4" -v w="$5" -v w0="$6" -v c="$7" 'BEGIN {
+      if (p >= 2) { printf "memory pressure level %d", p; exit }
+      if (t < 180) {
+        if (l > 3.5 * c) { printf "5-minute load %s over %s in the boot%s first 3 min", l, 3.5 * c, "\047s"; exit }
+        if (w - w0 > 512) { printf "swap grew %d MB in the boot%s first 3 min", w - w0, "\047s"; exit }
+      } else if (l > 2 * c) { printf "5-minute load %s over %s", l, 2 * c }
+    }'
+    exit 0
+    ;;
   *) echo "Usage: sh scripts/simulator.sh up | down | udid" >&2; exit 2 ;;
 esac
 
@@ -68,10 +89,17 @@ shared() { devices | awk -v n="$name" '{ u = $1; $1 = $2 = $3 = ""; sub(/^ +/, "
 
 booted() { devices | awk -v u="$1" '$1 == u && $2 == "Booted" { found = 1 } END { exit !found }'; }
 
-# Shuts the shared device down, erasing it when its data has grown past erase_gb.
+# Shuts the shared device down, erasing it when what tasks put in it has grown past erase_gb. The
+# system's own first-boot downloads (MobileAsset, about 1.4 GB, and the wallpaper posters, about
+# 0.7 GB) don't count: counted, a fresh device passed 3 GB on its first boot, so every boot was a
+# first boot again (those downloads, indexing and log storms inside: load 90 to 390 on a Mac mini).
 shut() {
   xcrun simctl shutdown "$1" > /dev/null 2>&1 || true
-  kb=$(du -sk "$HOME/Library/Developer/CoreSimulator/Devices/$1/data" 2> /dev/null | awk '{ print $1 }')
+  rm -f "$dir/boot"
+  data="$HOME/Library/Developer/CoreSimulator/Devices/$1/data"
+  all=$(du -sk "$data" 2> /dev/null | awk '{ print $1 }')
+  system=$(du -sk "$data/private/var/MobileAsset" "$data/Library/Application Support/PRBPosterExtensionDataStore" 2> /dev/null | awk '{ s += $1 } END { print s + 0 }')
+  kb=$((${all:-0} - system))
   if [ "${kb:-0}" -gt $((erase_gb * 1048576)) ]; then
     xcrun simctl erase "$1" > /dev/null 2>&1 && say "erased the shared simulator ($((kb / 1048576)) GB of data)."
   fi
@@ -96,9 +124,28 @@ busy() { ps -axww -o command= | grep -F "$1" | grep -v -e /data/ -e 'grep -F' | 
 
 holder=${SWITCH_WORK:-by-hand}
 
+# Swap in use, in MB.
+swap() { sysctl -n vm.swapusage 2> /dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "used") { v = $(i + 2); m = (v ~ /G$/) ? 1024 : 1; sub(/[MG]$/, "", v); printf "%d", v * m } }'; }
+
 if [ "$1" = tick ]; then
-  # The watcher's minute: shut it down once nothing holds it; 1 ends the watch.
+  # The watcher's 10 s: shut it down when it loads the Mac past what it takes, or once nothing
+  # holds it; 1 ends the watch.
   udid=$(shared)
+  if [ -n "$udid" ] && [ -f "$dir/boot" ] && booted "$udid"; then
+    read -r since swap0 < "$dir/boot" || true
+    why=$(sh "$0" verdict $(($(date +%s) - ${since:-0})) \
+      "$(sysctl -n vm.loadavg | awk '{ print $3 }')" \
+      "$(sysctl -n kern.memorystatus_vm_pressure_level 2> /dev/null || echo 1)" \
+      "$(swap)" "${swap0:-0}" "$(sysctl -n hw.logicalcpu 2> /dev/null || echo 8)")
+    if [ -n "$why" ]; then
+      rm -f "$holders"/*
+      xcrun simctl shutdown "$udid" > /dev/null 2>&1 || true
+      rm -f "$dir/boot"
+      printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$why" > "$dir/tripped"
+      say "shut down the shared simulator: $why."
+      exit 1
+    fi
+  fi
   prune
   if [ -n "$udid" ] && booted "$udid" && { held || busy "$udid"; }; then exit 0; fi
   [ -z "$udid" ] || ! booted "$udid" || { shut "$udid"; say "shut down the shared simulator: nothing holds it."; }
@@ -165,6 +212,8 @@ fi
 
 : > "$holders/$holder"
 if ! booted "$udid"; then
+  rm -f "$dir/tripped"
+  echo "$(date +%s) $(swap)" > "$dir/boot"
   xcrun simctl bootstatus "$udid" -b > /dev/null 2>&1 || { say "couldn't boot the shared simulator ($udid)."; exit 1; }
 fi
 # The watcher: shuts it down once every work holding it has ended. One at a time; not the work's own
@@ -175,7 +224,7 @@ if ! kill -0 "$(cat "$dir/watcher" 2> /dev/null || echo none)" 2> /dev/null; the
   # From / so a worktree removed under it doesn't fill its log with getcwd errors every minute.
   (cd / && env -u SWITCH_WORK -u SWITCH_SIM_LOCKED nohup sh -c '
     echo $$ > "$1/watcher"
-    while sleep 60; do /usr/bin/lockf -k "$1/lock" env SWITCH_SIM_LOCKED=1 sh "$1/simulator.sh" tick 2>> "$1/log" || break; done
+    while sleep 10; do /usr/bin/lockf -k "$1/lock" env SWITCH_SIM_LOCKED=1 sh "$1/simulator.sh" tick 2>> "$1/log" || break; done
     rm -f "$1/watcher"' sh "$dir" > /dev/null 2>&1 < /dev/null &)
 fi
 echo "$udid"
