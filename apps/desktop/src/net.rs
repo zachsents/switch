@@ -31,6 +31,11 @@ const BACKOFF_MIN: Duration = Duration::from_millis(250);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 /// How long a drop may last before it shows.
 pub const DOWN: Duration = Duration::from_secs(2);
+/// How often a socket to the core is pinged, and how long one may hear nothing (not even the pong)
+/// before it's taken for dead and dialed again: a Mac asleep while the core let it go wakes to a
+/// socket that looks open and never hears another word (half-open).
+pub const PING_EVERY: Duration = Duration::from_secs(15);
+pub const SILENT_FOR: Duration = Duration::from_secs(45);
 
 /// What the window hears from the network.
 pub enum Incoming {
@@ -420,6 +425,8 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
         down_since = None;
         send(Incoming::Link(Link::Open));
         let (mut sink, mut stream) = ws.split();
+        let mut heard = std::time::Instant::now();
+        let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
         if !watched.is_empty() {
             let _ = sink.send(Message::text(json!({ "type": "watch", "types": watched }).to_string())).await;
         }
@@ -451,8 +458,18 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
                         Out::Redial => break,
                     }
                 }
+                _ = ping.tick() => {
+                    if heard.elapsed() > SILENT_FOR {
+                        log::info!("sync socket: nothing heard in {} s, dialing again", heard.elapsed().as_secs());
+                        break;
+                    }
+                    if sink.send(Message::Ping(Default::default())).await.is_err() {
+                        break;
+                    }
+                }
                 frame = stream.next() => {
                     let Some(Ok(frame)) = frame else { break };
+                    heard = std::time::Instant::now();
                     let Message::Text(text) = frame else { continue };
                     let Ok(m) = serde_json::from_str::<Value>(text.as_str()) else { continue };
                     match get(&m, "type").as_str().unwrap_or_default() {

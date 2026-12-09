@@ -612,22 +612,63 @@ fn terminal_tool(name: &str, input: &Map<String, Value>, tx: oneshot::Sender<Res
     }
 }
 
-/// One MCP session over the socket, until it closes.
+/// One MCP session over the socket, until it closes or goes silent. A Mac asleep while the core
+/// lets its socket go never hears it close, and wakes to one that looks open and is never spoken to
+/// again (half-open): this side only answers, so nothing would ever find out. A ping every
+/// `net::PING_EVERY` finds out, and a socket that hears nothing for `net::SILENT_FOR` is let go and
+/// dialed again.
 async fn session(desktop: Desktop, url: String, token: String) -> Result<(), String> {
     let mut request = url.into_client_request().map_err(|e| e.to_string())?;
     request.headers_mut().insert("authorization", format!("Bearer {token}").parse().map_err(|_| "header")?);
     let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(request)).await.map_err(|_| "Can't reach the core")?.map_err(|_| "Can't reach the core")?;
-    let (sink, stream) = ws.split();
-    let sink = Box::pin(sink.with(|m: TxJsonRpcMessage<RoleServer>| async move { Ok::<_, tokio_tungstenite::tungstenite::Error>(Message::text(serde_json::to_string(&m).unwrap_or_default())) }));
-    let stream = Box::pin(stream.take_while(|f| futures::future::ready(f.is_ok())).filter_map(|f| async move {
-        match f {
-            Ok(Message::Text(t)) => serde_json::from_str::<RxJsonRpcMessage<RoleServer>>(t.as_str()).ok(),
-            _ => None,
+    let (mut ws_sink, stream) = ws.split();
+    // One writer, so the pings and the session's messages share the socket.
+    let (out, mut outgoing) = unbounded::<Message>();
+    let writer = tokio::spawn(async move {
+        while let Some(m) = outgoing.next().await {
+            if ws_sink.send(m).await.is_err() {
+                break;
+            }
+        }
+    });
+    let _writer = AbortOnDrop(writer);
+    let heard = Arc::new(std::sync::Mutex::new(Instant::now()));
+    let sink = Box::pin(out.clone().with(|m: TxJsonRpcMessage<RoleServer>| async move { Ok::<_, futures::channel::mpsc::SendError>(Message::text(serde_json::to_string(&m).unwrap_or_default())) }));
+    let seen = heard.clone();
+    let stream = Box::pin(stream.take_while(|f| futures::future::ready(f.is_ok())).filter_map(move |f| {
+        if let Ok(mut at) = seen.lock() {
+            *at = Instant::now();
+        }
+        async move {
+            match f {
+                Ok(Message::Text(t)) => serde_json::from_str::<RxJsonRpcMessage<RoleServer>>(t.as_str()).ok(),
+                _ => None,
+            }
         }
     }));
     let running = rmcp::serve_server(desktop, (sink, stream)).await.map_err(|e| e.to_string())?;
-    let _ = running.waiting().await;
+    let alive = async {
+        loop {
+            tokio::time::sleep(crate::net::PING_EVERY).await;
+            let quiet = heard.lock().map(|at| at.elapsed()).unwrap_or_default();
+            if quiet > crate::net::SILENT_FOR || out.unbounded_send(Message::Ping(Default::default())).is_err() {
+                return quiet;
+            }
+        }
+    };
+    tokio::select! {
+        _ = running.waiting() => {}
+        quiet = alive => log::info!("desktop extension: nothing heard in {} s, dialing again", quiet.as_secs()),
+    }
     Ok(())
+}
+
+/// A task that ends with what started it.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Keeps the desktop extension dialed in to its core as `desktop-<machine>`, again a few seconds
