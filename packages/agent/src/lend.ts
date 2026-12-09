@@ -18,7 +18,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs"
 import { userInfo } from "node:os"
 import path from "node:path"
 import { writeFileAtomic } from "@switch/brain/files"
-import { Effect, Option, Redacted, Schema, Semaphore } from "effect"
+import { Cause, Effect, Option, Redacted, Schema, Semaphore } from "effect"
 
 import { DROP as CODEX_DROP } from "./codex.ts"
 import { guarded, providerOf } from "./hosts.ts"
@@ -222,6 +222,10 @@ type Homes = Map<string, { readonly machine: Machine; readonly home: string }>
 const lentHomes = new Map<string, Homes>()
 /** The token each lent home holds, by machine and home: when it lapses. */
 const lentUntil = new Map<string, number>()
+/** Lends missed in a row, by machine. */
+const unlent = new Map<string, number>()
+/** Lends missed in a row to a machine that's heard, past which it's trouble. */
+const UNLENT_TROUBLE = 3
 
 /**
  * On a Mac, Claude Code reads a login from its CLAUDE_CONFIG_DIR's Keychain item before its
@@ -285,9 +289,24 @@ const lendTo = (machine: Machine, home: string, login: Lendable) => {
     Effect.andThen(
       Effect.sync(() => {
         lentUntil.set(key, login.credential.until)
+        unlent.delete(machine.id)
       }),
     ),
-    Effect.ignore({ log: "Warn", message: `Claude login: not lent to ${machine.id}` }),
+    // Not lent now is lent as its next session there starts (`lentUntil` isn't moved): a Mac
+    // falling asleep or just waking misses one now and then, which is only logged. Trouble is a
+    // machine heard but missing every lend.
+    Effect.catchCause((cause) =>
+      Effect.gen(function* missed() {
+        const missedNow = (unlent.get(machine.id) ?? 0) + 1
+        unlent.set(machine.id, missedNow)
+        const why = Cause.pretty(cause).split("\n")[0] ?? ""
+        yield* missedNow >= UNLENT_TROUBLE && machine.reachable?.() !== false
+          ? Effect.logWarning(
+              `Claude login: lending to ${machine.id} failed ${String(missedNow)} times in a row: ${why}`,
+            )
+          : Effect.logInfo(`Claude login: not lent to ${machine.id} now: ${why}`)
+      }),
+    ),
   )
   // One at a time to each home: sessions starting together there, and a refresh, all lend it, and
   // two `security` writes to one item at once can collide.
@@ -361,11 +380,17 @@ const claudeLogin = (configDir: string) =>
         credential: { secret: Redacted.make(r.access_token), until: oauth.expiresAt },
         inner: oauth,
       }
-      // The token it replaced is revoked: sessions on it, wherever it's lent, take this one up.
-      yield* Effect.forEach(
-        lentHomes.get(configDir)?.values() ?? [],
-        ({ machine, home }) => lendTo(machine, home, login),
-        { concurrency: "unbounded", discard: true },
+      // The token it replaced is revoked: sessions on it, wherever it's lent, take this one up, in
+      // the background, so the turn that refreshed it never waits on another machine. One not heard
+      // (asleep) is left out: it's lent as its next session starts.
+      yield* Effect.forkDetach(
+        Effect.forEach(
+          [...(lentHomes.get(configDir)?.values() ?? [])].filter(
+            ({ machine }) => machine.reachable?.() !== false,
+          ),
+          ({ machine, home }) => lendTo(machine, home, login),
+          { concurrency: "unbounded", discard: true },
+        ),
       )
       return login
     }),
