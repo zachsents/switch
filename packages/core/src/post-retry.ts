@@ -37,6 +37,8 @@ export const postRetrying = async (
   const now = t.now ?? Date.now
   const until = now() + (t.forMs ?? RETRY_FOR_MS)
   let wait = t.firstWaitMs ?? 500
+  // gap-filler: the core is down mid-swap and nothing signals its return; tries back off
+  // from 500 ms to 5 s and stop after a minute.
   for (;;) {
     // oxlint-disable-next-line no-await-in-loop -- each try waits on the one before
     const res = await doFetch(url, init).catch((error: unknown) => new Error(String(error)))
