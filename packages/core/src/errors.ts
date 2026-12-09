@@ -304,7 +304,14 @@ export const failureLogger = (surface: string) =>
 
 /** A deliberate error logged, proving a process's failure logger reaches the errors table. */
 export const logTestError = (surface: string) =>
-  Effect.logError(`Test error from the ${surface}'s logger`).pipe(
+  Effect.tryPromise(async () => {
+    await Promise.resolve()
+    throw new Error(`Test error from the ${surface}'s logger`, {
+      cause: new Error("the cause it wraps"),
+    })
+  }).pipe(
+    Effect.catchCause((cause) => Effect.logError("Test failure", cause)),
+    Effect.withSpan("logger test"),
     Effect.annotateLogs({ test: true }),
   )
 

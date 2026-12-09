@@ -31,7 +31,14 @@ test("a test error logged reaches the errors path marked a test; a plain one doe
     ),
   )
   await flushErrors()
-  expect(sent.find((r) => r.message === "Test error from the core's logger")).toMatchObject({
+  const marked = sent.find((r) =>
+    r.message.startsWith(
+      "Test failure: UnknownError: An error occurred in Effect.tryPromise <- Error: Test error from the core's logger <- Error: the cause it wraps",
+    ),
+  )
+  expect(marked?.message).toContain("(in logger test)")
+  expect(marked?.stack).toContain("errors.ts")
+  expect(marked).toMatchObject({
     surface: "core",
     machine: "server-a",
     test: true,
@@ -53,7 +60,11 @@ test("SIGUSR2 in a host logs a test error through its logger, while it runs", as
   )
   expect(process.listenerCount("SIGUSR2")).toBe(0)
   await flushErrors()
-  expect(sent.find((r) => r.message === "Test error from the host's logger")).toMatchObject({
+  expect(
+    sent.find((r) =>
+      r.message.includes("Test error from the host's logger <- Error: the cause it wraps"),
+    ),
+  ).toMatchObject({
     surface: "host",
     test: true,
   })
