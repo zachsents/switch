@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs"
 import { AppEvents, Host, Log } from "switch-ext-kit"
 import type { Followed } from "switch-ext-kit"
-import { Duration, Effect, Layer, Queue, Schedule, Stream } from "effect"
+import { Duration, Effect, Layer, Queue, Schedule, Schema, Stream } from "effect"
 
 import { importApple, importGoogle, importOffered, takeSenders } from "./ingest.ts"
 import type { Tally } from "./ingest.ts"
@@ -12,7 +12,7 @@ import type { Where } from "./core.ts"
 import { parse, rec } from "./json.ts"
 import { FOLLOWS, seenOf } from "./senders.ts"
 import { googleAccountsNow, notConnected, primaryOf } from "./google.ts"
-import { attempt, beat, setFailing, setNote, several, why } from "./heartbeat.ts"
+import { attempt, beat, setFailing, setNote, several, throughRestart, why } from "./heartbeat.ts"
 import { keepEvent, kept, keptLine, tried } from "./kept.ts"
 import { take } from "./merge.ts"
 import { contactEvents } from "./model.ts"
@@ -211,13 +211,18 @@ const heard = (e: Followed) =>
 
 /**
  * The messages followed from the brain, each once in order, resuming after the last handled. Asked
- * before the host is there, or refused, the kit asks again when the host next connects.
+ * before the host is there, or refused, the kit asks again when the host next connects. No host
+ * yet (a deploy restarting the core or the host) is trouble only once none has come back within
+ * the grace: until then it's asked again, the follow itself, so an answer shows the host took it.
  */
 const following = Effect.gen(function* follow() {
   const host = yield* Host
   const context = yield* Effect.context<Effect.Services<ReturnType<typeof heard>>>()
   const handle = (e: Followed) => Effect.provideContext(heard(e), context)
-  setFailing("following", yield* attempt(host.follow(FOLLOWS, handle)))
+  const again = Effect.suspend(() =>
+    host.request("switch/follow", { types: FOLLOWS, after: handled }, Schema.Unknown),
+  )
+  setFailing("following", yield* throughRestart(host.follow(FOLLOWS, handle), again))
 })
 
 /** Every message in the brain: a record on a `comms/` stream with a sender, whatever its type. */
