@@ -3,6 +3,7 @@
 // senses watch (autonomy senses.ts) raises each to the agent.
 import type { Database } from "bun:sqlite"
 import { defineEvent } from "@switch/brain"
+import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import { Schema } from "effect"
 import { REFUSED } from "switch-ext-kit"
@@ -35,6 +36,14 @@ export const CALLS_FAILING = 3
  */
 export const fails = (result: CallToolResult) =>
   result.isError === true && result._meta?.[REFUSED] !== true
+
+/**
+ * Whether a call ended because the app's link closed under it: its host went (a machine asleep or
+ * offline, a host restarting) or it stopped. Not its tools failing: the host's going and an
+ * extension's end are each recorded where they happen (the senses' stopped, a crash's record).
+ */
+export const lostLink = (error: unknown) =>
+  SdkError.isInstance(error) && error.code === SdkErrorCode.ConnectionClosed
 
 /** How long an app's link keeps failing to come up before it's failing. */
 export const LINK_FAILING_MS = 60_000

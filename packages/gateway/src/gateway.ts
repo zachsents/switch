@@ -83,6 +83,7 @@ import { approvals } from "./approved.ts"
 import { Pages, passkeyLink } from "./pages/pages.ts"
 import {
   CALLS_FAILING,
+  lostLink,
   fails,
   ExtensionFailing,
   LINK_FAILING_MS,
@@ -994,12 +995,9 @@ export class Gateway extends Context.Service<
           once?: string,
         ): Promise<CallToolResult> => {
           const { named, app, tool, live } = meant(name)
-          const known = live.has(app)
           const c = await reached(app)
+          // One that went and didn't come back is its host's going or its own end, recorded there.
           if (!c) {
-            if (known) {
-              callFailed(app, tool, "it didn't come back")
-            }
             const like = [...instances]
               .filter(([n, i]) => live.has(n) && named.startsWith(`${i.extension}-`))
               .map(([n]) => n)
@@ -1024,7 +1022,9 @@ export class Gateway extends Context.Service<
             }
             return result
           } catch (error) {
-            callFailed(app, tool, String(error))
+            if (!lostLink(error)) {
+              callFailed(app, tool, String(error))
+            }
             throw error
           }
         }

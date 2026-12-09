@@ -5,6 +5,7 @@ import { expect, test } from "bun:test"
 import { Client } from "@modelcontextprotocol/client"
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server"
 
+import { lostLink } from "./failing.ts"
 import { runTool } from "./gateway.ts"
 
 const SILENCE_MS = 100
@@ -53,4 +54,28 @@ test("a silent call times out saying it may still have gone through", async () =
   expect(result.isError).toBe(true)
   const [first] = result.content
   expect(first?.type === "text" && first.text).toContain("may still have gone through")
+})
+
+// Dec 8: the mini dropped off the network at 22:33; printers' status calls in flight ended
+// "Connection closed" and three in a row raised "its tools keep failing", while the machine's going
+// was the trouble, recorded on its own. A call whose link closes under it isn't the tools failing.
+test("a call whose link closes under it is a lost link, not its tools failing", async () => {
+  const mcp = new McpServer({ name: "going", version: "1" }, { capabilities: { tools: {} } })
+  mcp.server.setRequestHandler("tools/list", () => ({ tools: [] }))
+  mcp.server.setRequestHandler("tools/call", async () => {
+    await mcp.close()
+    return { content: [] }
+  })
+  const [near, far] = InMemoryTransport.createLinkedPair()
+  await mcp.connect(far)
+  const client = new Client({ name: "switch", version: "1" })
+  await client.connect(near)
+  let ended: unknown = null
+  try {
+    await runTool(client, { name: "x", arguments: {} }, SILENCE_MS * 50)
+  } catch (error) {
+    ended = error
+  }
+  expect(lostLink(ended)).toBe(true)
+  expect(lostLink(new Error("disk full"))).toBe(false)
 })
