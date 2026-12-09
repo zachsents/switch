@@ -10,6 +10,7 @@
 // folder, and off heavy work on the user's own laptop: it
 // runs before each shell command, so it loads only what it needs. `switch approve`, `deny`,
 // `revoke` and `rotate` manage credentials (the brain's `pairings` source lists them).
+import { existsSync } from "node:fs"
 import path from "node:path"
 
 // Compiled, this binary is bun too (BUN_BE_BUN), and running an extension's entry that way makes
@@ -39,6 +40,19 @@ if (process.platform === "win32" && process.env.PATH !== undefined) {
   const value = process.env.PATH
   delete process.env.PATH
   process.env.PATH = value
+}
+
+// Started from a bare shell (ssh, cron, by hand), PATH lacks the user's and Homebrew's bins, which
+// its service sets: an extension's `python3` was then macOS's 3.9 and `uv` was missing (Dec 8, a
+// host run over ssh with no console session). It adds them itself: user bins first, system last.
+if (process.platform !== "win32") {
+  const home = process.env.HOME ?? ""
+  const have = (process.env.PATH ?? "").split(":").filter(Boolean)
+  const first = [`${home}/.local/bin`, `${home}/.bun/bin`, "/opt/homebrew/bin", "/usr/local/bin"]
+  const last = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+  const missing = (dirs: readonly string[]) =>
+    dirs.filter((d) => !have.includes(d) && existsSync(d))
+  process.env.PATH = [...missing(first), ...have, ...missing(last)].join(":")
 }
 
 // Filesystem-loaded SDK workers travel with the release and every installed host bundle.

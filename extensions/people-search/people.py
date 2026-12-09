@@ -318,7 +318,7 @@ def lookup(kind, args):
         city, st = args.get("city"), args.get("state")
         where = place(city, st)
         key, label = slug(f"{name} {where}"), f"{name}" + (f" in {where}" if where else "")
-        fps = f"{FPS}/name/{slug(name)}" + (f"_{slug(f'{city or ''} {st or ''}')}" if where else "")
+        fps = f"{FPS}/name/{slug(name)}" + ("_" + slug(f"{city or ''} {st or ''}") if where else "")
         tps = f"{TPS}/results?name=" + urllib.parse.quote(name) + (f"&citystatezip=" + urllib.parse.quote(where) if where else "")
         sources = [("fastpeoplesearch", fps), ("truepeoplesearch", tps)]
     elif kind == "address":
