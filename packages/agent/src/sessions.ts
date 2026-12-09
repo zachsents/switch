@@ -68,7 +68,7 @@ import {
   waitingRows,
 } from "./events.ts"
 import type { Permissions, Thread, ThreadStatus, TurnEnd as Ended, Waiting } from "./events.ts"
-import { Hosts, providerOf, workOn } from "./hosts.ts"
+import { Hosts, NO_TURNS_AFTER_MS, providerOf, workOn } from "./hosts.ts"
 import { sameWork } from "./overlap.ts"
 import type { Host, Machine, NoHost, Window } from "./hosts.ts"
 import { adapters, route } from "./route.ts"
@@ -1901,6 +1901,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         // Cut, not stopped: it carries on as what it was once a host can take it (`endWrites`).
         yield* t ? fork(interrupt(thread, CUT_OFF)) : lock(thread).withPermit(close(live))
       }
+      // What waited for it goes where it fits now: another machine, or the core's own.
+      yield* fork(drain)
     }),
   )
 
@@ -1919,6 +1921,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   // A machine linking in (the core just restarted, or it came back) takes what waits at once, not
   // at a later look: a deploy's carry-ons waited up to 5 s more for it (Dec 5).
   hosts.onAttach(() => Effect.asVoid(fork(drain)))
+
+  // Once a machine that takes no turns may take one (hosts.ts NO_TURNS_AFTER_MS), what still waits
+  // for a machine that's away goes to it.
+  yield* fork(Effect.andThen(Effect.sleep(NO_TURNS_AFTER_MS + 1000), drain))
 
   // Another profile: turns under way on a provider it doesn't run them on pause, as for an update,
   // and carry on at once on the one it does.

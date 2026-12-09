@@ -61,8 +61,11 @@ const BEAT_MS = 20_000
 /** Once linked this long, a drop retries at once rather than backing off. */
 const LINKED_MS = 30_000
 const RETRY_BASE_MS = 1000
-const RETRY_MAX_MS = 30_000
+const RETRY_MAX_MS = 5000
 const LOST_RETRY_MS = 250
+/** How often a link looks for the machine having slept, and the clock's jump that says it did. */
+const WAKE_TICK_MS = 1000
+const WAKE_GAP_MS = 15_000
 /**
  * A core this host reached within this long (or since it started) is most likely restarting, as a
  * deploy's swap restarts it: it's tried again every RESTART_RETRY_MS meanwhile, backing off only
@@ -1000,7 +1003,25 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
           }
         }
       })
-      const ended = yield* Effect.raceFirst(out, Effect.raceFirst(inbound, beats))
+      // A machine back from sleep (the clock jumped past its timers): the link it held is most
+      // likely dead, the core restarted meanwhile, and the next beat is up to 20 s off. It's
+      // dialed again at once.
+      const woke = Effect.gen(function* watching() {
+        let last = Date.now()
+        // periodic: a sleep shows only as the wall clock jumping between ticks.
+        for (;;) {
+          yield* Effect.sleep(WAKE_TICK_MS)
+          const now = Date.now()
+          if (now - last > WAKE_GAP_MS) {
+            return yield* Effect.fail("Woke from sleep")
+          }
+          last = now
+        }
+      })
+      const ended = yield* Effect.raceFirst(
+        out,
+        Effect.raceFirst(inbound, Effect.raceFirst(beats, woke)),
+      )
       return ended === true
     }),
   ).pipe(Effect.provide(Socket.layerWebSocketConstructorGlobal))
@@ -1014,7 +1035,7 @@ const retryMs = (failures: number) => {
 /**
  * Keeps a link to the core (`ws://…/hosts`, its credential in the address): a link that held drops
  * into a retry at once; attempts that fail are tried again each second while the core was there
- * lately (RESTART_MS), then back off with jitter to half a minute. The address is
+ * lately (RESTART_MS), then back off with jitter to 5 s. The address is
  * asked for each time, so a lost credential is renewed. Ends once the host has taken the core's
  * release in place of its own.
  */
