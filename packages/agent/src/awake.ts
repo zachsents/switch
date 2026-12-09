@@ -7,14 +7,25 @@ export interface Hold {
   readonly release: () => void
 }
 
-/** Starts a hold: on macOS, a `caffeinate -i -w <pid>`; null where nothing idle-sleeps it. */
-export const caffeinate = (pid: number): Hold | null => {
+/**
+ * Starts a hold: on macOS, a `caffeinate -i -w <pid>`; null where nothing idle-sleeps it. With
+ * `lingerS`, the hold outlives the process by that long, in a process group of its own, so a host
+ * swapped for a new release (a few seconds without one) doesn't let an idle Mac fall asleep then.
+ */
+export const caffeinate = (pid: number, lingerS = 0): Hold | null => {
   if (process.platform !== "darwin") {
     return null
   }
-  const p = Bun.spawn(["/usr/bin/caffeinate", "-i", "-w", String(pid)], {
-    stdio: ["ignore", "ignore", "ignore"],
-  })
+  const hold = ["/usr/bin/caffeinate", "-i", "-w", String(pid)]
+  const p = Bun.spawn(
+    lingerS > 0
+      ? ["/bin/sh", "-c", `${hold.join(" ")}; exec /usr/bin/caffeinate -i -t ${lingerS}`]
+      : hold,
+    { stdio: ["ignore", "ignore", "ignore"], detached: lingerS > 0 },
+  )
+  if (lingerS > 0) {
+    p.unref()
+  }
   return {
     release: () => {
       p.kill("SIGTERM")
