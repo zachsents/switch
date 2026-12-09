@@ -56,13 +56,23 @@ class Tab:
         self.op({"op": "click", "match": match})
 
 
+def _answers(account):
+    """Whether the account's grant still gives a token: a connection on record whose grant Google revoked or lapsed
+    (invalid_grant) needs consent again, though it lacks no scope."""
+    try:
+        app.token("google", account)
+        return True
+    except Exception:  # noqa: BLE001  (any refusal of the core's means it doesn't answer)
+        return False
+
+
 def authorize(account):
     with _lock:
         connections = private("connections", "list", {})["connections"]
         found = next((c for c in connections if c["provider"] == "google" and c["account"] == account), None)
         if not found:
             raise ValueError("No existing Google account")
-        if not found["missing"]:
+        if not found["missing"] and _answers(account):
             return {"connected": True, "id": found["id"]}
         result, expected = {}, {"state": "", "redirect": ""}
         callback_lock = threading.Lock()
@@ -168,7 +178,7 @@ def authorize(account):
 
 
 def connection_status(account=None):
-    return {"accounts": [{"account": c["account"]} for c in private("connections", "list", {})["connections"] if c["provider"] == "google" and not c["missing"] and (account is None or c["account"] == account)]}
+    return {"accounts": [{"account": c["account"]} for c in private("connections", "list", {})["connections"] if c["provider"] == "google" and not c["missing"] and (account is None or c["account"] == account) and _answers(c["account"])]}
 
 
 def register():
