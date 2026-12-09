@@ -1,7 +1,8 @@
 // What changed on a printer between two reports, as events: its state, a job starting, moving,
 // pausing on a problem, going quiet, finishing or failing, filament running out, a new error, its
 // slots. And the printer's job as it changes, for jobs.json and the history. Pure, given the time,
-// when the printer last reported and the job it kept.
+// when the printer last reported, since when the extension has been reading without a gap of its
+// own, and the job it kept.
 import type { Draft } from "switch-ext-kit"
 
 import {
@@ -16,13 +17,14 @@ import {
   SlotsChanged,
   StateChanged,
 } from "./events.ts"
+import { printingMs, unpaused } from "./jobs.ts"
 import type { Job } from "./jobs.ts"
 import { CANCELED, isActive, RUN_OUT_STAGE } from "./state.ts"
 import type { View } from "./state.ts"
 
 /** A printer offline this long counts as gone; shorter drops are reconnects. */
 export const GONE_MS = 30_000
-/** A job's printer silent this long is lost (power or Wi-Fi). */
+/** A job's printer silent this long, while the extension was reading, is lost (power or Wi-Fi). */
 export const LOST_MS = 5 * 60_000
 /** Stages a person pauses on (the screen, a pause in the G-code). */
 const PAUSED_BY_A_PERSON = new Set([16, 5, 30])
@@ -111,8 +113,9 @@ const problems = (v: View) =>
  */
 const ended = (v: View, job: Job, now: number) => {
   const w = { printer: v.id, name: v.name, file: job.file, job: job.id }
-  const minutes = job.startedAt === null ? null : Math.round((now - job.startedAt) / 60_000)
-  const last = { ...job, name: v.name, endedAt: now, layer: v.layer || job.layer }
+  const printed = printingMs(job, now)
+  const minutes = printed === null ? null : Math.round(printed / 60_000)
+  const last = { ...unpaused(job, now), name: v.name, endedAt: now, layer: v.layer || job.layer }
   if (v.state === "FINISH") {
     const { reason: _, ...rest } = last
     return {
@@ -159,8 +162,9 @@ const started = (v: View, file: string, now: number, kept?: Job) => {
   }
 }
 
-/** A running job moved, paused (told when it's a problem) or went on. */
-const running = (before: Seen, v: View, stage: number | undefined, job: Job) => {
+/** A running job moved, paused (told when it's a problem) or went on. Its pauses are kept apart
+ * from its printing time. */
+const running = (before: Seen, v: View, stage: number | undefined, job: Job, now: number) => {
   const drafts: Draft[] = []
   const jobs: Job[] = []
   const w = { printer: v.id, name: v.name, file: job.file, job: job.id }
@@ -172,12 +176,15 @@ const running = (before: Seen, v: View, stage: number | undefined, job: Job) => 
   if (v.state === "PAUSE" && before.state !== "PAUSE") {
     const reason = [v.stage, problems(v)].filter(Boolean).join(", ")
     const why = reason === "" ? {} : { reason }
-    jobs.push({ ...step, ...why })
+    jobs.push({ ...step, ...why, pausedAt: now })
     if (stage === undefined || !PAUSED_BY_A_PERSON.has(stage)) {
       drafts.push(JobPaused.make({ ...w, ...why, layer: v.layer, layers: v.layers }))
     }
   } else if ((v.state !== "PAUSE" && before.state === "PAUSE") || job.outcome === "lost") {
-    jobs.push({ ...step, outcome: "running" })
+    jobs.push({ ...(v.state === "PAUSE" ? step : unpaused(step, now)), outcome: "running" })
+  } else if (v.state === "PAUSE" && job.pausedAt === undefined) {
+    // A pause begun before its start was kept (an older job): counted from here.
+    jobs.push({ ...job, pausedAt: now })
   }
   return { drafts, jobs, moved }
 }
@@ -195,7 +202,7 @@ const jobOf = (before: Seen, v: View, stage: number | undefined, now: number, ke
   if (is) {
     const fresh = current ? [] : [begin(v, file, null, now)]
     const job = current ?? begin(v, file, null, now)
-    const run = running(before, v, stage, job)
+    const run = running(before, v, stage, job, now)
     return {
       drafts: run.drafts,
       jobs: [...fresh, ...run.jobs],
@@ -287,10 +294,20 @@ const first = (v: View, seen: Seen, kept: Job | undefined, now: number): Tracked
   return { seen, drafts: [], activity: { kind: "end", key: v.id }, jobs: [] }
 }
 
-/** A printer silent mid-job: once LOST_MS have passed since its last report, the job is lost. */
+/**
+ * A printer silent mid-print: once LOST_MS have passed since its last report, all of them read for,
+ * the job is lost. A paused job isn't: nothing is printing to lose (the printer going offline is
+ * said all the same).
+ */
 const lost = (before: Seen, v: View, now: number, heardAt: number, kept?: Job) => {
   const job = open(kept, before.file)
-  if (!job || job.outcome === "lost" || !isActive(before.state) || now - heardAt < LOST_MS) {
+  if (
+    !job ||
+    job.outcome === "lost" ||
+    !isActive(before.state) ||
+    before.state === "PAUSE" ||
+    now - heardAt < LOST_MS
+  ) {
     return { drafts: [], jobs: [] }
   }
   const quiet = now - heardAt
@@ -310,6 +327,11 @@ const lost = (before: Seen, v: View, now: number, heardAt: number, kept?: Job) =
   }
 }
 
+/**
+ * `heardAt` is when the printer last reported; `readingSince`, when the extension's own reading last
+ * resumed after a gap of its own (its machine asleep, it stopped): silence before then was ours, not
+ * the printer's, so it's counted from there.
+ */
 export const track = (
   before: Seen | undefined,
   v: View,
@@ -317,6 +339,7 @@ export const track = (
   now: number,
   kept: Job | undefined,
   heardAt: number,
+  readingSince = 0,
 ): Tracked => {
   const slots = JSON.stringify(shownSlots(v))
   const errors = new Set(v.errors.map((x) => x.code))
@@ -342,9 +365,9 @@ export const track = (
   }
   // A drop shorter than GONE_MS is a reconnect; the next session's report picks up from here.
   if (!v.online) {
-    const since = before.offlineSince ?? now
+    const since = Math.max(before.offlineSince ?? now, readingSince)
     const gone = now - since >= GONE_MS && before.phase !== "offline"
-    const quiet = lost(before, v, now, heardAt, kept)
+    const quiet = lost(before, v, now, Math.max(heardAt, readingSince), kept)
     return {
       seen: { ...before, offlineSince: since, ...(gone ? { phase: "offline" as const } : {}) },
       drafts: [

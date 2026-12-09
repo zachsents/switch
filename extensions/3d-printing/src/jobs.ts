@@ -36,6 +36,10 @@ const job = Schema.Struct({
   /** print's light: the chamber light kept on through it. */
   keepLight: Schema.Boolean,
   lightAt: Schema.Finite,
+  /** Time spent paused before its last resume, in ms; none counted when absent. */
+  pausedMs: Schema.optionalKey(Schema.Finite),
+  /** When its pause now began; absent while it isn't paused. */
+  pausedAt: Schema.optionalKey(Schema.Finite),
   /** The space of the work that sent it (its Live Activity shows there). */
   space: Schema.optionalKey(Schema.String),
   timelapse,
@@ -72,6 +76,28 @@ const upgrade = (id: string, j: typeof kept.Type): Job =>
         lightAt: 0,
         timelapse: { status: "none" },
       }
+
+/** How long a job has printed by `at` (its end once it ended): from its start, its pauses left out.
+ * Null when its start isn't known. */
+export const printingMs = (j: Job, at: number) =>
+  j.startedAt === null
+    ? null
+    : Math.max(
+        0,
+        at -
+          j.startedAt -
+          (j.pausedMs ?? 0) -
+          (j.pausedAt === undefined ? 0 : Math.max(0, at - j.pausedAt)),
+      )
+
+/** A job's pause, if one is going, counted into its paused time at `at`: it resumed or ended. */
+export const unpaused = (j: Job, at: number): Job => {
+  if (j.pausedAt === undefined) {
+    return j
+  }
+  const { pausedAt, ...rest } = j
+  return { ...rest, pausedMs: (j.pausedMs ?? 0) + Math.max(0, at - pausedAt) }
+}
 
 /** What was kept, by printer id: nothing when there's no file or it doesn't read. */
 export const loadJobs = (): Map<string, Job> => {
