@@ -252,6 +252,18 @@ func stroke(_ c: Character) -> (key: CGKeyCode, flags: CGEventFlags)? {
   return nil
 }
 
+/// Brings up a locked screen's password prompt, with its field focused, by clicking the screen's
+/// background, as a person would: a key doesn't bring it up on a screen locked by hand, and Escape
+/// on a prompt already up puts the display to sleep instead.
+func raisePrompt() {
+  let b = CGDisplayBounds(CGMainDisplayID())
+  let p = CGPoint(x: b.minX + b.width * 0.15, y: b.minY + b.height * 0.5)
+  for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(type == .leftMouseUp ? 1_000_000 : 60_000)
+  }
+}
+
 func keyEvent(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) {
   let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
   e?.flags = flags
@@ -396,8 +408,7 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
   if op == "type", let ref = s["secret"] as? String, locked() {
     // A secret typed on a screen locked behind the password is that password: it opens the screen.
     let value = try secret(s)
-    post(53)
-    usleep(800_000)
+    raisePrompt()
     typeText(value)
     usleep(200_000)
     post(36)
