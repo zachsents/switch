@@ -146,3 +146,47 @@ export const packFolder = (dir: string, from: string, folder: string) =>
     }
     return { pack, commit }
   }).pipe(one.withPermits(1))
+
+/**
+ * The commit an extension installed from `from`'s `folder` moves to as the core's release
+ * `release` goes live, or null when it stays: `from` isn't the release's repository (the release
+ * isn't in it), its commit is already the release or past it (a rollback never takes it back), or
+ * its folder packs the same at both (its source, and the shared code it links to, didn't change).
+ */
+export const followTo = (dir: string, from: string, folder: string, release: string) =>
+  Effect.gen(function* following() {
+    const [repo = "", ref = ""] = from.split("#")
+    const name = repo.replace(/^github:/u, "").replaceAll("/", "-")
+    const clone = path.join(dir, "extension-src", `${name}.git`)
+    if (ref === "" || !existsSync(path.join(clone, "HEAD"))) {
+      return null
+    }
+    const has = (commit: string) =>
+      git("-C", clone, "cat-file", "-e", `${commit}^{commit}`).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      )
+    if (!(yield* has(release))) {
+      yield* git("-C", clone, "fetch", "-q", "origin", "+refs/heads/*:refs/heads/*")
+      if (!(yield* has(release))) {
+        return null
+      }
+    }
+    const pinned = yield* git("-C", clone, "rev-parse", `${ref}^{commit}`)
+    const behind =
+      pinned !== release &&
+      (yield* git("-C", clone, "merge-base", "--is-ancestor", pinned, release).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      ))
+    if (!behind) {
+      return null
+    }
+    const tree = (commit: string) =>
+      treeOf(clone, commit, folder).pipe(
+        Effect.flatMap((t) => git("-C", clone, "rev-parse", `${t}^{tree}`)),
+        Effect.catch(() => Effect.succeed(null)),
+      )
+    const [was, now] = [yield* tree(pinned), yield* tree(release)]
+    return now === null || was === now ? null : release
+  }).pipe(one.withPermits(1))

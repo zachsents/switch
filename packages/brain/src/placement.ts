@@ -30,6 +30,11 @@ const installedFields = {
   package: Schema.String,
   version: Schema.String,
   manifest,
+  /**
+   * Kept at its commit as Switch's releases go live. Without it, one whose source is in Switch's own
+   * repository moves to each release that changes it (runtime.ts, `follow`).
+   */
+  pinned: Schema.optionalKey(Schema.Boolean),
 }
 /** A package installed: where it came from (pinned), its version, and its manifest. */
 const installed = Schema.Struct({ extension: Schema.String, ...installedFields })

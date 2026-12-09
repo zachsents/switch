@@ -87,5 +87,12 @@ switch-ext-kit's README (`node_modules/switch-ext-kit/README.md`).
    (the private monorepo's the same, with its folder). `<commit>` is the one on main. An update
    is the same with the new commit (or `extensions_update`, which fetches where it was installed
    from again). The result says where it runs; `extensions_list` shows it. The brain is the only
-   record of what's installed and where: a deploy changes neither.
+   record of what's installed and where.
+   One from Switch's own repository follows its releases: as each goes live, every one whose folder
+   (or shared code it links to) it changes moves to it and restarts, so a fix landed and live is a
+   fix running. `pin: true` keeps one at its commit instead, a deliberate exception. One from another
+   repository (the private monorepo, a project's own) stays at the commit installed until
+   it's installed or updated again, once its own main has what it needs.
+   Each heartbeat carries `commit`, the one its run was made from (its host stamps it); one beating
+   from another commit than installed is trouble.
 3. Call its tools once through the apps to see it works, and check its events in the brain.
