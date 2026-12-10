@@ -211,8 +211,10 @@ const offerRead = defineRead("core/auth/offer", (db, hash: string) => offerByHas
 const listedRead = defineRead("core/auth/listed", (db, now: number) => listed(db, now))
 
 /** An extension's token generation. */
-export const generationRead = defineRead("core/auth/generation", (db, name: string) =>
-  generationOf(db, name),
+export const generationRead = defineRead(
+  "core/auth/generation",
+  (db, name: string) => generationOf(db, name),
+  { urgent: true },
 )
 
 /** A script by id, else null. */

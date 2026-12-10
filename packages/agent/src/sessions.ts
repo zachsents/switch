@@ -969,7 +969,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     // A session moves within a provider; the adapter starts a new one where this login can't
     // see it, from the record.
     const same = before !== undefined && providerOf(before) === provider
-    const stable = config.stable ? (yield* config.stable(t)).trim() : ""
+    const stable = config.stable ? (yield* timed(steps, "stable", config.stable(t))).trim() : ""
     const mcp: Record<string, { url: string; token?: string }> = {}
     if (t.permissions.delegate) {
       mcp.switch = { url: config.delegateUrl(host.machine), token: delegation.token(t.thread) }
@@ -999,7 +999,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             timed(steps, "history", brain.read(historyRead, t.thread, full, keepTokens)),
           model,
           effort,
-          system: [(yield* config.system).trim(), SYSTEM, stable]
+          system: [(yield* timed(steps, "system", config.system)).trim(), SYSTEM, stable]
             .filter((s) => s !== "")
             .join("\n\n"),
           permissions: t.permissions,
@@ -1546,7 +1546,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     return yield* timed(
       steps,
       "launch",
-      launch(t, host, effort ?? (yield* defaultEffort), selected, steps),
+      launch(t, host, effort ?? (yield* timed(steps, "effort", defaultEffort)), selected, steps),
     )
   })
 

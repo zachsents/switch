@@ -289,11 +289,15 @@ const foldersOfThread = (db: Database, t: Thread) => {
   return space === null ? new Map<string, string>() : foldersOf(db, space)
 }
 
-const foldersRead = defineRead("core/server/folders", foldersOfThread)
+const foldersRead = defineRead("core/server/folders", foldersOfThread, { urgent: true })
 /** The identity the user set, or "" for the default. */
-const identityRead = defineRead("core/server/identity", (db) => String(dialOf(db, "identity")))
+const identityRead = defineRead("core/server/identity", (db) => String(dialOf(db, "identity")), {
+  urgent: true,
+})
 /** The effort a turn runs at unless asked otherwise. */
-const effortRead = defineRead("core/server/effort", (db) => String(dialOf(db, "effort.default")))
+const effortRead = defineRead("core/server/effort", (db) => String(dialOf(db, "effort.default")), {
+  urgent: true,
+})
 /** The space a thread works for. */
 const spaceOfThreadRead = defineRead(
   "core/server/space-of-thread",
