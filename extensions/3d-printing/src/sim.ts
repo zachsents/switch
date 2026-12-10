@@ -375,10 +375,12 @@ export const simCard: Card = {
     await Promise.resolve(
       folder === "/" ? [...sim(id).card.values()].map(({ local: _, ...f }) => f) : [],
     ),
-  upload: async (id, local, name) => {
+  upload: async (id, local, name, progress) => {
     const copy = path.join(cardDir, `${id}-${name}`)
     copyFileSync(local, copy)
-    sim(id).card.set(name, { name, size: statSync(copy).size, at: Date.now(), local: copy })
+    const { size } = statSync(copy)
+    sim(id).card.set(name, { name, size, at: Date.now(), local: copy })
+    progress?.(size)
     await Promise.resolve()
   },
   download: async (id, remote) => {

@@ -67,6 +67,7 @@ import {
   JobFinished,
   JobProgress,
   JobRecovered,
+  StartFailed,
   JobStarted,
   PrinterError,
   PrinterRenamed,
@@ -74,6 +75,8 @@ import {
   StateChanged,
 } from "./events.ts"
 import { isActive, plateMarkerOf, slotsOf, viewOf } from "./state.ts"
+import { progressOf, within } from "./sending.ts"
+import type { Sending } from "./sending.ts"
 import { GOALS, HOMING, Start } from "./start.ts"
 import type { Hands, StartResult } from "./start.ts"
 import { Judge } from "./wait.ts"
@@ -241,6 +244,8 @@ export class Printers extends Context.Service<
     readonly recorders: Recorders
     /** Each printer's print start, watched to its first layer, by printer id. */
     readonly starts: Map<string, Start>
+    /** Each printer's start still on its way (uploading, or sent and not yet shown), by printer id. */
+    readonly sending: Map<string, Sending>
     /** Starts a printer's session, camera and reports, as it is when the extension starts. */
     readonly add: (printer: Printer) => void
     /** Stops a printer's session and camera and forgets its state. */
@@ -633,6 +638,7 @@ export class Printers extends Context.Service<
           sent,
           recorders,
           starts,
+          sending: new Map<string, Sending>(),
           add: (printer) => {
             add(printer)
           },
@@ -1078,6 +1084,7 @@ const sendPlate = async (
     readonly light: boolean
     readonly space: string | null
   },
+  progress?: (bytes: number) => void,
 ) => {
   const { link } = e
   const route = plateRoute(link.raw, plate.file)
@@ -1086,8 +1093,10 @@ const sendPlate = async (
   } else {
     const { size } = statSync(plate.send)
     const there = await printers.card.list(e.printer.id)
-    if (!there.some((f) => f.name === plate.file && f.size === size)) {
-      await printers.card.upload(e.printer.id, plate.send, plate.file)
+    if (there.some((f) => f.name === plate.file && f.size === size)) {
+      progress?.(size)
+    } else {
+      await printers.card.upload(e.printer.id, plate.send, plate.file, progress)
     }
   }
   printers.sent.set(e.printer.id, {
@@ -1152,7 +1161,9 @@ const startTimelapse = (
   })
 
 /** How long print follows its start in all (upload included) before it answers. */
-const START_BUDGET_MS = 510_000
+const START_BUDGET_MS = 120_000
+/** How long print waits on the upload and the job showing before it answers with how far it got. */
+const ANSWER_MS = 60_000
 
 interface Plate {
   readonly file: string
@@ -1241,7 +1252,7 @@ const print = tool(
   "print",
   {
     description:
-      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start to its first layer (about 8 minutes at most in all): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
+      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way is refused with where that one is): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
     input: Schema.Struct({
       printer: Schema.String,
       file: Schema.String,
@@ -1307,6 +1318,14 @@ const print = tool(
       if (!link.online()) {
         return yield* Effect.fail(new Error(`${e.printer.name} is offline`))
       }
+      const going = printers.sending.get(e.printer.id)
+      if (going) {
+        return yield* Effect.fail(
+          new Error(
+            `${e.printer.name} already has a start on its way, ${progressOf(going, Date.now())}; it starts on its own once it's up. Not sending another.`,
+          ),
+        )
+      }
       const notes = [...first.notes]
       let plan = first
       const { setting } = first
@@ -1330,41 +1349,88 @@ const print = tool(
           `${e.printer.name}: the spool changed since its last print (or isn't known), so this print runs the full 100 mm purge (skip with quickStart)`,
         )
       }
-      yield* attempt(async () => {
-        await sendPlate(printers, e, {
-          file: name,
-          send,
-          payload,
-          light: input.light ?? false,
-          space: caller.space,
-        })
-        keepSpool(e.printer.id, signature)
-      })
-      if (input.timelapse !== false) {
-        notes.push(...(yield* startTimelapse(printers, e, name, interval)))
-      }
-      const shown = yield* attempt(
-        async () => await link.waitFor((r) => isActive(stateOf(r)), SHOW_MS),
-      )
-      if (!shown) {
-        notes.push(`${e.printer.name} doesn't show the job yet`)
-      }
-      const watch = watchStart(printers, e, {
+      const { id } = e.printer
+      const plate = {
         file: name,
         send,
         payload,
         light: input.light ?? false,
         space: caller.space,
         interval: input.timelapse === false ? null : interval,
-      })
+      }
+      const sending: Sending = {
+        file: name,
+        total: statSync(send).size,
+        since: Date.now(),
+        stage: "uploading",
+        bytes: 0,
+      }
+      printers.sending.set(id, sending)
+      // The upload, the start and its watch go on past the answer: a plate over weak Wi-Fi takes minutes.
+      const run = (async () => {
+        try {
+          await sendPlate(printers, e, plate, (bytes) => {
+            sending.bytes = bytes
+          })
+          keepSpool(id, signature)
+          sending.stage = "starting"
+          const later: string[] = []
+          if (plate.interval !== null) {
+            later.push(
+              ...(await Effect.runPromise(startTimelapse(printers, e, name, plate.interval))),
+            )
+          }
+          if (!(await link.waitFor((r) => isActive(stateOf(r)), SHOW_MS))) {
+            later.push(`${e.printer.name} doesn't show the job yet`)
+          }
+          return { watch: watchStart(printers, e, plate), later }
+        } finally {
+          if (printers.sending.get(id) === sending) {
+            printers.sending.delete(id)
+          }
+        }
+      })()
+      const sent = yield* attempt(async () => await within(run, ANSWER_MS))
+      if (sent === null) {
+        void (async () => {
+          try {
+            await run
+          } catch (error) {
+            const reason = `${e.printer.name}: ${name} didn't start: ${error instanceof Error ? error.message : String(error)}`
+            console.error(reason)
+            printers.emit(
+              StartFailed.make({
+                printer: id,
+                name: e.printer.name,
+                file: plateStem(name),
+                reason,
+                ...(caller.space === null ? {} : { space: caller.space }),
+              }),
+            )
+          }
+        })()
+        notes.push(
+          `still going after ${ANSWER_MS / 1000} s, ${progressOf(sending, Date.now())}; it starts on its own once it's up (printers.job_started), or fails as printers.start_failed. Don't send it again.`,
+        )
+        return {
+          printer: printers.view(e),
+          job: null,
+          start: { outcome: "sending" as const, progress: progressOf(sending, Date.now()) },
+          plan: plan.plan,
+          notes,
+          check: first.check,
+          purge: plan.purge,
+        }
+      }
+      notes.push(...sent.later)
       const left = Math.max(0, began + START_BUDGET_MS - Date.now())
-      const start = yield* attempt(async () => await settledWithin(watch, left))
+      const start = yield* attempt(async () => await settledWithin(sent.watch, left))
       if (start.outcome === "watching") {
         notes.push(
           `${e.printer.name} hasn't reached its first layer yet; its start is still watched and recovered on its own (once each: 0500809C homing restarts it, 05008062 plate marker resumes it), as printers.job_recovered`,
         )
       }
-      const job = printers.jobs.get(e.printer.id)
+      const job = printers.jobs.get(id)
       return {
         printer: printers.view(e),
         job: job?.endedAt === null && job.file === plateStem(name) ? job.id : null,

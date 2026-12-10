@@ -84,6 +84,20 @@ export const JobRecovered = defineEvent(
     action: Schema.Literals(["restarted", "resumed"]),
   }),
 )
+/**
+ * A start print answered before it was through (a slow upload) that then failed: the upload, the
+ * start command, or the job never showing. `space` is the caller's, if the core said.
+ */
+export const StartFailed = defineEvent(
+  "printers.start_failed",
+  1,
+  Schema.Struct({
+    ...who,
+    file: Schema.String,
+    reason: Schema.String,
+    space: Schema.optionalKey(Schema.String),
+  }),
+)
 /** Its printer gave no report for five minutes mid-job: power or Wi-Fi. */
 export const JobLost = defineEvent(
   "printers.job_lost",
@@ -159,6 +173,7 @@ export const EVENTS = [
   JobFailed,
   JobPaused,
   JobRecovered,
+  StartFailed,
   JobLost,
   TimelapseSaved,
   TimelapseFailed,
