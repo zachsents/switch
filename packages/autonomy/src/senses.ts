@@ -459,15 +459,27 @@ const heartbeats = (
  * beat since its version was installed keeps the promise on its own; one with none yet, its own
  * `<extension>.heartbeat`. Silence counts from its latest beat, its run's start or its version's
  * install, whichever is latest.
+ *
+ * A Mac that went to sleep or off the network takes every extension there quiet with it, and its
+ * host's link may outlive it (a core restarted meanwhile never hears it go): that's the machine's
+ * state, not each extension's trouble. So a part is quiet only when its machine went on without
+ * it: something else there beat after this part's next beat was due. An always-on machine is never
+ * meant to be away, so there silence is trouble either way.
  */
 const quiet = (
   db: Database,
   all: readonly Run[],
   types: readonly string[],
+  on: ReadonlySet<string>,
   now: number,
   found: Found,
 ) => {
   const since = versions(db)
+  const silent: { machine: string; key: string; due: number; silent: number; every: number }[] = []
+  /** The latest word from each machine: any part's beat there, or a run's start. */
+  const heard = new Map<string, number>()
+  const hear = (machine: string, at: number) =>
+    heard.set(machine, Math.max(heard.get(machine) ?? 0, at))
   for (const r of all) {
     const every = r.heartbeat
     if (r.live !== 1 || r.type !== "extension.up" || every === null || !(every > 0)) {
@@ -479,18 +491,33 @@ const quiet = (
       .filter((t) => t.split(".")[0] === r.extension)
       .map((type) => ({ type, at: lastBeat(db, type, source) }))
       .filter((b) => b.at !== null && b.at > version)
+    hear(r.machine, r.time)
+    for (const b of beats) {
+      hear(r.machine, b.at ?? 0)
+    }
     const parts = beats.length > 0 ? beats : [{ type: `${r.extension}.heartbeat`, at: null }]
     for (const b of parts) {
-      const silent = now - Math.max(b.at ?? 0, r.time, version)
-      if (silent > QUIET_INTERVALS * every) {
-        const key = `${b.type} from ${source}`
-        found.raise.push({
-          id: `quiet:${key}`,
-          kind: "quiet",
-          text: `${key} went quiet: nothing for ${ago(silent)}, though it promises a beat every ${ago(every)}`,
+      const last = Math.max(b.at ?? 0, r.time, version)
+      if (now - last > QUIET_INTERVALS * every) {
+        silent.push({
+          machine: r.machine,
+          key: `${b.type} from ${source}`,
+          due: last + every,
+          silent: now - last,
+          every,
         })
       }
     }
+  }
+  for (const q of silent) {
+    if (!on.has(q.machine) && (heard.get(q.machine) ?? 0) <= q.due) {
+      continue
+    }
+    found.raise.push({
+      id: `quiet:${q.key}`,
+      kind: "quiet",
+      text: `${q.key} went quiet: nothing for ${ago(q.silent)}, though it promises a beat every ${ago(q.every)}`,
+    })
   }
 }
 
@@ -524,15 +551,16 @@ const lookRead = defineRead("autonomy/senses/look", (db, now: number) => lookAt(
 const openRead = defineRead("autonomy/senses/open", (db) => openSurprises(db))
 
 /** Everything in trouble now, read in one go. */
-const lookAt = (db: Database, now: number): Found => {
+export const lookAt = (db: Database, now: number): Found => {
   const found: Found = { raise: [], hold: [] }
   const extensions = installed(db)
   const all = runs(db)
   const types = beatTypes(db)
-  stops(all, alwaysOn(db), now, found)
+  const on = alwaysOn(db)
+  stops(all, on, now, found)
   crashing(db, all, now, found)
   heartbeats(db, all, extensions, types, now, found)
-  quiet(db, all, types, now, found)
+  quiet(db, all, types, on, now, found)
   gatewayTrouble(db, all, extensions, found)
   // Trouble in Switch wakes the space its dial names (Home unless it names one).
   const space = troubleSpace(db)
