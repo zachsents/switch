@@ -255,8 +255,7 @@ private struct DiffLine: View {
       if p.op == -1 {
         s.backgroundColor = SIS.cut.opacity(wordTint)
         if side == 0 {
-          s.strikethroughStyle = .single
-          s.strikethroughColor = SIS.cut.opacity(0.7)
+          s.strikethroughStyle = Text.LineStyle(pattern: .solid, color: SIS.cut.opacity(0.7))
         }
       } else if p.op == 1 {
         s.backgroundColor = SIS.added.opacity(wordTint)
