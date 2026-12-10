@@ -755,16 +755,26 @@ pub fn diff_shot(cx: &mut App) {
             window.activate_window();
         });
         cx.background_executor().timer(Duration::from_millis(1500)).await;
-        save(cx, "diff-wide");
-        let _ = cx.update_window(window.into(), |_, window, _| window.resize(size(px(860.), px(1000.))));
-        cx.background_executor().timer(Duration::from_millis(600)).await;
-        let _ = cx.update_window(window.into(), |_, window, _| window.refresh());
-        cx.background_executor().timer(Duration::from_millis(400)).await;
-        save(cx, "diff-inline");
-        crate::widgets::house::diff::OPEN_FIRST.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = cx.update_window(window.into(), |_, window, _| window.refresh());
-        cx.background_executor().timer(Duration::from_millis(400)).await;
-        save(cx, "diff-open");
+        // Each shot: its name, the window's width, the words it's drawn from, and the first fold open.
+        let shots: [(&str, f32, &str, bool); 6] = [
+            ("diff-wide", 1440., "", false),
+            ("diff-wide-later", 1440., "10 Tool scouting", false),
+            ("diff-inline", 860., "", false),
+            ("diff-inline-folds", 860., "02 Practical", false),
+            ("diff-inline-later", 860., "Dates assume", false),
+            ("diff-open", 860., "02 Practical", true),
+        ];
+        for (name, width, from, open) in shots {
+            if let Ok(mut f) = crate::widgets::house::diff::FROM.lock() {
+                *f = from.to_string();
+            }
+            crate::widgets::house::diff::OPEN_FIRST.store(open, std::sync::atomic::Ordering::Relaxed);
+            let _ = cx.update_window(window.into(), |_, window, _| window.resize(size(px(width), px(1000.))));
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let _ = cx.update_window(window.into(), |_, window, _| window.refresh());
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            save(cx, name);
+        }
         std::process::exit(0);
     })
     .detach();

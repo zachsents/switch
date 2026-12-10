@@ -39,6 +39,36 @@ fn first_open() -> bool {
     false
 }
 
+/// The shots' place: drawn from the first row holding these words, as if scrolled there.
+#[cfg(feature = "shot")]
+pub static FROM: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+#[cfg(feature = "shot")]
+fn from() -> String {
+    FROM.lock().map(|f| f.clone()).unwrap_or_default()
+}
+
+#[cfg(not(feature = "shot"))]
+fn from() -> String {
+    String::new()
+}
+
+/// Where the items drawn start: the first holding `words` (none, the top).
+fn start_of(rows: &[Line], items: &[Item], words: &str) -> usize {
+    if words.is_empty() {
+        return 0;
+    }
+    let holds = |i: usize| rows[i].t.contains(words) || rows[i].p.iter().any(|(t, _)| t.contains(words));
+    items
+        .iter()
+        .position(|item| match *item {
+            Item::Fold(..) => false,
+            Item::One(i, _) => holds(i),
+            Item::Two(left, right) => left.is_some_and(|(i, _)| holds(i)) || right.is_some_and(|(i, _)| holds(i)),
+        })
+        .unwrap_or(0)
+}
+
 /// A row: `k` kept (`=`), cut (`-`), added (`+`) or changed in place (`~`, its pieces `p`, read as
 /// one line when `m`); `s` its kind; `a` and `b` its numbers before and after.
 struct Line {
@@ -418,7 +448,9 @@ pub fn diff(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
         }
     }
     let wide = window.viewport_size().width >= u(WIDE).to_pixels(window.rem_size());
-    let items = if wide { sides(&rows, &segs) } else { inline(&rows, &segs) };
+    let mut items = if wide { sides(&rows, &segs) } else { inline(&rows, &segs) };
+    let start = start_of(&rows, &items, &from());
+    items.drain(..start);
     let mut drawn: Vec<AnyElement> = vec![];
     let mut first = true;
     for item in items {
