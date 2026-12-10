@@ -828,7 +828,9 @@ def loop():
         if caught_up["now"]:
             caught_up["at"] = started
         failing = gmail_push.status()["failing"]
-        if time.time() - beat > HEARTBEAT_S or caught_up["now"] != was or failing != reported:
+        # Not before the accounts were first loaded: a start while the core is still coming up (a deploy's restart) would
+        # say it follows 0 of 0 (Dec 10, 07:08).
+        if looked and (time.time() - beat > HEARTBEAT_S or caught_up["now"] != was or failing != reported):
             heartbeat()
             beat, reported = time.time(), failing
         every = SWEEP_S * random.uniform(0.9, 1.1) if gmail_push.live() else POLL_S

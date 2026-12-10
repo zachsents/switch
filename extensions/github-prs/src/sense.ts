@@ -350,7 +350,8 @@ const discover = Effect.gen(function* discovering() {
     yield* Effect.provideService(hooked(repo), Account, account)
   }
   discovered.at = t
-  discovered.next = t + DISCOVER_S
+  // An account it couldn't search is searched again in a minute, not left failing for ten.
+  discovered.next = t + (unsearched.size === 0 ? DISCOVER_S : RETRY_S)
   discovered.repos = [...names.keys()].toSorted()
   return unsearched.size === 0
 })
@@ -467,6 +468,7 @@ const tick = Effect.gen(function* ticking() {
   if (ok) {
     // A clean pass: what failed before has come right (last_failure keeps it).
     stats.error = null
+    stats.failing_since = null
   }
   save()
 })
@@ -568,6 +570,22 @@ const load = () => {
   }
 }
 
+/**
+ * Failing only once a failure has outlasted the tries again after it (a minute for the search, two
+ * for a repo's read): a hiccup the next pass clears isn't news.
+ */
+export const PERSIST_S = seconds("GITHUB_PRS_PERSIST_S", QUIET_S + RETRY_S)
+
+/** What its heartbeat says: failing while a failure has persisted, else what it watches. */
+export const summaryOf = (
+  s: Pick<typeof stats, "error" | "failing_since">,
+  said: string,
+  at = Date.now(),
+) =>
+  filled(s.error) && s.failing_since !== null && at - s.failing_since >= PERSIST_S * 1000
+    ? `Failing: ${s.error}`
+    : said
+
 /** Says how it is, in vitals/github-prs. */
 const heartbeat = Effect.gen(function* beating() {
   const t = now()
@@ -585,7 +603,7 @@ const heartbeat = Effect.gen(function* beating() {
   yield* emit(
     Heartbeat.record({
       entity: `sense:${NAME}`,
-      summary: filled(stats.error) ? `Failing: ${stats.error}` : said,
+      summary: summaryOf(stats, said),
       facts,
     }),
   )

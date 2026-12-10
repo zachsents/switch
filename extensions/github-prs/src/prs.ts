@@ -164,6 +164,7 @@ const errorOf = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` 
 export const failed = (where: string, e: unknown) => {
   const error = clip(`${where}: ${errorOf(e)}`, 400)
   stats.error = error
+  stats.failing_since ??= Date.now()
   stats.last_failure = error
   stats.last_failure_at = Date.now()
   log(error)
