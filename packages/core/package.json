@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.4",
+    "@modelcontextprotocol/client": "^2.4.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "@switch/agent": "workspace:*",
     "@switch/autonomy": "workspace:*",

@@ -169,10 +169,27 @@ export const carriedTool = tool(
       if (result.isError === true) {
         return yield* Effect.fail(new Error(`${c.name} failed: ${wordsOf(result)}`))
       }
-      // Its words, as the conversation would have read them.
-      return answer({}, result.content)
+      return handedOver(result)
     }),
 )
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+/**
+ * A carried call's result as the task reads it, whole: its data and words as they came; words alone
+ * as words. Never an empty `{}` beside its words, which is all a task was shown of a carried exec's
+ * output (Dec 10).
+ */
+export const handedOver = (result: CallToolResult) => {
+  const data: unknown = result.structuredContent
+  if (isRecord(data) && Object.keys(data).length > 0) {
+    return answer(data, result.content)
+  }
+  return result.content.every((b) => b.type === "text")
+    ? wordsOf(result)
+    : answer({ output: wordsOf(result) }, result.content)
+}
 
 export interface PaceDeps {
   readonly tally: (name: string) => Promise<Tally>

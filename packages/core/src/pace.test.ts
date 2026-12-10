@@ -6,6 +6,9 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
 import { absorb, newTurn, steerPriority } from "@switch/agent"
 import type { DelegateArgs, Thread } from "@switch/agent"
 import { ThreadId } from "@switch/brain"
+import { Client } from "@modelcontextprotocol/client"
+import { InMemoryTransport } from "@modelcontextprotocol/server"
+import { AppEvents, defineApp, serve } from "switch-ext-kit"
 import { Effect } from "effect"
 
 import { shellPaced } from "./guard.ts"
@@ -157,4 +160,53 @@ test("a conversation's shell command is held to the budget; a task's isn't", () 
   expect(shellPaced({ command: "ls", timeout: 2000 }, "space:shop")).toBeNull()
   expect(shellPaced({ command: "make", run_in_background: true }, "space:shop")).toBeNull()
   expect(shellPaced({ command: "make" }, TASK)).toBeNull()
+})
+
+// Dec 10, live: a carried exec's task was shown `{}` for its output. What the task reads is the
+// call's whole result, served as an app answers it.
+const carrying = defineApp({ name: "system", version: "1", tools: [carriedTool] })
+
+const viaMcp = async (id: string) =>
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* calling() {
+        const [near, far] = InMemoryTransport.createLinkedPair()
+        yield* serve(carrying, far)
+        const client = new Client({ name: "switch", version: "1" })
+        yield* Effect.promise(async () => {
+          await client.connect(near)
+        })
+        return yield* Effect.promise(
+          async () => await client.callTool({ name: "carried", arguments: { id } }),
+        )
+      }),
+    ).pipe(Effect.provide(AppEvents.layer(carrying))),
+  )
+
+const carriedFor = async (output: CallToolResult) => {
+  const { pace, delegated } = setup()
+  const ends = Promise.withResolvers<CallToolResult>()
+  await pace(
+    { thread: SPACE, name: "macos-x_exec", args: { n: Math.random() }, local: false },
+    async () => await ends.promise,
+  )
+  const id = (delegated[0]?.args.clientRequestId ?? "").replace("carry:", "")
+  ends.resolve(output)
+  return await viaMcp(id)
+}
+
+test("a carried call's task gets its whole output: words as words", async () => {
+  const got = await carriedFor({ content: [{ type: "text", text: "convguard-replay-done\n" }] })
+  expect(got.content).toEqual([{ type: "text", text: "convguard-replay-done\n" }])
+  expect(got.structuredContent).toBeUndefined()
+})
+
+test("a carried call's task gets its whole output: its data and words", async () => {
+  const data = { stdout: "done\n", code: 0 }
+  const got = await carriedFor({
+    content: [{ type: "text", text: JSON.stringify(data) }],
+    structuredContent: data,
+  })
+  expect(got.structuredContent).toEqual(data)
+  expect(got.content).toEqual([{ type: "text", text: JSON.stringify(data) }])
 })
