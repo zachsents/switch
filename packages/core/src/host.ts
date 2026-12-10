@@ -3,8 +3,7 @@
 // that dies or stops answering, and relays each one's MCP to the core over its link. Switchboard's
 // keeper, boiled down (switchboard SPEC.md §5.8): a ping a minute and three missed restart it;
 // backoff doubles to five minutes, reset by a minute's good run; what a host before it left running
-// is stopped first. On a Mac, its extensions run on through a release swap, and the next host takes
-// each up as it is (kept-runs.ts). Extensions keep running while the core is away, from the last list it sent;
+// is stopped first. Extensions keep running while the core is away, from the last list it sent;
 // what the core asked when its link drops is cancelled, so events wait for it to come back. On a
 // machine besides the core's it also runs the agent turns the core places here, and stops them when
 // the link drops: the core carries them on from the record.
@@ -51,9 +50,7 @@ import { LOOPS_MS, runningLoops } from "./loops.ts"
 import { EVERY_MS, runaways } from "./runaway.ts"
 import { packFolder } from "./pack.ts"
 import { saved } from "./paired.ts"
-import { keptRuns } from "./kept-runs.ts"
-import type { KeptRun } from "./kept-runs.ts"
-import { loginSession, makeScripts } from "./script-host.ts"
+import { makeScripts } from "./script-host.ts"
 import type { Link, Spec, ToCore, ToHost } from "./link.ts"
 import { compiled } from "./self.ts"
 
@@ -126,13 +123,6 @@ interface Running {
   missed: number
   /** The core's requests it hasn't answered. */
   readonly open: Set<unknown>
-  /** A run a host before left running, taken up as this one's first (kept-runs.ts). */
-  adopted: KeptRun | null
-  /**
-   * The brain's event types its run follows (`switch/follow`): the core's session keeps them, so a
-   * new one (the core restarted, while the run went on) is told them again.
-   */
-  readonly follows: Set<string>
 }
 
 export interface HostShape {
@@ -140,8 +130,6 @@ export interface HostShape {
   readonly connect: Effect.Effect<Link, never, Scope.Scope>
   /** Failures this host's process saw, to the core: false while it has no link, so they wait. */
   readonly report: (reports: readonly ErrorReport[]) => boolean
-  /** It leaves for a release swap: on a Mac its extensions run on, for the next host to take up. */
-  readonly leave: () => void
 }
 
 const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
@@ -263,8 +251,7 @@ const sorted = (v: unknown): unknown => {
 // The same spec, however its keys are ordered: an extension started from want.json isn't restarted
 // when the core's own want arrives, which raced the gateway's first session onto the run it
 // stopped.
-const specKey = (s: Spec) => JSON.stringify(sorted(s))
-const same = (a: Spec, b: Spec) => specKey(a) === specKey(b)
+const same = (a: Spec, b: Spec) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b))
 
 // Each add extracts into a temp folder of its own, gone when it ends: bun adds racing for a package
 // the cache lacks (the extensions of a host, a canary beside the live one) leave the losers'
@@ -349,8 +336,6 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   }
   const wantFile = path.join(root, "want.json")
   const machine = localMachine(root)
-  // Extensions a host before left running for a swap, taken up as they are (kept-runs.ts).
-  const kept = keptRuns(root, { session: loginSession() })
   const reaped = yield* machine.reap
   if (reaped > 0) {
     yield* Effect.logInfo(`Stopped ${reaped} extensions a host before left running`)
@@ -401,7 +386,6 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   const fibers = yield* FiberMap.make<string>()
   let link: Queue.Queue<ToCore> | null = null
   let runs = Date.now()
-  let refollows = 0
 
   const emit = (m: ToCore) => {
     if (link !== null) {
@@ -543,15 +527,6 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     if (out === null) {
       return
     }
-    const params = isJson(out.params) ? out.params : null
-    if (out.method === "switch/follow" && params !== null && Array.isArray(params.types)) {
-      for (const t of params.types) {
-        if (typeof t === "string") {
-          r.follows.add(t)
-        }
-      }
-      kept.follows(r.spec.name, r.run, [...r.follows])
-    }
     if (out.method === undefined && out.id !== undefined) {
       r.open.delete(out.id)
     }
@@ -562,28 +537,6 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     const r = running.get(extension)
     if (r === undefined || r.run !== run || r.proc === null) {
       return
-    }
-    // The answer to a follow this host said again for it (below): the run never asked.
-    if (
-      typeof message.id === "string" &&
-      message.id.startsWith(OWN) &&
-      message.method === undefined
-    ) {
-      return
-    }
-    if (message.method === "notifications/initialized" && r.follows.size > 0) {
-      refollows += 1
-      emit({
-        t: "rpc",
-        extension,
-        run,
-        message: {
-          jsonrpc: "2.0",
-          id: `${OWN}follow:${refollows}`,
-          method: "switch/follow",
-          params: { types: [...r.follows] },
-        },
-      })
     }
     const step = r.filter.inbound(message)
     if (step.answer !== null) {
@@ -603,11 +556,6 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       const folder = path.join(options.dir, "extensions", r.spec.name)
       mkdirSync(folder, { recursive: true })
       const log = path.join(folder, "log")
-      const { adopted } = r
-      r.adopted = null
-      if (adopted !== null) {
-        return yield* attached(r, adopted, log)
-      }
       rotate(log)
       const pkg = r.spec.package
       let argv = r.spec.command ?? []
@@ -645,69 +593,13 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       if (argv.length === 0) {
         return "No command"
       }
-      const run = runs + 1
-      if (kept.supported) {
-        const started = yield* Effect.result(
-          Effect.try({
-            try: () =>
-              kept.start(r.spec.name, argv, {
-                cwd: folder,
-                env,
-                urgent: above,
-                log,
-                run,
-                spec: specKey(r.spec),
-                commit,
-              }),
-            catch: (e) => `Can't start: ${String(e)}`,
-          }),
-        )
-        if (started._tag === "Failure") {
-          return started.failure
-        }
-        runs = run
-        return yield* attached(r, started.success, log)
-      }
       const proc = yield* Effect.acquireRelease(
         machine.spawn(argv, { cwd: folder, env, urgent: above }),
         stop,
       )
-      runs = run
-      return yield* running1(r, proc, run, commit, log, [])
-    })
-
-  /** A run kept to outlive this host (kept-runs.ts): let go as the host leaves, else stopped. */
-  const attached = (r: Running, k: KeptRun, log: string) =>
-    Effect.gen(function* attaching() {
-      const proc = yield* Effect.acquireRelease(Effect.succeed(k.proc), (p) =>
-        Effect.promise(async () => {
-          await kept.release(r.spec.name, k, async () => {
-            await Effect.runPromise(stop(p))
-          })
-        }),
-      )
-      if (k.record.run > runs) {
-        runs = k.record.run
-      }
-      return yield* running1(r, proc, k.record.run, k.record.commit, log, k.record.follows)
-    })
-
-  /** One run under way, until it ends or stops answering: why it ended. */
-  const running1 = (
-    r: Running,
-    proc: Proc,
-    run: number,
-    commit: string,
-    log: string,
-    follows: readonly string[],
-  ) =>
-    Effect.gen(function* runningOne() {
-      r.run = run
+      runs += 1
+      r.run = runs
       r.proc = proc
-      r.follows.clear()
-      for (const t of follows) {
-        r.follows.add(t)
-      }
       r.filter = filterOf(r.spec, commit)
       r.missed = 0
       r.open.clear()
@@ -755,7 +647,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       return yield* Effect.raceFirst(exited, pings)
     })
 
-  const keep = (s: Spec, adopted: KeptRun | null) =>
+  const keep = (s: Spec) =>
     Effect.gen(function* keeping() {
       const r: Running = {
         spec: s,
@@ -764,8 +656,6 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         filter: filterOf(s),
         missed: 0,
         open: new Set(),
-        adopted,
-        follows: new Set(),
       }
       running.set(s.name, r)
       yield* Effect.addFinalizer(() =>
@@ -827,13 +717,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       for (const s of specs) {
         if (!wanted.has(s.name)) {
           wanted.set(s.name, s)
-          yield* FiberMap.run(fibers, s.name, keep(s, kept.claim(s.name, specKey(s))))
+          yield* FiberMap.run(fibers, s.name, keep(s))
         }
-      }
-      // Those a host before left that aren't wanted as they ran.
-      const swept = kept.sweep()
-      if (swept > 0) {
-        yield* Effect.logInfo(`Stopped ${swept} extensions a host before left running`)
       }
       writeFileAtomic(wantFile, JSON.stringify(specs))
     })
@@ -1155,7 +1040,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     return true
   }
 
-  const shape: HostShape = { connect, report, leave: kept.leave }
+  const shape: HostShape = { connect, report }
   return shape
 })
 
