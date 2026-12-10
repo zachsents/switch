@@ -21,7 +21,9 @@ import os
 import re
 import sys
 
-from refusal import raised_here
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's own folder out
+
+from refusal import raised_here  # noqa: E402
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont

@@ -13,8 +13,6 @@ import re
 import sys
 import time
 import traceback
-
-from refusal import raised_here
 import warnings
 import zipfile
 
@@ -22,6 +20,8 @@ warnings.filterwarnings("ignore")  # numpy's divide-by-zero notes from trimesh o
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # -I leaves the script's own folder out; geom.py lives beside it
+
+from refusal import raised_here  # noqa: E402
 
 import numpy as np  # noqa: E402
 
