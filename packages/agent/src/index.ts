@@ -19,6 +19,7 @@ export {
   ThreadPosted,
   ThreadStaged,
   threadStages,
+  threadsInFlight,
   ThreadUpdates,
   postsOf,
   updatesOn,

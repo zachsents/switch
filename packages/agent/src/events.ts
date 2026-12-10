@@ -723,6 +723,22 @@ export const waiting = (db: Database) =>
 export const allThreads = (db: Database) =>
   db.query<ThreadRow, []>("SELECT * FROM threads ORDER BY thread").all().map(toThread)
 
+/**
+ * What's in flight beside `thread`: every other thread running, and its own tasks still live
+ * (running, limited or idle), by name. A seek on two indexes: reading every thread to filter them
+ * took 0.3 s on a quiet disk and 5-20 s while a deploy's copies filled it (Dec 10 11:21).
+ */
+export const threadsInFlight = (db: Database, thread: ThreadId) =>
+  db
+    .query<ThreadRow, [ThreadId]>(
+      `SELECT * FROM threads WHERE status = 'running' AND thread != ?1
+       UNION
+       SELECT * FROM threads WHERE parent = ?1 AND thread != ?1 AND status IN ('running', 'limited', 'idle')
+       ORDER BY thread`,
+    )
+    .all(thread)
+    .map(toThread)
+
 export const items = (db: Database, thread: ThreadId): Item[] =>
   db
     .query<{ turn: TurnId; body: string }, [ThreadId]>(
@@ -819,6 +835,8 @@ export const threads: Projection = {
     CREATE TABLE thread_items (
       seq INTEGER PRIMARY KEY, thread TEXT NOT NULL, turn TEXT NOT NULL, body TEXT NOT NULL);
     CREATE INDEX thread_items_thread ON thread_items (thread, seq);`,
+  // The few threads running now, found without reading every thread (60k, their results inline).
+  indexes: `CREATE INDEX IF NOT EXISTS threads_running ON threads (thread) WHERE status = 'running';`,
   on: [
     on(ThreadOpened, (db, p) => {
       db.query(

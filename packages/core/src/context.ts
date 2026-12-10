@@ -4,7 +4,15 @@
 // space, other spaces compressed, what's in flight, recall, and now.
 import type { Database } from "bun:sqlite"
 import { cpus, freemem, hostname, loadavg, totalmem } from "node:os"
-import { allThreads, Memory, postsOf, route, ThreadOpened, Triage, updatesOn } from "@switch/agent"
+import {
+  Memory,
+  postsOf,
+  route,
+  ThreadOpened,
+  threadsInFlight,
+  Triage,
+  updatesOn,
+} from "@switch/agent"
 import type { Thread } from "@switch/agent"
 import {
   allSpaces,
@@ -422,22 +430,19 @@ const lately = (db: Database, events: readonly StoredEvent[]) => {
 const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))}m`
 
 const inFlight = (db: Database, thread: ThreadId, now: number) =>
-  allThreads(db)
-    .filter((t) => t.thread !== thread && (t.status === "running" || t.parent === thread))
-    .filter((t) => t.status === "running" || t.status === "limited" || t.status === "idle")
-    .map((t) => {
-      const kind = t.parent === thread ? "task " : ""
-      // Its turn's start, by the turn's span: a seek, not a read of every turn.started.
-      const started = db
-        .query<{ time: number }, [string]>(
-          "SELECT e.time FROM turn_spans s JOIN events e ON e.seq = s.first WHERE s.turn = ?",
-        )
-        .get(t.turn ?? "")
-      const age = started ? ` ${minutes(now - started.time)}` : ""
-      // A task's latest update, from its feed.
-      const posted = t.parent === thread ? postsOf(db, t.thread, 1)[0]?.text : undefined
-      return `- ${kind}${t.title}: ${t.status}${age}${posted === undefined ? "" : ` (latest update: ${clip(posted, 160)})`}`
-    })
+  threadsInFlight(db, thread).map((t) => {
+    const kind = t.parent === thread ? "task " : ""
+    // Its turn's start, by the turn's span: a seek, not a read of every turn.started.
+    const started = db
+      .query<{ time: number }, [string]>(
+        "SELECT e.time FROM turn_spans s JOIN events e ON e.seq = s.first WHERE s.turn = ?",
+      )
+      .get(t.turn ?? "")
+    const age = started ? ` ${minutes(now - started.time)}` : ""
+    // A task's latest update, from its feed.
+    const posted = t.parent === thread ? postsOf(db, t.thread, 1)[0]?.text : undefined
+    return `- ${kind}${t.title}: ${t.status}${age}${posted === undefined ? "" : ` (latest update: ${clip(posted, 160)})`}`
+  })
 
 const costToday = (db: Database, now: number) => {
   const midnight = new Date(now).setHours(0, 0, 0, 0)
