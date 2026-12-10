@@ -1,8 +1,12 @@
 // An official, checksum-verified Node runtime makes SDK workers independent of the host's PATH.
-import { chmod, mkdir, rm } from "node:fs/promises"
+import { chmod, mkdir, readdir, rename, rm } from "node:fs/promises"
+import { homedir } from "node:os"
 import path from "node:path"
 
 const VERSION = "v22.23.5"
+const BASE = `https://nodejs.org/dist/${VERSION}`
+const STALL_MS = 60_000
+
 export const stageNode = async (destination: string, platform: string, architecture: string) => {
   const os = platform === "win32" ? "win" : platform
   if (!["darwin", "linux", "win"].includes(os) || !["arm64", "x64"].includes(architecture)) {
@@ -10,42 +14,9 @@ export const stageNode = async (destination: string, platform: string, architect
   }
   const stem = `node-${VERSION}-${os}-${architecture}`
   const filename = `${stem}.${os === "win" ? "zip" : "tar.gz"}`
-  const base = `https://nodejs.org/dist/${VERSION}`
-  const sums = await fetch(`${base}/SHASUMS256.txt`, { signal: AbortSignal.timeout(30_000) })
-  if (!sums.ok) {
-    throw new Error("Node checksums unavailable")
-  }
-  const text = await sums.text()
-  const expected = text
-    .split("\n")
-    .map((line) => line.trim().split(/\s+/u))
-    .find((parts) => parts[1] === filename)?.[0]
-  if (expected === undefined || !/^[a-f0-9]{64}$/u.test(expected)) {
-    throw new Error("Node checksum missing")
-  }
-  const archive = path.join(destination, filename)
   await mkdir(destination, { recursive: true })
-  const response = await fetch(`${base}/${filename}`, { signal: AbortSignal.timeout(120_000) })
-  if (!response.ok || response.body === null) {
-    throw new Error("Node download failed")
-  }
-  const bytes: ReadableStream<Uint8Array> = response.body
-  const writer = Bun.file(archive).writer()
-  const hash = new Bun.CryptoHasher("sha256")
-  let size = 0
+  const archive = await cachedArchive(filename)
   try {
-    for await (const chunk of bytes) {
-      size += chunk.length
-      if (size > 128 * 1024 * 1024) {
-        throw new Error("Node archive exceeds 128 MiB")
-      }
-      hash.update(chunk)
-      void writer.write(chunk)
-    }
-    await writer.end()
-    if (hash.digest("hex") !== expected) {
-      throw new Error("Node archive checksum mismatch")
-    }
     const binary = path.join(destination, os === "win" ? "node.exe" : "node")
     const member = `${stem}/${os === "win" ? "node.exe" : "bin/node"}`
     const child = Bun.spawn(
@@ -95,8 +66,115 @@ else:
     }
     await chmod(binary, 0o755)
     await Bun.write(path.join(destination, "node-version"), VERSION)
+  } catch (error) {
+    // A cached archive that won't unpack goes, so the next build fetches it again.
+    await rm(archive, { force: true })
+    throw error
+  }
+}
+
+// The verified archive, kept across releases so a ship needs nodejs.org only when the version
+// moves (Dec 9: a slow fetch of the 50 MB archive outran a 120 s cap and failed a deploy).
+const cachedArchive = async (filename: string) => {
+  const home =
+    process.env.SWITCH_SHIP_DIR ?? process.env.SWITCH_DIR ?? path.join(homedir(), ".switch")
+  const cache = path.join(home, "cache", "node")
+  await mkdir(cache, { recursive: true })
+  const expected = await checksum(cache, filename)
+  const archive = path.join(cache, filename)
+  const kept = await Bun.file(archive).exists()
+  if (!kept || (await sha256(archive)) !== expected) {
+    await download(`${BASE}/${filename}`, archive, expected)
+  }
+  const names = await readdir(cache)
+  const stale = names.filter(
+    (name) => !name.startsWith(`${VERSION}-`) && !name.startsWith(`node-${VERSION}-`),
+  )
+  await Promise.all(
+    stale.map(async (name) => {
+      await rm(path.join(cache, name), { force: true, recursive: true })
+    }),
+  )
+  return archive
+}
+
+const checksum = async (cache: string, filename: string) => {
+  const sums = path.join(cache, `${VERSION}-SHASUMS256.txt`)
+  let text = ""
+  if (await Bun.file(sums).exists()) {
+    text = await Bun.file(sums).text()
+  } else {
+    const chunks: Uint8Array[] = []
+    await streamWithStall(`${BASE}/SHASUMS256.txt`, (chunk) => {
+      chunks.push(chunk)
+    })
+    text = Buffer.concat(chunks).toString("utf-8")
+  }
+  const expected = text
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/u))
+    .find((parts) => parts[1] === filename)?.[0]
+  if (expected === undefined || !/^[a-f0-9]{64}$/u.test(expected)) {
+    throw new Error("Node checksum missing")
+  }
+  await Bun.write(sums, text)
+  return expected
+}
+
+// A fetch's body, failing once no byte has come for a minute, however long a slow link takes in all.
+const streamWithStall = async (url: string, onChunk: (chunk: Uint8Array) => void) => {
+  const controller = new AbortController()
+  const stall = () =>
+    setTimeout(() => {
+      controller.abort(new Error(`${url}: nothing for ${STALL_MS / 1000} s`))
+    }, STALL_MS)
+  let timer = stall()
+  try {
+    const response = await fetch(url, { signal: controller.signal })
+    if (!response.ok || response.body === null) {
+      throw new Error(`${url}: ${response.status}`)
+    }
+    const body: ReadableStream<Uint8Array> = response.body
+    for await (const chunk of body) {
+      clearTimeout(timer)
+      timer = stall()
+      onChunk(chunk)
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const download = async (url: string, target: string, expected: string) => {
+  const part = `${target}.part`
+  const writer = Bun.file(part).writer()
+  const hash = new Bun.CryptoHasher("sha256")
+  let size = 0
+  try {
+    await streamWithStall(url, (chunk) => {
+      size += chunk.length
+      if (size > 128 * 1024 * 1024) {
+        throw new Error("Node archive exceeds 128 MiB")
+      }
+      hash.update(chunk)
+      void writer.write(chunk)
+    })
+    await writer.end()
+    if (hash.digest("hex") !== expected) {
+      throw new Error("Node archive checksum mismatch")
+    }
+    await rename(part, target)
   } finally {
     await writer.end()
-    await rm(archive, { force: true })
+    await rm(part, { force: true })
   }
+}
+
+const sha256 = async (file: string) => {
+  const hash = new Bun.CryptoHasher("sha256")
+  const body: ReadableStream<Uint8Array> = Bun.file(file).stream()
+  for await (const chunk of body) {
+    hash.update(chunk)
+  }
+  return hash.digest("hex")
 }
