@@ -104,6 +104,7 @@ import { clocksWorker } from "./clocks.ts"
 import { limitTold, limitsWorker } from "./limits.ts"
 import { claudeCodeLayer, LateSessions } from "./claude-code.ts"
 import { makeAgent } from "./side.ts"
+import { paceConfig, pacing } from "./pace.ts"
 import {
   Connections,
   connectionsApp,
@@ -198,6 +199,7 @@ export const brainParts: readonly {
   notifyConfig,
   asksConfig,
   draftConfig,
+  paceConfig,
 ]
 
 /**
@@ -407,6 +409,8 @@ const layerGateway = Layer.unwrap(
       connections: yield* extensionConnections,
       spaceOf: async (thread) => await Effect.runPromise(brain.read(spaceOfThreadRead, thread)),
       agent: yield* makeAgent,
+      // A space's conversation never runs anything long: it hands it to a task (pace.ts).
+      pace: yield* pacing,
     })
   }),
 )
