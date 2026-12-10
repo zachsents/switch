@@ -115,34 +115,101 @@ def surface_points(m, n, seed):
 
 NEAREST_BUDGET = 1_000_000
 """The most candidate triangles one step of nearest weighs (about 200 MB of arrays). trimesh's closest_point weighs
-every point's at once, and a point far off a dense mesh has tens of thousands (every triangle in a box out to its
-nearest vertex): a 300k-triangle model laid on a 195k one it isn't asked for 250 million, 16.8 GiB, and ran a 30 GB
-box out of memory."""
+every point's at once, and takes as candidates every triangle in a box out to the point's nearest vertex: for a point
+off a dense round part that's a whole cap of it, and a 300k-triangle model laid on a 195k one it isn't asked for
+250 million, 16.8 GiB, and ran a 30 GB box out of memory."""
 
 
-def nearest(m, pts, budget=NEAREST_BUDGET):
-    """How far each point is from m's surface, exact as trimesh's closest_point, in steps that never hold more than
-    budget candidate triangles: a step is at most budget // the mesh's triangles points, so even a point whose box
-    takes in every triangle fits."""
+def _centres(m):
+    """m's triangles' centres in k-d trees, one for each size (each tree's triangles reach at most twice as far from
+    their centres as the last's): [(tree, its triangles' ids, the farthest one of them reaches)]. One tree for all
+    would search every point out to the largest triangle's reach, and a part's few big flat faces would bring in
+    most of its small ones."""
+    key = "verify_centres"
+    got = m._cache.cache.get(key) if hasattr(m, "_cache") else None
+    if got is None:
+        from scipy.spatial import cKDTree
+        tri = m.triangles.view(np.ndarray)
+        c = tri.mean(axis=1)
+        far = np.sqrt(((tri - c[:, None]) ** 2).sum(axis=2)).max(axis=1)
+        base = max(float(np.median(far)) * 2, 1e-9) if len(far) else 1.0
+        size = np.maximum(0, np.ceil(np.log2(np.maximum(far, 1e-12) / base))).astype(int)
+        got = [(cKDTree(c[size == k]), np.flatnonzero(size == k), float(far[size == k].max())) for k in np.unique(size)]
+        m._cache.cache[key] = got
+    return got
+
+
+def nearest(m, pts, budget=NEAREST_BUDGET, points=False):
+    """How far each point is from m's surface (and, with points, the closest point on it), exact: a point's nearest
+    vertex is an upper bound on its distance, so only triangles whose centre is within that plus the triangle's
+    reach can hold its closest point; those are weighed exactly, in steps of about budget triangles at most (a point
+    is never split). A ball, not trimesh's box: off a round part the box takes in a whole cap of it, the ball only
+    what's near."""
     pts = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
-    out = np.empty(len(pts))
+    out, at = np.empty(len(pts)), np.empty((len(pts), 3))
     if not len(pts):
-        return out
+        return (out, at) if points else out
     from scipy.spatial import cKDTree
     from trimesh.constants import tol as ttol
-    reach = cKDTree(m.vertices[m.referenced_vertices]).query(pts)[0] + ttol.merge
-    tree, tris = m.triangles_tree, m.triangles.view(np.ndarray)
-    step = max(1, min(len(pts), budget // max(1, len(m.faces))))
-    for i in range(0, len(pts), step):
-        p, d = pts[i:i + step], reach[i:i + step, None]
-        ids, counts = tree.intersection_v(p - d, p + d)
-        ids, counts = np.asarray(ids, np.int64), np.asarray(counts, np.int64)
-        if (counts == 0).any():  # never so (the box holds its nearest vertex's faces); trimesh's own way if it is
-            out[i:i + step] = trimesh.proximity.closest_point(m, p)[1]
+    reach = cKDTree(m.vertices[m.referenced_vertices]).query(pts, workers=-1)[0] + ttol.merge
+    trees = _centres(m)
+    counts = sum(np.asarray(t.query_ball_point(pts, reach + most, return_length=True, workers=-1), np.int64)
+                 for t, _, most in trees)
+    ends = np.cumsum(counts)
+    tris = m.triangles.view(np.ndarray)
+    k = 0
+    while k < len(pts):
+        j = max(k + 1, int(np.searchsorted(ends, (ends[k - 1] if k else 0) + budget, side="right")))
+        p, cn = pts[k:j], counts[k:j]
+        found = [t.query_ball_point(p, reach[k:j] + most, workers=-1) for t, _, most in trees]
+        ids, owner = [], []
+        for (_, ix, _), f in zip(trees, found):
+            lens = np.fromiter(map(len, f), np.int64, len(f))
+            ids.append(ix[np.fromiter(itertools.chain.from_iterable(f), np.int64, int(lens.sum()))])
+            owner.append(np.repeat(np.arange(len(f)), lens))
+        del found
+        ids = np.concatenate(ids)[np.argsort(np.concatenate(owner), kind="stable")]
+        q = np.repeat(p, cn, axis=0)
+        c = trimesh.triangles.closest_point(tris[ids], q)
+        dd = np.einsum("ij,ij->i", q - c, q - c)
+        first = np.r_[0, np.cumsum(cn)[:-1]]
+        low = np.minimum.reduceat(dd, first)
+        out[k:j] = np.sqrt(low)
+        if points:  # each point's first candidate at its least distance
+            hit = np.flatnonzero(dd == np.repeat(low, cn))
+            _, one = np.unique(np.searchsorted(first, hit, side="right") - 1, return_index=True)
+            at[k:j] = c[hit[one]]
+        del ids, q, c, dd
+        k = j
+    return (out, at) if points else out
+
+
+def icp(probe, obj, T, iterations=40):
+    """Point-to-surface ICP of probe (model points) onto obj from T, through nearest's bounded steps (trimesh's icp
+    and mesh_other call closest_point whole, which is what ran out of memory on far points)."""
+    from trimesh.registration import procrustes
+    last = None
+    for _ in range(iterations):
+        d, at = nearest(obj, trimesh.transform_points(probe, T), points=True)
+        T, _, err = procrustes(probe, at, reflection=False, translation=True, scale=False, return_cost=True)
+        if last is not None and abs(last - err) < 1e-9:
+            break
+        last = err
+    return T
+
+
+def axes_guesses(model, obj):
+    """Where model lies on obj by their principal axes: the four turns of one onto the other's (each axis either way,
+    no mirror), as trimesh's mesh_other starts."""
+    def pit(m):
+        return m.principal_inertia_transform if m.is_volume else m.bounding_box_oriented.principal_inertia_transform
+    a, b = pit(model), pit(obj)
+    out = []
+    for signs in itertools.product((1, -1), repeat=3):
+        if np.prod(signs) < 0:
             continue
-        q = np.repeat(p, counts, axis=0)
-        v = q - trimesh.triangles.closest_point(tris[ids], q)
-        out[i:i + step] = np.sqrt(np.minimum.reduceat(np.einsum("ij,ij->i", v, v), np.r_[0, np.cumsum(counts)[:-1]]))
+        D = np.diag([*signs, 1.0])
+        out.append(np.linalg.inv(b) @ D @ a)
     return out
 
 
@@ -188,7 +255,9 @@ def register(model, obj):
             best = (c, T)
     if best is None or best[0] > 1.0:
         try:
-            T, _ = trimesh.registration.mesh_other(model, obj, samples=500, scale=False, icp_first=10, icp_final=40)
+            few = probe[np.random.default_rng(3).choice(len(probe), 500, replace=False)]
+            seeds = sorted(((cost(T), T) for T in (icp(few, obj, T0, 10) for T0 in axes_guesses(model, obj))), key=lambda x: x[0])
+            T = icp(few, obj, seeds[0][1], 40)
             c = cost(T)
             if best is None or c < best[0]:
                 best = (c, T)
@@ -204,8 +273,7 @@ def refine(probe, obj, T, c, cost):
     if c <= 0.002:
         return T, c
     try:
-        T2, _, _ = trimesh.registration.icp(probe, obj, initial=T, threshold=1e-8, max_iterations=40,
-                                            reflection=False, translation=True, scale=False)
+        T2 = icp(probe, obj, T, 40)
         c2 = cost(T2)
         if c2 < c:
             return T2, c2
