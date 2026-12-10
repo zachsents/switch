@@ -43,6 +43,7 @@ import { Gateway, inProcess } from "@switch/gateway"
 import type { Plug } from "@switch/gateway"
 import { defineApp, readManifest, removeWithin, tool } from "switch-ext-kit"
 import type { Json } from "switch-ext-kit"
+import type { Cause } from "effect"
 import {
   Context,
   Effect,
@@ -878,17 +879,15 @@ export const runtimeLayer = (options: {
               yield* reconcile
               yield* sendScripts(fresh)
             })
-          yield* link.receive.pipe(
+          // What the host says, in order, but a turn's traffic (a process's output, its exit, a
+          // file's answer) on its own: a hello's work (the brain's reads and writes, reconcile's
+          // lock) held each turn starting there behind it, 7 s for a folder's realpath after a
+          // core's restart.
+          const control = yield* Queue.unbounded<ToCore, Cause.Done>()
+          const handled = Stream.fromQueue(control).pipe(
             Stream.runForEach((m) => {
-              heard = Date.now()
-              if (m.t === "beat") {
-                beats = true
-              }
               if (m.t === "hello") {
                 return hello(m)
-              }
-              if (away?.route(m) === true) {
-                return Effect.void
               }
               const at: Connected | null = host
               if (at !== null && m.t === "script") {
@@ -935,6 +934,23 @@ export const runtimeLayer = (options: {
                   : Effect.void,
               )
             }),
+          )
+          const hearing = link.receive.pipe(
+            Stream.runForEach((m) =>
+              Effect.sync(() => {
+                heard = Date.now()
+                if (m.t === "beat") {
+                  beats = true
+                }
+                if (away?.route(m) !== true) {
+                  Queue.offerUnsafe(control, m)
+                }
+              }),
+            ),
+            // What came before the link dropped is handled before it's taken as gone.
+            Effect.ensuring(Queue.end(control)),
+          )
+          yield* Effect.all([hearing, handled], { concurrency: 2, discard: true }).pipe(
             Effect.ensuring(
               Effect.suspend(() => {
                 const r: Remote | null = away
