@@ -1,5 +1,6 @@
 """Tests for bambu.py's print planning: python3 -m unittest discover lib (stdlib only, no printer)."""
 
+import importlib.util
 import sys
 import unittest
 from pathlib import Path
@@ -142,15 +143,36 @@ class CornerRule(unittest.TestCase):
     def test_a_small_plate_keeps_the_default_gap(self):
         self.assertEqual(bambu.brim_settings(self.args(), 5.0, 0.15), {"brim_type": "outer_only", "brim_width": "5", "brim_object_gap": "0.1"})
 
-    def test_big_flat_pla_gets_corner_ears_and_a_disc_rule_stays_for_small(self):
-        self.assertTrue(bambu.corner_ears(self.args(), ["PLA"], True, True))
-        self.assertFalse(bambu.corner_ears(self.args(), ["PLA"], False, True))
-        self.assertFalse(bambu.corner_ears(self.args(brim=0), ["PLA"], True, True))
-        self.assertFalse(bambu.corner_ears(self.args(), ["ASA"], True, True))
-        self.assertEqual(bambu.brim_width(self.args(), ["PLA"], True, flat=True), bambu.CORNER_EAR_MM)
+    def test_big_pla_gets_a_full_brim_and_corner_pads(self):
+        self.assertTrue(bambu.corner_pads(self.args(), ["PLA"], True))
+        self.assertFalse(bambu.corner_pads(self.args(), ["PLA"], False))
+        self.assertFalse(bambu.corner_pads(self.args(brim=0), ["PLA"], True))
+        self.assertFalse(bambu.corner_pads(self.args(), ["ASA"], True))
+        self.assertFalse(bambu.corner_pads(self.args(brim_type="ears"), ["PLA"], True))
+        self.assertEqual(bambu.brim_width(self.args(), ["PLA"], True, flat=True), 8.0)
         self.assertEqual(bambu.brim_width(self.args(), ["PLA"], False, flat=True), 0.0)
-        p = bambu.brim_settings(self.args(), 10.0, 0.15, big=True, ears=True)
-        self.assertEqual(p["brim_type"], "brim_ears")
+        self.assertEqual(bambu.brim_settings(self.args(), 8.0, 0.15, big=True)["brim_type"], "outer_only")
+
+    @unittest.skipUnless(importlib.util.find_spec("shapely") and importlib.util.find_spec("scipy"), "needs shapely and scipy (uv run)")
+    def test_corner_pads_fuse_on_layer_one_only(self):
+        import tempfile
+        from pathlib import Path
+        import numpy as np
+        # a 100 x 60 x 5 box
+        v = np.array([[x, y, z] for x in (0, 100) for y in (0, 60) for z in (0, 5)], float)
+        faces = [(0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3), (0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1), (2, 3, 7), (2, 7, 6)]
+        with tempfile.TemporaryDirectory() as d:
+            stl = Path(d) / "box.stl"
+            bambu.write_stl(stl, v[np.array(faces)])
+            pads = bambu.corner_pad_meshes([(str(stl), 1)], 0.2, 0.16)
+        self.assertEqual(len(pads), 4)
+        tri, (cx, cy) = next(p for p in pads if p[1][0] < 0 and p[1][1] < 0)
+        pts = tri.reshape(-1, 3) + [cx, cy, 0]
+        beside = pts[pts[:, 1] > -29]  # along the part's left wall (x -50, y -30..30)
+        low, high = beside[beside[:, 2] <= 0.2], beside[beside[:, 2] > 0.2]
+        self.assertAlmostEqual(low[:, 0].max(), -50 + bambu.PAD_FUSE_MM, delta=0.01)
+        self.assertLess(high[:, 0].max(), -50 - bambu.PAD_RELEASE_MM + 0.01)
+        self.assertAlmostEqual(pts[:, 2].max(), 0.52, places=5)
 
     def test_ear_points_file(self):
         text = bambu.brim_ear_points([[(57.0, 78.0)], [], [(-1.5, 2.0)]], 10)
