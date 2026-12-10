@@ -207,8 +207,11 @@ struct DiffScreen: View {
       withAnimation(.easeOut(duration: 0.12)) { opened.formUnion(first..<(first + count)) }
     } label: {
       Text("\(count) lines").font(SIS.text(SIS.Size.caption)).foregroundStyle(SIS.ink3)
-        .frame(maxWidth: .infinity, minHeight: 30)
-        .background(SIS.wash)
+        .padding(.horizontal, SIS.inset)
+        .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+        .overlay(alignment: .top) { Hairline() }
+        .overlay(alignment: .bottom) { Hairline() }
+        .padding(.top, diff.prose ? 4 : 0)
         .contentShape(.rect)
     }
     .buttonStyle(Lit())
@@ -223,6 +226,14 @@ private struct DiffLine: View {
   let side: Int
   let prose: Bool
   let digits: Int
+  @Environment(\.colorScheme) private var scheme
+
+  /// A row's tint and a word's: stronger on a dark ground.
+  private var rowTint: Double { scheme == .dark ? 0.18 : SIS.rowTint }
+  private var wordTint: Double { scheme == .dark ? 0.36 : SIS.wordTint }
+
+  /// A `~` as one line: a grey bar, no tint.
+  private var merged: Bool { row.kind == "~" && side == 0 }
 
   /// Green, red, or none.
   private var tone: Color? {
@@ -232,23 +243,23 @@ private struct DiffLine: View {
   }
 
   private var words: AttributedString {
-    guard row.kind == "~" else { return AttributedString(row.text) }
+    guard row.kind == "~" else { return AttributedString(row.text.isEmpty ? " " : row.text.replacing("\t", with: "    ")) }
     var out = AttributedString()
     for p in row.pieces {
       if side == -1 && p.op == 1 || side == 1 && p.op == -1 { continue }
-      var s = AttributedString(p.text)
+      var s = AttributedString(p.text.replacing("\t", with: "    "))
       if p.op == -1 {
-        s.backgroundColor = SIS.cut.opacity(SIS.wordTint)
+        s.backgroundColor = SIS.cut.opacity(wordTint)
         if side == 0 {
           s.strikethroughStyle = .single
           s.foregroundColor = SIS.ink2
         }
       } else if p.op == 1 {
-        s.backgroundColor = SIS.added.opacity(SIS.wordTint)
+        s.backgroundColor = SIS.added.opacity(wordTint)
       }
       out += s
     }
-    return out
+    return out.characters.isEmpty ? AttributedString(" ") : out
   }
 
   private var font: Font {
@@ -276,15 +287,15 @@ private struct DiffLine: View {
   private var number: Int? { side == -1 || row.kind == "-" ? row.a : row.b ?? row.a }
 
   var body: some View {
-    let bullet = prose && row.style == "li" && row.text.firstMatch(of: /^\d+[.)]\s/) == nil
+    let bullet = prose && row.style == "li" && row.text.firstMatch(of: /^\d+[ .)]/) == nil
     let quote = prose && row.style == "q"
     HStack(alignment: .firstTextBaseline, spacing: 0) {
       if !prose {
-        Text(number.map(String.init) ?? "").font(SIS.data(12)).foregroundStyle(SIS.ink3)
+        Text(number.map(String.init) ?? "").font(SIS.text(11)).foregroundStyle(SIS.ink3)
           .frame(width: CGFloat(digits) * 7.5 * SIS.scale, alignment: .trailing)
           .padding(.trailing, 12)
       }
-      if bullet { Text("\u{2022}").font(font).foregroundStyle(SIS.ink2).frame(width: 16, alignment: .leading) }
+      if bullet { Text("\u{2022}").font(font).foregroundStyle(SIS.ink3).frame(width: 16, alignment: .leading) }
       Text(words)
         .font(font)
         .foregroundStyle(row.kind == "-" ? SIS.ink2 : SIS.ink)
@@ -297,8 +308,10 @@ private struct DiffLine: View {
     .padding(.horizontal, SIS.inset)
     .padding(.top, space.top)
     .padding(.bottom, space.bottom)
-    .background(tone?.opacity(SIS.rowTint) ?? Color.clear)
-    .overlay(alignment: .leading) { if let tone { Rectangle().fill(tone).frame(width: 2) } }
+    .background(tone?.opacity(rowTint) ?? Color.clear)
+    .overlay(alignment: .leading) {
+      if let bar = tone ?? (merged ? SIS.ink3 : nil) { Rectangle().fill(bar).frame(width: 2) }
+    }
     .textSelection(.enabled)
   }
 }
