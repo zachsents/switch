@@ -1,5 +1,6 @@
-//! A 3D file in a chat, to turn (the desktop's `ui/model.tsx`): STL, 3MF, GLB, glTF or OBJ, drawn
-//! with wgpu off screen and handed to gpui as pictures. Dragging turns it, a pinch zooms, and
+//! A 3D file in a chat, to turn (the desktop's `ui/model.tsx`): STL, 3MF, GLB, glTF, OBJ, or a
+//! USDZ as the GLB the core makes its light copy, drawn with wgpu off screen and handed to gpui as
+//! pictures. Dragging turns it, a pinch zooms, and
 //! scrolling scrolls the chat past it; a click opens it full screen (`viewer.rs`), where the wheel
 //! zooms it too. It's fetched as the core's light copy, so a 100 MB scan
 //! arrives as a few MB. One model at a time is live, the one the pointer is over; the rest are
@@ -229,7 +230,8 @@ fn printed(vertices: Vec<Vertex>) -> Mesh {
 /// The model's triangles, upright.
 fn parse(data: &[u8], name: &str) -> Option<Mesh> {
     let ext = extension(name);
-    if ext == "glb" || ext == "gltf" {
+    // A GLB by its bytes whatever it's named: the core's light copy of a USDZ is one.
+    if ext == "glb" || ext == "gltf" || data.starts_with(b"glTF") {
         return gltf_mesh(data);
     }
     if ext == "obj" {
@@ -1354,7 +1356,9 @@ impl Models {
             return v.clone();
         }
         // One sent from here goes on as the view it had while it was being sent.
-        let sent = route.strip_prefix("/blobs/").and_then(crate::own::of_blob).map(|p| format!("{}#{show:?}", p.to_string_lossy()));
+        // Not a USDZ: drawn only from the core's light copy, never from the file itself.
+        let usdz = extension(name) == "usdz";
+        let sent = route.strip_prefix("/blobs/").and_then(crate::own::of_blob).filter(|_| !usdz).map(|p| format!("{}#{show:?}", p.to_string_lossy()));
         if let Some(v) = sent.and_then(|k| cx.global::<Models>().views.get(&k).cloned()) {
             cx.global_mut::<Models>().views.insert(key, v.clone());
             return v;
@@ -2011,4 +2015,27 @@ pub fn measure(path: String, cx: &mut App) {
         |_, cx| cx.new(|_| Measure { route: path, name }),
     );
     cx.activate(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The core's light copy of a USDZ (a part and its supports), as `switch light` makes it
+    /// (packages/core's light-mesh.test.ts checks it's what it makes).
+    const USDZ_LIGHT: &[u8] = include_bytes!("../../../packages/core/src/fixtures/supports.light.glb");
+
+    #[test]
+    fn a_usdz_reads_as_its_light_copy() {
+        let mesh = parse(USDZ_LIGHT, "duck-supports.usdz").expect("the light copy of a USDZ reads");
+        assert_eq!(mesh.parts.len(), 2);
+        assert_eq!(mesh.triangles(), 12 + 4);
+        assert!(!mesh.printed);
+        // Its parts keep their colours: the part grey, the supports orange.
+        let [r, g, b, _] = mesh.parts[1].color;
+        assert!(r > 0.9 && g > 0.4 && g < 0.5 && b < 0.05, "{:?}", mesh.parts[1].color);
+        // In metres, Y up: the part stands 5 to 25 mm up.
+        let top = mesh.parts[0].vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
+        assert!((top - 0.025).abs() < 1e-4, "{top}");
+    }
 }

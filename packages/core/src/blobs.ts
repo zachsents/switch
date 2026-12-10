@@ -16,7 +16,7 @@ import type { BlobHash, BlobsShape } from "@switch/brain"
 import { Effect, Layer } from "effect"
 import { HttpRouter } from "effect/http"
 
-import { LIGHT, LIGHT_GZ, stlTriangles } from "./light-size.ts"
+import { isUsdz, LIGHT, LIGHT_GZ, stlTriangles } from "./light-size.ts"
 import { web } from "./web.ts"
 import { self } from "./self.ts"
 
@@ -169,18 +169,21 @@ const lightening = new Map<string, Promise<string | null>>()
 
 /**
  * A model's light copy, kept gzipped beside its data (a dot file, so no name it's given meets it),
- * made once however many ask at a time; null when the model is light already or isn't an STL.
+ * made once however many ask at a time: a binary STL, or a USDZ's as a GLB; null when the model is
+ * light already or is neither.
  */
 const lightOf = async (data: string) => {
-  const kept = path.join(path.dirname(data), ".light.stl.gz")
+  const file = Bun.file(data)
+  const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer())
+  const usdz = isUsdz(head)
+  const kept = path.join(path.dirname(data), usdz ? ".light.glb.gz" : ".light.stl.gz")
   if (existsSync(kept)) {
     return kept
   }
   // A binary STL light already, as its size says: itself, without a child to read it (a part
   // rebuilt as its slider moves asks for each new one at once).
-  const file = Bun.file(data)
-  const triangles = stlTriangles(file.size, new Uint8Array(await file.slice(0, 84).arrayBuffer()))
-  if (triangles !== null && triangles <= LIGHT) {
+  const triangles = stlTriangles(file.size, head.subarray(0, 84))
+  if (!usdz && triangles !== null && triangles <= LIGHT) {
     return null
   }
   const making = lightening.get(kept)
@@ -224,7 +227,7 @@ const light = (blobs: BlobsShape) => async (request: Request) => {
   }
   const headers: Record<string, string> = {
     ...CORS,
-    "Content-Type": "model/stl",
+    "Content-Type": kept.endsWith(".glb.gz") ? "model/gltf-binary" : "model/stl",
     "Cache-Control": "private, max-age=31536000, immutable",
     ETag: `"${hash}-light"`,
   }

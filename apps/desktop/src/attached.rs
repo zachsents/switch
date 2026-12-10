@@ -37,7 +37,7 @@ pub enum FileKind {
 /// What a file is, as a chat draws it (the brain's `kindOf`).
 pub fn kind_of(kind: &str, name: &str) -> FileKind {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
-    if ["stl", "3mf", "glb", "gltf", "obj"].contains(&ext.as_str()) || kind.starts_with("model/") {
+    if ["stl", "3mf", "glb", "gltf", "obj", "usdz"].contains(&ext.as_str()) || kind.starts_with("model/") {
         FileKind::Model
     } else if kind.starts_with("image/") {
         FileKind::Image

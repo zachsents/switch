@@ -19,3 +19,19 @@ export const stlTriangles = (size: number, head: Uint8Array) => {
   const n = new DataView(head.buffer, head.byteOffset, 84).getUint32(80, true)
   return size === 84 + n * 50 ? n : null
 }
+
+/** Whether a file is a USDZ, by its head: a zip whose first file is a USD layer, as USDZ requires. */
+export const isUsdz = (head: Uint8Array) => {
+  if (
+    head.length < 30 ||
+    head[0] !== 0x50 ||
+    head[1] !== 0x4b ||
+    head[2] !== 0x03 ||
+    head[3] !== 0x04
+  ) {
+    return false
+  }
+  const length = new DataView(head.buffer, head.byteOffset, head.byteLength).getUint16(26, true)
+  const name = new TextDecoder().decode(head.subarray(30, 30 + length)).toLowerCase()
+  return /\.usd[ac]?$/u.test(name)
+}
