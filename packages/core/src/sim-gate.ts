@@ -34,7 +34,9 @@ SWITCH_HEAVY_HELD=1
 export SWITCH_HEAVY_HELD
 said="heavy: another heavy job runs on this Mac (an iPhone build or a slice): this one waits its turn."
 if [ -x /usr/bin/lockf ]; then
-  /usr/bin/lockf -s -t 0 "$lock" true 2> /dev/null || echo "$said" >&2
+  # -k on the look too: without it lockf deletes the file after, and the next one locks a new file
+  # beside a holder's (two builds ran at once on Dec 10).
+  /usr/bin/lockf -s -k -t 0 "$lock" true 2> /dev/null || echo "$said" >&2
   exec /usr/bin/lockf -k "$lock" $policy "$@"
 fi
 # Elsewhere (Linux, as in CI), flock does the same.

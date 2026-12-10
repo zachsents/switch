@@ -272,3 +272,21 @@ echo "end $1 $(date +%s.%N 2> /dev/null || date +%s)" >> "${spans}"`,
   expect(rows[0]?.split(" ")[3]).toBe("1")
   fake("xcodebuild", `echo "xcodebuild $*" >> "${ran}"`)
 })
+
+// Dec 10: the lock's look (is it held?) deleted the lock file after, and two builds started together
+// each locked a file of their own. Six jobs started at once still run one at a time.
+test("jobs started at once never overlap", async () => {
+  const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
+  const switchDir = path.join(dir, "heavy-race")
+  mkdirSync(switchDir, { recursive: true })
+  const spans = path.join(dir, "race-spans")
+  rmSync(spans, { force: true })
+  const job = `echo "+ $(perl -MTime::HiRes=time -e 'printf "%.3f", time')" >> '${spans}'; perl -e 'select(undef, undef, undef, 0.3)'; echo "- $(perl -MTime::HiRes=time -e 'printf "%.3f", time')" >> '${spans}'`
+  const env = { PATH: `${bin}:${fakes}:/usr/bin:/bin`, SWITCH_DIR: switchDir }
+  const jobs = Array.from({ length: 6 }, () =>
+    Bun.spawn([path.join(bin, "heavy"), "/bin/sh", "-c", job], { env, stderr: "ignore" }),
+  )
+  expect(await Promise.all(jobs.map(async (j) => j.exited))).toEqual([0, 0, 0, 0, 0, 0])
+  const marks = readFileSync(spans, "utf-8").trim().split("\n")
+  expect(marks.map((m) => m[0]).join("")).toBe("+-+-+-+-+-+-")
+})
