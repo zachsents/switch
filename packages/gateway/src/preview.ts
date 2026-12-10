@@ -235,6 +235,15 @@ const run = async <T>(
   child.on("error", fail)
   child.on("exit", (code, killed) => {
     const last = stderr.trim().split("\n").at(-1) ?? ""
+    // Linux without the profile that lets its sandbox start (Ubuntu's user namespace restriction).
+    if (stderr.includes("No usable sandbox")) {
+      fail(
+        new Error(
+          "The preview browser has no sandbox on this machine: run sh scripts/preview-sandbox.sh on it",
+        ),
+      )
+      return
+    }
     fail(new Error(`The preview browser quit (${killed ?? code})${last === "" ? "" : `: ${last}`}`))
   })
   said.setEncoding("utf-8")
