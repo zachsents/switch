@@ -43,3 +43,14 @@ test("the helper marks the locked screen and a step's refusal as refused, and fa
   expect(source).toContain(`throw fail("No Accessibility permission")`)
   expect(source).toContain("refused: e.refused")
 })
+
+test("unlocking declares the person active, so the lock screen checks the password at once", () => {
+  // The lock screen holds a password's check for an idle person's return and fails it unchecked
+  // five seconds on; posted keystrokes aren't activity.
+  expect(source).toContain("IOPMAssertionDeclareUserActivity")
+  const unlock = source.slice(source.indexOf("A secret typed on a screen locked"))
+  expect(unlock.indexOf("declareActive()")).toBeLessThan(unlock.indexOf("typeText(value)"))
+  expect(unlock.lastIndexOf("declareActive()", unlock.indexOf("post(36)"))).toBeGreaterThan(
+    unlock.indexOf("typeText(value)"),
+  )
+})

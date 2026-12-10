@@ -11,6 +11,7 @@ import Carbon
 import CoreGraphics
 import Foundation
 import IOKit.ps
+import IOKit.pwr_mgt
 
 /// What went wrong; refused: a no to what the caller asked (the screen locked, no such element,
 /// a malformed step), the helper working as it should, not a fault of its own.
@@ -181,11 +182,23 @@ func post(_ code: CGKeyCode, flags: CGEventFlags = []) {
   }
 }
 
+/// Tells the system a person is at the Mac, as a real key or click would. The lock screen, once
+/// the person has gone idle, holds a password's check until they're active again and fails it
+/// after five seconds ("The user did not become active for authentication") without checking it;
+/// posted keystrokes don't count as activity, so it's declared here.
+func declareActive() {
+  var id: IOPMAssertionID = 0
+  if IOPMAssertionDeclareUserActivity("Switch: typing on the lock screen" as CFString, kIOPMUserActiveLocal, &id) == kIOReturnSuccess {
+    IOPMAssertionRelease(id)
+  }
+}
+
 /// Opens a locked screen that takes no password (Escape takes the shield down); fails otherwise.
 func openScreen() throws {
   if !locked() { return }
   let setting = passwordSetting()
   if setting as? String == "immediately" { throw refuse("The screen is locked behind the user's password") }
+  declareActive()
   post(53)
   for _ in 0..<30 {
     usleep(100_000)
@@ -264,9 +277,14 @@ func raisePrompt() {
   }
 }
 
-func keyEvent(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) {
+func keyEvent(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags, _ text: Character? = nil) {
   let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
   e?.flags = flags
+  // The character too, as a keyboard's event carries it, for a reader of the text over the key.
+  if let text {
+    let units = Array(String(text).utf16)
+    e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+  }
   e?.post(tap: .cghidEventTap)
 }
 
@@ -283,8 +301,8 @@ func typeText(_ s: String) {
       let shift: CGEventFlags = flags.contains(.maskShift) ? .maskShift : []
       if flags.contains(.maskShift) { keyEvent(56, true, shift) }
       if flags.contains(.maskAlternate) { keyEvent(58, true, flags) }
-      keyEvent(key, true, flags)
-      keyEvent(key, false, flags)
+      keyEvent(key, true, flags, c)
+      keyEvent(key, false, flags, c)
       if flags.contains(.maskAlternate) { keyEvent(58, false, shift) }
       if flags.contains(.maskShift) { keyEvent(56, false, []) }
     } else {
@@ -408,9 +426,11 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
   if op == "type", let ref = s["secret"] as? String, locked() {
     // A secret typed on a screen locked behind the password is that password: it opens the screen.
     let value = try secret(s)
+    declareActive()
     raisePrompt()
     typeText(value)
     usleep(200_000)
+    declareActive()
     post(36)
     for _ in 0..<50 {
       usleep(200_000)
