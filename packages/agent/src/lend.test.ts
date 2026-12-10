@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Effect, Redacted } from "effect"
-import { claudeCredential } from "./lend.ts"
+import type { Machine } from "./hosts.ts"
+import { claudeCredential, lentHost } from "./lend.ts"
 
 const realFetch = globalThis.fetch
 const dirs: string[] = []
@@ -103,4 +104,47 @@ test("a refresh that got no answer is marked, and the next read says it was cut 
   expect(existsSync(mark)).toBe(true)
   await Effect.runPromise(claudeCredential(dir))
   expect(existsSync(mark)).toBe(false)
+})
+
+test("a turn's token never waits on its home's lend", async () => {
+  const dir = dueLogin()
+  // Hours left: nothing to refresh, so only the lend is in play.
+  writeFileSync(
+    path.join(dir, ".credentials.json"),
+    JSON.stringify({
+      claudeAiOauth: {
+        accessToken: "access-old",
+        refreshToken: "refresh-old",
+        expiresAt: Date.now() + 8 * 60 * 60 * 1000,
+      },
+    }),
+  )
+  let writes = 0
+  const machine = {
+    id: "slow-mac",
+    home: "/nowhere",
+    provides: [],
+    env: {},
+    awake: () => {},
+    reachable: () => false,
+    spawn: () => Effect.die(new Error("no spawn")),
+    // A Mac too loaded to answer: the lend hangs.
+    writeFile: () =>
+      Effect.andThen(
+        Effect.sync(() => {
+          writes += 1
+        }),
+        Effect.never,
+      ),
+    exists: () => Effect.succeed(false),
+    realpath: () => Effect.succeed(null),
+    reap: Effect.succeed(0),
+  } satisfies Machine
+  const lent = lentHost({ id: "acct", provider: "claude", configDir: dir, machine }, machine)
+  const started = Date.now()
+  const credential = await Effect.runPromise(lent?.token ?? Effect.succeed(null))
+  expect(Date.now() - started).toBeLessThan(1000)
+  expect(credential === null ? null : Redacted.value(credential.secret)).toBe("access-old")
+  await Bun.sleep(20)
+  expect(writes).toBe(1)
 })

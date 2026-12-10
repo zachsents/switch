@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 
-import { Hosts, NoHost } from "./hosts.ts"
+import { Hosts, NoHost, launched, yielding } from "./hosts.ts"
 import type { Host, Machine } from "./hosts.ts"
 
 const machine = (id: string, provides: readonly string[], heard: { on: boolean }) => {
@@ -136,4 +136,9 @@ test("a completion runs on the no-turns server only when no other machine is hea
   heard.on = false
   const turn = await run(picking(null), hosts)
   expect(turn._tag).toBe("Failure")
+})
+
+test("an urgent spawn runs as it is, the rest clamped to utility on a Mac", () => {
+  expect(launched(["security", "-i"], true)).toEqual(["security", "-i"])
+  expect(launched(["claude"], false)).toEqual(yielding(["claude"]))
 })

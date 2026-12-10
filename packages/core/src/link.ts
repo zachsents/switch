@@ -110,6 +110,8 @@ const toHost = Schema.Union([
     env: Schema.Record(Schema.String, Schema.String),
     /** A login's token, read once by the process on fd 3: never in its environment or arguments. */
     secret: Schema.optionalKey(Schema.String),
+    /** At its normal priority, not clamped to utility (a Machine spawn's `urgent`). */
+    urgent: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({ t: Schema.Literal("stdin"), ...proc, data: Schema.String }),
   Schema.Struct({ t: Schema.Literal("eof"), ...proc }),

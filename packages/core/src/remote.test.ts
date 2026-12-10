@@ -52,3 +52,20 @@ test("awake goes to its host", () => {
     { t: "awake", on: false },
   ])
 })
+
+test("an urgent spawn tells its host to run it unclamped; others go as before", async () => {
+  const sent: ToHost[] = []
+  const r = remoteMachine(
+    {
+      send: (m) => {
+        sent.push(m)
+      },
+      receive: Stream.empty,
+    },
+    about,
+  )
+  await Effect.runPromise(r.machine.spawn(["security", "-i"], { cwd: "/", env: {}, urgent: true }))
+  await Effect.runPromise(r.machine.spawn(["claude"], { cwd: "/", env: {} }))
+  const spawns = sent.filter((m) => m.t === "spawn")
+  expect(spawns.map((m) => m.urgent)).toEqual([true, undefined])
+})

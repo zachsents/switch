@@ -294,9 +294,12 @@ const addToKeychain = (machine: Machine, home: string, text: string) =>
   Effect.gen(function* keychain() {
     const user = machine.env.USER ?? path.basename(machine.home)
     const hex = Buffer.from(text, "utf-8").toString("hex")
+    // At its normal priority: a turn's token waits on it, and right after a deploy the Mac is at
+    // its busiest (every extension restarting), when a clamped one waited out the lend's 10 s.
     const proc = yield* machine.spawn(["/usr/bin/security", "-i"], {
       cwd: machine.home,
       env: machine.env,
+      urgent: true,
     })
     proc.write(`add-generic-password -U -a "${user}" -s "${claudeService(home)}" -X "${hex}"\n`)
     proc.end()
@@ -675,7 +678,10 @@ export const lentHost = (owner: Host, machine: Machine): Host | null => {
       if (login === null) {
         return null
       }
-      yield* lendTo(machine, home, login)
+      // The turn takes its token on fd 3, so it never waits on the lend: the home's copy (Claude
+      // Code's fallback on a 401) follows in the background, behind any lend to that home under
+      // way. Dec 10, a turn sat 8.6 s behind a lend made as the Mac linked after a deploy.
+      yield* Effect.forkDetach(lendTo(machine, home, login))
       return login.credential
     })
     // Lent as it links (again, waking): a refresh while it slept left it the token that refresh

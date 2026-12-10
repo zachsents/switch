@@ -717,6 +717,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
           cwd: m.cwd,
           env: m.env,
           ...(m.secret !== undefined && { secret: Redacted.make(m.secret) }),
+          ...(m.urgent === true && { urgent: true }),
         }),
       )
       if (Exit.isFailure(spawned)) {

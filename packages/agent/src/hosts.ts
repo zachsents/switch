@@ -69,6 +69,12 @@ export interface Machine {
       readonly env: Readonly<Record<string, string>>
       /** Read once by the child on fd 3: never in its environment or arguments. */
       readonly secret?: Redacted.Redacted
+      /**
+       * Run at its normal priority, not clamped to utility like the rest (`yielding`): a step of a
+       * few milliseconds a turn waits on, such as a login's Keychain write. Clamped, a Mac loaded
+       * right after a deploy starved it past its 10 s (Dec 10, the Mac mini at load 138).
+       */
+      readonly urgent?: boolean
     },
   ) => Effect.Effect<Proc>
   /** `secret`: readable by its owner only. */
@@ -291,6 +297,10 @@ export const startedBy = (root: number) => {
 export const yielding = (argv: readonly string[]): string[] =>
   process.platform === "darwin" ? ["/usr/sbin/taskpolicy", "-c", "utility", ...argv] : [...argv]
 
+/** What a spawn runs: as it is when urgent, else clamped to utility (`yielding`). */
+export const launched = (argv: readonly string[], urgent: boolean): string[] =>
+  urgent ? [...argv] : yielding(argv)
+
 const ProcRecord = Schema.Struct({ pid: Schema.Number, started: Schema.String })
 const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(ProcRecord))
 
@@ -320,7 +330,7 @@ export const localMachine = (
     ...(about.guard && { guard: about.guard }),
     spawn: (argv, options) =>
       Effect.sync(() => {
-        const child = Bun.spawn(yielding(argv), {
+        const child = Bun.spawn(launched(argv, options.urgent === true), {
           cwd: options.cwd,
           env: { ...options.env },
           stdio: options.secret ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],

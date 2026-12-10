@@ -138,6 +138,7 @@ export const remoteMachine = (
         cwd: options.cwd,
         env: { ...options.env },
         ...(options.secret && { secret: Redacted.value(options.secret) }),
+        ...(options.urgent === true && { urgent: true }),
       })
       const p: Proc = {
         get pid() {
