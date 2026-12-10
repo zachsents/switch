@@ -402,7 +402,12 @@ if [ -n "$deploys" ] && read=$(held "$brain"); then
 elif [ -n "$deploys" ] && zst=$(held "$brain.zst"); then
   head=$(cat "$brain.head" 2>/dev/null || true)
   case $head in '' | *[!0-9]*) head='' ;; esac
-  (set -o pipefail; uncached in "$zst" | uncached out "$new/files/brain.db.zst") 2>"$work/cp.err" ||
+  # Linked where the image shares its disk (Linux's snapshots folder): a .zst is never written again
+  # in place (tidy writes a .part and renames it), and copying its 800 MB held the live core's page
+  # reads behind the writes, its thread waiting on the disk most of 25 s (Dec 10 13:34).
+  rm -f "$new/files/brain.db.zst"
+  ln "$zst" "$new/files/brain.db.zst" 2>/dev/null ||
+    (set -o pipefail; uncached in "$zst" | uncached out "$new/files/brain.db.zst") 2>"$work/cp.err" ||
     fail "Can't copy $brain.zst into the backup image: $(why "$work/cp.err")"
   (set -o pipefail; uncached in "$new/files/brain.db.zst" | zstd -q -t) 2>"$work/zstd.err" ||
     fail "The brain's copy in the backup image is damaged: $(why "$work/zstd.err")"
