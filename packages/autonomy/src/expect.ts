@@ -468,6 +468,10 @@ export const brief = (found: Found) => {
 const MINUTE = 60_000
 /** How often a broken watch's open surprise is looked at again. */
 const SWEEP_MS = 5 * MINUTE
+/** How often a broken promise whose surprise is open is judged again, for how long, how many a sweep. */
+const REJUDGE_MS = 6 * 60 * MINUTE
+const REJUDGE_FOR_MS = 7 * 24 * 60 * MINUTE
+const REJUDGE_EACH = 3
 /** How often watches look at what landed. */
 const WATCH_MS = 3000
 /** The watches' cursor, kept at least this often while events land. */
@@ -686,6 +690,65 @@ const didSince = (db: Database, x: Expectation, thread: ThreadId) => {
     .filter((s) => s !== "")
     .join("\n\n")
     .slice(-8000)
+}
+
+/** How many tasks and items beside its work the judge reads about. */
+const ELSEWHERE = 8
+
+/**
+ * What was done for a promise outside its work's own steps, for the judge: the tasks its work or
+ * space handed it to, and tasks anywhere naming it, that ran since it was made, with what each
+ * reported; and the asks of its space answered or closed since. A promise is often kept by a task
+ * ("I'll have the task fix it") or through a card the user approved, which the work's last steps
+ * and its space's last messages, crowded by other talk, never show (Dec 8: four kept promises,
+ * three of them kept by their tasks and one by an approved card, judged broken as "nothing known
+ * shows it").
+ */
+export const elsewhereSince = (db: Database, x: Expectation, work: ThreadId) => {
+  const tasks = db
+    .query<
+      { thread: string; parent: string | null; title: string; status: string; result: string },
+      [number]
+    >(
+      `SELECT thread, parent, title, status, result FROM threads
+       WHERE thread NOT LIKE 'space:%' AND (status IN ('running', 'waiting') OR ended_at >= ?)`,
+    )
+    .all(x.setAt)
+  const handed = tasks.filter((t) => t.parent === work || t.parent === `space:${x.space}`)
+  const words = distinctive(x.what)
+  const named = naming(
+    words,
+    tasks.map((t) => `${t.title} ${t.result}`),
+  )
+    .flatMap((i) => tasks[i] ?? [])
+    .filter((t) => !handed.some((h) => h.thread === t.thread))
+  const ran = [...handed.toReversed(), ...named]
+    .slice(0, ELSEWHERE)
+    .map((t) => `- ${t.thread} "${t.title}" (${t.status}): ${clip(t.result, 600)}`)
+  const asks = db
+    .query<
+      { id: string; status: string; said: string; answer: string | null },
+      [string, number, number]
+    >(
+      `SELECT id, status, answer, trim(coalesce(json_extract(data, '$.title'), '') || ' ' ||
+         coalesce(json_extract(data, '$.body'), '')) AS said
+       FROM action_items WHERE space = ? AND status != 'open' AND (opened_at >= ? OR closed_at >= ?)
+       ORDER BY coalesce(closed_at, opened_at) DESC LIMIT ${ELSEWHERE}`,
+    )
+    .all(x.space, x.setAt, x.setAt)
+    .map(
+      (a) =>
+        `- ${a.id} (${a.status}${a.answer === null ? "" : `, answered ${clip(a.answer, 200)}`}): ${clip(a.said, 300)}`,
+    )
+  return [
+    ran.length > 0
+      ? `Tasks it was handed to, or naming it, that ran since:\n${ran.join("\n")}`
+      : "",
+    asks.length > 0 ? `Asks in its space answered or closed since:\n${asks.join("\n")}` : "",
+  ]
+    .filter((s) => s !== "")
+    .join("\n\n")
+    .slice(-6000)
 }
 
 const running = (db: Database, thread: ThreadId) =>
@@ -1018,6 +1081,7 @@ export const expectationWorker = (config: ExpectConfig) =>
     // (the task it watched ended after all) or the task it watched was dropped: looked at every few
     // minutes, so none stays open after what it was about came out.
     let swept = 0
+    const rejudged = new Map<string, number>()
     const sweep = Effect.gen(function* sweeping() {
       if (Date.now() - swept < SWEEP_MS) {
         return
@@ -1028,6 +1092,20 @@ export const expectationWorker = (config: ExpectConfig) =>
         const when = x.when ?? {}
         const dropped = yield* brain.read(anyDroppedRead, tasksOf(when))
         if (dropped || (yield* evaluate(x))) {
+          yield* resolve(`broken:${x.id}`)
+        }
+      }
+      // A promise judged broken is judged again now and then while its surprise is open, for a
+      // week: kept after all (its task landed late, the card was answered), its surprise is over.
+      // Dec 9: five kept promises sat open as broken for a day or more, nothing looking again.
+      const now = Date.now()
+      const again = (yield* brain.read(brokenPromisesRead, now - REJUDGE_FOR_MS))
+        .filter((x) => now - (rejudged.get(x.id) ?? x.closedAt ?? 0) >= REJUDGE_MS)
+        .slice(0, REJUDGE_EACH)
+      for (const x of again) {
+        rejudged.set(x.id, now)
+        const v = yield* Effect.option(verdictOn(x))
+        if (Option.isSome(v) && v.value.held) {
           yield* resolve(`broken:${x.id}`)
         }
       }
@@ -1437,7 +1515,7 @@ const openItems = (db: Database) =>
 const evidenceRead = defineRead(
   "autonomy/expect/evidence",
   (db, x: Expectation, work: ThreadId) => ({
-    did: didSince(db, x, work),
+    did: [didSince(db, x, work), elsewhereSince(db, x, work)].filter((s) => s !== "").join("\n\n"),
     open: openItems(db),
     person: userOf(db)?.name ?? "",
     expected: openExpectations(db),
@@ -1458,6 +1536,18 @@ const scriptGoneRead = defineRead("autonomy/expect/script-gone", (db, x: Expecta
 )
 
 const brokenWatchesRead = defineRead("autonomy/expect/broken-watches", (db) => brokenWatches(db))
+
+/** Promises judged broken since `after` whose surprise is still open: what the sweep judges again. */
+const brokenPromisesRead = defineRead("autonomy/expect/broken-promises", (db, after: number) =>
+  db
+    .query<Row, [number]>(
+      `SELECT e.* FROM expectations e JOIN surprises s ON s.id = 'broken:' || e.id
+       WHERE s.status = 'open' AND e.status = 'broken' AND e.promise = 1 AND e.when_q IS NULL
+         AND e.closed_at >= ? ORDER BY e.closed_at ASC`,
+    )
+    .all(after)
+    .map(toExpectation),
+)
 
 /** Whether any of these tasks was dropped. */
 const anyDroppedRead = defineRead("autonomy/expect/any-dropped", (db, tasks: readonly string[]) =>
