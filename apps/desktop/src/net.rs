@@ -379,7 +379,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
     let mut scheduled: HashMap<String, Arc<tokio::sync::Notify>> = HashMap::new();
     let mut watched: Vec<String> = vec![];
     let mut backoff = BACKOFF_MIN;
-    let mut down_since: Option<std::time::Instant> = None;
+    let mut down = DownClock::default();
     pick_up(&net, &mut scheduled, &waiting, Duration::ZERO);
     loop {
         send(Incoming::Link(Link::Connecting));
@@ -407,13 +407,16 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
                     log::info!("sync socket didn't open: {e}");
                 }
                 // Down past a few minutes is a failure, not a blip: reported while it lasts, once.
-                let down = *down_since.get_or_insert_with(std::time::Instant::now);
-                if down.elapsed() > Duration::from_secs(180) {
-                    let why = match &other {
-                        Ok(Err(e)) => e.to_string(),
-                        _ => "timed out".into(),
-                    };
-                    crate::platform::watch::error_once("connect", &format!("Can't reach the core: {why}"), &format!("down {} s", down.elapsed().as_secs()));
+                // Only time the Mac was awake, online and in front of someone counts.
+                let offline = matches!(&other, Ok(Err(e)) if no_network(e));
+                if let Some(for_) = down.failed(offline) {
+                    if for_ > Duration::from_secs(180) {
+                        let why = match &other {
+                            Ok(Err(e)) => e.to_string(),
+                            _ => "timed out".into(),
+                        };
+                        crate::platform::watch::error_once("connect", &format!("Can't reach the core: {why}"), &format!("down {} s", for_.as_secs()));
+                    }
                 }
                 send(Incoming::Closed);
                 tokio::time::sleep(backoff).await;
@@ -422,7 +425,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
             }
         };
         backoff = BACKOFF_MIN;
-        down_since = None;
+        down = DownClock::default();
         send(Incoming::Link(Link::Open));
         let (mut sink, mut stream) = ws.split();
         let mut heard = std::time::Instant::now();
@@ -497,6 +500,63 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(BACKOFF_MAX);
     }
+}
+
+/// How long the core has been out of reach, counting only time it could have been reached: a Mac
+/// asleep, in a dark wake (awake for its own chores, display off, often before its network or the
+/// tailnet is back) or off the network can't reach anything, and that says nothing about the core.
+/// Any of those starts the count over, so only a stretch of plain failing is a failure.
+#[derive(Default)]
+struct DownClock {
+    /// When this stretch began, by both clocks: the monotonic one stops while the Mac sleeps and
+    /// the wall clock doesn't, so the two drifting apart is a sleep in between.
+    since: Option<(std::time::Instant, std::time::SystemTime)>,
+}
+
+impl DownClock {
+    /// One more failed dial: how long this stretch has run, or None when it doesn't count.
+    fn failed(&mut self, offline: bool) -> Option<Duration> {
+        if offline || !in_front() {
+            self.since = None;
+            return None;
+        }
+        let now = (std::time::Instant::now(), std::time::SystemTime::now());
+        let (at, wall) = *self.since.get_or_insert(now);
+        let awake = now.0.duration_since(at);
+        let passed = now.1.duration_since(wall).unwrap_or_default();
+        if passed > awake + Duration::from_secs(20) {
+            self.since = Some(now);
+            return Some(Duration::ZERO);
+        }
+        Some(awake)
+    }
+}
+
+/// Whether the Mac is fully awake for someone: its main display on. A dark wake, a display gone to
+/// sleep and the lid closed all have it off.
+#[cfg(target_os = "macos")]
+fn in_front() -> bool {
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayIsAsleep(display: u32) -> u32;
+    }
+    // SAFETY: both only read the display's state.
+    unsafe { CGDisplayIsAsleep(CGMainDisplayID()) == 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn in_front() -> bool {
+    true
+}
+
+/// Whether a dial failed for want of any network here (no route, no interface, no name lookup),
+/// rather than the core not answering.
+fn no_network(e: &WsError) -> bool {
+    let WsError::Io(io) = e else { return false };
+    use std::io::ErrorKind::*;
+    matches!(io.kind(), NetworkUnreachable | NetworkDown | HostUnreachable | AddrNotAvailable)
+        || io.to_string().contains("failed to lookup address")
+        || io.to_string().contains("nodename nor servname")
 }
 
 /// The brain answered something asked: a receipt, a page, or no.
