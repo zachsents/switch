@@ -6,6 +6,8 @@ export type {
   Guard,
   Listed,
   Outbound,
+  Pace,
+  Paced,
   PictureReader,
   Plug,
   ExtensionConnections,

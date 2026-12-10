@@ -10,6 +10,7 @@ import { BASIC_CATALOG, defineApp, SWITCH_CATALOG, tool } from "switch-ext-kit"
 import { Effect, Schema } from "effect"
 
 import { CatalogUpdated, profilesState } from "./profiles.ts"
+import { carriedTool } from "./pace.ts"
 
 /** An account's name, beside its figures. */
 const NAME = 26
@@ -406,8 +407,9 @@ const usage = tool(
 export const usageApp = defineApp<Brain>({
   name: "system",
   version: "1",
-  instructions: "Switch's own accounts' usage limits.",
-  tools: [usage],
+  instructions:
+    "Switch's own: accounts' usage limits, and calls moved off a conversation to a task.",
+  tools: [usage, carriedTool],
   widgets: [
     {
       name: "usage",

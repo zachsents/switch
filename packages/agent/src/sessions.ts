@@ -207,6 +207,8 @@ export interface SessionsShape {
   readonly ended: (turn: TurnId) => Effect.Effect<Ended>
   /** The delegation MCP route, served at `delegateUrl`. */
   readonly delegation: (request: Request) => Promise<Response>
+  /** delegate_task as `parent` calls it: a call moved off a conversation goes to a task so (core's pace.ts). */
+  readonly delegate: (parent: ThreadId, args: DelegateArgs) => Effect.Effect<TaskInfo, string>
   /**
    * Marks a host at its usage limit until `until`, as a turn hitting one does: threads running on
    * it stop and carry on on another host, and the host comes back once the limit lifts.
@@ -2252,6 +2254,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     compact,
     ended,
     delegation: delegation.fetch,
+    delegate: delegateTask,
     limit,
     pause,
     move,

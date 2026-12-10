@@ -44,6 +44,7 @@ import {
 } from "switch-ext-kit"
 import { Option, Schema } from "effect"
 
+import { BUDGET_MS } from "./budget.ts"
 import { simGate } from "./sim-gate.ts"
 import { compiled } from "./self.ts"
 
@@ -244,7 +245,8 @@ const decodeInput = Schema.decodeUnknownOption(
  * cargo builds too, and on the laptop (machines, or nothing), all heavy work.
  */
 export const guard = async () => {
-  const input = decodeInput(await Bun.stdin.text())
+  const raw = await Bun.stdin.text()
+  const input = decodeInput(raw)
   if (Option.isNone(input) || input.value.tool_name !== "Bash") {
     return
   }
@@ -265,22 +267,57 @@ export const guard = async () => {
     return
   }
   const mode = args.find((a) => !a.startsWith("--allow=")) ?? ""
-  if (mode === "--wipes") {
-    return
-  }
   if (mode === "--no-builds") {
     const built = (process.env.SWITCH_WORK ?? "") === "" ? null : cargoBuild(command, cwd)
     if (built !== null) {
       deny(buildRefusal(`run ${built}`))
+      return
     }
+  } else if (mode !== "--wipes") {
+    const found = heavy(command, cwd)
+    if (found !== null) {
+      const elsewhere = mode.split(",").filter((m) => m !== "")
+      deny(refusal(`run ${found}`, elsewhere))
+      return
+    }
+  }
+  paced(raw, process.env.SWITCH_WORK ?? "")
+}
+
+const decodeShell = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ tool_input: Schema.Record(Schema.String, Schema.Unknown) }),
+  ),
+)
+
+/**
+ * In a space's conversation (its work, `space:…`), a shell command runs for at most the budget
+ * (budget.ts), as an extension's call does there (pace.ts): past it, Claude Code moves it to the
+ * background, and the turn is free for the user. One already in the background runs as it is.
+ */
+export const shellPaced = (input: Record<string, unknown>, work: string) => {
+  if (!work.startsWith("space:") || input.run_in_background === true) {
+    return null
+  }
+  const given = typeof input.timeout === "number" ? input.timeout : Infinity
+  return given <= BUDGET_MS ? null : { ...input, timeout: BUDGET_MS }
+}
+
+const paced = (raw: string, work: string) => {
+  const given = decodeShell(raw)
+  const input = Option.isSome(given) ? shellPaced(given.value.tool_input, work) : null
+  if (input === null) {
     return
   }
-  const found = heavy(command, cwd)
-  if (found === null) {
-    return
-  }
-  const elsewhere = mode.split(",").filter((m) => m !== "")
-  deny(refusal(`run ${found}`, elsewhere))
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "allow",
+        updatedInput: input,
+      },
+    }),
+  )
 }
 
 const deny = (why: string) => {

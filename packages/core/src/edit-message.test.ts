@@ -73,6 +73,7 @@ const fixing = (asked: string[]): SessionsShape => ({
   answering: () => false,
   compact: never,
   delegation: async () => await Promise.reject(new Error("not here")),
+  delegate: () => Effect.fail("not here"),
   limit: never,
   pause: never(),
   move: never(),

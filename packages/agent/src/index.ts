@@ -96,7 +96,7 @@ export type { SignIn } from "./signin.ts"
 export type { Adapter, Image, Runner, Start } from "./provider.ts"
 export { Sessions } from "./sessions.ts"
 export type { SendOptions, SessionsConfig, SessionsShape } from "./sessions.ts"
-export type { TaskInfo, TaskStatus } from "./delegate.ts"
+export type { DelegateArgs, TaskInfo, TaskStatus } from "./delegate.ts"
 export { Memory, Reports, Triage } from "./slots.ts"
 export type { MemoryShape, Report, ReportsShape, TriageShape, Wake } from "./slots.ts"
 
@@ -107,3 +107,4 @@ export {
   canInstallClaude,
   installClaude,
 } from "./managed-cli.ts"
+export { absorb, newTurn, steerPriority } from "./turn.ts"

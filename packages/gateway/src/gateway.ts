@@ -100,6 +100,8 @@ export interface Plug {
   readonly transport: Effect.Effect<Transport, never, Scope.Scope>
   /** An extension run on every machine, as this machine's (`<extension>-<machine>`). */
   readonly instance?: Instance
+  /** Switch's own, run in the core's process (`inProcess`), not on a host. */
+  readonly local?: boolean
 }
 
 export interface Instance {
@@ -143,6 +145,7 @@ export const stdio = (name: string, command: string, args: readonly string[] = [
 export const inProcess = <R>(app: App<R>) =>
   Effect.map(Effect.context<Exclude<R, AppEventsService>>(), (context): Plug => ({
     name: app.name,
+    local: true,
     transport: Effect.gen(function* linking() {
       const [client, server] = InMemoryTransport.createLinkedPair()
       // The outbox lives as long as the link: built into its scope, not one `serve` closes on return.
@@ -180,6 +183,19 @@ export type Guard = (call: Outbound) => Promise<CallToolResult | null>
 
 /** Told once a call the guard let through went out, with what came back. */
 export type Sent = (call: Outbound, result: CallToolResult) => Promise<void>
+
+/** An agent's call, as its pace reads it. */
+export interface Paced {
+  readonly thread: string
+  /** As agents call it: `<app>_<tool>`. */
+  readonly name: string
+  readonly args: Record<string, unknown>
+  /** Its app is Switch's own, in the core's process. */
+  readonly local: boolean
+}
+
+/** How an agent's call runs: `run` runs it; a space's conversation holds it to a budget (core's pace.ts). */
+export type Pace = (call: Paced, run: () => Promise<CallToolResult>) => Promise<CallToolResult>
 
 /**
  * What an extension asks the agent (`switch/ask`): its words, the user's, in its side thread `key`
@@ -819,6 +835,8 @@ export class Gateway extends Context.Service<
     readonly spaceOf?: (thread: string) => Promise<string>
     /** The agent, for extensions to ask and steer (`ax.switch/agent`). */
     readonly agent?: Agent
+    /** How each agent's call runs. */
+    readonly pace?: Pace
   }) =>
     Layer.effect(
       Gateway,
@@ -827,6 +845,8 @@ export class Gateway extends Context.Service<
         const models = yield* Models
         const pages = Option.getOrNull(yield* Effect.serviceOption(Pages))
         const connected = new Map<string, Offered>()
+        /** The apps run in the core's process. */
+        const locals = new Set<string>()
         const readers = new Map<string, PictureReader>()
         /** Apps whose session ended while they're still kept: what each offered, and since when. */
         const away = new Map<string, { readonly offered: Offered; readonly since: number }>()
@@ -1062,15 +1082,20 @@ export class Gateway extends Context.Service<
             args: sent,
             bypass: bypassOf(bypass),
           }
-          const held = guarded && options.guard ? await options.guard(outbound) : null
-          if (held !== null) {
-            return held
+          const run = async () => {
+            const held = guarded && options.guard ? await options.guard(outbound) : null
+            if (held !== null) {
+              return held
+            }
+            const result = await call(name, sent, await callerFor(thread, passed))
+            if (guarded && options.guard && options.sent && result.isError !== true) {
+              await options.sent(outbound, result)
+            }
+            return result
           }
-          const result = await call(name, sent, await callerFor(thread, passed))
-          if (guarded && options.guard && options.sent && result.isError !== true) {
-            await options.sent(outbound, result)
-          }
-          return result
+          return thread === null || options.pace === undefined
+            ? await run()
+            : await options.pace({ thread, name, args: sent, local: locals.has(app) }, run)
         }
 
         const callApproved = async (name: string, args: Record<string, unknown>) =>
@@ -1459,6 +1484,9 @@ export class Gateway extends Context.Service<
               const about = client.getInstructions() ?? ""
               const offered: Offered = { client, about, tools, speaking, widgets, needs }
               connected.set(plug.name, offered)
+              if (plug.local === true) {
+                locals.add(plug.name)
+              }
               away.delete(plug.name)
               arrived(plug.name)
               linked()
