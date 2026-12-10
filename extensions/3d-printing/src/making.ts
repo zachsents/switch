@@ -57,7 +57,9 @@ const slice = tool(
       primeTower: Schema.optionalKey(Schema.Boolean),
       /** Process preset; default 0.20mm Standard for the machine. */
       process: Schema.optionalKey(Schema.String),
-      plate: Schema.optionalKey(Schema.Literals(["textured", "cool", "engineering", "hot"])),
+      plate: Schema.optionalKey(
+        Schema.Literals(["textured", "cool", "engineering", "hot", "cryogrip"]),
+      ),
       /** Let the slicer auto-orient; off, parts print as exported. */
       orient: Schema.optionalKey(Schema.Boolean),
       layer: Schema.optionalKey(Schema.Finite),

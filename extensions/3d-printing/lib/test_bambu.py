@@ -128,6 +128,36 @@ class AmsHt(unittest.TestCase):
         self.assertEqual(labels, {0: "A1", 512: "HT1"})
 
 
+class CornerRule(unittest.TestCase):
+    """Big rectangular PLA parts peeled at their corners away from a brim 0.23 mm off the wall (Dec 2026)."""
+
+    def args(self, **kw):
+        from types import SimpleNamespace
+        return SimpleNamespace(**{"brim": None, "brim_type": None, "brim_gap": None, **kw})
+
+    def test_a_big_plates_brim_touches_the_part(self):
+        p = bambu.brim_settings(self.args(), 8.0, 0.15, big=True)
+        self.assertEqual((p["brim_type"], p["brim_object_gap"], p["elefant_foot_compensation"]), ("outer_only", "0", "0"))
+
+    def test_a_small_plate_keeps_the_default_gap(self):
+        self.assertEqual(bambu.brim_settings(self.args(), 5.0, 0.15), {"brim_type": "outer_only", "brim_width": "5", "brim_object_gap": "0.1"})
+
+    def test_big_flat_pla_gets_corner_ears_and_a_disc_rule_stays_for_small(self):
+        self.assertTrue(bambu.corner_ears(self.args(), ["PLA"], True, True))
+        self.assertFalse(bambu.corner_ears(self.args(), ["PLA"], False, True))
+        self.assertFalse(bambu.corner_ears(self.args(brim=0), ["PLA"], True, True))
+        self.assertFalse(bambu.corner_ears(self.args(), ["ASA"], True, True))
+        self.assertEqual(bambu.brim_width(self.args(), ["PLA"], True, flat=True), bambu.CORNER_EAR_MM)
+        self.assertEqual(bambu.brim_width(self.args(), ["PLA"], False, flat=True), 0.0)
+        p = bambu.brim_settings(self.args(), 10.0, 0.15, big=True, ears=True)
+        self.assertEqual(p["brim_type"], "brim_ears")
+
+    def test_ear_points_file(self):
+        text = bambu.brim_ear_points([[(57.0, 78.0)], [], [(-1.5, 2.0)]], 10)
+        self.assertEqual(text, "brim_points_format_version=1\nobject_id=1|57.0000 78.0000 -1000 10 -1\nobject_id=3|-1.5000 2.0000 -1000 10 -1\n")
+        self.assertEqual(bambu.brim_ear_points([[], []], 10), "")
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -58,7 +58,12 @@ STOCK_MODELS = {"P2S", "H2C"}
 # Bambu names some P1S presets "@BBL P1S 0.4 nozzle" and shares the rest with the X1C, so {m} tries each in turn.
 PRESET_MODELS = {"P1S": ["P1S", "P1S 0.4 nozzle", "X1C"]}
 PROCESS_MODEL = {"P1S": "X1C"}  # "0.20mm Standard @BBL X1C" is the P1S's own default process
-PLATES = {"textured": "Textured PEI Plate", "cool": "Cool Plate", "engineering": "Engineering Plate", "hot": "High Temp Plate"}
+PLATES = {"textured": "Textured PEI Plate", "cool": "Cool Plate", "engineering": "Engineering Plate", "hot": "High Temp Plate",
+          "cryogrip": "Cool Plate"}
+# BIQU's CryoGrip Pro Glacier (a smooth third-party plate) slices as Bambu's Cool Plate at the bed BIQU lists for it:
+# PLA 45-55 °C, PETG 60-75 °C. The top of PLA's range: a large flat PLA part sliced for textured PEI at 65 °C lifted at its
+# corners on it (a P1P, Dec 2026). The Cool Plate preset's own 35 °C is below it.
+CRYOGRIP_BED_C = {"PLA": 55, "PETG": 70}
 FILAMENTS = {  # alias -> preset names to try, in order ({m} = printer model)
     "pla": ["Generic PLA High Speed @BBL {m}", "Generic PLA @base"],
     "petg": ["Generic PETG HF @BBL {m}", "Generic PETG @base"],
@@ -184,6 +189,14 @@ PLA_PROCESS_DEFAULTS = {"override_filament_scarf_seam_setting": "1", "seam_slope
 # and slow walls at one speed (overhangs up to 50% print at the wall speed too), so the surface has no speed bands.
 COSMETIC = {"seam_position": "back", "outer_wall_speed": "60", "overhang_2_4_speed": "60", "inner_wall_speed": "150"}
 BIG_FOOTPRINT_MM = 80  # a part this long in X or Y gets the warp rule (big_footprint_settings)
+# Corner rule (big rectangular PLA parts lifting at their bottom corners, Dec 2026): a part over BIG_FOOTPRINT_MM gets its
+# brim touching it (brim_settings' gap 0, elephant-foot compensation off), since a brim 0.23 mm off the wall held while the
+# part peeled away from it; and a big flat PLA/PETG part, which the flat-contact rule left bare, gets brim ears this wide at
+# its sharp corners only, where the pull concentrates (Prusa's warping guide: a small disc on the culprit corner). A round
+# part has no corner sharp enough for an ear, so it still prints bare.
+CORNER_EAR_MM = 10
+CORNER_MAX_DEG = 135  # a hull corner sharper than this gets an ear (a rectangle's 90; a disc's facets are nearly 180)
+CORNER_APART_MM = 20  # one ear per corner region
 # Flat-contact rule (a printed disc): a PLA or PETG part that sits on the bed over at least
 # FLAT_CONTACT_MM2 of its own face (a 44 mm disc, a 39 mm square), and stands no taller than FLAT_HEIGHT_RATIO times that
 # contact's side, neither warps nor slips, so a brim or skirt only leaves artifacts on its edge. Measured from the STL.
@@ -273,10 +286,17 @@ def no_brim_default(kinds: list[str | None], flat: bool) -> bool:
     return bool(kinds) and (all(k == "TPU" for k in kinds) or (flat and all(k in FLAT_MATERIALS for k in kinds)))
 
 
+def corner_ears(args, kinds: list[str | None], big: bool, flat: bool) -> bool:
+    """Whether the plate gets brim ears at sharp corners by default (the corner rule): big flat PLA/PETG parts with no
+    --brim or --brim-type asked for."""
+    return big and flat and args.brim is None and args.brim_type is None and bool(kinds) and all(k in FLAT_MATERIALS for k in kinds)
+
+
 def brim_width(args, kinds: list[str | None], big: bool, quiet: bool = True, flat: bool = False) -> float:
     """The plate's brim width (mm): --brim, else 5, or 8 with a part over BIG_FOOTPRINT_MM, or none where
-    no_brim_default says so. ASA always gets at least 5."""
-    brim = args.brim if args.brim is not None else 0.0 if no_brim_default(kinds, flat) else 8.0 if big else 5.0
+    no_brim_default says so, or CORNER_EAR_MM ears where corner_ears does. ASA always gets at least 5."""
+    brim = (args.brim if args.brim is not None else float(CORNER_EAR_MM) if corner_ears(args, kinds, big, flat)
+            else 0.0 if no_brim_default(kinds, flat) else 8.0 if big else 5.0)
     if "ASA" in kinds and brim < 5:
         if not quiet:
             print(f"note: ASA gets a brim of at least 5 mm on an open-frame printer; using 5 instead of {brim:g}", file=sys.stderr)
@@ -289,18 +309,20 @@ def brim_reach(args, kinds: list[str | None], big: bool, flat: bool = False) -> 
     return 0.0 if args.brim_type == "inner" else brim_width(args, kinds, big, flat=flat)
 
 
-def brim_settings(args, brim: float, efc: float) -> dict:
+def brim_settings(args, brim: float, efc: float, big: bool = False, ears: bool = False) -> dict:
     """Brim type, width and gap. Bambu draws the brim around the part as modelled and then shrinks the part's first
     layer by its elephant-foot compensation (0.15 mm), so the gap printed is brim_object_gap plus that, on outer and
     inner brims alike: measured on the first-layer G-code of a cube and a tube, 0.23 mm at the defaults, 0.13 at
     brim_object_gap=0, and -0.03 (touching) only with the compensation off too. Bambu refuses a negative gap. So for
-    --brim-gap the compensation gives way to a gap smaller than itself, and the gap printed is the gap asked."""
+    --brim-gap the compensation gives way to a gap smaller than itself, and the gap printed is the gap asked. A `big` plate
+    (the corner rule) defaults to gap 0, and `ears` makes the type brim ears."""
     if brim <= 0:
         return {"brim_type": "no_brim", "brim_width": "0", "brim_object_gap": "0.1"}
-    p = {"brim_type": BRIM_TYPES[args.brim_type or "outer"], "brim_width": f"{brim:g}", "brim_object_gap": "0.1"}
-    if args.brim_gap is not None:
-        p.update({"brim_object_gap": f"{args.brim_gap - efc:g}"} if args.brim_gap >= efc else
-                 {"brim_object_gap": "0", "elefant_foot_compensation": f"{args.brim_gap:g}"})
+    p = {"brim_type": BRIM_TYPES[args.brim_type or ("ears" if ears else "outer")], "brim_width": f"{brim:g}", "brim_object_gap": "0.1"}
+    gap = args.brim_gap if args.brim_gap is not None else 0.0 if big else None
+    if gap is not None:
+        p.update({"brim_object_gap": f"{gap - efc:g}"} if gap >= efc else
+                 {"brim_object_gap": "0", "elefant_foot_compensation": f"{gap:g}"})
     return p
 
 
@@ -324,9 +346,10 @@ def process_profile(args, kinds: list[str | None], support_type: str = "tree(aut
     if kinds and all(k == "PLA" for k in kinds):
         p.update(PLA_PROCESS_DEFAULTS)
     brim = brim_width(args, kinds, big, quiet=False, flat=flat)
+    ears = corner_ears(args, kinds, big, flat)
     if no_brim_default(kinds, flat):
         p["skirt_loops"] = "0"
-    p.update(brim_settings(args, brim, float(p.get("elefant_foot_compensation") or 0)))
+    p.update(brim_settings(args, brim, float(p.get("elefant_foot_compensation") or 0), big, ears))
     if speeds := [FIRST_LAYER_SPEED[k] for k in kinds if k in FIRST_LAYER_SPEED]:
         p["initial_layer_speed"] = min(speeds, key=float)
     if args.supports:
@@ -370,11 +393,48 @@ def parse_objects(parts: list[str]) -> list[list[tuple[str, int]]]:
     return out
 
 
-def write_project(objects: list[list[tuple[str, int]]], path: Path, places: list[tuple[float, float]] | None = None):
+def footprint_corners(obj: list[tuple[str, int]]) -> list[tuple[float, float]]:
+    """An object's sharp outside corners on the bed (x, y from its footprint's center, mm): the corners of the convex hull
+    of what touches the bed sharper than CORNER_MAX_DEG, at most one within CORNER_APART_MM. A rectangle has four, a disc
+    none."""
+    import numpy as np
+    from scipy.spatial import ConvexHull
+    v = np.concatenate([read_stl(Path(path)).reshape(-1, 3) for path, _ in obj])
+    lo, hi = v.min(axis=0), v.max(axis=0)
+    bottom = v[v[:, 2] <= lo[2] + 0.05][:, :2] - (lo[:2] + hi[:2]) / 2
+    if len(bottom) < 3:
+        return []
+    ring = bottom[ConvexHull(bottom).vertices]
+    found = []
+    for i, b in enumerate(ring):
+        a, c = ring[i - 1], ring[(i + 1) % len(ring)]
+        u, w = a - b, c - b
+        angle = np.degrees(np.arccos(np.clip(u @ w / (np.linalg.norm(u) * np.linalg.norm(w) + 1e-12), -1, 1)))
+        if angle < CORNER_MAX_DEG:
+            found.append((angle, float(b[0]), float(b[1])))
+    keep: list[tuple[float, float]] = []
+    for _, x, y in sorted(found):
+        if all((x - kx) ** 2 + (y - ky) ** 2 > CORNER_APART_MM ** 2 for kx, ky in keep):
+            keep.append((x, y))
+    return keep
+
+
+def brim_ear_points(ears: list[list[tuple[float, float]]], radius: float) -> str:
+    """Metadata/brim_ear_points.txt for a project: brim ears of `radius` at each object's points (from its footprint's
+    center), objects numbered from 1 in the project's order. Bambu Studio reads them in its object frame, centered on the
+    object's bounding box, and draws an ear only where the point lands at or below the bed (world z <= 0), so z sits well
+    under any part; the last field (-1) means the object's frame rather than one part's."""
+    lines = [f"object_id={n}|" + " ".join(f"{x:.4f} {y:.4f} -1000 {radius:g} -1" for x, y in pts) for n, pts in enumerate(ears, 1) if pts]
+    return "brim_points_format_version=1\n" + "".join(line + "\n" for line in lines) if lines else ""
+
+
+def write_project(objects: list[list[tuple[str, int]]], path: Path, places: list[tuple[float, float]] | None = None,
+                  ears: list[list[tuple[float, float]]] | None = None, ear_mm: float = 0.0):
     """A Bambu Studio 3MF holding `objects` (from parse_objects): one object per copy, its parts as separate volumes
     at their STL positions, each part's filament in Metadata/model_settings.config. The Studio CLI takes per-part
     filaments only this way; STL inputs can carry one filament per object at most. With `places`, each object's
-    footprint center goes at its (x, y) on the bed; without, Studio's arrange spreads them."""
+    footprint center goes at its (x, y) on the bed; without, Studio's arrange spreads them. With `ears`, each object
+    gets brim ears of `ear_mm` at its points (brim_ear_points), which a brim_ears brim draws."""
     import numpy as np
     meshes, models, resources, items, config, plate = {}, {}, [], [], [], []
     ns = ('xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" '
@@ -434,6 +494,8 @@ def write_project(objects: list[list[tuple[str, int]]], path: Path, places: list
         for f, text in models.items():
             z.writestr(f, text)
         z.writestr("Metadata/model_settings.config", settings)
+        if ears and (points := brim_ear_points(ears, ear_mm)):
+            z.writestr("Metadata/brim_ear_points.txt", points)
 
 
 def flush_volume(src: str, dst: str) -> float:
@@ -609,14 +671,15 @@ def on_plate_one(project: Path) -> int:
 
 
 def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, filaments: list[dict], full_start: bool, orient: bool,
-               places: list[tuple[float, float]] | None = None, reach: float = 0.0):
+               places: list[tuple[float, float]] | None = None, reach: float = 0.0, ears: bool = False):
     """One Bambu Studio CLI slice of `objects` (from parse_objects) onto plate 1, written to `out`. One filament and
     single-part objects go in as STLs; otherwise as a 3MF (write_project) with every filament's settings. With `places`
     (place_objects) each object goes exactly there. Otherwise Studio arranges them, first on a bed shrunk by `reach`
     (how far the brim reaches out): its arrange sets parts about 1 mm from the bed's edge without counting their brim,
     and the edge then cuts it (four of six ASA rings on a plate kept 1.2 mm of their 8 mm brim on the edge side, and
     rings warped). The arranged project is then sliced on the whole bed. When they don't all fit that way, they're
-    arranged on the whole bed as before, with a note."""
+    arranged on the whole bed as before, with a note. `ears` puts a brim ear on each object's sharp corners
+    (footprint_corners), for a brim_ears brim."""
     CACHE.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="slice-", dir=CACHE))  # own dir per run: parallel slices sharing a dir clobber each other
     machine = machine_profile(full_start)
@@ -624,10 +687,11 @@ def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, f
         (work / f"{name}.json").write_text(json.dumps(data))
     for n, f in enumerate(filaments, 1):
         (work / f"filament{n}.json").write_text(json.dumps(f))
-    if not places and len(filaments) == 1 and all(len(obj) == 1 for obj in objects):
+    if not places and not ears and len(filaments) == 1 and all(len(obj) == 1 for obj in objects):
         inputs = [obj[0][0] for obj in objects]
     else:
-        write_project(objects, work / "plate.3mf", places)
+        write_project(objects, work / "plate.3mf", places, [footprint_corners(obj) for obj in objects] if ears else None,
+                      float(process.get("brim_width", 0)))
         inputs = [str(work / "plate.3mf")]
     fils = ["--load-filaments", ";".join(f"{work}/filament{n}.json" for n in range(1, len(filaments) + 1))]
     arrange = "0" if places else "1"
@@ -671,8 +735,10 @@ def slice_filaments(args, count: int, big: bool = False) -> tuple[list[dict], li
         kind = material(filament_profile(choice)["filament_type"][0])
         defaults = {**FILAMENT_DEFAULTS.get(kind, {}), **ALIAS_DEFAULTS.get(choice.lower(), {})}
         color = [f"filament_colour=#{colors[i]}"] if i < len(colors) else []
+        bed = ([f"cool_plate_temp={CRYOGRIP_BED_C[kind]}", f"cool_plate_temp_initial_layer={CRYOGRIP_BED_C[kind]}"]
+               if getattr(args, "plate", None) == "cryogrip" and kind in CRYOGRIP_BED_C else [])
         out.append(filament_profile(choice, [f"{k}={v}" for k, v in defaults.items()] + (big_footprint_settings(kind) if big else [])
-                                    + color + (args.fset or [])))
+                                    + bed + color + (args.fset or [])))
     return out, [i < len(colors) for i in range(count)]
 
 
@@ -706,12 +772,14 @@ def slice_cmd(args) -> None:
             and (flats := [Path(obj[0][0]).name for obj in objects if flat_contact(obj)]):
         print(f"note: {', '.join(flats)} sit{'s' if len(flats) == 1 else ''} flat enough for no brim, but other parts on this plate need "
               "one, so the whole plate gets it; slice the flat parts on a plate of their own to keep their edges clean", file=sys.stderr)
-    if flat:
+    if flat and not big:
         print(f"note: every part sits flat on at least {FLAT_CONTACT_MM2} mm² of its own, so this {'/'.join(dict.fromkeys(kinds))} "
               "plate gets no brim and no skirt (the flat-contact rule; --brim puts one back)", file=sys.stderr)
     if big:
+        brim_note = (f"{CORNER_EAR_MM} mm brim ears at any sharp corners, touching the part, " if corner_ears(args, kinds, True, flat) else
+                     "an 8 mm brim touching the part, " if args.brim is None and not flat else "")
         print(f"note: {Path(big[0]).name} is over {BIG_FOOTPRINT_MM} mm across, so this plate gets the warp rule: "
-              f"{'an 8 mm brim, ' if args.brim is None and not flat else ''}part fan off for 3 layers and full only by layer 8, no P1S aux fan on PLA",
+              f"{brim_note}part fan off for 3 layers and full only by layer 8, no P1S aux fan on PLA",
               file=sys.stderr)
     if count > 1 and len(set(kinds)) > 1 and not any(kv.startswith("support_interface") for kv in args.set or []):
         print(f"note: mixing {', '.join(k or '?' for k in dict.fromkeys(kinds))} on one plate; the slicer may refuse temperatures that far apart",
@@ -727,7 +795,8 @@ def slice_cmd(args) -> None:
     places = place_objects(args.place, objects, reach) if args.place else None
 
     def sliced(support: str) -> None:
-        run_slicer(objects, out, profile(support), filaments, args.full_start, args.orient, places, reach)
+        run_slicer(objects, out, profile(support), filaments, args.full_start, args.orient, places, reach,
+                   profile(support).get("brim_type") == "brim_ears" and not args.orient)
         if args.soak:
             soak_plate(out, args.soak)
         info(out, expected=len(objects))
@@ -890,7 +959,6 @@ THIN_TRUNK_MM2 = 30  # supports under such an island totalling less than this ha
 HEAVY_MM2 = 200  # ...if 15 mm higher the island, still on its own, has grown to this cross-section
 FIRST_LAYER_MIN_C = {"PETG": 235, "PLA": 200, "ASA": 245, "ABS": 240, "TPU": 215}  # first-layer nozzle floor per material
 BED_RANGE_C = {"PETG": (65, 85), "PLA": (45, 70), "ASA": (90, 110), "ABS": (90, 110), "TPU": (30, 50)}
-INSTALLED_PLATE = "Textured PEI Plate"  # the plate the printers carry
 PLATE_TEMP_KEYS = {"Textured PEI Plate": "textured_plate_temp", "Cool Plate": "cool_plate_temp",
                    "Engineering Plate": "eng_plate_temp", "High Temp Plate": "hot_plate_temp"}
 
@@ -1181,10 +1249,11 @@ def first_layer_warnings(cfg: dict, head: str) -> list[str]:
     lo, hi = BED_RANGE_C[kind]
     if not lo <= bed <= hi:
         out.append(f"first layer: bed {bed} °C, but {kind} usually wants {lo}-{hi} °C (check --plate)")
-    if plate != INSTALLED_PLATE:
-        out.append(f"first layer: sliced for the {plate}, but both printers have the {INSTALLED_PLATE}; reslice with --plate textured")
-    elif cfg.get(bed_key) in ("0", "0.0"):
+    if cfg.get(bed_key) in ("0", "0.0"):
         out.append(f"first layer: the {cfg.get('filament_type')} preset has no bed temperature for the {plate}")
+    if plate != "Textured PEI Plate":
+        out.append(f"first layer: sliced for the {plate} at {bed} °C (a smooth plate such as a CryoGrip slices as the Cool Plate); "
+                   "print it only on a printer carrying that plate, and slice a textured PEI one with --plate textured")
     return out
 
 
