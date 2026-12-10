@@ -1795,10 +1795,23 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       open(thread, options),
       lock(thread).withPermit(
         Effect.gen(function* warming() {
-          const t = yield* read(thread)
+          const t0 = performance.now()
+          const steps: Steps = new Map()
+          const t = yield* timed(steps, "thread", read(thread))
           if (t && !lives.has(thread)) {
             yield* cancelTimer(thread)
-            const live = yield* ready(t, options.effort)
+            const live = yield* ready(t, options.effort, steps)
+            // A warm holds the thread's lock as a start does, so a turn asked meanwhile waits on
+            // it (Dec 10 11:51: space:travel-2 waited 13.5 s, and no start said why). Said like a
+            // start, never counted as one.
+            const ms = performance.now() - t0
+            if (ms >= SLOW_START_MS) {
+              yield* slow(
+                ms,
+                `slow warm: ${thread} on ${live.host.id} in ${(ms / 1000).toFixed(1)} s: ${stepsText(steps, ms)}`,
+                false,
+              )
+            }
             // Idle until a message comes; closed like any other once the thread goes quiet.
             yield* arm(thread, Date.now(), t.context)
             return live
