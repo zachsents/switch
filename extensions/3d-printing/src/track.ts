@@ -26,6 +26,12 @@ import type { View } from "./state.ts"
 export const GONE_MS = 30_000
 /** A job's printer silent this long, while the extension was reading, is lost (power or Wi-Fi). */
 export const LOST_MS = 5 * 60_000
+/**
+ * An error code unreported this long has cleared: told again only when it comes back after. Some
+ * printers drop a standing HMS code from a report now and then (a P2S's "no USB drive" one), which
+ * isn't the code clearing.
+ */
+export const CLEAR_MS = 30 * 60_000
 /** Stages a person pauses on (the screen, a pause in the G-code). */
 const PAUSED_BY_A_PERSON = new Set([16, 5, 30])
 
@@ -38,7 +44,8 @@ export interface Seen {
   readonly layer: number
   readonly layers: number
   readonly stage: number | undefined
-  readonly errors: ReadonlySet<string>
+  /** Each error code told and not yet cleared, with when the printer last reported it. */
+  readonly errors: ReadonlyMap<string, number>
   readonly slots: string
   readonly startedAt: number | null
   readonly offlineSince: number | null
@@ -224,6 +231,19 @@ const jobOf = (before: Seen, v: View, stage: number | undefined, now: number, ke
   return { drafts: [], jobs: [], file, startedAt: was ? null : before.startedAt }
 }
 
+/** The codes reported now, and those unreported for less than CLEAR_MS: they haven't cleared. */
+export const heldErrors = (
+  before: ReadonlyMap<string, number>,
+  v: View,
+  now: number,
+): Map<string, number> => {
+  const held = new Map([...before].filter(([, at]) => now - at < CLEAR_MS))
+  for (const x of v.errors) {
+    held.set(x.code, now)
+  }
+  return held
+}
+
 /** Filament running out, new errors, the slots changing. */
 const alertsOf = (before: Seen, v: View, stage: number | undefined, slots: string, job: string) => {
   const drafts: Draft[] = []
@@ -342,7 +362,6 @@ export const track = (
   readingSince = 0,
 ): Tracked => {
   const slots = JSON.stringify(shownSlots(v))
-  const errors = new Set(v.errors.map((x) => x.code))
   if (!before) {
     if (!v.online) {
       return { seen: undefined, drafts: [], jobs: [] }
@@ -355,7 +374,7 @@ export const track = (
       layer: v.layer,
       layers: v.layers,
       stage,
-      errors,
+      errors: heldErrors(new Map(), v, now),
       slots,
       // A job running unseen began before this observer connected.
       startedAt: null,
@@ -392,7 +411,7 @@ export const track = (
     layer: v.layer,
     layers: v.layers,
     stage,
-    errors,
+    errors: heldErrors(before.errors, v, now),
     slots,
     startedAt: job.startedAt,
     offlineSince: null,

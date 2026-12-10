@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test"
 import type { Job } from "./jobs.ts"
 import { printingMs } from "./jobs.ts"
 import { viewOf } from "./state.ts"
-import { GONE_MS, LOST_MS, track } from "./track.ts"
+import { CLEAR_MS, GONE_MS, LOST_MS, track } from "./track.ts"
 import type { Seen, Tracked } from "./track.ts"
 
 const MIN = 60_000
@@ -81,5 +81,40 @@ describe("a job's time and silence", () => {
     expect(types(out)).toEqual([])
     expect(types(f.step("RUNNING", woke + 5000, woke + 5000, woke))).toEqual([])
     expect(f.job()?.outcome).toBe("running")
+  })
+})
+
+const USB = { attr: 0x05_00_01_00, code: 0x00_03_00_07 }
+const echo = (hms: unknown[]) =>
+  viewOf(delta, { gcode_state: "IDLE", gcode_file: "", subtask_name: "", hms }, true, new Map(), 0)
+/** The error codes told. */
+const told = (t: Tracked) =>
+  t.drafts.flatMap((d) =>
+    d.type === "printers.error" &&
+    typeof d.payload === "object" &&
+    d.payload !== null &&
+    "code" in d.payload
+      ? [String(d.payload.code)]
+      : [],
+  )
+
+describe("errors", () => {
+  test("a code is told once, a report dropping it now and then aside, and again once cleared and back", () => {
+    let seen: Seen | undefined
+    const step = (hms: unknown[], now: number) => {
+      const out = track(seen, echo(hms), undefined, now, undefined, now)
+      seen = out.seen ?? seen
+      return told(out)
+    }
+    expect(step([], 0)).toEqual([])
+    expect(step([USB], MIN)).toEqual(["0500010000030007"])
+    const said: unknown[] = []
+    for (let i = 2; i < 60; i += 2) {
+      said.push(...step([], i * MIN), ...step([USB], (i + 1) * MIN))
+    }
+    expect(said).toEqual([])
+    expect(step([], 60 * MIN)).toEqual([])
+    expect(step([], 60 * MIN + CLEAR_MS)).toEqual([])
+    expect(step([USB], 61 * MIN + CLEAR_MS)).toEqual(["0500010000030007"])
   })
 })
