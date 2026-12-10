@@ -6,11 +6,23 @@ struct SwitchboardApp: App {
   @Environment(\.scenePhase) private var phase
   @State private var backgrounded: Date?
 
+  private var root: some View {
+    RootView(phone: Phone.shared)
+      .preferredColorScheme(.dark)
+      .onOpenURL { Phone.shared.open(url: $0) }
+  }
+
   var body: some Scene {
     WindowGroup {
-      RootView(phone: Phone.shared)
-        .preferredColorScheme(.dark)
-        .onOpenURL { Phone.shared.open(url: $0) }
+      #if DEBUG
+        if let path = UserDefaults.standard.string(forKey: "diffFixture") {
+          DiffFixture(path: path)
+        } else {
+          root
+        }
+      #else
+        root
+      #endif
     }
     .onChange(of: phase) { _, now in
       switch now {

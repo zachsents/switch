@@ -54,7 +54,7 @@ struct DiffData {
   }
 }
 
-/// The house's Diff (desktop's widgets/house/diff.rs): one line, its title and the words added and
+/// The house's Diff, as desktop's: one line, its title and the words added and
 /// cut; a tap opens the diff whole.
 struct DiffPart: View {
   let node: Node
