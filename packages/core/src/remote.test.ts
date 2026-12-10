@@ -1,7 +1,7 @@
 // A host the core hasn't heard for QUIET_MS (its Mac asleep) is no place for a new turn; and its
 // host hears when turns run there, to hold its Mac awake (agent hosts.ts, awake.ts).
 import { expect, test } from "bun:test"
-import { Stream } from "effect"
+import { Effect, Stream } from "effect"
 
 import { QUIET_MS } from "./link.ts"
 import type { ToHost } from "./link.ts"
@@ -15,6 +15,18 @@ test("reachable while heard, not once quiet", () => {
   expect(r.machine.reachable?.()).toBe(true)
   heard = Date.now() - QUIET_MS - 1
   expect(r.machine.reachable?.()).toBe(false)
+})
+
+test("an unanswered ask leaves it unreachable until it's heard again", async () => {
+  let heard = Date.now() - 1000
+  const r = remoteMachine(
+    { send: () => {}, receive: Stream.empty, heard: () => heard },
+    { ...about, fsMs: 20 },
+  )
+  expect(await Effect.runPromise(r.machine.realpath("/x"))).toBeNull()
+  expect(r.machine.reachable?.()).toBe(false)
+  heard = Date.now() + 1
+  expect(r.machine.reachable?.()).toBe(true)
 })
 
 test("a link that's never quiet is always reachable", () => {

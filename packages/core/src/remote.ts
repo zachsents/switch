@@ -67,11 +67,16 @@ export const remoteMachine = (
     readonly provides: readonly string[]
     readonly env: Readonly<Record<string, string>>
     readonly guard?: Guard
+    /** How long a file ask waits for its answer (FS_MS; shorter in tests). */
+    readonly fsMs?: number
   },
 ): Remote => {
   const children = new Map<string, Child>()
   const asks = new Map<string, (value: string | boolean | null) => void>()
   const started = new Map<string, (pid: number) => void>()
+  // When an ask last went unanswered: a Mac back asleep after a dark wake (its link fresh, so
+  // heard) answers none, and each turn placed there waited out FS_MS twice (Dec 8, 40 s each).
+  let unanswered = 0
 
   const ask = (
     op: "write" | "exists" | "realpath" | "blob",
@@ -84,9 +89,10 @@ export const remoteMachine = (
       const timer = setTimeout(
         () => {
           asks.delete(id)
+          unanswered = Date.now()
           resume(Effect.succeed(null))
         },
-        op === "blob" ? BLOB_MS : FS_MS,
+        op === "blob" ? BLOB_MS : (about.fsMs ?? FS_MS),
       )
       asks.set(id, (value) => {
         clearTimeout(timer)
@@ -189,7 +195,11 @@ export const remoteMachine = (
     blob: (file) => Effect.map(ask("blob", file), (v) => (typeof v === "string" ? v : null)),
     // Its host stops what it ran for a core that's gone.
     reap: Effect.succeed(0),
-    reachable: () => link.heard === undefined || Date.now() - link.heard() < QUIET_MS,
+    // Not once quiet, nor once an ask went unanswered with nothing heard since: it's heard again
+    // by its next beat or answer.
+    reachable: () =>
+      link.heard === undefined ||
+      (Date.now() - link.heard() < QUIET_MS && unanswered <= link.heard()),
     awake: (on) => {
       link.send({ t: "awake", on })
     },

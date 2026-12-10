@@ -643,6 +643,19 @@ const OUTER = new Set([
   "begin",
 ])
 
+/**
+ * The folder a session starts in on `m`: `wanted` resolved, else its home. A machine that left
+ * the first ask unanswered (asleep) isn't asked again: its home as given.
+ */
+const folderOn = (m: Host["machine"], wanted: string) =>
+  Effect.gen(function* resolving() {
+    return (
+      (yield* m.realpath(wanted)) ??
+      (m.reachable?.() === false ? null : yield* m.realpath(m.home)) ??
+      m.home
+    )
+  })
+
 /** The steps' times, and what none of them covers (`other`) once it's half a second or more. */
 const stepsText = (steps: Steps, total?: number) => {
   const covered = [...steps].reduce((sum, [name, ms]) => sum + (OUTER.has(name) ? ms : 0), 0)
@@ -945,7 +958,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     const folders = config.folders ? yield* config.folders(t) : new Map<string, string>()
     const m = timedHost(host, steps).machine
     const wanted = t.cwd === config.cwd ? (folders.get(m.id) ?? t.cwd) : t.cwd
-    const cwd = (yield* m.realpath(wanted)) ?? (yield* m.realpath(m.home)) ?? m.home
+    const cwd = yield* folderOn(m, wanted)
     const { provider, id: model } = selected
     const before = t.host === null ? undefined : hosts.get(t.host)
     // A session moves within a provider; the adapter starts a new one where this login can't
