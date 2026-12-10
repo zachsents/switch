@@ -130,7 +130,7 @@ pub fn component<'a>(ctx: &'a Ctx, id: &str) -> Option<(Rc<Value>, String, Strin
 /// one (as `build` draws it).
 fn part_of(name: &str, catalog: &str) -> &'static str {
     const BASIC: &[&str] = &["Text", "Image", "Icon", "Video", "AudioPlayer", "Row", "Column", "List", "Card", "Tabs", "Modal", "Divider", "Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"];
-    const HOUSE: &[&str] = &["Line", "Row", "Pick", "Slot", "Field", "Feed", "Gallery", "Title", "Check", "Entry", "Playing", "Document", "Grid", "Widget", "Model"];
+    const HOUSE: &[&str] = &["Line", "Row", "Pick", "Slot", "Field", "Feed", "Gallery", "Title", "Check", "Entry", "Playing", "Document", "Diff", "Grid", "Widget", "Model"];
     const CHARTS: &[&str] = &["BarChart", "LineChart", "AreaChart", "Sparkline", "DonutChart", "ScatterChart", "Histogram", "CalendarHeatmap", "Meter"];
     let basic = BASIC.contains(&name);
     let house = HOUSE.contains(&name);
@@ -211,10 +211,11 @@ pub fn build(child: &Child, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
         .unwrap_or_else(|| div().into_any_element())
 }
 
-/// What a surface whose root fills its window (a Document) is called, the window's band naming it.
+/// What a surface whose root fills its window (a Document, a Diff) is called, the window's band
+/// naming it.
 pub fn fills(ctx: &Ctx) -> Option<String> {
     let (c, name, catalog) = component(ctx, "root")?;
-    (part_of(&name, &catalog) == "house" && name == "Document").then(|| ctx.scope.text(&c, "title"))
+    (part_of(&name, &catalog) == "house" && (name == "Document" || name == "Diff")).then(|| ctx.scope.text(&c, "title"))
 }
 
 /// A surface drawn from its root.
@@ -292,7 +293,7 @@ fn shows(ctx: &Ctx, id: &str, depth: usize, window: &mut Window, cx: &mut App) -
         ("house", "Playing") | ("chart", _) | ("page", _) => true,
         // Its model, or the build that failed in its place.
         ("house", "Model") => said("src") || said("error"),
-        ("house", "Document") => said("title"),
+        ("house", "Document" | "Diff") => said("title"),
         ("house", "Grid" | "Gallery") => kids(window, cx),
         ("house", "Widget") => crate::widgets::house::layout::shows(&c, ctx, window, cx),
         _ => false,
