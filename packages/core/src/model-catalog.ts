@@ -276,7 +276,7 @@ export const probeAccount = (host: Host) =>
 /** The profiles, their active one and the catalog. */
 const profilesRead = defineRead("core/model-catalog/profiles", profilesState)
 /** The profile in use. */
-const currentRead = defineRead("core/model-catalog/current", currentProfile)
+const currentRead = defineRead("core/model-catalog/current", currentProfile, { urgent: true })
 
 /**
  * Logins of one account, by host id: each the account's id. One account per email a provider's

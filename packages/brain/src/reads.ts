@@ -9,6 +9,11 @@ import type { Database } from "bun:sqlite"
 export interface Read<Args extends readonly unknown[], A> {
   readonly name: string
   readonly run: (db: Database, ...args: Args) => A
+  /**
+   * A read a turn's start waits on: it may run on the reader kept for these, so it never queues
+   * behind the bulk reads a core's first seconds bring (readers.ts).
+   */
+  readonly urgent?: boolean
 }
 
 /** A read asked for by name, as it arrives in a reader. */
@@ -36,11 +41,12 @@ const registry = new Map<string, (db: Database, asked: Asked) => unknown>()
 export const defineRead = <Args extends readonly unknown[], A>(
   name: string,
   run: (db: Database, ...args: Args) => A,
+  options: { readonly urgent?: boolean } = {},
 ): Read<Args, A> => {
   if (registry.has(name)) {
     throw new Error(`Read ${name} is defined twice`)
   }
-  const read = { name, run }
+  const read = { name, run, ...(options.urgent === true && { urgent: true }) }
   registry.set(name, (db, asked) => {
     if (!isAskedOf(read, asked)) {
       throw new Error(`${asked.name} isn't ${name}`)

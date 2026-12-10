@@ -47,7 +47,12 @@ export interface BrainConfig {
    * The reader threads its reads run in (readers.ts): `start` makes one, from a module that loads
    * every read and serves them. Without it (a brain in memory, a tool's), reads run here.
    */
-  readonly readers?: { readonly start: () => Worker; readonly size: number }
+  readonly readers?: {
+    readonly start: () => Worker
+    readonly size: number
+    /** More readers kept for urgent reads (readers.ts). */
+    readonly kept?: number
+  }
 }
 
 /** `id` is the client's: a retry with the same id is a no-op. */
@@ -351,7 +356,7 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
     wanted === undefined
       ? null
       : yield* Effect.acquireRelease(
-          Effect.sync(() => makeReaders(config.path, wanted.start, wanted.size)),
+          Effect.sync(() => makeReaders(config.path, wanted.start, wanted.size, wanted.kept)),
           (r) =>
             Effect.sync(() => {
               r.close()

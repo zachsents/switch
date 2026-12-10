@@ -599,6 +599,7 @@ const deltaRead = defineRead(
     ]
     return parts.filter((p) => p !== "").join("\n\n")
   },
+  { urgent: true },
 )
 
 /** A task whose feed is on is told so, and how it's kept. */
@@ -612,17 +613,18 @@ export const UPDATES =
 const TASK =
   "Your report reaches the user: your last words each turn, this one or one a watch of yours wakes, go to whoever started you, who tells them; files by their paths. say only answers words the user sends you here: news, results and pictures go in your report, and what needs their hands in an item.\n\nWhen your work splits into independent items (cards, repos, sites, parts, machines), never walk them one at a time: take a quick pass to sort them, then fan them out to parallel subagents (Agent) in one message, one item or a small batch each, each with a browser session of its own (browser_act's `session`) if it browses. Each reports what it found and what it would do; the committal calls and the user's items (close, revise, put up, send, buy) stay with you, made the moment each report lands, not saved for the end.\n\nA change to Switch itself lands on main of its one repository, on GitHub, by `scripts/land.sh` (the switch skill), whose checks gate it; the core's machine deploys main as it moves."
 
-const updatesOnRead = defineRead("core/context/updates-on", updatesOn)
+const updatesOnRead = defineRead("core/context/updates-on", updatesOn, { urgent: true })
 
 /** Where a first look starts: the event six hours before `now`. */
 const firstLookRead = defineRead(
   "core/context/first-look",
   (db, now: number) => seqAt(db, now - SIX_HOURS) - 1,
+  { urgent: true },
 )
 /** Every space. */
-const spacesRead = defineRead("core/context/spaces", allSpaces)
+const spacesRead = defineRead("core/context/spaces", allSpaces, { urgent: true })
 /** Who the user is. */
-const userRead = defineRead("core/context/user", userOf)
+const userRead = defineRead("core/context/user", userOf, { urgent: true })
 
 /** `profile` is the one in use now. */
 export const makeContext = (profile: Effect.Effect<Profile>) =>
