@@ -16,6 +16,7 @@
     "command": ["python3", "./main.py"],
     "shim": "switchboard",
     "needs": ["macos", "always-on"],
+    "heavy": true,
     "heartbeat": 600000,
     "connections": [
       {"provider": "hetzner", "kind": "key", "label": "Hetzner Cloud", "scopes": [], "multiple": false},

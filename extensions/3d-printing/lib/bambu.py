@@ -675,7 +675,51 @@ def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, f
     arranged on the whole bed as before, with a note. `ears` puts a brim ear on each object's sharp corners
     (footprint_corners), for a brim_ears brim."""
     CACHE.mkdir(parents=True, exist_ok=True)
+    tidy_work()
     work = Path(tempfile.mkdtemp(prefix="slice-", dir=CACHE))  # own dir per run: parallel slices sharing a dir clobber each other
+    try:
+        _run_slicer(work, objects, out, process, filaments, full_start, orient, places, reach, ears)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# A slice's folder (work/slice-*) older than this is one a killed run left: no slice runs this long.
+STALE_SLICE_S = 6 * 3600
+# What's sent (send/) and the full-purge copies (purge/): made again from the slice on a resend.
+STALE_COPY_S = 7 * 24 * 3600
+FAILED_LOG = "failed-slice.log"
+
+
+def tidy_work(now: float | None = None) -> None:
+    """Deletes what earlier runs left in the work folder: slice folders a killed run left (75 of them,
+    1 GB, on Dec 10, when a failed slice kept its folder), and week-old send and purge copies."""
+    now = time.time() if now is None else now
+    if not CACHE.is_dir():
+        return
+    for p in CACHE.glob("slice-*"):
+        try:
+            if p.is_dir() and now - p.stat().st_mtime > STALE_SLICE_S:
+                shutil.rmtree(p, ignore_errors=True)
+        except OSError:
+            pass
+    for sub in ("send", "purge"):
+        for p in (CACHE / sub).glob("*") if (CACHE / sub).is_dir() else []:
+            try:
+                if p.is_file() and now - p.stat().st_mtime > STALE_COPY_S:
+                    p.unlink()
+            except OSError:
+                pass
+
+
+def heavy(cmd: list[str]) -> list[str]:
+    """The slicer as a heavy job: through Switch's `heavy` on a Mac (one at a time with iPhone builds,
+    at utility priority, queued behind another), else as it is."""
+    runner = os.environ.get("SWITCH_HEAVY")
+    return [runner, *cmd] if runner and os.access(runner, os.X_OK) else cmd
+
+
+def _run_slicer(work: Path, objects: list[list[tuple[str, int]]], out: Path, process: dict, filaments: list[dict],
+                full_start: bool, orient: bool, places: list[tuple[float, float]] | None, reach: float, ears: bool):
     machine = machine_profile(full_start)
     for name, data in (("machine", machine), ("process", process), ("shrunk", shrunk_bed(machine, reach))):
         (work / f"{name}.json").write_text(json.dumps(data))
@@ -690,8 +734,8 @@ def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, f
     fils = ["--load-filaments", ";".join(f"{work}/filament{n}.json" for n in range(1, len(filaments) + 1))]
     arrange = "0" if places else "1"
     if not places and reach > 0:
-        subprocess.run([str(STUDIO), "--orient", "1" if orient else "0", "--arrange", "1", "--load-settings", f"{work}/shrunk.json;{work}/process.json",
-                        *fils, "--outputdir", str(work), "--export-3mf", "arranged.3mf", *inputs], capture_output=True, text=True)
+        subprocess.run(heavy([str(STUDIO), "--orient", "1" if orient else "0", "--arrange", "1", "--load-settings", f"{work}/shrunk.json;{work}/process.json",
+                              *fils, "--outputdir", str(work), "--export-3mf", "arranged.3mf", *inputs]), capture_output=True, text=True)
         arranged = work / "arranged.3mf"
         if arranged.exists():
             repair_project(arranged)
@@ -703,13 +747,15 @@ def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, f
                   file=sys.stderr)
     cmd = [str(STUDIO), "--orient", "1" if orient else "0", "--arrange", arrange, "--load-settings", f"{work}/machine.json;{work}/process.json",
            *fils, "--slice", "0", "--outputdir", str(work), "--export-3mf", "out.gcode.3mf", *inputs]
-    log = subprocess.run(cmd, capture_output=True, text=True)
+    log = subprocess.run(heavy(cmd), capture_output=True, text=True)
     result = work / "out.gcode.3mf"
     if not result.exists():
         errors = [line for line in (log.stdout + log.stderr).splitlines() if "error" in line.lower()]
-        sys.exit("slicing failed:\n" + "\n".join(errors[-6:]) + f"\n(full log kept in {work})")
+        # The log alone is kept, the last failure's; its folder goes with the run (run_slicer).
+        kept = CACHE / FAILED_LOG
+        kept.write_text(log.stdout + log.stderr)
+        sys.exit("slicing failed:\n" + "\n".join(errors[-6:]) + f"\n(full log kept in {kept})")
     shutil.move(result, out)
-    shutil.rmtree(work, ignore_errors=True)
 
 
 def hex_color(text: str) -> str:

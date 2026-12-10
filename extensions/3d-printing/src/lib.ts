@@ -8,8 +8,13 @@ import { CONFIG_DIR } from "./config.ts"
 const SCRIPT = path.join(import.meta.dir, "..", "lib", "bambu.py")
 export const WORK = path.resolve("work")
 
+// On a Mac, at utility priority, with agents' work: slicing, checks and timelapse encodes are its
+// heavy work, and the extension itself runs above it. The slicer also waits its turn (bambu.py's
+// `heavy`).
+const yielding = process.platform === "darwin" ? ["/usr/sbin/taskpolicy", "-c", "utility"] : []
+
 const run = async (args: readonly string[], ms: number, stdin?: string) => {
-  const proc = Bun.spawn(["uv", "run", "--quiet", "--script", SCRIPT, ...args], {
+  const proc = Bun.spawn([...yielding, "uv", "run", "--quiet", "--script", SCRIPT, ...args], {
     stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",

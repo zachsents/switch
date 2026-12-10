@@ -53,6 +53,7 @@ export { exchangeText, reasonOf, sayWords } from "./transcript.ts"
 export {
   guarded,
   Hosts,
+  launched,
   localMachine,
   NoHost,
   providerOf,
