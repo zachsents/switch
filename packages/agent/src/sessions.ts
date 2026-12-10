@@ -627,8 +627,30 @@ const timedHost = (host: Host, steps: Steps): Host => ({
   },
 })
 
-const stepsText = (steps: Steps) =>
-  [...steps].map(([name, ms]) => `${name} ${(ms / 1000).toFixed(1)}`).join(", ")
+/** The start's own steps, each outside the others: launch's (realpath, spawn) are inside it. */
+const OUTER = new Set([
+  "thread",
+  "waiting",
+  "timer",
+  "folders",
+  "model",
+  "pick",
+  "fresh",
+  "close",
+  "launch",
+  "effort",
+  "delta",
+  "begin",
+])
+
+/** The steps' times, and what none of them covers (`other`) once it's half a second or more. */
+const stepsText = (steps: Steps, total?: number) => {
+  const covered = [...steps].reduce((sum, [name, ms]) => sum + (OUTER.has(name) ? ms : 0), 0)
+  const rest = total === undefined ? 0 : total - covered
+  return [...steps, ...(rest >= 500 ? [["other", rest] as const] : [])]
+    .map(([name, ms]) => `${name} ${(ms / 1000).toFixed(1)}`)
+    .join(", ")
+}
 
 /**
  * Whether the login a session started on has a newer token now. A Claude refresh revokes the
@@ -1471,8 +1493,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     const live = lives.get(t.thread)
     // A thread stays on its host while its session is live or its prompt cache warm.
     const warmCache = live !== undefined || Date.now() - t.endedAt < ttl
-    const folders = config.folders ? yield* config.folders(t) : new Map<string, string>()
-    const selected = yield* selection(t.model)
+    const folders = config.folders
+      ? yield* timed(steps, "folders", config.folders(t))
+      : new Map<string, string>()
+    const selected = yield* timed(steps, "model", selection(t.model))
     const host = yield* timed(
       steps,
       "pick",
@@ -1492,7 +1516,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       live.host.id === host.id &&
       live.model === selected.id &&
       (live.runner.until ?? Number.POSITIVE_INFINITY) - Date.now() > FRESH_MS &&
-      !(yield* timed(steps, "token", superseded(live)))
+      !(yield* timed(steps, "fresh", superseded(live)))
     ) {
       return live
     }
@@ -1554,7 +1578,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   ) {
     const t0 = performance.now()
     const steps: Steps = new Map()
-    const t = yield* read(thread)
+    const t = yield* timed(steps, "thread", read(thread))
     if (!t) {
       return yield* Effect.die(new Error(`No thread ${thread}`))
     }
@@ -1567,40 +1591,46 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       ...(givenImages.length === 0 ? {} : { images: givenImages }),
     }
     // What waited for a host goes first, in the order it came.
-    const rows = once.has(thread) ? [] : yield* brain.read(waitingRowsRead, thread)
+    const rows = once.has(thread)
+      ? []
+      : yield* timed(steps, "waiting", brain.read(waitingRowsRead, thread))
     const { text, wakeText, images, effort, from, owes } = merged(
       rows.map((r) => r.w),
       own,
     )
-    yield* cancelTimer(thread)
+    yield* timed(steps, "timer", cancelTimer(thread))
     const live = yield* Effect.catchTag(ready(t, effort, steps), "NoHost", (e) =>
       Effect.andThen(wait(thread, own, e), Effect.fail(e)),
     )
     limitedSince.delete(thread)
     if (effort !== undefined && effort !== live.effort) {
       live.effort = effort
-      yield* live.runner.effort(effort)
+      yield* timed(steps, "effort", live.runner.effort(effort))
     }
     const note = config.delta ? yield* timed(steps, "delta", config.delta(t, text)) : ""
     const delta = [note.trim(), wakeText.trim()].filter((s) => s !== "").join("\n")
     const since = t.endedAt > 0 ? ` since="${new Date(t.endedAt).toISOString()}"` : ""
     const block = delta === "" ? "" : `<brain-delta${since}>\n${delta}\n</brain-delta>`
     // A turn the senses start is recorded as theirs, as Switchboard's ran in the kernel's own work.
-    const turn = yield* begin(
-      live,
-      newTurn(t),
-      text,
-      block,
-      wakeText.trim(),
-      text.trim() === "" && from === "sensed",
-      owes,
-      rows.map((r) => r.seq),
+    const turn = yield* timed(
+      steps,
+      "begin",
+      begin(
+        live,
+        newTurn(t),
+        text,
+        block,
+        wakeText.trim(),
+        text.trim() === "" && from === "sensed",
+        owes,
+        rows.map((r) => r.seq),
+      ),
     )
     const ms = performance.now() - t0
     if (ms >= SLOW_START_MS) {
       yield* slow(
         ms,
-        `slow start: ${thread} on ${live.host.id} in ${(ms / 1000).toFixed(1)} s: ${stepsText(steps)}`,
+        `slow start: ${thread} on ${live.host.id} in ${(ms / 1000).toFixed(1)} s: ${stepsText(steps, ms)}`,
       )
     }
     const uuid = crypto.randomUUID()
