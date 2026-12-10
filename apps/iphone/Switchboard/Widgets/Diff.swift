@@ -74,7 +74,7 @@ struct DiffPart: View {
     }
     .buttonStyle(Lit())
     .accessibilityLabel(title)
-    .sheet(isPresented: $open) { DiffScreen(diff: DiffData(node)) }
+    .fullScreenCover(isPresented: $open) { DiffScreen(diff: DiffData(node)) }
   }
 }
 
@@ -157,7 +157,16 @@ struct DiffScreen: View {
 
   var body: some View {
     let digits = String(diff.rows.reduce(0) { max($0, $1.a ?? 0, $1.b ?? 0) }).count
-    NavigationStack {
+    VStack(spacing: 0) {
+      HStack {
+        Button("Close") { dismiss() }.buttonStyle(KeyStyle())
+        Text(diff.title).font(SIS.text(15, weight: .semibold)).foregroundStyle(SIS.ink).lineLimit(1).truncationMode(.middle)
+          .frame(maxWidth: .infinity)
+        Color.clear.frame(width: 60, height: 1)
+      }
+      .padding(.horizontal, SIS.inset)
+      .frame(height: SIS.row)
+      Rule()
       VStack(spacing: 0) {
         HStack(spacing: 10) {
           if !diff.before.isEmpty || !diff.after.isEmpty {
@@ -193,13 +202,8 @@ struct DiffScreen: View {
           }
         }
       }
-      .background(SIS.paper)
-      .navigationTitle(diff.title)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-      }
     }
+    .background(SIS.paper)
   }
 
   private func fold(_ first: Int, _ count: Int) -> some View {
