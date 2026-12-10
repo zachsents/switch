@@ -229,7 +229,7 @@ fn alike(a: &str, b: &str) -> f32 {
 }
 
 /// Rows this alike are one row rewritten, drawn beside each other.
-const ALIKE: f32 = 0.25;
+const ALIKE: f32 = 0.18;
 
 /// A hunk's cut and added rows side by side: each rewritten row beside its rewrite (the most alike,
 /// in order), what's left between them zipped so neither side runs long alone.

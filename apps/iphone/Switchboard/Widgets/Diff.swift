@@ -172,8 +172,8 @@ struct DiffScreen: View {
           if !diff.before.isEmpty || !diff.after.isEmpty {
             Text("\(diff.before) \u{2192} \(diff.after)").font(SIS.text(SIS.Size.caption)).foregroundStyle(SIS.ink2).lineLimit(1)
           }
-          Spacer(minLength: 8)
           DiffCounts(added: diff.added, removed: diff.removed)
+          Spacer(minLength: 0)
         }
         .padding(.horizontal, SIS.inset)
         .frame(minHeight: 32)
@@ -256,7 +256,7 @@ private struct DiffLine: View {
         s.backgroundColor = SIS.cut.opacity(wordTint)
         if side == 0 {
           s.strikethroughStyle = .single
-          s.foregroundColor = SIS.ink2
+          s.strikethroughColor = SIS.cut.opacity(0.7)
         }
       } else if p.op == 1 {
         s.backgroundColor = SIS.added.opacity(wordTint)
@@ -302,7 +302,7 @@ private struct DiffLine: View {
       if bullet { Text("\u{2022}").font(font).foregroundStyle(SIS.ink3).frame(width: 16, alignment: .leading) }
       Text(words)
         .font(font)
-        .foregroundStyle(row.kind == "-" ? SIS.ink2 : SIS.ink)
+        .foregroundStyle(SIS.ink)
         .lineSpacing(prose ? 3 : 0)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
