@@ -13,7 +13,7 @@
     "format": "oxfmt --write .",
     "fix": "bun run lint && bun run format",
     "check": "bun run denylist && bun run captions && bun run catalogs && bun run test && bun run fix",
-    "test": "bun test scripts/ship.test.ts scripts/simulator.test.ts && bun run --cwd packages/gateway test && bun run --cwd packages/brain test && bun run --cwd packages/autonomy test && bun run --cwd packages/agent test && bun run --cwd packages/core test",
+    "test": "bun test scripts/ship.test.ts scripts/simulator.test.ts scripts/swap.test.ts && bun run --cwd packages/gateway test && bun run --cwd packages/brain test && bun run --cwd packages/autonomy test && bun run --cwd packages/agent test && bun run --cwd packages/core test",
     "denylist": "sh scripts/denylist.sh",
     "captions": "ui-captions --allow scripts/ui-captions.allow apps/iphone",
     "core": "bun run --cwd packages/core start",
