@@ -364,3 +364,32 @@ class SlicedNozzle(unittest.TestCase):
 
     def test_a_single_extruder_slice(self):
         self.assertEqual(bambu.sliced_nozzle("", "; nozzle_diameter = 0.6\n", {"id": 1}), {"diameter": 0.6, "volume": None, "hrc": None})
+
+
+class ForPrinter(unittest.TestCase):
+    def test_drops_the_meshes_and_keeps_what_the_printer_runs(self):
+        import tempfile, zipfile
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "a.gcode.3mf"
+            root = ('<model><resources>\n  <object id="2" type="model">\n   <components>\n    <component p:path="/3D/Objects/object_1.model" objectid="1"/>\n'
+                    '   </components>\n  </object>\n </resources>\n <build><item objectid="2"/></build></model>')
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("3D/3dmodel.model", root)
+                z.writestr("3D/Objects/object_1.model", "x" * 10000)
+                z.writestr("3D/_rels/3dmodel.model.rels", "rels")
+                z.writestr("Metadata/plate_1.gcode", "G28\n")
+                z.writestr("Metadata/plate_1.png", "png")
+            old = bambu.CACHE
+            bambu.CACHE = Path(d) / "work"
+            try:
+                out = bambu.for_printer(src)
+                self.assertEqual(out.name, src.name)
+                with zipfile.ZipFile(out) as z:
+                    self.assertEqual(sorted(z.namelist()), ["3D/3dmodel.model", "Metadata/plate_1.gcode", "Metadata/plate_1.png"])
+                    model = z.read("3D/3dmodel.model").decode()
+                    self.assertNotIn("<object", model)
+                    self.assertIn('<item objectid="2"/>', model)
+                    self.assertEqual(z.read("Metadata/plate_1.gcode"), b"G28\n")
+                self.assertEqual(bambu.for_printer(out), out)
+            finally:
+                bambu.CACHE = old

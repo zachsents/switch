@@ -2174,13 +2174,39 @@ def with_full_purge(path: Path) -> Path | None:
     return out
 
 
+MESH_OBJECT = re.compile(r"[ \t]*<object\b[^>]*>.*?</object>\s*", re.S)
+
+
+def for_printer(path: Path) -> Path:
+    """What goes to the printer: the plate without its meshes (3D/Objects/*, their rels and the root model's objects),
+    as Bambu Studio's own send writes it (SaveStrategy::SkipModel); the printer runs Metadata/plate_1.gcode and reads
+    only Metadata. Under the same file name in the work folder's send/. The plate itself when it has no meshes."""
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        if not any(n.startswith("3D/Objects/") for n in names):
+            return path
+        out = CACHE / "send" / path.name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(out.name + ".part")
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dest:
+            for item in z.infolist():
+                if item.filename.startswith("3D/Objects/") or item.filename == "3D/_rels/3dmodel.model.rels":
+                    continue
+                data = z.read(item)
+                if item.filename == "3D/3dmodel.model":
+                    data = MESH_OBJECT.sub("", data.decode()).encode()
+                dest.writestr(item, data)
+        tmp.replace(out)
+    return out
+
+
 def plan_cmd(args):
     """A print, planned as the extension's `print` sends it, from a JSON request on stdin: {file, printer (an id or
     "auto"), printers (id -> {state: its merged report, or why there's none; model: P1P/P1S}), slots (A1..A4 or ext,
     per filament), force, loaded, quick_start, dry_run, level, vibration, check (run the pre-print check first), last
     (the picked printer's last print's spool signature, by id)}. Answers one JSON line: {printer, check (its lines),
     errors, setting (loaded's ams_filament_setting fields, null when nothing to set), plan, notes (the auto pick's
-    line first), purge, signature, send (the file to upload: the plate, or its full-purge copy), payload
+    line first), purge, signature, send (the file to upload: the plate, or its full-purge copy, without its meshes), payload
     (project_file)}, or {error}.
     A dry run, or a request with a setting still to send, makes no purge copy."""
     req = json.loads(sys.stdin.read())
@@ -2243,6 +2269,8 @@ def plan_cmd(args):
     send = path
     if purge and not req.get("dry_run") and not setting and (purged := with_full_purge(path)):
         send = purged
+    if not req.get("dry_run") and not setting:
+        send = for_printer(send)
     payload = project_file_payload(path.name, hashlib.md5(send.read_bytes()).hexdigest(), plan, False, req.get("level", True),
                                   bool(req.get("vibration")) and here not in STOCK_MODELS)  # no calibration asked of a stock-only printer
     print(json.dumps({"printer": name, "check": checked.getvalue().splitlines(), "errors": errors, "setting": setting, "plan": describe_plan(plan),
