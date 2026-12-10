@@ -15,6 +15,7 @@
 #   weeks_ago <n>          the ISO week n weeks back, as YYYYWW
 #   week_of <YYYYMMDD>     its ISO week, as YYYYWW
 #   clone <from> <to>      a copy that shares the file's blocks when the disk can (APFS, btrfs, XFS)
+#   refresh <from> <to>    <to> made the same as <from>, writing only the 1 MB blocks that differ
 #   free_port              a free TCP port on 127.0.0.1
 #   tailscale_cli          the Tailscale CLI's path
 #   tailnet_self           this machine's DNS name on its tailnet, without the last dot
@@ -142,6 +143,52 @@ os.close(f)' "$2"
 # it writes); paced to 40 MB/s, 4 MB at a time, they stayed under 0.3 s and the core's thread didn't
 # wait. So on Linux a build writes into memory (tmpfs), and each output is placed in the release
 # that way, folder or file: a 1 GB release in some 25 s more.
+# A copy of the brain (the canary's) brought up to date with it in place: each 1 MB block of both is
+# read, and only those that differ are written. A fresh copy wrote all 8 GB every deploy, and the
+# live core's page reads waited behind those writes for some 3 minutes (its thread held 36 s in all,
+# core.stalled 1.3 s, Dec 10 13:01-13:05): this SSD serves reads slowly while it writes, not while
+# it reads. Read and written past the file cache (O_DIRECT where the filesystem has it), the writes
+# paced as place's are. Whatever the copy's user changed in it (a canary's migration), or a copy cut
+# short, differs from the source and is put back. Says how much it wrote. On a Mac, a clone.
+refresh() {
+  if [ "$OS" = Darwin ]; then rm -f "$2" && cp -c "$1" "$2" && echo "cloned"; return; fi
+  python3 -c 'import mmap, os, sys, time
+B = 1 << 20
+RATE = 40 << 20
+def opened(path, flags):
+    try:
+        return os.open(path, flags | os.O_DIRECT, 0o644)
+    except OSError:
+        return os.open(path, flags, 0o644)
+src = opened(sys.argv[1], os.O_RDONLY)
+dst = opened(sys.argv[2], os.O_RDWR | os.O_CREAT)
+size = os.fstat(src).st_size
+a, b = mmap.mmap(-1, B), mmap.mmap(-1, B)
+due = time.monotonic()
+written = 0
+at = 0
+while at < size:
+    n = os.preadv(src, [a], at)
+    if n == 0:
+        break
+    m = os.preadv(dst, [b], at)
+    if m < n or a[:n] != b[:n]:
+        w = 4096 * -(-n // 4096)
+        if w > n:
+            a[n:w] = bytes(w - n)
+        os.pwritev(dst, [memoryview(a)[:w]], at)
+        written += w
+        due = max(due, time.monotonic() - 1) + w / RATE
+        if due > time.monotonic():
+            time.sleep(due - time.monotonic())
+    at += n
+    if n < B:
+        break
+os.ftruncate(dst, at)
+os.fsync(dst)
+print(f"{written >> 20} of {at >> 20} MB written")' "$1" "$2"
+}
+
 scratch() {
   if [ "$OS" != Darwin ] && [ -d /dev/shm ] &&
     [ "$(df -k /dev/shm 2>/dev/null | awk 'NR==2 { print $4 }')" -gt 2097152 ] 2>/dev/null; then

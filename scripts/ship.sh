@@ -1050,31 +1050,31 @@ canary() {
   CANARY_PORT=$(free_port)
   rm -rf "$canary" 2>/dev/null || true
   mkdir -p "$canary"
-  # The live brain's clone (APFS, or a filesystem that shares blocks; else a copy past the file
-  # cache), which costs only the pages the canary changes. The brain and its WAL are cloned inside
-  # a read transaction: while it's open no checkpoint backfills past what the WAL still holds and
-  # the WAL isn't restarted, so the two clones open as one consistent brain.
+  # The canary's brain, kept between deploys (canary-brain, beside it) and brought up to date with
+  # the live one: only what changed since is written (refresh, os.sh). Its WAL and shared memory are
+  # the last canary's, gone first; the live WAL is copied beside it. Both inside a read transaction:
+  # while it's open no checkpoint backfills past what the WAL still holds and the WAL isn't
+  # restarted, so the two open as one consistent brain.
+  cbrain=$S/canary-brain/brain.db
   if [ -f "$S/brain.db" ]; then
-    if [ "$OS" = Darwin ]; then
-      cpy="cp -c '$S/brain.db' '$canary/brain.db' && { [ ! -f '$S/brain.db-wal' ] || cp -c '$S/brain.db-wal' '$canary/brain.db-wal'; }"
-    else
-      cpy="sh '$SELF' clone '$S/brain.db' '$canary/brain.db' && { [ ! -f '$S/brain.db-wal' ] || cp '$S/brain.db-wal' '$canary/brain.db-wal'; }"
-    fi
+    mkdir -p "$S/canary-brain"
+    rm -f "$cbrain-wal" "$cbrain-shm" "$cbrain-journal"
+    cpy="sh '$SELF' refresh '$S/brain.db' '$cbrain' >'$canary/refresh.out' && { [ ! -f '$S/brain.db-wal' ] || cp '$S/brain.db-wal' '$cbrain-wal'; }"
     sqlite3 -readonly -bail -cmd ".timeout 10000" "$S/brain.db" >/dev/null <<SQL
 BEGIN;
 SELECT count(*) FROM sqlite_schema;
 .system $cpy
 COMMIT;
 SQL
-    [ -f "$canary/brain.db" ] || { rm -rf "$canary"; say "FAILED: no clone of the brain for the canary"; exit 1; }
+    [ -s "$canary/refresh.out" ] && [ -f "$cbrain" ] || { rm -rf "$canary" "$S/canary-brain"; say "FAILED: no copy of the brain for the canary"; exit 1; }
+    say "canary brain refreshed: $(cat "$canary/refresh.out")"
   fi
-  bin=$(core_bin "$rel")
   : >"$LOGS/canary.log"
   stop_canary
   tp=$(now)
   # A brain this build can't open (events no upcast reads, a newer build's tables) fails here, with
   # the live core untouched, rather than in the swap.
-  if ! SWITCH_DIR=$canary SWITCH_CONFIG=$S/config.json SWITCH_BRAIN=$canary/brain.db \
+  if ! SWITCH_DIR=$canary SWITCH_CONFIG=$S/config.json SWITCH_BRAIN=$cbrain \
     "$bin" prepare >>"$LOGS/canary.log" 2>&1; then
     tail -5 "$LOGS/canary.log"
     rm -rf "$canary" 2>/dev/null || true
@@ -1090,9 +1090,9 @@ SQL
   # busy, its thread held 1-12 s at a time while it ran (Dec 8 22:24, Dec 9 05:33). Unwarmed, the
   # canary reads only what it needs, from the disk.
   warmed=0
-  if [ $(($(size "$canary/brain.db") * 2)) -le $(($(memory) * 3 / 4)) ]; then
+  if [ $(($(size "$cbrain") * 2)) -le $(($(memory) * 3 / 4)) ]; then
     tc=$(now)
-    cat "$canary/brain.db" >/dev/null
+    cat "$cbrain" >/dev/null
     warmed=$(since "$tc")
     say "canary brain warmed in $warmed s"
   else
@@ -1104,7 +1104,7 @@ SQL
   base=$(canary_base)
   for try in 1 2; do
     ts=$(now)
-    start_canary "$bin" "$canary"
+    start_canary "$bin" "$canary" "$cbrain"
     ok=1
     for _ in $(seq 150); do
       bun "$rel/health.ts" "http://127.0.0.1:$CANARY_PORT" >/dev/null 2>&1 && { ok=0; break; }
@@ -1153,12 +1153,12 @@ held_canary() {
 # The canary's job: launchd's like the core (not a child of this ssh session: only the login session
 # reaches the keychain that the agent's subscriptions sign in with), or a transient systemd unit.
 start_canary() {
-  bin=$1 canary=$2
+  bin=$1 canary=$2 cbrain=$3
   if [ "$OS" != Darwin ]; then
     systemd-run --user --quiet --collect --unit=switch-canary -p TimeoutStopSec=10 \
       -p EnvironmentFile=-"$S/core.env" -p StandardOutput=append:"$LOGS/canary.log" -p StandardError=append:"$LOGS/canary.log" \
       --setenv=PATH="$PATH" --setenv=SWITCH_DIR="$canary" --setenv=SWITCH_CONFIG="$S/config.json" \
-      --setenv=SWITCH_HOST=127.0.0.1 --setenv=SWITCH_PORT="$CANARY_PORT" --setenv=SWITCH_BRAIN="$canary/brain.db" \
+      --setenv=SWITCH_HOST=127.0.0.1 --setenv=SWITCH_PORT="$CANARY_PORT" --setenv=SWITCH_BRAIN="$cbrain" \
       --setenv=CLOCK_STATE="$canary/clock.json" --setenv=SWITCH_CANARY=true "$bin"
     return 0
   fi
@@ -1178,7 +1178,7 @@ start_canary() {
 <key>SWITCH_CONFIG</key><string>$S/config.json</string>
 <key>SWITCH_HOST</key><string>127.0.0.1</string>
 <key>SWITCH_PORT</key><string>$CANARY_PORT</string>
-<key>SWITCH_BRAIN</key><string>$canary/brain.db</string>
+<key>SWITCH_BRAIN</key><string>$cbrain</string>
 <key>CLOCK_STATE</key><string>$canary/clock.json</string>
 <key>SWITCH_CANARY</key><string>true</string>
 </dict>
@@ -1199,14 +1199,6 @@ stop_canary() {
   else
     launchctl bootout "$DOMAIN/ax.switch.canary" 2>/dev/null || true
   fi
-}
-
-# A file's copy sharing its blocks where the filesystem can; else streamed past the file cache.
-clone_file() {
-  if [ "$OS" = Darwin ]; then cp -c "$1" "$2"; return; fi
-  # The copy at background priority: its stream would otherwise share the disk evenly with the
-  # live core's page reads, which wait behind it.
-  cp --reflink=always "$1" "$2" 2>/dev/null || background sh -c '. "$1"; set -o pipefail; uncached in "$2" | uncached out "$3"' sh "$(dirname "$SELF")/os.sh" "$1" "$2"
 }
 
 # After the swap, on the core's machine: the swap's backup tested where it landed, every store to the
@@ -1467,7 +1459,7 @@ case ${1:-} in
   after) after "$2" "${3:-}" "${4:-}" ;;
   landed) landed "$2" "${3:-}" "${4:-}" ;;
   live) live ;;
-  clone) clone_file "$2" "$3" ;;
+  refresh) refresh "$2" "$3" ;;
   "") echo "usage: ship.sh <sha> | watch <sha> <prev> | rollback <sha> <prev> | app <sha>" >&2; exit 2 ;;
   *) ship "$1" ;;
 esac
