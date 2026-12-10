@@ -20,6 +20,7 @@ import {
   defineRead,
   EventId,
   HOME,
+  isCompletion,
   ItemId,
   seqAt,
   extensionsEvent,
@@ -185,9 +186,12 @@ const gather = (db: Database, since: number, sinceTime: number) => {
     cost: Number(field(p, "costUsd")) || 0,
     ms: Number(field(p, "ms")) || 0,
   }))
-  // Self-started: woken turns (no words of the user's) and the tasks reflection started.
+  // Self-started: woken turns (no words of the user's; a completion keeps none either) and the
+  // tasks reflection started.
   const self = ended.filter(
-    (e) => started.get(e.turn)?.text === "" || e.thread.startsWith("reflect-"),
+    (e) =>
+      (started.get(e.turn)?.text === "" && !isCompletion(e.thread)) ||
+      e.thread.startsWith("reflect-"),
   )
   const slow = ended
     .toSorted((a, b) => b.ms - a.ms)
@@ -835,7 +839,8 @@ export const selfStartedToday = (db: Database, now: number) => {
          WHERE e.type = 'turn.ended' AND e.seq >= ?1 AND (
            json_extract(e.payload, '$.thread') LIKE 'reflect-%' OR json_extract(e.payload, '$.turn') IN (
              SELECT json_extract(s.payload, '$.turn') FROM events s INDEXED BY events_woken_turns
-             WHERE s.type = 'turn.started' AND s.seq >= ?2 AND json_extract(s.payload, '$.text') = ''))`,
+             WHERE s.type = 'turn.started' AND s.seq >= ?2 AND json_extract(s.payload, '$.text') = ''
+               AND json_extract(s.payload, '$.thread') NOT LIKE 'run-%'))`,
       )
       .get(seqAt(db, midnight), seqAt(db, midnight - DAY))?.usd ?? 0
   )

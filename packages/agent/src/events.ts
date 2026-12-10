@@ -5,6 +5,7 @@ import {
   defineCommand,
   defineEvent,
   EventId,
+  isCompletion,
   ModelTag,
   on,
   Query,
@@ -64,7 +65,10 @@ export const ThreadSession = defineEvent(
   Schema.Struct({ thread: ThreadId, host: Schema.String, session: Schema.String }),
 )
 
-/** `text` is the user's words (empty for a wake); `delta` is what came before them in the message. */
+/**
+ * `text` is the user's words (empty for a wake, and for a completion, whose prompt isn't kept);
+ * `delta` is what came before them in the message.
+ */
 export const TurnStarted = defineEvent(
   "turn.started",
   1,
@@ -782,6 +786,10 @@ const item = (
   p: { readonly thread: ThreadId; readonly turn: TurnId },
   b: Body,
 ) => {
+  // A completion has no transcript: it's read by its end alone, and its words are the log's.
+  if (isCompletion(p.thread)) {
+    return
+  }
   db.query("INSERT INTO thread_items (seq, thread, turn, body) VALUES (?, ?, ?, ?)").run(
     seq,
     p.thread,

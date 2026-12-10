@@ -1189,8 +1189,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         turn: turn.id,
         host: live.host.id,
         session: live.session,
-        text,
-        delta,
+        // A completion's prompt isn't kept: its instructions are code and its input the brain's
+        // own records, by the thousands a day (2 GB of an 8 GB brain, Dec 10).
+        text: live.once ? "" : text,
+        delta: live.once ? "" : delta,
         ...(wake !== "" && { wake }),
         model: live.model,
         effort: live.effort,

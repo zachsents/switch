@@ -325,6 +325,7 @@ swap() {
   # Whatever fails from here, a core is serving when the swap ends: <to>'s if it got that far,
   # else the one it replaced. The ship's health check then rolls back one that doesn't serve.
   trap '[ -n "$(core_pid)" ] || start_core' EXIT
+  vacuum_brain
   stores > "$S/releases/$to/stores-before"
   steps="stopped $(since "$ts") s"
   json="\"stopped\": $(since "$ts")"
@@ -372,6 +373,23 @@ swap() {
   json="$json, \"served\": $(since "$tu")"
   printf '{"machine": "%s", "stoppedAt": %s, "servedAt": %s, "paused": %s, "hosts": %s, "steps": {%s}}\n' \
     "$(hostname -s)" "$(ms "$ts")" "$(ms "$tv")" "$paused" "$hosts" "$json" >"$S/releases/$to/landed.json"
+}
+
+# The brain rewritten without its free pages, when they're over a quarter of it, while no core is
+# on it: nothing reads them but every copy of it (the canary's clone, each backup), and SQLite never
+# gives them back by itself. Before the stores are recorded: their schema is the one a rollback
+# finds.
+vacuum_brain() {
+  [ -f "$S/brain.db" ] || return 0
+  pages=$(sqlite3 -cmd ".timeout 10000" "$S/brain.db" "SELECT (SELECT freelist_count FROM pragma_freelist_count) * 4 > (SELECT page_count FROM pragma_page_count);" || echo 0)
+  [ "$pages" = 1 ] || return 0
+  tv=$(now)
+  before=$(size "$S/brain.db")
+  if sqlite3 -cmd ".timeout 10000" "$S/brain.db" "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null; then
+    say "the brain vacuumed in $(since "$tv") s: $((before / 1048576)) MB to $(($(size "$S/brain.db") / 1048576)) MB"
+  else
+    say "the brain's vacuum failed; it stays as it was"
+  fi
 }
 
 # The brain at rest, compressed to <b>.zst, streamed from the file past the cache. Never an APFS
