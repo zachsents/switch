@@ -6,6 +6,8 @@
 #   behind …               at a priority below the core's (utility QoS; nice), every core still
 #   background …           at background priority (CPU and disk)
 #   uncached in|out <file> a whole file streamed past the file cache (stdout, or from stdin)
+#   scratch                a folder for a build's outputs before they're placed: in memory on Linux
+#   place <path> <dir>     a file or folder moved from scratch into <dir>, written past the cache
 #   size <file>            bytes, 0 when it isn't there
 #   memory                 the machine's memory, in bytes
 #   dev <path>             the device a path is on
@@ -130,6 +132,85 @@ os.ftruncate(f, total)
 os.fsync(f)
 os.close(f)' "$2"
   fi
+}
+
+# A build's outputs (a release's binaries, archives and runtimes, 1-1.5 GB) written through the
+# file cache sat dirty until the kernel flushed them, a few hundred MB at once, and the live core's
+# page reads queued behind that burst on the disk: its thread waited 0.5-2.5 s, the event loop
+# stalled (Dec 10 08:41, 10:17, and 10:18 as the build's pages expired 30 s after it). Written
+# O_DIRECT at the disk's full speed it still held them 0.3-1 s (its SSD serves reads slowly while
+# it writes); paced to 40 MB/s, 4 MB at a time, they stayed under 0.3 s and the core's thread didn't
+# wait. So on Linux a build writes into memory (tmpfs), and each output is placed in the release
+# that way, folder or file: a 1 GB release in some 25 s more.
+scratch() {
+  if [ "$OS" != Darwin ] && [ -d /dev/shm ] &&
+    [ "$(df -k /dev/shm 2>/dev/null | awk 'NR==2 { print $4 }')" -gt 2097152 ] 2>/dev/null; then
+    mktemp -d /dev/shm/switch-build.XXXXXX
+  else
+    mktemp -d "${TMPDIR:-/tmp}/switch-build.XXXXXX"
+  fi
+}
+
+place() {
+  if [ "$OS" = Darwin ]; then rm -rf "$2/$(basename "$1")" && mv "$1" "$2/"; return; fi
+  python3 -c 'import mmap, os, shutil, stat, sys, time
+B = 1 << 22
+RATE = 40 << 20
+v = memoryview(mmap.mmap(-1, B))
+due = time.monotonic()
+def pace(n):
+    global due
+    due = max(due, time.monotonic() - 1) + n / RATE
+    if due > time.monotonic():
+        time.sleep(due - time.monotonic())
+def put(src, dst):
+    st = os.lstat(src)
+    mode = stat.S_IMODE(st.st_mode)
+    if stat.S_ISLNK(st.st_mode):
+        os.symlink(os.readlink(src), dst)
+        return
+    if stat.S_ISDIR(st.st_mode):
+        os.mkdir(dst, 0o700)
+        for name in sorted(os.listdir(src)):
+            put(os.path.join(src, name), os.path.join(dst, name))
+        os.chmod(dst, mode)
+        return
+    i = os.open(src, os.O_RDONLY)
+    try:
+        o = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_DIRECT, 0o600)
+    except OSError:
+        o = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    total = 0
+    while True:
+        n = 0
+        while n < B:
+            r = os.readv(i, [v[n:]])
+            if not r:
+                break
+            n += r
+        if n == 0:
+            break
+        w = 4096 * -(-n // 4096)
+        if w > n:
+            v[n:w] = bytes(w - n)
+        at = 0
+        while at < w:
+            at += os.write(o, v[at:w])
+        total += n
+        pace(w)
+        if n < B:
+            break
+    os.ftruncate(o, total)
+    os.close(o)
+    os.close(i)
+    os.chmod(dst, mode)
+    os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
+src, into = sys.argv[1:]
+dst = os.path.join(into, os.path.basename(src.rstrip("/")))
+if os.path.lexists(dst):
+    shutil.rmtree(dst) if os.path.isdir(dst) and not os.path.islink(dst) else os.remove(dst)
+put(src, dst)
+shutil.rmtree(src) if os.path.isdir(src) and not os.path.islink(src) else os.remove(src)' "$1" "$2"
 }
 
 size() {

@@ -754,7 +754,10 @@ notarize() {
   for out in "$rel"/host-darwin-*/; do
     [ -d "$out/Switch Host.app" ] || continue
     if sh "$(dirname "$SELF")/sign.sh" notarize "$out/Switch Host.app" 5; then
-      zip_app "$out/Switch Host.app" "${out%/}.zip"
+      # Packed in scratch and placed, as the build's outputs are (build).
+      w=$(scratch)
+      zip_app "$out/Switch Host.app" "$w/$(basename "${out%/}").zip" && place "$w/$(basename "${out%/}").zip" "$rel" || ok=1
+      rm -rf "$w"
     else
       ok=1
     fi
@@ -979,6 +982,7 @@ UNIT
 # deploys waiting don't each build it again.
 next_round() {
   status=$?
+  [ -z "${work:-}" ] || rm -rf "$work"
   [ "$status" = 0 ] || [ "$(live)" = "${sha:-}" ] || echo "${sha:-}" > "$S/failed"
   git -C "$S/src" fetch -q origin 2>/dev/null || true
   newest=$(git -C "$S/src" rev-parse origin/main 2>/dev/null) || return 0
@@ -1306,18 +1310,28 @@ build() {
   say "checks passed ($(since "$t0") s)"
 
   rm -rf "$rel" && mkdir -p "$rel"
-  behind bun build --compile packages/migrate/src/main.ts --outfile "$rel/switch-migrate" >/dev/null
+  # Each output made in scratch (memory, on Linux) and placed in $rel past the file cache
+  # (place, in os.sh): written through the cache, they were flushed in bursts the core's reads
+  # waited behind.
+  # One build runs at a time (ship.lock): one left by a build that was killed goes. next_round
+  # removes this one, however the ship ends.
+  rm -rf /dev/shm/switch-build.* 2>/dev/null || true
+  work=$(scratch)
+  behind bun build --compile packages/migrate/src/main.ts --outfile "$work/switch-migrate" >/dev/null
+  place "$work/switch-migrate" "$rel"
   cp scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh scripts/deploy.sh "$rel/"
   # Each target's binary and provider runtime, as the hosts take them: a Mac's as "Switch Host.app",
   # signed and zipped (kept unpacked until it's notarized), any other's as scripts/install-host.sh
   # lays it out. A Mac's that won't build or sign fails the deploy, since its hosts couldn't follow
   # the core; another's is said, and its hosts stay where they are.
   for t in $targets; do
-    out=$rel/host-$t
+    out=$work/host-$t
     case $t in
       darwin-*)
         if behind bun scripts/build-core.ts "$out" "bun-$t" >"$LOGS/build-$t.log" 2>&1 &&
           behind sh "$SELF" bundle "$out" >>"$LOGS/build-$t.log" 2>&1 && zip_app "$out/Switch Host.app" "$out.zip"; then
+          # The bundle stays unpacked beside its zip until it's notarized (notarize).
+          { place "$out.zip" "$rel" && place "$out" "$rel"; } || { say "FAILED to put the $t bundle in the release"; exit 1; }
           continue
         fi
         tail -5 "$LOGS/build-$t.log"
@@ -1332,7 +1346,12 @@ build() {
     if behind bun scripts/build-core.ts "$out" "bun-$t" >"$LOGS/build-$t.log" 2>&1 &&
       COPYFILE_DISABLE=1 tar $flags -czf "$out.tar.gz" -C "$out" switch provider-runtime; then
       if [ "$OS" = Darwin ]; then sum=$(shasum -a 256 "$out.tar.gz"); else sum=$(sha256sum "$out.tar.gz"); fi
-      echo "${sum%% *}" > "$out.tar.gz.sha256"
+      echo "${sum%% *}" > "$rel/host-$t.tar.gz.sha256"
+      place "$out.tar.gz" "$rel" || { say "FAILED to put the $t build in the release"; exit 1; }
+      # The core's own, laid out as the release runs it (core_bin).
+      if [ "$t" = "$native" ]; then
+        { place "$out/switch" "$rel" && place "$out/provider-runtime" "$rel"; } || { say "FAILED to put the core's build in the release"; exit 1; }
+      fi
     else
       tail -5 "$LOGS/build-$t.log"
       [ "$t" != "$native" ] || { say "FAILED: no $t build for the core"; exit 1; }
@@ -1341,12 +1360,10 @@ build() {
     fi
     rm -rf "$out"
   done
-  # The core's own: this machine's build, laid out as the release runs it (core_bin).
+  rm -rf "$work"
   if [ "$OS" = Darwin ]; then
     ditto "$rel/host-$native/Switch Host.app" "$rel/Switch Host.app"
     ln -s "Switch Host.app/Contents/Resources/provider-runtime" "$rel/provider-runtime"
-  else
-    tar -xzf "$rel/host-$native.tar.gz" -C "$rel"
   fi
   say "$sha built and signed ($(since "$t0") s)"
 }
