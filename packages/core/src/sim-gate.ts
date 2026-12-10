@@ -11,6 +11,37 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import path from "node:path"
 import gate from "../../../scripts/sim-gate.sh" with { type: "text" }
 
+// What runs a heavy job (an iPhone build, a slice) on a Mac: one at a time, the next queued on
+// the lock (never refused), at utility priority, below the host and its extensions. On Dec 10 the
+// Mac mini's agents' xcodebuilds and the printers' slices overlapped into 1-minute loads of 75-138.
+// Inside one already (SWITCH_HEAVY_HELD), it runs at once: a heavy job's own heavy step never waits on
+// itself.
+const heavyScript = `#!/bin/sh
+# heavy <command>...: one heavy job at a time on this Mac (packages/core/src/sim-gate.ts).
+[ $# -gt 0 ] || { echo "usage: heavy <command>..." >&2; exit 2; }
+policy=
+[ -x /usr/sbin/taskpolicy ] && policy="/usr/sbin/taskpolicy -c utility"
+if [ -n "\${SWITCH_HEAVY_HELD:-}" ]; then
+  exec $policy "$@"
+fi
+lock=\${SWITCH_DIR:-\${HOME:-/tmp}/.switch}/heavy.lock
+mkdir -p "\${lock%/*}" 2> /dev/null
+if ! : >> "$lock" 2> /dev/null; then
+  echo "heavy: can't make $lock, so this runs without waiting its turn." >&2
+  exec $policy "$@"
+fi
+SWITCH_HEAVY_HELD=1
+export SWITCH_HEAVY_HELD
+said="heavy: another heavy job runs on this Mac (an iPhone build or a slice): this one waits its turn."
+if [ -x /usr/bin/lockf ]; then
+  /usr/bin/lockf -s -t 0 "$lock" true 2> /dev/null || echo "$said" >&2
+  exec /usr/bin/lockf -k "$lock" $policy "$@"
+fi
+# Elsewhere (Linux, as in CI), flock does the same.
+flock -n "$lock" true 2> /dev/null || echo "$said" >&2
+exec flock "$lock" $policy "$@"
+`
+
 const shq = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 
 const standIn = (dir: string) => `#!/bin/sh
@@ -22,6 +53,17 @@ PATH=$(printf '%s' "$PATH" | tr ':' '\\n' | grep -vxF "$here" | paste -sd: -)
 export PATH
 tool=$name
 [ "$name" = xcrun ] && tool=\${1:-}
+# A build, test or archive runs as a heavy job (heavy, beside this): queued behind another, then the
+# gate below. A query (-version, -list, -show...) runs at once.
+if [ "$tool" = xcodebuild ] && [ -z "\${SWITCH_HEAVY_HELD:-}" ]; then
+  query=
+  for arg in "$@"; do
+    case "$arg" in
+      -version | -list | -show* | -find* | -license | -resolvePackageDependencies | -checkFirstLaunchStatus | -runFirstLaunch | -usage | -help | -h) query=1 ;;
+    esac
+  done
+  [ -n "$query" ] || exec "$here/heavy" "$0" "$@"
+fi
 boots=
 target=
 case "$tool" in
@@ -108,6 +150,7 @@ const write = (file: string, text: string) => {
 export const simGate = (dir: string, cargo: boolean): string => {
   mkdirSync(dir, { recursive: true })
   write(path.join(dir, "sim-gate.sh"), gate)
+  write(path.join(dir, "heavy"), heavyScript)
   const script = standIn(dir)
   for (const name of ["xcrun", "xcodebuild"]) {
     write(path.join(dir, name), script)

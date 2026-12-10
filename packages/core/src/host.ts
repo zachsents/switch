@@ -27,7 +27,15 @@ import { lastLines, reportError } from "@switch/brain"
 import type { ErrorReport } from "@switch/brain"
 import { writeFileAtomic } from "@switch/brain/files"
 import type { Login, Proc } from "@switch/agent"
-import { chain, isJson, readOnly, removeWithin, switchboard, wipeStandIns } from "switch-ext-kit"
+import {
+  chain,
+  isJson,
+  readManifest,
+  readOnly,
+  removeWithin,
+  switchboard,
+  wipeStandIns,
+} from "switch-ext-kit"
 import type { Filter, Json } from "switch-ext-kit"
 import { Cause, Effect, Exit, FiberMap, Option, Queue, Redacted, Schema, Stream } from "effect"
 import type { Scope } from "effect"
@@ -304,6 +312,16 @@ export const addPackage = (dir: string, source: string) =>
     }
   })
 
+/**
+ * Whether the extension installed at `dir` runs above agents' work (unclamped, where their turns run at
+ * utility): yes unless its manifest says it's `heavy` (it computes in its own processes), or can't be
+ * read.
+ */
+export const runsAbove = (dir: string) => {
+  const read = readManifest(dir)
+  return !("error" in read) && read.manifest.heavy !== true
+}
+
 export const makeHost = Effect.fnUntraced(function* making(options: HostOptions) {
   const root = path.join(options.dir, "host")
   const bin = path.join(root, "bin")
@@ -485,6 +503,10 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     env.SWITCH_URL = options.core
     // What this machine is to an extension: "personal" makes it the user's own laptop.
     env.SWITCH_PROVIDES = options.provides.join(",")
+    // A Mac's one way to run a heavy job (a slice, a render): one at a time, at utility (sim-gate.ts).
+    if (simBin !== null) {
+      env.SWITCH_HEAVY = path.join(simBin, "heavy")
+    }
     // A read-only extension may also hold itself back where its tools aren't the only way out.
     if (s.readOnly === true) {
       env.SWITCH_READ_ONLY = "1"
@@ -538,6 +560,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       const pkg = r.spec.package
       let argv = r.spec.command ?? []
       let env = envOf(r.spec, folder)
+      // Above agents' work (their turns run at utility), so the extension answers while a build runs;
+      // one that computes in its own processes (`heavy` in its manifest), or isn't a package, there.
+      let above = false
       let commit = ""
       if (pkg) {
         const at = path.join(folder, "pkg")
@@ -558,6 +583,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
           return added.failure
         }
         const installed = path.join(at, "node_modules", pkg.name)
+        above = runsAbove(installed)
         argv =
           pkg.main === undefined
             ? argv.map((a) => (a.startsWith("./") ? path.join(installed, a) : a))
@@ -567,7 +593,10 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       if (argv.length === 0) {
         return "No command"
       }
-      const proc = yield* Effect.acquireRelease(machine.spawn(argv, { cwd: folder, env }), stop)
+      const proc = yield* Effect.acquireRelease(
+        machine.spawn(argv, { cwd: folder, env, urgent: above }),
+        stop,
+      )
       runs += 1
       r.run = runs
       r.proc = proc

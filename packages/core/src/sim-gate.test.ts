@@ -2,7 +2,7 @@
 // simulator's boot back while the Mac is busy, so no script (an old checkout's, a harness's) boots
 // one on top of a reindex; what boots nothing, or a simulator already up, runs as ever.
 import { afterAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -229,4 +229,46 @@ test("only Macs get it", () => {
   const linux = guardOf(path.join(dir, "linux"), ["always-on"], "linux")?.bin ?? ""
   expect(existsSync(path.join(linux, "rm"))).toBe(true)
   expect(existsSync(path.join(linux, "xcrun"))).toBe(false)
+})
+
+// Dec 10: the Mac mini's agents' iPhone builds and the printers' slices overlapped into 1-minute
+// loads of 75-138. A build runs as a heavy job: one at a time, the next queued, never refused.
+test("two builds run one after the other, the second queued; a query runs at once", async () => {
+  const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
+  const switchDir = path.join(dir, "heavy-switch")
+  mkdirSync(switchDir, { recursive: true })
+  load("{ 6.0 8.0 9.0 }")
+  procs("  101 /usr/libexec/mds_stores\n")
+  const spans = path.join(dir, "spans")
+  rmSync(spans, { force: true })
+  // A build that notes when it starts and ends, and whether it runs inside the heavy slot.
+  fake(
+    "xcodebuild",
+    `case "$1" in -version) echo "Xcode 26"; exit 0 ;; esac
+echo "start $1 $(date +%s.%N 2> /dev/null || date +%s) \${SWITCH_HEAVY_HELD:-}" >> "${spans}"
+sleep 1
+echo "end $1 $(date +%s.%N 2> /dev/null || date +%s)" >> "${spans}"`,
+  )
+  const env = { PATH: `${bin}:${fakes}:/usr/bin:/bin`, SWITCH_DIR: switchDir }
+  const first = Bun.spawn(["xcodebuild", "build", "-scheme", "A"], { env, stderr: "pipe" })
+  await Bun.sleep(300)
+  const second = Bun.spawn(["xcodebuild", "build", "-scheme", "B"], { env, stderr: "pipe" })
+  await Bun.sleep(200)
+  // While both are in, a query doesn't wait.
+  const started = Date.now()
+  const query = Bun.spawnSync(["xcodebuild", "-version"], { env })
+  expect(query.exitCode).toBe(0)
+  expect(Date.now() - started).toBeLessThan(700)
+  expect([await first.exited, await second.exited]).toEqual([0, 0])
+  const waited = await new Response(second.stderr).text()
+  expect(waited).toContain("waits its turn")
+  const rows = readFileSync(spans, "utf-8").trim().split("\n")
+  expect(rows.map((r) => r.split(" ").slice(0, 2).join(" "))).toEqual([
+    "start build",
+    "end build",
+    "start build",
+    "end build",
+  ])
+  expect(rows[0]?.split(" ")[3]).toBe("1")
+  fake("xcodebuild", `echo "xcodebuild $*" >> "${ran}"`)
 })

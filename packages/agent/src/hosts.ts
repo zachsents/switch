@@ -72,7 +72,8 @@ export interface Machine {
       /**
        * Run at its normal priority, not clamped to utility like the rest (`yielding`): a step of a
        * few milliseconds a turn waits on, such as a login's Keychain write. Clamped, a Mac loaded
-       * right after a deploy starved it past its 10 s (Dec 10, the Mac mini at load 138).
+       * right after a deploy starved it past its 10 s (Dec 10, the Mac mini at load 138). And an
+       * extension's own process, which must answer above agents' builds.
        */
       readonly urgent?: boolean
     },

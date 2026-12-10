@@ -113,7 +113,8 @@ const slice = tool(
       ...each("--set", input.set),
       ...each("--fset", input.fset),
     ]
-    return run(args, 20 * MINUTE)
+    // 20 min to slice, after its turn behind another heavy job (an iPhone build, another slice).
+    return run(args, 45 * MINUTE)
   },
 )
 

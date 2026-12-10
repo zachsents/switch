@@ -390,3 +390,64 @@ class ForPrinter(unittest.TestCase):
                 self.assertEqual(bambu.for_printer(out), out)
             finally:
                 bambu.CACHE = old
+
+
+class WorkFolder(unittest.TestCase):
+    """A failed slice leaves no folder (75 of them, 1 GB, on Dec 10), only its log; what killed runs left is
+    tidied; the slicer runs through Switch's `heavy` when it's there."""
+
+    def setUp(self):
+        import os
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp())
+        self.cache, self.studio, self.saved = bambu.CACHE, bambu.STUDIO, os.environ.get("SWITCH_HEAVY")
+        bambu.CACHE = self.tmp / "work"
+        self.calls = self.tmp / "calls"
+        # A slicer that fails, and a `heavy` that notes it ran and runs what it's given.
+        studio = self.tmp / "studio"
+        studio.write_text("#!/bin/sh\necho 'error: no plate' >&2\nexit 1\n")
+        studio.chmod(0o755)
+        heavy = self.tmp / "heavy"
+        heavy.write_text(f"#!/bin/sh\necho heavy >> '{self.calls}'\nexec \"$@\"\n")
+        heavy.chmod(0o755)
+        bambu.STUDIO = studio
+        os.environ["SWITCH_HEAVY"] = str(heavy)
+
+    def tearDown(self):
+        import os
+        import shutil
+        bambu.CACHE, bambu.STUDIO = self.cache, self.studio
+        if self.saved is None:
+            os.environ.pop("SWITCH_HEAVY", None)
+        else:
+            os.environ["SWITCH_HEAVY"] = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_failed_slice_leaves_its_log_only(self):
+        stl = self.tmp / "part.stl"
+        stl.write_text("solid x\nendsolid x\n")
+        with self.assertRaises(SystemExit) as failed:
+            bambu.run_slicer([[(str(stl), 1)]], self.tmp / "out.gcode.3mf", {}, [{}], False, False)
+        self.assertIn("failed-slice.log", str(failed.exception.code))
+        self.assertEqual([p.name for p in bambu.CACHE.iterdir()], ["failed-slice.log"])
+        self.assertIn("no plate", (bambu.CACHE / "failed-slice.log").read_text())
+        self.assertEqual(self.calls.read_text().split(), ["heavy"])
+
+    def test_tidy_takes_what_killed_runs_left(self):
+        import os
+        old, new = bambu.CACHE / "slice-old", bambu.CACHE / "slice-new"
+        sent_old, sent_new = bambu.CACHE / "send" / "a.gcode.3mf", bambu.CACHE / "purge" / "b.gcode.3mf"
+        for d in (old, new, sent_old.parent, sent_new.parent):
+            d.mkdir(parents=True)
+        sent_old.write_text("x")
+        sent_new.write_text("x")
+        now = 2_000_000_000
+        os.utime(old, (now - bambu.STALE_SLICE_S - 60,) * 2)
+        os.utime(new, (now - 60,) * 2)
+        os.utime(sent_old, (now - bambu.STALE_COPY_S - 60,) * 2)
+        os.utime(sent_new, (now - 60,) * 2)
+        bambu.tidy_work(now)
+        self.assertFalse(old.exists())
+        self.assertTrue(new.exists())
+        self.assertFalse(sent_old.exists())
+        self.assertTrue(sent_new.exists())

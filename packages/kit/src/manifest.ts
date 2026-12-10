@@ -57,6 +57,11 @@ export interface Manifest {
   readonly connections?: readonly Need[]
   /** The widgets it publishes, by name. */
   readonly widgets?: readonly string[]
+  /**
+   * It computes in its own processes (renders, meshes, solvers): on a Mac it runs at utility
+   * priority with agents' work, not above it as other extensions do.
+   */
+  readonly heavy?: boolean
 }
 
 export const manifest: Schema.Codec<Manifest> = Schema.Struct({
@@ -76,6 +81,8 @@ export const manifest: Schema.Codec<Manifest> = Schema.Struct({
   connections: Schema.optionalKey(Schema.Array(need)),
   /** The widgets it publishes, by name. */
   widgets: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** It computes in its own processes: on a Mac, at utility priority with agents' work. */
+  heavy: Schema.optionalKey(Schema.Boolean),
 })
 
 const pkg = Schema.Struct({
