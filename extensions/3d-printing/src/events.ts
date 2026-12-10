@@ -121,6 +121,7 @@ export const FilamentRanOut = defineEvent(
   1,
   Schema.Struct({ ...job, layer: Schema.Finite }),
 )
+/** An error code (HMS or print error) appearing: once, and again only after it clears (CLEAR_MS unreported) and comes back. */
 export const PrinterError = defineEvent(
   "printers.error",
   1,

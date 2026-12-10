@@ -84,7 +84,7 @@ import type { Verdict } from "./wait.ts"
 import type { Raw, View } from "./state.ts"
 import { makingTools } from "./making.ts"
 import { INTERVAL_S, MIN_INTERVAL_S, plateStem, Recorders, timelapseRoot } from "./timelapse.ts"
-import { GONE_MS, track } from "./track.ts"
+import { GONE_MS, heldErrors, track } from "./track.ts"
 import { BEAT_MS, heartbeat } from "./vitals.ts"
 import { plateRoute, tunnelUpload } from "./tunnel.ts"
 import type { Seen } from "./track.ts"
@@ -341,6 +341,18 @@ export class Printers extends Context.Service<
         }
 
         const seen = new Map<string, Seen>()
+        /** Each printer's error codes told and not cleared, as last written to ERRORS_FILE. */
+        const toldErrors = loadErrors()
+        const keepErrors = (id: string, errors: ReadonlyMap<string, number>) => {
+          const was = toldErrors.get(id) ?? new Map<string, number>()
+          const same =
+            was.size === errors.size &&
+            [...errors].every(([code, at]) => at - (was.get(code) ?? -Infinity) < ERRORS_KEEP_MS)
+          if (!same) {
+            toldErrors.set(id, new Map(errors))
+            saveErrors(toldErrors)
+          }
+        }
         /** Each printer's job, kept across restarts: its duration, its plate's "Done 12:23 AM". */
         const jobs = loadJobs()
         const sent = new Map<string, Sent>()
@@ -374,9 +386,16 @@ export class Printers extends Context.Service<
           const now = Date.now()
           const stage = typeof e.link.raw.stg_cur === "number" ? e.link.raw.stg_cur : undefined
           const kept = jobs.get(v.id)
-          const out = track(seen.get(v.id), v, stage, now, kept, e.link.seenAt || now, readingSince)
+          const before = seen.get(v.id)
+          const out = track(before, v, stage, now, kept, e.link.seenAt || now, readingSince)
           if (out.seen) {
-            seen.set(v.id, out.seen)
+            // A first look carries on from the codes told before a restart that haven't cleared.
+            const errors =
+              before === undefined
+                ? heldErrors(toldErrors.get(v.id) ?? new Map(), v, now)
+                : out.seen.errors
+            seen.set(v.id, { ...out.seen, errors })
+            keepErrors(v.id, errors)
           }
           for (const j of out.jobs) {
             const s = sent.get(v.id)
@@ -1890,6 +1909,36 @@ const pending = (): typeof Pending.Type => {
   }
   const read = decodePending(readFileSync(PENDING, "utf-8"))
   return read._tag === "Some" ? read.value : {}
+}
+
+/** Each printer's error codes told and not cleared, with when each was last reported: a restart
+ * doesn't tell a standing one again. */
+const ERRORS_FILE = "errors.json"
+/** How stale a code's time in ERRORS_FILE may get before it's written again. */
+const ERRORS_KEEP_MS = 5 * 60_000
+const decodeErrors = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Finite))),
+)
+const loadErrors = (): Map<string, Map<string, number>> => {
+  if (!existsSync(ERRORS_FILE)) {
+    return new Map()
+  }
+  const read = decodeErrors(readFileSync(ERRORS_FILE, "utf-8"))
+  return new Map(
+    read._tag === "Some"
+      ? Object.entries(read.value).map(([id, codes]) => [id, new Map(Object.entries(codes))])
+      : [],
+  )
+}
+const saveErrors = (all: ReadonlyMap<string, ReadonlyMap<string, number>>) => {
+  try {
+    writeFileAtomic(
+      ERRORS_FILE,
+      JSON.stringify(Object.fromEntries([...all].map(([id, m]) => [id, Object.fromEntries(m)]))),
+    )
+  } catch {
+    // Not kept, a restart only tells a standing code once more.
+  }
 }
 
 const keepPending = (all: typeof Pending.Type) => {
