@@ -13,10 +13,10 @@ const bodies = new Map<string, string>()
 let name = ""
 let lines: string[] = []
 for (const line of text.split("\n")) {
-  const start = /^([a-z_]+)\(\) \{(.*)$/u.exec(line)
+  const start = /^(?<fn>[a-z_]+)\(\) \{(?<rest>.*)$/u.exec(line)
   if (start) {
-    name = start[1] ?? ""
-    lines = [start[2] ?? ""]
+    name = start.groups?.fn ?? ""
+    lines = [start.groups?.rest ?? ""]
     if (line.trimEnd().endsWith("}") && line.includes("; }")) {
       bodies.set(name, lines.join("\n"))
       name = ""
@@ -31,7 +31,7 @@ for (const line of text.split("\n")) {
     name = ""
     continue
   }
-  lines.push(line.replace(/(^|\s)#.*$/u, ""))
+  lines.push(line.replace(/(?:^|\s)#.*$/u, ""))
 }
 
 const reached = (from: string) => {
