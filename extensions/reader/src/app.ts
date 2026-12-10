@@ -299,17 +299,16 @@ const Side = Schema.Struct({
 })
 
 /** When a version was read, as a label: its day and time. */
-const labelAt = (at: number) =>
-  at === 0
-    ? "Earlier"
-    : Temporal.Instant.fromEpochMilliseconds(at)
-        .toZonedDateTimeISO(Temporal.Now.timeZoneId())
-        .toLocaleString("en-US", {
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-        })
+const labelAt = (at: number) => {
+  if (at === 0) {
+    return "Earlier"
+  }
+  const when = Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(
+    Temporal.Now.timeZoneId(),
+  )
+  const day = when.toLocaleString("en-US", { month: "short", day: "numeric" })
+  return `${day}, ${when.toLocaleString("en-US", { hour: "numeric", minute: "2-digit" })}`
+}
 
 /** One side of a comparison: words given, or a source read (not kept in the reader). */
 const compared = (side: typeof Side.Type, fallback: string) =>
