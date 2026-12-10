@@ -283,10 +283,15 @@ test("jobs started at once never overlap", async () => {
   rmSync(spans, { force: true })
   const job = `echo "+ $(perl -MTime::HiRes=time -e 'printf "%.3f", time')" >> '${spans}'; perl -e 'select(undef, undef, undef, 0.3)'; echo "- $(perl -MTime::HiRes=time -e 'printf "%.3f", time')" >> '${spans}'`
   const env = { PATH: `${bin}:${fakes}:/usr/bin:/bin`, SWITCH_DIR: switchDir }
-  const jobs = Array.from({ length: 6 }, () =>
-    Bun.spawn([path.join(bin, "heavy"), "/bin/sh", "-c", job], { env, stderr: "ignore" }),
-  )
-  expect(await Promise.all(jobs.map(async (j) => j.exited))).toEqual([0, 0, 0, 0, 0, 0])
+  const exits: Promise<number>[] = []
+  for (let i = 0; i < 6; i += 1) {
+    const proc = Bun.spawn([path.join(bin, "heavy"), "/bin/sh", "-c", job], {
+      env,
+      stderr: "ignore",
+    })
+    exits.push(proc.exited)
+  }
+  expect(await Promise.all(exits)).toEqual([0, 0, 0, 0, 0, 0])
   const marks = readFileSync(spans, "utf-8").trim().split("\n")
   expect(marks.map((m) => m[0]).join("")).toBe("+-+-+-+-+-+-")
 })
