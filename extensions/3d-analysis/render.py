@@ -198,12 +198,12 @@ def bring(source, dest_dir):
     path = os.path.expanduser(source)
     try:
         if os.path.isdir(path):
-            raise ValueError(f"{path} is a folder: give the model file in it")
+            raise sbmcp.Refused(f"{path} is a folder: give the model file in it")
         mesh.clone(path, dest)
     except FileNotFoundError:
-        raise ValueError(f"no such file: {path}")
+        raise sbmcp.Refused(mesh.missing(path))
     except PermissionError:
-        raise ValueError(f"macOS keeps {path} from this process: give it Full Disk Access, or move the file")
+        raise sbmcp.Refused(f"macOS keeps {path} from this process: give it Full Disk Access, or move the file")
     return dest
 
 
@@ -282,12 +282,12 @@ def parse_size(size):
             named = {"square": (1400, 1400), "portrait": (1200, 1500), "wide": (1920, 1080), "landscape": (1600, 1200)}
             if str(size).lower() in named:
                 return list(named[str(size).lower()])
-            raise ValueError(f"size {size!r}: like \"1600x1200\", square, portrait, wide or landscape")
+            raise sbmcp.Refused(f"size {size!r}: like \"1600x1200\", square, portrait, wide or landscape")
         w, h = int(m.group(1)), int(m.group(2))
     if not (64 <= w <= 6000 and 64 <= h <= 6000):
-        raise ValueError("size: each side 64 to 6000 px")
+        raise sbmcp.Refused("size: each side 64 to 6000 px")
     if w * h > MAX_PIXELS:
-        raise ValueError(f"size {w}x{h} is {w * h / 1e6:.1f} MP: at most {MAX_PIXELS / 1e6:.1f} MP renders within this "
+        raise sbmcp.Refused(f"size {w}x{h} is {w * h / 1e6:.1f} MP: at most {MAX_PIXELS / 1e6:.1f} MP renders within this "
                          "Mac's memory (1600x1600, 1920x1080, 1600x1200). Ask for one of those and scale it up after.")
     return [w, h]
 
@@ -306,7 +306,7 @@ def gather_parts(files, material, color, finish, layer_mm, print_up, folder, ctx
         spec = dict(f) if isinstance(f, dict) else {"file": f}
         src = spec.pop("file", None) or spec.pop("path", None)
         if not src:
-            raise ValueError("each file needs file (a path or URL)")
+            raise sbmcp.Refused("each file needs file (a path or URL)")
         path = bring(src, folder)
         label = spec.pop("name", None) or os.path.splitext(os.path.basename(str(src)))[0]
         for p, nm, col in as_stls(path, os.path.basename(path), ctx):
@@ -316,7 +316,7 @@ def gather_parts(files, material, color, finish, layer_mm, print_up, folder, ctx
                 part["color"] = col
             parts.append(part)
     if not parts:
-        raise ValueError("give files (paths or URLs)")
+        raise sbmcp.Refused("give files (paths or URLs)")
     seen = {}
     for p in parts:  # names must be unique: they're how each part's stats come back
         base = safe_name(p["name"], "part")[:60]
@@ -356,7 +356,7 @@ def gather_props(on, folder, ctx):
         elif kind == "file" or p.get("file"):
             props.append(file_prop(p, folder, ctx))
         else:
-            raise ValueError(f"on: jar, phone, or a model file ({p})")
+            raise sbmcp.Refused(f"on: jar, phone, or a model file ({p})")
     return props
 
 
@@ -480,7 +480,7 @@ def ai_pass(shot, parts, props, scene, look, describe, model, ctx):
         ctx.progress(f"AI print-look pass on {shot['name']}")
     gateway = key("ai-gateway")
     if not gateway:
-        raise ValueError("ai_look needs the AI Gateway key: connect it in Switch's connections")
+        raise sbmcp.Refused("ai_look needs the AI Gateway key: connect it in Switch's connections")
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env={**os.environ, "AI_GATEWAY_API_KEY": gateway})
     if p.returncode != 0 or not os.path.exists(out):
         raise RuntimeError(f"the AI pass failed: {(p.stderr or p.stdout).strip()[-600:]}")
@@ -541,7 +541,7 @@ def render(ctx, files: list = None, material: str = None, color: str = None,
     try:
         scene = (scene or "desk").lower()
         if scene not in SCENES:
-            raise ValueError(f"scene {scene!r}: one of {', '.join(SCENES)}")
+            raise sbmcp.Refused(f"scene {scene!r}: one of {', '.join(SCENES)}")
         wh = parse_size(size)
         parts, notes = gather_parts(files, material, color, finish, layer_mm, print_up, os.path.join(folder, "in"), ctx)
         props = gather_props(on, folder, ctx)

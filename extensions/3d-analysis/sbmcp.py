@@ -86,7 +86,7 @@ import traceback
 import uuid
 from datetime import datetime, timezone
 
-__all__ = ["Server", "Context", "Client", "CallFailed", "McpError", "content", "text", "image", "audio"]
+__all__ = ["Server", "Context", "Client", "CallFailed", "McpError", "Refused", "REFUSED", "content", "text", "image", "audio"]
 
 # MCP gets the real stdout; everything else that writes to fd 1 (print, a
 # subprocess that inherits it) goes to stderr, so nothing corrupts the stream.
@@ -520,6 +520,8 @@ class Server:
             if "ctx" in takes:
                 kwargs["ctx"] = ctx
             result = _result(fn(**kwargs))
+        except Refused as e:
+            result = {"content": [text(str(e) or "refused")], "isError": True, "_meta": {REFUSED: True}}
         except Exception as e:
             result = {"content": [text(f"{type(e).__name__}: {e}" if not str(e) else str(e))], "isError": True}
         finally:
@@ -598,6 +600,18 @@ class Server:
 
     def _notify(self, method, params):
         self._write({"jsonrpc": "2.0", "method": method, "params": params})
+
+
+REFUSED = "ax.switch/refused"
+"""The mark on a tool's answer that it refused what the caller sent (the kit's `REFUSED`): no one counts it as the
+extension failing."""
+
+
+class Refused(ValueError):
+    """A tool's no to what its caller sent: a path that isn't there, an argument it can't read, a study that doesn't
+    exist. The caller gets the words as an error to fix, marked `REFUSED`, so it never counts toward the extension
+    failing. A fault of the tool's own (a solver crashing, out of memory, a program exiting badly) stays any other
+    exception. A ValueError, so code that already catches those still does."""
 
 
 class _Error(Exception):

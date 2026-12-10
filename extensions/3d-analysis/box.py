@@ -18,6 +18,7 @@ import time
 
 import cfd
 import hetzner
+import sbmcp
 from server import app, part_home
 
 NAME = "box"
@@ -103,10 +104,10 @@ def find(box=None):
     if box:
         hits = [b for b in boxes if str(box) in (str(b["id"]), b["name"])]
         if not hits:
-            raise ValueError(f"no live box {box!r}: box_status lists them")
+            raise sbmcp.Refused(f"no live box {box!r}: box_status lists them")
         return hits[0]
     if not boxes:
-        raise ValueError("no live box: box_start rents one")
+        raise sbmcp.Refused("no live box: box_start rents one")
     return boxes[-1]
 
 
@@ -226,10 +227,10 @@ def start(hours=DEFAULT_HOURS, setup=None, server_type=None, location="hil", pur
     state["calls"] += 1
     try:
         if not hetzner.token():
-            raise ValueError("no Hetzner key: connect Hetzner Cloud in Switch's connections")
+            raise sbmcp.Refused("no Hetzner key: connect Hetzner Cloud in Switch's connections")
         hours = float(hours)
         if not 0 < hours <= MAX_HOURS:
-            raise ValueError(f"hours: its delete-by is at most {MAX_HOURS} h out")
+            raise sbmcp.Refused(f"hours: its delete-by is at most {MAX_HOURS} h out")
         setup = [s for s in (setup or []) if s and s.strip()]
         until = time.time() + WAIT_S
         with renting:
@@ -304,7 +305,7 @@ def job_result(b, job, wait_until):
                             f"if [ $n -le {OUT_HEAD + OUT_TAIL} ]; then cat {d}/out; else head -c {OUT_HEAD} {d}/out; "
                             f"printf '\\n<<1>>\\n'; tail -c {OUT_TAIL} {d}/out; fi", timeout=60)
     if c == 3:
-        raise ValueError(f"no job {job} on {b['name']}")
+        raise sbmcp.Refused(f"no job {job} on {b['name']}")
     body = text(out)
     size, _, body = body.partition("\n")
     size = int(size.strip() or 0)
@@ -335,10 +336,10 @@ def run(command=None, cwd="/root", timeout_s=600, job=None, box=None):
     b = find(box)
     if job:
         if not re.fullmatch(r"[0-9a-z-]+", job):
-            raise ValueError(f"job: {job!r} isn't one box_run answered")
+            raise sbmcp.Refused(f"job: {job!r} isn't one box_run answered")
         return job_result(b, job, time.time() + WAIT_S)
     if not command or not command.strip():
-        raise ValueError("command: what to run, or job: one to wait for")
+        raise sbmcp.Refused("command: what to run, or job: one to wait for")
     timeout_s = max(5, min(int(timeout_s), RUN_MAX_S))
     job = time.strftime("%m%d-%H%M%S-") + os.urandom(2).hex()
     d = f"/root/jobs/{job}"
@@ -378,7 +379,7 @@ def send(folder, to=None, exclude=None, delete=True, box=None):
     b = find(box)
     src = os.path.abspath(os.path.expanduser(folder))
     if not os.path.isdir(src):
-        raise ValueError(f"folder: {src} isn't a folder here")
+        raise sbmcp.Refused(f"folder: {src} isn't a folder here")
     to = (to or f"/root/work/{os.path.basename(src.rstrip('/'))}").rstrip("/")
     rsync = shutil.which("rsync") or "/usr/bin/rsync"
     code, out, err = remote(b, f"command -v rsync >/dev/null && mkdir -p {shlex.quote(to)}", timeout=30)
@@ -454,7 +455,7 @@ def delete(box=None):
     if box:
         boxes = [b for b in boxes if str(box) in (str(b["id"]), b["name"])]
         if not boxes:
-            raise ValueError(f"no box {box!r} on Hetzner: box_status lists them")
+            raise sbmcp.Refused(f"no box {box!r} on Hetzner: box_status lists them")
     out = []
     for b in boxes:
         b = delete_now(b)

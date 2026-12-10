@@ -117,7 +117,7 @@ def worker(command, args, timeout=300):
     if res is None:
         raise RuntimeError(f"the image worker failed: {(err or out).strip()[-600:]}")
     if res.get("error"):
-        raise RuntimeError(res["error"])
+        raise (sbmcp.Refused if res.get("refused") else RuntimeError)(res["error"])
     return res
 
 
@@ -130,7 +130,7 @@ def parse_listing(listing):
     """{site, key, url} for an ASIN, an Amazon link, or any other product page."""
     s = str(listing or "").strip()
     if not s:
-        raise ValueError("give a listing: an ASIN, an Amazon link or a product page's URL")
+        raise sbmcp.Refused("give a listing: an ASIN, an Amazon link or a product page's URL")
     if ASIN.match(s.upper()) and not s.lower().startswith("http"):
         a = s.upper()
         return {"site": "amazon", "key": a, "url": f"https://www.amazon.com/dp/{a}"}
@@ -569,7 +569,7 @@ def resolve_photo(photo):
     """A local path for a photo given as a listing's photo by number, a URL, or a path on this machine."""
     s = str(photo or "").strip()
     if not s:
-        raise ValueError("give a photo: a listing's photo by number (B0FF1ZQTFD#2), a URL or a path")
+        raise sbmcp.Refused("give a photo: a listing's photo by number (B0FF1ZQTFD#2), a URL or a path")
     cache = os.path.join(HOME, "cache")
     os.makedirs(cache, exist_ok=True)
     m = re.match(r"^(.+)#(\d+)$", s)
@@ -577,7 +577,7 @@ def resolve_photo(photo):
         rec = read_listing(m.group(1))
         n = int(m.group(2))
         if not 1 <= n <= len(rec["photos"]):
-            raise ValueError(f"{rec['key']} has photos 1 to {len(rec['photos'])}, not {n}")
+            raise sbmcp.Refused(f"{rec['key']} has photos 1 to {len(rec['photos'])}, not {n}")
         return rec["photos"][n - 1]["path"], {"listing": rec["key"], "n": n, "title": rec.get("title")}
     if re.match(r"^https?://", s):
         path = os.path.join(cache, hashlib.sha1(s.encode()).hexdigest()[:16] + ".img")
@@ -586,7 +586,7 @@ def resolve_photo(photo):
         return path, {"url": s}
     path = os.path.expanduser(s)
     if not os.path.isfile(path):
-        raise ValueError(f"there's no photo at {s}")
+        raise sbmcp.Refused(f"there's no photo at {s}")
     return path, {"path": path}
 
 
@@ -612,14 +612,14 @@ def summarize_row(r):
 
 def _ref_args(pitch_mm, length_mm, ref_points, ref_mm):
     if sum(x is not None for x in (pitch_mm, length_mm, ref_mm)) > 1:
-        raise ValueError("give one reference: pitch_mm, length_mm, or ref_points with ref_mm")
+        raise sbmcp.Refused("give one reference: pitch_mm, length_mm, or ref_points with ref_mm")
     if ref_mm is not None:
         if not (isinstance(ref_points, list) and len(ref_points) == 2):
-            raise ValueError("ref_mm needs ref_points: two [x, y] points in the photo's pixels, ref_mm apart")
+            raise sbmcp.Refused("ref_mm needs ref_points: two [x, y] points in the photo's pixels, ref_mm apart")
         return {"points": ref_points, "mm": float(ref_mm)}
     if pitch_mm is not None:
         if float(pitch_mm) <= 0:
-            raise ValueError("pitch_mm must be more than 0")
+            raise sbmcp.Refused("pitch_mm must be more than 0")
         return {"pitch_mm": float(pitch_mm)}
     if length_mm is not None:
         return {"length_mm": float(length_mm)}

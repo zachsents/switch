@@ -20,6 +20,7 @@ import time
 
 import cfd_spec as spec
 import hetzner
+import sbmcp
 from server import app, config, part_home
 
 NAME = "cfd"
@@ -110,7 +111,7 @@ def holding(sid):
     with lock(sid):
         st = load(sid)
         if st is None:
-            raise ValueError(f"no study {sid}")
+            raise sbmcp.Refused(f"no study {sid}")
         yield st
         save(st)
 
@@ -118,14 +119,14 @@ def holding(sid):
 def find(study):
     """A study by its id or the words of its name (the newest that matches)."""
     if not study:
-        raise ValueError("study: give its id (start answered it) or its name")
+        raise sbmcp.Refused("study: give its id (start answered it) or its name")
     st = load(study)
     if st:
         return st
     words = study.lower()
     hits = [s for s in all_studies() if words in s["id"] or words in (s.get("name") or "").lower()]
     if not hits:
-        raise ValueError(f"no study {study!r}: status lists them")
+        raise sbmcp.Refused(f"no study {study!r}: status lists them")
     return hits[-1]
 
 
@@ -231,7 +232,7 @@ def resolve_source(sid, study):
     """The study folder on this machine, as it is."""
     path = os.path.abspath(os.path.expanduser(study))
     if not os.path.isdir(path):
-        raise ValueError(f"study: {study} isn't a folder here")
+        raise sbmcp.Refused(f"study: {study} isn't a folder here")
     return path, path
 
 
@@ -761,20 +762,20 @@ def start(study, ctx, cases=None, name=None, server_type="cpx51", location="hil"
     state["calls"] += 1
     try:
         if not hetzner.token():
-            raise ValueError("no Hetzner key: connect Hetzner Cloud in Switch's connections")
+            raise sbmcp.Refused("no Hetzner key: connect Hetzner Cloud in Switch's connections")
         if not (0 < float(hours) <= MAX_HOURS):
-            raise ValueError(f"hours: its delete-by is at most {MAX_HOURS} h out")
+            raise sbmcp.Refused(f"hours: its delete-by is at most {MAX_HOURS} h out")
         sid = f"{slug(name or os.path.basename(str(study).rstrip('/')))}-{time.strftime('%m%d-%H%M')}"
         if load(sid):
             sid += f"-{int(time.time()) % 1000}"
         src, origin = resolve_source(sid, study)
         mb = folder_mb(src)
         if mb > UPLOAD_MAX_MB:
-            raise ValueError(f"the study folder is {mb:.0f} MB: keep only what builds and runs the cases there (results "
+            raise sbmcp.Refused(f"the study folder is {mb:.0f} MB: keep only what builds and runs the cases there (results "
                              f"and meshes stay out), at most {UPLOAD_MAX_MB} MB")
         cores = server_cores(server_type)
         if cores is None:
-            raise ValueError(f"Hetzner has no server type {server_type!r}")
+            raise sbmcp.Refused(f"Hetzner has no server type {server_type!r}")
         slots = int(slots or cores)
         matrix = spec.load(cases, src)
         expanded, warnings = spec.expand(matrix, src, BOX_STUDY, BOX_CASES, slots=slots)
@@ -891,9 +892,9 @@ def next_round(st):
 
 def live(st):
     if st["state"] == "waiting":
-        raise ValueError(f"{st['id']} is waiting for Hetzner capacity: it has no box yet ({st.get('box_state')})")
+        raise sbmcp.Refused(f"{st['id']} is waiting for Hetzner capacity: it has no box yet ({st.get('box_state')})")
     if st["state"] not in ("running", "done"):
-        raise ValueError(f"{st['id']} is {st['state']}: its box isn't running the matrix" +
+        raise sbmcp.Refused(f"{st['id']} is {st['state']}: its box isn't running the matrix" +
                          (" yet (status says how setting it up goes)" if st["state"] in ("booting", "installing") else ""))
 
 
@@ -925,9 +926,9 @@ def add(study, ctx, cases=None, rerun=None):
         again = [c for c in (rerun or []) if c in st["cases"]] + [c for c in new if c in st["cases"]]
         missing = [c for c in (rerun or []) if c not in st["cases"]]
         if missing:
-            raise ValueError(f"no case {', '.join(missing)} in {st['id']}")
+            raise sbmcp.Refused(f"no case {', '.join(missing)} in {st['id']}")
         if not new and not again:
-            raise ValueError("add needs cases or rerun")
+            raise sbmcp.Refused("add needs cases or rerun")
         upload_study(st)
         st["cases"].update(new)
         if cases:
@@ -957,19 +958,19 @@ def extend(study, ctx, cases=None, to=None, by=None, averages="continue"):
     "Runs finished cases on from their latest time (decomposing again, solving, reconstructing), averages continued or restarted: the box, and its bill, run on until they're done."
     state["calls"] += 1
     if not to and not by:
-        raise ValueError("extend needs to (an end time) or by")
+        raise sbmcp.Refused("extend needs to (an end time) or by")
     st = refreshed(find(study)["id"])
     live(st)
     cs = {c["name"]: c for c in (st.get("status") or {}).get("cases") or []}
     unknown = [n for n in cases or [] if n not in cs]
     if unknown:
-        raise ValueError(f"no case {', '.join(unknown)} in {st['id']}")
+        raise sbmcp.Refused(f"no case {', '.join(unknown)} in {st['id']}")
     names = cases or [n for n, c in cs.items() if c.get("state") == "done" and c.get("converged") is False]
     if not names:
-        raise ValueError("no case to extend: give cases (every case that ended unconverged is the default, and there are none)")
+        raise sbmcp.Refused("no case to extend: give cases (every case that ended unconverged is the default, and there are none)")
     busy = [n for n in names if (cs.get(n) or {}).get("state") not in ("done", "failed", "cancelled")]
     if busy:
-        raise ValueError(f"{', '.join(busy)} hasn't finished: extend runs finished cases on")
+        raise sbmcp.Refused(f"{', '.join(busy)} hasn't finished: extend runs finished cases on")
     with holding(st["id"]) as st:
         for n in names:  # requests first, then the round: the runner never sees the new round with nothing to do
             drop_request(st, n, {"extend": {"to": to, "by": by, "averages": averages}})
@@ -982,7 +983,7 @@ def parse_delete_by(value, now):
     """A delete-by as given to keep: hours from now (a number), or an ISO time (local time unless it says its zone)."""
     import datetime
     if isinstance(value, bool):
-        raise ValueError("delete_by: hours from now, or an ISO time")
+        raise sbmcp.Refused("delete_by: hours from now, or an ISO time")
     if isinstance(value, (int, float)):
         return now + int(float(value) * 3_600_000)
     text_ = str(value).strip()
@@ -993,7 +994,7 @@ def parse_delete_by(value, now):
     try:
         t = datetime.datetime.fromisoformat(text_.replace("Z", "+00:00"))
     except ValueError:
-        raise ValueError(f"delete_by: {value!r} is neither hours from now nor an ISO time")
+        raise sbmcp.Refused(f"delete_by: {value!r} is neither hours from now nor an ISO time")
     if t.tzinfo is None:
         t = t.astimezone()  # local time
     return int(t.timestamp() * 1000)
@@ -1011,28 +1012,28 @@ def keep_study(st, keep_minutes=None, delete_by=None, now=None):
     """Changes a held study's keep and delete-by: the box's delete_by label first (so reap agrees), then the study."""
     now = now or now_ms()
     if st["state"] not in ACTIVE or st["state"] == "deleting":
-        raise ValueError(f"{st['id']} is {st['state']}: its box is gone or going")
+        raise sbmcp.Refused(f"{st['id']} is {st['state']}: its box is gone or going")
     if keep_minutes is None and delete_by is None:
-        raise ValueError("keep needs keep_minutes or delete_by")
+        raise sbmcp.Refused("keep needs keep_minutes or delete_by")
     if st["state"] == "waiting" and delete_by is not None:
-        raise ValueError(f"{st['id']} is waiting for capacity: its delete-by counts from when its box is rented")
+        raise sbmcp.Refused(f"{st['id']} is waiting for capacity: its delete-by counts from when its box is rented")
     if keep_minutes is not None and int(keep_minutes) < 0:
-        raise ValueError("keep_minutes: 0 or more")
+        raise sbmcp.Refused("keep_minutes: 0 or more")
     due = None
     if delete_by is not None:
         due = parse_delete_by(delete_by, now)
         cap = st["created"] + MAX_HOURS * 3_600_000
         if due <= now:
-            raise ValueError(f"delete_by: {pt(due)} has passed (cfd_delete takes the box down now)")
+            raise sbmcp.Refused(f"delete_by: {pt(due)} has passed (cfd_delete takes the box down now)")
         if due > cap:
-            raise ValueError(f"delete_by: at most {MAX_HOURS} h after the study was made, {pt(cap)}")
+            raise sbmcp.Refused(f"delete_by: at most {MAX_HOURS} h after the study was made, {pt(cap)}")
     label = None
     box = (st.get("box") or {}).get("id")
     if due is not None:
         if box:
             label = relabel(box, due)
             if label != hetzner.label_time(due):
-                raise ValueError(f"Hetzner reads the box's delete_by back as {label!r}, not {hetzner.label_time(due)}")
+                raise sbmcp.Refused(f"Hetzner reads the box's delete_by back as {label!r}, not {hetzner.label_time(due)}")
         st["delete_by"] = due
     elif box:
         label = (api("GET", f"/servers/{box}")["server"].get("labels") or {}).get("delete_by")
@@ -1085,7 +1086,7 @@ def cancel(study, ctx, cases=None):
     cs = {c["name"]: c for c in (st.get("status") or {}).get("cases") or []}
     unknown = [n for n in cases or [] if n not in cs]
     if unknown:
-        raise ValueError(f"no case {', '.join(unknown)} in {st['id']}")
+        raise sbmcp.Refused(f"no case {', '.join(unknown)} in {st['id']}")
     names = cases or [n for n, c in cs.items() if c.get("state") not in ("done", "failed", "cancelled")]
     with lock(st["id"]):
         for n in names:

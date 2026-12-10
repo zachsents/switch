@@ -23,6 +23,7 @@ import time
 
 import fea_spec as spec
 import hetzner
+import sbmcp
 from server import app, config, part_home
 
 NAME = "fea"
@@ -117,7 +118,7 @@ def holding(sid):
     with lock(sid):
         st = load(sid)
         if st is None:
-            raise ValueError(f"no study {sid}")
+            raise sbmcp.Refused(f"no study {sid}")
         yield st
         save(st)
 
@@ -125,14 +126,14 @@ def holding(sid):
 def find(study):
     """A study by its id or the words of its name (the newest that matches)."""
     if not study:
-        raise ValueError("study: give its id (run answered it) or its name")
+        raise sbmcp.Refused("study: give its id (run answered it) or its name")
     st = load(study)
     if st:
         return st
     words = study.lower()
     hits = [s for s in all_studies() if words in s["id"] or words in (s.get("name") or "").lower()]
     if not hits:
-        raise ValueError(f"no study {study!r}: status lists them")
+        raise sbmcp.Refused(f"no study {study!r}: status lists them")
     return hits[-1]
 
 
@@ -941,23 +942,23 @@ def run(parts, ctx, load=None, material="petg", mesh=None, reference=None, targe
     state["calls"] += 1
     try:
         if not hetzner.token():
-            raise ValueError("no Hetzner key: connect Hetzner Cloud in Switch's connections")
+            raise sbmcp.Refused("no Hetzner key: connect Hetzner Cloud in Switch's connections")
         if not (0 < float(hours) <= MAX_HOURS):
-            raise ValueError(f"hours: its delete-by is at most {MAX_HOURS} h out")
+            raise sbmcp.Refused(f"hours: its delete-by is at most {MAX_HOURS} h out")
         label = name or (list(parts)[0] if isinstance(parts, dict) else os.path.basename(str((parts or [""])[0] if isinstance(parts, list) else parts)))
         sid = f"{slug(label if isinstance(label, str) else 'study')}-{time.strftime('%m%d-%H%M')}"
         if load_(sid):
             sid += f"-{int(time.time()) % 1000}"
         cores, mem = server_type_info(server_type)
         if cores is None:
-            raise ValueError(f"Hetzner has no server type {server_type!r}")
+            raise sbmcp.Refused(f"Hetzner has no server type {server_type!r}")
         folder = study_dir(sid)
         os.makedirs(folder, exist_ok=True)
         cases, found, warnings = plan(parts, load, material, mesh, folder, cores=cores, mem_gb=mem)
         for c in cases.values():
             c["timeout_s"] = int(float(timeout_minutes) * 60)
         if reference and reference not in cases:
-            raise ValueError(f"reference {reference!r} isn't one of the parts ({', '.join(cases)})")
+            raise sbmcp.Refused(f"reference {reference!r} isn't one of the parts ({', '.join(cases)})")
         write_cases(folder, cases)
         hourly, currency = hetzner.price(server_type, location)
         created = now_ms()
@@ -965,7 +966,7 @@ def run(parts, ctx, load=None, material="petg", mesh=None, reference=None, targe
             # Hetzner bills each started hour: the delete-by (enforced here and labelled on the box) holds the spend
             affordable = math.floor(float(max_usd) / hourly)
             if affordable < 1:
-                raise ValueError(f"max_usd ${float(max_usd):.2f} is under one hour of {server_type} (${hourly:.3f})")
+                raise sbmcp.Refused(f"max_usd ${float(max_usd):.2f} is under one hour of {server_type} (${hourly:.3f})")
             if affordable < float(hours):
                 warnings.append(f"its delete-by is {affordable} h out, not {float(hours):g}: that's what ${float(max_usd):.2f} buys")
                 hours = affordable
@@ -1095,9 +1096,9 @@ def materials():
 
 def live(st):
     if st["state"] == "waiting":
-        raise ValueError(f"{st['id']} is waiting for Hetzner capacity: it has no box yet ({st.get('box_state')})")
+        raise sbmcp.Refused(f"{st['id']} is waiting for Hetzner capacity: it has no box yet ({st.get('box_state')})")
     if st["state"] not in ("running", "done"):
-        raise ValueError(f"{st['id']} is {st['state']}: its box isn't running the parts" +
+        raise sbmcp.Refused(f"{st['id']} is {st['state']}: its box isn't running the parts" +
                          (" yet (status says how setting it up goes)" if st["state"] in ("booting", "installing") else ""))
 
 
@@ -1132,9 +1133,9 @@ def add(study, ctx, parts=None, load=None, material=None, mesh=None, rerun=None)
         again = [c for c in (rerun or []) if c in st["cases"]]
         missing = [c for c in (rerun or []) if c not in st["cases"]]
         if missing:
-            raise ValueError(f"no part {', '.join(missing)} in {st['id']}")
+            raise sbmcp.Refused(f"no part {', '.join(missing)} in {st['id']}")
         if not new and not again:
-            raise ValueError("add needs parts or rerun")
+            raise sbmcp.Refused("add needs parts or rerun")
         if new:
             upload_cases(st, list(new))
         st["cases"].update(new)
@@ -1167,7 +1168,7 @@ def cancel(study, parts=None):
     cs = {c["name"]: c for c in (st.get("status") or {}).get("cases") or []}
     unknown = [n for n in parts or [] if n not in cs]
     if unknown:
-        raise ValueError(f"no part {', '.join(unknown)} in {st['id']}")
+        raise sbmcp.Refused(f"no part {', '.join(unknown)} in {st['id']}")
     names = parts or [n for n, c in cs.items() if c.get("state") not in ("done", "failed", "cancelled")]
     with lock(st["id"]):
         for n in names:

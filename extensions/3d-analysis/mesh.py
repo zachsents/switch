@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -127,6 +128,8 @@ def run_worker(job, ctx=None, timeout=TIMEOUT_S, extra=None):
     if not result.get("ok"):
         if result.get("traceback"):
             log(result["traceback"])
+        if result.get("refused"):
+            raise sbmcp.Refused(result.get("error") or "the job's arguments were refused")
         raise RuntimeError(result.get("error") or "the worker failed")
     return result
 
@@ -252,7 +255,7 @@ def unzip(path, dest):
                 continue
             total += info.file_size
             if total > 3e9:
-                raise ValueError(f"{os.path.basename(path)} unpacks to more than 3 GB")
+                raise sbmcp.Refused(f"{os.path.basename(path)} unpacks to more than 3 GB")
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with z.open(info) as src, open(target, "wb") as out:
                 shutil.copyfileobj(src, out, 1 << 20)
@@ -285,12 +288,20 @@ def bring(source, dest_dir):
         else:
             clone(path, dest)
     except FileNotFoundError:
-        raise ValueError(f"no such file: {path}")
+        raise sbmcp.Refused(missing(path))
     except PermissionError:
-        raise ValueError(f"macOS keeps {path} from this process: give it Full Disk Access, or move the file")
+        raise sbmcp.Refused(f"macOS keeps {path} from this process: give it Full Disk Access, or move the file")
     if name.lower().endswith((".obj", ".gltf")):
         bring_companions(path, dest)
     return dest
+
+
+def missing(path, what="file"):
+    """The words for a path that isn't here: which machine "here" is, since a caller on another (a Mac's path sent to
+    this extension on a Linux box) reads "no such file" as the file being gone."""
+    machine = os.environ.get("SWITCH_MACHINE") or socket.gethostname()
+    return (f"no such {what} on {machine}, where this tool runs: {path}. Give a path on {machine}, or an https URL "
+            "(a file on another machine isn't reachable from here)")
 
 
 def companions(path):
@@ -358,7 +369,7 @@ def expand(path, name):
         dest = path + ".unzipped"
         unzip(path, dest)
         return [(p, os.path.relpath(p, dest)) for p in models_in(dest)]
-    raise ValueError(f"{name} isn't a model this reads (STL, 3MF, STEP, OBJ, PLY, glTF, a .blend, FBX, or a zip or folder of them)")
+    raise sbmcp.Refused(f"{name} isn't a model this reads (STL, 3MF, STEP, OBJ, PLY, glTF, a .blend, FBX, or a zip or folder of them)")
 
 
 def sniff(path):
@@ -405,7 +416,7 @@ def gather(files, folder, tmp, ctx):
         for p, name in expand(path, shown):
             got.append({"path": p, "name": name})
     if not got:
-        raise ValueError("nothing to read: give files (paths or links) or a folder")
+        raise sbmcp.Refused("nothing to read: give files (paths or links) or a folder")
     return got
 
 
@@ -414,7 +425,7 @@ def one(file, tmp, ctx, obj=None):
     found = gather([file], None, tmp, ctx)
     if len(found) > 1 and obj is None:
         names = ", ".join(f["name"] for f in found[:8])
-        raise ValueError(f"{file} holds {len(found)} models ({names}): give one of them as file")
+        raise sbmcp.Refused(f"{file} holds {len(found)} models ({names}): give one of them as file")
     return found[0]
 
 
@@ -575,7 +586,7 @@ def section(file, ctx, object=None, planes=None, axis=None, at=None, count=None,
     """Cut a model with planes and see each section drawn to scale on a mm grid: horizontal (z=5.4), vertical (x=12, y=-3), any plane, three through a point, or cropped to a box or around a point. Each answers its islands, its holes (round with the diameter, or slots with width and length), its thinnest wall and narrowest gap with where they are (measured in 3D, so a slanted cut reads a wall's true thickness), and its area. For a fit check of one feature: a pocket's width, a peg's diameter, the wall around a magnet. With compare, other versions of it are cut by the same planes and drawn over it in one frame (what changed tinted in each version's colour, where the outlines are farthest apart marked), instead of a hand-written before/after figure; circles draws a bore or hole a part must fit and measures each version against it."""
     others = [compare] if isinstance(compare, str) else list(compare or [])
     if len(others) > 3:
-        raise ValueError(f"{len(others)} versions to compare: give 3 at most (4 with file)")
+        raise sbmcp.Refused(f"{len(others)} versions to compare: give 3 at most (4 with file)")
     with workspace() as tmp:
         f = one(file, tmp, ctx, object)
         versions = [one(o, os.path.join(tmp, f"v{k}"), ctx, object) for k, o in enumerate(others)]
@@ -739,7 +750,7 @@ def plates_in_folder(folder, match):
     """The sliced plates in a folder (and two levels under it), by their paths."""
     root = os.path.expanduser(folder)
     if not os.path.isdir(root):
-        raise ValueError(f"no such folder: {folder}")
+        raise sbmcp.Refused(missing(folder, "folder"))
     names = []
     for d, dirs, files in os.walk(root):
         dirs[:] = sorted(x for x in dirs if not x.startswith((".", "__MACOSX")))
@@ -749,7 +760,7 @@ def plates_in_folder(folder, match):
                   if PLATE_FILE.search(f) and not f.startswith("._")]
     names = [n for n in names if wanted(n, match)]
     if not names:
-        raise ValueError(f"no sliced plates (.gcode.3mf or .gcode) in {folder}" + (f" with {match!r} in their names" if match else ""))
+        raise sbmcp.Refused(f"no sliced plates (.gcode.3mf or .gcode) in {folder}" + (f" with {match!r} in their names" if match else ""))
     return [folder.rstrip("/") + "/" + n for n in names]
 
 
@@ -759,9 +770,9 @@ def sliced_plates(files, folder, match, tmp, ctx):
     if folder:
         sources += plates_in_folder(folder, match)
     if not sources:
-        raise ValueError("nothing to read: give files (paths or links) or a folder")
+        raise sbmcp.Refused("nothing to read: give files (paths or links) or a folder")
     if len(sources) > MAX_PLATES:
-        raise ValueError(f"{len(sources)} plates is more than {MAX_PLATES} at once: narrow it with match")
+        raise sbmcp.Refused(f"{len(sources)} plates is more than {MAX_PLATES} at once: narrow it with match")
     got = []
     for n, source in enumerate(sources):
         given = None
@@ -769,11 +780,11 @@ def sliced_plates(files, folder, match, tmp, ctx):
             given, source = source.get("name"), source.get("file")
         src = str(source or "").strip()
         if not src:
-            raise ValueError("each file is a path or a link (or {file, name})")
+            raise sbmcp.Refused("each file is a path or a link (or {file, name})")
         ctx.progress(f"Fetching {os.path.basename(src)}")
         path = bring(src, os.path.join(tmp, "in", str(n)))
         if os.path.isdir(path):
-            raise ValueError(f"{src} is a folder: give it as folder")
+            raise sbmcp.Refused(f"{src} is a folder: give it as folder")
         got.append({"path": path, "name": given or os.path.basename(src)})
     return got
 
@@ -896,7 +907,7 @@ def convert(file, ctx, objects="merged", down="z-", center=False, save_to=None, 
                         "include": names_list(include), "exclude": names_list(exclude), "bodies": bodies, "stem": name,
                         "sheet": os.path.join(tmp, "parts.png") if show or save_to else None})
         elif any(x is not None for x in (split, colors, size, scale, units, include, exclude, bodies)):
-            raise ValueError("split, colors, size, scale, units, include, exclude and bodies are for a scene file (.blend, "
+            raise sbmcp.Refused("split, colors, size, scale, units, include, exclude and bodies are for a scene file (.blend, "
                              "FBX, glTF, OBJ, USD); this is " + f["name"])
         res = run_worker(job, ctx)
         files = res["files"]
@@ -1058,7 +1069,7 @@ def coupon(file, ctx, object=None, z=None, x=None, y=None, box=None, around=None
            name=None, save_to=None, show=True):
     """Cut a printable fit coupon from a model, instead of a hand-written manifold3d script: keep a height range (or x/y ranges, a box, a cube around a point) exactly as modelled, cut so the coupon is a closed solid; bring back what was cut away underneath as a thin base of its own footprint (a glide's solid foot swapped for a 2 mm disc under its full-height ribs), its hull, a disc or a rectangle; or take a band out and close the gap (shorten). Cuts snap onto a flat face within 0.5 mm. Lays it on the side asked and answers its size, whether it's closed and in one piece, its volume and grams, its walls and problems as report finds them, the STL as a file (and in save_to), the slicer's arguments, and a sheet: the model from the side with what's kept, the coupon's outline and section, and the coupon coloured by wall thickness."""
     if all(v is None for v in (z, x, y, box, around, shorten)):
-        raise ValueError("say what to keep: z (like [30.5, null]), x, y, box, around, or shorten")
+        raise sbmcp.Refused("say what to keep: z (like [30.5, null]), x, y, box, around, or shorten")
     with workspace() as tmp:
         f = one(file, tmp, ctx, object)
         ctx.progress(f"Cutting a coupon from {f['name']}")
@@ -1128,7 +1139,7 @@ def as_json(v, what):
         try:
             return json.loads(v)
         except ValueError:
-            raise ValueError(f"can't read {what}: {v[:80]!r} isn't JSON")
+            raise sbmcp.Refused(f"can't read {what}: {v[:80]!r} isn't JSON")
     return v
 
 
@@ -1149,23 +1160,23 @@ def variant_sets(vary=None, variants=None, params=None, baseline=False):
     each over the fixed params; the script as written first with baseline. Tags and labels name what varies."""
     vary, variants, params = as_json(vary, "vary"), as_json(variants, "variants"), as_json(params, "params")
     if vary is not None and not isinstance(vary, dict):
-        raise ValueError('vary is {name: [values]}, like {"N": [6, 8], "T": [1.0, 1.2]}')
+        raise sbmcp.Refused('vary is {name: [values]}, like {"N": [6, 8], "T": [1.0, 1.2]}')
     if variants is not None and not (isinstance(variants, list) and all(isinstance(v, dict) for v in variants)):
-        raise ValueError('variants is a list of {name: value}, like [{"N": 6, "T": 1.4}, {"N": 8, "T": 1.2}]')
+        raise sbmcp.Refused('variants is a list of {name: value}, like [{"N": 6, "T": 1.4}, {"N": 8, "T": 1.2}]')
     if params is not None and not isinstance(params, dict):
-        raise ValueError('params is {name: value}, like {"RC": 4.5}')
+        raise sbmcp.Refused('params is {name: value}, like {"RC": 4.5}')
     fixed = dict(params or {})
     sets = []
     if vary:
         keys = list(vary)
         values = [v if isinstance(v, list) else [v] for v in vary.values()]
         if any(not v for v in values):
-            raise ValueError("each name in vary needs at least one value")
+            raise sbmcp.Refused("each name in vary needs at least one value")
         count = 1
         for v in values:
             count *= len(v)
         if count > MAX_VARIANTS:
-            raise ValueError(f"vary makes {count} variants: {MAX_VARIANTS} at most in one call, so split it")
+            raise sbmcp.Refused(f"vary makes {count} variants: {MAX_VARIANTS} at most in one call, so split it")
         sets += [{**fixed, **dict(zip(keys, combo))} for combo in itertools.product(*values)]
     sets += [{**fixed, **v} for v in variants or []]
     if not sets and fixed:
@@ -1177,7 +1188,7 @@ def variant_sets(vary=None, variants=None, params=None, baseline=False):
     if baseline or not unique:
         unique.insert(0, None)
     if len(unique) > MAX_VARIANTS:
-        raise ValueError(f"{len(unique)} variants: {MAX_VARIANTS} at most in one call, so split it")
+        raise sbmcp.Refused(f"{len(unique)} variants: {MAX_VARIANTS} at most in one call, so split it")
     keys = []
     for p in unique:
         for k in p or {}:
@@ -1248,7 +1259,7 @@ def variants_tool(ctx, script=None, code=None, vary=None, variants=None, params=
     if packages:
         packages = names_list(packages)
     if bool(script) == bool(code):
-        raise ValueError("give the script: a path or URL in script, or its text in code")
+        raise sbmcp.Refused("give the script: a path or URL in script, or its text in code")
     with workspace() as tmp:
         script_dir = None
         if code:
@@ -1261,7 +1272,7 @@ def variants_tool(ctx, script=None, code=None, vary=None, variants=None, params=
             src = str(script).strip()
             path = bring(src, os.path.join(tmp, "script"))
             if os.path.isdir(path):
-                raise ValueError(f"{src} is a folder: give the script in it")
+                raise sbmcp.Refused(f"{src} is a folder: give the script in it")
             script_name = os.path.basename(src.rstrip("/")) or "model.py"
             if not script_name.endswith(".py"):
                 script_name += ".py"
@@ -1378,7 +1389,7 @@ def scene(file, ctx, units=None, include=None, exclude=None, show=True):
     with workspace() as tmp:
         f = one(file, tmp, ctx)
         if not f["name"].lower().endswith(SCENE_EXTS):
-            raise ValueError(f"{f['name']} isn't a scene file (.blend, FBX, glTF, OBJ, USD): report or view reads it")
+            raise sbmcp.Refused(f"{f['name']} isn't a scene file (.blend, FBX, glTF, OBJ, USD): report or view reads it")
         ctx.progress(f"Reading {f['name']} through Blender")
         sheet = os.path.join(tmp, "scene.png")
         res = run_worker({"op": "scene", "file": f["path"], "name": f["name"], "units": units, "include": names_list(include),
@@ -1431,7 +1442,7 @@ def job_key(job, required=True):
     """A job's key: its name, lower case, in letters, digits and dashes."""
     k = re.sub(r"[^a-z0-9]+", "-", str(job or "").lower()).strip("-")[:60]
     if not k and required:
-        raise ValueError("give the job: a short name its plates' names start with (like bracket-v2)")
+        raise sbmcp.Refused("give the job: a short name its plates' names start with (like bracket-v2)")
     return k or None
 
 
@@ -1473,18 +1484,18 @@ def sha256_of(path):
 def check_feature(f, n):
     """A feature as a spec keeps it, checked for what each kind needs (the worker measures it)."""
     if not isinstance(f, dict):
-        raise ValueError(f"feature {n} isn't an object: give {{name, kind, ...}}")
+        raise sbmcp.Refused(f"feature {n} isn't an object: give {{name, kind, ...}}")
     f = {k: v for k, v in f.items() if v is not None}
     kind = str(f.get("kind") or "").lower()
     if kind not in FEATURE_KINDS:
-        raise ValueError(f"feature {f.get('name') or n}: kind is one of {', '.join(FEATURE_KINDS)}")
+        raise sbmcp.Refused(f"feature {f.get('name') or n}: kind is one of {', '.join(FEATURE_KINDS)}")
     f["kind"] = kind
     f["name"] = str(f.get("name") or f"{kind} {n}").strip()
 
     def point(key, size=3):
         v = f.get(key)
         if not (isinstance(v, list) and len(v) == size and all(isinstance(x, (int, float)) for x in v)):
-            raise ValueError(f"feature {f['name']}: {key} is a point, [{', '.join('xyz'[:size])}] in mm")
+            raise sbmcp.Refused(f"feature {f['name']}: {key} is a point, [{', '.join('xyz'[:size])}] in mm")
     if kind in ("gap", "wall"):
         point("from")
         point("to")
@@ -1494,13 +1505,13 @@ def check_feature(f, n):
         if f.get("at") is not None:
             point("at")
         elif f.get("z") is None:
-            raise ValueError(f"feature {f['name']}: a hole is found in a section: give z and near [x, y], or at [x, y, z]")
+            raise sbmcp.Refused(f"feature {f['name']}: a hole is found in a section: give z and near [x, y], or at [x, y, z]")
         if f.get("near") is not None:
             point("near", 2)
     if kind == "size" and f.get("mm") is not None and not (isinstance(f["mm"], list) and len(f["mm"]) == 3):
-        raise ValueError(f"feature {f['name']}: a size's mm is [x, y, z] (null for an axis that doesn't matter)")
+        raise sbmcp.Refused(f"feature {f['name']}: a size's mm is [x, y, z] (null for an axis that doesn't matter)")
     if kind in ("gap", "wall", "hole") and all(f.get(k) is None for k in ("mm", "min", "max", "d", "w")):
-        raise ValueError(f"feature {f['name']}: say what it must measure: mm (with tol), min or max")
+        raise sbmcp.Refused(f"feature {f['name']}: say what it must measure: mm (with tol), min or max")
     return f
 
 
@@ -1508,7 +1519,7 @@ def keep_file(source, key, tmp, name=None):
     """A model copied into the job's spec folder, so the spec finds it later wherever the file went."""
     path = bring(source, os.path.join(tmp, "keep", uuid.uuid4().hex[:8]))
     if os.path.isdir(path):
-        raise ValueError(f"{source} is a folder: give the model file itself")
+        raise sbmcp.Refused(f"{source} is a folder: give the model file itself")
     shown = name or os.path.basename(str(source).rstrip("/"))
     sha = sha256_of(path)
     folder = os.path.join(SPECS, key)
@@ -1587,7 +1598,7 @@ def set_spec(job, ctx, model=None, others=None, features=None, drop=None, expect
     key = job_key(job)
     current = spec_of(key)
     if not any(x is not None for x in (model, others, features, drop, expect)) and not retire:
-        raise ValueError("nothing to change: give a model, others, features, drop or expect (spec reads it as it stands)")
+        raise sbmcp.Refused("nothing to change: give a model, others, features, drop or expect (spec reads it as it stands)")
     spec = json.loads(json.dumps(current)) if current else {"job": key, "model": None, "others": [], "features": [],
                                                               "expect": {}, "history": []}
     spec.pop("retired", None)
@@ -1623,7 +1634,7 @@ def set_spec(job, ctx, model=None, others=None, features=None, drop=None, expect
             changed.append(f"feature {f['name']}")
         for k, v in (expect or {}).items():
             if k not in EXPECT_KEYS:
-                raise ValueError(f"expect has no {k!r}: use {', '.join(EXPECT_KEYS)} (settings for a raw Bambu key)")
+                raise sbmcp.Refused(f"expect has no {k!r}: use {', '.join(EXPECT_KEYS)} (settings for a raw Bambu key)")
             if v is None:
                 spec["expect"].pop(k, None)
             else:
@@ -1838,13 +1849,13 @@ def drawing(ctx, parts, views, title=None, lines=None, header=None, notes=None, 
     if isinstance(views, str):
         views = json.loads(views)
     if not parts:
-        raise ValueError("a drawing needs parts: the models' files")
+        raise sbmcp.Refused("a drawing needs parts: the models' files")
     with workspace() as tmp:
         got = []
         for k, p in enumerate(parts):
             p = {"file": p} if isinstance(p, str) else dict(p)
             if not p.get("file"):
-                raise ValueError(f"part {k + 1} has no file")
+                raise sbmcp.Refused(f"part {k + 1} has no file")
             ctx.progress(f"Bringing {os.path.basename(str(p['file']))[:60]}")
             f = one(p["file"], os.path.join(tmp, f"part{k}"), ctx, p.get("object"))
             got.append({**{x: p[x] for x in ("color", "object", "offset", "rotate", "transform", "hatch") if p.get(x) is not None},

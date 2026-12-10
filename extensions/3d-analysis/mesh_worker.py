@@ -13,6 +13,8 @@ import re
 import sys
 import time
 import traceback
+
+from refusal import raised_here
 import warnings
 import zipfile
 
@@ -1022,7 +1024,9 @@ def main():
         result = OPS[job["op"]](job)
         result["ok"] = True
     except (ValueError, geom.Unreadable) as e:
-        result = {"ok": False, "error": str(e)}
+        # A ValueError raised here is a no to the job's arguments (this extension's way of saying one): a refusal, the
+        # caller's to fix. One from a library (numpy's shapes not matching) is a fault, and so is a model unreadable.
+        result = {"ok": False, "error": str(e), "refused": raised_here(e)}
     except Exception as e:
         result = {"ok": False, "error": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc()[-4000:]}
     with open(result_path, "w") as f:

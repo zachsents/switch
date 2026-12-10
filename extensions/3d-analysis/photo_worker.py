@@ -21,6 +21,8 @@ import os
 import re
 import sys
 
+from refusal import raised_here
+
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage
@@ -882,6 +884,12 @@ def main():
     args = json.load(sys.stdin)
     try:
         out = COMMANDS[sys.argv[1]](args)
+    except ValueError as e:
+        if not raised_here(e):
+            json.dump({"error": f"{type(e).__name__}: {e}"}, sys.stdout)
+            return 1
+        json.dump({"error": str(e), "refused": True}, sys.stdout)  # a no to the arguments: the caller's to fix
+        return 1
     except Exception as e:
         json.dump({"error": f"{type(e).__name__}: {e}"}, sys.stdout)
         return 1

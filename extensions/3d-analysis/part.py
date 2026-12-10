@@ -84,9 +84,9 @@ def _paths(script, params=None):
         script = os.path.join(script, "build.py")
     params = os.path.abspath(os.path.expanduser(params)) if params else os.path.join(os.path.dirname(script), "params.json")
     if not os.path.isfile(script):
-        raise ValueError(f"No build script at {script}")
+        raise sbmcp.Refused(f"No build script at {script}")
     if not os.path.isfile(params):
-        raise ValueError(f"No params file at {params}")
+        raise sbmcp.Refused(f"No params file at {params}")
     return script, params
 
 
@@ -94,7 +94,7 @@ def _read(params):
     with open(params, encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
-        raise ValueError(f"{params} isn't a JSON object")
+        raise sbmcp.Refused(f"{params} isn't a JSON object")
     return data
 
 
@@ -164,7 +164,7 @@ def _coerce(key, value, data):
         for c in meta["choices"]:
             if str(c) == str(value):
                 return c
-        raise ValueError(f"{key}: {value!r} isn't one of {meta['choices']}")
+        raise sbmcp.Refused(f"{key}: {value!r} isn't one of {meta['choices']}")
     if isinstance(was, (int, float)):
         v = float(value)
         if meta.get("min") is not None:
@@ -180,7 +180,7 @@ def _merge(data, values):
     out = copy.deepcopy(data)
     for key, value in values.items():
         if key not in out:
-            raise ValueError(f"No param {key}")
+            raise sbmcp.Refused(f"No param {key}")
         value = _coerce(key, value, data)
         if isinstance(out[key], dict):
             out[key]["value"] = value
@@ -637,7 +637,7 @@ def change(script, values, params=None, by="user"):
     now = _current(script, data)
     for key, value in values.items():
         if key not in now:
-            raise ValueError(f"No param {key} (its params: {', '.join(now)})")
+            raise sbmcp.Refused(f"No param {key} (its params: {', '.join(now)})")
         now[key] = _coerce(key, value, data)
     p = _part(script)
     stamp = time.monotonic()
