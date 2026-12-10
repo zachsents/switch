@@ -55,6 +55,7 @@ import {
   unconditioned,
 } from "./expect.ts"
 import { DraftCopies } from "./draft-copies.ts"
+import { dueOf } from "./due.ts"
 import { lost } from "./draft-words.ts"
 import { Abilities, FILLER, gate, lookedUp, NEWS } from "./gate.ts"
 import { Images } from "./image.ts"
@@ -110,34 +111,6 @@ const spaceId = (given: string | undefined) =>
     const caller = yield* Caller
     return yield* brain.read(spaceForRead, given, caller.space)
   })
-
-const DURATION = /^(?<n>\d+(?:\.\d+)?)\s*(?<unit>m|min|h|d|w)$/u
-const UNIT: Readonly<Record<string, number>> = {
-  m: 60_000,
-  min: 60_000,
-  h: 3_600_000,
-  d: 86_400_000,
-  w: 604_800_000,
-}
-const OFFSET = /(?:Z|[+-]\d{2}:?\d{2})$/u
-
-/** Minutes from now, a duration ("90m", "2h", "3d", "1w"), or a time with its offset. */
-const timeOf = (given: string | number, now: number) => {
-  if (typeof given === "number") {
-    return now + given * 60_000
-  }
-  const d = DURATION.exec(given.trim())
-  if (d?.groups) {
-    return now + Number(d.groups.n) * (UNIT[d.groups.unit ?? "m"] ?? 60_000)
-  }
-  if (!OFFSET.test(given.trim())) {
-    return new Error(
-      `${given} has no offset: it could be any hour. Give one (Z, -08:00) or a duration.`,
-    )
-  }
-  const t = Date.parse(given)
-  return Number.isNaN(t) ? new Error(`Can't read the time ${given}`) : t
-}
 
 /** Whose words a line in a space is, as I read them. */
 const SAID_BY = { agent: "I", peer: "Another agent", user: "User" } as const
@@ -296,7 +269,7 @@ const ExpectInput = Schema.Struct({
   /** One already set (as listed), to move or drop: Switchboard's `{id, …}` and `{id, retired}`. */
   id: Schema.optionalKey(Schema.String),
   what: Schema.String,
-  /** Minutes from now, a duration ("90m", "2h", "3d"), or a time with its offset. */
+  /** Epoch ms, minutes from now (a small number), a duration ("90m", "2h", "3d"), or an ISO time with its offset (due.ts). */
   by: Schema.optionalKey(Schema.Union([Schema.String, Schema.Finite])),
   source: Schema.optionalKey(Schema.String),
   otherwise: Schema.optionalKey(Schema.String),
@@ -315,7 +288,7 @@ const timeFor = (input: ExpectInput, now: number) => {
   if (input.item !== undefined && input.when !== undefined) {
     return new Error("Give item or when, not both")
   }
-  return input.by === undefined ? null : timeOf(input.by, now)
+  return input.by === undefined ? null : dueOf(input.by, now)
 }
 
 // A wait needs what brings it back, in plain code: a watch, the ask in the user's queue it hangs
@@ -435,7 +408,7 @@ const expect = tool(
     description: `X by T, else wake: one primitive for promises, watches and confirmations, judged against the brain. The work that sets it is what it wakes. Each needs what brings it back: a when, the item it hangs on, or a real time.
 - when: a query (as brain_query takes) that finds nothing until it happens: a print done, a reply landing, a page changing. The moment it finds something, you're woken to do \`what\`, and again with anything more it finds after. Use it instead of waiting or polling in a turn: set it and end your turn. It has no time: it waits until it fires or its work is dropped. On the log it looks only at events after now, and stays open after it wakes you: each new event it matches wakes you again, until you drop it or its check holds. It wakes only for what's new: a record that only says something changed (read, delivered, edited) doesn't wake you unless the watch names one of its facts (payload.data.facts.…) or its entity. One that wakes you 3 times in a row with nothing done is closed. On any other source (a work's status, an item) it's met once the turn it woke is over.
 - item: the open item in the user's queue it waits on. You're woken to do \`what\` when they answer it; no time.
-- by, with source: a real time and where it comes from (a date someone gave, an ETA, a schedule, a print's end). Never a guess.
+- by, with source: a real time (epoch ms, an ISO time with its offset, or a duration like "90m", "2h", "3d") and where it comes from (a date someone gave, an ETA, a schedule, a print's end). Never a guess.
 - check: a query that finds rows once it held. Run at by: holding, done; not, you wake with \`otherwise\`, and it's checked again after: still nothing is a surprise. With a when on the log, what shows it's all over: once it holds after a wake, the watch is met.
 - promise: true for something you'll do yourself at a time ("I'll check back at 5"). At by it's judged on what your work did; not kept, you wake to keep it, and it's judged again ten minutes on.
 Setting the same \`what\` again, or giving one's \`id\` (as listed), moves it; \`drop\` with its id or \`what\` cancels it.`,
