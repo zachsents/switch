@@ -239,6 +239,8 @@ fn main() {
         #[cfg(feature = "shot")]
         widgets::basic::gallery::shot(cx);
         #[cfg(feature = "shot")]
+        widgets::basic::gallery::diff_shot(cx);
+        #[cfg(feature = "shot")]
         shot::wheel(window.into(), cx);
         #[cfg(feature = "shot")]
         shot::film(window.into(), cx);
