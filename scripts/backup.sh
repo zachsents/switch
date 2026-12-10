@@ -265,14 +265,15 @@ mkdir -p "$new/files"
 # Folders the walks below never go into: what's left out, and node_modules, packed on its own.
 prune_dirs() {
   find "$S" \( -path "$S/releases" -o -path "$S/src" -o -path "$S/clone" -o -path "$S/release-src" -o -path "$S/gpui-src" -o -path "$S/gpui-target" -o -path "$S/gpui-target.local" -o -path "$S/backups" \
-    -o -path "$S/canary" -o -path "$S/updates-gpui" -o -path "$S/updates-gpui.old" \
+    -o -path "$S/canary" -o -path "$S/canary-brain" -o -path "$S/updates-gpui" -o -path "$S/updates-gpui.old" \
     -o -path "$S/iphone-builds" -o -path "$S/preview" -o -path "$S/procs" -o -path "$S/current" \
     -o -path "$S/extensions/*/pkg" "$@"
 }
 
 # Left out: what a deploy rebuilds (releases, checkouts, the update feed, builds), each extension's
 # pkg (installed again from its source whenever it starts), its own brain
-# copies (backups/, the canary), what lasts only while running (procs, locks), the browser a page is
+# copies (backups/, the canary and its brain, kept between deploys: copied, it was a 6 GB
+# VACUUM INTO each run, Dec 10 14:15), what lasts only while running (procs, locks), the browser a page is
 # previewed in, every SQLite file and every node_modules folder, both copied on their own below.
 # And any folder that says it's a cache (a CACHEDIR.TAG in it, as cargo writes in each build tree),
 # wherever it is: a build tree pointed into ~/.switch is tens of GB, and would fill the image.
@@ -287,6 +288,7 @@ cat >"$work/exclude" <<'EOF'
 /gpui-target.local/
 /backups/
 /canary/
+/canary-brain/
 /updates-gpui/
 /updates-gpui.old/
 /iphone-builds/

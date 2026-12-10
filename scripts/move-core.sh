@@ -49,7 +49,7 @@ secs() { echo $(($(date +%s) - $1)); }
 # here), what lasts only while running, node_modules and the brain (sent on its own).
 excludes() {
   for x in /brain.db /brain.db-wal /brain.db-shm /releases/ /current /previous /src/ /release-src/ \
-    /gpui-src/ /gpui-target/ /backups/ /canary/ /updates-gpui/ \
+    /gpui-src/ /gpui-target/ /backups/ /canary/ /canary-brain/ /updates-gpui/ \
     /updates-gpui.old/ /iphone-builds/ /preview/ /procs/ /clone/ /fetch/ /blobs/tmp/ /shots/ \
     /bin/ /host/ /browser/ /deploy.json /deploy.local /config.json /landings /landings.lock /tripped \
     /backup-last /backup-pulled /ax.switch.host.plist.retired /keychain/ /extensions/ /secrets/ /brain.seed.zst \

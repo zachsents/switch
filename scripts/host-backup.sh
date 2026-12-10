@@ -99,7 +99,7 @@ prune() {
   find "$S" \( -path "$S/releases" -o -path "$S/current" -o -path "$S/previous" -o -path "$S/src" \
     -o -path "$S/release-src" -o -path "$S/release-out" -o -path "$S/gpui-src" -o -path "$S/clone" \
     -o -path "$S/gpui-target" -o -path "$S/gpui-target.local" -o -path "$S/extension-src" \
-    -o -path "$S/backups" -o -path "$S/canary" \
+    -o -path "$S/backups" -o -path "$S/canary" -o -path "$S/canary-brain" \
     -o -path "$S/updates-gpui" \
     -o -path "$S/updates-gpui.old" -o -path "$S/iphone-builds" -o -path "$S/preview" \
     -o -path "$S/procs" -o -path "$S/fetch" -o -path "$S/blobs" -o -path "$S/host-targets" \
@@ -120,6 +120,7 @@ cat >"$work/exclude" <<'EOF'
 /extension-src/
 /backups/
 /canary/
+/canary-brain/
 /updates-gpui/
 /updates-gpui.old/
 /iphone-builds/
