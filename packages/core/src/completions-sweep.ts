@@ -7,8 +7,10 @@
 import { Brain } from "@switch/brain"
 import { Effect, Layer } from "effect"
 
-// A page holds the core's thread while it runs: about 50 ms of it on a small server.
-const PAGE = 100
+// Slow on purpose: at 100 rows a second its cold reads of the old starts and the pages it frees
+// (zeroed) kept the core machine's disk busy at 40 MB/s each way, and the core's own reads, missing
+// memory, stalled 1 to 12 s every few seconds (Dec 10, 12:25 to 12:33). About 3 rows a second.
+const PAGE = 10
 /** Prompts are matched by how they begin: one kind of completion's instructions. */
 const KEY = 120
 /** The least a start shares with the one it names. */
@@ -78,7 +80,7 @@ const sweep = Effect.gen(function* sweeping() {
     starts += page.changed
     more = page.n === PAGE
     // Between pages the core's own writes and reads go first.
-    yield* Effect.sleep("1 second")
+    yield* Effect.sleep("3 seconds")
   }
   if (items > 0) {
     yield* Effect.logInfo(
