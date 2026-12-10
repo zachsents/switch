@@ -336,6 +336,8 @@ export interface ReflectConfig {
   readonly measured: Effect.Effect<string, unknown>
   /** Dollars per look, core rebuilds included. */
   readonly budgetUsd?: number
+  /** Dollars a day for the tasks looks start: past it, none start until midnight. */
+  readonly tasksUsd?: number
 }
 
 const section = (title: string, rows: readonly string[]) =>
@@ -387,9 +389,15 @@ const gatherRead = defineRead("autonomy/reflect/gather", gather)
 
 const aroundRead = defineRead("autonomy/reflect/around", around)
 
-const promptOf = (day: Day, more: ReturnType<typeof around>, measured: string) =>
+const promptOf = (
+  day: Day,
+  more: ReturnType<typeof around>,
+  measured: string,
+  tasks: { readonly spent: number; readonly budget: number },
+) =>
   [
     `Looks so far today: ${more.today?.n ?? 0}, ${usd(more.today?.usd ?? 0)}.`,
+    `Your tasks so far today: ${usd(tasks.spent)} of ${usd(tasks.budget)} a day${tasks.spent >= tasks.budget ? "; none start until tomorrow, so keep leads held" : ""}. A task costs a few dollars, far more than a look: start one only for what's clearly worth that.`,
     measured,
     section("Failed or sent-back tool calls (kind ×count: call → result)", day.failed),
     section(
@@ -552,14 +560,14 @@ const actOn = (
   })
 
 /** Leads noted, each acted on or asked about once. */
-const takeLeads = (config: ReflectConfig, answer: unknown, day: Day, now: number) =>
+const takeLeads = (config: ReflectConfig, answer: unknown, day: Day, now: number, room: boolean) =>
   Effect.gen(function* taking() {
     const started: string[] = []
     const spaces = new Map<string, SpaceId>(day.spaces.map((s) => [s.id, s.id]))
     for (const l of list(field(answer, "leads")).slice(0, 8)) {
       const lead = yield* noteLead(l, now)
       if (lead !== null && lead.taken === null) {
-        const did = yield* actOn(config, lead, l, started.length < MAX_STARTS, spaces)
+        const did = yield* actOn(config, lead, l, room && started.length < MAX_STARTS, spaces)
         if (did !== null) {
           started.push(did)
         }
@@ -746,6 +754,23 @@ const lastHere = (db: Database) => {
   return times.length > 0 ? Math.max(...times) : null
 }
 
+const TASKS_USD = 10
+
+/** What the tasks looks started cost today, from midnight. */
+const tasksToday = (db: Database, now: number) => {
+  const midnight = new Date(now).setHours(0, 0, 0, 0)
+  return (
+    db
+      .query<{ usd: number | null }, [number]>(
+        `SELECT sum(json_extract(payload, '$.costUsd')) AS usd FROM events INDEXED BY events_ended_spend
+         WHERE type = 'turn.ended' AND seq >= ? AND json_extract(payload, '$.thread') LIKE 'reflect-%'`,
+      )
+      .get(seqAt(db, midnight))?.usd ?? 0
+  )
+}
+
+const tasksTodayRead = defineRead("autonomy/reflect/tasks-today", tasksToday)
+
 /** One look over everything since the last. */
 export const reflect = (config: ReflectConfig) =>
   Effect.gen(function* reflecting() {
@@ -759,7 +784,13 @@ export const reflect = (config: ReflectConfig) =>
     const more = yield* brain.read(aroundRead)
     // A look goes on without its measures when they can't be read.
     const measured = yield* Effect.orElseSucceed(config.measured, () => "")
-    const prompt = promptOf(day, more, measured)
+    // Its tasks are billed to their own threads (reflect-<lead>), not the look: counted here, so a
+    // look sees what its starts cost and stops starting once the day's budget is spent.
+    const tasks = {
+      spent: yield* brain.read(tasksTodayRead, now),
+      budget: config.tasksUsd ?? TASKS_USD,
+    }
+    const prompt = promptOf(day, more, measured, tasks)
     // The user's rules decide how bold a look is: what to start, ask about or leave.
     const preferences = yield* brain.read(rulesRead, [HOME], prompt)
     const done = yield* models.complete(
@@ -768,7 +799,7 @@ export const reflect = (config: ReflectConfig) =>
       [preferences, prompt].filter((s) => s !== "").join("\n\n"),
     )
     const answer = jsonOf(done.text)
-    const started = yield* takeLeads(config, answer, day, now)
+    const started = yield* takeLeads(config, answer, day, now, tasks.spent < tasks.budget)
     yield* keep(answer, day)
     const noticed = text(field(answer, "noticed")).slice(0, 600)
     const minutes = Number(field(answer, "next_minutes"))

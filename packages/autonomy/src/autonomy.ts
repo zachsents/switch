@@ -77,6 +77,8 @@ export interface AutonomyConfig {
   readonly threadOf: (space: SpaceId) => ThreadId
   /** Dollars per reflection look. */
   readonly reflectUsd?: number
+  /** Dollars a day for the tasks reflection starts. */
+  readonly reflectTasksUsd?: number
   /** Reflection's measures (measures.ts), read off the core's thread. */
   readonly measured?: Effect.Effect<string, unknown>
   /** A condition's line in a space's chat, when it has one. */
@@ -149,6 +151,7 @@ export const autonomyWorkers = (config: AutonomyConfig) =>
       yield* Effect.forkScoped(
         reflecting({
           budgetUsd: config.reflectUsd ?? 2,
+          ...(config.reflectTasksUsd !== undefined && { tasksUsd: config.reflectTasksUsd }),
           measured: config.measured ?? Effect.succeed(""),
           // No host now: it waits, and starts once one can (sessions.ts `wait`).
           start: (id, title, task) =>
