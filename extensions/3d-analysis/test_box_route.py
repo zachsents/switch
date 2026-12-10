@@ -19,6 +19,7 @@ os.environ["SB_HOME"] = os.path.join(TMP, "home")
 import box  # noqa: E402
 import hetzner  # noqa: E402
 import mesh  # noqa: E402
+import sbmcp  # noqa: E402
 
 DISK = os.path.join(TMP, "box-disk")
 calls = []
@@ -46,6 +47,15 @@ def fake_run(command=None, cwd="/root", timeout_s=600, job=None, box=None):
     with open(on_disk(cwd + "/job.json")) as f:
         j = json.load(f)
     assert os.path.exists(on_disk(j["file"])), "the plate went with the job"
+    if j["op"] == "verify":
+        sent = [m["path"] for m in j["models"]] + [j["compare"]["path"]]
+        assert len(set(sent)) == len(sent) and all(os.path.exists(on_disk(p)) for p in sent), sent
+        assert [open(on_disk(m["path"])).read() for m in j["models"]] == ["model 0", "model 1"], "each model its own"
+        with open(on_disk(j["sheet"]), "w") as f:
+            f.write("png")
+        with open(on_disk(cwd + "/result.json"), "w") as f:
+            json.dump({"ok": True, "pass": True, "checks": [], "sheet": j["sheet"]}, f)
+        return {"job": "j2", "exit": 0, "output": ""}
     for ext in (".glb", ".3mf", ".usda"):
         with open(on_disk(j["out"] + ext), "w") as f:
             f.write("made on the box")
@@ -63,7 +73,7 @@ def fake_fetch(b, there, here, timeout=0):
 
 
 def too_big(job, ctx=None, timeout=None, extra=None):
-    raise mesh.TooBig("stopped the support_model at 5.4 GB: past the 5 GB one may use on this Mac")
+    raise mesh.TooBig(f"stopped the {job['op']} at 5.4 GB: past the 5 GB one may use on this Mac")
 
 
 box.start, box.send, box.run, box.fetch = fake_start, fake_send, fake_run, fake_fetch
@@ -86,12 +96,32 @@ try:
         assert res[k].startswith(caller + "/"), f"{k} should come back beside the caller's out: {res[k]}"
         assert open(res[k]).read(), f"{k} came back empty"
 
-    # Another job too big for this Mac isn't sent anywhere by itself: its error says so.
+    # A verify too big for this Mac goes too, with its plate, its models and the plate it's compared with; its sheet
+    # comes back where the caller looks (Dec 10: a verify stopped at 5.4 GB answered "use a rented box" instead).
+    calls.clear()
+    models = []
+    for n in range(2):
+        d = os.path.join(TMP, f"m{n}")
+        os.makedirs(d)
+        models.append({"path": os.path.join(d, "part.stl"), "name": "part.stl"})  # the same file name twice
+        with open(models[-1]["path"], "w") as f:
+            f.write(f"model {n}")
+    approved = os.path.join(TMP, "KF-TEST-v1.gcode.3mf")
+    with open(approved, "w") as f:
+        f.write("approved")
+    sheet = os.path.join(caller, "verify.png")
+    res = mesh.run_worker({"op": "verify", "file": plate, "name": "KF-TEST-v2.gcode.3mf", "models": models,
+                           "others": [], "compare": {"path": approved, "name": "v1"}, "sheet": sheet})
+    assert [c[0] for c in calls] == ["start", "send", "run", "fetch"], calls
+    assert res["ran_on"] == "temp-box-test" and res["sheet"] == sheet and open(sheet).read() == "png", res
+    assert models[0]["path"].startswith(TMP + "/m0"), "the caller's job is left as it was"
+
+    # A job not sent anywhere by itself, too big for this Mac: a refusal saying where a bigger one runs.
     calls.clear()
     try:
-        mesh.run_worker({"op": "verify", "file": plate})
-        raise AssertionError("a verify too big for this Mac should fail here")
-    except mesh.TooBig:
+        mesh.run_worker({"op": "report", "files": [plate]})
+        raise AssertionError("a report too big for this Mac should be refused here")
+    except sbmcp.Refused:
         pass
     assert not calls, calls
 
@@ -105,4 +135,4 @@ try:
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 
-print("box route: a support_model too big for this Mac runs on a rented box, its files back beside the caller's")
+print("box route: a support_model or verify too big for this Mac runs on a rented box, its files back beside the caller's; another is refused")

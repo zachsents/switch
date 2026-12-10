@@ -92,13 +92,33 @@ def worker_env():
     return env
 
 
-class TooBig(RuntimeError):
-    """A worker stopped for running past the memory one may use here."""
+class TooBig(sbmcp.Refused):
+    """A worker stopped for running past the memory one may use here. The guard working, not the extension failing:
+    when it isn't sent to a rented box by itself, the caller gets it as a refusal saying where a bigger one runs, which
+    never counts toward the extension failing. A worker that crashes or is killed some other way stays an error."""
 
 
-BOXED = {"support_model": ("file",)}
-"""Jobs that go to a rented box by themselves when they can't fit on this Mac, and their input files' keys. The box
-(box.py's, 16 GB) runs the same worker in the same pinned environment, and what it writes comes back here."""
+BOXED = {"support_model": ("file",), "verify": ("file", "models[].path", "others[].path", "compare.path")}
+"""Jobs that go to a rented box by themselves when they can't fit on this Mac, and their input files' keys (`k[].p`:
+the `p` of each entry in the list `k`; `k.p`: the `p` of the object `k`). The box (box.py's, 16 GB) runs the same worker
+in the same pinned environment, and what it writes comes back here."""
+
+
+def boxed_inputs(job, keys):
+    """Each input file key in job names, as (holder, key) to read and set its path by: the job itself for `file`,
+    each entry for `models[].path`, the object for `compare.path`. Missing or empty ones are left out."""
+    for k in keys:
+        if "[]." in k:
+            top, sub = k.split("[].", 1)
+            holders = [(e, sub) for e in job.get(top) or [] if isinstance(e, dict)]
+        elif "." in k:
+            top, sub = k.split(".", 1)
+            holders = [(job[top], sub)] if isinstance(job.get(top), dict) else []
+        else:
+            holders = [(job, k)]
+        for holder, key in holders:
+            if holder.get(key):
+                yield holder, key
 
 
 def run_worker(job, ctx=None, timeout=TIMEOUT_S, extra=None):
@@ -133,13 +153,13 @@ def run_on_box(job, ctx=None, timeout=TIMEOUT_S):
         for name in os.listdir(HERE):
             if name.endswith(".py"):
                 shutil.copy2(os.path.join(HERE, name), os.path.join(stage, "code", name))
-        sent = dict(job)
-        for k in BOXED[job["op"]]:
-            if sent.get(k):
-                dst = os.path.join(stage, "in", os.path.basename(sent[k]))
-                shutil.copy2(sent[k], dst)
-                sent[k] = there + "/in/" + os.path.basename(dst)
-        home = os.path.dirname(os.path.abspath(job["out"]))  # where the caller wants what it makes
+        sent = json.loads(json.dumps(job))  # its own copy, nested lists and objects too
+        for n, (holder, k) in enumerate(boxed_inputs(sent, BOXED[job["op"]])):
+            base = f"{n}-{os.path.basename(holder[k])}"  # two models may share a file name
+            shutil.copy2(holder[k], os.path.join(stage, "in", base))
+            holder[k] = there + "/in/" + base
+        made = job.get("out") or job.get("sheet")
+        home = os.path.dirname(os.path.abspath(made)) if made else tmp  # where the caller wants what it makes
         for k in ("out", "sheet"):
             if sent.get(k):
                 sent[k] = there + "/out/" + os.path.basename(sent[k])

@@ -490,6 +490,7 @@ export const runtimeLayer = (options: {
       /** An extension on a machine, for the gateway: each session is one run, waited for. */
       const remote = (machine: string, extension: string, name = extension): Plug => ({
         name,
+        machine,
         ...(name !== extension && { instance: { extension, machine } }),
         transport: Effect.gen(function* linking() {
           let { host, run } = yield* runOf(machine, extension)

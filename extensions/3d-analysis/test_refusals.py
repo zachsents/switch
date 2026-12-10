@@ -27,6 +27,30 @@ def _fault():
     raise RuntimeError("the solver crashed")
 
 
+import mesh  # noqa: E402
+
+
+def _guard_stops(job, ctx=None, timeout=None, extra=None):
+    raise mesh.TooBig("stopped the report at 5.4 GB: past the 5 GB one may use on this Mac; a bigger one runs on a "
+                      "rented box (box_start, box_send, box_run)")
+
+
+def _killed(job, ctx=None, timeout=None, extra=None):
+    raise RuntimeError("the worker stopped (exit -9): Killed")
+
+
+@app.tool(name="test_too_big", schema={"type": "object", "properties": {}})
+def _too_big():
+    mesh.run_here = _guard_stops
+    return mesh.run_worker({"op": "report", "files": []})
+
+
+@app.tool(name="test_killed", schema={"type": "object", "properties": {}})
+def _worker_killed():
+    mesh.run_here = _killed
+    return mesh.run_worker({"op": "report", "files": []})
+
+
 def words(result):
     return "\n".join(b.get("text", "") for b in result.get("content", []))
 
@@ -48,6 +72,14 @@ with sbmcp.Client(app) as mcp:
     # A fault of the tool's own stays an error, unmarked.
     r = mcp.result("test_fault")
     assert r.get("isError") is True and not refused(r), f"a crash is an error, not a refusal: {r}"
+    # The memory guard stopping a job too big for this Mac (one not sent to a box by itself): refused, saying where a
+    # bigger one runs (Dec 10: a verify stopped at 5.4 GB counted toward "3 calls in a row failed" and an errors row).
+    r = mcp.result("test_too_big")
+    assert refused(r), f"a job the memory guard stopped is a refusal: {r}"
+    assert "rented box" in words(r), f"it says where a bigger one runs: {words(r)}"
+    # A worker killed some other way (out of memory, a crash) stays an error.
+    r = mcp.result("test_killed")
+    assert r.get("isError") is True and not refused(r), f"a killed worker is an error, not a refusal: {r}"
 
 # The worker: a ValueError its own code raised is a refusal; one from a library under it is a fault.
 try:
@@ -60,4 +92,4 @@ try:
 except ValueError as e:
     assert not refusal.raised_here(e), "a library's ValueError is a fault"
 
-print("refusals: missing paths and bad arguments refused, faults kept as errors")
+print("refusals: missing paths, bad arguments and memory-guard stops refused; faults and killed workers kept as errors")

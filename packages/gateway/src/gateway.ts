@@ -102,6 +102,8 @@ export interface Plug {
   readonly instance?: Instance
   /** Switch's own, run in the core's process (`inProcess`), not on a host. */
   readonly local?: boolean
+  /** The machine it runs on, when it runs on a host: what its errors are recorded against. */
+  readonly machine?: string
 }
 
 export interface Instance {
@@ -761,6 +763,8 @@ interface Offered {
   readonly speaking: ReadonlySet<string>
   readonly widgets: readonly Widget[]
   readonly needs: readonly Need[]
+  /** The machine it runs on (its plug's), when known. */
+  readonly machine?: string
 }
 
 export class Gateway extends Context.Service<
@@ -981,8 +985,15 @@ export class Gateway extends Context.Service<
           streaks.set(app, n)
           if (n >= CALLS_FAILING) {
             failing(app, "calls", `${n} calls in a row failed; the last, ${tool}: ${clip(why)}`)
-            // Again and again is the extension failing, not a caller's mistake: a record of it.
-            reportError({ surface: `extension:${app}`, message: `${tool}: ${why}` })
+            // Again and again is the extension failing, not a caller's mistake: a record of it,
+            // against the machine it runs on, not the core's (Dec 10: a verify on a Mac recorded
+            // as the core's server's).
+            const machine = connected.get(app)?.machine
+            reportError({
+              surface: `extension:${app}`,
+              message: `${tool}: ${why}`,
+              ...(machine !== undefined && { machine }),
+            })
           }
         }
         const callWorked = (app: string) => {
@@ -1482,7 +1493,15 @@ export class Gateway extends Context.Service<
                 Option.getOrElse((): readonly Need[] => []),
               )
               const about = client.getInstructions() ?? ""
-              const offered: Offered = { client, about, tools, speaking, widgets, needs }
+              const offered: Offered = {
+                client,
+                about,
+                tools,
+                speaking,
+                widgets,
+                needs,
+                ...(plug.machine !== undefined && { machine: plug.machine }),
+              }
               connected.set(plug.name, offered)
               if (plug.local === true) {
                 locals.add(plug.name)
