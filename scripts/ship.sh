@@ -1056,6 +1056,7 @@ SQL
   : >"$LOGS/canary.log"
   stop_canary
   tp=$(now)
+  bin=$(core_bin "$rel")
   # A brain this build can't open (events no upcast reads, a newer build's tables) fails here, with
   # the live core untouched, rather than in the swap.
   if ! SWITCH_DIR=$canary SWITCH_CONFIG=$S/config.json SWITCH_BRAIN=$cbrain \
@@ -1443,7 +1444,8 @@ case ${1:-} in
   after) after "$2" "${3:-}" "${4:-}" ;;
   landed) landed "$2" "${3:-}" "${4:-}" ;;
   live) live ;;
-  refresh) refresh "$2" "$3" ;;
+  # At background priority, as the clone it replaced was.
+  refresh) background sh -c '. "$1"; refresh "$2" "$3"' sh "$(dirname "$SELF")/os.sh" "$2" "$3" ;;
   "") echo "usage: ship.sh <sha> | watch <sha> <prev> | rollback <sha> <prev> | app <sha>" >&2; exit 2 ;;
   *) ship "$1" ;;
 esac
