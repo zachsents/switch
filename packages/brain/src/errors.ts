@@ -187,6 +187,8 @@ interface Counted {
   report: ErrorReport
   /** Times since it was last sent. */
   count: number
+  /** Whether it named its own machine and version, or takes this process's as it's sent. */
+  named: { readonly machine: boolean; readonly version: boolean }
 }
 
 type Sink = (reports: readonly ErrorReport[]) => Promise<boolean> | boolean
@@ -212,7 +214,15 @@ const flush = async () => {
     schedule()
     return
   }
-  const batch = due.map(([, c]) => ({ ...c.report, count: c.count }))
+  // This process's machine and version as they stand when it's sent: one counted before the
+  // process said them (`sendErrorsTo`, a failure at its start) would otherwise go without, and an
+  // error with no release is never seen as fixed by a later one.
+  const batch = due.map(([, c]) => ({
+    ...c.report,
+    ...(!c.named.machine && { machine: own.machine }),
+    ...(!c.named.version && { version: own.version }),
+    count: c.count,
+  }))
   sending = true
   const ok = await Promise.resolve(sink(batch)).catch(() => false)
   sending = false
@@ -254,7 +264,11 @@ export const reportError = (r: ErrorInput) => {
     if (was) {
       was.count += report.count
     } else if (counted.size < KINDS_MAX) {
-      counted.set(key, { report, count: report.count })
+      counted.set(key, {
+        report,
+        count: report.count,
+        named: { machine: r.machine !== undefined, version: r.version !== undefined },
+      })
     }
     if (counted.size > WAITING_MAX) {
       const oldest = counted.keys().next().value
