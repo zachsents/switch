@@ -3,7 +3,6 @@
 // layers. One port carries client sync, commands, the apps' tools and delegation.
 import type { Database } from "bun:sqlite"
 import path from "node:path"
-import { completionsSweep } from "./completions-sweep.ts"
 import { BunHttpServer } from "@effect/platform-bun"
 import type { Machine, Memory, Thread, Triage } from "@switch/agent"
 import { turnHostsUnreachable } from "./trouble.ts"
@@ -755,7 +754,6 @@ const layerWorkers = Layer.unwrap(
             layerNotify,
             layerMove,
             migrations,
-            completionsSweep,
             scriptsRetire,
             itemChecks,
             limitsWorker,
