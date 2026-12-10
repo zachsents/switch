@@ -7,6 +7,9 @@ import { Database } from "bun:sqlite"
 import { readNames, runAsked } from "./reads.ts"
 import type { Read } from "./reads.ts"
 
+/** How often reads that waited in a queue are said: the worst of them, with a count. */
+const ANSWER_EVERY_MS = 5000
+
 /** A read that takes this long is logged, by name, wherever it ran. */
 export const SLOW_READ_MS = Number(process.env.SWITCH_SLOW_READ_MS ?? 1000)
 
@@ -228,6 +231,29 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
     readies.push(ready)
   }
   const shared = threads.slice(kept)
+  // Reads that waited behind others, said at most once each ANSWER_EVERY_MS: the worst, and how
+  // many more (a swap's first seconds queued 69 in 20 s, a line each).
+  let worst: { ms: number; behind: number; name: string } | null = null
+  let more = 0
+  let said = 0
+  const queued = (ms: number, behind: number, name: string) => {
+    if (worst === null || ms > worst.ms) {
+      worst = { ms, behind, name }
+    }
+    more += 1
+    const now = performance.now()
+    if (now - said < ANSWER_EVERY_MS) {
+      return
+    }
+    said = now
+    const w = worst
+    const others = more - 1
+    worst = null
+    more = 0
+    console.warn(
+      `slow brain answer: ${Math.round(w.ms)} ms, asked behind ${w.behind}: ${w.name}${others > 0 ? ` (and ${others} more queued)` : ""}`,
+    )
+  }
 
   const run = async <Args extends readonly unknown[], A>(read: Read<Args, A>, args: Args) => {
     const thread = leastBusy(read.urgent === true ? threads : shared)
@@ -252,7 +278,7 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
     // Its run is logged where it ran when slow; here, a wait for the reader (or this thread).
     const ms = performance.now() - t0
     if (ms >= SLOW_READ_MS && behind > 0) {
-      console.warn(`slow brain answer: ${Math.round(ms)} ms, asked behind ${behind}: ${read.name}`)
+      queued(ms, behind, read.name)
     }
     return value
   }
