@@ -1,7 +1,7 @@
 // The daemon, a machine's host alone (with the agent turns the core places there), or the brain
 // readied for this build.
 import { BunRuntime } from "@effect/platform-bun"
-import { discover } from "@switch/agent"
+import { discover, loginsSettled } from "@switch/agent"
 import { sendErrorsTo } from "@switch/brain"
 import { Effect, Layer, Logger } from "effect"
 
@@ -101,8 +101,12 @@ export const run = (command: string | undefined) => {
     BunRuntime.runMain(
       Effect.gen(function* serving() {
         yield* holdBrain((yield* CoreConfig).brain)
+        // Stopping (a deploy's swap), a Claude login's refresh under way is saved first: cut off,
+        // its rotated token is lost, and the core started next spends the revoked one.
+        yield* Effect.addFinalizer(() => loginsSettled)
         return yield* Layer.launch(layerServer())
       }).pipe(
+        Effect.scoped,
         Effect.provide(Logger.layer([failureLogger("core")], { mergeWithExisting: true })),
         Effect.provide(CoreConfig.layer),
       ),

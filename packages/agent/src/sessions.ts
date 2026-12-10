@@ -1074,21 +1074,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         // turns that ran on it, its token hours from lapsing and never rewritten, and the login
         // read as signed out in Health and Settings for nothing (3 December 2026).
         yield* close(live)
-        const found =
-          providerOf(live.host) === "claude" && NO_LOGIN_FOUND.test(end.result)
-            ? yield* loginFound(live.host)
-            : null
-        if (found === true) {
-          yield* Effect.logWarning(`${live.host.id}: a turn found no login, but it's there now`)
-        } else if (providerOf(live.host) === "claude" && live.host.token === undefined) {
-          // Held out until its login is found there again, not for a while: Dec 7, a Mac's login
-          // was lost with its Keychain, and each time a 10-minute hold lapsed the next turn went
-          // back to it and failed (6 turns in 90 minutes).
-          yield* holdUntil(live.host.id, "Signed out", loginFound)
-        } else {
-          yield* hosts.limit(live.host.id, Date.now() + 10 * MINUTE, "Signed out")
-          yield* report(live.host.id)
-        }
+        yield* holdSignedOut(live, end.result)
       } else if (end.result === NOT_STARTED) {
         // It carries on on another host (its end recorded that); this one waits until it starts.
         yield* close(live)
@@ -1959,6 +1945,36 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           ),
         ),
       )
+    })
+
+  /** A login a turn found signed out: held out of turns, as long as fits how it went out. */
+  const holdSignedOut = (live: Live, result: string) =>
+    Effect.gen(function* holdingSignedOut() {
+      const found =
+        providerOf(live.host) === "claude" && NO_LOGIN_FOUND.test(result)
+          ? yield* loginFound(live.host)
+          : null
+      if (found === true) {
+        yield* Effect.logWarning(`${live.host.id}: a turn found no login, but it's there now`)
+      } else if (providerOf(live.host) === "claude" && live.host.token === undefined) {
+        // Held out until its login is found there again, not for a while: Dec 7, a Mac's login
+        // was lost with its Keychain, and each time a 10-minute hold lapsed the next turn went
+        // back to it and failed (6 turns in 90 minutes).
+        yield* holdUntil(live.host.id, "Signed out", loginFound)
+      } else if (providerOf(live.host) === "claude") {
+        // A lent login whose token was revoked: held out (every turn and triage batch going to
+        // the others) until the core holds a new token for it, signed in again or refreshed, not
+        // for a while: Dec 10, a 10-minute hold sent turns and triage back to two revoked logins.
+        const ranOn = live.runner.until
+        yield* holdUntil(live.host.id, "Signed out", (host) =>
+          host.token === undefined
+            ? Effect.succeed(null)
+            : host.token.pipe(Effect.map((c) => c !== null && c.until !== ranOn)),
+        )
+      } else {
+        yield* hosts.limit(live.host.id, Date.now() + 10 * MINUTE, "Signed out")
+        yield* report(live.host.id)
+      }
     })
 
   const comeBack = (id: string, until: number) =>

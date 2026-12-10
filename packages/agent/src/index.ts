@@ -82,6 +82,7 @@ export {
 export type { Account, Login } from "./accounts.ts"
 export {
   claudeCredential,
+  loginsSettled,
   forgetLogin,
   hasLogin,
   lentHost,

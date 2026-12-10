@@ -151,25 +151,61 @@ const writeClaude = (configDir: string, where: Stored["where"], whole: typeof Js
     return said.code === 0
   })
 
+/** A refresh the provider turned down, or that never reached it: what it said, never a token. */
+class RefreshFailedError extends Error {
+  /** How long it asked to be left alone (`Retry-After`), in ms; 0 when it didn't say. */
+  readonly retryAfter: number
+  /** The provider's HTTP status; 0 when it gave none (a timeout, a network error). */
+  readonly status: number
+  constructor(message: string, retryAfter = 0, status = 0) {
+    super(message)
+    this.name = "RefreshFailedError"
+    this.retryAfter = retryAfter
+    this.status = status
+  }
+}
+
+const retryAfterOf = (response: Response) => {
+  const said = response.headers.get("retry-after") ?? ""
+  const seconds = Number(said)
+  if (said !== "" && Number.isFinite(seconds)) {
+    return seconds * 1000
+  }
+  const at = Date.parse(said)
+  return Number.isNaN(at) ? 0 : Math.max(0, at - Date.now())
+}
+
 const refreshClaude = (oauth: typeof ClaudeOauth.Type) =>
-  Effect.tryPromise(async () => {
-    const response = await fetch(CLAUDE_TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        grant_type: "refresh_token",
-        refresh_token: oauth.refreshToken,
-        client_id: CLAUDE_CLIENT_ID,
-        ...(oauth.scopes !== undefined && { scope: oauth.scopes.join(" ") }),
-      }),
-      signal: AbortSignal.timeout(30_000),
-    })
-    if (!response.ok) {
-      // Its error and description (`invalid_grant`, `Refresh token not found or invalid`), never a token.
-      const said = await response.text()
-      throw new Error(`Claude token refresh: ${response.status} ${said.slice(0, 200)}`)
-    }
-    return Schema.decodeUnknownSync(Refreshed)(await response.json())
+  Effect.tryPromise({
+    try: async () => {
+      const response = await fetch(CLAUDE_TOKEN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          grant_type: "refresh_token",
+          refresh_token: oauth.refreshToken,
+          client_id: CLAUDE_CLIENT_ID,
+          ...(oauth.scopes !== undefined && { scope: oauth.scopes.join(" ") }),
+        }),
+        signal: AbortSignal.timeout(30_000),
+      })
+      if (!response.ok) {
+        // Its status and error (`429 rate_limit_error`, `400 invalid_grant`), never a token.
+        const text = await response.text()
+        const said = text.replaceAll(/\s+/gu, " ").slice(0, 200)
+        throw new RefreshFailedError(
+          `${String(response.status)} ${said}`,
+          retryAfterOf(response),
+          response.status,
+        )
+      }
+      return Schema.decodeUnknownSync(Refreshed)(await response.json())
+    },
+    // What went wrong, by name: a status and the provider's words, a timeout, a network error.
+    catch: (e) =>
+      e instanceof RefreshFailedError
+        ? e
+        : new RefreshFailedError(e instanceof Error ? `${e.name}: ${e.message}` : String(e)),
   })
 
 /**
@@ -327,21 +363,97 @@ const readOnlyLogins = () => process.env.SWITCH_CANARY === "true"
  * login's one refresh token and be lost with it, leaving the live core a revoked one. Only the live
  * core refreshes.
  */
-const refreshed = (configDir: string, oauth: typeof ClaudeOauth.Type) =>
-  readOnlyLogins()
-    ? Effect.succeed(null)
-    : Effect.result(refreshClaude(oauth)).pipe(
-        Effect.flatMap((fresh) =>
-          Result.isSuccess(fresh)
-            ? Effect.succeed(fresh.success)
-            : Effect.as(
-                Effect.logWarning(
-                  `Claude login: refresh failed: ${path.basename(configDir)}: ${String(fresh.failure)}`,
-                ),
-                null,
-              ),
-        ),
+/** Logins being read or refreshed now: a core stopping waits for them (`loginsSettled`). */
+const busy = { logins: 0 }
+
+/**
+ * Once every refresh under way has been saved, or 20 s: a core stopping (a deploy's swap) waits on
+ * it, since a refresh cut off after the provider rotated its token and before it was saved leaves
+ * the login a revoked token, and the core that starts next spends it again.
+ */
+export const loginsSettled = Effect.gen(function* settling() {
+  const until = Date.now() + 20_000
+  while (busy.logins > 0 && Date.now() < until) {
+    yield* Effect.sleep("100 millis")
+  }
+})
+
+/**
+ * A refresh under way, marked beside its login before it's sent: one still marked when the login
+ * is read next was cut off (the process stopped) after it may have rotated the token, unsaved.
+ */
+const refreshingFile = (configDir: string) => path.join(configDir, ".credentials.refreshing")
+
+const fingerprint = (token: string) => createHash("sha256").update(token).digest("hex").slice(0, 16)
+
+const markRefreshing = (configDir: string, oauth: typeof ClaudeOauth.Type) => {
+  writeFileAtomic(
+    refreshingFile(configDir),
+    JSON.stringify({ at: Date.now(), token: fingerprint(oauth.refreshToken), pid: process.pid }),
+    { mode: 0o600 },
+  )
+}
+
+const unmarkRefreshing = (configDir: string) => {
+  rmSync(refreshingFile(configDir), { force: true })
+}
+
+/** A refresh of this very token cut off before it was saved, as its mark says; it's cleared. */
+const cutOff = (configDir: string, oauth: typeof ClaudeOauth.Type) =>
+  Effect.gen(function* checking() {
+    const file = refreshingFile(configDir)
+    if (!existsSync(file)) {
+      return
+    }
+    const said = decodeJson(readFileSync(file, "utf-8"))
+    unmarkRefreshing(configDir)
+    const mark = Option.isSome(said) ? said.value : {}
+    if (mark.token === fingerprint(oauth.refreshToken)) {
+      const at = typeof mark.at === "number" ? new Date(mark.at).toISOString() : "?"
+      const how =
+        mark.pid === process.pid
+          ? "got no answer (a timeout or network error)"
+          : "was cut off before it was saved (the core stopped mid-refresh)"
+      yield* Effect.logError(
+        `Claude login: ${path.basename(configDir)}: a refresh begun at ${at} ${how}; the provider may have rotated its token, leaving this one revoked`,
       )
+    }
+  })
+
+/**
+ * When each login may be refreshed again after one failed, by CLAUDE_CONFIG_DIR. Its access token
+ * still has hours left, so a refresh turned down (rate limited, the provider down) waits rather than
+ * being tried again by every turn, lend and check that reads it, which keeps the limit hit.
+ */
+const refreshAfter = new Map<string, number>()
+/** How long a failed refresh waits before the next, unless the provider says longer. */
+const REFRESH_RETRY = 5 * MINUTE
+/** The longest it waits, and how close to the token's end it stops waiting. */
+const REFRESH_RETRY_MAX = 30 * MINUTE
+
+const refreshed = (configDir: string, oauth: typeof ClaudeOauth.Type) =>
+  Effect.gen(function* refreshing() {
+    const now = Date.now()
+    if (readOnlyLogins() || now < (refreshAfter.get(configDir) ?? 0)) {
+      return null
+    }
+    markRefreshing(configDir, oauth)
+    const fresh = yield* Effect.result(refreshClaude(oauth))
+    if (Result.isSuccess(fresh)) {
+      refreshAfter.delete(configDir)
+      return fresh.success
+    }
+    // Turned down by the provider, nothing was rotated; one that never got an answer may have been.
+    if (fresh.failure.status !== 0) {
+      unmarkRefreshing(configDir)
+    }
+    const wait = Math.min(Math.max(REFRESH_RETRY, fresh.failure.retryAfter), REFRESH_RETRY_MAX)
+    refreshAfter.set(configDir, Math.min(now + wait, oauth.expiresAt - 10 * MINUTE))
+    yield* Effect.logWarning(
+      `Claude login: refresh failed: ${path.basename(configDir)}: ${fresh.failure.message}`,
+    )
+    return null
+  })
 
 /**
  * A Claude login as it stands, refreshed first when its access token has under four hours left;
@@ -353,6 +465,12 @@ const claudeLogin = (configDir: string) =>
     // Refreshed and saved as one: a restart between the two would lose the rotated token.
     Effect.uninterruptible(
       Effect.gen(function* refreshing() {
+        busy.logins += 1
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            busy.logins -= 1
+          }),
+        )
         // A refresh the Keychain didn't take is still the login: it's saved before anything else.
         const unsaved = yield* heldOf(configDir)
         if (unsaved !== null && (yield* writeClaude(configDir, unsaved.where, unsaved.whole))) {
@@ -362,6 +480,7 @@ const claudeLogin = (configDir: string) =>
         if (stored === null) {
           return null
         }
+        yield* cutOff(configDir, stored.oauth)
         const now = Date.now()
         const kept: Lendable = { credential: credentialOf(stored.oauth), inner: stored.inner }
         if (stored.oauth.expiresAt - now > CLAUDE_REFRESH_BEFORE) {
@@ -393,6 +512,7 @@ const claudeLogin = (configDir: string) =>
           const unsavedLogin = parseStored(JSON.stringify(whole), again.where)
           if (saved) {
             release(configDir)
+            unmarkRefreshing(configDir)
           } else if (unsavedLogin !== null) {
             yield* Effect.logError("Claude login: refreshed but not saved; held beside it")
             yield* Effect.ignore(
@@ -419,8 +539,9 @@ const claudeLogin = (configDir: string) =>
             { concurrency: "unbounded", discard: true },
           ),
         )
+        yield* Effect.logInfo(`Claude login: ${path.basename(configDir)} refreshed`)
         return login
-      }),
+      }).pipe(Effect.scoped),
     ),
   )
 
