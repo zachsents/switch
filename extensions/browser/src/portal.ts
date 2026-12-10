@@ -1,8 +1,8 @@
 // An ask's live view (Switchboard's portals, its SPEC §11.4): this Mac's screen, streamed as H.264 by
 // screen-relay's engine (pinned in package.json) on loopback, for the core to relay to the user's
 // own apps. The engine is built here from the package once (with screen-relay-keys.patch: typed
-// characters go as the layout's real keystrokes, which a secure field and the login window read,
-// not as text they ignore), started when a view opens and stopped once none is left. Every view gets a grant of its own, for one connection, which closing it
+// characters go as the layout's real keystrokes, and input declares a person's activity, which the
+// login window waits on before it checks a password), started when a view opens and stopped once none is left. Every view gets a grant of its own, for one connection, which closing it
 // revokes; the engine's own token never leaves this process. Opening one to drive brings its
 // session's tab to the front first, since the engine shows the whole screen. Nothing of what it
 // shows or what's typed in it passes through here.

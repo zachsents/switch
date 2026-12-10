@@ -5,13 +5,50 @@
  BACKEND_DIR_macos = macos
  BACKEND_FLAGS_macos = -mmacosx-version-min=12.3 -Werror=unguarded-availability-new
 -BACKEND_LIBS_macos = -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework ApplicationServices -framework AppKit -framework Foundation
-+BACKEND_LIBS_macos = -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework ApplicationServices -framework AppKit -framework Carbon -framework Foundation
++BACKEND_LIBS_macos = -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework ApplicationServices -framework AppKit -framework Carbon -framework IOKit -framework Foundation
  ifneq ($(filter-out $(AVAILABLE_BACKENDS),$(BACKENDS)),)
  $(error Unknown BACKENDS '$(filter-out $(AVAILABLE_BACKENDS),$(BACKENDS))'; available: $(AVAILABLE_BACKENDS))
  endif
---- a/src/engine/backends/macos/input.mm	2026-12-09 00:17:04
-+++ b/src/engine/backends/macos/input.mm	2026-12-09 00:17:29
-@@ -202,11 +202,59 @@
+--- a/src/engine/backends/macos/input.mm
++++ b/src/engine/backends/macos/input.mm
+@@ -4,6 +4,7 @@
+ #include "backends/macos/keys.hpp"
+ #include <AppKit/AppKit.h>
+ #include <Carbon/Carbon.h>
++#include <IOKit/pwr_mgt/IOPMLib.h>
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
+@@ -145,6 +146,7 @@
+     lock.unlock();
+     releaseHeld();
+     if (source) { CFRelease(source); source = nullptr; }
++    if (activity != kIOPMNullAssertionID) { IOPMAssertionRelease(activity); activity = kIOPMNullAssertionID; }
+   }
+   CGEventFlags flags() const {
+     CGEventFlags value = capsLock ? kCGEventFlagMaskAlphaShift : 0;
+@@ -169,7 +171,20 @@
+     CGEventPost(eventTap, event);
+     CFRelease(event);
+   }
++  /// Declares the viewer's key, click and scroll as a person's activity: posted events aren't, and
++  /// the login window, while it waits on activity, fails an unlock's password unchecked without it.
++  IOPMAssertionID activity = kIOPMNullAssertionID;
++  void declareActivity(const InputJob& job) {
++    switch (job.kind) {
++      case InputJob::Kind::key: case InputJob::Kind::text: case InputJob::Kind::button:
++      case InputJob::Kind::motion: case InputJob::Kind::scroll:
++        IOPMAssertionDeclareUserActivity(CFSTR("screen-relay input"), kIOPMUserActiveLocal, &activity);
++        break;
++      default: break;
++    }
++  }
+   void apply(const InputJob& job) {
++    declareActivity(job);
+     const CGEventFlags state = flags();
+     switch (job.kind) {
+       case InputJob::Kind::key:
+@@ -202,6 +217,43 @@
      units[1] = UniChar(0xdc00 + ((codepoint - 0x10000) & 0x3ff));
      return 2;
    }
@@ -55,10 +92,10 @@
    void type(uint32_t codepoint) {
      if (codepoint == '\n' || codepoint == '\t') {
        const NativeKey key = NativeKey(codepoint == '\n' ? kVK_Return : kVK_Tab);
-       send(keyEvent(key, true, 0));
+@@ -209,6 +261,17 @@
        send(keyEvent(key, false, 0));
-+      return;
-+    }
+       return;
+     }
 +    if (const auto stroke = strokeFor(codepoint)) {
 +      const CGEventFlags shift = stroke->shift ? kCGEventFlagMaskShift : 0;
 +      const CGEventFlags both = shift | (stroke->option ? kCGEventFlagMaskAlternate : 0);
@@ -68,6 +105,8 @@
 +      send(keyEvent(NativeKey(stroke->key), false, both));
 +      if (stroke->option) send(keyEvent(NativeKey(kVK_Option), false, shift));
 +      if (stroke->shift) send(keyEvent(NativeKey(kVK_Shift), false, 0));
-       return;
-     }
++      return;
++    }
      UniChar units[2];
+     const UniCharCount count = unicodeUnits(codepoint, units);
+     for (const bool press : {true, false}) {
