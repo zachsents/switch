@@ -35,13 +35,12 @@ test("a script with its own #! is left as it is", () => {
   expect(runText("#!/usr/bin/env python3\nprint(1)")).toBe("#!/usr/bin/env python3\nprint(1)")
 })
 
+/** Whether `pid` runs: a zombie isn't (a container's init may leave the host's runs unreaped). */
 const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
+  const state = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)])
+    .stdout.toString()
+    .trim()
+  return state !== "" && !state.startsWith("Z")
 }
 
 const scriptEnv = () => ({ PATH: "/usr/bin:/bin" })
@@ -92,14 +91,15 @@ test.skipIf(process.platform === "win32")(
       expect(second).not.toBe(first)
       expect(alive(second)).toBe(true)
       expect(readFileSync(path.join(root, "scripts", "s-test", "session.1"), "utf-8")).toBe("2")
-      // Retired, it stops.
+      // Retired, it stops (once the grace of the stop before it is up).
       after.want([])
-      expect(await gone(second, 5000)).toBe(true)
+      expect(await gone(second, 15_000)).toBe(true)
     } finally {
       after?.close()
       rmSync(root, { recursive: true, force: true })
     }
   },
+  30_000,
 )
 
 test.skipIf(process.platform !== "darwin")("this process's login session reads", () => {
