@@ -36,6 +36,8 @@ export interface Stats {
   last_poll_at: number | null
   last_change_at: number | null
   error: string | null
+  /** Since when it has been failing without a clean pass between (ms), while it is. */
+  failing_since: number | null
   last_failure: string | null
   last_failure_at: number | null
 }
@@ -50,6 +52,7 @@ export const stats: Stats = {
   last_poll_at: null,
   last_change_at: null,
   error: null,
+  failing_since: null,
   last_failure: null,
   last_failure_at: null,
 }
@@ -97,6 +100,31 @@ const fetchOnce = (url: string, headers: Record<string, string>) =>
       return { status: res.status, headers: res.headers, raw: await res.text() }
     },
     catch: (e) => (e instanceof Error ? e : new RuntimeError(String(e))),
+  })
+
+/** GitHub's own hiccups: a gateway that gave up, or a server too busy for a moment. */
+const GATEWAY = new Set([502, 503, 504])
+/** How long a GET waits before each try again, after a hiccup: GitHub's, or the network's. */
+const RETRY_MS = Number(env("GITHUB_PRS_RETRY_MS") ?? 1000)
+export const RETRIES_MS = [RETRY_MS, RETRY_MS * 4]
+
+/**
+ * A read tried again, with backoff, while it fails on the way (a timeout, a dropped socket, a name
+ * that didn't resolve) or GitHub's gateway answers for it: only the last try's failure is told.
+ */
+export const patiently = <A extends { readonly status: number }, E>(
+  once: Effect.Effect<A, E>,
+  waits: readonly number[] = RETRIES_MS,
+) =>
+  Effect.gen(function* trying() {
+    for (const wait of waits) {
+      const got = yield* Effect.result(once)
+      if (got._tag === "Success" && !GATEWAY.has(got.success.status)) {
+        return got.success
+      }
+      yield* Effect.sleep(wait)
+    }
+    return yield* once
   })
 
 const tokenFromGh = Effect.promise(async () => {
@@ -305,10 +333,12 @@ export const get = (
         const [etag] = cached
         headers["If-None-Match"] = etag
       }
-      const { status, headers: got, raw } = yield* fetchOnce(url, headers)
+      const { status, headers: got, raw } = yield* patiently(fetchOnce(url, headers))
       stats.requests += 1
       const remaining = got.get("x-ratelimit-remaining")
-      if (remaining !== null && remaining !== "") {
+      // Search has its own, smaller allowance (30 a minute): the standing is the core one.
+      const resource = got.get("x-ratelimit-resource")
+      if (remaining !== null && remaining !== "" && (resource === null || resource === "core")) {
         const s = standingOf(account)
         s.rate_remaining = Math.trunc(Number(remaining))
         s.rate_reset = Math.trunc(Number(got.get("x-ratelimit-reset") ?? "0")) * 1000 || null
