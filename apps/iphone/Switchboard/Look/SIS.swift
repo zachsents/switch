@@ -59,6 +59,11 @@ nonisolated enum SIS {
   /// Running, and whatever is live: a ticking colon, where you are on a route.
   static let running = color(day: 0xF26419, night: 0xF26419)
   static let stopped = color(day: 0xD42A1F, night: 0xD42A1F)
+  /// What a diff added and cut: the system's green and red, a tint under rows, stronger under words.
+  static let added = Color(uiColor: .systemGreen)
+  static let cut = Color(uiColor: .systemRed)
+  static let rowTint: Double = 0.12
+  static let wordTint: Double = 0.3
   /// Done is ink, up is grey, off is a ring in ink3.
   static let done = ink
   static let up = ink2

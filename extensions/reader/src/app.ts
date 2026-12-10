@@ -182,6 +182,27 @@ const pageLink = (wanted: string) =>
     return hit === undefined ? null : field(hit, "link")
   })
 
+/** Where a source is: a path or an address as given, a published page by its id or title its link. */
+const located = (source: string) =>
+  Effect.gen(function* locating() {
+    if (source === "") {
+      return yield* Effect.fail(new Error("Give a source or text"))
+    }
+    if (
+      isUrl(source) ||
+      source.startsWith("/") ||
+      source.startsWith("~") ||
+      source.startsWith("file:")
+    ) {
+      return source
+    }
+    const page = yield* pageLink(source)
+    if (page === null) {
+      return yield* Effect.fail(new Error(`No file, address or page ${source}`))
+    }
+    return page
+  })
+
 const OpenInput = Schema.Struct({
   source: Schema.optionalKey(Schema.String),
   text: Schema.optionalKey(Schema.String),
@@ -189,26 +210,12 @@ const OpenInput = Schema.Struct({
 })
 
 /** Reads a source or words given into the reader, keeping its words as a version when they changed. */
-const reading = (input: typeof OpenInput.Type) =>
+const readIn = (input: typeof OpenInput.Type) =>
   Effect.gen(function* opening() {
     let source = input.source?.trim() ?? ""
     let parsed: Parsed
     if (input.text === undefined) {
-      if (source === "") {
-        return yield* Effect.fail(new Error("Give a source or text"))
-      }
-      if (
-        !isUrl(source) &&
-        !source.startsWith("/") &&
-        !source.startsWith("~") &&
-        !source.startsWith("file:")
-      ) {
-        const page = yield* pageLink(source)
-        if (page === null) {
-          return yield* Effect.fail(new Error(`No file, address or page ${source}`))
-        }
-        source = page
-      }
+      source = yield* located(source)
       const from = source
       parsed = yield* attempt(async () => await readSource(from))
     } else {
@@ -228,8 +235,7 @@ const reading = (input: typeof OpenInput.Type) =>
       ...(parsed.author !== undefined && { author: parsed.author }),
       words: words(parsed),
       sections: parsed.sections,
-      ...(parsed.outline !== undefined &&
-        parsed.outline.length > 0 && { outline: parsed.outline }),
+      ...(parsed.outline !== undefined && parsed.outline.length > 0 && { outline: parsed.outline }),
       version: (before?.version ?? 0) + 1,
       linked: false,
     }
@@ -264,7 +270,7 @@ const open = tool(
   },
   (input) =>
     Effect.gen(function* opening() {
-      const stored = yield* reading(input)
+      const stored = yield* readIn(input)
       return {
         doc: stored.doc,
         title: stored.title,
@@ -298,7 +304,12 @@ const labelAt = (at: number) =>
     ? "Earlier"
     : Temporal.Instant.fromEpochMilliseconds(at)
         .toZonedDateTimeISO(Temporal.Now.timeZoneId())
-        .toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+        .toLocaleString("en-US", {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        })
 
 /** One side of a comparison: words given, or a source read (not kept in the reader). */
 const compared = (side: typeof Side.Type, fallback: string) =>
@@ -306,18 +317,7 @@ const compared = (side: typeof Side.Type, fallback: string) =>
     if (side.text !== undefined) {
       return { label: side.label ?? fallback, markdown: side.text, title: null, prose: true }
     }
-    let source = side.source?.trim() ?? ""
-    if (source === "") {
-      return yield* Effect.fail(new Error("Give each side a source or text"))
-    }
-    if (!isUrl(source) && !source.startsWith("/") && !source.startsWith("~") && !source.startsWith("file:")) {
-      const page = yield* pageLink(source)
-      if (page === null) {
-        return yield* Effect.fail(new Error(`No file, address or page ${source}`))
-      }
-      source = page
-    }
-    const from = source
+    const from = yield* located(side.source?.trim() ?? "")
     const parsed = yield* attempt(async () => await readSource(from))
     return {
       label: side.label ?? parsed.title,
@@ -362,7 +362,7 @@ const diff = tool(
           prose: a.prose && b.prose,
         }
       } else {
-        const s = load(input.doc) ?? (yield* reading({ source: input.doc }))
+        const s = load(input.doc) ?? (yield* readIn({ source: input.doc }))
         const kept = versionsOf(s.doc)
         const to = input.to ?? kept.length
         const from = input.from ?? to - 1
@@ -384,17 +384,17 @@ const diff = tool(
           prose: isProse(s.format),
         }
       }
-      const id = docId(JSON.stringify(made))
-      saveDiff({ diff: id, ...made })
+      const key = docId(JSON.stringify(made))
+      saveDiff({ diff: key, ...made })
       const c = changes(made.before.markdown, made.after.markdown, made.prose)
       return {
-        diff: id,
+        diff: key,
         title: made.title,
         before: made.before.label,
         after: made.after.label,
         added: c.added,
         removed: c.removed,
-        view: diffViewOf(id),
+        view: diffViewOf(key),
       }
     }),
 )

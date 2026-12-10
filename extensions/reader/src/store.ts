@@ -551,7 +551,7 @@ export const keep = (doc: string, markdown: string, at: number) => {
 }
 
 /** Two versions compared: each side's words and what it's called. */
-export const Compared = Schema.Struct({
+export const ComparedSchema = Schema.Struct({
   diff: Schema.String,
   title: Schema.String,
   before: Schema.Struct({ label: Schema.String, markdown: Schema.String }),
@@ -559,9 +559,9 @@ export const Compared = Schema.Struct({
   /** Read as Markdown reads; else line by line, as code. */
   prose: Schema.Boolean,
 })
-export type Compared = typeof Compared.Type
+export type Compared = typeof ComparedSchema.Type
 
-const decodeCompared = Schema.decodeUnknownSync(Schema.fromJsonString(Compared))
+const decodeCompared = Schema.decodeUnknownSync(Schema.fromJsonString(ComparedSchema))
 
 const diffFile = (diff: string) =>
   path.join(DIR, "diffs", `${diff.replaceAll(/[^\w-]/gu, "")}.json`)

@@ -17,7 +17,13 @@ interface Line {
 type Piece = readonly [string, 0 | -1 | 1]
 
 export type Row =
-  | { readonly k: "="; readonly t: string; readonly s?: Style; readonly a: number; readonly b: number }
+  | {
+      readonly k: "="
+      readonly t: string
+      readonly s?: Style
+      readonly a: number
+      readonly b: number
+    }
   | { readonly k: "-"; readonly t: string; readonly s?: Style; readonly a: number }
   | { readonly k: "+"; readonly t: string; readonly s?: Style; readonly b: number }
   | {
@@ -104,10 +110,17 @@ const keyOf = (l: Line) => `${l.s ?? ""}\u0000${l.t}`
 
 const wordsIn = (s: string) => s.split(/\s+/u).filter((w) => w !== "").length
 
+const opOf = (p: { readonly added: boolean; readonly removed: boolean }) => {
+  if (p.added) {
+    return 1
+  }
+  return p.removed ? -1 : 0
+}
+
 /** A changed line's pieces, short kept stretches between changes folded into them so it reads. */
 const piecesOf = (before: string, after: string): Piece[] => {
   const parts = diffWordsWithSpace(before, after)
-  const raw: Piece[] = parts.map((p) => [p.value, p.added ? 1 : p.removed ? -1 : 0])
+  const raw: Piece[] = parts.map((p) => [p.value, opOf(p)])
   // A space or a short word kept between two changes reads as part of them.
   const glued: Piece[] = []
   for (const [i, p] of raw.entries()) {
@@ -174,24 +187,12 @@ const PAIRED = 0.4
 const MERGED = 0.6
 
 /**
- * Lines cut and lines added in one place, each cut paired with the added line most like it, in
- * order (the alignment with the most alikeness), the rest left whole.
+ * Each cut line's alikeness to each added line of the same kind (its pieces when alike enough), and
+ * the most alikeness pairing them in order can reach from each place (`best`).
  */
-const hunk = (
-  cuts: readonly Line[],
-  adds: readonly Line[],
-  a0: number,
-  b0: number,
-  rows: Row[],
-) => {
+const alignment = (cuts: readonly Line[], adds: readonly Line[]) => {
   const n = cuts.length
   const m = adds.length
-  // Too many to pair: each whole.
-  if (n * m > 40_000) {
-    cuts.forEach((l, i) => rows.push({ k: "-", t: l.t, ...(l.s && { s: l.s }), a: a0 + i }))
-    adds.forEach((l, j) => rows.push({ k: "+", t: l.t, ...(l.s && { s: l.s }), b: b0 + j }))
-    return
-  }
   const pieces = new Map<number, Piece[]>()
   const score = (i: number, j: number) => {
     const c = cuts[i]
@@ -207,7 +208,9 @@ const hunk = (
     pieces.set(i * m + j, p)
     return s
   }
-  const best: number[][] = Array.from({ length: n + 1 }, () => Array.from({ length: m + 1 }, () => 0))
+  const best: number[][] = Array.from({ length: n + 1 }, () =>
+    Array.from({ length: m + 1 }, () => 0),
+  )
   const at = (i: number, j: number) => best[i]?.[j] ?? 0
   for (let i = n - 1; i >= 0; i -= 1) {
     const row = best[i]
@@ -219,24 +222,54 @@ const hunk = (
       }
     }
   }
+  return { pieces: (i: number, j: number) => pieces.get(i * m + j), at }
+}
+
+/**
+ * Lines cut and lines added in one place, each cut paired with the added line most like it, in
+ * order (the alignment with the most alikeness), the rest left whole.
+ */
+const hunk = (
+  cuts: readonly Line[],
+  adds: readonly Line[],
+  a0: number,
+  b0: number,
+  rows: Row[],
+) => {
+  // Too many to pair: each whole.
+  if (cuts.length * adds.length > 40_000) {
+    for (const [i, l] of cuts.entries()) {
+      rows.push({ k: "-", t: l.t, ...(l.s && { s: l.s }), a: a0 + i })
+    }
+    for (const [j, l] of adds.entries()) {
+      rows.push({ k: "+", t: l.t, ...(l.s && { s: l.s }), b: b0 + j })
+    }
+    return
+  }
+  const { pieces, at } = alignment(cuts, adds)
   let i = 0
   let j = 0
-  while (i < n || j < m) {
+  for (;;) {
     const c = cuts[i]
     const d = adds[j]
-    const p = pieces.get(i * m + j)
-    if (c !== undefined && d !== undefined && p !== undefined && at(i, j) === alike(p) + at(i + 1, j + 1)) {
+    const p = pieces(i, j)
+    if (
+      c !== undefined &&
+      d !== undefined &&
+      p !== undefined &&
+      at(i, j) === alike(p) + at(i + 1, j + 1)
+    ) {
       rows.push({ k: "~", p, ...(d.s && { s: d.s }), a: a0 + i, b: b0 + j, m: alike(p) >= MERGED })
       i += 1
       j += 1
     } else if (c !== undefined && (d === undefined || at(i, j) === at(i + 1, j))) {
       rows.push({ k: "-", t: c.t, ...(c.s && { s: c.s }), a: a0 + i })
       i += 1
-    } else if (d !== undefined) {
+    } else if (d === undefined) {
+      return
+    } else {
       rows.push({ k: "+", t: d.t, ...(d.s && { s: d.s }), b: b0 + j })
       j += 1
-    } else {
-      break
     }
   }
 }
@@ -251,7 +284,12 @@ export interface Changes {
 /** What changed from `before` to `after`: as Markdown reads (`prose`), else line by line. */
 export const changes = (before: string, after: string, isProse: boolean): Changes => {
   const lines = (s: string): Line[] =>
-    isProse ? prose(s) : s.replace(/\r?\n$/u, "").split(/\r?\n/u).map((t) => ({ t }))
+    isProse
+      ? prose(s)
+      : s
+          .replace(/\r?\n$/u, "")
+          .split(/\r?\n/u)
+          .map((t) => ({ t }))
   const a = lines(before)
   const b = lines(after)
   const parts = diffArrays(a.map(keyOf), b.map(keyOf))
