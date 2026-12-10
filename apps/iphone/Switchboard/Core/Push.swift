@@ -195,6 +195,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     _ = Phone.shared
     Crashes.shared.start()
     Perf.shared.start()
+    AppleTapbacks.warm()
     return true
   }
 

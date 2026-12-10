@@ -221,7 +221,7 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
 }
 
 /// Watches the main thread from a thread of its own: each pass of its run loop is timed (from waking
-/// to going to sleep, everything in between, layout and drawing too), and one that runs past 40 ms
+/// to going to sleep, everything in between, layout and drawing too), and one that runs past 20 ms
 /// has its stack sampled every 5 ms, the main thread held still for each sample, until it ends. A
 /// pass of 100 ms or more is a report: its samples as frames, each its image, offset and symbol.
 nonisolated final class Watchdog: @unchecked Sendable {
@@ -244,7 +244,7 @@ nonisolated final class Watchdog: @unchecked Sendable {
   private var low: UInt64 = 0
   private var high: UInt64 = 0
   private var scale = 1.0
-  private static let depth = 128
+  private static let depth = 256
   private static let most = 200
   /// Samples, written while the main thread is held, so nothing here allocates or locks.
   private let buffer = UnsafeMutablePointer<UInt64>.allocate(capacity: depth * most)
@@ -302,7 +302,7 @@ nonisolated final class Watchdog: @unchecked Sendable {
         finish(ms(end > episode ? end - episode : now - episode))
         episode = 0
       }
-      if b != 0 && now > b && ms(now - b) >= 40 {
+      if b != 0 && now > b && ms(now - b) >= 20 {
         if episode != b {
           episode = b
           taken = 0

@@ -82,6 +82,16 @@ struct WordMark: Hashable {
     let last: Bool
   }
 
+  /// The renderer, only on words that have a mark: a custom renderer takes every text it's on off
+  /// SwiftUI's quick way of measuring and drawing text, and most bubbles have none.
+  struct Marked: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+      if on { content.textRenderer(Renderer()) } else { content }
+    }
+  }
+
   /// Draws the text, a 2pt underline under each mark's words and its badge at their end.
   struct Renderer: TextRenderer {
     func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {

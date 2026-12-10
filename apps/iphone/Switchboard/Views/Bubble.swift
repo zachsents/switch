@@ -197,13 +197,25 @@ private struct UserWords: View {
   @State private var full: CGFloat = 0
   @State private var shown: CGFloat = 0
 
-  /// Its words, each address a link underlined in the words' white.
+  /// Its words, each address a link underlined in the words' white: kept by text, since finding
+  /// the addresses (the system's data detector) cost each bubble milliseconds every time it drew.
   private var words: AttributedString {
+    if let kept = Self.kept[text] { return kept }
     var string = AutoLink.linked(AttributedString(text))
     for run in string.runs where run.link != nil {
       string[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: .white.opacity(0.7))
     }
+    if Self.kept.count >= 600 { Self.kept.removeAll(keepingCapacity: true) }
+    Self.kept[text] = string
     return string
+  }
+
+  @MainActor private static var kept: [String: AttributedString] = [:]
+
+  /// Too short to reach six lines however narrow the bubble (about 30 characters a line): no need
+  /// to lay its words out a second time, unclamped, to tell.
+  private var short: Bool {
+    text.count / 30 + text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } < 5
   }
 
   var body: some View {
@@ -213,11 +225,13 @@ private struct UserWords: View {
       .foregroundStyle(.white)
       .tint(.white)
       .lineLimit(6)
-      .textRenderer(WordMark.Renderer())
+      .modifier(WordMark.Marked(on: !marks.isEmpty))
       .onGeometryChange(for: CGFloat.self, of: \.size.height) { shown = $0 }
       .background {
-        Text(text).font(SIS.text(15)).fixedSize(horizontal: false, vertical: true).hidden()
-          .onGeometryChange(for: CGFloat.self, of: \.size.height) { full = $0 }
+        if !short {
+          Text(text).font(SIS.text(15)).fixedSize(horizontal: false, vertical: true).hidden()
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { full = $0 }
+        }
       }
       // Only while clamped: a tap otherwise is its links'.
       .gesture(TapGesture().onEnded(read), including: clamped ? .all : .subviews)
@@ -302,7 +316,7 @@ extension Tapback {
   }
 
   /// Its animation in Messages, by its frames' name; nil for yes and no, which Messages hasn't.
-  fileprivate var frames: String? {
+  nonisolated fileprivate var frames: String? {
     switch self {
     case .love: "heart"
     case .like: "thumbsup"
@@ -332,33 +346,59 @@ enum AppleTapbacks {
     return made
   }
 
-  /// ChatKit beside UIKitCore, in whichever system the app runs on (a simulator's too).
-  private static let bundle: Bundle? = {
-    let kit = URL(fileURLWithPath: Bundle(for: UIView.self).bundlePath)
-    return Bundle(url: kit.deletingLastPathComponent().appendingPathComponent("ChatKit.framework"))
-  }()
+  /// Each one's last frame, found off the main thread at launch: finding it reads a dozen images
+  /// from ChatKit's catalog, which on the first chat opened held its first frame back. Which frame
+  /// is last is kept for the system it was found on, so a later launch reads only that one.
+  static func warm() {
+    let system = ProcessInfo.processInfo.operatingSystemVersionString
+    let key = "tapbackFrames"
+    let known = UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]
+    let fresh = UserDefaults.standard.string(forKey: key + "System") == system
+    Task.detached(priority: .utility) {
+      var found: [Tapback: UIImage?] = [:]
+      var last: [String: Int] = [:]
+      for t in Tapback.allCases {
+        let (image, n) = lastFrame(t, known: fresh ? known[t.rawValue] : nil)
+        found[t] = image
+        if let n { last[t.rawValue] = n }
+      }
+      let all = found
+      let frames = last
+      await MainActor.run {
+        for (t, image) in all where held[t] == nil { held[t] = image }
+        UserDefaults.standard.set(frames, forKey: key)
+        UserDefaults.standard.set(system, forKey: key + "System")
+      }
+    }
+  }
 
-  /// The animation's last frame: its frames run from `_000` up without a gap.
-  private static func load(_ t: Tapback) -> UIImage? {
+  private static func load(_ t: Tapback) -> UIImage? { lastFrame(t, known: nil).image }
+
+  /// The animation's last frame, and which it is: its frames run from `_000` up without a gap.
+  /// `known`, the one last found on this system, is tried first.
+  nonisolated private static func lastFrame(_ t: Tapback, known: Int?) -> (image: UIImage?, frame: Int?) {
     switch t {
-    case .yes: return UIImage(named: "TapbackYes")
-    case .no: return UIImage(named: "TapbackNo")
+    case .yes: return (UIImage(named: "TapbackYes"), nil)
+    case .no: return (UIImage(named: "TapbackNo"), nil)
     default: break
     }
-    guard let bundle, let frames = t.frames else { return nil }
+    let kit = URL(fileURLWithPath: Bundle(for: UIView.self).bundlePath)
+    guard let bundle = Bundle(url: kit.deletingLastPathComponent().appendingPathComponent("ChatKit.framework")), let frames = t.frames
+    else { return (nil, nil) }
     let frame = { (n: Int) in UIImage(named: String(format: "%@_%03d", frames, n), in: bundle, compatibleWith: nil) }
-    guard frame(0) != nil else { return nil }
+    if let known, let image = frame(known), frame(known + 1) == nil { return (image, known) }
+    guard frame(0) != nil else { return (nil, nil) }
     var (have, missing) = (0, 1)
     while frame(missing) != nil {
       have = missing
       missing *= 2
-      if missing > 4096 { return nil }
+      if missing > 4096 { return (nil, nil) }
     }
     while missing - have > 1 {
       let mid = (have + missing) / 2
       if frame(mid) != nil { have = mid } else { missing = mid }
     }
-    return frame(have)
+    return (frame(have), have)
   }
 }
 

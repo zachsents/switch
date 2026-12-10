@@ -58,7 +58,7 @@ struct Markdown: View {
     }
     .font(SIS.text(15))
     .lineSpacing(3)
-    .textRenderer(WordMark.Renderer())
+    .modifier(WordMark.Marked(on: !marks.isEmpty))
     .textSelection(.enabled)
     .frame(maxWidth: fill ? .infinity : nil, alignment: .leading)
   }
