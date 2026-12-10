@@ -21,6 +21,7 @@ import itertools
 import json
 import math
 import re
+import sys
 import zipfile
 
 import numpy as np
@@ -42,6 +43,17 @@ FEATURE_KINDS = ("gap", "wall", "empty", "solid", "hole", "size", "volume")
 
 
 # Plates
+
+
+def worker():
+    """mesh_worker, which runs this: the module it runs as (__main__), or imported when something else does. It was
+    imported as `worker`, a name it hasn't had since it became mesh_worker.py, so every verify with a feature or a
+    sheet stopped on "No module named 'worker'"."""
+    main = sys.modules.get("__main__")
+    if main is not None and hasattr(main, "align_to_gcode") and hasattr(main, "plt"):
+        return main
+    import mesh_worker
+    return mesh_worker
 
 
 def plate_objects(path, plate=None):
@@ -101,9 +113,45 @@ def surface_points(m, n, seed):
     return np.vstack([v, s]), len(v)
 
 
-def nearest(m, pts):
-    _, d, _ = trimesh.proximity.closest_point(m, pts)
-    return np.asarray(d)
+NEAREST_BUDGET = 1_000_000
+"""The most candidate triangles one step of nearest weighs (about 200 MB of arrays). trimesh's closest_point weighs
+every point's at once, and a point far off a dense mesh has tens of thousands (every triangle in a box out to its
+nearest vertex): a 300k-triangle model laid on a 195k one it isn't asked for 250 million, 16.8 GiB, and ran a 30 GB
+box out of memory."""
+
+
+def nearest(m, pts, budget=NEAREST_BUDGET):
+    """How far each point is from m's surface, exact as trimesh's closest_point, in steps that never hold more than
+    budget candidate triangles: a step is at most budget // the mesh's triangles points, so even a point whose box
+    takes in every triangle fits."""
+    pts = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+    out = np.empty(len(pts))
+    if not len(pts):
+        return out
+    from scipy.spatial import cKDTree
+    from trimesh.constants import tol as ttol
+    reach = cKDTree(m.vertices[m.referenced_vertices]).query(pts)[0] + ttol.merge
+    tree, tris = m.triangles_tree, m.triangles.view(np.ndarray)
+    step = max(1, min(len(pts), budget // max(1, len(m.faces))))
+    for i in range(0, len(pts), step):
+        p, d = pts[i:i + step], reach[i:i + step, None]
+        ids, counts = tree.intersection_v(p - d, p + d)
+        ids, counts = np.asarray(ids, np.int64), np.asarray(counts, np.int64)
+        if (counts == 0).any():  # never so (the box holds its nearest vertex's faces); trimesh's own way if it is
+            out[i:i + step] = trimesh.proximity.closest_point(m, p)[1]
+            continue
+        q = np.repeat(p, counts, axis=0)
+        v = q - trimesh.triangles.closest_point(tris[ids], q)
+        out[i:i + step] = np.sqrt(np.minimum.reduceat(np.einsum("ij,ij->i", v, v), np.r_[0, np.cumsum(counts)[:-1]]))
+    return out
+
+
+def size_apart(model, obj):
+    """Whether two meshes can't be one part: their sizes, smallest to largest (the same whichever side each was laid
+    on), differ by more than 1 mm or 5% of the part's largest. Laying such a pair on each other answers nothing a
+    look at their sizes doesn't, and is what costs most (most of each surface is far off the other's)."""
+    a, b = np.sort(model.extents), np.sort(obj.extents)
+    return bool(np.max(np.abs(a - b)) > max(1.0, 0.05 * float(b.max())))
 
 
 def register(model, obj):
@@ -572,6 +620,32 @@ def fingerprint(m):
     return (len(m.faces), round(float(m.area), 1), tuple(np.round(m.extents, 1)))
 
 
+def stem(name):
+    return re.sub(r"(?i)\.(stl|3mf|obj|ply|step|stp|glb|gltf|off)$", "", str(name).strip()).lower()
+
+
+def pick_part(part, names):
+    """Which of names a feature's part means: the one it names exactly (its file's extension aside), else the one it's
+    part of, if just one. ("duck" once meant both duck-flat-pocket and duck-peg, and the peg's hole check failed.)
+    Returns (the names it means, the names it could mean when that's more than one)."""
+    if part is None:
+        return list(names), []
+    want, uniq = stem(part), list(dict.fromkeys(names))
+    exact = [n for n in uniq if stem(n) == want]
+    if exact:
+        return exact, []
+    loose = [n for n in uniq if want in stem(n)]
+    return (loose, []) if len(loose) <= 1 else ([], loose)
+
+
+def part_targets(part, objs):
+    """The plate's objects a feature's part means: by the model each one is, or its own name when it's none."""
+    def label(o):
+        return o["model"]["name"] if o.get("model") is not None else o["name"]
+    picked, which = pick_part(part, [label(o) for o in objs])
+    return [o for o in objs if label(o) in picked], which
+
+
 def op_verify(job):
     path, name = job["file"], job["name"]
     tol = float(job.get("tol") or 0.05)
@@ -597,13 +671,29 @@ def op_verify(job):
         o = g[0]
         entry = {"name": o["name"], "copies": len(g), "size_mm": [r(x) for x in o["frame"].extents]}
         best, best_T = None, None
+        sized = [m for m in models if not size_apart(m["mesh"], o["frame"])]
+        if models and not sized:
+            # No model is its size: the nearest in size is the one it should have been, said by size alone.
+            m = min(models, key=lambda m: float(np.abs(np.sort(m["mesh"].extents) - np.sort(o["frame"].extents)).max()))
+            entry.update({"model": m["name"], "same": False, "size_only": True})
+            for x in g:
+                x["model"], x["model_T"], x["matched"] = m, None, False
+            mm = " × ".join(f"{v:g}" for v in (r(x) for x in m["mesh"].extents))
+            checks.append({"what": "model", "ok": False, "words": f"{o['name']}{' ×' + str(len(g)) if len(g) > 1 else ''} is NOT "
+                           f"{m['name']}: it measures {' × '.join(f'{v:g}' for v in entry['size_mm'])} mm, the model {mm} mm"})
         for m in models:
+            if size_apart(m["mesh"], o["frame"]):
+                entry.setdefault("against", []).append({"model": m["name"], "same": False, "size_apart": True,
+                                                        "size_mm": [r(x) for x in m["mesh"].extents]})
+                continue
             cmp, T = compare(m["mesh"], o["frame"], tol)
             entry.setdefault("against", []).append({"model": m["name"], **{k: v for k, v in cmp.items() if k != "transform"}})
             if best is None or cmp["p99_mm"] < best[1]["p99_mm"]:
                 best, best_T = (m, cmp), T
         version = None
         for m in others:
+            if size_apart(m["mesh"], o["frame"]):
+                continue
             cmp, _ = compare(m["mesh"], o["frame"], tol)
             entry.setdefault("versions", []).append({"version": m["name"], "same": cmp["same"], "max_mm": cmp["max_mm"],
                                                      "p99_mm": cmp["p99_mm"]})
@@ -627,8 +717,10 @@ def op_verify(job):
             if version:
                 words += f"; it is {version[0]}, an earlier version" if not cmp["same"] else f" (and also matches {version[0]})"
             checks.append({"what": "model", "ok": cmp["same"], "words": words})
-        elif version:
+        elif version and not entry.get("size_only"):
             checks.append({"what": "model", "ok": False, "words": f"{o['name']} is {version[0]}, an earlier version"})
+        elif version:
+            checks[-1]["words"] += f"; it is {version[0]}, an earlier version"
         objects.append(entry)
     for m in models:
         if not any(o.get("model") is m for o in objs):
@@ -643,7 +735,7 @@ def op_verify(job):
     results = []
     placed_shift = {}
     if features:
-        from worker import align_to_gcode
+        align_to_gcode = worker().align_to_gcode
         moved = align_to_gcode([{"name": o["name"], "mesh": o["mesh"].copy()} for o in objs], text, layers)
         for o, mv in zip(objs, moved):
             shift = np.eye(4)
@@ -653,11 +745,11 @@ def op_verify(job):
             o["to_plate"] = shift @ o["to_plate"]
     for f in features:
         part = f.get("part")
-        targets = [o for o in objs if part is None or (o.get("model") is not None and str(part).lower() in o["model"]["name"].lower())
-                   or (o.get("model") is None and str(part).lower() in o["name"].lower())]
+        targets, which = part_targets(part, objs)
         if not targets:
             results.append({"name": f["name"], "kind": f["kind"], "ok": False, "want": want_text(f),
-                            "words": f"no part on the plate is {part}"})
+                            "words": f"no part on the plate is {part}" if not which else
+                            f"part {part} could be {' or '.join(which)}: name one"})
             continue
         first = targets[0]
         res = {"name": f["name"], "kind": f["kind"], "want": want_text(f), "copies": len(targets)}
@@ -747,9 +839,10 @@ def op_verify(job):
 def draw_sheet(job, name, objs, results, objects, text, layers, segs):
     """One picture: each feature as the G-code lays it down around it (the first copy), with the model's outline
     and what was measured; and where a part differs from its model."""
-    from worker import plt
+    plt = worker().plt
     panels = [x for x in results if x.get("plate") and x.get("gcode")][:6]
-    diffs = [(o, e) for e in objects for o in objs if o["name"] == e["name"] and e.get("same") is False][:1]
+    diffs = [(o, e) for e in objects for o in objs if o["name"] == e["name"] and e.get("same") is False
+             and not e.get("size_only")][:1]
     n = len(panels) + len(diffs)
     if not n:
         return None
@@ -821,7 +914,7 @@ def draw_sheet(job, name, objs, results, objects, text, layers, segs):
                 shown = geom.crop(model, box)
             except ValueError:
                 shown, box = model, None
-        _, fd, _ = trimesh.proximity.closest_point(o["frame"], trimesh.transform_points(shown.triangles_center, o["model_T"]))
+        fd = nearest(o["frame"], trimesh.transform_points(shown.triangles_center, o["model_T"]))
         rgb = np.tile(np.array([0.72, 0.75, 0.80]), (len(shown.faces), 1))
         off = fd > tol
         if box is not None:  # the crop's own caps are inside the part, not a surface to compare
@@ -869,9 +962,11 @@ def op_features(job):
     for n, f in enumerate(job.get("features") or []):
         f = normalize_feature(f, n + 1)
         part = f.get("part")
-        m = next((x for x in models if part is None or str(part).lower() in x["name"].lower()), None)
+        picked, which = pick_part(part, [x["name"] for x in models])
+        m = next((x for x in models if x["name"] in picked), None)
         if m is None:
-            out.append({"name": f["name"], "ok": False, "want": want_text(f), "words": f"no model is {part}"})
+            out.append({"name": f["name"], "ok": False, "want": want_text(f),
+                        "words": f"no model is {part}" if not which else f"part {part} could be {' or '.join(which)}: name one"})
             continue
         res = measure_feature(f, m["mesh"])
         out.append({"name": f["name"], "kind": f["kind"], "ok": res["ok"], "want": want_text(f), "words": res["words"],
