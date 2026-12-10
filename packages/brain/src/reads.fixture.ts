@@ -36,3 +36,10 @@ export const writeRead = defineRead("test/write", (db) => {
   db.run("INSERT INTO t VALUES (5)")
   return 0
 })
+
+/** A read a turn's start would wait on: it may take a kept reader. */
+export const urgentCountRead = defineRead(
+  "test/urgent-count",
+  (db) => db.query<{ n: number }, []>("SELECT count(*) AS n FROM t").get()?.n ?? 0,
+  { urgent: true },
+)

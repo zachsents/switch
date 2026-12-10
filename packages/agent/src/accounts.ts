@@ -89,7 +89,11 @@ const accountRow = (db: Database, host: string) => {
 }
 
 /** A host's account, as last logged. */
-const accountRead = defineRead("agent/accounts/account", (db, host: string) => accountRow(db, host))
+const accountRead = defineRead(
+  "agent/accounts/account",
+  (db, host: string) => accountRow(db, host),
+  { urgent: true },
+)
 
 /** Usage is news a step at a time, not each percent. */
 const STEP = 0.05

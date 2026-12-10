@@ -7,7 +7,14 @@ import path from "node:path"
 import { makeReaders } from "./readers.ts"
 import type { Readers } from "./readers.ts"
 import { defineRead } from "./reads.ts"
-import { countRead, echoRead, failRead, slowRead, writeRead } from "./reads.fixture.ts"
+import {
+  countRead,
+  echoRead,
+  failRead,
+  slowRead,
+  urgentCountRead,
+  writeRead,
+} from "./reads.fixture.ts"
 
 const dir = mkdtempSync(path.join(tmpdir(), "readers-"))
 const file = path.join(dir, "brain.db")
@@ -84,6 +91,25 @@ test("the reader's connection can't write", async () => {
     "test/write: attempt to write a readonly database",
   )
   expect(await readers.run(countRead, [])).toBe(4)
+})
+
+test("an urgent read takes the kept reader while bulk reads fill the rest", async () => {
+  const kept = makeReaders(file, startReader, 1, 1)
+  try {
+    await kept.ready
+    const bulk = Promise.all([kept.run(slowRead, [600]), kept.run(slowRead, [600])])
+    const t0 = performance.now()
+    expect(await kept.run(urgentCountRead, [])).toBeGreaterThan(0)
+    // Answered beside them, not after 1.2 s of them on the one shared reader.
+    expect(performance.now() - t0).toBeLessThan(400)
+    const t1 = performance.now()
+    expect(await kept.run(countRead, [])).toBeGreaterThan(0)
+    // A bulk read never takes the kept reader: it waits its turn behind them.
+    expect(performance.now() - t1).toBeGreaterThan(500)
+    await bulk
+  } finally {
+    kept.close()
+  }
 })
 
 test("readers that know other reads than this thread are refused at start", async () => {

@@ -708,8 +708,10 @@ const info = (t: Thread): TaskInfo => ({
 })
 
 // The session's reads of the brain, by name (reads.ts), so they run in a reader thread.
-const threadRead = defineRead("agent/sessions/thread", (db, thread: ThreadId) =>
-  getThread(db, thread),
+const threadRead = defineRead(
+  "agent/sessions/thread",
+  (db, thread: ThreadId) => getThread(db, thread),
+  { urgent: true },
 )
 const allThreadsRead = defineRead("agent/sessions/all-threads", (db) => allThreads(db))
 const childrenRead = defineRead("agent/sessions/children", (db, task: ThreadId) =>
@@ -719,6 +721,7 @@ const historyRead = defineRead(
   "agent/sessions/history",
   (db, thread: ThreadId, full: number, budget: number) =>
     build(items(db, thread), { full, budget }),
+  { urgent: true },
 )
 const taskEndRead = defineRead(
   "agent/sessions/task-end",
@@ -771,8 +774,10 @@ const stillGoingRead = defineRead("agent/sessions/still-going", (db, thread: Thr
 const cutsInARowRead = defineRead("agent/sessions/cuts-in-a-row", (db, thread: ThreadId) =>
   cutsInARow(db, thread),
 )
-const waitingRowsRead = defineRead("agent/sessions/waiting-rows", (db, thread: ThreadId) =>
-  waitingRows(db, thread),
+const waitingRowsRead = defineRead(
+  "agent/sessions/waiting-rows",
+  (db, thread: ThreadId) => waitingRows(db, thread),
+  { urgent: true },
 )
 const waitingForRead = defineRead("agent/sessions/waiting-for", (db, thread: ThreadId) =>
   waitingFor(db, thread),

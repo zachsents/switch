@@ -218,7 +218,7 @@ const layerBrain = Layer.unwrap(
       return Brain.layer({
         path: c.brain,
         ...(c.brain === ":memory:" ? {} : { checkpoint: checkpointer(c.brain) }),
-        readers: { start: startReader, size: READERS },
+        readers: { start: startReader, size: READERS, kept: 1 },
         events: brainParts.flatMap((p) => p.events),
         projections: brainParts.flatMap((p) => p.projections),
         commands: brainParts.flatMap((p) => p.commands),

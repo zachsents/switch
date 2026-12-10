@@ -171,10 +171,16 @@ const deliver = (own: Thread, a: Exclude<Answer, { kind: "ready" }>) => {
 
 /**
  * `size` reader threads, each from `start` (the caller's Worker on its entry, which loads every
- * read and serves them) and opening `path`. A reader that dies fails its reads in flight and is
- * started again; one that knows other reads than this thread fails `ready`.
+ * read and serves them) and opening `path`, and `kept` more that only urgent reads use. A reader
+ * that dies fails its reads in flight and is started again; one that knows other reads than this
+ * thread fails `ready`.
+ *
+ * Kept readers: a core's first seconds after a swap bring bulk reads (each client's snapshot, the
+ * resolver's catch-up, usage) of 1-5 s each, and a turn starting then waited behind them for a
+ * one-row read (Dec 10 11:40: its thread 1.8 s, three slow starts inside 14 s). An urgent read
+ * goes to the least busy reader of all, a kept one first; the rest never take a kept one.
  */
-export const makeReaders = (path: string, start: () => Worker, size: number): Readers => {
+export const makeReaders = (path: string, start: () => Worker, size: number, kept = 0): Readers => {
   let next = 0
   let closed = false
   const expected = readNames()
@@ -216,14 +222,17 @@ export const makeReaders = (path: string, start: () => Worker, size: number): Re
     return { own, ready: ready.promise }
   }
 
-  for (let i = 0; i < size; i += 1) {
+  for (let i = 0; i < kept + size; i += 1) {
     const { own, ready } = launch(null)
     threads.push(own)
     readies.push(ready)
   }
+  const shared = threads.slice(kept)
 
   const run = async <Args extends readonly unknown[], A>(read: Read<Args, A>, args: Args) => {
-    const thread = leastBusy(threads)
+    const thread = leastBusy(read.urgent === true ? threads : shared)
+    const behind = thread.pending.size
+    const t0 = performance.now()
     const asked = Promise.withResolvers<A>()
     next += 1
     const id = next
@@ -239,7 +248,13 @@ export const makeReaders = (path: string, start: () => Worker, size: number): Re
       name: read.name,
     })
     thread.worker.postMessage({ kind: "read", id, name: read.name, args } satisfies Ask)
-    return await asked.promise
+    const value = await asked.promise
+    // Its run is logged where it ran when slow; here, a wait for the reader (or this thread).
+    const ms = performance.now() - t0
+    if (ms >= SLOW_READ_MS && behind > 0) {
+      console.warn(`slow brain answer: ${Math.round(ms)} ms, asked behind ${behind}: ${read.name}`)
+    }
+    return value
   }
 
   return {
