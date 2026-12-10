@@ -762,7 +762,7 @@ pub fn diff_shot(cx: &mut App) {
             ("diff-inline", 860., "", false),
             ("diff-inline-folds", 860., "02 Practical", false),
             ("diff-inline-later", 860., "Dates assume", false),
-            ("diff-open", 860., "02 Practical", true),
+            ("diff-open", 900., "02 Practical", true),
         ];
         for (name, width, from, open) in shots {
             if let Ok(mut f) = crate::widgets::house::diff::FROM.lock() {

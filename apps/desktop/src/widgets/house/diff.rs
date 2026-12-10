@@ -196,7 +196,7 @@ fn sides(rows: &[Line], segs: &[Seg]) -> Vec<Item> {
     for seg in segs {
         let i = match *seg {
             Seg::Fold(k, n) => {
-                flush(&mut cut, &mut added, &mut out);
+                flush(rows, &mut cut, &mut added, &mut out);
                 out.push(Item::Fold(k, n));
                 continue;
             }
@@ -206,23 +206,70 @@ fn sides(rows: &[Line], segs: &[Seg]) -> Vec<Item> {
             '-' => cut.push(i),
             '+' => added.push(i),
             '~' => {
-                flush(&mut cut, &mut added, &mut out);
+                flush(rows, &mut cut, &mut added, &mut out);
                 out.push(Item::Two(Some((i, Shown::Before)), Some((i, Shown::After))));
             }
             _ => {
-                flush(&mut cut, &mut added, &mut out);
+                flush(rows, &mut cut, &mut added, &mut out);
                 out.push(Item::Two(Some((i, Shown::Kept)), Some((i, Shown::Kept))));
             }
         }
     }
-    flush(&mut cut, &mut added, &mut out);
+    flush(rows, &mut cut, &mut added, &mut out);
     out
 }
 
-fn flush(cut: &mut Vec<usize>, added: &mut Vec<usize>, out: &mut Vec<Item>) {
-    for j in 0..cut.len().max(added.len()) {
-        out.push(Item::Two(cut.get(j).map(|&i| (i, Shown::Cut)), added.get(j).map(|&i| (i, Shown::Added))));
+/// How alike two rows' words are, 0 to 1: the words they share over the words either has.
+fn alike(a: &str, b: &str) -> f32 {
+    let set = |t: &str| t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<BTreeSet<String>>();
+    let (a, b) = (set(a), set(b));
+    let both = a.intersection(&b).count();
+    let either = a.union(&b).count();
+    if either == 0 { 0. } else { both as f32 / either as f32 }
+}
+
+/// Rows this alike are one row rewritten, drawn beside each other.
+const ALIKE: f32 = 0.25;
+
+/// A hunk's cut and added rows side by side: each rewritten row beside its rewrite (the most alike,
+/// in order), what's left between them zipped so neither side runs long alone.
+fn flush(rows: &[Line], cut: &mut Vec<usize>, added: &mut Vec<usize>, out: &mut Vec<Item>) {
+    let (m, n) = (cut.len(), added.len());
+    let mut best = vec![vec![0f32; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            let sim = alike(&rows[cut[i]].t, &rows[added[j]].t);
+            let pair = if sim >= ALIKE { sim + best[i + 1][j + 1] } else { 0. };
+            best[i][j] = pair.max(best[i + 1][j]).max(best[i][j + 1]);
+        }
     }
+    let (mut i, mut j) = (0, 0);
+    let (mut left, mut right): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+    let zip = |left: &mut Vec<usize>, right: &mut Vec<usize>, out: &mut Vec<Item>| {
+        for k in 0..left.len().max(right.len()) {
+            out.push(Item::Two(left.get(k).map(|&r| (r, Shown::Cut)), right.get(k).map(|&r| (r, Shown::Added))));
+        }
+        left.clear();
+        right.clear();
+    };
+    while i < m && j < n {
+        let sim = alike(&rows[cut[i]].t, &rows[added[j]].t);
+        if sim >= ALIKE && (best[i][j] - (sim + best[i + 1][j + 1])).abs() < 1e-6 {
+            zip(&mut left, &mut right, out);
+            out.push(Item::Two(Some((cut[i], Shown::Cut)), Some((added[j], Shown::Added))));
+            i += 1;
+            j += 1;
+        } else if (best[i][j] - best[i + 1][j]).abs() < 1e-6 {
+            left.push(cut[i]);
+            i += 1;
+        } else {
+            right.push(added[j]);
+            j += 1;
+        }
+    }
+    left.extend(&cut[i..]);
+    right.extend(&added[j..]);
+    zip(&mut left, &mut right, out);
     cut.clear();
     added.clear();
 }
@@ -262,9 +309,8 @@ fn words(line: &Line, shown: Shown, l: &Look) -> (String, Vec<(Range<usize>, Hig
         let style = match (shown, *how) {
             (_, 0) => None,
             (Shown::Merged, -1) => Some(HighlightStyle {
-                color: Some(l.ink2),
                 background_color: Some(tint(l, l.red, true)),
-                strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: Some(l.ink2) }),
+                strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: Some(l.red.opacity(0.7)) }),
                 ..Default::default()
             }),
             (_, -1) => Some(HighlightStyle { background_color: Some(tint(l, l.red, true)), ..Default::default() }),
@@ -340,7 +386,7 @@ fn cell(line: &Line, shown: Shown, number: Option<u64>, prose: bool, l: &Look) -
         .min_w_0()
         .px(u(8.))
         .when(prose, |d| d.py(u(3.)))
-        .text_color(if shown == Shown::Cut { l.ink2 } else { l.ink })
+        .text_color(l.ink)
         .when_some(ground, |d, g| d.bg(g))
         .child(body);
     div().flex().w_full().child(gutter).child(div().flex_none().w(px(2.)).when_some(bar, |d, c| d.bg(c))).child(pane).into_any_element()
@@ -373,7 +419,7 @@ fn fold(key: usize, n: usize, ctx: &Ctx, c: &Value, open: &Entity<BTreeSet<usize
         .text_size(u(12.))
         .line_height(u(16.))
         .font_features(tabular())
-        .text_color(l.ink3)
+        .text_color(l.ink2)
         .child(SharedString::from(if n == 1 { "1 line".to_string() } else { format!("{n} lines") }))
         .into_any_element()
 }
@@ -496,8 +542,7 @@ pub fn diff(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
         .flex_none()
         .flex()
         .items_center()
-        .justify_between()
-        .gap(u(16.))
+        .gap(u(12.))
         .h(u(32.))
         .px(u(16.))
         .border_b(px(l.w2))
