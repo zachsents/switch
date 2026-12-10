@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { runText } from "./script-host"
+import type { ToCore } from "./link.ts"
+import { loginSession, makeScripts, runText } from "./script-host"
 
 test.skipIf(process.platform === "win32")(
   "a script that sets its own PATH still reaches switch",
@@ -32,4 +33,75 @@ test.skipIf(process.platform === "win32")(
 
 test("a script with its own #! is left as it is", () => {
   expect(runText("#!/usr/bin/env python3\nprint(1)")).toBe("#!/usr/bin/env python3\nprint(1)")
+})
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const scriptEnv = () => ({ PATH: "/usr/bin:/bin" })
+
+/** Waits up to `ms` for `pid` to be gone. */
+const gone = async (pid: number, ms: number): Promise<boolean> =>
+  await (!alive(pid) || (ms > 0 && (await Bun.sleep(100), gone(pid, ms - 100))))
+
+test.skipIf(process.platform === "win32")(
+  "a run from another login session is started again in the host's own",
+  async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "script-host-"))
+    const spec = { id: "s-test", gen: 1, name: "test", run: "sleep 60", env: {} }
+    const started: number[] = []
+    const emit = (m: ToCore) => {
+      if (m.t === "script" && m.code === undefined) {
+        started.push(m.pid)
+      }
+    }
+    // A host in session `session`, in a process of its own, gone once it's settled: the pids it
+    // reports.
+    const hostIn = (session: string) =>
+      Bun.spawnSync([
+        process.execPath,
+        "-e",
+        `import { makeScripts } from ${JSON.stringify(path.join(import.meta.dir, "script-host.ts"))}
+        const host = makeScripts({ root: ${JSON.stringify(root)}, env: () => ({ PATH: "/usr/bin:/bin" }),
+          emit: (m) => { if (m.t === "script") console.log(m.pid) }, session: ${JSON.stringify(session)} })
+        host.want([${JSON.stringify(spec)}])
+        host.close()
+        process.exit(0)`,
+      ])
+        .stdout.toString()
+        .trim()
+        .split("\n")
+        .map(Number)
+    let after: ReturnType<typeof makeScripts> | undefined
+    try {
+      const [first = 0] = hostIn("1")
+      expect(alive(first)).toBe(true)
+      // A host in the same session keeps it.
+      expect([...new Set(hostIn("1"))]).toEqual([first])
+      // One in another stops it, and starts it again once it's gone.
+      after = makeScripts({ root, env: scriptEnv, emit, session: "2" })
+      expect(await gone(first, 5000)).toBe(true)
+      after.tick()
+      const second = started.at(-1) ?? first
+      expect(second).not.toBe(first)
+      expect(alive(second)).toBe(true)
+      expect(readFileSync(path.join(root, "scripts", "s-test", "session.1"), "utf-8")).toBe("2")
+      // Retired, it stops.
+      after.want([])
+      expect(await gone(second, 5000)).toBe(true)
+    } finally {
+      after?.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+
+test.skipIf(process.platform !== "darwin")("this process's login session reads", () => {
+  expect(loginSession()).toMatch(/^-?\d+$/u)
 })

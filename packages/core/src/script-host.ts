@@ -12,6 +12,13 @@
 // the host started each script again, and a daily check's old Python fired beside its new one),
 // or one that left the run's group. Stopping a run ends its group and all that carries its mark;
 // it's started again, or another set of it started, once nothing of the copy before runs.
+// On macOS a run is kept only within the login session its host runs in (its audit session): one
+// started in a session since ended (a logout, a host that ran with no one logged in) runs on, but
+// what the session gave it is gone, and with it the lookup of its own user (on Dec 8 a logout left
+// every script so, and a backup's ssh failed with "No user exists for uid 501" for 42 hours, the
+// next host keeping them as they were). Each run's session is kept beside it (`session.<gen>`);
+// the host stops one from another session, or with none kept, and starts it again in its own.
+import { dlopen, FFIType, ptr } from "bun:ffi"
 import {
   appendFileSync,
   closeSync,
@@ -151,6 +158,36 @@ const signal = (copies: readonly Copy[], sig: NodeJS.Signals) => {
   }
 }
 
+/** `struct auditinfo_addr` (bsm/audit.h): its size, and where its session id (`ai_asid`) is. */
+const AUDITINFO_BYTES = 48
+const ASID_AT = 36
+
+/**
+ * The login session this process runs in, as macOS audits it (what `launchctl print gui/<uid>`
+ * calls the domain's handle); null elsewhere, or if it can't be read.
+ */
+export const loginSession = (): string | null => {
+  if (process.platform !== "darwin") {
+    return null
+  }
+  try {
+    const lib = dlopen("/usr/lib/libbsm.0.dylib", {
+      getaudit_addr: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+    })
+    try {
+      const info = new Uint8Array(AUDITINFO_BYTES)
+      if (lib.symbols.getaudit_addr(ptr(info), AUDITINFO_BYTES) !== 0) {
+        return null
+      }
+      return String(new DataView(info.buffer).getInt32(ASID_AT, true))
+    } finally {
+      lib.close()
+    }
+  } catch {
+    return null
+  }
+}
+
 /** The last `n` lines of a file, or "" without one. */
 const lastLines = (file: string, n: number) => {
   if (!existsSync(file)) {
@@ -174,7 +211,10 @@ export const makeScripts = (options: {
   /** Each script's environment, before what the core gives it. */
   readonly env: () => Readonly<Record<string, string>>
   readonly emit: (m: ToCore) => void
+  /** The login session runs belong to (loginSession); null keeps every run whatever its session. */
+  readonly session?: string | null
 }) => {
+  const session = options.session === undefined ? loginSession() : options.session
   const dir = path.join(options.root, "scripts")
   mkdirSync(dir, { recursive: true })
   const wantFile = path.join(dir, "want.json")
@@ -185,6 +225,12 @@ export const makeScripts = (options: {
   // One per run it was set for: a replaced run's end never reads as the next one's.
   const codeFile = (id: string, gen: number) => path.join(folderOf(id), `code.${gen}`)
   const logFile = (id: string) => path.join(folderOf(id), "log")
+  const sessionFile = (id: string, gen: number) => path.join(folderOf(id), `session.${gen}`)
+  /** A run from a login session other than this host's, or from before sessions were kept. */
+  const strayOf = (s: ScriptSpec) =>
+    session !== null &&
+    (!existsSync(sessionFile(s.id, s.gen)) ||
+      readFileSync(sessionFile(s.id, s.gen), "utf-8").trim() !== session)
   // This host's own starts and reported ends, each by run: what the core may not have heard yet.
   const starts = new Map<string, { readonly pid: number; readonly restarts: number }>()
   const told = new Set<string>()
@@ -248,6 +294,9 @@ export const makeScripts = (options: {
     mkdirSync(folder, { recursive: true })
     const run = runFile(s.id)
     writeFileAtomic(run, runText(s.run), { mode: 0o700 })
+    if (session !== null) {
+      writeFileAtomic(sessionFile(s.id, s.gen), session)
+    }
     if (WINDOWS) {
       startOnWindows(s, restarts, run)
       return
@@ -364,8 +413,9 @@ export const makeScripts = (options: {
       return copiesOf(id, procs)
     }
     const held = heldOf(s)
-    const cut =
-      liveOf(s, procs) === undefined && s.ended !== true && !existsSync(codeFile(id, s.gen))
+    // Its live run is cut too when it's from another login session.
+    const live = liveOf(s, procs) !== undefined
+    const cut = (live ? strayOf(s) : s.ended !== true) && !existsSync(codeFile(id, s.gen))
     return copiesOf(id, procs, held === null ? undefined : { pid: held.pid, gen: s.gen }).filter(
       (c) => c.gen !== s.gen || cut,
     )
