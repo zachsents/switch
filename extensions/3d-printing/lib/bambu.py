@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["numpy", "pillow", "scipy", "shapely>=2.1"]
+# dependencies = ["numpy", "pillow", "scipy"]
 # ///
 """
 bambu.py: the printers extension's slicing library. Slices STLs with the Bambu Studio CLI, reviews sliced plates, plans
@@ -190,20 +190,12 @@ PLA_PROCESS_DEFAULTS = {"override_filament_scarf_seam_setting": "1", "seam_slope
 COSMETIC = {"seam_position": "back", "outer_wall_speed": "60", "overhang_2_4_speed": "60", "inner_wall_speed": "150"}
 BIG_FOOTPRINT_MM = 80  # a part this long in X or Y gets the warp rule (big_footprint_settings)
 # Corner rule (big rectangular PLA parts lifting at their bottom corners, Dec 2026): a part over BIG_FOOTPRINT_MM gets an
-# 8 mm brim touching it all the way round (brim_settings' gap 0, elephant-foot compensation off), since a brim 0.23 mm off
-# the wall held while the part peeled away from it, flat or not (corner ears alone, the first try, still let a tray's
-# corners lift); and a big PLA/PETG part gets a corner pad on each sharp corner on top of that brim: a disc of radius
-# CORNER_PAD_MM around the corner, CORNER_PAD_LAYERS layers thick (stiffer than a one-layer brim, so it peels less), a separate
-# object with no brim of its own. Only its first layer touches the wall, as a fused brim does; the layers above stand
-# PAD_RELEASE_MM back, so it snaps off along the wall instead of tearing (fused pads and ears left ragged corners).
-# A round part has no corner sharp enough for a pad.
+# 8 mm outer brim touching it all the way round (brim_settings' gap 0, elephant-foot compensation off), flat or not: a brim
+# 0.23 mm off the wall held while the part peeled away from it, and corner ears alone (no brim along the sides) still let a
+# tray's corners lift. Nothing more at the corners: thick corner pads on top of the brim were overkill and hard to take off
+# without lifting the whole first layer (KF-T7X9's frame), while the plain touching 8 mm brim on CryoGrip at 55 °C held a
+# big PLA slab with no curl at all (KF-ZJE8 slab 1).
 CORNER_EAR_MM = 10  # --brim-type ears
-CORNER_PAD_MM = 12
-CORNER_PAD_LAYERS = 3
-PAD_RELEASE_MM = 0.3
-PAD_MIN_MM2 = 100  # a corner with less room than this (the part overhangs it) gets no pad
-PAD_SUPPORT_MM = 3  # a pad keeps this far from where the part overhangs the bed (its supports land there)
-PAD_FUSE_MM = 0.02  # the first layer's overlap into the wall (the fused brim sits 0.04 in; Studio refuses a pad 0.05 in as a path conflict)
 CORNER_MAX_DEG = 135  # a hull corner sharper than this gets an ear (a rectangle's 90; a disc's facets are nearly 180)
 CORNER_APART_MM = 20  # one ear per corner region
 # Flat-contact rule (a printed disc): a PLA or PETG part that sits on the bed over at least
@@ -293,13 +285,6 @@ def no_brim_default(kinds: list[str | None], flat: bool) -> bool:
     never peels off cleanly: it stretches and leaves a ragged edge), and PLA/PETG plates where every part sits flat on a
     big face of its own (the flat-contact rule: nothing to warp or slip, and the brim only marks the edge)."""
     return bool(kinds) and (all(k == "TPU" for k in kinds) or (flat and all(k in FLAT_MATERIALS for k in kinds)))
-
-
-def corner_pads(args, kinds: list[str | None], big: bool) -> bool:
-    """Whether the plate's big parts get corner pads (the corner rule): big PLA/PETG parts with an outer brim, as
-    exported (--orient turns them after the pads are drawn), unless --no-corner-pads."""
-    return (big and bool(kinds) and all(k in FLAT_MATERIALS for k in kinds) and args.brim_type in (None, "outer")
-            and args.brim != 0 and not getattr(args, "orient", False) and not getattr(args, "no_corner_pads", False))
 
 
 def brim_width(args, kinds: list[str | None], big: bool, quiet: bool = True, flat: bool = False) -> float:
@@ -437,103 +422,8 @@ def brim_ear_points(ears: list[list[tuple[float, float]]], radius: float) -> str
     return "brim_points_format_version=1\n" + "".join(line + "\n" for line in lines) if lines else ""
 
 
-def corner_pad_meshes(obj: list[tuple[str, int]], first_h: float, layer_h: float) -> list[tuple["np.ndarray", tuple[float, float]]]:
-    """The corner rule's pads for an object (footprint_corners): each a disc of radius CORNER_PAD_MM around the corner minus the
-    part's footprint, its first layer touching the wall and its CORNER_PAD_LAYERS - 1 layers above PAD_RELEASE_MM back.
-    Each as triangles (N x 3 x 3) around its own bed-footprint center, and that center from the object's footprint center."""
-    import numpy as np
-    import shapely
-    from shapely.geometry import Point, Polygon
-    tris = np.concatenate([read_stl(Path(path)) for path, _ in obj])
-    v = tris.reshape(-1, 3)
-    lo, hi = v.min(axis=0), v.max(axis=0)
-    mid = (lo[:2] + hi[:2]) / 2
-    top = first_h + (CORNER_PAD_LAYERS - 1) * layer_h
-    mids = [lo[2] + first_h / 2] + [lo[2] + first_h + (k + 0.5) * layer_h for k in range(CORNER_PAD_LAYERS - 1)]
-    cuts = [section(tris, z, mid) for z in mids]
-    if cuts[0].is_empty:
-        return []
-    foot, above = cuts[0], shapely.union_all(cuts)  # what the part prints on layer 1, and on any layer the pad reaches
-    out = []
-    for cx, cy in footprint_corners(obj):
-        disc = Point(cx, cy).buffer(CORNER_PAD_MM, 64)
-        # Where the part reaches out over the disc higher up, its supports stand on the bed: no pad there.
-        reach = CORNER_PAD_MM + PAD_SUPPORT_MM
-        xy = tris[:, :, :2] - mid
-        near = tris[(xy[:, :, 0].min(1) < cx + reach) & (xy[:, :, 0].max(1) > cx - reach) & (xy[:, :, 1].min(1) < cy + reach) & (xy[:, :, 1].max(1) > cy - reach)]
-        over = shapely.union_all([p for t in near if (p := Polygon(t[:, :2] - mid)).area > 1e-6]) if len(near) else Polygon()
-        disc = disc.difference(over.difference(above).buffer(PAD_SUPPORT_MM))
-        rings = [(disc.difference(foot.buffer(-PAD_FUSE_MM, join_style="mitre")).difference(above.difference(foot).buffer(PAD_RELEASE_MM)), 0.0, first_h),
-                 (disc.difference(above.buffer(PAD_RELEASE_MM, join_style="mitre")), first_h * 0.75, top)]
-        mesh = [prism(g, z0, z1) for shape, z0, z1 in rings for g in getattr(shape, "geoms", [shape]) if g.area > 1.0]
-        if not mesh or rings[0][0].area < PAD_MIN_MM2:
-            continue
-        m = np.concatenate(mesh)
-        c = (m[:, :, :2].reshape(-1, 2).min(0) + m[:, :, :2].reshape(-1, 2).max(0)) / 2
-        m[:, :, :2] -= c
-        out.append((m, (float(c[0]), float(c[1]))))
-    return out
-
-
-def section(tris, z: float, mid):
-    """A mesh's cross-section at height z (its triangles N x 3 x 3), in XY around `mid`, as a shapely shape."""
-    import numpy as np
-    import shapely
-    zs = tris[:, :, 2]
-    hit = tris[(zs.min(axis=1) < z) & (zs.max(axis=1) > z)]
-    segs = []
-    for t in hit:
-        pts = []
-        for i in range(3):
-            a, b = sorted((tuple(t[i]), tuple(t[(i + 1) % 3])))  # the same point from both triangles sharing the edge
-            if (a[2] - z) * (b[2] - z) < 0:
-                f = (z - a[2]) / (b[2] - a[2])
-                pts.append(tuple(np.round([a[0] + f * (b[0] - a[0]) - mid[0], a[1] + f * (b[1] - a[1]) - mid[1]], 5)))
-        if len(pts) == 2:
-            segs.append(shapely.LineString(pts))
-    if not segs:
-        return shapely.Polygon()
-    polys = shapely.get_parts(shapely.polygonize(shapely.get_parts(shapely.union_all(segs))))
-    out = shapely.Polygon()
-    for p in sorted(polys, key=lambda p: -p.area):  # nested rings alternate solid and hole
-        out = out.symmetric_difference(p)
-    return out.buffer(0)
-
-
-def prism(poly, z0: float, z1: float):
-    """A polygon (with holes) extruded from z0 to z1, as outward-facing triangles (N x 3 x 3)."""
-    import numpy as np
-    import shapely
-    from shapely.geometry.polygon import orient
-    poly = orient(poly, 1.0)
-    caps = []
-    for t in shapely.constrained_delaunay_triangles(poly).geoms:
-        a, b, c = np.array(t.exterior.coords)[:3]
-        if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0:
-            b, c = c, b
-        caps.append([[*a, z1], [*b, z1], [*c, z1]])
-        caps.append([[*a, z0], [*c, z0], [*b, z0]])
-    for ring in [poly.exterior, *poly.interiors]:
-        pts = np.array(ring.coords)
-        for a, b in zip(pts[:-1], pts[1:]):
-            caps.append([[*a, z0], [*b, z0], [*b, z1]])
-            caps.append([[*a, z0], [*b, z1], [*a, z1]])
-    return np.array(caps, dtype=float)
-
-
-def write_stl(path: Path, tris) -> None:
-    """Triangles (N x 3 x 3) as a binary STL."""
-    import numpy as np
-    t = np.asarray(tris, dtype=np.float32)
-    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-    n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
-    rec = np.zeros(len(t), dtype=[("n", "<3f4"), ("v", "<9f4"), ("a", "<u2")])
-    rec["n"], rec["v"] = n, t.reshape(-1, 9)
-    path.write_bytes(b"bambu corner pad".ljust(80, b" ") + struct.pack("<I", len(t)) + rec.tobytes())
-
-
 def write_project(objects: list[list[tuple[str, int]]], path: Path, places: list[tuple[float, float]] | None = None,
-                  ears: list[list[tuple[float, float]]] | None = None, ear_mm: float = 0.0, bare: set[int] = frozenset()):
+                  ears: list[list[tuple[float, float]]] | None = None, ear_mm: float = 0.0):
     """A Bambu Studio 3MF holding `objects` (from parse_objects): one object per copy, its parts as separate volumes
     at their STL positions, each part's filament in Metadata/model_settings.config. The Studio CLI takes per-part
     filaments only this way; STL inputs can carry one filament per object at most. With `places`, each object's
@@ -572,18 +462,17 @@ def write_project(objects: list[list[tuple[str, int]]], path: Path, places: list
         name = "+".join(stem for _, stem, _ in part_ids)
         plate.append(f'    <model_instance>\n      <metadata key="object_id" value="{oid}"/>\n      <metadata key="instance_id" value="0"/>\n'
                      f'      <metadata key="identify_id" value="{oid}"/>\n    </model_instance>')
-        config[-len(obj):] = [(oid, name, obj[0][1], part_ids, n in bare)]
+        config[-len(obj):] = [(oid, name, obj[0][1], part_ids)]
     # No "Application: BambuStudio" metadata: with it the CLI takes this for one of its own projects, expects its full
     # settings inside and crashes (exit 139). Without it, it still reads the per-part filaments in model_settings.config.
     main = (head + ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
             " <resources>\n" + "\n".join(resources) + "\n </resources>\n <build>\n" + "\n".join(items) + "\n </build>\n</model>\n")
     settings = '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "".join(
         f'  <object id="{oid}">\n    <metadata key="name" value="{name}"/>\n    <metadata key="extruder" value="{first}"/>\n'
-        + ('    <metadata key="brim_type" value="no_brim"/>\n' if no_brim else "")
         + "".join(f'    <part id="{pid}" subtype="normal_part">\n      <metadata key="name" value="{stem}"/>\n'
                   f'      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n      <metadata key="extruder" value="{fil}"/>\n    </part>\n'
                   for pid, stem, fil in parts)
-        + "  </object>\n" for oid, name, first, parts, no_brim in config) + (
+        + "  </object>\n" for oid, name, first, parts in config) + (
         '  <plate>\n    <metadata key="plater_id" value="1"/>\n    <metadata key="plater_name" value=""/>\n    <metadata key="locked" value="false"/>\n'
         + "\n".join(plate) + "\n  </plate>\n</config>\n")
     rel = '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
@@ -776,7 +665,7 @@ def on_plate_one(project: Path) -> int:
 
 
 def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, filaments: list[dict], full_start: bool, orient: bool,
-               places: list[tuple[float, float]] | None = None, reach: float = 0.0, ears: bool = False, bare: set[int] = frozenset()):
+               places: list[tuple[float, float]] | None = None, reach: float = 0.0, ears: bool = False):
     """One Bambu Studio CLI slice of `objects` (from parse_objects) onto plate 1, written to `out`. One filament and
     single-part objects go in as STLs; otherwise as a 3MF (write_project) with every filament's settings. With `places`
     (place_objects) each object goes exactly there. Otherwise Studio arranges them, first on a bed shrunk by `reach`
@@ -784,7 +673,7 @@ def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, f
     and the edge then cuts it (four of six ASA rings on a plate kept 1.2 mm of their 8 mm brim on the edge side, and
     rings warped). The arranged project is then sliced on the whole bed. When they don't all fit that way, they're
     arranged on the whole bed as before, with a note. `ears` puts a brim ear on each object's sharp corners
-    (footprint_corners), for a brim_ears brim. Objects numbered in `bare` (from 1) get no brim of their own."""
+    (footprint_corners), for a brim_ears brim."""
     CACHE.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="slice-", dir=CACHE))  # own dir per run: parallel slices sharing a dir clobber each other
     machine = machine_profile(full_start)
@@ -796,7 +685,7 @@ def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, f
         inputs = [obj[0][0] for obj in objects]
     else:
         write_project(objects, work / "plate.3mf", places, [footprint_corners(obj) for obj in objects] if ears else None,
-                      float(process.get("brim_width", 0)), bare)
+                      float(process.get("brim_width", 0)))
         inputs = [str(work / "plate.3mf")]
     fils = ["--load-filaments", ";".join(f"{work}/filament{n}.json" for n in range(1, len(filaments) + 1))]
     arrange = "0" if places else "1"
@@ -818,9 +707,6 @@ def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, f
     result = work / "out.gcode.3mf"
     if not result.exists():
         errors = [line for line in (log.stdout + log.stderr).splitlines() if "error" in line.lower()]
-        if bare and (m := re.search(r"gcode path conflicts found between (\S+-pad\d+) and", log.stdout + log.stderr)):
-            shutil.rmtree(work, ignore_errors=True)
-            raise PadConflict(m[1])
         sys.exit("slicing failed:\n" + "\n".join(errors[-6:]) + f"\n(full log kept in {work})")
     shutil.move(result, out)
     shutil.rmtree(work, ignore_errors=True)
@@ -884,9 +770,7 @@ def slice_cmd(args) -> None:
         print(f"note: every part sits flat on at least {FLAT_CONTACT_MM2} mm² of its own, so this {'/'.join(dict.fromkeys(kinds))} "
               "plate gets no brim and no skirt (the flat-contact rule; --brim puts one back)", file=sys.stderr)
     if big:
-        brim_note = ("an 8 mm brim touching the part, " if args.brim is None else "")
-        if corner_pads(args, kinds, True):
-            brim_note += f"{CORNER_PAD_MM:g} mm corner pads {CORNER_PAD_LAYERS} layers thick at sharp corners (snap off along the wall), "
+        brim_note = "an 8 mm brim touching the part, " if args.brim is None else ""
         print(f"note: {Path(big[0]).name} is over {BIG_FOOTPRINT_MM} mm across, so this plate gets the warp rule: "
               f"{brim_note}part fan off for 3 layers and full only by layer 8, no P1S aux fan on PLA",
               file=sys.stderr)
@@ -901,47 +785,10 @@ def slice_cmd(args) -> None:
               "(in order) to purge less", file=sys.stderr)
     profile = lambda kind: {**process_profile(args, kinds, kind, bool(big), flat), **purge}  # noqa: E731
     reach = brim_reach(args, kinds, bool(big), flat)
-    pads = corner_pads(args, kinds, bool(big))
-    if pads and not args.place:
-        if len(objects) > 2:
-            print("note: corner pads need each part's spot on the bed; with more than two parts give --place for each, so this "
-                  "plate has none", file=sys.stderr)
-            pads = False
-        else:
-            args.place = ["center"] if len(objects) == 1 else ["left", "right"]
-    if pads:
-        reach = max(reach, CORNER_PAD_MM)
     places = place_objects(args.place, objects, reach) if args.place else None
-    bare: set[int] = set()
-    if pads and places:
-        first = profile(support_type)
-        tops = (float(first.get("initial_layer_print_height", 0.2)), float(first.get("layer_height", 0.2)))
-        CACHE.mkdir(parents=True, exist_ok=True)
-        work = Path(tempfile.mkdtemp(prefix="pads-", dir=CACHE))
-        for n, obj in enumerate(list(objects)):
-            if footprint_mm(obj) <= BIG_FOOTPRINT_MM:
-                continue
-            for k, (tris, (cx, cy)) in enumerate(corner_pad_meshes(obj, *tops)):
-                stl = work / f"{Path(obj[0][0]).stem}-pad{k + 1}.stl"
-                write_stl(stl, tris)
-                objects.append([(str(stl), obj[0][1])])
-                places.append((places[n][0] + cx, places[n][1] + cy))
-                bare.add(len(objects))
-        if bare:
-            print(f"note: {len(bare)} corner pad(s) added", file=sys.stderr)
-
     def sliced(support: str) -> None:
-        nonlocal bare
-        while True:
-            try:
-                run_slicer(objects, out, profile(support), filaments, args.full_start, args.orient, places, reach,
-                           profile(support).get("brim_type") == "brim_ears" and not args.orient, bare)
-                break
-            except PadConflict as e:  # pads come last on the plate: drop the one in the way and slice again
-                k = next(i for i, obj in enumerate(objects) if Path(obj[0][0]).stem == str(e))
-                print(f"note: {e} ran into its part's paths (its supports, likely), so that corner has no pad", file=sys.stderr)
-                del objects[k], places[k]
-                bare = {n for n in range(1, len(objects) + 1) if n > len(objects) - (len(bare) - 1)}
+        run_slicer(objects, out, profile(support), filaments, args.full_start, args.orient, places, reach,
+                   profile(support).get("brim_type") == "brim_ears" and not args.orient)
         if args.soak:
             soak_plate(out, args.soak)
         info(out, expected=len(objects))
@@ -1836,10 +1683,6 @@ def sliced_model(path: Path) -> str | None:
     return m[1] if m else None
 
 
-class PadConflict(Exception):
-    """Studio found a corner pad's paths crossing its part's (its supports, mostly): the pad's object name."""
-
-
 class Unfit(Exception):
     """Why a slice can't run on a printer with what's loaded (one line)."""
 
@@ -2539,8 +2382,6 @@ def main():
     s.add_argument("--brim-gap", type=float, metavar="MM", help="gap on the bed between the brim and the part, as printed (Bambu's default prints "
                    "about 0.23 mm). 0 fuses the brim to the part, for parts that lift; a gap under 0.15 turns the first layer's elephant-foot "
                    "compensation down to it, so the base may flare up to 0.15 mm")
-    s.add_argument("--no-corner-pads", action="store_true", help=f"big PLA/PETG parts get {CORNER_PAD_MM:g} mm corner pads "
-                   f"{CORNER_PAD_LAYERS} layers thick on top of their brim (the corner rule) unless this is given")
     s.add_argument("--place", action="append", metavar="SPOT", help="put the objects at these spots instead of arranging them, one --place per "
                    "object in order (copies count): X,Y in mm (the footprint's center; 0,0 is the front-left corner, +y the back, as Bambu Studio "
                    f"shows it) or {', '.join(SPOTS)}, which keep the brim {EDGE_MM} mm inside the edge")
