@@ -7,7 +7,7 @@
 //   an extension's own report (its `<name>.error` or `<name>.<part>_error` event, as the browser's
 //   Chrome half's `browser.extension_error`, kept as `chrome:<the Chrome extension's name>`);
 // - `client.crashed`: the desktop and iPhone apps' crashes, hangs and errors, failed actions too;
-// - `script.ended` with a code other than 0: a script a task left running that failed.
+// - `script.ended` with a code other than 0 or 75 (deferred): a script a task left running that failed.
 // errors-watch.ts raises the new and the spiking to the agent, and what went silent.
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -109,6 +109,15 @@ const codeOf = (data: unknown) =>
     ? data.code
     : null
 
+/** sysexits' EX_TEMPFAIL: a script that ends on it said "not now, come back later". */
+export const DEFERRED = 75
+
+/** A script's exit code when it failed; null when it ended well or deferred (`DEFERRED`). */
+export const failedCode = (data: unknown) => {
+  const code = codeOf(data)
+  return code === null || code === 0 || code === DEFERRED ? null : code
+}
+
 export const errors: Projection = {
   name: "errors",
   version: 1,
@@ -144,8 +153,8 @@ export const errors: Projection = {
       )
     }),
     on(ScriptEnded, (db, p, e) => {
-      const code = codeOf(p.data)
-      if (code === null || code === 0) {
+      const code = failedCode(p.data)
+      if (code === null) {
         return
       }
       const machine =

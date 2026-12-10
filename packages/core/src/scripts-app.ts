@@ -54,7 +54,7 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
         description: `Run a script outside any turn, on a Mac (machine; the core's own, always on, by default), for what nothing records: a port opening, a file appearing, a page changing, a command's result. It never holds a turn or a deploy.
 - run: the script, sh unless it starts with #!.
 - It fires an event with \`switch event <event> [json]\` (there even when the script sets its own PATH): recorded in this space as type <event>, source script, payload {stream: "scripts/<name>", script: <name>, space, data: <json>}. Watch it with expect's when: {"from": "events", "where": [{"field": "type", "op": "==", "value": "<event>"}, {"field": "payload.script", "op": "==", "value": "<name>"}]}.
-- Ending on its own is the event script.ended, data {code, tail} (its exit code and last lines), the same way: watch that for a command's end.
+- Ending on its own is the event script.ended, data {code, tail} (its exit code and last lines), the same way: watch that for a command's end. Exit 75 (EX_TEMPFAIL) when it should come back later (a guard refused for now): it ends without counting as a failure.
 - A deploy or a host's restart leaves it running. After a reboot or a kill it's started again from the top (list shows restarts), so write it safe to rerun.
 - It's retired with its work (a task dropped, its space archived), by retire, or replaced by setting the same name again.`,
         input: Schema.Struct({
