@@ -584,6 +584,8 @@ export class Printers extends Context.Service<
           const camera = new Camera(printer.id, SIM ? simEye : eyeFor(printer.model))
           const e: Entry = { printer, link, camera }
           entries.push(e)
+          // Its recording from before a restart carries on, now that it has a camera.
+          recorders.adopt(printer.id)
           link.subscribe(() => {
             react(e)
           })

@@ -10,6 +10,7 @@ import type { ChildProcess } from "node:child_process"
 import {
   accessSync,
   constants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -44,7 +45,7 @@ export const INTERVAL_S = 15
 export const MIN_INTERVAL_S = 2
 const ENCODE_MS = 30 * 60_000
 
-const STATE = path.resolve("timelapses.json")
+const STATE_FILE = "timelapses.json"
 
 const expand = (p: string) => (p.startsWith("~/") ? path.join(homedir(), p.slice(2)) : p)
 
@@ -130,6 +131,44 @@ const decodeState = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, recording)),
 )
 
+/**
+ * A kept recording carried on where new recordings go now (`root`): when its frames are elsewhere (a
+ * drive since taken off the list, or not writable now), they're copied into a folder of the same name
+ * there and the old one removed when it can be (a read-only drive keeps it). Frames it can't read are
+ * left behind, the recording going on from those it copied.
+ */
+export const carryOver = (rec: Recording, root: string): Recording => {
+  if (path.dirname(rec.frames) === root) {
+    return rec
+  }
+  mkdirSync(root, { recursive: true })
+  const stem = uniqueStem(root, path.basename(rec.frames).replace(/\.frames$/u, ""))
+  const frames = path.join(root, `${stem}.frames`)
+  mkdirSync(frames, { recursive: true })
+  const all = framesOf(rec.frames)
+  let copied = 0
+  try {
+    for (const f of all) {
+      copyFileSync(path.join(rec.frames, f), path.join(frames, f))
+      copied += 1
+    }
+  } catch (error) {
+    log(
+      rec.printer,
+      `copied ${copied} of ${all.length} frames from ${rec.frames}: ${String(error)}`,
+    )
+  }
+  if (copied === all.length) {
+    try {
+      rmSync(rec.frames, { recursive: true, force: true })
+    } catch {
+      // A read-only drive keeps the old folder; the frames are here now.
+    }
+  }
+  log(rec.printer, `moved ${copied} frames from ${rec.frames} to ${frames}`)
+  return { ...rec, frames, out: path.join(root, `${stem}.mp4`) }
+}
+
 /** What a recorder needs of the rest of the extension. */
 export interface Host {
   /** The printer's merged reports while it's online, else undefined. */
@@ -164,37 +203,69 @@ const sleep = async (ms: number, signal: AbortSignal) => {
 
 export class Recorders {
   private readonly live = new Map<string, Live>()
+  /** Recordings kept from before a restart, waiting for their printer to be set up again. */
+  private readonly kept = new Map<string, Recording>()
   /** Frames folders being encoded now. */
   private readonly encoding = new Set<string>()
   private awake: ChildProcess | undefined
   private readonly host: Host
+  private readonly state: string
+  private readonly root: () => string
 
-  constructor(host: Host) {
+  /** `dir`: the folder its state is kept in; `root`: where new recordings go (tests set them). */
+  constructor(host: Host, dir = ".", root: () => string = timelapseRoot) {
     this.host = host
+    this.state = path.resolve(dir, STATE_FILE)
+    this.root = root
   }
 
-  /** Carries on the recordings kept before a restart whose frames are there and not yet a video. */
+  /**
+   * Takes back the recordings kept before a restart whose frames are there and not yet a video. Each
+   * carries on once its printer is set up again (adopt): before that it has no camera to record.
+   */
   resume() {
-    if (!existsSync(STATE)) {
+    if (!existsSync(this.state)) {
       return
     }
-    const kept = decodeState(readFileSync(STATE, "utf-8"))
+    const kept = decodeState(readFileSync(this.state, "utf-8"))
     for (const rec of kept._tag === "Some" ? Object.values(kept.value) : []) {
-      if (existsSync(rec.frames) && !existsSync(rec.out)) {
-        log(rec.printer, `carrying on into ${rec.out} from frame ${framesOf(rec.frames).length}`)
-        this.run(rec)
+      if (existsSync(rec.frames) && !existsSync(rec.out) && !this.live.has(rec.printer)) {
+        this.kept.set(rec.printer, rec)
       }
     }
     this.save()
   }
 
+  /**
+   * Carries on the printer's kept recording, if it has one, now that the printer is set up: where new
+   * recordings go now, its frames moved there first when they're elsewhere.
+   */
+  adopt(id: string) {
+    const rec = this.kept.get(id)
+    if (rec === undefined || this.live.has(id)) {
+      return
+    }
+    this.kept.delete(id)
+    const here = carryOver(rec, this.root())
+    log(id, `carrying on into ${here.out} from frame ${framesOf(here.frames).length}`)
+    this.run(here)
+    this.save()
+  }
+
+  /** Whether the printer has a recording running now. */
+  recording(id: string) {
+    return this.live.has(id)
+  }
+
   /** Starts a recording of the printer's job, stopping (and encoding) one already running. */
   async start(id: string, source: string, interval: number) {
+    // A kept recording carries on first, so stopping it encodes what it had.
+    this.adopt(id)
     const old = await this.stop(id)
     if (old) {
       log(id, `stopped the previous recording; encoding what it had`)
     }
-    const root = timelapseRoot()
+    const root = this.root()
     mkdirSync(root, { recursive: true })
     const every = snapInterval(interval, freeBytes(root))
     const stem = uniqueStem(root, timelapseStem(id, source, Date.now()))
@@ -319,10 +390,13 @@ export class Recorders {
   }
 
   private save() {
-    const all = Object.fromEntries([...this.live].map(([id, l]) => [id, l.rec]))
+    const all = Object.fromEntries([
+      ...this.kept,
+      ...[...this.live].map(([id, l]) => [id, l.rec] as const),
+    ])
     try {
-      writeFileSync(`${STATE}.tmp`, JSON.stringify(all))
-      renameSync(`${STATE}.tmp`, STATE)
+      writeFileSync(`${this.state}.tmp`, JSON.stringify(all))
+      renameSync(`${this.state}.tmp`, this.state)
     } catch (error) {
       log("all", `couldn't keep the recordings: ${String(error)}`)
     }
@@ -351,6 +425,11 @@ export class Recorders {
         await this.record(live)
       } catch (error) {
         log(rec.printer, `recorder error: ${String(error)}`)
+        // Not left as running: a dead entry would keep the printer from recording again.
+        if (this.live.get(rec.printer) === live) {
+          this.live.delete(rec.printer)
+          this.stayAwake()
+        }
       }
     })()
   }
