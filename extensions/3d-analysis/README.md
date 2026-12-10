@@ -17,7 +17,7 @@ A [Switch](https://switch.ax) extension: a Python MCP server (`sbmcp.py`, Switch
 
 ## Install
 
-Ask Switch's agent to install `github:zachsents/switch` with path `extensions/3d-analysis`, or add it in the desktop's Extensions view (⌘K, Extensions). Switch runs it on an always-on Mac (`macos`, `always-on`): its background loop deletes the Hetzner boxes it rented once they're done or past their delete-by, so it shouldn't sleep, and its mesh jobs may each take up to 5 GB (`MESH_MAX_GB`), which a small server that also keeps Switch's core can't spare. Renders use Metal, photos read text with Vision and `support_model` makes a `.usdz`, all macOS's.
+Ask Switch's agent to install `github:zachsents/switch` with path `extensions/3d-analysis`, or add it in the desktop's Extensions view (⌘K, Extensions). Switch runs it on an always-on Mac (`macos`, `always-on`): its background loop deletes the Hetzner boxes it rented once they're done or past their delete-by, so it shouldn't sleep, and its mesh jobs may each take up to 5 GB (`MESH_MAX_GB`), which a small server that also keeps Switch's core can't spare. A `support_model` past that runs again on a rented Hetzner box by itself, and its files come back here. Renders use Metal, photos read text with Vision and `support_model` makes a `.usdz`, all macOS's.
 
 ## Setup
 

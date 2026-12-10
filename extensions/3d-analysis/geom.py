@@ -140,6 +140,9 @@ CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
 VERTEX = re.compile(rb'<vertex\s+x="([^"]+)"\s+y="([^"]+)"\s+z="([^"]+)"')
 TRIANGLE = re.compile(rb'<triangle\s+v1="(\d+)"\s+v2="(\d+)"\s+v3="(\d+)"')
+VERTEX_TAG = re.compile(rb"<vertex\s")
+TRIANGLE_TAG = re.compile(rb"<triangle\s")
+"""Every vertex and triangle tag, to check the quick patterns read them all (<vertices> and <triangles> aren't)."""
 
 
 def matrix_3mf(text):
@@ -164,13 +167,88 @@ def mesh_3mf(data, obj_id):
     body = m.group(1)
     v = np.array(VERTEX.findall(body), dtype=float)
     t = np.array(TRIANGLE.findall(body), dtype=np.int64)
-    if len(v) != body.count(b"<vertex") or len(t) != body.count(b"<triangle"):
+    if len(v) != len(VERTEX_TAG.findall(body)) or len(t) != len(TRIANGLE_TAG.findall(body)):
         root = ET.fromstring(b"<object xmlns='%s'>" % CORE.encode() + body + b"</object>")
         v = np.array([[float(e.get(k)) for k in "xyz"] for e in root.iter(f"{{{CORE}}}vertex")], dtype=float)
         t = np.array([[int(e.get(k)) for k in ("v1", "v2", "v3")] for e in root.iter(f"{{{CORE}}}triangle")], dtype=np.int64)
     if not len(v) or not len(t):
         return None
     return v, t
+
+
+CHUNK = 8 << 20
+"""How much of a model file is read at a time when one object's mesh is streamed out of it."""
+
+
+def stream_mesh_3mf(z, member, obj_id):
+    """One object's mesh out of a 3MF's model file, read a chunk at a time: a Bambu plate keeps each object in its own
+    3D/Objects/*.model, hundreds of MB of XML for a scanned figure, so the file is never held whole (nor a tree of it).
+    Answers (vertices, triangles), or None when the object isn't a mesh there or its XML isn't plain (the caller reads
+    it the slow way then)."""
+    start = re.compile(rb'<object\b[^>]*\bid="%s"[^>]*>' % re.escape(obj_id.encode()))
+    V, T = [], []
+    buf, inside, done = b"", False, False
+    with z.open(member) as f:
+        while not done:
+            chunk = f.read(CHUNK)
+            buf += chunk
+            if not inside:
+                m = start.search(buf)
+                if not m:
+                    if not chunk:
+                        return None
+                    buf = buf[-4096:]
+                    continue
+                inside, buf = True, buf[m.end():]
+            end = buf.find(b"</object>")
+            if end >= 0:
+                seg, buf, done = buf[:end], b"", True
+            elif not chunk:
+                return None
+            else:
+                cut = buf.rfind(b">") + 1
+                seg, buf = buf[:cut], buf[cut:]
+            if b"<components" in seg or b"<object" in seg:
+                return None
+            v = VERTEX.findall(seg)
+            t = TRIANGLE.findall(seg)
+            if len(v) != len(VERTEX_TAG.findall(seg)) or len(t) != len(TRIANGLE_TAG.findall(seg)):
+                return None
+            if v:
+                V.append(np.array(v, dtype=np.float64))
+            if t:
+                T.append(np.array(t, dtype=np.int64))
+    if not V or not T:
+        return None
+    return np.concatenate(V), np.concatenate(T)
+
+
+def clustered(m, max_faces):
+    """The mesh with at most about max_faces faces: its vertices snapped to a grid and merged (vertex clustering), the
+    cell as small as keeps it under. A picture or a ray cast of a scanned figure needs a few hundred thousand faces,
+    not millions; a feature smaller than the cell (a tenth of a mm or two on a plate's parts) blurs."""
+    if len(m.faces) <= max_faces:
+        return m
+    v, f = np.asarray(m.vertices), np.asarray(m.faces)
+    lo = v.min(0)
+    cell = math.sqrt(2.0 * float(m.area) / max_faces)
+    for _ in range(12):
+        key = np.floor((v - lo) / cell).astype(np.int64)
+        span = key.max(0) + 1
+        flat = (key[:, 0] * span[1] + key[:, 1]) * span[2] + key[:, 2]
+        uniq, inv = np.unique(flat, return_inverse=True)
+        g = inv[f]
+        ok = (g[:, 0] != g[:, 1]) & (g[:, 1] != g[:, 2]) & (g[:, 0] != g[:, 2])
+        g = g[ok]
+        g = np.unique(np.sort(g, 1), axis=0, return_index=True)[1]
+        if len(g) <= max_faces * 1.05:
+            break
+        cell *= 1.25
+    faces = inv[f][ok][np.sort(g)]
+    nv = np.zeros((len(uniq), 3))
+    np.add.at(nv, inv, v)
+    nv /= np.bincount(inv, minlength=len(uniq))[:, None]
+    return trimesh.Trimesh(nv, faces, process=False)
 
 
 def bambu_parts(z):
@@ -228,6 +306,11 @@ def read_3mf(path):
             if depth > 8:
                 return
             if file and file.lstrip("/") != main_name:
+                member = names.get(file.lstrip("/"))
+                got = stream_mesh_3mf(z, member, oid) if member and file.lstrip("/") not in cache else None
+                if got is not None:
+                    out.append((got, T))
+                    return
                 d = data_of(file)
                 got = mesh_3mf(d, oid)
                 if got is not None:
@@ -1347,6 +1430,41 @@ def gcode_text(path, plate=None):
             return z.read(want).decode("utf-8", "replace"), int(re.search(r"plate_(\d+)", want)[1])
     with open(path, encoding="utf-8", errors="replace") as f:
         return f.read(), None
+
+
+class GcodeLines:
+    """A sliced plate's G-code a line at a time, without holding it: with GcodeLines(path, plate) as g, g.number is
+    its plate and iterating g gives its lines (no line ends). A plate's G-code runs to hundreds of MB."""
+
+    def __init__(self, path, plate=None):
+        self.path, self.plate, self.number, self._z, self._f = path, plate, None, None, None
+
+    def __enter__(self):
+        path, plate = self.path, self.plate
+        if path.lower().endswith(".3mf") or zipfile.is_zipfile(path):
+            self._z = zipfile.ZipFile(path)
+            names = [n for n in self._z.namelist() if re.fullmatch(r"Metadata/plate_\d+\.gcode", n)]
+            if not names:
+                self._z.close()
+                raise Unreadable("this 3MF isn't sliced: there's no G-code in it (slice it first)")
+            want = f"Metadata/plate_{plate}.gcode" if plate else sorted(names)[0]
+            if want not in names:
+                self._z.close()
+                raise Unreadable(f"it has no plate {plate}: it holds {', '.join(sorted(names))}")
+            self.number = int(re.search(r"plate_(\d+)", want)[1])
+            self._f = io.TextIOWrapper(self._z.open(want), encoding="utf-8", errors="replace", newline="")
+        else:
+            self._f = open(path, encoding="utf-8", errors="replace", newline="")
+        return self
+
+    def __iter__(self):
+        for line in self._f:
+            yield line.rstrip("\r\n")
+
+    def __exit__(self, *exc):
+        self._f.close()
+        if self._z is not None:
+            self._z.close()
 
 
 NUM = re.compile(r"([XYZEIJRF])(-?\d*\.?\d+)")

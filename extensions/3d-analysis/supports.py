@@ -19,6 +19,8 @@ stands on the model rather than the bed, and the layer heights the beads were la
 Runs in mesh's worker environment (numpy, scipy, matplotlib).
 """
 
+import array
+import json
 import math
 import re
 import zipfile
@@ -55,6 +57,27 @@ SETTING_KEYS = (
 
 
 # Reading
+
+
+def project_settings(path):
+    """The slicer's settings a .gcode.3mf carries (Metadata/project_settings.config), else {}."""
+    if path.lower().endswith(".3mf") or zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as z:
+            if "Metadata/project_settings.config" in z.namelist():
+                try:
+                    return json.loads(z.read("Metadata/project_settings.config"))
+                except ValueError:
+                    return {}
+    return {}
+
+
+def read_plate(path, plate=None):
+    """A plate's beads (parse's arrays), its number and the slicer's settings, the G-code read a line at a time and
+    never held whole: (S, number, settings). The settings are the 3MF's, else the G-code's own `; key = value` lines."""
+    with geom.GcodeLines(path, plate) as g:
+        S = parse(g)
+        number = g.number
+    return S, number, project_settings(path) or S.pop("config")
 
 
 def plate_text(path, plate=None):
@@ -119,7 +142,11 @@ def asked(settings):
 
 def parse(text, arc_step=0.2):
     """Every extruding move as a segment with its own bead: arrays x0, y0, x1, y1, z (its top), h (its height), w,
-    kind (0 model, 1 support, 2 left out: brim, skirt, purge, prime tower) and feature (its index in names)."""
+    kind (0 model, 1 support, 2 left out: brim, skirt, purge, prime tower) and feature (its index in names), and config
+    (the G-code's own `; key = value` lines). text is the G-code, or its lines one at a time (GcodeLines): the beads go
+    into one flat array of doubles as they're read, 64 bytes each, never a Python tuple apiece."""
+    lines = text.splitlines() if isinstance(text, str) else text
+    config = {}
     x = y = z = 0.0
     absolute_e = False
     last_e = 0.0
@@ -128,15 +155,20 @@ def parse(text, arc_step=0.2):
     ex_z = prev_ex_z = None  # the heights of the last two layers anything was extruded at, for a G-code that says none
     width = geom.NOZZLE * 1.05
     names, codes = [], {}
-    rows = []
+    rows = array.array("d")
     kinds = {}
-    for line in text.splitlines():
+    for line in lines:
         if not line:
             continue
         c = line[0]
         if c == ";":
             s = line[1:].strip()
             low = s[:16].lower()
+            if " = " in s:
+                k, _, v = s.partition(" = ")
+                if k.isidentifier() and k.islower():
+                    config.setdefault(k, v.strip())
+                continue
             if low.startswith(("feature:", "type:")):
                 feature = s.split(":", 1)[1].strip()
             elif low.startswith(("layer_height:", "height:")):
@@ -191,16 +223,20 @@ def parse(text, arc_step=0.2):
             if cmd in ("G2", "G3"):
                 pts = geom.arc_points(x, y, nx, ny, args, cmd == "G2", arc_step)
                 for (ax, ay), (bx, by) in zip(pts[:-1], pts[1:]):
-                    rows.append((ax, ay, bx, by, z, h, width, fid))
+                    rows.extend((ax, ay, bx, by, z, h, width, fid))
             else:
-                rows.append((x, y, nx, ny, z, h, width, fid))
+                rows.extend((x, y, nx, ny, z, h, width, fid))
         x, y = nx, ny
     if not rows:
         raise ValueError("nothing is extruded in it")
-    a = np.array(rows, dtype=np.float64)
-    kind = np.array([kinds[int(f)] for f in a[:, 7]], dtype=np.int8)
-    return {"x0": a[:, 0], "y0": a[:, 1], "x1": a[:, 2], "y1": a[:, 3], "z": np.round(a[:, 4], 4), "h": a[:, 5],
-            "w": a[:, 6], "fid": a[:, 7].astype(np.int32), "kind": kind, "names": names}
+    a = np.frombuffer(rows, dtype=np.float64).reshape(-1, 8)
+    fid = a[:, 7].astype(np.int32)
+    kind = np.array([kinds[i] for i in range(len(names))], dtype=np.int8)[fid]
+    out = {"x0": a[:, 0].copy(), "y0": a[:, 1].copy(), "x1": a[:, 2].copy(), "y1": a[:, 3].copy(),
+           "z": np.round(a[:, 4], 4), "h": a[:, 5].copy(), "w": a[:, 6].copy(), "fid": fid, "kind": kind, "names": names,
+           "config": config}
+    del a, rows
+    return out
 
 
 def raster(S, idx, X0, Y0, c, nx, ny):
@@ -229,6 +265,49 @@ def raster(S, idx, X0, Y0, c, nx, ny):
     return np.concatenate(cells), np.concatenate(beads)
 
 
+RASTER_SAMPLES = 2_000_000
+"""Beads are rastered this many samples at a time and each batch cut down to a value a cell before the next: one
+plate-wide infill layer is tens of millions of samples, a GB or two held at once."""
+
+
+def batches(S, idx, c, most=RASTER_SAMPLES):
+    """idx in runs whose rastering makes about `most` samples each."""
+    if not len(idx):
+        return []
+    L = np.hypot(S["x1"][idx] - S["x0"][idx], S["y1"][idx] - S["y0"][idx])
+    m = max(1, int(math.ceil(float(S["w"][idx].max()) / c)))
+    n = np.cumsum((np.ceil(L / (0.5 * c)) + 2) * m)
+    cuts = np.searchsorted(n, np.arange(most, float(n[-1]), most))
+    return [b for b in np.split(idx, np.unique(cuts)) if len(b)]
+
+
+def level_cells(S, idx, X0, Y0, c, nx, ny, top_feat=False):
+    """The cells the beads idx cover, each once with the bead lowest in it (cells, beads), and with top_feat the
+    support feature topping each (feature_at_top), rastered a batch at a time: the same as rastering them all at
+    once, ties going to the first bead as before."""
+    zz, hh = S["z"], S["h"]
+    cs, bs, rc, rb = [], [], [], []
+    for part in batches(S, idx, c):
+        cells, beads = raster(S, part, X0, Y0, c, nx, ny)
+        u, pick = per_cell(cells, zz[beads] - hh[beads])
+        cs.append(u)
+        bs.append(beads[pick])
+        if top_feat:
+            u, pick = per_cell(cells, feature_rank(S)[S["fid"][beads]] if len(beads) else np.zeros(0), lowest=False)
+            rc.append(u)
+            rb.append(beads[pick])
+    cells, beads = np.concatenate(cs), np.concatenate(bs)
+    u, pick = per_cell(cells, zz[beads] - hh[beads])
+    if not top_feat:
+        return u, beads[pick], None
+    return u, beads[pick], feature_at_top(S, np.concatenate(rc), np.concatenate(rb), u)
+
+
+def feature_rank(S):
+    """Each feature's rank for the top of a cell: an interface (2) outranks plain support (1)."""
+    return np.array([2 if re.search(r"(?i)interface|ironing", n) else 1 for n in S["names"]] or [1])
+
+
 def per_cell(cells, values, lowest=True):
     """One value per cell: its lowest (or highest), and which sample gave it."""
     if not len(cells):
@@ -245,12 +324,11 @@ def per_cell(cells, values, lowest=True):
 # Measuring
 
 
-def analyse(path, plate=None, cell=0.1, reach=1.0, box=None):
+def analyse(path, plate=None, cell=0.1, reach=1.0, box=None, read=None):
     """One plate: what its supports touch, at what gap, and at which layer heights. Answers the facts and what the
-    sheet draws."""
-    text, number, settings = plate_text(path, plate)
+    sheet draws. read: what read_plate answered for it already, so a caller that has its beads doesn't read them twice."""
+    S, number, settings = read or read_plate(path, plate)
     ask = asked(settings)
-    S = parse(text)
     kind, z, h = S["kind"], S["z"], S["h"]
     seg_len = np.hypot(S["x1"] - S["x0"], S["y1"] - S["y0"])
     keep = seg_len > 1e-6
@@ -305,10 +383,7 @@ def analyse(path, plate=None, cell=0.1, reach=1.0, box=None):
         mi, si = by_level_m.get(k), by_level_s.get(k)
         m_cells = s_cells = None
         if mi is not None:
-            cells, beads = raster(S, mi, X0, Y0, c, nx, ny)
-            bottoms = z[beads] - h[beads]
-            m_cells, pick = per_cell(cells, bottoms)
-            m_beads = beads[pick]
+            m_cells, m_beads, _ = level_cells(S, mi, X0, Y0, c, nx, ny)
             b = (z[m_beads] - h[m_beads]).astype(np.float32)
             tm, ts = top_model[m_cells], top_sup[m_cells]
             on_model = tm >= b - TOL
@@ -326,11 +401,7 @@ def analyse(path, plate=None, cell=0.1, reach=1.0, box=None):
                 if len(sel):
                     loose.append(np.stack([m_cells[sel].astype(np.float64), b[sel], np.full(len(sel), lz)], 1))
         if si is not None:
-            cells, beads = raster(S, si, X0, Y0, c, nx, ny)
-            bottoms = z[beads] - h[beads]
-            s_cells, pick = per_cell(cells, bottoms)
-            s_beads = beads[pick]
-            s_top_feat = feature_at_top(S, cells, beads, s_cells)
+            s_cells, s_beads, s_top_feat = level_cells(S, si, X0, Y0, c, nx, ny, top_feat=True)
             b = (z[s_beads] - h[s_beads]).astype(np.float32)
             tm, ts = top_model[s_cells], top_sup[s_cells]
             on_sup = ts >= b - TOL
@@ -385,8 +456,7 @@ def split_by(values, idx, levels):
 
 def feature_at_top(S, cl, beads, cells):
     """Which support feature tops each of cells at this height (an interface outranks plain support)."""
-    by_fid = np.array([2 if re.search(r"(?i)interface|ironing", n) else 1 for n in S["names"]] or [1])
-    rank = by_fid[S["fid"][beads]] if len(beads) else np.zeros(0)
+    rank = feature_rank(S)[S["fid"][beads]] if len(beads) else np.zeros(0)
     uc, pick = per_cell(cl, rank, lowest=False)
     pos = np.searchsorted(uc, cells)
     pos = np.clip(pos, 0, max(len(uc) - 1, 0))

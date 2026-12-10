@@ -404,6 +404,20 @@ def send(folder, to=None, exclude=None, delete=True, box=None):
             "seconds": round(time.time() - t, 1)}
 
 
+def fetch(b, there, here, timeout=WAIT_S):
+    """Brings a folder on the box back here with rsync (what changed only): there's files into here."""
+    rsync = shutil.which("rsync") or "/usr/bin/rsync"
+    argv = [rsync, "-az", "-e", " ".join(shlex.quote(a) for a in ssh(b)[:-1]), f"{ssh(b)[-1]}:{there.rstrip('/')}/",
+            here.rstrip("/") + "/"]
+    try:
+        done = subprocess.run(argv, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"rsync back from {b['name']} took over {timeout} s")
+    if done.returncode != 0:
+        raise RuntimeError(f"rsync back from {b['name']} said (exit {done.returncode}): "
+                           f"{(text(done.stderr) or text(done.stdout)).strip()[-800:]}")
+
+
 @app.tool(name="box_status", read_only=True)
 def status():
     "Its boxes Hetzner holds now (id, IP, type, delete-by, cost so far), the project's cores in use, and boxes deleted in the last day with what they cost."

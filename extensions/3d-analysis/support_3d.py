@@ -27,19 +27,36 @@ part, or a recess shallow enough to see into). Below it, it's inside a pocket, a
 plates seen so far the outside reads 0.5 to 1, the inside of a case 0 to 0.27, and only a shallow tray's floor between."""
 THIN = 1.2
 """Part this thin behind a contact (three lines of a 0.4 mm nozzle) can tear or snap when the support comes off."""
+PART_FACES = 400_000
+"""The part is drawn and judged with at most this many faces (geom.clustered): a scanned figure comes in millions,
+and trimesh, Embree and the exports each hold copies (a 4.5 million face plate ran past 8 GB)."""
+SUPPORT_FACES = 800_000
+"""The support and the interface are drawn with at most this many triangles each (beads' cell grows past 0.4 mm
+until they fit): a phone opens the file, and the pictures and exports don't hold millions again."""
 PER_ZONE = 400
 """Points of each place judged (spread over it): enough to tell a place half inside a pocket from one outside."""
 
 
-def plate_model(path, S, model_i):
-    """The part's mesh, from the plate's own 3MF, set where the G-code lays it (its footprint centred on the model beads,
-    standing on the bed)."""
+def plate_model(path, S, model_i, plate=None, max_faces=PART_FACES):
+    """The part's mesh, from the plate's own 3MF: only the objects on this plate (modifiers and negative parts left
+    out), each streamed out of its model file, then thinned to max_faces, set where the G-code lays it (its footprint
+    centred on the model beads, standing on the bed)."""
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
     if not any(n.startswith("3D/") for n in names):
         return None
-    loaded = trimesh.load(path, force="scene")
-    m = loaded.to_geometry() if hasattr(loaded, "to_geometry") else loaded.dump(concatenate=True)
+    try:
+        models = geom.read_3mf(path)
+    except Exception:
+        return None
+    models = [o for o in models if not o.get("plate") or str(o.get("plate")) == str(plate or 1)]
+    if not models:
+        return None
+    meshes = [o["mesh"] for o in models]
+    del models
+    m = trimesh.util.concatenate(meshes) if len(meshes) > 1 else meshes[0]
+    del meshes
+    m = geom.clustered(m, max_faces)
     xs = np.concatenate([S["x0"][model_i], S["x1"][model_i]])
     ys = np.concatenate([S["y0"][model_i], S["y1"][model_i]])
     (x0, y0, z0), (x1, y1, _) = m.bounds
@@ -59,23 +76,42 @@ def samples(S, idx, step=0.2):
     return np.stack([x0[rep] + (x1 - x0)[rep] * t, y0[rep] + (y1 - y0)[rep] * t, zc[rep]], 1)
 
 
-def beads(S, idx, cell=0.4):
+def beads(S, idx, cell=0.4, max_faces=None):
     """The beads idx as one solid: every cell of a cell-mm grid a bead passes through, and only the faces between a
-    filled cell and an empty one, so a tree of a million moves stays a file a phone opens."""
-    P = samples(S, idx, step=cell / 2)
-    if not len(P):
+    filled cell and an empty one, so a tree of a million moves stays a file a phone opens. The cells are kept as a
+    sorted list of the filled ones, never a dense grid (a plate-high grid at 0.4 mm is hundreds of MB a copy), and
+    with max_faces the cell grows until the solid has at most that many triangles (a plate-wide grid support at
+    0.4 mm is millions, which every picture and export then holds again)."""
+    if not len(idx):
         return None
-    lo = P.min(0) - cell
-    ijk = np.floor((P - lo) / cell).astype(np.int64)
-    dims = ijk.max(0) + 3
-    G = np.zeros(dims, bool)
-    G[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = True
-    quads = []
+    P = np.concatenate([samples(S, part, step=0.2) for part in np.array_split(idx, max(1, len(idx) // 200_000))])
+    lo0 = P.min(0)
     unit = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
+    for _ in range(12):
+        lo = lo0 - cell
+        ijk = np.floor((P - lo) / cell).astype(np.int64)  # 1 and up: every neighbour of a filled cell is in the key range
+        dims = ijk.max(0) + 2
+        step = np.array([dims[1] * dims[2], dims[2], 1])
+        key = np.unique(ijk @ step)
+        del ijk
+        open_sides = []
+        for ax in range(3):
+            for sign in (1, -1):
+                nb = key + sign * step[ax]
+                at = np.minimum(np.searchsorted(key, nb), len(key) - 1)
+                open_sides.append(np.nonzero(key[at] != nb)[0])
+        n = sum(len(o) for o in open_sides)
+        if not max_faces or 2 * n <= max_faces:
+            break
+        cell *= max(1.1, float(np.sqrt(2 * n / max_faces)) * 1.02)
+    del P
+    filled = np.stack([key // step[0], (key // step[1]) % dims[1], key % dims[2]], 1)
+    quads = []
+    k = 0
     for ax in range(3):
         for sign in (1, -1):
-            nb = np.roll(G, -sign, axis=ax)
-            f = np.argwhere(G & ~nb)
+            f = filled[open_sides[k]]
+            k += 1
             if not len(f):
                 continue
             # the face's four corners: the cell's side on +ax (sign 1) or -ax, wound to face outward
@@ -87,13 +123,16 @@ def beads(S, idx, cell=0.4):
             if (sign > 0) == (ax == 1):  # u × v points along -y for ax 1, along +x and +z otherwise: wind it outward
                 c = c[::-1]
             quads.append(f[:, None, :] + c[None])
-    Q = np.concatenate(quads).astype(np.float64) * cell + lo
-    V = Q.reshape(-1, 3)
-    n = len(Q)
-    F = np.concatenate([np.stack([np.arange(n) * 4, np.arange(n) * 4 + 1, np.arange(n) * 4 + 2], 1),
-                        np.stack([np.arange(n) * 4, np.arange(n) * 4 + 2, np.arange(n) * 4 + 3], 1)])
-    m = trimesh.Trimesh(V, F, process=True)
-    return m
+    Q = np.concatenate(quads).reshape(-1, 3)
+    del quads, filled, key
+    # the corners are grid points: shared ones are one vertex, found by their key, without trimesh's merge
+    cstep = np.array([(dims[1] + 1) * (dims[2] + 1), dims[2] + 1, 1])
+    corners, inv = np.unique(Q @ cstep, return_inverse=True)
+    del Q
+    V = np.stack([corners // cstep[0], (corners // cstep[1]) % (dims[1] + 1), corners % (dims[2] + 1)], 1) * cell + lo
+    q = inv.reshape(-1, 4)
+    F = np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]])
+    return trimesh.Trimesh(V, F, process=False)
 
 
 def markers(marks, radius):
@@ -145,9 +184,17 @@ def on_surface(part, pts, up):
         P[ray[first]], N[ray[first]], ok[ray[first]] = loc[first], fn[first], True
     miss = np.nonzero(~ok)[0]
     if len(miss):  # at the edge of a face: the nearest surface, when it's close
-        cp, dist, tri = trimesh.proximity.closest_point(part, pts[miss])
-        near = dist < 1.0
-        P[miss[near]], N[miss[near]], ok[miss[near]] = cp[near], part.face_normals[tri[near]], True
+        # only points a vertex is near can be within 1 mm of a face, and a few hundred at a time: trimesh's closest_point
+        # gathers every triangle whose box is near each point, GBs for a fine part with points far off it
+        from scipy.spatial import cKDTree
+        d, _ = cKDTree(part.vertices).query(pts[miss])
+        miss = miss[d < 1.0 + float(part.edges_unique_length.max())]
+        for few in np.array_split(miss, max(1, int(np.ceil(len(miss) / 256)))):
+            if not len(few):
+                continue
+            cp, dist, tri = trimesh.proximity.closest_point(part, pts[few])
+            near = dist < 1.0
+            P[few[near]], N[few[near]], ok[few[near]] = cp[near], part.face_normals[tri[near]], True
     return P, N, ok
 
 
@@ -469,8 +516,8 @@ def glb(parts, path):
 
 def op_support_model(job):
     path = job["file"]
-    text, number, _ = supports.plate_text(path, job.get("plate"))
-    S = supports.parse(text)
+    read = supports.read_plate(path, job.get("plate"))
+    S, number, _ = read
     L = np.hypot(S["x1"] - S["x0"], S["y1"] - S["y0"])
     keep = L > 1e-6
     model_i = np.nonzero(keep & (S["kind"] == 0))[0]
@@ -479,16 +526,17 @@ def op_support_model(job):
         raise ValueError("this plate has no support")
     iface_f = np.array(["interface" in n.lower() for n in S["names"]])
     is_if = iface_f[S["fid"][sup_i]]
-    part = plate_model(path, S, model_i)
+    A = supports.analyse(path, job.get("plate"), read=read)  # first, while nothing else is held
+    part = plate_model(path, S, model_i, number)
     if part is None:
-        part = beads(S, model_i)
+        part = beads(S, model_i, max_faces=PART_FACES)
     part = trimesh.graph.smooth_shade(part, angle=np.radians(25))  # sharp edges stay sharp
     parts = [("part", part)]
     for name, sel in (("support", sup_i[~is_if]), ("interface", sup_i[is_if])):
-        m = beads(S, sel) if len(sel) else None
+        m = beads(S, sel, max_faces=SUPPORT_FACES) if len(sel) else None
         if m is not None:
             parts.append((name, m))
-    A = supports.analyse(path, job.get("plate"))
+    del read, S
     mks, raw, raw_shows, raw_up = marks(part, A, job.get("hidden"))
     unknown = {str(h).strip().upper() for h in job.get("hidden") or ()} - {str(mk["zone"]) for mk in mks}
     if unknown:
@@ -519,14 +567,18 @@ def op_support_model(job):
     scene.export(base + ".3mf")
     colour_3mf(base + ".3mf", [n for n, _ in parts])
     glb(parts, base + ".glb")
-    os.remove(base + ".usda")
+    usda_left = None
+    if usdz:
+        os.remove(base + ".usda")
+    else:  # a box (Linux) has no usdzip: the Mac it answers to zips it
+        usda_left = base + ".usda"
     gaps = {z["zone"]: z["gap"]["median"] for z in A.get("zones") or []}
     for mk in mks:
         for k in ("_P", "_N", "_o"):
             mk.pop(k)
         if mk["where"] == "under":
             mk["gap"] = gaps.get(mk["zone"])
-    return {"ok": True, "plate": number, "usdz": usdz, "glb": base + ".glb", "3mf": base + ".3mf", "sheet": job.get("sheet") if shot else None,
+    return {"ok": True, "plate": number, "usdz": usdz, "usda": usda_left, "glb": base + ".glb", "3mf": base + ".3mf", "sheet": job.get("sheet") if shot else None,
             "views": shot, "marks": mks, "triangles": {n: int(len(m.faces)) for n, m in parts}, "words": mark_words(mks)}
 
 

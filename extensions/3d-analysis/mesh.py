@@ -92,10 +92,97 @@ def worker_env():
     return env
 
 
+class TooBig(RuntimeError):
+    """A worker stopped for running past the memory one may use here."""
+
+
+BOXED = {"support_model": ("file",)}
+"""Jobs that go to a rented box by themselves when they can't fit on this Mac, and their input files' keys. The box
+(box.py's, 16 GB) runs the same worker in the same pinned environment, and what it writes comes back here."""
+
+
 def run_worker(job, ctx=None, timeout=TIMEOUT_S, extra=None):
     """Runs mesh_worker.py on one job in its own environment and returns what it answered (raising when it failed).
     What it writes to its progress file, a line at a time, goes to the asker as progress; extra adds packages to its
-    environment (uv keeps each set it builds)."""
+    environment (uv keeps each set it builds). A job in BOXED that runs past the memory one may use here runs again
+    on a rented box, without being asked (the user's standing word on short-lived boxes, Nov 17)."""
+    try:
+        return run_here(job, ctx, timeout, extra)
+    except TooBig as e:
+        if job.get("op") not in BOXED or extra:
+            raise
+        import hetzner
+        if not hetzner.token():
+            raise RuntimeError(f"{e}; it would run on a rented box, but there's no Hetzner key (connect Hetzner Cloud)")
+        log(f"{job['op']}: {e}; running it on a rented box")
+        if ctx is not None:
+            ctx.progress("Too big for this Mac: running it on a rented box")
+        return run_on_box(job, ctx, timeout)
+
+
+def run_on_box(job, ctx=None, timeout=TIMEOUT_S):
+    """Runs one job's worker on box.py's rented box: this folder's Python and the job's input files sent, the worker
+    run there in the same pinned environment, its outputs and answer brought back, paths turned back into this Mac's."""
+    import box
+    with workspace() as tmp:
+        stage = os.path.join(tmp, "boxjob-" + uuid.uuid4().hex[:8])
+        there = f"/root/work/{os.path.basename(stage)}"
+        os.makedirs(os.path.join(stage, "code"))
+        os.makedirs(os.path.join(stage, "in"))
+        os.makedirs(os.path.join(stage, "out"))
+        for name in os.listdir(HERE):
+            if name.endswith(".py"):
+                shutil.copy2(os.path.join(HERE, name), os.path.join(stage, "code", name))
+        sent = dict(job)
+        for k in BOXED[job["op"]]:
+            if sent.get(k):
+                dst = os.path.join(stage, "in", os.path.basename(sent[k]))
+                shutil.copy2(sent[k], dst)
+                sent[k] = there + "/in/" + os.path.basename(dst)
+        home = os.path.dirname(os.path.abspath(job["out"]))  # where the caller wants what it makes
+        for k in ("out", "sheet"):
+            if sent.get(k):
+                sent[k] = there + "/out/" + os.path.basename(sent[k])
+        sent["progress_file"] = there + "/progress.txt"
+        with open(os.path.join(stage, "job.json"), "w") as f:
+            json.dump(sent, f)
+        started = time.monotonic()
+        b = box.start(hours=2, setup=["curl -LsSf https://astral.sh/uv/install.sh | sh"], purpose="mesh job too big for the mac")
+        if b.get("setup_state") != "ready":
+            raise RuntimeError(f"the job didn't fit on this Mac, and the rented box isn't ready: {b.get('setup_state')}")
+        if ctx is not None:
+            ctx.progress(f"Sending it to {b['name']}")
+        box.send(stage, to=there, box=str(b["id"]))
+        cmd = " ".join(["uv", "run", "--no-project", "--quiet", "--python", pyenv.PYTHON,
+                        *[a for d in DEPS for a in ("--with", d)], "python", "-I", "code/mesh_worker.py", "job.json",
+                        "result.json"])
+        res = box.run(command="MPLBACKEND=Agg " + cmd, cwd=there, timeout_s=box.RUN_MAX_S, box=str(b["id"]))
+        while res.get("running") is not False and res.get("exit") is None:
+            if ctx is not None and ctx.cancelled.is_set():
+                raise RuntimeError("cancelled")
+            if time.monotonic() - started > timeout + box.RUN_MAX_S:
+                raise RuntimeError(f"gave up on the box after {int(time.monotonic() - started) // 60} minutes")
+            res = box.run(job=res["job"], box=str(b["id"]))
+        b = box.find(str(b["id"]))
+        box.fetch(b, there, stage)
+        result_path = os.path.join(stage, "result.json")
+        if not os.path.exists(result_path):
+            raise RuntimeError(f"the worker on {b['name']} stopped (exit {res.get('exit')}): "
+                               f"{(res.get('output') or '').strip()[-800:]}")
+        for name in os.listdir(os.path.join(stage, "out")):
+            shutil.move(os.path.join(stage, "out", name), os.path.join(home, name))
+        with open(result_path) as f:
+            result = json.loads(f.read().replace(json.dumps(there + "/out/")[1:-1], json.dumps(home + "/")[1:-1]))
+        result["ran_on"] = b["name"]
+    if not result.get("ok"):
+        if result.get("refused"):
+            raise sbmcp.Refused(result.get("error") or "the job's arguments were refused")
+        raise RuntimeError(result.get("error") or "the worker failed")
+    return result
+
+
+def run_here(job, ctx=None, timeout=TIMEOUT_S, extra=None):
+    """run_worker on this machine: TooBig when it runs past MAX_BYTES."""
     with JOBS, workspace() as tmp:
         job_path, result_path = os.path.join(tmp, "job.json"), os.path.join(tmp, "result.json")
         progress_path = os.path.join(tmp, "progress.txt")
@@ -115,8 +202,8 @@ def run_worker(job, ctx=None, timeout=TIMEOUT_S, extra=None):
                 if time.monotonic() - started > timeout:
                     raise RuntimeError(f"gave up after {timeout // 60} minutes")
                 if watch.check():
-                    raise RuntimeError(watch.message(f"the {job.get('op', 'job')}") +
-                                       "; a bigger one runs on a rented box (box_start, box_send, box_run)")
+                    raise TooBig(watch.message(f"the {job.get('op', 'job')}") +
+                                 "; a bigger one runs on a rented box (box_start, box_send, box_run)")
                 said = pass_progress(progress_path, said, ctx)
                 time.sleep(0.2)
             out, err = p.communicate()
@@ -842,6 +929,11 @@ def support_model(file, ctx, plate=None, hidden=None, show=True):
                           "title": got["name"], "hidden": hidden}, ctx)
         res.pop("ok", None)
         usdz = res.pop("usdz", None)
+        usda = res.pop("usda", None)
+        if not usdz and usda and os.path.exists(usda) and os.access("/usr/bin/usdzip", os.X_OK):
+            subprocess.run(["/usr/bin/usdzip", os.path.basename(stem) + ".usdz", os.path.basename(usda)], check=True,
+                           capture_output=True, cwd=os.path.dirname(usda))
+            usdz = os.path.join(os.path.dirname(usda), stem + ".usdz")
         if usdz:
             res["usdz"] = {"file": keep(usdz, tmp), "name": stem + ".usdz"}
         res["glb"] = {"file": keep(res.pop("glb"), tmp), "name": stem + ".glb"}
