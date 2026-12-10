@@ -1114,6 +1114,20 @@ SQL
   say "canary healthy ($(since "$t0") s)"
 }
 
+# The canary under backup.lock, so no backup runs beside it: a backup reads the whole brain and
+# compresses it, and the canary's cold brain read waited on the disk it kept busy (served in 79 s,
+# then 138.7 s against 8 s, Dec 10 03:32-03:36, beside the 3:30 nightly). The backup's background
+# priority didn't hold it off: Linux's idle I/O class is BFQ's alone. One running is waited out
+# (15 min at most, then the canary runs beside it); one due meanwhile waits for the canary's end.
+held_canary() {
+  rm -f "$rel/canary.ran"
+  tq=$(now)
+  lk 900 "$S/backup.lock" sh "$SELF" canary-held "$sha" "$t0" "$tq" && { rm -f "$rel/canary.ran"; return 0; }
+  [ ! -f "$rel/canary.ran" ] || exit 1
+  say "a backup still running after 15 min: the canary runs beside it"
+  canary "$rel" "$t0"
+}
+
 # The canary's job: launchd's like the core (not a child of this ssh session: only the login session
 # reaches the keychain that the agent's subscriptions sign in with), or a transient systemd unit.
 start_canary() {
@@ -1339,7 +1353,7 @@ build() {
 
 # $rel's canary, the hosts told it comes next, and its Mac bundle notarized.
 ready() {
-  canary "$rel" "$t0"
+  held_canary
   # The hosts on other machines fetch this release ahead, while it's notarized and waits for turns.
   told=$(curl -sf -m 10 -X POST "http://127.0.0.1:$PORT/hosts/next?release=$sha" || true)
   say "${told:-no} hosts told $sha comes next"
@@ -1403,6 +1417,12 @@ case ${1:-} in
   bundle) bundle "$2" || exit 1 ;;
   notarize) notarize "$2" || exit 1 ;;
   canary) canary "$S/releases/$2" ;;
+  canary-held)
+    touch "$S/releases/$2/canary.ran"
+    w=$(since "$4")
+    [ "${w%.*}" -lt 1 ] || say "waited $w s for a backup to finish"
+    canary "$S/releases/$2" "$3"
+    ;;
   turns) running_turns ;;
   present) present ;;
   hold) hold "$2" "${3:-/dev/stdout}" ;;
