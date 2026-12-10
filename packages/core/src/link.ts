@@ -213,6 +213,9 @@ const toCore = Schema.Union([
     t: Schema.Literal("fsDone"),
     ...proc,
     value: Schema.Union([Schema.String, Schema.Boolean, Schema.Null]),
+    /** How long the host held the ask, from hearing it to answering: the rest of its wait was the
+     * wire or the core's own thread. */
+    held: Schema.optionalKey(Schema.Number),
   }),
 ])
 export type ToCore = typeof toCore.Type

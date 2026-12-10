@@ -890,6 +890,19 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
 
   const SIGNALS = new Set<string>(["SIGTERM", "SIGKILL", "SIGINT", "SIGHUP"])
 
+  // When each file ask was heard, so its answer says how long it was held here.
+  const heardAsk = new Map<string, number>()
+  const answer = (id: string, value: string | boolean | null) => {
+    const at = heardAsk.get(id)
+    heardAsk.delete(id)
+    emit({
+      t: "fsDone",
+      id,
+      value,
+      ...(at !== undefined && { held: Math.round(performance.now() - at) }),
+    })
+  }
+
   const fsDone = (m: Extract<ToHost, { t: "fs" }>) => {
     let value: string | boolean | null = null
     if (m.op === "write") {
@@ -902,7 +915,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     } else if (existsSync(m.file)) {
       value = realpathSync(m.file)
     }
-    emit({ t: "fsDone", id: m.id, value })
+    answer(m.id, value)
   }
 
   // A file of this machine's that a turn here gave the core (say's files): stored in its blobs
@@ -925,7 +938,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     } catch {
       value = null
     }
-    emit({ t: "fsDone", id: m.id, value })
+    answer(m.id, value)
   }
 
   const toTurn = (m: Extract<ToHost, { t: "stdin" | "eof" | "signal" | "fs" }>) => {
@@ -936,7 +949,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       try {
         fsDone(m)
       } catch {
-        emit({ t: "fsDone", id: m.id, value: null })
+        answer(m.id, null)
       }
     } else if (m.t === "stdin") {
       p?.write(m.data)
@@ -1147,6 +1160,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     )
     const session: Link = {
       send: (m) => {
+        if (m.t === "fs") {
+          heardAsk.set(m.id, performance.now())
+        }
         Queue.offerUnsafe(inbox, m)
       },
       receive: Stream.fromQueue(q),

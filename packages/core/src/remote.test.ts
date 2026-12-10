@@ -1,6 +1,6 @@
 // A host the core hasn't heard for QUIET_MS (its Mac asleep) is no place for a new turn; and its
 // host hears when turns run there, to hold its Mac awake (agent hosts.ts, awake.ts).
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { Effect, Stream } from "effect"
 
 import { QUIET_MS } from "./link.ts"
@@ -68,4 +68,25 @@ test("an urgent spawn tells its host to run it unclamped; others go as before", 
   await Effect.runPromise(r.machine.spawn(["claude"], { cwd: "/", env: {} }))
   const spawns = sent.filter((m) => m.t === "spawn")
   expect(spawns.map((m) => m.urgent)).toEqual([true, undefined])
+})
+
+test("a slow file answer says how long its host held it", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  let r: ReturnType<typeof remoteMachine> | null = null
+  r = remoteMachine(
+    {
+      send: (m) => {
+        if (m.t === "fs") {
+          const id = m.id
+          setTimeout(() => r?.route({ t: "fsDone", id, value: true, held: 3 }), 30)
+        }
+      },
+      receive: Stream.empty,
+    },
+    { ...about, slowAskMs: 10 },
+  )
+  expect(await Effect.runPromise(r.machine.exists("/x"))).toBe(true)
+  const said = warn.mock.calls.map((c) => String(c[0]))
+  warn.mockRestore()
+  expect(said.some((l) => /^slow ask: exists on laptop 0\.\d s, held by the host 0\.0 s$/.test(l))).toBe(true)
 })

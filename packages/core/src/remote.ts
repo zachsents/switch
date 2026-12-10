@@ -55,6 +55,9 @@ export interface Remote {
 }
 
 const FS_MS = 20_000
+/** A file ask this slow is logged with the host's share of it. */
+const SLOW_ASK_MS = 1000
+const secs = (ms: number) => (ms / 1000).toFixed(1)
 /** A file stored from there crosses the tailnet: a model or a video takes a while. */
 const BLOB_MS = 10 * 60_000
 
@@ -69,10 +72,12 @@ export const remoteMachine = (
     readonly guard?: Guard
     /** How long a file ask waits for its answer (FS_MS; shorter in tests). */
     readonly fsMs?: number
+    /** A file ask this slow is logged with the host's share (SLOW_ASK_MS; shorter in tests). */
+    readonly slowAskMs?: number
   },
 ): Remote => {
   const children = new Map<string, Child>()
-  const asks = new Map<string, (value: string | boolean | null) => void>()
+  const asks = new Map<string, (value: string | boolean | null, held?: number) => void>()
   const started = new Map<string, (pid: number) => void>()
   // When an ask last went unanswered: a Mac back asleep after a dark wake (its link fresh, so
   // heard) answers none, and each turn placed there waited out FS_MS twice (Dec 8, 40 s each).
@@ -94,9 +99,17 @@ export const remoteMachine = (
         },
         op === "blob" ? BLOB_MS : (about.fsMs ?? FS_MS),
       )
-      asks.set(id, (value) => {
+      const sent = performance.now()
+      asks.set(id, (value, held) => {
         clearTimeout(timer)
         asks.delete(id)
+        const took = performance.now() - sent
+        if (took >= (about.slowAskMs ?? SLOW_ASK_MS)) {
+          // Which side it waited on: the host (its disk, its queue) or the wire and this thread.
+          console.warn(
+            `slow ask: ${op} on ${about.id} ${secs(took)} s, held by the host ${held === undefined ? "?" : secs(held)} s`,
+          )
+        }
         resume(Effect.succeed(value))
       })
       link.send({
@@ -175,7 +188,7 @@ export const remoteMachine = (
       started.delete(m.id)
       children.get(m.id)?.done(m.code)
     } else if (m.t === "fsDone") {
-      asks.get(m.id)?.(m.value)
+      asks.get(m.id)?.(m.value, m.held)
     } else {
       return false
     }
