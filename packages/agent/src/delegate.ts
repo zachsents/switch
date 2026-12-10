@@ -76,14 +76,17 @@ const TOOLS = [
           type: "array",
           items: str,
           description:
-            "Built-in tools it may use, out of yours. Default: yours. Agent (subagents) comes with delegate.",
+            "Built-in tools it may use, out of yours. Default: yours. Agent (subagents) comes with any tools.",
         },
         mode: {
           type: "string",
           enum: MODES,
           description: "Permission mode, no broader than yours.",
         },
-        delegate: { type: "boolean", description: "Whether it may delegate in turn." },
+        delegate: {
+          type: "boolean",
+          description: "Whether it may delegate tasks in turn (subagents come either way).",
+        },
         cwd: { ...str, description: "Its folder, inside yours." },
         separate: {
           ...str,
