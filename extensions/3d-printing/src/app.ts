@@ -1112,6 +1112,22 @@ const sendPlate = async (
 }
 
 /** Every printer's report for the library to plan against, or why there's none. */
+/**
+ * Why a start to this printer isn't sent, when one is on its way or it's printing: a start sent
+ * again after the first call was cut off learns from the printer whether that one went.
+ */
+const alreadyGoing = (printers: typeof Printers.Service, e: Entry): string | null => {
+  const going = printers.sending.get(e.printer.id)
+  if (going) {
+    return `${e.printer.name} already has a start on its way, ${progressOf(going, Date.now())}; it starts on its own once it's up. Not sending another.`
+  }
+  const v = printers.view(e)
+  if (isActive(v.state)) {
+    return `${e.printer.name} is already ${v.state === "PAUSE" ? "paused on" : "printing"} ${v.file ?? "a job"} (layer ${String(v.layer)} of ${String(v.layers)}, ${String(v.percent)}%). Not sending another.`
+  }
+  return null
+}
+
 const statesOf = (printers: typeof Printers.Service) =>
   Object.fromEntries(
     printers.entries.map((x) => [
@@ -1252,7 +1268,7 @@ const print = tool(
   "print",
   {
     description:
-      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way is refused with where that one is): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
+      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
     input: Schema.Struct({
       printer: Schema.String,
       file: Schema.String,
@@ -1318,13 +1334,9 @@ const print = tool(
       if (!link.online()) {
         return yield* Effect.fail(new Error(`${e.printer.name} is offline`))
       }
-      const going = printers.sending.get(e.printer.id)
-      if (going) {
-        return yield* Effect.fail(
-          new Error(
-            `${e.printer.name} already has a start on its way, ${progressOf(going, Date.now())}; it starts on its own once it's up. Not sending another.`,
-          ),
-        )
+      const busy = alreadyGoing(printers, e)
+      if (busy !== null) {
+        return yield* Effect.fail(new Error(busy))
       }
       const notes = [...first.notes]
       let plan = first

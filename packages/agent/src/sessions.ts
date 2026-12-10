@@ -74,7 +74,7 @@ import type { Host, Machine, NoHost, Window } from "./hosts.ts"
 import { adapters, route } from "./route.ts"
 import type { Image, Runner } from "./provider.ts"
 import { build } from "./transcript.ts"
-import { absorb, endOf, event, newTurn, owe } from "./turn.ts"
+import { absorb, endOf, event, newTurn, owe, steerPriority } from "./turn.ts"
 import type { Running } from "./turn.ts"
 import type { ReportsShape } from "./slots.ts"
 
@@ -1384,7 +1384,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         ...(took.length > 0 && { took }),
       }),
     ])
-    yield* live.runner.send(body, uuid, kind === "steer" ? "now" : "next", images)
+    yield* live.runner.send(body, uuid, kind === "steer" ? steerPriority(t) : "next", images)
     return t.id
   })
 
@@ -1672,7 +1672,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
                 }
               }
               const live = lives.get(thread)
-              // A steer waits for running tools to finish.
+              // A steer waits for a tool call under way to return (`steerPriority`).
               return live?.turn
                 ? inject(
                     live,

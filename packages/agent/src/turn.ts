@@ -25,6 +25,8 @@ export interface Running {
   readonly started: number
   /** Messages sent into the turn: queued until Claude Code starts them. */
   readonly pending: Map<string, "queued" | "started">
+  /** Its own tool calls under way, by id: when each began (ms). A steer waits for them (`steerPriority`). */
+  readonly tools: Map<string, number>
   background: number
   /** Of those, the ones that carry the user's words (or pick up a reply owed to them). */
   readonly owed: Set<string>
@@ -77,6 +79,7 @@ export const newTurn = (thread: Thread): Running => ({
   thread,
   started: Date.now(),
   pending: new Map(),
+  tools: new Map(),
   background: 0,
   owed: new Set(),
   answering: false,
@@ -104,6 +107,25 @@ export const newTurn = (thread: Thread): Running => ({
   cutBy: null,
   held: "",
 })
+
+/** A tool call longer than this no longer holds a steer back: it's taken as hung. */
+export const TOOL_HOLDS_STEER_MS = 10 * 60_000
+
+/**
+ * How a steer joins the turn. "now" aborts the step under way, and Claude Code cuts a tool call in
+ * it with "interrupted before a result": a print start cut mid-upload, a support check thrown away
+ * (Dec 10: every print, slice and support call cut so was cut by a message sent in). So while a
+ * tool call of its own is under way the steer joins as it returns ("next"), unless one has run past
+ * `TOOL_HOLDS_STEER_MS`.
+ */
+export const steerPriority = (t: Running, now = Date.now()): "now" | "next" => {
+  for (const began of t.tools.values()) {
+    if (now - began < TOOL_HOLDS_STEER_MS) {
+      return "next"
+    }
+  }
+  return "now"
+}
 
 /** Marks a message sent into the turn as the user's words: its step's text is owed to them. */
 export const owe = (t: Running, uuid: string) => {
@@ -162,6 +184,24 @@ const statusOf = (t: Running, result: CliMessage, said: string): TurnStatus => {
 
 type Add = (type: string, payload: object) => void
 
+type Block = NonNullable<ReturnType<typeof blocks>[number]>
+
+const toolUsed = (t: Running, b: Block, add: Add) => {
+  add(TurnTool.type, { id: b.id ?? "", name: b.name ?? "", input: capInput(b.input) })
+  t.tools.set(b.id ?? "", Date.now())
+  if (setsWatch(b.name ?? "", b.input)) {
+    t.watched = true
+  }
+  const words = posted(b.name ?? "", b.input)
+  if (words !== "") {
+    t.said.push(words)
+    t.saying.add(b.id ?? "")
+  }
+  if (choosesEnd(b.name ?? "", b.input)) {
+    t.chose = true
+  }
+}
+
 const assistant = (t: Running, m: CliMessage, add: Add) => {
   const u = m.message?.usage
   if (u) {
@@ -174,18 +214,7 @@ const assistant = (t: Running, m: CliMessage, add: Add) => {
     if (b.type === "text" && (b.text ?? "").trim() !== "") {
       add(TurnText.type, { text: b.text })
     } else if (b.type === "tool_use") {
-      add(TurnTool.type, { id: b.id ?? "", name: b.name ?? "", input: capInput(b.input) })
-      if (setsWatch(b.name ?? "", b.input)) {
-        t.watched = true
-      }
-      const words = posted(b.name ?? "", b.input)
-      if (words !== "") {
-        t.said.push(words)
-        t.saying.add(b.id ?? "")
-      }
-      if (choosesEnd(b.name ?? "", b.input)) {
-        t.chose = true
-      }
+      toolUsed(t, b, add)
     }
   }
 }
@@ -193,6 +222,7 @@ const assistant = (t: Running, m: CliMessage, add: Add) => {
 const toolResults = (t: Running, m: CliMessage, add: Add) => {
   for (const b of blocks(m)) {
     if (b.type === "tool_result") {
+      t.tools.delete(b.tool_use_id ?? "")
       // A say answered: refused (its check sent it back) leaves the user without it.
       if (t.saying.delete(b.tool_use_id ?? "")) {
         t.unsent = b.is_error === true

@@ -8,7 +8,7 @@ import { ThreadId } from "@switch/brain"
 import type { CliMessage } from "./claude.ts"
 import type { Thread } from "./events.ts"
 import { UNSENT } from "./promised.ts"
-import { absorb, newTurn, owe } from "./turn.ts"
+import { absorb, newTurn, owe, steerPriority, TOOL_HOLDS_STEER_MS } from "./turn.ts"
 
 const thread: Thread = {
   thread: ThreadId.make("space:shop"),
@@ -86,4 +86,16 @@ test("a turn no one's words wait on isn't sent back for a refused say", () => {
   const t = newTurn(thread)
   absorb(t, [say("a", "Filler."), answered("a", true)])
   expect(absorb(t, [ended("")]).nudge).not.toBe(UNSENT)
+})
+
+// Dec 10: messages sent into turns as "now" cut printers_print mid-upload and threw away
+// support checks; a steer waits for the tool call under way.
+test("a steer waits for a tool call under way, unless it's hung", () => {
+  const t = newTurn(thread)
+  expect(steerPriority(t)).toBe("now")
+  absorb(t, [say("p", "Starting.")])
+  expect(steerPriority(t)).toBe("next")
+  expect(steerPriority(t, Date.now() + TOOL_HOLDS_STEER_MS + 1)).toBe("now")
+  absorb(t, [answered("p", false)])
+  expect(steerPriority(t)).toBe("now")
 })
