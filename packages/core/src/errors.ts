@@ -206,6 +206,15 @@ export const errorsConfig = { events: [ErrorReported], projections: [errors], co
 const FAILED = /fail|couldn'?t|can'?t|cannot|error|timed out|refused|denied|exited/iu
 
 /**
+ * A warning's own words, its names out: an id or a path (`fix-read-errors-6801d6`,
+ * `/var/log/errors`) says nothing failed, though it holds a failure's word.
+ */
+const ownWords = (text: string) => text.replaceAll(/\S*\w[-/]\w\S*/gu, " ")
+
+/** Whether a warning's words say something failed. */
+export const saysFailed = (text: string) => FAILED.test(ownWords(text))
+
+/**
  * In a failure's words, that it was handled and counted where it happened (a fallback's tally),
  * which reports it itself once it repeats: a warning carrying it isn't an error of its own.
  */
@@ -280,7 +289,7 @@ export const failureLogger = (surface: string) =>
     }
     const failed = Cause.hasFails(cause) || Cause.hasDies(cause)
     const text = textOf(message)
-    if (logLevel === "Warn" && ((!failed && !FAILED.test(text)) || text.includes(COUNTED))) {
+    if (logLevel === "Warn" && ((!failed && !saysFailed(text)) || text.includes(COUNTED))) {
       return
     }
     // What failed, unwrapped to what was thrown, and where: never a bare wrapper's words.

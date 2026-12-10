@@ -568,6 +568,36 @@ const FRESH_MS = 2 * 60 * MINUTE
 
 /** A turn's start this slow is logged with where its time went. */
 const SLOW_START_MS = 5000
+/**
+ * One slow start is a warning (a host busy for a moment, right after a deploy); one this slow, or
+ * SLOW_STARTS of them within SLOW_SPAN_MS, is an error.
+ */
+const VERY_SLOW_START_MS = 30_000
+const SLOW_STARTS = 3
+const SLOW_SPAN_MS = 10 * MINUTE
+
+/** Says a slow start: a warning, or an error when it's very slow or they keep coming. */
+const slowStarts = () => {
+  let times: number[] = []
+  // A wait for the lock is counted with the start that held it, not again.
+  return (ms: number, text: string, counted = true) =>
+    Effect.suspend(() => {
+      const now = Date.now()
+      if (counted) {
+        times = [...times.filter((t) => now - t < SLOW_SPAN_MS), now]
+      }
+      if (ms >= VERY_SLOW_START_MS) {
+        return Effect.logError(`A turn's start took over ${VERY_SLOW_START_MS / 1000} s: ${text}`)
+      }
+      if (counted && times.length >= SLOW_STARTS) {
+        times = []
+        return Effect.logError(
+          `Turns keep starting slowly: ${SLOW_STARTS} within ${SLOW_SPAN_MS / MINUTE} min, the last ${text}`,
+        )
+      }
+      return Effect.logWarning(text)
+    })
+}
 
 /** Where a turn's start spent its time, in ms by step. */
 type Steps = Map<string, number>
@@ -818,6 +848,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   /** The core stopping: what it cuts off stays running in the record, for the next run. */
   let stopping = false
 
+  const slow = slowStarts()
   const lock = (thread: ThreadId) => {
     let s = locks.get(thread)
     if (!s) {
@@ -1567,7 +1598,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     )
     const ms = performance.now() - t0
     if (ms >= SLOW_START_MS) {
-      yield* Effect.logWarning(
+      yield* slow(
+        ms,
         `slow start: ${thread} on ${live.host.id} in ${(ms / 1000).toFixed(1)} s: ${stepsText(steps)}`,
       )
     }
@@ -1618,8 +1650,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         Effect.gen(function* kicking() {
           const held = performance.now() - asked
           if (held >= SLOW_START_MS) {
-            yield* Effect.logWarning(
+            yield* slow(
+              held,
               `slow start: ${thread} waited ${(held / 1000).toFixed(1)} s for its lock`,
+              false,
             )
           }
           const t = yield* read(thread)

@@ -881,9 +881,13 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   }
 
   const inbox = yield* Queue.unbounded<ToHost>()
+  // What extensions run, in the order the core said it, apart from the rest: a want that changes
+  // them waits for each one it replaces to stop (up to STOP_GRACE_MS each), and a turn's start
+  // waited behind it for its folder (6.7 s for one right after a deploy).
+  const wants = yield* Queue.unbounded<readonly Spec[]>()
   const handle = (m: ToHost) => {
     if (m.t === "want") {
-      return want(m.extensions)
+      return Queue.offer(wants, m.extensions)
     }
     if (m.t === "spawn") {
       return startTurn(m)
@@ -919,6 +923,15 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       Effect.flatMap(Queue.take(inbox), (m) =>
         handle(m).pipe(
           Effect.catchCause((cause) => Effect.logWarning(`The core's ${m.t} failed`, cause)),
+        ),
+      ),
+    ),
+  )
+  yield* Effect.forkScoped(
+    Effect.forever(
+      Effect.flatMap(Queue.take(wants), (specs) =>
+        want(specs).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("The core's want failed", cause)),
         ),
       ),
     ),
