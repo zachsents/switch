@@ -478,15 +478,27 @@ fi
 date +%s >"$S/backup-last"
 prune
 if [ "$OS" != Darwin ]; then
-  # The repository forgets what the folder dropped, and gives back its room weekly.
-  RESTIC_PASSWORD_FILE=$PASSFILE restic -r "$REPO" snapshots --json 2>/dev/null |
+  # The repository forgets what the folder dropped, and gives back its room weekly, or once the disk
+  # is short of it. A killed run's lock is cleared first (unlock takes only stale ones; backup.lock
+  # keeps any other run off): one left on Dec 8 failed every forget, silently, and the repository
+  # kept 16 dropped snapshots (12 GB) until the disk was too full for the next backup (Dec 10).
+  export RESTIC_PASSWORD_FILE=$PASSFILE
+  restic -r "$REPO" unlock -q </dev/null >/dev/null 2>&1 || true
+  gone=$(restic -r "$REPO" snapshots --json </dev/null 2>/dev/null |
     python3 -c 'import json, sys
 for s in json.load(sys.stdin): print(s["short_id"], (s.get("tags") or [""])[0])' | while read -r id tag; do
-    [ -d "$SNAP/$tag" ] || RESTIC_PASSWORD_FILE=$PASSFILE restic -r "$REPO" forget -q "$id" >/dev/null 2>&1 || true
-  done
-  if [ "$(date +%u)" = 7 ]; then
-    RESTIC_PASSWORD_FILE=$PASSFILE restic -r "$REPO" prune -q >/dev/null 2>&1 || say "the repository's prune failed"
+    [ -d "$SNAP/$tag" ] || echo "$id"
+  done)
+  if [ -n "$gone" ]; then
+    # shellcheck disable=SC2086
+    restic -r "$REPO" forget -q $gone </dev/null >/dev/null 2>"$work/restic.err" ||
+      say "the repository couldn't forget what the folder dropped: $(why "$work/restic.err")"
   fi
+  if [ "$(date +%u)" = 7 ] || [ "$(host_free)" -lt $((CAP * 2 / 5)) ]; then
+    restic -r "$REPO" prune -q </dev/null >/dev/null 2>"$work/restic.err" ||
+      say "the repository's prune failed: $(why "$work/restic.err")"
+  fi
+  unset RESTIC_PASSWORD_FILE
 fi
 say "$label: $name in $(($(date +%s) - t0)) s, $packed node_modules packed; image $(gb "$(used)") used of its $(gb "$CAP")"
 room=$((CAP - $(used)))
