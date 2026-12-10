@@ -52,10 +52,12 @@ const host = Effect.gen(function* hosting() {
     url.searchParams.set("token", yield* credential(c.dir, core, c.machine))
     return url.href
   })
-  return yield* dial(made, address)
+  // Once it took the core's release: on a Mac its extensions run on, for the next host to take up.
+  return yield* dial(made, address).pipe(Effect.tap(() => Effect.sync(made.leave)))
 }).pipe(
   Effect.scoped,
-  // It took the core's release: what it ran is stopped, and launchd or systemd starts the new one.
+  // It took the core's release: what it ran is stopped (on a Mac, its extensions left running), and
+  // launchd or systemd starts the new one.
   Effect.andThen(Effect.sync(() => process.exit(0))),
   Effect.provide(Logger.layer([failureLogger("host")], { mergeWithExisting: true })),
   Effect.provide(CoreConfig.layer),
