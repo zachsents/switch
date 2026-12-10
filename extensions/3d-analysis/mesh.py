@@ -115,7 +115,8 @@ def run_worker(job, ctx=None, timeout=TIMEOUT_S, extra=None):
                 if time.monotonic() - started > timeout:
                     raise RuntimeError(f"gave up after {timeout // 60} minutes")
                 if watch.check():
-                    raise RuntimeError(watch.message(f"the {job.get('op', 'job')}"))
+                    raise RuntimeError(watch.message(f"the {job.get('op', 'job')}") +
+                                       "; a bigger one runs on a rented box (box_start, box_send, box_run)")
                 said = pass_progress(progress_path, said, ctx)
                 time.sleep(0.2)
             out, err = p.communicate()
