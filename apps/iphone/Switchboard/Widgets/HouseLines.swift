@@ -206,6 +206,8 @@ struct Swatch: View {
 /// A cell that's a key: its swatch and label. It opens choices in groups (words, or colors as
 /// swatches), and Set calls the extension's `action` with `args` and what was chosen.
 struct PickView: View {
+  /// Along a picture's foot (a band) its key is compact, so the band leaves the picture seen.
+  @Environment(\.plate) private var plate
   let node: Node
   @Environment(\.widgetSurface) private var surface
   @State private var open = false
@@ -258,8 +260,8 @@ struct PickView: View {
         .lineLimit(1)
       Spacer(minLength: 0)
     }
-    .padding(.horizontal, SIS.inset)
-    .frame(maxWidth: .infinity, minHeight: SIS.row)
+    .padding(.horizontal, plate == .under ? 10 : SIS.inset)
+    .frame(maxWidth: .infinity, minHeight: plate == .under ? 32 : SIS.row)
     .background(open ? SIS.selected : Color.clear)
     .contentShape(.rect)
   }
