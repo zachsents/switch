@@ -721,7 +721,7 @@ const historyRead = defineRead(
   "agent/sessions/history",
   (db, thread: ThreadId, full: number, budget: number) =>
     build(items(db, thread), { full, budget }),
-  { urgent: true },
+  { urgent: "heavy" },
 )
 const taskEndRead = defineRead(
   "agent/sessions/task-end",

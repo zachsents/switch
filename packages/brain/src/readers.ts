@@ -181,7 +181,8 @@ const deliver = (own: Thread, a: Exclude<Answer, { kind: "ready" }>) => {
  * Kept readers: a core's first seconds after a swap bring bulk reads (each client's snapshot, the
  * resolver's catch-up, usage) of 1-5 s each, and a turn starting then waited behind them for a
  * one-row read (Dec 10 11:40: its thread 1.8 s, three slow starts inside 14 s). An urgent read
- * goes to the least busy reader of all, a kept one first; the rest never take a kept one.
+ * goes to the least busy reader of all, a kept one first; the rest never take a kept one. With
+ * two kept or more, a heavy urgent read never takes the first.
  */
 export const makeReaders = (path: string, start: () => Worker, size: number, kept = 0): Readers => {
   let next = 0
@@ -231,6 +232,10 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
     readies.push(ready)
   }
   const shared = threads.slice(kept)
+  // With two kept or more, the first is the one-row reads' alone: a heavy one (a history, a delta,
+  // 3.5 s each in a swap's first seconds) held the one kept reader, and a default effort's
+  // one-row read waited 3.6 s behind it (Dec 10 17:44).
+  const notQuick = kept >= 2 ? threads.slice(1) : threads
   // Reads that waited behind others, said at most once each ANSWER_EVERY_MS: the worst, and how
   // many more (a swap's first seconds queued 69 in 20 s, a line each).
   let worst: { ms: number; behind: number; name: string } | null = null
@@ -256,7 +261,9 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
   }
 
   const run = async <Args extends readonly unknown[], A>(read: Read<Args, A>, args: Args) => {
-    const thread = leastBusy(read.urgent === true ? threads : shared)
+    const thread = leastBusy(
+      read.urgent === true ? threads : read.urgent === "heavy" ? notQuick : shared,
+    )
     const behind = thread.pending.size
     const t0 = performance.now()
     const asked = Promise.withResolvers<A>()

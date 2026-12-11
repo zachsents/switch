@@ -599,7 +599,7 @@ const deltaRead = defineRead(
     ]
     return parts.filter((p) => p !== "").join("\n\n")
   },
-  { urgent: true },
+  { urgent: "heavy" },
 )
 
 /** A task whose feed is on is told so, and how it's kept. */

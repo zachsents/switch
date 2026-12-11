@@ -37,6 +37,19 @@ export const writeRead = defineRead("test/write", (db) => {
   return 0
 })
 
+/** A heavy one a turn's start waits on (a history): never the first kept reader. */
+export const heavySlowRead = defineRead(
+  "test/heavy-slow",
+  (db, ms: number) => {
+    const until = performance.now() + ms
+    while (performance.now() < until) {
+      db.query("SELECT count(*) FROM t").get()
+    }
+    return 0
+  },
+  { urgent: "heavy" },
+)
+
 /** A read a turn's start would wait on: it may take a kept reader. */
 export const urgentCountRead = defineRead(
   "test/urgent-count",

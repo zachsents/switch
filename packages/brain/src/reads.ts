@@ -10,10 +10,12 @@ export interface Read<Args extends readonly unknown[], A> {
   readonly name: string
   readonly run: (db: Database, ...args: Args) => A
   /**
-   * A read a turn's start waits on: it may run on the reader kept for these, so it never queues
-   * behind the bulk reads a core's first seconds bring (readers.ts).
+   * A read a turn's start waits on: it may run on the readers kept for these, so it never queues
+   * behind the bulk reads a core's first seconds bring (readers.ts). `"heavy"`: one that builds a
+   * lot (a thread's history, the brain-delta), seconds under a busy disk, so it never takes the
+   * reader kept for the one-row ones.
    */
-  readonly urgent?: boolean
+  readonly urgent?: true | "heavy"
 }
 
 /** A read asked for by name, as it arrives in a reader. */
@@ -41,12 +43,13 @@ const registry = new Map<string, (db: Database, asked: Asked) => unknown>()
 export const defineRead = <Args extends readonly unknown[], A>(
   name: string,
   run: (db: Database, ...args: Args) => A,
-  options: { readonly urgent?: boolean } = {},
+  options: { readonly urgent?: boolean | "heavy" } = {},
 ): Read<Args, A> => {
   if (registry.has(name)) {
     throw new Error(`Read ${name} is defined twice`)
   }
-  const read = { name, run, ...(options.urgent === true && { urgent: true }) }
+  const urgent = options.urgent === true ? true : options.urgent === "heavy" ? "heavy" : undefined
+  const read: Read<Args, A> = { name, run, ...(urgent !== undefined && { urgent }) }
   registry.set(name, (db, asked) => {
     if (!isAskedOf(read, asked)) {
       throw new Error(`${asked.name} isn't ${name}`)

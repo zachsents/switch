@@ -12,6 +12,7 @@ import {
   echoRead,
   failRead,
   slowRead,
+  heavySlowRead,
   urgentCountRead,
   writeRead,
 } from "./reads.fixture.ts"
@@ -107,6 +108,25 @@ test("an urgent read takes the kept reader while bulk reads fill the rest", asyn
     // A bulk read never takes the kept reader: it waits its turn behind them.
     expect(performance.now() - t1).toBeGreaterThan(500)
     await bulk
+  } finally {
+    kept.close()
+  }
+})
+
+test("a one-row urgent read never waits behind a heavy urgent one", async () => {
+  const kept = makeReaders(file, startReader, 1, 2)
+  try {
+    await kept.ready
+    // A swap's first seconds: the shared reader busy, and heavy start reads (histories) on top.
+    const busy = Promise.all([
+      kept.run(slowRead, [800]),
+      kept.run(heavySlowRead, [800]),
+      kept.run(heavySlowRead, [800]),
+    ])
+    const t0 = performance.now()
+    expect(await kept.run(urgentCountRead, [])).toBeGreaterThan(0)
+    expect(performance.now() - t0).toBeLessThan(400)
+    await busy
   } finally {
     kept.close()
   }
