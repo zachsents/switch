@@ -165,6 +165,25 @@ export const Heartbeat = defineEvent(
   }),
 )
 
+/**
+ * A printer's heaters, each current and target °C, when a target moves, one gets there, or one moves
+ * 5° or more (at most every 5 s): what its widget draws, state not news.
+ */
+export const Vitals = defineEvent(
+  "printers.vitals",
+  1,
+  Schema.Struct({
+    ...who,
+    heaters: Schema.Array(
+      Schema.Struct({
+        key: Schema.Literals(["nozzle", "left", "right", "bed", "chamber"]),
+        temp: Schema.Finite,
+        target: Schema.Finite,
+      }),
+    ),
+  }),
+)
+
 export const EVENTS = [
   StateChanged,
   PrinterRenamed,
@@ -181,5 +200,6 @@ export const EVENTS = [
   FilamentRanOut,
   PrinterError,
   SlotsChanged,
+  Vitals,
   Heartbeat,
 ]

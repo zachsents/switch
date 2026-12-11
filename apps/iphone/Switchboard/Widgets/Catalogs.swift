@@ -61,14 +61,14 @@ enum SwitchCatalog {
   }
 
   /// A line with its live mark, name, detail, data, progress and countdown; its children (Picks)
-  /// under it.
+  /// under it, on a picture each at least `min` wide.
   static let row = ComponentImplementation(
     name: "Row",
     schema: schema(
       "Row",
       [
         "label": "DynamicString", "mark": "DynamicString", "detail": "DynamicString", "alert": "DynamicBoolean", "values": "DynamicValue",
-        "progress": "DynamicValue", "endsAt": "DynamicValue", "children": "ChildList", "url": "DynamicString",
+        "progress": "DynamicValue", "endsAt": "DynamicValue", "children": "ChildList", "url": "DynamicString", "min": "DynamicNumber",
       ])
   ) { RowView(node: $0) }
 

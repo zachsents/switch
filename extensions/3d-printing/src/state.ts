@@ -150,7 +150,90 @@ export const mergePush = (raw: Raw, push: Raw): Raw => {
   if (isRecord(raw.xcam) && isRecord(push.xcam)) {
     merged.xcam = { ...raw.xcam, ...push.xcam }
   }
+  if (isRecord(raw.device) && isRecord(push.device)) {
+    const was = raw.device
+    const now = push.device
+    merged.device =
+      isRecord(was.extruder) && isRecord(now.extruder)
+        ? {
+            ...was,
+            ...now,
+            extruder: {
+              ...was.extruder,
+              ...now.extruder,
+              info: byId(was.extruder.info, now.extruder.info),
+            },
+          }
+        : { ...was, ...now }
+  }
   return merged
+}
+
+/**
+ * A heater: one nozzle (`nozzle`, or on a two-extruder printer `left` and `right`), the bed, or the
+ * chamber, in °C. Newer printers (H2, P2S) report them under `device`, each packed as target << 16 |
+ * current (Bambu Studio's DevExtruderSystem, DevBed, DevChamber); the rest as plain fields.
+ */
+export type HeaterKey = "nozzle" | "left" | "right" | "bed" | "chamber"
+
+export interface Heater {
+  readonly key: HeaterKey
+  readonly temp: number
+  readonly target: number
+}
+
+const unpacked = (key: HeaterKey, packed: number): Heater => ({
+  key,
+  temp: packed % 65_536,
+  target: Math.floor(packed / 65_536),
+})
+
+/** The extruders a newer printer reports, by id: 0 the main (right), 1 the deputy (left). */
+const extrudersOf = (raw: Raw) => {
+  const device = isRecord(raw.device) ? raw.device : {}
+  const extruder = isRecord(device.extruder) ? device.extruder : {}
+  return list(extruder.info).filter(isRecord)
+}
+
+/** Whether it takes Bambu's JSON commands for heat and the extruder (set_nozzle_temp...), as the H2 and P2S do. */
+export const takesJson = (raw: Raw) => extrudersOf(raw).length > 0
+
+/** Each heater it has, nozzles first (left before right), then the bed and the chamber. */
+export const heatersOf = (raw: Raw): Heater[] => {
+  const device = isRecord(raw.device) ? raw.device : {}
+  const ext = extrudersOf(raw)
+  const nozzles: Heater[] = []
+  if (ext.length > 1) {
+    for (const [id, key] of [
+      [1, "left"],
+      [0, "right"],
+    ] as const) {
+      const temp = num(ext.find((x) => Number(x.id) === id)?.temp)
+      if (temp !== undefined) {
+        nozzles.push(unpacked(key, temp))
+      }
+    }
+  } else if (num(ext[0]?.temp) === undefined) {
+    nozzles.push({
+      key: "nozzle",
+      temp: Math.round(num(raw.nozzle_temper) ?? 0),
+      target: Math.round(num(raw.nozzle_target_temper) ?? 0),
+    })
+  } else {
+    nozzles.push(unpacked("nozzle", num(ext[0]?.temp) ?? 0))
+  }
+  const bedTemp = num(device.bed_temp)
+  const bed =
+    bedTemp === undefined
+      ? {
+          key: "bed" as const,
+          temp: Math.round(num(raw.bed_temper) ?? 0),
+          target: Math.round(num(raw.bed_target_temper) ?? 0),
+        }
+      : unpacked("bed", bedTemp)
+  const ctc =
+    isRecord(device.ctc) && isRecord(device.ctc.info) ? num(device.ctc.info.temp) : undefined
+  return [...nozzles, bed, ...(ctc === undefined ? [] : [unpacked("chamber", ctc)])]
 }
 
 /** A full report: the state and both targets. A session's first push can be a delta. */
@@ -212,6 +295,22 @@ const slotOf = (t: Raw, tray: number, now: string, exist: number | undefined): S
     rfid: type !== undefined && (tagged(t.tray_uuid) || tagged(t.tag_uid)),
     active: now === String(tray),
   }
+}
+
+/** An AMS tray's filament temperature, the middle of its range as Bambu Studio takes it, or -1. */
+export const trayTempOf = (raw: Raw, tray: number) => {
+  const ams = isRecord(raw.ams) ? raw.ams : {}
+  const unit = list(ams.ams)
+    .filter(isRecord)
+    .find((u) => Number(u.id) === Math.floor(tray / 4))
+  const t = list(unit?.tray)
+    .filter(isRecord)
+    .find((x) => Number(x.id) === tray % 4)
+  const low = Number(t?.nozzle_temp_min)
+  const high = Number(t?.nozzle_temp_max)
+  return Number.isFinite(low) && Number.isFinite(high) && high > 0
+    ? Math.round((low + high) / 2)
+    : -1
 }
 
 /** Every AMS slot, in order; empty for a printer without one. */
@@ -326,8 +425,10 @@ export interface View {
   readonly light?: boolean
   /** Whether the camera checks the plate's marker before a job (HMS 0500_8062), when it reports it. */
   readonly plateMarker?: boolean
-  /** The heat it's holding while idle, until `until` (ms). */
-  readonly hold?: { readonly nozzle: number; readonly bed?: number; readonly until: number }
+  /** Every heater it has: each nozzle, the bed, and the chamber when it reports one. */
+  readonly heaters: readonly Heater[]
+  /** The heat it's holding while idle, by heater, until `until` (ms). */
+  readonly hold?: Readonly<Partial<Record<HeaterKey, number>>> & { readonly until: number }
 }
 
 /** The external spool's record: `vt_tray`, or on H2 and P2S the main extruder's in `vir_slot` (255). */
@@ -393,6 +494,7 @@ export const viewOf = (
     nozzleTarget: round(raw.nozzle_target_temper),
     bed: round(raw.bed_temper),
     bedTarget: round(raw.bed_target_temper),
+    heaters: heatersOf(raw),
     ...spoolOf(raw),
     slots: slotsOf(raw),
     errors,

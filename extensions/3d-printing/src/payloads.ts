@@ -33,6 +33,75 @@ export const gcode = (seq: string, lines: readonly string[]): Request => ({
 export const temps = (seq: string, nozzle: number, bed?: number): Request =>
   gcode(seq, [`M104 S${nozzle}`, ...(bed === undefined ? [] : [`M140 S${bed}`])])
 
+/** A nozzle's target on a printer that takes JSON (H2, P2S): extruder 0 the main (right), 1 the left. */
+export const nozzleTemp = (seq: string, extruder: number, temp: number): Request => ({
+  section: "print",
+  body: {
+    sequence_id: seq,
+    command: "set_nozzle_temp",
+    extruder_index: extruder,
+    target_temp: temp,
+  },
+})
+
+/** The bed's target on a printer that takes JSON. */
+export const bedTemp = (seq: string, temp: number): Request => ({
+  section: "print",
+  body: { sequence_id: seq, command: "set_bed_temp", temp },
+})
+
+/** The chamber's target, on a printer that heats its chamber (H2); under 40 it's off. */
+export const chamberTemp = (seq: string, temp: number): Request => ({
+  section: "print",
+  body: { sequence_id: seq, command: "set_ctt", ctt_val: temp },
+})
+
+/** Pushes (or with a negative length pulls back) `mm` through an extruder, on a printer that takes JSON. */
+export const extrusion = (seq: string, extruder: number, mm: number): Request => ({
+  section: "print",
+  body: {
+    sequence_id: seq,
+    command: "set_extrusion_length",
+    extruder_index: extruder,
+    length: Math.round(mm),
+  },
+})
+
+/**
+ * The printer's own load from an AMS slot (`ams` unit, `slot` in it), or with no slot its unload,
+ * as Bambu Studio's command_ams_change_filament: it heats, cuts and purges by itself. Temperatures
+ * are the old and new filaments' (-1 unknown).
+ */
+export const changeFilament = (
+  seq: string,
+  change: {
+    readonly ams: number
+    readonly slot?: number
+    readonly from: number
+    readonly to: number
+  },
+): Request => {
+  const { ams, slot } = change
+  // Studio's target: the slot's global tray, or the unit itself for tray 0 and an AMS HT.
+  let target = 255
+  if (slot !== undefined) {
+    const tray = ams < 16 ? ams * 4 + slot : 0
+    target = tray === 0 ? ams : tray
+  }
+  return {
+    section: "print",
+    body: {
+      sequence_id: seq,
+      command: "ams_change_filament",
+      ams_id: ams,
+      target,
+      slot_id: slot ?? 255,
+      curr_temp: change.from,
+      tar_temp: change.to,
+    },
+  }
+}
+
 /**
  * Unloads the external spool with plain G-code rather than the printer's own routine, which cools
  * the nozzle and parks until the filament is pulled, ignoring heat meanwhile: waits for `temp`,

@@ -16,7 +16,7 @@ use crate::kit::{self, Btn};
 use crate::look::u;
 use crate::widgets::basic::{glyph, glyph24, icons, nothing, share};
 use crate::widgets::media::{WebPictures, safe_url};
-use crate::widgets::render::{Ctx, has_feed};
+use crate::widgets::render::{Ctx, Plate, has_feed, holds};
 
 /// `justify` along a Row or Column, as CSS's own values.
 fn justify(d: Div, j: &str) -> Div {
@@ -58,13 +58,6 @@ pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElemen
     share(align(justify(d, &j), &ctx.scope.text(c, "align")), c, ctx).children(built).into_any_element()
 }
 
-/// A part between a picture's column and its lines (a List of Rows) lies over the whole picture
-/// too, so the lines' plate and band find the picture's edges (gpui lays an absolute child in its
-/// own parent, where CSS finds the nearest positioned one).
-fn over(d: gpui::Div, ctx: &Ctx) -> gpui::Div {
-    if ctx.on_picture { d.absolute().top_0().left_0().size_full() } else { d }
-}
-
 pub fn column(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let kids = ctx.scope.children(c, "children");
     let j = ctx.scope.text(c, "justify");
@@ -75,22 +68,34 @@ pub fn column(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEle
         if j == "stretch" {
             built = equal(built);
         }
-        return over(d, ctx).children(built).into_any_element();
+        return d.children(built).into_any_element();
     }
-    // The picture first, edge to edge, and everything the column's lines say laid on it.
+    // The picture first, edge to edge, and everything the column's lines say laid on it: their
+    // plates stacked down from near its top, what they hold in one black band along its foot.
     let n = kids.len();
     let mut pictures = vec![];
-    let mut on = vec![];
+    let mut tabs = vec![];
+    let mut under = vec![];
     for (i, k) in kids.iter().enumerate() {
         let mut child = ctx.for_child(k, i + 1 == n, false);
         if has_feed(&child, &k.id, 0) {
             pictures.push(child.build(k, window, cx));
-        } else {
-            child.on_picture = true;
-            on.push(child.build(k, window, cx));
+            continue;
         }
+        if holds(&child, &k.id, "Row", 0) {
+            child.plate = Plate::Tab;
+            tabs.push(child.build(k, window, cx));
+        }
+        child.plate = Plate::Under;
+        child.look = crate::widgets::house::row::on_picture(&ctx.look);
+        under.push(child.build(k, window, cx));
     }
-    d.relative().children(pictures).children(on).into_any_element()
+    let black = ctx.look.black;
+    d.relative()
+        .children(pictures)
+        .child(div().absolute().top(px(8.)).left_0().right(px(8.)).flex().flex_col().items_start().children(tabs))
+        .child(div().absolute().bottom_0().left_0().right_0().flex().flex_col().bg(black).children(under))
+        .into_any_element()
 }
 
 pub fn list(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -98,10 +103,10 @@ pub fn list(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
     let a = ctx.scope.text(c, "align");
     if ctx.scope.text(c, "direction") == "horizontal" {
         let built = equal(ctx.build_all(&kids, true, window, cx));
-        return over(share(align(div().flex(), &a), c, ctx), ctx).children(built).into_any_element();
+        return share(align(div().flex(), &a), c, ctx).children(built).into_any_element();
     }
     let built = ctx.build_all(&kids, false, window, cx);
-    over(share(align(div().flex().flex_col(), &a), c, ctx), ctx).children(built).into_any_element()
+    share(align(div().flex().flex_col(), &a), c, ctx).children(built).into_any_element()
 }
 
 /// A2UI's Card, on the grid: no box, no rounding, no padding. Its child edge to edge, a region of
@@ -110,8 +115,8 @@ pub fn list(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
 pub fn card(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let l = ctx.look;
     let inner = ctx.scope.child(c, "child").map(|ch| ctx.for_child(&ch, true, false).build(&ch, window, cx));
-    over(share(div().flex().flex_col(), c, ctx), ctx)
-        .when(!ctx.last && !ctx.on_picture, |d| d.border_b(px(l.w1)).border_color(l.line1))
+    share(div().flex().flex_col(), c, ctx)
+        .when(!ctx.last && ctx.plate == Plate::Off, |d| d.border_b(px(l.w1)).border_color(l.line1))
         .when(!ctx.last && ctx.across, |d| d.border_r(px(l.w1)).border_color(l.line1))
         .children(inner)
         .into_any_element()

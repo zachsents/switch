@@ -81,7 +81,8 @@ export interface Title {
 
 /**
  * A line with its live mark, name and what's under it, figures at its end, a progress rule along
- * its foot and a countdown to `endsAt`; its children under it, one equal column each.
+ * its foot and a countdown to `endsAt`; its children under it in equal columns, wrapping where
+ * they'd be narrower than `min`.
  */
 export interface Row {
   readonly label: Bound<string>
@@ -96,6 +97,8 @@ export interface Row {
   /** When it ends, in ms, or null. */
   readonly endsAt?: Bound<number | null>
   readonly children?: ChildList
+  /** Px a child needs (72): its children wrap into as many equal columns as fit. */
+  readonly min?: number
   /** A page the whole row opens in the browser. */
   readonly url?: Bound<string>
 }
@@ -107,17 +110,21 @@ export interface Choices {
   readonly swatches?: boolean
 }
 
-/** A key with its swatch and label, opening choices; Set calls `action` with `args` and the picks. */
+/**
+ * A key with its swatch and label, opening choices; Set calls `action` with `args` and the picks.
+ * `groups` and `action` may be bound, so one repeated Pick can offer each item its own; with no
+ * groups the key opens nothing.
+ */
 export interface Pick {
   readonly label: Bound<string>
   readonly swatch?: Bound<string>
   /** In use now. */
   readonly strong?: Bound<boolean>
   readonly title?: Bound<string>
-  readonly groups: readonly Choices[]
+  readonly groups: Bound<readonly Choices[]>
   /** What each group holds now, by key. */
   readonly current?: Bound<Readonly<Record<string, unknown>>>
-  readonly action: string
+  readonly action: Bound<string>
   readonly args?: Bound<Readonly<Record<string, unknown>>>
 }
 
@@ -446,6 +453,7 @@ export const SWITCH_PARTS: { readonly [K in keyof SwitchParts]: Schema.Codec<Swi
     progress: Schema.optionalKey(bound(Schema.NullOr(Schema.Finite))),
     endsAt: Schema.optionalKey(bound(Schema.NullOr(Schema.Finite))),
     children: Schema.optionalKey(children),
+    min: Schema.optionalKey(px),
     url: Schema.optionalKey(text),
   }),
   Pick: Schema.Struct({
@@ -453,15 +461,18 @@ export const SWITCH_PARTS: { readonly [K in keyof SwitchParts]: Schema.Codec<Swi
     swatch: Schema.optionalKey(text),
     strong: Schema.optionalKey(flag),
     title: Schema.optionalKey(text),
-    groups: Schema.Array(
-      Schema.Struct({
-        key: Schema.String,
-        choices: Schema.Array(Schema.String),
-        swatches: Schema.optionalKey(Schema.Boolean),
-      }),
+    groups: bound(
+      Schema.Array(
+        Schema.Struct({
+          key: Schema.String,
+          choices: Schema.Array(Schema.String),
+          swatches: Schema.optionalKey(Schema.Boolean),
+        }),
+      ),
     ),
     current: Schema.optionalKey(bound(Schema.Record(Schema.String, Schema.Unknown))),
-    ...action,
+    action: text,
+    args: Schema.optionalKey(bound(Schema.Record(Schema.String, Schema.Unknown))),
   }),
   Feed: Schema.Struct({
     ...action,

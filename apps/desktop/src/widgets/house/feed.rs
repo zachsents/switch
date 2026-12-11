@@ -133,10 +133,29 @@ fn feeding(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> gpui::Ent
 
 /// What it shows now: its live frame, or what went wrong in its place.
 fn now(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> (Option<Frame>, Option<String>) {
+    #[cfg(feature = "shot")]
+    if let Some(f) = still() {
+        return (Some(f), None);
+    }
     let state = feeding(c, ctx, window, cx);
     let s = state.read(cx);
     let frame = LAST.with(|m| m.borrow().get(&s.key).cloned()).filter(|f| live(f.at) && s.error.is_none());
     (frame, s.error.clone())
+}
+
+/// A picture in every feed's place (`$SWITCH_GPUI_FEED`, its file), for the gallery's shots.
+#[cfg(feature = "shot")]
+fn still() -> Option<Frame> {
+    base::kept_local! {
+        static STILL: std::cell::OnceCell<Option<Frame>> = Default::default();
+    }
+    STILL.with(|s| {
+        s.get_or_init(|| {
+            let bytes = std::fs::read(std::env::var("SWITCH_GPUI_FEED").ok()?).ok()?;
+            Some(Frame { image: crate::pictures::still(&bytes, DECODED)?, at: f64::INFINITY, tag: String::new() })
+        })
+        .clone()
+    })
 }
 
 /// Whether it has anything to show: a live frame, or what went wrong.

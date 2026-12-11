@@ -49,13 +49,14 @@ import { Link, mqttDial } from "./link.ts"
 import { noActivities } from "./live.ts"
 import type { LiveActivities, PrintActivity } from "./live.ts"
 import {
+  changeFilament,
   extrude,
+  extrusion,
   filamentSetting,
   fromLibrary,
   jobControl,
   ledctrl,
   printSpeed,
-  temps,
   unload,
   xcamControl,
 } from "./payloads.ts"
@@ -73,22 +74,34 @@ import {
   PrinterRenamed,
   SlotsChanged,
   StateChanged,
+  Vitals,
 } from "./events.ts"
-import { isActive, plateMarkerOf, slotsOf, viewOf } from "./state.ts"
+import { isActive, plateMarkerOf, slotsOf, takesJson, trayTempOf, viewOf } from "./state.ts"
+import {
+  askedOf,
+  heaterOf,
+  HEATERS,
+  heatRequest,
+  MIN_EXTRUDE_C,
+  millimeters,
+  targetOf,
+  worthTelling,
+} from "./heat.ts"
+import type { Told } from "./heat.ts"
 import { progressOf, within } from "./sending.ts"
 import type { Sending } from "./sending.ts"
 import { GOALS, HOMING, Start } from "./start.ts"
 import type { Hands, StartResult } from "./start.ts"
 import { Judge } from "./wait.ts"
 import type { Verdict } from "./wait.ts"
-import type { Raw, View } from "./state.ts"
+import type { HeaterKey, Raw, View } from "./state.ts"
 import { makingTools } from "./making.ts"
 import { INTERVAL_S, MIN_INTERVAL_S, plateStem, Recorders, timelapseRoot } from "./timelapse.ts"
 import { GONE_MS, heldErrors, track } from "./track.ts"
 import { BEAT_MS, heartbeat } from "./vitals.ts"
 import { plateRoute, tunnelUpload } from "./tunnel.ts"
 import type { Seen } from "./track.ts"
-import { lineOf, readStock, swapOf, writeStock } from "./board.ts"
+import { controlsFor, lineOf, readStock, swapOf, writeStock } from "./board.ts"
 
 const APP = "printers"
 
@@ -180,14 +193,24 @@ const FILAMENT_STAGES = new Set([4, 22, 24])
  * until it runs out (then cools the printer), a job starts, or it's let go.
  */
 export interface Hold {
-  readonly nozzle: number
-  readonly bed?: number
+  /** Each heater's target held. */
+  targets: Partial<Record<HeaterKey, number>>
   until: number
   slippedAt: number | undefined
   sentAt: number
 }
 
-const target = (raw: Raw, key: string) => (typeof raw[key] === "number" ? Math.round(raw[key]) : -1)
+/** Each heater's target sent, one request each. */
+const sendTargets = async (link: Link, targets: Partial<Record<HeaterKey, number>>) => {
+  for (const key of HEATERS) {
+    const t = targets[key]
+    if (t !== undefined) {
+      // One at a time, as the printer answers them.
+      // oxlint-disable-next-line no-await-in-loop
+      await link.send(heatRequest(link.raw, key, t, link.nextSeq()))
+    }
+  }
+}
 
 /** What print sent, by printer: its job keeps the light on when it shows within the hour. */
 interface Sent {
@@ -268,16 +291,7 @@ export class Printers extends Context.Service<
         const view = (e: Entry): View => {
           const v = viewOf(e.printer, e.link.raw, e.link.online(), texts, Date.now())
           const h = holds.get(e.printer.id)
-          return h
-            ? {
-                ...v,
-                hold: {
-                  nozzle: h.nozzle,
-                  ...(h.bed === undefined ? {} : { bed: h.bed }),
-                  until: h.until,
-                },
-              }
-            : v
+          return h ? { ...v, hold: { ...h.targets, until: h.until } } : v
         }
 
         /** A printer's work done again at `at` (a hold's end, settle or resend; the light's retry; the end of a
@@ -321,13 +335,14 @@ export class Printers extends Context.Service<
           const now = Date.now()
           if (now >= h.until) {
             holds.delete(id)
-            link.send(temps(link.nextSeq(), 0, h.bed === undefined ? undefined : 0)).catch(ignore)
+            const off = Object.fromEntries(Object.keys(h.targets).map((k) => [k, 0]))
+            sendTargets(link, off).catch(ignore)
             return
           }
           wakeAt(e, h.until)
-          const slipped =
-            target(raw, "nozzle_target_temper") !== h.nozzle ||
-            (h.bed !== undefined && target(raw, "bed_target_temper") !== h.bed)
+          const slipped = HEATERS.some(
+            (k) => h.targets[k] !== undefined && targetOf(raw, k) !== h.targets[k],
+          )
           if (!slipped) {
             h.slippedAt = undefined
             return
@@ -335,12 +350,20 @@ export class Printers extends Context.Service<
           h.slippedAt ??= now
           if (now - h.slippedAt >= SETTLE_MS && now - h.sentAt >= RESEND_MS) {
             h.sentAt = now
-            link.send(temps(link.nextSeq(), h.nozzle, h.bed)).catch(ignore)
+            sendTargets(link, h.targets).catch(ignore)
           }
           wakeAt(e, Math.max(h.slippedAt + SETTLE_MS, h.sentAt + RESEND_MS))
         }
 
         const seen = new Map<string, Seen>()
+        /** Each printer's heaters as last told (printers.vitals). */
+        const told = new Map<string, Told>()
+        const tell = (v: View, now: number) => {
+          if (v.online && worthTelling(told.get(v.id), v.heaters, now)) {
+            told.set(v.id, { heaters: v.heaters, at: now })
+            emit(Vitals.make({ printer: v.id, name: v.name, heaters: [...v.heaters] }))
+          }
+        }
         /** Each printer's error codes told and not cleared, as last written to ERRORS_FILE. */
         const toldErrors = loadErrors()
         const keepErrors = (id: string, errors: ReadonlyMap<string, number>) => {
@@ -388,6 +411,7 @@ export class Printers extends Context.Service<
           const kept = jobs.get(v.id)
           const before = seen.get(v.id)
           const out = track(before, v, stage, now, kept, e.link.seenAt || now, readingSince)
+          tell(v, now)
           if (out.seen) {
             // A first look carries on from the codes told before a restart that haven't cleared.
             const errors =
@@ -622,6 +646,7 @@ export class Printers extends Context.Service<
           holds.delete(id)
           starts.delete(id)
           seen.delete(id)
+          told.delete(id)
           downSince.delete(id)
           broken.delete(id)
           e.camera.stop()
@@ -1550,22 +1575,105 @@ const light = tool(
 const extrudeTool = tool(
   "extrude",
   {
-    description: "Push filament through a hot nozzle (190 °C or more), in mm.",
-    input: Schema.Struct({ printer: Schema.String, mm: Schema.Finite }),
+    description:
+      'Push filament through a hot nozzle (190 °C or more), or pull it back with a negative length, in mm ("+10", "−5" too), on an idle printer. On a two-extruder printer, `extruder` left or right (else the right).',
+    input: Schema.Struct({
+      printer: Schema.String,
+      mm: Schema.Union([Schema.Finite, Schema.String]),
+      extruder: Schema.optionalKey(Schema.String),
+    }),
   },
   (input) =>
     Effect.gen(function* extruding() {
       const printers = yield* Printers
-      const e = yield* takesGcode(printers, input.printer)
+      const e = yield* idle(printers, input.printer)
       const { link } = e
-      const v = printers.view(e)
-      if (v.nozzle < MIN_EXTRUDE_C) {
+      const { name } = e.printer
+      const mm = millimeters(input.mm)
+      if (mm === undefined || mm === 0) {
+        return yield* Effect.fail(new Error(`"${String(input.mm)}" isn't a length in mm`))
+      }
+      const json = takesJson(link.raw)
+      if (!json && STOCK_ONLY.has(e.printer.model)) {
+        return yield* Effect.fail(new Error(`${name} hasn't sent a full report yet`))
+      }
+      const side = input.extruder?.trim().toLowerCase() === "left" ? "left" : "right"
+      const key = heaterOf(link.raw, json ? side : "nozzle")
+      const h = printers.view(e).heaters.find((x) => x.key === key)
+      if (key === undefined || h === undefined) {
+        return yield* Effect.fail(new Error(`${name} has no ${side} extruder`))
+      }
+      if (h.temp < MIN_EXTRUDE_C) {
         return yield* Effect.fail(
-          new Error(`${e.printer.name}: nozzle is ${v.nozzle} C; heat it first`),
+          new Error(`${name}'s nozzle is ${h.temp}°C; heat it to ${MIN_EXTRUDE_C}°C first`),
         )
       }
       yield* attempt(async () => {
-        await sendChecked(link, extrude(link.nextSeq(), input.mm, 150))
+        await sendChecked(
+          link,
+          json
+            ? extrusion(link.nextSeq(), key === "left" ? 1 : 0, mm)
+            : extrude(link.nextSeq(), mm, 150),
+        )
+      })
+      return printers.view(e)
+    }),
+)
+
+const loadTool = tool(
+  "load",
+  {
+    description:
+      "Load an AMS slot's filament (A1, B2, HT1...) into the extruder with the printer's own routine (it heats, cuts and pulls back what's fed, then feeds and purges the new one), or slot \"unload\" to unload what's fed now. Idle printers only; it answers once the printer takes it, while the routine runs on.",
+    input: Schema.Struct({ printer: Schema.String, slot: Schema.String }),
+  },
+  (input) =>
+    Effect.gen(function* loading() {
+      const printers = yield* Printers
+      const e = yield* idle(printers, input.printer)
+      const { link } = e
+      const { name } = e.printer
+      const v = printers.view(e)
+      if (v.slots.length === 0) {
+        return yield* Effect.fail(new Error(`${name} has no AMS`))
+      }
+      const fed = v.slots.find((x) => x.active)
+      const from = fed === undefined ? -1 : trayTempOf(link.raw, fed.tray)
+      const wanted = input.slot.trim().toLowerCase()
+      if (wanted === "unload" || wanted === "none") {
+        if (fed === undefined) {
+          return yield* Effect.fail(new Error(`Nothing's loaded on ${name}`))
+        }
+        yield* attempt(async () => {
+          await sendChecked(
+            link,
+            changeFilament(link.nextSeq(), { ams: Math.floor(fed.tray / 4), from, to: -1 }),
+          )
+        })
+        return printers.view(e)
+      }
+      const s = v.slots.find((x) => x.slot.toLowerCase() === wanted)
+      if (s === undefined) {
+        return yield* Effect.fail(
+          new Error(`${name} has no slot ${input.slot} (${v.slots.map((x) => x.slot).join(", ")})`),
+        )
+      }
+      if (!s.loaded) {
+        return yield* Effect.fail(new Error(`${s.slot} on ${name} is empty`))
+      }
+      if (s.active) {
+        return yield* Effect.fail(new Error(`${s.slot} is already loaded on ${name}`))
+      }
+      yield* attempt(async () => {
+        await sendChecked(
+          link,
+          changeFilament(link.nextSeq(), {
+            ams: Math.floor(s.tray / 4),
+            slot: s.tray % 4,
+            from,
+            to: trayTempOf(link.raw, s.tray),
+          }),
+        )
       })
       return printers.view(e)
     }),
@@ -1706,12 +1814,6 @@ const jobsTool = tool(
     }),
 )
 
-/** The P1's limits, from Bambu Studio's printer profile. */
-const MAX_NOZZLE_C = 300
-const MAX_BED_C = 110
-/** The nozzle won't push filament below this. */
-const MIN_EXTRUDE_C = 190
-
 /** A printer that's online and takes commands, or why not. */
 const commandable = (printers: typeof Printers.Service, name: string) =>
   Effect.gen(function* checking() {
@@ -1725,7 +1827,7 @@ const commandable = (printers: typeof Printers.Service, name: string) =>
     return e
   })
 
-/** Printers that run only Bambu's own routines: no hand-sent G-code (heat, extrude, unload) reaches them. */
+/** Printers that refuse hand-sent G-code: heat and the extruder reach them as Bambu's JSON commands. */
 const STOCK_ONLY = new Set(["P2S", "H2C"])
 
 /** A printer that takes hand-sent G-code: one of STOCK_ONLY refuses it. */
@@ -1735,67 +1837,107 @@ const takesGcode = (printers: typeof Printers.Service, name: string) =>
     if (STOCK_ONLY.has(e.printer.model)) {
       return yield* Effect.fail(
         new Error(
-          `${e.printer.name} (${e.printer.model}) runs only Bambu's own routines; heat, extrude and unload it on its screen`,
+          `${e.printer.name} (${e.printer.model}) takes no hand-sent G-code; unload it with load (an AMS) or on its screen`,
         ),
       )
     }
     return e
   })
 
+/** A printer that takes commands and is idle: no job on it, none on its way to it. */
+const idle = (printers: typeof Printers.Service, name: string) =>
+  Effect.gen(function* checking() {
+    const e = yield* commandable(printers, name)
+    const { id } = e.printer
+    if (isActive(stateOf(e.link.raw))) {
+      return yield* Effect.fail(new Error(`${e.printer.name} is printing`))
+    }
+    if (printers.sending.has(id) || printers.starts.has(id)) {
+      return yield* Effect.fail(new Error(`${e.printer.name} has a job on its way`))
+    }
+    return e
+  })
+
+/** Off asked for mid-print, by printer and heaters: the same again within this long goes ahead. */
+const OFF_CONFIRM_MS = 20_000
+const offsAsked = new Map<string, number>()
+
+const degreesIn = Schema.optionalKey(Schema.Union([Schema.Finite, Schema.String]))
+
 const heat = tool(
   "heat",
   {
     description:
-      "Set the nozzle (and bed) temperature in °C; nozzle 0 with no bed (or bed 0) turns both off and ends any hold. On an idle printer it holds the heat for `minutes` (default 45), setting it again as the printer lets it drop, until it runs out (then it cools), a job starts, or hold releases it. Mid-print it corrects a wrong temperature live; say what changed and why.",
+      "Set heaters' targets in °C (\"Off\" or 0 turns one off): nozzle (on a two-extruder printer left and right; nozzle there means the right), bed, chamber (H2 only: 40 to 65, under 40 is off). Each one given is set; the rest stay. On an idle printer it holds the heat for `minutes` (default 45), setting it again as the printer lets it drop, until it runs out (then it cools), a job starts, or hold releases it. Mid-print it corrects a wrong temperature live (say what changed and why); a nozzle or the bed off mid-print ruins the print, so that needs `confirm: true` (or the same off asked again within 20 s, as the widget's second Set).",
     input: Schema.Struct({
       printer: Schema.String,
-      nozzle: Schema.Finite,
-      bed: Schema.optionalKey(Schema.Finite),
+      nozzle: degreesIn,
+      left: degreesIn,
+      right: degreesIn,
+      bed: degreesIn,
+      chamber: degreesIn,
       minutes: Schema.optionalKey(Schema.Finite),
+      confirm: Schema.optionalKey(Schema.Boolean),
     }),
   },
   (input) =>
     Effect.gen(function* heating() {
       const printers = yield* Printers
-      const e = yield* takesGcode(printers, input.printer)
+      const e = yield* commandable(printers, input.printer)
       const { link } = e
-      const { id } = e.printer
-      const nozzle = Math.round(input.nozzle)
-      const bed = input.bed === undefined ? undefined : Math.round(input.bed)
-      if (
-        nozzle < 0 ||
-        nozzle > MAX_NOZZLE_C ||
-        (bed !== undefined && (bed < 0 || bed > MAX_BED_C))
-      ) {
-        return yield* Effect.fail(
-          new Error(`The nozzle goes to ${MAX_NOZZLE_C}° and the bed to ${MAX_BED_C}°`),
-        )
+      const { id, name } = e.printer
+      if (!takesJson(link.raw) && STOCK_ONLY.has(e.printer.model)) {
+        return yield* Effect.fail(new Error(`${name} hasn't sent a full report yet`))
       }
-      const cool = nozzle === 0 && (bed ?? 0) === 0
+      const asked = askedOf(link.raw, e.printer, input)
+      if (typeof asked === "string") {
+        return yield* Effect.fail(new Error(asked))
+      }
       const printing = isActive(stateOf(link.raw))
-      const sent = cool ? { nozzle: 0, bed: 0 } : { nozzle, bed }
-      if (cool || printing) {
+      const ruins = asked.filter(([k, t]) => t === 0 && k !== "chamber").map(([k]) => k)
+      if (printing && ruins.length > 0 && input.confirm !== true) {
+        const key = `${id}:${ruins.join(",")}`
+        const at = offsAsked.get(key)
+        const now = Date.now()
+        if (at === undefined || now - at > OFF_CONFIRM_MS) {
+          offsAsked.set(key, now)
+          return yield* Effect.fail(new Error(`Off ruins ${name}'s print. Set again to confirm`))
+        }
+        offsAsked.delete(key)
+      }
+      const targets: Partial<Record<HeaterKey, number>> = Object.fromEntries(asked)
+      if (printing) {
         printers.holds.delete(id)
       } else {
-        const minutes = Math.min(180, Math.max(1, input.minutes ?? HOLD_MS / 60_000))
-        const now = Date.now()
-        printers.holds.set(id, {
-          nozzle,
-          ...(bed === undefined ? {} : { bed }),
-          until: now + minutes * 60_000,
-          slippedAt: undefined,
-          sentAt: now,
-        })
+        const held = Object.fromEntries(
+          Object.entries({ ...printers.holds.get(id)?.targets, ...targets }).filter(
+            ([, t]) => t !== 0,
+          ),
+        )
+        if (Object.keys(held).length === 0) {
+          printers.holds.delete(id)
+        } else {
+          const minutes = Math.min(180, Math.max(1, input.minutes ?? HOLD_MS / 60_000))
+          const now = Date.now()
+          printers.holds.set(id, {
+            targets: held,
+            until: now + minutes * 60_000,
+            slippedAt: undefined,
+            sentAt: now,
+          })
+        }
       }
       yield* attempt(async () => {
-        await sendAndConfirm(
-          link,
-          temps(link.nextSeq(), sent.nozzle, sent.bed),
-          (r) =>
-            target(r, "nozzle_target_temper") === sent.nozzle &&
-            (sent.bed === undefined || target(r, "bed_target_temper") === sent.bed),
-          10_000,
-        )
+        for (const [key, t] of asked) {
+          // One at a time, each confirmed by the printer's report.
+          // oxlint-disable-next-line no-await-in-loop
+          await sendAndConfirm(
+            link,
+            heatRequest(link.raw, key, t, link.nextSeq()),
+            (r) => targetOf(r, key) === t,
+            10_000,
+          )
+        }
       })
       return printers.view(e)
     }),
@@ -1805,7 +1947,7 @@ const hold = tool(
   "hold",
   {
     description:
-      "A printer's heat hold (heat starts one). extend: `minutes` more (default 45). release: stop holding; the heaters stay where they are and the printer lets them fall on its own. heat 0 cools it now.",
+      "A printer's heat hold (heat starts one). extend: `minutes` more (default 45). release: stop holding; the heaters stay where they are and the printer lets them fall on its own. heat with its heaters Off cools it now.",
     input: Schema.Struct({
       printer: Schema.String,
       action: Schema.Literals(["extend", "release"]),
@@ -1850,7 +1992,7 @@ const unloadTool = tool(
       if (fed) {
         return yield* Effect.fail(new Error(`${e.printer.name} is fed from the AMS (${fed.slot})`))
       }
-      const temp = printers.holds.get(e.printer.id)?.nozzle ?? v.nozzleTarget
+      const temp = printers.holds.get(e.printer.id)?.targets.nozzle ?? v.nozzleTarget
       if (temp < MIN_EXTRUDE_C) {
         return yield* Effect.fail(
           new Error(`Heat ${e.printer.name} first: unloading needs ${MIN_EXTRUDE_C}°`),
@@ -2205,13 +2347,18 @@ const cardTool = (p: Printer) =>
         const printers = yield* Printers
         const e = yield* find(printers, p.id)
         const v = printers.view(e)
-        return { line: lineOf(v, printers.doneAt(v)), camera: { printer: p.id, fresh: true } }
+        const busy = isActive(v.state) || printers.sending.has(p.id) || printers.starts.has(p.id)
+        return {
+          line: lineOf(v, printers.doneAt(v)),
+          heat: { cells: controlsFor(v, busy) },
+          camera: { printer: p.id, fresh: true },
+        }
       }),
   )
 
 const cards = PRINTERS.map(cardTool)
 
-// A printer is one cell: its live camera, its name on it, what it holds under it. Every printer's
+// A printer is one cell: its live camera, its name on it, what it holds and its heat under it. Every printer's
 // widget keeps the camera's frame, so they sit alike.
 const printerWidget = (p: Printer): WidgetDef => ({
   name: `printer-${p.id}`,
@@ -2236,6 +2383,7 @@ const printerWidget = (p: Printer): WidgetDef => ({
     FilamentRanOut.type,
     PrinterError.type,
     SlotsChanged.type,
+    Vitals.type,
   ],
   a2ui: () =>
     surface("printer", SWITCH_CATALOG, [
@@ -2248,7 +2396,7 @@ const printerWidget = (p: Printer): WidgetDef => ({
         every: 1000,
         ratio: 16 / 9,
       },
-      { id: "lines", component: "List", catalogId: BASIC_CATALOG, children: ["line"] },
+      { id: "lines", component: "List", catalogId: BASIC_CATALOG, children: ["line", "heat"] },
       {
         id: "line",
         component: "Row",
@@ -2271,6 +2419,25 @@ const printerWidget = (p: Printer): WidgetDef => ({
         groups: swapOf(readStock()),
         action: "set_filament",
       },
+      // Its heaters and, while it's idle, the extruder and the AMS's load: each its own choices.
+      {
+        id: "heat",
+        component: "Row",
+        label: "",
+        min: 132,
+        children: { componentId: "control", path: "/heat/cells" },
+      },
+      {
+        id: "control",
+        component: "Pick",
+        label: { "@path": "label" },
+        strong: { "@path": "strong" },
+        title: { "@path": "title" },
+        current: { "@path": "current" },
+        args: { "@path": "args" },
+        groups: { "@path": "groups" },
+        action: { "@path": "action" },
+      },
     ]),
 })
 
@@ -2282,6 +2449,7 @@ export const printersApp = defineApp<Printers | AsksService>({
     "Designing a part to print: read rules (design) first.",
     "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); print (dryRun first to see the plan): it follows the start to the first layer and recovers its known pauses itself, so read its start; when it's still watching, wait until printing (short; it answers at once on a pause or error). Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
     "Swapping the external spool: heat to the old filament's temperature, unload, have the new one fed in, extrude until it runs clean, then set_filament.",
+    "heat sets any heater (nozzle, left/right on an H2, bed, chamber on an H2), mid-print too; extrude and load (an AMS slot, or unload) only on an idle printer. The widgets' controls call the same tools.",
     "After a spool swap, set_filament on that slot or the external spool right away: print matches the plate against what the printer reports.",
     "add_printer opens a card where the user types the printer's access code (sealed: never ask for it in chat); remove_printer forgets one added that way. A new printer's widget is listed from the extension's next start.",
     "stock: the filaments on hand (type and RRGGBB), which the widgets' slot swap offers first; set it whenever what's on hand changes.",
@@ -2309,6 +2477,7 @@ export const printersApp = defineApp<Printers | AsksService>({
     speed,
     light,
     extrudeTool,
+    loadTool,
     timelapse,
     jobsTool,
     ...makingTools,

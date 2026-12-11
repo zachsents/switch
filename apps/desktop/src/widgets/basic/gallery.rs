@@ -305,7 +305,81 @@ fn bridge_fixtures() -> Vec<(&'static str, Vec<Value>)> {
     vec![("strict", app(json!({ "csp": { "scriptDomains": ["https://example.com"] } }))), ("empty", app(json!({ "htmlContent": "" }))), ("bridge", app(json!({})))]
 }
 
+/// A live picture and its lines as a widget lays them (`$SWITCH_GPUI_PAGES` with `plates`): a
+/// Feed, then a List of a Row whose cells are Picks with static groups and a Row of nothing but
+/// cells whose groups and action are bound per item; one lone Row as before; the first again,
+/// narrow, its bands wrapping; and both Rows with plates. `$SWITCH_GPUI_FEED`, a picture's file, stands in for the frame.
+fn plates_fixtures() -> Vec<(&'static str, Vec<Value>)> {
+    let sw = crate::a2ui::SWITCH_CATALOG;
+    let surface = |root: Value, data: Value, heat_label: &str| {
+        let components = vec![
+            json!({ "id": "root", "component": "Column", "catalogId": BASIC_CATALOG, "children": root }),
+            json!({ "id": "camera", "component": "Feed", "action": "camera", "every": 1000, "ratio": 16. / 9. }),
+            json!({ "id": "lines", "component": "List", "catalogId": BASIC_CATALOG, "children": ["line", "heat"] }),
+            json!({ "id": "line", "component": "Row", "label": { "@path": "/line/label" }, "mark": { "@path": "/line/mark" }, "detail": { "@path": "/line/detail" }, "children": { "componentId": "cell", "path": "/line/cells" } }),
+            json!({ "id": "heat", "component": "Row", "label": heat_label, "min": 132, "children": { "componentId": "control", "path": "/heat/cells" } }),
+            json!({ "id": "cell", "component": "Pick", "title": { "@path": "title" }, "label": { "@path": "label" }, "swatch": { "@path": "swatch" }, "strong": { "@path": "strong" }, "current": { "@path": "current" }, "args": { "@path": "args" }, "action": "set_filament", "groups": [
+                { "key": "type", "choices": ["PLA", "PETG", "ABS", "TPU"] },
+                { "key": "color", "choices": ["FFFFFF", "000000", "FF8000", "0055FF"], "swatches": true, "custom": true },
+            ] }),
+            json!({ "id": "control", "component": "Pick", "title": { "@path": "title" }, "label": { "@path": "label" }, "strong": { "@path": "strong" }, "current": { "@path": "current" }, "args": { "@path": "args" }, "groups": { "@path": "groups" }, "action": { "@path": "action" } }),
+        ];
+        vec![
+            json!({ "version": "1.0", "createSurface": { "surfaceId": "fixture", "catalogId": sw } }),
+            json!({ "version": "1.0", "updateComponents": { "surfaceId": "fixture", "components": components } }),
+            json!({ "version": "1.0", "updateDataModel": { "surfaceId": "fixture", "path": "/", "value": data } }),
+        ]
+    };
+    let slot = |title: &str, label: &str, swatch: &str| json!({ "title": title, "label": label, "swatch": swatch, "strong": false, "current": { "type": label, "color": swatch }, "args": { "device": "x", "slot": title } });
+    let heat = |title: &str, label: &str, strong: bool, key: &str, now: &str, choices: &[&str]| {
+        let groups = if choices.is_empty() { json!([]) } else { json!([{ "key": key, "choices": choices }]) };
+        let mut current = serde_json::Map::new();
+        if !now.is_empty() {
+            current.insert(key.into(), now.into());
+        }
+        json!({ "title": title, "label": label, "strong": strong, "current": current, "args": { "device": "x" }, "action": "heat", "groups": groups })
+    };
+    let high = ["Off", "190", "200", "210", "220", "230", "240", "250", "260", "270", "280", "300"];
+    let low = ["Off", "35", "45", "55", "60", "65", "70", "80", "90", "100", "110"];
+    let push = json!({ "title": "", "label": "Extrude", "strong": false, "current": {}, "args": { "device": "x" }, "action": "extrude", "groups": [{ "key": "mm", "choices": ["−25", "−10", "−5", "+5", "+10", "+25"] }] });
+    let feed = json!({ "title": "", "label": "Filament", "strong": false, "current": {}, "args": { "device": "x" }, "action": "load", "groups": [{ "key": "slot", "choices": ["A1", "A2", "A3", "Unload"] }] });
+    let small = json!({
+        "line": { "label": "P2S", "detail": "Idle", "cells": [slot("A1", "PLA", "FF8000"), slot("A2", "PETG", "FFFFFF"), slot("A3", "PLA", "000000"), slot("A4", "", ""), slot("Ext", "TPU", "0055FF")] },
+        "heat": { "cells": [
+            heat("Nozzle", "28°C (82°F)", false, "nozzle", "Off", &high),
+            heat("Bed", "41 → 60°C (140°F)", true, "bed", "60", &low),
+            heat("Chamber", "27°C (81°F)", false, "", "", &[]),
+            push.clone(),
+            feed.clone(),
+        ] },
+    });
+    let colors = ["FF8000", "FFFFFF", "000000", "0055FF", "00AA00", "FF0000", "888888", "FFD700", "8000FF"];
+    let mut slots: Vec<Value> = ["A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4", "HT1"].iter().zip(colors).map(|(t, c)| slot(t, "PLA", c)).collect();
+    slots.push(slot("Ext", "PETG", "FFFFFF"));
+    let big = json!({
+        "line": { "label": "H2C", "mark": "running", "detail": "Printing 42%", "cells": slots },
+        "heat": { "cells": [
+            heat("Left", "218°C (424°F)", true, "nozzle", "220", &high),
+            heat("Right", "31°C (88°F)", false, "nozzle", "Off", &high),
+            heat("Bed", "60°C (140°F)", true, "bed", "60", &low),
+            heat("Chamber", "35°C (95°F)", false, "", "", &[]),
+            push,
+            feed,
+        ] },
+    });
+    vec![
+        ("plates", surface(json!(["camera", "lines"]), small.clone(), "")),
+        ("plates-ten", surface(json!(["camera", "lines"]), big, "")),
+        ("one-row", surface(json!(["camera", "line"]), small.clone(), "")),
+        ("plates-narrow", surface(json!(["camera", "lines"]), small.clone(), "")),
+        ("two-plates", surface(json!(["camera", "lines"]), small, "Heat")),
+    ]
+}
+
 fn fixtures() -> Vec<(&'static str, Vec<Value>)> {
+    if std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "plates") {
+        return plates_fixtures();
+    }
     if std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "sandbox") {
         return sandbox_fixtures();
     }
@@ -462,8 +536,12 @@ impl Render for Parts {
                     n.entry(format!("{name} first")).or_insert(hidden);
                     n.insert(name.to_string(), hidden);
                 });
-                let wide = name == "part";
-                div().w(px(if wide { 420. } else { 300. })).border(px(l.w1)).border_color(l.line1).child(div().px(px(4.)).text_size(px(10.)).text_color(l.ink3).child(format!("{name}{}", if hidden { " (nothing)" } else { "" }))).child(render::surface(&ctx, window, cx))
+                let w = match name {
+                    "part" => 420.,
+                    "plates" | "plates-ten" | "one-row" => 560.,
+                    _ => 300.,
+                };
+                div().w(px(w)).border(px(l.w1)).border_color(l.line1).child(div().px(px(4.)).text_size(px(10.)).text_color(l.ink3).child(format!("{name}{}", if hidden { " (nothing)" } else { "" }))).child(render::surface(&ctx, window, cx))
             })
             .collect();
         div().size_full().bg(l.bg).text_color(l.ink).font_family(SANS).p(px(12.)).flex().flex_wrap().items_start().gap(px(12.)).children(cells)
@@ -472,7 +550,7 @@ impl Render for Parts {
 
 pub fn shot(cx: &mut App) {
     let Ok(dir) = std::env::var("SWITCH_GPUI_SHOT") else { return };
-    if !std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "parts" || p == "sandbox" || p == "framed" || p == "copy" || p == "bridge" || p == "keys" || p == "framed-keys" || p == "web" || p.starts_with("model=")) {
+    if !std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "parts" || p == "plates" || p == "sandbox" || p == "framed" || p == "copy" || p == "bridge" || p == "keys" || p == "framed-keys" || p == "web" || p.starts_with("model=")) {
         return;
     }
     let bounds = Bounds::centered(None, size(px(1280.), px(900.)), cx);

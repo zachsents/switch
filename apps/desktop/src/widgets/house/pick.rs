@@ -3,7 +3,8 @@
 //! in groups, a row of keys per group (words, or colors as swatches), one chosen in each; a `custom`
 //! group of swatches takes any RRGGBB typed beside Set. Set calls the extension's `action` with
 //! `args` and what was chosen, and the choices close when the extension takes it; pending, Set keeps
-//! its strength and its spinner says so; what went wrong takes the Hex field's place.
+//! its strength and its spinner says so; what went wrong takes the Hex field's place. `groups` and
+//! `action` may be bound as any property; with no groups, it's only its key, opening nothing.
 
 use std::collections::BTreeMap;
 
@@ -89,9 +90,10 @@ pub struct Choosing {
 
 pub fn pick(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let l = ctx.look;
-    let groups: Vec<Group> = c
-        .get("groups")
-        .and_then(Value::as_array)
+    let groups: Vec<Group> = ctx
+        .scope
+        .prop(c, "groups")
+        .as_array()
         .into_iter()
         .flatten()
         .map(|g| Group {
@@ -210,9 +212,8 @@ pub fn pick(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
         .gap(u(6.))
         .px(u(8.))
         .when(!ctx.last, |d| d.border_r(px(l.w1)).border_color(l.line1))
-        .hover(crate::kit::lit(&l))
+        .when(!groups.is_empty(), |d| d.hover(crate::kit::lit(&l)).on_click(move |_, window, cx| opener(window, cx)))
         .when(open, |d| d.bg(l.hover))
-        .on_click(move |_, window, cx| opener(window, cx))
         .when(!sw.is_empty(), |d| d.child(swatch(&sw, 12., false, &l)))
         .when(!title.is_empty(), |d| d.child(div().flex_none().text_size(u(11.)).line_height(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(l.ink3).child(title)))
         .child(
@@ -225,8 +226,8 @@ pub fn pick(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
                 .child(label),
         );
     let mut out = div().relative().min_w_0().child(trigger);
-    if open {
-        let call = (ctx.surface_key(), c.get("action").and_then(Value::as_str).unwrap_or_default().to_string(), record(&ctx.scope.prop(c, "args")));
+    if open && !groups.is_empty() {
+        let call = (ctx.surface_key(), ctx.scope.text(c, "action"), record(&ctx.scope.prop(c, "args")));
         let popup = choices(c, ctx, &groups, custom, call, state.clone(), window, cx);
         out = out.child(div().absolute().top(relative(1.)).left_0().child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().mt(px(4.)).child(popup))).with_priority(1)));
     }

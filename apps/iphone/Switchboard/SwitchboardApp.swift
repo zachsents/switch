@@ -17,6 +17,8 @@ struct SwitchboardApp: App {
       #if DEBUG
         if let path = UserDefaults.standard.string(forKey: "diffFixture") {
           DiffFixture(path: path)
+        } else if let path = UserDefaults.standard.string(forKey: "widgetFixture") {
+          WidgetFixture(path: path)
         } else {
           root
         }

@@ -1,13 +1,15 @@
 // A printer's widget as Switch's house components draw it: its live camera with its line laid on it
 // (its mark, name, where it's at, time left), and under the picture a Pick per AMS slot and the
-// external spool, each setting what that slot holds with set_filament.
+// external spool, each setting what that slot holds with set_filament, and under those its heaters
+// (heat), the extruder (extrude) and the AMS's load (load).
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
 import { Option, Schema } from "effect"
 
+import { CHAMBER_MIN_C, celsius, heatsChamber, MAX_C, MIN_EXTRUDE_C } from "./heat.ts"
 import { shortOf } from "./short.ts"
-import type { View } from "./state.ts"
+import type { Heater, HeaterKey, View } from "./state.ts"
 
 /** Types every swap offers, then those on hand. */
 const TYPES = ["PLA", "PETG", "ASA", "ABS", "TPU", "PA", "PC", "PLA-CF", "PETG-CF", "PVA"]
@@ -196,4 +198,125 @@ export const lineOf = (v: View, doneAt: number | null = null): Line => {
     endsAt: active ? v.endsAt : null,
     cells: cellsFor(v),
   }
+}
+
+/** A control under the slots: its key's words and the choices its Set sends to `action`. */
+export interface Control {
+  readonly title: string
+  readonly label: string
+  readonly strong: boolean
+  readonly current: Readonly<Record<string, string>>
+  readonly args: Readonly<Record<string, string>>
+  readonly action: string
+  readonly groups: readonly { readonly key: string; readonly choices: readonly string[] }[]
+}
+
+const TITLES: Readonly<Record<HeaterKey, string>> = {
+  nozzle: "Nozzle",
+  left: "Left",
+  right: "Right",
+  bed: "Bed",
+  chamber: "Chamber",
+}
+
+const STEPS: Readonly<Record<HeaterKey, readonly number[]>> = {
+  nozzle: [190, 200, 210, 220, 230, 240, 250, 260, 270, 280, 300],
+  left: [190, 200, 210, 220, 230, 240, 250, 260, 270, 280, 300],
+  right: [190, 200, 210, 220, 230, 240, 250, 260, 270, 280, 300],
+  bed: [35, 45, 55, 60, 65, 70, 80, 90, 100, 110],
+  chamber: [40, 45, 50, 55, 60, 65],
+}
+
+/** Lengths the extruder pushes (+) or pulls back (−), in mm. */
+export const LENGTHS = ["−25", "−10", "−5", "+5", "+10", "+25"]
+
+/** Where a heater's at: its temperature, where it's headed while it gets there. */
+const reading = (h: Heater) => {
+  if (h.target === 0 || Math.abs(h.temp - h.target) <= 2) {
+    return celsius(h.temp)
+  }
+  return `${h.temp} → ${celsius(h.target)}`
+}
+
+/** The temperatures a heater offers: off, its steps, and its target now when it's none of them. */
+const stepsOf = (h: Heater) => {
+  const steps = STEPS[h.key].filter((t) => t <= MAX_C[h.key])
+  const now = h.target > 0 && (h.key !== "chamber" || h.target >= CHAMBER_MIN_C) ? [h.target] : []
+  return ["Off", ...[...new Set([...steps, ...now])].toSorted((a, b) => a - b).map(String)]
+}
+
+const heaterControl = (v: View, h: Heater): Control => {
+  const settable = h.key !== "chamber" || heatsChamber(v.model)
+  return {
+    title: TITLES[h.key],
+    label: reading(h),
+    strong: h.target > 0,
+    current: { [h.key]: h.target === 0 ? "Off" : String(h.target) },
+    args: { printer: v.id },
+    action: "heat",
+    groups: settable ? [{ key: h.key, choices: stepsOf(h) }] : [],
+  }
+}
+
+/**
+ * The controls under a printer's slots: each heater, then while it's idle (`busy`: no job on it,
+ * none on its way) the extruder once a nozzle is hot enough, and an AMS's load and unload.
+ */
+export const controlsFor = (v: View, busy: boolean): Control[] => {
+  if (!v.online) {
+    return []
+  }
+  const heaters = v.heaters.map((h) => heaterControl(v, h))
+  if (busy) {
+    return heaters
+  }
+  const hot = v.heaters.filter(
+    (h) => (h.key === "nozzle" || h.key === "left" || h.key === "right") && h.temp >= MIN_EXTRUDE_C,
+  )
+  const [first] = hot
+  const extrude: Control[] =
+    first === undefined
+      ? []
+      : [
+          {
+            title: "",
+            label: "Extrude",
+            strong: false,
+            current: { mm: "+10", ...(hot.length > 1 ? { extruder: "Right" } : {}) },
+            args: {
+              printer: v.id,
+              ...(hot.length === 1 && first.key !== "nozzle" ? { extruder: first.key } : {}),
+            },
+            action: "extrude",
+            groups: [
+              ...(hot.length > 1 ? [{ key: "extruder", choices: ["Left", "Right"] }] : []),
+              { key: "mm", choices: LENGTHS },
+            ],
+          },
+        ]
+  const loaded = v.slots.filter((x) => x.loaded)
+  const fed = v.slots.find((x) => x.active)
+  const load: Control[] =
+    loaded.length === 0
+      ? []
+      : [
+          {
+            title: "",
+            label: "Filament",
+            strong: false,
+            current: { slot: fed === undefined ? (loaded[0]?.slot ?? "") : "Unload" },
+            args: { printer: v.id },
+            action: "load",
+            groups: [
+              {
+                key: "slot",
+                choices: [
+                  ...loaded.filter((x) => !x.active).map((x) => x.slot),
+                  ...(fed === undefined ? [] : ["Unload"]),
+                ],
+              },
+            ],
+          },
+        ]
+  return [...heaters, ...extrude, ...load]
 }

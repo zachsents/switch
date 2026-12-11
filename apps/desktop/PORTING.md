@@ -301,7 +301,7 @@ detail.
 | `mainview/widgets/basic/divider.tsx` | 2 | `widgets/basic/` | done |
 | `mainview/widgets/basic/each.tsx` | 2 | `widgets/basic/` | done |
 | `mainview/widgets/basic/flex.ts` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/gallery.tsx` | 2 | `widgets/basic/gallery.rs` (`--features shot`, `SWITCH_GPUI_PAGES=parts`) | partial: fixtures for what a cell hides, createSurface's own components and data, Pick, Check, a Row with a url and a note, Gallery, the controls, Modal, actions and checks, and the dates; driven by `SWITCH_GPUI_STEPS` (`click:x,y`, `hover:x,y`, `key:tab`, `type:words`, `wait:ms`, `shot:name`, `log` each fixture's data, `a11y` then `ax:name` the accessibility tree as JSON); the gallery's own fixtures aren't all ported |
+| `mainview/widgets/basic/gallery.tsx` | 2 | `widgets/basic/gallery.rs` (`--features shot`, `SWITCH_GPUI_PAGES=parts`) | partial: fixtures for what a cell hides, createSurface's own components and data, Pick, Check, a Row with a url and a note, Gallery, the controls, Modal, actions and checks, and the dates; driven by `SWITCH_GPUI_STEPS` (`click:x,y`, `hover:x,y`, `key:tab`, `type:words`, `wait:ms`, `shot:name`, `log` each fixture's data, `a11y` then `ax:name` the accessibility tree as JSON); `SWITCH_GPUI_PAGES=plates` a live picture and its lines (`SWITCH_GPUI_FEED`, a picture's file, in the frame's place); the gallery's own fixtures aren't all ported |
 | `mainview/widgets/basic/glyph.tsx` | 2 | `widgets/basic/icons.rs`, `marks.rs` (`icon/`, `path24/`) | done |
 | `mainview/widgets/basic/held.ts` | 2 | `widgets/basic/` | done |
 | `mainview/widgets/basic/icon.tsx` | 2 | `widgets/basic/layout.rs`, `icons.rs` | done |

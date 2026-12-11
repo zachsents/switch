@@ -57,8 +57,9 @@ struct RowView: View {
         line
       }
       if !children.isEmpty, plate == .under {
-        // Under a picture: one row of slots, wrapping when the cell is too narrow for them.
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 0)], spacing: 0) {
+        // Under a picture: one row of slots, wrapping when the cell is too narrow for them, each at
+        // least `min` wide.
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: node.double(for: "min") ?? 72), spacing: 0)], spacing: 0) {
           ForEach(children, id: \.id) { child in
             ComponentNodeView(node: child).frame(maxWidth: .infinity)
           }
@@ -98,11 +99,19 @@ struct RowView: View {
   }
 
   /// Its line as the picture's name plate (desktop's index.css, ui/space-banner.tsx): black, flush
-  /// left, rounded at the right, the name in the sign face and where it's at after it.
-  private var tab: some View {
+  /// left, rounded at the right, the name in the sign face and where it's at after it. A line with
+  /// nothing to say draws none.
+  @ViewBuilder private var tab: some View {
     let endsAt = node.jsonValue(for: "endsAt")?.doubleValue
     let values = (node.jsonValue(for: "values")?.arrayValue ?? []).compactMap(\.stringValue)
-    return TimelineView(.periodic(from: .now, by: endsAt == nil ? 3600 : 30)) { t in
+    let said = [node.string(for: "label"), node.string(for: "mark"), node.string(for: "detail")].contains { $0?.isEmpty == false }
+    if said || !values.isEmpty || endsAt != nil {
+      plateLine(endsAt: endsAt, values: values)
+    }
+  }
+
+  private func plateLine(endsAt: Double?, values: [String]) -> some View {
+    TimelineView(.periodic(from: .now, by: endsAt == nil ? 3600 : 30)) { t in
       HStack(spacing: 8) {
         mark
         Text((node.string(for: "label") ?? "").uppercased()).font(SIS.sign(17)).tracking(0.3).foregroundStyle(.white).lineLimit(1)
@@ -220,32 +229,39 @@ struct PickView: View {
         key: g["key"].str, choices: g["choices"].array.map(\.str), swatches: g["swatches"].bool == true,
         custom: g["custom"].bool == true)
     }
-    Button { open = true } label: {
-      HStack(spacing: 6) {
-        if let swatch = node.string(for: "swatch"), !swatch.isEmpty { Swatch(color: swatch) }
-        if let title = node.string(for: "title"), !title.isEmpty {
-          Text(title).font(SIS.text(12, weight: .semibold)).foregroundStyle(SIS.ink3).lineLimit(1).fixedSize()
+    // With no choices it's only its key: a tap opens nothing.
+    if groups.isEmpty {
+      key
+    } else {
+      Button { open = true } label: { key }
+        .buttonStyle(Lit())
+        .accessibilityLabel("\(node.string(for: "title") ?? "") \(node.string(for: "label") ?? "")")
+        .popover(isPresented: $open) {
+          ChoicesView(
+            groups: groups, current: partJSON(node, "current").object, surface: surface, call: PartCall(node, surface: surface),
+            done: { open = false }
+          )
+          .float()
         }
-        Text(node.string(for: "label") ?? "")
-          .font(SIS.text(12, weight: node.bool(for: "strong") == true ? .semibold : .regular))
-          .foregroundStyle(node.bool(for: "strong") == true ? SIS.ink : SIS.ink2)
-          .lineLimit(1)
-        Spacer(minLength: 0)
+    }
+  }
+
+  private var key: some View {
+    HStack(spacing: 6) {
+      if let swatch = node.string(for: "swatch"), !swatch.isEmpty { Swatch(color: swatch) }
+      if let title = node.string(for: "title"), !title.isEmpty {
+        Text(title).font(SIS.text(12, weight: .semibold)).foregroundStyle(SIS.ink3).lineLimit(1).fixedSize()
       }
-      .padding(.horizontal, SIS.inset)
-      .frame(maxWidth: .infinity, minHeight: SIS.row)
-      .background(open ? SIS.selected : Color.clear)
-      .contentShape(.rect)
+      Text(node.string(for: "label") ?? "")
+        .font(SIS.text(12, weight: node.bool(for: "strong") == true ? .semibold : .regular))
+        .foregroundStyle(node.bool(for: "strong") == true ? SIS.ink : SIS.ink2)
+        .lineLimit(1)
+      Spacer(minLength: 0)
     }
-    .buttonStyle(Lit())
-    .accessibilityLabel("\(node.string(for: "title") ?? "") \(node.string(for: "label") ?? "")")
-    .popover(isPresented: $open) {
-      ChoicesView(
-        groups: groups, current: partJSON(node, "current").object, surface: surface, call: PartCall(node, surface: surface),
-        done: { open = false }
-      )
-      .float()
-    }
+    .padding(.horizontal, SIS.inset)
+    .frame(maxWidth: .infinity, minHeight: SIS.row)
+    .background(open ? SIS.selected : Color.clear)
+    .contentShape(.rect)
   }
 }
 

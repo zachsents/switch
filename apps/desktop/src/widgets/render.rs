@@ -14,6 +14,17 @@ use crate::a2ui::{self, BASIC_CATALOG, Child, MCP_CATALOG, SWITCH_CATALOG, Scope
 use crate::look::Look;
 use crate::widgets::host::Host;
 
+/// Where on a live picture a part is drawn: its lines' plates stack down from its top, what they
+/// hold in one band up from its foot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Plate {
+    Off,
+    /// Near its top: a Row draws only its line, the picture's name plate; what holds no Row, nothing.
+    Tab,
+    /// Along its foot: a Row draws only what it holds.
+    Under,
+}
+
 /// Where a part is drawn.
 #[derive(Clone)]
 pub struct Ctx {
@@ -29,8 +40,8 @@ pub struct Ctx {
     pub across: bool,
     /// The last of its parent's children: a card draws no rule after it.
     pub last: bool,
-    /// In a column with a live picture (a camera and its printer): a Row is the picture's plate.
-    pub on_picture: bool,
+    /// In a column with a live picture (a camera and its printer), which of its stacks it's drawn in.
+    pub plate: Plate,
     /// In a space's widget column, where captions never paint.
     pub in_column: bool,
     /// The surface's whole width, px, when known (charts lay out to it).
@@ -49,7 +60,7 @@ impl Ctx {
             in_window: false,
             across: false,
             last: true,
-            on_picture: false,
+            plate: Plate::Off,
             in_column: false,
             width: None,
             depth: 0,
@@ -115,7 +126,6 @@ impl Ctx {
         let n = children.len();
         children.iter().enumerate().map(|(i, ch)| build(ch, &self.for_child(ch, i + 1 == n, across), window, cx)).collect()
     }
-
 }
 
 /// A component and its name, if the surface has it.
@@ -184,19 +194,28 @@ pub fn words_in(ctx: &Ctx, id: &str, depth: usize) -> String {
 
 /// Whether a component, or one inside it, is a live picture (`[data-column]:has([data-feed])`).
 pub fn has_feed(ctx: &Ctx, id: &str, depth: usize) -> bool {
+    holds(ctx, id, "Feed", depth)
+}
+
+/// Whether a component, or one inside it, is the house's `part`.
+pub fn holds(ctx: &Ctx, id: &str, part: &str, depth: usize) -> bool {
     let Some((c, name, catalog)) = component(ctx, id) else { return false };
-    if part_of(&name, &catalog) == "house" && name == "Feed" {
+    if part_of(&name, &catalog) == "house" && name == part {
         return true;
     }
     if depth > 12 {
         return false;
     }
-    drawn_children(ctx, &c, &name).iter().any(|ch| has_feed(&ctx.for_child(ch, true, false), &ch.id, depth + 1))
+    drawn_children(ctx, &c, &name).iter().any(|ch| holds(&ctx.for_child(ch, true, false), &ch.id, part, depth + 1))
 }
 
 /// One component drawn by its catalog and name; one a catalog doesn't have draws nothing.
 pub fn build(child: &Child, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let Some((c, name, catalog)) = component(ctx, &child.id) else { return div().into_any_element() };
+    // A picture's top holds its lines' plates and nothing else.
+    if ctx.plate == Plate::Tab && !holds(ctx, &child.id, "Row", 0) {
+        return div().into_any_element();
+    }
     let drawn = match catalog.as_str() {
         SWITCH_CATALOG => crate::widgets::house::draw(&name, &c, ctx, window, cx).or_else(|| crate::widgets::charts::draw(&name, &c, ctx, window, cx)),
         MCP_CATALOG => crate::widgets::page::draw(&name, &c, ctx, window, cx),

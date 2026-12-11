@@ -4,9 +4,11 @@
 //! the browser. A detail said short shows its `note`, the whole of it, while the pointer is over it.
 //! In a column with a live picture (a camera and its printer), the line is the picture's name plate
 //! (black, flush left near the top, rounded at the right, the name in the sign face and where it's
-//! at after it) and what it holds a black band along the picture's foot (index.css).
+//! at after it; none with nothing to say) and what it holds a black band along the picture's foot,
+//! wrapping to equal columns of at least its `min` (72 px; index.css); the column stacks each Row's plate and
+//! band.
 
-use gpui::{AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px, relative};
 use serde_json::Value;
 
 use crate::look::{Look, SIGN, u};
@@ -14,18 +16,27 @@ use crate::marks;
 use crate::time::now_ms;
 use crate::widgets::basic::{data, span_of, tick, warn};
 use crate::widgets::house::runner;
-use crate::widgets::render::Ctx;
+use crate::widgets::house::layout::Width;
+use crate::widgets::render::{Ctx, Plate};
+
+/// The narrowest a cell of a band on a picture is, unless its Row says (`min`).
+const CELL: f32 = 72.;
 
 /// The look on a picture: black, the inks white.
-fn on_picture(l: &Look) -> Look {
+pub fn on_picture(l: &Look) -> Look {
     let w = l.white;
     Look { bg: l.black, ink: w, ink2: w.opacity(0.8), ink3: w.opacity(0.55), line1: w.opacity(0.22), line2: w.opacity(0.45), hover: w.opacity(0.18), ..*l }
 }
 
 pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let plate = ctx.on_picture;
+    if ctx.plate == Plate::Under {
+        return band(c, ctx, window, cx);
+    }
+    let plate = ctx.plate == Plate::Tab;
     let l = if plate { on_picture(&ctx.look) } else { ctx.look };
-    let mark = match ctx.scope.text(c, "mark").as_str() {
+    let said = ctx.scope.text(c, "mark");
+    let marked = matches!(said.as_str(), "running" | "needsYou" | "stop" | "warn");
+    let mark = match said.as_str() {
         "running" => Some(runner(c, ctx, window, cx)),
         "needsYou" => Some(marks::hand(px(14.), &l).into_any_element()),
         "stop" => Some(marks::stop(px(14.), &l).into_any_element()),
@@ -41,7 +52,11 @@ pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElemen
     let url = ctx.scope.text(c, "url");
     let note = ctx.scope.text(c, "note");
     let alert = ctx.scope.flag(c, "alert");
-    let kids = ctx.scope.children(c, "children");
+    // A plate with nothing to say isn't drawn.
+    if plate && !marked && ends.is_none() && values.iter().all(String::is_empty) && ctx.scope.text(c, "label").is_empty() && ctx.scope.text(c, "detail").is_empty() {
+        return div().into_any_element();
+    }
+    let kids = if plate { vec![] } else { ctx.scope.children(c, "children") };
     let label = div()
         .min_w_0()
         .flex_none()
@@ -78,8 +93,8 @@ pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElemen
             .px(u(8.))
             .children(progress.map(|p| div().absolute().bottom_0().left_0().h(px(2.)).w(relative((p.clamp(0., 100.) / 100.) as f32)).bg(l.ink)))
     };
-    // On a picture, the plate sits near its top, flush left, short of its right edge.
-    let head = if plate { div().absolute().top(px(8.)).left_0().right(px(8.)).flex().child(head) } else { head };
+    // On a picture, the plate sits flush left, short of its right edge; the next one under it.
+    let head = if plate { div().max_w_full().pb(px(4.)).flex().child(head) } else { head };
     let head = if url.is_empty() {
         head.into_any_element()
     } else {
@@ -93,20 +108,58 @@ pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElemen
             .child(head)
             .into_any_element()
     };
-    let under = (!kids.is_empty()).then(|| {
-        let mut k = ctx.clone();
-        k.look = l;
-        k.on_picture = false;
-        let built = k.build_all(&kids, true, window, cx);
-        div()
-            .flex()
-            .children(built.into_iter().map(|b| div().flex_1().min_w_0().child(b)))
-            .map(|d| if plate { d.absolute().bottom_0().left_0().right_0().bg(l.black) } else { d.mt(u(-4.)) })
-    });
     if plate {
-        // Laid over the picture: the plate near its top, the band along its foot.
-        div().absolute().top_0().left_0().size_full().child(head).children(under).into_any_element()
-    } else {
-        div().flex().flex_col().when(!kids.is_empty(), |d| d.pb(u(6.))).child(head).children(under).into_any_element()
+        return head;
     }
+    let under = (!kids.is_empty()).then(|| div().flex().mt(u(-4.)).children(ctx.build_all(&kids, true, window, cx).into_iter().map(|b| div().flex_1().min_w_0().child(b))));
+    div().flex().flex_col().when(!kids.is_empty(), |d| d.pb(u(6.))).child(head).children(under).into_any_element()
+}
+
+/// What a Row on a picture holds, along its foot: one equal column each, or as many as fit at
+/// `min` (`CELL`) each in the width it was last drawn at, row after row.
+fn band(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+    let kids = ctx.scope.children(c, "children");
+    if kids.is_empty() {
+        return div().into_any_element();
+    }
+    let l = on_picture(&ctx.look);
+    let mut k = ctx.clone();
+    k.look = l;
+    k.plate = Plate::Off;
+    let n = kids.len();
+    let width = ctx.state(c, "band", window, cx, |_, _| Width(0.));
+    let drawn = width.read(cx).0;
+    let known = if drawn > 0. { Some(drawn) } else { ctx.width };
+    let least = c.get("min").and_then(Value::as_f64).map_or(CELL, |m| m.max(1.) as f32);
+    let cols = known.map_or(n, |w| ((w / (least * l.zoom)).floor() as usize).clamp(1, n));
+    let lines: Vec<AnyElement> = kids
+        .chunks(cols)
+        .map(|line| {
+            let cells = k.build_all(line, true, window, cx).into_iter().map(|b| {
+                let cell = div().min_w_0().child(b);
+                if cols == n { cell.flex_1() } else { cell.flex_none().w(relative(1. / cols as f32)) }
+            });
+            div().flex().children(cells).into_any_element()
+        })
+        .collect();
+    let measure = canvas(
+        move |bounds, _, cx| {
+            let w = f32::from(bounds.size.width);
+            if (w - width.read(cx).0).abs() > 0.5 {
+                let width = width.clone();
+                cx.defer(move |cx| {
+                    width.update(cx, |s, cx| {
+                        s.0 = w;
+                        cx.notify();
+                    })
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    div().relative().flex().flex_col().bg(l.black).child(measure).children(lines).into_any_element()
 }

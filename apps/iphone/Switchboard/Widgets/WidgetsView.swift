@@ -77,3 +77,39 @@ extension EnvironmentValues {
   /// app whose tools its parts call, as desktop's do.
   @Entry var widgetSurface = ""
 }
+
+#if DEBUG
+  /// Widgets from a file of their A2UI messages, on screen at launch with no core, one under another:
+  /// `-widgetFixture <path>`.
+  struct WidgetFixture: View {
+    let path: String
+    @State private var processor = MessageProcessor(catalogs: Phone.shared.widgets.catalogs)
+    @State private var ids: [String] = []
+
+    var body: some View {
+      ScrollView {
+        VStack(spacing: 0) {
+          ForEach(ids, id: \.self) { id in
+            if let surface = processor.surfaceGroupModel.surfacesMap[id] {
+              Surface(viewModel: surface, catalogs: Phone.shared.widgets.catalogs)
+                .environment(\.mcpData, surface.dataModel)
+                .environment(\.widgetColumn, true)
+                .environment(\.widgetSurface, id)
+              Rule()
+            }
+          }
+        }
+      }
+      .background(SIS.paper)
+      .preferredColorScheme(.dark)
+      .task {
+        guard let data = FileManager.default.contents(atPath: path) else { return }
+        let parser = MessageParser()
+        for m in JSON.parse(data)?.array ?? [] {
+          if let parsed = try? parser.parse(jsonString: m.text) { processor.process(message: parsed) }
+          if let id = m["createSurface"]["surfaceId"].string { ids.append(id) }
+        }
+      }
+    }
+  }
+#endif

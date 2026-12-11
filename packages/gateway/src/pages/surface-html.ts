@@ -1373,13 +1373,17 @@ const SWITCH: Record<string, Part> = {
         ? ""
         : `<svg class="s-progress" height="2" aria-hidden="true"><rect width="${n(Math.min(100, Math.max(0, progress)))}%" height="2" fill="var(--fg)"/></svg>`
     const kids = s.children(p.children)
-    const under = kids.length === 0 ? "" : `<div class="s-cells">${kids.join("")}</div>`
+    const min = numberOf(p.min)
+    const sized = min === null ? "" : ` style="--min:${n(Math.max(1, min))}px"`
+    const under = kids.length === 0 ? "" : `<div class="s-cells"${sized}>${kids.join("")}</div>`
     const said =
       detail === ""
         ? ""
         : `<span class="s-detail${s.value(p.alert) === true ? " s-alert" : ""}">${esc(detail)}</span>`
-    return `<div class="s-item"><div class="s-line">${mark(s.text(p.mark))}${shown}${said}${values}${ends}</div>${rule}${under}</div>`
+    const head = `${mark(s.text(p.mark))}${label === "" ? "" : shown}${said}${values}${ends}`
+    return `<div class="s-item">${head === "" ? "" : `<div class="s-line">${head}</div>`}${rule}${under}</div>`
   },
+  // A key: its swatch, its name (a slot's, muted) and what it holds, on one line that never wraps.
   Pick: (p, s) => {
     const swatch = s.text(p.swatch)
     const hex = /^#?[0-9a-f]{6}$/iu.test(swatch) ? `#${swatch.replace("#", "")}` : null
@@ -1387,10 +1391,10 @@ const SWITCH: Record<string, Part> = {
       hex === null
         ? ""
         : `<svg class="s-mark" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><rect width="10" height="10" fill="${hex}"/></svg>`
-    const current = Object.values(record(s.value(p.current)))
-      .map((v) => wordsOf(v))
-      .filter((v) => v !== "")
-    return line(box + name(s.text(p.label)) + data(current.join(" · ")))
+    const title = s.text(p.title)
+    const named = title === "" ? "" : `<span class="s-pick-title">${esc(title)}</span>`
+    const strong = s.value(p.strong) === true ? " s-pick-strong" : ""
+    return `<div class="s-line s-pick">${box}${named}${name(s.text(p.label), `s-name${strong}`)}</div>`
   },
   Check: (p, s) => {
     const done = s.value(p.done) === true
@@ -1622,12 +1626,17 @@ export const SURFACE_CSS: string = [
   ".s-detail{flex:1;min-width:0;color:var(--muted);font-size:13px}",
   ".s-detail.s-alert{color:var(--fg)}",
   ".s-muted{color:var(--muted)}",
+  ".s-pick{gap:6px;font-size:12px;white-space:nowrap}",
+  ".s-pick>.s-name{overflow:hidden;text-overflow:ellipsis;color:var(--muted)}",
+  ".s-pick>.s-pick-strong{color:var(--fg);font-weight:600}",
+  ".s-pick-title{flex:none;font-weight:600;color:var(--muted)}",
   ".s-data{flex:none;margin-left:auto;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}",
   ".s-data+.s-data{margin-left:0}",
   ".s-time{flex:none;width:68px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}",
   ".s-mark,.s-box,.s-glyph{flex:none;display:block}",
   ".s-glyph{margin:5px 8px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
-  ".s-cells{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}",
+  ".s-cells{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--min,72px),1fr))}",
+  ".s-cells>*{min-width:0}",
   ".s-progress{display:block;width:100%}",
   ".s-title{display:flex;align-items:center;gap:10px;margin:0;padding:8px;font-size:16px;font-weight:600}",
   ".s-h{margin:0;padding:4px 8px;font-size:14px;font-weight:600}",
