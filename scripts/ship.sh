@@ -202,19 +202,26 @@ healthy() {
   bun "$S/current/health.ts" "$url" "$@"
 }
 
+# Points `current` at a release in one rename, so a reader never finds it missing: GNU `ln -sfn`
+# unlinks the old link before it makes the new one.
+point_current() {
+  ln -sfn "$1" "$S/current.new" || return 1
+  if [ "$OS" = Darwin ]; then mv -fh "$S/current.new" "$S/current"; else mv -fT "$S/current.new" "$S/current"; fi
+}
+
 # Puts a release's host bundle live. Only with the core stopped: a process whose signed code
 # changes under it is killed.
 install_bundle() {
   if [ "$OS" != Darwin ]; then
     [ -x "$S/releases/$1/switch" ] || { say "FAILED: no core binary in $S/releases/$1"; return 1; }
-    ln -sfn "$S/releases/$1" "$S/current"
+    point_current "$S/releases/$1"
     return 0
   fi
   rm -rf "$HOST_APP.new"
   ditto "$S/releases/$1/Switch Host.app" "$HOST_APP.new"
   rm -rf "$HOST_APP"
   mv "$HOST_APP.new" "$HOST_APP"
-  ln -sfn "$S/releases/$1" "$S/current"
+  point_current "$S/releases/$1"
 }
 
 # This deploy's backups (the swap's and a rollback's), newest first by the time in their name (not

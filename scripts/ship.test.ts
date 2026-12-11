@@ -65,7 +65,7 @@ preflight() { :; }
 build() { sleep \${BUILD_S:-1}; mkdir -p "$rel"; cp '${root}/ship.sh' '${root}/os.sh' "$rel/"; say "$sha built"; }
 ready() { sleep \${READY_S:-0.5}; say "$sha canary healthy"; }
 running_turns() { echo 0; }
-go_live() { ln -sfn "$rel" "$S/current"; }
+go_live() { point_current "$rel"; }
 lanes() { :; }
 deploy_next() { nohup sh '${deploy}' "$1" >>'${log}' 2>&1 </dev/null & }
 ship "$1"
