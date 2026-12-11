@@ -78,7 +78,7 @@ enum SwitchCatalog {
     schema: schema(
       "Pick",
       [
-        "label": "DynamicString", "swatch": "DynamicString", "strong": "DynamicBoolean", "title": "DynamicString", "groups": "DynamicValue",
+        "label": "DynamicString", "swatch": "DynamicString", "strong": "DynamicBoolean", "press": "DynamicBoolean", "title": "DynamicString", "groups": "DynamicValue",
         "current": "DynamicValue", "action": "DynamicString", "args": "DynamicValue",
       ])
   ) { PickView(node: $0) }
