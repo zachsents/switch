@@ -11,6 +11,9 @@ that was approved, a copy is missing. So, for one sliced .gcode.3mf:
   point that must be empty or solid, a hole's diameter in a section, the size, the volume. Each is measured on the
   model, on the plate's own object, and (for gaps, holes and empty points) in the G-code of every copy at that height,
   where the beads must leave it open;
+- each object against the original files it must be made of unchanged (a customer's own models): turned and moved
+  as the plate has it is no change, but a cut, a scale, a split or a part added is, each listed with its measures and
+  the original's;
 - settings (filament, color, printer, layer height, walls, infill, brim, supports, any raw key), the number of copies,
   and whether anything is off the bed; or every setting against another plate's.
 
@@ -40,6 +43,17 @@ SAME_FRAME_MM = 0.02
 GAP_EDGE = 0.12
 """How far into a gap a wall's bead may reach at each end and still leave it open (squish, the round end of a line)."""
 FEATURE_KINDS = ("gap", "wall", "empty", "solid", "hole", "size", "volume")
+ORIGINAL_TOL = {"max_mm": 0.3, "p99_mm": 0.1}
+"""How close a plate's part must be to an original, surface to surface, to be that original unchanged: the same file, or
+one remeshed finer than a print shows. A cut, a scale, a split or anything added shows as more."""
+ON_ORIGINAL_MM = 0.3
+"""A point of the plate's part this close to an original's surface lies on it."""
+PIECE_SHARE = 0.5
+"""A part with at least this share of its surface on an original's is a changed version (or a piece) of it."""
+CLEARLY = 0.85
+"""A part with this share of its surface on an original's is that original's, changed or not: no other is tried."""
+CANDIDATES = 3
+"""Originals a part is laid on, nearest in shape first, before it's called none of them."""
 
 
 # Plates
@@ -325,6 +339,9 @@ def compare(model, obj, tol, seed=0):
     if vol and ovol:
         out["volume_diff_mm3"] = r(ovol - vol, 1)
     out["triangles"] = {"model": int(len(model.faces)), "plate": int(len(obj.faces))}
+    # How much of the plate's part lies on the model's surface: most of it for a cut or a split piece of the model, little
+    # for a part that isn't the model at all.
+    out["plate_on_model"] = r(float(np.mean(db[nvb:] <= ON_ORIGINAL_MM)), 3)
     if not out["same"]:
         # Where: points of the model's surface off the plate's (the plate lacks them, or covers them) and the plate's
         # off the model's, back in the model's frame.
@@ -714,6 +731,127 @@ def part_targets(part, objs):
     return [o for o in objs if label(o) in picked], which
 
 
+def shape_of(m):
+    """What a part measures however it's turned: its oriented box (longest first), volume and area."""
+    try:
+        size = sorted((float(x) for x in m.bounding_box_oriented.primitive.extents), reverse=True)
+    except Exception:
+        size = sorted((float(x) for x in m.extents), reverse=True)
+    return {"size_mm": [r(x, 2) for x in size], "volume_mm3": r(abs(float(m.volume)), 1), "volume_exact": bool(m.is_volume),
+            "area_mm2": r(float(m.area), 1)}
+
+
+def area_gap(a, b):
+    """How unlike two parts are, roughly and cheaply: their surface areas, relative (0 for the same part)."""
+    return abs(float(a.area) - float(b.area)) / max(float(b.area), 1e-6)
+
+
+def size_words(s):
+    return " × ".join(f"{x:g}" for x in s["size_mm"]) + " mm"
+
+
+def volume_words(s):
+    return f"{'' if s['volume_exact'] else '≈'}{s['volume_mm3'] / 1000:.2f} cm³"
+
+
+def scale_of(T):
+    """The scale in a plate object's transform (None when it has none): one factor, or one per axis."""
+    sv = np.linalg.svd(np.asarray(T, float)[:3, :3], compute_uv=False)
+    if np.allclose(sv, 1, atol=1e-3):
+        return None
+    return [r(float(sv.mean()), 4)] if np.ptp(sv) < 1e-3 else [r(float(x), 4) for x in sv]
+
+
+def on_original(ref, part):
+    """The share of a part's surface on an original's once the part is laid on it: a piece cut from a bigger original
+    can't have the original laid on it (compare's way round), but it lies on the original."""
+    try:
+        T, _ = register(part, ref)
+    except Exception:
+        return 0.0
+    pts, _ = trimesh.sample.sample_surface(part, 3000, seed=3)
+    return r(float(np.mean(nearest(ref, trimesh.transform_points(pts, T)) <= ON_ORIGINAL_MM)), 3)
+
+
+def originals_check(objs, originals, tol=None):
+    """Each object on the plate against the original files it must be made of, unchanged: laid on each (turned and moved
+    as the plate has it, which is never a change) and measured surface to surface. Answers (checks, differences): an
+    object that is an original as it came passes; anything else is a difference, each with what it is (changed: cut,
+    reshaped or added to; scaled; split: one of several pieces of one original; extra: no original's at all), its
+    measures and the original's, and the words for it."""
+    tol = {**ORIGINAL_TOL, **(tol or {})}
+    refs = model_meshes(originals)
+    shapes = {}
+
+    def shape(ref):
+        if ref["name"] not in shapes:
+            shapes[ref["name"]] = shape_of(ref["mesh"])
+        return shapes[ref["name"]]
+    groups = {}
+    for o in objs:
+        groups.setdefault((fingerprint(o["frame"]), tuple(scale_of(o["T"]) or ())), []).append(o)
+    checks, diffs = [], []
+    for g in groups.values():
+        o = g[0]
+        copies = f" ×{len(g)}" if len(g) > 1 else ""
+        scale = scale_of(o["T"])
+        body = o["frame"] if scale else o["mesh"]  # a scaled part is laid on its original as it was before the scale
+        best = None
+        for ref in sorted(refs, key=lambda x: area_gap(body, x["mesh"]))[:CANDIDATES]:
+            cmp, _ = compare(ref["mesh"], body, tol["max_mm"])
+            same = cmp["max_mm"] <= tol["max_mm"] and cmp["p99_mm"] <= tol["p99_mm"]
+            if not same and cmp.get("plate_on_model", 0) < PIECE_SHARE:
+                cmp["plate_on_model"] = max(cmp.get("plate_on_model", 0), on_original(ref["mesh"], body))
+            clearly = cmp.get("plate_on_model", 0) >= CLEARLY
+            if best is None or same or clearly or cmp["p99_mm"] < best[1]["p99_mm"]:
+                best = (ref, cmp, same)
+            if same or clearly:
+                break  # it's this original (as it came, or changed): the others needn't be tried
+        ref, cmp, same = best if best else (None, None, False)
+        if same and not scale:
+            checks.append({"what": "original", "ok": True, "object": o["name"],
+                           "words": f"{o['name']}{copies} is {ref['name']} as it came (to {cmp['max_mm']:.3f} mm)"})
+            continue
+        own = shape_of(o["mesh"])
+        d = {"object": o["name"], "copies": len(g), **own, "max_mm": cmp["max_mm"] if cmp else None,
+             "off_mm2": cmp["off_mm2"] if cmp else None}
+        if same:
+            d.update(kind="scaled", original=ref["name"], scale=scale, original_shape=shape(ref),
+                     words=f"{o['name']}{copies} is {ref['name']} scaled ×{' × '.join(f'{x:g}' for x in scale)} "
+                           f"({size_words(own)}, the original {size_words(shape(ref))})")
+        elif cmp and cmp.get("plate_on_model", 0) >= PIECE_SHARE:
+            where = (cmp.get("where") or [{}])[0]
+            at = (f"; most around ({', '.join(f'{v:g}' for v in where['at'])}) in the original's coordinates"
+                  + (f", where the plate's has {where['plate_has']}" if where.get("plate_has") else "")) if where.get("at") else ""
+            theirs = shape(ref)
+            vs = own["volume_mm3"] - theirs["volume_mm3"]
+            d.update(kind="changed", original=ref["name"], original_shape=theirs, scale=scale,
+                     words=f"{o['name']}{copies} is a changed {ref['name']}{' (and scaled)' if scale else ''}: "
+                           f"{size_words(own)} (the original {size_words(theirs)}), {volume_words(own)} "
+                           f"(the original {volume_words(theirs)}, {vs / max(theirs['volume_mm3'], 1e-6):+.1%}); "
+                           f"surfaces differ by up to {cmp['max_mm']:g} mm over about {cmp['off_mm2']:g} mm²{at}")
+        else:
+            d.update(kind="extra", original=None, scale=scale,
+                     words=f"{o['name']}{copies} ({size_words(own)}, {volume_words(own)}) isn't any of the originals: "
+                           "a piece split off one, or a part added")
+        diffs.append(d)
+    pieces = {}
+    for d in diffs:
+        if d["kind"] == "changed":
+            pieces.setdefault(d["original"], []).append(d)
+    for name, ds in pieces.items():
+        if len(ds) > 1:
+            for d in ds:
+                d["kind"] = "split"
+                d["words"] = d["words"].replace(f"is a changed {name}", f"is one of {len(ds)} pieces of {name}", 1)
+    if any(d["kind"] == "extra" for d in diffs) and pieces:
+        for d in diffs:
+            if d["kind"] in ("changed", "split"):
+                d["words"] += "; the plate has other parts that aren't any original (pieces split off it?)"
+    checks += [{"what": "original", "ok": False, "object": d["object"], "words": d["words"], "difference": d} for d in diffs]
+    return checks, diffs
+
+
 def op_verify(job):
     path, name = job["file"], job["name"]
     tol = float(job.get("tol") or 0.05)
@@ -866,6 +1004,12 @@ def op_verify(job):
             bits.append(gcode[0]["words"] + (f", in all {len(gcode)} copies" if len(gcode) > 1 else ""))
         checks.append({"what": "feature", "name": res["name"], "ok": ok, "words": "; ".join(bits)})
 
+    # The originals: every object as one of them came, nothing cut, scaled, split or added.
+    differences = None
+    if job.get("originals"):
+        orig_checks, differences = originals_check(objs, job["originals"], job.get("originals_tol"))
+        checks += orig_checks
+
     # Settings, copies, the bed.
     copies = len(objs)
     for s in settings_checks(job.get("expect"), facts, copies):
@@ -893,6 +1037,7 @@ def op_verify(job):
     used = [f for f in facts["filaments"] if (f.get("g") or 0) > 0] or facts["filaments"]
     return {"name": name, "plate": plate, "pass": passed, "checks": checks, "objects": objects,
             "features": [{k: v for k, v in x.items() if not k.startswith("_")} for x in results], "settings_diff": diff,
+            "differences": differences,
             "summary": {"copies": copies, "layers": len(layers), "top_z": r(max(L["z"] for L in layers), 2) if layers else None,
                         "seconds": facts["seconds"], "grams": facts["grams"], "printer": facts["settings"].get("printer_model"),
                         "filaments": used, "layer_height": facts["settings"].get("layer_height"),

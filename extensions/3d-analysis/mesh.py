@@ -1782,6 +1782,8 @@ def verdict_lines(res, plate_name, code):
                                   s.get("printer"), f"{s['seconds'] / 3600:.2f} h" if s.get("seconds") else None,
                                   f"{s['grams']:g} g" if s.get("grams") else None) if x)
     against = f"{code}'s spec" if res.get("spec") else "what was given"
+    if res.get("differences") is not None:
+        against += " and its originals"
     if res["pass"] is None:
         head = f"NOTHING TO CHECK: {plate_name} ({facts}): no spec for {code}, and no model, features or settings given." if code else \
             f"NOTHING TO CHECK: {plate_name} ({facts}): give a model, features or settings, or a job with a spec."
@@ -1799,6 +1801,11 @@ def verdict_lines(res, plate_name, code):
     "others": {"type": "array", "items": {"type": "string"}, "description": "Earlier versions it must not be, besides the spec's."},
     "features": {"type": "array", "items": {"type": "object"}, "description": "Features to check besides the spec's (as spec takes them; the same name replaces the spec's)."},
     "expect": {"type": "object", "description": "Settings to check besides the spec's (as spec takes them), like {\"copies\": 6}."},
+    "originals": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "object", "required": ["path"], "properties": {
+        "path": {"type": "string"}, "name": {"type": "string"}}}]}, "description": (
+        "Files every object on the plate must be, unchanged (a customer's own models): paths or URLs, or {path, name}. "
+        "Turned and moved is no change; cut, scaled, split or added to is, each a failed check listed in differences "
+        "(object, kind changed / scaled / split / extra, original, size_mm, volume_mm3, area_mm2 and the original's).")},
     "compare": {"type": "string", "description": "Another sliced plate (a path) whose settings it must "
                 "have: every setting that differs is a failed check (like a plate approved before)."},
     "name": {"type": "string", "description": "Its name, for a link (like bracket-v2-test.gcode.3mf): what it's called "
@@ -1809,7 +1816,7 @@ def verdict_lines(res, plate_name, code):
     "show": {"type": "boolean", "description": "Show the sheet inline (default true; it's kept as a file either way)."}}})
 @calling
 def verify(file, ctx, job=None, model=None, others=None, features=None, expect=None, compare=None, name=None,
-           plate=None, tol=None, record=True, show=True):
+           plate=None, tol=None, record=True, show=True, originals=None):
     """Whether a sliced plate is what its job asked for, checked rather than eyeballed. Against the job's spec (spec keeps it) and anything given here: each object on the plate laid on the model and measured surface to surface (a plate sliced from an earlier version fails, saying which version it is and where it differs, like a chamfer that isn't there), every feature measured on the plate's own part and found open in the G-code of every copy at its height (a slot the brim runs into, a hole the slicer closed), the settings (filament, color, printer, walls, layer, brim, supports...), the number of copies, and nothing off the bed; or every setting against an approved plate (compare). Answers PASS or FAIL with each check in a line, failures first, and a sheet: each feature as the G-code lays it down with the model's outline and what was measured, and where a part differs from its model."""
     with workspace() as tmp:
         found = gather([str(file).strip()], None, tmp, ctx)
@@ -1838,6 +1845,11 @@ def verify(file, ctx, job=None, model=None, others=None, features=None, expect=N
         exp = dict((sp or {}).get("expect") or {})
         exp.update({k: v for k, v in (expect or {}).items()})
         exp = {k: v for k, v in exp.items() if v is not None}
+        origs = []
+        for n, src in enumerate(originals or []):
+            src = src if isinstance(src, dict) else {"path": src}
+            got = bring(src["path"], os.path.join(tmp, "originals", str(n)))
+            origs.append({"path": got, "name": src.get("name") or os.path.basename(str(src["path"]).rstrip("/"))})
         cmp = None
         if compare:
             got = gather([str(compare).strip()], None, tmp, ctx)[0]
@@ -1845,7 +1857,8 @@ def verify(file, ctx, job=None, model=None, others=None, features=None, expect=N
         sheet = os.path.join(tmp, "verify.png")
         ctx.progress(f"Checking {name}" + (f" against {code}'s spec" if sp else ""))
         res = run_worker({"op": "verify", "file": path, "name": name, "plate": plate, "models": models, "others": olds,
-                          "features": feats, "expect": exp, "compare": cmp, "tol": tol, "sheet": sheet}, ctx)
+                          "features": feats, "expect": exp, "compare": cmp, "tol": tol, "sheet": sheet,
+                          "originals": origs}, ctx)
         res.pop("ok", None)
         res["job"], res["spec"] = code, bool(sp)
         res["plate_sha256"] = sha256_of(path)
