@@ -152,7 +152,7 @@ struct Box: View {
             // A tap in the box finishes the dictation, and leaves them there to edit.
             .onTapGesture { writing.whenDone { focused = true } }
         } else {
-          TextField(ghost ?? placeholder, text: Binding(get: { writing.text }, set: typed), selection: $selection, axis: .vertical)
+          TextField(ghost ?? placeholder, text: Binding(get: { writing.text }, set: { typed($0) }), selection: $selection, axis: .vertical)
             .font(SIS.text(16))
             .foregroundStyle(SIS.ink)
             .lineLimit(1...8)
