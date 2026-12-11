@@ -32,6 +32,11 @@ struct ChatPane: View {
   @State private var emojiFor: (seq: Int, file: Int?)?
   /// The unsent lines opened to their words, and the edited ones to their earlier words.
   @State private var opened: Set<Int> = []
+  /// How many of its latest lines it draws: opening a space made every bubble's views at once (its
+  /// on-device stall stacks are all bubbles being made and measured), so it opens on the latest
+  /// few and takes the rest in a screenful at a time as it's scrolled up to them.
+  @State private var window = Self.step
+  private static let step = 16
 
   /// How long after it's sent a message of the user's can be edited or unsent (the core's `CHANGE_MS`).
   private static let changeMs: Double = 10 * 60_000
@@ -85,7 +90,8 @@ struct ChatPane: View {
   private func settle(_ lines: [Brain.ChatLine]) {
     guard let at = phone.chatAt[id], at != shown else { return }
     following = false
-    if lines.contains(where: { $0.line.seq == at && $0.pending == nil }) {
+    if let n = lines.firstIndex(where: { $0.line.seq == at && $0.pending == nil }) {
+      window = max(window, lines.count - n + 4)
       shown = at
       pinned = true
       position.scrollTo(id: String(at), anchor: Self.match)
@@ -96,6 +102,7 @@ struct ChatPane: View {
 
   var body: some View {
     let lines = brain.chat(id)
+    let drawn = lines.count > window ? Array(lines.suffix(window)) : lines
     let last = lines.last(where: { !$0.line.agent && $0.pending == nil && $0.line.quiet == nil && $0.line.home == id })
     let passes = brain.passes.filter { $0.space == id }
     let mine = id == HOME ? SIS.own : brain.station(id).ink
@@ -107,23 +114,28 @@ struct ChatPane: View {
     let asks = AskInChat.placed(lines, brain.actions.values.filter { $0.space == id } + brain.closedActions.filter { $0.space == id })
     VStack(spacing: 0) {
       if phone.findingIn == id { ChatFind(phone: phone, space: id) }
-      EmojiField(open: Binding(get: { emojiFor != nil }, set: { if !$0 { emojiFor = nil } })) { r in
-        if let t = emojiFor {
-          let line = brain.chat(id).first { $0.line.seq == t.seq }?.line
-          phone.react(t.seq, r, was: t.file.map { line?.files[$0]?.user } ?? line?.reactions.user, file: t.file)
+      // Made only while an emoji's being chosen: a text field made with the chat held its opening.
+      if emojiFor != nil {
+        EmojiField(open: Binding(get: { emojiFor != nil }, set: { if !$0 { emojiFor = nil } })) { r in
+          if let t = emojiFor {
+            let line = brain.chat(id).first { $0.line.seq == t.seq }?.line
+            phone.react(t.seq, r, was: t.file.map { line?.files[$0]?.user } ?? line?.reactions.user, file: t.file)
+          }
         }
+        .frame(width: 0, height: 0)
+        .opacity(0)
       }
-      .frame(width: 0, height: 0)
-      .opacity(0)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          if brain.chatHeld(id)?.more != false {
+          if drawn.count < lines.count || brain.chatHeld(id)?.more != false {
             Color.clear.frame(height: 1).onAppear {
-              paging = lines.first?.line.seq ?? 0
-              phone.olderChat(id)
+              paging = drawn.first?.line.seq ?? 0
+              if drawn.count < lines.count { window += Self.step } else { phone.olderChat(id) }
             }
+            // A new one each time more come in, so it asks again if it's still in view.
+            .id("top-\(drawn.first?.id ?? "")")
           }
-          ForEach(lines) { l in
+          ForEach(drawn) { l in
             let lead = runs.leads[l.id] ?? .apart
             VStack(alignment: .leading, spacing: 0) {
               ForEach(asks.before[l.id] ?? []) { a in AskInChat(phone: phone, item: a).padding(.bottom, 12) }
@@ -172,7 +184,7 @@ struct ChatPane: View {
         [g.contentSize.height, g.containerSize.height]
       } action: { _, _ in
         // Its oldest held line, not the whole chat made again: this runs at every change of size.
-        if let was = paging, brain.chatHeld(id)?.lines.first?.seq != was { paging = nil }
+        if let was = paging, drawn.first?.line.seq != was { paging = nil }
         if touched { return }
         if following {
           position.scrollTo(edge: .bottom)
