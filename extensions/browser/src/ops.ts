@@ -4,6 +4,8 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 
+import { Rejected } from "switch-ext-kit"
+
 import * as chrome from "./chrome.ts"
 import type { Json } from "./chrome.ts"
 import { isJson } from "./chrome.ts"
@@ -12,6 +14,7 @@ import type { Decide, Done } from "./common.ts"
 import { redact, redactUrl, refusal, secretText } from "./guard.ts"
 import { fillSecret } from "./secrets.ts"
 import { listAccounts, saveAccount, signIn } from "./signin.ts"
+import { ScriptError } from "./script-error.ts"
 import { noteHeld } from "./session.ts"
 import { describe, line, listed, modifierBits, parseKey } from "./tab.ts"
 import type { Tab } from "./tab.ts"
@@ -813,6 +816,15 @@ const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
   }
 }
 
+/**
+ * What failed, as the caller hears it: the caller's own js throwing on the page is a refusal
+ * (`check`), its to fix, so never an error filed against the extension; the rest stays an error.
+ */
+const failure = (error: unknown, message: string) =>
+  error instanceof ScriptError
+    ? new Rejected({ reason: message, check: true })
+    : new Error(message, { cause: error })
+
 /** One op, or `steps`: a list run in order, each inheriting the call's session, stopping at the first that fails. */
 export const act = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
   const { steps } = args
@@ -820,7 +832,11 @@ export const act = async (tab: Tab, args: Json, decide: Decide): Promise<Done> =
     if (args.op === "steps") {
       throw new Error("op steps needs steps: a list of ops")
     }
-    return await one(tab, args, decide)
+    try {
+      return await one(tab, args, decide)
+    } catch (error) {
+      throw error instanceof ScriptError ? failure(error, `js failed: ${error.message}`) : error
+    }
   }
   // `op: "steps"` with the list, as Switchboard's browser action took it, is the list alone.
   const { steps: _, op: given, ...rest } = args
@@ -835,9 +851,7 @@ export const act = async (tab: Tab, args: Json, decide: Decide): Promise<Done> =
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const before = out.text === "" ? "" : `\nDone before it:\n${out.text.trimEnd()}`
-      throw new Error(`Step ${i + 1} (${str(merged.op) || "?"}) failed: ${message}${before}`, {
-        cause: error,
-      })
+      throw failure(error, `Step ${i + 1} (${str(merged.op) || "?"}) failed: ${message}${before}`)
     }
   }
   return out
