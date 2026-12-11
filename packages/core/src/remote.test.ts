@@ -77,8 +77,10 @@ test("a slow file answer says how long its host held it", async () => {
     {
       send: (m) => {
         if (m.t === "fs") {
-          const id = m.id
-          setTimeout(() => r?.route({ t: "fsDone", id, value: true, held: 3 }), 30)
+          const { id } = m
+          setTimeout(() => {
+            r?.route({ t: "fsDone", id, value: true, held: 3 })
+          }, 30)
         }
       },
       receive: Stream.empty,
@@ -88,5 +90,7 @@ test("a slow file answer says how long its host held it", async () => {
   expect(await Effect.runPromise(r.machine.exists("/x"))).toBe(true)
   const said = warn.mock.calls.map((c) => String(c[0]))
   warn.mockRestore()
-  expect(said.some((l) => /^slow ask: exists on laptop 0\.\d s, held by the host 0\.0 s$/.test(l))).toBe(true)
+  expect(
+    said.some((l) => /^slow ask: exists on laptop 0\.\d s, held by the host 0\.0 s$/u.test(l)),
+  ).toBe(true)
 })

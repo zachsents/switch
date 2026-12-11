@@ -48,8 +48,12 @@ export const defineRead = <Args extends readonly unknown[], A>(
   if (registry.has(name)) {
     throw new Error(`Read ${name} is defined twice`)
   }
-  const urgent = options.urgent === true ? true : options.urgent === "heavy" ? "heavy" : undefined
-  const read: Read<Args, A> = { name, run, ...(urgent !== undefined && { urgent }) }
+  const read: Read<Args, A> = {
+    name,
+    run,
+    ...(options.urgent === true && { urgent: true }),
+    ...(options.urgent === "heavy" && { urgent: "heavy" }),
+  }
   registry.set(name, (db, asked) => {
     if (!isAskedOf(read, asked)) {
       throw new Error(`${asked.name} isn't ${name}`)

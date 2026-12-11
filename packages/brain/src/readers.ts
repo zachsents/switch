@@ -236,6 +236,12 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
   // 3.5 s each in a swap's first seconds) held the one kept reader, and a default effort's
   // one-row read waited 3.6 s behind it (Dec 10 17:44).
   const notQuick = kept >= 2 ? threads.slice(1) : threads
+  const pool = (urgent: Read<readonly unknown[], unknown>["urgent"]) => {
+    if (urgent === true) {
+      return threads
+    }
+    return urgent === "heavy" ? notQuick : shared
+  }
   // Reads that waited behind others, said at most once each ANSWER_EVERY_MS: the worst, and how
   // many more (a swap's first seconds queued 69 in 20 s, a line each).
   let worst: { ms: number; behind: number; name: string } | null = null
@@ -261,9 +267,7 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
   }
 
   const run = async <Args extends readonly unknown[], A>(read: Read<Args, A>, args: Args) => {
-    const thread = leastBusy(
-      read.urgent === true ? threads : read.urgent === "heavy" ? notQuick : shared,
-    )
+    const thread = leastBusy(pool(read.urgent))
     const behind = thread.pending.size
     const t0 = performance.now()
     const asked = Promise.withResolvers<A>()
