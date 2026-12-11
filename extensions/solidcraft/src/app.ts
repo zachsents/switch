@@ -5,7 +5,15 @@ import os from "node:os"
 import path from "node:path"
 import type { CallToolResult, StandardSchemaWithJSON } from "@modelcontextprotocol/server"
 import { Effect, Layer, Schema } from "effect"
-import { AppEvents, answer, defineApp, defineEvent, tool, writeFileAtomic } from "switch-ext-kit"
+import {
+  AppEvents,
+  Rejected,
+  answer,
+  defineApp,
+  defineEvent,
+  tool,
+  writeFileAtomic,
+} from "switch-ext-kit"
 import type { App, AppEventsService, Tool } from "switch-ext-kit"
 
 import { asJson } from "./upstream.ts"
@@ -85,6 +93,26 @@ const block = (c: Json): Block[] => {
   return []
 }
 
+/**
+ * SolidCraft's words for a no to what it was sent, with or without its tool's name first: arguments it
+ * can't take or a name the open design doesn't have (`invalid parameters for \`browser.visibility\`:
+ * no sketch, body, construction item or joint \`body:base\``), one missing, a command it lacks.
+ */
+const CALLERS_FAULT =
+  /^(?:\w+: )?(?:invalid parameters\b|missing required argument `|unknown (?:command|tool) `)/u
+/** JSON-RPC's Invalid params. */
+const INVALID_PARAMS = -32_602
+
+/**
+ * What a call SolidCraft said no to throws: a refusal (`check`) when it was the caller's arguments,
+ * which never counts toward the extension failing; anything else (a kernel failing, a save that
+ * couldn't write) stays an error.
+ */
+export const failure = (why: string, code: number | null = null): Error =>
+  code === INVALID_PARAMS || CALLERS_FAULT.test(why)
+    ? new Rejected({ reason: why, check: true })
+    : new TypeError(why)
+
 const forward = (upstream: Upstream, t: UpstreamTool): Tool<never> => ({
   name: t.name,
   description: t.description,
@@ -103,7 +131,7 @@ const forward = (upstream: Upstream, t: UpstreamTool): Tool<never> => ({
             ? "\n(SolidCraft had stopped and started a new session: open the design again.)"
             : ""
         if (result.isError) {
-          throw new TypeError(`${textOf(result) || "SolidCraft refused it"}${restarted}`)
+          throw failure(`${textOf(result) || "SolidCraft refused it"}${restarted}`)
         }
         const hasMedia = result.content.some((c) => c.type !== "text")
         if (hasMedia || result.structuredContent !== undefined) {
@@ -114,7 +142,13 @@ const forward = (upstream: Upstream, t: UpstreamTool): Tool<never> => ({
         }
         return `${textOf(result)}${restarted}`
       },
-      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      catch: (error) => {
+        if (!(error instanceof Error)) {
+          return new Error(String(error))
+        }
+        // SolidCraft's JSON-RPC error has its code as the cause; anything else is as it was thrown.
+        return typeof error.cause === "number" ? failure(error.message, error.cause) : error
+      },
     }),
 })
 

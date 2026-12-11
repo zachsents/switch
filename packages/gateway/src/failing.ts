@@ -3,7 +3,12 @@
 // senses watch (autonomy senses.ts) raises each to the agent.
 import type { Database } from "bun:sqlite"
 import { defineEvent } from "@switch/brain"
-import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client"
+import {
+  ProtocolError,
+  ProtocolErrorCode,
+  SdkError,
+  SdkErrorCode,
+} from "@modelcontextprotocol/client"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import { Schema } from "effect"
 import { REFUSED } from "switch-ext-kit"
@@ -44,6 +49,14 @@ export const fails = (result: CallToolResult) =>
  */
 export const lostLink = (error: unknown) =>
   SdkError.isInstance(error) && error.code === SdkErrorCode.ConnectionClosed
+
+const INVALID_PARAMS: number = ProtocolErrorCode.InvalidParams
+/**
+ * Whether a call ended in the app's no to its arguments, as MCP says it (Invalid params: a tool it
+ * doesn't have, arguments its schema refuses): the caller's to fix, never the app failing.
+ */
+export const callersFault = (error: unknown) =>
+  ProtocolError.isInstance(error) && error.code === INVALID_PARAMS
 
 /** How long an app's link keeps failing to come up before it's failing. */
 export const LINK_FAILING_MS = 60_000

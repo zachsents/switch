@@ -84,6 +84,7 @@ import { Pages, passkeyLink } from "./pages/pages.ts"
 import {
   CALLS_FAILING,
   lostLink,
+  callersFault,
   fails,
   ExtensionFailing,
   LINK_FAILING_MS,
@@ -1053,7 +1054,7 @@ export class Gateway extends Context.Service<
             }
             return result
           } catch (error) {
-            if (!lostLink(error)) {
+            if (!lostLink(error) && !callersFault(error)) {
               callFailed(app, tool, String(error))
             }
             throw error

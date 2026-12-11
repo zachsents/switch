@@ -238,7 +238,12 @@ export class Upstream {
     if (error === null) {
       w.resolve(asJson(message.result) ?? {})
     } else {
-      w.reject(new Error(typeof error.message === "string" ? error.message : JSON.stringify(error)))
+      w.reject(
+        // Its JSON-RPC code as the cause, so a caller can tell Invalid params from a fault.
+        new Error(typeof error.message === "string" ? error.message : JSON.stringify(error), {
+          cause: error.code,
+        }),
+      )
     }
   }
 }

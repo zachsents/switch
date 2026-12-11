@@ -12,6 +12,7 @@
   "type": "module",
   "scripts": {
     "start": "bun src/main.ts",
+    "test": "bun test",
     "typecheck": "tsgo --noEmit",
     "lint": "oxlint --type-aware --fix --fix-suggestions",
     "format": "oxfmt --write .",
