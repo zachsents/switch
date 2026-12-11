@@ -289,6 +289,7 @@ fn tint(l: &Look, c: Hsla, strong: bool) -> Hsla {
 fn words(line: &Line, shown: Shown, l: &Look) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
     let mut text = String::new();
     let mut marks = vec![];
+    let mut last = 0;
     if !matches!(shown, Shown::Merged | Shown::Before | Shown::After) {
         text = line.t.replace('\t', "    ");
     }
@@ -304,6 +305,16 @@ fn words(line: &Line, shown: Shown, l: &Look) -> (String, Vec<(Range<usize>, Hig
         if other {
             continue;
         }
+        // A cut run straight into its replacement reads as one word ("eleventen"): a space between.
+        if matches!(shown, Shown::Merged)
+            && *how == 1
+            && last == -1
+            && !text.ends_with(char::is_whitespace)
+            && !piece.starts_with(char::is_whitespace)
+        {
+            text.push(' ');
+        }
+        last = *how;
         let start = text.len();
         text.push_str(&piece.replace('\t', "    "));
         let style = match (shown, *how) {

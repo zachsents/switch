@@ -249,8 +249,16 @@ private struct DiffLine: View {
   private var words: AttributedString {
     guard row.kind == "~" else { return AttributedString(row.text.isEmpty ? " " : row.text.replacing("\t", with: "    ")) }
     var out = AttributedString()
+    var last = 0
     for p in row.pieces {
       if side == -1 && p.op == 1 || side == 1 && p.op == -1 { continue }
+      // A cut run straight into its replacement reads as one word ("eleventen"): a space between.
+      if side == 0 && p.op == 1 && last == -1,
+         out.characters.last.map({ !$0.isWhitespace }) ?? false,
+         p.text.first.map({ !$0.isWhitespace }) ?? false {
+        out += AttributedString(" ")
+      }
+      last = p.op
       var s = AttributedString(p.text.replacing("\t", with: "    "))
       if p.op == -1 {
         s.backgroundColor = SIS.cut.opacity(wordTint)
