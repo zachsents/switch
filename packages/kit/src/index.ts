@@ -131,6 +131,8 @@ export {
   provides,
   refusal,
   simpleCommands,
+  sshHeavy,
+  sshRefusal,
   standIns,
 } from "./laptop.ts"
 export type { Reader } from "./laptop.ts"

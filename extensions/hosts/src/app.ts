@@ -7,7 +7,18 @@ import path from "node:path"
 
 import { Effect, Queue, Schema } from "effect"
 
-import { AppEvents, Caller, defineApp, defineEvent, tool } from "switch-ext-kit"
+import {
+  AppEvents,
+  Caller,
+  defineApp,
+  defineEvent,
+  heavy,
+  personal,
+  refusal,
+  Rejected,
+  standIns,
+  tool,
+} from "switch-ext-kit"
 import {
   adopt,
   all,
@@ -322,7 +333,17 @@ const runTool = tool(
   (input) =>
     Effect.gen(function* running() {
       const who = yield* asked(input.notify)
-      const j = yield* attempt(() => start(input.name, input.command, input.cwd ?? null, who))
+      // On the user's laptop, an agent's job runs nothing heavy, even from a script (laptop.ts).
+      let { command } = input
+      if (personal()) {
+        const found = heavy(command, input.cwd === undefined ? {} : { cwd: input.cwd })
+        if (found !== null) {
+          return yield* new Rejected({ reason: refusal(`run ${found}`), check: true })
+        }
+        const bin = standIns(path.join(process.cwd(), "laptop-guard"))
+        command = `export PATH='${bin.replaceAll("'", "'\\''")}':"$PATH"\n${command}`
+      }
+      const j = yield* attempt(() => start(input.name, command, input.cwd ?? null, who))
       poke()
       return { name: j.name, pid: j.pid, log: j.log, running: alive(j) }
     }),

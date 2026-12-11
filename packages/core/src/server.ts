@@ -333,6 +333,15 @@ const layerSessions = Layer.unwrap(
           .map((m) => m.id),
       ),
     ]
+    // The user's laptops: what an agent runs there over ssh is refused as on them (guard.ts).
+    const laptops = () => [
+      ...new Set(
+        hosts.all
+          .map((h) => h.machine)
+          .filter((m) => m.provides.includes(PERSONAL))
+          .map((m) => m.id),
+      ),
+    ]
     return Sessions.layer({
       system: brain
         .read(identityRead)
@@ -353,7 +362,7 @@ const layerSessions = Layer.unwrap(
         Effect.map(query(m), (q) =>
           hookSettings(
             `${base(m)}/hooks`,
-            m.guard?.hook === undefined ? [] : [guardHook(m.guard.hook, elsewhere())],
+            m.guard?.hook === undefined ? [] : [guardHook(m.guard.hook, elsewhere(), laptops())],
             q,
           ),
         ),

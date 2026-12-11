@@ -1,7 +1,7 @@
 // The agent's tools for scripts (scripts.ts): set one, list them with a log, retire one.
 import { getThread } from "@switch/agent"
 import { Brain, defineRead, machines, spaceFor, ThreadId } from "@switch/brain"
-import { Caller, defineApp, Rejected, tool } from "switch-ext-kit"
+import { Caller, defineApp, heavy, PERSONAL, refusal, Rejected, tool } from "switch-ext-kit"
 import { Effect, Schema } from "effect"
 
 import { CoreConfig } from "./config.ts"
@@ -96,6 +96,17 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
             return yield* new Rejected({
               reason: `No machine ${machine}: ${known.join(", ")}`,
             })
+          }
+          // On the user's laptop, a script runs nothing heavy (laptop.ts); its own scripts are there.
+          const there = (yield* (yield* Runtime).machines).machines.find(
+            (m) => m.machine === machine,
+          )
+          const found =
+            there?.provides.includes(PERSONAL) === true
+              ? heavy(input.run, { read: () => null })
+              : null
+          if (found !== null) {
+            return yield* new Rejected({ reason: refusal(`run ${found}`), check: true })
           }
           const space = yield* spaceOf(input.space)
           const id = scriptId(space, name)

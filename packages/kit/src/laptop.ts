@@ -268,6 +268,8 @@ interface Walk {
   readonly read: Reader
   /** Which heavy work counts (all of it when unset): what it doesn't match runs, as light work. */
   readonly only?: (found: string) => boolean
+  /** The machines heavy work is kept off: what `ssh` runs on one of them is read as heavy work. */
+  readonly kept?: ReadonlySet<string>
 }
 
 const inScript = (
@@ -337,6 +339,61 @@ const dashC = (rest: readonly string[]) => {
   return at === -1 ? null : (rest[at + 1] ?? "")
 }
 
+/** ssh's options that take a value (`-p 22`, `-o X`). */
+const SSH_VALUED = new Set("BbcDEeFIiJLlmOoPpQRSWw")
+
+/** A machine's short name as ssh is given it: no user, port or domain (`u@box.lan:22` is `box`). */
+export const hostOf = (destination: string): string => {
+  const bare = destination.replace(/^ssh:\/\//u, "")
+  const host = bare.slice(bare.lastIndexOf("@") + 1)
+  return (host.split(/[:.]/u)[0] ?? "").toLowerCase()
+}
+
+/** The machine an `ssh` command reaches and the command it runs there, past wrappers and options. */
+const sshOf = (words: readonly string[]) => {
+  let at = 0
+  while (at < words.length) {
+    const word = words[at] ?? ""
+    const skipped =
+      isOption(word) || isNumber(word) || assignment(word) !== null || WRAPPERS.has(nameOf(word))
+    if (!skipped) {
+      break
+    }
+    at += 1
+  }
+  if (nameOf(words[at] ?? "") !== "ssh") {
+    return null
+  }
+  at += 1
+  while (at < words.length) {
+    const word = words[at] ?? ""
+    if (word === "--") {
+      at += 1
+      break
+    }
+    if (!word.startsWith("-") || word === "-") {
+      break
+    }
+    // A flag taking a value ends its word (`-p`, `-qp`) with the value next, else holds it (`-oX=y`).
+    const flags = word.slice(1)
+    const valued = [...flags].findIndex((c) => SSH_VALUED.has(c))
+    at += valued === flags.length - 1 ? 2 : 1
+  }
+  const destination = words[at]
+  if (destination === undefined) {
+    return null
+  }
+  return { host: hostOf(destination), command: words.slice(at + 1).join(" ") }
+}
+
+/** What an `ssh` to a machine heavy work is kept off runs there: its command, and a here document's. */
+const overSsh = (remote: { readonly host: string; readonly command: string }, h: Here) => {
+  const text = [remote.command, ...hereDocuments(h.line)].join("\n")
+  // Its scripts are on the other machine: none is read here.
+  const found = runs(text, h.w.home, new Map(), h.depth + 1, { home: h.w.home, read: () => null })
+  return found === null ? null : `${found}, over ssh on ${remote.host}`
+}
+
 interface Here {
   dir: string
   readonly line: string
@@ -357,6 +414,10 @@ const runOne = (words: readonly string[], h: Here): string | null => {
       h.dir = h.w.home
     }
     return null
+  }
+  const remote = h.w.kept === undefined ? null : sshOf(words)
+  if (remote !== null) {
+    return h.w.kept?.has(remote.host) === true ? overSsh(remote, h) : null
   }
   const inner = SHELLS.has(name) ? dashC(rest) : null
   if (inner !== null) {
@@ -420,6 +481,28 @@ export const heavy = (
   }
   const home = options.home ?? homedir()
   return runs(command, options.cwd ?? home, new Map(), 0, { home, read: options.read ?? readLocal })
+}
+
+/**
+ * The heavy work a shell command line runs over ssh on one of the `kept` machines (the user's
+ * laptops, by name), as a phrase ("cargo build, over ssh on <machine>"), or null; what it runs
+ * here doesn't count. Read as `heavy` reads a command; null too when it carries the user's asking.
+ */
+export const sshHeavy = (
+  command: string,
+  kept: readonly string[],
+  options: { readonly cwd?: string; readonly home?: string; readonly read?: Reader } = {},
+): string | null => {
+  if (kept.length === 0 || personAsked(command) !== null) {
+    return null
+  }
+  const home = options.home ?? homedir()
+  return runs(command, options.cwd ?? home, new Map(), 0, {
+    home,
+    read: options.read ?? readLocal,
+    only: (found) => found.includes(", over ssh on "),
+    kept: new Set(kept.map(hostOf)),
+  })
 }
 
 /** What a machine provides when an agent's cargo builds are kept off it (the deploy builds there). */
@@ -523,6 +606,10 @@ const listed = (elsewhere: readonly string[]) =>
  */
 export const refusal = (what: string, elsewhere: readonly string[] = []): string =>
   `This is the user's own laptop, the machine they work at, so the agent doesn't ${what} here, even while they've stepped away. Do it on ${listed(elsewhere)} instead (its macos extension's exec, files copied there with rsync first). Only when the user asked for exactly this on this machine, call again with ${PERSON_ASKED} (a shell command: led by ${ASKED_VAR}='…'): their words, and when they said them.`
+
+/** Why heavy work over ssh on the user's laptop (`what`: "run ffmpeg, over ssh on <it>") was refused. */
+export const sshRefusal = (what: string, elsewhere: readonly string[] = []): string =>
+  `Refused: the agent doesn't ${what}: it's the user's own laptop, the machine they work at, so nothing heavy runs there, even while they've stepped away. Run it on ${listed(elsewhere)} instead (its macos extension's exec, files copied there with rsync first), or in CI. Only when the user asked for exactly this on that machine, lead the command with ${ASKED_VAR}='…': their words, and when they said them.`
 
 const SHIMS = ["cargo", "swift", "xcodebuild", "xcrun", "ffmpeg"]
 

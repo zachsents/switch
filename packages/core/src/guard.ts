@@ -15,7 +15,10 @@
 // refuses a shell command running builds, tests, Blender, encoders or simulators, following its
 // variables, `sh -c`, `eval` and scripts, saying where to run it instead; and PATH stand-ins, put
 // first before each shell command, for what a script runs deeper down. A command led by
-// PERSON_ASKED='<the user's words>' runs.
+// PERSON_ASKED='<the user's words>' runs. On every machine, the hook also refuses what an agent
+// runs over ssh on a laptop that's heavy (`--laptops=`): on Dec 10 a task on the Mac mini built
+// the desktop app for an hour over ssh on the laptop, where no guard saw it. The laptop's hosts
+// jobs and scripts refuse heavy work as its exec does (hosts' app.ts, scripts-app.ts).
 // On every machine, an agent's shell loop that sleeps (`while`/`until` … `sleep` … `done`, over ssh
 // or in `sh -c` too) is refused, pointing at a watch instead: on Dec 8, with the rule in every
 // task's context, three tasks still each wrote a loop over deploy.log within minutes. A script file
@@ -37,6 +40,8 @@ import {
   NO_BUILDS,
   PERSONAL,
   refusal,
+  sshHeavy,
+  sshRefusal,
   standIns,
   wipeRefusal,
   wipes,
@@ -217,17 +222,28 @@ export const guardOf = (
   }
 }
 
-/** Its hook in Claude Code's settings, naming the machines to run heavy work on instead. */
-export const guardHook = (hook: string, elsewhere: readonly string[]) => ({
-  matcher: "Bash",
-  hooks: [
-    {
-      type: "command",
-      command: elsewhere.length > 0 ? `${hook} ${quote(elsewhere.join(","))}` : hook,
-      timeout: 10,
-    },
-  ],
-})
+/**
+ * Its hook in Claude Code's settings, naming the machines to run heavy work on instead, and the
+ * user's laptops (`--laptops=`, last, which an older host's guard passes over): what an agent runs
+ * there over ssh is refused as on them.
+ */
+export const guardHook = (
+  hook: string,
+  elsewhere: readonly string[],
+  laptops: readonly string[] = [],
+) => {
+  const words = [hook]
+  if (elsewhere.length > 0) {
+    words.push(quote(elsewhere.join(",")))
+  }
+  if (laptops.length > 0) {
+    words.push(quote(`--laptops=${laptops.join(",")}`))
+  }
+  return {
+    matcher: "Bash",
+    hooks: [{ type: "command", command: words.join(" "), timeout: 10 }],
+  }
+}
 
 const decodeInput = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -240,9 +256,10 @@ const decodeInput = Schema.decodeUnknownOption(
 )
 
 /**
- * `switch guard --allow=<file> [--no-builds | --wipes | machines]`: a PreToolUse hook's answer, on
- * stdout. Every mode refuses a delete of what `kept` protects; `--no-builds` refuses an agent's
- * cargo builds too, and on the laptop (machines, or nothing), all heavy work.
+ * `switch guard --allow=<file> [--no-builds | --wipes] [machines] [--laptops=<machines>]`: a
+ * PreToolUse hook's answer, on stdout. Every mode refuses a delete of what `kept` protects, and an
+ * agent's heavy work over ssh on a laptop; `--no-builds` refuses an agent's cargo builds too, and
+ * on the laptop (machines, or nothing), all heavy work.
  */
 export const guard = async () => {
   const raw = await Bun.stdin.text()
@@ -266,22 +283,40 @@ export const guard = async () => {
     deny(SLEEP_LOOP)
     return
   }
-  const mode = args.find((a) => !a.startsWith("--allow=")) ?? ""
-  if (mode === "--no-builds") {
-    const built = (process.env.SWITCH_WORK ?? "") === "" ? null : cargoBuild(command, cwd)
-    if (built !== null) {
-      deny(buildRefusal(`run ${built}`))
-      return
-    }
-  } else if (mode !== "--wipes") {
-    const found = heavy(command, cwd)
-    if (found !== null) {
-      const elsewhere = mode.split(",").filter((m) => m !== "")
-      deny(refusal(`run ${found}`, elsewhere))
-      return
-    }
+  const why = heavyRefusal(command, args, cwd)
+  if (why !== null) {
+    deny(why)
+    return
   }
   paced(raw, process.env.SWITCH_WORK ?? "")
+}
+
+/**
+ * Why the heavy work a command runs is refused, by the hook's mode, or null: over ssh on one of
+ * the user's laptops (`--laptops=`) from any machine, and by the mode, cargo builds or all of it.
+ */
+const heavyRefusal = (command: string, args: readonly string[], cwd: { cwd?: string }) => {
+  const marked = (process.env.SWITCH_WORK ?? "") !== ""
+  const machines = args.find((a) => !a.startsWith("--")) ?? ""
+  const elsewhere = machines.split(",").filter((m) => m !== "")
+  const laptops = (args.find((a) => a.startsWith("--laptops="))?.slice("--laptops=".length) ?? "")
+    .split(",")
+    .filter((m) => m !== "")
+  // On Dec 10 a task on another machine built the desktop app over ssh on the user's laptop.
+  const remote = marked ? sshHeavy(command, laptops, cwd) : null
+  if (remote !== null) {
+    return sshRefusal(`run ${remote}`, elsewhere)
+  }
+  const mode = args.find((a) => a === "--no-builds" || a === "--wipes") ?? machines
+  if (mode === "--no-builds") {
+    const built = marked ? cargoBuild(command, cwd) : null
+    return built === null ? null : buildRefusal(`run ${built}`)
+  }
+  if (mode === "--wipes") {
+    return null
+  }
+  const found = heavy(command, cwd)
+  return found === null ? null : refusal(`run ${found}`, elsewhere)
 }
 
 const decodeShell = Schema.decodeUnknownOption(
