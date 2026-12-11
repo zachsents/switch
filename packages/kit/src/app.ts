@@ -569,6 +569,35 @@ const failed = (failure: unknown) =>
     ...(failure instanceof Rejected && failure.check === true && { _meta: { [REFUSED]: true } }),
   })
 
+/** `schema` taking anything, its JSON Schema kept: the tool checks its input itself (`checked`). */
+const unchecked = (schema: StandardSchemaWithJSON): StandardSchemaWithJSON => ({
+  "~standard": { ...schema["~standard"], validate: (value: unknown) => ({ value }) },
+})
+
+/**
+ * A call's arguments as `schema` reads them, else refused (`check`): what the caller sent is its to
+ * fix, never the tool failing. The MCP server checking them itself would answer a plain error.
+ */
+const checked = (name: string, schema: StandardSchemaWithJSON, input: unknown) =>
+  Effect.flatMap(
+    Effect.tryPromise(async () => await schema["~standard"].validate(input)),
+    (result) =>
+      result.issues === undefined
+        ? Effect.succeed(result.value)
+        : Effect.fail(
+            new Rejected({
+              reason: `Invalid arguments for tool ${name}: ${result.issues
+                .map((i) =>
+                  i.path === undefined || i.path.length === 0
+                    ? i.message
+                    : `${i.path.map((p) => String(typeof p === "object" ? p.key : p)).join(".")}: ${i.message}`,
+                )
+                .join(", ")}`,
+              check: true,
+            }),
+          ),
+  )
+
 /** A call made once, again: it ran, or was cut off partway and isn't run again, as it may have acted. */
 const again = (name: string, finished: boolean): CallToolResult =>
   finished
@@ -680,7 +709,8 @@ export const serve: <R>(
                 })
               }),
           })
-        const answering = t.run(input).pipe(
+        const answering = (t.input ? checked(t.name, t.input, input) : Effect.succeed(input)).pipe(
+          Effect.flatMap(t.run),
           Effect.provideService(Progress, progress),
           Effect.provideService(
             Caller,
@@ -723,7 +753,7 @@ export const serve: <R>(
       if (t.input) {
         mcp.registerTool(
           t.name,
-          { ...config, inputSchema: t.input },
+          { ...config, inputSchema: unchecked(t.input) },
           async (input, ctx) => await call(input, ctx.mcpReq._meta, ctx.mcpReq.notify),
         )
       } else {

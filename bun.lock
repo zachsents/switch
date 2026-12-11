@@ -537,6 +537,7 @@
       },
       "devDependencies": {
         "@arethetypeswrong/cli": "^0.18.5",
+        "@modelcontextprotocol/client": "^2.4.0",
         "@types/bun": "^1.4.4",
         "@typescript/native-preview": "^7.0.0-dev.20260707.2",
         "effect": "^4.1.4",
