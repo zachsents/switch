@@ -574,6 +574,9 @@
         "screen-relay": "0.1.5",
       },
     },
+    "packages/sbmcp": {
+      "name": "@switch/sbmcp",
+    },
     "packages/vitals": {
       "name": "@switch/vitals",
       "dependencies": {
@@ -889,6 +892,8 @@
     "@switch/models": ["@switch/models@workspace:packages/models"],
 
     "@switch/portal": ["@switch/portal@workspace:packages/portal"],
+
+    "@switch/sbmcp": ["@switch/sbmcp@workspace:packages/sbmcp"],
 
     "@switch/vitals": ["@switch/vitals@workspace:packages/vitals"],
 
