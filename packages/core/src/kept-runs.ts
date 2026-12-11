@@ -12,6 +12,14 @@
 // stops them as before. A record whose run is gone, from another login session (scripts' reason,
 // script-host.ts), or not wanted again is cleared, its run stopped. One from a host still running
 // (a second host beside it) is left alone.
+//
+// On a Mac a run also needs the code of the host that started it still on disk: macOS reads a
+// process's privacy grants (Full Disk Access, an external drive) from the signed code it ran from
+// and the host that started it. On Dec 10 a swap deleted the bundle its runs had started from, and
+// once the grants macOS had cached lapsed (some 40 minutes on) each was refused the archive drive ("Failed
+// to create Attribution Chain"). So each record names the host's code (its release), the swap sets
+// that bundle aside rather than deleting it (release.ts), and a run whose code is gone, or that
+// doesn't say, isn't taken up: it's stopped and started again on this host's.
 import {
   closeSync,
   constants,
@@ -53,6 +61,8 @@ const Kept = Schema.Struct({
   host: Schema.String,
   /** The brain's event types it follows, for the core's next session (host.ts). */
   follows: Schema.Array(Schema.String),
+  /** The code of the host that started it (its release), on a Mac. */
+  code: Schema.optional(Schema.String),
 })
 export type Kept = typeof Kept.Type
 const decodeKept = Schema.decodeUnknownOption(Schema.fromJsonString(Kept))
@@ -126,6 +136,8 @@ export interface KeptRuns {
   readonly sweep: () => number
   /** The event types a run follows now, kept with it. */
   readonly follows: (name: string, run: number, types: readonly string[]) => void
+  /** The host code each run here still runs from (a record's `code`): what a swap set aside must stay. */
+  readonly inUse: () => ReadonlySet<string>
   /** The host leaves for a swap: its runs are left running, for the next one. */
   readonly leave: () => void
   /** A run's end, as the host lets it go: left running if the host leaves, its record cleared otherwise. */
@@ -134,7 +146,12 @@ export interface KeptRuns {
 
 export const keptRuns = (
   root: string,
-  options: { readonly session: string | null; readonly host?: string },
+  options: {
+    readonly session: string | null
+    readonly host?: string
+    /** On a Mac, the host's code: this one's, and whether another's is still on disk. */
+    readonly code?: { readonly id: string; readonly present: (id: string) => boolean }
+  },
 ): KeptRuns => {
   const dir = path.join(root, "kept")
   const supported = process.platform === "darwin"
@@ -312,6 +329,7 @@ export const keptRuns = (
         session: options.session,
         host: self,
         follows: [],
+        ...(options.code !== undefined && { code: options.code.id }),
       }
       writeFileAtomic(recordFile(name), JSON.stringify(record))
       mkdirSync(path.dirname(procFile(child.pid)), { recursive: true })
@@ -324,6 +342,11 @@ export const keptRuns = (
     claim: (name, spec) => {
       const r = left.get(name)
       if (r === undefined || r.spec !== spec || !lives(r.pid, r.started)) {
+        return null
+      }
+      // Its code gone (or unsaid): macOS would refuse it its grants. Left to the sweep, so it's
+      // stopped as this host's own doing and started again here.
+      if (options.code !== undefined && (r.code === undefined || !options.code.present(r.code))) {
         return null
       }
       left.delete(name)
@@ -350,6 +373,19 @@ export const keptRuns = (
       if (r !== null && r.run === run) {
         writeFileAtomic(file, JSON.stringify({ ...r, follows: types }))
       }
+    },
+    inUse: () => {
+      const codes = new Set<string>()
+      if (!existsSync(dir)) {
+        return codes
+      }
+      for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+        const r = Option.getOrNull(decodeKept(readFileSync(path.join(dir, file), "utf-8")))
+        if (r?.code !== undefined && lives(r.pid, r.started)) {
+          codes.add(r.code)
+        }
+      }
+      return codes
     },
     leave: () => {
       leaving = true

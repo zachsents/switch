@@ -16,9 +16,9 @@ const reply = async (k: KeptRun, line: string) => {
   return new TextDecoder().decode(value)
 }
 
-const gone = async (pid: number, started: string, ms: number): Promise<boolean> =>
+const gone_ = async (pid: number, started: string, ms: number): Promise<boolean> =>
   await (startOf(pid) !== started ||
-    (ms > 0 && (await Bun.sleep(100), gone(pid, started, ms - 100))))
+    (ms > 0 && (await Bun.sleep(100), gone_(pid, started, ms - 100))))
 
 test.skipIf(process.platform !== "darwin")(
   "a run outlives its host's swap, and the next host takes it up as it is",
@@ -81,7 +81,7 @@ test.skipIf(process.platform !== "darwin")(
         taken.proc.end()
         await taken.proc.exited
       })
-      expect(await gone(pid, started, 5000)).toBe(true)
+      expect(await gone_(pid, started, 5000)).toBe(true)
       expect(existsSync(path.join(root, "kept", "echo.json"))).toBe(false)
       expect(existsSync(path.join(root, "kept", "echo.7.in"))).toBe(false)
       expect(existsSync(path.join(root, "procs", `${pid}.json`))).toBe(false)
@@ -121,8 +121,8 @@ test.skipIf(process.platform !== "darwin")(
       const other = keptRuns(root, { session: "t", host: "other" })
       expect(other.claim("a", "a")).toBeNull()
       const [a, b] = runs
-      expect(a && (await gone(a.pid, a.started, 5000))).toBe(true)
-      expect(b && (await gone(b.pid, b.started, 5000))).toBe(true)
+      expect(a && (await gone_(a.pid, a.started, 5000))).toBe(true)
+      expect(b && (await gone_(b.pid, b.started, 5000))).toBe(true)
 
       // Not wanted again: swept.
       const k = keptRuns(root, { session: "s", host: "first" }).start(
@@ -140,7 +140,67 @@ test.skipIf(process.platform !== "darwin")(
       )
       runs.push(k.record)
       expect(keptRuns(root, { session: "s", host: "later" }).sweep()).toBe(1)
-      expect(await gone(k.record.pid, k.record.started, 5000)).toBe(true)
+      expect(await gone_(k.record.pid, k.record.started, 5000)).toBe(true)
+    } finally {
+      for (const r of runs) {
+        if (startOf(r.pid) === r.started) {
+          process.kill(r.pid, "SIGKILL")
+        }
+      }
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+
+test.skipIf(process.platform !== "darwin")(
+  "a run whose host's code is gone, or unsaid, isn't taken up: it's stopped and started again",
+  async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "kept-runs-"))
+    const script = path.join(root, "echo.ts")
+    writeFileSync(script, ECHO)
+    const runs: { pid: number; started: string }[] = []
+    // The host's code: "old" set aside on disk while "gone" was deleted.
+    const onDisk = new Set(["new", "old"])
+    const code = (id: string) => ({ id, present: (c: string) => onDisk.has(c) })
+    const start = (host: ReturnType<typeof keptRuns>, name: string) => {
+      const k = host.start(name, [process.execPath, script], {
+        cwd: root,
+        env: { PATH: "/usr/bin:/bin" },
+        urgent: true,
+        log: path.join(root, "log"),
+        run: 1,
+        spec: name,
+        commit: "",
+      })
+      runs.push(k.record)
+      return k
+    }
+    try {
+      const old = keptRuns(root, { session: "s", host: "old", code: code("old") })
+      const kept = start(old, "kept")
+      expect(kept.record.code).toBe("old")
+      const gone = keptRuns(root, { session: "s", host: "gone", code: code("gone") })
+      const stale = start(gone, "stale")
+      // From before runs said their host's code.
+      const unsaid = start(keptRuns(root, { session: "s", host: "before" }), "unsaid")
+      expect(unsaid.record.code).toBeUndefined()
+      old.leave()
+      gone.leave()
+
+      const next = keptRuns(root, { session: "s", host: "next", code: code("new") })
+      expect(next.inUse()).toEqual(new Set(["old", "gone"]))
+      expect(next.claim("stale", "stale")).toBeNull()
+      expect(next.claim("unsaid", "unsaid")).toBeNull()
+      const taken = next.claim("kept", "kept")
+      expect(taken?.record.pid).toBe(kept.record.pid)
+      expect(taken?.record.code).toBe("old")
+      // The two not taken up are this host's to stop, then start again on its own code.
+      expect(next.sweep()).toBe(2)
+      expect(await gone_(stale.record.pid, stale.record.started, 5000)).toBe(true)
+      expect(await gone_(unsaid.record.pid, unsaid.record.started, 5000)).toBe(true)
+      expect(start(next, "stale").record.code).toBe("new")
+      // What's set aside that a run still runs from: "gone" no more.
+      expect(next.inUse()).toEqual(new Set(["old", "new"]))
     } finally {
       for (const r of runs) {
         if (startOf(r.pid) === r.started) {

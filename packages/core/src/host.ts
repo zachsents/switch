@@ -46,7 +46,7 @@ import { BUN } from "./config.ts"
 import { allowFileOf, guardOf } from "./guard.ts"
 import { simGate } from "./sim-gate.ts"
 import { decodeToHost, SILENT_MS, spec } from "./link.ts"
-import { RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
+import { hostCode, pruneRetired, RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
 import { LOOPS_MS, runningLoops } from "./loops.ts"
 import { EVERY_MS, runaways } from "./runaway.ts"
 import { packFolder } from "./pack.ts"
@@ -350,7 +350,10 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   const wantFile = path.join(root, "want.json")
   const machine = localMachine(root)
   // Extensions a host before left running for a swap, taken up as they are (kept-runs.ts).
-  const kept = keptRuns(root, { session: loginSession() })
+  const kept = keptRuns(root, {
+    session: loginSession(),
+    ...(hostCode !== null && { code: hostCode }),
+  })
   const reaped = yield* machine.reap
   if (reaped > 0) {
     yield* Effect.logInfo(`Stopped ${reaped} extensions a host before left running`)
@@ -835,6 +838,10 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       if (swept > 0) {
         yield* Effect.logInfo(`Stopped ${swept} extensions a host before left running`)
       }
+      // The bundles set aside that no run goes on from any more.
+      yield* Effect.tryPromise(async () => {
+        await pruneRetired(kept.inUse())
+      }).pipe(Effect.ignore)
       writeFileAtomic(wantFile, JSON.stringify(specs))
     })
 

@@ -206,10 +206,22 @@ const stageBundle = async (url: string, release: string) => {
   }
 }
 
-/** On a Mac: a staged bundle in place of the running one. */
+/**
+ * On a Mac, the bundles swapped out, each in a folder named for its release, kept while a run it
+ * started goes on (kept-runs.ts): deleted under it, macOS refuses that run its privacy grants.
+ */
+const retired = `${bundle}.old`
+const retiredOf = (release: string) => path.join(retired, release, path.basename(bundle))
+
+/** On a Mac: a staged bundle in place of the running one, the running one set aside. */
 const swapBundle = async (release: string) => {
-  const old = `${bundle}.old`
-  await rm(old, { recursive: true, force: true })
+  // One swapped out before bundles were kept by release: the bundle itself.
+  if (existsSync(path.join(retired, "Contents"))) {
+    await rm(retired, { recursive: true, force: true })
+  }
+  const old = retiredOf(RELEASE ?? "dev")
+  await rm(path.dirname(old), { recursive: true, force: true })
+  await mkdir(path.dirname(old), { recursive: true })
   await rename(bundle, old)
   try {
     await rename(freshOf(release), bundle)
@@ -217,8 +229,34 @@ const swapBundle = async (release: string) => {
     await rename(old, bundle)
     throw error
   }
-  await rm(old, { recursive: true, force: true })
   await rm(`${bundle}.new`, { recursive: true, force: true })
+}
+
+/**
+ * On a Mac in a release's bundle, its code as runs it starts name it (kept-runs.ts): this release,
+ * and whether another's bundle is still on disk. Null elsewhere.
+ */
+export const hostCode =
+  process.platform === "darwin" && bundle.endsWith(".app") && RELEASE !== null
+    ? {
+        id: RELEASE,
+        present: (id: string) => id === RELEASE || existsSync(retiredOf(id)),
+      }
+    : null
+
+/** On a Mac: the bundles set aside that no run still runs from, deleted. */
+export const pruneRetired = async (inUse: ReadonlySet<string>) => {
+  if (hostCode === null || !existsSync(retired)) {
+    return
+  }
+  const all = await readdir(retired)
+  await Promise.all(
+    all
+      .filter((release) => !inUse.has(release))
+      .map(async (release) => {
+        await rm(path.join(retired, release), { recursive: true, force: true })
+      }),
+  )
 }
 
 /**
