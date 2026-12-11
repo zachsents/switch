@@ -5,7 +5,9 @@
 // backoff doubles to five minutes, reset by a minute's good run; what a host before it left running
 // is stopped first. On a Mac, its extensions run on through a release swap, and the next host takes
 // each up as it is (kept-runs.ts). Extensions keep running while the core is away, from the last list it sent;
-// what the core asked when its link drops is cancelled, so events wait for it to come back. On a
+// what the core asked when its link drops is cancelled, so events wait for it to come back; what an
+// extension asks while the core is away waits for its next session (a read lost with the link is
+// asked again, anything else fails at once), never dropped unanswered. On a
 // machine besides the core's it also runs the agent turns the core places here, and stops them when
 // the link drops: the core carries them on from the record.
 import {
@@ -105,6 +107,26 @@ const RELEASE_WAIT_MS = 5000
 const ALWAYS_ON_LINGER_S = 120
 /** Ids of the host's own requests (pings), never the core's. */
 const OWN = "host:"
+/**
+ * How long an extension's own request waits here for a session of the core to take it: the MCP
+ * SDK's and the Python shim's request timeout, past which its asker has given up on it.
+ */
+const HOLD_MS = 60_000
+/**
+ * An extension's requests that only read, so one the core took and lost with its link (a deploy's
+ * swap, a restart) is asked again of the next session rather than failed: anything else may have
+ * gone through.
+ */
+const REREAD = new Set(["connections/list", "connections/token", "switch/read", "switch/follow"])
+
+/** One of an extension's own requests to the core, until it's answered. */
+interface Ask {
+  readonly message: Json
+  /** When it was asked, or asked again. */
+  at: number
+  /** On a session of the core's, not waiting here for one. */
+  sent: boolean
+}
 
 export interface HostOptions {
   /** Extensions run in `<dir>/extensions/<name>`; the host keeps its records in `<dir>/host`. */
@@ -126,6 +148,14 @@ interface Running {
   missed: number
   /** The core's requests it hasn't answered. */
   readonly open: Set<unknown>
+  /**
+   * Its own requests to the core (a connection's key, a call, a read) not yet answered. One made
+   * while no session of the core's has it (the core away for a deploy's swap, or its new session
+   * not yet initialized) waits here for the next, instead of being lost unanswered.
+   */
+  readonly asks: Map<unknown, Ask>
+  /** A session of the core's has it, initialized on the link there is now. */
+  ready: boolean
   /** A run a host before left running, taken up as this one's first (kept-runs.ts). */
   adopted: KeptRun | null
   /**
@@ -500,6 +530,51 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     r.open.clear()
   }
 
+  /** Its asks waiting for a session, asked of the one that now has it; those past HOLD_MS dropped. */
+  const flushAsks = (r: Running) => {
+    const now = Date.now()
+    for (const [id, a] of r.asks) {
+      if (a.sent) {
+        continue
+      }
+      if (now - a.at > HOLD_MS) {
+        r.asks.delete(id)
+        continue
+      }
+      a.sent = true
+      emit({ t: "rpc", extension: r.spec.name, run: r.run, message: a.message })
+    }
+  }
+
+  /**
+   * The session that had its asks is gone (its link dropped, or the core started another): a read
+   * waits for the next session to be asked again; anything else fails at once, saying it may have
+   * gone through, rather than leaving its asker to wait out its timeout for an answer that won't come.
+   */
+  const lostAsks = (r: Running) => {
+    r.ready = false
+    for (const [id, a] of r.asks) {
+      if (!a.sent) {
+        continue
+      }
+      const method = typeof a.message.method === "string" ? a.message.method : ""
+      if (REREAD.has(method)) {
+        a.sent = false
+        a.at = Date.now()
+        continue
+      }
+      r.asks.delete(id)
+      write(r, {
+        jsonrpc: "2.0",
+        id: a.message.id ?? null,
+        error: {
+          code: -32_000,
+          message: `${method}: the core went before it answered (a restart); it may have gone through`,
+        },
+      })
+    }
+  }
+
   const envOf = (s: Spec, folder: string) => {
     const shimmed = s.shim === "switchboard"
     const env = Object.fromEntries(
@@ -533,6 +608,25 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     return { ...env, ...s.env }
   }
 
+  /**
+   * Whether what the run says goes to the core now: an ask of its own is kept until it's answered,
+   * and waits here while no session of the core's has the run; a cancel of one still waiting ends it.
+   */
+  const passes = (r: Running, out: Json, params: Json | null) => {
+    if (typeof out.method === "string" && out.id !== undefined) {
+      const ask: Ask = { message: out, at: Date.now(), sent: r.ready && link !== null }
+      r.asks.set(out.id, ask)
+      return ask.sent
+    }
+    if (out.method === "notifications/cancelled" && params !== null) {
+      const waiting = r.asks.get(params.requestId)
+      r.asks.delete(params.requestId)
+      // Never asked of the core: nothing there to cancel.
+      return waiting === undefined || waiting.sent
+    }
+    return true
+  }
+
   const fromExtension = (r: Running, line: string) => {
     const m = Option.getOrUndefined(decodeLine(line))
     if (!isJson(m)) {
@@ -558,7 +652,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     if (out.method === undefined && out.id !== undefined) {
       r.open.delete(out.id)
     }
-    emit({ t: "rpc", extension: r.spec.name, run: r.run, message: out })
+    if (passes(r, out, params)) {
+      emit({ t: "rpc", extension: r.spec.name, run: r.run, message: out })
+    }
   }
 
   const toExtension = (extension: string, run: number, message: Json) => {
@@ -573,6 +669,14 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       message.method === undefined
     ) {
       return
+    }
+    // The core's answer to one of the run's own asks.
+    if (message.method === undefined && message.id !== undefined) {
+      r.asks.delete(message.id)
+    }
+    // A new session of the core's: what the last one was asked, it won't answer.
+    if (message.method === "initialize") {
+      lostAsks(r)
     }
     if (message.method === "notifications/initialized" && r.follows.size > 0) {
       refollows += 1
@@ -597,6 +701,10 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         r.open.add(step.forward.id)
       }
       write(r, step.forward)
+    }
+    if (message.method === "notifications/initialized") {
+      r.ready = true
+      flushAsks(r)
     }
   }
 
@@ -714,6 +822,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       r.filter = filterOf(r.spec, commit)
       r.missed = 0
       r.open.clear()
+      r.asks.clear()
+      r.ready = false
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           r.proc = null
@@ -767,6 +877,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         filter: filterOf(s),
         missed: 0,
         open: new Set(),
+        asks: new Map(),
+        ready: false,
         adopted,
         follows: new Set(),
       }
@@ -1152,6 +1264,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         }
         for (const r of running.values()) {
           cancelOpen(r)
+          lostAsks(r)
         }
         // Nothing reads them now: the core carries them on from the record.
         stopTurns()
