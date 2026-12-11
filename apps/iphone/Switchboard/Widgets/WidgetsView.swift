@@ -80,11 +80,17 @@ extension EnvironmentValues {
 
 #if DEBUG
   /// Widgets from a file of their A2UI messages, on screen at launch with no core, one under another:
-  /// `-widgetFixture <path>`.
+  /// `-widgetFixture <path>`. On stderr, unbuffered, a harness's signal: `widgetFixture: drawn <n>`
+  /// once every surface has appeared, or `widgetFixture: unreadable` and `widgetFixture: empty`.
   struct WidgetFixture: View {
     let path: String
     @State private var processor = MessageProcessor(catalogs: Phone.shared.widgets.catalogs)
     @State private var ids: [String] = []
+    @State private var drawn: Set<String> = []
+
+    private func say(_ words: String) {
+      FileHandle.standardError.write(Data("widgetFixture: \(words)\n".utf8))
+    }
 
     var body: some View {
       ScrollView {
@@ -95,6 +101,10 @@ extension EnvironmentValues {
                 .environment(\.mcpData, surface.dataModel)
                 .environment(\.widgetColumn, true)
                 .environment(\.widgetSurface, id)
+                .onAppear {
+                  drawn.insert(id)
+                  if drawn.count == ids.count { say("drawn \(drawn.count)") }
+                }
               Rule()
             }
           }
@@ -103,12 +113,13 @@ extension EnvironmentValues {
       .background(SIS.paper)
       .preferredColorScheme(.dark)
       .task {
-        guard let data = FileManager.default.contents(atPath: path) else { return }
+        guard let data = FileManager.default.contents(atPath: path) else { return say("unreadable") }
         let parser = MessageParser()
         for m in JSON.parse(data)?.array ?? [] {
           if let parsed = try? parser.parse(jsonString: m.text) { processor.process(message: parsed) }
           if let id = m["createSurface"]["surfaceId"].string { ids.append(id) }
         }
+        if ids.isEmpty { say("empty") }
       }
     }
   }
