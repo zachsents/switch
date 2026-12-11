@@ -123,7 +123,7 @@ fn band(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     k.look = l;
     k.plate = Plate::Off;
     let least = c.get("min").and_then(Value::as_f64).map_or(0., |m| m.max(1.) as f32);
-    // Each drawn as a line's last: no rule after it, the band's own spacing between them.
+    // Each drawn as a line's last: no rule after it, its own padding between them.
     let cells = kids.iter().map(|ch| div().flex_none().min_w(u(least)).max_w_full().child(k.for_child(ch, true, true).build(ch, window, cx)));
-    div().flex().flex_wrap().gap_x(u(6.)).px(u(6.)).bg(l.black).children(cells).into_any_element()
+    div().flex().flex_wrap().px(u(6.)).bg(l.black).children(cells).into_any_element()
 }

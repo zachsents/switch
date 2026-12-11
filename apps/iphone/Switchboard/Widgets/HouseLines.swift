@@ -262,7 +262,7 @@ struct PickView: View {
         .lineLimit(1)
       Spacer(minLength: 0)
     }
-    .padding(.horizontal, compact ? 8 : SIS.inset)
+    .padding(.horizontal, compact ? 6 : SIS.inset)
     .frame(maxWidth: .infinity, minHeight: compact ? (press ? 24 : 32) : SIS.row)
     // An action is a key to press, outlined; a reading is bare.
     .background {

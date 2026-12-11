@@ -1639,7 +1639,7 @@ export const SURFACE_CSS: string = [
   ".s-time{flex:none;width:68px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}",
   ".s-mark,.s-box,.s-glyph{flex:none;display:block}",
   ".s-glyph{margin:5px 8px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
-  ".s-cells{display:flex;flex-wrap:wrap;column-gap:14px}",
+  ".s-cells{display:flex;flex-wrap:wrap}",
   ".s-cells>*{flex:none;min-width:var(--min,0);max-width:100%}",
   ".s-progress{display:block;width:100%}",
   ".s-title{display:flex;align-items:center;gap:10px;margin:0;padding:8px;font-size:16px;font-weight:600}",
