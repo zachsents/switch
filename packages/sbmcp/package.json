@@ -1,0 +1,8 @@
+{
+  "name": "@switch/sbmcp",
+  "private": true,
+  "description": "sbmcp.py, the one-file MCP server Switch's Python extensions share, each by a symlink to it.",
+  "scripts": {
+    "test": "python3 test_stdin.py"
+  }
+}
