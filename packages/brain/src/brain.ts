@@ -19,6 +19,7 @@ import {
 } from "effect"
 
 import { Rejected } from "./defs.ts"
+import { writerPragmas } from "./file.ts"
 import { EventId } from "./ids.ts"
 import { dependsOf, EVENTS, runQuery, sourceOf, touches } from "./query.ts"
 import { makeReaders, SLOW_READ_MS, timedRead } from "./readers.ts"
@@ -184,15 +185,7 @@ const checked = (
 
 const open = (path: string, elsewhere: boolean) => {
   const db = new Database(path, { create: true, strict: true })
-  // First: another process's moment on the file (a WAL recovery, a checkpoint) is waited out, not
-  // a "database is locked" that fails a deploy's prepare with the core stopped.
-  db.run("PRAGMA busy_timeout = 5000")
-  db.run("PRAGMA journal_mode = WAL")
-  // WAL with NORMAL survives an app crash; a power cut can lose the last commits.
-  db.run("PRAGMA synchronous = NORMAL")
-  if (elsewhere) {
-    db.run("PRAGMA wal_autocheckpoint = 0")
-  }
+  writerPragmas(db, elsewhere)
   db.run(SCHEMA)
   return db
 }
