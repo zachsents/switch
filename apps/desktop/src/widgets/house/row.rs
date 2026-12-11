@@ -5,10 +5,10 @@
 //! In a column with a live picture (a camera and its printer), the line is the picture's name plate
 //! (black, flush left near the top, rounded at the right, the name in the sign face and where it's
 //! at after it; none with nothing to say) and what it holds a black band along the picture's foot,
-//! wrapping to equal columns of at least its `min` (72 px; index.css); the column stacks each Row's plate and
+//! its cells flowing at their own width (at least its `min`, 72 px; index.css), each line filled; the column stacks each Row's plate and
 //! band.
 
-use gpui::{AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px, relative};
+use gpui::{AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative};
 use serde_json::Value;
 
 use crate::look::{Look, SIGN, u};
@@ -16,7 +16,6 @@ use crate::marks;
 use crate::time::now_ms;
 use crate::widgets::basic::{data, span_of, tick, warn};
 use crate::widgets::house::runner;
-use crate::widgets::house::layout::Width;
 use crate::widgets::render::{Ctx, Plate};
 
 /// The narrowest a cell of a band on a picture is, unless its Row says (`min`).
@@ -115,8 +114,8 @@ pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElemen
     div().flex().flex_col().when(!kids.is_empty(), |d| d.pb(u(6.))).child(head).children(under).into_any_element()
 }
 
-/// What a Row on a picture holds, along its foot: one equal column each, or as many as fit at
-/// `min` (`CELL`) each in the width it was last drawn at, row after row.
+/// What a Row on a picture holds, along its foot: each cell at its own width (never under `min`,
+/// `CELL`), as many to a line as fit, each line's cells stretched to fill it, so no line leaves a gap.
 fn band(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let kids = ctx.scope.children(c, "children");
     if kids.is_empty() {
@@ -126,40 +125,8 @@ fn band(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let mut k = ctx.clone();
     k.look = l;
     k.plate = Plate::Off;
-    let n = kids.len();
-    let width = ctx.state(c, "band", window, cx, |_, _| Width(0.));
-    let drawn = width.read(cx).0;
-    let known = if drawn > 0. { Some(drawn) } else { ctx.width };
     let least = c.get("min").and_then(Value::as_f64).map_or(CELL, |m| m.max(1.) as f32);
-    let cols = known.map_or(n, |w| ((w / (least * l.zoom)).floor() as usize).clamp(1, n));
-    let lines: Vec<AnyElement> = kids
-        .chunks(cols)
-        .map(|line| {
-            let cells = k.build_all(line, true, window, cx).into_iter().map(|b| {
-                let cell = div().min_w_0().child(b);
-                if cols == n { cell.flex_1() } else { cell.flex_none().w(relative(1. / cols as f32)) }
-            });
-            div().flex().children(cells).into_any_element()
-        })
-        .collect();
-    let measure = canvas(
-        move |bounds, _, cx| {
-            let w = f32::from(bounds.size.width);
-            if (w - width.read(cx).0).abs() > 0.5 {
-                let width = width.clone();
-                cx.defer(move |cx| {
-                    width.update(cx, |s, cx| {
-                        s.0 = w;
-                        cx.notify();
-                    })
-                });
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full();
-    div().relative().flex().flex_col().bg(l.black).child(measure).children(lines).into_any_element()
+    let cells = k.build_all(&kids, true, window, cx).into_iter().map(|b| div().flex_grow_1().flex_shrink_0().min_w(u(least)).max_w_full().child(b));
+    // A pixel wider than the band, past its clip: the rule after a line's last cell isn't drawn.
+    div().overflow_hidden().bg(l.black).child(div().flex().flex_wrap().mr(px(-l.w1)).children(cells)).into_any_element()
 }

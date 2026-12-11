@@ -317,7 +317,7 @@ fn plates_fixtures() -> Vec<(&'static str, Vec<Value>)> {
             json!({ "id": "camera", "component": "Feed", "action": "camera", "every": 1000, "ratio": 16. / 9. }),
             json!({ "id": "lines", "component": "List", "catalogId": BASIC_CATALOG, "children": ["line", "heat"] }),
             json!({ "id": "line", "component": "Row", "label": { "@path": "/line/label" }, "mark": { "@path": "/line/mark" }, "detail": { "@path": "/line/detail" }, "children": { "componentId": "cell", "path": "/line/cells" } }),
-            json!({ "id": "heat", "component": "Row", "label": heat_label, "min": 160, "children": { "componentId": "control", "path": "/heat/cells" } }),
+            json!({ "id": "heat", "component": "Row", "label": heat_label, "children": { "componentId": "control", "path": "/heat/cells" } }),
             json!({ "id": "cell", "component": "Pick", "title": { "@path": "title" }, "label": { "@path": "label" }, "swatch": { "@path": "swatch" }, "strong": { "@path": "strong" }, "current": { "@path": "current" }, "args": { "@path": "args" }, "action": "set_filament", "groups": [
                 { "key": "type", "choices": ["PLA", "PETG", "ABS", "TPU"] },
                 { "key": "color", "choices": ["FFFFFF", "000000", "FF8000", "0055FF"], "swatches": true, "custom": true },

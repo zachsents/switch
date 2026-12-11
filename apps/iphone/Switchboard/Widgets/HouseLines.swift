@@ -57,11 +57,11 @@ struct RowView: View {
         line
       }
       if !children.isEmpty, plate == .under {
-        // Under a picture: one row of slots, wrapping when the cell is too narrow for them, each at
-        // least `min` wide.
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: node.double(for: "min") ?? 72), spacing: 0)], spacing: 0) {
+        // Under a picture: its cells at their own width (at least `min`), as many to a line as fit,
+        // each line's cells stretched to fill it.
+        BandFlow(least: node.double(for: "min") ?? 72) {
           ForEach(children, id: \.id) { child in
-            ComponentNodeView(node: child).frame(maxWidth: .infinity)
+            ComponentNodeView(node: child)
           }
         }
       } else if !children.isEmpty {
@@ -537,6 +537,57 @@ struct PlayingView: View {
         self.error = error.localizedDescription
       }
       pending = false
+    }
+  }
+}
+
+/// A band's cells along a line at their own width (never under `least`, never over the line),
+/// wrapping onto the next when the line is full, each line's room shared out among its cells so
+/// every line is filled (desktop's band, a page's `.s-cells`).
+struct BandFlow: Layout {
+  var least: CGFloat
+
+  private func widths(_ subviews: Subviews, _ width: CGFloat) -> [CGFloat] {
+    subviews.map { min(width, max(least, $0.sizeThatFits(.unspecified).width)) }
+  }
+
+  private func lines(_ widths: [CGFloat], _ width: CGFloat) -> [[Int]] {
+    var lines: [[Int]] = [[]]
+    var x: CGFloat = 0
+    for (i, w) in widths.enumerated() {
+      if x > 0 && x + w > width {
+        lines.append([])
+        x = 0
+      }
+      lines[lines.count - 1].append(i)
+      x += w
+    }
+    return lines
+  }
+
+  private func height(_ line: [Int], _ subviews: Subviews, _ widths: [CGFloat]) -> CGFloat {
+    line.map { subviews[$0].sizeThatFits(ProposedViewSize(width: widths[$0], height: nil)).height }.max() ?? 0
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width = proposal.width ?? subviews.map { max(least, $0.sizeThatFits(.unspecified).width) }.reduce(0, +)
+    let w = widths(subviews, width)
+    return CGSize(width: width, height: lines(w, width).map { height($0, subviews, w) }.reduce(0, +))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let w = widths(subviews, bounds.width)
+    var y = bounds.minY
+    for line in lines(w, bounds.width) {
+      let spare = (bounds.width - line.map { w[$0] }.reduce(0, +)) / CGFloat(line.count)
+      let tall = height(line, subviews, w)
+      var x = bounds.minX
+      for i in line {
+        let cell = w[i] + spare
+        subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: cell, height: tall))
+        x += cell
+      }
+      y += tall
     }
   }
 }

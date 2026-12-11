@@ -81,8 +81,8 @@ export interface Title {
 
 /**
  * A line with its live mark, name and what's under it, figures at its end, a progress rule along
- * its foot and a countdown to `endsAt`; its children under it in equal columns, wrapping where
- * they'd be narrower than `min`.
+ * its foot and a countdown to `endsAt`; its children under it, each at its own width, wrapping
+ * when a line is full, each line's children stretched to fill it.
  */
 export interface Row {
   readonly label: Bound<string>
@@ -97,7 +97,7 @@ export interface Row {
   /** When it ends, in ms, or null. */
   readonly endsAt?: Bound<number | null>
   readonly children?: ChildList
-  /** Px a child needs (72): its children wrap into as many equal columns as fit. */
+  /** The narrowest a child is, in px (72). */
   readonly min?: number
   /** A page the whole row opens in the browser. */
   readonly url?: Bound<string>

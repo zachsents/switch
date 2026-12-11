@@ -2424,7 +2424,6 @@ const printerWidget = (p: Printer): WidgetDef => ({
         id: "heat",
         component: "Row",
         label: "",
-        min: 160,
         children: { componentId: "control", path: "/heat/cells" },
       },
       {
