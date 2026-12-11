@@ -451,3 +451,106 @@ class WorkFolder(unittest.TestCase):
         self.assertTrue(new.exists())
         self.assertFalse(sent_old.exists())
         self.assertTrue(sent_new.exists())
+
+
+SQUARE_256 = {"printable_area": ["0x0", "256x0", "256x256", "0x256"], "bed_exclude_area": ["0x0", "18x0", "18x28", "0x28"]}
+H2C_BED = {"printable_area": ["0x0", "330x0", "330x320", "0x320"], "bed_exclude_area": []}
+# A 0.12 mm layer's prime tower as Studio printed it from its default spot (x 15, y 220) on a P2S: it ran to y 262.
+OFF_THE_BACK = ("; WIPE_TOWER_BRIM_START\nG1 X11.8 Y216.8 F3000\nG1 X58.2 Y216.8 E1.2\n; WIPE_TOWER_BRIM_END\n"
+                "G1 X100 Y300 ; a travel, no extrusion\n; WIPE_TOWER_START\nG1 X52.5 Y256.5\nG1 X17.5 E1.3\nG1 Y262.3 E0.6\n"
+                "G1 Y250 E-0.8\n; WIPE_TOWER_END\nG1 X128 Y128 E2\n")
+
+
+class PrimeTower(unittest.TestCase):
+    """Two-filament P2S plates at 0.12 mm layers were all refused (Dec 2026): Studio's CLI put the prime tower at y 220,
+    it grew 46 mm, past the back of the 256 mm bed, and the only error shown was the end G-code's "Invalid T65535"."""
+
+    def test_the_tower_starts_with_room_to_grow(self):
+        self.assertEqual(bambu.tower_spot(SQUARE_256), {"wipe_tower_x": "15", "wipe_tower_y": "196"})
+        self.assertEqual(bambu.tower_spot(H2C_BED), {"wipe_tower_x": "15", "wipe_tower_y": "220"})  # room enough already
+        _, y0, _, y1 = bambu.bed(SQUARE_256)[0]
+        self.assertLessEqual(float(bambu.tower_spot(SQUARE_256)["wipe_tower_y"]) + 53, y1)  # the 0.08 mm layers' tower
+
+    def test_the_printed_tower_is_read_from_the_gcode(self):
+        self.assertEqual(bambu.tower_box(OFF_THE_BACK), (11.8, 216.8, 58.2, 262.3))
+        self.assertIsNone(bambu.tower_box("G1 X10 Y10 E1\n"))
+
+    def test_a_tower_off_the_bed_moves_back_on(self):
+        area = bambu.bed(SQUARE_256)[0]
+        moved = bambu.tower_moved({"wipe_tower_x": "15", "wipe_tower_y": "220"}, bambu.tower_box(OFF_THE_BACK), area)
+        self.assertEqual(moved, {"wipe_tower_x": "15", "wipe_tower_y": "210.7"})
+        self.assertIsNone(bambu.tower_moved({}, (11.8, 192.8, 58.2, 238.3), area))
+        self.assertEqual(bambu.tower_moved({"wipe_tower_x": ["250"], "wipe_tower_y": ["5"]}, (246.8, 1.8, 285.0, 40.0), area),
+                         {"wipe_tower_x": "218", "wipe_tower_y": "5"})
+
+    def test_the_failure_is_studios_reason_not_t65535(self):
+        import tempfile
+        work = Path(tempfile.mkdtemp())
+        (work / "result.json").write_text('{"error_string": "Found G-code outside of the printable area.", "return_code": -104}')
+        log = ("[error]   [GCodeProcessor.cpp:5973 process_T] Invalid T command (T65535).\n"
+               "[error]   [BambuStudio.cpp:7759 run] plate 1: found gcode unprintable! error_code = 4\nrun found error, exit\n")
+        self.assertEqual(bambu.slicer_failure(work, log), "Found G-code outside of the printable area.")
+        (work / "result.json").unlink()
+        self.assertEqual(bambu.slicer_failure(work, log + "[error] no plate\n"), "[error] no plate")
+
+
+class PrimeTowerRetry(unittest.TestCase):
+    """A plate whose tower still grows off the bed is sliced once more with the tower moved back on, unless it was
+    placed by hand. Needs Bambu Studio's presets (machine_profile); the slicer itself is a stand-in."""
+
+    def setUp(self):
+        import os
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp())
+        self.cache, self.studio, self.machine = bambu.CACHE, bambu.STUDIO, (bambu.MACHINE, bambu.MODEL, bambu.NOZZLE)
+        self.saved = os.environ.pop("SWITCH_HEAVY", None)
+        bambu.CACHE = self.tmp / "work"
+        studio = self.tmp / "studio"
+        # Refuses a tower at y 220 the way Studio does (the G-code it left, result.json's -104), slices anything else.
+        studio.write_text(f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+a = sys.argv
+out = Path(a[a.index("--outputdir") + 1])
+process = json.loads(Path(a[a.index("--load-settings") + 1].split(";")[1]).read_text())
+with open("{self.tmp}/calls", "a") as f:
+    f.write(process.get("wipe_tower_y", "-") + "\\n")
+if process.get("wipe_tower_y") == "220":
+    (out / "plate_1.gcode").write_text({OFF_THE_BACK!r})
+    (out / "result.json").write_text(json.dumps({{"error_string": "Found G-code outside of the printable area.", "return_code": -104}}))
+    sys.exit(1)
+(out / a[a.index("--export-3mf") + 1]).write_text("sliced")
+""")
+        studio.chmod(0o755)
+        bambu.STUDIO = studio
+        self.stl = self.tmp / "part.stl"
+        self.stl.write_text("solid x\nendsolid x\n")
+
+    def tearDown(self):
+        import os
+        import shutil
+        bambu.CACHE, bambu.STUDIO = self.cache, self.studio
+        bambu.MACHINE, bambu.MODEL, bambu.NOZZLE = self.machine
+        if self.saved is not None:
+            os.environ["SWITCH_HEAVY"] = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def slice(self, tower_auto: bool):
+        process = {"wipe_tower_x": "15", "wipe_tower_y": "220"}
+        bambu.run_slicer([[(str(self.stl), 1)]], self.tmp / "out.gcode.3mf", process, [{}], False, False, tower_auto=tower_auto)
+
+    @unittest.skipUnless(bambu.PROFILES.is_dir(), "needs Bambu Studio's presets")
+    def test_an_auto_tower_off_the_bed_slices_again_moved_on(self):
+        bambu.use_machine("p2s")
+        self.slice(tower_auto=True)
+        self.assertEqual((self.tmp / "calls").read_text().split(), ["220", "210.7"])
+        self.assertEqual((self.tmp / "out.gcode.3mf").read_text(), "sliced")
+
+    @unittest.skipUnless(bambu.PROFILES.is_dir(), "needs Bambu Studio's presets")
+    def test_a_hand_placed_tower_fails_with_studios_reason(self):
+        bambu.use_machine("p2s")
+        with self.assertRaises(SystemExit) as failed:
+            self.slice(tower_auto=False)
+        self.assertIn("Found G-code outside of the printable area.", str(failed.exception.code))
+        self.assertNotIn("T65535", str(failed.exception.code))
+        self.assertEqual((self.tmp / "calls").read_text().split(), ["220"])

@@ -357,6 +357,8 @@ def process_profile(args, kinds: list[str | None], support_type: str = "tree(aut
             p.update(support_top_z_distance="0", support_bottom_z_distance="0")
     if len(kinds) > 1:
         p["enable_prime_tower"] = "0" if args.no_prime_tower else "1"
+        if not args.no_prime_tower:
+            p.update(tower_spot())
     for kv in args.set or []:
         k, v = kv.split("=", 1)
         p[k] = v
@@ -515,7 +517,7 @@ def flush_volume(src: str, dst: str) -> float:
 def purge_settings(filaments: list[dict], explicit: list[bool], fixed: float | None) -> dict:
     """flush_volumes_matrix for the plate's filaments: --purge MM3 for every change, else from their colors. A filament
     whose color wasn't given gets the black-to-white purge into it, since what it really looks like isn't known."""
-    colors = [f["filament_colour"][0] for f in filaments]
+    colors = [(f.get("filament_colour") or ["#FFFFFF"])[0] for f in filaments]  # a preset may carry none: only given colors are read
     worst = flush_volume("000000", "FFFFFF")
     vol = lambda i, j: 0 if i == j else fixed if fixed is not None else flush_volume(colors[i], colors[j]) if explicit[j] else worst  # noqa: E731
     n = len(filaments)
@@ -534,6 +536,76 @@ def bed(machine: dict | None = None) -> tuple[tuple[float, float, float, float],
     box = lambda pts: (min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts), max(y for _, y in pts))  # noqa: E731
     area, exclude = points(m["printable_area"]), points(m.get("bed_exclude_area"))
     return box(area), (box(exclude) if exclude and box(exclude)[2] > box(exclude)[0] else None)
+
+
+# The prime tower. Studio's CLI puts it at its own default spot (x 15, y 220) whatever the bed, and grows it toward +x
+# and +y while slicing: square, its side set by the purge each layer takes, so the thinner the layers the bigger it gets.
+# Measured with its brim on a P2S, two filaments: 35 mm at 0.28 mm layers, 38 at 0.2, 46 at 0.12, 53 at 0.08 (Dec 2026).
+# From y 220 a 0.12 mm plate's tower ran past the back of a 256 mm bed, and Studio refused every such plate as "G-code
+# outside the printable area" (its log shows "Invalid T command (T65535)" first, which is only the end G-code's unload).
+TOWER_DEFAULT = (15.0, 220.0)
+TOWER_ROOM_MM = 60.0  # how far in from the bed's back edge the tower starts, room for it to grow
+TOWER_MARGIN_MM = 3.0  # how far inside the bed a tower that still ran off it is moved back to
+
+
+def tower_spot(machine: dict | None = None) -> dict:
+    """Where the prime tower goes by default: Studio's own spot, moved forward so it starts TOWER_ROOM_MM from the
+    bed's back edge (y 196 on the 256 mm beds; the H2C's 320 mm bed keeps y 220). --set wipe_tower_x/y wins."""
+    (_, y0, _, y1), _ = bed(machine)
+    x, y = TOWER_DEFAULT
+    return {"wipe_tower_x": f"{x:g}", "wipe_tower_y": f"{max(y0, min(y, y1 - TOWER_ROOM_MM)):g}"}
+
+
+def tower_box(gcode: str) -> tuple[float, float, float, float] | None:
+    """Where the prime tower (and its brim) actually printed in a plate's G-code: the box (x0, y0, x1, y1) of the
+    extruding moves inside Studio's WIPE_TOWER blocks, or None when it has none."""
+    x = y = None
+    inside, box = False, None
+    for line in gcode.splitlines():
+        if "WIPE_TOWER_START" in line or "WIPE_TOWER_BRIM_START" in line:
+            inside = True
+        elif "WIPE_TOWER_END" in line or "WIPE_TOWER_BRIM_END" in line:
+            inside = False
+        code = line.split(";", 1)[0]
+        if not re.match(r"\s*G[0-3]\s", code):
+            continue
+        start = (x, y)
+        for axis, v in re.findall(r"([XY])(-?\d+(?:\.\d*)?)", code):
+            x, y = (float(v), y) if axis == "X" else (x, float(v))
+        e = re.search(r"E(-?\d+(?:\.\d*)?)", code)
+        if inside and e and float(e[1]) > 0:  # an extruding move: both its ends
+            for px, py in (start, (x, y)):
+                if px is not None and py is not None:
+                    box = (px, py, px, py) if box is None else (min(box[0], px), min(box[1], py), max(box[2], px), max(box[3], py))
+    return box
+
+
+def tower_moved(process: dict, box, area) -> dict | None:
+    """The prime tower's spot moved by however far its printed `box` ran off the bed `area` (both (x0, y0, x1, y1)),
+    to TOWER_MARGIN_MM inside; None when it stayed on the bed."""
+    def nudge(lo, hi, a0, a1):
+        return a0 + TOWER_MARGIN_MM - lo if lo < a0 else a1 - TOWER_MARGIN_MM - hi if hi > a1 else 0.0
+    dx, dy = nudge(box[0], box[2], area[0], area[2]), nudge(box[1], box[3], area[1], area[3])
+    if not dx and not dy:
+        return None
+    def at(key, default):
+        v = process.get(key, default)
+        return float(v[0] if isinstance(v, list) else v)
+    return {"wipe_tower_x": f"{round(at('wipe_tower_x', TOWER_DEFAULT[0]) + dx, 1):g}",
+            "wipe_tower_y": f"{round(at('wipe_tower_y', TOWER_DEFAULT[1]) + dy, 1):g}"}
+
+
+def slicer_failure(work: Path, log: str) -> str:
+    """Why a slice failed, in Studio's own words: its result.json's error_string (the reason it gives in the app,
+    "Found G-code outside of the printable area...") and the log's other errors, without the noise its check logs on
+    every multi-filament plate (the end G-code's T65535 unload) and the generic lines that follow a refusal."""
+    try:
+        reason = json.loads((work / "result.json").read_text()).get("error_string") or ""
+    except (OSError, ValueError):
+        reason = ""
+    noise = ("Invalid T command (T65535)", "found gcode unprintable", "Slicer_Info_Report", "run found error")
+    errors = [line for line in log.splitlines() if "error" in line.lower() and not any(n in line for n in noise)]
+    return "\n".join(([reason] if reason and reason.lower() != "success." else []) + errors[-6:])
 
 
 def overlap(a, b, gap: float = 0.0) -> bool:
@@ -665,7 +737,7 @@ def on_plate_one(project: Path) -> int:
 
 
 def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, filaments: list[dict], full_start: bool, orient: bool,
-               places: list[tuple[float, float]] | None = None, reach: float = 0.0, ears: bool = False):
+               places: list[tuple[float, float]] | None = None, reach: float = 0.0, ears: bool = False, tower_auto: bool = False):
     """One Bambu Studio CLI slice of `objects` (from parse_objects) onto plate 1, written to `out`. One filament and
     single-part objects go in as STLs; otherwise as a 3MF (write_project) with every filament's settings. With `places`
     (place_objects) each object goes exactly there. Otherwise Studio arranges them, first on a bed shrunk by `reach`
@@ -673,12 +745,13 @@ def run_slicer(objects: list[list[tuple[str, int]]], out: Path, process: dict, f
     and the edge then cuts it (four of six ASA rings on a plate kept 1.2 mm of their 8 mm brim on the edge side, and
     rings warped). The arranged project is then sliced on the whole bed. When they don't all fit that way, they're
     arranged on the whole bed as before, with a note. `ears` puts a brim ear on each object's sharp corners
-    (footprint_corners), for a brim_ears brim."""
+    (footprint_corners), for a brim_ears brim. `tower_auto` (the prime tower wasn't placed by hand): a plate refused
+    because its tower grew off the bed is sliced once more with the tower moved back on (tower_moved)."""
     CACHE.mkdir(parents=True, exist_ok=True)
     tidy_work()
     work = Path(tempfile.mkdtemp(prefix="slice-", dir=CACHE))  # own dir per run: parallel slices sharing a dir clobber each other
     try:
-        _run_slicer(work, objects, out, process, filaments, full_start, orient, places, reach, ears)
+        _run_slicer(work, objects, out, process, filaments, full_start, orient, places, reach, ears, tower_auto)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -719,8 +792,11 @@ def heavy(cmd: list[str]) -> list[str]:
 
 
 def _run_slicer(work: Path, objects: list[list[tuple[str, int]]], out: Path, process: dict, filaments: list[dict],
-                full_start: bool, orient: bool, places: list[tuple[float, float]] | None, reach: float, ears: bool):
+                full_start: bool, orient: bool, places: list[tuple[float, float]] | None, reach: float, ears: bool,
+                tower_auto: bool = False):
     machine = machine_profile(full_start)
+    for stale in ("arranged.3mf", "plate_1.gcode", "result.json"):  # a retry's (below) must not read the try before
+        (work / stale).unlink(missing_ok=True)
     for name, data in (("machine", machine), ("process", process), ("shrunk", shrunk_bed(machine, reach))):
         (work / f"{name}.json").write_text(json.dumps(data))
     for n, f in enumerate(filaments, 1):
@@ -750,11 +826,17 @@ def _run_slicer(work: Path, objects: list[list[tuple[str, int]]], out: Path, pro
     log = subprocess.run(heavy(cmd), capture_output=True, text=True)
     result = work / "out.gcode.3mf"
     if not result.exists():
-        errors = [line for line in (log.stdout + log.stderr).splitlines() if "error" in line.lower()]
+        gcode = work / "plate_1.gcode"
+        box = tower_box(gcode.read_text(errors="replace")) if tower_auto and gcode.exists() else None
+        moved = box and tower_moved(process, box, bed(machine)[0])
+        if moved:
+            print(f"note: the prime tower grew off the bed (x {box[0]:.0f}-{box[2]:.0f} y {box[1]:.0f}-{box[3]:.0f}); slicing again with it "
+                  f"at x {moved['wipe_tower_x']} y {moved['wipe_tower_y']}", file=sys.stderr)
+            return _run_slicer(work, objects, out, {**process, **moved}, filaments, full_start, orient, places, reach, ears)
         # The log alone is kept, the last failure's; its folder goes with the run (run_slicer).
         kept = CACHE / FAILED_LOG
         kept.write_text(log.stdout + log.stderr)
-        sys.exit("slicing failed:\n" + "\n".join(errors[-6:]) + f"\n(full log kept in {kept})")
+        sys.exit("slicing failed:\n" + slicer_failure(work, log.stdout + log.stderr) + f"\n(full log kept in {kept})")
     shutil.move(result, out)
 
 
@@ -777,8 +859,12 @@ def slice_filaments(args, count: int, big: bool = False) -> tuple[list[dict], li
         color = [f"filament_colour=#{colors[i]}"] if i < len(colors) else []
         bed = ([f"cool_plate_temp={CRYOGRIP_BED_C[kind]}", f"cool_plate_temp_initial_layer={CRYOGRIP_BED_C[kind]}"]
                if getattr(args, "plate", None) == "cryogrip" and kind in CRYOGRIP_BED_C else [])
-        out.append(filament_profile(choice, [f"{k}={v}" for k, v in defaults.items()] + (big_footprint_settings(kind) if big else [])
-                                    + bed + color + (args.fset or [])))
+        f = filament_profile(choice, [f"{k}={v}" for k, v in defaults.items()] + (big_footprint_settings(kind) if big else [])
+                             + bed + color + (args.fset or []))
+        # Some presets (Generic PETG HF) carry no color, and Studio then drops that filament from the plate: a PLA plate
+        # with a PETG support interface sliced as PLA alone. Uncolored, it's white (purges still take the worst case).
+        f.setdefault("filament_colour", ["#FFFFFF"])
+        out.append(f)
     return out, [i < len(colors) for i in range(count)]
 
 
@@ -830,11 +916,12 @@ def slice_cmd(args) -> None:
         print("note: no --color for some filaments, so changes into them purge the black-to-white amount; pass --color per filament "
               "(in order) to purge less", file=sys.stderr)
     profile = lambda kind: {**process_profile(args, kinds, kind, bool(big), flat), **purge}  # noqa: E731
+    tower_auto = count > 1 and not args.no_prime_tower and not any(kv.startswith(("wipe_tower_x=", "wipe_tower_y=")) for kv in args.set or [])
     reach = brim_reach(args, kinds, bool(big), flat)
     places = place_objects(args.place, objects, reach) if args.place else None
     def sliced(support: str) -> None:
         run_slicer(objects, out, profile(support), filaments, args.full_start, args.orient, places, reach,
-                   profile(support).get("brim_type") == "brim_ears" and not args.orient)
+                   profile(support).get("brim_type") == "brim_ears" and not args.orient, tower_auto)
         if args.soak:
             soak_plate(out, args.soak)
         info(out, expected=len(objects))
