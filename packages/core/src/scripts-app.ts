@@ -1,5 +1,6 @@
 // The agent's tools for scripts (scripts.ts): set one, list them with a log, retire one.
-import { Brain, defineRead, machines, spaceFor } from "@switch/brain"
+import { getThread } from "@switch/agent"
+import { Brain, defineRead, machines, spaceFor, ThreadId } from "@switch/brain"
 import { Caller, defineApp, Rejected, tool } from "switch-ext-kit"
 import { Effect, Schema } from "effect"
 
@@ -16,6 +17,21 @@ const spaceRead = defineRead("core/scripts-app/space", spaceFor)
 const machinesRead = defineRead("core/scripts-app/machines", (db) =>
   machines(db).map((m) => m.machine),
 )
+/** The login a thread's turns last ran on: `<machine>:<login>` on another machine, bare on the core's. */
+const hostRead = defineRead(
+  "core/scripts-app/host",
+  (db, thread: string) => getThread(db, ThreadId.make(thread))?.host ?? null,
+)
+
+/**
+ * The machine a script runs on when none is named: the one the asking work's turns run on, since
+ * the paths it writes ($HOME/scratch/..., a worktree) are there; the core's own when unknown. On
+ * Dec 10 and 11 two tasks on a Mac set scripts naming their own files and `#!/bin/zsh` without a
+ * machine, and both died at once on the core's Linux machine.
+ */
+export const defaultMachine = (host: string | null, known: readonly string[], core: string) =>
+  known.find((m) => host?.startsWith(`${m}:`) === true) ?? core
+
 /** The scripts not retired, in a space or everywhere. */
 const listRead = defineRead("core/scripts-app/list", (db, space: string | undefined) =>
   listScripts(db, space),
@@ -51,7 +67,7 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
     tool(
       "set",
       {
-        description: `Run a script outside any turn, on a Mac (machine; the core's own, always on, by default), for what nothing records: a port opening, a file appearing, a page changing, a command's result. It never holds a turn or a deploy.
+        description: `Run a script outside any turn, on a machine (machine; by default the one this turn runs on, where its files are), for what nothing records: a port opening, a file appearing, a page changing, a command's result. It never holds a turn or a deploy.
 - run: the script, sh unless it starts with #!.
 - It fires an event with \`switch event <event> [json]\` (there even when the script sets its own PATH): recorded in this space as type <event>, source script, payload {stream: "scripts/<name>", script: <name>, space, data: <json>}. Watch it with expect's when: {"from": "events", "where": [{"field": "type", "op": "==", "value": "<event>"}, {"field": "payload.script", "op": "==", "value": "<name>"}]}.
 - Ending on its own is the event script.ended, data {code, tail} (its exit code and last lines), the same way: watch that for a command's end. Exit 75 (EX_TEMPFAIL) when it should come back later (a guard refused for now): it ends without counting as a failure.
@@ -73,8 +89,9 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
           if (name === "" || input.run.trim() === "") {
             return yield* new Rejected({ reason: "Give a name and the script to run" })
           }
-          const machine = input.machine ?? c.machine
           const known = yield* brain.read(machinesRead)
+          const host = caller.thread === null ? null : yield* brain.read(hostRead, caller.thread)
+          const machine = input.machine ?? defaultMachine(host, known, c.machine)
           if (!known.includes(machine)) {
             return yield* new Rejected({
               reason: `No machine ${machine}: ${known.join(", ")}`,
