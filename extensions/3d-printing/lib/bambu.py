@@ -1159,6 +1159,188 @@ def floating_islands(layers: list[dict], raster: Raster, max_z: float | None = N
     return floating, perched
 
 
+# ------------------------------------------------------------------ trapped support
+# Dec 10, 2026: tree supports with a PETG interface filled the sockets inside a figure's legs and came off encased in
+# them; nothing had looked for support that can't come out. This does, on the G-code: the plate is
+# laid into voxels (TRAP_VOXEL_MM cubes; part beads closed over their infill gaps, support beads apart), and the air
+# around the part is flood-filled from outside (the sides, the top, and the bed, since the part comes off it) through
+# passages at least TRAP_OPENING_MM wide. Support in air that flood doesn't reach sits in a socket, a hole, a hollow or
+# a pocket it can't be pulled out of. It is a warning, never a refusal: the heuristic leans sensitive (a deep narrow
+# pocket under a limb reads trapped too), and the user would rather see a false alarm than miss one. Each spot is drawn.
+
+TRAP_VOXEL_MM = 0.4  # voxel side; a big plate is coarsened until it fits TRAP_MAX_VOXELS
+TRAP_MAX_VOXELS = 60_000_000  # about 60 MB a mask: the whole check stays well under 1 GB on a full bed
+TRAP_OPENING_MM = 4.0  # support can come out of a cavity only through an opening at least this wide
+TRAP_CLOSE_MM = 1.2  # part beads closer than twice this are one solid (sparse infill's gaps)
+TRAP_CORNER_MM = float(os.environ.get("TRAP_CORNER_MM", 2.0))  # air this far (through air) from the swept air is a corner, not a pocket
+TRAP_MIN_MM3 = 3.0  # trapped support smaller than this is a rasterizing crumb at a wall
+TRAP_LEFT_OUT = re.compile(r"(?i)brim|skirt|prime tower|wipe tower|purge|custom|wipe|unknown")
+
+
+def trap_voxels(layers: list[dict], v: float):
+    """The plate as voxels: (part, support, (x0, y0, pad)) bool arrays [z, y, x], z 0 the bed's side of the first
+    layer after `pad` voxels of air below; the part's beads closed over infill gaps layer by layer."""
+    import numpy as np
+    from scipy import ndimage
+    from PIL import Image, ImageDraw
+    pad_mm = TRAP_OPENING_MM + 2 * v
+    lo, hi, top = [1e9, 1e9], [-1e9, -1e9], 0.0
+    for layer in layers:
+        for s in layer["strokes"]:
+            if s[0] and not TRAP_LEFT_OUT.search(s[0]):
+                for x, y in s[3]:
+                    lo[0], lo[1], hi[0], hi[1] = min(lo[0], x), min(lo[1], y), max(hi[0], x), max(hi[1], y)
+                top = max(top, layer["z"])
+    x0, y0 = lo[0] - pad_mm, lo[1] - pad_mm
+    w, h = int((hi[0] + pad_mm - x0) / v) + 2, int((hi[1] + pad_mm - y0) / v) + 2
+    pad = int(np.ceil(pad_mm / v))
+    nz = int(np.ceil(top / v)) + 2 * pad + 1
+    part, sup = np.zeros((nz, h, w), bool), np.zeros((nz, h, w), bool)
+    r = max(1, round(TRAP_CLOSE_MM / v))
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+    disk = xx**2 + yy**2 <= r * r
+    for layer in layers:
+        k = pad + int(max(0.0, layer["z"] - 1e-6) // v)
+        for support, into in ((False, part), (True, sup)):
+            strokes = [s for s in layer["strokes"] if s[0] and is_support(s[0]) == support and not TRAP_LEFT_OUT.search(s[0])]
+            if not strokes:
+                continue
+            img = Image.new("1", (w, h))
+            d = ImageDraw.Draw(img)
+            for s in strokes:
+                d.line([((x - x0) / v, (y - y0) / v) for x, y in s[3]], fill=1, width=max(1, round(s[1] / v)))
+            into[k] |= np.asarray(img)
+    for k in range(nz):
+        if part[k].any():
+            part[k] |= ndimage.binary_closing(part[k], disk)
+    return part, sup, (x0, y0, pad)
+
+
+def cube_filter(mask, r: int, grow: bool):
+    """`mask` eroded (grow False) or dilated by a cube 2r+1 voxels a side, one axis at a time (uint8, no float)."""
+    from scipy import ndimage
+    out = mask.view("uint8")
+    f = ndimage.maximum_filter1d if grow else ndimage.minimum_filter1d
+    for axis in range(3):
+        out = f(out, 2 * r + 1, axis=axis, mode="constant", cval=0 if grow else 1)
+    return out.astype(bool)
+
+
+def trapped_supports(layers: list[dict], names: dict | None = None) -> tuple[list[dict], dict | None]:
+    """Support the part encloses: [{z0, z1, box (mm), mm3, objects}], biggest first, and what to draw them from."""
+    import numpy as np
+    from scipy import ndimage
+    if not any(is_support(s[0]) for layer in layers for s in layer["strokes"]):
+        return [], None
+    v = TRAP_VOXEL_MM
+    while True:  # coarsen a big plate rather than run out of memory
+        span = [1e9, 1e9, -1e9, -1e9]
+        for layer in layers[:: max(1, len(layers) // 50)]:
+            for s in layer["strokes"]:
+                for x, y in (s[3][0], s[3][-1]):
+                    span = [min(span[0], x), min(span[1], y), max(span[2], x), max(span[3], y)]
+        est = ((span[2] - span[0]) / v + 30) * ((span[3] - span[1]) / v + 30) * (max(l["z"] for l in layers) / v + 30)
+        if est <= TRAP_MAX_VOXELS or v >= 1.0:
+            break
+        v = round(v + 0.1, 2)
+    part, sup, (x0, y0, pad) = trap_voxels(layers, v)
+    free = ~part
+    del part
+    r = max(1, int(round(TRAP_OPENING_MM / 2 / v)))
+    roomy = cube_filter(free, r, grow=False)  # where a TRAP_OPENING_MM cube of air fits
+    labels, _ = ndimage.label(roomy)
+    del roomy
+    edge = np.unique(np.concatenate([labels[0].ravel(), labels[-1].ravel(), labels[:, 0].ravel(), labels[:, -1].ravel(),
+                                     labels[:, :, 0].ravel(), labels[:, :, -1].ravel()]))
+    out = np.isin(labels, edge[edge > 0])
+    del labels
+    reached = cube_filter(out, r + 1, grow=True) & free  # the air a cube from outside sweeps (one voxel to spare)
+    del out
+    # A corner the cube can't reach into isn't a pocket: support within TRAP_CORNER_MM of that air, through air, comes out.
+    reached = ndimage.binary_dilation(reached, iterations=max(1, round(TRAP_CORNER_MM / v)), mask=free)
+    trapped = sup & free & ~reached
+    del reached
+    groups, _ = ndimage.label(trapped, np.ones((3, 3, 3), bool))
+    found = []
+    for i, sl in enumerate(ndimage.find_objects(groups), 1):
+        n = int((groups[sl] == i).sum())
+        if n * v**3 < TRAP_MIN_MM3:
+            continue
+        zs, ys, xs = sl
+        found.append({"z0": round((zs.start - pad) * v, 1), "z1": round((zs.stop - pad) * v, 1), "mm3": round(n * v**3, 1),
+                      "box": (round(x0 + xs.start * v, 1), round(y0 + ys.start * v, 1), round(x0 + xs.stop * v, 1), round(y0 + ys.stop * v, 1))})
+    found.sort(key=lambda f: -f["mm3"])
+    for f in found:
+        f["objects"] = trap_objects(layers, f, names or {})
+    return found, ({"free": free, "sup": sup, "trapped": groups > 0, "x0": x0, "y0": y0, "pad": pad, "v": v} if found else None)
+
+
+def trap_objects(layers: list[dict], f: dict, names: dict) -> list[str]:
+    """The objects whose part beads lie within 2 mm of a spot, by name."""
+    x0, y0, x1, y1 = f["box"]
+    ids = set()
+    for layer in layers:
+        if f["z0"] - 0.5 <= layer["z"] <= f["z1"] + 0.5:
+            for s in layer["strokes"]:
+                if s[2] is not None and not is_support(s[0]) and s[2] not in ids and any(
+                        x0 - 2 <= x <= x1 + 2 and y0 - 2 <= y <= y1 + 2 for x, y in s[3][:: max(1, len(s[3]) // 20)]):
+                    ids.add(s[2])
+    return sorted(names.get(o, f"object {o}") for o in ids)
+
+
+def trap_words(f: dict, cubic: str = "mm³") -> str:
+    x0, y0, x1, y1 = f["box"]
+    what = ", ".join(f["objects"]) or "the part"
+    return f"{f['mm3']:.0f} {cubic} inside {what} at z {f['z0']:.1f}-{f['z1']:.1f}, x {x0:.0f}-{x1:.0f} y {y0:.0f}-{y1:.0f}"
+
+
+def draw_trapped(found: list[dict], grid: dict, out: Path, title: str, most: int = 6) -> Path:
+    """A sheet: per spot, the layer through its middle from above and a section through it from the side, the part
+    gray, support orange, the trapped support red, numbered as the warning lists them."""
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+    v, x0, y0, pad = grid["v"], grid["x0"], grid["y0"], grid["pad"]
+    free, sup, bad = grid["free"], grid["sup"], grid["trapped"]
+    scale = max(2, round(2.4 / v))
+    font, big = ImageFont.load_default(size=14), ImageFont.load_default(size=18)
+
+    def tile(sl):
+        rgb = np.full(free[sl].shape + (3,), 255, np.uint8)
+        rgb[~free[sl]] = (160, 160, 160)
+        rgb[sup[sl]] = (245, 165, 50)
+        rgb[bad[sl]] = (225, 25, 25)
+        im = Image.fromarray(rgb[::-1])  # y up from above, z up from the side
+        return im.resize((im.width * scale, im.height * scale), Image.NEAREST)
+
+    rows = []
+    for n, f in enumerate(found[:most], 1):
+        m = round(8 / v)
+        xa, xb = max(0, int((f["box"][0] - x0) / v) - m), int((f["box"][2] - x0) / v) + m
+        ya, yb = max(0, int((f["box"][1] - y0) / v) - m), int((f["box"][3] - y0) / v) + m
+        zc = pad + int((f["z0"] + f["z1"]) / 2 / v)
+        yc = int(((f["box"][1] + f["box"][3]) / 2 - y0) / v)
+        zb = min(free.shape[0], zc + round(25 / v))
+        rows.append((n, f, tile((zc, slice(ya, yb), slice(xa, xb))), tile((slice(max(0, zc - round(25 / v)), zb), yc, slice(xa, xb)))))
+    W = max(40 + a.width + 30 + b.width for _, _, a, b in rows) + 20
+    H = 50 + sum(max(a.height, b.height) + 50 for _, _, a, b in rows)
+    head = [f"TRAPPED SUPPORT: {title}", "red: support the part encloses (may not come out)   orange: support   gray: part"]
+    W = max([W] + [round(big.getlength(t)) + 30 for t in head] + [round(font.getlength(trap_words(f, "mm3"))) + 380 for _, f, _, _ in rows])
+    sheet = Image.new("RGB", (W, H + 26), "white")
+    d = ImageDraw.Draw(sheet)
+    d.text((14, 10), head[0], fill=(180, 0, 0), font=big)
+    d.text((14, 34), head[1], fill="black", font=font)
+    y = 76
+    for n, f, a, b in rows:
+        d.text((14, y), f"{n}. {trap_words(f, 'mm3')}   (left: from above at z {(f['z0'] + f['z1']) / 2:.1f}; right: from the front through it)",
+               fill=(180, 0, 0), font=font)
+        sheet.paste(a, (40, y + 22))
+        sheet.paste(b, (40 + a.width + 30, y + 22))
+        y += max(a.height, b.height) + 50
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out)
+    return out
+
+
 def thin_trunks(layers: list[dict], raster: Raster, perched: list[dict]) -> list[dict]:
     """Perched islands that grow heavy on thin supports: 15 mm higher, the part grown from the island (not yet joined to
     the rest of the part) covers at least HEAVY_MM2, while halfway down to the bed the supports under it total less than
@@ -1377,10 +1559,25 @@ def check(path: Path, max_z: float | None = None) -> dict:
         if cfg.get("support_on_build_plate_only") == "1":
             warnings.append("supports from the bed only: overhangs above other parts of the model get none; check them, or use --supports everywhere")
 
+    trapped, picture = [], None
+    if supports:
+        found, grid = trapped_supports(layers, names)
+        if found:
+            picture = draw_trapped(found, grid, CACHE / "trapped" / f"{path.name.removesuffix('.gcode.3mf')}-trapped.png", path.name)
+            del grid
+            trapped = found
+            warnings.insert(0, f"TRAPPED SUPPORT: {len(found)} spot(s) of support the part encloses, which may not come out: "
+                            + listing([f"{n}. {trap_words(f)}" for n, f in enumerate(found, 1)], 6)
+                            + f". Picture of each spot: {picture}. Support sealed in a socket, hole, hollow or pocket (no way out at least "
+                            f"{TRAP_OPENING_MM:g} mm square) prints encased in the part. Look at the picture and the "
+                            "supports in 3D before printing: re-orient, block that support (a support blocker or support_on_build_plate_only), "
+                            "or print as is only if it's a false alarm. Put the picture at the top of the print card")
+
     checked = f"to z {max_z:g}" if max_z is not None and layers and layers[-1]["z"] > max_z else "all"
     print(f"check {path.name}: {cfg.get('filament_type', '?')}, {len(layers)} layers ({checked} checked) in {time.monotonic() - started:.1f} s")
     return {"errors": errors, "warnings": warnings, "tree_floating": bool(tree and islands),
-            "wants_brim": bool(small or (not raft and bare_pads) or (tree and perched_pads))}
+            "wants_brim": bool(small or (not raft and bare_pads) or (tree and perched_pads)),
+            "trapped": trapped, "trapped_picture": str(picture) if picture else None}
 
 
 def report_check(path: Path, max_z: float | None = None) -> dict:
@@ -2254,10 +2451,12 @@ def plan_cmd(args):
     req["ams_map"] = [ams_arg(x) for x in slots] if len(slots) > 1 else None
     req["force"] = bool(req.get("force"))
     checked, notes = io.StringIO(), []
-    errors = 0
+    errors, trapped = 0, {}
     if req.get("check"):
         with contextlib.redirect_stdout(checked):
-            errors = len(report_check(path)["errors"])
+            result = report_check(path)
+        errors = len(result["errors"])
+        trapped = {"trapped": result["trapped"], "trapped_picture": result["trapped_picture"]} if result["trapped"] else {}
         if errors and not req["force"]:
             raise PrinterError("not sending: check found errors (fix the slice, or pass force if you've looked and it's fine):\n"
                                + checked.getvalue().rstrip())
@@ -2311,7 +2510,7 @@ def plan_cmd(args):
         send = for_printer(send)
     payload = project_file_payload(path.name, hashlib.md5(send.read_bytes()).hexdigest(), plan, False, req.get("level", True),
                                   bool(req.get("vibration")) and here not in STOCK_MODELS)  # no calibration asked of a stock-only printer
-    print(json.dumps({"printer": name, "check": checked.getvalue().splitlines(), "errors": errors, "setting": setting, "plan": describe_plan(plan),
+    print(json.dumps({"printer": name, "check": checked.getvalue().splitlines(), "errors": errors, **trapped, "setting": setting, "plan": describe_plan(plan),
                       "notes": notes, "purge": purge, "signature": plan["signature"], "send": str(send), "payload": payload}))
 
 

@@ -1004,6 +1004,8 @@ const planned = Schema.Struct({
   printer: Schema.String,
   check: Schema.Array(Schema.String),
   errors: Schema.Finite,
+  trapped: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  trapped_picture: Schema.optionalKey(Schema.NullOr(Schema.String)),
   setting: Schema.NullOr(
     Schema.Struct({
       ams_id: Schema.Finite,
@@ -1028,6 +1030,19 @@ const decodePlan = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Union([Schema.Struct({ error: Schema.String }), planned])),
 )
 type Planned = typeof planned.Type
+
+/**
+ * The check's trapped-support warning, loud at the top of print's answer (Dec 10: support sealed in a
+ * figure's legs). Never a refusal: the heuristic leans sensitive, so it's for the agent and the user to look before
+ * the start, with the picture of each spot.
+ */
+const trappedOf = (p: Planned) =>
+  p.trapped !== undefined && p.trapped.length > 0
+    ? {
+        warning: `TRAPPED SUPPORT: ${p.trapped.length} spot(s) of support the part may enclose. Look at the picture (${p.trapped_picture ?? "not drawn"}) and the supports in 3D before starting, and put the picture at the top of the print card.`,
+        trapped: { spots: p.trapped, picture: p.trapped_picture ?? null },
+      }
+    : {}
 
 /** The library's print planning: the CLI's `bambu print` up to the send (lib/bambu.py plan). */
 const planPrint = async (request: Record<string, unknown>): Promise<Planned> => {
@@ -1289,7 +1304,7 @@ const print = tool(
   "print",
   {
     description:
-      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
+      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force; support the part encloses, which may not come out, is a loud warning at the top of the answer with a picture of each spot, never a refusal), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
     input: Schema.Struct({
       printer: Schema.String,
       file: Schema.String,
@@ -1340,6 +1355,7 @@ const print = tool(
       const { link } = e
       if (dryRun) {
         return {
+          ...trappedOf(first),
           printer: printers.view(e),
           job: null,
           plan: first.plan,
@@ -1446,6 +1462,7 @@ const print = tool(
           `still going after ${ANSWER_MS / 1000} s, ${progressOf(sending, Date.now())}; it starts on its own once it's up (printers.job_started), or fails as printers.start_failed. Don't send it again.`,
         )
         return {
+          ...trappedOf(first),
           printer: printers.view(e),
           job: null,
           start: { outcome: "sending" as const, progress: progressOf(sending, Date.now()) },
@@ -1465,6 +1482,7 @@ const print = tool(
       }
       const job = printers.jobs.get(id)
       return {
+        ...trappedOf(first),
         printer: printers.view(e),
         job: job?.endedAt === null && job.file === plateStem(name) ? job.id : null,
         start,

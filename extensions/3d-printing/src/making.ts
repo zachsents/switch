@@ -133,7 +133,7 @@ const check = tool(
   "check",
   {
     description:
-      "The pre-print check of a sliced plate: floating islands, thin trunks, brims, support pads, first-layer temperatures. It fails on any ERROR; print runs it too and refuses on errors.",
+      "The pre-print check of a sliced plate: floating islands, thin trunks, brims, support pads, first-layer temperatures, and support the part encloses (in a socket, hole, hollow or pocket it may not come out of: a TRAPPED SUPPORT warning first, with a picture of each spot; a warning, never a refusal). It fails on any ERROR; print runs it too and refuses on errors.",
     readOnly: true,
     input: Schema.Struct({ file: Schema.String, maxZ: Schema.optionalKey(Schema.Finite) }),
   },

@@ -15,3 +15,33 @@ test("lib/bambu.py plans", () => {
   expect(run.stderr.toString()).toContain("OK")
   expect(run.exitCode).toBe(0)
 })
+
+// The check's trapped-support warning (lib/test_trapped.py), with the libraries bambu.py runs with. Needs uv, as the
+// extension does.
+test.skipIf(Bun.which("uv") === null)(
+  "lib/bambu.py finds trapped support",
+  () => {
+    const lib = path.join(import.meta.dir, "..", "lib")
+    const run = Bun.spawnSync(
+      [
+        "uv",
+        "run",
+        "--quiet",
+        "--with",
+        "numpy",
+        "--with",
+        "scipy",
+        "--with",
+        "pillow",
+        "python",
+        "-m",
+        "unittest",
+        "test_trapped",
+      ],
+      { cwd: lib, stdout: "pipe", stderr: "pipe" },
+    )
+    expect(run.stderr.toString()).toContain("OK")
+    expect(run.exitCode).toBe(0)
+  },
+  300_000,
+)
