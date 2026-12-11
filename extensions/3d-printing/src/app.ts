@@ -2436,6 +2436,7 @@ const printerWidget = (p: Printer): WidgetDef => ({
         args: { "@path": "args" },
         groups: { "@path": "groups" },
         action: { "@path": "action" },
+        press: { "@path": "press" },
       },
     ]),
 })

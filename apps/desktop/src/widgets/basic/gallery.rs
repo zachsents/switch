@@ -322,7 +322,7 @@ fn plates_fixtures() -> Vec<(&'static str, Vec<Value>)> {
                 { "key": "type", "choices": ["PLA", "PETG", "ABS", "TPU"] },
                 { "key": "color", "choices": ["FFFFFF", "000000", "FF8000", "0055FF"], "swatches": true, "custom": true },
             ] }),
-            json!({ "id": "control", "component": "Pick", "title": { "@path": "title" }, "label": { "@path": "label" }, "strong": { "@path": "strong" }, "current": { "@path": "current" }, "args": { "@path": "args" }, "groups": { "@path": "groups" }, "action": { "@path": "action" } }),
+            json!({ "id": "control", "component": "Pick", "title": { "@path": "title" }, "label": { "@path": "label" }, "strong": { "@path": "strong" }, "current": { "@path": "current" }, "args": { "@path": "args" }, "groups": { "@path": "groups" }, "action": { "@path": "action" }, "press": { "@path": "press" } }),
         ];
         vec![
             json!({ "version": "1.0", "createSurface": { "surfaceId": "fixture", "catalogId": sw } }),
@@ -341,16 +341,16 @@ fn plates_fixtures() -> Vec<(&'static str, Vec<Value>)> {
     };
     let high = ["Off", "190", "200", "210", "220", "230", "240", "250", "260", "270", "280", "300"];
     let low = ["Off", "35", "45", "55", "60", "65", "70", "80", "90", "100", "110"];
-    let push = json!({ "title": "", "label": "Extrude", "strong": false, "current": {}, "args": { "device": "x" }, "action": "extrude", "groups": [{ "key": "mm", "choices": ["−25", "−10", "−5", "+5", "+10", "+25"] }] });
-    let feed = json!({ "title": "", "label": "Filament", "strong": false, "current": {}, "args": { "device": "x" }, "action": "load", "groups": [{ "key": "slot", "choices": ["A1", "A2", "A3", "Unload"] }] });
+    let push = json!({ "title": "", "label": "Extrude", "strong": false, "press": true, "current": {}, "args": { "device": "x" }, "action": "extrude", "groups": [{ "key": "mm", "choices": ["−25", "−10", "−5", "+5", "+10", "+25"] }] });
+    let feed = json!({ "title": "", "label": "Filament", "strong": false, "press": true, "current": {}, "args": { "device": "x" }, "action": "load", "groups": [{ "key": "slot", "choices": ["A1", "A2", "A3", "Unload"] }] });
     let small = json!({
         "line": { "label": "P2S", "detail": "Idle", "cells": [slot("A1", "PLA", "FF8000"), slot("A2", "PETG", "FFFFFF"), slot("A3", "PLA", "000000"), slot("A4", "", ""), slot("Ext", "TPU", "0055FF")] },
         "heat": { "cells": [
-            heat("Nozzle", "28°C (82°F)", false, "nozzle", "Off", &high),
+            heat("Nozzle", "210°C (410°F)", true, "nozzle", "210", &high),
             heat("Bed", "41 → 60°C (140°F)", true, "bed", "60", &low),
             heat("Chamber", "27°C (81°F)", false, "", "", &[]),
-            push.clone(),
-            feed.clone(),
+            push,
+            feed,
         ] },
     });
     let colors = ["FF8000", "FFFFFF", "000000", "0055FF", "00AA00", "FF0000", "888888", "FFD700", "8000FF"];
@@ -363,8 +363,6 @@ fn plates_fixtures() -> Vec<(&'static str, Vec<Value>)> {
             heat("Right", "31°C (88°F)", false, "nozzle", "Off", &high),
             heat("Bed", "60°C (140°F)", true, "bed", "60", &low),
             heat("Chamber", "35°C (95°F)", false, "", "", &[]),
-            push,
-            feed,
         ] },
     });
     vec![

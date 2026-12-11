@@ -209,6 +209,8 @@ export interface Control {
   readonly args: Readonly<Record<string, string>>
   readonly action: string
   readonly groups: readonly { readonly key: string; readonly choices: readonly string[] }[]
+  /** An action (Extrude, Filament), drawn as a key; a heater is a reading. */
+  readonly press?: boolean
 }
 
 const TITLES: Readonly<Record<HeaterKey, string>> = {
@@ -282,6 +284,7 @@ export const controlsFor = (v: View, busy: boolean): Control[] => {
             title: "",
             label: "Extrude",
             strong: false,
+            press: true,
             current: { mm: "+10", ...(hot.length > 1 ? { extruder: "Right" } : {}) },
             args: {
               printer: v.id,
@@ -304,6 +307,7 @@ export const controlsFor = (v: View, busy: boolean): Control[] => {
             title: "",
             label: "Filament",
             strong: false,
+            press: true,
             current: { slot: fed === undefined ? (loaded[0]?.slot ?? "") : "Unload" },
             args: { printer: v.id },
             action: "load",

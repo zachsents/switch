@@ -57,9 +57,9 @@ struct RowView: View {
         line
       }
       if !children.isEmpty, plate == .under {
-        // Under a picture: its cells at their own width (at least `min`), as many to a line as fit,
-        // each line's cells stretched to fill it.
-        BandFlow(least: node.double(for: "min") ?? 72) {
+        // Under a picture: its cells at their own width (at least `min`), packed from the left,
+        // wrapping when a line is full.
+        BandFlow(least: node.double(for: "min") ?? 0) {
           ForEach(children, id: \.id) { child in
             ComponentNodeView(node: child)
           }
@@ -249,20 +249,31 @@ struct PickView: View {
   }
 
   private var key: some View {
-    HStack(spacing: 6) {
+    let press = node.bool(for: "press") == true
+    let compact = plate == .under
+    return HStack(spacing: 6) {
       if let swatch = node.string(for: "swatch"), !swatch.isEmpty { Swatch(color: swatch) }
       if let title = node.string(for: "title"), !title.isEmpty {
         Text(title).font(SIS.text(12, weight: .semibold)).foregroundStyle(SIS.ink3).lineLimit(1).fixedSize()
       }
       Text(node.string(for: "label") ?? "")
         .font(SIS.text(12, weight: node.bool(for: "strong") == true ? .semibold : .regular))
-        .foregroundStyle(node.bool(for: "strong") == true ? SIS.ink : SIS.ink2)
+        .foregroundStyle(node.bool(for: "strong") == true || press ? SIS.ink : SIS.ink2)
         .lineLimit(1)
       Spacer(minLength: 0)
     }
-    .padding(.horizontal, plate == .under ? 10 : SIS.inset)
-    .frame(maxWidth: .infinity, minHeight: plate == .under ? 32 : SIS.row)
-    .background(open ? SIS.selected : Color.clear)
+    .padding(.horizontal, compact ? 8 : SIS.inset)
+    .frame(maxWidth: .infinity, minHeight: compact ? (press ? 24 : 32) : SIS.row)
+    // An action is a key to press, outlined; a reading is bare.
+    .background {
+      if press {
+        RoundedRectangle(cornerRadius: 5).fill(open ? SIS.selected : Color.clear)
+        RoundedRectangle(cornerRadius: 5).strokeBorder(SIS.ink3, lineWidth: SIS.line)
+      } else if open {
+        SIS.selected
+      }
+    }
+    .padding(.vertical, compact && press ? 4 : 0)
     .contentShape(.rect)
   }
 }
@@ -544,10 +555,12 @@ struct PlayingView: View {
 }
 
 /// A band's cells along a line at their own width (never under `least`, never over the line),
-/// wrapping onto the next when the line is full, each line's room shared out among its cells so
-/// every line is filled (desktop's band, a page's `.s-cells`).
+/// packed from the left `gap` apart, wrapping onto the next when the line is full (desktop's band,
+/// a page's `.s-cells`).
 struct BandFlow: Layout {
   var least: CGFloat
+  var gap: CGFloat = 4
+  var inset: CGFloat = 4
 
   private func widths(_ subviews: Subviews, _ width: CGFloat) -> [CGFloat] {
     subviews.map { min(width, max(least, $0.sizeThatFits(.unspecified).width)) }
@@ -562,7 +575,7 @@ struct BandFlow: Layout {
         x = 0
       }
       lines[lines.count - 1].append(i)
-      x += w
+      x += w + gap
     }
     return lines
   }
@@ -572,22 +585,22 @@ struct BandFlow: Layout {
   }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? subviews.map { max(least, $0.sizeThatFits(.unspecified).width) }.reduce(0, +)
-    let w = widths(subviews, width)
-    return CGSize(width: width, height: lines(w, width).map { height($0, subviews, w) }.reduce(0, +))
+    let width = proposal.width ?? subviews.map { max(least, $0.sizeThatFits(.unspecified).width) + gap }.reduce(2 * inset, +)
+    let room = max(0, width - 2 * inset)
+    let w = widths(subviews, room)
+    return CGSize(width: width, height: lines(w, room).map { height($0, subviews, w) }.reduce(0, +))
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    let w = widths(subviews, bounds.width)
+    let room = max(0, bounds.width - 2 * inset)
+    let w = widths(subviews, room)
     var y = bounds.minY
-    for line in lines(w, bounds.width) {
-      let spare = (bounds.width - line.map { w[$0] }.reduce(0, +)) / CGFloat(line.count)
+    for line in lines(w, room) {
       let tall = height(line, subviews, w)
-      var x = bounds.minX
+      var x = bounds.minX + inset
       for i in line {
-        let cell = w[i] + spare
-        subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: cell, height: tall))
-        x += cell
+        subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w[i], height: tall))
+        x += w[i] + gap
       }
       y += tall
     }

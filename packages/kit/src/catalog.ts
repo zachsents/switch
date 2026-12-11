@@ -126,6 +126,8 @@ export interface Pick {
   readonly current?: Bound<Readonly<Record<string, unknown>>>
   readonly action: Bound<string>
   readonly args?: Bound<Readonly<Record<string, unknown>>>
+  /** A key to press (an action, not a reading): drawn as a key; a page, which can't press, leaves it out. */
+  readonly press?: Bound<boolean>
 }
 
 /** A live picture, a frame from `action` with `args` every `every` ms, edge to edge at `ratio`. */

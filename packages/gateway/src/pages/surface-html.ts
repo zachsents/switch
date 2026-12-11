@@ -1384,13 +1384,17 @@ const SWITCH: Record<string, Part> = {
     return `<div class="s-item">${head === "" ? "" : `<div class="s-line">${head}</div>`}${rule}${under}</div>`
   },
   // A key: its swatch, its name (a slot's, muted) and what it holds, on one line that never wraps.
+  // A key only to press (an action) is left out: a page can't press it.
   Pick: (p, s) => {
+    if (s.value(p.press) === true) {
+      return ""
+    }
     const swatch = s.text(p.swatch)
     const hex = /^#?[0-9a-f]{6}$/iu.test(swatch) ? `#${swatch.replace("#", "")}` : null
     const box =
       hex === null
         ? ""
-        : `<svg class="s-mark" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><rect width="10" height="10" fill="${hex}"/></svg>`
+        : `<svg class="s-mark" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><rect x=".5" y=".5" width="9" height="9" fill="${hex}" stroke="var(--line)"/></svg>`
     const title = s.text(p.title)
     const named = title === "" ? "" : `<span class="s-pick-title">${esc(title)}</span>`
     const strong = s.value(p.strong) === true ? " s-pick-strong" : ""
@@ -1635,8 +1639,8 @@ export const SURFACE_CSS: string = [
   ".s-time{flex:none;width:68px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}",
   ".s-mark,.s-box,.s-glyph{flex:none;display:block}",
   ".s-glyph{margin:5px 8px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
-  ".s-cells{display:flex;flex-wrap:wrap}",
-  ".s-cells>*{flex:1 0 auto;min-width:var(--min,72px);max-width:100%}",
+  ".s-cells{display:flex;flex-wrap:wrap;column-gap:14px}",
+  ".s-cells>*{flex:none;min-width:var(--min,0);max-width:100%}",
   ".s-progress{display:block;width:100%}",
   ".s-title{display:flex;align-items:center;gap:10px;margin:0;padding:8px;font-size:16px;font-weight:600}",
   ".s-h{margin:0;padding:4px 8px;font-size:14px;font-weight:600}",

@@ -110,6 +110,8 @@ pub fn pick(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
     let label = ctx.scope.text(c, "label");
     let sw = ctx.scope.text(c, "swatch");
     let strong = ctx.scope.flag(c, "strong");
+    // A key to press (an action, not a reading): outlined, its word in full ink.
+    let press = ctx.scope.flag(c, "press");
     let open = state.read(cx).open;
     // Open while what it holds changes: the choices start again from the new.
     let stale = open && state.read(cx).current != current_sig;
@@ -206,12 +208,12 @@ pub fn pick(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
         .aria_expanded(open)
         .track_focus(&trigger_focus.clone().tab_index(0).tab_stop(true))
         .flex()
-        .h(u(24.))
+        .map(|d| if press { d.h(u(20.)).my(u(2.)).mx(u(4.)).rounded(u(4.)).border(px(l.w1)).border_color(l.line2) } else { d.h(u(24.)) })
         .min_w_0()
         .items_center()
         .gap(u(6.))
         .px(u(8.))
-        .when(!ctx.last, |d| d.border_r(px(l.w1)).border_color(l.line1))
+        .when(!ctx.last && !press, |d| d.border_r(px(l.w1)).border_color(l.line1))
         .when(!groups.is_empty(), |d| d.hover(crate::kit::lit(&l)).on_click(move |_, window, cx| opener(window, cx)))
         .when(open, |d| d.bg(l.hover))
         .when(!sw.is_empty(), |d| d.child(swatch(&sw, 12., false, &l)))
@@ -222,7 +224,7 @@ pub fn pick(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
                 .truncate()
                 .text_size(u(11.))
                 .line_height(u(14.))
-                .map(|d| if strong { d.font_weight(FontWeight::SEMIBOLD).text_color(l.ink) } else { d.text_color(l.ink2) })
+                .map(|d| if strong { d.font_weight(FontWeight::SEMIBOLD).text_color(l.ink) } else if press { d.text_color(l.ink) } else { d.text_color(l.ink2) })
                 .child(label),
         );
     let mut out = div().relative().min_w_0().child(trigger);

@@ -5,7 +5,7 @@
 //! In a column with a live picture (a camera and its printer), the line is the picture's name plate
 //! (black, flush left near the top, rounded at the right, the name in the sign face and where it's
 //! at after it; none with nothing to say) and what it holds a black band along the picture's foot,
-//! its cells flowing at their own width (at least its `min`, 72 px; index.css), each line filled; the column stacks each Row's plate and
+//! its cells packed at their own width (at least its `min`), wrapping; the column stacks each Row's plate and
 //! band.
 
 use gpui::{AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative};
@@ -17,9 +17,6 @@ use crate::time::now_ms;
 use crate::widgets::basic::{data, span_of, tick, warn};
 use crate::widgets::house::runner;
 use crate::widgets::render::{Ctx, Plate};
-
-/// The narrowest a cell of a band on a picture is, unless its Row says (`min`).
-const CELL: f32 = 72.;
 
 /// The look on a picture: black, the inks white.
 pub fn on_picture(l: &Look) -> Look {
@@ -114,8 +111,8 @@ pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElemen
     div().flex().flex_col().when(!kids.is_empty(), |d| d.pb(u(6.))).child(head).children(under).into_any_element()
 }
 
-/// What a Row on a picture holds, along its foot: each cell at its own width (never under `min`,
-/// `CELL`), as many to a line as fit, each line's cells stretched to fill it, so no line leaves a gap.
+/// What a Row on a picture holds, along its foot: each cell at its own width (never under its
+/// `min`), as many to a line as fit, packed from the left a little apart.
 fn band(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let kids = ctx.scope.children(c, "children");
     if kids.is_empty() {
@@ -125,8 +122,8 @@ fn band(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let mut k = ctx.clone();
     k.look = l;
     k.plate = Plate::Off;
-    let least = c.get("min").and_then(Value::as_f64).map_or(CELL, |m| m.max(1.) as f32);
-    let cells = k.build_all(&kids, true, window, cx).into_iter().map(|b| div().flex_grow_1().flex_shrink_0().min_w(u(least)).max_w_full().child(b));
-    // A pixel wider than the band, past its clip: the rule after a line's last cell isn't drawn.
-    div().overflow_hidden().bg(l.black).child(div().flex().flex_wrap().mr(px(-l.w1)).children(cells)).into_any_element()
+    let least = c.get("min").and_then(Value::as_f64).map_or(0., |m| m.max(1.) as f32);
+    // Each drawn as a line's last: no rule after it, the band's own spacing between them.
+    let cells = kids.iter().map(|ch| div().flex_none().min_w(u(least)).max_w_full().child(k.for_child(ch, true, true).build(ch, window, cx)));
+    div().flex().flex_wrap().gap_x(u(6.)).px(u(6.)).bg(l.black).children(cells).into_any_element()
 }
