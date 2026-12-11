@@ -189,6 +189,8 @@ export class Camera {
   /** Opens a held stream again RETRY_MS after it failed. */
   private retry: ReturnType<typeof setTimeout> | undefined
   private readonly waiting = new Set<() => void>()
+  /** Told each attempt's outcome: null for a frame, else the problem. */
+  private readonly watchers = new Set<(problem: string | null) => void>()
 
   constructor(id: string, eye: Eye) {
     this.id = id
@@ -203,6 +205,11 @@ export class Camera {
       await this.next(FIRST_MS)
     }
     return this.latest
+  }
+
+  /** `f` hears each frame (null) and each failure (its problem). */
+  watch(f: (problem: string | null) => void) {
+    this.watchers.add(f)
   }
 
   /** Keeps the stream open until `release`, reopening it when it fails. */
@@ -257,6 +264,9 @@ export class Camera {
     for (const w of this.waiting) {
       w()
     }
+    for (const f of this.watchers) {
+      f(null)
+    }
   }
 
   private failed(problem: string) {
@@ -264,6 +274,9 @@ export class Camera {
     this.retryAt = Date.now() + RETRY_MS
     for (const w of this.waiting) {
       w()
+    }
+    for (const f of this.watchers) {
+      f(problem)
     }
   }
 

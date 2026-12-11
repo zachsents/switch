@@ -60,6 +60,8 @@ import {
   unload,
   xcamControl,
 } from "./payloads.ts"
+import { Reach } from "./reach.ts"
+import { RTSPS_MODELS, RTSPS_PORT } from "./rtsps.ts"
 import { SIM_PRINTERS, simCard, simDial, simEye } from "./sim.ts"
 import {
   EVENTS,
@@ -73,6 +75,8 @@ import {
   PrinterError,
   PrinterRenamed,
   SlotsChanged,
+  CameraUnreachable,
+  CameraUnreachableEnded,
   StateChanged,
   Vitals,
 } from "./events.ts"
@@ -160,6 +164,8 @@ interface Entry {
   printer: Printer
   readonly link: Link
   readonly camera: Camera
+  /** Its camera watched for being cut off while its status is up (reach.ts). */
+  readonly reach: Reach
 }
 
 const ignore = () => {
@@ -604,6 +610,9 @@ export class Printers extends Context.Service<
           guard(e, "start", mind)
           guard(e, "heat hold", keep)
           guard(e, "light", keepLight)
+          guard(e, "camera reach", (x) => {
+            x.reach.tick()
+          })
           if (e.link.online()) {
             downSince.delete(id)
           } else if (!downSince.has(id)) {
@@ -625,7 +634,43 @@ export class Printers extends Context.Service<
         const add = (printer: Printer) => {
           const link = new Link(printer.id, SIM ? simDial : mqttDial, COMMANDS)
           const camera = new Camera(printer.id, SIM ? simEye : eyeFor(printer.model))
-          const e: Entry = { printer, link, camera }
+          const reach = new Reach({
+            printer: printer.id,
+            name: () => e.printer.name,
+            host: () => readConnection(printer.id).host,
+            port: RTSPS_MODELS.has(printer.model) ? RTSPS_PORT : 6000,
+            online: () => link.online(),
+            began: (b) => {
+              console.error(
+                `${b.printer}: camera unreachable for ${Math.round(b.forMs / 1000)} s with status up (${b.error}); recorded printers.camera_unreachable`,
+              )
+              emit(
+                CameraUnreachable.make({
+                  printer: b.printer,
+                  name: b.name,
+                  ip: b.ip,
+                  port: b.port,
+                  error: b.error,
+                  since: b.since,
+                  forMs: b.forMs,
+                  failures: b.failures,
+                  process: b.diagnosis.process,
+                  probes: b.diagnosis.probes,
+                  log: [...b.diagnosis.log],
+                }),
+              )
+            },
+            ended: (x) => {
+              console.error(
+                `${x.printer}: camera unreachable episode ended after ${Math.round(x.forMs / 1000)} s: ${x.reason}`,
+              )
+              emit(CameraUnreachableEnded.make({ ...x }))
+            },
+          })
+          camera.watch((problem) => {
+            reach.saw(problem)
+          })
+          const e: Entry = { printer, link, camera, reach }
           entries.push(e)
           // Its recording from before a restart carries on, now that it has a camera.
           recorders.adopt(printer.id)
@@ -649,6 +694,7 @@ export class Printers extends Context.Service<
           told.delete(id)
           downSince.delete(id)
           broken.delete(id)
+          e.reach.close()
           e.camera.stop()
           e.link.close()
           beat()
