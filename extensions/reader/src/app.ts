@@ -29,6 +29,7 @@ import type {
 } from "switch-ext-kit"
 
 import { anchor, mention, passage, textsOf, within } from "./anchor.ts"
+import { changes } from "./diff.ts"
 import { words } from "./formats.ts"
 import type { Parsed } from "./formats.ts"
 import { link, linkable, names, plainOf } from "./links.ts"
@@ -51,15 +52,20 @@ import {
   Uncommented,
   Unhighlighted,
   Unnoted,
+  keep,
   load,
+  loadDiff,
   logged,
   read,
   record,
   save,
+  saveDiff,
+  versionsOf,
 } from "./store.ts"
 import type {
   By,
   CommentRow,
+  Compared,
   CommentThreadRow,
   DocRow,
   HighlightRow,
@@ -176,84 +182,246 @@ const pageLink = (wanted: string) =>
     return hit === undefined ? null : field(hit, "link")
   })
 
+/** Where a source is: a path or an address as given, a published page by its id or title its link. */
+const located = (source: string) =>
+  Effect.gen(function* locating() {
+    if (source === "") {
+      return yield* Effect.fail(new Error("Give a source or text"))
+    }
+    if (
+      isUrl(source) ||
+      source.startsWith("/") ||
+      source.startsWith("~") ||
+      source.startsWith("file:")
+    ) {
+      return source
+    }
+    const page = yield* pageLink(source)
+    if (page === null) {
+      return yield* Effect.fail(new Error(`No file, address or page ${source}`))
+    }
+    return page
+  })
+
 const OpenInput = Schema.Struct({
   source: Schema.optionalKey(Schema.String),
   text: Schema.optionalKey(Schema.String),
   title: Schema.optionalKey(Schema.String),
 })
 
+/** Reads a source or words given into the reader, keeping its words as a version when they changed. */
+const readIn = (input: typeof OpenInput.Type) =>
+  Effect.gen(function* opening() {
+    let source = input.source?.trim() ?? ""
+    let parsed: Parsed
+    if (input.text === undefined) {
+      source = yield* located(source)
+      const from = source
+      parsed = yield* attempt(async () => await readSource(from))
+    } else {
+      const title = input.title ?? "Untitled"
+      source ||= `text:${docId(input.text)}`
+      parsed = fromText(input.text, title, /^\s*</u.test(input.text))
+    }
+    const doc = docId(source)
+    const before = load(doc)
+    const caller = yield* Caller
+    const stored: Stored = {
+      doc,
+      source,
+      title: input.title ?? parsed.title,
+      format: parsed.format,
+      lang: parsed.lang,
+      ...(parsed.author !== undefined && { author: parsed.author }),
+      words: words(parsed),
+      sections: parsed.sections,
+      ...(parsed.outline !== undefined && parsed.outline.length > 0 && { outline: parsed.outline }),
+      version: (before?.version ?? 0) + 1,
+      linked: false,
+    }
+    // A document read before versions were kept: what it had, as the first.
+    if (before !== null && versionsOf(doc).length === 0) {
+      keep(doc, markdownOf(before), 0)
+    }
+    save(stored)
+    keep(doc, markdownOf(stored), Date.now())
+    yield* happen(
+      Opened.make({
+        doc,
+        title: stored.title,
+        format: stored.format,
+        source,
+        words: stored.words,
+        sections: stored.sections.length,
+        ...(caller.space !== null && { space: caller.space }),
+      }),
+    )
+    yield* Effect.forkDetach(Effect.ignore(linkTerms(stored), { log: "Warn" }))
+    return stored
+  })
+
 const open = tool(
   "open",
   {
     description:
-      "Opens a document in the reader: `source` is a file path on this machine, a web address (an article, a PDF, an EPUB…), or a published page's link, id or title (`page:<id>`); or give `text` (Markdown or HTML) with a `title`. PDF, EPUB, HTML, Markdown, plain text, DOCX, RTF, DOC, ODT, CSV and code. Returns the document and its `view` (show it with brain_show_widget, or a desktop's open_view).",
+      "Opens a document in the reader: `source` is a file path on this machine, a web address (an article, a PDF, an EPUB…), or a published page's link, id or title (`page:<id>`); or give `text` (Markdown or HTML) with a `title`. PDF, EPUB, HTML, Markdown, plain text, DOCX, RTF, DOC, ODT, CSV and code. Returns the document and its `view` (show it with brain_show_widget, or a desktop's open_view). Each read whose words changed is kept as a version, for `diff`.",
     closed: true,
     input: OpenInput,
   },
   (input) =>
     Effect.gen(function* opening() {
-      let source = input.source?.trim() ?? ""
-      let parsed: Parsed
-      if (input.text === undefined) {
-        if (source === "") {
-          return yield* Effect.fail(new Error("Give a source or text"))
-        }
-        if (
-          !isUrl(source) &&
-          !source.startsWith("/") &&
-          !source.startsWith("~") &&
-          !source.startsWith("file:")
-        ) {
-          const page = yield* pageLink(source)
-          if (page === null) {
-            return yield* Effect.fail(new Error(`No file, address or page ${source}`))
-          }
-          source = page
-        }
-        const from = source
-        parsed = yield* attempt(async () => await readSource(from))
-      } else {
-        const title = input.title ?? "Untitled"
-        source ||= `text:${docId(input.text)}`
-        parsed = fromText(input.text, title, /^\s*</u.test(input.text))
-      }
-      const doc = docId(source)
-      const before = load(doc)
-      const caller = yield* Caller
-      const stored: Stored = {
-        doc,
-        source,
-        title: input.title ?? parsed.title,
-        format: parsed.format,
-        lang: parsed.lang,
-        ...(parsed.author !== undefined && { author: parsed.author }),
-        words: words(parsed),
-        sections: parsed.sections,
-        ...(parsed.outline !== undefined &&
-          parsed.outline.length > 0 && { outline: parsed.outline }),
-        version: (before?.version ?? 0) + 1,
-        linked: false,
-      }
-      save(stored)
-      yield* happen(
-        Opened.make({
-          doc,
-          title: stored.title,
-          format: stored.format,
-          source,
-          words: stored.words,
-          sections: stored.sections.length,
-          ...(caller.space !== null && { space: caller.space }),
-        }),
-      )
-      yield* Effect.forkDetach(Effect.ignore(linkTerms(stored), { log: "Warn" }))
+      const stored = yield* readIn(input)
       return {
-        doc,
+        doc: stored.doc,
         title: stored.title,
         format: stored.format,
         words: stored.words,
         sections: stored.sections.length,
-        view: viewOf(doc),
+        versions: versionsOf(stored.doc).length,
+        view: viewOf(stored.doc),
+      }
+    }),
+)
+
+// --- Comparing ---
+
+/** A document's words as one Markdown text. */
+const markdownOf = (s: { readonly sections: readonly { readonly markdown: string }[] }) =>
+  s.sections.map((sec) => sec.markdown).join("\n\n")
+
+/** Formats compared line by line, as code; the rest as Markdown reads. */
+const isProse = (format: string) => format !== "code" && format !== "table"
+
+const Side = Schema.Struct({
+  source: Schema.optionalKey(Schema.String),
+  text: Schema.optionalKey(Schema.String),
+  label: Schema.optionalKey(Schema.String),
+})
+
+/** When a version was read, as a label: its day and time. */
+const labelAt = (at: number) => {
+  if (at === 0) {
+    return "Earlier"
+  }
+  const when = Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(
+    Temporal.Now.timeZoneId(),
+  )
+  const day = when.toLocaleString("en-US", { month: "short", day: "numeric" })
+  return `${day}, ${when.toLocaleString("en-US", { hour: "numeric", minute: "2-digit" })}`
+}
+
+/** One side of a comparison: words given, or a source read (not kept in the reader). */
+const compared = (side: typeof Side.Type, fallback: string) =>
+  Effect.gen(function* siding() {
+    if (side.text !== undefined) {
+      return { label: side.label ?? fallback, markdown: side.text, title: null, prose: true }
+    }
+    const from = yield* located(side.source?.trim() ?? "")
+    const parsed = yield* attempt(async () => await readSource(from))
+    return {
+      label: side.label ?? parsed.title,
+      markdown: markdownOf(parsed),
+      title: parsed.title,
+      prose: isProse(parsed.format),
+    }
+  })
+
+const diffViewOf = (diff: string) => ({ app: "reader", name: "diff", input: { diff } })
+
+const DiffInput = Schema.Struct({
+  doc: Schema.optionalKey(Schema.String),
+  from: Schema.optionalKey(Schema.Finite),
+  to: Schema.optionalKey(Schema.Finite),
+  before: Schema.optionalKey(Side),
+  after: Schema.optionalKey(Side),
+  title: Schema.optionalKey(Schema.String),
+})
+
+const diff = tool(
+  "diff",
+  {
+    description:
+      "Shows what changed between two versions of a document, words cut and added marked, the rest folded: `doc` (a document's id, or a source as `open` takes, read again now) compares its kept versions, its latest with the one before unless `from` and `to` (1 the first) say; or `before` and `after`, each `{ source }` (a file, an address, a published page) or `{ text }` (Markdown), with a `label`. Use it instead of pasting a diff. Returns its `view` (show it with brain_show_widget, or a desktop's open_view) and how many words were added and cut.",
+    closed: true,
+    input: DiffInput,
+  },
+  (input) =>
+    Effect.gen(function* comparing() {
+      let made: Omit<Compared, "diff">
+      if (input.doc === undefined) {
+        if (input.before === undefined || input.after === undefined) {
+          return yield* Effect.fail(new Error("Give a doc, or a before and an after"))
+        }
+        const a = yield* compared(input.before, "Before")
+        const b = yield* compared(input.after, "After")
+        made = {
+          title: input.title ?? b.title ?? a.title ?? "Changes",
+          before: { label: a.label, markdown: a.markdown },
+          after: { label: b.label, markdown: b.markdown },
+          prose: a.prose && b.prose,
+        }
+      } else {
+        const s = load(input.doc) ?? (yield* readIn({ source: input.doc }))
+        const kept = versionsOf(s.doc)
+        const to = input.to ?? kept.length
+        const from = input.from ?? to - 1
+        const a = kept[from - 1]
+        const b = kept[to - 1]
+        if (a === undefined || b === undefined) {
+          return yield* Effect.fail(
+            new Error(
+              kept.length < 2
+                ? `${s.title} has one version kept; open it again once it changes`
+                : `${s.title} has versions 1 to ${kept.length}`,
+            ),
+          )
+        }
+        made = {
+          title: input.title ?? s.title,
+          before: { label: input.before?.label ?? labelAt(a.at), markdown: a.markdown },
+          after: { label: input.after?.label ?? labelAt(b.at), markdown: b.markdown },
+          prose: isProse(s.format),
+        }
+      }
+      const key = docId(JSON.stringify(made))
+      saveDiff({ diff: key, ...made })
+      const c = changes(made.before.markdown, made.after.markdown, made.prose)
+      return {
+        diff: key,
+        title: made.title,
+        before: made.before.label,
+        after: made.after.label,
+        added: c.added,
+        removed: c.removed,
+        view: diffViewOf(key),
+      }
+    }),
+)
+
+const changesTool = tool(
+  "changes",
+  {
+    description:
+      "A diff's rows, as its view draws them: `=` kept, `-` cut, `+` added, `~` a line changed in place with its pieces (`p`: [words, 0 kept | -1 cut | 1 added]); `s` a line's kind (h1 to h3, li, q, tr, code); `a` and `b` its line before and after.",
+    readOnly: true,
+    input: Schema.Struct({ diff: Schema.String }),
+  },
+  (input) =>
+    Effect.gen(function* showing() {
+      const made = loadDiff(input.diff)
+      if (made === null) {
+        return yield* Effect.fail(new Error(`No diff ${input.diff}`))
+      }
+      const c = changes(made.before.markdown, made.after.markdown, made.prose)
+      return {
+        diff: made.diff,
+        title: made.title,
+        before: made.before.label,
+        after: made.after.label,
+        prose: made.prose,
+        added: c.added,
+        removed: c.removed,
+        rows: c.rows,
       }
     }),
 )
@@ -1345,7 +1513,7 @@ export const readerApp = defineApp<Needs>({
   // A published page by its id or title.
   reaches: { calls: ["brain_pages"] },
   instructions:
-    "A reader for documents of any common kind: open one (`open`), show it to the user (its `view`), and ask Switch about it in threads of their own, whose turns pin what they settle to the passage as notes (`annotate`). The user comments on passages (a page, a plan) in its margin: `reader.commented` events and `comments` show them, so you can act on them, reply and resolve; you comment there too, for open, non-urgent questions only (urgent or blocking ones are asks).",
+    "A reader for documents of any common kind: open one (`open`), show it to the user (its `view`), and ask Switch about it in threads of their own, whose turns pin what they settle to the passage as notes (`annotate`). The user comments on passages (a page, a plan) in its margin: `reader.commented` events and `comments` show them, so you can act on them, reply and resolve; you comment there too, for open, non-urgent questions only (urgent or blocking ones are asks). To show what changed in a document (a draft, a page, a file), show a `diff`, never a diff pasted in chat.",
   tools: [
     open,
     documents,
@@ -1367,6 +1535,8 @@ export const readerApp = defineApp<Needs>({
     editComment,
     deleteComment,
     resolve,
+    diff,
+    changesTool,
   ],
   events: [...logged, Heartbeat],
   widgets: [
@@ -1401,6 +1571,37 @@ export const readerApp = defineApp<Needs>({
                 open: { "@path": "/open" },
                 widget: "document",
                 tools,
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      name: "diff",
+      title: "Changes",
+      surfaces: ["chat", "space"],
+      resource: "ui://reader/diff",
+      tool: "changes",
+      a2ui: () => [
+        { version: "1.0", createSurface: { surfaceId: "diff", catalogId: SWITCH_CATALOG } },
+        {
+          version: "1.0",
+          updateComponents: {
+            surfaceId: "diff",
+            components: [
+              {
+                id: "root",
+                component: "Diff",
+                diff: { "@path": "/diff" },
+                title: { "@path": "/title" },
+                before: { "@path": "/before" },
+                after: { "@path": "/after" },
+                added: { "@path": "/added" },
+                removed: { "@path": "/removed" },
+                prose: { "@path": "/prose" },
+                rows: { "@path": "/rows" },
+                widget: "diff",
               },
             ],
           },

@@ -195,6 +195,30 @@ export interface Document {
   }
 }
 
+/**
+ * What changed between two versions of a document: in a chat or a space, a line with its title and
+ * the words added and cut, that opens it; in a window of its own (its `widget` with `{ diff }`),
+ * the changes, unchanged stretches folded. `rows` are `{ k, t?, p?, s?, a?, b?, m? }`: `k` `=` kept,
+ * `-` cut, `+` added, `~` changed in place, its pieces `p` ([words, 0 kept | -1 cut | 1 added]),
+ * read as one line when `m`; `s` a line's kind (h1, h2, h3, li, q, tr, code); `a` and `b` its line
+ * numbers before and after.
+ */
+export interface Diff {
+  readonly diff: Bound<string>
+  readonly title: Bound<string>
+  /** What each side is called (a version, a date, a file). */
+  readonly before?: Bound<string>
+  readonly after?: Bound<string>
+  /** Words added and cut. */
+  readonly added?: Bound<number>
+  readonly removed?: Bound<number>
+  /** Read as prose; else as code, line by line. */
+  readonly prose?: Bound<boolean>
+  readonly rows?: Bound<readonly unknown[]>
+  /** The widget that is the diff in its own window. */
+  readonly widget: string
+}
+
 /** A line to write in: Enter calls `action` with `args` and the words under `field`. */
 export interface Entry {
   readonly placeholder?: Bound<string>
@@ -349,6 +373,7 @@ export interface SwitchParts {
   readonly Entry: Entry
   readonly Playing: Playing
   readonly Document: Document
+  readonly Diff: Diff
   readonly Grid: Grid
   readonly Widget: Widget
   readonly BarChart: BarChart
@@ -484,6 +509,17 @@ export const SWITCH_PARTS: { readonly [K in keyof SwitchParts]: Schema.Codec<Swi
       highlight: Schema.optionalKey(Schema.String),
       unhighlight: Schema.optionalKey(Schema.String),
     }),
+  }),
+  Diff: Schema.Struct({
+    diff: text,
+    title: text,
+    before: Schema.optionalKey(text),
+    after: Schema.optionalKey(text),
+    added: Schema.optionalKey(number),
+    removed: Schema.optionalKey(number),
+    prose: Schema.optionalKey(flag),
+    rows: Schema.optionalKey(bound(Schema.Array(Schema.Unknown))),
+    widget: Schema.String,
   }),
   Grid: Schema.Struct({
     children,

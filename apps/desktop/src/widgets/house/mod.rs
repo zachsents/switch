@@ -1,6 +1,7 @@
 //! Switch's own A2UI catalog (the desktop's `widgets/catalog.tsx`): the house components, drawn as
 //! DESIGN.md says, beside A2UI's basic catalog. Its charts are `charts/`.
 
+pub mod diff;
 pub mod document;
 pub mod feed;
 pub mod gallery;
@@ -31,6 +32,7 @@ pub fn draw(name: &str, c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App)
         "Entry" => lines::entry(c, ctx, window, cx),
         "Playing" => playing::playing(c, ctx, window, cx),
         "Document" => document::document(c, ctx, window, cx),
+        "Diff" => diff::diff(c, ctx, window, cx),
         "Grid" => layout::grid(c, ctx, window, cx),
         "Widget" => layout::widget(c, ctx, window, cx),
         "Model" => model::model(c, ctx, window, cx),

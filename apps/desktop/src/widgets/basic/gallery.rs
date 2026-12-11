@@ -667,3 +667,115 @@ pub fn shot(cx: &mut App) {
     })
     .detach();
 }
+
+/// A Diff's window from a data model as the reader's `changes` tool returns it (`diff=<file>` among
+/// `$SWITCH_GPUI_PAGES`), drawn as the reader's `diff` widget draws it, in the appearance
+/// `SWITCH_GPUI_APPEARANCE` says (light unless `dark`).
+struct DiffShot {
+    messages: Vec<Value>,
+    dark: bool,
+}
+
+impl Render for DiffShot {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = Look::of_side(&crate::theme::Held::theme(cx), self.dark);
+        let host = Host::entity(cx);
+        let key = "reader/diff:shot";
+        let surface = host.update(cx, |h, _| h.surface(key).unwrap_or_else(|| h.hold(key, &self.messages)));
+        let mut ctx = Ctx::new(key, surface, l);
+        ctx.in_window = true;
+        let title = render::fills(&ctx).unwrap_or_default();
+        let content = render::build(&crate::a2ui::Child { id: "root".into(), base: String::new() }, &ctx, window, cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(l.bg)
+            .text_color(l.ink)
+            .font_family(SANS)
+            .text_size(crate::look::u(13.))
+            .line_height(crate::look::u(16.))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(crate::look::u(30.))
+                    .pl(px(84.))
+                    .border_b(px(l.w1))
+                    .border_color(l.line1)
+                    .child(div().font_family(crate::look::SIGN).font_weight(gpui::FontWeight::BOLD).text_size(crate::look::u(15.)).child(title.to_uppercase())),
+            )
+            .child(div().flex_1().min_h_0().child(content))
+    }
+}
+
+/// With `$SWITCH_GPUI_SHOT` set and `diff=<file>` among `$SWITCH_GPUI_PAGES`: the diff saved at
+/// 1440 wide, side by side (`diff-wide`), at 860, inline (`diff-inline`), and with its first fold
+/// open (`diff-open`); then the app quits. It needs no core.
+pub fn diff_shot(cx: &mut App) {
+    let Ok(dir) = std::env::var("SWITCH_GPUI_SHOT") else { return };
+    let Some(file) = std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').find_map(|p| p.strip_prefix("diff=")).map(str::to_string) else { return };
+    let data: Value = match std::fs::read_to_string(&file).map(|t| serde_json::from_str(&t)) {
+        Ok(Ok(v)) => v,
+        _ => {
+            eprintln!("shot: can't read {file}");
+            return;
+        }
+    };
+    let bound = |k: &str| json!({ "@path": format!("/{k}") });
+    let root = json!({
+        "id": "root", "component": "Diff",
+        "diff": bound("diff"), "title": bound("title"), "before": bound("before"), "after": bound("after"),
+        "added": bound("added"), "removed": bound("removed"), "prose": bound("prose"), "rows": bound("rows"),
+        "widget": "diff",
+    });
+    let messages = vec![
+        json!({ "version": "1.0", "createSurface": { "surfaceId": "diff", "catalogId": crate::a2ui::SWITCH_CATALOG } }),
+        json!({ "version": "1.0", "updateComponents": { "surfaceId": "diff", "components": [root] } }),
+        json!({ "version": "1.0", "updateDataModel": { "surfaceId": "diff", "path": "/", "value": data } }),
+    ];
+    let dark = std::env::var("SWITCH_GPUI_APPEARANCE").is_ok_and(|a| a == "dark");
+    let bounds = Bounds::centered(None, size(px(1440.), px(1000.)), cx);
+    let Ok(window) = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| DiffShot { messages, dark })) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    cx.spawn(async move |cx| {
+        let save = |cx: &mut gpui::AsyncApp, n: &str| {
+            if let Ok(Ok(img)) = cx.update_window(window.into(), |_, window, _| window.render_to_image()) {
+                let path = format!("{dir}/{n}.png");
+                let _ = img.save(&path);
+                eprintln!("shot: {path}");
+            }
+        };
+        // In front, so it draws frames.
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            cx.activate(true);
+            window.activate_window();
+        });
+        cx.background_executor().timer(Duration::from_millis(1500)).await;
+        // Each shot: its name, the window's width, the words it's drawn from, and the first fold open.
+        let shots: [(&str, f32, &str, bool); 6] = [
+            ("diff-wide", 1440., "", false),
+            ("diff-wide-later", 1440., "10 Tool scouting", false),
+            ("diff-inline", 860., "", false),
+            ("diff-inline-folds", 860., "02 Practical", false),
+            ("diff-inline-later", 860., "Dates assume", false),
+            ("diff-open", 900., "02 Practical", true),
+        ];
+        for (name, width, from, open) in shots {
+            if let Ok(mut f) = crate::widgets::house::diff::FROM.lock() {
+                *f = from.to_string();
+            }
+            crate::widgets::house::diff::OPEN_FIRST.store(open, std::sync::atomic::Ordering::Relaxed);
+            let _ = cx.update_window(window.into(), |_, window, _| window.resize(size(px(width), px(1000.))));
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let _ = cx.update_window(window.into(), |_, window, _| window.refresh());
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            save(cx, name);
+        }
+        std::process::exit(0);
+    })
+    .detach();
+}

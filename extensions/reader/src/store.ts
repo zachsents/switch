@@ -522,3 +522,55 @@ export const load = (doc: string): Stored | null => {
 export const save = (stored: Stored) => {
   writeFileAtomic(fileOf(stored.doc), JSON.stringify(stored))
 }
+
+/** A version of a document's words as read, kept so what changed since can be shown. */
+const Version = Schema.Struct({ at: Schema.Finite, markdown: Schema.String })
+export type Kept = typeof Version.Type
+
+const decodeVersions = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Version)))
+
+/** Versions kept of one document, at most. */
+const KEPT = 20
+
+const versionsFile = (doc: string) =>
+  path.join(DIR, "docs", `${doc.replaceAll(/[^\w-]/gu, "")}.versions.json`)
+
+/** A document's words as each read found them, the oldest first. */
+export const versionsOf = (doc: string): readonly Kept[] => {
+  const file = versionsFile(doc)
+  return existsSync(file) ? decodeVersions(readFileSync(file, "utf-8")) : []
+}
+
+/** Keeps a read's words as a new version when they changed. */
+export const keep = (doc: string, markdown: string, at: number) => {
+  const kept = versionsOf(doc)
+  if (kept.at(-1)?.markdown === markdown) {
+    return
+  }
+  writeFileAtomic(versionsFile(doc), JSON.stringify([...kept, { at, markdown }].slice(-KEPT)))
+}
+
+/** Two versions compared: each side's words and what it's called. */
+export const ComparedSchema = Schema.Struct({
+  diff: Schema.String,
+  title: Schema.String,
+  before: Schema.Struct({ label: Schema.String, markdown: Schema.String }),
+  after: Schema.Struct({ label: Schema.String, markdown: Schema.String }),
+  /** Read as Markdown reads; else line by line, as code. */
+  prose: Schema.Boolean,
+})
+export type Compared = typeof ComparedSchema.Type
+
+const decodeCompared = Schema.decodeUnknownSync(Schema.fromJsonString(ComparedSchema))
+
+const diffFile = (diff: string) =>
+  path.join(DIR, "diffs", `${diff.replaceAll(/[^\w-]/gu, "")}.json`)
+
+export const loadDiff = (diff: string): Compared | null => {
+  const file = diffFile(diff)
+  return existsSync(file) ? decodeCompared(readFileSync(file, "utf-8")) : null
+}
+
+export const saveDiff = (c: Compared) => {
+  writeFileAtomic(diffFile(c.diff), JSON.stringify(c))
+}

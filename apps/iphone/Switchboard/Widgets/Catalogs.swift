@@ -111,6 +111,15 @@ enum SwitchCatalog {
        "length": "DynamicNumber", "asOf": "DynamicNumber", "back": "DynamicString", "toggle": "DynamicString", "next": "DynamicString"])
   ) { PlayingView(node: $0) }
 
+  /// What changed between two versions of a document: a line that opens the diff (Diff.swift).
+  static let diff = ComponentImplementation(
+    name: "Diff",
+    schema: schema(
+      "Diff",
+      ["diff": "DynamicString", "title": "DynamicString", "before": "DynamicString", "after": "DynamicString", "added": "DynamicNumber",
+       "removed": "DynamicNumber", "prose": "DynamicBoolean", "rows": "DynamicValue", "widget": "DynamicString"])
+  ) { DiffPart(node: $0) }
+
   /// Children in up to `columns` equal columns, as many as fit at `min` points each (Layout.swift).
   static let grid = ComponentImplementation(
     name: "Grid", schema: schema("Grid", ["children": "ChildList", "columns": "DynamicNumber", "min": "DynamicNumber"])
@@ -139,7 +148,7 @@ enum SwitchCatalog {
   /// phone (`bun run check` compares them).
   static let catalog = Catalog(
     id: id, protocolVersion: .v10,
-    components: ([line, row, pick, slot, field, feed, title, check, entry, playing, model] + Charts.components).map { $0.showing() } + [grid, gallery, widget],
+    components: ([line, row, pick, slot, field, feed, title, check, entry, playing, model, diff] + Charts.components).map { $0.showing() } + [grid, gallery, widget],
     functions: HouseBasic.functions)
 }
 
