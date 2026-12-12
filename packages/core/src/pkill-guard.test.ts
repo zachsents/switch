@@ -21,6 +21,10 @@ const refused = [
   `pkill -f /Users/someone`,
   `pkill -U someone -f 'Users/some'`,
   `pkill -f .`,
+  `ssh mini 'cd /tmp; pkill -f bun -n'`,
+  `ls; ssh mini "pkill -f bun -n"`,
+  // A heredoc a shell runs is commands.
+  `ssh mini bash <<'EOF'\npkill -f bun -n\nEOF`,
 ]
 const allowed = [
   `pkill -U someone -x -f cat`,
@@ -33,6 +37,11 @@ const allowed = [
   `pkill -f /Users/someone/scratch/serve.ts`,
   `echo "pkill -f cat -U someone"`.replace("echo ", "grep -n "),
   `git log --grep pkill -5`,
+  // Data in quotes, an ssh earlier on the line notwithstanding (Dec 11: refused).
+  `ssh core 'readlink x'; printf '%s' '{"command":"pkill -f cat -U nobody -x"}' | grep -c .`,
+  // A heredoc no shell runs is data: a test's strings, a file's text (Dec 11: refused).
+  `python3 - <<'EOF'\ns = "ssh mini 'pkill -f bun -n'"\nEOF`,
+  `cat > notes.md <<'EOF'\npkill -f cat -U someone -x\nEOF`,
 ]
 
 test("a pkill with an option after its pattern is refused", () => {

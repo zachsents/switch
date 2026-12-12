@@ -33,8 +33,36 @@ const LONG_ARG = new Set([
 // What runs a quoted command line's words.
 const RUNS = /(?:^|[\s;&|(])(?:ssh|sh|bash|zsh|dash|eval|xargs|watch|timeout)(?=\s)/u
 
-/** The line's text before `at`. */
-const lineBefore = (text: string, at: number) => text.slice(text.lastIndexOf("\n", at - 1) + 1, at)
+/**
+ * The command's own text before `at`: from its line's last separator outside quotes, so an `ssh`
+ * earlier on the line (`ssh a 'x'; printf '%s' '… pkill …'`) isn't what runs this quote's words.
+ */
+const commandBefore = (text: string, at: number) => {
+  const line = text.slice(text.lastIndexOf("\n", at - 1) + 1, at)
+  let start = 0
+  let quote = ""
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i] ?? ""
+    if (quote !== "") {
+      quote = c === quote ? "" : quote
+    } else if (c === "'" || c === '"') {
+      quote = c
+    } else if (";&|".includes(c)) {
+      start = i + 1
+    }
+  }
+  return line.slice(start)
+}
+
+// A heredoc's lines, unless a shell (sh, bash, zsh, ssh) runs them: what `cat` writes to a file or
+// `python` reads is data, not a command (guard.ts's sleepLoop reads them the same).
+const HEREDOC =
+  /^(?<head>[^\n]*?)<<-?\s*(?<q>['"]?)(?<tag>\w+)\k<q>[^\n]*\n[\s\S]*?\n\s*\k<tag>\s*(?=\n|$)/gmu
+const SHELL = /(?:^|[\s|;&(/])(?:sh|bash|zsh|ssh)(?=\s|$)/u
+
+/** `command` with the heredocs no shell runs left out, their heads kept. */
+const ownLines = (command: string) =>
+  command.replaceAll(HEREDOC, (all: string, head: string) => (SHELL.test(head) ? all : head))
 
 /** The words of one command from `from`, quotes taken off, up to where it ends. */
 const wordsFrom = (text: string, from: number) => {
@@ -141,14 +169,15 @@ const broadOf = (program: string, words: ReturnType<typeof split>, me: Me) => {
  * patterns too) ["-U", "$USER", "-x"].
  */
 export const pkillMisordered = (command: string, me: Me = thisUser()): Found | null => {
-  for (const m of command.matchAll(AT)) {
+  const own = ownLines(command)
+  for (const m of own.matchAll(AT)) {
     const at = m.groups?.at ?? ""
     // A quote starts a command only for what runs its words (ssh, `sh -c`, eval): `grep "pkill …"`
     // names one.
-    if ((at === "'" || at === '"') && !RUNS.test(lineBefore(command, m.index))) {
+    if ((at === "'" || at === '"') && !RUNS.test(commandBefore(own, m.index))) {
       continue
     }
-    const words = split(wordsFrom(command, m.index + m[0].length))
+    const words = split(wordsFrom(own, m.index + m[0].length))
     const program = m.groups?.program ?? "pkill"
     const broad = broadOf(program, words, me)
     if (words.late.length > 0 || broad !== null) {
