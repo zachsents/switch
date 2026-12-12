@@ -245,6 +245,21 @@ const stageBundle = async (url: string, release: string) => {
 const retired = `${bundle}.old`
 const retiredOf = (release: string) => path.join(retired, release, path.basename(bundle))
 
+const lsregister =
+  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+/**
+ * On a Mac: LaunchServices' records of the bundle at these paths dropped, so only the live bundle
+ * has one. macOS records each copy it sees in /Applications (each staged and set-aside release) and
+ * keeps the record once the copy moves or goes. Local Network privacy caches the Mach-O UUID of one
+ * of them for the host's id, which it judges a connection by when the run responsible for it has
+ * ended: on Dec 12, with 86 records, it cached none ("Populating the cache with 0 UUID(s)"), then a
+ * set-aside release's, and refused those connections.
+ */
+const unregister = async (paths: readonly string[]) => {
+  await Promise.all(paths.map(async (at) => await run([lsregister, "-u", at])))
+}
+
 /** On a Mac: a staged bundle in place of the running one, the running one set aside. */
 const swapBundle = async (release: string) => {
   // One swapped out before bundles were kept by release: the bundle itself.
@@ -262,6 +277,7 @@ const swapBundle = async (release: string) => {
     throw error
   }
   await rm(`${bundle}.new`, { recursive: true, force: true })
+  await unregister([freshOf(release), old])
 }
 
 /**
@@ -286,6 +302,7 @@ export const pruneRetired = async (inUse: ReadonlySet<string>) => {
     all
       .filter((release) => !inUse.has(release))
       .map(async (release) => {
+        await unregister([retiredOf(release)])
         await rm(path.join(retired, release), { recursive: true, force: true })
       }),
   )
