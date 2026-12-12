@@ -95,6 +95,66 @@ export const DOWN_REPORTED_MS = 180_000
 /** How long a signalled extension waits for the host's own stop to show before it's a crash. */
 const STOPPED_GRACE_MS = 3000
 
+/**
+ * Pings a run every `every` ms (`send` writes ping `n`) until `misses` pings in a row have each gone
+ * a whole `every` with no answer (an answer sets `r.missed` back to 0): "Stopped answering". Until
+ * Dec 12 the third ping was sent and the run given up in the same moment, so two pings unanswered
+ * for a minute each restarted it, not three.
+ */
+export const pinging = (
+  r: { missed: number },
+  send: (n: number) => void,
+  every = PING_MS,
+  misses = MISSES,
+) =>
+  Effect.gen(function* pings() {
+    let n = 0
+    for (;;) {
+      yield* Effect.sleep(every)
+      if (r.missed >= misses) {
+        return "Stopped answering"
+      }
+      r.missed += 1
+      n += 1
+      send(n)
+    }
+  })
+
+/** A line of the host's own in a run's log, timed: the run's own lines say no time. */
+const noteIn = (log: string, line: string) => {
+  void appendFile(log, `host ${new Date().toISOString()}: ${line}\n`).catch(() => null)
+}
+
+/**
+ * How far each end of a kept run's pipes has got (lsof's offsets, by the pipes' names): the bytes
+ * this host wrote to its stdin against those it read, and what it wrote out. On Dec 12 a run stopped
+ * answering pings while its events still came, and nothing kept said which way the pipe had stalled.
+ */
+const pipesSeen = async (pipes: string, pids: readonly number[]) => {
+  if (process.platform !== "darwin") {
+    return "pipes: not looked at here"
+  }
+  try {
+    const p = Bun.spawn(["/usr/sbin/lsof", "-n", "-P", "-p", pids.join(",")], {
+      stdout: "pipe",
+      stderr: "ignore",
+    })
+    // A stuck lsof holds up the stop no more than this.
+    const stuck = setTimeout(() => {
+      p.kill()
+    }, 3000)
+    const out = await new Response(p.stdout).text()
+    clearTimeout(stuck)
+    const lines = out
+      .split("\n")
+      .filter((l) => l.includes(pipes))
+      .map((l) => l.replaceAll(/\s+/gu, " ").trim())
+    return `pipes: ${lines.join(" | ") || "none open"}`
+  } catch (error) {
+    return `pipes: ${String(error)}`
+  }
+}
+
 /** Exits by a signal (SIGTERM, SIGKILL, SIGINT, SIGHUP), as a shell or Bun says them. */
 export const signalled = (reason: string) => /^Exited (?:143|137|130|129)$/u.test(reason)
 
@@ -855,16 +915,19 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       const exited = Effect.promise(async () => await proc.exited).pipe(
         Effect.map((code) => `Exited ${code}`),
       )
-      const pings = Effect.gen(function* pinging() {
-        let n = 0
-        while (r.missed < MISSES) {
-          yield* Effect.sleep(PING_MS)
-          r.missed += 1
-          n += 1
-          write(r, { jsonrpc: "2.0", id: `${OWN}${n}`, method: "ping" })
+      const pings = pinging(r, (n) => {
+        if (r.missed > 1) {
+          noteIn(log, `ping ${n - 1} unanswered in ${PING_MS / 1000} s`)
         }
-        return "Stopped answering"
-      })
+        write(r, { jsonrpc: "2.0", id: `${OWN}${n}`, method: "ping" })
+      }).pipe(
+        Effect.tap(() =>
+          Effect.promise(async () => {
+            noteIn(log, `${MISSES} pings in a row unanswered; stopping it`)
+            noteIn(log, await pipesSeen(`${r.spec.name}.${run}.`, [proc.pid, process.pid]))
+          }),
+        ),
+      )
       return yield* Effect.raceFirst(exited, pings)
     })
 
