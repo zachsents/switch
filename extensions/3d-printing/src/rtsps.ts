@@ -6,8 +6,18 @@
 // Each frame is one ffmpeg pull: connect, decode the first picture, write it as one JPEG, exit. The
 // URL with the access code goes to ffmpeg on stdin as a one-entry ffconcat list, so it's never in a
 // process listing, and ffmpeg's error output is scrubbed of it before it's kept or logged.
+//
+// ffmpeg never dials the printer itself: it connects to a loopback port this process relays to the
+// camera (`relayTo`), TLS and all, so the LAN connection is always this process's own. On a Mac,
+// Local Network privacy judges a connection by the process responsible for it, and judged ffmpeg's
+// by the host binary's Mach-O UUID, which is stock bun's, an app it couldn't find ("Could not find
+// bundle ID or display name for app: (bundleID: bun ...)"): for hours on Dec 12 every pull from one
+// run of this extension failed "No route to host" while a connection from this process itself, from
+// nc it spawned and from a launchd job all reached the same camera (printers.camera_unreachable).
 import { spawn } from "node:child_process"
+import { once } from "node:events"
 import { existsSync } from "node:fs"
+import net from "node:net"
 
 import type { Connection } from "./config.ts"
 
@@ -149,6 +159,76 @@ export class PullError extends Error {
   override readonly name = "PullError"
 }
 
+/** The words ffmpeg would say for a connection that failed with `code`, so problems read the same. */
+const REASONS: Readonly<Record<string, string>> = {
+  ECONNREFUSED: "Connection refused",
+  EHOSTUNREACH: "No route to host",
+  EHOSTDOWN: "Host is down",
+  ENETUNREACH: "Network is unreachable",
+  ETIMEDOUT: "Operation timed out",
+  ECONNRESET: "Connection reset by peer",
+  EPERM: "Operation not permitted",
+}
+
+/** A loopback port whose one connection this process carries to `host:port`. */
+export interface Relay {
+  readonly port: number
+  /** How this process's own connection to the camera failed, as ffmpeg would say it, if it did. */
+  readonly problem: () => string | undefined
+  readonly close: () => void
+}
+
+/**
+ * Listens on a loopback port and carries the first connection to it (ffmpeg's) to `host:port` from
+ * this process, both ways, byte for byte. Later connections are refused; `close` ends it all.
+ */
+export const relayTo = async (host: string, port: number): Promise<Relay> => {
+  const sockets = new Set<net.Socket>()
+  let problem: string | undefined
+  let taken = false
+  const server = net.createServer((local) => {
+    sockets.add(local)
+    if (taken) {
+      local.destroy()
+      return
+    }
+    taken = true
+    server.close()
+    const remote = net.connect({ host, port })
+    sockets.add(remote)
+    remote.setNoDelay(true)
+    local.setNoDelay(true)
+    remote.on("error", (error: NodeJS.ErrnoException) => {
+      problem ??= `Connection to tcp://${host}:${port} failed: ${REASONS[error.code ?? ""] ?? error.message}`
+      local.destroy()
+    })
+    local.on("error", () => {
+      remote.destroy()
+    })
+    remote.on("close", () => {
+      local.end()
+    })
+    local.on("close", () => {
+      remote.destroy()
+    })
+    local.pipe(remote)
+    remote.pipe(local)
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  return {
+    port: typeof address === "object" && address !== null ? address.port : 0,
+    problem: () => problem,
+    close: () => {
+      server.close()
+      for (const s of sockets) {
+        s.destroy()
+      }
+    },
+  }
+}
+
 /** One JPEG from the stream now, or a PullError with a scrubbed reason. */
 export const pullFrame = async (
   c: Connection,
@@ -160,11 +240,36 @@ export const pullFrame = async (
     readonly port?: number
   } = {},
 ): Promise<Buffer> => {
+  let relay: Relay
+  try {
+    relay = await relayTo(c.host, options.port ?? RTSPS_PORT)
+  } catch (error) {
+    throw new PullError(`Camera: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  try {
+    return await pullThrough(c, relay, signal, options)
+  } finally {
+    relay.close()
+  }
+}
+
+/** ffmpeg's pull, its connection carried to the camera by `relay`. */
+const pullThrough = async (
+  c: Connection,
+  relay: Relay,
+  signal: AbortSignal,
+  options: { readonly spawner?: Spawner; readonly timeoutMs?: number; readonly ffmpeg?: string },
+): Promise<Buffer> => {
   const { promise, resolve, reject } = Promise.withResolvers<Buffer>()
   const child = (options.spawner ?? realSpawn)(options.ffmpeg ?? ffmpegPath(), pullArgs())
   const out: Buffer[] = []
   let size = 0
   let err = ""
+  /** What went wrong: this process's own connection's failure first, it's the real one. */
+  const why = (fallback: string) => {
+    const own = relay.problem()
+    return problemOf(own ?? err, c.accessCode, fallback)
+  }
   let settled = false
   const finish = (result: Buffer | PullError) => {
     if (settled) {
@@ -185,7 +290,7 @@ export const pullFrame = async (
   }
   const timer = setTimeout(() => {
     child.kill()
-    finish(new PullError(problemOf(err, c.accessCode, "Camera timed out")))
+    finish(new PullError(why("Camera timed out")))
   }, options.timeoutMs ?? PULL_MS)
   signal.addEventListener("abort", onAbort)
   child.onOut((chunk) => {
@@ -208,14 +313,10 @@ export const pullFrame = async (
     if (code === 0 && isJpeg(jpeg)) {
       finish(jpeg)
     } else {
-      finish(
-        new PullError(
-          problemOf(err, c.accessCode, code === 0 ? "Bad camera stream" : "No picture"),
-        ),
-      )
+      finish(new PullError(why(code === 0 ? "Bad camera stream" : "No picture")))
     }
   })
-  child.input(concatList(c, options.port))
+  child.input(concatList({ ...c, host: "127.0.0.1" }, relay.port))
   if (signal.aborted) {
     onAbort()
   }
