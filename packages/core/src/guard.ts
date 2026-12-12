@@ -26,6 +26,9 @@
 // command's heredoc or already on the disk; only a repository's own tracked script runs, as its
 // waits are bounded and reviewed. A script set through scripts_set isn't a shell command, and stays
 // allowed.
+// On every machine, a pkill or pgrep with an option after its pattern is refused, and a pkill -f
+// matching the user's name or home folder (pkill.ts): macOS reads late options as more patterns,
+// and on Dec 11 one killed every extension, Claude session and app of the user's on a Mac.
 import { readFileSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -50,6 +53,7 @@ import {
 import { Option, Schema } from "effect"
 
 import { BUDGET_MS } from "./budget.ts"
+import { pkillMisordered, pkillRefusal } from "./pkill.ts"
 import { simGate } from "./sim-gate.ts"
 import { compiled } from "./self.ts"
 
@@ -281,6 +285,11 @@ export const guard = async () => {
   }
   if (sleepLoop(command, input.value.cwd)) {
     deny(SLEEP_LOOP)
+    return
+  }
+  const misordered = pkillMisordered(command)
+  if (misordered !== null) {
+    deny(pkillRefusal(misordered))
     return
   }
   const why = heavyRefusal(command, args, cwd)

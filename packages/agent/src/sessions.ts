@@ -1333,7 +1333,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         if (stopping && !t.interrupted) {
           return
         }
-        const signalled = !live.once && !t.interrupted && SIGNALLED.has(code)
+        // A one-off's too: a stray `pkill` on its machine SIGTERMed a triage completion (Dec 11), which
+        // its caller runs again once (againIfCut) as a cut, not a failure of its own.
+        const signalled = !t.interrupted && SIGNALLED.has(code)
         const cut = signalled && (yield* brain.read(cutsInARowRead, live.thread)) < MAX_CUTS
         let end = endOf(
           t,
