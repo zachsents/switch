@@ -4,7 +4,7 @@ import { NoHost } from "@switch/agent"
 import { expect, test } from "bun:test"
 import { Effect, Exit } from "effect"
 
-import { ridingThrough } from "./claude-code.ts"
+import { againIfCut, Cut, ridingThrough } from "./claude-code.ts"
 
 const clock = () => {
   let at = 0
@@ -53,4 +53,42 @@ test("every login at its limit: no waiting", async () => {
   expect(Exit.isFailure(exit)).toBe(true)
   expect(a.tries()).toBe(1)
   expect(c.now()).toBe(0)
+})
+
+/** An attempt cut off (its machine gone) its first `cuts` times, then answering "ok". */
+const cutFirst = (cuts: number) => {
+  let tries = 0
+  const attempt = Effect.suspend(() => {
+    tries += 1
+    return tries <= cuts
+      ? Effect.fail(new Cut({ reason: "Subscription interrupted: Cut off by a restart" }))
+      : Effect.succeed("ok")
+  })
+  return { attempt, tries: () => tries }
+}
+
+test("its machine goes away mid-completion: it runs again and goes through", async () => {
+  const a = cutFirst(1)
+  expect(await Effect.runPromise(againIfCut(a.attempt))).toBe("ok")
+  expect(a.tries()).toBe(2)
+})
+
+test("cut again on the retry: it fails then, with the cut, after one retry", async () => {
+  const a = cutFirst(5)
+  const exit = await Effect.runPromiseExit(againIfCut(a.attempt))
+  expect(Exit.isFailure(exit)).toBe(true)
+  expect(JSON.stringify(exit)).toContain("Cut off by a restart")
+  expect(JSON.stringify(exit)).toContain("ModelError")
+  expect(a.tries()).toBe(2)
+})
+
+test("a failure on its own merits isn't run again", async () => {
+  let tries = 0
+  const attempt = Effect.suspend(() => {
+    tries += 1
+    return Effect.fail("bad reply")
+  })
+  const exit = await Effect.runPromiseExit(againIfCut(attempt))
+  expect(Exit.isFailure(exit)).toBe(true)
+  expect(tries).toBe(1)
 })
