@@ -2,13 +2,13 @@
 // address); each tap opens a fresh npm web sign-in, and once the user approves it, its token goes in
 // this machine's ~/.npmrc. Its heartbeat says whom npm takes this machine for.
 import { existsSync, readFileSync } from "node:fs"
-import { Context, Effect, FiberSet, Layer, Ref, Schema } from "effect"
+import { Context, Effect, FiberSet, Layer, Ref, Schema, Semaphore } from "effect"
 import { AppEvents, defineApp, defineEvent, tool, writeFileAtomic } from "switch-ext-kit"
 import type { AppEventsService } from "switch-ext-kit"
 
 import { hookUrl, webhook } from "./hooks/hooks.ts"
 import type { Reply } from "./hooks/hooks.ts"
-import { done, npmrc, open, tokenIn, whoami, withToken } from "./npm.ts"
+import { done, idOf, npmrc, open, tokenIn, whoami, withToken } from "./npm.ts"
 import type { Session } from "./npm.ts"
 
 /** Every this often, as its manifest's `heartbeat` promises. */
@@ -21,6 +21,22 @@ const AT_MOST = 15 * 60_000
 const EXPECT_FILE = "expect.json"
 
 export const SignedIn = defineEvent("npm.signed_in", 1, Schema.Struct({ user: Schema.String }))
+
+/**
+ * A sign-in as npm answers this extension, so a check reads its view, never asks npm itself:
+ * opened (a tap), waiting (npm's first "not yet"), approved (its token kept), ended (unapproved:
+ * npm's status, or `refused` for another account than asked).
+ */
+export const SignIn = defineEvent(
+  "npm.signin",
+  1,
+  Schema.Struct({
+    entity: Schema.String,
+    state: Schema.Literals(["opened", "waiting", "approved", "ended"]),
+    status: Schema.NullOr(Schema.Finite),
+    why: Schema.NullOr(Schema.String),
+  }),
+)
 
 export const Heartbeat = defineEvent(
   "npm.heartbeat",
@@ -61,6 +77,18 @@ export class Npm extends Context.Service<
       const events = yield* AppEvents
       const waiting = yield* FiberSet.make()
       const last = yield* Ref.make<Session | null>(null)
+      // One tap at a time, so taps at once (a link's preview and the open itself) share a sign-in.
+      const one = yield* Semaphore.make(1)
+      const said = (
+        session: Session,
+        state: "opened" | "waiting" | "approved" | "ended",
+        status: number | null = null,
+        why: string | null = null,
+      ) =>
+        Effect.ignore(
+          events.emit(SignIn.make({ entity: `npm-signin:${idOf(session)}`, state, status, why })),
+          { log: "Warn" },
+        )
       const user = Effect.promise(async () => {
         const token = tokenIn(npmrc())
         return token === null ? null : await whoami(token).catch(() => null)
@@ -78,6 +106,7 @@ export class Npm extends Context.Service<
       /** Waits on `session` until npm answers it, and keeps its token if it's whom it should be. */
       const finish = (session: Session) =>
         Effect.gen(function* finishing() {
+          let heard = false
           // timer: npm's retry-after on each answer, until it's approved, gone, or AT_MOST passed.
           while (Date.now() - session.at < AT_MOST) {
             const now = yield* Effect.promise(async () => await done(session).catch(() => null))
@@ -86,18 +115,25 @@ export class Npm extends Context.Service<
               continue
             }
             if (now.kind === "waiting") {
+              if (!heard) {
+                heard = true
+                yield* said(session, "waiting", 202)
+              }
               yield* Effect.sleep(`${now.ms} millis`)
               continue
             }
             if (now.kind === "gone") {
-              yield* Effect.logInfo(`a sign-in ended unapproved (npm answered ${now.status})`)
+              yield* said(session, "ended", now.status, "npm no longer knows it")
               return
             }
             const who = yield* Effect.promise(async () => await whoami(now.token).catch(() => null))
             const want = expected()
             if (who === null || (want !== null && who !== want)) {
-              yield* Effect.logWarning(
-                `a sign-in as ${who ?? "no one"} wasn't kept (wanted ${want ?? "anyone"})`,
+              yield* said(
+                session,
+                "ended",
+                null,
+                `refused: signed in as ${who ?? "no one"}, not ${want ?? "anyone"}`,
               )
               return
             }
@@ -106,10 +142,12 @@ export class Npm extends Context.Service<
             yield* Effect.sync(() => {
               writeFileAtomic(file, withToken(was, now.token), 0o600)
             })
+            yield* said(session, "approved")
             yield* Effect.ignore(events.emit(SignedIn.make({ user: who })))
             yield* Effect.ignore(beat)
             return
           }
+          yield* said(session, "ended", null, "not approved in time")
         })
       yield* Effect.forkScoped(
         // periodic: the heartbeat its manifest promises, saying whom npm takes this machine for.
@@ -119,19 +157,22 @@ export class Npm extends Context.Service<
       )
       return {
         user,
-        tapped: Effect.gen(function* tapping() {
-          const was = yield* Ref.get(last)
-          if (was !== null && Date.now() - was.at < FRESH) {
-            return was
-          }
-          const session = yield* Effect.tryPromise({
-            try: async () => await open(),
-            catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-          })
-          yield* Ref.set(last, session)
-          yield* FiberSet.run(waiting, finish(session))
-          return session
-        }),
+        tapped: one.withPermits(1)(
+          Effect.gen(function* tapping() {
+            const was = yield* Ref.get(last)
+            if (was !== null && Date.now() - was.at < FRESH) {
+              return was
+            }
+            const session = yield* Effect.tryPromise({
+              try: async () => await open(),
+              catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+            })
+            yield* Ref.set(last, session)
+            yield* said(session, "opened")
+            yield* FiberSet.run(waiting, finish(session))
+            return session
+          }),
+        ),
       }
     }),
   )
@@ -167,8 +208,12 @@ const signinLink = tool(
     }),
 )
 
-const tapped = webhook(() =>
+const tapped = webhook((given) =>
   Effect.gen(function* opening() {
+    // A HEAD (a link checked, not opened) opens no sign-in.
+    if (given.method === "HEAD") {
+      return { status: 200, body: "" }
+    }
     const npm = yield* Npm
     const session = yield* npm.tapped
     const reply: Reply = {
@@ -188,5 +233,5 @@ export const npmApp = defineApp({
   name: "npm",
   version: "0.1.0",
   tools: [signinLink, tapped],
-  events: [SignedIn, Heartbeat],
+  events: [SignedIn, SignIn, Heartbeat],
 })
