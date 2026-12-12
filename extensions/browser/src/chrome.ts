@@ -52,7 +52,7 @@ const NAME = (() => {
 })()
 
 /** A browser the extension can run in: its app's name, bundle id and user data folder. */
-interface Chromium {
+export interface Chromium {
   readonly name: string
   readonly bundle: string
   readonly data: string
@@ -366,7 +366,48 @@ export const call = async (method: string, params: Json, ms = 30_000): Promise<u
   return reply.result ?? null
 }
 
-const running = async (name: string) => (await Bun.spawn(["pgrep", "-x", name]).exited) === 0
+/**
+ * Whether a process's command line (as `ps -o command=` says it) is `b`'s main process on the
+ * user's own profile, the one the extension lives in. A copy on a profile of its own
+ * (`--user-data-dir` elsewhere: a test's, a preview's) is the same program by name, but neither
+ * has the extension nor makes the user's start: `open -b` hands the request to it instead.
+ */
+export const ownProfile = (b: Chromium, command: string): boolean => {
+  const program = `/${b.name}.app/Contents/MacOS/${b.name}`
+  const at = command.indexOf(program)
+  if (at === -1) {
+    return false
+  }
+  const rest = command.slice(at + program.length)
+  if (rest !== "" && !rest.startsWith(" ")) {
+    return false
+  }
+  // Its flags, each `--name` or `--name=value` (a value may hold spaces: a folder's path).
+  const flags = ` ${rest.trim()}`.split(" --").slice(1)
+  if (flags.some((f) => f.startsWith("type=") || f === "headless" || f.startsWith("headless="))) {
+    return false
+  }
+  const dir = flags.find((f) => f.startsWith("user-data-dir="))?.slice("user-data-dir=".length)
+  if (dir === undefined) {
+    return true
+  }
+  const own = path.join(homedir(), "Library", "Application Support", b.data)
+  return path.resolve(dir.replaceAll('"', "")) === own
+}
+
+/** Each process's command line on this Mac. */
+const commands = async (): Promise<string[]> => {
+  const ps = Bun.spawn(["ps", "-axo", "command="], { stdout: "pipe", stderr: "ignore" })
+  const out = await new Response(ps.stdout).text()
+  await ps.exited
+  return out.split("\n")
+}
+
+/** Whether `b` runs on the user's own profile; one up only on another profile isn't it. */
+const running = async (b: Chromium) => {
+  const all = await commands()
+  return all.some((c) => ownProfile(b, c))
+}
 
 /** The browser the extension last said hello from, kept across restarts. */
 const HOST_FILE = path.join(HOME, "host")
@@ -452,7 +493,7 @@ const look = async (): Promise<Bridge> => {
       open: false,
     }
   }
-  const up = await Promise.all(expected.map(async (e) => await running(e.name)))
+  const up = await Promise.all(expected.map(async (e) => await running(e)))
   const open = expected.find((_, i) => up[i] === true) ?? null
   if (open === null) {
     missingSince = null
@@ -498,14 +539,17 @@ export const reach = async () => {
   // The browser the extension last said hello from, when it's still here; else the first one.
   const known = host()
   const target = known !== null && here.includes(known) ? known : first
-  const up = await Promise.all(here.map(async (b) => await running(b.name)))
+  const up = await Promise.all(here.map(async (b) => await running(b)))
   const open =
     up[here.indexOf(target)] === true ? target : (here.find((_, i) => up[i] === true) ?? null)
   if (!connected()) {
     // Not running: starts it in the background. Running with every window closed, the profile and
     // the extension with it unload: `open` asks it to reopen, which gives it a window in the
-    // background, and the extension starts again with the profile.
-    await Bun.spawn(["open", "-g", "-b", (open ?? target).bundle]).exited
+    // background, and the extension starts again with the profile. Not running on the user's
+    // profile, it's started anew (`-n`): a copy up on another profile (a test's, a preview's)
+    // would otherwise take the request, and the user's never comes back.
+    await Bun.spawn(["open", ...(open === null ? ["-n"] : []), "-g", "-b", (open ?? target).bundle])
+      .exited
   }
   // Up to 20 s for the browser to come up and connect; a connected extension says hello at once.
   const said = Promise.withResolvers<null>()
