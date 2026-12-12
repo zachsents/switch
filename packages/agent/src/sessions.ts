@@ -68,9 +68,9 @@ import {
   waitingRows,
 } from "./events.ts"
 import type { Permissions, Thread, ThreadStatus, TurnEnd as Ended, Waiting } from "./events.ts"
-import { Hosts, NO_TURNS_AFTER_MS, providerOf, workOn } from "./hosts.ts"
+import { Hosts, NO_TURNS_AFTER_MS, providerOf, workOn, NoHost } from "./hosts.ts"
 import { sameWork } from "./overlap.ts"
-import type { Host, Machine, NoHost, Window } from "./hosts.ts"
+import type { Host, Machine, Window } from "./hosts.ts"
 import { adapters, inShare, overflowRoute, route } from "./route.ts"
 import type { Share } from "./route.ts"
 import type { Image, Runner } from "./provider.ts"
@@ -888,9 +888,13 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const roomFor = (model: string) =>
     Effect.gen(function* rooming() {
       const { provider } = yield* selection(model)
-      return (yield* hosts.states).some(
-        (h) => providerOf(h.host) === provider && h.up && h.used < 0.9,
-      )
+      // A host that can take it now (reachable, up), as a turn's pick finds one, with room.
+      const host = yield* Effect.option(hosts.pick(null, provider))
+      if (host._tag === "None") {
+        return false
+      }
+      const account = hosts.account(host.value.id)
+      return (yield* hosts.states).some((h) => h.account === account && h.used < 0.9)
     })
 
   const lives = new Map<string, Live>()
@@ -1546,7 +1550,19 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         if (next === null) {
           return yield* Effect.fail(e)
         }
-        const h = yield* Effect.mapError(pickFor(next), () => e)
+        // Neither can take it: it waits for whichever comes back first.
+        const h = yield* Effect.mapError(
+          pickFor(next),
+          (o) =>
+            new NoHost({
+              limited: true,
+              resetAt:
+                o.limited && o.resetAt !== null && (e.resetAt === null || o.resetAt < e.resetAt)
+                  ? o.resetAt
+                  : e.resetAt,
+              unreachable: [...new Set([...e.unreachable, ...o.unreachable])].toSorted(),
+            }),
+        )
         yield* Effect.logInfo(
           `${t.thread}: every ${routed.provider} account at its limit, on ${h.id} as ${next.id}`,
         )
@@ -2103,6 +2119,12 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           const row = yield* read(l.thread)
           const selected = yield* selection(row?.model ?? "heavy")
           if (t === null || selected.provider === providerOf(l.host)) {
+            return
+          }
+          // On the overflow while every account of its own is at its limit: it would only start
+          // here again.
+          const own = yield* Effect.flip(hosts.pick(null, selected.provider)).pipe(Effect.option)
+          if (own._tag === "Some" && own.value.limited) {
             return
           }
           // Its end records its carry-on (`endWrites`), which `drain` starts.

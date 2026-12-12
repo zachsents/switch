@@ -20,6 +20,7 @@ afterAll(() => {
 })
 
 const HOUR = 3_600_000
+const codexBack = Date.now() + HOUR
 /** Each thread's model as it was opened. */
 const modelsRead = defineRead("test/overflow/models", (db) =>
   db
@@ -103,7 +104,10 @@ const sent = async (
           models.push(...(yield* (yield* Brain).read(modelsRead)))
           return null
         }
-        yield* (yield* Hosts).limit("a", Date.now() + HOUR)
+        yield* (yield* Hosts).limit("a", Date.now() + 2 * HOUR)
+        if (codexLimited) {
+          yield* (yield* Hosts).limit("x", codexBack)
+        }
         yield* Effect.orDie((yield* Brain).ingest([opened]))
         return yield* (yield* Sessions).send(SPACE, "hello")
       }),
@@ -113,6 +117,7 @@ const sent = async (
       models,
       spawned,
       limited: failed?._tag === "Some" && "limited" in failed.value ? failed.value.limited : null,
+      resetAt: failed?._tag === "Some" && "resetAt" in failed.value ? failed.value.resetAt : null,
     }
   } finally {
     await runtime.dispose()
@@ -156,4 +161,10 @@ test("the share goes only where an account has room: else the heavy tier", async
   const { models } = await sent("share-full.db", "codex", task, true)
   expect(models.map((m) => m.split(" ")[1])).toContain("heavy")
   expect(models.map((m) => m.split(" ")[1])).not.toContain("astra")
+})
+
+test("the overflow at its limit too: it waits for whichever account comes back first", async () => {
+  const { spawned, limited, resetAt } = await sent("both.db", "codex", undefined, true)
+  expect(spawned).toEqual([])
+  expect({ limited, resetAt }).toEqual({ limited: true, resetAt: codexBack })
 })

@@ -337,18 +337,22 @@ export interface Spent {
   readonly cacheWrite: number
 }
 
+// A machine's own default login is named for its provider ("mini:claude"): each machine's is its
+// own. One lent is the machine's id, then the login's (`lend.ts`): the login is the account.
+const NATIVE = SUBSCRIPTIONS.map((p) => `'${p}'`).join(", ")
+const HOST = "json_extract(s.payload, '$.host')"
+const LOGIN = `replace(${HOST}, rtrim(${HOST}, replace(${HOST}, ':', '')), '')`
+
 /**
  * The turns' cost and usage by the account each ran on, for those that ended at seq `from` up to
  * `to`, most first. A turn recorded before its account was (turn.ended's `account`) counts against
- * its start's host's login: the host's id past its machine, as each login's own (`lend.ts`).
+ * its start's login.
  */
 export const spentByAccount = (db: Database, from: number, to = Number.MAX_SAFE_INTEGER): Spent[] =>
   db
     .query<Spent, [number, number]>(
       `SELECT coalesce(json_extract(e.payload, '$.account'), json_extract(s.payload, '$.account'),
-           replace(json_extract(s.payload, '$.host'),
-             rtrim(json_extract(s.payload, '$.host'), replace(json_extract(s.payload, '$.host'), ':', '')), ''),
-           '?') AS account,
+           CASE WHEN ${LOGIN} IN (${NATIVE}) THEN ${HOST} ELSE ${LOGIN} END, '?') AS account,
          count(*) AS turns,
          coalesce(sum(json_extract(e.payload, '$.costUsd')), 0) AS costUsd,
          coalesce(sum(json_extract(e.payload, '$.usage.input')), 0) AS input,
