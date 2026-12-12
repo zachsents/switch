@@ -79,8 +79,9 @@ export {
   hostsOf,
   ownedHomes,
   keychainToken,
+  spentByAccount,
 } from "./accounts.ts"
-export type { Account, Login } from "./accounts.ts"
+export type { Account, Login, Spent } from "./accounts.ts"
 export {
   claudeCredential,
   loginsSettled,

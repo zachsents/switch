@@ -1168,12 +1168,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   ) {
     live.turn = turn
     turn.promises = !live.once
+    turn.account = hosts.account(live.host.id)
     waiters.set(turn.id, yield* Deferred.make<Ended>())
     yield* ingest([
       event(`${turn.id}:start`, TurnStarted.type, {
         thread: live.thread,
         turn: turn.id,
         host: live.host.id,
+        account: turn.account,
         session: live.session,
         // A completion's prompt isn't kept: its instructions are code and its input the brain's
         // own records, by the thousands a day (2 GB of an 8 GB brain, Dec 10).

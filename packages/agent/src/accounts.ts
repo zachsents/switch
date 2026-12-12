@@ -317,3 +317,39 @@ export const atHome = (stateDir: string, all: readonly Login[]): Login[] =>
       ? { ...l, configDir: path.join(addedDir(stateDir, provider), l.id) }
       : l
   })
+
+/** What the turns on one account used: their list cost and tokens. */
+export interface Spent {
+  readonly account: string
+  readonly turns: number
+  readonly costUsd: number
+  readonly input: number
+  readonly output: number
+  readonly cacheRead: number
+  readonly cacheWrite: number
+}
+
+/**
+ * The turns' cost and usage by the account each ran on, for those that ended at seq `from` up to
+ * `to`, most first. A turn recorded before its account was (turn.ended's `account`) counts against
+ * its start's host's login: the host's id past its machine, as each login's own (`lend.ts`).
+ */
+export const spentByAccount = (db: Database, from: number, to = Number.MAX_SAFE_INTEGER): Spent[] =>
+  db
+    .query<Spent, [number, number]>(
+      `SELECT coalesce(json_extract(e.payload, '$.account'), json_extract(s.payload, '$.account'),
+           replace(json_extract(s.payload, '$.host'),
+             rtrim(json_extract(s.payload, '$.host'), replace(json_extract(s.payload, '$.host'), ':', '')), ''),
+           '?') AS account,
+         count(*) AS turns,
+         coalesce(sum(json_extract(e.payload, '$.costUsd')), 0) AS costUsd,
+         coalesce(sum(json_extract(e.payload, '$.usage.input')), 0) AS input,
+         coalesce(sum(json_extract(e.payload, '$.usage.output')), 0) AS output,
+         coalesce(sum(json_extract(e.payload, '$.usage.cacheRead')), 0) AS cacheRead,
+         coalesce(sum(json_extract(e.payload, '$.usage.cacheWrite')), 0) AS cacheWrite
+       FROM events e INDEXED BY events_type
+         LEFT JOIN events s ON s.id = json_extract(e.payload, '$.turn') || ':start'
+       WHERE e.type = 'turn.ended' AND e.seq >= ? AND e.seq < ?
+       GROUP BY account ORDER BY costUsd DESC`,
+    )
+    .all(from, to)
