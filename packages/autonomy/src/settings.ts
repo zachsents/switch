@@ -76,6 +76,31 @@ export const DIALS: Readonly<Record<string, Dial>> = {
     default: "medium",
     choices: EFFORTS,
   },
+  "overflow.to": {
+    label: "Overflow",
+    what: 'the subscription a turn moves to, tier for tier, when every account of its own is at its usage limit, instead of waiting for one to reset; "off" waits',
+    default: "codex",
+    choices: ["off", "codex", "antigravity", "cursor", "fx"],
+  },
+  "share.fraction": {
+    label: "Task share",
+    what: "the share of new tasks that name no model (0 to 1) that run on the share's model instead of the heavy tier, while an account of its subscription has room, until the share's end",
+    default: 0,
+    min: 0,
+    max: 1,
+  },
+  "share.model": {
+    label: "Task share model",
+    what: "the model the task share runs on: a short name (astra, neon) or a model id",
+    default: "astra",
+    text: true,
+  },
+  "share.until": {
+    label: "Task share ends",
+    what: 'when the task share ends, an ISO date or time (such as when credits it spends expire); "" for no share',
+    default: "",
+    text: true,
+  },
   "notify.after": {
     label: "Unread reply notifies after",
     what: "minutes a reply sits unread before it may notify the user",

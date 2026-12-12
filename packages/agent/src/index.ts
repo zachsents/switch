@@ -92,7 +92,8 @@ export {
   moveLogin,
   ownedHost,
 } from "./lend.ts"
-export { adapters, route } from "./route.ts"
+export { adapters, inShare, overflowRoute, route } from "./route.ts"
+export type { Share } from "./route.ts"
 export { homeEnv } from "./fx.ts"
 export { museEnv } from "./muse.ts"
 export { ownSignedIn, SignInFailed, signedIn, signOut, startSignIn, statusEmail } from "./signin.ts"

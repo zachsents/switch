@@ -218,7 +218,7 @@ const windowName = (w: Json, fallback: string) => {
 }
 
 /** A rate-limit snapshot in Claude Code's terms. `resetsAt` is the latest full window's. */
-const rateLimitEvent = (snapshot: Json): CliMessage => {
+export const rateLimitEvent = (snapshot: Json): CliMessage => {
   const windows: Record<string, { utilization: number; resetsAt: number }> = {}
   let full = 0
   for (const key of ["primary", "secondary"]) {
@@ -231,11 +231,20 @@ const rateLimitEvent = (snapshot: Json): CliMessage => {
       }
     }
   }
-  const reached = full > 0 || (snapshot.rateLimitReachedType ?? null) !== null
+  // A full window with credits left goes on, on the credits (ChatGPT's "flexible" usage): the
+  // account isn't at its limit until they're gone too, or a turn is refused.
+  const credits = obj(snapshot.credits)
+  const paying =
+    credits.unlimited === true || (credits.hasCredits === true && Number(credits.balance ?? 0) > 0)
+  // A turn refused for it ("limit", `finish`); a snapshot's own reached type only without credits.
+  const type = snapshot.rateLimitReachedType ?? null
+  const refused = type === "limit" || (type !== null && !paying)
+  const reached = refused || (full > 0 && !paying)
   return {
     type: "rate_limit_event",
     rate_limit_info: {
       status: reached ? "rejected" : "allowed",
+      ...(full > 0 && !refused && paying ? { isUsingOverage: true } : {}),
       ...(full > 0 ? { resetsAt: full } : {}),
       unifiedWindows: windows,
     },
