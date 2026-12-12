@@ -266,6 +266,14 @@ export const discover = (bin?: string): Login[] => {
   ) {
     out.push({ id: "fx", provider: "fx" })
   }
+  // Antigravity signed in: `agy acp --login` leaves its method in GEMINI_HOME (its token goes
+  // to the OS keyring, agy 1.5.29).
+  if (
+    (has("agy") || has("antigravity")) &&
+    existsSync(path.join(home, ".gemini", "antigravity-cli", "cache", "acp-auth-state.json"))
+  ) {
+    out.push({ id: "antigravity", provider: "antigravity" })
+  }
   const commands: Readonly<Record<string, string>> = { cursor: "cursor-agent", kiro: "kiro-cli" }
   for (const provider of ["cursor", "muse", "pi", "grok", "opencode", "kiro"] as const) {
     if (

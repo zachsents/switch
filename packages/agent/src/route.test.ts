@@ -56,6 +56,10 @@ test("overflow keeps the tier on the other subscription, and leaves a pinned acc
   expect(overflowRoute({ provider: "claude", id: "opus", account: "a" }, "codex")).toBeNull()
 })
 
+test("neon runs on Antigravity whatever the profile", () => {
+  expect(route("neon", claude)).toEqual({ provider: "antigravity", id: "gemini-4-neon" })
+})
+
 test("a share takes its fraction of ids, the same answer each time, and none once it ends", () => {
   const now = Date.now()
   const share = { fraction: 0.3, until: now + 1000, model: "astra" }

@@ -135,6 +135,7 @@ export const aliases: Readonly<
 > = {
   astra: { provider: "codex", id: "gpt-6.3-astra" },
   "astra-6.3": { provider: "codex", id: "gpt-6.3-astra" },
+  neon: { provider: "antigravity", id: "gemini-4-neon" },
 }
 
 /** Every model a subscription offers that's worth pricing, beyond its tiers. */
