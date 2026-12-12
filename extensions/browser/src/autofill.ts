@@ -7,6 +7,7 @@ import path from "node:path"
 
 import { source } from "./autofill-source.ts"
 import { isJson } from "./chrome.ts"
+import { CallerError } from "./caller-error.ts"
 
 const version = createHash("sha256").update(source).digest("hex").slice(0, 12)
 let built: Promise<string> | null = null
@@ -44,9 +45,18 @@ const run = async (args: readonly string[]) => {
   const parsed: unknown = text.trim() === "" ? {} : JSON.parse(text)
   const value = isJson(parsed) ? parsed : {}
   if (code !== 0) {
-    throw new Error(typeof value.error === "string" ? value.error : `autofill exited ${code}`)
+    throw helperFailure(value, code)
   }
   return value
+}
+
+/**
+ * What the helper's failure is: a pick that names none or several of the browser's suggestions
+ * (`caller`) is the caller's to resolve, a refusal listing them; anything else, the helper failing.
+ */
+export const helperFailure = (value: Readonly<Record<string, unknown>>, code: number): Error => {
+  const message = typeof value.error === "string" ? value.error : `autofill exited ${code}`
+  return value.caller === true ? new CallerError(message) : new Error(message)
 }
 
 export interface Offered {

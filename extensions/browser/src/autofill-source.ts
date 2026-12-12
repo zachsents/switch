@@ -18,6 +18,12 @@ func fail(_ message: String) -> Never {
   exit(1)
 }
 
+/** Fails with what the caller asked wrong (a pick that names no one suggestion): theirs to resolve. */
+func refuse(_ message: String) -> Never {
+  out(["error": message, "caller": true])
+  exit(1)
+}
+
 func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
   var v: CFTypeRef?
   AXUIElementCopyAttributeValue(e, name as CFString, &v)
@@ -167,9 +173,11 @@ func holds(_ label: String, _ pick: String) -> Bool {
   return all || folded(label).contains(folded(pick))
 }
 
-/** The suggestions a pick names. */
+/** The suggestions a pick names: the one it is word for word, when one is, else every one it's in. */
 func matching(_ pick: String, _ labels: [String]) -> [Int] {
-  labels.indices.filter { holds(labels[$0], pick) }
+  let exact = labels.indices.filter { folded(labels[$0]) == folded(pick) }
+  if exact.count == 1 { return exact }
+  return labels.indices.filter { holds(labels[$0], pick) }
 }
 
 /** Text as an error shows it: a card's whole number cut to its last four. */
@@ -185,7 +193,7 @@ func masked(_ text: String) -> String {
 }
 
 func mismatch(_ pick: String, _ labels: [String], _ matches: [Int]) -> String {
-  (matches.isEmpty ? "None" : "More than one") + " of the browser's suggestions match \"" + masked(pick) + "\"; it offers: " + labels.map(masked).joined(separator: "; ")
+  (matches.isEmpty ? "None" : "More than one") + " of the browser's suggestions match \"" + masked(pick) + "\"; it offers: " + labels.map(masked).joined(separator: "; ") + (matches.isEmpty ? "" : ". Pick one by more of its words, or its whole text")
 }
 
 func fill(_ pid: pid_t, _ pick: String?) {
@@ -218,7 +226,7 @@ func fill(_ pid: pid_t, _ pick: String?) {
   let matches = matching(pick, labels)
   guard matches.count == 1, let i = matches.first else {
     press(app, ESCAPE)
-    fail(mismatch(pick, labels, matches))
+    refuse(mismatch(pick, labels, matches))
   }
   // The browser ignores a pick that comes too soon after its suggestions open.
   let wait = 0.8 + shown.timeIntervalSinceNow
@@ -244,7 +252,7 @@ case "match":
   let pick = given["pick"] as? String ?? ""
   let labels = given["labels"] as? [String] ?? []
   let matches = matching(pick, labels)
-  guard matches.count == 1, let i = matches.first else { fail(mismatch(pick, labels, matches)) }
+  guard matches.count == 1, let i = matches.first else { refuse(mismatch(pick, labels, matches)) }
   out(["index": i, "chose": labels[i]])
 default:
   fail("No such op")

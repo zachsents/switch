@@ -33,6 +33,7 @@ const match = async (pick: string, labels: readonly string[]) => {
     ok: code === 0,
     chose: "chose" in said ? String(said.chose) : null,
     error: "error" in said ? String(said.error) : null,
+    caller: "caller" in said && said.caller === true,
   }
 }
 
@@ -83,5 +84,32 @@ describe("autofill pick", () => {
     expect(got.error).toContain(CARDS[1])
     expect(got.error).toContain("1111")
     expect(got.error).not.toContain("4111111111111111")
+  })
+})
+
+// Dec 12: a sign_in's pick ("Password for <email>") matched several of the browser's saved sign-ins
+// and the browser extension filed it as its own error (6133cb9479e375e3). The pick is the caller's
+// to resolve: the helper says so (caller), listing the suggestions, and a whole label picks itself.
+describe("a pick that names several suggestions", () => {
+  const SIGNINS = [
+    "Password for alex@example.com",
+    "Password for alex@example.com.au",
+    "Password for workflowdog",
+    "Use Passkey from Another Device",
+  ]
+  test("is the caller's to resolve, listing what's offered", async () => {
+    const r = await match("Password for alex", SIGNINS)
+    expect(r.ok).toBe(false)
+    expect(r.caller).toBe(true)
+    expect(r.error).toContain("More than one of the browser's suggestions match")
+    expect(r.error).toContain("Password for workflowdog")
+  })
+  test("names none: the caller's too", async () => {
+    const r = await match("Password for nobody", SIGNINS)
+    expect(r).toMatchObject({ ok: false, caller: true })
+  })
+  test("its whole text picks it, though it's part of another", async () => {
+    const r = await match("Password for alex@example.com", SIGNINS)
+    expect(r).toMatchObject({ ok: true, chose: "Password for alex@example.com" })
   })
 })
