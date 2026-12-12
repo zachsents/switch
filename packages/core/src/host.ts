@@ -1374,7 +1374,9 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
           yield* Effect.sleep(WAKE_TICK_MS)
           const now = Date.now()
           if (now - last > WAKE_GAP_MS) {
-            return yield* Effect.fail("Woke from sleep")
+            return yield* Effect.fail(
+              `No tick for ${Math.round((now - last) / 1000)} s: asleep, or this process stalled`,
+            )
           }
           last = now
         }
@@ -1386,6 +1388,18 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
       return ended === true
     }),
   ).pipe(Effect.provide(Socket.layerWebSocketConstructorGlobal))
+
+/**
+ * Why a link that held dropped, for the host's log: Dec 11 one dropped and the log said only "not
+ * reached yet", so nothing told a stall from the core's restart or the network.
+ */
+export const droppedWhy = (heldMs: number, cause: Cause.Cause<unknown>) => {
+  const why =
+    Cause.pretty(cause)
+      .split("\n")[0]
+      ?.replace(/^\w*Error: /u, "") ?? ""
+  return `The link to the core dropped after ${Math.round(heldMs / 1000)} s: ${why.slice(0, 200)}`
+}
 
 /** Equal jitter on a doubling ceiling, as T3's supervisor waits between failed attempts. */
 const retryMs = (failures: number) => {
@@ -1414,12 +1428,16 @@ export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>
       // DOWN_REPORTED_MS is a failure, logged as one and so reported.
       const away = reached
       const taken = yield* link1(host, url, linked).pipe(
-        Effect.catchCause((cause) =>
-          (linked.at === null && downTooLong(away, Date.now())
-            ? Effect.logWarning(`Core at ${shown}`, cause)
-            : Effect.logInfo(`Core at ${shown} not reached yet, retrying`)
-          ).pipe(Effect.as(false)),
-        ),
+        Effect.catchCause((cause) => {
+          if (linked.at !== null) {
+            return Effect.logInfo(droppedWhy(Date.now() - linked.at, cause)).pipe(Effect.as(false))
+          }
+          return (
+            downTooLong(away, Date.now())
+              ? Effect.logWarning(`Core at ${shown}`, cause)
+              : Effect.logInfo(`Core at ${shown} not reached yet, retrying`)
+          ).pipe(Effect.as(false))
+        }),
       )
       if (taken) {
         return
