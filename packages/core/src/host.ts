@@ -443,6 +443,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   const kept = keptRuns(root, {
     session: loginSession(),
     ...(hostCode !== null && { code: hostCode }),
+    bun: BUN,
   })
   const reaped = yield* machine.reap
   if (reaped > 0) {

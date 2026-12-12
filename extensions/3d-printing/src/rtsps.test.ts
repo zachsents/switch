@@ -1,20 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { once } from "node:events"
 import { readFileSync } from "node:fs"
-import net from "node:net"
 import path from "node:path"
 import tls from "node:tls"
 
 import type { Connection } from "./config.ts"
-import {
-  concatList,
-  pullArgs,
-  pullFrame,
-  problemOf,
-  relayTo,
-  RTSPS_MODELS,
-  scrub,
-} from "./rtsps.ts"
+import { concatList, pullArgs, pullFrame, problemOf, RTSPS_MODELS, scrub } from "./rtsps.ts"
 import { fakeSpawner } from "./testing.ts"
 
 const CODE = "a1b2C3d4"
@@ -123,89 +114,6 @@ describe("rtsps", () => {
     expect(await failure(pulling)).toBe("Camera closed")
     await Bun.sleep(0)
     expect(calls[0]?.killed).toBe(true)
-  })
-
-  // On Dec 12 macOS's Local Network privacy refused ffmpeg's own connections to a camera for hours
-  // ("No route to host") while this process reached it: ffmpeg dials loopback, this process the LAN.
-  test("ffmpeg dials a loopback port this process carries to the camera", async () => {
-    const seen: string[] = []
-    const camera = net.createServer((socket) => {
-      socket.on("data", (d: Buffer) => {
-        seen.push(d.toString("utf-8"))
-        socket.write(`echo ${d.toString("utf-8")}`)
-      })
-    })
-    camera.listen(0, "127.0.0.1")
-    await once(camera, "listening")
-    const address = camera.address()
-    const cameraPort = typeof address === "object" && address !== null ? address.port : 0
-    let echoed = ""
-    const { spawner, calls } = fakeSpawner(({ out, close }) => {
-      const dialed = /@(?<host>[^:/]+):(?<port>\d+)\//u.exec(calls[0]?.stdin ?? "")?.groups
-      const socket = net.connect({ host: dialed?.host ?? "", port: Number(dialed?.port) })
-      socket.on("connect", () => {
-        socket.write("OPTIONS")
-      })
-      socket.on("data", (d: Buffer) => {
-        echoed += d.toString("utf-8")
-        socket.end()
-        out(JPEG)
-        close(0)
-      })
-      socket.on("error", () => {
-        close(1)
-      })
-    })
-    const jpeg = await pullFrame({ ...conn, host: "localhost" }, new AbortController().signal, {
-      spawner,
-      port: cameraPort,
-      timeoutMs: 3000,
-    })
-    camera.close()
-    expect(jpeg.equals(JPEG)).toBe(true)
-    expect(calls[0]?.stdin).toContain("@127.0.0.1:")
-    expect(calls[0]?.stdin).not.toContain("localhost")
-    expect(calls[0]?.stdin).not.toContain(`:${cameraPort}/`)
-    expect(seen.join("")).toBe("OPTIONS")
-    expect(echoed).toBe("echo OPTIONS")
-  })
-
-  test("this process's own connection failing is the pull's problem", async () => {
-    const closed = net.createServer()
-    closed.listen(0, "127.0.0.1")
-    await once(closed, "listening")
-    const address = closed.address()
-    const port = typeof address === "object" && address !== null ? address.port : 0
-    closed.close()
-    await once(closed, "close")
-    const { spawner, calls } = fakeSpawner(({ err, close }) => {
-      const dialed = /@127\.0\.0\.1:(?<port>\d+)\//u.exec(calls[0]?.stdin ?? "")?.groups
-      const socket = net.connect({ host: "127.0.0.1", port: Number(dialed?.port) })
-      socket.on("close", () => {
-        err(Buffer.from("[in#0] Error opening input: End of file\n"))
-        close(1)
-      })
-      socket.on("error", () => {
-        /* empty */
-      })
-    })
-    const problem = await failure(
-      pullFrame({ ...conn, host: "127.0.0.1" }, new AbortController().signal, {
-        spawner,
-        port,
-        timeoutMs: 3000,
-      }),
-    )
-    expect(problem).toContain("LAN Only Liveview")
-  })
-
-  test("a relay takes one connection and lets go of its port when closed", async () => {
-    const relay = await relayTo("127.0.0.1", 9)
-    expect(relay.port).toBeGreaterThan(0)
-    relay.close()
-    const socket = net.connect({ host: "127.0.0.1", port: relay.port })
-    const heard: unknown[] = await once(socket, "error")
-    expect(heard[0]).toMatchObject({ code: "ECONNREFUSED" })
   })
 
   // Real ffmpeg against a local TLS server with a self-signed cert: it connects without verifying,

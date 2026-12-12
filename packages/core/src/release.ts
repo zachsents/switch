@@ -21,6 +21,7 @@
 // its SHA-256) for each other target a host said it runs in its hello, kept in `<dir>/host-targets`.
 import { existsSync, readdirSync, readFileSync, appendFileSync } from "node:fs"
 import { mkdir, readdir, rename, rm, symlink } from "node:fs/promises"
+import { homedir } from "node:os"
 import path from "node:path"
 import { defineEvent } from "@switch/brain"
 import { Effect, Schema } from "effect"
@@ -201,9 +202,22 @@ const download = async (url: string, release: string, file: string) => {
   return hash.digest("hex")
 }
 
-/** On a Mac, the running bundle; each release is staged in its own folder of `<bundle>.new`. */
+/** On a Mac, the running bundle. */
 const bundle = path.resolve(process.execPath, "..", "..", "..")
-const freshOf = (release: string) => path.join(`${bundle}.new`, release, path.basename(bundle))
+/**
+ * On a Mac, where the host keeps the bundles it isn't running: out of /Applications, where macOS
+ * records each copy it sees as the app (LaunchServices) and Local Network privacy took one of them
+ * for the host's. On the same volume, so each moves in and out by a rename.
+ */
+const switchDir = process.env.SWITCH_DIR ?? "~/.switch"
+const kept = path.join(
+  switchDir.startsWith("~/") ? path.join(homedir(), switchDir.slice(2)) : switchDir,
+  "host",
+  "bundles",
+)
+/** Each release staged in its own folder. */
+const staging = path.join(kept, "staged")
+const freshOf = (release: string) => path.join(staging, release, path.basename(bundle))
 
 /** On a Mac: the release's bundle fetched and checked as this one's, beside the running one. */
 const stageBundle = async (url: string, release: string) => {
@@ -214,7 +228,7 @@ const stageBundle = async (url: string, release: string) => {
   if (signed === null) {
     throw new Error(`${bundle} isn't signed by a team, so it can't tell a release is its own`)
   }
-  const work = path.join(`${bundle}.new`, release)
+  const work = path.join(staging, release)
   await rm(work, { recursive: true, force: true })
   await mkdir(work, { recursive: true })
   const zip = path.join(work, "bundle.zip")
@@ -240,9 +254,13 @@ const stageBundle = async (url: string, release: string) => {
 
 /**
  * On a Mac, the bundles swapped out, each in a folder named for its release, kept while a run it
- * started goes on (kept-runs.ts): deleted under it, macOS refuses that run its privacy grants.
+ * started goes on (kept-runs.ts): deleted under it, macOS refuses that run its privacy grants
+ * (Full Disk Access, the external drive, Contacts: a test run from a deleted copy was refused all
+ * three on Dec 12, one from a copy moved elsewhere none).
  */
-const retired = `${bundle}.old`
+const retired = path.join(kept, "retired")
+/** Where hosts before Dec 12 set them aside and staged them, in /Applications. */
+const legacy = { retired: `${bundle}.old`, staged: `${bundle}.new` }
 const retiredOf = (release: string) => path.join(retired, release, path.basename(bundle))
 
 const lsregister =
@@ -262,10 +280,6 @@ const unregister = async (paths: readonly string[]) => {
 
 /** On a Mac: a staged bundle in place of the running one, the running one set aside. */
 const swapBundle = async (release: string) => {
-  // One swapped out before bundles were kept by release: the bundle itself.
-  if (existsSync(path.join(retired, "Contents"))) {
-    await rm(retired, { recursive: true, force: true })
-  }
   const old = retiredOf(RELEASE ?? "dev")
   await rm(path.dirname(old), { recursive: true, force: true })
   await mkdir(path.dirname(old), { recursive: true })
@@ -276,7 +290,7 @@ const swapBundle = async (release: string) => {
     await rename(old, bundle)
     throw error
   }
-  await rm(`${bundle}.new`, { recursive: true, force: true })
+  await rm(staging, { recursive: true, force: true })
   await unregister([freshOf(release), old])
 }
 
@@ -294,7 +308,32 @@ export const hostCode =
 
 /** On a Mac: the bundles set aside that no run still runs from, deleted. */
 export const pruneRetired = async (inUse: ReadonlySet<string>) => {
-  if (hostCode === null || !existsSync(retired)) {
+  if (hostCode === null) {
+    return
+  }
+  // Those a host before set aside in /Applications: moved out, by a rename the runs from them
+  // carry on through, and their records there dropped.
+  if (existsSync(legacy.retired)) {
+    const releases = existsSync(path.join(legacy.retired, "Contents"))
+      ? []
+      : await readdir(legacy.retired)
+    await Promise.all(
+      releases.map(async (release) => {
+        const from = path.join(legacy.retired, release, path.basename(bundle))
+        if (existsSync(from) && !existsSync(retiredOf(release))) {
+          await mkdir(path.dirname(retiredOf(release)), { recursive: true })
+          await rename(from, retiredOf(release))
+        }
+        await unregister([from])
+      }),
+    )
+    await rm(legacy.retired, { recursive: true, force: true })
+  }
+  if (existsSync(legacy.staged)) {
+    await unregister([legacy.staged])
+    await rm(legacy.staged, { recursive: true, force: true })
+  }
+  if (!existsSync(retired)) {
     return
   }
   const all = await readdir(retired)

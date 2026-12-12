@@ -20,6 +20,16 @@
 // to create Attribution Chain"). So each record names the host's code (its release), the swap sets
 // that bundle aside rather than deleting it (release.ts), and a run whose code is gone, or that
 // doesn't say, isn't taken up: it's stopped and started again on this host's.
+//
+// And on a Mac each run is a launchd job of its own (`launchctl bootstrap`), not the host's child:
+// macOS judges what a run's children do (ffmpeg dialing a camera, osascript driving Contacts) by
+// the process responsible for them, which for a child is the host that started it. Once that host
+// had left, Local Network privacy couldn't name the app ("Failed to get the signing identifier for
+// <pid>: No such process") and fell back to a cache of the bundle's Mach-O UUIDs, stale or empty
+// with each release, and refused it: on Dec 12 every camera pull from the printers extension failed
+// "No route to host". A job is responsible for itself, and lives as long as its run: its program is
+// a small supervisor in the host's own binary (SUPERVISOR) that holds the run's pipes, starts the run
+// as its child and says how it ended.
 import {
   closeSync,
   constants,
@@ -63,6 +73,8 @@ const Kept = Schema.Struct({
   follows: Schema.Array(Schema.String),
   /** The code of the host that started it (its release), on a Mac. */
   code: Schema.optional(Schema.String),
+  /** The launchd job it runs as, its label. */
+  job: Schema.optional(Schema.String),
 })
 export type Kept = typeof Kept.Type
 const decodeKept = Schema.decodeUnknownOption(Schema.fromJsonString(Kept))
@@ -84,6 +96,89 @@ const hostLives = (host: string) => {
   const at = host.indexOf(" ")
   const pid = Number(host.slice(0, at))
   return at > 0 && Number.isInteger(pid) && pid > 0 && lives(pid, host.slice(at + 1))
+}
+
+/**
+ * A run's launchd job's program, run by the host's binary as bun (`-e`): the run's pipes held open
+ * both ways and given to it, the run started as its child (so the job is responsible for it) and
+ * its end written down, the job ending with it. What it runs comes in a file it reads and deletes at
+ * once, as the run's environment may hold secrets. Its job goes as it ends.
+ */
+export const SUPERVISOR = `const fs = require("node:fs")
+const file = process.argv[1]
+const job = JSON.parse(fs.readFileSync(file, "utf-8"))
+fs.rmSync(file, { force: true })
+const input = fs.openSync(job.input, fs.constants.O_RDWR)
+const output = fs.openSync(job.output, fs.constants.O_RDWR)
+const err = fs.openSync(job.log, "a")
+const child = Bun.spawn(job.argv, { cwd: job.cwd, env: job.env, stdio: [input, output, err] })
+fs.closeSync(input)
+fs.closeSync(output)
+fs.closeSync(err)
+for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => child.kill(sig))
+const code = await child.exited
+fs.writeFileSync(job.exit, String(code))
+// Its job unloaded with it, as nothing starts it again.
+Bun.spawnSync(["/bin/launchctl", "remove", job.label])
+process.exit(code)
+`
+
+const launchctl = (...args: string[]) => {
+  const p = Bun.spawnSync(["/bin/launchctl", ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  return {
+    code: p.exitCode,
+    out: p.stdout.toString(),
+    err: p.stderr.toString().trim(),
+  }
+}
+
+/** The user's GUI domain, where the host runs, and with it its runs. */
+const domain = () => `gui/${process.getuid?.() ?? 0}`
+
+/** A launchd job's pid while it runs. */
+const jobPid = (label: string) => {
+  const m = /"PID" = (?<pid>\d+);/u.exec(launchctl("list", label).out)
+  return m === null ? null : Number(m.groups?.pid)
+}
+
+/** A plist of string keys and values, nested dicts and arrays of strings, and booleans. */
+type PlistValue = string | boolean | readonly string[] | Readonly<Record<string, string>>
+const xml = (s: string) =>
+  s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+const strings = (xs: readonly string[]) => xs.map((x) => `<string>${xml(x)}</string>`).join("")
+const plistValue = (v: PlistValue): string => {
+  if (typeof v === "boolean") {
+    return v ? "<true/>" : "<false/>"
+  }
+  if (typeof v === "string") {
+    return `<string>${xml(v)}</string>`
+  }
+  if (Array.isArray(v)) {
+    return `<array>${strings(v)}</array>`
+  }
+  return `<dict>${Object.entries(v)
+    .map(([k, x]) => `<key>${xml(k)}</key><string>${xml(x)}</string>`)
+    .join("")}</dict>`
+}
+const plist = (entries: Readonly<Record<string, PlistValue>>) =>
+  `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>${Object.entries(entries)
+    .map(([k, v]) => `<key>${xml(k)}</key>${plistValue(v)}`)
+    .join("")}</dict></plist>
+`
+
+/** The jobs whose labels start with `prefix` and aren't `keep`: unloaded. */
+const unloadJobs = (prefix: string, keep: ReadonlySet<string>) => {
+  for (const line of launchctl("list").out.split("\n")) {
+    const label = line.split("\t")[2]?.trim()
+    if (label?.startsWith(prefix) === true && !keep.has(label)) {
+      launchctl("bootout", `${domain()}/${label}`)
+    }
+  }
 }
 
 /** A write to a run's pipe: one gone with its run is nothing. */
@@ -150,7 +245,15 @@ export const keptRuns = (
     readonly session: string | null
     readonly host?: string
     /** On a Mac, the host's code: this one's, and whether another's is still on disk. */
-    readonly code?: { readonly id: string; readonly present: (id: string) => boolean }
+    readonly code?: {
+      readonly id: string
+      readonly present: (id: string) => boolean
+    }
+    /** How to run bun (the host's binary, compiled): the supervisor's runtime. */
+    readonly bun?: {
+      readonly argv: readonly string[]
+      readonly env: Record<string, string>
+    }
   },
 ): KeptRuns => {
   const dir = path.join(root, "kept")
@@ -164,15 +267,25 @@ export const keptRuns = (
   const pipesOf = (name: string, run: number) => ({
     input: path.join(dir, `${name}.${run}.in`),
     output: path.join(dir, `${name}.${run}.out`),
+    exit: path.join(dir, `${name}.${run}.exit`),
+    job: path.join(dir, `${name}.${run}.job`),
+    plist: path.join(dir, `${name}.${run}.plist`),
   })
+  const bun = options.bun ?? { argv: [process.execPath], env: {} }
+  // Each folder's jobs by a label of their own, so a second host (a test's) never takes another's.
+  const labels = `switch.kept.${Bun.hash(dir).toString(36)}.`
+  const labelOf = (name: string, run: number) => `${labels}${name}.${run}`
   let leaving = false
   /** Each attached run's relay off its output pipe, stopped as the host leaves. */
   const relays = new Set<ReturnType<typeof Bun.spawn>>()
 
   const clear = (name: string, run: number) => {
     const p = pipesOf(name, run)
-    rmSync(p.input, { force: true })
-    rmSync(p.output, { force: true })
+    for (const f of [p.input, p.output, p.exit, p.job, p.plist]) {
+      rmSync(f, { force: true })
+    }
+    // Its job, ended with it, unloaded.
+    launchctl("bootout", `${domain()}/${labelOf(name, run)}`)
     const file = recordFile(name)
     const r = existsSync(file) ? Option.getOrNull(decodeKept(readFileSync(file, "utf-8"))) : null
     if (r === null || r.run === run) {
@@ -186,6 +299,9 @@ export const keptRuns = (
   /** The host's end of a run's pipes, and its end as a Proc. */
   const attach = (name: string, record: Kept, exited: Promise<number>): Proc => {
     const pipes = pipesOf(name, record.run)
+    // Its input held both ways while the host writes it: the sink opens it at its first write,
+    // which a run not yet reading it (its supervisor just started) would refuse.
+    const hold = openSync(pipes.input, constants.O_RDWR)
     const sink = Bun.file(pipes.input).writer()
     // Its output pipe is read by a `cat` of the host's own: Bun's stream of a named pipe stalls once
     // a write fills the pipe (an extension's tool list does), and node's ReadStream holds a thread
@@ -223,6 +339,7 @@ export const keptRuns = (
         open = false
         relay.kill()
         void toPipe((): number | Promise<number> => sink.end())
+        closeSync(hold)
         return code
       }),
       kill: (sig) => {
@@ -234,15 +351,18 @@ export const keptRuns = (
   }
 
   /** A run that isn't this host's child: its end seen by looking. */
-  const ending = async (record: Kept, looks = 0): Promise<number> => {
+  const ending = async (name: string, record: Kept, looks = 0): Promise<number> => {
     // A signal 0 each look, cheap; its start (a `ps`) only now and then, for a pid given again.
     const here = looks % CHECK_EVERY === 0 ? lives(record.pid, record.started) : exists(record.pid)
     if (!here) {
-      return -1
+      // How it ended, as its supervisor wrote it.
+      const { exit } = pipesOf(name, record.run)
+      const code = existsSync(exit) ? Number(readFileSync(exit, "utf-8").trim()) : Number.NaN
+      return Number.isInteger(code) ? code : -1
     }
     // gap-filler: a run taken up from a host before isn't this one's child, so nothing tells its end.
     await Bun.sleep(LOOK_MS)
-    return await ending(record, looks + 1)
+    return await ending(name, record, looks + 1)
   }
 
   // What a host before left: runs still going, in this login session, from a host that's gone.
@@ -285,11 +405,20 @@ export const keptRuns = (
     }
     // Pipes no run names: from runs long gone.
     const named = new Set(
-      [...kept].flatMap(([name, r]) => [`${name}.${r.run}.in`, `${name}.${r.run}.out`]),
+      [...kept].flatMap(([name, r]) => [
+        `${name}.${r.run}.in`,
+        `${name}.${r.run}.out`,
+        `${name}.${r.run}.exit`,
+        `${name}.${r.run}.job`,
+      ]),
     )
-    for (const f of readdirSync(dir).filter((x) => /\.(?:in|out)$/u.test(x) && !named.has(x))) {
+    for (const f of readdirSync(dir).filter(
+      (x) => /\.(?:in|out|exit|job|plist)$/u.test(x) && !named.has(x),
+    )) {
       rmSync(path.join(dir, f), { force: true })
     }
+    // Jobs no run names: ended, or left by a host that ended without clearing them.
+    unloadJobs(labels, new Set([...kept].map(([name, r]) => labelOf(name, r.run))))
   }
 
   return {
@@ -303,41 +432,84 @@ export const keptRuns = (
       if (made.exitCode !== 0) {
         throw new Error(`Can't make its pipes: ${made.stderr.toString().trim()}`)
       }
-      // Both ways read and write, so neither pipe ends with the host's end of it.
-      const input = openSync(pipes.input, constants.O_RDWR)
-      const output = openSync(pipes.output, constants.O_RDWR)
-      const err = openSync(o.log, "a")
-      let child: ReturnType<typeof Bun.spawn>
+      // Held both ways until the host's own ends are open, so they open before its job's do.
+      const holds = [
+        openSync(pipes.input, constants.O_RDWR),
+        openSync(pipes.output, constants.O_RDWR),
+      ]
       try {
-        child = Bun.spawn(launched(argv, o.urgent), {
-          cwd: o.cwd,
-          env: { ...o.env },
-          detached: true,
-          stdio: [input, output, err],
-        })
+        // Its job: the supervisor, by the host's own binary, given what to run in a file of its own.
+        const label = labelOf(name, o.run)
+        launchctl("bootout", `${domain()}/${label}`)
+        rmSync(pipes.exit, { force: true })
+        writeFileAtomic(
+          pipes.job,
+          JSON.stringify({
+            input: pipes.input,
+            output: pipes.output,
+            log: o.log,
+            exit: pipes.exit,
+            label,
+            cwd: o.cwd,
+            env: o.env,
+            argv: launched(argv, o.urgent),
+          }),
+          { mode: 0o600 },
+        )
+        writeFileAtomic(
+          pipes.plist,
+          plist({
+            Label: label,
+            ProgramArguments: [...bun.argv, "-e", SUPERVISOR, pipes.job],
+            EnvironmentVariables: { ...bun.env },
+            WorkingDirectory: o.cwd,
+            StandardOutPath: o.log,
+            StandardErrorPath: o.log,
+            ProcessType: "Interactive",
+            RunAtLoad: true,
+            KeepAlive: false,
+          }),
+        )
+        const loaded = launchctl("bootstrap", domain(), pipes.plist)
+        rmSync(pipes.plist, { force: true })
+        if (loaded.code !== 0) {
+          rmSync(pipes.job, { force: true })
+          throw new Error(`launchd didn't take its job: ${loaded.err}`)
+        }
+        // Started at its load: its pid once launchd says it.
+        let pid: number | null = null
+        for (let i = 0; i < 100 && pid === null && !existsSync(pipes.exit); i += 1) {
+          pid = jobPid(label)
+          if (pid === null) {
+            Bun.sleepSync(20)
+          }
+        }
+        if (pid === null) {
+          const exit = existsSync(pipes.exit) ? readFileSync(pipes.exit, "utf-8").trim() : "?"
+          clear(name, o.run)
+          throw new Error(`It ended as it started (exit ${exit})`)
+        }
+        const record: Kept = {
+          pid,
+          started: startOf(pid),
+          run: o.run,
+          spec: o.spec,
+          commit: o.commit,
+          session: options.session,
+          host: self,
+          follows: [],
+          ...(options.code !== undefined && { code: options.code.id }),
+          job: label,
+        }
+        writeFileAtomic(recordFile(name), JSON.stringify(record))
+        mkdirSync(path.dirname(procFile(pid)), { recursive: true })
+        writeFileAtomic(procFile(pid), JSON.stringify({ pid, started: record.started }))
+        return { proc: attach(name, record, ending(name, record)), record }
       } finally {
-        closeSync(input)
-        closeSync(output)
-        closeSync(err)
+        for (const fd of holds) {
+          closeSync(fd)
+        }
       }
-      const record: Kept = {
-        pid: child.pid,
-        started: startOf(child.pid),
-        run: o.run,
-        spec: o.spec,
-        commit: o.commit,
-        session: options.session,
-        host: self,
-        follows: [],
-        ...(options.code !== undefined && { code: options.code.id }),
-      }
-      writeFileAtomic(recordFile(name), JSON.stringify(record))
-      mkdirSync(path.dirname(procFile(child.pid)), { recursive: true })
-      writeFileAtomic(
-        procFile(child.pid),
-        JSON.stringify({ pid: child.pid, started: record.started }),
-      )
-      return { proc: attach(name, record, child.exited), record }
     },
     claim: (name, spec) => {
       const r = left.get(name)
@@ -349,11 +521,16 @@ export const keptRuns = (
       if (options.code !== undefined && (r.code === undefined || !options.code.present(r.code))) {
         return null
       }
+      // Not a launchd job of its own (from a host before them): its children would be judged by a
+      // host that's gone. Stopped and started again as one.
+      if (r.job === undefined) {
+        return null
+      }
       left.delete(name)
       const record = { ...r, host: self }
       writeFileAtomic(recordFile(name), JSON.stringify(record))
       writeFileAtomic(procFile(r.pid), JSON.stringify({ pid: r.pid, started: r.started }))
-      return { proc: attach(name, record, ending(record)), record }
+      return { proc: attach(name, record, ending(name, record)), record }
     },
     sweep: () => {
       let stopped = 0
