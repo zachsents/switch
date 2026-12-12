@@ -1990,8 +1990,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       for (const live of [...lives.values()].filter((l) => hosts.account(l.host.id) === account)) {
         if (live.turn) {
           const { thread } = live
-          // Its end records its carry-on (`endWrites`).
-          yield* fork(live.once ? interrupt(thread) : interrupt(thread, LIMIT_OFF))
+          // Its end records its carry-on (`endWrites`); a one-off's, that the limit cut it, so its
+          // caller can run it again elsewhere.
+          yield* fork(interrupt(thread, LIMIT_OFF))
         } else {
           yield* lock(live.thread).withPermit(close(live))
         }
@@ -2004,7 +2005,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       for (const live of [...lives.values()].filter((l) => l.host.machine.id === machine)) {
         const { thread } = live
         if (live.once) {
-          yield* fork(interrupt(live.thread))
+          // Cut, not the user's Stop: its caller (a completion) runs it again elsewhere. As a
+          // Stop, triage read each such cut as a failure (8 to 11 December 2026: a Mac's host
+          // link dropping under a completion running there).
+          yield* fork(interrupt(live.thread, CUT_OFF))
           continue
         }
         const t = live.turn
