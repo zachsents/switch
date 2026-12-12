@@ -4,7 +4,7 @@
 import type { Database } from "bun:sqlite"
 import path from "node:path"
 import { BunHttpServer } from "@effect/platform-bun"
-import type { Machine, Memory, Thread, Triage } from "@switch/agent"
+import type { Machine, Memory, Share, Thread, Triage } from "@switch/agent"
 import { turnHostsUnreachable } from "./trouble.ts"
 import {
   cliDirectory,
@@ -76,7 +76,8 @@ import {
   bypassConfig,
 } from "@switch/brain"
 import type { CommandDef, EventDef, Projection, SpaceId, StoredEvent, Upcast } from "@switch/brain"
-import { Models } from "@switch/models"
+import { Models, SUBSCRIPTIONS } from "@switch/models"
+import type { Subscription } from "@switch/models"
 import { Effect, Layer } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 
@@ -297,6 +298,28 @@ const identityRead = defineRead("core/server/identity", (db) => String(dialOf(db
 const effortRead = defineRead("core/server/effort", (db) => String(dialOf(db, "effort.default")), {
   urgent: true,
 })
+/** Where a turn goes when every account of its subscription is at its limit: the dial's. */
+const overflowRead = defineRead(
+  "core/server/overflow",
+  (db): Subscription | null => {
+    const to = String(dialOf(db, "overflow.to"))
+    return SUBSCRIPTIONS.find((p) => p === to) ?? null
+  },
+  { urgent: true },
+)
+/** The task share as its dials have it: none at 0, past its end, or with no end set. */
+const shareRead = defineRead(
+  "core/server/share",
+  (db): Share | null => {
+    const fraction = Number(dialOf(db, "share.fraction"))
+    const until = Date.parse(String(dialOf(db, "share.until")))
+    const model = String(dialOf(db, "share.model")).trim()
+    return Number.isFinite(fraction) && fraction > 0 && Number.isFinite(until) && model !== ""
+      ? { fraction: Math.min(1, fraction), until, model }
+      : null
+  },
+  { urgent: true },
+)
 /** The space a thread works for. */
 const spaceOfThreadRead = defineRead(
   "core/server/space-of-thread",
@@ -369,6 +392,8 @@ const layerSessions = Layer.unwrap(
       folders: (t) => brain.read(foldersRead, t),
       recover: !c.canary,
       effort: brain.read(effortRead),
+      overflow: brain.read(overflowRead),
+      share: brain.read(shareRead),
       profile: modelProfiles.current,
       report: reports.read,
       waiting: (thread, resetAt, partway, key) =>

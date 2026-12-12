@@ -22,6 +22,9 @@
       "calls": [
         "browser_act",
         "browser_run"
+      ],
+      "follows": [
+        "contacts.sender_unknown"
       ]
     }
   }

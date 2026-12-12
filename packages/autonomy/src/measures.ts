@@ -11,6 +11,7 @@
 // of stuff on my own." A second or more of reading on a busy brain, so the core runs it in a child
 // (`switch measure`, core/measure.ts), never on its thread.
 import type { Database } from "bun:sqlite"
+import { spentByAccount } from "@switch/agent"
 import { allSpaces, seqAt, saidSql } from "@switch/brain"
 
 import { field, jsonOf, text } from "./json.ts"
@@ -384,6 +385,18 @@ const cost = (db: Database, d: Days) => {
     byDay.push(`- ${day}${i === 0 ? " so far" : ""}: ${usd(r?.usd ?? 0)}, ${r?.turns ?? 0} turns`)
   }
   return { bySpace, byDay }
+}
+
+/** Turns' cost by the account each ran on (agent's `spentByAccount`). */
+const costByAccount = (db: Database, d: Days) => {
+  const now = spentByAccount(db, d.from)
+  const before = new Map(spentByAccount(db, d.before, d.from).map((r) => [r.account, r.costUsd]))
+  return now
+    .slice(0, 12)
+    .map(
+      (r) =>
+        `- ${r.account}: ${usd(r.costUsd)} (${usd(before.get(r.account) ?? 0)}), ${r.turns} turns, ${Math.round(r.output / 1000)}k out`,
+    )
 }
 
 /** The user's words from a client: not the agent's, nor another agent's. */
@@ -841,6 +854,7 @@ export const measures = (db: Database, now: number) => {
     section("Unsaved work (uncommitted, unpushed, stashed) on each machine", repoHealth(db, now)),
     section("Turns' cost by space", spent.bySpace),
     section("Turns' cost by day", spent.byDay),
+    section("Turns' cost by account", costByAccount(db, d)),
     section("Corrections and repeats", corrections(db, d)),
   ]
     .filter((s) => s !== "")

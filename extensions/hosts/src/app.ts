@@ -33,6 +33,7 @@ import {
   took,
 } from "./jobs.ts"
 import type { Job } from "./jobs.ts"
+import { unfollowedWhy } from "./failing.ts"
 import { about, machineName, vitals } from "./probe.ts"
 
 const machine = machineName
@@ -178,7 +179,7 @@ const follow = () => {
       following.delete(key)
       if (code !== 0) {
         const why = await new Response(p.stderr).text()
-        unfollowed.set(key, why.trim() || `exit ${code}`)
+        unfollowed.set(key, unfollowedWhy(j.name, why.trim() || `exit ${code}`))
       }
       poke()
     }
@@ -201,7 +202,7 @@ export const watch = Effect.gen(function* watching() {
     if (r._tag === "Failure") {
       now = `jobs: ${said(r.failure)}`
     } else if (blind !== undefined) {
-      now = `job ends: ${blind.slice(0, 120)}`
+      now = blind
     }
     if (now !== failing || Date.now() - beatAt >= BEAT_MS) {
       failing = now

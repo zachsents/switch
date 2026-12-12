@@ -1,6 +1,6 @@
 // Which provider and model a thread's `model` means. A tier ("heavy", "mid", "light") follows the
 // profile, so switching profiles moves every thread; a model id pins its own provider.
-import { SUBSCRIPTIONS, TIERS, tiers } from "@switch/models"
+import { aliases, SUBSCRIPTIONS, TIERS, tiers } from "@switch/models"
 import type { Profile, Subscription, Tier } from "@switch/models"
 
 import { cursorAdapter } from "./cursor.ts"
@@ -56,6 +56,12 @@ export const route = (
   if (isTier(model)) {
     return { provider: subscription, id: tiers[subscription][model].id }
   }
+  // "astra": a short name pins its own subscription.
+  const short = model.trim().toLowerCase()
+  const alias = Object.hasOwn(aliases, short) ? aliases[short] : undefined
+  if (alias !== undefined) {
+    return { provider: alias.provider, id: alias.id }
+  }
   // "codex:gpt-6-astra"
   const at = model.indexOf(":")
   const named = at === -1 ? "" : model.slice(0, at)
@@ -74,4 +80,40 @@ export const route = (
     return { provider: "antigravity", id: model }
   }
   return { provider: "claude", id: model }
+}
+
+/**
+ * Where a turn goes when every account of its subscription is at its limit: `to`, tier for tier
+ * (a tier's model, or a model one of its tiers names, keeps its tier; any other goes heavy). Null
+ * when it's pinned to an account, or already on `to`.
+ */
+export const overflowRoute = (
+  selected: ReturnType<typeof route>,
+  to: Subscription,
+): ReturnType<typeof route> | null => {
+  if (selected.account !== undefined || selected.provider === to) {
+    return null
+  }
+  const own = tiers[selected.provider]
+  const tier = TIERS.find((t) => own[t].id === selected.id) ?? "heavy"
+  return { provider: to, id: tiers[to][tier].id }
+}
+
+/** A share of new work, while it lasts: `fraction` of it (0 to 1) runs on `model` until `until` (ms). */
+export interface Share {
+  readonly fraction: number
+  readonly until: number
+  readonly model: string
+}
+
+/**
+ * Whether the work `id` is in the share: the same answer for the same id every time (a retry is
+ * the same task), and `fraction` of ids spread evenly.
+ */
+export const inShare = (id: string, share: Share, now: number) => {
+  if (share.fraction <= 0 || now >= share.until || share.model.trim() === "") {
+    return false
+  }
+  const digest = new Bun.CryptoHasher("sha256").update(id).digest()
+  return digest.readUInt32BE(0) / 2 ** 32 < share.fraction
 }

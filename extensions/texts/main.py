@@ -1189,6 +1189,25 @@ def load_seen():
     seen.setdefault("skipped", {})
 
 
+def db_born():
+    """When chat.db's file was made (its birth time, seconds), or None when it can't be read: what
+    tells a database made anew from the same one showing fewer rows."""
+    try:
+        return int(os.stat(DB).st_birthtime)
+    except (OSError, AttributeError):
+        return None
+
+
+class ChatDbBehind(Exception):
+    """chat.db, the same file, shows fewer rows than already read: its failure until it's past them."""
+
+
+def made_anew(was, now):
+    """Whether chat.db is a new file since the cursor was read: born later than the one it was read
+    from. Unknown either way (a cursor from before births were kept, a file it can't stat) is not."""
+    return was is not None and now is not None and now > was
+
+
 def save_seen():
     with open(MESSAGES + ".new", "w") as f:
         json.dump(seen, f)
@@ -1290,13 +1309,23 @@ def messages_once(now=None, changed_db=True):
             retried["done"] = True
             retry_skipped(con)
         top = con.execute("SELECT max(ROWID) FROM message").fetchone()[0] or 0
-        if seen["rowid"] is None or seen["rowid"] > top:
+        born = db_born()
+        if seen["rowid"] is not None and seen["rowid"] > top:
             # A chat.db made anew (Messages set up again, a restore) numbers its rows from 1: a cursor
-            # past its last row would skip everything it gets. Start again from its recent rows.
-            if seen["rowid"] is not None:
-                app.log(f"chat.db was made anew (last row {top}, cursor {seen['rowid']}): reading from its start")
-                seen["unread"] = {}
+            # past its last row would skip everything it gets. Only a file born after the one the
+            # cursor was read from is new; the same file showing fewer rows (cut off from its log,
+            # read part-way, a restore of older rows) is trouble, never a reason to read it again.
+            if not made_anew(seen.get("db_born"), born):
+                raise ChatDbBehind(f"chat.db shows rows up to {top}, fewer than the {seen['rowid']} already read "
+                                   "in the same file: not read again until it's past them")
+            app.log(f"chat.db was made anew (born {born}, last row {top}, cursor {seen['rowid']}): reading its latest")
+            seen["unread"] = {}
+            seen["rowid"] = None
+        if seen["rowid"] is None:
             seen["rowid"] = max(0, top - BACKFILL)
+        if seen.get("db_born") != born:
+            seen["db_born"] = born
+            save_seen()
         rows = con.execute(MESSAGE_ROWS + "WHERE m.ROWID > ? AND m.item_type = 0 AND m.associated_message_type = 0 "
                            "ORDER BY m.ROWID LIMIT ?", (seen["rowid"], MESSAGE_PAGE)).fetchall()
         for row in rows:

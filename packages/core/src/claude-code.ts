@@ -1,11 +1,11 @@
 // The models' "turn" role on the real session runner: one Claude Code turn in a thread of its own,
 // with restricted native tools and no Switch tools, closed when it ends. With no login linked in
 // at all (the machines linking back after the core restarts), it waits for one (ridingThrough).
-import { Sessions } from "@switch/agent"
+import { carriedOn, Sessions } from "@switch/agent"
 import type { NoHost, SessionsShape } from "@switch/agent"
 import { Brain, completionThread, defineRead } from "@switch/brain"
 import { ClaudeCode, ModelError } from "@switch/models"
-import { Context, Deferred, Effect, Layer } from "effect"
+import { Context, Data, Deferred, Effect, Layer } from "effect"
 import { COUNTED } from "./errors.ts"
 import { fallbacks } from "./preread.ts"
 import { profilesState } from "./profiles.ts"
@@ -68,6 +68,30 @@ export const ridingThrough = <A, E, R>(
 }
 
 /**
+ * A completion's turn cut off from outside (its machine gone, its login at its limit), not on its
+ * own merits: it runs once more on a fresh thread, where a host can take it.
+ */
+export class Cut extends Data.TaggedError("Cut")<{ readonly reason: string }> {}
+
+/** How many times a cut completion runs again before its cut is its failure. */
+export const CUT_AGAIN = 1
+
+/** `attempt` again on a Cut, at most CUT_AGAIN times; then the cut fails as a ModelError. */
+export const againIfCut = <A, E, R>(
+  attempt: Effect.Effect<A, E | Cut, R>,
+  left = CUT_AGAIN,
+): Effect.Effect<A, E | ModelError, R> =>
+  attempt.pipe(
+    Effect.catchIf(
+      (e): e is Cut => e instanceof Cut,
+      (cut) =>
+        left > 0
+          ? againIfCut(attempt, left - 1)
+          : Effect.fail(new ModelError({ reason: cut.reason })),
+    ),
+  )
+
+/**
  * Completions, and those that found no login linked in even after waiting: one such is handled
  * (its caller falls back), counted here, and an error only when most in a window do.
  */
@@ -122,15 +146,17 @@ export const claudeCodeLayer = Layer.effect(
                 },
               )
               const end = yield* sessions.ended(turn)
+              const reason = `Subscription ${end.status}: ${end.result}`
+              if (carriedOn(end)) {
+                return yield* new Cut({ reason })
+              }
               if (end.status !== "done") {
-                return yield* new ModelError({
-                  reason: `Subscription ${end.status}: ${end.result}`,
-                })
+                return yield* new ModelError({ reason })
               }
               return { text: end.result, ms: end.ms, cost: end.costUsd }
             }).pipe(Effect.onInterrupt(() => Effect.ignore(sessions.interrupt(thread))))
           })
-          return yield* ridingThrough(once).pipe(
+          return yield* againIfCut(ridingThrough(once)).pipe(
             Effect.tap(() => Effect.sync(() => hostless.add(false))),
             Effect.tapError((e) => {
               if (typeof e !== "object" || e === null || !("_tag" in e) || e._tag !== "NoHost") {

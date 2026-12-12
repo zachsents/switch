@@ -266,6 +266,14 @@ export const discover = (bin?: string): Login[] => {
   ) {
     out.push({ id: "fx", provider: "fx" })
   }
+  // Antigravity signed in: `agy acp --login` leaves its method in GEMINI_HOME (its token goes
+  // to the OS keyring, agy 1.5.29).
+  if (
+    (has("agy") || has("antigravity")) &&
+    existsSync(path.join(home, ".gemini", "antigravity-cli", "cache", "acp-auth-state.json"))
+  ) {
+    out.push({ id: "antigravity", provider: "antigravity" })
+  }
   const commands: Readonly<Record<string, string>> = { cursor: "cursor-agent", kiro: "kiro-cli" }
   for (const provider of ["cursor", "muse", "pi", "grok", "opencode", "kiro"] as const) {
     if (
@@ -317,3 +325,43 @@ export const atHome = (stateDir: string, all: readonly Login[]): Login[] =>
       ? { ...l, configDir: path.join(addedDir(stateDir, provider), l.id) }
       : l
   })
+
+/** What the turns on one account used: their list cost and tokens. */
+export interface Spent {
+  readonly account: string
+  readonly turns: number
+  readonly costUsd: number
+  readonly input: number
+  readonly output: number
+  readonly cacheRead: number
+  readonly cacheWrite: number
+}
+
+// A machine's own default login is named for its provider ("mini:claude"): each machine's is its
+// own. One lent is the machine's id, then the login's (`lend.ts`): the login is the account.
+const NATIVE = SUBSCRIPTIONS.map((p) => `'${p}'`).join(", ")
+const HOST = "json_extract(s.payload, '$.host')"
+const LOGIN = `replace(${HOST}, rtrim(${HOST}, replace(${HOST}, ':', '')), '')`
+
+/**
+ * The turns' cost and usage by the account each ran on, for those that ended at seq `from` up to
+ * `to`, most first. A turn recorded before its account was (turn.ended's `account`) counts against
+ * its start's login.
+ */
+export const spentByAccount = (db: Database, from: number, to = Number.MAX_SAFE_INTEGER): Spent[] =>
+  db
+    .query<Spent, [number, number]>(
+      `SELECT coalesce(json_extract(e.payload, '$.account'), json_extract(s.payload, '$.account'),
+           CASE WHEN ${LOGIN} IN (${NATIVE}) THEN ${HOST} ELSE ${LOGIN} END, '?') AS account,
+         count(*) AS turns,
+         coalesce(sum(json_extract(e.payload, '$.costUsd')), 0) AS costUsd,
+         coalesce(sum(json_extract(e.payload, '$.usage.input')), 0) AS input,
+         coalesce(sum(json_extract(e.payload, '$.usage.output')), 0) AS output,
+         coalesce(sum(json_extract(e.payload, '$.usage.cacheRead')), 0) AS cacheRead,
+         coalesce(sum(json_extract(e.payload, '$.usage.cacheWrite')), 0) AS cacheWrite
+       FROM events e INDEXED BY events_type
+         LEFT JOIN events s ON s.id = json_extract(e.payload, '$.turn') || ':start'
+       WHERE e.type = 'turn.ended' AND e.seq >= ? AND e.seq < ?
+       GROUP BY account ORDER BY costUsd DESC`,
+    )
+    .all(from, to)

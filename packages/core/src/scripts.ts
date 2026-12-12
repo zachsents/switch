@@ -5,14 +5,18 @@
 // to write arbitrary scripts that can fire events".
 // - A script fires an event with `switch event <name> [json]`, through the credential its host gives
 //   it: a record of its stream (`scripts/<name>`), in the space and work that set it.
-// - Its end on its own is `script.ended`, with its exit code and last lines of output.
+// - Its end on its own is `script.ended`, with its exit code and last lines of output, and, for a
+//   failure that printed nothing, a note that says so. It's its work's to hear (expect.ts wakes it):
+//   one whose work is live as it ends is `heard`, no error for anyone else (errors.ts). On Dec 11 a
+//   task's three probes each failing "Exited 1" with no output reached the orchestrator as errors,
+//   which the task had already heard and nobody could explain.
 // - Its host runs it apart from itself (script-host.ts): a deploy or a host's restart leaves it
 //   running; one a reboot or a kill stopped is started again from the top.
 // - It's retired with its work (a task dropped, a space archived), on request, or replaced by one
 //   set under the same name in its space.
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { TaskDropped } from "@switch/agent"
+import { stillGoing, TaskDropped } from "@switch/agent"
 import {
   Brain,
   defineCommand,
@@ -78,6 +82,8 @@ const ScriptRecord = Schema.Struct({
   space: SpaceId,
   thread: Schema.optionalKey(ThreadId),
   data: Schema.optionalKey(Schema.Unknown),
+  /** A `script.ended`'s: its work was live as it ended, so it heard it (`ownerHears`). */
+  heard: Schema.optionalKey(Schema.Boolean),
 })
 
 /** It ended on its own: `data` is its exit code and its last lines of output. */
@@ -272,9 +278,47 @@ const recordOf = (s: Script, kind: string, data: unknown) => ({
   ...(data !== undefined && { data }),
 })
 
-/** What a host says of a script: its start, or its end on its own. Each is recorded once. */
+/**
+ * Whether a script's work hears its end: live as it ends, its turn running, held by a limit, or over
+ * while its work goes on (a watch, a script: this one still runs as it ends). Then expect.ts wakes
+ * it with the end. Not one interrupted or failed, gone, or no work's (set from the core's machine).
+ */
+export const ownerHears = (db: Database, thread: ThreadId | null) => {
+  if (thread === null) {
+    return false
+  }
+  const t = db
+    .query<{ status: string }, [string]>("SELECT status FROM threads WHERE thread = ?")
+    .get(thread)
+  if (t === null) {
+    return false
+  }
+  return t.status === "running" || t.status === "limited" || stillGoing(db, thread)
+}
+
+/** sysexits' EX_TEMPFAIL: a script that ends on it said "not now, come back later". */
+export const DEFERRED = 75
+
+/**
+ * What a script's end carries: its code, its last lines and, when it failed and printed nothing, a
+ * note saying so, so its work knows to make it say why.
+ */
+export const endedData = (code: number, tail: string) => ({
+  code,
+  tail,
+  ...(code !== 0 &&
+    code !== DEFERRED &&
+    tail.trim() === "" && {
+      note: `exited ${String(code)} and printed nothing: make it print why it fails (to stdout or stderr)`,
+    }),
+})
+
 /** A script. */
 const scriptRead = defineRead("core/scripts/script", getScript)
+/** Whether a script's work hears its end. */
+const hearsRead = defineRead("core/scripts/hears", (db, thread: ThreadId | null) =>
+  ownerHears(db, thread),
+)
 /** Whether something other than a script records events of type `name`. */
 const otherWriterRead = defineRead(
   "core/scripts/other-writer",
@@ -287,6 +331,7 @@ const goneRead = defineRead("core/scripts/gone", (db, task: string | null, space
   listScripts(db).filter((s) => (task === null ? s.space === space : s.thread === task)),
 )
 
+/** What a host says of a script: its start, or its end on its own. Each is recorded once. */
 export const reported = (machine: string, m: Extract<ToCore, { t: "script" }>) =>
   Effect.gen(function* reporting() {
     const brain = yield* Brain
@@ -294,6 +339,7 @@ export const reported = (machine: string, m: Extract<ToCore, { t: "script" }>) =
     if (s === null || s.gen !== m.gen || s.machine !== machine || s.status !== "running") {
       return
     }
+    const heard = m.code !== undefined && (yield* brain.read(hearsRead, s.thread))
     yield* m.code === undefined
       ? brain.ingest([
           {
@@ -308,7 +354,10 @@ export const reported = (machine: string, m: Extract<ToCore, { t: "script" }>) =
             id: EventId.make(`script.ended:${m.id}:${m.gen}`),
             type: ScriptEnded.type,
             source: "script",
-            payload: recordOf(s, ScriptEnded.type, { code: m.code, tail: m.tail ?? "" }),
+            payload: {
+              ...recordOf(s, ScriptEnded.type, endedData(m.code, m.tail ?? "")),
+              ...(heard && { heard }),
+            },
           },
         ])
   }).pipe(Effect.catchTag("Rejected", (r) => Effect.logWarning(r.reason)))

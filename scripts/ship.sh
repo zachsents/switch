@@ -338,6 +338,7 @@ swap() {
   steps="stopped $(since "$ts") s"
   json="\"stopped\": $(since "$ts")"
   if [ -f "$S/brain.db" ]; then
+    release_brain
     # Waits out another process's moment on the brain; without it, a busy checkpoint is silent
     # and the backup below misses what was still in the WAL. Its row is busy|log|checkpointed:
     # every frame in the main file leaves a reader nothing in the WAL to read.
@@ -381,6 +382,22 @@ swap() {
   json="$json, \"served\": $(since "$tu")"
   printf '{"machine": "%s", "stoppedAt": %s, "servedAt": %s, "paused": %s, "hosts": %s, "steps": {%s}}\n' \
     "$(hostname -s)" "$(ms "$ts")" "$(ms "$tv")" "$paused" "$hosts" "$json" >"$S/releases/$to/landed.json"
+}
+
+# Stops a sqlite3 left reading the brain, once the core is stopped. A read held open pins the WAL at
+# its snapshot: no checkpoint gets past it, so the WAL grows while the core runs and every swap meanwhile
+# waited its checkpoint out (10 s) and backed the brain up with no core serving (70 s). On Dec 12 an
+# ad-hoc query over ssh ran 51 min and took 3 deploys' downtime from 14 s to 100 s. Not the last
+# swap's backup (under its lock, its parent) nor a reader of a minute or less.
+release_brain() {
+  for p in $(lsof -t "$S/brain.db" "$S/brain.db-wal" 2>/dev/null | sort -u); do
+    [ "$(ps -o comm= -p "$p" 2>/dev/null)" = sqlite3 ] || continue
+    case $(ps -o comm= -p "$(ps -o ppid= -p "$p" | tr -d ' ')" 2>/dev/null) in flock | lockf) continue ;; esac
+    up=$(ps -o etime= -p "$p" | tr -d ' ' | awk -F'[-:]' '{ s = 0; for (i = 1; i <= NF; i++) s = s * (NF == 4 && i == 2 ? 24 : 60) + $i; print s }')
+    [ "${up:-0}" -gt 60 ] || continue
+    say "stopping a sqlite3 that held the brain open ${up} s: $(ps -o args= -p "$p")"
+    kill "$p" 2>/dev/null || true
+  done
 }
 
 # The brain at rest, compressed to <b>.zst, streamed from the file past the cache. Never an APFS

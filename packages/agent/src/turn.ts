@@ -59,6 +59,8 @@ export interface Running {
   /** A task's report check is wrong this time, as its report's last line said (`reportBypass`). */
   bypass: string | null
   n: number
+  /** The account it runs on, once it starts there: its end is recorded against it. */
+  account: string | null
   costUsd: number
   usage: Usage
   context: number
@@ -97,6 +99,7 @@ export const newTurn = (thread: Thread): Running => ({
   unsentAsked: 0,
   bypass: null,
   n: 0,
+  account: null,
   costUsd: 0,
   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   context: thread.context,
@@ -148,6 +151,7 @@ export const endOf = (t: Running, status: TurnStatus, result: string): TurnEnd =
   resetAt: status === "limited" ? t.resetAt : null,
   costUsd: t.costUsd,
   usage: t.usage,
+  ...(t.account !== null && { account: t.account }),
   context: t.context,
   ms: Date.now() - t.started,
 })

@@ -155,6 +155,11 @@ export class Runtime extends Context.Service<
     readonly dialed: (name: string, transport: Transport) => Effect.Effect<void>
     /** A script's last lines of output, from the host on `machine`: null when it's offline. */
     readonly tail: (machine: string, script: string, lines: number) => Effect.Effect<string | null>
+    /**
+     * What a script with this run would fail on at once on `machine`, from its host (script-vet.ts):
+     * null when it's offline or doesn't answer.
+     */
+    readonly vet: (machine: string, run: string) => Effect.Effect<readonly string[] | null>
     /** Said to every host linked: how many. */
     readonly tell: (m: ToHost) => Effect.Effect<number>
     /** When each host linked now linked. */
@@ -680,6 +685,8 @@ export const runtimeLayer = (options: {
 
       // Tails asked of hosts, by request id.
       const tails = new Map<string, (text: string | null) => void>()
+      // Vets asked of hosts, by request id.
+      const vets = new Map<string, (problems: readonly string[]) => void>()
 
       /** Extensions never placed go to the first machine with what they need. */
       const suggest = (machine: string, provides: readonly string[]) =>
@@ -742,6 +749,9 @@ export const runtimeLayer = (options: {
           }
         } else if (m.t === "beat") {
           host.link.send({ t: "beat" })
+        } else if (m.t === "vetted") {
+          vets.get(m.id)?.(m.problems)
+          vets.delete(m.id)
         } else if (m.t === "tailed") {
           tails.get(m.id)?.(m.text)
           tails.delete(m.id)
@@ -1096,6 +1106,25 @@ export const runtimeLayer = (options: {
             Effect.timeoutOption(TAIL_MS),
             Effect.map((found) => Option.getOrNull(found)),
           ),
+        vet: (machine, run) =>
+          Effect.callback<readonly string[] | null>((resume) => {
+            const host = hosts.get(machine)
+            if (host === undefined) {
+              resume(Effect.succeed(null))
+              return Effect.void
+            }
+            const id = crypto.randomUUID()
+            vets.set(id, (problems) => {
+              resume(Effect.succeed(problems))
+            })
+            host.link.send({ t: "vet", id, run })
+            return Effect.sync(() => {
+              vets.delete(id)
+            })
+          }).pipe(
+            Effect.timeoutOption(VET_MS),
+            Effect.map((found) => Option.getOrNull(found)),
+          ),
         machines: Effect.gen(function* viewing() {
           const placed = yield* brain.read(placementsRead)
           const found = yield* brain.read(machinesRead)
@@ -1226,6 +1255,8 @@ export const runtimeLayer = (options: {
 
 /** How long a host has to answer for a script's log. */
 const TAIL_MS = 10_000
+/** How long a host has to vet a script: each shell's check is cut off at 5 s (script-vet.ts). */
+const VET_MS = 30_000
 
 const text = new TextDecoder()
 

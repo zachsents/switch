@@ -47,7 +47,6 @@ import {
   Context,
   Duration,
   Effect,
-  FiberMap,
   Layer,
   Option,
   Queue,
@@ -80,6 +79,7 @@ import {
 import type { App, AppEventsService, Need, Widget } from "switch-ext-kit"
 
 import { approvals } from "./approved.ts"
+import { allowed, followsOf } from "./follow.ts"
 import { Pages, passkeyLink } from "./pages/pages.ts"
 import {
   CALLS_FAILING,
@@ -575,10 +575,6 @@ const readerOffer = Schema.toStandardSchemaV1(ReaderOffer)
 export interface PictureReader extends Readonly<typeof ReaderOffer.Type> {
   readonly app: string
 }
-
-/** A name against an extension's declared names: exact, or a prefix ending in `*`. */
-const allowed = (declared: readonly string[], name: string) =>
-  declared.some((d) => (d.endsWith("*") ? name.startsWith(d.slice(0, -1)) : d === name))
 
 /** A type a query's condition names, as a name or a prefix ending in `*`; null for any other condition. */
 const typesNamed = (c: Condition): (string | null)[] => {
@@ -1186,57 +1182,37 @@ export class Gateway extends Context.Service<
                 const passed = Option.getOrUndefined(callerIn(ctx.mcpReq._meta))?.[CALLER]
                 return { ...(await callAs(p.name, p.arguments ?? {}, null, passed, plug.name)) }
               })
-              // The brain's events of the types it follows, as notifications with their seq: from
-              // when it connected, or from `after` (the last it handled), so a restart on either side
-              // misses none. Following more starts over from the earlier of the two, skipping only
-              // what the relay it replaces had sent: `relayed`, where that relay got to, never past
-              // what it sent, so following again while one is still catching up loses nothing.
-              const following = new Set<string>()
-              let relayed = yield* brain.read(headRead)
-              const relaying = yield* FiberMap.makeRuntime<never, "follow">()
-              const relay = (from: number, before: readonly string[], through: number) =>
-                brain.changes(from).pipe(
-                  Stream.filter(
-                    (e) =>
-                      allowed([...following], e.type) &&
-                      !(e.seq <= through && allowed(before, e.type)),
-                  ),
-                  Stream.runForEach((e) =>
-                    Effect.promise(async () => {
-                      await client
-                        .notification({
-                          method: "switch/event",
-                          params: {
-                            seq: e.seq,
-                            id: e.id,
-                            type: e.type,
-                            source: e.source,
-                            time: e.time,
-                            payload: isJson(e.payload) ? e.payload : { value: e.payload },
-                          },
-                        })
-                        .catch(() => {
-                          /* gone: it follows again after the last it handled */
-                        })
-                      relayed = Math.max(relayed, e.seq)
-                    }),
-                  ),
-                )
+              // The brain's events of the types it follows, as notifications with their seq: each
+              // type from when it connected or from `after` (the last it handled), so a restart on
+              // either side misses none, and resends none another follow of its asked for (follow.ts).
+              const followed = yield* followsOf(
+                brain.changes,
+                yield* brain.read(headRead),
+                async (e) => {
+                  await client
+                    .notification({
+                      method: "switch/event",
+                      params: {
+                        seq: e.seq,
+                        id: e.id,
+                        type: e.type,
+                        source: e.source,
+                        time: e.time,
+                        payload: isJson(e.payload) ? e.payload : { value: e.payload },
+                      },
+                    })
+                    .catch(() => {
+                      /* gone: it follows again after the last it handled */
+                    })
+                },
+              )
               client.setRequestHandler("switch/follow", { params: followAsked }, async (p) => {
                 const { follows = [] } = await reach()
                 const refused = p.types.filter((t) => !allowed(follows, t))
                 if (refused.length > 0) {
                   throw new Error(`${plug.name} doesn't follow ${refused.join(", ")}`)
                 }
-                const before = [...following]
-                const through = relayed
-                for (const t of p.types) {
-                  following.add(t)
-                }
-                const from = Math.min(p.after ?? through, through)
-                relayed = from
-                relaying("follow", relay(from, before, through))
-                return { types: [...following] }
+                return { types: [...followed.follow(p.types, p.after)] }
               })
               // The agent itself: an ask in the extension's own side thread, answered by a real
               // turn, its words streamed as progress; words into a live session (its own side

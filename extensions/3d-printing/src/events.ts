@@ -127,6 +127,49 @@ export const PrinterError = defineEvent(
   1,
   Schema.Struct({ ...who, code: Schema.String, text: Schema.optionalKey(Schema.String) }),
 )
+const probe = Schema.Struct({ ok: Schema.Boolean, detail: Schema.String })
+const cutOff = {
+  ...who,
+  ip: Schema.String,
+  port: Schema.Finite,
+  /** The camera's latest failure. */
+  error: Schema.String,
+  /** When its streak of unreachable failures began, in ms. */
+  since: Schema.Finite,
+  forMs: Schema.Finite,
+  failures: Schema.Finite,
+}
+/**
+ * A diagnosis, once per episode: every new camera connection to a printer failing as unreachable (No
+ * route to host and the like) for 2 minutes while its status connection stays up. `process` is the
+ * extension's own (its parent, and the process macOS holds responsible for it); `probes` whether a new
+ * TCP connection to the camera port gets through from the extension itself, from a process it spawns,
+ * and from one launchd starts outside it; `log` the system log's last lines naming the extension's or
+ * its responsible process's pid from the Local Network side (networkextension, nehelper, runningboard).
+ */
+export const CameraUnreachable = defineEvent(
+  "printers.camera_unreachable",
+  1,
+  Schema.Struct({
+    ...cutOff,
+    process: Schema.Struct({
+      pid: Schema.Finite,
+      ppid: Schema.Finite,
+      parent: Schema.NullOr(Schema.String),
+      responsible: Schema.NullOr(Schema.Finite),
+      responsibleAlive: Schema.NullOr(Schema.Boolean),
+      responsibleCommand: Schema.NullOr(Schema.String),
+    }),
+    probes: Schema.Struct({ extension: probe, child: probe, outside: probe }),
+    log: Schema.Array(Schema.String),
+  }),
+)
+/** A printers.camera_unreachable episode over: `reason` why, `forMs` how long it lasted. */
+export const CameraUnreachableEnded = defineEvent(
+  "printers.camera_unreachable_ended",
+  1,
+  Schema.Struct({ ...cutOff, reason: Schema.String }),
+)
 const slotFacts = Schema.Struct({
   slot: Schema.String,
   type: Schema.optionalKey(Schema.String),
@@ -200,6 +243,8 @@ export const EVENTS = [
   FilamentRanOut,
   PrinterError,
   SlotsChanged,
+  CameraUnreachable,
+  CameraUnreachableEnded,
   Vitals,
   Heartbeat,
 ]

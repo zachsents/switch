@@ -76,6 +76,11 @@ export const TurnStarted = defineEvent(
     thread: ThreadId,
     turn: TurnId,
     host: Schema.String,
+    /**
+     * The account its host's login is (hosts' `account`): logins found the same account, and one
+     * lent to another machine, share it. Absent on turns recorded before it.
+     */
+    account: Schema.optionalKey(Schema.String),
     session: Schema.String,
     text: Schema.String,
     delta: Schema.String,
@@ -224,6 +229,8 @@ const turnEnded = Schema.Struct({
   resetAt: Schema.NullOr(Schema.Number),
   costUsd: Schema.Number,
   usage,
+  /** The account it ran on, as its start has it: what its cost and usage count against. */
+  account: Schema.optionalKey(Schema.String),
   /** Tokens in the conversation at its last request. */
   context: Schema.Number,
   ms: Schema.Number,

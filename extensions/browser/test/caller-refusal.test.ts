@@ -1,0 +1,58 @@
+// What the caller asked wrong (a pick naming several of the browser's suggestions, Dec 12's
+// 6133cb9479e375e3) comes back as a refusal listing the options, never an error filed against the
+// extension; the autofill helper failing on its own stays an error.
+import { expect, test } from "bun:test"
+import { Rejected } from "switch-ext-kit"
+
+import { helperFailure } from "../src/autofill.ts"
+import { act } from "../src/ops.ts"
+import { CallerError } from "../src/caller-error.ts"
+import { Session } from "../src/session.ts"
+import { Tab } from "../src/tab.ts"
+
+const AMBIGUOUS =
+  'More than one of the browser\'s suggestions match "Password for alex"; it offers: Password for alex@example.com; Password for alex@example.com.au'
+
+test("the helper's caller-flagged failure is the caller's; the rest is the helper failing", () => {
+  expect(helperFailure({ error: AMBIGUOUS, caller: true }, 1)).toBeInstanceOf(CallerError)
+  const own = helperFailure({ error: "The browser didn't take the suggestion" }, 1)
+  expect(own).not.toBeInstanceOf(CallerError)
+  expect(helperFailure({}, 3).message).toBe("autofill exited 3")
+})
+
+/** A tab whose debugger fails every command with `broken`. */
+const failingWith = (broken: Error) => {
+  const s = new Session("t")
+  s.opened = true
+  const tab = new Tab(s)
+  tab.cdp = async () => await Promise.reject(broken)
+  tab.settle = async () => {
+    /* settled */
+  }
+  return tab
+}
+const decide = async () => await Promise.reject(new Error("no model here"))
+const failing = async (tab: Tab, args: Record<string, unknown>): Promise<unknown> => {
+  try {
+    await act(tab, args, decide)
+  } catch (error) {
+    return error
+  }
+  throw new Error("it didn't fail")
+}
+
+test("a caller's mistake under a step is a refusal that lists the options", async () => {
+  const error = await failing(failingWith(new CallerError(AMBIGUOUS)), {
+    steps: [{ op: "js", code: "1" }],
+  })
+  expect(error).toBeInstanceOf(Rejected)
+  if (error instanceof Rejected) {
+    expect(error.check).toBe(true)
+    expect(error.reason).toContain("it offers: Password for alex@example.com;")
+  }
+})
+
+test("a caller's mistake in a lone op is a refusal too", async () => {
+  const error = await failing(failingWith(new CallerError(AMBIGUOUS)), { op: "js", code: "1" })
+  expect(error).toBeInstanceOf(Rejected)
+})

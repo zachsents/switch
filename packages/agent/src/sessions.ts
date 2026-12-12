@@ -68,10 +68,11 @@ import {
   waitingRows,
 } from "./events.ts"
 import type { Permissions, Thread, ThreadStatus, TurnEnd as Ended, Waiting } from "./events.ts"
-import { Hosts, NO_TURNS_AFTER_MS, providerOf, workOn } from "./hosts.ts"
+import { Hosts, NO_TURNS_AFTER_MS, providerOf, workOn, NoHost } from "./hosts.ts"
 import { sameWork } from "./overlap.ts"
-import type { Host, Machine, NoHost, Window } from "./hosts.ts"
-import { adapters, route } from "./route.ts"
+import type { Host, Machine, Window } from "./hosts.ts"
+import { adapters, inShare, overflowRoute, route } from "./route.ts"
+import type { Share } from "./route.ts"
 import type { Image, Runner } from "./provider.ts"
 import { build } from "./transcript.ts"
 import { absorb, endOf, event, newTurn, owe, steerPriority } from "./turn.ts"
@@ -102,6 +103,13 @@ export interface SessionsConfig {
   readonly model?: string
   /** The effort a turn takes when nothing says otherwise: the user's dial. */
   readonly effort?: Effect.Effect<string>
+  /**
+   * The subscription a turn moves to when every account of its own is at its limit, rather than
+   * wait for one to reset (route.ts `overflowRoute`); null: it waits.
+   */
+  readonly overflow?: Effect.Effect<Subscription | null>
+  /** A share of new tasks that run on another model while it lasts, when nothing names one. */
+  readonly share?: Effect.Effect<Share | null>
   readonly permissions?: Permissions
   /** What goes before each message: what changed since the thread last looked, and now. */
   readonly delta?: (thread: Thread, text: string) => Effect.Effect<string>
@@ -866,6 +874,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const keepTokens = config.keepTokens ?? 80_000
   const full = config.fullExchanges ?? 3
   const defaultEffort = config.effort ?? Effect.succeed("medium")
+  const overflowTo = config.overflow ?? Effect.succeed(null)
+  const shareNow = config.share ?? Effect.succeed(null)
   const providerNow = config.provider ?? claudeOnly
   const selection = (model: string) => {
     if (config.profile) {
@@ -873,6 +883,19 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     }
     return Effect.sync(() => route(model, providerNow()))
   }
+
+  // Whether an account of `model`'s subscription is up with room: a share goes only where it has.
+  const roomFor = (model: string) =>
+    Effect.gen(function* rooming() {
+      const { provider } = yield* selection(model)
+      // A host that can take it now (reachable, up), as a turn's pick finds one, with room.
+      const host = yield* Effect.option(hosts.pick(null, provider))
+      if (host._tag === "None") {
+        return false
+      }
+      const account = hosts.account(host.value.id)
+      return (yield* hosts.states).some((h) => h.account === account && h.used < 0.9)
+    })
 
   const lives = new Map<string, Live>()
   const locks = new Map<string, Semaphore.Semaphore>()
@@ -1168,12 +1191,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   ) {
     live.turn = turn
     turn.promises = !live.once
+    turn.account = hosts.account(live.host.id)
     waiters.set(turn.id, yield* Deferred.make<Ended>())
     yield* ingest([
       event(`${turn.id}:start`, TurnStarted.type, {
         thread: live.thread,
         turn: turn.id,
         host: live.host.id,
+        account: turn.account,
         session: live.session,
         // A completion's prompt isn't kept: its instructions are code and its input the brain's
         // own records, by the thousands a day (2 GB of an 8 GB brain, Dec 10).
@@ -1333,7 +1358,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         if (stopping && !t.interrupted) {
           return
         }
-        const signalled = !live.once && !t.interrupted && SIGNALLED.has(code)
+        // A one-off's too: a stray `pkill` on its machine SIGTERMed a triage completion (Dec 11), which
+        // its caller runs again once (againIfCut) as a cut, not a failure of its own.
+        const signalled = !t.interrupted && SIGNALLED.has(code)
         const cut = signalled && (yield* brain.read(cutsInARowRead, live.thread)) < MAX_CUTS
         let end = endOf(
           t,
@@ -1502,16 +1529,51 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     const folders = config.folders
       ? yield* timed(steps, "folders", config.folders(t))
       : new Map<string, string>()
-    const selected = yield* timed(steps, "model", selection(t.model))
-    const host = yield* timed(
-      steps,
-      "pick",
+    const routed = yield* timed(steps, "model", selection(t.model))
+    const pinned = completionAccounts.get(t.thread)
+    const eligible = completionEligible.get(t.thread)
+    const pickFor = (s: ReturnType<typeof route>) =>
       hosts.pick(
         warmCache ? t.host : null,
-        selected.provider,
+        s.provider,
         new Set(folders.keys()),
-        completionAccounts.get(t.thread) ?? selected.account,
-        completionEligible.get(t.thread),
+        pinned ?? s.account,
+        eligible,
+      )
+    // Every account of its subscription at its limit: it moves to the overflow's, tier for tier,
+    // rather than wait. Its next turn goes back once one has room.
+    const overflowing = (e: NoHost) =>
+      Effect.gen(function* moving() {
+        const to =
+          e.limited && pinned === undefined && eligible === undefined ? yield* overflowTo : null
+        const next = to === null ? null : overflowRoute(routed, to)
+        if (next === null) {
+          return yield* Effect.fail(e)
+        }
+        // Neither can take it: it waits for whichever comes back first.
+        const h = yield* Effect.mapError(
+          pickFor(next),
+          (o) =>
+            new NoHost({
+              limited: true,
+              resetAt:
+                o.limited && o.resetAt !== null && (e.resetAt === null || o.resetAt < e.resetAt)
+                  ? o.resetAt
+                  : e.resetAt,
+              unreachable: [...new Set([...e.unreachable, ...o.unreachable])].toSorted(),
+            }),
+        )
+        yield* Effect.logInfo(
+          `${t.thread}: every ${routed.provider} account at its limit, on ${h.id} as ${next.id}`,
+        )
+        return { host: h, selected: next }
+      })
+    const { host, selected } = yield* timed(
+      steps,
+      "pick",
+      pickFor(routed).pipe(
+        Effect.map((h) => ({ host: h, selected: routed })),
+        Effect.catchTag("NoHost", overflowing),
       ),
     ).pipe(Effect.tapError((e) => unreachable(e.unreachable)))
     yield* unreachable([])
@@ -1990,8 +2052,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       for (const live of [...lives.values()].filter((l) => hosts.account(l.host.id) === account)) {
         if (live.turn) {
           const { thread } = live
-          // Its end records its carry-on (`endWrites`).
-          yield* fork(live.once ? interrupt(thread) : interrupt(thread, LIMIT_OFF))
+          // Its end records its carry-on (`endWrites`); a one-off's, that the limit cut it, so its
+          // caller can run it again elsewhere.
+          yield* fork(interrupt(thread, LIMIT_OFF))
         } else {
           yield* lock(live.thread).withPermit(close(live))
         }
@@ -2004,7 +2067,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       for (const live of [...lives.values()].filter((l) => l.host.machine.id === machine)) {
         const { thread } = live
         if (live.once) {
-          yield* fork(interrupt(live.thread))
+          // Cut, not the user's Stop: its caller (a completion) runs it again elsewhere. As a
+          // Stop, triage read each such cut as a failure (8 to 11 December 2026: a Mac's host
+          // link dropping under a completion running there).
+          yield* fork(interrupt(live.thread, CUT_OFF))
           continue
         }
         const t = live.turn
@@ -2053,6 +2119,12 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           const row = yield* read(l.thread)
           const selected = yield* selection(row?.model ?? "heavy")
           if (t === null || selected.provider === providerOf(l.host)) {
+            return
+          }
+          // On the overflow while every account of its own is at its limit: it would only start
+          // here again.
+          const own = yield* Effect.flip(hosts.pick(null, selected.provider)).pipe(Effect.option)
+          if (own._tag === "Some" && own.value.limited) {
             return
           }
           // Its end records its carry-on (`endWrites`), which `drain` starts.
@@ -2155,6 +2227,12 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           }),
         ])
       }
+      // A task that names no model runs on the heavy tier, or, in the share while it lasts, on the
+      // share's model: the same answer for a retry, by its id.
+      const share = a.model === null ? yield* shareNow : null
+      const shared =
+        share !== null && inShare(id, share, Date.now()) && (yield* roomFor(share.model))
+      const model = a.model ?? (shared ? share.model : "heavy")
       // Its receipt's seq is its opening, the one event a delegation writes, a retry's as well.
       const opened = yield* brain.dispatch({
         // The brain keeps command ids: a retry with the same clientRequestId is a no-op.
@@ -2166,8 +2244,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           parent,
           title,
           cwd: a.cwd,
-          // A task writes code as often as not: it runs on the heavy tier, never a smaller model.
-          model: "heavy",
+          // A task writes code as often as not: it runs on the heavy tier unless its delegator
+          // names a model (astra, a model id), which pins its own subscription (route.ts).
+          model,
           tools: a.tools,
           mode: a.mode,
           delegate: a.delegate,

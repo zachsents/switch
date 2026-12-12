@@ -279,7 +279,7 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
                 .gap(u(4.))
                 .pl(u(12.))
                 .when(down, |d| {
-                    d.child(div().flex().items_center().gap(u(6.)).text_size(u(12.)).line_height(u(16.)).text_color(l.ink).child(marks::stop(l.z(12.), l)).child("Can't reach the brain"))
+                    d.child(div().flex().items_center().gap(u(6.)).text_size(u(12.)).line_height(u(16.)).text_color(l.ink).child(marks::stop(l.z(12.), l)).child(if crate::net::tailnet_off() { "Tailscale is off on this Mac" } else { "Can't reach the brain" }))
                 })
                 .children(feed.map(|(thread, on)| updates_key(thread, on, l))),
         )

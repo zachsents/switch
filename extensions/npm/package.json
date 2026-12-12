@@ -1,0 +1,43 @@
+{
+  "name": "switch-ext-npm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "npm signed in from the user's phone: a link that stays good opens a fresh web sign-in each tap, and its token lands in this machine's npm config.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zachsents/switch",
+    "directory": "extensions/npm"
+  },
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "typecheck": "tsgo --noEmit",
+    "lint": "oxlint --type-aware --fix --fix-suggestions",
+    "format": "oxfmt --write .",
+    "fix": "bun run lint && bun run format",
+    "captions": "ui-captions src",
+    "check": "bun run typecheck && bun run captions && bun run no-poll && bun run fix",
+    "no-poll": "no-poll src",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "effect": "^4.1.5",
+    "switch-ext-kit": "^0.2.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/bun": "^1.4.5",
+    "@typescript/native-preview": "^7.0.0-dev.20260707.2",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "oxlint-tsgolint": "^7.0.2008",
+    "ultracite": "^8.3.1"
+  },
+  "extension": {
+    "name": "npm",
+    "main": "src/main.ts",
+    "heartbeat": 420000
+  }
+}

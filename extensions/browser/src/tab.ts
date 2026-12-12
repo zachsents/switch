@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 
 import * as chrome from "./chrome.ts"
+import { ScriptError } from "./script-error.ts"
 import type { Json } from "./chrome.ts"
 import { isJson } from "./chrome.ts"
 import { frameAt } from "./frame-at.ts"
@@ -241,15 +242,19 @@ const pageError = (details: Json) => {
 /** The handles an agent's script leaves, let go once its value is copied out. */
 const SCRIPT_GROUP = "switch-script"
 
-/** A debugger reply's result, or what stopped it: a dialog the page opened, or the page's error. */
-const settled = (reply: Json): Json => {
+/**
+ * A debugger reply's result, or what stopped it: a dialog the page opened, or the page's error
+ * (`theirs`: in a caller's script, so a `ScriptError`).
+ */
+const settled = (reply: Json, theirs = false): Json => {
   if (reply.dialog === true) {
     throw new Error(
       "The page opened a dialog, which holds its scripts until it's answered (op dialog)",
     )
   }
   if (isJson(reply.exceptionDetails)) {
-    throw new Error(pageError(reply.exceptionDetails))
+    const message = pageError(reply.exceptionDetails)
+    throw theirs ? new ScriptError(message) : new Error(message)
   }
   return isJson(reply.result) ? reply.result : {}
 }
@@ -391,7 +396,7 @@ export class Tab {
     params.replMode = true
     params.objectGroup = SCRIPT_GROUP
     try {
-      const result = settled(await this.cdp("Runtime.evaluate", params, ms))
+      const result = settled(await this.cdp("Runtime.evaluate", params, ms), true)
       const id = str(result.objectId)
       if (id === "") {
         return copied(result)
@@ -408,7 +413,7 @@ export class Tab {
               },
               ms,
             )
-      return copied(settled(reply))
+      return copied(settled(reply, true))
     } finally {
       if (this.log.dialog === null) {
         // Not waited on: a page still busy past the timeout mustn't hold the answer longer.

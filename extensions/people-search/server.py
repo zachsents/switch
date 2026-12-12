@@ -17,7 +17,7 @@ NAME = "people-search"
 
 app = sbmcp.Server(NAME, version="1", instructions=(
     "Public-records people-search results for a phone number (phone), a name (name), an address (address), an email (email), or a person page from an earlier result (person). The sites load in the user's browser (switch-ext-browser); human checks are never solved: the tool says so and a `need` asks the user. status: how it is."),
-    reaches={"calls": ["browser_act", "browser_run"]})
+    reaches={"calls": ["browser_act", "browser_run"], "follows": ["contacts.sender_unknown"]})
 
 app.event("need", "Something the user must do: pass a site's human check in the browser tab",
           stream=f"asks/{NAME}", kind="ask")
