@@ -1,9 +1,10 @@
-// A Mach-O's LC_UUID made its own: derived from <name> and the file's bytes, written in place.
+// A Mach-O's LC_UUID made its own: derived from <name> alone, written in place.
 // Bun's --compile output keeps the Bun runtime's UUID, so the host's binary shares stock bun's.
 // macOS's Local Network privacy names a process's app by that UUID when it can't read its signature
 // (a child's connection, judged by its responsible process): it found "bun", not the host's bundle
 // id, and refused every LAN connection of the host's children (ffmpeg's to a camera). Run on the
-// binary before it's signed (scripts/ship.sh's bundle).
+// binary before it's signed (scripts/ship.sh's bundle). The same every release: macOS's UUID cache
+// (rebuilt from its Local Network rules' paths only now and then) keeps knowing it after a deploy.
 //   bun scripts/macho-uuid.ts <file> <name>
 import { createHash } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
@@ -37,12 +38,10 @@ export const readUuid = (file: Buffer): string => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
-// A name-based UUID (version 5's layout, SHA-256's bytes) of <name> and the file with its UUID zeroed,
-// so the same build of the same identity always gets the same one.
+// A name-based UUID (version 5's layout, SHA-256's bytes) of <name>: one identity, one UUID.
 export const ownUuid = (file: Buffer, name: string): Buffer => {
   const at = uuidOffset(file)
-  file.fill(0, at, at + 16)
-  const id = createHash("sha256").update(name).update("\0").update(file).digest().subarray(0, 16)
+  const id = createHash("sha256").update(`macho-uuid:${name}`).digest().subarray(0, 16)
   id.writeUInt8(0x50 + (id.readUInt8(6) % 0x10), 6)
   id.writeUInt8(0x80 + (id.readUInt8(8) % 0x40), 8)
   id.copy(file, at)

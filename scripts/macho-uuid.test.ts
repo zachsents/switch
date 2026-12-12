@@ -44,10 +44,13 @@ test.skipIf(!mac)("ship.sh's bundle gives the host's binary a UUID other than bu
   expect(host).not.toBe(bun)
 })
 
-test.skipIf(!mac)("a UUID of its own: by name and build, the rest of the file as it was", () => {
+test.skipIf(!mac)("a UUID of its own: by name, every build the same, the rest as it was", () => {
   const bun = readFileSync(process.execPath)
   const one = ownUuid(Buffer.from(bun), "a.host")
-  expect(readUuid(one)).toBe(readUuid(ownUuid(Buffer.from(bun), "a.host")))
+  // Another build (its last byte unlike this one's): macOS's cache keeps knowing it after a deploy.
+  const other = Buffer.from(bun)
+  other.writeUInt8((other.readUInt8(other.length - 1) + 1) % 256, other.length - 1)
+  expect(readUuid(ownUuid(other, "a.host"))).toBe(readUuid(one))
   expect(readUuid(one)).not.toBe(readUuid(ownUuid(Buffer.from(bun), "b.host")))
   expect(readUuid(one)).toMatch(
     /^[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/u,
