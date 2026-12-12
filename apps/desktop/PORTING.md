@@ -12,7 +12,7 @@ Run: `sh scripts/bundle.sh && open "build/Switch GPUI.app"`.
 
 - The rail: the spaces inside (banners or rows, as `pref space.inside` says), Needs you, Running,
   each space's marks counting the spaces under it.
-- The band: ‹ ›, the stations above, the page's ring and name; "Can't reach the brain" when down.
+- The band: ‹ ›, the stations above, the page's ring and name; "Can't reach the brain" when down, or "Tailscale is off on this Mac" when the core is on a tailnet this Mac isn't on.
 - A space's chat: bubbles in runs with tails, the time over a gap, Markdown, blips, pictures and
   file cards (a click saves to Downloads and opens), mentions, Edited, More, pending and Not sent,
   typing while the space's turn answers. gpui's list, virtualized, following the tail, Latest ↓,

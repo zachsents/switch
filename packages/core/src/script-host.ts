@@ -226,6 +226,14 @@ export const makeScripts = (options: {
   // One per run it was set for: a replaced run's end never reads as the next one's.
   const codeFile = (id: string, gen: number) => path.join(folderOf(id), `code.${gen}`)
   const logFile = (id: string) => path.join(folderOf(id), "log")
+  /** A log's last lines, from the one it moved past its bound too: a log just moved is empty. */
+  const lastOf = (id: string, lines: number) =>
+    [lastLines(`${logFile(id)}.1`, lines), lastLines(logFile(id), lines)]
+      .filter((t) => t !== "")
+      .join("\n")
+      .split("\n")
+      .slice(-lines)
+      .join("\n")
   const sessionFile = (id: string, gen: number) => path.join(folderOf(id), `session.${gen}`)
   /** A run from a login session other than this host's, or from before sessions were kept. */
   const strayOf = (s: ScriptSpec) =>
@@ -282,7 +290,7 @@ export const makeScripts = (options: {
       gen: s.gen,
       pid,
       restarts,
-      ...(code !== undefined && { code, tail: lastLines(logFile(s.id), ENDED_LINES) }),
+      ...(code !== undefined && { code, tail: lastOf(s.id, ENDED_LINES) }),
     })
   }
 
@@ -515,15 +523,7 @@ export const makeScripts = (options: {
     }
   }
 
-  const tail = (id: string, lines: number) =>
-    existsSync(folderOf(id))
-      ? [lastLines(`${logFile(id)}.1`, lines), lastLines(logFile(id), lines)]
-          .filter((t) => t !== "")
-          .join("\n")
-          .split("\n")
-          .slice(-lines)
-          .join("\n")
-      : null
+  const tail = (id: string, lines: number) => (existsSync(folderOf(id)) ? lastOf(id, lines) : null)
 
   // What the core last wanted, before it's reached: a script that ended or stopped while no host
   // ran is seen to now. One that won't read is no list: nothing is stopped until the core says.

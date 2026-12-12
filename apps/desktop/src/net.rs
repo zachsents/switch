@@ -380,6 +380,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
     let mut watched: Vec<String> = vec![];
     let mut backoff = BACKOFF_MIN;
     let mut down = DownClock::default();
+    let core_host = reqwest::Url::parse(&core).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
     pick_up(&net, &mut scheduled, &waiting, Duration::ZERO);
     loop {
         send(Incoming::Link(Link::Connecting));
@@ -407,8 +408,12 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
                     log::info!("sync socket didn't open: {e}");
                 }
                 // Down past a few minutes is a failure, not a blip: reported while it lasts, once.
-                // Only time the Mac was awake, online and in front of someone counts.
-                let offline = matches!(&other, Ok(Err(e)) if no_network(e));
+                // Only time the Mac was awake, online and in front of someone counts. Off the
+                // tailnet (Tailscale stopped) is offline too, for a core reached over it: the band
+                // says so, as nothing on the core can hear it.
+                let off = local_addrs().is_some_and(|here| off_tailnet(&core_host, &here));
+                TAILNET_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
+                let offline = off || matches!(&other, Ok(Err(e)) if no_network(e));
                 if let Some(for_) = down.failed(offline) {
                     if for_ > Duration::from_secs(180) {
                         let why = match &other {
@@ -426,6 +431,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
         };
         backoff = BACKOFF_MIN;
         down = DownClock::default();
+        TAILNET_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
         send(Incoming::Link(Link::Open));
         let (mut sink, mut stream) = ws.split();
         let mut heard = std::time::Instant::now();
@@ -557,6 +563,79 @@ fn no_network(e: &WsError) -> bool {
     matches!(io.kind(), NetworkUnreachable | NetworkDown | HostUnreachable | AddrNotAvailable)
         || io.to_string().contains("failed to lookup address")
         || io.to_string().contains("nodename nor servname")
+}
+
+/// Whether the last failed dial found this Mac off the tailnet its core is on (Tailscale stopped):
+/// the band says that rather than that the brain is out of reach.
+static TAILNET_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn tailnet_off() -> bool {
+    TAILNET_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether an address is on a tailnet: Tailscale's 100.64.0.0/10 or fd7a:115c:a1e0::/48.
+fn tailnet_addr(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v) => {
+            let o = v.octets();
+            o[0] == 100 && (o[1] & 0xc0) == 64
+        }
+        std::net::IpAddr::V6(v) => {
+            let s = v.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+        }
+    }
+}
+
+/// Whether the core is reached over a tailnet (a MagicDNS name or a tailnet address) that this Mac
+/// isn't on: none of its addresses is a tailnet one, as when Tailscale is stopped. Its dials then
+/// fail for want of that network, which says nothing about the core.
+fn off_tailnet(core_host: &str, here: &[std::net::IpAddr]) -> bool {
+    let host = core_host.trim_start_matches('[').trim_end_matches(']');
+    let over = host.ends_with(".ts.net") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| tailnet_addr(&ip));
+    over && !here.iter().any(tailnet_addr)
+}
+
+/// This machine's own addresses, on every interface that's up; None when they can't be read.
+#[cfg(unix)]
+fn local_addrs() -> Option<Vec<std::net::IpAddr>> {
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills a list we only read, then free once with freeifaddrs.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return None;
+    }
+    let mut out = vec![];
+    let mut at = head;
+    while !at.is_null() {
+        // SAFETY: `at` is a node of the list getifaddrs returned, alive until freeifaddrs.
+        let ifa = unsafe { &*at };
+        let up = ifa.ifa_flags & (libc::IFF_UP as u32) != 0;
+        if up && !ifa.ifa_addr.is_null() {
+            // SAFETY: ifa_addr points at a sockaddr whose family says which struct it is.
+            unsafe {
+                match (*ifa.ifa_addr).sa_family as i32 {
+                    libc::AF_INET => {
+                        let a = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                        out.push(std::net::IpAddr::V4(std::net::Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr))));
+                    }
+                    libc::AF_INET6 => {
+                        let a = &*(ifa.ifa_addr as *const libc::sockaddr_in6);
+                        out.push(std::net::IpAddr::V6(std::net::Ipv6Addr::from(a.sin6_addr.s6_addr)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        at = ifa.ifa_next;
+    }
+    // SAFETY: the list getifaddrs gave, freed once.
+    unsafe { libc::freeifaddrs(head) };
+    Some(out)
+}
+
+#[cfg(not(unix))]
+fn local_addrs() -> Option<Vec<std::net::IpAddr>> {
+    None
 }
 
 /// The brain answered something asked: a receipt, a page, or no.
@@ -719,3 +798,46 @@ pub fn held_snapshot() -> Option<Snapshot> {
     let m: Value = serde_json::from_slice(&b).ok()?;
     Some(Snapshot::of(gu(&m, "seq"), get(&m, "state")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+
+    fn ips(list: &[&str]) -> Vec<IpAddr> {
+        list.iter().map(|a| a.parse().expect("address")).collect()
+    }
+
+    // Dec 11: the Air restarted at 15:51 with Tailscale stopped (not set to start at login), so its
+    // only addresses were Wi-Fi ones until Tailscale was opened at 00:13. Its dials to the core over
+    // the tailnet timed out all that while and were filed as "Can't reach the core", nine times.
+    #[test]
+    fn a_mac_with_tailscale_stopped_is_off_the_tailnet() {
+        let wifi = ips(&["192.168.1.10", "2001:db8::10", "fe80::1", "127.0.0.1"]);
+        assert!(off_tailnet("core.tail0000.ts.net", &wifi));
+        assert!(off_tailnet("100.101.2.3", &wifi));
+        assert!(off_tailnet("[fd7a:115c:a1e0::1]", &wifi));
+    }
+
+    #[test]
+    fn a_mac_on_the_tailnet_or_a_core_off_it_still_counts() {
+        let up = ips(&["192.168.1.10", "100.64.1.2", "fd7a:115c:a1e0::102"]);
+        assert!(!off_tailnet("core.tail0000.ts.net", &up));
+        assert!(!off_tailnet("core.tail0000.ts.net", &ips(&["fd7a:115c:a1e0::102"])));
+        // A core reached some other way has nothing to do with Tailscale.
+        let wifi = ips(&["192.168.1.10"]);
+        assert!(!off_tailnet("a-mac", &wifi));
+        assert!(!off_tailnet("192.168.1.20", &wifi));
+        assert!(!off_tailnet("switch.example.com", &wifi));
+        // 100.128/9 isn't Tailscale's range.
+        assert!(!off_tailnet("100.128.0.1", &wifi));
+    }
+
+    #[test]
+    fn being_offline_starts_the_down_clock_over() {
+        let mut down = DownClock::default();
+        assert_eq!(down.failed(true), None);
+        assert!(down.since.is_none());
+    }
+}
+

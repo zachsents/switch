@@ -1,7 +1,8 @@
 // A script that ends on 75 (EX_TEMPFAIL, a guard's "come back later") deferred: no error.
 import { expect, test } from "bun:test"
 
-import { DEFERRED, failedCode } from "./errors.ts"
+import { failedCode } from "./errors.ts"
+import { DEFERRED } from "./scripts.ts"
 
 test("a script's exit is a failure unless it ended well or deferred", () => {
   expect(failedCode({ code: 0, tail: "" })).toBe(null)
