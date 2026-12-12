@@ -1185,6 +1185,15 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         scripts.want(m.scripts)
       } else if (m.t === "tail") {
         emit({ t: "tailed", id: m.id, text: scripts.tail(m.script, m.lines) })
+      } else if (m.t === "vet") {
+        void scripts
+          .vet(m.run)
+          // A vet that broke finds nothing: the script runs as it would have.
+          .catch(() => [])
+          .then((problems) => {
+            emit({ t: "vetted", id: m.id, problems })
+            return null
+          })
       } else if (m.t === "pack") {
         void pack(m).catch(() => {
           emit({ t: "packed", id: m.id, data: "", done: true, ok: false })

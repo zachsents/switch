@@ -42,6 +42,7 @@ import { Option, Schema } from "effect"
 import { removeWithin } from "switch-ext-kit"
 
 import { scriptSpec } from "./link.ts"
+import { shellSyntax, vet } from "./script-vet.ts"
 import type { ScriptSpec, ToCore } from "./link.ts"
 
 const MAX_LOG = 5 * 1024 * 1024
@@ -533,10 +534,24 @@ export const makeScripts = (options: {
     }
   }
 
+  /** What a script with this run would fail on at once here (script-vet.ts); none on Windows. */
+  const vetRun = async (run: string): Promise<string[]> => {
+    if (WINDOWS) {
+      return []
+    }
+    const env = options.env()
+    return await vet(run, {
+      home: env.HOME ?? process.env.HOME ?? "/",
+      which: (name) => Bun.which(name, { PATH: env.PATH ?? "/usr/bin:/bin" }),
+      syntax: shellSyntax,
+    })
+  }
+
   return {
     want,
     tick,
     tail,
+    vet: vetRun,
     close: () => {
       ends.close()
     },

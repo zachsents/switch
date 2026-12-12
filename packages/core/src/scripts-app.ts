@@ -68,7 +68,7 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
       "set",
       {
         description: `Run a script outside any turn, on a machine (machine; by default the one this turn runs on, where its files are), for what nothing records: a port opening, a file appearing, a page changing, a command's result. It never holds a turn or a deploy.
-- run: the script, sh unless it starts with #!.
+- run: the script, sh unless it starts with #!. It's refused when the machine finds it would fail at once: a file it runs that's missing or not executable, or a shell script (its own or one it runs) that doesn't parse.
 - It fires an event with \`switch event <event> [json]\` (there even when the script sets its own PATH): recorded in this space as type <event>, source script, payload {stream: "scripts/<name>", script: <name>, space, data: <json>}. Watch it with expect's when: {"from": "events", "where": [{"field": "type", "op": "==", "value": "<event>"}, {"field": "payload.script", "op": "==", "value": "<name>"}]}.
 - Ending on its own is the event script.ended, data {code, tail} (its exit code and last lines), the same way: watch that for a command's end. Exit 75 (EX_TEMPFAIL) when it should come back later (a guard refused for now): it ends without counting as a failure.
 - A deploy or a host's restart leaves it running. After a reboot or a kill it's started again from the top (list shows restarts), so write it safe to rerun.
@@ -107,6 +107,15 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
               : null
           if (found !== null) {
             return yield* new Rejected({ reason: refusal(`run ${found}`), check: true })
+          }
+          // What it would fail on at once there (script-vet.ts): refused, so it's fixed before it
+          // runs and files an error. A host that's offline or doesn't answer vets nothing.
+          const problems = yield* (yield* Runtime).vet(machine, input.run)
+          if (problems !== null && problems.length > 0) {
+            return yield* new Rejected({
+              reason: `Not set: it would fail on ${machine} at once. ${problems.join(". ")}. Fix it and set it again.`,
+              check: true,
+            })
           }
           const space = yield* spaceOf(input.space)
           const id = scriptId(space, name)
