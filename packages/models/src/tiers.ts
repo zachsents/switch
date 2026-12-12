@@ -9,6 +9,9 @@
 //   default, gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna, gpt-5.6-*); prices from
 //   developers.openai.com/api/docs/pricing. The docs also name gpt-6.2-astra and gpt-6.2-sol,
 //   which this login doesn't list yet. Luna matches Haiku's price exactly; Terra sits between.
+// - Codex, 2026-12-12: codex-cli 0.177.1's model list adds gpt-6.3-astra (and gpt-6.2-astra,
+//   gpt-6.2-sol); `codex exec -m gpt-6.3-astra` answers on a ChatGPT login. OpenAI publishes no
+//   separate price for it yet: it's priced as GPT-6 Astra.
 // - Antigravity: antigravity.google/docs/models and aistudio.google.com/docs/pricing. Gemini 4
 //   Neon is the default for new conversations; Carbon is Ultra-only. T3 Code's manifest lists
 //   gemini-4-carbon, gemini-4-argon and gemini-3.8-flash. Not checked against `agy` here: no
@@ -106,7 +109,7 @@ export const tiers: Readonly<Record<Subscription, Readonly<Record<Tier, TierMode
     light: { id: "haiku", price: price(0.1, 0.01, 0.2, 0.5) },
   },
   codex: {
-    heavy: { id: "gpt-6-astra", price: price(10, 1, 0, 50) },
+    heavy: { id: "gpt-6.3-astra", price: price(10, 1, 0, 50) },
     mid: { id: "gpt-6.1-sol", price: price(2, 0.1, 0, 10) },
     light: { id: "gpt-6-luna", price: price(0.1, 0.01, 0, 0.5) },
   },
@@ -122,8 +125,23 @@ export const tiers: Readonly<Record<Subscription, Readonly<Record<Tier, TierMode
   },
 }
 
+/**
+ * Short names for a subscription's models, as an agent asks for one (a task's `model`): each runs
+ * on its own subscription whatever the profile, like Claude Code's own `opus`. Astra runs only on
+ * the user's Codex subscription, never a gateway (the user, Dec 12).
+ */
+export const aliases: Readonly<
+  Record<string, { readonly provider: Subscription; readonly id: string }>
+> = {
+  astra: { provider: "codex", id: "gpt-6.3-astra" },
+  "astra-6.3": { provider: "codex", id: "gpt-6.3-astra" },
+}
+
 /** Every model a subscription offers that's worth pricing, beyond its tiers. */
 const others: Readonly<Record<string, Price>> = {
+  "gpt-6.2-astra": price(10, 1, 0, 50),
+  "gpt-6-astra": price(10, 1, 0, 50),
+  "gpt-6.2-sol": price(2, 0.1, 0, 10),
   "gpt-6.1-terra": price(1, 0.05, 0, 5),
   "gpt-6-sol": price(2, 0.1, 0, 10),
   "gemini-4-carbon": price(2, 0.1, 0, 10),

@@ -10,7 +10,7 @@ export {
   image,
   subscriptionOf,
 } from "./profiles.ts"
-export { listCost, modelName, priceOf, SUBSCRIPTIONS, TIERS, tiers } from "./tiers.ts"
+export { aliases, listCost, modelName, priceOf, SUBSCRIPTIONS, TIERS, tiers } from "./tiers.ts"
 export type { Price, Subscription, Tier, TierModel, Tokens } from "./tiers.ts"
 export type { Model, Profile, Provider, Role } from "./profiles.ts"
 export { ModelError } from "./types.ts"

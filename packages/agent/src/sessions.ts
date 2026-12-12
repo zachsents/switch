@@ -2172,8 +2172,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           parent,
           title,
           cwd: a.cwd,
-          // A task writes code as often as not: it runs on the heavy tier, never a smaller model.
-          model: "heavy",
+          // A task writes code as often as not: it runs on the heavy tier unless its delegator
+          // names a model (astra, a model id), which pins its own subscription (route.ts).
+          model: a.model ?? "heavy",
           tools: a.tools,
           mode: a.mode,
           delegate: a.delegate,

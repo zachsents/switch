@@ -1,6 +1,6 @@
 // Which provider and model a thread's `model` means. A tier ("heavy", "mid", "light") follows the
 // profile, so switching profiles moves every thread; a model id pins its own provider.
-import { SUBSCRIPTIONS, TIERS, tiers } from "@switch/models"
+import { aliases, SUBSCRIPTIONS, TIERS, tiers } from "@switch/models"
 import type { Profile, Subscription, Tier } from "@switch/models"
 
 import { cursorAdapter } from "./cursor.ts"
@@ -55,6 +55,12 @@ export const route = (
   }
   if (isTier(model)) {
     return { provider: subscription, id: tiers[subscription][model].id }
+  }
+  // "astra": a short name pins its own subscription.
+  const short = model.trim().toLowerCase()
+  const alias = Object.hasOwn(aliases, short) ? aliases[short] : undefined
+  if (alias !== undefined) {
+    return { provider: alias.provider, id: alias.id }
   }
   // "codex:gpt-6-astra"
   const at = model.indexOf(":")

@@ -23,6 +23,8 @@ export interface DelegateArgs {
   readonly bypassed: string | null
   /** Whether it keeps a feed of updates on its page (`thread.updates`). */
   readonly updates: boolean
+  /** What it runs on (route.ts): a tier, a short name like `astra`, or a model id; null: heavy. */
+  readonly model: string | null
 }
 
 export type TaskStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "cancelled"
@@ -103,6 +105,11 @@ const TOOLS = [
           description:
             "Whether it keeps a feed of updates on its page, a line and a picture at each milestone: on for visual or long work (3D models, renders, UI, prints, long builds), off (the default) for quick fixes and lookups.",
         },
+        model: {
+          ...str,
+          description:
+            "What it runs on: heavy (the default), mid or light on the current profile; astra (GPT-6.3 Astra on the Codex subscription); or a model id, which picks its own subscription (gpt-6.3-astra, codex:gpt-6.2-sol, opus).",
+        },
         bypass: str,
       },
       required: ["task"],
@@ -172,7 +179,7 @@ export const taskIdOf = (raw: string) => {
   return /^[0-9a-f]{12}$/u.test(id) ? `task-${id}` : id
 }
 
-const toArgs = (a: Readonly<Record<string, unknown>>): DelegateArgs | string => {
+export const toArgs = (a: Readonly<Record<string, unknown>>): DelegateArgs | string => {
   const task = text(a.task)
   if (task === null) {
     return "task is required"
@@ -203,6 +210,7 @@ const toArgs = (a: Readonly<Record<string, unknown>>): DelegateArgs | string => 
     space: text(a.space),
     bypassed: dashed === null ? null : bypass,
     updates: a.updates === true,
+    model: text(a.model),
   }
 }
 
