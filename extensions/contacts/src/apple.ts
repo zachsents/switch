@@ -12,7 +12,15 @@ import type { Stated } from "./store.ts"
 /** Long enough for a few thousand cards; a Contacts.app that hangs is restarted once. */
 const TIMEOUT_MS = 180_000
 
-const run = async (args: readonly string[], input: unknown) => {
+export interface Ran {
+  readonly out: string
+  readonly err: string
+  readonly code: number | null
+  /** Killed at TIMEOUT_MS. */
+  readonly hung: boolean
+}
+
+const run = async (args: readonly string[], input: unknown): Promise<Ran> => {
   const proc = Bun.spawn(["/usr/bin/osascript", ...args], {
     env: { ...process.env, SWITCH_INPUT: JSON.stringify(input) },
     stdout: "pipe",
@@ -30,30 +38,57 @@ const run = async (args: readonly string[], input: unknown) => {
   return { out, err, code, hung: proc.signalCode !== null }
 }
 
+/**
+ * A Contacts.app that isn't answering: osascript killed at TIMEOUT_MS, or osascript giving up on
+ * its own after two minutes (AppleEvent timed out, -1712), or the app gone from under it (-609,
+ * -600). A wedged Contacts.app idles with its main thread free yet answers nothing, until it's
+ * quit; a fresh one answers at once.
+ */
+export const stuck = (r: Ran) => r.hung || /\((?:-1712|-609|-600)\)/u.test(r.err)
+
 /** A Contacts.app that stopped answering: quit hard, so the next call starts it fresh. */
 const restartContacts = async () => {
   await Bun.spawn(["/usr/bin/pkill", "-x", "Contacts"]).exited
   await Bun.sleep(2000)
 }
 
+/**
+ * One script's answer. Contacts stuck is restarted, and a read asked again; a write isn't, as
+ * it may have gone partly through (a card made twice): the next push reads the cards again first.
+ */
+export const answer = async (
+  ask: () => Promise<Ran>,
+  restart: () => Promise<void>,
+  again: boolean,
+) => {
+  let r = await ask()
+  if (stuck(r)) {
+    await restart()
+    if (!again) {
+      throw new Error("Contacts didn't answer; restarted it for the next try")
+    }
+    r = await ask()
+  }
+  if (stuck(r)) {
+    throw new Error("Contacts didn't answer, even restarted")
+  }
+  if (r.code !== 0) {
+    throw new Error(`Contacts: ${r.err.trim().slice(0, 300)}`)
+  }
+  return parse(r.out)
+}
+
 const script = (lang: "JavaScript", body: string) => ["-l", lang, "-e", body]
 
-const jxa = (body: string, input: unknown = null) =>
+/** A script that only reads; `write` for one that changes cards. */
+const jxa = (body: string, input: unknown = null, write = false) =>
   Effect.tryPromise({
-    try: async () => {
-      let r = await run(script("JavaScript", body), input)
-      if (r.hung) {
-        await restartContacts()
-        r = await run(script("JavaScript", body), input)
-      }
-      if (r.hung) {
-        throw new Error("Contacts didn't answer")
-      }
-      if (r.code !== 0) {
-        throw new Error(`Contacts: ${r.err.trim().slice(0, 300)}`)
-      }
-      return parse(r.out)
-    },
+    try: async () =>
+      await answer(
+        async () => await run(script("JavaScript", body), input),
+        restartContacts,
+        !write,
+      ),
     catch: (e) => (e instanceof Error ? e : new Error(String(e))),
   })
 
@@ -482,7 +517,7 @@ export interface EditResult {
 }
 
 export const appleEdit = (edits: readonly AppleEdit[]) =>
-  Effect.map(jxa(EDIT, edits), (raw) =>
+  Effect.map(jxa(EDIT, edits, true), (raw) =>
     recs(raw).map((r): EditResult => ({
       id: typeof r.id === "string" ? r.id : null,
       ok: r.ok === true,
@@ -534,7 +569,7 @@ export const appleRestore = (copy: string) =>
   Effect.gen(function* restoring() {
     const c = rec(parse(copy))
     const vcard = text(c.vcard)
-    const made = yield* jxa(RESTORE, { vcard })
+    const made = yield* jxa(RESTORE, { vcard }, true)
     if (typeof made !== "string") {
       return yield* Effect.fail(new Error("Contacts didn't take the card back"))
     }
