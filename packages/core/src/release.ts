@@ -129,22 +129,54 @@ const signer = async (bundle: string) => {
 }
 
 /** The core went away while a build came down (a deploy's own swap, the network): worth another try. */
-class UnreachedError extends Error {
+export class UnreachedError extends Error {
   override name = "UnreachedError"
 }
 
-/** A release's build fetched whole into `file`, and its SHA-256. */
-const fetchBuild = async (url: string, release: string, file: string) => {
+/** Waits before each retry of a dropped download: a core mid-swap, a Mac waking from sleep. */
+export const RETRY_DELAYS_MS: readonly number[] = [2000, 5000, 15_000, 30_000]
+
+/**
+ * `attempt` again after each wait in `delays` while it fails as UnreachedError, then that error
+ * once they're spent. Any other error is the build's own and goes up at once.
+ */
+export const retried = async <T>(
+  attempt: () => Promise<T>,
+  delays: readonly number[] = RETRY_DELAYS_MS,
+  sleep: (ms: number) => Promise<void> = async (ms) => {
+    await Bun.sleep(ms)
+  },
+): Promise<T> => {
+  const [delay, ...rest] = delays
+  if (delay === undefined) {
+    return await attempt()
+  }
   try {
-    return await download(url, release, file)
+    return await attempt()
   } catch (error) {
-    // Bun's fetch fails a dropped connection with a TypeError; any other error is the build's.
-    if (!(error instanceof TypeError)) {
+    if (!(error instanceof UnreachedError)) {
       throw error
     }
-    throw new UnreachedError(`The core went away mid-download: ${error.message}`, { cause: error })
   }
+  await sleep(delay)
+  return await retried(attempt, rest, sleep)
 }
+
+/** A release's build fetched whole into `file`, and its SHA-256, a dropped download tried again. */
+const fetchBuild = async (url: string, release: string, file: string) =>
+  await retried(async () => {
+    try {
+      return await download(url, release, file)
+    } catch (error) {
+      // Bun's fetch fails a dropped connection with a TypeError; any other error is the build's.
+      if (!(error instanceof TypeError)) {
+        throw error
+      }
+      throw new UnreachedError(`The core went away mid-download: ${error.message}`, {
+        cause: error,
+      })
+    }
+  })
 
 const download = async (url: string, release: string, file: string) => {
   const build = new URL(url)
@@ -388,6 +420,23 @@ export const takeRelease = (url: string, m: Release) =>
   })
 
 /**
+ * A fetch ahead's end: "staged", or "unreached" when the core stayed away through every retry. That
+ * isn't an error yet: the release is taken again when the core is back (takeRelease, or `now`),
+ * and only that one failing files it. Any other failure is the build's and goes up.
+ */
+export const fetchedAhead = async (fetching: () => Promise<void>) => {
+  try {
+    await fetching()
+    return "staged" as const
+  } catch (error) {
+    if (error instanceof UnreachedError) {
+      return "unreached" as const
+    }
+    throw error
+  }
+}
+
+/**
  * The release coming next: fetched and checked ahead; once it's going in (`now`), one this host
  * holds is swapped in, true, to exit in the deploy's pause.
  */
@@ -406,9 +455,24 @@ export const takeNext = (url: string, m: Next) =>
     }
     yield* Effect.logInfo(`${m.release} is coming: fetching it ahead`)
     yield* Effect.forkDetach(
-      Effect.tryPromise(async () => {
-        await stage(url, m.release, build.want)
-      }).pipe(
+      Effect.tryPromise(
+        async () =>
+          await fetchedAhead(async () => {
+            await stage(url, m.release, build.want)
+          }),
+      ).pipe(
+        Effect.tap((outcome) =>
+          outcome === "unreached"
+            ? Effect.logInfo(`Couldn't fetch ${m.release} ahead: the core didn't answer`)
+            : Effect.void,
+        ),
+        Effect.tap((outcome) =>
+          Effect.sync(() => {
+            if (outcome === "unreached" && staged?.release === m.release) {
+              staged = null
+            }
+          }),
+        ),
         Effect.catchCause((cause) =>
           Effect.sync(() => {
             if (staged?.release === m.release) {
