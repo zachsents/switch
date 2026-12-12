@@ -10,7 +10,11 @@ Tools: people-search_phone {number}, people-search_name {name, city?, state?}, p
 people-search_email {email} and people-search_person {url} (a person page from an earlier result). Each answers {status, query,
 source, url, best, matches, details, ...}. Every lookup is recorded as person-lookup:<kind>-<key>, and a repeat
 within 30 days is answered from its own cache unless refresh is set. A phone lookup also records what it found on
-the number's person:<digits> entity. It looks nothing up by itself.
+the number's person:<digits> entity.
+
+By itself it looks up each number contacts flags as an unknown sender (contacts.sender_unknown: someone real who
+texts the user one to one, whom no address book names), once per number and at most 12 a day, keeping only who
+the number's listed owner is (name, age, city): never their page, addresses, relatives, phones or emails.
 
 Polite by design: one page at a time, at least 6 s between pages, at most 30 pages an hour.
 """
@@ -63,7 +67,8 @@ NON_US = {"242", "246", "264", "268", "284", "345", "441", "473", "649", "658", 
 
 browse_lock = threading.Lock()
 cache_lock = threading.Lock()
-state = {"pages": [], "last_page": 0.0, "cooldown": {}, "lookups": 0, "blocked": 0}
+state = {"pages": [], "last_page": 0.0, "cooldown": {}, "lookups": 0, "blocked": 0, "auto": 0}
+AUTO_PER_DAY = 12
 
 
 def now_ms():
@@ -287,7 +292,7 @@ def keep(entity, ans):
         os.replace(tmp, home(PART, "cache.json"))
 
 
-def lookup(kind, args):
+def lookup(kind, args, brief=False):
     refresh = bool(args.get("refresh"))
     details = args.get("details")  # None: the lookup decides (a phone's owner, or a lone match)
     about_extra = []
@@ -363,12 +368,24 @@ def lookup(kind, args):
             ans = search(kind, key, label, sources, details=details)
     finally:
         blank()
-    return finish(kind, key, label, ans, about_extra)
+    return finish(kind, key, label, ans, about_extra, brief=brief)
 
 
-def finish(kind, key, label, ans, about_extra, refresh=False):
+def briefly(ans):
+    """Only who a lookup found: each listing's name, age and city, nothing more (no page, addresses, relatives,
+    phones or emails)."""
+    def who(p):
+        return {k: p.get(k) for k in ("name", "age", "location", "url") if p and p.get(k) is not None} if p else None
+    out = {k: v for k, v in ans.items() if k not in ("best", "matches", "details", "details_status")}
+    out["best"] = who(ans.get("best"))
+    out["matches"] = [who(m) for m in ans.get("matches") or []][:3]
+    out["details"], out["details_status"], out["brief"] = None, None, True
+    return out
+
+
+def finish(kind, key, label, ans, about_extra, refresh=False, brief=False):
     entity = f"person-lookup:{kind}-{key}"
-    ans = dict(ans)
+    ans = briefly(ans) if brief else dict(ans)
     ans.update({"kind": kind, "query": label, "looked_up_at": now_ms(), "cached": False})
     summary = summarize(kind, label, ans)
     ans["summary"] = summary
@@ -391,6 +408,59 @@ def finish(kind, key, label, ans, about_extra, refresh=False):
                 facts["region"] = ans["region"]
             app.emit("people_person", {"entity": about_extra[0], "facts": facts}, about=about_extra + [entity])
     return ans
+
+
+def _auto_times():
+    try:
+        with open(home(PART, "auto.json")) as f:
+            return [t for t in json.load(f) if now_ms() - t < 86400_000]
+    except (OSError, ValueError):
+        return []
+
+
+def _auto_took(times):
+    tmp = home(PART, "auto.json.tmp")
+    with open(tmp, "w") as f:
+        json.dump(times, f)
+    os.replace(tmp, home(PART, "auto.json"))
+
+
+@app.background
+def auto():
+    """Each unknown sender contacts flags, looked up once, briefly, at most AUTO_PER_DAY a day."""
+    app._ready.wait()
+    queue, wake = [], threading.Condition()
+
+    def heard(event):
+        handle = str((event.get("payload") or {}).get("handle") or "")
+        if handle.startswith("+1") and len(phone_digits(handle)) == 10:
+            with wake:
+                queue.append(handle)
+                wake.notify()
+
+    try:
+        app.follow(["contacts.sender_unknown"], heard)
+    except Exception as e:  # noqa: BLE001  an older core without follow: no automatic lookups
+        app.log(f"auto: can't follow contacts.sender_unknown: {e}")
+        return
+    while True:
+        with wake:
+            while not queue:
+                wake.wait()
+            handle = queue.pop(0)
+        try:
+            if cached(f"person-lookup:phone-{phone_digits(handle)}"):
+                continue
+            times = _auto_times()
+            if len(times) >= AUTO_PER_DAY:
+                app.log(f"auto: {AUTO_PER_DAY} today already; skipped {handle}")
+                continue
+            _auto_took(times + [now_ms()])
+            ans = lookup("phone", {"number": handle, "details": False}, brief=True)
+            state["auto"] += 1
+            app.log(f"auto: {ans.get('summary')}")
+        except Exception as e:  # noqa: BLE001  one number's failure never stops the next
+            app.log(f"auto: {handle}: {type(e).__name__}: {e}")
 
 
 def act(action, args):
@@ -533,6 +603,6 @@ for spec in TOOLS:
 
 
 register_health(PART, lambda: {
-    "lookups": state["lookups"], "blocked": state["blocked"],
+    "lookups": state["lookups"], "blocked": state["blocked"], "auto": state["auto"],
     "pages_last_hour": len([p for p in state["pages"] if time.time() - p < 3600]),
     "cooldown": {s: int(u) for s, u in state["cooldown"].items() if u > time.time()}})
