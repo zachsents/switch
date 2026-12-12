@@ -7,7 +7,9 @@ struct AskInChat: View {
   let phone: Phone
   let item: ActionItem
 
-  var body: some View {
+  var body: some View { Perf.timed("AskInChat") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     Button {
       phone.asking = item.id
     } label: {

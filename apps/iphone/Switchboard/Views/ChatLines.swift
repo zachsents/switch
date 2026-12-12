@@ -65,7 +65,9 @@ struct GapTime: View {
     return "\(day) \(date.formatted(date: .omitted, time: .shortened))"
   }
 
-  var body: some View {
+  var body: some View { Perf.timed("GapTime") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     Text(Self.label(time))
       .font(SIS.text(11, weight: .medium))
       .foregroundStyle(SIS.ink2)
@@ -87,7 +89,9 @@ struct Blip<Mark: View, Whole: View, Actions: View>: View {
   @ViewBuilder let actions: Actions
   @State private var open = false
 
-  var body: some View {
+  var body: some View { Perf.timed("Blip") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     Button {
       open = true
     } label: {
@@ -154,7 +158,9 @@ struct QuietLine: View {
   @State private var undoing = false
   @State private var failed = false
 
-  var body: some View {
+  var body: some View { Perf.timed("QuietLine") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     switch quiet {
     case .event:
       Blip(mark: { BlipSymbol(name: "bolt") }, words: blipGist(line.text), time: line.time) {

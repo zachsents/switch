@@ -112,7 +112,9 @@ struct Box: View {
   @State private var selection: TextSelection?
   @Environment(\.openURL) private var openURL
 
-  var body: some View {
+  var body: some View { Perf.timed("Box") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     VStack(spacing: 0) {
       Rule()
       if editing != nil {

@@ -12,7 +12,9 @@ struct SpaceView: View {
 
   private var brain: Brain { phone.brain }
 
-  var body: some View {
+  var body: some View { Perf.timed("SpaceView") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     // No TimelineView round the TabView: wrapped in one under the navigation bar, a tab's layout
     // looped against the bar's insets and froze the app (a space's Widgets tab). Only the rail,
     // whose times run, ticks.
@@ -115,7 +117,9 @@ private struct Actions: View {
   @State private var unpairing = false
   @State private var name = ""
 
-  var body: some View {
+  var body: some View { Perf.timed("Actions") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     let placed = phone.brain.widgetsIn(id)
     let offered = phone.widgets.offered.values.sorted { $0.title < $1.title }.filter { w in !placed.contains { $0.widget == w.key } }
     Menu {
@@ -198,7 +202,9 @@ struct BoardView: View {
 
   private var brain: Brain { phone.brain }
 
-  var body: some View {
+  var body: some View { Perf.timed("BoardView") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     content
       .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
         if let renaming { RenameAlert(phone: phone, id: renaming) }

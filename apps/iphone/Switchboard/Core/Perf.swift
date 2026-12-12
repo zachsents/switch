@@ -33,6 +33,30 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
   private static let mostStalls = 40
   private static let sentKey = "perfMetricsSent"
 
+  /// While a page opens, how long the app's own code took in it, by part: each view's body (making
+  /// its value, not its children's), a few measures and parses. Its whole second, and the longest
+  /// frame's own; set apart from SwiftUI's work by what's left of the frame.
+  nonisolated(unsafe) private static var parts: [String: (n: Int, s: Double)] = [:]
+  nonisolated(unsafe) private static var frameParts: [String: (n: Int, s: Double)] = [:]
+  nonisolated(unsafe) private static var timing = false
+
+  /// Times `make` as the part `name` while a page opens.
+  nonisolated static func timed<V>(_ name: String, _ make: () -> V) -> V {
+    guard timing, Thread.isMainThread else { return make() }
+    let t = CACurrentMediaTime()
+    let v = make()
+    let d = CACurrentMediaTime() - t
+    parts[name, default: (0, 0)].n += 1
+    parts[name, default: (0, 0)].s += d
+    frameParts[name, default: (0, 0)].n += 1
+    frameParts[name, default: (0, 0)].s += d
+    return v
+  }
+
+  nonisolated private static func json(_ p: [String: (n: Int, s: Double)]) -> JSON {
+    .object(p.mapValues { .object(["n": .number(Double($0.n)), "ms": .number(ms($0.s))]) })
+  }
+
   /// The frames of one interval, as the display link saw them.
   private struct Meter {
     let kind: String
@@ -47,6 +71,8 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     var hitch = 0.0
     var info: [String: JSON]
     var signpost: OSSignpostIntervalState
+    /// The longest frame's parts.
+    var longestParts: [String: (n: Int, s: Double)] = [:]
   }
 
   func start() {
@@ -97,6 +123,9 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     let state = Self.signposter.beginInterval(name)
     mxSignpost(.begin, log: Self.metricLog, name: name)
     meter = Meter(kind: kind, begun: now, last: now, until: until.map { now + $0 }, info: info, signpost: state)
+    Self.timing = kind == "open"
+    Self.parts = [:]
+    Self.frameParts = [:]
     if link == nil {
       let l = CADisplayLink(target: self, selector: #selector(tick))
       l.add(to: .main, forMode: .common)
@@ -111,6 +140,8 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     let delta = max(0, now - m.last)
     if m.frames == 0 { m.first = delta }
     m.frames += 1
+    if delta > m.longest { m.longestParts = Self.frameParts }
+    Self.frameParts = [:]
     m.longest = max(m.longest, delta)
     if delta > expected * 1.5 {
       m.hitches += 1
@@ -127,6 +158,7 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     link = nil
     guard let m = meter else { return }
     meter = nil
+    Self.timing = false
     let name: StaticString = m.kind == "open" ? "open" : "scroll"
     Self.signposter.endInterval(name, m.signpost)
     mxSignpost(.end, log: Self.metricLog, name: name)
@@ -143,6 +175,10 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     record["hitchMs"] = .number(Self.ms(m.hitch))
     record["hitchMsPerS"] = .number(Self.ms(m.hitch) / span)
     record["lines"] = .number(Double(lines))
+    if m.kind == "open" {
+      record["parts"] = Self.json(Self.parts)
+      record["longestParts"] = Self.json(m.longestParts)
+    }
     batch.append(.object(record))
     if batch.count >= 12 { flush() }
   }

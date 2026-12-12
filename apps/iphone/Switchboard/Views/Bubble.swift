@@ -60,7 +60,9 @@ struct Said: View {
     return "\(text)\n\n\(detail)"
   }
 
-  var body: some View {
+  var body: some View { Perf.timed("Said") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     InsetStack {
       ForEach(insets, id: \.reply) { inset in
         InsetRow(inset: inset, right: !agent) { onInset?(inset.reply) }
@@ -218,7 +220,9 @@ private struct UserWords: View {
     text.count / 30 + text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } < 5
   }
 
-  var body: some View {
+  var body: some View { Perf.timed("UserWords") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     let clamped = full > shown + 1
     (WordMark.texts([words], marks)[0] ?? Text(text))
       .font(SIS.text(15))
@@ -251,7 +255,9 @@ private struct AgentWords: View {
   /// About 24 lines of words.
   private var most: CGFloat { 24 * 21 * SIS.scale }
 
-  var body: some View {
+  var body: some View { Perf.timed("AgentWords") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     let clamped = full > most
     VStack(alignment: .leading, spacing: 2) {
       Markdown(text, fill: false, marks: marks, paragraph: paragraph)
@@ -413,7 +419,9 @@ struct TapbackGlyph: View {
   let reaction: Reaction
   var size: CGFloat = 14
 
-  var body: some View {
+  var body: some View { Perf.timed("TapbackGlyph") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     if let t = reaction.tapback, let image = AppleTapbacks.image(t) {
       let side = size * 0.9 / AppleTapbacks.glyph
       Image(uiImage: image)
@@ -490,7 +498,9 @@ struct Badges: View {
   let agent: Bool
   let ink: Color
 
-  var body: some View {
+  var body: some View { Perf.timed("Badges") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     // Stacked as iMessage stacks them, the user's over the agent's, so a pair stays within a short
     // bubble.
     HStack(spacing: -8) {
@@ -552,7 +562,9 @@ private struct InsetRow: View {
   let right: Bool
   let go: () -> Void
 
-  var body: some View {
+  var body: some View { Perf.timed("InsetRow") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     Button(action: go) {
       Group {
         switch inset.reply {
@@ -604,6 +616,10 @@ private struct InsetStack: Layout {
   func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = Cache() }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+    Perf.timed("InsetStack.size") { measure(proposal, subviews, &cache) }
+  }
+
+  private func measure(_ proposal: ProposedViewSize, _ subviews: Subviews, _ cache: inout Cache) -> CGSize {
     let width = widest(proposal, subviews, &cache)
     let height = heights(width, subviews, &cache).reduce(0, +)
     return CGSize(width: width, height: height)

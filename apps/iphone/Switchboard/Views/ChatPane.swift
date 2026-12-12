@@ -100,7 +100,9 @@ struct ChatPane: View {
     }
   }
 
-  var body: some View {
+  var body: some View { Perf.timed("ChatPane") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     let lines = brain.chat(id)
     let drawn = lines.count > window ? Array(lines.suffix(window)) : lines
     let last = lines.last(where: { !$0.line.agent && $0.pending == nil && $0.line.quiet == nil && $0.line.home == id })

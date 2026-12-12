@@ -21,7 +21,9 @@ struct Markdown: View {
     self.paragraph = paragraph
   }
 
-  var body: some View {
+  var body: some View { Perf.timed("Markdown") { timedBody } }
+
+  @ViewBuilder private var timedBody: some View {
     let parsed = Markdown.parsed(text)
     let blocks = parsed.blocks
     let texts = WordMark.texts(parsed.attributed, marks, formulas: parsed.formulas)
@@ -90,6 +92,10 @@ struct Markdown: View {
 
   static func parsed(_ text: String) -> Parsed {
     if let made = kept[text] { return made }
+    return Perf.timed("Markdown.parse") { parse(text) }
+  }
+
+  private static func parse(_ text: String) -> Parsed {
     let (words, formulas) = Math.tokened(text)
     let blocks = Markdown.blocks(words, formulas)
     let attributed = blocks.map { b -> AttributedString? in
