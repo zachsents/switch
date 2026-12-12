@@ -102,7 +102,17 @@ export const run = (command: string | undefined) => {
   } else if (command === undefined) {
     BunRuntime.runMain(
       Effect.gen(function* serving() {
-        yield* holdBrain((yield* CoreConfig).brain)
+        const c = yield* CoreConfig
+        // A machine that's a host of a core elsewhere is no core: Dec 11, a bare `switch` run there
+        // by hand (for its usage) started one on the host's own folder, whose host half took the
+        // extensions over and deleted every one's package from under the live runs.
+        if (c.core !== null) {
+          console.error(
+            `This machine is a host of ${c.core}: a bare switch starts a core. Run switch host [--extensions-only]|prepare|event|guard|approve|deny|revoke|rotate`,
+          )
+          process.exit(2)
+        }
+        yield* holdBrain(c.brain)
         // Stopping (a deploy's swap), a Claude login's refresh under way is saved first: cut off,
         // its rotated token is lost, and the core started next spends the revoked one.
         yield* Effect.addFinalizer(() => loginsSettled)
