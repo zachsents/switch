@@ -194,7 +194,10 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
   // this reader can serve, leaving the reserved readers out of background work.
   const waiting: Pending[] = []
   const fill = (own: Thread) => {
-    while (!closed && own.active === null && waiting.length > 0) {
+    if (closed) {
+      return
+    }
+    while (own.active === null && waiting.length > 0) {
       const at = waiting.findIndex((p) => p.eligible.includes(own))
       if (at < 0) {
         return
