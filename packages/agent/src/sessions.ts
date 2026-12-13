@@ -976,17 +976,18 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     host: Host,
     effort: string,
     selected: ReturnType<typeof route>,
+    folders: ReadonlyMap<string, string>,
     steps: Steps,
   ) => Effect.Effect<Live, NoHost> = Effect.fnUntraced(function* launching(
     t: Thread,
     host: Host,
     effort: string,
     selected: ReturnType<typeof route>,
+    folders: ReadonlyMap<string, string>,
     steps: Steps,
   ) {
     // A folder of its own (a task's), else the project's on this machine, else the default; and
     // the machine's home when it hasn't that.
-    const folders = config.folders ? yield* config.folders(t) : new Map<string, string>()
     const m = timedHost(host, steps).machine
     const wanted = t.cwd === config.cwd ? (folders.get(m.id) ?? t.cwd) : t.cwd
     const cwd = yield* folderOn(m, wanted)
@@ -1003,7 +1004,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     const look = t.permissions.apps === "look"
     if (config.appsUrl !== undefined && (t.permissions.tools.length > 0 || look)) {
       // The thread rides along, so a call that speaks for the user is held in its space.
-      const apps = new URL(yield* config.appsUrl(host.machine))
+      const apps = new URL(yield* timed(steps, "apps", config.appsUrl(host.machine)))
       apps.searchParams.set("thread", t.thread)
       if (look) {
         apps.searchParams.set("look", "1")
@@ -1016,9 +1017,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       mcp.apps = { url: apps.toString() }
     }
     return yield* Effect.acquireUseRelease(
-      adapters[provider]
-        .start({
+      timed(
+        steps,
+        "adapter",
+        adapters[provider].start({
           host: timedHost(workOn(host, t.thread), steps),
+          startupStep: (name, ms) => {
+            steps.set(name, ms)
+          },
           cwd,
           session: same ? t.session : null,
           history: () =>
@@ -1030,12 +1036,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             .join("\n\n"),
           permissions: t.permissions,
           mcp,
-          ...(config.settings === undefined || t.permissions.tools.length === 0
+          ...(provider !== "claude" ||
+          config.settings === undefined ||
+          t.permissions.tools.length === 0
             ? {}
-            : { settings: yield* config.settings(host.machine) }),
+            : { settings: yield* timed(steps, "hooks", config.settings(host.machine)) }),
           suggest: suggests(t.thread, once),
-        })
-        .pipe(Effect.interruptible),
+        }),
+      ).pipe(Effect.interruptible),
       (runner) =>
         Effect.gen(function* registering() {
           // A link lost during startup never took the queued work. Leave it for the next drain.
@@ -1606,7 +1614,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     return yield* timed(
       steps,
       "launch",
-      launch(t, host, effort ?? (yield* timed(steps, "effort", defaultEffort)), selected, steps),
+      launch(
+        t,
+        host,
+        effort ?? (yield* timed(steps, "effort", defaultEffort)),
+        selected,
+        folders,
+        steps,
+      ),
     )
   })
 
