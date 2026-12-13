@@ -438,7 +438,7 @@ const asksClose = {
 }
 
 /** Each tool's raw annotations, which the SDK's own tool list strips of Switch's marks. */
-const rawTools = Schema.toStandardSchemaV1(
+const rawTools = Schema.decodeUnknownOption(
   Schema.Struct({
     tools: Schema.Array(
       Schema.Struct({
@@ -451,6 +451,40 @@ const rawTools = Schema.toStandardSchemaV1(
 
 /** The mark of a tool that sends something out in the user's name (switch-ext-kit's `speaks`). */
 export const SPEAKS = "speaksForPerson"
+
+// Read the marks on the same pages the SDK validates, before it strips them. A second
+// tools/list used to repeat discovery and could describe different tools (or just page one).
+const discoverTools = async (client: Client, transport: Transport) => {
+  const receive = transport.onmessage
+  if (!receive) {
+    throw new Error("Missing tool transport")
+  }
+  const seen = new Set<string>()
+  const speaking = new Set<string>()
+  transport.onmessage = (message, extra) => {
+    if ("result" in message) {
+      const page = rawTools(message.result)
+      if (Option.isSome(page)) {
+        for (const tool of page.value.tools) {
+          seen.add(tool.name)
+          if (tool.annotations?.[SPEAKS] === true) {
+            speaking.add(tool.name)
+          }
+        }
+      }
+    }
+    receive(message, extra)
+  }
+  try {
+    const { tools } = await client.listTools()
+    if (tools.some((tool) => !seen.has(tool.name))) {
+      throw new Error("Missing tool annotations")
+    }
+    return { tools, speaking }
+  } finally {
+    transport.onmessage = receive
+  }
+}
 
 /** An app's open item, as far as the gateway needs it: whose it is. */
 const itemApp = (db: Database, id: string) =>
@@ -1406,12 +1440,8 @@ export class Gateway extends Context.Service<
                     await client.close()
                   }),
               )
-              const { tools } = yield* Effect.tryPromise(async () => await client.listTools())
-              const raw = yield* Effect.tryPromise(
-                async () => await client.request({ method: "tools/list", params: {} }, rawTools),
-              ).pipe(Effect.orElseSucceed(() => ({ tools: [] })))
-              const speaking = new Set(
-                raw.tools.filter((t) => t.annotations?.[SPEAKS] === true).map((t) => t.name),
+              const { tools, speaking } = yield* Effect.tryPromise(async () =>
+                discoverTools(client, transport),
               )
               // A plain MCP server has no events.
               const { events } = yield* Effect.tryPromise(
