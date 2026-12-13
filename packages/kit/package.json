@@ -23,6 +23,14 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./laptop": {
+      "types": "./src/laptop.ts",
+      "default": "./src/laptop.ts"
+    },
+    "./wipe": {
+      "types": "./src/wipe.ts",
+      "default": "./src/wipe.ts"
+    },
     "./sealed": {
       "types": "./src/sealed.ts",
       "default": "./src/sealed.ts"

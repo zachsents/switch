@@ -262,12 +262,13 @@ if [ -d "$SNAP/.resume" ]; then
 fi
 mkdir -p "$new/files"
 
+# The retired landing checkout's dependencies are rebuildable too. Keep the checkout itself.
 # Folders the walks below never go into: what's left out, and node_modules, packed on its own.
 prune_dirs() {
   find "$S" \( -path "$S/releases" -o -path "$S/src" -o -path "$S/clone" -o -path "$S/release-src" -o -path "$S/gpui-src" -o -path "$S/gpui-target" -o -path "$S/gpui-target.local" -o -path "$S/backups" \
     -o -path "$S/canary" -o -path "$S/canary-brain" -o -path "$S/updates-gpui" -o -path "$S/updates-gpui.old" \
     -o -path "$S/iphone-builds" -o -path "$S/preview" -o -path "$S/procs" -o -path "$S/current" \
-    -o -path "$S/extensions/*/pkg" "$@"
+    -o -path "$S/land-check/node_modules" -o -path "$S/extensions/*/pkg" "$@"
 }
 
 # Left out: what a deploy rebuilds (releases, checkouts, the update feed, builds), each extension's
