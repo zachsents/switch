@@ -24,6 +24,9 @@ die() {
   exit 1
 }
 
+if [ -n "${SWITCH_WORK:-}" ] && grep -q '"service-only"' "$S/config.json" 2>/dev/null; then
+  die "Restore on an isolated worker, not the live service host"
+fi
 to=${1:?usage: restore.sh <folder> [snapshot]}
 want=${2:-}
 [ ! -e "$to/brain.db" ] && [ ! -e "$to/brain.db.zst" ] || die "$to already holds a brain"

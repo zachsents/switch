@@ -2091,6 +2091,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   // A machine gone: what ran there carries on where it fits now, from the record.
   hosts.onGone((machine) =>
     Effect.gen(function* handingOff() {
+      if (stopping) {
+        return
+      }
       for (const live of [...lives.values()].filter((l) => l.host.machine.id === machine)) {
         const { thread } = live
         if (live.once) {
@@ -2107,7 +2110,22 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           continue
         }
         // Cut, not stopped: it carries on as what it was once a host can take it (`endWrites`).
-        yield* t ? fork(interrupt(thread, CUT_OFF)) : lock(thread).withPermit(close(live))
+        // Detach runs in a link finalizer. A start can hold the permit through a slow read:
+        // never make shutdown wait for it. Recheck the session and turn when it comes free.
+        if (t) {
+          yield* fork(interrupt(thread, CUT_OFF))
+        } else {
+          yield* fork(
+            lock(thread).withPermit(
+              Effect.suspend(() => {
+                if (stopping || lives.get(thread) !== live) {
+                  return Effect.void
+                }
+                return live.turn ? Effect.asVoid(fork(interrupt(thread, CUT_OFF))) : close(live)
+              }),
+            ),
+          )
+        }
       }
       // What waited for it goes where it fits now: another machine, or the core's own.
       yield* fork(drain)

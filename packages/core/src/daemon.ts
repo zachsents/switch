@@ -115,7 +115,16 @@ export const run = (command: string | undefined) => {
         yield* holdBrain(c.brain)
         // Stopping (a deploy's swap), a Claude login's refresh under way is saved first: cut off,
         // its rotated token is lost, and the core started next spends the revoked one.
-        yield* Effect.addFinalizer(() => loginsSettled)
+        const stopping = () => console.info("core stopping: draining services")
+        process.once("SIGTERM", stopping)
+        yield* Effect.addFinalizer(() =>
+          Effect.gen(function* settle() {
+            process.off("SIGTERM", stopping)
+            console.info("core stopping: saving logins")
+            yield* loginsSettled
+            console.info("core stopped")
+          }),
+        )
         return yield* Layer.launch(layerServer())
       }).pipe(
         Effect.scoped,
