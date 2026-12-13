@@ -37,6 +37,8 @@ struct ChatPane: View {
   /// few and takes the rest in a screenful at a time as it's scrolled up to them.
   @State private var window = Self.step
   private static let step = 16
+  /// The top of the drawn lines is in view (or about to be, as the lazy stack made it).
+  @State private var topInView = false
 
   /// How long after it's sent a message of the user's can be edited or unsent (the core's `CHANGE_MS`).
   private static let changeMs: Double = 10 * 60_000
@@ -100,6 +102,12 @@ struct ChatPane: View {
     }
   }
 
+  /// Older lines above the drawn ones: the next held ones, or the core's.
+  private func more(_ drawn: [Brain.ChatLine], _ lines: [Brain.ChatLine]) {
+    paging = drawn.first?.line.seq ?? 0
+    if drawn.count < lines.count { window += Self.step } else { phone.olderChat(id) }
+  }
+
   var body: some View { Perf.timed("ChatPane") { timedBody } }
 
   @ViewBuilder private var timedBody: some View {
@@ -130,10 +138,16 @@ struct ChatPane: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
           if drawn.count < lines.count || brain.chatHeld(id)?.more != false {
-            Color.clear.frame(height: 1).onAppear {
-              paging = drawn.first?.line.seq ?? 0
-              if drawn.count < lines.count { window += Self.step } else { phone.olderChat(id) }
-            }
+            // Only scrolled up to does it take more at once: on opening, the lazy stack made the top
+            // with the rest and it grew the window 16 lines at a time within the same frame, every
+            // line made before the first frame showed (on the phone: all 55 bubbles, 270 ms). Shown
+            // without a scroll, it takes another screenful a beat later, a frame of its own each.
+            Color.clear.frame(height: 1)
+              .onAppear {
+                topInView = true
+                if touched || drawn.count >= lines.count { more(drawn, lines) }
+              }
+              .onDisappear { topInView = false }
             // A new one each time more come in, so it asks again if it's still in view.
             .id("top-\(drawn.first?.id ?? "")")
           }
@@ -193,6 +207,10 @@ struct ChatPane: View {
         } else if pinned, let shown {
           position.scrollTo(id: String(shown), anchor: Self.match)
         }
+      }
+      .task(id: window) {
+        try? await Task.sleep(for: .milliseconds(400))
+        if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines) }
       }
       .onChange(of: lines.count) { settle(lines) }
       .onChange(of: phone.chatAt[id]) {
