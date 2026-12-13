@@ -1440,8 +1440,8 @@ export class Gateway extends Context.Service<
                     await client.close()
                   }),
               )
-              const { tools, speaking } = yield* Effect.tryPromise(async () =>
-                discoverTools(client, transport),
+              const { tools, speaking } = yield* Effect.tryPromise(
+                async () => await discoverTools(client, transport),
               )
               // A plain MCP server has no events.
               const { events } = yield* Effect.tryPromise(
