@@ -35,7 +35,6 @@ import path from "node:path"
 import type { Guard } from "@switch/agent"
 import { writeFileAtomic } from "@switch/brain/files"
 import {
-  allowed,
   buildRefusal,
   cargoBuild,
   cargoStandIn,
@@ -46,11 +45,10 @@ import {
   sshHeavy,
   sshRefusal,
   standIns,
-  wipeRefusal,
-  wipes,
-  wipeStandIns,
-} from "switch-ext-kit"
-import { Option, Schema } from "effect"
+} from "switch-ext-kit/laptop"
+import { allowed, wipeRefusal, wipes, wipeStandIns } from "switch-ext-kit/wipe"
+import * as Option from "effect/Option"
+import * as Schema from "effect/Schema"
 
 import { BUDGET_MS } from "./budget.ts"
 import { pkillMisordered, pkillRefusal } from "./pkill.ts"
