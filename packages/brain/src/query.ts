@@ -255,7 +255,10 @@ const filteredSql = (source: QuerySource, q: Query, now: number): Sql | Rejected
   }
   const narrowed = (q.where ?? []).some((c) => NARROW.has(c.field) && !WIDE.has(c.op))
   if (source === EVENTS && q.since === undefined && !narrowed) {
-    return fail("The log is big: narrow it with type, seq, id, time or since")
+    return new Rejected({
+      reason: "The log is big: narrow it with type, seq, id, time or since",
+      check: true,
+    })
   }
   // A time on the log bounds its seqs too, through the time index: newest first, SQLite otherwise
   // walks the log back from its head and past the time, to its first event when too few match.
