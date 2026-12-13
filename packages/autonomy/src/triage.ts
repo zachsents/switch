@@ -423,15 +423,18 @@ const linesOf = (name: string) => {
   return lines
 }
 
-/** Whether a rule decided on this record lately. */
-const decidedFor = (db: Database, rule: string, seq: number) =>
-  db
-    .query(
-      `SELECT 1 FROM events d, json_each(json_extract(d.payload, '$.records')) r
-       WHERE d.type = 'triage.decided' AND d.time > ? AND json_extract(d.payload, '$.rule') = ?
-         AND json_extract(r.value, '$.seq') = ? LIMIT 1`,
-    )
-    .get(Date.now() - GIVE_UP_MS, rule, seq) !== null
+/** The records each rule decided on lately, as `rule\nseq`: one scan, not one per record. */
+const decidedLately = (db: Database) =>
+  new Set(
+    db
+      .query<{ key: string }, [number]>(
+        `SELECT json_extract(d.payload, '$.rule') || char(10) || json_extract(r.value, '$.seq') AS key
+         FROM events d, json_each(json_extract(d.payload, '$.records')) r
+         WHERE d.type = 'triage.decided' AND d.time > ?`,
+      )
+      .all(Date.now() - GIVE_UP_MS)
+      .map((r) => r.key),
+  )
 
 /** Whether the thread had a turn after `seq`. */
 const turnSince = (db: Database, thread: ThreadId, seq: number) =>
@@ -1119,9 +1122,7 @@ const headRead = defineRead(
     db.query<{ seq: number | null }, []>("SELECT max(seq) AS seq FROM events").get()?.seq ?? 0,
 )
 
-const decidedForRead = defineRead("autonomy/triage/decided-for", (db, rule: string, seq: number) =>
-  decidedFor(db, rule, seq),
-)
+const decidedRead = defineRead("autonomy/triage/decided", decidedLately)
 
 /** A burst's records, each once, that no batch woke its space for, where each belongs by now. */
 const burstFreshRead = defineRead("autonomy/triage/burst-fresh", (db, records: readonly Tagged[]) =>
@@ -1489,12 +1490,10 @@ export const makeTriage = (config: TriageConfig) =>
     const bursts = new Map<string, Burst>()
     // What it reads again after a restart (from where it left off) that a rule decided already.
     const startedAt = yield* brain.read(headRead)
+    const decidedBefore = yield* brain.read(decidedRead)
     const gather = (rule: WakeRule, t: Tagged, due: number) =>
       Effect.gen(function* gathering() {
-        if (
-          t.event.seq <= startedAt &&
-          (yield* brain.read(decidedForRead, rule.name, t.event.seq))
-        ) {
+        if (t.event.seq <= startedAt && decidedBefore.has(`${rule.name}\n${String(t.event.seq)}`)) {
           return
         }
         const was = bursts.get(rule.name)
