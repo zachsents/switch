@@ -1,8 +1,8 @@
 // The rest of a turn's situation, read from the brain with no model, each part only when it has
-// something: what's open here (items, expectations, what's owed and its pull requests), surprises
+// something: what's open here (items and expectations), surprises
 // it hasn't heard, the Macs (each one's lock and where the user is) and health when something's off.
 import type { Database } from "bun:sqlite"
-import { allAccounts, stillGoing } from "@switch/agent"
+import { allAccounts } from "@switch/agent"
 import { changesLine, getItem, openExpectations, openSurprises, unheard } from "@switch/autonomy"
 import { seqAt, extensionsEvent } from "@switch/brain"
 import type { SpaceId, ThreadId } from "@switch/brain"
@@ -11,10 +11,10 @@ export { macsLine } from "./presence.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
-const OWED_WITHIN = 3 * 24 * HOUR
+
 const ITEMS = 5
 const EXPECTED = 5
-const OWED = 5
+
 const SURPRISES = 4
 
 const clip = (text: string, n: number) => {
@@ -49,71 +49,6 @@ const at = (v: unknown, ...path: string[]): unknown => {
 }
 const str = (v: unknown) => (typeof v === "string" ? v : "")
 
-const PR = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/gu
-
-/** A pull request's state, from the newest `pr` event any extension reported of it. */
-const prState = (db: Database, url: string) => {
-  const row = db
-    .query<{ payload: string }, [string]>(
-      `SELECT payload FROM events WHERE type IN (${extensionsEvent("pr")})
-         AND json_extract(payload, '$.data.facts.url') = ? ORDER BY seq DESC LIMIT 1`,
-    )
-    .get(url)
-  if (!row) {
-    return { ref: url.replace("https://github.com/", "").replace("/pull/", "#"), state: "" }
-  }
-  const facts = at(parse(row.payload), "data", "facts")
-  return {
-    ref: str(at(facts, "ref")) || url,
-    state: str(at(facts, "state")),
-    checks: str(at(facts, "checks")),
-  }
-}
-
-/** The pull requests a task (or one it started) opened or named. */
-const prsOf = (db: Database, task: ThreadId) => {
-  const texts = db
-    .query<{ body: string }, [string, string]>(
-      `SELECT body FROM thread_items WHERE (thread = ? OR thread IN (SELECT thread FROM threads WHERE parent = ?))
-         AND json_extract(body, '$.kind') IN ('result', 'text')`,
-    )
-    .all(task, task)
-    .map((r) => r.body)
-  return [...new Set(texts.flatMap((t) => t.match(PR) ?? []))]
-}
-
-/** What's owed: tasks this thread started lately, open until done and every change merged or closed. */
-const owed = (db: Database, thread: ThreadId, now: number) =>
-  db
-    .query<{ thread: ThreadId; title: string; status: string; opened: number }, [string, number]>(
-      `SELECT t.thread, t.title, t.status, e.time AS opened FROM threads t
-         JOIN thread_spaces s ON s.thread = t.thread AND s.opened >= ?2
-         JOIN events e ON e.seq = s.opened
-       WHERE t.parent = ?1 ORDER BY s.opened DESC LIMIT 20`,
-    )
-    .all(thread, seqAt(db, now - OWED_WITHIN))
-    .flatMap((t) => {
-      const prs = prsOf(db, t.thread).map((u) => prState(db, u))
-      const settled = prs.every((p) => p.state === "merged" || p.state === "closed")
-      // A turn over while its work goes on (a watch, a script) is still owed.
-      const status = t.status === "done" && stillGoing(db, t.thread) ? "waiting" : t.status
-      if (status === "done" && settled) {
-        return []
-      }
-      if (t.status === "interrupted") {
-        return []
-      }
-      const changes = prs.map(
-        (p) =>
-          `${p.ref} ${p.state || "unseen"}${p.checks !== undefined && p.checks !== "" && p.state === "open" ? `, checks ${p.checks}` : ""}`,
-      )
-      return [
-        `- ${clip(t.title, 80)}: task ${status}${changes.length > 0 ? `; ${changes.join(", ")}` : ""}`,
-      ]
-    })
-    .slice(0, OWED)
-
-/** Open here: items, expectations, what's owed. */
 /** What the user changed in an item's drafts on the card or in a draft's copy, not yet approved. */
 const editedOn = (db: Database, id: string) => {
   const item = getItem(db, id)
@@ -140,7 +75,7 @@ export const openHere = (db: Database, space: SpaceId, thread: ThreadId, now: nu
       const marks = [
         x.by === null ? "" : until(x.by, now),
         x.when === null ? "" : "watching",
-        x.promise ? "promise" : "",
+
         x.wokeAt === null ? "" : "woke",
       ].filter((m) => m !== "")
       return `- ${x.id}: ${clip(x.what, 120)} (${marks.join(", ")})`
@@ -158,11 +93,10 @@ export const openHere = (db: Database, space: SpaceId, thread: ThreadId, now: nu
       ? "Revising a draft they edited: build on their edit, never your earlier version."
       : "",
   ].filter((l) => l !== "")
-  const debts = owed(db, thread, now)
+
   return [
     waiting.length > 0 ? `Waiting on the user:\n${waiting.join("\n")}` : "",
     expected.length > 0 ? `Expecting:\n${expected.join("\n")}` : "",
-    debts.length > 0 ? `Owed:\n${debts.join("\n")}` : "",
   ]
     .filter((x) => x !== "")
     .join("\n\n")

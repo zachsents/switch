@@ -211,6 +211,7 @@ final class Phone {
   /// what it replies to.
   func post(_ space: String, _ words: Words, _ files: [Outbox.File] = [], _ replies: [Reply] = []) {
     var payload = words.payload
+    payload["origin"] = .object(["machine": .string(device)])
     payload["space"] = .string(space)
     if !replies.isEmpty { payload["replyTo"] = .array(replies.map(\.json)) }
     Trail.shared.note("sent message.post")

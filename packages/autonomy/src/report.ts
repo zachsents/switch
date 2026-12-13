@@ -10,7 +10,8 @@ import { Effect, Layer } from "effect"
 
 import { placeOf } from "./app.ts"
 import { openExpectations } from "./expect.ts"
-import { gate } from "./gate.ts"
+import { rulesFor } from "./memory.ts"
+import { gate, lookedUp, actionRules, freshStatus, actionCheck } from "./gate.ts"
 import { items } from "./items.ts"
 import { rulesAt } from "./rules.ts"
 
@@ -47,7 +48,12 @@ const atRead = defineRead("autonomy/report/at", (db, report: Report) => {
   const space = SpaceId.make(placeOf(db, report.thread).space)
   return {
     space,
-    context: reportContext(db, report, space),
+    context: [
+      reportContext(db, report, space),
+      "This turn:",
+      ...lookedUp(db, report.turn).slice(-14),
+    ].join("\n"),
+    rules: rulesFor(db, space, report.text, 4),
     preferences: rulesAt(db, [space], report.text),
   }
 })
@@ -57,7 +63,13 @@ const read = (report: Report) =>
     const brain = yield* Brain
     const at = yield* brain.read(atRead, report)
     const verdict = yield* gate("report", {
-      key: `report:${report.turn}`,
+      also: [
+        ...actionRules(at.rules),
+        ...(report.steering === true ? [actionCheck] : [freshStatus]),
+      ],
+      firm: true,
+      without: report.steering === true ? ["hands"] : [],
+      key: `${report.steering === true ? "steer" : "report"}:${report.turn}`,
       space: at.space,
       text: report.text,
       context: at.context,
@@ -69,10 +81,13 @@ const read = (report: Report) =>
     if (verdict.pass) {
       return null
     }
+    if (report.steering === true) {
+      return verdict.reasons.join(" ")
+    }
     return `Before this report goes to the user: ${verdict.reasons.join(" ")} If the check is wrong here, end on it again with a last line "bypass: why".`
   })
 
-/** The Reports slot: each task's report read once before it goes. A read that fails lets it go. */
+/** The Reports slot: each task's report read once before it goes. An unavailable review returns it for retry. */
 export const reportsLayer = Layer.effect(
   Reports,
   Effect.gen(function* making() {
@@ -83,7 +98,7 @@ export const reportsLayer = Layer.effect(
         read(report).pipe(
           Effect.provideService(Brain, brain),
           Effect.provideService(Models, models),
-          Effect.orElseSucceed(() => null),
+          Effect.orElseSucceed(() => "Review unavailable; retry before committing."),
         ),
     }
   }),

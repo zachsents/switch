@@ -20,7 +20,9 @@ fn main() {
     swift("dictation", "switch-dictation", true);
     swift("quicklook", "switch-quicklook", false);
     println!("cargo::rerun-if-changed=native/snapshot.m");
-    cc::Build::new().file("native/snapshot.m").flag("-fobjc-arc").flag("-fmodules").compile("switch_snapshot");
+    println!("cargo::rerun-if-changed=native/location.m");
+    println!("cargo::rustc-link-lib=framework=CoreLocation");
+    cc::Build::new().file("native/snapshot.m").file("native/location.m").flag("-fobjc-arc").flag("-fmodules").compile("switch_snapshot");
     println!("cargo::rustc-link-lib=framework=AppKit");
     println!("cargo::rustc-link-lib=framework=WebKit");
 }

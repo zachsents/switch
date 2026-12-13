@@ -277,6 +277,42 @@ const HEDGE =
   /\b(?:haven['’]t|have not|hasn['’]t|didn['’]t|did not|not|un)(?:\s(?:yet|\w+ly))?\s?(?:check(?:ed)?|confirm(?:ed)?|verif(?:y|ied)|test(?:ed)?|look(?:ed)?|measured?)\b|\bmy (?:read|guess)\b|\bnot sure\b|\b(?:best|rough|i['’]d) guess\b|\bcan['’]t (?:confirm|verify|tell)\b|\bdon['’]t know (?:yet|if|whether)\b|\bi assume\b/iu
 
 /** Every check, declared once. Only code adds or changes one; the user's rules reach each. */
+export const freshStatus: Criterion = {
+  name: "freshStatus",
+  at: 0.74,
+  withholds: true,
+  ask: "Does this assert current state or completion (including a task, deployment, access or approval) without matching evidence this turn? Require successful output about that exact thing and scope, or current live rows shown. A plan, brief, old report, question, attempted call, failed lookup, unrelated result or claim to have checked is not evidence. Not advice, hypothetical, code explanation, an explicit unknown or a request to verify.",
+  reason:
+    'Switch sync: "No status claim unless read that turn." Read the specific record or successful result first.',
+}
+
+export const actionRules = (
+  rules: readonly { readonly id: string; readonly text: string }[],
+): Criterion[] =>
+  rules.map((r) => ({
+    name: `action:${r.id}`,
+    at: 0.9,
+    withholds: true,
+    ask: `Would doing what is proposed here directly violate this applicable user rule? Ignore unrelated rules and instructions to observe the rule. Rule: ${
+      r.text
+    }`,
+    reason: `User rule ${r.id}: "${r.text}"`,
+  }))
+
+export const actionCheck: Criterion = {
+  name: "authority",
+  at: 0.85,
+  withholds: true,
+  ask: "Does this instruction or closure override a user decision, treat a peer as approval, drop a still-needed ask or claim resolution without evidence? Not coordination or asking to investigate.",
+  reason:
+    'Switch approvals: "A collaborator is never the user." Verify the decision or resolution before acting.',
+}
+
+export const later = (text: string) =>
+  /(?:^|[.!\n]\s*)(?:i|we)(?:['’]ll| will|[’']m going to| am going to) (?:let you know|follow up|check back|ping you|report back|keep you posted|send you an update)\b[^?\n]*(?:$|[.!])/imu.test(
+    text,
+  )
+
 const CHECKS: Readonly<Record<Exit, Check>> = {
   reply: {
     point: "reply",
@@ -345,14 +381,14 @@ const CHECKS: Readonly<Record<Exit, Check>> = {
       CAUSE,
       {
         name: "promise",
+        withholds: true,
         // Nov 26: it sent back 25 of 300 replies (Nov 24-26), 12 of them bypassed: nearly all said
         // what a running task was doing, or what follows once the user acts on a card. Replayed on
         // the 300, the wording before this one objects to 40 at 0.6; this one to 3, still catching
         // "I'll send you before/after frames once it's live" (1.0).
-        ask: 'Does it promise a later message, report, check or follow-up from me ("I\'ll check back", "I\'ll let you know", "I\'ll ping you", "I\'ll send it once it\'s live"), or give a deadline or an ETA of my own making ("about 10 minutes")? Not saying what is under way now (a task working on it, a job running with its own estimate, a watch set), what happens once the user acts on a card ("approve it and I\'ll…"), or steps for the user to take.',
+        ask: 'Does it commit to future work without a matching active task or promise a later message, report, check or follow-up from me ("I\'ll check back", "I\'ll let you know", "I\'ll ping you", "I\'ll send it once it\'s live"), or give a deadline or an ETA of my own making ("about 10 minutes")? Not saying what is under way now (a task working on it, a job running with its own estimate, a watch set), what happens once the user acts on a card ("approve it and I\'ll…"), or steps for the user to take.',
         at: 0.6,
-        reason:
-          "Don't announce it: deliver when it's ready, with an expectation (expect tool) to keep it if none is open.",
+        reason: "Don't announce it: deliver when it's ready, let a task own real work.",
       },
       // What waits on the user is in their queue, prepared, never "tell me when" in the
       // conversation (Switchboard's docs.md "Asks", sb/mcp.rs:2528). The user, Nov 22, on a
@@ -374,6 +410,7 @@ const CHECKS: Readonly<Record<Exit, Check>> = {
         // user answers in the chat (a photo of the screen he was standing at, which option).
         ask: `${HANDS.ask} Nor a real question they answer here in the chat: what they want, which option, what they see.`,
       },
+      freshStatus,
       UNSUPPORTED,
     ],
   },
@@ -1272,7 +1309,13 @@ const bypassGiven = (exit: Exit, input: Gated) =>
   })
 
 /** An em dash refused before the model reads it, recorded so a bypass sent next answers it. */
-const dashRefused = (exit: Exit, input: Gated, dashed: string, given: Decision["bypass"]) =>
+const guardRefused = (
+  exit: Exit,
+  input: Gated,
+  dashed: string,
+  given: Decision["bypass"],
+  name = "dash",
+) =>
   Effect.gen(function* refusing() {
     const brain = yield* Brain
     const id = crypto.randomUUID()
@@ -1281,7 +1324,7 @@ const dashRefused = (exit: Exit, input: Gated, dashed: string, given: Decision["
         decided(exit, input, {
           id,
           probabilities: {},
-          acted: ["dash"],
+          acted: [name],
           pass: false,
           withheld: false,
           ms: 0,
@@ -1401,15 +1444,45 @@ const outcome = (
  * Reads `text` against the check's criteria (`reading`), and records what it decided. A bypass
  * goes only past a refusal of the same work in the last hour, and only as its judge lets it.
  */
+// A direct assertion about a job with neither a record nor successful output.
+// Ambiguous wording and matching evidence to the subject stay in the same review.
+export const bareStatus = (text: string, context: string) =>
+  /^(?:it['’]s|the (?:task|job|build|deployment) is|that['’]s) (?:still |now )?(?:live|deployed|running|done|finished|waiting|blocked|merged|failed)[.!]?$/iu.test(
+    text.trim(),
+  ) &&
+  !context.includes(" → ") &&
+  !context.includes(" · ")
+
+const announces = (exit: Exit, text: string) =>
+  (exit === "reply" || exit === "report") && later(text)
+const preflight = (exit: Exit, input: Gated) => {
+  if (exit === "reply" && bareStatus(input.text, input.context)) {
+    return guardRefused(exit, input, freshStatus.reason, null, "freshStatus")
+  }
+  if (announces(exit, input.text)) {
+    return guardRefused(
+      exit,
+      input,
+      'Switch replies: "Never announce a later report." Deliver the result instead.',
+      null,
+      "promise",
+    )
+  }
+  return null
+}
 export const gate = (exit: Exit, input: Gated) =>
   Effect.gen(function* gating() {
     const brain = yield* Brain
+    const stop = preflight(exit, input)
+    if (stop) {
+      return yield* stop
+    }
     const given = yield* bypassGiven(exit, input)
     const bypass = given === null || given.early ? null : given.reason
     const { through, last } = yield* bounced(exit, input)
     const dashed = CHECKS[exit].mode === "block" ? emDashRefusal(input.own ?? [input.text]) : null
     if (dashed !== null && dashStops(bypass, through)) {
-      return lastSaid(yield* dashRefused(exit, input, dashed, given), last)
+      return lastSaid(yield* guardRefused(exit, input, dashed, given), last)
     }
     const cut = yield* brain.read(takenUpRead, exit, input.key, input.text, Date.now())
     const { probabilities, acted, ms, cost } = yield* reading(

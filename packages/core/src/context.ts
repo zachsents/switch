@@ -3,16 +3,8 @@
 // exchanges (Sessions resumes or rebuilds it). Before each message, in it: what changed in the
 // space, other spaces compressed, what's in flight, recall, and now.
 import type { Database } from "bun:sqlite"
-import { cpus, freemem, hostname, loadavg, totalmem } from "node:os"
-import {
-  Memory,
-  postsOf,
-  route,
-  ThreadOpened,
-  threadsInFlight,
-  Triage,
-  updatesOn,
-} from "@switch/agent"
+import { hostname } from "node:os"
+import { Memory, liveWork, route, ThreadOpened, Triage, updatesOn } from "@switch/agent"
 import type { Thread } from "@switch/agent"
 import {
   allSpaces,
@@ -40,7 +32,8 @@ import { Effect, Option, Schema } from "effect"
 import { elsewhere } from "./elsewhere.ts"
 import { lastMessages } from "./preread.ts"
 import { isWake, sideLines, sideStable } from "./side.ts"
-import { healthLine, macsLine, openHere, surprisesFor } from "./situation.ts"
+import { attended, phoneFix } from "./presence.ts"
+import { healthLine, openHere, surprisesFor } from "./situation.ts"
 
 export const IDENTITY = `You are Switch, the user's agent: one identity across all their spaces, aware of everything in the brain, doing the work. The user sees only what needs them.
 - In a space's conversation, you orchestrate: hand heavy or long work to tasks (delegate_task) and stay free to answer. As a task, you are that work: do it yourself. Delegate only parts that truly run in parallel, never your whole job to a single child.
@@ -193,15 +186,23 @@ export const recordLine = (e: StoredEvent): Line | null => {
  * What a message replies to, as its line says it: words it quotes, messages whole by an excerpt, and
  * items it's on, each with the user's reply to it when it has one.
  */
+const position = (r: object) => ("at" in r && typeof r.at === "number" ? r.at : -1)
 const repliedOn = (posted: typeof MessagePosted.payload.Type) => {
-  const refs = posted.replyTo ?? []
+  const refs = (posted.replyTo ?? []).toSorted((a, b) => position(a) - position(b))
   const quoted = refs.map((r) => {
     const on =
       r.kind === "ask"
         ? `on item ${r.id}`
         : `replying to ${r.kind === "quote" ? `"${clip(r.text, 200)}" in message ${String(r.seq)}` : `message ${String(r.seq)}: "${clip(r.text, 200)}"`}`
+    const anchor = [
+      "parent" in r && r.parent === true ? "parent" : "",
+      position(r) >= 0 ? `at UTF16 ${String(position(r))}` : "",
+      "revision" in r && typeof r.revision === "number" ? `as of ${String(r.revision)}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ")
     const reply = (r.reply ?? "").trim()
-    return reply === "" ? ` (${on})` : ` (${on}: "${clip(reply, 400)}")`
+    return ` (${[anchor, on].filter(Boolean).join(" ")}${reply ? `: ${JSON.stringify(clip(reply, 400))}` : ""})`
   })
   const older =
     posted.item === undefined || refs.some((r) => r.kind === "ask")
@@ -427,38 +428,7 @@ const lately = (db: Database, events: readonly StoredEvent[]) => {
     })
 }
 
-const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))}m`
-
-const inFlight = (db: Database, thread: ThreadId, now: number) =>
-  threadsInFlight(db, thread).map((t) => {
-    const kind = t.parent === thread ? "task " : ""
-    // Its turn's start, by the turn's span: a seek, not a read of every turn.started.
-    const started = db
-      .query<{ time: number }, [string]>(
-        "SELECT e.time FROM turn_spans s JOIN events e ON e.seq = s.first WHERE s.turn = ?",
-      )
-      .get(t.turn ?? "")
-    const age = started ? ` ${minutes(now - started.time)}` : ""
-    // A task's latest update, from its feed.
-    const posted = t.parent === thread ? postsOf(db, t.thread, 1)[0]?.text : undefined
-    return `- ${kind}${t.title}: ${t.status}${age}${posted === undefined ? "" : ` (latest update: ${clip(posted, 160)})`}`
-  })
-
-const costToday = (db: Database, now: number) => {
-  const midnight = new Date(now).setHours(0, 0, 0, 0)
-  // Turns' spend from the spend index alone, not each of the day's turn.ended rows from the log.
-  const row = db
-    .query<{ usd: number | null }, [number]>(
-      `SELECT coalesce((SELECT sum(json_extract(payload, '$.costUsd')) FROM events INDEXED BY events_ended_spend
-                WHERE type = 'turn.ended' AND seq >= ?1), 0)
-            + coalesce((SELECT sum(json_extract(payload, '$.cost')) FROM events
-                WHERE type = 'message.read' AND seq >= ?1), 0) AS usd`,
-    )
-    .get(seqAt(db, midnight))
-  return row?.usd ?? 0
-}
-
-const nowLine = (db: Database, now: number) => {
+const nowLine = (now: number) => {
   const when = new Date(now).toLocaleString("en-US", {
     weekday: "short",
     month: "short",
@@ -467,10 +437,7 @@ const nowLine = (db: Database, now: number) => {
     minute: "2-digit",
     hourCycle: "h23",
   })
-  const [load = 0] = loadavg()
-  const free = freemem() / 2 ** 30
-  const total = totalmem() / 2 ** 30
-  return `Now: ${when} · $${costToday(db, now).toFixed(2)} spent today · load ${load.toFixed(1)} on ${cpus().length} cores, ${free.toFixed(0)} of ${total.toFixed(0)} GB free`
+  return `Now: ${when}`
 }
 
 const describe = (s: Space, all: readonly Space[]) => {
@@ -547,10 +514,41 @@ interface DeltaInput {
 }
 
 /** The message before a turn in a space's thread: what changed here and elsewhere, and now. */
+const childRead = defineRead("core/context/children", (db, thread: ThreadId, text: string) =>
+  liveWork(db, thread, text).join("\n"),
+)
+const messageState = (db: Database, space: SpaceId, text: string, now: number, side: boolean) => {
+  const sender = side || !text ? undefined : lastMessages(db, space, { limit: 1 }).at(-1)
+  const origin =
+    sender && sender.source !== "agent" && sender.source !== "peer" && text.includes(sender.text)
+      ? sender.source
+      : ""
+  const incoming =
+    origin && sender
+      ? db.query<Row, [number]>("SELECT * FROM events WHERE seq=?").get(sender.seq)
+      : null
+  const posted = incoming ? Option.getOrNull(decodePosted(stored(incoming).payload)) : null
+  const meta = posted?.origin
+  const phone = origin === "iphone"
+  const current = () => {
+    if (!meta || !incoming || now - incoming.time >= 300_000) {
+      return null
+    }
+    return phone ? phoneFix(db, meta.machine, now) : meta
+  }
+  const fix = current()
+  const place =
+    fix?.latitude !== undefined && fix.longitude !== undefined
+      ? ` near ${fix.latitude.toFixed(2)}, ${fix.longitude.toFixed(2)}`
+      : ""
+  const refs = posted ? repliedOn(posted) : ""
+  const device = meta && !phone ? ` ${clip(meta.machine, 48)}` : ""
+  return { refs, device: origin ? `Sent from ${origin}${device}${place}` : "" }
+}
+
 const deltaRead = defineRead(
   "core/context/delta",
   (db, { space, thread, seen, after, noted, recall, now, text }: DeltaInput) => {
-    const names = new Map(allSpaces(db).map((s) => [s.id, s.name]))
     const side = spaceOf(thread) === null
     const fresh = since(db, space, after, side)
     const said = standing(db)
@@ -563,21 +561,24 @@ const deltaRead = defineRead(
     const get = db.query<Row, [number]>(
       "SELECT e.*, t.home FROM events e JOIN tags t ON t.seq = e.seq WHERE e.seq = ?",
     )
-    const other = elsewhere(db, {
-      space,
-      after,
-      names,
-      now,
-      lineOf: (seq) => {
-        const r = get.get(seq)
-        return r ? (said(stored(r))?.text ?? r.type) : ""
-      },
-    })
-    const flight = inFlight(db, thread, now)
+    const other = /\b(?:elsewhere|across spaces|other spaces|switchboard:\/\/space)\b/iu.test(text)
+      ? elsewhere(db, {
+          space,
+          after,
+          names: new Map(allSpaces(db).map((s) => [s.id, s.name])),
+          now,
+          lineOf: (seq) => {
+            const r = get.get(seq)
+            return r ? (said(stored(r))?.text ?? r.type) : ""
+          },
+        })
+      : []
     // A space's own turns see what was asked in its side threads; a side thread sees the others.
     const asides = sideLines(db, space, after, thread)
     // What a message here follows, always, last and nearest it.
     const last = text === "" ? "" : lastSaid(db, { space, thread, text })
+    const { refs, device } = messageState(db, space, text, now, side)
+    const flight = liveWork(db, thread, `${refs} ${text} ${last}`)
     const parts = [
       // Other spaces first, farthest from the message: never what a message here is about.
       other.length > 0
@@ -590,11 +591,12 @@ const deltaRead = defineRead(
       ...lately(db, fresh),
       surprisesFor(db, space, thread, seen),
       openHere(db, space, thread, now),
-      flight.length > 0 ? `In flight:\n${flight.join("\n")}` : "",
+      flight.length > 0 ? `Live records:\n${flight.join("\n")}` : "",
       recall === "" ? "" : `Recall:\n${recall}`,
-      macsLine(db, now),
-      healthLine(db, now),
-      nowLine(db, now),
+      device,
+      device ? attended(db, now) : "",
+      /\b(?:health|offline|pressure|capacity)\b/iu.test(text) ? healthLine(db, now) : "",
+      nowLine(now),
       last,
     ]
     return parts.filter((p) => p !== "").join("\n\n")
@@ -661,18 +663,19 @@ export const makeContext = (profile: Effect.Effect<Profile>) =>
           .join("\n\n")
       })
 
-    /** Before a message in a space's thread or a side thread. Tasks get only their task. */
-    const delta = (t: Thread, text: string) =>
+    /** Before a message in a space's thread or a side thread. Tasks see their references and children. */
+    const delta = (t: Thread, text: string, steering = false) =>
       Effect.gen(function* delting() {
         const space = homeOf(t.thread)
         if (space === null) {
-          return ""
+          return yield* brain.read(childRead, t.thread, text)
         }
         const now = Date.now()
-        const recall = text === "" ? "" : (yield* memory.recall(space, text)).trim()
+        const recall =
+          steering || text.trim().length < 12 ? "" : (yield* memory.recall(space, text)).trim()
         // A first look covers the last six hours.
         const after = t.seen > 0 ? t.seen : yield* brain.read(firstLookRead, now)
-        const noted = triage.delta === undefined ? null : (yield* triage.delta(space, after)).trim()
+        const noted = !steering && triage.delta ? (yield* triage.delta(space, after)).trim() : null
         return yield* brain.read(deltaRead, {
           space,
           thread: t.thread,
