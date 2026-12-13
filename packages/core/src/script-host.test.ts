@@ -53,7 +53,8 @@ test.skipIf(process.platform === "win32")(
   "a run from another login session is started again in the host's own",
   async () => {
     const root = mkdtempSync(path.join(tmpdir(), "script-host-"))
-    const spec = { id: "s-test", gen: 1, name: "test", run: "sleep 60", env: {} }
+    // The host finds descendants by script id across the whole machine, even in other checkouts.
+    const spec = { id: crypto.randomUUID(), gen: 1, name: "test", run: "sleep 60", env: {} }
     const started: number[] = []
     const emit = (m: ToCore) => {
       if (m.t === "script" && m.code === undefined) {
@@ -90,7 +91,7 @@ test.skipIf(process.platform === "win32")(
       const second = started.at(-1) ?? first
       expect(second).not.toBe(first)
       expect(alive(second)).toBe(true)
-      expect(readFileSync(path.join(root, "scripts", "s-test", "session.1"), "utf-8")).toBe("2")
+      expect(readFileSync(path.join(root, "scripts", spec.id, "session.1"), "utf-8")).toBe("2")
       // Retired, it stops (once the grace of the stop before it is up).
       after.want([])
       expect(await gone(second, 15_000)).toBe(true)
