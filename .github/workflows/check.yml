@@ -66,3 +66,32 @@ jobs:
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile --filter '!./extensions/*'
       - run: bun run check
+
+  prepare:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/land/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile --filter '!./extensions/*' --os=linux --cpu=x64 --os=darwin --cpu=arm64
+      - run: bun run typecheck
+      - run: |
+          mkdir out
+          bun build --compile packages/migrate/src/main.ts --outfile out/switch-migrate
+          bun scripts/build-core.ts out/host-linux-x64 bun-linux-x64
+          bun scripts/build-core.ts out/host-darwin-arm64 bun-darwin-arm64
+          tar -czf out/host-linux-x64.tar.gz -C out/host-linux-x64 switch provider-runtime
+          rm -rf out/host-linux-x64
+          echo "$GITHUB_SHA" > out/revision
+          tar -cf prepared.tar -C out .
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: prepared
+          path: prepared.tar
+          retention-days: 1

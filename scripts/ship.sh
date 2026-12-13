@@ -1011,7 +1011,7 @@ UNIT
 next_round() {
   status=$?
   [ -z "${work:-}" ] || rm -rf "$work"
-  [ "$status" = 0 ] || [ "$(live)" = "${sha:-}" ] || echo "${sha:-}" > "$S/failed"
+  [ "$status" = 75 ] || [ "$status" = 0 ] || [ "$(live)" = "${sha:-}" ] || echo "${sha:-}" > "$S/failed"
   git -C "$S/src" fetch -q origin 2>/dev/null || true
   newest=$(git -C "$S/src" rev-parse origin/main 2>/dev/null) || return 0
   [ "$newest" != "${sha:-}" ] && [ "$newest" != "$(live)" ] || return 0
@@ -1157,8 +1157,7 @@ held_canary() {
   tq=$(now)
   lk 900 "$S/backup.lock" sh "$SELF" canary-held "$sha" "$t0" "$tq" && { rm -f "$rel/canary.ran"; return 0; }
   [ ! -f "$rel/canary.ran" ] || exit 1
-  say "a backup still running after 15 min: the canary runs beside it"
-  canary "$rel" "$t0"
+  say "backup still running: deferring canary"; exit 75
 }
 
 # The canary's job: launchd's like the core (not a child of this ssh session: only the login session
@@ -1314,6 +1313,14 @@ preflight() {
   fi
 }
 
+compile_target() {
+  if [ "$prepared" = actions ]; then
+    [ -x "$1/switch" ] && [ -d "$1/provider-runtime" ]
+  else
+    behind bun scripts/build-core.ts "$1" "bun-$2"
+  fi
+}
+
 # The checks, then $sha built and signed into $rel, for every host's target.
 build() {
   # Every host runs this release (packages/core/src/release.ts), so it carries a build for each
@@ -1321,6 +1328,19 @@ build() {
   # which the core runs: each one's platform packages are installed too.
   native=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
   targets=$( { cat "$S/host-targets" 2>/dev/null || true; echo "$native"; } | sort -u)
+  prepared=$(conf prepared)
+  if grep -q '"service-only"' "$S/config.json" 2>/dev/null && [ "$prepared" != actions ]; then
+    say "service-only: remote preparation required"; exit 1
+  fi
+  if [ "$prepared" = actions ]; then
+    [ "$native" = linux-x64 ] || { say "unsupported prepared target: $native"; exit 1; }
+    run=$(gh run list --branch main --workflow check.yml --event push --commit "$sha" --json databaseId --jq '.[0].databaseId // empty')
+    [ -n "$run" ] || { say "no main checks yet"; exit 75; }
+    timeout 1500 gh run watch "$run" --exit-status --interval 15 >"$LOGS/check.log" 2>&1 || { say "main checks or preparation failed"; exit 1; }
+    [ "$(gh run view "$run" --json headSha --jq .headSha)" = "$sha" ] || exit 1
+  elif [ -n "$prepared" ]; then
+    say "unknown preparation worker"; exit 1
+  else
   platforms=''
   for t in $targets; do platforms="$platforms --os=${t%-*} --cpu=${t#*-}"; done
   # shellcheck disable=SC2086
@@ -1328,6 +1348,7 @@ build() {
   # BUN_BE_BUN: a `bun` its scripts find in Bun's shared node shim may be the live core's binary
   # (packages/core/src/main.ts), which is bun only with it.
   BUN_BE_BUN=1 behind bun run check >"$LOGS/check.log" 2>&1 || { tail -20 "$LOGS/check.log"; say "FAILED checks"; exit 1; }
+  fi
   say "checks passed ($(since "$t0") s)"
 
   rm -rf "$rel" && mkdir -p "$rel"
@@ -1338,7 +1359,17 @@ build() {
   # removes this one, however the ship ends.
   rm -rf /dev/shm/switch-build.* 2>/dev/null || true
   work=$(scratch)
-  behind bun build --compile packages/migrate/src/main.ts --outfile "$work/switch-migrate" >/dev/null
+  if [ "$prepared" = actions ]; then
+    case "$work" in /dev/shm/*) ;; *) say "no memory scratch"; exit 75;; esac
+    timeout 300 gh run download "$run" -n prepared -D "$work"
+    tar -xf "$work/prepared.tar" -C "$work"
+    rm "$work/prepared.tar"
+    mkdir "$work/host-linux-x64"
+    tar -xzf "$work/host-linux-x64.tar.gz" -C "$work/host-linux-x64"
+    [ "$(cat "$work/revision")" = "$sha" ] || exit 1
+  else
+    behind bun build --compile packages/migrate/src/main.ts --outfile "$work/switch-migrate" >/dev/null
+  fi
   place "$work/switch-migrate" "$rel"
   cp scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh scripts/deploy.sh "$rel/"
   # Each target's binary and provider runtime, as the hosts take them: a Mac's as "Switch Host.app",
@@ -1349,7 +1380,7 @@ build() {
     out=$work/host-$t
     case $t in
       darwin-*)
-        if behind bun scripts/build-core.ts "$out" "bun-$t" >"$LOGS/build-$t.log" 2>&1 &&
+        if compile_target "$out" "$t" >"$LOGS/build-$t.log" 2>&1 &&
           behind sh "$SELF" bundle "$out" >>"$LOGS/build-$t.log" 2>&1 && zip_app "$out/Switch Host.app" "$out.zip"; then
           # The bundle stays unpacked beside its zip until it's notarized (notarize).
           { place "$out.zip" "$rel" && place "$out" "$rel"; } || { say "FAILED to put the $t bundle in the release"; exit 1; }
@@ -1364,8 +1395,8 @@ build() {
     flags=''
     [ "$OS" != Darwin ] || flags='--no-xattrs --no-mac-metadata'
     # shellcheck disable=SC2086
-    if behind bun scripts/build-core.ts "$out" "bun-$t" >"$LOGS/build-$t.log" 2>&1 &&
-      COPYFILE_DISABLE=1 tar $flags -czf "$out.tar.gz" -C "$out" switch provider-runtime; then
+    if compile_target "$out" "$t" >"$LOGS/build-$t.log" 2>&1 &&
+      { [ "$prepared" = actions ] || COPYFILE_DISABLE=1 tar $flags -czf "$out.tar.gz" -C "$out" switch provider-runtime; }; then
       if [ "$OS" = Darwin ]; then sum=$(shasum -a 256 "$out.tar.gz"); else sum=$(sha256sum "$out.tar.gz"); fi
       echo "${sum%% *}" > "$rel/host-$t.tar.gz.sha256"
       place "$out.tar.gz" "$rel" || { say "FAILED to put the $t build in the release"; exit 1; }
@@ -1427,6 +1458,7 @@ lanes() {
   after "$sha" "$prev" "$(ms "$t0")"
   # Detached like the other lanes: on Linux the deploy runs in a transient unit, whose end kills
   # whatever it left in its cgroup, a nohup'd lane too (no app published from 553cb0c9 to f5a4d231).
+  if [ -f "$S/hold-app-build" ]; then say "app build held"; return; fi
   detach "$rel/ship.sh" app-bg "$sha"
 }
 
