@@ -142,9 +142,14 @@ export const discardStderr = (proc: Proc): Proc => {
 /** JSON-RPC requests over a process's stdin, answered by `answer` as replies come in. */
 export const rpc = (send: (m: object) => void) => {
   let next = 0
+  let closed: Record<string, unknown> | undefined
   const waiting = new Map<number, (reply: Record<string, unknown>) => void>()
   return {
     request: async (method: string, params: unknown) => {
+      // A failed resume can fall back to start after EOF. No reader remains to answer it.
+      if (closed) {
+        return closed
+      }
       next += 1
       const { promise, resolve } = Promise.withResolvers<Record<string, unknown>>()
       waiting.set(next, resolve)
@@ -158,6 +163,7 @@ export const rpc = (send: (m: object) => void) => {
     },
     /** Every request still waiting gets `reply`. */
     close: (reply: Record<string, unknown>) => {
+      closed = reply
       for (const resolve of waiting.values()) {
         resolve(reply)
       }
