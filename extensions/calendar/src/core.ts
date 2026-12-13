@@ -104,17 +104,35 @@ export const googleAccounts = (scope: string) =>
 /** Asks the user to connect a Google account: an action item with a Connect button. */
 export const askForGoogle = callCore("connections_request", { provider: "google" })
 
-/** An action item, through the gate. */
-export const actionItem = (title: string, body: string, space = "Home") =>
-  callCore("autonomy_action_item", { space, title, body })
-
-/** Whether the user closed an action item as done. */
-export const itemDone = (id: string) =>
-  Effect.map(callCore("brain_query", { type: "item.closed", limit: 500 }), (r) => {
-    const events = r !== null && Array.isArray(r.events) ? r.events : []
-    return events.some(
-      (e: unknown) =>
-        isRecord(e) && isRecord(e.payload) && e.payload.id === id && e.payload.status === "done",
+/** Only an explicit Approve for the exact item. Done, dismissal and missing history fail closed. */
+export const itemApproved = (id: string) =>
+  Effect.gen(function* checking() {
+    const current = yield* callCore("brain_query", {
+      from: "items",
+      where: [{ field: "id", op: "==", value: id }],
+      fields: ["status", "closed_at"],
+    })
+    const item: unknown = Array.isArray(current?.rows) ? current.rows[0] : null
+    if (!isRecord(item) || item.status !== "answered") {
+      return false
+    }
+    const reply = yield* callCore("brain_query", {
+      from: "events",
+      where: [
+        { field: "type", op: "==", value: "item.answered" },
+        { field: "payload.id", op: "==", value: id },
+      ],
+      fields: ["payload", "time"],
+      limit: 1,
+    })
+    // The log answers under `events`, a projection under `rows`.
+    const event: unknown = Array.isArray(reply?.events) ? reply.events[0] : null
+    return (
+      isRecord(event) &&
+      event.time === item.closed_at &&
+      isRecord(event.payload) &&
+      event.payload.id === id &&
+      event.payload.approved === true
     )
   })
 

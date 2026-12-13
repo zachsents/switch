@@ -64,7 +64,11 @@ const call = (
   account: string,
   method: string,
   pathname: string,
-  options: { readonly query?: Record<string, string>; readonly body?: unknown } = {},
+  options: {
+    readonly revision?: string | undefined
+    readonly query?: Record<string, string>
+    readonly body?: unknown
+  } = {},
 ) =>
   Effect.flatMap(access(account), (token) =>
     Effect.tryPromise({
@@ -77,6 +81,7 @@ const call = (
           method,
           headers: {
             Authorization: `Bearer ${token}`,
+            ...(options.revision === undefined ? {} : { "If-Match": options.revision }),
             ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
           },
           ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
@@ -171,6 +176,7 @@ export const toEvent = (calendar: Calendar, g: Record<string, unknown>): Event =
     id: `${calendar.id}/${str(g.id)}`,
     calendar: calendar.id,
     calendarName: calendar.name,
+    ...(typeof g.etag === "string" ? { revision: g.etag } : {}),
     ical: str(g.iCalUID) || null,
     title: str(g.summary) || "(No title)",
     start: start.ms,
@@ -324,18 +330,21 @@ export const patch = (
   id: string,
   f: Fields & { readonly status?: Status },
   notify: boolean,
+  revision?: string,
 ) =>
   Effect.map(
     call(calendar.account, "PATCH", eventPath(calendar, id), {
+      revision,
       query: { sendUpdates: sendUpdates(notify), conferenceDataVersion: "1" },
       body: { ...body(f), ...(f.status === undefined ? {} : { status: f.status }) },
     }),
     (g) => toEvent(calendar, g),
   )
 
-export const remove = (calendar: Calendar, id: string, notify: boolean) =>
+export const remove = (calendar: Calendar, id: string, notify: boolean, revision?: string) =>
   Effect.asVoid(
     call(calendar.account, "DELETE", eventPath(calendar, id), {
+      revision,
       query: { sendUpdates: sendUpdates(notify) },
     }),
   )
@@ -344,7 +353,13 @@ const eventPath = (calendar: Calendar, id: string) =>
   `${calendarPath(calendar.remote)}/events/${encodeURIComponent(remoteOf(calendar, id))}`
 
 /** The user's answer to an invite; with `notify`, Google tells the organizer by email. */
-export const respond = (calendar: Calendar, id: string, answer: Response, notify: boolean) =>
+export const respond = (
+  calendar: Calendar,
+  id: string,
+  answer: Response,
+  notify: boolean,
+  revision?: string,
+) =>
   Effect.gen(function* responding() {
     const g = yield* call(calendar.account, "GET", eventPath(calendar, id))
     const attendees = list(g.attendees).map((raw) => {
@@ -353,6 +368,7 @@ export const respond = (calendar: Calendar, id: string, answer: Response, notify
     })
     const after = yield* call(calendar.account, "PATCH", eventPath(calendar, id), {
       query: { sendUpdates: sendUpdates(notify) },
+      revision: revision ?? str(g.etag),
       body: { attendees },
     })
     return toEvent(calendar, after)
