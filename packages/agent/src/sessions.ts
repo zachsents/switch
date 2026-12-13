@@ -53,6 +53,8 @@ import {
   ThreadHalted,
   ThreadSession,
   ThreadStaged,
+  ThreadBlocked,
+  blockedBy,
   ThreadUpdates,
   ThreadWaiting,
   threadsWaiting,
@@ -776,6 +778,7 @@ const mayCancelRead = defineRead(
     return (own === null ? space : `space:${own}`) === by
   },
 )
+const blockRead = defineRead("agent/sessions/block", blockedBy)
 const stillGoingRead = defineRead("agent/sessions/still-going", (db, thread: ThreadId) =>
   stillGoing(db, thread),
 )
@@ -1150,7 +1153,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
               task,
               parent,
               title: t.thread.title,
-              status: end.status,
+              status: ended === "blocked" ? "waiting" : end.status,
               result: end.result,
               costUsd: end.costUsd,
               ...(t.tagged !== null && { model: tagOf(live, t.tagged) }),
@@ -2347,13 +2350,34 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       }),
     )
 
+  const standing = (task: ThreadId): Effect.Effect<TaskInfo, string> =>
+    Effect.gen(function* standingTask() {
+      const t = info(yield* known(task))
+      const blocked = yield* brain.read(blockRead, task)
+      if (blocked !== "") {
+        return { ...t, blocked, status: t.status === "running" ? "running" : "blocked" }
+      }
+      return (yield* brain.read(stillGoingRead, task)) ? { ...t, status: "waiting" } : t
+    })
   const delegation: Delegation = yield* makeDelegation({
     delegate: delegateTask,
-    // Its turn over while its work goes on (a watch of its own, a script it set), it's waiting.
-    status: (_parent, task) =>
-      Effect.gen(function* standing() {
-        const t = info(yield* known(task))
-        return (yield* brain.read(stillGoingRead, task)) ? { ...t, status: "waiting" } : t
+    status: (_parent, task) => standing(task),
+    block: (actor, task, reason) =>
+      Effect.gen(function* blocking() {
+        const t = yield* known(task)
+        if (!task.startsWith("task-") || (actor !== task && actor !== t.parent)) {
+          return yield* Effect.fail("Only a task or its direct parent may record its blocker")
+        }
+        const next = reason.trim().slice(0, 200)
+        if ((yield* brain.read(blockRead, task)) !== next) {
+          yield* ingest([
+            event(`block:${task}:${crypto.randomUUID()}`, ThreadBlocked.type, {
+              thread: task,
+              reason: next,
+            }),
+          ])
+        }
+        return yield* standing(task)
       }),
     cancel: cancelTask,
     steer: steerTask,
