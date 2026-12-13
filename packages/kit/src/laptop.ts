@@ -392,7 +392,7 @@ const overSsh = (remote: { readonly host: string; readonly command: string }, h:
   // Its scripts are on the other machine: none is read here.
   // A remote script cannot be inspected locally. Catch wrapped build, restore and bulk database commands too.
   if (
-    /\b(?:(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?(?:install|build|check|typecheck|test)|tsc|oxlint|zstd|restore\.sh|ship\.sh|systemd-run|vacuum|create\s+(?:unique\s+)?index|reindex|systemctl\s+(?:--user\s+)?(?:stop|restart)\s+switch-core)\b|\.(?:restore|backup)\b/iu.test(
+    /\b(?:(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?(?:install|build|check|typecheck|test)|tsc|oxlint|zstd\w*|restore\w*|restic|gunzip|sqlite3|rsync|fio|dd|tar|python\d*|ship\.sh|systemd-run|vacuum|create\s+(?:unique\s+)?index|reindex|systemctl\s+(?:--user\s+)?(?:stop|restart|kill|disable|mask)\s+switch-core)\b|\.(?:restore|backup)\b/iu.test(
       text,
     )
   ) {
