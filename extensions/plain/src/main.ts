@@ -13,7 +13,9 @@ import type { Json } from "switch-ext-kit"
 import { lines, parse, spawnChild } from "./child.ts"
 import type { Child } from "./child.ts"
 
-const APPS = [{ prefix: "images", name: "Images" }] as const
+// Only suite binaries, never an arbitrary bundle discovered in Applications.
+const APPS = ["images", "capture", "notes", "files", "reader", "people", "calendar", "shop", "clips"]
+  .map((prefix) => ({ prefix, name: prefix.charAt(0).toUpperCase() + prefix.slice(1) }))
 
 const EXTENSION = "plain"
 const field = (m: Json, key: string): Json => {
@@ -59,6 +61,10 @@ const heard = (m: Json, child: Child) => {
     write({ ...m, params: { ...params, ...named, _meta: { ...meta, [SUBSCRIPTION]: id } } })
     return
   }
+  if (method === "notifications/resources/updated" && str(field(m, "params").uri).startsWith(`${child.prefix}://`)) {
+    write(m)
+    return
+  }
   if (method === "notifications/progress" || method === "notifications/message") {
     write(m)
   }
@@ -71,7 +77,7 @@ for (const app of APPS) {
   const binary = path.join(dir, `${app.name}.app`, "Contents", "MacOS", app.prefix)
   if (existsSync(binary)) {
     children.set(app.prefix, spawnChild(app, binary, heard))
-  } else {
+  } else if (existsSync(path.join(dir, `${app.name}.app`))) {
     missing.push(app.name)
     process.stderr.write(`${app.name} isn't installed in ${dir}: bun run apps\n`)
   }
@@ -165,14 +171,9 @@ const tools = async () => {
   const all = await everyone("tools/list", {})
   return all.flatMap(({ child, result }) =>
     list(result.tools)
-      .filter((t) => {
-        const seen: unknown = field(field(t, "_meta"), "ui").visibility
-        return !Array.isArray(seen) || seen.includes("model")
-      })
       .map((t) => {
         const name = `${child.prefix}_${str(t.name)}`
-        const { _meta: _, ...rest } = t
-        return { ...rest, name, title: `${child.name}: ${str(t.title)}` }
+        return { ...t, name, title: `${child.name}: ${str(t.title)}` }
       }),
   )
 }
@@ -192,7 +193,7 @@ const events = async () => {
 }
 
 const INSTRUCTIONS =
-  "Images: plain's apps on this computer, their tools named by app (images_). Changes show in the app at once; an app that isn't running is launched in the background. Every tool returns the app's state after the change."
+  "Installed Plain apps, with tools prefixed by app. Changes show in the app at once; an app that isn't running is launched in the background. Every tool returns the app's state after the change."
 
 /** A response with its result changed, if it has one. */
 const mapResult = (r: Json, f: (result: Json) => Json): Json =>
@@ -207,7 +208,7 @@ const initialize = async (id: unknown, params: Json) => {
   const version = all.map(({ result }) => str(result.protocolVersion)).find((v) => v !== "")
   answer(id, {
     protocolVersion: version ?? str(params.protocolVersion),
-    capabilities: { tools: {}, resources: {}, extensions: { [EVENTS]: { listChanged: false } } },
+    capabilities: { tools: {}, resources: { subscribe: true }, extensions: { [EVENTS]: { listChanged: false } } },
     serverInfo: { name: EXTENSION, version: "0.1.0" },
     instructions: INSTRUCTIONS,
   })
@@ -221,17 +222,58 @@ const callTool = async (id: unknown, params: Json) => {
     return
   }
   const r = await forward(to.child, id, "tools/call", { ...params, name: to.name })
-  write(r)
+  write(widgetResult(r, to.child.prefix))
 }
 
-const readResource = async (id: unknown, params: Json) => {
+// Rewrite only component actions, never strings or action-like data in the model.
+const widgetResult = (response: Json, prefix: string) => mapResult(response, (result) => {
+  const resource = (item: Json): Json => {
+    if (item.uri === `ui://${prefix}/widget` && typeof item.text === "string") {
+      return { ...item, text: item.text.replaceAll('"watch_widget"', `"${prefix}_watch_widget"`) }
+    }
+    if (item.mimeType !== "application/a2ui+json" || typeof item.text !== "string") {
+      return item
+    }
+    try {
+      const messages: unknown = JSON.parse(item.text)
+      const text = JSON.stringify(list(messages).map((message) => {
+        const update = field(message, "updateComponents")
+        if (!Array.isArray(update.components)) {
+          return message
+        }
+        const components = list(update.components).map((component) => {
+          const action = field(component, "action")
+          const event = field(action, "event")
+          if (typeof event.name !== "string") {
+            return component
+          }
+          return { ...component, action: { ...action, event: { ...event, name: `${prefix}_${event.name}` } } }
+        })
+        return { ...message, updateComponents: { ...update, components } }
+      }))
+      return { ...item, text }
+    } catch {
+      return item
+    }
+  }
+  if (Array.isArray(result.contents)) {
+    return { ...result, contents: list(result.contents).map(resource) }
+  }
+  if (!Array.isArray(result.content)) {
+    return result
+  }
+  return { ...result, content: list(result.content).map((part) =>
+    isJson(part.resource) ? { ...part, resource: resource(part.resource) } : part) }
+})
+
+const resourceRequest = (method: string) => async (id: unknown, params: Json) => {
   const uri = str(params.uri)
-  const to = route(uri, "://")
+  const to = uri.startsWith("ui://") ? route(uri.slice(5), "/") : route(uri, "://")
   if (!to) {
     fail(id, -32_002, `No resource ${uri}`)
     return
   }
-  write(await forward(to.child, id, "resources/read", params))
+  write(widgetResult(await forward(to.child, id, method, params), to.child.prefix))
 }
 
 const eventRequest = (method: string) => async (id: unknown, params: Json) => {
@@ -267,19 +309,21 @@ const requests: Record<string, (id: unknown, params: Json) => void | Promise<voi
   initialize,
   ping: empty,
   "logging/setLevel": empty,
-  "resources/subscribe": empty,
-  "resources/unsubscribe": empty,
+  "resources/subscribe": resourceRequest("resources/subscribe"),
+  "resources/unsubscribe": resourceRequest("resources/unsubscribe"),
   "tools/list": async (id) => {
     answer(id, { tools: await tools() })
   },
   "tools/call": callTool,
-  "resources/list": (id) => {
-    answer(id, { resources: [] })
+  "resources/list": async (id) => {
+    const all = await everyone("resources/list", {})
+    answer(id, { resources: all.flatMap(({ result }) => list(result.resources)) })
   },
-  "resources/templates/list": (id) => {
-    answer(id, { resourceTemplates: [] })
+  "resources/templates/list": async (id) => {
+    const all = await everyone("resources/templates/list", {})
+    answer(id, { resourceTemplates: all.flatMap(({ result }) => list(result.resourceTemplates)) })
   },
-  "resources/read": readResource,
+  "resources/read": resourceRequest("resources/read"),
   "events/list": async (id) => {
     answer(id, { events: await events() })
   },
