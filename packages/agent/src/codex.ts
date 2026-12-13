@@ -581,7 +581,13 @@ const connect = (s: Start, proc: Proc) =>
       },
     }
     yield* Effect.promise(async () => {
-      await request("initialize", {
+      const startup = async (method: string, params: unknown) => {
+        const before = performance.now()
+        const reply = await request(method, params)
+        s.startupStep?.(method, performance.now() - before)
+        return reply
+      }
+      await startup("initialize", {
         clientInfo: { name: "switch", title: "Switch", version: "0.0.0" },
         capabilities: {
           experimentalApi: true,
@@ -590,7 +596,7 @@ const connect = (s: Start, proc: Proc) =>
       })
       send({ method: "initialized" })
       if (s.session !== null) {
-        const resumed = await request("thread/resume", {
+        const resumed = await startup("thread/resume", {
           ...settings,
           threadId: s.session,
           excludeTurns: true,
@@ -598,11 +604,11 @@ const connect = (s: Start, proc: Proc) =>
         thread = str(obj(obj(resumed.result).thread).id)
       }
       if (thread === "") {
-        const reply = await request("thread/start", settings)
+        const reply = await startup("thread/start", settings)
         thread = str(obj(obj(reply.result).thread).id)
         const history = historyItems(await Effect.runPromise(s.history()))
         if (thread !== "" && history.length > 0) {
-          await request("thread/inject_items", { threadId: thread, items: history })
+          await startup("thread/inject_items", { threadId: thread, items: history })
         }
       }
     })
