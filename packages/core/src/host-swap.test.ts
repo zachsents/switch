@@ -116,7 +116,7 @@ test.skipIf(process.platform !== "darwin")(
       expect(await until(() => startOf(pid) !== started, 15_000)).toBe(true)
     } finally {
       if (pid > 0 && started !== "" && startOf(pid) === started) {
-        process.kill(pid, "SIGKILL")
+        process.kill(-pid, "SIGKILL")
       }
       rmSync(dir, { recursive: true, force: true })
     }
@@ -156,7 +156,7 @@ test.skipIf(process.platform !== "darwin" || Bun.which("python3") === null)(
       expect(await until(() => startOf(pid) !== started, 15_000)).toBe(true)
     } finally {
       if (pid > 0 && started !== "" && startOf(pid) === started) {
-        process.kill(pid, "SIGKILL")
+        process.kill(-pid, "SIGKILL")
       }
       rmSync(dir, { recursive: true, force: true })
     }

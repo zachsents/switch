@@ -672,6 +672,8 @@ bundle() {
   rm -rf "$app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   mv "$rel/switch" "$app/Contents/MacOS/switch"
+  # A UUID of its own, not stock bun's, which Local Network privacy would name its children's by.
+  bun "$(dirname "$SELF")/macho-uuid.ts" "$app/Contents/MacOS/switch" "$BUNDLE_ID" >/dev/null
   mv "$rel/provider-runtime" "$app/Contents/Resources/provider-runtime"
   ln -s "Switch Host.app/Contents/Resources/provider-runtime" "$rel/provider-runtime"
   icns "$(dirname "$SELF")/../apps/desktop/assets/brand/icon.iconset" "$app/Contents/Resources/AppIcon.icns"

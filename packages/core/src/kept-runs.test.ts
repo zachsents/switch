@@ -16,6 +16,20 @@ const reply = async (k: KeptRun, line: string) => {
   return new TextDecoder().decode(value)
 }
 
+/** A run's job killed and unloaded, as a test that failed leaves it. */
+const unload = (r: {
+  readonly pid: number
+  readonly started: string
+  readonly job?: string | undefined
+}) => {
+  if (startOf(r.pid) === r.started) {
+    process.kill(-r.pid, "SIGKILL")
+  }
+  if (r.job !== undefined) {
+    Bun.spawnSync(["/bin/launchctl", "bootout", `gui/${process.getuid?.() ?? 0}/${r.job}`])
+  }
+}
+
 const gone_ = async (pid: number, started: string, ms: number): Promise<boolean> =>
   await (startOf(pid) !== started ||
     (ms > 0 && (await Bun.sleep(100), gone_(pid, started, ms - 100))))
@@ -87,7 +101,7 @@ test.skipIf(process.platform !== "darwin")(
       expect(existsSync(path.join(root, "procs", `${pid}.json`))).toBe(false)
     } finally {
       if (pid > 0 && startOf(pid) === started) {
-        process.kill(pid, "SIGKILL")
+        process.kill(-pid, "SIGKILL")
       }
       rmSync(root, { recursive: true, force: true })
     }
@@ -100,7 +114,7 @@ test.skipIf(process.platform !== "darwin")(
     const root = mkdtempSync(path.join(tmpdir(), "kept-runs-"))
     const script = path.join(root, "echo.ts")
     writeFileSync(script, ECHO)
-    const runs: { pid: number; started: string }[] = []
+    const runs: { pid: number; started: string; job?: string | undefined }[] = []
     try {
       const first = keptRuns(root, { session: "s", host: "first" })
       for (const name of ["a", "b"]) {
@@ -143,9 +157,7 @@ test.skipIf(process.platform !== "darwin")(
       expect(await gone_(k.record.pid, k.record.started, 5000)).toBe(true)
     } finally {
       for (const r of runs) {
-        if (startOf(r.pid) === r.started) {
-          process.kill(r.pid, "SIGKILL")
-        }
+        unload(r)
       }
       rmSync(root, { recursive: true, force: true })
     }
@@ -158,7 +170,7 @@ test.skipIf(process.platform !== "darwin")(
     const root = mkdtempSync(path.join(tmpdir(), "kept-runs-"))
     const script = path.join(root, "echo.ts")
     writeFileSync(script, ECHO)
-    const runs: { pid: number; started: string }[] = []
+    const runs: { pid: number; started: string; job?: string | undefined }[] = []
     // The host's code: "old" set aside on disk while "gone" was deleted.
     const onDisk = new Set(["new", "old"])
     const code = (id: string) => ({ id, present: (c: string) => onDisk.has(c) })
@@ -203,9 +215,63 @@ test.skipIf(process.platform !== "darwin")(
       expect(next.inUse()).toEqual(new Set(["old", "new"]))
     } finally {
       for (const r of runs) {
-        if (startOf(r.pid) === r.started) {
-          process.kill(r.pid, "SIGKILL")
-        }
+        unload(r)
+      }
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+
+test.skipIf(process.platform !== "darwin")(
+  "a run is a launchd job of its own: what it starts is its responsibility, not its host's",
+  async () => {
+    // macOS judges a process's privacy (Local Network, Full Disk Access) by the one responsible for
+    // it. A run the host spawned was the host's, so once the host left for a swap its children's
+    // camera connections were refused ("No route to host", Dec 12).
+    const { dlopen, FFIType } = await import("bun:ffi")
+    const lib = dlopen("/usr/lib/libSystem.B.dylib", {
+      responsibility_get_pid_responsible_for_pid: { args: [FFIType.i32], returns: FFIType.i32 },
+    })
+    const responsible = (pid: number) => lib.symbols.responsibility_get_pid_responsible_for_pid(pid)
+    const root = mkdtempSync(path.join(tmpdir(), "kept-runs-"))
+    const script = path.join(root, "parent.ts")
+    // A run that starts a child, as the printers extension starts ffmpeg.
+    writeFileSync(script, `Bun.spawn(["/bin/sleep", "30"])\n${ECHO}`)
+    let pid = 0
+    let started = ""
+    try {
+      const host = keptRuns(root, { session: "s", host: "host" })
+      const k = host.start("parent", [process.execPath, script], {
+        cwd: root,
+        env: { PATH: "/usr/bin:/bin" },
+        urgent: true,
+        log: path.join(root, "log"),
+        run: 1,
+        spec: "parent",
+        commit: "",
+      })
+      ;({ pid, started } = k.record)
+      expect(await reply(k, "up")).toBe("got:up\n")
+      expect(responsible(pid)).toBe(pid)
+      expect(responsible(pid)).not.toBe(responsible(process.pid))
+      // Every process of the run, the child it started too.
+      const group = Bun.spawnSync(["/usr/bin/pgrep", "-g", String(pid)])
+        .stdout.toString()
+        .trim()
+        .split("\n")
+        .map(Number)
+      expect(group.length).toBeGreaterThanOrEqual(3)
+      for (const p of group) {
+        expect(responsible(p)).toBe(pid)
+      }
+      await host.release("parent", k, async () => {
+        k.proc.end()
+        await k.proc.exited
+      })
+      expect(await gone_(pid, started, 5000)).toBe(true)
+    } finally {
+      if (pid > 0 && startOf(pid) === started) {
+        process.kill(-pid, "SIGKILL")
       }
       rmSync(root, { recursive: true, force: true })
     }

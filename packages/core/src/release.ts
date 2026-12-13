@@ -21,6 +21,7 @@
 // its SHA-256) for each other target a host said it runs in its hello, kept in `<dir>/host-targets`.
 import { existsSync, readdirSync, readFileSync, appendFileSync } from "node:fs"
 import { mkdir, readdir, rename, rm, symlink } from "node:fs/promises"
+import { homedir } from "node:os"
 import path from "node:path"
 import { defineEvent } from "@switch/brain"
 import { Effect, Schema } from "effect"
@@ -129,22 +130,54 @@ const signer = async (bundle: string) => {
 }
 
 /** The core went away while a build came down (a deploy's own swap, the network): worth another try. */
-class UnreachedError extends Error {
+export class UnreachedError extends Error {
   override name = "UnreachedError"
 }
 
-/** A release's build fetched whole into `file`, and its SHA-256. */
-const fetchBuild = async (url: string, release: string, file: string) => {
+/** Waits before each retry of a dropped download: a core mid-swap, a Mac waking from sleep. */
+export const RETRY_DELAYS_MS: readonly number[] = [2000, 5000, 15_000, 30_000]
+
+/**
+ * `attempt` again after each wait in `delays` while it fails as UnreachedError, then that error
+ * once they're spent. Any other error is the build's own and goes up at once.
+ */
+export const retried = async <T>(
+  attempt: () => Promise<T>,
+  delays: readonly number[] = RETRY_DELAYS_MS,
+  sleep: (ms: number) => Promise<void> = async (ms) => {
+    await Bun.sleep(ms)
+  },
+): Promise<T> => {
+  const [delay, ...rest] = delays
+  if (delay === undefined) {
+    return await attempt()
+  }
   try {
-    return await download(url, release, file)
+    return await attempt()
   } catch (error) {
-    // Bun's fetch fails a dropped connection with a TypeError; any other error is the build's.
-    if (!(error instanceof TypeError)) {
+    if (!(error instanceof UnreachedError)) {
       throw error
     }
-    throw new UnreachedError(`The core went away mid-download: ${error.message}`, { cause: error })
   }
+  await sleep(delay)
+  return await retried(attempt, rest, sleep)
 }
+
+/** A release's build fetched whole into `file`, and its SHA-256, a dropped download tried again. */
+const fetchBuild = async (url: string, release: string, file: string) =>
+  await retried(async () => {
+    try {
+      return await download(url, release, file)
+    } catch (error) {
+      // Bun's fetch fails a dropped connection with a TypeError; any other error is the build's.
+      if (!(error instanceof TypeError)) {
+        throw error
+      }
+      throw new UnreachedError(`The core went away mid-download: ${error.message}`, {
+        cause: error,
+      })
+    }
+  })
 
 const download = async (url: string, release: string, file: string) => {
   const build = new URL(url)
@@ -169,9 +202,22 @@ const download = async (url: string, release: string, file: string) => {
   return hash.digest("hex")
 }
 
-/** On a Mac, the running bundle; each release is staged in its own folder of `<bundle>.new`. */
+/** On a Mac, the running bundle. */
 const bundle = path.resolve(process.execPath, "..", "..", "..")
-const freshOf = (release: string) => path.join(`${bundle}.new`, release, path.basename(bundle))
+/**
+ * On a Mac, where the host keeps the bundles it isn't running: out of /Applications, where macOS
+ * records each copy it sees as the app (LaunchServices) and Local Network privacy took one of them
+ * for the host's. On the same volume, so each moves in and out by a rename.
+ */
+const switchDir = process.env.SWITCH_DIR ?? "~/.switch"
+const kept = path.join(
+  switchDir.startsWith("~/") ? path.join(homedir(), switchDir.slice(2)) : switchDir,
+  "host",
+  "bundles",
+)
+/** Each release staged in its own folder. */
+const staging = path.join(kept, "staged")
+const freshOf = (release: string) => path.join(staging, release, path.basename(bundle))
 
 /** On a Mac: the release's bundle fetched and checked as this one's, beside the running one. */
 const stageBundle = async (url: string, release: string) => {
@@ -182,7 +228,7 @@ const stageBundle = async (url: string, release: string) => {
   if (signed === null) {
     throw new Error(`${bundle} isn't signed by a team, so it can't tell a release is its own`)
   }
-  const work = path.join(`${bundle}.new`, release)
+  const work = path.join(staging, release)
   await rm(work, { recursive: true, force: true })
   await mkdir(work, { recursive: true })
   const zip = path.join(work, "bundle.zip")
@@ -208,17 +254,32 @@ const stageBundle = async (url: string, release: string) => {
 
 /**
  * On a Mac, the bundles swapped out, each in a folder named for its release, kept while a run it
- * started goes on (kept-runs.ts): deleted under it, macOS refuses that run its privacy grants.
+ * started goes on (kept-runs.ts): deleted under it, macOS refuses that run its privacy grants
+ * (Full Disk Access, the external drive, Contacts: a test run from a deleted copy was refused all
+ * three on Dec 12, one from a copy moved elsewhere none).
  */
-const retired = `${bundle}.old`
+const retired = path.join(kept, "retired")
+/** Where hosts before Dec 12 set them aside and staged them, in /Applications. */
+const legacy = { retired: `${bundle}.old`, staged: `${bundle}.new` }
 const retiredOf = (release: string) => path.join(retired, release, path.basename(bundle))
+
+const lsregister =
+  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+/**
+ * On a Mac: LaunchServices' records of the bundle at these paths dropped, so only the live bundle
+ * has one. macOS records each copy it sees in /Applications (each staged and set-aside release) and
+ * keeps the record once the copy moves or goes. Local Network privacy caches the Mach-O UUID of one
+ * of them for the host's id, which it judges a connection by when the run responsible for it has
+ * ended: on Dec 12, with 86 records, it cached none ("Populating the cache with 0 UUID(s)"), then a
+ * set-aside release's, and refused those connections.
+ */
+const unregister = async (paths: readonly string[]) => {
+  await Promise.all(paths.map(async (at) => await run([lsregister, "-u", at])))
+}
 
 /** On a Mac: a staged bundle in place of the running one, the running one set aside. */
 const swapBundle = async (release: string) => {
-  // One swapped out before bundles were kept by release: the bundle itself.
-  if (existsSync(path.join(retired, "Contents"))) {
-    await rm(retired, { recursive: true, force: true })
-  }
   const old = retiredOf(RELEASE ?? "dev")
   await rm(path.dirname(old), { recursive: true, force: true })
   await mkdir(path.dirname(old), { recursive: true })
@@ -229,7 +290,8 @@ const swapBundle = async (release: string) => {
     await rename(old, bundle)
     throw error
   }
-  await rm(`${bundle}.new`, { recursive: true, force: true })
+  await rm(staging, { recursive: true, force: true })
+  await unregister([freshOf(release), old])
 }
 
 /**
@@ -246,7 +308,32 @@ export const hostCode =
 
 /** On a Mac: the bundles set aside that no run still runs from, deleted. */
 export const pruneRetired = async (inUse: ReadonlySet<string>) => {
-  if (hostCode === null || !existsSync(retired)) {
+  if (hostCode === null) {
+    return
+  }
+  // Those a host before set aside in /Applications: moved out, by a rename the runs from them
+  // carry on through, and their records there dropped.
+  if (existsSync(legacy.retired)) {
+    const releases = existsSync(path.join(legacy.retired, "Contents"))
+      ? []
+      : await readdir(legacy.retired)
+    await Promise.all(
+      releases.map(async (release) => {
+        const from = path.join(legacy.retired, release, path.basename(bundle))
+        if (existsSync(from) && !existsSync(retiredOf(release))) {
+          await mkdir(path.dirname(retiredOf(release)), { recursive: true })
+          await rename(from, retiredOf(release))
+        }
+        await unregister([from])
+      }),
+    )
+    await rm(legacy.retired, { recursive: true, force: true })
+  }
+  if (existsSync(legacy.staged)) {
+    await unregister([legacy.staged])
+    await rm(legacy.staged, { recursive: true, force: true })
+  }
+  if (!existsSync(retired)) {
     return
   }
   const all = await readdir(retired)
@@ -254,6 +341,7 @@ export const pruneRetired = async (inUse: ReadonlySet<string>) => {
     all
       .filter((release) => !inUse.has(release))
       .map(async (release) => {
+        await unregister([retiredOf(release)])
         await rm(path.join(retired, release), { recursive: true, force: true })
       }),
   )
@@ -388,6 +476,23 @@ export const takeRelease = (url: string, m: Release) =>
   })
 
 /**
+ * A fetch ahead's end: "staged", or "unreached" when the core stayed away through every retry. That
+ * isn't an error yet: the release is taken again when the core is back (takeRelease, or `now`),
+ * and only that one failing files it. Any other failure is the build's and goes up.
+ */
+export const fetchedAhead = async (fetching: () => Promise<void>) => {
+  try {
+    await fetching()
+    return "staged" as const
+  } catch (error) {
+    if (error instanceof UnreachedError) {
+      return "unreached" as const
+    }
+    throw error
+  }
+}
+
+/**
  * The release coming next: fetched and checked ahead; once it's going in (`now`), one this host
  * holds is swapped in, true, to exit in the deploy's pause.
  */
@@ -406,9 +511,24 @@ export const takeNext = (url: string, m: Next) =>
     }
     yield* Effect.logInfo(`${m.release} is coming: fetching it ahead`)
     yield* Effect.forkDetach(
-      Effect.tryPromise(async () => {
-        await stage(url, m.release, build.want)
-      }).pipe(
+      Effect.tryPromise(
+        async () =>
+          await fetchedAhead(async () => {
+            await stage(url, m.release, build.want)
+          }),
+      ).pipe(
+        Effect.tap((outcome) =>
+          outcome === "unreached"
+            ? Effect.logInfo(`Couldn't fetch ${m.release} ahead: the core didn't answer`)
+            : Effect.void,
+        ),
+        Effect.tap((outcome) =>
+          Effect.sync(() => {
+            if (outcome === "unreached" && staged?.release === m.release) {
+              staged = null
+            }
+          }),
+        ),
         Effect.catchCause((cause) =>
           Effect.sync(() => {
             if (staged?.release === m.release) {

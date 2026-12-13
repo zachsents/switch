@@ -1,8 +1,10 @@
 // A printer's camera cut off while its status connection stays up: every new camera connection
 // failing with "No route to host" (or the like) for minutes on end while the MQTT session to the same
-// printer carries on, until the extension restarts. Seen twice, cause unknown. This only watches and
-// records: once such a streak passes AFTER_MS while the printer's status is up, it records one
-// printers.camera_unreachable with what tells the causes apart (this process and the one responsible
+// printer carries on, until the extension restarts. Its records on Dec 12 showed one cause: macOS's
+// Local Network privacy refusing ffmpeg once the host that started this extension had left for a
+// swap, as ffmpeg was judged by that host; each run is now a launchd job of its own (the host's
+// kept-runs.ts). This only watches and records: once such a streak passes AFTER_MS while the
+// printer's status is up, it records one printers.camera_unreachable with what tells the causes apart (this process and the one responsible
 // for it, whether a fresh connection from this process, from a process it spawns and from one launchd
 // starts outside it gets through, and the system log's lines about it), and one
 // printers.camera_unreachable_ended when the streak ends. It never retries, restarts or hides anything,
