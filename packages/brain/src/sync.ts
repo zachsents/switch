@@ -3,7 +3,7 @@
 // the events since a seq, when that's short) and then live events, takes the client's commands and
 // its own events back, and answers its requests for older history.
 import type { Database } from "bun:sqlite"
-import { Effect, Option, Schema, Stream } from "effect"
+import { Effect, Option, Queue, Schema, Stream } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 import type { Socket } from "effect/socket"
 
@@ -133,6 +133,20 @@ export const syncLayer = (view: View) =>
           const send = (m: SyncMessage) => writer.write(encode(m))
           let watched: readonly string[] = []
 
+          // History and search can wait on the reader for minutes. Keep their order and bound
+          // the backlog, but don't hold later commands or their receipts behind a page read.
+          const pages = yield* Queue.bounded<Extract<ClientMessage, { type: "page" }>>(128)
+          const history = Effect.forever(
+            Effect.flatMap(Queue.take(pages), (message) => {
+              const page = view.pages[message.name]
+              return page === undefined
+                ? send({ type: "rejected", id: message.id, reason: `No page ${message.name}` })
+                : brain
+                    .read(page, message.args)
+                    .pipe(Effect.flatMap((value) => send({ type: "page", id: message.id, value })))
+            }),
+          )
+
           const answer = (frame: string | Uint8Array) => {
             const message = Option.getOrUndefined(
               decodeClientMessage(typeof frame === "string" ? frame : text.decode(frame)),
@@ -145,12 +159,7 @@ export const syncLayer = (view: View) =>
               return Effect.void
             }
             if (message.type === "page") {
-              const page = view.pages[message.name]
-              return page === undefined
-                ? send({ type: "rejected", id: message.id, reason: `No page ${message.name}` })
-                : brain
-                    .read(page, message.args)
-                    .pipe(Effect.flatMap((value) => send({ type: "page", id: message.id, value })))
+              return Queue.offer(pages, message).pipe(Effect.asVoid)
             }
             if (message.type === "command" && view.accepts?.(message.command) === false) {
               return send({ type: "rejected", id: message.id, reason: "Not from a client" })
@@ -205,13 +214,13 @@ export const syncLayer = (view: View) =>
             Stream.groupedWithin(512, "50 millis"),
             Stream.runForEach((events) => send({ type: "events", events })),
           )
-          // In order, as they come; the read fails when the client goes, which ends both.
+          // Keep the initial snapshot first. Disconnect ends all three lanes.
           const inbound = Effect.forever(
             reader.pull.pipe(
               Effect.flatMap((frames) => Effect.forEach(frames, answer, { discard: true })),
             ),
           )
-          yield* Effect.raceFirst(out, inbound)
+          yield* Effect.raceFirst(out, Effect.raceFirst(inbound, history))
         }),
       ).pipe(Effect.ignore)
       return HttpServerResponse.empty()
