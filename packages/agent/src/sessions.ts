@@ -53,6 +53,8 @@ import {
   ThreadHalted,
   ThreadSession,
   ThreadStaged,
+  ThreadBlocked,
+  blockedBy,
   ThreadUpdates,
   ThreadWaiting,
   threadsWaiting,
@@ -776,6 +778,7 @@ const mayCancelRead = defineRead(
     return (own === null ? space : `space:${own}`) === by
   },
 )
+const blockRead = defineRead("agent/sessions/block", blockedBy)
 const stillGoingRead = defineRead("agent/sessions/still-going", (db, thread: ThreadId) =>
   stillGoing(db, thread),
 )
@@ -973,17 +976,18 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     host: Host,
     effort: string,
     selected: ReturnType<typeof route>,
+    folders: ReadonlyMap<string, string>,
     steps: Steps,
   ) => Effect.Effect<Live, NoHost> = Effect.fnUntraced(function* launching(
     t: Thread,
     host: Host,
     effort: string,
     selected: ReturnType<typeof route>,
+    folders: ReadonlyMap<string, string>,
     steps: Steps,
   ) {
     // A folder of its own (a task's), else the project's on this machine, else the default; and
     // the machine's home when it hasn't that.
-    const folders = config.folders ? yield* config.folders(t) : new Map<string, string>()
     const m = timedHost(host, steps).machine
     const wanted = t.cwd === config.cwd ? (folders.get(m.id) ?? t.cwd) : t.cwd
     const cwd = yield* folderOn(m, wanted)
@@ -1000,7 +1004,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     const look = t.permissions.apps === "look"
     if (config.appsUrl !== undefined && (t.permissions.tools.length > 0 || look)) {
       // The thread rides along, so a call that speaks for the user is held in its space.
-      const apps = new URL(yield* config.appsUrl(host.machine))
+      const apps = new URL(yield* timed(steps, "apps", config.appsUrl(host.machine)))
       apps.searchParams.set("thread", t.thread)
       if (look) {
         apps.searchParams.set("look", "1")
@@ -1013,9 +1017,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       mcp.apps = { url: apps.toString() }
     }
     return yield* Effect.acquireUseRelease(
-      adapters[provider]
-        .start({
+      timed(
+        steps,
+        "adapter",
+        adapters[provider].start({
           host: timedHost(workOn(host, t.thread), steps),
+          startupStep: (name, ms) => {
+            steps.set(name, ms)
+          },
           cwd,
           session: same ? t.session : null,
           history: () =>
@@ -1027,12 +1036,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             .join("\n\n"),
           permissions: t.permissions,
           mcp,
-          ...(config.settings === undefined || t.permissions.tools.length === 0
+          ...(provider !== "claude" ||
+          config.settings === undefined ||
+          t.permissions.tools.length === 0
             ? {}
-            : { settings: yield* config.settings(host.machine) }),
+            : { settings: yield* timed(steps, "hooks", config.settings(host.machine)) }),
           suggest: suggests(t.thread, once),
-        })
-        .pipe(Effect.interruptible),
+        }),
+      ).pipe(Effect.interruptible),
       (runner) =>
         Effect.gen(function* registering() {
           // A link lost during startup never took the queued work. Leave it for the next drain.
@@ -1150,7 +1161,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
               task,
               parent,
               title: t.thread.title,
-              status: end.status,
+              status: ended === "blocked" ? "waiting" : end.status,
               result: end.result,
               costUsd: end.costUsd,
               ...(t.tagged !== null && { model: tagOf(live, t.tagged) }),
@@ -1603,7 +1614,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     return yield* timed(
       steps,
       "launch",
-      launch(t, host, effort ?? (yield* timed(steps, "effort", defaultEffort)), selected, steps),
+      launch(
+        t,
+        host,
+        effort ?? (yield* timed(steps, "effort", defaultEffort)),
+        selected,
+        folders,
+        steps,
+      ),
     )
   })
 
@@ -2347,13 +2365,34 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       }),
     )
 
+  const standing = (task: ThreadId): Effect.Effect<TaskInfo, string> =>
+    Effect.gen(function* standingTask() {
+      const t = info(yield* known(task))
+      const blocked = yield* brain.read(blockRead, task)
+      if (blocked !== "") {
+        return { ...t, blocked, status: t.status === "running" ? "running" : "blocked" }
+      }
+      return (yield* brain.read(stillGoingRead, task)) ? { ...t, status: "waiting" } : t
+    })
   const delegation: Delegation = yield* makeDelegation({
     delegate: delegateTask,
-    // Its turn over while its work goes on (a watch of its own, a script it set), it's waiting.
-    status: (_parent, task) =>
-      Effect.gen(function* standing() {
-        const t = info(yield* known(task))
-        return (yield* brain.read(stillGoingRead, task)) ? { ...t, status: "waiting" } : t
+    status: (_parent, task) => standing(task),
+    block: (actor, task, reason) =>
+      Effect.gen(function* blocking() {
+        const t = yield* known(task)
+        if (!task.startsWith("task-") || (actor !== task && actor !== t.parent)) {
+          return yield* Effect.fail("Only a task or its direct parent may record its blocker")
+        }
+        const next = reason.trim().slice(0, 200)
+        if ((yield* brain.read(blockRead, task)) !== next) {
+          yield* ingest([
+            event(`block:${task}:${crypto.randomUUID()}`, ThreadBlocked.type, {
+              thread: task,
+              reason: next,
+            }),
+          ])
+        }
+        return yield* standing(task)
       }),
     cancel: cancelTask,
     steer: steerTask,

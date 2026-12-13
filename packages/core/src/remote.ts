@@ -182,7 +182,13 @@ export const remoteMachine = (
         children.get(id)?.done(-1)
         return p
       }
+      // spawn returns as soon as the request is sent. The first RPC includes this wait.
+      const sent = performance.now()
       started.set(id, (n) => {
+        const waited = performance.now() - sent
+        if (waited >= SLOW_ASK_MS) {
+          console.warn(`slow spawn acknowledgement: ${about.id} pid ${n} in ${secs(waited)} s`)
+        }
         pid = n
       })
       return p

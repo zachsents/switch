@@ -39,6 +39,8 @@ export interface Start {
   readonly session: string | null
   /** The thread's record, verbatim: what a new session starts from. */
   readonly history: () => Effect.Effect<readonly Message[]>
+  /** Time inside the adapter, by startup request. */
+  readonly startupStep?: (name: string, ms: number) => void
   readonly model: string
   readonly effort: string
   readonly system: string

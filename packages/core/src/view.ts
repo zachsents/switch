@@ -558,6 +558,7 @@ interface ThreadRow {
   readonly ended_at: number
   readonly opened: number | null
   readonly home: SpaceId | null
+  readonly blocked: string | null
   readonly stage: string | null
   readonly updates: number | null
 }
@@ -672,7 +673,8 @@ const threads = (db: Database) => {
   const rows = db
     .query<ThreadRow, []>(
       `SELECT t.thread, t.parent, t.title, t.status, t.turn, t.result, t.ended_at, s.opened, s.home,
-         g.stage, u.updates FROM threads t LEFT JOIN thread_spaces s ON s.thread = t.thread
+         g.stage, b.reason AS blocked, u.updates FROM threads t LEFT JOIN thread_spaces s ON s.thread = t.thread
+         LEFT JOIN thread_blocks b ON b.thread=t.thread
          LEFT JOIN thread_stages g ON g.thread = t.thread
          LEFT JOIN thread_updates u ON u.thread = t.thread`,
     )
@@ -697,6 +699,7 @@ const threads = (db: Database) => {
       since: running ? startedAt(db, r.thread, r.turn) : r.ended_at,
       result: resultOf(r, stopped),
       /** Where a task's work stands, as it says. */
+      blocked: r.blocked ?? "",
       stage: r.stage ?? "",
       /** Whether it keeps a feed of updates on its page. */
       updates: r.updates === 1,
@@ -823,6 +826,7 @@ const SHOWN = [
   "pref.",
   "space.",
   "thread.",
+  "task.dropped",
   "turn.",
   "item.",
   "widget.",
@@ -910,6 +914,8 @@ export const clientView: View = {
   // Pairing and revoking go through the core's /auth routes, which check the caller's scopes.
   accepts: (command) => !command.startsWith("credential."),
   acceptsEvent: (event) =>
+    event !== "thread.blocked" &&
+    event !== "task.dropped" &&
     event !== "background.changed" &&
     !event.startsWith("script.") &&
     !event.startsWith("item.") &&
