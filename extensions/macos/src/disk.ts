@@ -2,7 +2,9 @@
 // tools keep (a package manager's download cache keeps every version it fetched), build folders,
 // simulators, toolchains and models, and each was found only once the disk was all but full. So
 // every six hours it takes a census of what holds the disk; every hour it reads the free space, and
-// from three days of readings says how fast it's falling and in how many days it'll be low. What
+// from the last twelve hours of readings (three days while there are fewer than six hours) says how
+// fast it's falling, flat when it isn't (a one-time drop like a macOS update staged in one write is
+// not an ongoing fall) and in how many days it'll be low. What
 // grew between censuses counts what make_room cleared of it meanwhile, so a build folder built and
 // cleared between two still shows as grown.
 import { existsSync, readdirSync, readFileSync, rmSync, statfsSync } from "node:fs"
@@ -18,6 +20,9 @@ const SAMPLE_EVERY = HOUR
 const KEEP = 8 * DAY
 const TREND = 3 * DAY
 const TREND_LEAST = DAY
+/** The trend's first look: the recent course, so a step long past isn't averaged into a fall. */
+const RECENT = 12 * HOUR
+const RECENT_LEAST = 6 * HOUR
 const SAMPLES_LEAST = 4
 const FALLING_LEAST = GB
 /** Free space under which the disk is low. */
@@ -123,7 +128,45 @@ const KEPT: readonly (readonly [string, string])[] = [
   ["PyTorch models", ".cache/torch"],
   ["Ollama models", ".ollama/models"],
   ["Playwright's browsers", "Library/Caches/ms-playwright"],
+  ["iCloud's CloudKit cache", "Library/Caches/CloudKit"],
 ]
+
+/** Where macOS stages an update it downloaded: <volume>/cryptex1/proposed under Preboot. */
+export const PREBOOT = "/System/Volumes/Preboot"
+export const STAGED_UPDATE = "staged macOS update"
+
+/**
+ * What a macOS update staged under `preboot` takes (a `du` of `<volume>/cryptex1/proposed` in each),
+ * and the staged folders that exist but can't be read (their size unknown, not none).
+ */
+export const stagedUpdates = async (preboot = PREBOOT) => {
+  const volumes = (() => {
+    try {
+      return readdirSync(preboot)
+    } catch {
+      return []
+    }
+  })()
+  const readable: string[] = []
+  const unreadable: string[] = []
+  for (const v of volumes) {
+    const proposed = path.join(preboot, v, "cryptex1", "proposed")
+    try {
+      readdirSync(proposed)
+      readable.push(proposed)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+        unreadable.push(proposed)
+      }
+    }
+  }
+  const measure = await sizes(readable)
+  return {
+    bytes: readable.reduce((sum, p) => sum + measure(p), 0),
+    path: path.join(preboot, "<volume>", "cryptex1", "proposed"),
+    unreadable,
+  }
+}
 
 export const BUILD_FOLDERS = "build folders"
 
@@ -188,10 +231,15 @@ export interface Census {
   readonly at: number
   readonly holders: readonly Holder[]
   readonly buildFolders: number
+  /** Staged update folders that exist but couldn't be read. */
+  readonly unreadable: readonly string[]
 }
 
 /** What holds the disk now, biggest first. */
-export const census = async (buildFolders: readonly string[]): Promise<Census> => {
+export const census = async (
+  buildFolders: readonly string[],
+  preboot = PREBOOT,
+): Promise<Census> => {
   const caches = TOOL_CACHES.filter((c) => existsSync(path.join(home, c.path)))
   const kept = KEPT.filter(([, p]) => existsSync(path.join(home, p)))
   const measure = await sizes([
@@ -199,7 +247,11 @@ export const census = async (buildFolders: readonly string[]): Promise<Census> =
     ...kept.map(([, p]) => path.join(home, p)),
     ...buildFolders,
   ])
+  const staged = await stagedUpdates(preboot)
   const holders: Holder[] = [
+    ...(staged.bytes > 0
+      ? [{ name: STAGED_UPDATE, path: staged.path, bytes: staged.bytes, clears: false }]
+      : []),
     ...caches.map((c) => ({
       name: c.name,
       path: `~/${c.path}`,
@@ -222,6 +274,7 @@ export const census = async (buildFolders: readonly string[]): Promise<Census> =
     at: Date.now(),
     holders: holders.toSorted((a, b) => b.bytes - a.bytes),
     buildFolders: buildFolders.length,
+    unreadable: staged.unreadable,
   }
 }
 
@@ -245,6 +298,9 @@ export interface Trend {
   readonly under: number
   readonly inDays: number | null
 }
+
+/** Not falling by enough to say (or rising). */
+export const flat = (t: Trend) => t.falling < FALLING_LEAST
 
 export interface Grew {
   readonly name: string
@@ -353,12 +409,12 @@ export const outlook = (file: string) => {
     save()
   }
 
-  /** A least-squares line through the last three days' readings and now. */
-  const trend = (now: number, bytes: number): Trend | null => {
-    const recent = h.free.filter(([at]) => now - at <= TREND && at < now)
+  /** A least-squares line through the readings in `window` and now: the slope and the span. */
+  const fit = (now: number, bytes: number, window: number, least: number) => {
+    const recent = h.free.filter(([at]) => now - at <= window && at < now)
     const points = [...recent, [now, bytes] as const]
     const [oldest] = recent
-    if (oldest === undefined || now - oldest[0] < TREND_LEAST || points.length < SAMPLES_LEAST) {
+    if (oldest === undefined || now - oldest[0] < least || points.length < SAMPLES_LEAST) {
       return null
     }
     const n = points.length
@@ -366,10 +422,22 @@ export const outlook = (file: string) => {
     const meanFree = points.reduce((s, [, f]) => s + f, 0) / n
     const spread = points.reduce((s, [at]) => s + (at - meanAt) ** 2, 0)
     const slope = points.reduce((s, [at, f]) => s + (at - meanAt) * (f - meanFree), 0) / spread
-    const falling = -slope * DAY
+    return { slope, over: now - oldest[0] }
+  }
+
+  /**
+   * The trend of the free space: over the last twelve hours when they hold six hours of readings
+   * (so a one-time drop long past reads flat), else over the last three days.
+   */
+  const trend = (now: number, bytes: number): Trend | null => {
+    const line = fit(now, bytes, RECENT, RECENT_LEAST) ?? fit(now, bytes, TREND, TREND_LEAST)
+    if (line === null) {
+      return null
+    }
+    const falling = -line.slope * DAY
     const under = bytes > LOW ? LOW : CRITICAL
     const inDays = falling >= FALLING_LEAST && bytes > under ? (bytes - under) / falling : null
-    return { falling, over: now - oldest[0], under, inDays }
+    return { falling, over: line.over, under, inDays }
   }
 
   /** What grew since the oldest census of the last three days, counting what was cleared meanwhile. */
@@ -411,12 +479,14 @@ export const outlook = (file: string) => {
       at: new Date(c.at).toISOString(),
       freeGb: gb(bytes),
       ...(t && {
-        fallingGbADay: gb(t.falling),
+        fallingGbADay: flat(t) ? 0 : gb(t.falling),
+        flat: flat(t),
         overDays: r1(t.over / DAY),
         underGb: gb(t.under),
         ...(t.inDays !== null && { inDays: r1(t.inDays) }),
       }),
       ...(g && { grewOverDays: r1(g.over / DAY) }),
+      ...(c.unreadable.length > 0 && { unreadable: c.unreadable }),
       holders: c.holders
         .filter((x) => x.bytes >= LISTED_LEAST)
         .map((x) => {

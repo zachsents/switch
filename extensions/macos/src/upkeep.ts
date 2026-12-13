@@ -36,6 +36,8 @@ export const DiskUse = defineEvent(
     at: Schema.String,
     freeGb: Schema.Finite,
     fallingGbADay: Schema.optionalKey(Schema.Finite),
+    flat: Schema.optionalKey(Schema.Boolean),
+    unreadable: Schema.optionalKey(Schema.Array(Schema.String)),
     overDays: Schema.optionalKey(Schema.Finite),
     underGb: Schema.optionalKey(Schema.Finite),
     inDays: Schema.optionalKey(Schema.Finite),
