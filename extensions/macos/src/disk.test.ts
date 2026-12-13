@@ -15,7 +15,7 @@ describe("trend", () => {
   test("a one-time drop long past reads flat", () => {
     const look = outlook(path.join(dir, "step.json"))
     const now = 100 * 24 * HOUR
-    for (let h = 60; h >= 1; h--) {
+    for (let h = 60; h >= 1; h -= 1) {
       look.sample(now - h * HOUR, h > 32 ? 48 * GB : 28 * GB)
     }
     const t = look.trend(now, 28 * GB)
@@ -30,7 +30,7 @@ describe("trend", () => {
   test("a fall going on still reads as one", () => {
     const look = outlook(path.join(dir, "fall.json"))
     const now = 100 * 24 * HOUR
-    for (let h = 30; h >= 1; h--) {
+    for (let h = 30; h >= 1; h -= 1) {
       look.sample(now - h * HOUR, 50 * GB - (30 - h) * GB)
     }
     const t = look.trend(now, 21 * GB)

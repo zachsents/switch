@@ -154,8 +154,8 @@ export const stagedUpdates = async (preboot = PREBOOT) => {
     try {
       readdirSync(proposed)
       readable.push(proposed)
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
         unreadable.push(proposed)
       }
     }
