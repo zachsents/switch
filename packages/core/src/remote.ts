@@ -81,6 +81,7 @@ export const remoteMachine = (
   const started = new Map<string, (pid: number) => void>()
   // When an ask last went unanswered: a Mac back asleep after a dark wake (its link fresh, so
   // heard) answers none, and each turn placed there waited out FS_MS twice (Dec 8, 40 s each).
+  let closed = false
   let unanswered = 0
 
   const ask = (
@@ -90,6 +91,10 @@ export const remoteMachine = (
     secret?: boolean,
   ) =>
     Effect.callback<string | boolean | null>((resume) => {
+      if (closed) {
+        resume(Effect.succeed(null))
+        return Effect.void
+      }
       const id = crypto.randomUUID()
       const timer = setTimeout(
         () => {
@@ -144,15 +149,17 @@ export const remoteMachine = (
           }
         },
       })
-      link.send({
-        t: "spawn",
-        id,
-        argv: [...argv],
-        cwd: options.cwd,
-        env: { ...options.env },
-        ...(options.secret && { secret: Redacted.value(options.secret) }),
-        ...(options.urgent === true && { urgent: true }),
-      })
+      if (!closed) {
+        link.send({
+          t: "spawn",
+          id,
+          argv: [...argv],
+          cwd: options.cwd,
+          env: { ...options.env },
+          ...(options.secret && { secret: Redacted.value(options.secret) }),
+          ...(options.urgent === true && { urgent: true }),
+        })
+      }
       const p: Proc = {
         get pid() {
           return pid
@@ -169,6 +176,11 @@ export const remoteMachine = (
         kill: (signal) => {
           link.send({ t: "signal", id, signal: signal ?? "SIGTERM" })
         },
+      }
+      // Host selection and spawn straddle asynchronous folder and context reads.
+      if (closed) {
+        children.get(id)?.done(-1)
+        return p
       }
       started.set(id, (n) => {
         pid = n
@@ -212,8 +224,9 @@ export const remoteMachine = (
     // Not once quiet, nor once an ask went unanswered with nothing heard since: it's heard again
     // by its next beat or answer.
     reachable: () =>
-      link.heard === undefined ||
-      (Date.now() - link.heard() < QUIET_MS && unanswered <= link.heard()),
+      !closed &&
+      (link.heard === undefined ||
+        (Date.now() - link.heard() < QUIET_MS && unanswered <= link.heard())),
     awake: (on) => {
       link.send({ t: "awake", on })
     },
@@ -223,6 +236,8 @@ export const remoteMachine = (
     machine,
     route,
     close: () => {
+      closed = true
+      started.clear()
       for (const c of children.values()) {
         c.done(-1)
       }

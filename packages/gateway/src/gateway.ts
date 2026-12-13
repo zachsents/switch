@@ -1754,9 +1754,11 @@ const agentServer = (
       ? await redacted(await gateway.callAs(name, args, thread))
       : failed(`No tool ${name}`)
   const searching = all.length > LISTED_MAX
+  // Only a lookup session filters the entire callable set to read-only tools.
+  const invoke = look ? { ...callTool, annotations: { readOnlyHint: true } } : callTool
   const mcp = new McpServer({ name: "switch", version: "1" }, { capabilities: { tools: {} } })
   mcp.server.setRequestHandler("tools/list", () => ({
-    tools: searching ? [searchTool, callTool] : all,
+    tools: searching ? [searchTool, invoke] : all,
   }))
   mcp.server.setRequestHandler("tools/call", async (request) => {
     const { name } = request.params

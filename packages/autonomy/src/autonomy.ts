@@ -15,7 +15,6 @@ import { gateConfig } from "./gate.ts"
 import { itemsConfig } from "./items.ts"
 import { memoryConfig } from "./memory.ts"
 import type { Scope } from "./memory.ts"
-import { promisesConfig, promisesKernel } from "./promises.ts"
 import { memoryLayer } from "./recall.ts"
 import { reflectConfig, reflecting } from "./reflect.ts"
 import { reportsLayer } from "./report.ts"
@@ -45,7 +44,6 @@ export const autonomyConfig = {
   events: [
     ...triageConfig.events,
     ...expectConfig.events,
-    ...promisesConfig.events,
     ...gateConfig.events,
     ...itemsConfig.events,
     ...memoryConfig.events,
@@ -118,7 +116,7 @@ export const autonomyTriage = (
     }),
   ).pipe(Layer.provide(smallModels(config.profile)))
 
-/** A new brain's seed memories, expectations, promises, reflection, and the watch on senses. */
+/** A new brain's seed memories, expectations, reflection, and the watch on senses. */
 export const autonomyWorkers = (config: AutonomyConfig) =>
   Layer.effectDiscard(
     Effect.gen(function* working() {
@@ -138,8 +136,6 @@ export const autonomyWorkers = (config: AutonomyConfig) =>
           kick: sessions.kick,
         }),
       )
-      // What the agent says is read for promises, as Switchboard's promises kernel read it.
-      yield* Effect.forkScoped(promisesKernel({ threadOf: config.threadOf }))
       // And by the checks that come after a message is in the chat, such as its links.
       yield* Effect.forkScoped(afterChecks)
       // Extensions in trouble wake Home's work at once.

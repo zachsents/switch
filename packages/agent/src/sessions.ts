@@ -974,7 +974,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     effort: string,
     selected: ReturnType<typeof route>,
     steps: Steps,
-  ) => Effect.Effect<Live> = Effect.fnUntraced(function* launching(
+  ) => Effect.Effect<Live, NoHost> = Effect.fnUntraced(function* launching(
     t: Thread,
     host: Host,
     effort: string,
@@ -1035,6 +1035,12 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         .pipe(Effect.interruptible),
       (runner) =>
         Effect.gen(function* registering() {
+          // A link lost during startup never took the queued work. Leave it for the next drain.
+          if (host.machine.reachable?.() === false) {
+            return yield* Effect.fail(
+              new NoHost({ limited: false, resetAt: null, unreachable: [m.id] }),
+            )
+          }
           const { session } = runner
           if (session !== t.session) {
             yield* ingest([
@@ -1190,7 +1196,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     took: readonly number[] = [],
   ) {
     live.turn = turn
-    turn.promises = !live.once
+    turn.checkReply = !live.once
     turn.account = hosts.account(live.host.id)
     waiters.set(turn.id, yield* Deferred.make<Ended>())
     yield* ingest([

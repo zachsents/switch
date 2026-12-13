@@ -7,7 +7,7 @@ import { ThreadId } from "@switch/brain"
 
 import type { CliMessage } from "./claude.ts"
 import type { Thread } from "./events.ts"
-import { UNSENT } from "./promised.ts"
+import { UNSENT } from "./choice.ts"
 import { absorb, newTurn, owe, steerPriority, TOOL_HOLDS_STEER_MS } from "./turn.ts"
 
 const thread: Thread = {

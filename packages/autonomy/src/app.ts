@@ -285,7 +285,6 @@ const ExpectInput = Schema.Struct({
   when: Schema.optionalKey(Query),
   item: Schema.optionalKey(ItemId),
   check: Schema.optionalKey(Query),
-  promise: Schema.optionalKey(Schema.Boolean),
   drop: Schema.optionalKey(Schema.Boolean),
   /** Why a check that refused it is wrong this time (brain's bypass.ts). */
   bypass: Bypass,
@@ -346,7 +345,6 @@ const judgeWait = (
       at.asked === null ? "" : `It hangs on their open item ${at.asked.id}: ${at.asked.title}.`,
       input.when === undefined ? "" : `It watches for: ${JSON.stringify(input.when)}.`,
       at.by === null ? "No time." : `Time: ${when(at.by)}, from its source: ${input.source ?? ""}.`,
-      input.promise === true ? "A promise: something I'll do myself." : "",
       input.otherwise === undefined ? "" : `Otherwise: ${input.otherwise}`,
     ]
       .filter((l) => l !== "")
@@ -414,12 +412,12 @@ const expect = tool(
   "expect",
   {
     closed: true,
-    description: `X by T, else wake: one primitive for promises, watches and confirmations, judged against the brain. The work that sets it is what it wakes. Each needs what brings it back: a when, the item it hangs on, or a real time.
+    description: `X by T, else wake: one primitive for scheduled work, watches and confirmations, judged against the brain. The work that sets it is what it wakes. Each needs what brings it back: a when, the item it hangs on, or a real time.
 - when: a query (as brain_query takes) that finds nothing until it happens: a print done, a reply landing, a page changing. The moment it finds something, you're woken to do \`what\`, and again with anything more it finds after. Use it instead of waiting or polling in a turn: set it and end your turn. It has no time: it waits until it fires or its work is dropped. On the log it looks only at events after now, and stays open after it wakes you: each new event it matches wakes you again, until you drop it or its check holds. It wakes only for what's new: a record that only says something changed (read, delivered, edited) doesn't wake you unless the watch names one of its facts (payload.data.facts.…) or its entity. One that wakes you 3 times in a row with nothing done is closed. On any other source (a work's status, an item) it's met once the turn it woke is over.
 - item: the open item in the user's queue it waits on. You're woken to do \`what\` when they answer it; no time.
 - by, with source: a real time (epoch ms, an ISO time with its offset, or a duration like "90m", "2h", "3d") and where it comes from (a date someone gave, an ETA, a schedule, a print's end). Never a guess.
 - check: a query that finds rows once it held. Run at by: holding, done; not, you wake with \`otherwise\`, and it's checked again after: still nothing is a surprise. With a when on the log, what shows it's all over: once it holds after a wake, the watch is met.
-- promise: true for something you'll do yourself at a time ("I'll check back at 5"). At by it's judged on what your work did; not kept, you wake to keep it, and it's judged again ten minutes on.
+- by alone schedules what to do at that time.
 Setting the same \`what\` again, or giving one's \`id\` (as listed), moves it; \`drop\` with its id or \`what\` cancels it.`,
     input: ExpectInput,
   },
@@ -492,7 +490,9 @@ Setting the same \`what\` again, or giving one's \`id\` (as listed), moves it; \
           ...(thread !== null && { thread }),
           ...(watch !== undefined && { when: watch }),
           ...(input.check !== undefined && { check: input.check }),
-          ...(input.promise === true && { promise: true }),
+          ...(by !== null &&
+            input.when === undefined &&
+            input.check === undefined && { promise: true }),
         },
       })
       return {

@@ -33,6 +33,7 @@ export {
   TurnSuggested,
   TurnText,
   TurnTool,
+  ChildStep,
   stillGoing,
   turnItems,
   waiting,

@@ -167,6 +167,52 @@ export const TurnText = defineEvent(
   Schema.Struct({ thread: ThreadId, turn: TurnId, text: Schema.String }),
 )
 
+// Provider children live only inside their owning turn. Their result returns over the
+// provider channel, never TaskEnded (which would wake the parent a second time).
+export const ChildStep = defineEvent(
+  "turn.child",
+  1,
+  Schema.Struct({
+    thread: ThreadId,
+    turn: TurnId,
+    child: Schema.String,
+    caller: Schema.optionalKey(Schema.String),
+    title: Schema.String,
+    action: Schema.String,
+    status: Schema.Literals(["running", "done", "failed", "interrupted"]),
+    result: Schema.String,
+  }),
+)
+
+const children: Projection = {
+  name: "turn_children",
+  snapshot: () => null,
+  version: 1,
+  tables: ["turn_children"],
+  create: `CREATE TABLE turn_children (thread TEXT PRIMARY KEY,parent TEXT,owner TEXT,turn TEXT,title TEXT,action TEXT,status TEXT,result TEXT,at INTEGER,n INTEGER);
+ CREATE INDEX children_parent ON turn_children(parent);
+ CREATE INDEX children_order ON turn_children(n);
+ CREATE INDEX children_status ON turn_children(status);`,
+  on: [
+    on(ChildStep, (db, p, e) => {
+      db.query(`INSERT INTO turn_children VALUES (?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(thread) DO UPDATE SET action=excluded.action,status=excluded.status,result=excluded.result,at=excluded.at
+ WHERE turn_children.status='running' OR excluded.action IN ('resumeAgent','sendInput')`).run(
+        `child:${p.turn}:${p.child}`,
+        p.caller === undefined ? p.thread : `child:${p.turn}:${p.caller}`,
+        p.thread,
+        p.turn,
+        p.title,
+        p.action,
+        p.status,
+        p.result,
+        e.time,
+        e.seq,
+      )
+    }),
+  ],
+}
+
 export const TurnTool = defineEvent(
   "turn.tool",
   1,
@@ -927,10 +973,21 @@ export const threads: Projection = {
     {
       name: "work",
       description:
-        "Threads: thread (\"space:<id>\" for a space's chat, \"side:<extension>:<space>:<key>\" for an extension's side thread, else a task), parent, title, status (idle, running, done, waiting, interrupted, failed, limited; waiting: its turn ended but its work goes on, a watch of its own open or a script it set running; done: nothing of it goes on), result (its last reply), cost_usd, ended_at, link (its page in the apps: a space's chat is its space's).",
-      select: `SELECT thread, parent, title, CASE WHEN ${WAITING} THEN 'waiting' ELSE status END AS status, turn, result, cost_usd, ended_at, CASE WHEN thread LIKE 'space:%' THEN 'switchboard://space/' || substr(thread, 7) ELSE 'switchboard://thread/' || thread END AS link, rowid AS n FROM threads`,
+        "Threads: thread (\"space:<id>\" for a space's chat, \"side:<extension>:<space>:<key>\" for an extension's side thread, else a task or child), lifetime (durable or turn, steer the durable parent for turn children), last_action, waiting_on, parent, title, status (idle, running, done, waiting, interrupted, failed, limited; waiting: its turn ended but its work goes on, a watch of its own open or a script it set running; done: nothing of it goes on), result (its last reply), cost_usd, ended_at, link (its page in the apps: a space's chat is its space's).",
+      select: `SELECT thread, parent, title, CASE WHEN ${WAITING} THEN 'waiting' ELSE status END AS status, turn, result, cost_usd, ended_at, CASE WHEN thread LIKE 'space:%' THEN 'switchboard://space/' || substr(thread, 7) ELSE 'switchboard://thread/' || thread END AS link, rowid AS n, 'durable' AS lifetime,
+ (SELECT json_extract(body,'$.name') FROM thread_items i WHERE i.thread=threads.thread AND i.turn=threads.turn AND json_extract(body,'$.kind')='tool' ORDER BY i.seq DESC LIMIT 1) AS last_action,
+ coalesce((SELECT group_concat(x.what,'; ') FROM expectations x WHERE x.status='open' AND x.thread=threads.thread),
+ (SELECT group_concat(s.name,'; ') FROM scripts s WHERE s.thread=threads.thread AND s.status='running')) AS waiting_on FROM threads
+ UNION ALL SELECT c.thread,c.parent,c.title,
+ CASE WHEN c.status='running' AND (t.turn IS NOT c.turn OR t.status!='running') THEN 'interrupted' ELSE c.status END,
+ c.turn,c.result,0,CASE WHEN c.status='running' AND t.turn=c.turn AND t.status='running' THEN 0 ELSE c.at END,
+ CASE WHEN t.thread LIKE 'space:%' THEN 'switchboard://space/' || substr(t.thread,7) ELSE 'switchboard://thread/' || t.thread END,
+ c.n,'turn',c.action,CASE WHEN c.status='running' AND t.turn=c.turn AND t.status='running' AND c.action='wait' THEN 'provider' END FROM turn_children c JOIN threads t ON t.thread=c.owner`,
       columns: [
         "thread",
+        "lifetime",
+        "last_action",
+        "waiting_on",
         "parent",
         "title",
         "status",
@@ -943,7 +1000,16 @@ export const threads: Projection = {
       ],
       time: "ended_at",
       order: "n",
-      depends: ["thread.", "turn.started", "turn.ended", "task.", "expectation.", "script."],
+      depends: [
+        "turn.child",
+        "turn.tool",
+        "thread.",
+        "turn.started",
+        "turn.ended",
+        "task.",
+        "expectation.",
+        "script.",
+      ],
     },
   ],
 }
@@ -1028,6 +1094,7 @@ export const agentConfig = {
     TurnModel,
     TurnDelta,
     TurnText,
+    ChildStep,
     TurnTool,
     TurnResult,
     TurnInjected,
@@ -1045,6 +1112,15 @@ export const agentConfig = {
     AccountAdded,
     AccountRemoved,
   ],
-  projections: [threads, accounts, logins, threadStages, threadFeeds, threadWaiting, turnModels],
+  projections: [
+    threads,
+    children,
+    accounts,
+    logins,
+    threadStages,
+    threadFeeds,
+    threadWaiting,
+    turnModels,
+  ],
   commands: [OpenThread, Delegate],
 }

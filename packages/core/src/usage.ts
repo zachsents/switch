@@ -12,57 +12,21 @@ import { Effect, Schema } from "effect"
 import { CatalogUpdated, profilesState } from "./profiles.ts"
 import { carriedTool } from "./pace.ts"
 
-/** An account's name, beside its figures. */
-const NAME = 26
-
-/** A name longer than a line holds, cut in its middle: an email keeps its start and its domain. */
-const middle = (text: string, max = NAME) => {
-  if (text.length <= max) {
-    return text
-  }
-  const head = Math.ceil((max - 1) / 2)
-  return `${text.slice(0, head)}…${text.slice(text.length - (max - 1 - head))}`
-}
-
-/** Each login's email as the catalog has it, by its id and the ids found the same account; else
- * as its login recorded it when it was added, before the catalog reads it. */
-const emailsOf = (db: Database) => {
-  const emails = new Map<string, string>()
-  for (const l of allLogins(db)) {
-    if (l.email !== undefined && l.email !== "") {
-      emails.set(l.id, l.email)
+const serviceName = (provider: string) => {
+  switch (provider) {
+    case "claude": {
+      return "Claude"
+    }
+    case "codex": {
+      return "ChatGPT (Codex)"
+    }
+    case "antigravity": {
+      return "Google (Antigravity)"
+    }
+    default: {
+      return provider.charAt(0).toUpperCase() + provider.slice(1)
     }
   }
-  for (const a of profilesState(db).accounts) {
-    if (a.email !== undefined && a.email !== null && a.email !== "") {
-      for (const host of [a.host, ...(a.same ?? [])]) {
-        emails.set(host, a.email)
-      }
-    }
-  }
-  return emails
-}
-
-/**
- * Each account's name, by its host: the email its login reports (with its provider when another
- * provider's login has it too), else its id.
- */
-export const accountNames = (db: Database, listed: readonly Account[]) => {
-  const emails = emailsOf(db)
-  return new Map(
-    listed.map((a) => {
-      const email = emails.get(a.host)
-      const shared =
-        email !== undefined &&
-        listed.some(
-          (b) => b.host !== a.host && b.provider !== a.provider && emails.get(b.host) === email,
-        )
-      const [provider = a.host, ...rest] = a.host.split("-")
-      const name = `${provider.charAt(0).toUpperCase()}${provider.slice(1)}`
-      const id = a.host.includes(":") ? a.host : [name, ...rest].join(" ")
-      return [a.host, email === undefined ? id : middle(shared ? `${name} ${email}` : email)]
-    }),
-  )
 }
 
 const MINUTE = 60_000
@@ -141,7 +105,7 @@ const windowOf = (r: Reading, w: Graphed) =>
 
 /**
  * The share of a window used at `t`, in percent, from the latest reading by then: none before the
- * first, or when that reading has no windows at all (it couldn't be read); 0 once its window has
+ * first, or when that reading has no windows at all (it couldn't be read); unknown once its window has
  * reset or when it has none running.
  */
 const usedAt = (readings: readonly Reading[], w: Graphed, t: number) => {
@@ -156,7 +120,7 @@ const usedAt = (readings: readonly Reading[], w: Graphed, t: number) => {
     return null
   }
   const found = windowOf(last, w)
-  return found === undefined || found.resetsAt <= t ? 0 : Math.round(found.used * 1000) / 10
+  return found === undefined || found.resetsAt <= t ? null : Math.round(found.used * 1000) / 10
 }
 
 const zone = () => Temporal.Now.timeZoneId()
@@ -205,13 +169,13 @@ const tickWords = (t: number, every: { hours: number } | { days: number }) => {
     : at.toLocaleString("en-US", { month: "short", day: "numeric" })
 }
 
-/** When a window resets, as the user reads it: today's by the clock, else its weekday and hour. */
-const resetWords = (at: number, now: number) => {
-  const d = local(at)
-  return d.toPlainDate().equals(local(now).toPlainDate())
-    ? d.toLocaleString("en-US", { hour: "numeric", minute: "2-digit" })
-    : d.toLocaleString("en-US", { weekday: "short", hour: "numeric" })
-}
+const resetWords = (at: number) =>
+  local(at).toLocaleString("en-US", {
+    weekday: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  })
 
 /** One window's graph: from `span` (at least the window) before its reset to its reset. */
 const graphOf = (readings: readonly Reading[], w: Graphed, span: Span, now: number) => {
@@ -243,7 +207,8 @@ const graphOf = (readings: readonly Reading[], w: Graphed, span: Span, now: numb
   const long = reach > DAY
   return {
     label: w.label,
-    values: resets === null ? [] : [resetWords(resets, now)],
+    detail: resets === null ? "Unknown" : `${usedAt(readings, w, now)}% used`,
+    values: resets === null ? [] : [`Resets ${resetWords(resets)}`],
     labels: times.map((t) => pointLabel(t, long)),
     ticks: times.map((t, i) => {
       const prev = times[i - 1]
@@ -255,22 +220,47 @@ const graphOf = (readings: readonly Reading[], w: Graphed, span: Span, now: numb
   }
 }
 
-/** Each login's other ids (its email's other logins), by its host. */
-const sameOf = (db: Database) => {
-  const out = new Map<string, readonly string[]>()
-  for (const a of profilesState(db).accounts) {
-    out.set(a.host, a.same ?? [])
+/** A disconnected machine can leave a state behind. Only current identities own charts. */
+const identities = (db: Database) => {
+  const catalog = profilesState(db).accounts
+  const emails = new Map(allLogins(db).map((l) => [l.id, l.email]))
+  for (const a of catalog) {
+    for (const host of [a.host, ...(a.same ?? [])]) {
+      emails.set(host, a.email === "" ? emails.get(a.host) : (a.email ?? emails.get(a.host)))
+    }
   }
-  return out
+  const groups = new Map<string, { account: Account; label: string; hosts: Set<string> }>()
+  for (const account of allAccounts(db)) {
+    const raw = emails.get(account.host)?.trim()
+    const email = raw === "" ? undefined : raw
+    if (!emails.has(account.host)) {
+      continue
+    }
+    const key = JSON.stringify([account.provider, email?.toLowerCase() ?? account.host])
+    const group = groups.get(key) ?? {
+      account,
+      label: email ?? "Unknown email",
+      hosts: new Set<string>(),
+    }
+    if (account.up && !account.problem) {
+      group.account = account
+    }
+    group.hosts.add(account.host)
+    for (const alias of catalog.find((a) => a.host === account.host)?.same ?? []) {
+      group.hosts.add(alias)
+    }
+    groups.set(key, group)
+  }
+  return [...groups.values()]
 }
 
 /** What's wrong with an account, said plainly: signed out, at a limit until, or down. */
 const troubleOf = (a: Account, now: number) => {
   if (a.problem !== "") {
-    return { mark: "stop", detail: a.problem, alert: true }
+    return { mark: "stop", detail: "Unavailable", alert: true }
   }
   if (a.limitedUntil > now) {
-    return { mark: "warn", detail: `Limited until ${resetWords(a.limitedUntil, now)}`, alert: true }
+    return { mark: "warn", detail: `Limited until ${resetWords(a.limitedUntil)}`, alert: true }
   }
   return a.up ? {} : { mark: "stop", detail: "Down", alert: true }
 }
@@ -281,52 +271,27 @@ const usageOf = (db: Database, input: UsageInput, now: number) => {
   const reach = Math.max(...WINDOWS.map((w) => w.length), SPAN_MS[span])
   // A reading before a graph's start carries on into it: one a window back is enough.
   const readings = readingsSince(db, now - reach - 7 * DAY)
-  const same = sameOf(db)
-  const chosen = input.accounts
-  const listed = allAccounts(db)
-  const names = accountNames(db, listed)
-  const accounts = listed.flatMap((a) => {
-    const label = names.get(a.host) ?? a.host
+  const accounts = identities(db).flatMap(({ account, label, hosts }) => {
     if (
-      chosen !== undefined &&
-      chosen.length > 0 &&
-      !chosen.some((c) => c === a.host || c === label || label.endsWith(` ${c}`))
+      input.accounts !== undefined &&
+      input.accounts.length > 0 &&
+      !input.accounts.some((c) => hosts.has(c) || c.toLowerCase() === label.toLowerCase())
     ) {
       return []
     }
-    // Its own readings and those of the logins found to be it.
-    const mine = [a.host, ...(same.get(a.host) ?? [])]
-      .flatMap((h) => readings.get(h) ?? [])
-      .toSorted((x, y) => x.at - y.at)
-    const trouble = troubleOf(a, now)
-    const signedOut = a.problem !== ""
-    const graphs = signedOut ? [] : WINDOWS.flatMap((w) => graphOf(mine, w, span, now) ?? [])
-    // A window at nothing all along is said beside the name, not drawn.
-    const idle = (g: (typeof graphs)[number]) =>
-      g.series.every((s) => s.values.every((v) => v === null || v === 0))
-    const charts = graphs.filter((g) => !idle(g))
-    // A window never seen in its readings has none running: at nothing too.
-    const read = mine.some((r) => r.windows.length > 0)
-    const values = signedOut
-      ? []
-      : WINDOWS.flatMap((w) => {
-          const g = graphs.find((x) => x.label === w.label)
-          return (g === undefined && read) || (g !== undefined && idle(g)) ? [`${w.label} 0%`] : []
-        })
-    if (graphs.length === 0 && !signedOut) {
+    const mine = [...hosts].flatMap((h) => readings.get(h) ?? []).toSorted((x, y) => x.at - y.at)
+    const charts = account.problem ? [] : WINDOWS.flatMap((w) => graphOf(mine, w, span, now) ?? [])
+    if (!charts.length && !(account.problem && mine.some((r) => r.windows.length))) {
       return []
     }
-    // A signed-out account only if it was graphed before: one never read isn't missed.
-    if (signedOut && !mine.some((r) => r.windows.length > 0)) {
-      return []
-    }
-    return [{ label, ...trouble, values, charts }]
+    return [{ service: serviceName(account.provider), label, ...troubleOf(account, now), charts }]
   })
-  // The signed-out under the rest.
+  const grouped = Map.groupBy(accounts, (a) => a.service)
   return {
-    accounts: accounts.toSorted(
-      (a, b) => Number(a.charts.length === 0) - Number(b.charts.length === 0),
-    ),
+    services: [...grouped].map(([label, rows]) => ({
+      label,
+      accounts: rows.toSorted((a, b) => a.label.localeCompare(b.label)),
+    })),
   }
 }
 
@@ -349,7 +314,20 @@ const usageA2ui = () => [
           id: "root",
           component: "List",
           catalogId: BASIC_CATALOG,
-          children: { componentId: "account", path: "/accounts" },
+          children: { componentId: "service", path: "/services" },
+        },
+        {
+          id: "service",
+          component: "Column",
+          catalogId: BASIC_CATALOG,
+          children: ["title", "accounts"],
+        },
+        { id: "title", component: "Title", label: { "@path": "label" } },
+        {
+          id: "accounts",
+          component: "List",
+          catalogId: BASIC_CATALOG,
+          children: { componentId: "account", path: "accounts" },
         },
         {
           id: "account",
@@ -358,7 +336,12 @@ const usageA2ui = () => [
           mark: { "@path": "mark" },
           detail: { "@path": "detail" },
           alert: { "@path": "alert" },
-          values: { "@path": "values" },
+          children: ["windows"],
+        },
+        {
+          id: "windows",
+          component: "List",
+          catalogId: BASIC_CATALOG,
           children: { componentId: "window", path: "charts" },
         },
         {
@@ -369,9 +352,10 @@ const usageA2ui = () => [
         },
         {
           id: "head",
+          detail: { "@path": "detail" },
+          values: { "@path": "values" },
           component: "Row",
           label: { "@path": "label" },
-          values: { "@path": "values" },
         },
         {
           id: "graph",
@@ -382,7 +366,7 @@ const usageA2ui = () => [
           suffix: "%",
           max: 100,
           limit: 100,
-          height: 96,
+          height: 64,
         },
       ],
     },
@@ -413,7 +397,7 @@ export const usageApp = defineApp<Brain>({
   widgets: [
     {
       name: "usage",
-      title: "Usage",
+      title: "AI usage",
       surfaces: ["space"],
       resource: "ui://system/usage",
       tool: "usage",
