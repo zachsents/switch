@@ -936,29 +936,48 @@ const placed = (db: Database, t: Tagged): Tagged => {
   return { ...t, home }
 }
 
-// Switchboard's `wakes.first`: only the first record about an entity counts, never the ones that
-// say it changed (a status said again, an ETA moved, another layer printed). Each entity's first
-// seq, by its type, as this connection found it: a record's seq on the log never changes.
-const firstSeqs = new WeakMap<Database, Map<string, number>>()
-const firstAbout = (db: Database, t: Tagged, entity: string | undefined) => {
-  if (entity === undefined || entity === "") {
-    return true
-  }
-  const firsts = firstSeqs.get(db) ?? new Map<string, number>()
-  firstSeqs.set(db, firsts)
-  const key = `${t.event.type}\n${entity}`
-  let seq = firsts.get(key)
-  if (seq === undefined) {
-    seq =
-      db
-        .query<{ seq: number | null }, [string, string]>(
-          "SELECT min(seq) AS seq FROM events WHERE type = ? AND json_extract(payload, '$.data.entity') = ?",
-        )
-        .get(t.event.type, entity)?.seq ?? t.event.seq
-    firsts.set(key, seq)
-  }
-  return seq === t.event.seq
+interface EntityPrefix {
+  through: number
+  readonly first: Map<string, number>
 }
+
+// The log only grows. While looking for one entity's first record, keep the firsts we
+// pass, per type and reader. Otherwise a burst of N different entities makes N walks
+// from the beginning of the same type, tying up every shared reader for whole minutes.
+const prefixes = new WeakMap<Database, Map<string, EntityPrefix>>()
+
+const firstRecord = (db: Database, type: string, entity: string, seq: number) => {
+  const types = prefixes.get(db) ?? new Map<string, EntityPrefix>()
+  prefixes.set(db, types)
+  const seen = types.get(type) ?? { through: 0, first: new Map<string, number>() }
+  types.set(type, seen)
+  const known = seen.first.get(entity)
+  if (known !== undefined) {
+    return known === seq
+  }
+  const rows = db
+    .query<{ seq: number; entity: unknown }, [string, number]>(
+      "SELECT seq, json_extract(payload, '$.data.entity') AS entity FROM events WHERE type = ? AND seq > ? ORDER BY seq",
+    )
+    .iterate(type, seen.through)
+  for (const row of rows) {
+    seen.through = row.seq
+    if (typeof row.entity === "string" && !seen.first.has(row.entity)) {
+      seen.first.set(row.entity, row.seq)
+    }
+    if (row.entity === entity) {
+      return row.seq === seq
+    }
+  }
+  // A line can name an entity the record itself doesn't carry.
+  seen.first.set(entity, seq)
+  return true
+}
+
+// Switchboard's `wakes.first`: only the first record about an entity counts, never the ones that
+// say it changed (a status said again, an ETA moved, another layer printed).
+const firstAbout = (db: Database, t: Tagged, entity: string | undefined) =>
+  entity === undefined || entity === "" || firstRecord(db, t.event.type, entity, t.event.seq)
 
 // What's said again or answered already: a job's record when it says what its last did.
 const laterIn = (db: Database, batch: readonly Tagged[], owners: ReadonlyMap<number, ThreadId>) =>

@@ -516,8 +516,10 @@ interface DeltaInput {
 }
 
 /** The message before a turn in a space's thread: what changed here and elsewhere, and now. */
-const childRead = defineRead("core/context/children", (db, thread: ThreadId, text: string) =>
-  liveWork(db, thread, text).join("\n"),
+const childRead = defineRead(
+  "core/context/children",
+  (db, thread: ThreadId, text: string) => liveWork(db, thread, text).join("\n"),
+  { urgent: "heavy" },
 )
 const messageState = (db: Database, space: SpaceId, text: string, now: number, side: boolean) => {
   const sender = side || !text ? undefined : lastMessages(db, space, { limit: 1 }).at(-1)
