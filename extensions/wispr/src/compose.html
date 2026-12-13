@@ -1,0 +1,180 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wispr Flow</title>
+<style>
+:root{color-scheme:light dark;font:13px -apple-system,system-ui;--line:light-dark(#ddd,#333);--face:light-dark(#eee,#252525)}
+*{box-sizing:border-box}
+body{margin:0;display:grid;grid-template-rows:auto minmax(96px,1fr) auto auto auto;height:100vh;color:CanvasText;background:light-dark(white,black)}
+header,footer{display:flex;border-bottom:1px solid var(--line)}
+footer,output{border-top:1px solid var(--line)}
+button,select,textarea{font:inherit;color:inherit;border:0;border-radius:0;background:transparent;padding:0 7px;min-width:0}
+button,select{height:29px;flex:1;border-right:1px solid var(--line)}
+button:not(:disabled){cursor:pointer}
+button:hover:not(:disabled){background-color:var(--face)}
+button:disabled{opacity:.45}
+#go{font-weight:600;background:linear-gradient(#ffffff18,transparent),var(--face);box-shadow:inset 0 1px #ffffff50,inset 0 -1px #0002}
+#go:active:not(:disabled){box-shadow:inset 0 1px 3px #0005}
+textarea{resize:none;width:100%;padding:9px;line-height:1.45}
+textarea:read-only{background:var(--face)}
+:focus-visible{outline:2px solid Highlight;outline-offset:-2px}
+output{padding:5px 8px;font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:28vh;overflow:auto}
+output:empty{display:none}
+</style>
+<header>
+<select id="source" aria-label="Source"><option value="">Source</option><option value="Flow">Wispr Flow</option><option>Selection</option></select>
+<button id="load">Open draft</button>
+<button id="forget" hidden>Delete</button>
+<button id="clear">Clear</button>
+</header>
+<textarea id="body" aria-label="Review text" placeholder="Dictate or paste" spellcheck="false" autocomplete="off"></textarea>
+<output id="notice" aria-live="polite"></output>
+<footer>
+<select id="destination" aria-label="Destination"><option value="">To</option><option>Draft</option><option>Notes</option><option>Switch</option></select>
+<button id="back" disabled>Edit</button>
+<button id="go" disabled>Preview</button>
+</footer>
+<script>
+const el = id => document.getElementById(id)
+const body = el("body"), source = el("source"), destination = el("destination")
+const go = el("go"), back = el("back"), notice = el("notice")
+const load = el("load"), clear = el("clear")
+let pending, request, previous = null, busy = false, undo, complete = false
+const forget = el("forget")
+let deleting = false
+function uid() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+    const n = crypto.getRandomValues(new Uint8Array(1))[0] & 15
+    return (c === "x" ? n : (n & 3) | 8).toString(16)
+  })
+}
+function send(method, params) {
+  return new Promise((resolve,reject) => {
+    const id = uid()
+    const timeout = setTimeout(() => {
+      if (pending?.id === id) {pending = null; reject()}
+    }, method === "ui/initialize" ? 8000 : 90000)
+    pending = {id, resolve, reject, timeout}
+    parent.postMessage({jsonrpc:"2.0",id,method,params},"*")
+  })
+}
+addEventListener("message", ({data}) => {
+  if (!pending || data?.id !== pending.id) return
+  const current = pending
+  pending = null
+  clearTimeout(current.timeout)
+  if (data.error || data.result?.isError) current.reject()
+  else current.resolve(data.result)
+})
+async function call(name,args) {
+  const response = await send("tools/call",{name,arguments:args})
+  if (!response?.structuredContent) throw Error()
+  return response.structuredContent
+}
+function draw() {
+  forget.hidden = !previous || !!request
+  forget.disabled = busy
+  forget.textContent = deleting ? "Confirm" : "Delete"
+  body.readOnly = source.disabled = destination.disabled = busy || !!request
+  back.disabled = busy || !request
+  load.disabled = busy || !!request || !!body.value
+  clear.disabled = busy || !!request || (!body.value && !undo)
+  clear.textContent = !body.value && undo ? "Undo" : "Clear"
+  go.disabled = busy || complete || !source.value || !destination.value || !body.value.trim() || body.value.length > 32000
+  go.textContent = busy ? "…" : complete ? "Done" : !request ? "Preview" :
+    ({Notes:"New note", Switch:"Ask Switch", Draft:previous ? "Replace draft" : "Save draft"})[destination.value]
+}
+forget.onclick = async () => {
+  if (!deleting) {
+    deleting = true
+    notice.textContent = "Delete saved draft?"
+    draw()
+    return
+  }
+  busy = true
+  draw()
+  try {
+    const {deleted} = await call("wispr_forget",{id:previous})
+    if (deleted) previous = null
+    notice.textContent = deleted ? "Draft deleted" : "Draft changed"
+  } catch {notice.textContent = "Deletion unconfirmed"}
+  finally {deleting = busy = false; draw()}
+}
+function edit(){
+  deleting = false
+  request = null
+  complete = false
+  notice.textContent = body.value.length > 32000 ? "Over 32,000 characters" : ""
+  draw()
+}
+for(const field of [body,source,destination]) field.oninput = edit
+back.onclick = () => {edit(); body.focus()}
+clear.onclick = () => {
+  if (body.value) {
+    undo = [body.value, source.value, destination.value, previous]
+    body.value = source.value = destination.value = ""
+    previous = null
+  } else {
+    ;[body.value, source.value, destination.value, previous] = undo
+    undo = null
+  }
+  edit()
+  body.focus()
+}
+load.onclick = async () => {
+  busy = true
+  draw()
+  try {
+    const {draft} = await call("wispr_restore",{})
+    if (!draft) {notice.textContent = "No saved draft"; return}
+    body.value = draft.text
+    previous = draft.id
+    source.value = draft.source
+    destination.value = ""
+    edit()
+  } catch {notice.textContent = "Draft unavailable"}
+  finally {busy = false; draw()}
+}
+go.onclick = async () => {
+  if (!request) {
+    deleting = false
+    request = {id:uid(),source:source.value,text:body.value,destination:destination.value,previous}
+    notice.textContent = source.selectedOptions[0].text + " → " + destination.value
+    body.scrollTop = 0
+    draw()
+    back.focus()
+    return
+  }
+  busy = true
+  notice.textContent = "Submitting"
+  draw()
+  try {
+    const result = await call("wispr_route",request)
+    if (result.status === "conflict") {
+      notice.textContent = "Draft exists. Clear, then open draft."
+      complete = true
+    } else if (result.status === "incomplete") {
+      notice.textContent = "Switch stopped. Check before resubmitting."
+      complete = true
+    } else if (result.status === "done") {
+      complete = true
+      if (request.destination === "Draft") previous = request.id
+      notice.textContent = result.reply || ({Notes:"Note created",Draft:"Draft saved",Switch:"Switch finished"})[request.destination]
+    } else throw Error()
+  } catch {notice.textContent = "Unconfirmed. Retry unchanged."}
+  finally {busy = false; draw()}
+}
+addEventListener("keydown", event => {
+  if(event.isComposing || busy) return
+  if(event.key === "Escape" && (request || deleting)) edit()
+  if(event.metaKey && event.key === "Enter" && !event.repeat){
+    event.preventDefault()
+    go.click()
+  }
+})
+draw()
+send("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"Wispr Flow",version:"1"},appCapabilities:{}})
+.then(() => parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},"*"))
+.catch(() => {if(!request) notice.textContent="Host unavailable"})
+</script>
