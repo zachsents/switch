@@ -13,9 +13,13 @@ const root = path.join(import.meta.dir, "..")
 const apps = mkdtempSync(path.join(tmpdir(), "plain-apps-"))
 const fake = path.join(import.meta.dir, "fake-app.ts")
 
-for (const [name, prefix] of [["Images", "images"], ["Capture", "capture"], ["Tasks", "tasks"]] as const) {
+for (const [name, prefix] of [["Images", "images"], ["Capture", "capture"], ["Tasks", "tasks"], ["Calendar", "calendar"]] as const) {
   const macos = path.join(apps, `${name}.app`, "Contents", "MacOS")
   mkdirSync(macos, { recursive: true })
+  const vendor = prefix === "calendar" ? "other" : "plain"
+  writeFileSync(path.join(macos, "..", "Info.plist"),
+    `<plist><dict><key>CFBundleIdentifier</key><string>com.${vendor}.${prefix}</string>
+    <key>CFBundleExecutable</key><string>${prefix}</string></dict></plist>`)
   const binary = path.join(macos, prefix)
   writeFileSync(binary, `#!/bin/sh\nFAKE_APP=${prefix} exec bun ${JSON.stringify(fake)}\n`)
   chmodSync(binary, 0o755)

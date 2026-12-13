@@ -3,7 +3,7 @@
 // Their tools and event types carry the app's prefix (`images_crop_to`,
 // `plain.images.data.changed`).
 import { randomUUID } from "node:crypto"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import { Schema } from "effect"
@@ -14,8 +14,25 @@ import { lines, parse, spawnChild } from "./child.ts"
 import type { Child } from "./child.ts"
 
 // Only suite binaries, never an arbitrary bundle discovered in Applications.
-const APPS = ["images", "capture", "notes", "files", "reader", "people", "calendar", "shop", "clips"]
-  .map((prefix) => ({ prefix, name: prefix.charAt(0).toUpperCase() + prefix.slice(1) }))
+const SUITE = ["images", "capture", "notes", "files", "reader", "people", "calendar", "shop", "clips"]
+
+// xtask emits an XML Info.plist. A same-named app (Calendar, for example)
+// is not a registration. A retired app is not a registration either.
+const installed = (dir: string) => SUITE.flatMap((prefix) => {
+  const name = prefix.charAt(0).toUpperCase() + prefix.slice(1)
+  const contents = path.join(dir, `${name}.app`, "Contents")
+  try {
+    const plist = readFileSync(path.join(contents, "Info.plist"), "utf8")
+    const identifier = /<key>CFBundleIdentifier<\/key>\s*<string>([^<]+)<\/string>/u.exec(plist)?.[1]
+    const executable = /<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/u.exec(plist)?.[1]
+    if (identifier === `com.plain.${prefix}` && executable === prefix) {
+      return [{ name, prefix, binary: path.join(contents, "MacOS", prefix) }]
+    }
+  } catch {
+    // Not installed here.
+  }
+  return []
+})
 
 const EXTENSION = "plain"
 const field = (m: Json, key: string): Json => {
@@ -73,11 +90,11 @@ const heard = (m: Json, child: Child) => {
 const dir = process.env.PLAIN_APPS ?? path.join(homedir(), "Applications")
 const children = new Map<string, Child>()
 const missing: string[] = []
-for (const app of APPS) {
-  const binary = path.join(dir, `${app.name}.app`, "Contents", "MacOS", app.prefix)
+for (const app of installed(dir)) {
+  const { binary } = app
   if (existsSync(binary)) {
     children.set(app.prefix, spawnChild(app, binary, heard))
-  } else if (existsSync(path.join(dir, `${app.name}.app`))) {
+  } else {
     missing.push(app.name)
     process.stderr.write(`${app.name} isn't installed in ${dir}: bun run apps\n`)
   }
