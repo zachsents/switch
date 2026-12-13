@@ -85,6 +85,8 @@ const admin = (verb: string, arg: string) =>
     })
   }).pipe(Effect.provide(CoreConfig.layer))
 
+const stopping = () => console.info("core stopping: draining services")
+
 export const run = (command: string | undefined) => {
   // What it logs (the core's, a host's, a prepare's) never holds a secret.
   redactLogs()
@@ -115,7 +117,6 @@ export const run = (command: string | undefined) => {
         yield* holdBrain(c.brain)
         // Stopping (a deploy's swap), a Claude login's refresh under way is saved first: cut off,
         // its rotated token is lost, and the core started next spends the revoked one.
-        const stopping = () => console.info("core stopping: draining services")
         process.once("SIGTERM", stopping)
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* settle() {
