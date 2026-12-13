@@ -253,7 +253,7 @@ compress() {
       rm -f "$src.head"
     if (
       set -o pipefail
-      uncached in "$src" | zstd -q -T0 -10 -c | uncached out "$part" && uncached in "$part" | zstd -q -t
+      uncached in "$src" | zstd -q -T1 -10 -c | uncached out "$part" && uncached in "$part" | zstd -q -t
     ) && mv "$part" "$src.zst"; then
       rm -f "$src" "$src-shm" "$src-wal"
     fi
@@ -406,7 +406,7 @@ release_brain() {
 # months).
 backup_brain() {
   b=$1
-  (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T0 -6 -c | uncached out "$b.zst.part") && mv "$b.zst.part" "$b.zst" ||
+  (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T1 -6 -c | uncached out "$b.zst.part") && mv "$b.zst.part" "$b.zst" ||
     { rm -f "$b.zst.part"; return 1; }
 }
 
@@ -1066,7 +1066,14 @@ canary() {
   # while it's open no checkpoint backfills past what the WAL still holds and the WAL isn't
   # restarted, so the two open as one consistent brain.
   cbrain=$S/canary-brain/brain.db
-  if [ -f "$S/brain.db" ]; then
+  # A protected host uses its independent canary fixture. Never rescan the live
+  # database and its duplicate on a serving disk. No fixture means no rollout.
+  if [ "$(conf prepared)" = actions ]; then
+    [ -s "$cbrain" ] && [ ! "$cbrain" -ef "$S/brain.db" ] &&
+      sqlite3 -readonly -bail "$cbrain" 'SELECT seq FROM events ORDER BY seq DESC LIMIT 1' | grep -Eq '^[1-9][0-9]*$' ||
+      { say "FAILED: missing or unusable independent canary fixture"; exit 1; }
+    say "canary on the independent fixture, not a fresh snapshot"
+  elif [ -f "$S/brain.db" ]; then
     mkdir -p "$S/canary-brain"
     rm -f "$cbrain-wal" "$cbrain-shm" "$cbrain-journal"
     cpy="sh '$SELF' refresh '$S/brain.db' '$cbrain' >'$canary/refresh.out' && { [ ! -f '$S/brain.db-wal' ] || cp '$S/brain.db-wal' '$cbrain-wal'; }"
@@ -1101,7 +1108,7 @@ SQL
   # busy, its thread held 1-12 s at a time while it ran (Dec 8 22:24, Dec 9 05:33). Unwarmed, the
   # canary reads only what it needs, from the disk.
   warmed=0
-  if [ $(($(size "$cbrain") * 2)) -le $(($(memory) * 3 / 4)) ]; then
+  if [ "$(conf prepared)" != actions ] && [ $(($(size "$cbrain") * 2)) -le $(($(memory) * 3 / 4)) ]; then
     tc=$(now)
     cat "$cbrain" >/dev/null
     warmed=$(since "$tc")
@@ -1333,6 +1340,9 @@ build() {
     say "service-only: remote preparation required"; exit 1
   fi
   if [ "$prepared" = actions ]; then
+    export GH_REPO="$(conf repo)"
+    GH_REPO=${GH_REPO#https://github.com/}
+    GH_REPO=${GH_REPO%.git}
     [ "$native" = linux-x64 ] || { say "unsupported prepared target: $native"; exit 1; }
     run=$(gh run list --branch main --workflow check.yml --event push --commit "$sha" --json databaseId --jq '.[0].databaseId // empty')
     [ -n "$run" ] || { say "no main checks yet"; exit 75; }
