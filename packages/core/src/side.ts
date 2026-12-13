@@ -58,7 +58,7 @@ const SHOWN_LINES = 6
 export const sideLines = (db: Database, space: SpaceId, after: number, except: string) => {
   const threads = db
     .query<{ thread: string; title: string }, [number]>(
-      "SELECT thread, title FROM threads WHERE thread LIKE 'side:%' AND (seen > ? OR status = 'running') ORDER BY seen DESC",
+      "SELECT thread, title FROM threads WHERE thread GLOB 'side:*' AND (seen > ? OR status = 'running') ORDER BY seen DESC",
     )
     .all(after)
     .filter((t) => t.thread !== except && sideOfThread(t.thread)?.space === space)

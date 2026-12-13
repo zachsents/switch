@@ -482,10 +482,11 @@ export const lastSaid = (
   }
   // This thread's turns since: none said a word here, so what they wrote (a wake's last text, in
   // the session as if it were a reply) the user never saw.
+  // turn_words records every start as user, including wakes. Injections are steer or wake.
   const silent =
     db
       .query<{ n: number }, [number, number, string]>(
-        "SELECT count(*) AS n FROM events WHERE type = 'turn.started' AND seq > ? AND seq < ? AND json_extract(payload, '$.thread') = ?",
+        "SELECT count(*) AS n FROM turn_words WHERE kind = 'user' AND seq > ? AND seq < ? AND thread = ?",
       )
       .get(from, o.before ?? Number.MAX_SAFE_INTEGER, o.thread)?.n ?? 0
   return [
