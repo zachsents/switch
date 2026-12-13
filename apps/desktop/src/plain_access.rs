@@ -32,6 +32,23 @@ fn component(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 
+// A single fixed sync page, never a user-specified page or a widget route.
+fn post_args(r: &Request) -> Option<Value> {
+    let integer = |v: &Value| v.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991);
+    if r.app != "reader"
+        || r.native
+        || r.route != "switch/post"
+        || !integer(r.args.get("seq")?)
+        || r.args.get("revision").is_some_and(|v| !integer(v))
+        || r.args
+            .keys()
+            .any(|k| !matches!(k.as_str(), "seq" | "revision"))
+    {
+        return None;
+    }
+    Some(Value::Object(r.args.clone()))
+}
+
 async fn serve(mut socket: UnixStream, net: Net) -> Option<()> {
     let mut bytes = Vec::new();
     (&mut socket)
@@ -70,6 +87,19 @@ async fn serve(mut socket: UnixStream, net: Net) -> Option<()> {
     let team = policy["team"].as_str()?;
     if !peer::accepts(socket.as_raw_fd(), team, &format!("com.plain.{}", r.app)) {
         return None;
+    }
+    if app == "switch" {
+        let args = post_args(&r)?;
+        let value = net.page("post", args).await.ok()?.ok()?;
+        if !value.is_null() && (!value.is_object() || value["seq"] != r.args["seq"]) {
+            return None;
+        }
+        let bytes = serde_json::to_vec(&serde_json::json!({"structuredContent":value})).ok()?;
+        if bytes.len() > 32 * 1024 * 1024 || peer::policy().as_ref() != Some(&policy) {
+            return None;
+        }
+        socket.write_all(&bytes).await.ok()?;
+        return socket.shutdown().await.ok();
     }
     // Constrain data sources independently from permission to call a route.
     // The host supplies the list: input may not expand or replace it.
@@ -134,4 +164,35 @@ pub fn start(net: &Net) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn post_is_one_read_only_page() {
+        let mut r: Request = serde_json::from_value(json!({
+            "app":"reader","route":"switch/post","native":false,"args":{"seq":7,"revision":0}
+        }))
+        .unwrap();
+        assert_eq!(post_args(&r), Some(json!({"seq":7,"revision":0})));
+        r.native = true;
+        assert!(post_args(&r).is_none());
+        r.native = false;
+        r.app = "people".into();
+        assert!(post_args(&r).is_none());
+        r.app = "reader".into();
+        for bad in [
+            json!({}),
+            json!({"seq":"7"}),
+            json!({"seq":2.1}),
+            json!({"seq":7,"revision":null}),
+            json!({"seq":7,"name":"other"}),
+        ] {
+            r.args = bad.as_object().unwrap().clone();
+            assert!(post_args(&r).is_none());
+        }
+    }
 }
