@@ -7,6 +7,9 @@ struct SpaceView: View {
   let phone: Phone
   let id: String
   @State private var tab = Tab.chat
+  /// The tabs made so far: the rail and the widgets only once first chosen, so opening a space makes
+  /// only its chat.
+  @State private var made: Set<Tab> = [.chat]
 
   enum Tab { case rail, chat, widgets }
 
@@ -20,21 +23,7 @@ struct SpaceView: View {
     // whose times run, ticks.
     TabView(selection: $tab) {
       SwiftUI.Tab("Spaces", systemImage: "sidebar.left", value: Tab.rail) {
-        VStack(spacing: 0) {
-          Down(phone: phone)
-          ScrollViewReader { scroll in
-            ScrollView {
-              TimelineView(.periodic(from: .now, by: 30)) { t in
-                let now = t.date.timeIntervalSince1970 * 1000
-                BoardView(phone: phone, id: id, board: brain.board(id, now: now), now: now)
-              }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .onAppear { if let lit = phone.lit { scroll.scrollTo(lit, anchor: .center) } }
-            .onChange(of: phone.lit) { _, lit in if let lit { scroll.scrollTo(lit, anchor: .center) } }
-          }
-        }
-        .background(SIS.paper)
+        if made.contains(.rail) || tab == .rail { rail } else { SIS.paper }
       }
       SwiftUI.Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: Tab.chat) {
         VStack(spacing: 0) {
@@ -44,25 +33,10 @@ struct SpaceView: View {
         .background(SIS.paper)
       }
       SwiftUI.Tab("Widgets", systemImage: "square.grid.2x2", value: Tab.widgets) {
-        VStack(spacing: 0) {
-          Down(phone: phone)
-          // Until the brain is read, nothing: desktop's column draws nothing until it has a widget
-          // to show (ui/widget-column.tsx).
-          ScrollView {
-            let placed = brain.widgetsIn(id)
-            if !placed.isEmpty {
-              WidgetsView(phone: phone, placed: placed, first: true)
-            } else if brain.ready {
-              Text("Nothing").font(SIS.text(15)).foregroundStyle(SIS.ink3).padding(.top, 40)
-            }
-          }
-          .scrollBounceBehavior(.basedOnSize)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(SIS.paper)
+        if made.contains(.widgets) || tab == .widgets { widgets } else { SIS.paper }
       }
     }
+    .onChange(of: tab) { _, now in made.insert(now) }
     // An ask or a line lit from elsewhere is on the rail.
     .onChange(of: phone.lit) { _, lit in if lit != nil { tab = .rail } }
     .onAppear { if phone.lit != nil { tab = .rail } }
@@ -90,6 +64,44 @@ struct SpaceView: View {
       try? await Task.sleep(for: .seconds(4))
       if !Task.isCancelled { phone.lit = nil }
     }
+  }
+
+  private var rail: some View {
+    VStack(spacing: 0) {
+      Down(phone: phone)
+      ScrollViewReader { scroll in
+        ScrollView {
+          TimelineView(.periodic(from: .now, by: 30)) { t in
+            let now = t.date.timeIntervalSince1970 * 1000
+            BoardView(phone: phone, id: id, board: brain.board(id, now: now), now: now)
+          }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .onAppear { if let lit = phone.lit { scroll.scrollTo(lit, anchor: .center) } }
+        .onChange(of: phone.lit) { _, lit in if let lit { scroll.scrollTo(lit, anchor: .center) } }
+      }
+    }
+    .background(SIS.paper)
+  }
+
+  private var widgets: some View {
+    VStack(spacing: 0) {
+      Down(phone: phone)
+      // Until the brain is read, nothing: desktop's column draws nothing until it has a widget
+      // to show (ui/widget-column.tsx).
+      ScrollView {
+        let placed = brain.widgetsIn(id)
+        if !placed.isEmpty {
+          WidgetsView(phone: phone, placed: placed, first: true)
+        } else if brain.ready {
+          Text("Nothing").font(SIS.text(15)).foregroundStyle(SIS.ink3).padding(.top, 40)
+        }
+      }
+      .scrollBounceBehavior(.basedOnSize)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(SIS.paper)
   }
 }
 

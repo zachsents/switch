@@ -35,8 +35,10 @@ struct ChatPane: View {
   /// How many of its latest lines it draws: opening a space made every bubble's views at once (its
   /// on-device stall stacks are all bubbles being made and measured), so it opens on the latest
   /// few and takes the rest in a screenful at a time as it's scrolled up to them.
-  @State private var window = Self.step
+  @State private var window = Self.first
   private static let step = 16
+  /// A screenful: what's drawn in the frame that opens it, the rest a beat later.
+  private static let first = 8
   /// The top of the drawn lines is in view (or about to be, as the lazy stack made it).
   @State private var topInView = false
 
@@ -209,7 +211,7 @@ struct ChatPane: View {
         }
       }
       .task(id: window) {
-        try? await Task.sleep(for: .milliseconds(400))
+        try? await Task.sleep(for: .milliseconds(window == Self.first ? 120 : 400))
         if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines) }
       }
       .onChange(of: lines.count) { settle(lines) }

@@ -110,11 +110,22 @@ struct Box: View {
   @FocusState private var focused: Bool
   /// The field's selection: set only to put the caret past a pasted address's space.
   @State private var selection: TextSelection?
+  /// The field is made: until a beat after the box first shows, a look-alike stands in, so the text
+  /// field's text view isn't made in the frame that opens a space (on the phone, its first open of
+  /// a launch was one frame of 270 ms).
+  @State private var live = false
   @Environment(\.openURL) private var openURL
 
   var body: some View { Perf.timed("Box") { timedBody } }
 
   @ViewBuilder private var timedBody: some View {
+    framed.task {
+      try? await Task.sleep(for: .milliseconds(80))
+      live = true
+    }
+  }
+
+  @ViewBuilder private var framed: some View {
     VStack(spacing: 0) {
       Rule()
       if editing != nil {
@@ -153,6 +164,18 @@ struct Box: View {
             .contentShape(.rect)
             // A tap in the box finishes the dictation, and leaves them there to edit.
             .onTapGesture { writing.whenDone { focused = true } }
+        } else if !live && writing.text.isEmpty {
+          Text(ghost ?? placeholder)
+            .font(SIS.text(16))
+            .foregroundStyle(SIS.ink3)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 6)
+            .contentShape(.rect)
+            .onTapGesture {
+              live = true
+              focused = true
+            }
         } else {
           TextField(ghost ?? placeholder, text: Binding(get: { writing.text }, set: { typed($0) }), selection: $selection, axis: .vertical)
             .font(SIS.text(16))
