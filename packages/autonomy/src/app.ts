@@ -36,7 +36,14 @@ import {
 import type { Found, ModelTag, Blobs, BlobsShape } from "@switch/brain"
 import { WidgetGiven } from "@switch/gateway"
 import type { Hosts } from "@switch/agent"
-import { getThread, modelOfThread, modelOfTurn, ThreadPosted, updatesOn } from "@switch/agent"
+import {
+  getThread,
+  modelOfThread,
+  modelOfTurn,
+  ThreadPosted,
+  updatesOn,
+  liveWork,
+} from "@switch/agent"
 import type { Models } from "@switch/models"
 import { Effect, Option, Schema, Stream } from "effect"
 
@@ -57,7 +64,7 @@ import {
 import { DraftCopies } from "./draft-copies.ts"
 import { dueOf } from "./due.ts"
 import { lost } from "./draft-words.ts"
-import { Abilities, FILLER, gate, lookedUp, NEWS } from "./gate.ts"
+import { Abilities, actionCheck, actionRules, FILLER, gate, lookedUp, NEWS } from "./gate.ts"
 import { Images } from "./image.ts"
 import {
   Attachment,
@@ -76,7 +83,7 @@ import {
 import type { ActionItem, ItemFields, ItemWidget } from "./items.ts"
 import { ItemWidgets } from "./item-widgets.ts"
 import { field } from "./json.ts"
-import { MemoryForgotten, MemoryWritten, remember, saidFrom } from "./memory.ts"
+import { MemoryForgotten, MemoryWritten, rulesFor, remember, saidFrom } from "./memory.ts"
 import { queryWarning, wakesWarning } from "./names.ts"
 import { prepare, run } from "./records-query.ts"
 import { rulesAt, wakeRuleMemory, wakeRuleName } from "./rules.ts"
@@ -250,6 +257,8 @@ const sayContextRead = defineRead(
           .map((x) => x.what)
           .join("; ") || "none"
       }`,
+      "Current records (not evidence of future work):",
+      ...liveWork(db, at.thread, `${at.text} ${lastAskIn(db, at.thread)}`),
       `What this turn looked up:\n${(at.turn === null ? [] : lookedUp(db, at.turn)).join("\n") || "nothing"}`,
     ]
       .filter((x) => x !== "")
@@ -1179,6 +1188,21 @@ const item = tool(
     }),
 )
 
+const closingRead = defineRead(
+  "autonomy/closing",
+  (db, thread: string, space: SpaceId, text: string) => {
+    const { turn } = placeOf(db, thread)
+    return {
+      turn,
+      rules: rulesFor(db, space, text, 4),
+      context: [
+        lastAskIn(db, thread),
+        ...(turn === null ? [] : lookedUp(db, turn).slice(-12)),
+      ].join("\n"),
+    }
+  },
+)
+
 const closeItem = tool(
   "close_item",
   {
@@ -1195,6 +1219,39 @@ const closeItem = tool(
     Effect.gen(function* closing() {
       const brain = yield* Brain
       const thread = yield* callerOf("autonomy_close_item", gave("id", input.id))
+      const target = yield* brain.read(itemRead, input.id)
+      if (
+        !target ||
+        !thread ||
+        !input.why.trim() ||
+        (target.completion === "owner" && input.status === "done")
+      ) {
+        return yield* new Rejected({
+          reason:
+            "Check the target and give evidence. Owner completion requires extension verification.",
+          check: true,
+        })
+      }
+      if (target.status !== "open") {
+        return { closed: input.id }
+      }
+      const text = `Close ${target.title} as ${input.status}: ${input.why}`
+      const at = yield* brain.read(closingRead, thread, target.space, text)
+      const verdict = yield* gate("report", {
+        key: `close:${input.id}`,
+        work: thread,
+        space: target.space,
+        text,
+        context: at.context,
+        firm: true,
+        without: ["hands"],
+        also: [actionCheck, ...actionRules(at.rules)],
+      }).pipe(
+        Effect.orElseSucceed(() => ({ pass: false, reasons: ["Closure review unavailable"] })),
+      )
+      if (!verdict.pass) {
+        return yield* new Rejected({ reason: verdict.reasons.join(" "), check: true })
+      }
       yield* brain.dispatch({
         id: crypto.randomUUID(),
         type: CloseItem.type,
@@ -1567,7 +1624,7 @@ const spoken = (
           gate("reply", {
             key: `reply:${at.turn ?? thread}`,
             space,
-            text,
+            text: [text, input.detail].filter(Boolean).join("\n"),
             context: read.context,
             preferences: read.preferences,
             ...(at.turn !== null && { turn: TurnId.make(at.turn) }),
@@ -1578,7 +1635,11 @@ const spoken = (
             firm: sensed,
           }),
         ),
-        Effect.orElseSucceed(() => UNGATED),
+        Effect.orElseSucceed(() => ({
+          ...UNGATED,
+          pass: false,
+          reasons: ["Reply review unavailable"],
+        })),
       )
     if (!verdict.pass) {
       return yield* new Rejected({

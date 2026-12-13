@@ -472,6 +472,24 @@ impl Model {
     pub fn post_message(&mut self, post: Post, cx: &mut Context<Self>) {
         let id = post.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let mut payload = json!({ "space": post.space, "text": post.text });
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                fn message_place(lat: *mut f64, lon: *mut f64) -> bool;
+                fn gethostname(name: *mut u8, len: usize) -> i32;
+            }
+            let mut name = [0u8; 256];
+            let (mut lat, mut lon) = (0.0, 0.0);
+            // Both calls write only into these stack buffers, on the UI thread.
+            if unsafe { gethostname(name.as_mut_ptr(), name.len()) } == 0 {
+                let machine = String::from_utf8_lossy(&name);
+                payload["origin"] = json!({"machine":machine.split(['.','\0']).next()});
+                if unsafe { message_place(&mut lat, &mut lon) } {
+                    payload["origin"]["latitude"] = json!(lat);
+                    payload["origin"]["longitude"] = json!(lon);
+                }
+            }
+        }
         if !post.dictated.is_empty() {
             payload["dictated"] = Value::Array(post.dictated);
         }

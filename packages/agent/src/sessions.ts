@@ -112,7 +112,7 @@ export interface SessionsConfig {
   readonly share?: Effect.Effect<Share | null>
   readonly permissions?: Permissions
   /** What goes before each message: what changed since the thread last looked, and now. */
-  readonly delta?: (thread: Thread, text: string) => Effect.Effect<string>
+  readonly delta?: (thread: Thread, text: string, steering?: boolean) => Effect.Effect<string>
   /** How long a process stays open after a turn. */
   readonly liveMs?: number
   readonly cacheTtlMs?: number
@@ -1459,7 +1459,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     }
     const said = kind === "wake" ? deltaBlock(text) : text
     // A steer's note goes to the agent; the record keeps the user's words.
-    const body = note === "" ? said : `${deltaBlock(note)}\n\n${said}`
+    const refresh =
+      kind === "steer" && config.delta ? yield* config.delta(t.thread, text, true) : ""
+    const context = [refresh, note].filter(Boolean).join("\n")
+    const body = context === "" ? said : `${deltaBlock(context)}\n\n${said}`
     yield* ingest([
       event(`${t.id}:${uuid}`, TurnInjected.type, {
         thread: live.thread,
@@ -2311,9 +2314,22 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       return info(yield* known(task))
     })
 
-  const steerTask = (_parent: ThreadId, task: ThreadId, text: string) =>
+  const steerTask = (parent: ThreadId, task: ThreadId, text: string) =>
     Effect.gen(function* steering() {
-      yield* known(task)
+      const target = yield* known(task)
+      const actor = yield* read(parent)
+      if (config.report && actor?.turn) {
+        const refusal = yield* config.report({
+          thread: parent,
+          turn: actor.turn,
+          steering: true,
+          title: target.title,
+          text: `Steer ${task} (${target.title}, ${target.status}): ${text}`,
+        })
+        if (refusal !== null) {
+          return yield* Effect.fail(refusal)
+        }
+      }
       yield* Effect.catchTag(send(task, text), "NoHost", () => Effect.void)
       return info(yield* known(task))
     }).pipe(

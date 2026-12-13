@@ -59,6 +59,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>$VERSION</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSLocationUsageDescription</key><string>Include approximate location with messages you send.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>Include approximate location with messages you send.</string>
 <key>NSMicrophoneUsageDescription</key><string>For dictation.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsForMedia</key><true/></dict>
 $URLS

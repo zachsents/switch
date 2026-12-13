@@ -104,6 +104,13 @@ export const MessagePosted = defineEvent(
   Schema.Struct({
     space: SpaceId,
     text: Schema.String,
+    origin: Schema.optionalKey(
+      Schema.Struct({
+        machine: Schema.String,
+        latitude: Schema.optionalKey(Schema.Finite),
+        longitude: Schema.optionalKey(Schema.Finite),
+      }),
+    ),
     /** The turn a reply came from. */
     turn: Schema.optionalKey(TurnId),
     /** A widget shown in the chat. */

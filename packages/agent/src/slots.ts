@@ -46,6 +46,7 @@ export class Triage extends Context.Service<Triage, TriageShape>()("switch/Triag
 
 /** A task's report, as its turn ends: its last words, which go to the work that started it. */
 export interface Report {
+  readonly steering?: boolean
   readonly thread: ThreadId
   readonly turn: TurnId
   readonly title: string
