@@ -14,6 +14,7 @@ import {
   defineEvent,
   heavy,
   personal,
+  provides,
   refusal,
   Rejected,
   standIns,
@@ -335,6 +336,11 @@ const runTool = tool(
     Effect.gen(function* running() {
       const who = yield* asked(input.notify)
       // On the user's laptop, an agent's job runs nothing heavy, even from a script (laptop.ts).
+      if (provides().includes("service-only")) {
+        return yield* new Rejected({
+          reason: "Reserved for live services. Start jobs on a worker.",
+        })
+      }
       let { command } = input
       if (personal()) {
         const found = heavy(command, input.cwd === undefined ? {} : { cwd: input.cwd })

@@ -24,8 +24,8 @@ die() {
   exit 1
 }
 
-if [ -n "${SWITCH_WORK:-}" ] && grep -q '"service-only"' "$S/config.json" 2>/dev/null; then
-  die "Restore on an isolated worker, not the live service host"
+if [ -n "${SWITCH_WORK:-}${SWITCH_RUN:-}${SWITCH_EXTENSION:-}" ] && grep -q '"service-only"' "$S/config.json" 2>/dev/null; then
+  die "Service host: run offline restores on a worker"
 fi
 to=${1:?usage: restore.sh <folder> [snapshot]}
 want=${2:-}
