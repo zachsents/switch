@@ -264,7 +264,9 @@ const queryRead = defineRead(
       q,
       now,
     )
-    return found instanceof Rejected ? { rejected: found.reason } : { found }
+    return found instanceof Rejected
+      ? { rejected: { reason: found.reason, ...(found.check === true && { check: true }) } }
+      : { found }
   },
 )
 
@@ -625,7 +627,7 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
   const sources = [EVENTS, ...config.projections.flatMap((p) => p.sources ?? [])]
   const query = (q: Query) =>
     Effect.flatMap(runRead(queryRead, [sources, q, Date.now()]), (r) =>
-      "rejected" in r ? Effect.fail(new Rejected({ reason: r.rejected })) : Effect.succeed(r.found),
+      "rejected" in r ? Effect.fail(new Rejected(r.rejected)) : Effect.succeed(r.found),
     )
   const liveQuery = (q: Query, spacing = 1000): Stream.Stream<Found, Rejected> =>
     Stream.unwrap(
