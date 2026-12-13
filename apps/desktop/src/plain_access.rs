@@ -42,7 +42,7 @@ async fn serve(mut socket: UnixStream, net: Net) -> Option<()> {
     if bytes.len() > 1_048_576 {
         return None;
     }
-    let r: Request = serde_json::from_slice(&bytes).ok()?;
+    let mut r: Request = serde_json::from_slice(&bytes).ok()?;
     let (app, tool) = r.route.split_once('/')?;
     if !component(&r.app)
         || !component(app)
@@ -70,6 +70,16 @@ async fn serve(mut socket: UnixStream, net: Net) -> Option<()> {
     let team = policy["team"].as_str()?;
     if !peer::accepts(socket.as_raw_fd(), team, &format!("com.plain.{}", r.app)) {
         return None;
+    }
+    // Constrain data sources independently from permission to call a route.
+    // The host supplies the list: input may not expand or replace it.
+    if r.route == "inbox/recall" {
+        let sources = policy["sources"][&r.app].as_array()?;
+        if sources.is_empty() || !r.args.is_empty() {
+            return None;
+        }
+        r.args
+            .insert("sources".into(), Value::Array(sources.clone()));
     }
     let body = serde_json::to_vec(&r.args).ok()?;
     let response = net

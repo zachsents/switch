@@ -6,9 +6,9 @@ import type { Database } from "bun:sqlite"
 import { Brain, defineRead } from "@switch/brain"
 import { Effect, Schema } from "effect"
 
-import { BASIC_CATALOG, defineApp, messageOf, SWITCH_CATALOG, tool } from "switch-ext-kit"
+import { BASIC_CATALOG, defineApp, isJson, messageOf, SWITCH_CATALOG, tool } from "switch-ext-kit"
 import type { Received as Message } from "switch-ext-kit"
-import { nameOf, peopleFor, stranger } from "./contacts.ts"
+import { distinctOwners, keyString, nameOf, peopleFor, stranger } from "./contacts.ts"
 import type { Person } from "./contacts.ts"
 import { messagesIn, saidWith } from "./people.ts"
 
@@ -228,6 +228,64 @@ const thread = tool(
     }),
 )
 
+/** Read-only contact evidence, joined again at read time, never by display name.
+ * Only a sender's own words, not what someone else in that thread said. */
+const recallRead = defineRead(
+  "gateway/inbox/recall",
+  (db, sources: readonly string[]) => {
+    const owners = distinctOwners(db)
+    const seen = new Set<string>()
+    const conversations: { person: string; record: string; channel: string; at: number; text: string }[] = []
+    const rows = db
+      .query<Row, []>(
+        `SELECT time, type, payload FROM events
+         WHERE json_extract(payload, '$.message.conversation') IS NOT NULL
+         ORDER BY seq DESC LIMIT ${WINDOW}`,
+      )
+      .all()
+    for (const r of rows) {
+      const payload = parse(r.payload)
+      const m = messageOf(r.type, payload, r.time)
+      if (m === null || !sources.includes(m.extension) || m.sender.me || m.sender.agent) {
+        continue
+      }
+      const key = keyString(m.sender)
+      const person = key === null ? null : owners.get(key)
+      const id = JSON.stringify([m.extension, m.conversation, m.id])
+      if (!person || seen.has(id) || (m.sender.person && m.sender.person !== person)) {
+        continue
+      }
+      seen.add(id)
+      const data = isJson(payload) ? payload.data : null
+      const facts = isJson(data) ? data.facts : null
+      const link = isJson(facts) && typeof facts.link === "string" && facts.link.startsWith("https://") ? facts.link : null
+      conversations.push({
+        person,
+        record: link ?? m.conversation,
+        channel: m.channel ?? m.extension,
+        at: m.at,
+        text: clip([m.subject, m.text].filter(Boolean).join(" · "), 500),
+      })
+    }
+    return { conversations }
+  },
+)
+
+const recall = tool(
+  "recall",
+  {
+    description: "Recent message evidence from named sources for uniquely linked contacts.",
+    appOnly: true,
+    readOnly: true,
+    input: Schema.Struct({ sources: Schema.Array(Schema.String) }),
+  },
+  (input) =>
+    Effect.gen(function* recalling() {
+      const brain = yield* Brain
+      return yield* brain.read(recallRead, input.sources)
+    }),
+)
+
 /** Today's as a clock time, earlier days as a date. */
 const hhmm = (at: number) => {
   const d = new Date(at)
@@ -246,7 +304,7 @@ export const inboxApp = defineApp<Brain>({
   version: "1",
   instructions:
     "The user's messages on every channel, in one place; thread finds everything with a person by who they are. Each channel's extension has its own tools to search, read and send.",
-  tools: [inbox, thread],
+  tools: [inbox, thread, recall],
   widgets: [
     {
       name: "inbox",
