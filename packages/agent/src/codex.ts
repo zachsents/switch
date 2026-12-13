@@ -142,6 +142,19 @@ const executableItems = new Set([
   "sleep",
 ])
 
+const childStatus = (phase: string) => {
+  if (phase === "completed") {
+    return "done"
+  }
+  if (phase === "errored" || phase === "failed") {
+    return "failed"
+  }
+  if (phase === "shutdown" || phase === "notFound") {
+    return "interrupted"
+  }
+  return "running"
+}
+
 const toolName = (item: Json) => {
   switch (item.type) {
     case "commandExecution": {
@@ -346,9 +359,54 @@ const connect = (s: Start, proc: Proc) =>
       out.push({ type: "assistant", message: { content: [block] } })
     }
 
-    const notification = (method: string, p: Json) => {
-      if (str(p.threadId) !== "" && str(p.threadId) !== thread) {
-        return
+    const children = new Set<string>()
+    const agents = (entry: Json, source: string, nested: boolean) => {
+      const states = obj(entry.agentsStates)
+      const ids = new Set([
+        ...Object.keys(states),
+        ...(Array.isArray(entry.receiverThreadIds) ? entry.receiverThreadIds.map(str) : []),
+      ])
+      for (const child of ids) {
+        if (!child || child === thread || child === source) {
+          continue
+        }
+        children.add(child)
+        const state = obj(states[child])
+        const phase = str(state.status)
+        const status = childStatus(phase)
+        out.push({
+          type: "child_step",
+          childStep: {
+            child,
+            ...(nested && { caller: source }),
+            title: str(entry.prompt).slice(0, 120) || "Agent",
+            action: str(entry.tool) || "Agent",
+            status,
+            result: str(state.message).slice(-16_000),
+          },
+        })
+      }
+    }
+    const providerEvent = (method: string, p: Json) => {
+      const source = str(p.threadId)
+      const entry = obj(p.item)
+      const nested = source !== "" && source !== thread
+      if (nested && !children.has(source)) {
+        return true
+      }
+      const collaboration =
+        entry.type === "collabAgentToolCall" || entry.type === "subAgentActivity"
+      if (nested && !collaboration) {
+        if (children.has(source) && method === "item/started") {
+          const action = toolName(entry)
+          if (action !== null) {
+            out.push({
+              type: "child_step",
+              childStep: { child: source, title: "Agent", action, status: "running", result: "" },
+            })
+          }
+        }
+        return true
       }
       if (
         (method === "item/started" || method === "item/completed") &&
@@ -357,6 +415,15 @@ const connect = (s: Start, proc: Proc) =>
       ) {
         out.push({ type: "result", is_error: true, result: "Tools unavailable for completion" })
         proc.kill()
+        return true
+      }
+      if ((method === "item/started" || method === "item/completed") && collaboration) {
+        agents(entry, source, nested)
+      }
+      return nested
+    }
+    const notification = (method: string, p: Json) => {
+      if (providerEvent(method, p)) {
         return
       }
       switch (method) {
@@ -538,6 +605,7 @@ const connect = (s: Start, proc: Proc) =>
     }
 
     const begin = async (input: string, uuid: string, images: readonly Image[]) => {
+      children.clear()
       const reply = await request("turn/start", {
         threadId: thread,
         input: inputOf(input, images),

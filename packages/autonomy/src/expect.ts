@@ -1,4 +1,4 @@
-// Expectation: "X by T, else wake." One primitive for promises ("I'll check back at 5"), watches
+// Expectation: "X by T, else wake." One primitive for scheduled work ("I'll check back at 5"), watches
 // ("when the print finishes, put up the card") and confirmations ("make sure the deploy landed").
 // Each belongs to the work that made it (its thread) and is judged against the brain, not guessed:
 // - `when`, a query that finds nothing until it happens: the moment it finds something, its work
@@ -6,14 +6,6 @@
 //   finding nothing then is a surprise. If T comes first, that's a miss its work hears.
 // - `check`, a query that shows it held: run at T; holding, it's met with no turn; not, its work
 //   wakes with `otherwise`, and the check runs again after: still nothing is a surprise.
-// - `promise`, something the agent will do itself (without a `when`): judged at T, once no turn is
-//   running in its work (six hours at most), by Switchboard's promise judge (crates/monologue/src/
-//   watch.rs): what its work did since it was said, its check's rows when it has one, and what its
-//   work still waits on. Kept, it's met. Made for once something else happens that hasn't yet, while
-//   its work still waits on it (an ask still open in the user's queue), it's neither: it rests 10
-//   minutes, each rest twice the last up to 3 hours, and is judged again. Not kept yet, its work
-//   wakes to keep it, and ten minutes on it's judged again: broken, it's a surprise and its work is
-//   steered. promises.ts writes them from what the agent says, too.
 // - none of these: triage marks it met when an event shows it; at T it lapses and wakes its work.
 // T is only ever a real time, cited by its source (a date someone gave, an ETA, a schedule, a
 // print's end). A wait with a `when`, or one hanging on an ask in the user's queue (a `when` on that
@@ -56,18 +48,14 @@ import {
   startOf,
   ThreadId,
   touches,
-  userOf,
   whenDue,
-  whoOf,
-  saidSql,
 } from "@switch/brain"
 import type { Found, Projection } from "@switch/brain"
 import { waitingEvent } from "@switch/agent"
-import { Models } from "@switch/models"
 import { Effect, Option, Schema, Stream } from "effect"
 
 import { fieldsOf, items, ReviseItem } from "./items.ts"
-import { field, jsonOf, list, text } from "./json.ts"
+import { field, text } from "./json.ts"
 import { raise, resolve } from "./surprise.ts"
 
 export const ExpectationSet = defineEvent(
@@ -364,7 +352,7 @@ const droppedTask = (db: Database, task: string) =>
     )
     .get(task) !== null
 
-/** One triage may mark met: no query or judge of its own decides it. A promise has its judge. */
+/** One triage may mark met: no query or judge of its own decides it. Scheduled work cannot be inferred complete. */
 export const plain = (x: Expectation) => x.check === null && x.when === null && !x.promise
 
 export const Expect = defineCommand({
@@ -387,8 +375,21 @@ export const DropExpectation = defineCommand({
   },
 })
 
+export const ExpectationRead = defineEvent(
+  "expectation.read",
+  1,
+  Schema.Struct({
+    through: Schema.Number,
+    messages: Schema.Array(Schema.Struct({ seq: Schema.Number, p: Schema.Number })),
+    promises: Schema.Number,
+    retired: Schema.Number,
+    checksDropped: Schema.Number,
+    cost: Schema.Number,
+  }),
+)
 export const expectConfig = {
   events: [
+    ExpectationRead,
     ExpectationSet,
     ExpectationMet,
     ExpectationLapsed,
@@ -468,38 +469,16 @@ export const brief = (found: Found) => {
 const MINUTE = 60_000
 /** How often a broken watch's open surprise is looked at again. */
 const SWEEP_MS = 5 * MINUTE
-/** How often a broken promise whose surprise is open is judged again, for how long, how many a sweep. */
-const REJUDGE_MS = 6 * 60 * MINUTE
-const REJUDGE_FOR_MS = 7 * 24 * 60 * MINUTE
-const REJUDGE_EACH = 3
 /** How often watches look at what landed. */
 const WATCH_MS = 3000
 /** The watches' cursor, kept at least this often while events land. */
 const KEEP_MS = 10 * 60_000
 const WATCHES = "expect-watches"
-/** After a wake: a watch is judged once its turn is over, a promise or check ten minutes on. */
+/** After a wake: a watch is judged once its turn is over, a check ten minutes on. */
 const AFTER_WATCH = 2 * MINUTE
 const AFTER_DEADLINE = 10 * MINUTE
 /** Judged anyway this long after its time, even with a turn still running in its work. */
 const JUDGE_ANYWAY = 30 * MINUTE
-/**
- * How long past its time a promise waits for a turn running in its work to end before it's judged
- * anyway (Switchboard's watch.rs:32-34, PROMISE_WAITS_MS).
- */
-const PROMISE_WAITS_MS = 6 * 60 * MINUTE
-/**
- * How long a promise still waiting on something (the user's answer, say) rests before it's judged
- * again, the first time: a deadline guessed for something that comes minutes later is judged again
- * soon after, and each rest is twice the last, up to `WAITING_RESTS_MS`, so one waiting days on an
- * answer is judged a few times a day (watch.rs:35-42, FIRST_REST_MS and WAITING_RESTS_MS).
- */
-const FIRST_REST_MS = 10 * MINUTE
-const WAITING_RESTS_MS = 3 * 60 * MINUTE
-
-/** Text on one line, at most `n` characters (Switchboard's words.rs `one_line`). */
-/** Whose words a line in a space is, as this check reads them. */
-const SAID_BY = { agent: "Agent", peer: "Another agent", user: "User" } as const
-
 const clip = (s: string, n: number) => {
   const flat = s.replaceAll(/\s+/gu, " ").trim()
   return flat.length > n ? `${flat.slice(0, n)}…` : flat
@@ -524,233 +503,6 @@ export const moment = (ms: number, zone: string) => {
   return `${name({ weekday: "short" })} ${name({ month: "short" })} ${t.day} ${hm}`
 }
 
-/** Words that say how, not what: a promise isn't found by them (promises.rs:80-87, COMMON). */
-const COMMON = new Set(
-  `about after again also back because been before being both could does doing done each either every
-  first from going gone have here into just know last later like make more most much need next once
-  only other over said same since some soon still such sure than that their them then there these
-  they this those through today tomorrow tonight under until using very want were what when where
-  whether which while will with within without would your`.split(/\s+/u),
-)
-
-const parseJson: (json: string) => unknown = JSON.parse
-
-const QUOTE = /['’]/u
-
-/**
- * The words in a text, lowercased and without a possessive's 's. Contractions ("doesn't", "I'd")
- * say how, so they're left out (promises.rs:416-427, `tokens`).
- */
-const tokens = (s: string) =>
-  s
-    .split(/[^\p{L}\p{N}'’]+/u)
-    .map((w) => {
-      const word = w.replaceAll(/^['’]+|['’]+$/gu, "").toLowerCase()
-      return word.endsWith("'s") || word.endsWith("’s") ? word.slice(0, -2) : word
-    })
-    .filter((w) => w !== "" && !QUOTE.test(w))
-
-const DIGIT = /[0-9]/u
-
-/**
- * The words of a promise that name what it's about: a number or a code, or a word of four letters
- * or more that isn't how anything is said; each once (promises.rs:402-414, `distinctive`).
- */
-const distinctive = (statement: string) => [
-  ...new Set(
-    tokens(statement).filter((w) =>
-      DIGIT.test(w) ? w.length >= 2 : w.length >= 4 && !COMMON.has(w),
-    ),
-  ),
-]
-
-/** Open items from other work listed for a promise, at most (promises.rs:73, NAMING). */
-const NAMING = 3
-
-/**
- * Which of the open items (their words, in order) name what a promise is about, best first. A word
- * tells when at most two of them have it: one every reply card says ("reply", "send") names
- * nothing. An item names the promise when it shares two telling words, or one with a number or a
- * code in it (which counts as two), and at least half as many as the item that shares the most,
- * since a promise is about one thing (promises.rs:606-620, `naming`).
- */
-const naming = (words: readonly string[], asks: readonly string[]) => {
-  const held = asks.map((t) => new Set(tokens(t)))
-  const telling = words.filter((w) => {
-    const n = held.filter((h) => h.has(w)).length
-    return n >= 1 && n <= 2
-  })
-  const named = held
-    .map((h, i) => ({
-      i,
-      score: telling.filter((w) => h.has(w)).reduce((sum, w) => sum + (DIGIT.test(w) ? 2 : 1), 0),
-    }))
-    .filter((n) => n.score >= 2)
-    .toSorted((a, b) => b.score - a.score || a.i - b.i)
-  const best = named[0]?.score ?? 0
-  return named.filter((n) => n.score * 2 >= best).map((n) => n.i)
-}
-
-interface OpenItem {
-  readonly id: string
-  readonly space: string
-  readonly said: string
-  readonly followers: string
-}
-
-/**
- * What a promise's work still waits on in the user's queue: the items its space put there, and
- * those it follows, still open; and open items from other spaces that name what it promised, since
- * a promise can wait on another work's card. A promise made for once one of these is answered isn't
- * broken while it's open. And what the work still expects itself (not promises read from its words):
- * a promise made for once a merge, a deploy or a print comes waits on the work's wake for it as on
- * an item (promises.rs:542-604, `waits_on`; Nov 17, 17:32: "once #332 is live" was judged broken
- * while the work's own expectation still waited on its merge).
- */
-const waitsOn = (
-  known: {
-    readonly open: readonly OpenItem[]
-    readonly person: string
-    readonly expected: readonly Expectation[]
-  },
-  x: Expectation,
-  work: ThreadId,
-  workOf: (y: Expectation) => ThreadId,
-) => {
-  const { open } = known
-  const line = (a: OpenItem) => `- ${clip(a.said, 300)}`
-  const own = open.filter(
-    (a) => a.space === x.space || list(parseJson(a.followers)).includes(x.space),
-  )
-  // Not the user, whom nearly everything names (promises.rs:383-388, `words`).
-  const person = new Set(tokens(known.person))
-  const words = distinctive(x.what).filter((w) => !person.has(w))
-  const named = naming(
-    words,
-    open.map((a) => a.said),
-  )
-    .flatMap((i) => open[i] ?? [])
-    .filter((a) => !own.some((o) => o.id === a.id))
-    .slice(0, NAMING)
-    .map((a) => `${line(a)} (asked in ${a.space})`)
-  // Not its own promises, read from its words: what it expects itself.
-  const expects = known.expected
-    .filter((y) => y.id !== x.id && y.said === null && workOf(y) === work)
-    .map(
-      (y) =>
-        `- ${ago(y.setAt, Date.now())}${y.when === null ? "" : ", a wake for when it happens"}: ${clip(y.what, 300)}`,
-    )
-  return [
-    own.length === 0
-      ? `Nothing ${work} asked or follows is open in your person's queue now.`
-      : `Still open in your person's queue, asked or followed by ${work}:\n${own.map(line).join("\n")}`,
-    named.length === 0
-      ? " No open ask from other work names what was promised."
-      : `\n\nOpen in your person's queue from other work, naming what was promised (it may be what this waits on):\n${named.join("\n")}`,
-    expects.length === 0
-      ? ` Nothing ${work} expects itself is still waiting.`
-      : `\n\nStill expected by ${work} itself, not yet come out (it may be what this waits on):\n${expects.join("\n")}`,
-  ].join("")
-}
-
-/** Switchboard's promise judge, word for word but a store's name in an example (watch.rs:217, PROMISE_JUDGE). */
-const PROMISE_JUDGE = `This is a promise you made. Decide whether it held, from what's known now, by what it was for: held is true when that came about, as your steps or your words show, in this work or another (you needn't have announced it, it may have been done just before you said it, and a step that only makes sense once an earlier part happened shows that part too), and when it's no longer wanted (your person declined it, or the plan changed). When it has a check, that ran just now and what it returned is listed: it shows whether what was promised was done, or, for one made on a condition, whether the condition came about. One made on a condition ("if it hasn't replied by Tuesday, I'll call", "if the build fails, I'll fix it") holds when the condition never came about (they replied, the build passed), since nothing was owed; never take the condition as met on a guess: when nothing known shows whether it came about, held is false and the note says it couldn't be told. When it was to happen once something else did (your person's approval or answer, a merge, a deploy, a build, a delivery) and that hasn't happened yet, while the work still waits on it (an ask still open in their queue, or something it still expects itself, listed, like a wake for that merge), it isn't broken: it's waiting, so held is false and waiting is true. It's broken only when what's known shows what it was for didn't happen though it could have. When it didn't hold, headline says what didn't happen in at most six plain words (under 40 characters), past tense, leading with the verb, like "Didn't send the pickup push" or "Printer jobs never started" (no quotes, no "I said"); otherwise it's empty. Reply with JSON only: {"held": true|false, "waiting": true|false, "note": "<one sentence>", "headline": "<a few words>"}`
-
-/** What a promise's work did since it was said (from its message, when it was read from one), for the judge. */
-const didSince = (db: Database, x: Expectation, thread: ThreadId) => {
-  const from = x.said ?? x.setSeq
-  const steps = db
-    .query<{ body: string }, [string, number]>(
-      "SELECT body FROM thread_items WHERE thread = ? AND seq > ? ORDER BY seq DESC LIMIT 40",
-    )
-    .all(thread, from)
-    .toReversed()
-    .map((r) => {
-      const b: unknown = JSON.parse(r.body)
-      const kind = text(field(b, "kind"))
-      if (kind === "tool") {
-        return `- called ${text(field(b, "name"))} ${clip(JSON.stringify(field(b, "input")), 200)}`
-      }
-      if (kind === "result") {
-        return `  → ${clip(text(field(b, "output")), 200)}`
-      }
-      return `- ${kind}: ${clip(text(field(b, "text")), 300)}`
-    })
-  const said = db
-    .query<{ source: string; text: string }, [string, number]>(
-      `SELECT source, ${saidSql("messages")} AS text FROM messages WHERE space = ? AND seq > ? ORDER BY seq DESC LIMIT 10`,
-    )
-    .all(x.space, from)
-    .toReversed()
-    .map((m) => `- ${SAID_BY[whoOf(m.source)]}: ${clip(m.text, 300)}`)
-  return [
-    steps.length > 0 ? `Its work since:\n${steps.join("\n")}` : "Its work has done nothing since.",
-    said.length > 0 ? `Said in its space since:\n${said.join("\n")}` : "",
-  ]
-    .filter((s) => s !== "")
-    .join("\n\n")
-    .slice(-8000)
-}
-
-/** How many tasks and items beside its work the judge reads about. */
-const ELSEWHERE = 8
-
-/**
- * What was done for a promise outside its work's own steps, for the judge: the tasks its work or
- * space handed it to, and tasks anywhere naming it, that ran since it was made, with what each
- * reported; and the asks of its space answered or closed since. A promise is often kept by a task
- * ("I'll have the task fix it") or through a card the user approved, which the work's last steps
- * and its space's last messages, crowded by other talk, never show (Dec 8: four kept promises,
- * three of them kept by their tasks and one by an approved card, judged broken as "nothing known
- * shows it").
- */
-export const elsewhereSince = (db: Database, x: Expectation, work: ThreadId) => {
-  const tasks = db
-    .query<
-      { thread: string; parent: string | null; title: string; status: string; result: string },
-      [number]
-    >(
-      `SELECT thread, parent, title, status, result FROM threads
-       WHERE thread NOT LIKE 'space:%' AND (status IN ('running', 'waiting') OR ended_at >= ?)`,
-    )
-    .all(x.setAt)
-  const handed = tasks.filter((t) => t.parent === work || t.parent === `space:${x.space}`)
-  const words = distinctive(x.what)
-  const named = naming(
-    words,
-    tasks.map((t) => `${t.title} ${t.result}`),
-  )
-    .flatMap((i) => tasks[i] ?? [])
-    .filter((t) => !handed.some((h) => h.thread === t.thread))
-  const ran = [...handed.toReversed(), ...named]
-    .slice(0, ELSEWHERE)
-    .map((t) => `- ${t.thread} "${t.title}" (${t.status}): ${clip(t.result, 600)}`)
-  const asks = db
-    .query<
-      { id: string; status: string; said: string; answer: string | null },
-      [string, number, number]
-    >(
-      `SELECT id, status, answer, trim(coalesce(json_extract(data, '$.title'), '') || ' ' ||
-         coalesce(json_extract(data, '$.body'), '')) AS said
-       FROM action_items WHERE space = ? AND status != 'open' AND (opened_at >= ? OR closed_at >= ?)
-       ORDER BY coalesce(closed_at, opened_at) DESC LIMIT ${ELSEWHERE}`,
-    )
-    .all(x.space, x.setAt, x.setAt)
-    .map(
-      (a) =>
-        `- ${a.id} (${a.status}${a.answer === null ? "" : `, answered ${clip(a.answer, 200)}`}): ${clip(a.said, 300)}`,
-    )
-  return [
-    ran.length > 0
-      ? `Tasks it was handed to, or naming it, that ran since:\n${ran.join("\n")}`
-      : "",
-    asks.length > 0 ? `Asks in its space answered or closed since:\n${asks.join("\n")}` : "",
-  ]
-    .filter((s) => s !== "")
-    .join("\n\n")
-    .slice(-6000)
-}
-
 const running = (db: Database, thread: ThreadId) =>
   db.query<{ status: string }, [string]>("SELECT status FROM threads WHERE thread = ?").get(thread)
     ?.status === "running"
@@ -760,9 +512,6 @@ const workOfIn = (config: ExpectConfig, x: Expectation) => x.thread ?? config.th
 
 /** One held back, by what it is now: a new time or a wake makes it another. */
 const keyOf = (x: Expectation) => `${x.id}:${x.setSeq}:${x.wokeAt ?? 0}`
-
-/** Judged by the promise judge, as Switchboard's `for_the_judge`: a promise without a `when`. */
-const forTheJudge = (x: Expectation) => x.promise && x.when === null
 
 export interface ExpectConfig {
   /** A space's master thread. */
@@ -774,13 +523,10 @@ export interface ExpectConfig {
   readonly kick: (thread: ThreadId) => Effect.Effect<void>
 }
 
-class Unread extends Schema.TaggedError<Unread>()("Unread", { reason: Schema.String }) {}
-
 /** Watches, deadlines and judging, and retiring what dropped work made. */
 export const expectationWorker = (config: ExpectConfig) =>
   Effect.gen(function* working() {
     const brain = yield* Brain
-    const models = yield* Models
     const ingest = (type: string, key: string, payload: unknown) =>
       Effect.orDie(brain.ingest([{ id: EventId.make(key), type, source: "autonomy", payload }]))
     // A record and the wake it owes its work, in one write, then the work started.
@@ -810,44 +556,6 @@ export const expectationWorker = (config: ExpectConfig) =>
     // When each one held back is looked at again: one still waiting rests, one whose work is
     // running is looked at each minute (watch.rs:76-79, `resting` and `rested`).
     const later = new Map<string, number>()
-    const rested = new Map<string, number>()
-    const rest = (x: Expectation) =>
-      Effect.sync(() => {
-        const n = rested.get(keyOf(x)) ?? 0
-        later.set(
-          keyOf(x),
-          Date.now() + Math.min(FIRST_REST_MS * 2 ** Math.min(n, 8), WAITING_RESTS_MS),
-        )
-        rested.set(keyOf(x), n + 1)
-      })
-
-    /** The verdict on a promise from what's known now (watch.rs:219-226, 347-374). */
-    const verdictOn = (x: Expectation) =>
-      Effect.gen(function* judging() {
-        const now = Date.now()
-        const work = workOfIn(config, x)
-        const checked =
-          x.check === null
-            ? ""
-            : yield* Effect.match(brain.query(scoped(x.check, x.said ?? x.setSeq)), {
-                onFailure: (e) =>
-                  `Its check (${JSON.stringify(x.check)}) couldn't run: ${e.reason}\n`,
-                onSuccess: (found) =>
-                  `Its check (${JSON.stringify(x.check)}) returned: ${JSON.stringify(found.rows).slice(0, 3000)}\n`,
-              })
-        const known = yield* brain.read(evidenceRead, x, work)
-        const evidence = `${checked}${known.did}\n${waitsOn(known, x, work, (y) => workOfIn(config, y))}\n`
-        // One its work was woken to keep is due once that turn has had its go (watch.rs:422-441).
-        const due = moment(x.judgeAt ?? x.by ?? now, "UTC")
-        const input = `Expectation (due ${due} UTC; it's now ${moment(now, "UTC")} UTC): ${x.what}\n\nWhat's known now:\n${evidence}`
-        const reply = jsonOf((yield* models.complete("gate", PROMISE_JUDGE, input)).text)
-        const held = field(reply, "held")
-        if (typeof held !== "boolean") {
-          return yield* new Unread({ reason: "The judge's reply had no verdict" })
-        }
-        return { held, waiting: field(reply, "waiting") === true, note: text(field(reply, "note")) }
-      })
-
     const evaluate = (x: Expectation) =>
       Effect.map(
         holds(x.check ?? x.when ?? {}, x),
@@ -898,38 +606,6 @@ export const expectationWorker = (config: ExpectConfig) =>
         })
       })
 
-    // A promise at its time, or ten minutes after the turn it woke (watch.rs:347-407): kept, it's
-    // met; still waiting on something, it rests; not kept yet, its work wakes to keep it; not kept
-    // after that, it's broken. A call that failed is tried again the same way (watch.rs:320-324).
-    const judgePromise = (x: Expectation) =>
-      Effect.gen(function* judging() {
-        const v = yield* verdictOn(x)
-        // Its statement ends where the line goes on (watch.rs:433).
-        const said = x.what.trim().replace(/\.+$/u, "")
-        if (v.held) {
-          yield* met(x)
-        } else if (v.waiting) {
-          yield* rest(x)
-        } else if (x.wokeAt === null) {
-          yield* woke(
-            x,
-            "deadline",
-            Date.now() + AFTER_DEADLINE,
-            `It's time to keep what you promised${x.by === null ? "" : ` (due ${at(x.by)})`}: ${said}. ${x.otherwise}`.trim(),
-          )
-        } else {
-          yield* broken(
-            x,
-            `You promised: ${said}. It isn't done${v.note === "" ? "." : `: ${v.note}`}`,
-          )
-        }
-      }).pipe(
-        Effect.tapError((cause) =>
-          Effect.logWarning(`Couldn't judge promise ${x.id}: ${cause.reason}`),
-        ),
-        Effect.catch(() => rest(x)),
-      )
-
     // At its time, still waiting.
     const due = (x: Expectation, by: number) =>
       Effect.gen(function* deadline() {
@@ -946,10 +622,12 @@ export const expectationWorker = (config: ExpectConfig) =>
         if (x.check === null) {
           yield* ingestWaking(
             ExpectationLapsed.type,
-            `lapsed:${x.id}:${by}`,
+            x.promise ? `scheduled:${x.id}:${x.setSeq}` : `lapsed:${x.id}:${by}`,
             { id: x.id },
             x,
-            lapseText(x, by),
+            x.promise
+              ? `Scheduled work: ${x.what}. ${x.otherwise} Verify any conditions, approval and prior completion before acting. If still waiting, attach to the actual trigger.`
+              : lapseText(x, by),
           )
           return
         }
@@ -1081,7 +759,6 @@ export const expectationWorker = (config: ExpectConfig) =>
     // (the task it watched ended after all) or the task it watched was dropped: looked at every few
     // minutes, so none stays open after what it was about came out.
     let swept = 0
-    const rejudged = new Map<string, number>()
     const sweep = Effect.gen(function* sweeping() {
       if (Date.now() - swept < SWEEP_MS) {
         return
@@ -1095,20 +772,6 @@ export const expectationWorker = (config: ExpectConfig) =>
           yield* resolve(`broken:${x.id}`)
         }
       }
-      // A promise judged broken is judged again now and then while its surprise is open, for a
-      // week: kept after all (its task landed late, the card was answered), its surprise is over.
-      // Dec 9: five kept promises sat open as broken for a day or more, nothing looking again.
-      const now = Date.now()
-      const again = (yield* brain.read(brokenPromisesRead, now - REJUDGE_FOR_MS))
-        .filter((x) => now - (rejudged.get(x.id) ?? x.closedAt ?? 0) >= REJUDGE_MS)
-        .slice(0, REJUDGE_EACH)
-      for (const x of again) {
-        rejudged.set(x.id, now)
-        const v = yield* Effect.option(verdictOn(x))
-        if (Option.isSome(v) && v.value.held) {
-          yield* resolve(`broken:${x.id}`)
-        }
-      }
     })
 
     const tick = Effect.gen(function* ticking() {
@@ -1119,7 +782,6 @@ export const expectationWorker = (config: ExpectConfig) =>
       for (const key of later.keys()) {
         if (!keys.has(key)) {
           later.delete(key)
-          rested.delete(key)
         }
       }
       for (const x of open) {
@@ -1128,13 +790,10 @@ export const expectationWorker = (config: ExpectConfig) =>
           continue
         }
         const busy = yield* brain.read(runningRead, workOfIn(config, x))
-        // A promise waits for the turn running in its work to end (a few hours at most), so it's
-        // judged on all it did (watch.rs:307-310); a watch or check after its wake, half an hour.
-        const waits = forTheJudge(x) || x.wokeAt !== null
-        if (busy && waits && now - time < (forTheJudge(x) ? PROMISE_WAITS_MS : JUDGE_ANYWAY)) {
+        if (x.promise && x.when === null && x.wokeAt !== null) {
+          yield* met(x)
+        } else if (busy && x.wokeAt !== null && now - time < JUDGE_ANYWAY) {
           later.set(keyOf(x), now + MINUTE)
-        } else if (forTheJudge(x)) {
-          yield* judgePromise(x)
         } else if (x.wokeAt === null && x.by !== null) {
           yield* due(x, x.by)
         } else {
@@ -1501,27 +1160,6 @@ const firstsOf = (db: Database) => {
   return known
 }
 
-/** The items open in the user's queue, oldest first, with their words. */
-const openItems = (db: Database) =>
-  db
-    .query<OpenItem, []>(
-      `SELECT id, space, followers, trim(coalesce(json_extract(data, '$.title'), '') || ' ' ||
-         coalesce(json_extract(data, '$.body'), '')) AS said
-       FROM action_items WHERE status = 'open' ORDER BY opened_at ASC`,
-    )
-    .all()
-
-/** What the promise judge reads about one: what its work did since, and what it may wait on. */
-const evidenceRead = defineRead(
-  "autonomy/expect/evidence",
-  (db, x: Expectation, work: ThreadId) => ({
-    did: [didSince(db, x, work), elsewhereSince(db, x, work)].filter((s) => s !== "").join("\n\n"),
-    open: openItems(db),
-    person: userOf(db)?.name ?? "",
-    expected: openExpectations(db),
-  }),
-)
-
 const newsRead = defineRead(
   "autonomy/expect/news",
   (db, x: Expectation, rows: readonly Readonly<Record<string, unknown>>[]) => news(db, x, rows),
@@ -1536,18 +1174,6 @@ const scriptGoneRead = defineRead("autonomy/expect/script-gone", (db, x: Expecta
 )
 
 const brokenWatchesRead = defineRead("autonomy/expect/broken-watches", (db) => brokenWatches(db))
-
-/** Promises judged broken since `after` whose surprise is still open: what the sweep judges again. */
-const brokenPromisesRead = defineRead("autonomy/expect/broken-promises", (db, after: number) =>
-  db
-    .query<Row, [number]>(
-      `SELECT e.* FROM expectations e JOIN surprises s ON s.id = 'broken:' || e.id
-       WHERE s.status = 'open' AND e.status = 'broken' AND e.promise = 1 AND e.when_q IS NULL
-         AND e.closed_at >= ? ORDER BY e.closed_at ASC`,
-    )
-    .all(after)
-    .map(toExpectation),
-)
 
 /** Whether any of these tasks was dropped. */
 const anyDroppedRead = defineRead("autonomy/expect/any-dropped", (db, tasks: readonly string[]) =>

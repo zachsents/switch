@@ -1190,7 +1190,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     took: readonly number[] = [],
   ) {
     live.turn = turn
-    turn.promises = !live.once
+    turn.checkReply = !live.once
     turn.account = hosts.account(live.host.id)
     waiters.set(turn.id, yield* Deferred.make<Ended>())
     yield* ingest([

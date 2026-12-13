@@ -4,18 +4,17 @@ import type { Incoming } from "@switch/brain"
 
 import { blockText } from "./claude.ts"
 import type { CliBlock, CliMessage, CliModelUsage } from "./claude.ts"
-import { STOPPED, TurnDelta, TurnEnded, TurnResult, TurnText, TurnTool } from "./events.ts"
-import type { Thread, TurnEnd, TurnStatus, Usage } from "./events.ts"
 import {
-  choosesEnd,
-  commitments,
-  nudge,
-  posted,
-  setsWatch,
-  UNCHOSEN,
-  UNSAID,
-  UNSENT,
-} from "./promised.ts"
+  ChildStep,
+  STOPPED,
+  TurnDelta,
+  TurnEnded,
+  TurnResult,
+  TurnText,
+  TurnTool,
+} from "./events.ts"
+import type { Thread, TurnEnd, TurnStatus, Usage } from "./events.ts"
+import { choosesEnd, posted, UNCHOSEN, UNSAID, UNSENT } from "./choice.ts"
 
 const MAX_OUTPUT = 16_000
 
@@ -38,12 +37,7 @@ export interface Running {
   woken: boolean
   /** Each answering step's final text, in order: what the user is owed. */
   readonly replies: string[]
-  /** Whether its closing words are read for promises (promised.ts): a one-shot run's aren't. */
-  promises: boolean
-  /** It set something that brings its work back: an expectation, an item, a follow, a task. */
-  watched: boolean
-  /** What it posted to the user, read with its closing words. */
-  readonly said: string[]
+  checkReply: boolean
   /** What it ended on before its line back, which is what it ends on still. */
   closing: string | null
   /** It made an explicit choice: said something, reacted, put up an item, showed something, or chose nothing. */
@@ -88,9 +82,7 @@ export const newTurn = (thread: Thread): Running => ({
   sensed: new Set(),
   woken: false,
   replies: [],
-  promises: true,
-  watched: false,
-  said: [],
+  checkReply: true,
   closing: null,
   chose: false,
   choiceAsked: false,
@@ -193,12 +185,8 @@ type Block = NonNullable<ReturnType<typeof blocks>[number]>
 const toolUsed = (t: Running, b: Block, add: Add) => {
   add(TurnTool.type, { id: b.id ?? "", name: b.name ?? "", input: capInput(b.input) })
   t.tools.set(b.id ?? "", Date.now())
-  if (setsWatch(b.name ?? "", b.input)) {
-    t.watched = true
-  }
   const words = posted(b.name ?? "", b.input)
   if (words !== "") {
-    t.said.push(words)
     t.saying.add(b.id ?? "")
   }
   if (choosesEnd(b.name ?? "", b.input)) {
@@ -347,22 +335,6 @@ const absorbMessage = (t: Running, m: CliMessage, add: Add, batch: Batch) => {
   }
 }
 
-/**
- * Ending on a promise of later work with nothing set to bring it back: one line back, once
- * (promised.ts). What it ended on is kept as what it ends on.
- */
-const lineBack = (t: Running, ended: CliMessage) => {
-  if (!t.promises || t.closing !== null || t.interrupted || ended.is_error === true || t.watched) {
-    return null
-  }
-  const promised = commitments([ended.result ?? "", ...t.said].join("\n"))
-  if (promised.length === 0) {
-    return null
-  }
-  t.closing = ended.result ?? ""
-  return nudge(promised)
-}
-
 /** Times a turn is sent back to say what never went: the reply check lets the third send through. */
 const UNSENT_BACKS = 3
 
@@ -377,7 +349,7 @@ const unsentBack = (t: Running, ended: CliMessage) => {
     !t.unsent ||
     t.owed.size === 0 ||
     t.unsentAsked >= UNSENT_BACKS ||
-    !t.promises ||
+    !t.checkReply ||
     t.interrupted ||
     ended.is_error === true
   ) {
@@ -397,7 +369,7 @@ const choiceBack = (t: Running, ended: CliMessage) => {
   if (
     t.chose ||
     t.choiceAsked ||
-    !t.promises ||
+    !t.checkReply ||
     t.thread.parent !== null ||
     t.interrupted ||
     ended.is_error === true
@@ -410,8 +382,7 @@ const choiceBack = (t: Running, ended: CliMessage) => {
 }
 
 /** What a turn that ended goes back to do first, if anything. */
-const backOf = (t: Running, ended: CliMessage) =>
-  lineBack(t, ended) ?? unsentBack(t, ended) ?? choiceBack(t, ended)
+const backOf = (t: Running, ended: CliMessage) => unsentBack(t, ended) ?? choiceBack(t, ended)
 
 /** What a turn ended on: its last words, or those before its line back, whose answer is an aside. */
 const endedOn = (t: Running, ended: CliMessage) =>
@@ -452,6 +423,10 @@ export const absorb = (t: Running, batch: readonly CliMessage[]) => {
   }
   const state: Batch = { ended: null, step: null }
   for (const m of batch) {
+    if (m.childStep !== undefined) {
+      add(ChildStep.type, m.childStep)
+      continue
+    }
     const own = (m.parent_tool_use_id ?? null) === null
     if (m.type === "stream_event") {
       if (own && m.event?.delta?.type === "text_delta") {

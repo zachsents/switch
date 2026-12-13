@@ -26,6 +26,14 @@ export interface Launch {
 
 /** The fields of Claude Code's stream-json messages that the runner reads. */
 export interface CliMessage {
+  readonly childStep?: {
+    caller?: string
+    child: string
+    title: string
+    action: string
+    status: "running" | "done" | "failed" | "interrupted"
+    result: string
+  }
   readonly type: string
   readonly subtype?: string
   readonly session_id?: string

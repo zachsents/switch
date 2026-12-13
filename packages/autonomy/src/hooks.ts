@@ -5,7 +5,8 @@
 // only looks (readOnlyHint) or what it changes stays in Switch (openWorldHint false: the brain, the
 // user's own chat), and Claude Code's own that write. A turn's own words reach no one now, so
 // its stop has nothing to check: the reply check reads what's said (autonomy app.ts `say`).
-import { Brain, defineRead } from "@switch/brain"
+import { ChildStep } from "@switch/agent"
+import { Brain, defineRead, EventId } from "@switch/brain"
 import { Gateway } from "@switch/gateway"
 import { Models } from "@switch/models"
 import type { SpaceId, ThreadId, TurnId } from "@switch/brain"
@@ -25,6 +26,8 @@ export const hookSettings = (url: string, before: readonly object[] = [], query 
         ...before,
         { matcher: "*", hooks: [{ type: "http", url: `${url}/pre-tool${query}`, timeout: 10 }] },
       ],
+      SubagentStart: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 5 }] }],
+      SubagentStop: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 5 }] }],
       Stop: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 20 }] }],
     },
   })
@@ -46,7 +49,9 @@ interface Found {
 /** The thread a Claude Code session is, and the threads it works under: `whereIs` reads its space. */
 const sessionRead = defineRead("autonomy/hooks/session", (db, session: string): Found | null => {
   const row = db
-    .query<ThreadRow, [string]>("SELECT thread, parent, turn FROM threads WHERE session = ?")
+    .query<ThreadRow, [string]>(
+      "SELECT thread, parent, turn FROM threads WHERE session = ? AND status = 'running'",
+    )
     .get(session)
   if (!row) {
     return null
@@ -160,6 +165,32 @@ export const hooks = Effect.fnUntraced(function* serving(
     return fresh
   }
 
+  const childStep = (body: unknown, thread: ThreadId, turn: TurnId | null) =>
+    Effect.gen(function* recording() {
+      const child = text(field(body, "agent_id"))
+      const kind = text(field(body, "hook_event_name"))
+      if (!child || !turn || !["SubagentStart", "SubagentStop", "PreToolUse"].includes(kind)) {
+        return
+      }
+      const done = kind === "SubagentStop"
+      yield* brain.ingest([
+        {
+          id: EventId.make(crypto.randomUUID()),
+          type: ChildStep.type,
+          source: "agent",
+          payload: {
+            thread,
+            turn,
+            child,
+            title: text(field(body, "agent_type")) || "Agent",
+            action: text(field(body, "tool_name")) || kind,
+            status: done ? "done" : "running",
+            result: done ? text(field(body, "last_assistant_message")).slice(-16_000) : "",
+          },
+        },
+      ])
+    })
+
   const preTool = (body: unknown) =>
     Effect.gen(function* pre() {
       const session = text(field(body, "session_id"))
@@ -167,6 +198,7 @@ export const hooks = Effect.fnUntraced(function* serving(
       if (where?.space === null || where === null) {
         return {}
       }
+      yield* Effect.ignore(childStep(body, where.thread, where.turn))
       const tool = text(field(body, "tool_name"))
       const input = JSON.stringify(field(body, "tool_input") ?? {})
       const before = yield* brain.read(toolsSoFarRead, where.thread)
@@ -210,7 +242,15 @@ export const hooks = Effect.fnUntraced(function* serving(
     if (path.endsWith("/pre-tool")) {
       handled = preTool(body)
     } else if (path.endsWith("/stop")) {
-      handled = stop()
+      handled = text(field(body, "agent_id"))
+        ? Effect.gen(function* child() {
+            const found = yield* brain.read(sessionRead, text(field(body, "session_id")))
+            if (found) {
+              yield* childStep(body, found.thread, found.turn)
+            }
+            return {}
+          })
+        : stop()
     }
     if (handled === null) {
       return new Response("Not found", { status: 404 })
