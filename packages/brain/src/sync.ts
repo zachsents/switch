@@ -23,6 +23,8 @@ export interface View {
   readonly snapshot: Read<[], Readonly<Record<string, unknown>>>
   /** Whether a live event goes to clients. High-rate streams don't, unless a widget watches the type. */
   readonly live: Read<[event: StoredEvent], boolean>
+  /** A private transition may only travel as its public projection, even under a widget watch. */
+  readonly project?: ReadonlyMap<string, Read<[event: StoredEvent], StoredEvent>>
   /** Older history, by name: a space's chat, a thread's transcript. */
   readonly pages: Readonly<Record<string, Read<[args: unknown], unknown>>>
   /** Whether a client may send this command; some only the core's own routes dispatch. */
@@ -189,9 +191,17 @@ export const syncLayer = (view: View) =>
             after = snapshot.seq
           }
           const out = brain.changes(after).pipe(
-            Stream.filterEffect((e) =>
-              watches(watched, e.type) ? Effect.succeed(true) : brain.read(view.live, e),
-            ),
+            Stream.mapEffect((e) => {
+              const projection = view.project?.get(e.type)
+              if (projection !== undefined) {
+                return brain.read(projection, e)
+              }
+              if (watches(watched, e.type)) {
+                return Effect.succeed(e)
+              }
+              return brain.read(view.live, e).pipe(Effect.map((show) => (show ? e : null)))
+            }),
+            Stream.filter((e): e is StoredEvent => e !== null),
             Stream.groupedWithin(512, "50 millis"),
             Stream.runForEach((events) => send({ type: "events", events })),
           )

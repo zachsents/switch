@@ -766,6 +766,34 @@ const labeledAccounts = (db: Database) => {
   return accounts.map((a) => ({ ...a, label: labels.get(a.host) ?? a.host }))
 }
 
+// A set is already called running while queued on an offline host. Require its matching
+// host start. The two point lookups recover the explicit purpose and actual start time
+// without replaying the scripts projection or guessing from a command or its name.
+export const backgroundJobs = (db: Database) =>
+  db
+    .query<{ id: string; thread: ThreadId; name: string; since: number; turn: TurnId | null }, []>(
+      `SELECT s.id, s.thread, s.name, started.time AS since, t.turn
+     FROM scripts s CROSS JOIN threads t ON t.thread=s.thread
+     CROSS JOIN spaces a ON a.id=s.space AND a.archived=0
+     CROSS JOIN events configured ON configured.seq=s.gen AND configured.type='script.set'
+     CROSS JOIN events started ON started.id='script.started:' || s.id || ':' || s.gen || ':' || s.pid
+       AND started.type='script.started'
+     WHERE s.status='running' AND s.pid IS NOT NULL AND s.thread GLOB 'task-*'
+       AND json_extract(configured.payload, '$.purpose')='job'
+     ORDER BY started.time, s.id`,
+    )
+    .all()
+    .filter(({ turn }) => turn === null || !wokenTurn(db, turn) || !sensedTurn(db, turn))
+    .map(({ id, thread, name, since }) => ({ id, thread, name, since }))
+
+// Reconnect replays the same transitions as the live stream. Replace each with the
+// current full list, never script bodies or output, retaining the original cursor.
+const background = defineRead("core/view/background", (db, event: StoredEvent): StoredEvent => ({
+  ...event,
+  type: "background.changed",
+  payload: { backgroundJobs: backgroundJobs(db) },
+}))
+
 const snapshot = (db: Database) => {
   const tree = spaces(db)
   return {
@@ -774,6 +802,7 @@ const snapshot = (db: Database) => {
     reads: reads.snapshot(db),
     replies: replies(db),
     threads: threads(db),
+    backgroundJobs: backgroundJobs(db),
     actions: actions(db),
     closedActions: closedActions(db),
     widgets: widgets(db),
@@ -872,9 +901,19 @@ const threadArgs = Schema.decodeUnknownOption(Schema.Struct({ thread: ThreadId, 
 export const clientView: View = {
   snapshot: defineRead("core/view/snapshot", snapshot),
   live: defineRead("core/view/live", live),
+  project: new Map([
+    ["script.set", background],
+    ["script.started", background],
+    ["script.ended", background],
+    ["script.retired", background],
+  ]),
   // Pairing and revoking go through the core's /auth routes, which check the caller's scopes.
   accepts: (command) => !command.startsWith("credential."),
-  acceptsEvent: (event) => !event.startsWith("item.") && !event.startsWith("connection."),
+  acceptsEvent: (event) =>
+    event !== "background.changed" &&
+    !event.startsWith("script.") &&
+    !event.startsWith("item.") &&
+    !event.startsWith("connection."),
   pages: {
     memories: defineRead("core/view/memories", (db, _args: unknown) => memoriesPage(db)),
     system: defineRead("core/view/system", (db, _args: unknown) => systemPage(db)),

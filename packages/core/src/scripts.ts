@@ -39,6 +39,9 @@ import { scriptOf, scriptToken } from "./credentials.ts"
 import type { ScriptSpec, ToCore } from "./link.ts"
 import { web } from "./web.ts"
 
+// Only a finite job is work to show. Older scripts and internal checks have no purpose tag.
+export const ScriptPurpose = Schema.Literals(["job", "watch", "service"])
+
 export const ScriptSet = defineEvent(
   "script.set",
   1,
@@ -46,6 +49,7 @@ export const ScriptSet = defineEvent(
     id: Schema.String,
     name: Schema.String,
     space: SpaceId,
+    purpose: Schema.optionalKey(ScriptPurpose),
     /** The work that set it. */
     thread: Schema.optionalKey(ThreadId),
     machine: Schema.String,
