@@ -387,6 +387,13 @@ const connect = (s: Start, proc: Proc) =>
         })
       }
     }
+    // Lookup turns have no native tools. Their registered apps gateway enforces read-only calls.
+    const lookupCall = (entry: Json) =>
+      s.permissions.apps === "look" &&
+      s.mcp.apps !== undefined &&
+      entry.type === "mcpToolCall" &&
+      entry.server === "apps"
+
     const providerEvent = (method: string, p: Json) => {
       const source = str(p.threadId)
       const entry = obj(p.item)
@@ -411,7 +418,8 @@ const connect = (s: Start, proc: Proc) =>
       if (
         (method === "item/started" || method === "item/completed") &&
         s.permissions.tools.length === 0 &&
-        executableItems.has(str(obj(p.item).type))
+        executableItems.has(str(entry.type)) &&
+        !lookupCall(entry)
       ) {
         out.push({ type: "result", is_error: true, result: "Tools unavailable for completion" })
         proc.kill()
