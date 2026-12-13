@@ -134,8 +134,9 @@ async function driven(tab) {
 async function report() {
   if (!port) return
   const window = await chrome.windows.getLastFocused().catch(() => null)
-  if (!window?.focused) return emit({ type: "page", hidden: true })
+  if (!window?.focused || window.incognito) return emit({ type: "page", hidden: true })
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+  if (tab?.incognito || tab?.windowId !== window.id) return emit({ type: "page", hidden: true })
   if (tab)
     emit({
       type: "page",

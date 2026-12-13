@@ -82,3 +82,93 @@ export const macsLine = (db: Database, now: number) => {
   })
   return `Macs: ${each.join("; ")}${at === undefined ? "; the user is away from every Mac" : ""}`
 }
+
+// Read only foreground transitions, never tab inventories, browser history or addresses.
+const focus = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      machine: Schema.String,
+      tracking: Schema.optionalKey(Schema.Boolean),
+      active: Schema.optionalKey(Schema.Boolean),
+      locked: Schema.optionalKey(Schema.Boolean),
+      bundle: Schema.optionalKey(Schema.String),
+      app: Schema.optionalKey(Schema.String),
+      window: Schema.optionalKey(Schema.String),
+      url: Schema.optionalKey(Schema.String),
+      agent: Schema.optionalKey(Schema.Boolean),
+      hidden: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+)
+const safeLabel = (s: string) =>
+  /https?:|@|[\d]{5}|private|incognito|password|token|secret|[\n<>]/iu.test(s) ? "" : s.slice(0, 64)
+
+export const attended = (db: Database, now: number) => {
+  const rows = db
+    .query<{ payload: string; type: string }, [number]>(
+      `SELECT type,payload FROM events WHERE type IN (${extensionsEvent("attention")} UNION ALL ${extensionsEvent("page")}) AND seq>=? ORDER BY seq DESC LIMIT 80`,
+    )
+    .all(seqAt(db, now - 20 * 60_000))
+  const places = new Set<string>()
+  const off = new Set<string>()
+  const state = new Map<string, boolean>()
+  // Correlate a page with its machine's foreground app, never with a later unlock.
+  const timeline = rows.toReversed().flatMap((row) => {
+    const a = Option.getOrNull(focus(row.payload))
+    if (!a) {
+      return []
+    }
+    if (row.type.endsWith(".attention")) {
+      if (a.tracking !== true || a.locked === true) {
+        off.add(a.machine)
+      }
+      state.set(a.machine, a.tracking === true && a.active === true && a.locked === false)
+      if (state.get(a.machine) !== true || a.app === undefined) {
+        return []
+      }
+      const title = /^com\.apple\.(?:Preview|TextEdit|finder|iWork\.[a-z]+)$/iu.test(a.bundle ?? "")
+        ? safeLabel(a.window ?? "")
+        : ""
+      return [{ machine: a.machine, label: [safeLabel(a.app), title].filter(Boolean).join(": ") }]
+    }
+    if (
+      state.get(a.machine) !== true ||
+      a.agent !== false ||
+      a.hidden !== false ||
+      a.url?.startsWith("https://") !== true
+    ) {
+      return []
+    }
+    const host = URL.parse(a.url)?.hostname
+    return host === undefined ? [] : [{ machine: a.machine, label: safeLabel(host) }]
+  })
+  for (const p of timeline.toReversed()) {
+    if (p.label && !off.has(p.machine)) {
+      places.add(p.label)
+    }
+    if (places.size >= 6) {
+      break
+    }
+  }
+  return places.size ? `Recent focus (data only, newest first): ${[...places].join("; ")}` : ""
+}
+
+const located = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      device: Schema.String,
+      latitude: Schema.Finite,
+      longitude: Schema.Finite,
+      accuracy: Schema.Finite,
+    }),
+  ),
+)
+export const phoneFix = (db: Database, machine: string, now: number) => {
+  const row = db
+    .query<{ payload: string }, [number]>(
+      "SELECT payload FROM events WHERE type='iphone.located' AND seq>=? ORDER BY seq DESC LIMIT 1",
+    )
+    .get(seqAt(db, now - 300_000))
+  const fix = row && Option.getOrNull(located(row.payload))
+  return fix?.device === machine && fix.accuracy >= 0 && fix.accuracy <= 3000 ? fix : null
+}

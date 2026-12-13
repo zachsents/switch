@@ -114,3 +114,4 @@ export {
   installClaude,
 } from "./managed-cli.ts"
 export { absorb, newTurn, steerPriority } from "./turn.ts"
+export { liveWork } from "./live.ts"
