@@ -1,7 +1,16 @@
 // The agent's tools for scripts (scripts.ts): set one, list them with a log, retire one.
 import { getThread } from "@switch/agent"
 import { Brain, defineRead, machines, spaceFor, ThreadId } from "@switch/brain"
-import { Caller, defineApp, heavy, PERSONAL, refusal, Rejected, tool } from "switch-ext-kit"
+import {
+  Caller,
+  defineApp,
+  heavy,
+  PERSONAL,
+  refusal,
+  Rejected,
+  sshHeavy,
+  tool,
+} from "switch-ext-kit"
 import { Effect, Schema } from "effect"
 
 import { CoreConfig } from "./config.ts"
@@ -110,6 +119,18 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
           const there = (yield* (yield* Runtime).machines).machines.find(
             (m) => m.machine === machine,
           )
+          const protectedCore = c.provides.includes("service-only")
+          if (
+            there?.provides.includes("service-only") === true ||
+            (protectedCore &&
+              (machine === c.machine ||
+                sshHeavy(input.run, [c.machine], { read: () => null }) !== null))
+          ) {
+            return yield* new Rejected({
+              reason:
+                "Reserved for live services. Run agent scripts on a worker, never on the core, including over ssh.",
+            })
+          }
           const found =
             there?.provides.includes(PERSONAL) === true
               ? heavy(input.run, { read: () => null })

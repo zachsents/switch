@@ -352,16 +352,15 @@ const layerSessions = Layer.unwrap(
       ...new Set(
         hosts.all
           .map((h) => h.machine)
-          .filter((m) => !m.provides.includes(PERSONAL))
+          .filter((m) => !m.provides.includes(PERSONAL) && !m.provides.includes("service-only"))
           .map((m) => m.id),
       ),
     ]
     // The user's laptops: what an agent runs there over ssh is refused as on them (guard.ts).
     const laptops = () => [
       ...new Set(
-        hosts.all
-          .map((h) => h.machine)
-          .filter((m) => m.provides.includes(PERSONAL))
+        [...hosts.all.map((h) => h.machine), { id: c.machine, provides: c.provides }]
+          .filter((m) => m.provides.includes(PERSONAL) || m.provides.includes("service-only"))
           .map((m) => m.id),
       ),
     ]

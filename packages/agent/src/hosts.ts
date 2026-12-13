@@ -668,6 +668,7 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
         const spare = eligible !== undefined || now - since >= NO_TURNS_AFTER_MS
         const fit = all().filter(
           (h) =>
+            !h.machine.provides.includes("service-only") &&
             (spare || !h.machine.provides.includes(NO_TURNS)) &&
             (provider === undefined || providerOf(h) === provider) &&
             (want === undefined || accountOfHost(h) === want) &&
