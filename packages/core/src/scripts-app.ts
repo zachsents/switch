@@ -6,7 +6,14 @@ import { Effect, Schema } from "effect"
 
 import { CoreConfig } from "./config.ts"
 import { Runtime } from "./runtime.ts"
-import { getScript, listScripts, RetireScript, scriptId, SetScript } from "./scripts.ts"
+import {
+  getScript,
+  listScripts,
+  RetireScript,
+  scriptId,
+  ScriptPurpose,
+  SetScript,
+} from "./scripts.ts"
 import type { Script } from "./scripts.ts"
 
 const LINES = 50
@@ -68,6 +75,7 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
       "set",
       {
         description: `Run a script outside any turn, on a machine (machine; by default the one this turn runs on, where its files are), for what nothing records: a port opening, a file appearing, a page changing, a command's result. It never holds a turn or a deploy.
+- purpose: job for active one-shot work (a check, build or render), watch for a passive wait, timer or monitor, service for a persistent process. Only jobs show in Running.
 - run: the script, sh unless it starts with #!. It's refused when the machine finds it would fail at once: a file it runs that's missing or not executable, or a shell script (its own or one it runs) that doesn't parse.
 - It fires an event with \`switch event <event> [json]\` (there even when the script sets its own PATH): recorded in this space as type <event>, source script, payload {stream: "scripts/<name>", script: <name>, space, data: <json>}. Watch it with expect's when: {"from": "events", "where": [{"field": "type", "op": "==", "value": "<event>"}, {"field": "payload.script", "op": "==", "value": "<name>"}]}.
 - Ending on its own is the event script.ended, data {code, tail} (its exit code and last lines; a failure that printed nothing has a note saying so), the same way: watch that for a command's end. While your work is live its failure comes to you alone, so make it print why it fails. Exit 75 (EX_TEMPFAIL) when it should come back later (a guard refused for now): it ends without counting as a failure.
@@ -76,6 +84,7 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
         input: Schema.Struct({
           name: Schema.String,
           run: Schema.String,
+          purpose: ScriptPurpose,
           machine: Schema.optionalKey(Schema.String),
           space: Schema.optionalKey(Schema.String),
         }),
@@ -130,6 +139,7 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
               ...(caller.thread !== null && { thread: caller.thread }),
               machine,
               run: input.run,
+              purpose: input.purpose,
             },
           })
           return { name, space, machine }
