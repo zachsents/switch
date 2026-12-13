@@ -423,15 +423,55 @@ const linesOf = (name: string) => {
   return lines
 }
 
-/** Whether a rule decided on this record lately. */
-const decidedFor = (db: Database, rule: string, seq: number) =>
-  db
-    .query(
-      `SELECT 1 FROM events d, json_each(json_extract(d.payload, '$.records')) r
-       WHERE d.type = 'triage.decided' AND d.time > ? AND json_extract(d.payload, '$.rule') = ?
-         AND json_extract(r.value, '$.seq') = ? LIMIT 1`,
-    )
-    .get(Date.now() - GIVE_UP_MS, rule, seq) !== null
+// Restart replay can ask about thousands of records at once. Expand each decision once
+// per reader, not once per record. Only the log cursor is a high-water mark: an earlier
+// record may be undecided even when a later one has a decision.
+interface Decisions {
+  through: number
+  readonly since: number
+  checked: number
+  readonly times: Map<string, Map<number, number>>
+}
+
+const recentDecisions = new WeakMap<Database, Decisions>()
+
+/** Whether a rule decided on this exact record within the sliding retry window. */
+const decidedFor = (db: Database, rule: string, seq: number) => {
+  const since = Date.now() - GIVE_UP_MS
+  let known = recentDecisions.get(db)
+  // Renew on a clock reversal or after one more window, bounding retained history.
+  if (known === undefined || since < known.checked || since - known.since >= GIVE_UP_MS) {
+    known = { through: 0, since, checked: since, times: new Map() }
+    recentDecisions.set(db, known)
+  }
+  known.checked = since
+  const head =
+    db
+      .query<{ seq: number | null }, []>(
+        "SELECT max(seq) AS seq FROM events WHERE type = 'triage.decided'",
+      )
+      .get()?.seq ?? 0
+  if (head > known.through) {
+    // The first read seeks by time. Subsequent ones seek only newly appended decisions.
+    const index = known.through === 0 ? "events_time_type" : "events_type"
+    const rows = db
+      .query<{ time: number; rule: string; record: number }, [number, number]>(
+        `SELECT d.time, json_extract(d.payload, '$.rule') AS rule,
+                json_extract(r.value, '$.seq') AS record
+         FROM events d INDEXED BY ${index}, json_each(d.payload, '$.records') r
+         WHERE d.type = 'triage.decided' AND d.seq > ? AND d.time > ?`,
+      )
+      .iterate(known.through, since)
+    for (const row of rows) {
+      const times = known.times.get(row.rule) ?? new Map<number, number>()
+      times.set(row.record, Math.max(times.get(row.record) ?? 0, row.time))
+      known.times.set(row.rule, times)
+    }
+    known.through = head
+  }
+  const at = known.times.get(rule)?.get(seq)
+  return at !== undefined && at > since
+}
 
 /** Whether the thread had a turn after `seq`. */
 const turnSince = (db: Database, thread: ThreadId, seq: number) =>
@@ -1260,6 +1300,7 @@ const readThroughRead = defineRead("autonomy/triage/read-through", readThrough)
 const notesSinceRead = defineRead(
   "autonomy/triage/notes-since",
   (db, space: SpaceId, since: number) => notesSince(db, space, since),
+  { urgent: "heavy" },
 )
 
 /** Sorts the tags in each batch the brain commits; returns the turns to wake. */

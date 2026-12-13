@@ -112,7 +112,7 @@ export interface BrainShape {
   readonly types: Effect.Effect<readonly string[]>
   /** The log and every projection's read models, to query. */
   readonly sources: readonly QuerySource[]
-  readonly query: (q: Query) => Effect.Effect<Found, Rejected>
+  readonly query: (q: Query, priority?: "interactive") => Effect.Effect<Found, Rejected>
   /**
    * `q` now, then again each time an event that can change it lands (at most every `spacing` ms),
    * and each minute when it looks back from now; only when what it finds changed.
@@ -269,6 +269,10 @@ const queryRead = defineRead(
       : { found }
   },
 )
+
+// Tool reads of projections can use the reserved context reader, but never the
+// one-row reader. Background watches and searches of the event log stay shared.
+const interactiveQuery = defineRead("brain/query-interactive", queryRead.run, { urgent: "heavy" })
 
 /** A page of the log after `cursor` through `through`, as stored. */
 const pageRead = defineRead("brain/page", (db, cursor: number, through: number, size: number) =>
@@ -625,10 +629,15 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
     })
 
   const sources = [EVENTS, ...config.projections.flatMap((p) => p.sources ?? [])]
-  const query = (q: Query) =>
-    Effect.flatMap(runRead(queryRead, [sources, q, Date.now()]), (r) =>
+  const query = (q: Query, priority?: "interactive") => {
+    const read =
+      priority === "interactive" && q.from !== undefined && q.from !== EVENTS.name
+        ? interactiveQuery
+        : queryRead
+    return Effect.flatMap(runRead(read, [sources, q, Date.now()]), (r) =>
       "rejected" in r ? Effect.fail(new Rejected(r.rejected)) : Effect.succeed(r.found),
     )
+  }
   const liveQuery = (q: Query, spacing = 1000): Stream.Stream<Found, Rejected> =>
     Stream.unwrap(
       Effect.gen(function* living() {
