@@ -12,7 +12,29 @@ export const CoreStalled = defineEvent(
   }),
 )
 
-export const stallsConfig = { events: [CoreStalled], projections: [], commands: [] }
+// No child arguments, environment, folder or traffic. Only the random request id and
+// timings. Between pulls includes socket buffers and scheduling on both ends.
+const delay = Schema.Struct({
+  request: Schema.String,
+  sent: Schema.Number,
+  hostPulled: Schema.Number,
+  hostWriting: Schema.Number,
+  corePulled: Schema.Number,
+  ms: Schema.Number,
+  serializeMs: Schema.Number,
+  sendQueueMs: Schema.Number,
+  writeMs: Schema.NullOr(Schema.Number),
+  hostDecodeMs: Schema.Number,
+  hostQueueMs: Schema.Number,
+  spawnMs: Schema.Number,
+  ackQueueMs: Schema.Number,
+  dispatchMs: Schema.Number,
+  transitMs: Schema.Number,
+})
+export type SpawnDelay = typeof delay.Type
+export const SpawnDelayed = defineEvent("core.spawn-delayed", 1, delay)
+
+export const stallsConfig = { events: [CoreStalled, SpawnDelayed], projections: [], commands: [] }
 
 const TICK_MS = 250
 const STALL_MS = 1000

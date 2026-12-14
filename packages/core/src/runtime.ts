@@ -63,9 +63,9 @@ import { CoreConfig } from "./config.ts"
 import type { App, ExtensionOptions } from "./config.ts"
 import { CredentialIssued, extensionToken, generations, hookToken } from "./credentials.ts"
 import { addPackage } from "./host.ts"
-import { decodeToCore, SILENT_MS } from "./link.ts"
+import { decodeToCore, linkTime, pulledAt, SILENT_MS } from "./link.ts"
 import { ExtensionDown, ExtensionUp } from "./extension-runs.ts"
-import type { Link, Spec, ToCore, ToHost } from "./link.ts"
+import type { Link, SpawnWrite, Spec, ToCore, ToHost } from "./link.ts"
 import { followTo, packFolder } from "./pack.ts"
 import {
   buildsOf,
@@ -79,6 +79,8 @@ import {
   releaseOf,
 } from "./release.ts"
 import { remoteMachine } from "./remote.ts"
+import { SpawnDelayed } from "./stalls.ts"
+import type { SpawnDelay } from "./stalls.ts"
 import { loopsEvents } from "./loops.ts"
 import { stoppedRunaway } from "./runaway.ts"
 import type { Remote } from "./remote.ts"
@@ -817,6 +819,8 @@ export const runtimeLayer = (options: {
           const linked = crypto.randomUUID()
           let host: Connected | null = null
           let away: Remote | null = null
+          const control = yield* Queue.unbounded<ToCore | { t: "delay"; delay: SpawnDelay }, Cause.Done>()
+          let lastDelay = 0
           let heard = Date.now()
           // A host that beats can go silent; the core's own, linked by queues, never does.
           let beats = false
@@ -830,6 +834,13 @@ export const runtimeLayer = (options: {
               const r = remoteMachine(link, {
                 id: m.machine,
                 home: m.turns.home,
+                delayed: (delay) => {
+                  // One sample per minute per link, off the process traffic path.
+                  if (delay.sent - lastDelay >= 60_000) {
+                    lastDelay = delay.sent
+                    Queue.offerUnsafe(control, { t: "delay", delay })
+                  }
+                },
                 ...(m.turns.resolveOnSpawn === true && { resolveOnSpawn: true }),
                 ...(m.turns.dir !== undefined && { dir: m.turns.dir }),
                 provides: m.provides,
@@ -895,9 +906,16 @@ export const runtimeLayer = (options: {
           // file's answer) on its own: a hello's work (the brain's reads and writes, reconcile's
           // lock) held each turn starting there behind it, 7 s for a folder's realpath after a
           // core's restart.
-          const control = yield* Queue.unbounded<ToCore, Cause.Done>()
           const handled = Stream.fromQueue(control).pipe(
             Stream.runForEach((m) => {
+              if (m.t === "delay") {
+                return Effect.ignore(brain.ingest([{
+                  id: EventId.make(`spawn-delayed:${m.delay.request}`),
+                  type: SpawnDelayed.type,
+                  source: "core",
+                  payload: m.delay,
+                }]))
+              }
               if (m.t === "hello") {
                 return hello(m)
               }
@@ -1271,21 +1289,41 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
       Effect.gen(function* streaming() {
         const writer = yield* socket.writer
         const reader = yield* socket.reader
-        const out = yield* Queue.unbounded<string>()
-        yield* Effect.forkScoped(Effect.forever(Effect.flatMap(Queue.take(out), writer.write)))
+        const out = yield* Queue.unbounded<string | { frame: string; trace: SpawnWrite }>()
+        yield* Effect.forkScoped(Effect.forever(Effect.flatMap(Queue.take(out), (next) => {
+          if (typeof next === "string") {
+            return writer.write(next)
+          }
+          const { frame, trace } = next
+          trace.writing = linkTime()
+          return Effect.tap(writer.write(frame), () => Effect.sync(() => {
+            trace.written = linkTime()
+          }))
+        })))
         let heard = Date.now()
         const link: Link = {
-          send: (m) => {
-            Queue.offerUnsafe(out, JSON.stringify(m))
+          send: (m, trace) => {
+            const frame = JSON.stringify(m)
+            if (trace !== undefined) {
+              trace.queued = linkTime()
+              Queue.offerUnsafe(out, { frame, trace })
+            } else {
+              Queue.offerUnsafe(out, frame)
+            }
           },
           heard: () => heard,
           receive: Stream.fromEffectRepeat(
             reader.pull.pipe(
               Effect.map((frames) => {
                 heard = Date.now()
-                return frames.flatMap((f) =>
-                  Option.toArray(decodeToCore(typeof f === "string" ? f : text.decode(f))),
-                )
+                const arrival = linkTime()
+                return frames.flatMap((f) => {
+                  const decoded = decodeToCore(typeof f === "string" ? f : text.decode(f))
+                  if (Option.isSome(decoded) && decoded.value.t === "started") {
+                    pulledAt.set(decoded.value, arrival)
+                  }
+                  return Option.toArray(decoded)
+                })
               }),
             ),
           ).pipe(Stream.flattenIterable, Stream.ignore),

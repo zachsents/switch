@@ -131,6 +131,27 @@ const toHost = Schema.Union([
 ])
 export type ToHost = typeof toHost.Type
 
+// A monotonic clock per process. Absolute marks help match logs, not measure one-way
+// network latency: the clocks on the two machines need not agree.
+export const linkTime = () => Math.round(performance.timeOrigin + performance.now())
+
+// Reader batch arrival, before decoding. Never accept this local timestamp from the peer.
+export const pulledAt = new WeakMap<object, number>()
+
+export interface SpawnWrite {
+  queued?: number
+  writing?: number
+  written?: number
+}
+
+export const spawnHostTimes = Schema.Struct({
+  pulled: Schema.Number,
+  received: Schema.Number,
+  running: Schema.Number,
+  ready: Schema.Number,
+  writing: Schema.optionalKey(Schema.Number),
+})
+
 /** A login on the host's machine that can take turns. */
 export const login = Schema.Struct({
   id: Schema.String,
@@ -174,6 +195,7 @@ const toCore = Schema.Union([
     t: Schema.Literal("started"),
     ...proc,
     pid: Schema.Number,
+    timing: Schema.optionalKey(spawnHostTimes),
     cwd: Schema.optionalKey(Schema.String),
     held: Schema.optionalKey(Schema.Number),
   }),
@@ -252,7 +274,7 @@ export const QUIET_MS = 45_000
 
 /** One host's link, as the core holds it. */
 export interface Link {
-  readonly send: (m: ToHost) => void
+  readonly send: (m: ToHost, trace?: SpawnWrite) => void
   readonly receive: Stream.Stream<ToCore>
   /** When anything last came over it (ms); unset for one that's never quiet (the core's own). */
   readonly heard?: () => number
