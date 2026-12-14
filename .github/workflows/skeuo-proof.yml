@@ -1,0 +1,114 @@
+name: Controls proof
+on:
+  push:
+    branches: ['ci/native-skeuo']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    runs-on: macos-26
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Base tree for before
+        if: matrix.side == 'before'
+        run: |
+          base=$(git merge-base HEAD origin/main)
+          cp apps/desktop/src/widgets/basic/controls_shot.rs "$RUNNER_TEMP/"
+          git checkout "$base" -- apps/desktop
+          cp "$RUNNER_TEMP/controls_shot.rs" apps/desktop/src/widgets/basic/
+          python3 .github/skeuo-proof/before.py desktop
+      - run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          rustup update stable --no-self-update
+          rustup default stable
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+          key: skeuo-${{ matrix.side }}
+      - working-directory: apps/desktop
+        run: cargo build --features shot --bin switch-gpui
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+      - name: Shoot
+        working-directory: apps/desktop
+        run: |
+          out="$GITHUB_WORKSPACE/proof/desktop-${{ matrix.side }}"
+          mkdir -p "$out" "$RUNNER_TEMP/home"
+          export HOME="$RUNNER_TEMP/home" SWITCH_GPUI_DATA="$RUNNER_TEMP/home" SWITCH_GPUI_SHOT="$out" SWITCH_GPUI_PAGES=controls
+          ( sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip))' target/debug/switch-gpui > "$out.log" 2>&1 & echo $! > "$RUNNER_TEMP/pid" )
+          for i in $(seq 1 120); do
+            [ -f "$out/controls-hover-light.png" ] && break
+            sleep 2
+          done
+          sleep 2
+          kill "$(cat "$RUNNER_TEMP/pid")" 2>/dev/null || true
+          tail -40 "$out.log"
+          ls -la "$out"
+          test -f "$out/controls-rest.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-${{ matrix.side }}
+          path: proof
+          retention-days: 5
+  phone:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Base tree for before
+        if: matrix.side == 'before'
+        run: |
+          base=$(git merge-base HEAD origin/main)
+          cp apps/iphone/Switchboard/Look/ControlsFixture.swift "$RUNNER_TEMP/"
+          git checkout "$base" -- apps/iphone
+          cp "$RUNNER_TEMP/ControlsFixture.swift" apps/iphone/Switchboard/Look/
+          python3 .github/skeuo-proof/before.py phone
+          echo "FLAGS=OTHER_SWIFT_FLAGS=\$(inherited) -DBEFORE" >> "$GITHUB_ENV"
+      - run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          brew install xcodegen
+      - name: Build
+        working-directory: apps/iphone
+        run: |
+          set -o pipefail
+          xcodegen
+          xcodebuild -project Switchboard.xcodeproj -scheme Switchboard -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            -skipPackagePluginValidation -skipMacroValidation ARCHS=arm64 \
+            APP_BUNDLE_ID=dev.local.nativeproof CODE_SIGNING_ALLOWED=NO ${FLAGS:+"$FLAGS"} build | grep -E 'error:|BUILD (FAILED|SUCCEEDED)'
+      - name: Shoot
+        run: |
+          out="$GITHUB_WORKSPACE/proof"
+          mkdir -p "$out"
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([x["udid"] for k in sorted(d, reverse=True) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone") and "Pro" in x["name"] and "Max" not in x["name"]][0])')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl status_bar "$udid" override --time 9:41 --batteryLevel 100 --cellularBars 4 || true
+          xcrun simctl install "$udid" "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/Switchboard.app"
+          cp .github/skeuo-proof/controls.json "$RUNNER_TEMP/controls.json"
+          xcrun simctl launch "$udid" dev.local.nativeproof -controlsFixture "$RUNNER_TEMP/controls.json"
+          sleep 15
+          xcrun simctl io "$udid" screenshot "$out/phone-${{ matrix.side }}.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phone-${{ matrix.side }}
+          path: proof
+          retention-days: 5
