@@ -74,6 +74,9 @@ app.event("send", "A text sent through this tool, each time where it stands chan
 app.event("message", "A message in Messages, from either side (who, which chat, its words and files), and again once the user reads it",
           stream="comms/imessage", kind="observation")
 app.event("heartbeat", "How it is itself", stream=f"vitals/{NAME}", kind="observation", retention="signal")
+app.event("backfill_skipped", "Old iCloud Messages sync rows passed without recording them as new messages "
+          "(how many, their row and time span, a digest of their ids; never their words)",
+          stream=f"vitals/{NAME}", kind="observation")
 
 state = {"started_at": int(time.time() * 1000), "sends": 0, "failed": 0, "failing": {}, "last_failure": None,
          "last_failure_at": None, "last_send": None, "caught_up": False, "caught_up_at": int(time.time() * 1000)}
