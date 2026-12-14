@@ -49,6 +49,8 @@ jobs:
             SWITCH_GPUI_SHOT="$out/$1" SWITCH_GPUI_PAGES="$2" sandbox-exec -p '(version 1)(allow default)(deny network*)' target/debug/audit-probe 2>&1 | tee "$out/$1.log"
             test -n "$(find "$out/$1" -name '*.png' -print -quit)"
           }
+          walk task 'home,thread:task-example,click:530:834,key:i,key:n,key:k,key:enter,key:tab,home,thread:task-example'
+          grep 'WALK rejected' "$out/task.log"
           walk highlight 'home,key:escape,right:455:589,key:f,key:i,key:right,key:right,key:burst'
           walk thread 'home,key:escape,right:455:589,key:tab,key:space,click:1000:834,key:a,key:b,key:escape'
           grep -F '"reaction":"🔥"' "$out/highlight.log"
