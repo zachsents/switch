@@ -102,6 +102,8 @@ test("Reader post page round trips exact refs and flags old links across identic
   db.close()
 })
 
+const log = (db: Database) => db.query("SELECT * FROM events ORDER BY seq").all()
+
 test("the post index rebuilds on an offline backup without changing the event log", () => {
   const old = new Database(":memory:")
   old.run("CREATE TABLE events (seq INTEGER PRIMARY KEY, type TEXT, payload TEXT)")
@@ -115,7 +117,6 @@ test("the post index rebuilds on an offline backup without changing the event lo
     old.run("INSERT INTO events VALUES(?,?,?)",[i+1,r.type,JSON.stringify(r.payload)])
   }
   const backup = old.serialize()
-  const log = (db: Database) => db.query("SELECT * FROM events ORDER BY seq").all()
   for (const db of [Database.deserialize(backup),Database.deserialize(backup)]) {
     expect(log(db)).toEqual(log(old))
     db.transaction(() => {
