@@ -240,25 +240,42 @@ const SYSTEM = `You triage events for Switch, the user's personal agent. Switch 
 
 An event's time is when it happened. One from long before now came late (a source that was down caught up): wake only for what still needs acting on now, and note what's past.
 
-The user's rules and preferences, when given below, say what they want woken for and what can wait.
+The user's rules and preferences, when given below, say what they want woken for and what can wait.`
 
-Answer with JSON only: {"e0": {"v": "ignore", "person": false, "acts": false, "note": "", "line": false, "same": "", "mentions": [], "meets": []}, ...}, one key per event.`
+const FORMAT = `Answer with JSON only: {"e0": {"v": "ignore", "person": false, "acts": false, "note": "", "line": false, "same": "", "mentions": [], "meets": []}, ...}, one key per event.`
 
 // Measured on the membership corpus (.experiments/autonomy): ten per call.
 const BATCH = 10
 // Amortize the fixed prompt and session launch over a backlog. Still one model call
 // at a time, in tag order, and only advance past an answered or deferred batch.
 const CATCH_UP = BATCH * 4
-const COMPACT =
-  "Include every event key with its v. Omit only empty strings, empty lists and false fields. Keep notes, mentions and meets."
-const instructionsFor = (size: number) => size > BATCH ? `${SYSTEM}\n\n${COMPACT}` : SYSTEM
+// Short forms cover the common history replies without dropping any answer fields.
+const COMPACT = `Answer with JSON only, one key per event. Use these exact short forms when all other fields are false or empty:
+"i" for ignore; "p:one line" for note with person true and acts false; "n:one line" for note with person false and acts false. Replace one line with the actual note.
+For every wake, mention, meet, line, same, acts true or other combination use the full object with v and all nonempty or true fields.
+Example: {"e0":"i","e1":"p:Jo shared photos","e2":"n:Order shipped","e3":{"v":"wake","person":true,"acts":true,"note":"Sam needs a quote"}}`
+const instructionsFor = (size: number) => `${SYSTEM}\n\n${size > BATCH ? COMPACT : FORMAT}`
+
+const historyAnswer = (value: unknown): unknown => {
+  if (value === "i") {
+    return { v: "ignore" }
+  }
+  if (typeof value === "string" && /^[pn]:\s*\S/u.test(value)) {
+    return { v: "note", person: value.startsWith("p:"), note: value.slice(2).trim() }
+  }
+  return value
+}
 
 // An incomplete answer isn't permission to ignore missing records. Check before
 // any effects so a smaller retry cannot duplicate a wake or close.
-const checkedReply = (words: string, size: number) => {
-  const reply = jsonOf(words)
+export const checkedReply = (words: string, size: number) => {
+  const raw = jsonOf(words)
+  const reply: Record<string, unknown> = {}
   for (let i = 0; i < size; i += 1) {
-    const verdict = field(field(reply, `e${String(i)}`), "v")
+    const key = `e${String(i)}`
+    const value = field(raw, key)
+    reply[key] = size > BATCH ? historyAnswer(value) : value
+    const verdict = field(reply[key], "v")
     if (!VERDICTS.some((v) => v === verdict)) {
       return Effect.fail(new Error(`Missing triage verdict for e${String(i)}`))
     }

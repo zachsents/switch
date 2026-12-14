@@ -106,6 +106,7 @@ const toHost = Schema.Union([
   }),
   Schema.Struct({
     t: Schema.Literal("spawn"),
+    resolveCwd: Schema.optionalKey(Schema.Boolean),
     ...proc,
     argv: Schema.Array(Schema.String),
     cwd: Schema.String,
@@ -150,6 +151,7 @@ const toCore = Schema.Union([
     turns: Schema.optionalKey(
       Schema.Struct({
         home: Schema.String,
+        resolveOnSpawn: Schema.optionalKey(Schema.Boolean),
         /** Its state folder, where accounts lent to it keep their homes. */
         dir: Schema.optionalKey(Schema.String),
         env: Schema.Record(Schema.String, Schema.String),
@@ -168,7 +170,13 @@ const toCore = Schema.Union([
   Schema.Struct({ t: Schema.Literal("down"), ...at, reason: Schema.String }),
   Schema.Struct({ t: Schema.Literal("rpc"), ...at, message }),
   Schema.Struct({ t: Schema.Literal("beat") }),
-  Schema.Struct({ t: Schema.Literal("started"), ...proc, pid: Schema.Number }),
+  Schema.Struct({
+    t: Schema.Literal("started"),
+    ...proc,
+    pid: Schema.Number,
+    cwd: Schema.optionalKey(Schema.String),
+    held: Schema.optionalKey(Schema.Number),
+  }),
   Schema.Struct({
     t: Schema.Literal("out"),
     ...proc,
