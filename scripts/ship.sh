@@ -869,7 +869,10 @@ app_build() {
   version="0.1.$(date +%s)"
   url="https://$(tailnet_self):8446"
   work=$S/app-work
-  rm -rf "$work" && mkdir -p "$work"
+  rm -rf "$work" && mkdir -p "$work" || return 1
+  # The detached lane can outlive the release that launched it while waiting on
+  # the Mac. Keep its signer with the build before that release can be pruned.
+  cp "$(dirname "$SELF")/sign.sh" "$work/sign.sh" || return 1
   built='' broke=''
   # The next build Mac is tried only when one can't be reached (ssh's 255): a source that doesn't
   # compile fails the same on each, and was once said as none answering.
@@ -888,8 +891,10 @@ app_build() {
   rm -f "$work.tar"
   [ -z "$broke" ] || { echo "the app didn't build on $broke: its log is above"; return 1; }
   [ -n "$built" ] || { echo "no build Mac answered (${BUILDERS:-none named})"; return 1; }
-  sh "$(dirname "$SELF")/sign.sh" app "$work/Switchboard.app" "$work/app.entitlements"
-  sh "$(dirname "$SELF")/sign.sh" notarize "$work/Switchboard.app" 15 || echo "not notarized (signed)"
+  # app_build is called in an if, where sh ignores errexit. Never publish an
+  # ad hoc build if signing fails, even when the old feed is still usable.
+  sh "$work/sign.sh" app "$work/Switchboard.app" "$work/app.entitlements" || return 1
+  sh "$work/sign.sh" notarize "$work/Switchboard.app" 15 || echo "not notarized (signed)"
   feed=$S/updates-gpui
   rm -rf "$feed.new" && mkdir -p "$feed.new"
   zip=Switch-$sha.zip
