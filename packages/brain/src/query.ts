@@ -22,6 +22,11 @@ export interface QuerySource {
   readonly order: string
   /** Event types, or their prefixes, that can change its rows. */
   readonly depends: readonly string[]
+  /**
+   * Its rows cost a lot each (correlated subqueries): a page finds its `order` keys first, with
+   * only the columns its conditions read, then works out the rest for just those rows.
+   */
+  readonly keysFirst?: boolean
 }
 
 export const OPS = [
@@ -387,10 +392,18 @@ export const runQuery = (
   }
   const limit = Math.min(Math.max(1, Math.round(q.limit ?? LIMIT)), MAX)
   const order = q.oldest === true ? "ASC" : "DESC"
-  const final = `SELECT ${cols} FROM (${body.sql}) AS r ORDER BY r.${source.order} ${order} LIMIT ${limit}`
+  const page = `ORDER BY r.${source.order} ${order} LIMIT ${limit}`
+  // SQLite leaves the columns a query doesn't read out of the keys' pass, and pushes the keys
+  // into the rows'. Rows sharing a key all come through; the outer page then takes its limit.
+  const keyed = source.keysFirst === true && source !== EVENTS
+  const from = keyed
+    ? `(SELECT * FROM (${body.sql}) AS r WHERE r.${source.order} IN (SELECT r.${source.order} FROM (${body.sql}) AS r ${page}))`
+    : `(${body.sql})`
+  const args = keyed ? [...body.args, ...body.args] : body.args
+  const final = `SELECT ${cols} FROM ${from} AS r ${page}`
   try {
     const prepared = performance.now()
-    const rows = db.query<Record<string, unknown>, Arg[]>(final).all(...body.args)
+    const rows = db.query<Record<string, unknown>, Arg[]>(final).all(...args)
     const fetched = performance.now()
     const result = rows.map((r) => decodeRow(source, r))
     const end = performance.now()
