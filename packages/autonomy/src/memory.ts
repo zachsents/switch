@@ -270,7 +270,7 @@ export const memories: Projection = {
     {
       name: "memories",
       description:
-        "What's remembered: id, description, type (user, feedback, project, reference), scope (global or a space), body, status (live, replaced), said (the user's words, when theirs), said_seq (their message), written_at, uses.",
+        "What's remembered: id, description, type (user, feedback, project, reference), scope (global or a space), body, status (live, replaced, forgotten), said (the user's words, when theirs), said_seq (their message), written_at, uses.",
       select:
         "SELECT id, description, type, scope, body, status, said_text AS said, said_seq, written_at, uses, rowid AS n FROM memories",
       columns: [
