@@ -14,6 +14,7 @@ const DRAWINGS: &[(&str, &str)] = &[
     ("hand", r#"<g fill="none" stroke="black" stroke-linecap="round" stroke-width="1.9"><path d="M4.75 4.4 V9"/><path d="M7.35 2.7 V9"/><path d="M9.95 2.95 V9"/><path d="M12.45 4.7 V9"/><path d="M5.1 11.1 L2.55 8.35" stroke-width="2.1"/></g><path d="M3.8 8 H13.4 V10.6 C13.4 13.1 11.6 14.9 9.1 14.9 H8.2 C5.7 14.9 3.8 13.1 3.8 10.6 Z" fill="black"/>"#),
     ("stop", r#"<path d="M14.42 10.66 L10.66 14.42 L5.34 14.42 L1.58 10.66 L1.58 5.34 L5.34 1.58 L10.66 1.58 L14.42 5.34 Z" fill="black" stroke="black" stroke-width="1.1" stroke-linejoin="round"/>"#),
     ("stop-glyph", r#"<path d="M5.1 8 H10.9" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round"/>"#),
+    ("restart", r#"<path d="M13.5 6 A5.7 5.7 0 1 0 13.4 10 M13.5 2 V6 H9.5" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#),
     ("updown", r#"<path d="M11 10H5l3 3.5zm0-4H5l3-3.5z" fill="black"/>"#),
     ("check", r#"<path d="m2.5 8.5 4 4 7-9" fill="none" stroke="black" stroke-width="1.75"/>"#),
     ("back", r#"<path d="M10 3.33 L5.33 8 L10 12.67" fill="none" stroke="black" stroke-width="2.27" stroke-linecap="round" stroke-linejoin="round"/>"#),
@@ -160,6 +161,10 @@ fn drawn(path: impl Into<SharedString>, size: Pixels, color: Hsla) -> gpui::Svg 
 /// A select's ⌃⌄ and an option's check.
 pub fn updown(size: Pixels, color: Hsla) -> gpui::Svg {
     drawn("marks/updown.svg", size, color)
+}
+
+pub fn restart(size: Pixels, color: Hsla) -> gpui::Svg {
+    drawn("marks/restart.svg", size, color)
 }
 
 pub fn check(size: Pixels, color: Hsla) -> gpui::Svg {

@@ -1,11 +1,7 @@
 //! Updates from the deploy's feed, as the desktop's `bun/update.ts` (T3 Code's way): checked at
 //! launch, whenever the window comes forward or goes back, and every ten minutes, downloaded in the
-//! background. One is applied (a relaunch) once the person is away from Switch, by the rule that
-//! holds a deploy (the core's `present` page, ship.sh's `present`): they wrote in the last 15 min,
-//! or wrote in the last 2 h and a space turn of theirs runs or a Mac sees them at it, on any Mac,
-//! not this window's focus (a Mac they reach over Universal Control has neither). A core that
-//! doesn't answer holds it too; 4 h after it was downloaded it goes anyway. Never while the user is
-//! typing (a key in a field in the last minute) or dictating, as old Switchboard's hold.rs held it.
+//! background. A verified download waits for the next launch, never interrupting a session.
+//! Typing or dictating holds automatic installation, not an explicit restart.
 //! On Mac, a normal quit installs without reopening. Restart to update in the titlebar or Settings
 //! applies it now (UpdateNow). Settings reads what's running and what
 //! waits (`settings::Updates`).
@@ -32,7 +28,7 @@ use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{App, AppContext, AsyncApp, Entity, Global};
 
@@ -45,12 +41,6 @@ use crate::local::local;
 use crate::net::Net;
 
 const CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
-/// How often a waiting update asks whether they're away.
-const AWAY_EVERY: Duration = Duration::from_secs(30);
-/// A waiting update goes in this long after it was downloaded, away or not (a deploy's cap).
-const HOLD_MAX: Duration = Duration::from_secs(4 * 60 * 60);
-/// How long the core has to say whether they're away.
-const ASK_FOR: Duration = Duration::from_secs(20);
 /// How long after their last keystroke they still count as typing (old hold.rs).
 const TYPING_MS: f64 = 60_000.;
 const BACKOFF_MS: f64 = 10. * 60_000.;
@@ -77,7 +67,7 @@ pub struct Update {
 }
 
 /// What the feed names.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Info {
     version: String,
     hash: String,
@@ -127,7 +117,11 @@ mod sys {
         if !ok {
             return Err("the update didn't unpack".into());
         }
-        std::fs::read_dir(&unpacked).map_err(|e| e.to_string())?.flatten().map(|d| d.path()).find(|p| p.extension().is_some_and(|x| x == "app")).ok_or_else(|| "the update holds no app".into())
+        staged(dir)
+    }
+
+    pub fn staged(dir: &Path) -> Result<PathBuf, String> {
+        std::fs::read_dir(dir.join("app")).map_err(|e| e.to_string())?.flatten().map(|d| d.path()).find(|p| p.extension().is_some_and(|x| x == "app")).ok_or_else(|| "the update holds no app".into())
     }
 
     pub fn same_signer(app: &Path) -> Result<(), String> {
@@ -254,17 +248,53 @@ fn settle() {
 struct Ready {
     info: Info,
     app: PathBuf,
-    at: Instant,
+}
+
+/// Save only the manifest, never an executable path. A different installation
+/// or feed must not inherit an old download (including after a manual upgrade).
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    from: String,
+    version: String,
+    feed: String,
+    info: Info,
+}
+
+fn pending_file() -> PathBuf {
+    support().join("updates").join("pending.json")
+}
+
+fn remember(info: &Info) -> Result<(), String> {
+    let record = Pending { from: HASH.into(), version: VERSION.into(), feed: FEED.unwrap_or_default().into(), info: info.clone() };
+    let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+    write_atomic(&pending_file(), &bytes, None).map_err(|e| e.to_string())
+}
+
+fn restore() -> Result<Option<Ready>, String> {
+    let bytes = match std::fs::read(pending_file()) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let pending: Pending = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let info = pending.info;
+    if pending.from != HASH || pending.version != VERSION || Some(pending.feed.as_str()) != FEED
+        || info.hash.is_empty() || info.hash == HASH || info.version == VERSION || tried().is_some_and(|t| t.hash == info.hash) {
+        return Ok(None);
+    }
+    verified(&info)?;
+    if !info.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid update hash".into());
+    }
+    let app = sys::staged(&version_dir(&info.hash))?;
+    sys::same_signer(&app)?;
+    Ok(Some(Ready { info, app }))
 }
 
 pub struct Updates {
     pub state: Update,
     ready: Option<Ready>,
     checking: bool,
-    /// Asking the core whether they're away.
-    asking: bool,
-    /// What held it last, said once in the log.
-    held_on: String,
 }
 
 struct UpdatesHandle(Entity<Updates>);
@@ -294,7 +324,7 @@ pub fn start(cx: &mut App) {
     if !crate::outbox::quiet() {
         settle();
     }
-    let e = cx.new(|_| Updates { state: state(&None), ready: None, checking: false, asking: false, held_on: String::new() });
+    let e = cx.new(|_| Updates { state: state(&None), ready: None, checking: true });
     cx.observe(&e, |e, cx| {
         let s = e.read(cx).state.clone();
         tell(&s, cx);
@@ -315,7 +345,7 @@ pub fn start(cx: &mut App) {
     }
     #[cfg(target_os = "macos")]
     cx.on_app_quit(|cx| {
-        if entity(cx).read(cx).ready.is_some() && local().auto_update {
+        if entity(cx).read(cx).ready.is_some() && !held(cx) && local().auto_update {
             put_in(Apply::OnQuit, cx);
         }
         async {}
@@ -323,28 +353,47 @@ pub fn start(cx: &mut App) {
     .detach();
     #[cfg(windows)]
     sys::sweep_later();
+    // Finish validating the previous session's download before a focus or
+    // timer check can replace it. Only this launch pass may restart the app.
+    let pending = cx.background_executor().spawn(async { restore() });
     cx.spawn(async move |cx| {
+        let restored = pending.await;
+        let restarting = cx.update(|cx| {
+            let e = entity(cx);
+            e.update(cx, |u, cx| {
+                u.checking = false;
+                match restored {
+                    Ok(Some(r)) => {
+                        u.ready = Some(r);
+                        u.state = state(&u.ready);
+                        cx.notify();
+                    }
+                    other => {
+                        if let Err(error) = other {
+                            report(&error);
+                        }
+                        let _ = std::fs::remove_file(pending_file());
+                    }
+                }
+            });
+            if e.read(cx).ready.is_some() && !held(cx) && local().auto_update {
+                put_in(Apply::Launch, cx);
+                return e.read(cx).ready.is_none();
+            }
+            false
+        });
+        if restarting {
+            return;
+        }
         loop {
             check_quietly(cx);
             cx.background_executor().timer(CHECK_EVERY).await;
         }
     })
     .detach();
-    // A waiting update goes in once they're away.
-    cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor().timer(AWAY_EVERY).await;
-            let _ = cx.update(|cx| {
-                if entity(cx).read(cx).ready.is_some() {
-                    apply(cx);
-                }
-            });
-        }
-    })
-    .detach();
 }
 
-/// The window came forward (`true`) or went back: a check, and maybe the waiting one goes in.
+/// The window came forward (`true`) or went back: check for a newer version.
 pub fn focus(_on: bool, cx: &mut App) {
     if FEED.is_some() && !crate::outbox::quiet() {
         cx.spawn(async move |cx| check_quietly(cx)).detach();
@@ -357,20 +406,19 @@ fn check_quietly(cx: &mut AsyncApp) {
 
 fn check(cx: &mut App) {
     let e = entity(cx);
-    // One waiting goes in once they're away, and the feed is still asked: a newer one takes its
-    // place, so a version waiting for hours never goes in after the feed has moved past it.
-    let waiting = e.read(cx).ready.as_ref().map(|r| (r.info.hash.clone(), r.at));
-    if waiting.is_some() {
-        apply(cx);
-    }
     let Some(feed) = FEED else { return };
     if e.read(cx).checking {
+        return;
+    }
+    // Windows has a single staging folder. Never overwrite a clickable update.
+    #[cfg(windows)]
+    if e.read(cx).ready.is_some() {
         return;
     }
     e.update(cx, |u, _| u.checking = true);
     let net = cx.global::<Net>().clone();
     let feed = feed.trim_end_matches('/').to_string();
-    let have = waiting.as_ref().map(|(h, _)| h.clone());
+    let have = e.read(cx).ready.as_ref().map(|r| r.info.hash.clone());
     let job = net.rt.spawn(async move { fetch(&feed, have.as_deref()).await });
     cx.spawn(async move |cx| {
         let got = job.await.unwrap_or_else(|e| Err(e.to_string()));
@@ -379,11 +427,11 @@ fn check(cx: &mut App) {
             e.update(cx, |u, cx| {
                 u.checking = false;
                 match got {
-                    Ok(Some(mut r)) => {
-                        // A newer one in place of the one waiting keeps its wait (HOLD_MAX from the
-                        // first), and the one it replaces goes from the disk.
+                    Ok(Some(r)) => {
+                        if let Err(error) = remember(&r.info) {
+                            report(&error);
+                        }
                         if let Some(old) = u.ready.take() {
-                            r.at = old.at;
                             let _ = std::fs::remove_dir_all(version_dir(&old.info.hash));
                         }
                         u.ready = Some(r);
@@ -394,9 +442,6 @@ fn check(cx: &mut App) {
                     Err(error) => report(&error),
                 }
             });
-            if e.read(cx).ready.is_some() {
-                apply(cx);
-            }
         });
     })
     .detach();
@@ -444,64 +489,11 @@ async fn fetch(feed: &str, waiting: Option<&str>) -> Result<Option<Ready>, Strin
     let _ = std::fs::remove_file(&zip);
     let app = app?;
     sys::same_signer(&app)?;
-    Ok(Some(Ready { info, app, at: Instant::now() }))
-}
-
-fn apply(cx: &mut App) {
-    let e = entity(cx);
-    let Some(at) = e.read(cx).ready.as_ref().map(|r| r.at) else { return };
-    if held(cx) || !local().auto_update {
-        let on = if held(cx) { "they're typing or dictating" } else { "updates are manual" };
-        if e.read(cx).held_on != on {
-            log::info!("Update holds: {on}");
-            e.update(cx, |u, _| u.held_on = on.to_string());
-        }
-        return;
-    }
-    if at.elapsed() >= HOLD_MAX {
-        log::info!("Update goes: waited {} min, the most it waits", at.elapsed().as_secs() / 60);
-        put_in(Apply::Quiet, cx);
-        return;
-    }
-    if e.read(cx).asking {
-        return;
-    }
-    e.update(cx, |u, _| u.asking = true);
-    let net = cx.global::<Net>().clone();
-    let rx = net.page("present", serde_json::json!({}));
-    // A page waits for the link: unlinked, it's no answer.
-    let job = net.rt.spawn(async move { tokio::time::timeout(ASK_FOR, rx).await });
-    cx.spawn(async move |cx| {
-        // What holds it ("" when they're away); a core that doesn't answer holds it.
-        let on = match job.await {
-            Ok(Ok(Ok(Ok(v)))) => v["on"].as_str().unwrap_or("the core's answer").to_string(),
-            Ok(Ok(Ok(Err(e)))) => format!("the core: {e}"),
-            _ => "the core didn't answer".to_string(),
-        };
-        let _ = cx.update(|cx| {
-            let e = entity(cx);
-            let said = e.read(cx).held_on.clone();
-            e.update(cx, |u, _| {
-                u.asking = false;
-                u.held_on = on.clone();
-            });
-            if !on.is_empty() {
-                if said != on {
-                    log::info!("Update holds while they use Switch: {on}");
-                }
-                return;
-            }
-            if e.read(cx).ready.is_some() && !held(cx) && local().auto_update {
-                log::info!("Update goes: they're away");
-                put_in(Apply::Quiet, cx);
-            }
-        });
-    })
-    .detach();
+    Ok(Some(Ready { info, app }))
 }
 
 enum Apply {
-    Quiet,
+    Launch,
     Restart,
     #[cfg(target_os = "macos")]
     OnQuit,
@@ -514,6 +506,7 @@ fn put_in(mode: Apply, cx: &mut App) {
     let e = entity(cx);
     let Some((want, app)) = e.read(cx).ready.as_ref().map(|r| (r.info.clone(), r.app.clone())) else { return };
     let drop_ready = |cx: &mut App| {
+        let _ = std::fs::remove_file(pending_file());
         e.update(cx, |u, cx| {
             u.ready = None;
             u.state = state(&None);
@@ -542,7 +535,10 @@ fn put_in(mode: Apply, cx: &mut App) {
     #[cfg(target_os = "macos")]
     if matches!(mode, Apply::OnQuit) {
         match sys::install_on_quit(&live, &app) {
-            Ok(()) => keep_tried(&attempt),
+            Ok(()) => {
+                keep_tried(&attempt);
+                let _ = std::fs::remove_file(pending_file());
+            }
             Err(e) => report(&e),
         }
         return;
