@@ -72,7 +72,7 @@ impl FindBar {
     }
 
     fn query(&self, cx: &App) -> String {
-        self.input.read(cx).get_value().trim().to_string()
+        self.input.read(cx).field().read(cx).value().trim().to_string()
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
