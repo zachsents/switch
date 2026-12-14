@@ -741,8 +741,8 @@ zip_app() {
   if [ "$OS" = Darwin ]; then
     ditto -c -k --keepParent "$1" "$2.part"
   else
-    python3 - "$1" "$2.part" <<'PY'
-import os, stat, sys, time, zipfile
+    background python3 - "$1" "$2.part" <<'PY'
+import os, shutil, stat, sys, time, zipfile
 app, out = sys.argv[1:]
 base = os.path.dirname(os.path.abspath(app))
 def info(path, name):
@@ -767,8 +767,12 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             elif stat.S_ISDIR(st.st_mode):
                 z.writestr(i, b"")
             else:
-                with open(path, "rb") as f:
-                    z.writestr(i, f.read(), zipfile.ZIP_DEFLATED)
+                # Stream a signed host rather than buffering hundreds of MB twice.
+                i.compress_type = zipfile.ZIP_DEFLATED
+                i._compresslevel = 1
+                i.file_size = st.st_size
+                with open(path, "rb") as f, z.open(i, "w") as dst:
+                    shutil.copyfileobj(f, dst, 1 << 20)
 PY
   fi
   mv "$2.part" "$2"
@@ -1371,11 +1375,11 @@ build() {
   work=$(scratch)
   if [ "$prepared" = actions ]; then
     case "$work" in /dev/shm/*) ;; *) say "no memory scratch"; exit 75;; esac
-    timeout 300 gh run download "$run" -n prepared -D "$work"
-    tar -xf "$work/prepared.tar" -C "$work"
+    TMPDIR="$work" background timeout 300 gh run download "$run" -n prepared -D "$work"
+    background tar -xf "$work/prepared.tar" -C "$work"
     rm "$work/prepared.tar"
     mkdir "$work/host-linux-x64"
-    tar -xzf "$work/host-linux-x64.tar.gz" -C "$work/host-linux-x64"
+    background tar -xzf "$work/host-linux-x64.tar.gz" -C "$work/host-linux-x64"
     [ "$(cat "$work/revision")" = "$sha" ] || exit 1
   else
     behind bun build --compile packages/migrate/src/main.ts --outfile "$work/switch-migrate" >/dev/null
