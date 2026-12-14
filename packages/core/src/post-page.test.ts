@@ -5,7 +5,7 @@ import { clientView } from "./view.ts"
 
 test("Reader post page round trips exact refs and flags old links across identical edits", () => {
   const db = new Database(":memory:")
-  db.exec(`
+  db.run(`
  CREATE TABLE spaces (id TEXT PRIMARY KEY);
  CREATE TABLE events (seq INTEGER PRIMARY KEY,type TEXT,payload TEXT);
  CREATE TABLE removals (seq INTEGER,space TEXT);
@@ -100,4 +100,39 @@ test("Reader post page round trips exact refs and flags old links across identic
   db.run("INSERT INTO message_unsends VALUES (2)")
   expect(page(pinned)).toBeNull()
   db.close()
+})
+
+test("the post index rebuilds on an offline backup without changing the event log", () => {
+  const old = new Database(":memory:")
+  old.run("CREATE TABLE events (seq INTEGER PRIMARY KEY, type TEXT, payload TEXT)")
+  old.run("CREATE INDEX events_type ON events(type,seq)")
+  const rows = [
+    {type: "message.posted", payload: {space:"home",text:"old"}},
+    {type: "message.edited", payload: {seq:1,was:"old",text:"new"}},
+    {type: "message.posted", payload: {space:"home",text:"reply",replyTo:[{kind:"message",seq:1,text:"new"}]}},
+  ]
+  for (const [i, r] of rows.entries()) {
+    old.run("INSERT INTO events VALUES(?,?,?)",[i+1,r.type,JSON.stringify(r.payload)])
+  }
+  const backup = old.serialize()
+  const log = (db: Database) => db.query("SELECT * FROM events ORDER BY seq").all()
+  for (const db of [Database.deserialize(backup),Database.deserialize(backup)]) {
+    expect(log(db)).toEqual(log(old))
+    db.transaction(() => {
+      db.run(messageLinks.create)
+      for (const [i, r] of rows.entries()) {
+        for (const h of messageLinks.on) {
+          if (h.type === r.type) {
+            h.apply(db,{seq:i+1,id:EventId.make(String(i)),time:0,source:"desktop",v:1,...r})
+          }
+        }
+      }
+    })()
+    expect(db.query("SELECT * FROM message_links").all()).toEqual([{target:1,post:3,parent:0}])
+    expect(db.query("SELECT * FROM post_changes").all()).toEqual([{post:1,revision:2}])
+    expect(log(db)).toEqual(log(old))
+    expect(db.query("PRAGMA integrity_check").get()).toEqual({integrity_check:"ok"})
+    db.close()
+  }
+  old.close()
 })

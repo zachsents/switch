@@ -5,7 +5,7 @@ import { EventId } from "./ids.ts"
 import { messageLinks, postAt, PostMessage } from "./messages.ts"
 
 const db = new Database(":memory:")
-db.exec(`
+db.run(`
   CREATE TABLE spaces (id TEXT PRIMARY KEY);
   CREATE TABLE events (seq INTEGER PRIMARY KEY,type TEXT,payload TEXT);
   CREATE TABLE removals (seq INTEGER,space TEXT);
@@ -16,7 +16,7 @@ db.exec(`
   INSERT INTO messages VALUES (1, 'home', '🌿 abc abc'), (2, 'away', 'far'), (3, 'home', 'gone');
   INSERT INTO message_unsends VALUES (3);
 `)
-db.exec(messageLinks.create)
+db.run(messageLinks.create)
 const post = (...replyTo: unknown[]) =>
   PostMessage.handle(db, { space: "home", text: "🌿 test", replyTo })
 const quote = { kind: "quote", seq: 1, text: "abc", at: 2 }
