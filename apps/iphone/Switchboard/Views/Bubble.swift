@@ -235,16 +235,35 @@ private struct UserWords: View {
   /// the addresses (the system's data detector) cost each bubble milliseconds every time it drew.
   private var words: AttributedString {
     if let kept = Self.kept[text] { return kept }
-    var string = AutoLink.linked(AttributedString(text))
-    for run in string.runs where run.link != nil {
-      string[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: .white.opacity(0.7))
-    }
-    if Self.kept.count >= 600 { Self.kept.removeAll(keepingCapacity: true) }
-    Self.kept[text] = string
+    let string = Self.linked(text)
+    Self.keep(text, string)
     return string
   }
 
   @MainActor private static var kept: [String: AttributedString] = [:]
+
+  private static func keep(_ text: String, _ string: AttributedString) {
+    if kept.count >= 600 { kept.removeAll(keepingCapacity: true) }
+    kept[text] = string
+  }
+
+  nonisolated private static func linked(_ text: String) -> AttributedString {
+    var string = AutoLink.linked(AttributedString(text))
+    for run in string.runs where run.link != nil {
+      string[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: .white.opacity(0.7))
+    }
+    return string
+  }
+
+  /// Words linked ahead, off the main thread.
+  static func warm(_ texts: [String]) {
+    let todo = Array(Set(texts.filter { !$0.isEmpty && kept[$0] == nil }))
+    guard !todo.isEmpty else { return }
+    Task.detached(priority: .utility) {
+      let made = todo.map { ($0, UserWords.linked($0)) }
+      await MainActor.run { for (text, string) in made where kept[text] == nil { keep(text, string) } }
+    }
+  }
 
   /// Too short to reach six lines however narrow the bubble (about 30 characters a line): no need
   /// to lay its words out a second time, unclamped, to tell.
@@ -271,6 +290,22 @@ private struct UserWords: View {
       }
       // Only while clamped: a tap otherwise is its links'.
       .gesture(TapGesture().onEnded(read), including: clamped ? .all : .subviews)
+  }
+}
+
+/// Each space's latest lines, their words parsed and linked ahead off the main thread once a
+/// snapshot is in, so opening a space draws its bubbles without parsing them first.
+extension Brain {
+  func readAhead() {
+    var agent: [String] = []
+    var user: [String] = []
+    for (id, chat) in chats where spaces[id]?.archived != true {
+      for line in chat.lines.suffix(24) where line.quiet == nil && line.widget == nil {
+        if line.agent { agent.append(line.general) } else { user.append(line.general) }
+      }
+    }
+    Markdown.warm(agent)
+    UserWords.warm(user)
   }
 }
 

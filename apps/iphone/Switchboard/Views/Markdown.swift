@@ -80,7 +80,7 @@ struct Markdown: View {
   }
 
   /// What a text parses to: its blocks, each one's styled words, and the formulas held out of them.
-  struct Parsed {
+  nonisolated struct Parsed: Sendable {
     let blocks: [Block]
     let attributed: [AttributedString?]
     let formulas: [Math.Formula]
@@ -96,6 +96,19 @@ struct Markdown: View {
   }
 
   private static func parse(_ text: String) -> Parsed {
+    let made = reading(text)
+    keep(text, made)
+    return made
+  }
+
+  /// A few screens' worth; past that it starts again, rather than keep every reply ever drawn.
+  private static func keep(_ text: String, _ made: Parsed) {
+    if kept.count >= 600 { kept.removeAll(keepingCapacity: true) }
+    kept[text] = made
+  }
+
+  /// What `text` parses to, on any thread.
+  nonisolated private static func reading(_ text: String) -> Parsed {
     let (words, formulas) = Math.tokened(text)
     let blocks = Markdown.blocks(words, formulas)
     let attributed = blocks.map { b -> AttributedString? in
@@ -104,22 +117,37 @@ struct Markdown: View {
       default: nil
       }
     }
-    let made = Parsed(blocks: blocks, attributed: attributed, formulas: formulas)
-    // A few screens' worth; past that it starts again, rather than keep every reply ever drawn.
-    if kept.count >= 600 { kept.removeAll(keepingCapacity: true) }
-    kept[text] = made
-    return made
+    return Parsed(blocks: blocks, attributed: attributed, formulas: formulas)
+  }
+
+  /// Texts parsed ahead, off the main thread, so the bubbles that show them draw without parsing:
+  /// a space's latest lines, before it's opened.
+  static func warm(_ texts: [String]) {
+    let todo = Array(Set(texts.filter { !$0.isEmpty && kept[$0] == nil }))
+    guard !todo.isEmpty else { return }
+    Task.detached(priority: .utility) {
+      let made = todo.map { ($0, Markdown.reading($0)) }
+      await MainActor.run { for (text, parsed) in made where kept[text] == nil { keep(text, parsed) } }
+    }
+  }
+
+  /// The patterns a text's lines are read with, each made once: a regex literal is parsed from its
+  /// words again every time it's evaluated, and a chat's bubbles are parsed line by line.
+  nonisolated enum Pattern {
+    nonisolated(unsafe) static let image = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/
+    nonisolated(unsafe) static let item = /^(\s*)[-*]\s+(.*)$/
+    nonisolated(unsafe) static let heading = /^#{1,6}\s+(.*)$/
   }
 
   /// Its blocks: runs of lines, and each list item on its own, with whether a blank line came before it.
-  struct Block {
-    enum Kind { case text(String), item(depth: Int, String), code(String), image(alt: String, link: String), math(String) }
+  nonisolated struct Block: Sendable {
+    nonisolated enum Kind { case text(String), item(depth: Int, String), code(String), image(alt: String, link: String), math(String) }
     let kind: Kind
     let gap: Bool
   }
 
   /// `formulas`: what `Math.tokened` held out; a `$$` one alone on its line is a block of its own.
-  static func blocks(_ text: String, _ formulas: [Math.Formula] = []) -> [Block] {
+  nonisolated static func blocks(_ text: String, _ formulas: [Math.Formula] = []) -> [Block] {
     var blocks: [Block] = []
     var run: [String] = []
     var gap = false
@@ -156,7 +184,7 @@ struct Markdown: View {
         continue
       }
       // An image (`![alt](/blobs/…)` or a web one) is a block of its own, the words round it on either side.
-      let images = line.matches(of: /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/)
+      let images = line.matches(of: Pattern.image)
       if !images.isEmpty {
         flush()
         var at = line.startIndex
@@ -171,7 +199,7 @@ struct Markdown: View {
         if !after.isEmpty { blocks.append(Block(kind: .text(after), gap: false)) }
         continue
       }
-      if let item = line.firstMatch(of: /^(\s*)[-*]\s+(.*)$/) {
+      if let item = line.firstMatch(of: Pattern.item) {
         flush()
         blocks.append(Block(kind: .item(depth: item.1.count / 2, String(item.2)), gap: gap))
       } else {
@@ -185,10 +213,10 @@ struct Markdown: View {
     return blocks.isEmpty ? [Block(kind: .text(""), gap: false)] : blocks
   }
 
-  static func attributed(_ text: String) -> AttributedString {
+  nonisolated static func attributed(_ text: String) -> AttributedString {
     let lines = text.components(separatedBy: "\n").map { line -> String in
-      if let heading = line.firstMatch(of: /^#{1,6}\s+(.*)$/) { return "**\(heading.1)**" }
-      if let item = line.firstMatch(of: /^(\s*)[-*]\s+(.*)$/) { return "\(item.1)• \(item.2)" }
+      if let heading = line.firstMatch(of: Pattern.heading) { return "**\(heading.1)**" }
+      if let item = line.firstMatch(of: Pattern.item) { return "\(item.1)• \(item.2)" }
       return line
     }
     let joined = lines.joined(separator: "\n")
@@ -244,7 +272,7 @@ struct ReplyImage: View {
   }
 
   private func fetch(_ then: @escaping (URL) -> Void) {
-    Task { if let file = try? await Self.file(alt: alt, link: link) { then(file) } }
+    Task { if let file = try? await Self.file(alt: alt, link: link) { then(await Warm.forPreview(file)) } }
   }
 
   /// The picture as a file under its own name, fetched once.

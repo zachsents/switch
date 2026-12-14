@@ -120,6 +120,11 @@ enum TextBlocks {
     }
   }
 
+  /// Its line patterns, each made once (a regex literal is parsed again each time it's evaluated).
+  nonisolated(unsafe) private static let heading = /^#{1,6}(?:\s+(.*))?$/
+  nonisolated(unsafe) private static let bullet = /^[-*•]\s+(.*)$/
+  nonisolated(unsafe) private static let numbered = /^(\d+)[.)]\s+(.*)$/
+
   static func read(_ text: String) -> [Block] {
     var blocks: [Block] = []
     var run: [String] = []
@@ -152,15 +157,15 @@ enum TextBlocks {
       }
       if line.isEmpty {
         flush()
-      } else if let heading = line.firstMatch(of: /^#{1,6}(?:\s+(.*))?$/) {
+      } else if let heading = line.firstMatch(of: Self.heading) {
         let words = String(heading.1 ?? "").trimmingCharacters(in: .whitespaces)
         add(.heading(words), words)
       } else if line == "---" || line == "***" || line == "___" {
         flush()
         blocks.append(.rule)
-      } else if let item = line.firstMatch(of: /^[-*•]\s+(.*)$/) {
+      } else if let item = line.firstMatch(of: Self.bullet) {
         add(.item("•", String(item.1)), String(item.1))
-      } else if let item = line.firstMatch(of: /^(\d+)[.)]\s+(.*)$/) {
+      } else if let item = line.firstMatch(of: Self.numbered) {
         add(.item("\(item.1).", String(item.2)), String(item.2))
       } else if line.hasPrefix(">") {
         let words = line.dropFirst().trimmingCharacters(in: .whitespaces)
