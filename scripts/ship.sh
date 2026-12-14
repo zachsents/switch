@@ -842,11 +842,6 @@ app_published() {
 
 app() {
   sha=$1
-  # ~/.switch/app-hold holds the desktop app back: the core still ships, the feed doesn't move.
-  if [ -f "$S/app-hold" ]; then
-    say "app $sha held"
-    return 0
-  fi
   while :; do
     t=$(now)
     if app_build "$sha" >"$LOGS/app-build.log" 2>&1; then
@@ -1525,7 +1520,7 @@ lanes() {
   after "$sha" "$prev" "$(ms "$t0")"
   # Detached like the other lanes: on Linux the deploy runs in a transient unit, whose end kills
   # whatever it left in its cgroup, a nohup'd lane too (no app published from 553cb0c9 to f5a4d231).
-  if [ -f "$S/hold-app-build" ]; then say "app build held"; return; fi
+  # The build Mac waits for capacity under its heavy lock, independent of the core.
   detach "$rel/ship.sh" app-bg "$sha"
 }
 

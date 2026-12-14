@@ -41,6 +41,17 @@ serve() {
   exec sh "$B/scripts/build-mac.sh" build "$2" "$3" "$4" "$5"
 }
 
+# In the source's copy so even existing build Macs pick up the guard.
+queue() {
+  export CARGO_BUILD_JOBS=2
+  exec /usr/bin/lockf -k "$HOME/.switch/heavy.lock" sh "$0" guarded "$@"
+}
+
+guarded() {
+  sh "$(dirname "$0")/desktop-ready.sh"
+  build "$@"
+}
+
 build() {
   sha=$1 id=$2 version=$3 feed=$4
   # The shared build tree may be a link onto another drive, to spare a small internal disk. When it
@@ -59,7 +70,8 @@ build() {
 }
 
 case ${1:-} in
+  guarded) shift; guarded "$@" ;;
   install) install "${2:?usage: build-mac.sh install <user@core>}" ;;
-  build) build "$2" "$3" "$4" "$5" ;;
+  build) shift; queue "$@" ;;
   *) serve ;;
 esac
