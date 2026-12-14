@@ -5,7 +5,7 @@ Add **Wispr Flow** to a Switch space. Focus the text field and dictate using Flo
 Edit with normal text shortcuts. Pick a destination, preview, then confirm (⌘Return for each step, Esc to edit). The entire field, not just a highlighted substring, is submitted. Up to 32,000 UTF-16 units. Before submission, edits live only in this widget. Clear can be undone until the next entry. Keep the widget open if offline; retry unconfirmed submissions unchanged to reuse their UUID. Editing makes a fresh request. No automatic resend.
 
 - **Draft** saves a single private file on the extension host (0600, not encrypted). Open draft from an empty editor. Only an opened or just-saved revision can be replaced or deleted. Clear only clears the editor. Deleting the saved copy leaves the editor available to save again.
-- **Notes** calls the existing Plain bridge, plain_notes_insert_draft, with the reviewed text, a source title and request_id. Always a new editable note, never the current note. No invented Flow link.
+- **Notes** calls the existing Switch apps bridge, apps_notes_insert_draft, with the reviewed text, a source title and request_id. Always a new editable note, never the current note. No invented Flow link.
 - **Switch** starts a Home side thread with the reviewed text as a request, not approval. Replies appear here. Normal Switch history and approvals apply. Only submit text intended as an instruction.
 
 The agent can present compose. Only the MCP App calls the submission, restore and deletion tools. Lifecycle events contain no body or reply. No external scripts or network requests from the page.

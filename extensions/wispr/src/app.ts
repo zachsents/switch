@@ -84,10 +84,10 @@ const route = tool("route", {
     if (!stored) {return { status: "conflict" }}
   } else if (input.destination === "Notes") {
     const host = yield* Host
-    const answer = yield* host.call("plain_notes_insert_draft", {
+    const answer = yield* host.call("apps_notes_insert_draft", {
       text, request_id: id, title: source === "Flow" ? "Wispr Flow" : "Selected text",
     }).pipe(Effect.mapError(() => new Error("Notes unavailable")))
-    if (answer.isError === true || (answer.structuredContent == null && !(Array.isArray(answer.content) && answer.content.length > 0))) {
+    if (answer.isError === true || ((answer.structuredContent === undefined || answer.structuredContent === null) && !(Array.isArray(answer.content) && answer.content.length > 0))) {
       return yield* Effect.fail(new Error("Draft not confirmed"))
     }
   } else {
@@ -107,7 +107,7 @@ const route = tool("route", {
 export const app = defineApp<AppEventsService | HostService | SwitchService>({
   name: "wispr", version: "1",
   instructions: "Show compose for a chosen dictation. Only the user supplies, reviews and confirms text in the widget. Never read clipboard or history.",
-  reaches: { calls: ["plain_notes_insert_draft"] },
+  reaches: { calls: ["apps_notes_insert_draft"] },
   tools: [compose, restore, forget, route], events: [heartbeat, routed, removed],
   widgets: [{
     name: "compose", title: "Wispr Flow", surfaces: ["space"], tool: "compose",
