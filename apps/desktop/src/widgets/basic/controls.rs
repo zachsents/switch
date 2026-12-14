@@ -367,7 +367,7 @@ enum Knob {
 }
 
 /// The machined slide's size, its picture's (`SliderThumb`, shared with the iPhone).
-const SLIDE: (f32, f32) = (21., 18.);
+pub const SLIDE: (f32, f32) = (21., 18.);
 
 /// The machined track: a dark slot cut in the face, a ruler over it (a tick every twentieth, a long
 /// one every quarter), no fill; the slide says where.
@@ -378,23 +378,27 @@ fn machined_line(dark: bool) -> gpui::Div {
         let long = i % 5 == 0;
         div().absolute().left(relative(f)).ml(px(-f)).bottom(px(6.5)).w(px(1.)).h(px(if long { 4. } else { 2. })).bg(gpui::rgba(if dark { 0xa0a4a8a0 } else { 0x5a5f63a0 }))
     });
-    let lip = gpui::rgba(if dark { 0xffffff38 } else { 0xffffffff });
-    let shade = |color: gpui::Hsla, y: f32, blur: f32, inset: bool| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset };
     div()
         .relative()
         .w_full()
         .h(px(5.))
         .child(div().absolute().left(px(half)).right(px(half)).bottom_0().h_0().children(ticks))
-        .child(div().absolute().size_full().rounded_full().bg(gpui::rgb(0x191c1e)).shadow(vec![
-            shade(gpui::black(), 1.5, 2., true),
-            shade(lip.into(), 1., 0., false),
-            shade(gpui::rgba(if dark { 0x000000aa } else { 0x888d8f80 }).into(), -1., 0., false),
-        ]))
+        .child(div().absolute().size_full().rounded_full().bg(SLOT).shadow(slot_shadows(dark)))
+}
+
+/// The slot's dark face.
+pub const SLOT: gpui::Rgba = gpui::Rgba { r: 0.098, g: 0.11, b: 0.118, a: 1. };
+
+/// The slot cut in the face: shade along its top inside, the face's light under it.
+pub fn slot_shadows(dark: bool) -> Vec<gpui::BoxShadow> {
+    let lip = gpui::rgba(if dark { 0xffffff38 } else { 0xffffffff });
+    let shade = |color: gpui::Hsla, y: f32, blur: f32, inset: bool| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset };
+    vec![shade(gpui::black(), 1.5, 2., true), shade(lip.into(), 1., 0., false), shade(gpui::rgba(if dark { 0x000000aa } else { 0x888d8f80 }).into(), -1., 0., false)]
 }
 
 /// The machined slide: brushed metal with its index line, standing on its ledge; held, it's down a
 /// point on the slot.
-fn slide(pressed: bool) -> gpui::Div {
+pub fn slide(pressed: bool) -> gpui::Div {
     static FACE: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
     let image = FACE.get_or_init(|| {
         let png = include_bytes!("../../../../iphone/Switchboard/Assets.xcassets/SliderThumb.imageset/thumb@3x.png");

@@ -1612,9 +1612,11 @@ impl Render for ChatView {
     }
 }
 
-/// A key in its hairline, as a UI SDK button's root draws it.
+/// A raised key on its ledge (`kit::key_face`), as a UI SDK button's root draws it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn key_look(part: ui_sdk::kernel::Part<ui_sdk::components::button::ButtonState>, l: &Look) -> ui_sdk::kernel::Part<ui_sdk::components::button::ButtonState> {
+    let lit_face = gpui::linear_gradient(180., gpui::linear_color_stop(l.key_lit_top, 0.), gpui::linear_color_stop(l.key_lit_bottom, 1.));
+    let (pressed, down) = (l.key_pressed, switch_ui::kit::sunk(l));
     part.h(u(22.))
         .px(u(8.))
         .flex()
@@ -1623,9 +1625,11 @@ pub fn key_look(part: ui_sdk::kernel::Part<ui_sdk::components::button::ButtonSta
         .rounded(u(4.))
         .border_1()
         .border_color(l.key_border)
-        .bg(l.bg)
+        .bg(switch_ui::kit::key_fill(l))
+        .shadow(switch_ui::kit::raised(l))
         .text_size(u(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(l.ink)
-        .hover(switch_ui::kit::lit(&l))
+        .hover(move |s| s.bg(lit_face))
+        .active(move |s| s.mt(px(1.)).mb(px(-1.)).bg(pressed).shadow(down))
 }

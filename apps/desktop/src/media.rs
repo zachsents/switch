@@ -31,6 +31,7 @@ use ui_sdk::components::slider::{Slider, SliderOptions};
 use ui_sdk::kernel::ActionOutcome;
 
 use crate::chat::key_look;
+use crate::widgets::basic::controls::{SLIDE, SLOT, slide, slot_shadows};
 use switch_ui::look::{Look, u};
 use crate::net::Net;
 
@@ -605,8 +606,7 @@ pub fn controls(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut
     let mute = p.mute_key.as_ref().map(|k| key_look(Button::root(k, cx), &l).flex_none().px(u(6.)).aria_label(if p.muted { "Unmute" } else { "Mute" }).child(glyph_of(if silent { "muted" } else { "speaker" }).text_color(l.ink)));
     // Drawn as the track is: a line, its filled part and a round thumb.
     let loud = p.loudness.as_ref().map(|s| {
-        let thumb = Slider::thumb(s, 0, cx).aria_label("Volume").size(u(12.)).rounded_full().border_1().border_color(l.key_border).bg(l.bg).hover(switch_ui::kit::lit(&l));
-        let line = Slider::track(s, cx).h(px(3.)).w_full().rounded_full().bg(l.line1).child(Slider::indicator(s, cx).rounded_full().bg(l.ink)).child(thumb);
+        let line = Slider::track(s, cx).h(px(5.)).w_full().rounded_full().bg(SLOT).shadow(slot_shadows(l.dark)).child(slide_thumb(Slider::thumb(s, 0, cx).aria_label("Volume")));
         Slider::root(s, cx).flex_none().w(u(56.)).child(Slider::control(s, cx).flex().items_center().h(u(24.)).child(line))
     });
     [Some(play.into_any_element()), Some(scrubber), Some(figures), mute.map(IntoElement::into_any_element), loud.map(IntoElement::into_any_element)].into_iter().flatten().collect()
@@ -638,21 +638,9 @@ fn transport(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut Ap
     }
     let p = player.read(cx);
     let known = p.known();
-    let thumb = Slider::thumb(&track, 0, cx)
-        .aria_label("Position")
-        .size(u(14.))
-        .rounded_full()
-        .border_1()
-        .border_color(l.key_border)
-        .bg(l.bg)
-        .hover(switch_ui::kit::lit(&l));
-    let line = Slider::track(&track, cx)
-        .h(px(3.))
-        .w_full()
-        .rounded_full()
-        .bg(l.line1)
-        .child(Slider::indicator(&track, cx).rounded_full().bg(l.ink))
-        .child(thumb);
+    let thumb = slide_thumb(Slider::thumb(&track, 0, cx).aria_label("Position"));
+    // The machined slot and slide every track takes (`widgets::basic::controls`), no fill.
+    let line = Slider::track(&track, cx).h(px(5.)).w_full().rounded_full().bg(SLOT).shadow(slot_shadows(l.dark)).child(thumb);
     let scrubber = Slider::root(&track, cx)
         .flex_1()
         .min_w_0()
@@ -718,4 +706,9 @@ pub fn pause_playing(cx: &mut App) {
             }
         });
     }
+}
+
+/// A player's track's thumb: the machined slide, down a point while held.
+fn slide_thumb<S: 'static>(thumb: ui_sdk::kernel::Part<S>) -> ui_sdk::kernel::Part<S> {
+    thumb.w(px(SLIDE.0)).h(px(SLIDE.1)).rounded(px(3.5)).child(slide(false)).active(|s| s.mt(px(1.)))
 }

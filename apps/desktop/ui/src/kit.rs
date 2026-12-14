@@ -108,9 +108,9 @@ pub fn key_face(d: Stateful<Div>, on: bool, l: &Look) -> Stateful<Div> {
 }
 
 /// A key that stays down while it's on (a chosen chip, a latched toggle): sunk a point, shaded.
+/// Under the pointer it lights as a key does (its hover is the key's own).
 pub fn latched(d: Stateful<Div>, l: &Look) -> Stateful<Div> {
-    let pressed = l.key_pressed;
-    d.mt(px(1.)).mb(px(-1.)).bg(pressed).shadow(sunk(l)).hover(move |s| s.bg(pressed))
+    d.mt(px(1.)).mb(px(-1.)).bg(l.key_pressed).shadow(sunk(l))
 }
 
 /// The green key (the prototype's send key): a cap standing in its dark well on a ledge of its own
@@ -127,6 +127,7 @@ fn go_key(d: Stateful<Div>, on: bool, l: &Look) -> Stateful<Div> {
     ];
     let down = vec![shade(l.go_drop.opacity(0.85), 1., 3., true), shade(l.go_light.opacity(0.6), -1., 0., true)];
     let cap = div()
+        .id("go-cap")
         .absolute()
         .top(px(1.))
         .left(px(1.))
