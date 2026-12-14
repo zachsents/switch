@@ -1,0 +1,18 @@
+name: Post proof
+on:
+  push:
+    branches: [ci/native-post]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile --filter '!./extensions/*'
+      - run: bun test packages/brain/src/post-links.test.ts packages/core/src/post-page.test.ts
+      - run: bun run typecheck
