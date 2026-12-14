@@ -10,6 +10,11 @@ when what you need belongs there (a fix in the core, a better context, a client'
 extension for a new, separate capability (the `extensions` skill). Never work around a gap in Switch with a
 extension.
 
+Never stop or restart the core for maintenance, including over ssh. Never run bulk DDL on
+the live brain. SQLite index builds hold the writer even in WAL mode. Reuse an existing
+index or build a separate lookup in short resumable batches on a worker. Verify concurrent
+sends on an isolated copy. Only the deploy swaps releases; recovery is an operator action.
+
 ## Make the change
 
 - Read its `CLAUDE.md` and `CONCEPTS.md` first. The code knows no one: nothing about the user,

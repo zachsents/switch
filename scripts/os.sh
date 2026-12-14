@@ -84,14 +84,22 @@ uncached() {
       close($f) or die "close $p: $!\n";' "$@"
   elif [ "$1" = in ]; then
     # A filesystem without O_DIRECT (tmpfs) keeps no cache of its own to spare: read as it is.
-    python3 -c 'import mmap, os, sys
+    python3 -c 'import mmap, os, sys, time
+rate = int(os.environ.get("SWITCH_BACKUP_MIB", "0")) << 20
+due = time.monotonic()
 try:
     f = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECT)
 except OSError:
     f = os.open(sys.argv[1], os.O_RDONLY)
 b = mmap.mmap(-1, 1 << 22)
 while True:
+    # No accumulated credit after a stall. One block at most ahead.
+    if rate:
+        time.sleep(max(0, due - time.monotonic()))
+        due = time.monotonic()
     n = os.readv(f, [b])
+    if rate:
+        due += n / rate
     if not n:
         break
     v = memoryview(b)[:n]

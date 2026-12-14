@@ -51,6 +51,7 @@ import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 
 import { BUDGET_MS } from "./budget.ts"
+import { maintenance } from "./maintenance.ts"
 import { pkillMisordered, pkillRefusal } from "./pkill.ts"
 import { simGate } from "./sim-gate.ts"
 import { compiled } from "./self.ts"
@@ -173,6 +174,30 @@ const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
 // Sourced before each shell command: `bin` first on PATH, however the shell's PATH was changed.
 const envFileOf = (root: string, bin: string) => {
+  // Recheck after expansion, even when a script runs the command or the provider has no hook.
+  const self = compiled ? [process.execPath] : [process.execPath, Bun.main]
+  for (const program of ["ssh", "systemctl", "launchctl", "sqlite3"]) {
+    if (program === "systemctl" && process.platform !== "linux") {
+      continue
+    }
+    if (program === "launchctl" && process.platform !== "darwin") {
+      continue
+    }
+    writeFileAtomic(
+      path.join(bin, program),
+      `#!/bin/sh
+if [ -n "$SWITCH_WORK" ]; then
+  case "$*" in
+    *switch-core*|*ax.switch.core*|*brain.db*) ${self.map(quote).join(" ")} guard --argv ${program} "$@" || exit 1 ;;
+  esac
+fi
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF ${quote(bin)} | paste -sd: -)
+export PATH
+exec ${program} "$@"
+`,
+      { mode: 0o755 },
+    )
+  }
   const envFile = path.join(root, "env.sh")
   writeFileAtomic(envFile, `export PATH=${quote(bin)}:"$PATH"\n`)
   return envFile
@@ -264,6 +289,14 @@ const decodeInput = Schema.decodeUnknownOption(
  * on the laptop (machines, or nothing), all heavy work.
  */
 export const guard = async () => {
+  if (process.argv[3] === "--argv") {
+    const why = maintenance(process.argv.slice(4).join(" "))
+    if (why !== null) {
+      console.error(why)
+      process.exitCode = 1
+    }
+    return
+  }
   const raw = await Bun.stdin.text()
   const input = decodeInput(raw)
   if (Option.isNone(input) || input.value.tool_name !== "Bash") {
@@ -310,6 +343,10 @@ const heavyRefusal = (command: string, args: readonly string[], cwd: { cwd?: str
     .split(",")
     .filter((m) => m !== "")
   // On Dec 10 a task on another machine built the desktop app over ssh on the user's laptop.
+  const unsafe = marked ? maintenance(command) : null
+  if (unsafe !== null) {
+    return unsafe
+  }
   const remote = marked ? sshHeavy(command, laptops, cwd) : null
   if (remote !== null) {
     return sshRefusal(`run ${remote}`, elsewhere)

@@ -78,4 +78,14 @@ const RejectedBase: Schema.Class<
  * said no to what the caller sent, so the tool worked; its answer is marked `REFUSED`, which no one
  * counts as the extension failing.
  */
-export class Rejected extends RejectedBase {}
+export class Rejected extends RejectedBase {
+  // Schema failures can quote input. Keep the caller's reason off the Error message
+  // used for logs and fingerprints. Only name registered, conventional event types.
+  static event(type: string, failure?: string): Rejected {
+    const known = failure !== undefined
+    const reason = known ? `${type}: ${failure}` : `Unknown type ${type}`
+    const label = known && /^[a-z][a-z0-9_.-]{0,79}$/u.test(type) ? type : "event"
+    const message = known ? `Invalid payload for ${label}` : "Unknown event type"
+    return Object.defineProperty(new Rejected({ reason }), "message", { value: message })
+  }
+}

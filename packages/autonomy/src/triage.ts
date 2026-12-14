@@ -246,6 +246,26 @@ Answer with JSON only: {"e0": {"v": "ignore", "person": false, "acts": false, "n
 
 // Measured on the membership corpus (.experiments/autonomy): ten per call.
 const BATCH = 10
+// Amortize the fixed prompt and session launch over a backlog. Still one model call
+// at a time, in tag order, and only advance past an answered or deferred batch.
+const CATCH_UP = BATCH * 4
+const COMPACT =
+  "Include every event key with its v. Omit only empty strings, empty lists and false fields. Keep notes, mentions and meets."
+const instructionsFor = (size: number) => size > BATCH ? `${SYSTEM}\n\n${COMPACT}` : SYSTEM
+
+// An incomplete answer isn't permission to ignore missing records. Check before
+// any effects so a smaller retry cannot duplicate a wake or close.
+const checkedReply = (words: string, size: number) => {
+  const reply = jsonOf(words)
+  for (let i = 0; i < size; i += 1) {
+    const verdict = field(field(reply, `e${String(i)}`), "v")
+    if (!VERDICTS.some((v) => v === verdict)) {
+      return Effect.fail(new Error(`Missing triage verdict for e${String(i)}`))
+    }
+  }
+  return Effect.succeed(reply)
+}
+
 /** Hand labels a batch reads: the user's latest removals of a mention. */
 const LABELS = 12
 const parseSeqs: (json: string) => readonly number[] = JSON.parse
@@ -423,15 +443,18 @@ const linesOf = (name: string) => {
   return lines
 }
 
-/** Whether a rule decided on this record lately. */
-const decidedFor = (db: Database, rule: string, seq: number) =>
-  db
-    .query(
-      `SELECT 1 FROM events d, json_each(json_extract(d.payload, '$.records')) r
-       WHERE d.type = 'triage.decided' AND d.time > ? AND json_extract(d.payload, '$.rule') = ?
-         AND json_extract(r.value, '$.seq') = ? LIMIT 1`,
-    )
-    .get(Date.now() - GIVE_UP_MS, rule, seq) !== null
+/** The records each rule decided on lately, as `rule\nseq`: one scan, not one per record. */
+const decidedLately = (db: Database) =>
+  new Set(
+    db
+      .query<{ key: string }, [number]>(
+        `SELECT json_extract(d.payload, '$.rule') || char(10) || json_extract(r.value, '$.seq') AS key
+         FROM events d, json_each(json_extract(d.payload, '$.records')) r
+         WHERE d.type = 'triage.decided' AND d.time > ?`,
+      )
+      .all(Date.now() - GIVE_UP_MS)
+      .map((r) => r.key),
+  )
 
 /** Whether the thread had a turn after `seq`. */
 const turnSince = (db: Database, thread: ThreadId, seq: number) =>
@@ -781,14 +804,17 @@ const answered = (db: Database, t: Tagged) => {
  */
 const recordedBefore = (db: Database, t: Tagged) => {
   const m = messageOf(t.event.type, t.event.payload, t.event.time)
-  return (
-    m !== null &&
-    db
-      .query(
-        "SELECT 1 FROM events INDEXED BY events_type WHERE type = ? AND seq < ? AND json_extract(payload, '$.message.id') = ? LIMIT 1",
-      )
-      .get(t.event.type, t.event.seq, m.id) !== null
-  )
+  return m !== null && firstSequence(db, t.event.type, "message", m.id, t.event.seq) < t.event.seq
+}
+
+/**
+ * A catch-up can first record a message as read, with no earlier record to deduplicate.
+ * Its sent time, not a later receipt's event time, decides whether it is a new arrival.
+ * History and notes keep it; explicit expectations still read the original record.
+ */
+const historicalMessage = (t: Tagged, now: number) => {
+  const m = messageOf(t.event.type, t.event.payload, t.event.time)
+  return m !== null && m.sender.me !== true && m.at < now - LATE_MS
 }
 
 /** The user wrote in a conversation this recently: they're in it now. */
@@ -936,29 +962,68 @@ const placed = (db: Database, t: Tagged): Tagged => {
   return { ...t, home }
 }
 
-// Switchboard's `wakes.first`: only the first record about an entity counts, never the ones that
-// say it changed (a status said again, an ETA moved, another layer printed). Each entity's first
-// seq, by its type, as this connection found it: a record's seq on the log never changes.
-const firstSeqs = new WeakMap<Database, Map<string, number>>()
-const firstAbout = (db: Database, t: Tagged, entity: string | undefined) => {
-  if (entity === undefined || entity === "") {
-    return true
-  }
-  const firsts = firstSeqs.get(db) ?? new Map<string, number>()
-  firstSeqs.set(db, firsts)
-  const key = `${t.event.type}\n${entity}`
-  let seq = firsts.get(key)
-  if (seq === undefined) {
-    seq =
-      db
-        .query<{ seq: number | null }, [string, string]>(
-          "SELECT min(seq) AS seq FROM events WHERE type = ? AND json_extract(payload, '$.data.entity') = ?",
-        )
-        .get(t.event.type, entity)?.seq ?? t.event.seq
-    firsts.set(key, seq)
-  }
-  return seq === t.event.seq
+interface EntityPrefix {
+  through: number
+  readonly entity: Map<string, number>
+  readonly message: Map<string, number>
 }
+
+// The log only grows. While looking for one entity's first record, keep the firsts we
+// pass, per type and reader. Otherwise a burst of N different entities makes N walks
+// from the beginning of the same type, tying up every shared reader for whole minutes.
+const prefixes = new WeakMap<Database, Map<string, EntityPrefix>>()
+
+const firstSequence = (
+  db: Database,
+  type: string,
+  key: "message" | "entity",
+  id: string,
+  seq: number,
+) => {
+  const types = prefixes.get(db) ?? new Map<string, EntityPrefix>()
+  prefixes.set(db, types)
+  const seen: EntityPrefix = types.get(type) ?? {
+    through: 0,
+    entity: new Map(),
+    message: new Map(),
+  }
+  types.set(type, seen)
+  const known = seen[key].get(id)
+  if (known !== undefined) {
+    return known
+  }
+  // A message and the entity it updates can have different ids. Keep their first
+  // sequences separately on the same walk, including when replay arrives out of order.
+  const rows = db
+    .query<{ seq: number; entity: unknown; message: unknown }, [string, number]>(
+      `SELECT seq, json_extract(payload, '$.data.entity') AS entity,
+              json_extract(payload, '$.message.id') AS message
+       FROM events WHERE type = ? AND seq > ? ORDER BY seq`,
+    )
+    .iterate(type, seen.through)
+  for (const row of rows) {
+    seen.through = row.seq
+    if (typeof row.entity === "string" && !seen.entity.has(row.entity)) {
+      seen.entity.set(row.entity, row.seq)
+    }
+    if (typeof row.message === "string" && !seen.message.has(row.message)) {
+      seen.message.set(row.message, row.seq)
+    }
+    if (row[key] === id) {
+      return row.seq
+    }
+  }
+  // A line can name an entity the record itself doesn't carry.
+  seen[key].set(id, seq)
+  return seq
+}
+
+// Switchboard's `wakes.first`: only the first record about an entity counts, never the ones that
+// say it changed (a status said again, an ETA moved, another layer printed).
+const firstAbout = (db: Database, t: Tagged, entity: string | undefined) =>
+  entity === undefined ||
+  entity === "" ||
+  firstSequence(db, t.event.type, "entity", entity, t.event.seq) === t.event.seq
 
 // What's said again or answered already: a job's record when it says what its last did.
 const laterIn = (db: Database, batch: readonly Tagged[], owners: ReadonlyMap<number, ThreadId>) =>
@@ -968,8 +1033,9 @@ const laterIn = (db: Database, batch: readonly Tagged[], owners: ReadonlyMap<num
         owners.has(t.event.seq)
           ? repeats(db, t.event)
           : ownWords(t) ||
-            answered(db, t) ||
+            historicalMessage(t, Date.now()) ||
             recordedBefore(db, t) ||
+            answered(db, t) ||
             (!fromSomeone(t) && !firstAbout(db, t, t.line.entity)),
       )
       .map((t) => t.event.seq),
@@ -982,6 +1048,9 @@ const hitsOf = (
   wakeRules: readonly WakeRule[],
   t: Tagged,
 ) => {
+  if (historicalMessage(t, Date.now())) {
+    return []
+  }
   // Never the work it wakes (ponder.rs:80): its own turns would wake it again.
   const stream = text(field(t.event.payload, "stream"))
   if (stream.startsWith("work/") && stream === `work/${threadOf(placed(db, t).home)}`) {
@@ -1100,16 +1169,16 @@ const headRead = defineRead(
     db.query<{ seq: number | null }, []>("SELECT max(seq) AS seq FROM events").get()?.seq ?? 0,
 )
 
-const decidedForRead = defineRead("autonomy/triage/decided-for", (db, rule: string, seq: number) =>
-  decidedFor(db, rule, seq),
-)
+const decidedRead = defineRead("autonomy/triage/decided", decidedLately)
 
 /** A burst's records, each once, that no batch woke its space for, where each belongs by now. */
 const burstFreshRead = defineRead("autonomy/triage/burst-fresh", (db, records: readonly Tagged[]) =>
   records
     .filter(
       (t, i) =>
-        records.findIndex((r) => r.event.seq === t.event.seq) === i && !batchWoke(db, t.event.seq),
+        records.findIndex((r) => r.event.seq === t.event.seq) === i &&
+        !historicalMessage(t, Date.now()) &&
+        !batchWoke(db, t.event.seq),
     )
     .map((t) => placed(db, t)),
 )
@@ -1227,6 +1296,7 @@ const fastTagsRead = defineRead(
         t.line.fast !== true &&
         !ownWords(t) &&
         !cameLate(t, now) &&
+        !historicalMessage(t, now) &&
         // A message said again is no news; one in a conversation the user handles
         // themselves waits for its batch, which weighs what it asks.
         !recordedBefore(db, t) &&
@@ -1241,6 +1311,7 @@ const readThroughRead = defineRead("autonomy/triage/read-through", readThrough)
 const notesSinceRead = defineRead(
   "autonomy/triage/notes-since",
   (db, space: SpaceId, since: number) => notesSince(db, space, since),
+  { urgent: "heavy" },
 )
 
 /** Sorts the tags in each batch the brain commits; returns the turns to wake. */
@@ -1314,7 +1385,8 @@ export const makeTriage = (config: TriageConfig) =>
         ]
           .filter((x) => x !== "")
           .join("\n\n")
-        const stable = read === "" ? SYSTEM : `${SYSTEM}\n\n${read}`
+        const instructions = instructionsFor(batch.length)
+        const stable = read === "" ? instructions : `${instructions}\n\n${read}`
         const handled = yield* brain.read(handledRead, batch)
         const sortedIn = yield* brain.read(contextRead, registeredAs, batch, handled)
         const c = {
@@ -1324,7 +1396,7 @@ export const makeTriage = (config: TriageConfig) =>
         const done = yield* model === undefined
           ? models.complete("triage", stable, c.item)
           : models.completeOn(model, stable, c.item)
-        const reply = jsonOf(done.text)
+        const reply = yield* checkedReply(done.text, batch.length)
         // What the fast path woke already: noted here, not woken twice.
         const woke = yield* brain.read(fastWokeRead, batch)
         // The work that started each job a record reports on: its record wakes that work, never
@@ -1430,19 +1502,43 @@ export const makeTriage = (config: TriageConfig) =>
           (e) => e.type === SpaceTagged.type && e.source !== "triage" && e.source !== "retag",
         )
         const out: Wake[] = []
-        for (let i = 0; i < tags.length; i += BATCH) {
-          const chunk = tags.slice(i, i + BATCH)
+        let size = CATCH_UP
+        for (let i = 0; i < tags.length;) {
+          const chunk = tags.slice(i, i + size)
           const through = chunk.at(-1)?.seq ?? 0
           const batch = yield* brain.read(readTagsRead, registeredAs, chunk)
           if (batch.length === 0) {
             yield* Effect.orDie(brain.ingest([sorted(through, [], 0, 0)]))
+            i += chunk.length
             continue
+          }
+          // Keep the measured batch size for live traffic. Only pack history,
+          // including a source replaying old messages under fresh tags.
+          if (batch.length > BATCH) {
+            const now = Date.now()
+            if (
+              !batch.every(
+                (t) =>
+                  cameLate(t, now) ||
+                  (messageOf(t.event.type, t.event.payload, t.event.time)?.at ?? now) <
+                    now - LATE_MS,
+              )
+            ) {
+              size = BATCH
+              continue
+            }
           }
           const woke = yield* Effect.result(sort(batch, through))
           if (woke._tag === "Success") {
             out.push(...woke.success)
+            i += chunk.length
             continue
           }
+          if (chunk.length > BATCH) {
+            size = BATCH
+            continue
+          }
+          i += chunk.length
           // Read again later (`due`), not dropped.
           yield* Effect.logWarning(`Triage couldn't read a batch: ${String(woke.failure)}`)
           deferrals += 1
@@ -1470,12 +1566,10 @@ export const makeTriage = (config: TriageConfig) =>
     const bursts = new Map<string, Burst>()
     // What it reads again after a restart (from where it left off) that a rule decided already.
     const startedAt = yield* brain.read(headRead)
+    const decidedBefore = yield* brain.read(decidedRead)
     const gather = (rule: WakeRule, t: Tagged, due: number) =>
       Effect.gen(function* gathering() {
-        if (
-          t.event.seq <= startedAt &&
-          (yield* brain.read(decidedForRead, rule.name, t.event.seq))
-        ) {
+        if (t.event.seq <= startedAt && decidedBefore.has(`${rule.name}\n${String(t.event.seq)}`)) {
           return
         }
         const was = bursts.get(rule.name)

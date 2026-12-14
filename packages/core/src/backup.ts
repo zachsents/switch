@@ -41,18 +41,32 @@ const run = (label: string, brain: string | null) =>
     const lock = path.join(c.dir, "backup.lock")
     const result = yield* Effect.promise(async () => {
       const args = [script, label, ...(brain === null || brain === "" ? [] : [brain])]
+      // A snapshot and its restic children get their own cgroup. Never
+      // throttle the service that launched them, or change the lock lifetime.
+      const limited = process.platform === "linux" && c.provides.includes("service-only")
       const proc = Bun.spawn(
         // At background priority: it mustn't starve the machine's work.
         process.platform === "win32"
           ? windowsBackup(args)
           : [
+              ...(limited
+                ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "CPUQuota=25%"]
+                : []),
               ...(process.platform === "darwin"
                 ? ["/usr/sbin/taskpolicy", "-b", "/usr/bin/lockf", "-t", "3600", lock]
                 : ["nice", "-n", "19", "ionice", "-c", "3", "flock", "-w", "3600", lock]),
               "/bin/sh",
               ...args,
             ],
-        { stdout: "ignore", stderr: "pipe", env: { ...process.env, SWITCH_DIR: c.dir } },
+        {
+          stdout: "ignore",
+          stderr: "pipe",
+          env: {
+            ...process.env,
+            SWITCH_DIR: c.dir,
+            ...(limited && { SWITCH_BACKUP_MIB: "16", GOMAXPROCS: "1" }),
+          },
+        },
       )
       const said = await new Response(proc.stderr).text()
       return { code: await proc.exited, said: said.trim().split("\n").at(-1) ?? "" }

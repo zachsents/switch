@@ -26,6 +26,7 @@ import {
   PEER,
   react,
   spaceFor,
+  SpaceTagged,
   whoOf,
   saidSql,
 } from "@switch/brain"
@@ -713,7 +714,12 @@ const triage = Effect.gen(function* triaging() {
     )
   }
   return yield* brain.changes(seq).pipe(
-    Stream.groupedWithin(64, "200 millis"),
+    // Group inputs to regular triage, not unrelated log traffic. The urgent
+    // stream above still receives every event immediately.
+    Stream.filter(
+      (e) => e.type === SpaceTagged.type && e.source !== "triage" && e.source !== "retag",
+    ),
+    Stream.groupedWithin(40, "200 millis"),
     Stream.mapEffect((batch) => t.wakes(batch)),
     Stream.runForEach(wakeAll),
   )

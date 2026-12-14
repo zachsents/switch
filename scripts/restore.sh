@@ -24,6 +24,9 @@ die() {
   exit 1
 }
 
+if [ -n "${SWITCH_WORK:-}${SWITCH_RUN:-}${SWITCH_EXTENSION:-}" ] && grep -q '"service-only"' "$S/config.json" 2>/dev/null; then
+  die "Service host: run offline restores on a worker"
+fi
 to=${1:?usage: restore.sh <folder> [snapshot]}
 want=${2:-}
 [ ! -e "$to/brain.db" ] && [ ! -e "$to/brain.db.zst" ] || die "$to already holds a brain"

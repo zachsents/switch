@@ -413,11 +413,14 @@ export const fts = (db: Database, query: string, k: number): string[] => {
 /** The user's rules and preferences that bear on `text` in `space`, most relevant first. */
 export const rulesFor = (db: Database, space: SpaceId, about: string, k: number) => {
   const scopes = new Set<string>(scopesOf(db, space))
-  const live = new Map(liveMemories(db).map((m) => [m.id, m]))
+  // Keep FTS rank and its candidate limit. Resolve just those IDs, not every live body.
+  const rule = db.query<Pick<Row, "id" | "description" | "body" | "scope">, [string]>(
+    "SELECT id, description, body, scope FROM memories WHERE id = ? AND status = 'live' AND type IN ('feedback', 'user')",
+  )
   return fts(db, about, 32)
     .flatMap((id) => {
-      const m = live.get(id)
-      return m && scopes.has(m.scope) && (m.type === "feedback" || m.type === "user") ? [m] : []
+      const m = rule.get(id)
+      return m && scopes.has(m.scope) ? [m] : []
     })
     .slice(0, k)
     .map((m) => ({ id: m.id, text: m.description === "" ? m.body : m.description }))

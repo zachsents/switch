@@ -4,6 +4,7 @@
 // was asked. A read of cold pages holds its reader, never the core.
 import { Database } from "bun:sqlite"
 
+import { cost } from "./cost.ts"
 import { readNames, runAsked } from "./reads.ts"
 import type { Read } from "./reads.ts"
 
@@ -24,6 +25,7 @@ type Ask =
 
 /** A read's answer, with the name of the read that made it. */
 interface Done {
+  readonly runMs: number
   readonly kind: "done"
   readonly id: number
   readonly name: string
@@ -81,11 +83,13 @@ const answered = (db: Database | null, ask: Extract<Ask, { kind: "read" }>): Ans
       throw new Error("The reader has no brain open")
     }
     // Inside one transaction, so a read of several statements sees one moment of the brain.
+    const started = performance.now()
     const ran = timedRead(ask.name, () => db.transaction(() => runAsked(db, ask))())
+    const runMs = performance.now() - started
     if (ran === undefined) {
       throw new Error(`No read ${ask.name} in this reader`)
     }
-    return { kind: "done", id: ask.id, name: ask.name, value: ran.value }
+    return { kind: "done", runMs, id: ask.id, name: ask.name, value: ran.value }
   } catch (error) {
     return {
       kind: "failed",
@@ -114,6 +118,9 @@ export const serveReads = () => {
 }
 
 interface Pending {
+  sent: number
+  readonly ask: Extract<Ask, { kind: "read" }>
+  readonly eligible: readonly Thread[]
   readonly settle: (done: Done) => void
   readonly reject: (error: Error) => void
   readonly name: string
@@ -121,7 +128,7 @@ interface Pending {
 
 interface Thread {
   worker: Worker
-  readonly pending: Map<number, Pending>
+  active: Pending | null
 }
 
 export interface Readers {
@@ -140,27 +147,25 @@ const mismatch = (expected: readonly string[], names: readonly string[]) => {
     : `A reader knows other reads than the core: missing ${missing.join(", ") || "none"}; extra ${extra.join(", ") || "none"}`
 }
 
-/** The thread with the fewest reads waiting, so one slow read holds only those asked after it. */
-const leastBusy = (threads: readonly Thread[]) => {
-  let [best] = threads
-  for (const t of threads) {
-    if (best === undefined || t.pending.size < best.pending.size) {
-      best = t
-    }
+/** Post only to an idle reader. A worker cannot hand queued work back while it runs SQL. */
+const send = (thread: Thread, pending: Pending) => {
+  try {
+    pending.sent = performance.now()
+    thread.active = pending
+    thread.worker.postMessage(pending.ask)
+  } catch (error) {
+    thread.active = null
+    pending.reject(error instanceof Error ? error : new Error(String(error)))
   }
-  if (best === undefined) {
-    throw new Error("No reader threads")
-  }
-  return best
 }
 
 /** What a reader's answer does to the read waiting on it. */
 const deliver = (own: Thread, a: Exclude<Answer, { kind: "ready" }>) => {
-  const p = own.pending.get(a.id)
-  if (p === undefined) {
+  const p = own.active
+  if (p === null || p.ask.id !== a.id) {
     return
   }
-  own.pending.delete(a.id)
+  own.active = null
   if (a.kind === "done") {
     p.settle(a)
     return
@@ -181,7 +186,7 @@ const deliver = (own: Thread, a: Exclude<Answer, { kind: "ready" }>) => {
  * Kept readers: a core's first seconds after a swap bring bulk reads (each client's snapshot, the
  * resolver's catch-up, usage) of 1-5 s each, and a turn starting then waited behind them for a
  * one-row read (Dec 10 11:40: its thread 1.8 s, three slow starts inside 14 s). An urgent read
- * goes to the least busy reader of all, a kept one first; the rest never take a kept one. With
+ * takes the first free reader, a kept one first; the rest never take a kept one. With
  * two kept or more, a heavy urgent read never takes the first.
  */
 export const makeReaders = (path: string, start: () => Worker, size: number, kept = 0): Readers => {
@@ -191,20 +196,41 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
   const threads: Thread[] = []
   const readies: Promise<null>[] = []
 
+  // A single FIFO, not a backlog pinned to each worker. Keep the oldest request
+  // this reader can serve, leaving the reserved readers out of background work.
+  const waiting: Pending[] = []
+  const fill = (own: Thread) => {
+    if (closed) {
+      return
+    }
+    while (own.active === null && waiting.length > 0) {
+      const at = waiting.findIndex((p) => p.eligible.includes(own))
+      if (at < 0) {
+        return
+      }
+      const [pending] = waiting.splice(at, 1)
+      if (pending !== undefined) {
+        send(own, pending)
+      }
+    }
+  }
+
   const launch = (thread: Thread | null) => {
     const worker = start()
-    const own: Thread = thread ?? { worker, pending: new Map() }
+    const own: Thread = thread ?? { worker, active: null }
     own.worker = worker
     const ready = Promise.withResolvers<null>()
     worker.addEventListener("message", (event: MessageEvent<Answer>) => {
       const a = event.data
       if (a.kind !== "ready") {
         deliver(own, a)
+        fill(own)
         return
       }
       const why = mismatch(expected, a.names)
       if (why === null) {
         ready.resolve(null)
+        fill(own)
       } else {
         ready.reject(new Error(why))
       }
@@ -213,10 +239,11 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
       ready.reject(new Error(`A reader failed to start: ${event.message}`))
     })
     worker.addEventListener("close", () => {
-      for (const p of own.pending.values()) {
+      const p = own.active
+      if (p !== null) {
         p.reject(new Error(`${p.name}: its reader stopped`))
       }
-      own.pending.clear()
+      own.active = null
       if (!closed) {
         console.warn("a brain reader stopped; starting it again")
         launch(own)
@@ -267,15 +294,32 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
   }
 
   const run = async <Args extends readonly unknown[], A>(read: Read<Args, A>, args: Args) => {
-    const thread = leastBusy(pool(read.urgent))
-    const behind = thread.pending.size
+    if (closed) {
+      throw new Error("The readers are closed")
+    }
+    const eligible = pool(read.urgent)
+    if (eligible.length === 0) {
+      throw new Error("No reader threads")
+    }
+    const thread = eligible.find((t) => t.active === null)
+    const behind = thread === undefined ? waiting.length + 1 : 0
     const t0 = performance.now()
     const asked = Promise.withResolvers<A>()
     next += 1
     const id = next
-    thread.pending.set(id, {
+    const pending: Pending = {
+      sent: t0,
+      eligible,
+      ask: {
+        kind: "read",
+        id,
+        name: read.name,
+        // Preserve the arguments as of the call, as postMessage does on immediate dispatch.
+        args: thread === undefined ? structuredClone(args) : args,
+      },
       settle: (done) => {
         if (isDoneOf(read, done)) {
+          cost(read.name, behind === 0 ? 0 : pending.sent - t0, done.runMs, performance.now() - t0)
           asked.resolve(done.value)
         } else {
           asked.reject(new Error(`${read.name}: answered as ${done.name}`))
@@ -283,8 +327,12 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
       },
       reject: asked.reject,
       name: read.name,
-    })
-    thread.worker.postMessage({ kind: "read", id, name: read.name, args } satisfies Ask)
+    }
+    if (thread === undefined) {
+      waiting.push(pending)
+    } else {
+      send(thread, pending)
+    }
     const value = await asked.promise
     // Its run is logged where it ran when slow; here, a wait for the reader (or this thread).
     const ms = performance.now() - t0
@@ -299,6 +347,9 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
     run,
     close: () => {
       closed = true
+      for (const p of waiting.splice(0)) {
+        p.reject(new Error(`${p.name}: its reader stopped`))
+      }
       for (const t of threads) {
         t.worker.terminate()
       }

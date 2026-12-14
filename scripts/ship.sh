@@ -253,7 +253,7 @@ compress() {
       rm -f "$src.head"
     if (
       set -o pipefail
-      uncached in "$src" | zstd -q -T0 -10 -c | uncached out "$part" && uncached in "$part" | zstd -q -t
+      uncached in "$src" | zstd -q -T1 -10 -c | uncached out "$part" && uncached in "$part" | zstd -q -t
     ) && mv "$part" "$src.zst"; then
       rm -f "$src" "$src-shm" "$src-wal"
     fi
@@ -406,7 +406,11 @@ release_brain() {
 # months).
 backup_brain() {
   b=$1
-  (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T0 -6 -c | uncached out "$b.zst.part") && mv "$b.zst.part" "$b.zst" ||
+  level=-6
+  # Keep a capped compressor ahead of the paced reader so the held WAL
+  # can close well within the next swap's lock timeout.
+  [ -z "${SWITCH_BACKUP_MIB:-}" ] || level=-1
+  (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T1 "$level" -c | uncached out "$b.zst.part") && mv "$b.zst.part" "$b.zst" ||
     { rm -f "$b.zst.part"; return 1; }
 }
 
@@ -737,12 +741,21 @@ PY
 # A bundle zipped as ditto packs it (the bundle's folder inside, its links kept), which a Mac's host
 # unpacks with `ditto -x -k` (packages/core/src/release.ts), on any machine. Written beside, then
 # renamed into place: a host may be fetching the one it replaces.
+# Cap only preparation processes. No limit on the serving core or the swap.
+budgeted() {
+  if [ "$OS" = Linux ] && [ "$(conf prepared)" = actions ]; then
+    systemd-run --user --scope --quiet --collect -p CPUQuota=50% -p MemoryHigh=768M "$@"
+  else
+    "$@"
+  fi
+}
+
 zip_app() {
   if [ "$OS" = Darwin ]; then
     ditto -c -k --keepParent "$1" "$2.part"
   else
-    python3 - "$1" "$2.part" <<'PY'
-import os, stat, sys, time, zipfile
+    budgeted python3 - "$1" "$2.part" <<'PY'
+import os, shutil, stat, sys, time, zipfile
 app, out = sys.argv[1:]
 base = os.path.dirname(os.path.abspath(app))
 def info(path, name):
@@ -767,8 +780,12 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             elif stat.S_ISDIR(st.st_mode):
                 z.writestr(i, b"")
             else:
-                with open(path, "rb") as f:
-                    z.writestr(i, f.read(), zipfile.ZIP_DEFLATED)
+                # Stream a signed host rather than buffering hundreds of MB twice.
+                i.compress_type = zipfile.ZIP_DEFLATED
+                i._compresslevel = 1
+                i.file_size = st.st_size
+                with open(path, "rb") as f, z.open(i, "w") as dst:
+                    shutil.copyfileobj(f, dst, 1 << 20)
 PY
   fi
   mv "$2.part" "$2"
@@ -1011,7 +1028,7 @@ UNIT
 next_round() {
   status=$?
   [ -z "${work:-}" ] || rm -rf "$work"
-  [ "$status" = 0 ] || [ "$(live)" = "${sha:-}" ] || echo "${sha:-}" > "$S/failed"
+  [ "$status" = 75 ] || [ "$status" = 0 ] || [ "$(live)" = "${sha:-}" ] || echo "${sha:-}" > "$S/failed"
   git -C "$S/src" fetch -q origin 2>/dev/null || true
   newest=$(git -C "$S/src" rev-parse origin/main 2>/dev/null) || return 0
   [ "$newest" != "${sha:-}" ] && [ "$newest" != "$(live)" ] || return 0
@@ -1066,7 +1083,14 @@ canary() {
   # while it's open no checkpoint backfills past what the WAL still holds and the WAL isn't
   # restarted, so the two open as one consistent brain.
   cbrain=$S/canary-brain/brain.db
-  if [ -f "$S/brain.db" ]; then
+  # A protected host uses its independent canary fixture. Never rescan the live
+  # database and its duplicate on a serving disk. No fixture means no rollout.
+  if [ "$(conf prepared)" = actions ]; then
+    [ -s "$cbrain" ] && [ ! "$cbrain" -ef "$S/brain.db" ] &&
+      sqlite3 -readonly -bail "$cbrain" 'SELECT seq FROM events ORDER BY seq DESC LIMIT 1' | grep -Eq '^[1-9][0-9]*$' ||
+      { say "FAILED: missing or unusable independent canary fixture"; exit 1; }
+    say "canary on the independent fixture, not a fresh snapshot"
+  elif [ -f "$S/brain.db" ]; then
     mkdir -p "$S/canary-brain"
     rm -f "$cbrain-wal" "$cbrain-shm" "$cbrain-journal"
     cpy="sh '$SELF' refresh '$S/brain.db' '$cbrain' >'$canary/refresh.out' && { [ ! -f '$S/brain.db-wal' ] || cp '$S/brain.db-wal' '$cbrain-wal'; }"
@@ -1086,7 +1110,7 @@ SQL
   # A brain this build can't open (events no upcast reads, a newer build's tables) fails here, with
   # the live core untouched, rather than in the swap.
   if ! SWITCH_DIR=$canary SWITCH_CONFIG=$S/config.json SWITCH_BRAIN=$cbrain \
-    "$bin" prepare >>"$LOGS/canary.log" 2>&1; then
+    budgeted "$bin" prepare >>"$LOGS/canary.log" 2>&1; then
     tail -5 "$LOGS/canary.log"
     rm -rf "$canary" 2>/dev/null || true
     touch "$rel/bad"
@@ -1095,13 +1119,21 @@ SQL
   fi
   prepared=$(since "$tp")
   say "canary brain prepared in $prepared s"
+  # The private fixture above still gates schema compatibility. Boot the
+  # release here on the small generated log; CI already booted the large one.
+  if [ "$(conf prepared)" = actions ]; then
+    cbrain=$canary/brain.db
+    cp "$rel/canary.db" "$cbrain"
+    [ "$(sqlite3 -readonly -bail "$cbrain" 'SELECT max(seq) FROM events')" = 288 ] ||
+      { say "FAILED: missing or invalid hosted fixture"; exit 1; }
+  fi
   # Its brain read once through, so the turn test times the core, not a cold disk: only where the
   # two brains fit in memory together. Where they don't (an 8.2 GB brain in 7 GB), the read pushed
   # the live brain out of the cache, and the live core's next reads waited on the disk the read kept
   # busy, its thread held 1-12 s at a time while it ran (Dec 8 22:24, Dec 9 05:33). Unwarmed, the
   # canary reads only what it needs, from the disk.
   warmed=0
-  if [ $(($(size "$cbrain") * 2)) -le $(($(memory) * 3 / 4)) ]; then
+  if [ "$(conf prepared)" != actions ] && [ $(($(size "$cbrain") * 2)) -le $(($(memory) * 3 / 4)) ]; then
     tc=$(now)
     cat "$cbrain" >/dev/null
     warmed=$(since "$tc")
@@ -1157,8 +1189,7 @@ held_canary() {
   tq=$(now)
   lk 900 "$S/backup.lock" sh "$SELF" canary-held "$sha" "$t0" "$tq" && { rm -f "$rel/canary.ran"; return 0; }
   [ ! -f "$rel/canary.ran" ] || exit 1
-  say "a backup still running after 15 min: the canary runs beside it"
-  canary "$rel" "$t0"
+  say "backup still running: deferring canary"; exit 75
 }
 
 # The canary's job: launchd's like the core (not a child of this ssh session: only the login session
@@ -1166,7 +1197,11 @@ held_canary() {
 start_canary() {
   bin=$1 canary=$2 cbrain=$3
   if [ "$OS" != Darwin ]; then
-    systemd-run --user --quiet --collect --unit=switch-canary -p TimeoutStopSec=10 \
+    set --
+    if [ "$(conf prepared)" = actions ]; then
+      set -- -p CPUQuota=80% -p Nice=15 -p MemoryHigh=640M -p MemoryMax=1G -p IOSchedulingClass=idle
+    fi
+    systemd-run --user --quiet --collect "$@" --unit=switch-canary -p TimeoutStopSec=10 \
       -p EnvironmentFile=-"$S/core.env" -p StandardOutput=append:"$LOGS/canary.log" -p StandardError=append:"$LOGS/canary.log" \
       --setenv=PATH="$PATH" --setenv=SWITCH_DIR="$canary" --setenv=SWITCH_CONFIG="$S/config.json" \
       --setenv=SWITCH_HOST=127.0.0.1 --setenv=SWITCH_PORT="$CANARY_PORT" --setenv=SWITCH_BRAIN="$cbrain" \
@@ -1260,6 +1295,17 @@ detach() {
   script=$1
   shift
   if [ "$OS" != Darwin ]; then
+    # nice alone lets compression take a whole CPU. Bound the entire backup
+    # pipeline, not the swap, live core, health watch or print services.
+    case "$1" in
+      swap-backup|backed-up|tidy-bg)
+        if [ "$(conf prepared)" = actions ]; then
+          systemd-run --user --quiet --collect -p CPUQuota=30% --setenv=SWITCH_BACKUP_MIB=16 \
+            -p StandardOutput=append:"$LOGS/ship.log" -p StandardError=append:"$LOGS/ship.log" \
+            --setenv=PATH="$PATH" sh "$script" "$@"
+          return
+        fi ;;
+    esac
     systemd-run --user --quiet --collect -p StandardOutput=append:"$LOGS/ship.log" -p StandardError=append:"$LOGS/ship.log" \
       --setenv=PATH="$PATH" sh "$script" "$@"
   else
@@ -1314,6 +1360,14 @@ preflight() {
   fi
 }
 
+compile_target() {
+  if [ "$prepared" = actions ]; then
+    [ -x "$1/switch" ] && [ -d "$1/provider-runtime" ]
+  else
+    behind bun scripts/build-core.ts "$1" "bun-$2"
+  fi
+}
+
 # The checks, then $sha built and signed into $rel, for every host's target.
 build() {
   # Every host runs this release (packages/core/src/release.ts), so it carries a build for each
@@ -1321,6 +1375,22 @@ build() {
   # which the core runs: each one's platform packages are installed too.
   native=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
   targets=$( { cat "$S/host-targets" 2>/dev/null || true; echo "$native"; } | sort -u)
+  prepared=$(conf prepared)
+  if grep -q '"service-only"' "$S/config.json" 2>/dev/null && [ "$prepared" != actions ]; then
+    say "service-only: remote preparation required"; exit 1
+  fi
+  if [ "$prepared" = actions ]; then
+    export GH_REPO="$(conf repo)"
+    GH_REPO=${GH_REPO#https://github.com/}
+    GH_REPO=${GH_REPO%.git}
+    [ "$native" = linux-x64 ] || { say "unsupported prepared target: $native"; exit 1; }
+    run=$(gh run list --branch main --workflow check.yml --event push --commit "$sha" --json databaseId --jq '.[0].databaseId // empty')
+    [ -n "$run" ] || { say "no main checks yet"; exit 75; }
+    timeout 1500 gh run watch "$run" --exit-status --interval 15 >"$LOGS/check.log" 2>&1 || { say "main checks or preparation failed"; exit 1; }
+    [ "$(gh run view "$run" --json headSha --jq .headSha)" = "$sha" ] || exit 1
+  elif [ -n "$prepared" ]; then
+    say "unknown preparation worker"; exit 1
+  else
   platforms=''
   for t in $targets; do platforms="$platforms --os=${t%-*} --cpu=${t#*-}"; done
   # shellcheck disable=SC2086
@@ -1328,6 +1398,7 @@ build() {
   # BUN_BE_BUN: a `bun` its scripts find in Bun's shared node shim may be the live core's binary
   # (packages/core/src/main.ts), which is bun only with it.
   BUN_BE_BUN=1 behind bun run check >"$LOGS/check.log" 2>&1 || { tail -20 "$LOGS/check.log"; say "FAILED checks"; exit 1; }
+  fi
   say "checks passed ($(since "$t0") s)"
 
   rm -rf "$rel" && mkdir -p "$rel"
@@ -1338,7 +1409,18 @@ build() {
   # removes this one, however the ship ends.
   rm -rf /dev/shm/switch-build.* 2>/dev/null || true
   work=$(scratch)
-  behind bun build --compile packages/migrate/src/main.ts --outfile "$work/switch-migrate" >/dev/null
+  if [ "$prepared" = actions ]; then
+    case "$work" in /dev/shm/*) ;; *) say "no memory scratch"; exit 75;; esac
+    TMPDIR="$work" background timeout 300 gh run download "$run" -n prepared -D "$work"
+    background tar -xf "$work/prepared.tar" -C "$work"
+    rm "$work/prepared.tar"
+    mkdir "$work/host-linux-x64"
+    background tar -xzf "$work/host-linux-x64.tar.gz" -C "$work/host-linux-x64"
+    [ "$(cat "$work/revision")" = "$sha" ] || exit 1
+    place "$work/canary.db" "$rel"
+  else
+    behind bun build --compile packages/migrate/src/main.ts --outfile "$work/switch-migrate" >/dev/null
+  fi
   place "$work/switch-migrate" "$rel"
   cp scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh scripts/deploy.sh "$rel/"
   # Each target's binary and provider runtime, as the hosts take them: a Mac's as "Switch Host.app",
@@ -1349,8 +1431,8 @@ build() {
     out=$work/host-$t
     case $t in
       darwin-*)
-        if behind bun scripts/build-core.ts "$out" "bun-$t" >"$LOGS/build-$t.log" 2>&1 &&
-          behind sh "$SELF" bundle "$out" >>"$LOGS/build-$t.log" 2>&1 && zip_app "$out/Switch Host.app" "$out.zip"; then
+        if compile_target "$out" "$t" >"$LOGS/build-$t.log" 2>&1 &&
+          budgeted nice -n 10 sh "$SELF" bundle "$out" >>"$LOGS/build-$t.log" 2>&1 && zip_app "$out/Switch Host.app" "$out.zip"; then
           # The bundle stays unpacked beside its zip until it's notarized (notarize).
           { place "$out.zip" "$rel" && place "$out" "$rel"; } || { say "FAILED to put the $t bundle in the release"; exit 1; }
           continue
@@ -1364,8 +1446,8 @@ build() {
     flags=''
     [ "$OS" != Darwin ] || flags='--no-xattrs --no-mac-metadata'
     # shellcheck disable=SC2086
-    if behind bun scripts/build-core.ts "$out" "bun-$t" >"$LOGS/build-$t.log" 2>&1 &&
-      COPYFILE_DISABLE=1 tar $flags -czf "$out.tar.gz" -C "$out" switch provider-runtime; then
+    if compile_target "$out" "$t" >"$LOGS/build-$t.log" 2>&1 &&
+      { [ "$prepared" = actions ] || COPYFILE_DISABLE=1 tar $flags -czf "$out.tar.gz" -C "$out" switch provider-runtime; }; then
       if [ "$OS" = Darwin ]; then sum=$(shasum -a 256 "$out.tar.gz"); else sum=$(sha256sum "$out.tar.gz"); fi
       echo "${sum%% *}" > "$rel/host-$t.tar.gz.sha256"
       place "$out.tar.gz" "$rel" || { say "FAILED to put the $t build in the release"; exit 1; }
@@ -1395,7 +1477,7 @@ ready() {
   # The hosts on other machines fetch this release ahead, while it's notarized and waits for turns.
   told=$(curl -sf -m 10 -X POST "http://127.0.0.1:$PORT/hosts/next?release=$sha" || true)
   say "${told:-no} hosts told $sha comes next"
-  if background sh "$SELF" notarize "$rel" >"$LOGS/notarize.log" 2>&1; then say "notarized ($(since "$t0") s)"; else say "NOT notarized; its Macs take it signed"; fi
+  if budgeted nice -n 19 sh "$SELF" notarize "$rel" >"$LOGS/notarize.log" 2>&1; then say "notarized ($(since "$t0") s)"; else say "NOT notarized; its Macs take it signed"; fi
 }
 
 # $sha swapped in for $prev, healthy, or rolled back.
@@ -1427,6 +1509,7 @@ lanes() {
   after "$sha" "$prev" "$(ms "$t0")"
   # Detached like the other lanes: on Linux the deploy runs in a transient unit, whose end kills
   # whatever it left in its cgroup, a nohup'd lane too (no app published from 553cb0c9 to f5a4d231).
+  if [ -f "$S/hold-app-build" ]; then say "app build held"; return; fi
   detach "$rel/ship.sh" app-bg "$sha"
 }
 

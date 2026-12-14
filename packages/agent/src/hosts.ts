@@ -22,6 +22,8 @@ import { keepAwake } from "./awake.ts"
 import { processTable, startedAt as startedOnWindows, writeAndClose } from "./windows.ts"
 
 export interface Proc {
+  /** The host's resolved folder, available by the first stdout from a remote process. */
+  readonly cwd?: string
   readonly pid: number
   readonly write: (line: string) => void
   readonly end: () => void
@@ -62,10 +64,13 @@ export interface Machine {
   /** The environment its processes start from. */
   readonly env: Readonly<Record<string, string>>
   readonly guard?: Guard
+  /** Can resolve a requested folder at spawn and return the actual cwd with the pid. */
+  readonly resolveOnSpawn?: boolean
   readonly spawn: (
     argv: readonly string[],
     options: {
       readonly cwd: string
+      readonly resolveCwd?: boolean
       readonly env: Readonly<Record<string, string>>
       /** Read once by the child on fd 3: never in its environment or arguments. */
       readonly secret?: Redacted.Redacted
@@ -668,6 +673,7 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
         const spare = eligible !== undefined || now - since >= NO_TURNS_AFTER_MS
         const fit = all().filter(
           (h) =>
+            !h.machine.provides.includes("service-only") &&
             (spare || !h.machine.provides.includes(NO_TURNS)) &&
             (provider === undefined || providerOf(h) === provider) &&
             (want === undefined || accountOfHost(h) === want) &&

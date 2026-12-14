@@ -27,11 +27,19 @@ export interface DelegateArgs {
   readonly model: string | null
 }
 
-export type TaskStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "cancelled"
+export type TaskStatus =
+  | "blocked"
+  | "queued"
+  | "running"
+  | "waiting"
+  | "completed"
+  | "failed"
+  | "cancelled"
 
 export interface TaskInfo {
   readonly taskId: string
   readonly title: string
+  readonly blocked?: string
   readonly status: TaskStatus
   /** The child's last reply, or what went wrong. */
   readonly summary: string
@@ -43,6 +51,11 @@ export interface TaskInfo {
 export interface DelegationHandlers {
   readonly delegate: (parent: ThreadId, args: DelegateArgs) => Effect.Effect<TaskInfo, string>
   readonly status: (parent: ThreadId, task: ThreadId) => Effect.Effect<TaskInfo, string>
+  readonly block: (
+    actor: ThreadId,
+    task: ThreadId,
+    reason: string,
+  ) => Effect.Effect<TaskInfo, string>
   readonly cancel: (
     parent: ThreadId,
     task: ThreadId,
@@ -118,7 +131,7 @@ const TOOLS = [
   {
     name: "task_status",
     description:
-      "How a task stands, any task, with its result once it's done: completed when nothing of it goes on; waiting when its turn ended while its work goes on (a watch of its own open, a script it set running) or a usage limit holds it.",
+      "How a task stands, any task, with its result once it's done: blocked on an explicit dependency, completed when nothing of it goes on; waiting when its turn ended while its work goes on (a watch of its own open, a script it set running) or a usage limit holds it.",
     inputSchema: { type: "object", properties: { taskId: taskRef }, required: ["taskId"] },
   },
   {
@@ -129,6 +142,16 @@ const TOOLS = [
       type: "object",
       properties: { taskId: taskRef, text: str },
       required: ["taskId", "text"],
+    },
+  },
+  {
+    name: "task_block",
+    description:
+      "Mark your own task or a direct child explicitly blocked on unfinished work. Give a short reason, or an empty string to clear after resolution. This only records visibility: no wake, stop, permission or release. Keep the real trigger with expect.",
+    inputSchema: {
+      type: "object",
+      properties: { taskId: taskRef, reason: str },
+      required: ["taskId", "reason"],
     },
   },
   {
@@ -243,6 +266,11 @@ export const delegation = Effect.fnUntraced(function* serving(handlers: Delegati
       return Effect.fail("taskId is required")
     }
     const task = ThreadId.make(taskIdOf(taskId))
+    if (name === "task_block") {
+      return typeof a.reason === "string"
+        ? handlers.block(thread, task, a.reason)
+        : Effect.fail("reason is required")
+    }
     if (name === "task_status") {
       return handlers.status(thread, task)
     }

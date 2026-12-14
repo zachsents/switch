@@ -390,6 +390,14 @@ const sshOf = (words: readonly string[]) => {
 const overSsh = (remote: { readonly host: string; readonly command: string }, h: Here) => {
   const text = [remote.command, ...hereDocuments(h.line)].join("\n")
   // Its scripts are on the other machine: none is read here.
+  // A remote script cannot be inspected locally. Catch wrapped build, restore and bulk database commands too.
+  if (
+    /\b(?:(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?(?:install|build|check|typecheck|test)|tsc|oxlint|zstd\w*|restore\w*|restic|gunzip|sqlite3|rsync|fio|dd|tar|python\d*|ship\.sh|systemd-run|vacuum|create\s+(?:unique\s+)?index|reindex|systemctl\s+(?:--user\s+)?(?:stop|restart|kill|disable|mask)\s+switch-core)\b|\.(?:restore|backup)\b/iu.test(
+      text,
+    )
+  ) {
+    return `maintenance or build, over ssh on ${remote.host}`
+  }
   const found = runs(text, h.w.home, new Map(), h.depth + 1, { home: h.w.home, read: () => null })
   return found === null ? null : `${found}, over ssh on ${remote.host}`
 }
@@ -609,7 +617,7 @@ export const refusal = (what: string, elsewhere: readonly string[] = []): string
 
 /** Why heavy work over ssh on the user's laptop (`what`: "run ffmpeg, over ssh on <it>") was refused. */
 export const sshRefusal = (what: string, elsewhere: readonly string[] = []): string =>
-  `Refused: the agent doesn't ${what}: it's the user's own laptop, the machine they work at, so nothing heavy runs there, even while they've stepped away. Run it on ${listed(elsewhere)} instead (its macos extension's exec, files copied there with rsync first), or in CI. Only when the user asked for exactly this on that machine, lead the command with ${ASKED_VAR}='…': their words, and when they said them.`
+  `Refused: the agent doesn't ${what}: this machine is reserved for personal use or live services, so nothing heavy runs there, even while they've stepped away. Run it on ${listed(elsewhere)} instead (its macos extension's exec, files copied there with rsync first), or in CI. Only when the user asked for exactly this on that machine, lead the command with ${ASKED_VAR}='…': their words, and when they said them.`
 
 const SHIMS = ["cargo", "swift", "xcodebuild", "xcrun", "ffmpeg"]
 
