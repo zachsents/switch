@@ -2206,8 +2206,10 @@ const entityRows = (db: Database, p: Prepared, known: ReadonlySet<string>) => {
 
 /** Runs a prepared query over the log as it is now. */
 export const run = (db: Database, p: Prepared, now: number, zone: string): Table => {
+  const start = performance.now()
   const ev = new Evaluator({ now, zone })
   const known = typesOf(db)
+  const ready = performance.now()
   let rows: readonly Row[] = [{}]
   if (p.query.source === "entities") {
     rows = entityRows(db, p, known)
@@ -2217,9 +2219,29 @@ export const run = (db: Database, p: Prepared, now: number, zone: string): Table
   } else if (p.query.source !== "print") {
     rows = recordRows(db, p, ev, known)
   }
+  const loaded = performance.now()
   let table: Table = { columns: Object.keys(rows[0] ?? {}), rows }
   for (const op of p.query.ops) {
     table = applied(table, op, ev)
+  }
+  const end = performance.now()
+  if (end - start >= 100) {
+    // A resolver runs the same evaluator as an explicit records query. Do not log the
+    // query, identifiers, paths, literals, stream names, timestamps or result data.
+    const source = p.query.source
+    const bounds = leading(p.query).flatMap((c) => boundOf(c, ev)?.sql ?? [])
+    console.warn("slow records read " + JSON.stringify({
+      source: source === "stream" || source === "records" || source === "entities" ? source : "other",
+      bounds: bounds.slice(0, 8),
+      entity: p.entities?.map((e) => e.by).slice(0, 8),
+      ops: p.query.ops.map((op) => op.op).slice(0, 12),
+      timely: p.timely,
+      input: rows.length,
+      output: table.rows.length,
+      typesMs: Math.round(ready - start),
+      loadMs: Math.round(loaded - ready),
+      evaluateMs: Math.round(end - loaded),
+    }))
   }
   return table
 }
