@@ -1300,15 +1300,19 @@ const headRead = defineRead(
 
 const decidedRead = defineRead("autonomy/triage/decided", decidedLately)
 
-/** A burst's records, each once, that no batch woke its space for, where each belongs by now. */
+// Refill and urgent replay overlap. Keep the first copy in arrival order, including
+// when a retry rejoins later records. Scanning the burst on every arrival and again
+// on flush used quadratic time on the core thread.
+const addRecord = (records: Map<number, Tagged>, t: Tagged) => {
+  if (!records.has(t.event.seq)) {
+    records.set(t.event.seq, t)
+  }
+}
+
+/** A burst's records that no batch woke its space for, where each belongs by now. */
 const burstFreshRead = defineRead("autonomy/triage/burst-fresh", (db, records: readonly Tagged[]) =>
   records
-    .filter(
-      (t, i) =>
-        records.findIndex((r) => r.event.seq === t.event.seq) === i &&
-        !historicalMessage(t, Date.now()) &&
-        !batchWoke(db, t.event.seq),
-    )
+    .filter((t) => !historicalMessage(t, Date.now()) && !batchWoke(db, t.event.seq))
     .map((t) => placed(db, t)),
 )
 
@@ -1712,7 +1716,7 @@ export const makeTriage = (config: TriageConfig) =>
     // Each rule's burst, gathering (ponder.rs:180-196): due its `batch_s` after the first record.
     interface Burst {
       readonly rule: WakeRule
-      readonly records: Tagged[]
+      readonly records: Map<number, Tagged>
       due: number
     }
     const bursts = new Map<string, Burst>()
@@ -1726,12 +1730,10 @@ export const makeTriage = (config: TriageConfig) =>
         }
         const was = bursts.get(rule.name)
         if (was !== undefined) {
-          if (!was.records.some((r) => r.event.seq === t.event.seq)) {
-            was.records.push(t)
-          }
+          addRecord(was.records, t)
           return
         }
-        bursts.set(rule.name, { rule, records: [t], due })
+        bursts.set(rule.name, { rule, records: new Map([[t.event.seq, t]]), due })
         yield* Effect.orDie(
           brain.ingest([
             {
@@ -1754,13 +1756,12 @@ export const makeTriage = (config: TriageConfig) =>
         const { rule } = burst
         // The bearing kernel's body reads it against the work running now, whatever woke a turn.
         if (rule.name === BEARING.name) {
-          return yield* bore(
-            burst.records
-              .filter((t, i) => burst.records.findIndex((r) => r.event.seq === t.event.seq) === i)
-              .map((t) => t.event),
-          ).pipe(Effect.provideService(Brain, brain), Effect.provideService(Models, models))
+          return yield* bore(Array.from(burst.records.values(), (t) => t.event)).pipe(
+            Effect.provideService(Brain, brain),
+            Effect.provideService(Models, models),
+          )
         }
-        const fresh = yield* brain.read(burstFreshRead, burst.records)
+        const fresh = yield* brain.read(burstFreshRead, [...burst.records.values()])
         if (fresh.length === 0) {
           return []
         }
@@ -1798,7 +1799,7 @@ export const makeTriage = (config: TriageConfig) =>
               p: d.answers[`r${String(j)}`]?.probabilities.yes ?? 0,
             }))
             const passed = read.filter((r) => r.p >= at)
-            through = [...through, ...passed]
+            through.push(...passed)
             decisions.push(
               decided(rule, at, read, passed.length > 0 ? "wake" : "rest", d.ms, d.cost),
             )
@@ -1820,7 +1821,12 @@ export const makeTriage = (config: TriageConfig) =>
         for (const { t, p } of through) {
           const why = at <= 0 ? "" : `: ${String(Math.round(p * 100))}% likely worth it`
           const said = `- ${oneLine(t.line.text, 300)} (${text(field(t.event.payload, "stream"))}, seq ${String(t.event.seq)})${why}`
-          bySpace.set(t.home, [...(bySpace.get(t.home) ?? []), said])
+          const lines = bySpace.get(t.home)
+          if (lines === undefined) {
+            bySpace.set(t.home, [said])
+          } else {
+            lines.push(said)
+          }
         }
         yield* Effect.orDie(
           brain.ingest([
@@ -1953,8 +1959,9 @@ export const makeTriage = (config: TriageConfig) =>
           out.push(...woke.success)
           continue
         }
-        const kept = burst.records.filter((t) => t.event.time > now - GIVE_UP_MS)
-        const lost = burst.records.filter((t) => t.event.time <= now - GIVE_UP_MS)
+        const entries = [...burst.records.values()]
+        const kept = entries.filter((t) => t.event.time > now - GIVE_UP_MS)
+        const lost = entries.filter((t) => t.event.time <= now - GIVE_UP_MS)
         if (lost.length > 0) {
           const at = burst.rule.wakes?.at ?? 0
           yield* Effect.orDie(
@@ -1972,10 +1979,13 @@ export const makeTriage = (config: TriageConfig) =>
         }
         if (kept.length > 0) {
           // What came in while it was read joins it.
-          const later = bursts.get(burst.rule.name)?.records ?? []
+          const records = new Map(kept.map((t) => [t.event.seq, t]))
+          for (const t of bursts.get(burst.rule.name)?.records.values() ?? []) {
+            addRecord(records, t)
+          }
           bursts.set(burst.rule.name, {
             rule: burst.rule,
-            records: [...kept, ...later],
+            records,
             due: now + RETRY_MS,
           })
         }

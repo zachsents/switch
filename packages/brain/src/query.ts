@@ -397,15 +397,15 @@ export const runQuery = (
     if (end - started >= 100) {
       // Both log and projection queries use brain/query. Only fixed column/operator labels,
       // counts and durations: never values, payload paths, SQL or caller-supplied names.
+      // Source names and top-level columns are labels defined in code, not caller data.
       const events = source === EVENTS
-      const filters = events
-        ? asked.where?.slice(0, 12).map(({ field, op }) => [
-            EVENTS.columns.includes(field) ? field : "nested",
-            OPS.includes(op) ? op : "other",
-          ])
-        : undefined
+      const filters = asked.where?.slice(0, 12).map(({ field, op }) => [
+        source.columns.includes(field) ? field : "nested",
+        OPS.includes(op) ? op : "other",
+      ])
       console.warn("slow structured read " + JSON.stringify({
         events,
+        source: source.name,
         filters,
         since: asked.since !== undefined,
         latest: asked.latest !== undefined,
