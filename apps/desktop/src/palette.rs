@@ -242,6 +242,13 @@ impl Palette {
         self.input.read(cx).get_value().to_string()
     }
 
+    // A final keystroke and Enter can precede the input's change callback. Until
+    // it runs, neither the highlighted row nor a new space's id is current.
+    fn current(&self, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        input.field().read(cx).value() == input.get_value()
+    }
+
     /// The words changed: the highlight goes back to the first, and the brain is asked a moment
     /// after the last key.
     fn typed(&mut self, cx: &mut Context<Self>) {
@@ -320,7 +327,7 @@ impl Palette {
     }
 
     fn quote(&mut self, c: &Choice, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating.is_some() || self.query(cx).trim() != self.settled { return; }
+        if self.creating.is_some() || !self.current(cx) || self.query(cx).trim() != self.settled { return; }
         let Go::Space(source, Some(seq)) = &c.go else { return };
         let here = crate::commands::here(cx);
         let anchor = crate::brain::Anchor { at: Some(0), source_space: Some(source.clone()), ..Default::default() };
@@ -333,7 +340,7 @@ impl Palette {
     }
 
     fn choose(&mut self, c: Choice, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating.is_some() { return; }
+        if self.creating.is_some() || !self.current(cx) { return; }
         match c.go {
             Go::Space(id, at) => {
                 Nav::open_at(id, at, cx);
@@ -392,7 +399,8 @@ impl Palette {
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating.is_some() && e.keystroke.key.as_str() != "escape" {
+        let key = e.keystroke.key.as_str();
+        if (self.creating.is_some() && key != "escape") || (matches!(key, "enter" | "tab" | "down" | "up") && !self.current(cx)) {
             cx.stop_propagation();
             return;
         }
