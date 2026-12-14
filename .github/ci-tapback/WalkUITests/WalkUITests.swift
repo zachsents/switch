@@ -1,0 +1,72 @@
+import XCTest
+
+/// The reaction menu on the interaction38 fixture: long-press, pick, then the menu is gone and
+/// Actions rose once. Each test starts the app fresh (state is in memory).
+final class WalkUITests: XCTestCase {
+  var app: XCUIApplication!
+
+  override func setUp() {
+    continueAfterFailure = false
+    app = XCUIApplication()
+    app.launch()
+    XCTAssertTrue(app.staticTexts["Actions: 0"].waitForExistence(timeout: 20))
+    shot("start")
+  }
+
+  func shot(_ name: String) {
+    let a = XCTAttachment(screenshot: app.screenshot())
+    a.name = "\(self.name.replacingOccurrences(of: " ", with: "_"))-\(name)"
+    a.lifetime = .keepAlways
+    add(a)
+  }
+
+  var menu: XCUIElement { app.buttons["Emoji"] }
+
+  func open(_ target: XCUIElement) {
+    XCTAssertTrue(target.waitForExistence(timeout: 5), "no \(target)")
+    target.press(forDuration: 0.6)
+    XCTAssertTrue(menu.waitForExistence(timeout: 5), "the menu didn't open")
+    shot("menu")
+  }
+
+  /// Picks `reaction` from the open menu: the menu goes away and Actions reads `count`.
+  func pick(_ reaction: String, count: Int) {
+    app.buttons[reaction].firstMatch.tap()
+    shot("after-\(reaction)")
+    let gone = menu.waitForNonExistence(timeout: 3)
+    if !gone { shot("menu-still-open") }
+    XCTAssertTrue(gone, "the reaction menu is still open after \(reaction)")
+    XCTAssertTrue(app.staticTexts["Actions: \(count)"].waitForExistence(timeout: 3),
+                  "Actions isn't \(count) after \(reaction)")
+  }
+
+  var message: XCUIElement { app.staticTexts["One message"] }
+
+  func testMessagePick() {
+    open(message); pick("Like", count: 1)
+  }
+
+  func testMessageChangeAndRemove() {
+    open(message); pick("Love", count: 1)
+    open(message); pick("Like", count: 2)
+    open(message); pick("Like", count: 3)
+  }
+
+  func testEmojiPickAndCancel() {
+    open(message)
+    menu.tap()
+    shot("emoji")
+    XCTAssertTrue(menu.waitForNonExistence(timeout: 3), "the reaction menu is still open after Emoji")
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.12)).tap()
+    shot("emoji-cancelled")
+    XCTAssertTrue(app.staticTexts["Actions: 0"].exists, "cancelling the emoji picker counted")
+  }
+
+  func testFileTile() {
+    open(app.staticTexts["Notes.txt"]); pick("Like", count: 1)
+  }
+
+  func testVideoTile() {
+    open(app.staticTexts["Video tile"]); pick("Like", count: 1)
+  }
+}

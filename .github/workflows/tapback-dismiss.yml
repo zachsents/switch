@@ -20,37 +20,39 @@ jobs:
         run: |
           x=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$x"
           xcodebuild -version; xcrun simctl list runtimes
-          brew install xcodegen cameroncooke/axe/axe
+          brew install xcodegen
       - name: Fixture
         run: |
           f=apps/iphone/Switchboard/SwitchboardApp.swift
           { cat .github/ci-tapback/fixture.swift; sed -n '/^enum Route:/,$p' "$f"; } > "$f.tmp" && mv "$f.tmp" "$f"
           if [ "${{ matrix.variant }}" = patched ]; then python3 .github/ci-tapback/patch.py; fi
           git diff --stat
-      - name: Build
+      - name: UI test
         working-directory: apps/iphone
         run: |
+          (cd ../.. && python3 .github/ci-tapback/addtest.py)
           xcodegen
-          xcodebuild -project Switchboard.xcodeproj -scheme Switchboard -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
-            -skipPackagePluginValidation -skipMacroValidation ARCHS=arm64 \
-            APP_BUNDLE_ID=dev.local.interaction38 CODE_SIGNING_ALLOWED=NO build | tail -40
-          app="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/Switchboard.app"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = dev.local.interaction38
-          echo "APP=$app" >> "$GITHUB_ENV"
-      - name: Boot
-        run: |
-          rt=$(xcrun simctl list -j runtimes | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x["platform"]=="iOS" and x["isAvailable"]]; print(r[-1]["identifier"])')
-          dt=$(xcrun simctl list -j runtimes | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x["platform"]=="iOS" and x["isAvailable"]][-1]; p=[t for t in r["supportedDeviceTypes"] if t.get("productFamily")=="iPhone"]; print(next((t for t in p if "Pro" in t["name"] and "Max" not in t["name"]), p[-1])["identifier"])')
-          udid=$(xcrun simctl create walk "$dt" "$rt"); echo "UDID=$udid" >> "$GITHUB_ENV"
-          echo "runtime $rt device $dt"
+          dt=$(xcrun simctl list -j runtimes | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x["platform"]=="iOS" and x["isAvailable"]][-1]; p=[t for t in r["supportedDeviceTypes"] if t.get("productFamily")=="iPhone"]; print(r["identifier"], next((t for t in p if "Pro" in t["name"] and "Max" not in t["name"]), p[-1])["identifier"])')
+          udid=$(xcrun simctl create walk ${dt#* } ${dt% *}); echo "device $dt $udid"
           xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b
-          xcrun simctl install "$udid" "$APP"; xcrun simctl launch "$udid" dev.local.interaction38
-      - name: Walk
-        run: bash .github/ci-tapback/walk.sh "$UDID" "$RUNNER_TEMP/out/${{ matrix.variant }}"
+          set +e
+          xcodebuild test -project Switchboard.xcodeproj -scheme Walk -destination "id=$udid" \
+            -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$RUNNER_TEMP/walk.xcresult" \
+            -skipPackagePluginValidation -skipMacroValidation ARCHS=arm64 \
+            APP_BUNDLE_ID=dev.local.interaction38 CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/test.log" 2>&1
+          echo "xcodebuild exit $?"
+          set -e
+          out="$RUNNER_TEMP/out/${{ matrix.variant }}"; mkdir -p "$out/shots"
+          grep -E "Test Case .*(passed|failed)|error: -\[|XCTAssert" "$RUNNER_TEMP/test.log" | tee "$out/results.txt"
+          tail -60 "$RUNNER_TEMP/test.log" > "$out/test-tail.log"
+          if [ -d "$RUNNER_TEMP/walk.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/walk.xcresult" --output-path "$out/shots" || true
+            xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/walk.xcresult" > "$out/tests.json" || true
+            (cd "$RUNNER_TEMP" && ditto -c -k --keepParent walk.xcresult "$out/walk.xcresult.zip")
+          fi
       - name: Clean
         if: always()
-        run: find "$RUNNER_TEMP" -name '*.xcresult' -prune -exec rm -rf {} + ; xcrun simctl shutdown all || true
+        run: rm -rf "$RUNNER_TEMP/walk.xcresult"; find "$RUNNER_TEMP" -name '*.xcresult' -prune -exec rm -rf {} + ; xcrun simctl shutdown all || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
