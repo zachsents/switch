@@ -371,6 +371,13 @@ swap() {
       steps="$steps, backed up $(since "$tb") s"
       json="$json, \"backedUp\": $(since "$tb")"
     fi
+    # Never on rollback. A one-shot request is bound to a tested snapshot.
+    if [ "$OS" = Linux ] && [ "${3:-}" = pause ] && [ -f "$S/seal-connections" ]; then
+      systemd-run --user --quiet --wait --pipe -p RestrictAddressFamilies=AF_UNIX \
+        --setenv=PATH="$PATH" --setenv=SWITCH_KEYCHAIN="${SWITCH_KEYCHAIN:-switch-connections}" \
+        flock -n "$S/backup.lock" sh "$S/src/scripts/seal-swap.sh" "$S" "$b.connections" "$to" ||
+        { say "FAILED: connection conversion refused or incomplete"; exit 1; }
+    fi
   fi
   tp=$(now)
   install_bundle "$to"
@@ -1521,6 +1528,9 @@ lanes() {
   # Detached like the other lanes: on Linux the deploy runs in a transient unit, whose end kills
   # whatever it left in its cgroup, a nohup'd lane too (no app published from 553cb0c9 to f5a4d231).
   # The build Mac waits for capacity under its heavy lock, independent of the core.
+  # A standalone connection maintenance deploy changes no app inputs.
+  if [ -f "$rel/seal-complete" ] && git -C "$S/src" diff --quiet "$prev" "$sha" -- \
+    . ':!scripts/ship.sh' ':!scripts/seal-swap.sh' ':!DEPLOY.md'; then return 0; fi
   detach "$rel/ship.sh" app-bg "$sha"
 }
 

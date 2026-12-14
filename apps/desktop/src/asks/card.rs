@@ -461,6 +461,10 @@ impl AskCard {
 
     /// Holds what the user did a few seconds, with Undo; kept from the click so it can't be lost.
     fn hold(&mut self, done: Done, label: String, cx: &mut Context<Self>) {
+        // A second click before the next frame must not orphan the first outbox entry.
+        if self.held.is_some() {
+            return;
+        }
         self.error = None;
         let id = uuid::Uuid::new_v4().to_string();
         model(cx).read(cx).hold(&id, &done, HOLD_MS);
@@ -479,6 +483,9 @@ impl AskCard {
     /// Undo drops what's held, and the answer comes back as it mounts afresh (ask-card.tsx): its
     /// fields from his kept version, else the item's, nothing typed, the drafts' copies asked for.
     fn undo(&mut self, cx: &mut Context<Self>) {
+        if !self.held.as_ref().is_some_and(|h| !h.sent) {
+            return;
+        }
         self.hold_timer = None;
         if let Some(h) = self.held.take() {
             model(cx).read(cx).unhold(&h.id);
