@@ -11,7 +11,7 @@ import type { Received as Message } from "switch-ext-kit"
 import { stranger } from "./contacts.ts"
 import type { Person } from "./contacts.ts"
 import type { Directory } from "./owners.ts"
-import { ContactOwners, candidates, ownerOf } from "./owners.ts"
+import { ContactOwners, candidates, noOne, ownerOf } from "./owners.ts"
 import { MESSAGE_TYPES, messagesIn, saidWith } from "./people.ts"
 
 // Bound the response per contact as well as overall: one busy chat must not
@@ -117,11 +117,12 @@ const inbox = tool(
   (input) =>
     Effect.gen(function* reading() {
       const brain = yield* Brain
-      const list = yield* brain.read(
-        conversationsRead,
-        input.limit ?? 8,
-        yield* (yield* ContactOwners).owners,
+      // The list never waits for Contacts: while it's away (a restart's relink), senders show
+      // unlinked, as they are, and link again at the next look.
+      const owners = yield* (yield* ContactOwners).ownersNow.pipe(
+        Effect.catch(() => Effect.succeed(noOne)),
       )
+      const list = yield* brain.read(conversationsRead, input.limit ?? 8, owners)
       return {
         unread: list.reduce((n, c) => n + c.unread, 0),
         conversations: list.map((c) => ({

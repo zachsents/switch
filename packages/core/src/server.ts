@@ -506,12 +506,16 @@ const layerContactOwners = Layer.effectDiscard(
   Effect.gen(function* contactOwners() {
     const gateway = yield* Gateway
     const owners = yield* ContactOwners
-    owners.from(async (name, args) => {
-      const result = await gateway.call(name, args)
-      if (result.isError === true) {
-        throw new TypeError(`${name} failed`)
-      }
-      return result.structuredContent
+    owners.from({
+      call: async (name, args) => {
+        const result = await gateway.call(name, args)
+        if (result.isError === true) {
+          throw new TypeError(`${name} failed`)
+        }
+        return result.structuredContent
+      },
+      linked: gateway.linked,
+      linkedNow: (name) => gateway.toolAt(name) !== null,
     })
   }),
 )

@@ -2,20 +2,37 @@
 // and handle exactly one person holds to their id. Contacts keeps people on its own machine, which
 // needn't be the core's, so the inbox asks it rather than reading its file. Kept a minute, so a
 // client's recall doesn't ask again for each call.
+//
+// Contacts answers in milliseconds once it's linked; linking is what takes time. After the core
+// restarts, every host links again and Contacts comes back seconds later (Dec 14: 11 s after the
+// core listened, while a client's inbox asked at once). So a lookup waits for Contacts to link as
+// any call does, and only its answer is held to a few seconds.
 import { Context, Effect, Exit, Layer, Option, Schema } from "effect"
 
 import { keyString, stranger } from "./contacts.ts"
 import type { Person } from "./contacts.ts"
 import type { Sender } from "switch-ext-kit"
 
-/** An extension's tool, called for the core: its structured result; it throws when the tool fails. */
-type Call = (name: string, args: Record<string, unknown>) => Promise<unknown>
+/** How the core reaches an extension's tools, once the gateway is up. */
+export interface Reach {
+  /** A tool called for the core: its structured result; it throws when the tool fails. */
+  readonly call: (name: string, args: Record<string, unknown>) => Promise<unknown>
+  /** Whether a tool's app is linked, waited for while it links again (the gateway's `linked`). */
+  readonly linked: (name: string) => Promise<boolean>
+  /** Whether a tool's app is linked now. */
+  readonly linkedNow: (name: string) => boolean
+}
+
+const OWNERS = "contacts_owners"
 
 export interface Directory {
   readonly owners: ReadonlyMap<string, string>
   readonly names: ReadonlyMap<string, readonly string[]>
   readonly shared: ReadonlySet<string>
 }
+
+/** No one linked: what a look that can't wait for Contacts reads by while it's away. */
+export const noOne: Directory = { owners: new Map(), names: new Map(), shared: new Set() }
 
 export const ownerOf = (d: Directory, s: Sender) => {
   const key = keyString(s)
@@ -99,25 +116,30 @@ const directoryOf = (result: unknown) => {
 export class ContactOwners extends Context.Service<
   ContactOwners,
   {
-    /** The gateway's way to call an extension's tool, once it's up. */
-    readonly from: (call: Call) => void
+    /** The gateway's way to reach an extension's tools, once it's up. */
+    readonly from: (reach: Reach) => void
     /** Each sender key (`keyString`'s) held by one live person in Contacts, to their id. */
     readonly owners: Effect.Effect<Directory, Error>
+    /**
+     * The same without waiting for Contacts to link: what ingestion enriches by, which mustn't
+     * hold events while Contacts is away (the inbox links those senders once it's back).
+     */
+    readonly ownersNow: Effect.Effect<Directory, Error>
   }
 >()("switch/ContactOwners") {
   static readonly layer = Layer.effect(
     ContactOwners,
     Effect.gen(function* directory() {
-      let call: Call | null = null
+      let reach: Reach | null = null
       const lookup = Effect.gen(function* owning() {
-        const asking = call
+        const asking = reach
         if (asking === null) {
           return yield* Effect.fail(new Error("Contacts isn't reachable yet"))
         }
         const result = yield* Effect.tryPromise({
-          try: async () => await asking("contacts_owners", {}),
+          try: async () => await asking.call(OWNERS, {}),
           catch: (error) => new Error(`Contacts' owners failed: ${String(error)}`),
-        })
+        }).pipe(Effect.timeout("5 seconds"))
         const decoded = directoryOf(result)
         if (decoded._tag === "None") {
           return yield* Effect.fail(
@@ -130,18 +152,32 @@ export class ContactOwners extends Context.Service<
           names: new Map(Object.entries(decoded.value.names)),
           shared: new Set(decoded.value.shared),
         }
-      }).pipe(
-        Effect.timeout("5 seconds"),
-        Effect.tapError((reason) => Effect.logError("Contacts lookup failed", reason)),
-      )
-      const owners = yield* Effect.cachedWithTTL(lookup, (exit) =>
+      }).pipe(Effect.tapError((reason) => Effect.logError("Contacts lookup failed", reason)))
+      const cached = yield* Effect.cachedWithTTL(lookup, (exit) =>
         Exit.isSuccess(exit) ? "1 minute" : "5 seconds",
       )
+      const unlinked = Effect.fail(new Error("Contacts isn't linked"))
+      const owners = Effect.gen(function* linking() {
+        const asking = reach
+        if (asking === null) {
+          return yield* cached
+        }
+        const linked = yield* Effect.promise(async () => await asking.linked(OWNERS))
+        return linked
+          ? yield* cached
+          : yield* unlinked.pipe(
+              Effect.tapError((reason) => Effect.logError("Contacts lookup failed", reason)),
+            )
+      })
+      const ownersNow = Effect.suspend(() =>
+        reach === null || reach.linkedNow(OWNERS) ? cached : unlinked,
+      )
       return {
-        from: (c: Call) => {
-          call = c
+        from: (r: Reach) => {
+          reach = r
         },
         owners,
+        ownersNow,
       }
     }),
   )

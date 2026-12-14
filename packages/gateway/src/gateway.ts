@@ -829,6 +829,11 @@ export class Gateway extends Context.Service<
      */
     readonly reach: (app: string) => Promise<void>
     /**
+     * Whether the app a tool's name calls is connected, waited for as `call` waits for it: one
+     * away while it's listed, and any just after the gateway starts, while hosts link again.
+     */
+    readonly linked: (name: string) => Promise<boolean>
+    /**
      * The app and tool a listed name (`app_tool`, an instance by its nickname too) calls, null when
      * no app connected now has that tool: what an approval's `send` is checked by as it's made.
      */
@@ -1636,6 +1641,7 @@ export class Gateway extends Context.Service<
             await call(name, args, undefined, once),
           callApproved,
           reach: connectedSoon,
+          linked: async (name: string) => (await reached(meant(name).app)) !== undefined,
           toolAt,
           callAs,
           pictureReaders: () => [...readers.values()],

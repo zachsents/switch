@@ -19,9 +19,9 @@ export const enrich = Effect.gen(function* enriching() {
       return Effect.succeed(e)
     }
     const { sender } = p
-    // Lookup failures are logged once per failed refresh. Never stop ingestion:
-    // the inbox resolves unlinked messages again when Contacts returns.
-    return contacts.owners.pipe(
+    // Lookup failures are logged once per failed refresh. Never stop ingestion, nor wait for
+    // Contacts to link: the inbox resolves unlinked messages again when Contacts returns.
+    return contacts.ownersNow.pipe(
       Effect.map((directory) => {
         const person = ownerOf(directory, sender)
         return person === null ? e : { ...e, payload: { ...p, sender: { ...sender, person } } }
