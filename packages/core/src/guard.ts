@@ -483,7 +483,7 @@ export const installStandalone = (dir: string, home = os.homedir()) => {
   if (next !== null) {
     mkdirSync(path.dirname(file), { recursive: true })
     // As private as it was: Claude Code keeps it 0600.
-    writeFileAtomic(file, next, { mode: there === null ? 0o600 : there.mode & 0o777 })
+    writeFileAtomic(file, next, { mode: there === null ? 0o600 : there.mode % 0o1000 })
   }
   return next !== null
 }

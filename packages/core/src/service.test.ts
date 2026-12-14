@@ -209,7 +209,7 @@ test("installed, the user's settings stay private, and a link to them is left al
   mkdirSync(path.dirname(settings), { recursive: true })
   writeFileSync(settings, JSON.stringify({ hooks: { PreToolUse: [] } }), { mode: 0o600 })
   expect(installStandalone(dir, home)).toBe(true)
-  expect(statSync(settings).mode & 0o777).toBe(0o600)
+  expect(statSync(settings).mode % 0o1000).toBe(0o600)
   expect(readFileSync(settings, "utf-8")).toContain("'--standalone'")
   expect(installStandalone(dir, home)).toBe(false)
   const linked = path.join(dir, "linked")
