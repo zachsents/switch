@@ -33,7 +33,13 @@ assert 'rt.spawn(run(rx' not in net and 'platform::start(cx)' not in s
 i=net.index('        if outbox::quiet() {',net.index('pub fn command(&self'))
 net=net[:i]+'''        if command=="thread.steer" {
             eprintln!("WALK rejected {}",payload);
-            let _=reply.send(Err("Offline fixture".into()));
+            self.callers.lock().unwrap().insert(id.clone(),reply);
+            outbox::keep(outbox::Entry::command(id.clone(),command,payload));
+            answered(self,&|_|{}, &mut HashMap::new(), "rejected", &json!({"id":id,"reason":"Offline fixture"}));
+            assert!(!outbox::is_kept(&id));
+            let recovered=outbox::draft("thread:task-example").unwrap();
+            eprintln!("WALK recovered {}", recovered.text);
+            assert_eq!(recovered.text,"ink");
             return rx;
         }
 '''+net[i:]
