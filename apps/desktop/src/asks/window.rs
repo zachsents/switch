@@ -16,8 +16,8 @@ use gpui::{
 
 use crate::asks::card::{self, AskCard};
 use crate::brain::HOME;
-use crate::look::{Look, SANS, SIGN, u};
-use crate::marks;
+use switch_ui::look::{Look, SANS, SIGN, u};
+use switch_ui::marks;
 use crate::model::model;
 
 /// The windows open, by item.
@@ -268,8 +268,8 @@ impl Render for AskWindow {
                     .items_center()
                     .gap(u(6.))
                     .h(u(30.))
-                    .pl(crate::kit::lights(72.))
-                    .pr(crate::kit::strip_end())
+                    .pl(switch_ui::kit::lights(72.))
+                    .pr(switch_ui::kit::strip_end())
                     .bg(l.bg)
                     .border_b(px(l.w1))
                     .border_color(l.line1)
@@ -284,7 +284,7 @@ impl Render for AskWindow {
                         d.child(marks::ring(&st.code, ink, l.z(18.), l.bg, l.ink, home))
                             .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(15.)).text_color(ink).child(SharedString::from(name.to_uppercase())))
                     })
-                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(crate::kit::caption_keys(window, &l))),
+                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(switch_ui::kit::caption_keys(window, &l))),
             )
             .child(
                 div().id("ask").flex_1().min_h_0().overflow_y_scroll().child(

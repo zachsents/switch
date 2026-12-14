@@ -3,8 +3,8 @@
 
 use gpui::{AnyElement, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
-use crate::kit;
-use crate::look::{Look, u};
+use switch_ui::kit;
+use switch_ui::look::{Look, u};
 use crate::mutations::safe_error;
 
 /// A list's heading: its name, and a count at its end when there's one.
@@ -63,5 +63,5 @@ pub fn action_error(message: &str, l: &Look) -> AnyElement {
 
 /// Didn't go as expected.
 pub fn warn(l: &Look) -> impl IntoElement {
-    crate::marks::warn(l.z(14.), l)
+    switch_ui::marks::warn(l.z(14.), l)
 }

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, App, Entity, IntoElement, Render, Rems, Styled, Window, div, relative};
 
-use crate::look::{Look, u};
+use switch_ui::look::{Look, u};
 
 pub use crate::media_glyphs::glyph;
 

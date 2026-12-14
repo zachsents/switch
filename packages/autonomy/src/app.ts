@@ -83,7 +83,14 @@ import {
 import type { ActionItem, ItemFields, ItemWidget } from "./items.ts"
 import { ItemWidgets } from "./item-widgets.ts"
 import { field } from "./json.ts"
-import { MemoryForgotten, MemoryWritten, rulesFor, remember, saidFrom } from "./memory.ts"
+import {
+  ForgetMemory,
+  MemoryForgotten,
+  MemoryWritten,
+  rulesFor,
+  remember,
+  saidFrom,
+} from "./memory.ts"
 import { queryWarning, wakesWarning } from "./names.ts"
 import { prepare, run } from "./records-query.ts"
 import { rulesAt, wakeRuleMemory, wakeRuleName } from "./rules.ts"
@@ -1313,6 +1320,40 @@ const rememberTool = tool(
     }),
 )
 
+const forgetTool = tool(
+  "forget",
+  {
+    closed: true,
+    description:
+      "Forget held memories for good, by id: one the user said is wrong or gone, a rule about something that no longer exists. Each is marked forgotten and leaves your context; nothing it replaced comes back. Say why. To change what one says instead, use remember with its id.",
+    input: Schema.Struct({
+      ids: Schema.Array(Schema.String),
+      why: Schema.String,
+    }),
+  },
+  (input) =>
+    Effect.gen(function* forgetting() {
+      const brain = yield* Brain
+      if (input.ids.length === 0 || !input.why.trim()) {
+        return yield* new Rejected({ reason: "Give the memories' ids and why", check: true })
+      }
+      const forgotten: string[] = []
+      const missing: string[] = []
+      for (const id of new Set(input.ids)) {
+        const done = yield* Effect.result(
+          brain.dispatch({
+            id: crypto.randomUUID(),
+            type: ForgetMemory.type,
+            source: "agent",
+            payload: { id, restore: [] },
+          }),
+        )
+        ;(done._tag === "Success" ? forgotten : missing).push(id)
+      }
+      return missing.length === 0 ? { forgotten } : { forgotten, not_live: missing }
+    }),
+)
+
 /** A resource alarm as its wake rule keeps it, or null without a question or a line to cross. */
 const alarmRule = (
   name: string,
@@ -1681,9 +1722,21 @@ const sayTool = tool(
   {
     closed: true,
     description:
-      "Say something to the user: the only way your words reach them. Your other text is your own. It goes to this conversation, and notifies them when they're away. A result, an answer or a real question, never an acknowledgement or progress (react; a task's stage): the answer first, in as few sentences as hold it. `files`: paths on this machine to show with it; several pictures, videos or models show as a strip, or with `gallery` slider one at a time with a track to scrub, for a sequence (a Z-stack, a timelapse, before and after). `detail`: optional and rare, the long version opened on demand; it never repeats the text.",
+      "Say something to the user: the only way your words reach them. Your other text is your own. It goes to this conversation, and notifies them when they're away. A result, an answer or a real question, never an acknowledgement or progress (react; a task's stage): the answer first, in as few sentences as hold it. `files`: paths on this machine to show with it; several pictures, videos or models show as a strip, or with `gallery` slider one at a time with a track to scrub, for a sequence (a Z-stack, a timelapse, before and after). `detail`: optional and rare, the long version opened on demand; it never repeats the text. parent: post seq for a thread in this space. quotes: exact source words with seq, optional source revision, UTF-16 source start and insertion offset at in trimmed text, in order. Use files rather than inline paths with quotes.",
     input: Schema.Struct({
       text: Schema.String,
+      parent: Schema.optionalKey(Schema.Int),
+      quotes: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            seq: Schema.Int,
+            text: Schema.String,
+            start: Schema.optionalKey(Schema.Int),
+            revision: Schema.optionalKey(Schema.Int),
+            at: Schema.Int,
+          }),
+        ),
+      ),
       files: Schema.optionalKey(Schema.Array(Schema.String)),
       gallery: Schema.optionalKey(Schema.Literal("slider")),
       detail: Schema.optionalKey(Schema.String),
@@ -1697,8 +1750,23 @@ const sayTool = tool(
       if ("dropped" in out) {
         return { said: false, why: out.dropped }
       }
+      const replyTo = [
+        ...(input.parent === undefined
+          ? []
+          : [{ kind: "message" as const, seq: input.parent, parent: true, text: "" }]),
+        ...(input.quotes ?? []).map((q) => ({ ...q, kind: "quote" as const })),
+      ]
+      if (out.side && replyTo.length > 0) {
+        return yield* new Rejected({ reason: "Extension replies take words only", check: true })
+      }
       if (out.side) {
         return { said: true, thread: out.thread }
+      }
+      if ((input.quotes?.length ?? 0) > 0 && out.text !== input.text.trim()) {
+        return yield* new Rejected({
+          reason: "Use files instead of inline paths with quotes",
+          check: true,
+        })
       }
       const model = yield* brain.read(modelOfTurnRead, out.at.turn)
       const receipt = yield* brain.dispatch({
@@ -1708,6 +1776,7 @@ const sayTool = tool(
         payload: {
           space: out.space,
           text: out.text,
+          ...(replyTo.length > 0 && { replyTo }),
           ...(out.at.turn !== null && { turn: out.at.turn }),
           ...(model !== null && { model }),
           ...carried(out.attachments, input.gallery, input.detail),
@@ -2042,6 +2111,7 @@ export const autonomyApp = defineApp<
     closeItem,
     followItem,
     rememberTool,
+    forgetTool,
     wakeRuleTool,
     settingTool,
     coverTool,

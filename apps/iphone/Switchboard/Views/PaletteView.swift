@@ -7,6 +7,7 @@ struct PaletteView: View {
   /// The brain's find for the words, a moment after they stop changing.
   @State private var found: [Found] = []
   @State private var error: String?
+  @State private var pending = false
   @FocusState private var focused: Bool
 
   fileprivate struct Choice: Identifiable {
@@ -15,6 +16,7 @@ struct PaletteView: View {
     /// Matched too, but not shown: where it is.
     let also: String
     let icon: AnyView
+    var quote: (() -> Void)? = nil
     var go: (() -> Void)?
     var act: (() async throws -> Void)?
   }
@@ -31,7 +33,7 @@ struct PaletteView: View {
     let needs = brain.actions.values.sorted { $0.at < $1.at }.map { a in
       Choice(id: "a:\(a.id)", label: a.title, also: name(a.space), icon: AnyView(Hand())) { phone.asking = a.id }
     }
-    let running = brain.spaces.keys.flatMap { brain.work($0) }.sorted { $0.thread.since < $1.thread.since }.map { w in
+    let running = brain.spaces.keys.flatMap { brain.work($0) }.sorted { $0.since < $1.since }.map { w in
       Choice(id: "t:\(w.thread.id)", label: w.thread.title, also: name(w.space), icon: AnyView(Runner())) { phone.open(.thread(w.thread.id)) }
     }
     let spaces = brain.warmest.map { x in
@@ -87,7 +89,7 @@ struct PaletteView: View {
     }
     // What the brain found holds the words already, if not as typed. A line opens at its place.
     let hits = (words.isEmpty ? [] : found).filter { brain.spaces[$0.space] != nil }.map { h in
-      Choice(id: "f:\(h.id)", label: h.line, also: name(h.space), icon: h.kind == "item" ? AnyView(Hand()) : ring(h.space)) {
+      var choice = Choice(id: "f:\(h.id)", label: h.line, also: name(h.space), icon: h.kind == "item" ? AnyView(Hand()) : ring(h.space)) {
         if h.kind == "memory" {
           phone.open(.memory)
         } else if let seq = h.seq {
@@ -96,6 +98,17 @@ struct PaletteView: View {
           phone.open(.space(h.space))
         }
       }
+      if h.kind == "message", let seq = h.seq {
+        choice.quote = {
+          guard !pending, query.trimmingCharacters(in: .whitespaces) == words else { return }
+          var anchor = PostAnchor()
+          anchor.sourceSpace = h.space
+          anchor.at = 0
+          Outbox.shared.reply(.message(seq: seq, text: h.line, said: "", anchor: anchor), at: "space:\(here)")
+          phone.finding = false
+        }
+      }
+      return choice
     }
     return [
       ("Needs you", needs.filter(match)), ("Running", running.filter(match)), ("Spaces", spaces.filter(match)),
@@ -132,6 +145,7 @@ struct PaletteView: View {
           ForEach(Array(groups().enumerated()), id: \.element.0) { i, group in
             BoardSection(label: group.0, first: i == 0) {
               ForEach(group.1) { c in
+                HStack(spacing: 0) {
                 RowButton {
                   choose(c)
                 } label: {
@@ -142,6 +156,14 @@ struct PaletteView: View {
                     Text(c.also).font(SIS.text(13)).foregroundStyle(SIS.ink3).lineLimit(1)
                   }
                 }
+                if let quote = c.quote {
+                  Button(action: quote) {
+                    Image(systemName: "quote.opening").frame(width: 44, height: 44).contentShape(.rect)
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityLabel("Quote")
+                }
+                }
               }
             }
           }
@@ -149,10 +171,12 @@ struct PaletteView: View {
       }
       .scrollDismissesKeyboard(.immediately)
     }
+    .disabled(pending)
     .background(SIS.paper)
     .onAppear { focused = true }
     .task(id: query) {
       let words = query.trimmingCharacters(in: .whitespaces)
+      found = []
       guard !words.isEmpty else { return }
       try? await Task.sleep(for: .milliseconds(150))
       guard !Task.isCancelled else { return }
@@ -162,13 +186,16 @@ struct PaletteView: View {
   }
 
   private func choose(_ c: Choice) {
+    guard !pending else { return }
     error = nil
     if let go = c.go {
       phone.finding = false
       go()
     }
     if let act = c.act {
+      pending = true
       Task {
+        defer { pending = false }
         do {
           try await act()
           phone.finding = false

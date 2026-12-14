@@ -9,9 +9,9 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
 };
 
-use crate::look::{Look, SANS, SIGN, u};
+use switch_ui::look::{Look, SANS, SIGN, u};
 use crate::markdown::{self, Ctx, Doc};
-use crate::select::Sel;
+use switch_ui::select::Sel;
 
 actions!(reading, [CopyWords]);
 
@@ -121,8 +121,8 @@ impl Render for Reading {
                     .flex_none()
                     .h(u(30.))
                     .items_center()
-                    .pl(crate::kit::lights(84.))
-                    .pr(crate::kit::strip_end())
+                    .pl(switch_ui::kit::lights(84.))
+                    .pr(switch_ui::kit::strip_end())
                     .border_b(px(l.w1))
                     .border_color(l.line1)
                     .on_mouse_down(MouseButton::Left, |e, window, _| {
@@ -133,7 +133,7 @@ impl Render for Reading {
                         }
                     })
                     .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(15.)).pt(u(3.)).child(SharedString::from(self.title.to_uppercase())))
-                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(crate::kit::caption_keys(window, &l))),
+                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(switch_ui::kit::caption_keys(window, &l))),
             )
             .child(
                 div()
@@ -159,7 +159,7 @@ impl Render for Reading {
                     })
                     .child({
                         let (view, by_h) = (self.scroll.clone(), self.scroll.clone());
-                        crate::select::drag_anywhere(
+                        switch_ui::select::drag_anywhere(
                             &sel_up,
                             move || view.bounds(),
                             move |by, window, _| {

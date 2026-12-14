@@ -25,8 +25,8 @@ use gpui::{
 };
 use wgpu::util::DeviceExt;
 
-use crate::look::{Look, u};
-use crate::marks;
+use switch_ui::look::{Look, u};
+use switch_ui::marks;
 use crate::nav::Beat;
 use crate::net::Net;
 
@@ -1750,7 +1750,7 @@ impl ModelView {
         if live.drag.is_some() {
             // Held anywhere, the press turns it until it's let go anywhere.
             let (me, end) = (cx.entity().downgrade(), cx.entity().downgrade());
-            crate::kit::hold(
+            switch_ui::kit::hold(
                 window,
                 cx,
                 move |e, _, cx| {

@@ -36,6 +36,7 @@ import { HttpRouter } from "effect/http"
 import { CoreConfig } from "./config.ts"
 import { threadOf } from "./context.ts"
 import { scriptOf, scriptToken } from "./credentials.ts"
+import { keptOf, servicesOf } from "./service.ts"
 import type { ScriptSpec, ToCore } from "./link.ts"
 import { web } from "./web.ts"
 
@@ -250,6 +251,35 @@ export const scriptsConfig = {
   events: [ScriptSet, ScriptRetired, ScriptStarted, ScriptEnded],
   projections: [scripts],
   commands: [SetScript, RetireScript],
+}
+
+/** The machines reported, as what they provide: none before any is (placement.ts). */
+const machinesOf = (db: Database) => {
+  try {
+    return db
+      .query<{ machine: string; provides: string }, []>("SELECT machine, provides FROM machines")
+      .all()
+      .map((m) => {
+        const provides: unknown = JSON.parse(m.provides)
+        return {
+          id: m.machine,
+          provides: Array.isArray(provides)
+            ? provides.filter((p): p is string => typeof p === "string")
+            : [],
+        }
+      })
+  } catch {
+    return []
+  }
+}
+
+/**
+ * The machines a host's guard keeps an agent's heavy work over ssh off, by every name ssh reaches
+ * them by: the laptops and the services, and the services alone (service.ts).
+ */
+export const guardMachines = (db: Database) => {
+  const machines = machinesOf(db)
+  return { kept: keptOf(machines), services: servicesOf(machines) }
 }
 
 /**

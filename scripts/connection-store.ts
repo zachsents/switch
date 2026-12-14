@@ -175,6 +175,32 @@ export const operate = (
   }
 }
 
+// A deploy SIGTERM can end the runtime with status 130 after the finalizers
+// finish. systemd then reports failed, not inactive. Never accept a generic
+// failure, a pending restart, or a unit with a process still running.
+const coreStopped = () => {
+  const fields =
+    "LoadState,ActiveState,SubState,MainPID,ControlPID,Job,Result,ExecMainCode,ExecMainStatus"
+  const state = Bun.spawnSync(
+    ["systemctl", "--user", "show", "switch-core.service", "--all", "-p", fields],
+    { stderr: "ignore" },
+  )
+  const lines = new Set(state.stdout.toString().split("\n"))
+  const matches = (...values: string[]) => values.every((value) => lines.has(value))
+  return (
+    state.exitCode === 0 &&
+    matches("LoadState=loaded", "MainPID=0", "ControlPID=0", "Job=") &&
+    (matches("ActiveState=inactive", "SubState=dead") ||
+      matches(
+        "ActiveState=failed",
+        "SubState=failed",
+        "Result=exit-code",
+        "ExecMainCode=1",
+        "ExecMainStatus=130",
+      ))
+  )
+}
+
 if (import.meta.main) {
   try {
     const [mode = "", dir = "", passfile = "", snapshot = ""] = Bun.argv.slice(2)
@@ -185,11 +211,7 @@ if (import.meta.main) {
     )
     if (mode === "upgrade" || mode === "abort") {
       requireOk(mode === "abort" || path.isAbsolute(snapshot))
-      const state = Bun.spawnSync(
-        ["systemctl", "--user", "show", "switch-core.service", "-p", "ActiveState", "--value"],
-        { stderr: "ignore" },
-      )
-      requireOk(state.exitCode === 0 && state.stdout.toString().trim() === "inactive")
+      requireOk(coreStopped())
     }
     const n = operate(
       mode,

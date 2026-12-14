@@ -22,8 +22,8 @@ use gpui::{
     Window, div, img, prelude::*, px,
 };
 
-use crate::look::{Look, MONO, SANS, u};
-use crate::select::{Sel, SelText};
+use switch_ui::look::{Look, MONO, SANS, u};
+use switch_ui::select::{Sel, SelText};
 
 #[derive(Clone, Debug, Default)]
 struct Span {
@@ -800,7 +800,7 @@ pub struct Reading {
     /// the block, the row it goes in.
     pub margin: Option<Margin>,
     /// Where the named marks' first lines are drawn, once they are.
-    pub spots: Option<crate::select::Spots>,
+    pub spots: Option<switch_ui::select::Spots>,
     /// Where its headings are laid out.
     pub heads: Option<Rc<Heads>>,
 }
@@ -1048,7 +1048,7 @@ fn block((list, i): (&[Block], usize), n: &mut u32, cx: &Ctx, l: &Look, color: g
                 .items_start()
                 .gap(u(6.))
                 .cursor_pointer()
-                .hover(crate::kit::lit(l))
+                .hover(switch_ui::kit::lit(l))
                 .on_click(move |_, window, _| {
                     OPENED.with(|o| o.borrow_mut().insert(key.clone(), !shown));
                     window.refresh();
@@ -1144,13 +1144,13 @@ fn block((list, i): (&[Block], usize), n: &mut u32, cx: &Ctx, l: &Look, color: g
                 // A key, as the desktop's: Tab reaches it, and Enter or Space copies it.
                 .track_focus(&crate::said::focus_for(id, window, app))
                 .focus_visible(|s| s.border_color(l.ink3))
-                .tooltip(crate::band::tip("Copy"))
+                .tooltip(switch_ui::kit::tip("Copy"))
                 .px(u(12.))
                 .py(u(8.))
                 .border_1()
                 .border_color(l.line2)
                 .bg(l.bg)
-                .hover(crate::kit::lit(l))
+                .hover(switch_ui::kit::lit(l))
                 .font_family(MONO)
                 .text_size(u(12.))
                 .line_height(u(16.))
@@ -1296,7 +1296,7 @@ fn inline_image(src: &str, alt: &str, cx: &Ctx, l: &Look, window: &mut Window, a
                     Some(Ok(image)) => img(image).h(h).max_w_full().object_fit(gpui::ObjectFit::Contain).rounded(u(4.)).into_any_element(),
                     _ => div().h(h).into_any_element(),
                 })
-                .child(crate::kit::wash(l, l.z(4.)))
+                .child(switch_ui::kit::wash(l, l.z(4.)))
                 .into_any_element()
         }
     }
@@ -1344,7 +1344,7 @@ pub fn render(doc: &Doc, cx: &Ctx, l: &Look, window: &mut Window, app: &mut App)
     pictures_in(&doc.blocks, &mut pictures);
     let cx = &Ctx { pictures: Rc::new(pictures), formulas: Rc::new(doc.formulas.clone()), ..cx.clone() };
     // A bubble's words come after what it replies to.
-    let mut n = crate::select::WORDS;
+    let mut n = switch_ui::select::WORDS;
     let color = cx.ink.unwrap_or(l.ink);
     let shown = match cx.reading.as_ref().and_then(|r| r.margin.as_ref()) {
         Some(margin) => (0..doc.blocks.len())

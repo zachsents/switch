@@ -572,7 +572,7 @@ const EditorForm = ({
                   onChange={(e) => {
                     field.handleChange(e.target.checked)
                   }}
-                  className="size-4 accent-current"
+                  className="box"
                 />
               </Line>
             )}

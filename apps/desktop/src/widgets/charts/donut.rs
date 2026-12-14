@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::data::{self, Slice};
 use super::figures::{figure, headline, percent};
 use super::parts::{self, KeyKind, TipRead, TipRow, Within, k};
-use crate::look::Look;
+use switch_ui::look::Look;
 use crate::widgets::render::Ctx;
 
 /// The ring's box, and its edges: a thin ring.

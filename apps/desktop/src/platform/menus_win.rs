@@ -12,7 +12,7 @@ pub mod native_menu {
         ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, size,
     };
 
-    use crate::look::{Look, SANS, u};
+    use switch_ui::look::{Look, SANS, u};
 
     /// A row of the menu as it's drawn.
     #[derive(Clone)]
@@ -420,18 +420,18 @@ fn round(window: &gpui::Window) {
 }
 
 /// A small window's strip: its title, it drags the window, and it ends in Windows' close key.
-fn strip(title: &'static str, window: &mut gpui::Window, l: &crate::look::Look) -> gpui::AnyElement {
+fn strip(title: &'static str, window: &mut gpui::Window, l: &switch_ui::look::Look) -> gpui::AnyElement {
     use gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px};
     div()
         .id("strip")
         .flex()
         .flex_none()
         .items_center()
-        .h(crate::look::u(30.))
+        .h(switch_ui::look::u(30.))
         .pl(px(12.))
         .on_mouse_down(gpui::MouseButton::Left, |_, window, _| crate::platform::appkit::start_move(window))
-        .child(div().flex_1().text_size(crate::look::u(12.)).line_height(crate::look::u(16.)).text_color(l.ink2).child(title))
-        .child(crate::kit::close_key(window, l))
+        .child(div().flex_1().text_size(switch_ui::look::u(12.)).line_height(switch_ui::look::u(16.)).text_color(l.ink2).child(title))
+        .child(switch_ui::kit::close_key(window, l))
         .border_b(px(l.w1))
         .border_color(l.line1)
         .into_any_element()
@@ -440,7 +440,7 @@ fn strip(title: &'static str, window: &mut gpui::Window, l: &crate::look::Look) 
 pub mod about {
     use gpui::{App, Bounds, Context, FontWeight, IntoElement, ParentElement, Render, Styled, Window, WindowBounds, WindowKind, WindowOptions, div, img, point, prelude::*, px, size};
 
-    use crate::look::{Look, SANS, u};
+    use switch_ui::look::{Look, SANS, u};
 
     struct About;
 
@@ -498,7 +498,7 @@ pub mod color_panel {
     use gpui::{App, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, prelude::*, px, size};
     use ui_sdk::components::color_picker::{ColorChannel, ColorPicker, ColorPickerAreaProps, ColorPickerOptions, ColorPickerSliderProps};
 
-    use crate::look::{Look, MONO, u};
+    use switch_ui::look::{Look, MONO, u};
 
     type Heard = Rc<RefCell<Rc<dyn Fn(String, &mut App)>>>;
 

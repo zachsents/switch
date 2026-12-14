@@ -51,6 +51,8 @@ extension Brain {
     let thread: ThreadRow
     let space: String
     let step: String
+    let background: Bool
+    let since: Double
     var id: String { thread.id }
   }
 
@@ -67,19 +69,22 @@ extension Brain {
   /// isn't shown: its end wakes the work that started it, which fixes it or asks (the user, Nov 23:
   /// "i wanna be messaged or shown what i'm actually needed for as a human being").
   func work(_ id: String) -> [Work] {
-    // Only a turn under way now; waiting work (a watch or a script still open) isn't running. From
-    // the running set, never all the threads: there are tens of thousands.
-    running.lazy.filter { Self.isTask($0) }.compactMap { self.thread($0) }
-      .filter { $0.status == "running" && !$0.sensed && self.spaceOf($0) == id }
-      .map { Work(thread: $0, space: id, step: Step.live($0, apps: self.appNames)) }
-      .sorted { $0.thread.since < $1.thread.since }
+    // One row per parent, with an active turn taking precedence.
+    running.union(backgroundJobs.keys).compactMap { key -> Work? in
+      guard Self.isTask(key), let t = thread(key), !t.sensed, spaceOf(t) == id else { return nil }
+      if t.status == "running" {
+        return Work(thread: t, space: id, step: Step.live(t, apps: appNames), background: false, since: t.since)
+      }
+      guard blockers[key] == nil, let jobs = backgroundJobs[key], let first = jobs.first else { return nil }
+      let label = "Background · " + jobs.map(\.name).joined(separator: ", ")
+      return Work(thread: t, space: id, step: label, background: true, since: first.since)
+    }.sorted { $0.since < $1.since }
   }
 
-  /// Whether a task runs in the space itself, without what each is doing.
   func working(_ id: String) -> Bool {
-    running.contains { t in
-      guard Self.isTask(t), let row = threadHead(t) else { return false }
-      return row.status == "running" && !row.sensed && spaceOf(row) == id
+    running.union(backgroundJobs.keys).contains { key in
+      guard Self.isTask(key), let row = threadHead(key) else { return false }
+      return !row.sensed && spaceOf(row) == id && (row.status == "running" || (blockers[key] == nil && backgroundJobs[key] != nil))
     }
   }
 
@@ -163,6 +168,7 @@ extension Brain {
   }
 
   struct Board {
+    let blocked: [ThreadRow]
     let running: [Work]
     let activities: [Job]
     let expectations: [Expectation]
@@ -171,12 +177,16 @@ extension Brain {
     let widgets: [Placement]
 
     var isEmpty: Bool {
-      running.isEmpty && activities.isEmpty && expectations.isEmpty && actions.isEmpty && children.isEmpty && widgets.isEmpty
+      blocked.isEmpty && running.isEmpty && activities.isEmpty && expectations.isEmpty && actions.isEmpty && children.isEmpty && widgets.isEmpty
     }
   }
 
   func board(_ id: String, now: Double) -> Board {
     Board(
+      blocked: blockers.keys.compactMap { key -> ThreadRow? in
+        guard Self.isTask(key), let t = thread(key), t.status != "running" || t.sensed, spaceOf(t) == id else { return nil }
+        return t
+      }.sorted { $0.opened < $1.opened },
       running: work(id), activities: activitiesIn(id), expectations: expectationsIn(id), actions: actionItems(id),
       children: children(id), widgets: widgetsIn(id))
   }

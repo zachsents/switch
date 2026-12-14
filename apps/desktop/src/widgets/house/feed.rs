@@ -20,7 +20,7 @@ use std::time::Duration;
 use gpui::{AnyElement, App, Context, ImageSource, IntoElement, ObjectFit, ParentElement, RenderImage, Styled, StyledImage, Window, div, img};
 use serde_json::{Map, Value};
 
-use crate::look::u;
+use switch_ui::look::u;
 use crate::net::Net;
 use crate::time::now_ms;
 use crate::widgets::house::record;

@@ -42,6 +42,22 @@
       "name": "switch-ext-amazon",
       "version": "0.1.0",
     },
+    "extensions/apps": {
+      "name": "switch-ext-apps",
+      "version": "0.1.0",
+      "dependencies": {
+        "effect": "^4.1.5",
+        "switch-ext-kit": "^0.2.0",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.4.5",
+        "@typescript/native-preview": "^7.0.0-dev.20260707.2",
+        "oxfmt": "^0.79.0",
+        "oxlint": "^1.94.0",
+        "oxlint-tsgolint": "^7.0.2007",
+        "ultracite": "^8.3.1",
+      },
+    },
     "extensions/archive": {
       "name": "switch-ext-archive",
       "version": "0.1.0",
@@ -291,22 +307,6 @@
         "oxfmt": "^0.80.0",
         "oxlint": "^1.95.0",
         "oxlint-tsgolint": "^7.0.2008",
-        "ultracite": "^8.3.1",
-      },
-    },
-    "extensions/plain": {
-      "name": "switch-ext-plain",
-      "version": "0.1.0",
-      "dependencies": {
-        "effect": "^4.1.5",
-        "switch-ext-kit": "^0.2.0",
-      },
-      "devDependencies": {
-        "@types/bun": "^1.4.5",
-        "@typescript/native-preview": "^7.0.0-dev.20260707.2",
-        "oxfmt": "^0.79.0",
-        "oxlint": "^1.94.0",
-        "oxlint-tsgolint": "^7.0.2007",
         "ultracite": "^8.3.1",
       },
     },
@@ -1525,6 +1525,8 @@
 
     "switch-ext-amazon": ["switch-ext-amazon@workspace:extensions/amazon"],
 
+    "switch-ext-apps": ["switch-ext-apps@workspace:extensions/apps"],
+
     "switch-ext-archive": ["switch-ext-archive@workspace:extensions/archive"],
 
     "switch-ext-browser": ["switch-ext-browser@workspace:extensions/browser"],
@@ -1560,8 +1562,6 @@
     "switch-ext-people-search": ["switch-ext-people-search@workspace:extensions/people-search"],
 
     "switch-ext-phone": ["switch-ext-phone@workspace:extensions/phone"],
-
-    "switch-ext-plain": ["switch-ext-plain@workspace:extensions/plain"],
 
     "switch-ext-reader": ["switch-ext-reader@workspace:extensions/reader"],
 

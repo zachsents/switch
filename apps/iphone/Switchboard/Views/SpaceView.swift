@@ -261,9 +261,22 @@ struct BoardView: View {
           }
         }
       }
+      if !board.blocked.isEmpty {
+        BoardSection(label: "Blocked", count: board.blocked.count, first: board.children.isEmpty) {
+          ForEach(board.blocked) { task in
+            VStack(alignment: .leading, spacing: 2) {
+              Text(task.title.isEmpty ? brain.spaces[id]?.name ?? "" : task.title).lineLimit(1)
+              Text(task.blocked).font(SIS.text(13)).foregroundStyle(SIS.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .combine)
+          }
+        }
+      }
       if runs > 0 {
         let moving = board.running.count + board.activities.count
-        BoardSection(mark: moving == 0 ? nil : AnyView(Runner()), label: "Running", count: moving, first: board.children.isEmpty && board.actions.isEmpty) {
+        BoardSection(mark: moving == 0 ? nil : AnyView(Runner()), label: "Running", count: moving, first: board.children.isEmpty && board.blocked.isEmpty && board.actions.isEmpty) {
           ForEach(board.running) { w in
             RowButton {
               phone.open(.thread(w.thread.id))
@@ -271,11 +284,14 @@ struct BoardView: View {
               // Where the task stands, as it says, else its live step, under its name.
               TaskLines(
                 title: w.thread.title.isEmpty ? brain.spaces[w.space]?.name ?? "" : w.thread.title,
-                under: w.thread.stage.isEmpty ? w.step : w.thread.stage)
+                under: w.background || w.thread.stage.isEmpty ? w.step : w.thread.stage)
             }
             .contextMenu {
-              Button("Stop", systemImage: "stop.circle", role: .destructive) {
-                Task { try? await phone.stop(w.thread.id) }
+              if !w.background {
+                Button("Stop", systemImage: "stop.circle", role: .destructive) {
+                  guard brain.threadHead(w.id)?.status == "running" else { return }
+                  Task { try? await phone.stop(w.thread.id) }
+                }
               }
             }
           }

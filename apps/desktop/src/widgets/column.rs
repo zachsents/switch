@@ -8,7 +8,7 @@
 
 use gpui::{AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px};
 
-use crate::look::Look;
+use switch_ui::look::Look;
 use crate::model::model;
 use crate::widgets::host::{Host, Source};
 use crate::widgets::media::WebPictures;
@@ -62,10 +62,10 @@ impl WidgetColumn {
 
 impl Render for WidgetColumn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if f32::from(window.viewport_size().width) < crate::app::WIDE {
+        let l = Look::get(cx);
+        if window.viewport_size().width < l.z(crate::app::WIDE) {
             return div().into_any_element();
         }
-        let l = Look::get(cx);
         let host = Host::entity(cx);
         // Each cell is drawn, shown or not (widget-cell.tsx: one with nothing to show is hidden, still
         // there, so a live picture keeps asking for frames until it has one).
@@ -81,6 +81,7 @@ impl Render for WidgetColumn {
                 let h = crate::terminal::view::height(crate::terminal::rows_of(&w), &l, window);
                 cells.push(div().w_full().h(h).flex_none().when(shown > 0, |d| d.border_t(px(l.w_section)).border_color(l.line_section)).child(view).into_any_element());
                 shown += 1;
+                feed_before = false;
                 continue;
             }
             host.update(cx, |h, cx| h.want(&key, Source::placed(&w), cx));
@@ -88,6 +89,7 @@ impl Render for WidgetColumn {
                 // One still loading isn't an empty one: it holds the column's room, drawing nothing.
                 cells.push(div().w_full().when(shown > 0, |d| d.border_t(px(l.w_section)).border_color(l.line_section)).when(shown > 0 && feed_before, |d| d.pt(px(16.))).into_any_element());
                 shown += 1;
+                feed_before = false;
                 continue;
             };
             let mut ctx = Ctx::new(&key, surface, l);
@@ -108,7 +110,7 @@ impl Render for WidgetColumn {
                     .into_any_element(),
             );
             shown += 1;
-            feed_before |= feed;
+            feed_before = feed;
         }
         let out_of_view = div().absolute().size_0().overflow_hidden().children(hidden);
         if shown == 0 {
@@ -129,7 +131,7 @@ impl Render for WidgetColumn {
             .border_l(px(l.w1))
             .border_color(l.line1)
             .child(out_of_view)
-            .child(crate::kit::pane_scroll(gpui::ElementId::Name(format!("widgets-{}", self.space).into()), Some("Widgets"), div().flex().flex_col().children(cells), window, cx))
+            .child(switch_ui::kit::pane_scroll(gpui::ElementId::Name(format!("widgets-{}", self.space).into()), Some("Widgets"), div().flex().flex_col().children(cells), window, cx))
             .into_any_element()
     }
 }

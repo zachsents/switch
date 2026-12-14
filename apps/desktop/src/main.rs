@@ -40,7 +40,6 @@ mod follow;
 mod gallery;
 mod items;
 mod json;
-mod kit;
 mod links;
 #[cfg(not(windows))]
 mod local;
@@ -48,7 +47,6 @@ mod local;
 #[cfg(windows)]
 #[path = "local_windows.rs"]
 mod local;
-mod look;
 mod markdown;
 mod math;
 mod marks;
@@ -69,6 +67,8 @@ mod mutations;
 mod model3d;
 mod nav;
 mod net;
+#[cfg(target_os = "macos")]
+mod switch_access;
 mod outbox;
 mod own;
 mod palette;
@@ -80,7 +80,6 @@ mod platform;
 mod queries;
 mod rail;
 mod replying;
-mod select;
 mod settings;
 mod shared;
 mod shell;
@@ -88,7 +87,6 @@ mod shortcuts;
 #[cfg(feature = "shot")]
 mod shot;
 mod spaces;
-mod step_icons;
 mod tapback;
 mod terminal;
 mod steps;
@@ -103,7 +101,7 @@ use std::time::Instant;
 
 use gpui::{App, AppContext, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 
-use crate::look::Look;
+use switch_ui::look::Look;
 use crate::marks::Assets;
 use crate::net::Net;
 
@@ -164,6 +162,7 @@ fn main() {
     });
     application.run(move |cx: &mut App| {
         ui_sdk::init("switch-gpui", cx);
+        install_hooks();
         if let Ok(path) = std::env::var("SWITCH_GPUI_MODEL") {
             model3d::measure(path, cx);
             return;
@@ -241,10 +240,27 @@ fn main() {
         #[cfg(feature = "shot")]
         widgets::basic::gallery::diff_shot(cx);
         #[cfg(feature = "shot")]
+        widgets::basic::controls_shot::shot(cx);
+        #[cfg(feature = "shot")]
         shot::wheel(window.into(), cx);
         #[cfg(feature = "shot")]
         shot::film(window.into(), cx);
         let _ = window;
         cx.activate(true);
+    });
+}
+
+/// What the kit (`switch_ui`) asks of the app: its pages under what floats, its shortcuts' keys, its
+/// checked copy, and on Windows its own window drags.
+fn install_hooks() {
+    switch_ui::hooks::install(switch_ui::hooks::Hooks {
+        cover: webview::cover,
+        cut: webview::cut,
+        keys_named: |label| commands::keys_named(label).to_string(),
+        copy_text: platform::watch::copy_text,
+        start_move: platform::appkit::start_move,
+        #[cfg(not(target_os = "macos"))]
+        left_dragging: platform::appkit::left_dragging,
+        ..Default::default()
     });
 }

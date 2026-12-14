@@ -11,7 +11,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::a2ui::BASIC_CATALOG;
-use crate::look::{Look, SANS};
+use switch_ui::look::{Look, SANS};
 use crate::widgets::host::Host;
 use crate::widgets::render::{self, Ctx};
 
@@ -769,18 +769,18 @@ impl Render for DiffShot {
             .bg(l.bg)
             .text_color(l.ink)
             .font_family(SANS)
-            .text_size(crate::look::u(13.))
-            .line_height(crate::look::u(16.))
+            .text_size(switch_ui::look::u(13.))
+            .line_height(switch_ui::look::u(16.))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .h(crate::look::u(30.))
+                    .h(switch_ui::look::u(30.))
                     .pl(px(84.))
                     .border_b(px(l.w1))
                     .border_color(l.line1)
-                    .child(div().font_family(crate::look::SIGN).font_weight(gpui::FontWeight::BOLD).text_size(crate::look::u(15.)).child(title.to_uppercase())),
+                    .child(div().font_family(switch_ui::look::SIGN).font_weight(gpui::FontWeight::BOLD).text_size(switch_ui::look::u(15.)).child(title.to_uppercase())),
             )
             .child(div().flex_1().min_h_0().child(content))
     }

@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::calls::land;
 use super::parts::action_error;
-use crate::look::{Look, u};
+use switch_ui::look::{Look, u};
 use crate::model::model;
 use crate::mutations::urlencode;
 use crate::queries;

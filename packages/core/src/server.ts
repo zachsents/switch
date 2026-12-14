@@ -19,6 +19,7 @@ import {
 } from "@switch/agent"
 import {
   agentRoute,
+  ContactOwners,
   brainApp,
   extensionFailingConfig,
   Gateway,
@@ -118,6 +119,7 @@ import { credentialsConfig, extensionToken } from "./credentials.ts"
 import { IDENTITY, line, makeContext, spaceOf, threadOf } from "./context.ts"
 import { findConfig, historyApp } from "./find.ts"
 import { guardHook, guardOf } from "./guard.ts"
+import { keptOf, servicesOf } from "./service.ts"
 import { makeHost } from "./host.ts"
 import { notifier, notifyConfig } from "./notify.ts"
 import { reportsConfig } from "./reports.ts"
@@ -357,13 +359,13 @@ const layerSessions = Layer.unwrap(
       ),
     ]
     // The user's laptops: what an agent runs there over ssh is refused as on them (guard.ts).
-    const laptops = () => [
-      ...new Set(
-        [...hosts.all.map((h) => h.machine), { id: c.machine, provides: c.provides }]
-          .filter((m) => m.provides.includes(PERSONAL) || m.provides.includes("service-only"))
-          .map((m) => m.id),
-      ),
+    const known = () => [
+      ...hosts.all.map((h) => h.machine),
+      { id: c.machine, provides: c.provides },
     ]
+    const laptops = () => keptOf(known())
+    // The machines that only serve, by every name ssh reaches them by: kept light (service.ts).
+    const services = () => servicesOf(known())
     return Sessions.layer({
       system: brain
         .read(identityRead)
@@ -384,7 +386,9 @@ const layerSessions = Layer.unwrap(
         Effect.map(query(m), (q) =>
           hookSettings(
             `${base(m)}/hooks`,
-            m.guard?.hook === undefined ? [] : [guardHook(m.guard.hook, elsewhere(), laptops())],
+            m.guard?.hook === undefined
+              ? []
+              : [guardHook(m.guard.hook, elsewhere(), laptops(), services())],
             q,
           ),
         ),
@@ -488,6 +492,21 @@ const layerDraftCopies = Layer.effectDiscard(
     const gateway = yield* Gateway
     const copies = yield* DraftCopies
     copies.from(async (name, args) => {
+      const result = await gateway.call(name, args)
+      if (result.isError === true) {
+        throw new TypeError(`${name} failed`)
+      }
+      return result.structuredContent
+    })
+  }),
+)
+
+// The inbox asks Contacts who senders are, wherever Contacts runs, once the gateway is up.
+const layerContactOwners = Layer.effectDiscard(
+  Effect.gen(function* contactOwners() {
+    const gateway = yield* Gateway
+    const owners = yield* ContactOwners
+    owners.from(async (name, args) => {
       const result = await gateway.call(name, args)
       if (result.isError === true) {
         throw new TypeError(`${name} failed`)
@@ -816,6 +835,7 @@ export const layerServer = (
     layerNeeds,
     layerAbilities,
     layerDraftCopies,
+    layerContactOwners,
     layerItemWidgets,
     layerBrainApp,
     pictureRedaction,
@@ -830,7 +850,13 @@ export const layerServer = (
     Layer.provideMerge(layerRuntime),
     Layer.provideMerge(layerGateway),
     Layer.provideMerge(
-      Layer.mergeAll(Abilities.layer, DraftCopies.layer, ItemWidgets.layer, rulesAboutLayer),
+      Layer.mergeAll(
+        Abilities.layer,
+        ContactOwners.layer,
+        DraftCopies.layer,
+        ItemWidgets.layer,
+        rulesAboutLayer,
+      ),
     ),
     Layer.provideMerge(Images.layer),
     Layer.provideMerge(Connections.layer),

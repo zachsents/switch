@@ -146,9 +146,9 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
             // here only).
             if let Some(a) = page.strip_prefix("theme:") {
                 let a = match a {
-                    "light" => crate::theme::Appearance::Light,
-                    "dark" => crate::theme::Appearance::Dark,
-                    _ => crate::theme::Appearance::System,
+                    "light" => switch_ui::theme::Appearance::Light,
+                    "dark" => switch_ui::theme::Appearance::Dark,
+                    _ => switch_ui::theme::Appearance::System,
                 };
                 let _ = cx.update(|cx| {
                     let mut t = crate::theme::Held::theme(cx);
@@ -179,7 +179,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
             if let Some(k) = page.strip_prefix("preset:") {
                 let k = k.to_string();
                 let _ = cx.update(|cx| {
-                    let t = crate::theme::preset_theme(&k, &crate::theme::Held::theme(cx));
+                    let t = switch_ui::theme::preset_theme(&k, &crate::theme::Held::theme(cx));
                     crate::theme::Held::set(t, cx);
                 });
                 cx.background_executor().timer(Duration::from_millis(1200)).await;

@@ -147,7 +147,7 @@ export const GrantsPage = ({ items }: { items: readonly ShownItem[] }) => {
                               : field.state.value.filter((x) => x !== u),
                           )
                         }}
-                        className="size-3.5 accent-current"
+                        className="box"
                       />
                       {u}
                     </label>

@@ -15,8 +15,8 @@ use futures::StreamExt;
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
-use crate::kit::{self, Btn};
-use crate::look::u;
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::u;
 use crate::webview::{self, Source, WebView};
 use crate::widgets::basic::controls::{Drag, track};
 use crate::widgets::basic::{data, glyph, nothing, share, span_of};
@@ -145,7 +145,7 @@ fn transport(c: &Value, ctx: &Ctx, media: &gpui::Entity<Media>, window: &mut Win
                     }
                 }),
         )
-        .child(track(ctx.id(c, "position"), "Position", drag, focus, at, 0., if known { length } else { 1. }, 1., known, &l, seek))
+        .child(track(ctx.id(c, "position"), "Position", drag, focus, at, 0., if known { length } else { 1. }, 1., known, &l, seek, cx))
         .child(data(format!("{} / {}", span_of(at * 1000., false), if known { span_of(length * 1000., false) } else { "–:––".into() }), &l))
         .into_any_element()
 }

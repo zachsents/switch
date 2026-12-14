@@ -1022,6 +1022,8 @@ const make = (settings: Settings) =>
         provider: c.provider,
         account: c.account,
         writable: c.writable,
+        primary: c.primary,
+        color: c.color,
         events: store.counts().find((x) => x.calendar === c.id)?.n ?? 0,
         synced: c.cursor !== null,
       })),

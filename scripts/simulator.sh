@@ -12,8 +12,8 @@
 #
 # It refuses to make or boot one under 8 GB free (scripts/room.sh), and boots one only once the Mac
 # has eased, with no other heavy job running and memory and swap calm (scripts/sim-gate.sh), waiting
-# 10 min at most, then exiting 75: come back later then,
-# never retry in a loop. With no iOS runtime here it downloads the newest only with 8 GB to spare after it. Up, it deletes what goes beyond one runtime
+# 10 min at most, then exiting 75: retry once `sh scripts/sim-gate.sh 86400`, set as a script,
+# ends (the Mac eased), never in a loop and never on someone's clearance. With no iOS runtime here it downloads the newest only with 8 GB to spare after it. Up, it deletes what goes beyond one runtime
 # and one device: older iOS runtimes and other simulators, each only while shut down.
 #
 # Booted, it's watched every 10 s (the watcher's `tick`) and shut down at once when it loads the
@@ -279,7 +279,7 @@ fi
 # No work in a boot's grace: back only once its own load has passed (6 min at most), else 75.
 [ -f "$dir/boot" ] || echo "$(date +%s) $(swap) $(date +%s)" > "$dir/boot"
 while read -r _ _ settled < "$dir/boot" && [ -z "${settled:-}" ]; do
-  judge "$udid" || { say "come back in a later turn (a watch); don't retry now."; exit 75; }
+  judge "$udid" || { say "set a script running \`sh scripts/sim-gate.sh 86400\` and retry when it ends; don't retry now."; exit 75; }
   read -r _ _ settled < "$dir/boot" || true
   [ -n "${settled:-}" ] && break
   sleep 10

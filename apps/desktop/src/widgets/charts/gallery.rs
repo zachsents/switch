@@ -15,7 +15,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::a2ui::SWITCH_CATALOG;
-use crate::look::{Look, SANS};
+use switch_ui::look::{Look, SANS};
 use crate::widgets::host::Host;
 use crate::widgets::render::{self, Ctx};
 

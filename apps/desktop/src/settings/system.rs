@@ -6,9 +6,9 @@
 use chrono::NaiveDate;
 use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*};
 
-use crate::band::tip;
-use crate::kit;
-use crate::look::{Look, MONO, u};
+use switch_ui::kit::tip;
+use switch_ui::kit;
+use switch_ui::look::{Look, MONO, u};
 use crate::model::model;
 use crate::queries;
 use crate::settings::calls::num;

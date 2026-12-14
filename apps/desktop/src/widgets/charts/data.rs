@@ -9,7 +9,7 @@ use chrono::NaiveDate;
 use gpui::Hsla;
 use serde_json::Value;
 
-use crate::look::Look;
+use switch_ui::look::Look;
 use crate::widgets::palette;
 
 /// How many series a chart draws; past it the rest fold into Other, or aren't drawn.

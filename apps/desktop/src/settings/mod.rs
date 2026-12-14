@@ -30,8 +30,8 @@ use gpui::{
 
 pub use general::{UpdateNow, Updates};
 
-use crate::kit::{self, Btn};
-use crate::look::{Look, SANS, SIGN, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, SANS, SIGN, u};
 use crate::model::model;
 use crate::nav::Beat;
 
@@ -174,9 +174,9 @@ impl SettingsWindow {
         }
         self.read_general = Some(open);
         // The section open is a section of its own: it fails alone.
-        let _ = crate::kit::spun();
+        let _ = switch_ui::kit::spun();
         let main = crate::boundary::guard_in(format!("settings:{open}"), window, cx, |window, cx| open_section(open, window, cx));
-        self.spinning = crate::kit::spun();
+        self.spinning = switch_ui::kit::spun();
         crate::menu::window_roles(div(), false)
             .track_focus(&self.focus)
             .key_context("Settings")
@@ -194,20 +194,20 @@ impl SettingsWindow {
             .text_color(l.ink)
             .font_family(SANS)
             // Figures line up: times and counts in tabular digits (`tabular-nums`).
-            .font_features(crate::look::tabular())
+            .font_features(switch_ui::look::tabular())
             .text_size(u(13.))
             .line_height(u(16.))
             .child(
-                crate::kit::drags(div().id("settings-band"), "settings-band", window, cx)
+                switch_ui::kit::drags(div().id("settings-band"), "settings-band", window, cx)
                     .flex()
                     .flex_none()
                     .h(u(30.))
                     .items_center()
-                    .pl(if cfg!(target_os = "macos") { l.z(72.) } else { crate::kit::lights(72.) })
+                    .pl(if cfg!(target_os = "macos") { l.z(72.) } else { switch_ui::kit::lights(72.) })
                     .border_b(px(l.w1))
                     .border_color(l.line1)
                     .child(div().id("settings-title").role(gpui::Role::Heading).aria_level(1).aria_label("Settings").font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(18.)).pt(u(2.)).child("SETTINGS"))
-                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(crate::kit::caption_keys(window, &l))),
+                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(switch_ui::kit::caption_keys(window, &l))),
             )
             .child(
                 div()

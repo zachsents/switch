@@ -265,6 +265,8 @@ private struct ParagraphMenu: ViewModifier {
     if let menu, !words.isEmpty {
       content
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8, style: .continuous))
+        // The system Copy/Share menu otherwise wins the long press. This menu offers both.
+        .textSelection(.disabled)
         .contextMenu { menu(words) }
     } else {
       content

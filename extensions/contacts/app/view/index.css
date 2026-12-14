@@ -191,3 +191,279 @@ body,
 ::placeholder {
   color: var(--color-ink3);
 }
+
+/* The skeuomorphic family: keys, the go key, strips, boxes, the slot. Light and dark follow the tokens. */
+:root {
+  --shade: light-dark(rgb(0 0 0 / 0.28), rgb(0 0 0 / 0.7));
+}
+
+/* Key: a raised face; pressed or chosen it sinks a point, its ledge gone. */
+.key {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid var(--color-key-border);
+  border-radius: var(--radius-row);
+  background: linear-gradient(to bottom, var(--color-key-top), var(--color-key-foot));
+  box-shadow:
+    inset 0 1px 0 var(--color-key-light),
+    0 1px 0 var(--color-key-drop);
+  color: var(--color-ink);
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
+  font-weight: 500;
+  outline: none;
+  user-select: none;
+  transition: background-color 0.1s;
+}
+.key:hover:not(:disabled) {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--color-key-top), white 40%),
+    var(--color-key-top)
+  );
+}
+.key:active:not(:disabled),
+.key[aria-pressed="true"],
+.key[data-on="true"] {
+  transform: translateY(1px);
+  background: var(--color-key-pressed);
+  box-shadow: inset 0 1px 2px var(--shade);
+}
+/* Latched (chosen, on): deeper than a held key, so the choice reads at a glance. */
+.key[aria-pressed="true"],
+.key[data-on="true"] {
+  background: light-dark(#d4d4d4, #0e0e0e);
+}
+.key:disabled {
+  opacity: 0.4;
+}
+.key:focus-visible,
+.box:focus-visible,
+.slot:focus-visible {
+  outline: 1px solid var(--color-ink);
+  outline-offset: 2px;
+}
+
+/* Go key: a green cap standing in a dark well; it goes down into the well when pressed. */
+.go-key {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 13px 3px;
+  border: 0;
+  border-radius: 7px;
+  background: #214837;
+  box-shadow:
+    0 1px light-dark(#fff, #ffffff47),
+    0 -1px #0007,
+    inset 0 1px 4px #000;
+  color: #fff;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
+  font-weight: 600;
+  text-shadow: 0 -1px 1px #003c28;
+  outline: none;
+  user-select: none;
+}
+.go-key::before {
+  content: "";
+  position: absolute;
+  inset: 1px 1px 3px;
+  z-index: -1;
+  border-radius: 6px;
+  background: radial-gradient(ellipse at 50% 115%, #55ebb448, transparent 68%), #008153;
+  box-shadow:
+    inset 0 1px #b3ffe0,
+    inset -1px -1px #003823,
+    0 1px #007446,
+    0 2px #004d34,
+    0 3px 2px #0004;
+  transition: inset 0.08s;
+}
+.go-key:active:not(:disabled) {
+  padding: 3px 13px 0;
+}
+.go-key:active:not(:disabled)::before {
+  inset: 3px 2px 1px;
+  box-shadow:
+    inset 1px 3px 5px #001b12bf,
+    inset 0 -1px #91ffce,
+    0 1px #fff4;
+}
+.go-key:disabled {
+  opacity: 0.4;
+}
+.go-key:focus-visible {
+  outline: 1px solid var(--color-ink);
+  outline-offset: 2px;
+}
+
+/* Strip: keys on one ledge, the chosen one down. */
+.strip {
+  display: inline-flex;
+  border-radius: var(--radius-row);
+  box-shadow: 0 1px 0 var(--color-key-drop);
+}
+.strip > .key {
+  border-radius: 0;
+  box-shadow: inset 0 1px 0 var(--color-key-light);
+}
+.strip > .key + .key {
+  margin-left: -1px;
+}
+.strip > .key:first-child {
+  border-radius: var(--radius-row) 0 0 var(--radius-row);
+}
+.strip > .key:last-child {
+  border-radius: 0 var(--radius-row) var(--radius-row) 0;
+}
+.strip > .key[aria-pressed="true"] {
+  box-shadow: inset 0 1px 2px var(--shade);
+}
+
+/* Box: a small raised key; checked it is ink with a check, sunk. */
+.box {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--color-key-border);
+  border-radius: var(--radius-chip);
+  background: linear-gradient(to bottom, var(--color-key-top), var(--color-key-foot));
+  box-shadow:
+    inset 0 1px 0 var(--color-key-light),
+    0 1px 0 var(--color-key-drop);
+  outline: none;
+}
+.box[type="radio"] {
+  border-radius: 50%;
+}
+.box:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 2px var(--shade);
+}
+.box:checked {
+  transform: translateY(1px);
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  box-shadow: inset 0 1px 2px var(--shade);
+}
+.box:checked::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  background: var(--color-paper);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.5l3 3 5-6.5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.5l3 3 5-6.5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+.box[type="radio"]:checked::after {
+  inset: 4px;
+  border-radius: 50%;
+  mask: none;
+  -webkit-mask: none;
+}
+
+/* Ruler and slot: ticks above a dark slot, a machined thumb, no fill. */
+.ruler {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+  color: var(--color-ink3);
+  padding-top: 7px;
+}
+.ruler::before {
+  content: "";
+  position: absolute;
+  inset: 5px 10px auto;
+  height: 6px;
+  background:
+    repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 25%) left top / 100% 100%
+      no-repeat,
+    repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 5%) left bottom / 100% 50%
+      no-repeat;
+  border-right: 1px solid;
+  pointer-events: none;
+}
+.slot {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  outline: none;
+}
+.slot::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: #191c1e;
+  box-shadow:
+    inset 0 2px 3px #000,
+    0 0 0 1px light-dark(transparent, #ffffff29),
+    0 1px light-dark(#fff, #ffffff30);
+}
+.slot::-moz-range-track {
+  height: 6px;
+  border-radius: 3px;
+  background: #191c1e;
+  box-shadow:
+    inset 0 2px 3px #000,
+    0 0 0 1px light-dark(transparent, #ffffff29),
+    0 1px light-dark(#fff, #ffffff30);
+}
+.slot::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 21px;
+  height: 18px;
+  margin-top: -6px;
+  border: 1px solid #3d4144;
+  border-radius: 4px;
+  background:
+    linear-gradient(90deg, transparent 46%, #a33710 46% 54%, transparent 54%),
+    repeating-linear-gradient(90deg, #ffffff80 0 1px, #0003 1px 2px, transparent 2px 4px),
+    linear-gradient(#dadcda, #fff 12%, #a7abae 40%, #d4d6d5 78%, #777d80 94%);
+  box-shadow:
+    inset 1px 1px 1px #fff,
+    inset -1px -1px 1px #0007,
+    0 1px #55595b,
+    0 2px #232325,
+    0 3px 3px #0006;
+}
+.slot::-moz-range-thumb {
+  width: 19px;
+  height: 16px;
+  border: 1px solid #3d4144;
+  border-radius: 4px;
+  background:
+    linear-gradient(90deg, transparent 46%, #a33710 46% 54%, transparent 54%),
+    repeating-linear-gradient(90deg, #ffffff80 0 1px, #0003 1px 2px, transparent 2px 4px),
+    linear-gradient(#dadcda, #fff 12%, #a7abae 40%, #d4d6d5 78%, #777d80 94%);
+  box-shadow:
+    inset 1px 1px 1px #fff,
+    inset -1px -1px 1px #0007,
+    0 1px #55595b,
+    0 2px #232325;
+}
+.slot:active::-webkit-slider-thumb {
+  transform: translateY(1px);
+  box-shadow:
+    inset 0 1px #fff,
+    0 1px #333,
+    0 2px 3px #0009;
+}

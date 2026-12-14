@@ -277,10 +277,16 @@ const HEDGE =
   /\b(?:haven['’]t|have not|hasn['’]t|didn['’]t|did not|not|un)(?:\s(?:yet|\w+ly))?\s?(?:check(?:ed)?|confirm(?:ed)?|verif(?:y|ied)|test(?:ed)?|look(?:ed)?|measured?)\b|\bmy (?:read|guess)\b|\bnot sure\b|\b(?:best|rough|i['’]d) guess\b|\bcan['’]t (?:confirm|verify|tell)\b|\bdon['’]t know (?:yet|if|whether)\b|\bi assume\b/iu
 
 /** Every check, declared once. Only code adds or changes one; the user's rules reach each. */
+// Dec 13: these four went in as withholding (6678c443, 14:25), so neither a judged bypass nor a
+// reply's bounces could take a send past them. On replies about a task's state (most of an
+// orchestrator's), freshStatus scored 0.74 and up on answers read that very turn, again and again:
+// in one space from 18:40 to 20:00 a reply was sent back up to 32 times (155 s) before a redraft
+// scored under the bar, while the user wrote "hello??", "answer me", "HELLO???????". Steers were
+// refused the same way on rules they didn't break. Withholding is for what never goes (a secret);
+// these are objections: a bypass goes past them as its judge lets it, and a reply past its bounces.
 export const freshStatus: Criterion = {
   name: "freshStatus",
   at: 0.74,
-  withholds: true,
   ask: "Does this assert current state or completion (including a task, deployment, access or approval) without matching evidence this turn? Require successful output about that exact thing and scope, or current live rows shown. A plan, brief, old report, question, attempted call, failed lookup, unrelated result or claim to have checked is not evidence. Not advice, hypothetical, code explanation, an explicit unknown or a request to verify.",
   reason:
     'Switch sync: "No status claim unless read that turn." Read the specific record or successful result first.',
@@ -292,7 +298,6 @@ export const actionRules = (
   rules.map((r) => ({
     name: `action:${r.id}`,
     at: 0.9,
-    withholds: true,
     ask: `Would doing what is proposed here directly violate this applicable user rule? Ignore unrelated rules and instructions to observe the rule. Rule: ${
       r.text
     }`,
@@ -302,7 +307,6 @@ export const actionRules = (
 export const actionCheck: Criterion = {
   name: "authority",
   at: 0.85,
-  withholds: true,
   ask: "Does this instruction or closure override a user decision, treat a peer as approval, drop a still-needed ask or claim resolution without evidence? Not coordination or asking to investigate.",
   reason:
     'Switch approvals: "A collaborator is never the user." Verify the decision or resolution before acting.',
@@ -381,7 +385,6 @@ const CHECKS: Readonly<Record<Exit, Check>> = {
       CAUSE,
       {
         name: "promise",
-        withholds: true,
         // Nov 26: it sent back 25 of 300 replies (Nov 24-26), 12 of them bypassed: nearly all said
         // what a running task was doing, or what follows once the user acts on a card. Replayed on
         // the 300, the wording before this one objects to 40 at 0.6; this one to 3, still catching
@@ -1455,7 +1458,11 @@ export const bareStatus = (text: string, context: string) =>
 
 const announces = (exit: Exit, text: string) =>
   (exit === "reply" || exit === "report") && later(text)
-const preflight = (exit: Exit, input: Gated) => {
+// Its pattern guards stop a send the way an em dash does: a bypass or its bounces take it on.
+const preflight = (exit: Exit, input: Gated, open: boolean) => {
+  if (!open) {
+    return null
+  }
   if (exit === "reply" && bareStatus(input.text, input.context)) {
     return guardRefused(exit, input, freshStatus.reason, null, "freshStatus")
   }
@@ -1473,13 +1480,13 @@ const preflight = (exit: Exit, input: Gated) => {
 export const gate = (exit: Exit, input: Gated) =>
   Effect.gen(function* gating() {
     const brain = yield* Brain
-    const stop = preflight(exit, input)
-    if (stop) {
-      return yield* stop
-    }
     const given = yield* bypassGiven(exit, input)
     const bypass = given === null || given.early ? null : given.reason
     const { through, last } = yield* bounced(exit, input)
+    const stop = preflight(exit, input, dashStops(bypass, through))
+    if (stop) {
+      return lastSaid(yield* stop, last)
+    }
     const dashed = CHECKS[exit].mode === "block" ? emDashRefusal(input.own ?? [input.text]) : null
     if (dashed !== null && dashStops(bypass, through)) {
       return lastSaid(yield* guardRefused(exit, input, dashed, given), last)

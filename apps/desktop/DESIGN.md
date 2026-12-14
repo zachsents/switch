@@ -1,14 +1,18 @@
 # Switch's design
 
 Functional signage: subway maps and road signs. High contrast, condensed capitals for names and
-places, monospace only for code, ink for who, lamps for state. No rounded cards; keys
-sit in their hairline and sink a point when pressed (old Switchboard's); nothing casts a shadow,
-what floats is set apart by a line-1 hairline. Old Switchboard's style (switchboard/mac, rev D), with
+places, monospace only for code, ink for who, lamps for state. No rounded cards. Words and lists
+are flat; what a hand moves is a thing (the user's word, 12-13: “compact functional flatness and
+extremely beautiful skeuomorphic pockets”): keys raised on a ledge that go down when held (old
+Switchboard's rev A), the green key's cap in its dark well, a machined slide on a slot under a
+ruler, a drum counter, the gallery's turned dial. Only those cast a shadow, all of one family
+(`kit::raised`, `kit::sunk`); what floats is set apart by a line-1 hairline. Old Switchboard's style (switchboard/mac, rev D), with
 its north star a page of printers: full-bleed cameras on black name plates.
 
-Every value is a token in `src/look.rs` (Look: the background, lines, inks, lamps, text size, from
-the brain's theme, `src/theme.rs`); parts are in `src/kit.rs` (buttons in their looks, segmented,
-select, pick, confirm, a setting's row), `src/marks.rs`, and the band in `src/band.rs`. File names
+Every value is a token in `ui/src/look.rs` (Look: the background, lines, inks, lamps, text size,
+from the brain's theme, `ui/src/theme.rs`); parts are in `ui/src/kit.rs` (buttons in their looks,
+segmented, select, pick, confirm, a setting's row), `ui/src/marks.rs`, and the band in
+`src/band.rs`. `ui/` is the crate `switch-ui`, which other apps take to look like this. File names
 in parentheses below are the old Electrobun app's, where this was first written; PORTING.md's
 ledger names each one's Rust module.
 
@@ -16,7 +20,7 @@ ledger names each one's Rust module.
 
 1. **One background,** `bg`, everywhere: the band, page, rail, widgets, chat, popovers, menus,
    ask and reading windows, the box, keys. Hover changes only the background (`lit`, the theme's `hover` state token, `kit::lit`), instantly. It never changes a border, text color or geometry. Over what draws its own ground (a picture, a filled inset), where a background would hide under it, the hover is a 2 px ring of the ink at half just inside its edge with a hairline of the background inside it, so it reads on dark and light pictures alike (`kit::wash`); on a space's banner its black plates light instead (`plate_lit`), since a ring there reads as keyboard focus. Never a fill over a picture, which veils it and reads as disabled. Everything a click acts on lights.
-   Pressed, chosen or highlighted controls use the background wash `held`, without an added edge or bevel; keyboard focus uses the independent `focused` ring. The only other fills: a black plate on a picture (a
+   Pressed or chosen rows use the background wash `held`; a pressed or chosen key goes down a point, shaded (`kit::sunk`); keyboard focus uses the independent `focused` ring. The only other fills: a black plate on a picture (a
    camera's name), the green key, the user's words in their space's ink, the agent's in
    `bubble` gray, and marks.
 2. **Three lines,** as the user put it: “The vertical panels should be separated with some pretty strong hierarchy whereas separating spaces from ‘Need to You’ from ‘Running’ should probably be one step below that, and then hairline within those.”
@@ -51,7 +55,8 @@ ledger names each one's Rust module.
 | `bubble` | The agent's bubble |
 | `yellow`, `orange`, `red` | Lamps, for marks only |
 | `go`, `go-press`, `go-*` | The one green key |
-| `key-*` | A raised key's edges: border, light along the top, drop under it (no fill) |
+| `key-*` | A raised key: its face (top, bottom, lit, pressed), border, light along the top, ledge under it |
+| `go-well`, `go-light` | The go key's well, and the light along its cap's top |
 | `black`, `white` | A plate on a picture, and its words |
 
 | Type | Utility | For |
@@ -66,10 +71,15 @@ window's buttons centre on it), a plate `plate` 20. Words sit `inset` 8 from a c
 
 ## Parts
 
-- **Button** (`ui/kit/button.tsx`, Base UI): `key` (raised), `go` (raised green, one in sight),
+- **Button** (`ui/kit/button.tsx`, Base UI): `key` (raised on its ledge; held or latched, down a
+  point and shaded), `go` (a green cap in its well, one in sight; held, it goes into the well),
   `flat` (bare, lit under the pointer), `plate` (on the band), `row` (a whole list row), `bare`.
-- **Segmented** (Base UI ToggleGroup): equal heights, one line-1 around, the chosen one pressed in;
-  choosing moves nothing.
+- **Segmented** (Base UI ToggleGroup): a strip of raised keys on one ledge, the chosen one down in
+  it; choosing moves nothing.
+- **Slider:** a dark slot under a ruler (a tick every twentieth, long every quarter), the machined
+  slide (`SliderThumb`, shared with the iPhone) where the value is, its figure on a drum counter.
+  A gallery's track takes the turned dial instead.
+- **Boxes:** a tick box and a round box are small raised keys; on, down and solid ink.
 - **Select / Pick** (Base UI Select; Combobox for a long list): the choice's words and ⌃⌄, bare,
   lit under the pointer; its list floats under it (Pick's with Find on top), in groups under small
   headings, the chosen one checked.
@@ -78,7 +88,7 @@ window's buttons centre on it), a plate `plate` 20. Words sit `inset` 8 from a c
   or below, its name in small capitals, its count at the end where the rows' times are, the section
   line over it and a hairline under it: its hierarchy is the lines, the capitals and the alignment,
   not height.
-- **Float:** popovers, the palette, menus: `bg` inside a line-1 hairline border, no shadow, `float` radius. No shadow anywhere in the UI: lines are borders, never `box-shadow`.
+- **Float:** popovers, the palette, menus: `bg` inside a line-1 hairline border, no shadow, `float` radius. No shadow but the controls' own: lines are borders, never `box-shadow`.
 - **Ask card:** old Switchboard's: the hand, where from, its kind and its age right after it; its
   title, then its words as Markdown a size smaller in `ink2`; its pictures fitted in 240 × 96, rounded 8, on a line-2; a draft in a box rounded 8 on a
   hairline (as are its fields), its label strip over its words (Edited once changed); one green

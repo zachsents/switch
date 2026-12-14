@@ -26,10 +26,10 @@ use crate::mutations::{CloseAs, Done, ItemAnswer};
 use crate::outbox;
 use crate::items::{ActionItem, Attachment, ItemWidget, Kind, ending_of};
 use crate::widgets::chat_widget::ChatWidget;
-use crate::kit::{self, Btn, button};
-use crate::look::{Look, u};
+use switch_ui::kit::{self, Btn, button};
+use switch_ui::look::{Look, u};
 use crate::markdown::{self, Doc};
-use crate::marks;
+use switch_ui::marks;
 use crate::model::model;
 use crate::settings::parts::action_error;
 use crate::time::{age_of, now_ms};
@@ -461,6 +461,10 @@ impl AskCard {
 
     /// Holds what the user did a few seconds, with Undo; kept from the click so it can't be lost.
     fn hold(&mut self, done: Done, label: String, cx: &mut Context<Self>) {
+        // A second click before the next frame must not orphan the first outbox entry.
+        if self.held.is_some() {
+            return;
+        }
         self.error = None;
         let id = uuid::Uuid::new_v4().to_string();
         model(cx).read(cx).hold(&id, &done, HOLD_MS);
@@ -479,6 +483,9 @@ impl AskCard {
     /// Undo drops what's held, and the answer comes back as it mounts afresh (ask-card.tsx): its
     /// fields from his kept version, else the item's, nothing typed, the drafts' copies asked for.
     fn undo(&mut self, cx: &mut Context<Self>) {
+        if !self.held.as_ref().is_some_and(|h| !h.sent) {
+            return;
+        }
         self.hold_timer = None;
         if let Some(h) = self.held.take() {
             model(cx).read(cx).unhold(&h.id);
@@ -703,7 +710,7 @@ impl AskCard {
             .text_size(u(12.))
             .line_height(u(16.))
             .text_color(l.ink2)
-            .child(if it.is_open() { marks::hand(px(14.), l).into_any_element() } else { marks::ending(ending_of(it), px(14.), l) })
+            .child(if it.is_open() { marks::hand(px(14.), l).into_any_element() } else { crate::marks::ending(ending_of(it), px(14.), l) })
             .child(div().font_weight(FontWeight::MEDIUM).child(it.kind.label()))
             .child(div().text_size(u(11.)).line_height(u(14.)).font_features(crate::chat_marks::tabular()).text_color(l.ink3).child(age_of(now_ms() - it.at)))
             .when_some(it.model.clone(), |d, m| d.child(div().text_size(u(11.)).line_height(u(14.)).text_color(l.ink3).child(m)))
@@ -734,7 +741,7 @@ impl AskCard {
         });
         let l = *l;
         let id = format!("ask-text-{}", it.id);
-        crate::kit::selecting(id.clone(), window, cx, move |sel, window, cx| {
+        switch_ui::kit::selecting(id.clone(), window, cx, move |sel, window, cx| {
             let title = markdown::plain(&it.title, format!("{id}-title"), (0, 0), sel);
             div()
                 .flex()
@@ -997,9 +1004,9 @@ impl AskCard {
                     .border_color(l.line2)
                     .bg(l.bg)
                     .child(div().flex().items_center().h(u(32.)).px(u(14.)).text_size(u(12.)).text_color(l.ink2).border_b(px(l.w2)).border_color(l.line2).child(div().flex_1().min_w_0().truncate().child(d.label.clone())))
-                    .child(div().px(u(14.)).py(u(8.)).text_size(u(14.)).line_height(u(20.)).text_color(l.ink).whitespace_normal().child(crate::kit::selectable(format!("ask-sent-{}-{}", it.id, d.name), sent.get(&d.name).cloned().unwrap_or_else(|| it.shown_text(d)), window, cx)))
+                    .child(div().px(u(14.)).py(u(8.)).text_size(u(14.)).line_height(u(20.)).text_color(l.ink).whitespace_normal().child(switch_ui::kit::selectable(format!("ask-sent-{}-{}", it.id, d.name), sent.get(&d.name).cloned().unwrap_or_else(|| it.shown_text(d)), window, cx)))
             }))
-            .when_some(words, |d, w| d.child(div().text_size(u(14.)).line_height(u(20.)).text_color(l.ink).whitespace_normal().child(crate::kit::selectable(format!("ask-answer-{}", it.id), w, window, cx))))
+            .when_some(words, |d, w| d.child(div().text_size(u(14.)).line_height(u(20.)).text_color(l.ink).whitespace_normal().child(switch_ui::kit::selectable(format!("ask-answer-{}", it.id), w, window, cx))))
             .into_any_element()
     }
 

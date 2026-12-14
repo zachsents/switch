@@ -130,6 +130,8 @@ impl Net {
         }
         let net = Net { tx, rt: rt.clone(), auth, http, callers };
         rt.spawn(run(rx, ui, net.clone()));
+        #[cfg(target_os = "macos")]
+        crate::switch_access::start(&net);
         net
     }
 
@@ -664,7 +666,10 @@ fn answered(net: &Net, send: &impl Fn(Incoming), waiting: &mut HashMap<String, (
             let reason = gs(m, "reason");
             if kind == "rejected" {
                 // A message stays, with what was said, for its "Not sent"; nothing goes again.
-                if outbox::find(&id).is_some_and(|e| e.name == "message.post") {
+                let entry = outbox::find(&id);
+                if entry.as_ref().is_some_and(|e| e.name == "thread.steer") {
+                    outbox::refused_steer(&id);
+                } else if entry.is_some_and(|e| e.name == "message.post") {
                     crate::platform::watch::error("Send failed: the core refused a message", &reason);
                     outbox::update(&id, |e| e.rejected = Some(reason.clone()));
                 } else {

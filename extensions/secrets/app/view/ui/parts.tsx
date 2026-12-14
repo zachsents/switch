@@ -66,22 +66,14 @@ export const Data = ({ children }: { children: ReactNode }) => (
   <span className="ml-auto flex-none pl-3 font-mono text-data text-ink3">{children}</span>
 )
 
-/** A raised key, lit from above, sinking a point when pressed; `go` is the green one that sends. */
+/** A raised key, lit from above, sinking when pressed; `go` is the green one that sends. */
 export const Key = ({
   go = false,
   children,
   className = "",
   ...props
 }: { go?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) => (
-  <button
-    type="button"
-    {...props}
-    className={`inline-flex h-[26px] flex-none items-center gap-2 rounded-row border px-[11px] text-small font-medium outline-none select-none active:translate-y-px active:shadow-none disabled:opacity-40 ${
-      go
-        ? "border-go-border bg-linear-to-b from-go-top to-go-foot text-white shadow-go"
-        : "border-key-border bg-linear-to-b from-key-top to-key-foot text-ink shadow-key"
-    } ${className}`}
-  >
+  <button type="button" {...props} className={`${go ? "go-key" : "key"} ${className}`}>
     {children}
   </button>
 )

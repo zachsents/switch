@@ -9,11 +9,11 @@ use std::collections::{HashMap, HashSet};
 use gpui::{AnyElement, App, ElementId, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px};
 use ui_sdk::components::input::{Input, Textarea, TextareaOptions};
 
-use crate::band::tip;
+use switch_ui::kit::tip;
 use crate::brain::HOME;
-use crate::kit::{self, Btn};
-use crate::look::{Look, u};
-use crate::marks;
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, u};
+use switch_ui::marks;
 use crate::model::model;
 use crate::queries::{self, MemoryRow};
 use crate::settings::calls::{act as run, land, mounted};
@@ -86,7 +86,7 @@ fn where_row(id: &str, mark: Option<AnyElement>, name: String, count: usize, ope
         .text_size(u(13.))
         .line_height(u(16.))
         .text_color(l.ink)
-        .hover(crate::kit::lit(&l))
+        .hover(switch_ui::kit::lit(&l))
         .when(open, |d| d.bg(l.hover))
         .aria_selected(open)
         .on_click(move |_, _, cx| {
@@ -254,7 +254,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     let md = mdl.read(cx);
     let mut order: Vec<String> = vec![HOME.to_string()];
     order.extend(warmest(&md.brain).into_iter().map(|x| x.id.clone()));
-    let mut places: Vec<(String, String, usize, crate::derive::Station)> = scopes
+    let mut places: Vec<(String, String, usize, switch_ui::look::Station)> = scopes
         .iter()
         .filter(|x| *x != GLOBAL)
         .map(|x| {
@@ -299,7 +299,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
                     .text_size(u(13.))
                     .line_height(u(16.))
                     .text_color(l.ink)
-                    .hover(crate::kit::lit(&l))
+                    .hover(switch_ui::kit::lit(&l))
                     .when(!m.body.is_empty(), |d| d.tooltip(tip(m.body.clone())))
                     .on_click(move |_, _, cx| set_open(&page, &id, true, cx))
                     .child(div().min_w_0().flex_1().truncate().child(if m.description.is_empty() { m.id.clone() } else { m.description.clone() }))

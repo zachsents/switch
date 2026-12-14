@@ -9,6 +9,7 @@ import { Heartbeat } from "./heartbeat.ts"
 
 import { linkCard, normalizeAll, setFields } from "./edit.ts"
 import { mergeByHand } from "./merge.ts"
+import { distinctOwners } from "./owners.ts"
 import {
   best,
   contactEvents,
@@ -341,6 +342,21 @@ const peopleTool = tool(
     }),
 )
 
+const ownersTool = tool(
+  "owners",
+  {
+    description:
+      "Each phone, email and handle exactly one person holds, as a message's sender carries it (`phone:5550100000`, `email:a@b.co`, `handle:instagram:a`), to their id: what Switch's inbox links senders by. One that people share is left out.",
+    readOnly: true,
+    appOnly: true,
+  },
+  () =>
+    Effect.gen(function* owning() {
+      const log = yield* Log
+      return yield* log.read(distinctOwners)
+    }),
+)
+
 const fact = (f: Field) => ({
   kind: f.kind,
   value: f.value,
@@ -557,6 +573,7 @@ export const contactsApp = defineApp<LogService | ModelsService>({
     pushTool,
     undoTool,
     importTool,
+    ownersTool,
     logTool,
     peopleTool,
     history,

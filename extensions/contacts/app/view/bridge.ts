@@ -32,9 +32,7 @@ const rpc =
       })
     : undefined
 
-if (rpc) {
-  void new Electroview({ rpc })
-}
+export const view = rpc ? new Electroview({ rpc }) : undefined
 
 /** Runs what the menu bar or the agent asks, and answers what's shown. */
 export const useBridge = (run: (c: Command) => void, shown: () => Shown) => {

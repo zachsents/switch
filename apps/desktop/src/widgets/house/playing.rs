@@ -6,8 +6,8 @@
 use gpui::{AnyElement, App, FontWeight, IntoElement, ObjectFit, ParentElement, Styled, StyledImage, Window, div, img, prelude::*, px, relative};
 use serde_json::{Map, Value};
 
-use crate::kit::{self, Btn};
-use crate::look::u;
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::u;
 use crate::time::now_ms;
 use crate::widgets::basic::{glyph, tick};
 use crate::widgets::house::lines::{Calling, run};
