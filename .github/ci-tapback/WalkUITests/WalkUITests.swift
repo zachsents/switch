@@ -1,81 +1,106 @@
 import XCTest
+
+/// The reaction menu on the interaction38 fixture: long-press, pick, then the menu is gone and
+/// Actions rose once. Each test starts the app fresh (state is in memory).
 final class WalkUITests: XCTestCase {
   var app: XCUIApplication!
+
   override func setUp() {
     continueAfterFailure = false
     app = XCUIApplication()
     app.launch()
-    XCTAssertTrue(app.buttons["Actions"].firstMatch.waitForExistence(timeout: 20))
+    XCTAssertTrue(app.staticTexts["Actions: 0"].waitForExistence(timeout: 20))
+    shot("start")
   }
+
   func shot(_ name: String) {
     let a = XCTAttachment(screenshot: app.screenshot())
-    a.name = name
+    a.name = "\(self.name.replacingOccurrences(of: " ", with: "_"))-\(name)"
     a.lifetime = .keepAlways
     add(a)
   }
-  func tap(_ label:String) {
-    let el=app.descendants(matching:.any).matching(NSPredicate(format:"label == %@",label)).firstMatch
-    XCTAssertTrue(el.waitForExistence(timeout:6),label)
-    el.tap()
+
+  var menu: XCUIElement { app.buttons["Emoji"] }
+
+  func open(_ target: XCUIElement) {
+    XCTAssertTrue(target.waitForExistence(timeout: 5), "no \(target)")
+    // A press can land before the app takes touches (just launched, or a menu still closing): up to
+    // three, each 0.6 s, before it counts as not opening.
+    var opened = false
+    for _ in 0..<3 where !opened {
+      target.press(forDuration: 0.6)
+      opened = menu.waitForExistence(timeout: 3)
+    }
+    XCTAssertTrue(opened, "the menu didn't open")
+    shot("menu")
   }
-  func testFind() {
-    tap("Actions"); tap("Find in Chat")
-    let field=app.textFields["Find"].firstMatch
-    XCTAssertTrue(field.waitForExistence(timeout:5))
-    field.tap(); field.typeText("color")
-    XCTAssertTrue(app.staticTexts["1/2"].waitForExistence(timeout:6))
-    tap("Earlier")
-    XCTAssertTrue(app.staticTexts["2/2"].waitForExistence(timeout:4))
-    tap("Later")
-    XCTAssertTrue(app.staticTexts["1/2"].waitForExistence(timeout:4))
-    shot("matches")
-    field.typeText("s")
-    XCTAssertTrue(app.staticTexts["None"].waitForExistence(timeout:5))
-    XCTAssertFalse(app.buttons["Earlier"].isEnabled)
-    tap("Close")
-    XCTAssertTrue(field.waitForNonExistence(timeout:4))
-    tap("Find")
-    XCTAssertTrue(app.textFields["Find"].firstMatch.waitForExistence(timeout:5))
-    shot("palette")
-    tap("Studio")
-    XCTAssertTrue(app.navigationBars["Studio"].waitForExistence(timeout:6))
-    shot("studio")
+
+  /// Picks `reaction` from the open menu: the menu goes away and Actions reads `count`.
+  func pick(_ reaction: String, count: Int) {
+    app.buttons[reaction].firstMatch.tap()
+    shot("after-\(reaction)")
+    let gone = menu.waitForNonExistence(timeout: 3)
+    if !gone { shot("menu-still-open") }
+    XCTAssertTrue(gone, "the reaction menu is still open after \(reaction)")
+    XCTAssertTrue(app.staticTexts["Actions: \(count)"].waitForExistence(timeout: 3),
+                  "Actions isn't \(count) after \(reaction)")
   }
-  func testTabs() {
-    tap("Spaces"); shot("spaces")
-    tap("Widgets"); shot("widgets")
-    tap("Chat")
-    XCTAssertTrue(app.buttons["Attach"].firstMatch.waitForExistence(timeout:4))
-    shot("chat")
+
+  var message: XCUIElement { app.staticTexts["One message"] }
+
+  func testMessagePick() {
+    open(message); pick("Like", count: 1)
   }
-  func testSettings() {
-    tap("Actions"); tap("Memory")
-    XCTAssertTrue(app.navigationBars["Memory"].waitForExistence(timeout:5))
-    shot("memory")
-    app.navigationBars.buttons.firstMatch.tap()
-    tap("Actions"); tap("System")
-    XCTAssertTrue(app.navigationBars["System"].waitForExistence(timeout:5))
-    shot("system")
+
+  func testMessageChangeAndRemove() {
+    open(message); pick("Love", count: 1)
+    open(message); pick("Like", count: 2)
+    open(message); pick("Like", count: 3)
   }
-  func testUndo() {
-    tap("Spaces"); tap("Pick a color")
-    tap("Blue")
-    let undo=app.buttons["Undo"].firstMatch
-    XCTAssertTrue(undo.waitForExistence(timeout:3))
-    undo.tap()
-    XCTAssertTrue(app.buttons["Blue"].firstMatch.waitForExistence(timeout:4))
-    shot("undone")
+
+  func testEmojiPickAndCancel() {
+    open(message)
+    menu.tap()
+    shot("emoji")
+    XCTAssertTrue(menu.waitForNonExistence(timeout: 3), "the reaction menu is still open after Emoji")
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.12)).tap()
+    shot("emoji-cancelled")
+    XCTAssertTrue(app.staticTexts["Actions: 0"].exists, "cancelling the emoji picker counted")
   }
-  func testRejectedCommand() {
-    tap("Find")
-    let field=app.textFields["Find"].firstMatch
-    XCTAssertTrue(field.waitForExistence(timeout:6))
-    field.tap(); field.typeText("Testname")
-    let make=app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@", "New space")).firstMatch
-    XCTAssertTrue(make.waitForExistence(timeout:5))
-    make.tap()
-    XCTAssertTrue(app.staticTexts["Offline fixture"].waitForExistence(timeout:5))
-    XCTAssertTrue(make.isEnabled)
-    shot("rejected")
+
+  func testMenuCancelAndReopen() {
+    open(message)
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.09)).tap()
+    XCTAssertTrue(menu.waitForNonExistence(timeout: 3))
+    XCTAssertTrue(app.staticTexts["Actions: 0"].exists)
+    open(message)
+    pick("Yes", count: 1)
+  }
+
+  func testCustomEmoji() { custom(message) }
+  func testCustomFile() { custom(app.staticTexts["Notes.txt"]) }
+  func custom(_ tile: XCUIElement) {
+    open(tile)
+    menu.tap()
+    XCTAssertTrue(menu.waitForNonExistence(timeout: 3))
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    shot("system-keyboard")
+    let face = app.keyboards.keys["😀"].firstMatch
+    XCTAssertTrue(face.waitForExistence(timeout: 10))
+    XCTAssertTrue(face.isHittable)
+    face.tap()
+    shot("custom-picked")
+    XCTAssertTrue(app.staticTexts["Actions: 1"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+    open(tile)
+    pick("Love", count: 2)
+  }
+
+  func testFileTile() {
+    open(app.staticTexts["Notes.txt"]); pick("Like", count: 1)
+  }
+
+  func testVideoTile() {
+    open(app.staticTexts["Video tile"]); pick("Like", count: 1)
   }
 }
