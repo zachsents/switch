@@ -165,7 +165,7 @@ db.run(`
       json_object('seq', 100000-(n%1000), 'was', iif(n%13=0,NULL,'previous-'||n))
     FROM numbers WHERE n<=2500`)
 const pages = Array.from({length:40}, (_, i) =>
-  Array.from({length:50}, (_, j) => 100000 - i*25 - j))
+  Array.from({length:50}, (_line, j) => 100000 - i*25 - j))
 pages.push([], [99999, 100001], [100001])
 const oneByOne = () => pages.map((seqs) => {
   const out = new Map<number,string[]>()
