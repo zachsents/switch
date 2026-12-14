@@ -5,13 +5,13 @@ import {
 } from "switch-ext-kit"
 import type { AppEventsService, HostService, SwitchService } from "switch-ext-kit"
 
-const html = readFileSync(new URL("./compose.html", import.meta.url), "utf8")
+const html = readFileSync(new URL("compose.html", import.meta.url), "utf-8")
 const file = "draft.json"
 const origin = Schema.Literals(["Flow", "Selection"])
 const destination = Schema.Literals(["Draft", "Notes", "Switch"])
 const fields = { id: Schema.String, source: origin, text: Schema.String }
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct(fields)))
-const saved = () => existsSync(file) ? decode(readFileSync(file, "utf8")) : null
+const saved = () => existsSync(file) ? decode(readFileSync(file, "utf-8")) : null
 
 const routed = defineEvent("wispr.routed", 1, Schema.Struct({
   id: Schema.String, source: origin, destination,
@@ -48,14 +48,14 @@ const forget = tool("forget", {
   const events = yield* AppEvents
   const deleted = yield* Effect.try({
     try: () => {
-      if (!existsSync(file)) return true
-      if (saved()?.id !== id) return false
+      if (!existsSync(file)) {return true}
+      if (saved()?.id !== id) {return false}
       unlinkSync(file)
       return true
     },
     catch: () => new Error("Cannot remove draft"),
   })
-  if (deleted) yield* Effect.ignore(events.emit(removed.make({ id })))
+  if (deleted) {yield* Effect.ignore(events.emit(removed.make({ id })))}
   return { deleted }
 }))
 
@@ -65,7 +65,7 @@ const route = tool("route", {
   input: Schema.Struct({ ...fields, destination, previous: Schema.NullOr(Schema.String) }),
 }, (input) => Effect.gen(function* routing() {
   const { id, source, text } = input
-  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(id) || !text.trim() || text.length > 32000) {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(id) || !text.trim() || text.length > 32_000) {
     return yield* Effect.fail(new Error("Invalid submission"))
   }
   const events = yield* AppEvents
@@ -74,30 +74,30 @@ const route = tool("route", {
     const stored = yield* Effect.try({
       try: () => {
         const old = saved()
-        if (old?.id === id) return old.text === text && old.source === source
-        if ((old?.id ?? null) !== input.previous) return false
+        if (old?.id === id) {return old.text === text && old.source === source}
+        if ((old?.id ?? null) !== input.previous) {return false}
         writeFileAtomic(file, JSON.stringify({ id, source, text }), 0o600)
         return true
       },
       catch: () => new Error("Cannot save draft"),
     })
-    if (!stored) return { status: "conflict" }
+    if (!stored) {return { status: "conflict" }}
   } else if (input.destination === "Notes") {
     const host = yield* Host
     const answer = yield* host.call("plain_notes_insert_draft", {
       text, request_id: id, title: source === "Flow" ? "Wispr Flow" : "Selected text",
     }).pipe(Effect.mapError(() => new Error("Notes unavailable")))
-    if (answer.isError || !(answer.content || answer.structuredContent)) {
+    if (answer.isError === true || (answer.structuredContent == null && !(Array.isArray(answer.content) && answer.content.length > 0))) {
       return yield* Effect.fail(new Error("Draft not confirmed"))
     }
   } else {
     const agent = yield* Switch
     const answer = yield* agent.ask({
       key: id, id, text, title: "Wispr Flow",
-      note: (source === "Flow" ? "User-marked Wispr Flow dictation." : "User-selected text.") +
-        " Reviewed for Switch. Normal approvals apply. Routing is not approval for a downstream action.",
+      note: `${source === "Flow" ? "User-marked Wispr Flow dictation." : "User-selected text."
+        } Reviewed for Switch. Normal approvals apply. Routing is not approval for a downstream action.`,
     }).pipe(Effect.mapError(() => new Error("Switch unavailable")))
-    if (answer.status !== "done") return { status: "incomplete" }
+    if (answer.status !== "done") {return { status: "incomplete" }}
     reply = answer.said.join("\n")
   }
   yield* Effect.ignore(events.emit(routed.make({ id, source, destination: input.destination })))
