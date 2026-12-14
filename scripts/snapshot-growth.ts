@@ -46,6 +46,16 @@ db.run(`
     VALUES ('run.','edge','','',''),('run','edge','','',''),('RUN-1','edge','','','');
   INSERT INTO turn_spans SELECT 'turn-'||n,'task-'||n,n,n FROM numbers WHERE n<=2000;
   INSERT INTO turn_words SELECT n,'task-'||n,'turn-'||n,'user',n%2,n%3=0 FROM numbers WHERE n<=2000;
+  UPDATE turn_spans SET last=3000 WHERE turn='turn-3';
+  INSERT INTO turn_words VALUES(3000,'task-3','turn-3','steer',0,0);
+  INSERT INTO expectations(id,space,thread,what,otherwise,set_at,set_seq)
+    VALUES('open','s1','task-8','wait','',1,1);
+  INSERT INTO thread_items SELECT n,'task-4','old','{}' FROM numbers WHERE n<=20000;
+  INSERT INTO thread_items VALUES(20001,'task-4','current','{}'),(20002,'task-5','legacy','{}');
+  INSERT INTO turn_spans VALUES('current','task-4',20001,20001);
+  INSERT INTO events SELECT seq,turn,seq,'turn.started',1,'agent','{}' FROM thread_items WHERE seq>20000;
+  UPDATE threads SET status='running',turn='current' WHERE thread='task-4';
+  UPDATE threads SET status='running',turn='legacy' WHERE thread='task-5';
   INSERT INTO messages(seq,time,space,source,text)
     SELECT n,n,'s'||(n%40+1),iif(n%3=0,'agent','user'),hex(zeroblob(120)) FROM numbers;
   INSERT INTO mentions SELECT n,'s1' FROM numbers WHERE n%17=0;
@@ -59,12 +69,47 @@ db.run(`
 `)
 
 const query = db.query.bind(db)
+// Keep the old per-turn lookups as an independent reference for joined snapshot flags.
+const priorTurns = (sql: string) => {
+  const plain = sql.slice(0, sql.indexOf("u.updates,") + "u.updates".length) + " " +
+    sql.slice(sql.indexOf("FROM threads t LEFT JOIN thread_spaces"), sql.indexOf("LEFT JOIN turn_spans")) +
+    sql.slice(sql.indexOf("LEFT JOIN thread_blocks"))
+  const rows = query<{ turn: string | null }, []>(plain).all()
+  return rows.map((r) => {
+    const woken = r.turn !== null && query<{ woken: number }, [string]>(
+      `SELECT start.blank = 1 AND NOT EXISTS (
+         SELECT 1 FROM turn_words steer WHERE steer.turn = span.turn AND steer.thread = span.thread
+           AND steer.seq BETWEEN span.first AND span.last AND steer.kind = 'steer') AS woken
+       FROM turn_spans span JOIN turn_words start ON start.seq = span.first
+       WHERE span.turn = ?`).get(r.turn)?.woken === 1
+    const sensed = woken && r.turn !== null && query<{ sensed: number }, [string]>(
+      `SELECT EXISTS (SELECT 1 FROM turn_spans span JOIN turn_words i ON i.turn = span.turn
+         AND i.thread = span.thread AND i.seq BETWEEN span.first AND span.last
+         WHERE span.turn = ? AND i.kind IN ('wake', 'user') AND i.sensed = 1) AS sensed`).get(r.turn)?.sensed === 1
+    return {...r, woken: Number(woken), sensed: Number(sensed)}
+  })
+}
+let previous = false
 let originalThreads = false
 let oldChat = false
 const plans = new Set<string>()
 Object.defineProperty(db, "query", {
   value: (sql: string) => {
     let statement = sql
+    if (previous) {
+      if (sql.startsWith("SELECT t.thread, t.parent, t.title")) {
+        return { all: () => priorTurns(sql) }
+      }
+      if (sql.startsWith("SELECT e.time FROM events e WHERE e.seq = coalesce")) {
+        statement = "SELECT e.time FROM events e WHERE e.seq = (SELECT min(seq) FROM thread_items WHERE thread = ? AND turn = ?)"
+      }
+      if (sql.startsWith("SELECT DISTINCT w.thread")) {
+        statement = sql.replace("CROSS JOIN threads", "JOIN threads")
+      }
+      if (sql.includes("SELECT max(m.seq) FROM messages")) {
+        statement = "SELECT space, max(seq) AS seq FROM messages GROUP BY space"
+      }
+    }
     if (sql.startsWith("SELECT t.thread, t.parent, t.title") && originalThreads) {
       statement = sql.split("WHERE t.rowid IN")[0] ?? sql
     }
@@ -86,7 +131,8 @@ for (const count of [6000, 60000]) {
     WHERE n BETWEEN ? AND ?`).run(count === 6000 ? 1 : 6001, count)
   let reference = ""
   const medians = []
-  for (const mode of ["original", "chat only", "threads only", "both"]) {
+  for (const mode of ["original", "chat only", "threads only", "both", "prior turns"]) {
+    previous = mode === "prior turns"
     originalThreads = mode === "original" || mode === "chat only"
     oldChat = mode === "original" || mode === "threads only"
     const result = JSON.stringify(read())
