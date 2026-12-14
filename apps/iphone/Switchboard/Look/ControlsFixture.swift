@@ -3,22 +3,20 @@
   import A2UISwiftUI
   import SwiftUI
 
-  /// The controls one under another, light over dark, at launch with no core: `-controlsFixture
-  /// <path>`, the path a file of A2UI messages for the widget inputs under the keys. On stderr, a
-  /// harness's signal: `controlsFixture: drawn` once both halves are on screen.
+  /// The controls one under another at launch with no core: `-controlsFixture <path>`, the path a
+  /// file of A2UI messages for the widget inputs under the keys; `-controlsScheme dark` for dark.
   struct ControlsFixture: View {
     let path: String
     @State private var processor = MessageProcessor(catalogs: Phone.shared.widgets.catalogs)
     @State private var ids: [String] = []
-    @State private var drawn = 0
     @State private var tab = 0
 
     var body: some View {
-      VStack(spacing: 0) {
-        half(.light)
-        half(.dark)
+      ScrollView {
+        half(UserDefaults.standard.string(forKey: "controlsScheme") == "dark" ? .dark : .light)
       }
-      .ignoresSafeArea()
+      .background(SIS.paper)
+      .environment(\.colorScheme, UserDefaults.standard.string(forKey: "controlsScheme") == "dark" ? .dark : .light)
       .task {
         guard let data = FileManager.default.contents(atPath: path) else { return }
         let parser = MessageParser()
@@ -53,17 +51,13 @@
               .environment(\.mcpData, surface.dataModel)
               .environment(\.widgetColumn, true)
               .environment(\.widgetSurface, id + "-\(scheme)")
-              .onAppear {
-                drawn += 1
-                if drawn == 2 * ids.count { FileHandle.standardError.write(Data("controlsFixture: drawn\n".utf8)) }
-              }
           }
         }
         Spacer(minLength: 0)
       }
       .padding(.horizontal, 16)
-      .padding(.top, scheme == .light ? 60 : 16)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .padding(.top, 8)
+      .frame(maxWidth: .infinity, alignment: .topLeading)
       .background(SIS.paper)
       .environment(\.colorScheme, scheme)
     }

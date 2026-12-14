@@ -12,7 +12,7 @@ nonisolated extension SIS.Key {
   static let goLedge = SIS.color(day: 0x007446, night: 0x006A40)
   static let goSide = SIS.color(day: 0x004D34, night: 0x003A27)
   /// The light along the foot of a well, where the face meets it.
-  static let lip = SIS.color(day: 0xFFFFFF, night: 0xFFFFFF, alpha: (1, 0.22))
+  static let lip = SIS.color(day: 0xFFFFFF, night: 0xFFFFFF, alpha: (1, 0.3))
   /// The shade along the top of whatever is down (a held key, a ticked box, a well).
   static let down = SIS.color(day: 0x000000, night: 0x000000, alpha: (0.28, 0.7))
 }
