@@ -183,6 +183,9 @@ impl Rail {
     }
 
     fn stop(&mut self, thread: String, cx: &mut Context<Self>) {
+        if !model(cx).read(cx).brain.threads.get(&thread).is_some_and(|t| t.status == crate::brain::Status::Running && !t.sensed) {
+            return;
+        }
         if self.stopping.contains(&thread) {
             return;
         }
@@ -479,7 +482,7 @@ impl Rail {
                     )
                     .child(div().flex_none().text_size(u(11.)).text_color(l.ink3).child(span_of(now_ms() - w.since))),
             )
-            .when(hovered, |d| {
+            .when(hovered && !w.background, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -549,6 +552,14 @@ impl Rail {
         );
 
         let space_name = m.brain.spaces.get(&here).map(|s| s.name.clone()).unwrap_or_default();
+        if let Some(ids) = d.blocked.get(&here) {
+            let rows = ids.iter().filter_map(|id| m.brain.threads.get(id)).map(|t| {
+                div().flex().flex_col().gap(u(5.)).px(u(14.)).py(u(7.))
+                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(if t.title.is_empty() { space_name.clone() } else { t.title.clone() }))
+                    .child(div().text_size(u(12.)).line_height(u(16.)).text_color(l.ink2).child(t.blocked.clone()))
+            });
+            sections.push(div().flex().flex_col().child(heading(None, "Blocked", ids.len(), &l)).children(rows).into_any_element());
+        }
         let running = d.running.get(&here).cloned().unwrap_or_default();
         let activities: Vec<crate::brain::Activity> = crate::derive::activities(&m.brain, &here).into_iter().cloned().collect();
         let count = running.len() + activities.len();

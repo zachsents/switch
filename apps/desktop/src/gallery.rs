@@ -18,7 +18,7 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px};
 
 use switch_ui::look::{Look, u};
-use crate::widgets::basic::controls::{Drag, track};
+use crate::widgets::basic::controls::{Drag, gallery_track};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -291,7 +291,7 @@ fn slider(g: Gallery, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement
         .gap(u(10.))
         .map(|d| wide(d, g.widest))
         .when(cell, |d| d.px(u(8.)))
-        .child(track(SharedString::from(format!("{}.thumb", g.key)).into(), "Place", drag, focus, at as f64, 0., (n - 1) as f64, 1., n > 1, l, step))
+        .child(gallery_track(SharedString::from(format!("{}.thumb", g.key)).into(), drag, focus, at, n, l, step, cx))
         .child(figure(format!("{}/{n}", at + 1), l));
     div()
         .flex()

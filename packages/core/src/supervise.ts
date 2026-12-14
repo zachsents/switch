@@ -2,7 +2,8 @@
 // log each minute, with no store of its own. A task idle 10 min (past a call known to take long),
 // waiting 2 min for a host, working 10 min with nothing to show when its goal shows as it goes, the
 // same work as another task (by meaning, across spaces), or a loop that sleeps and polls in its
-// shell, or a list of independent items walked one at a time with no subagent. Each finding is a surprise, raised once, that wakes the space the task is in with the
+// shell, or a list of independent items walked one at a time with no subagent, or a task waiting or
+// blocked 10 min on what can't fire or on what holds already (held.ts). Each finding is a surprise, raised once, that wakes the space the task is in with the
 // evidence; that space steers, merges or cancels. The user hears none of it. The user, Dec 8:
 // "theres a bunch of tasks running and shit like this keeps happening. its your job to manage all
 // of them, not mine" (a queue cleanup that held its results, two tasks in two spaces on one
@@ -17,6 +18,8 @@ import type { Question } from "@switch/models"
 import { Effect, Layer, Schedule } from "effect"
 
 import { threadOf } from "./context.ts"
+import { heldOf, heldText } from "./held.ts"
+import type { Held } from "./held.ts"
 import { bare, HostLoops, LOOPS_MS } from "./loops.ts"
 
 const MIN = 60_000
@@ -42,6 +45,8 @@ export const SAME_AT = 0.3
 const SHOWS_AT = 0.6
 
 export const PREFIX = "task:"
+/** A held wait's surprises (held.ts): each resolves once its task moves (no longer found held). */
+export const HELD = `${PREFIX}held:`
 
 type Json = Readonly<Record<string, unknown>>
 const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -566,6 +571,8 @@ export interface Facts {
   readonly over: readonly string[]
   /** Open poll surprises whose loops no longer run. */
   readonly gone: readonly string[]
+  /** Tasks waiting or blocked on what can't fire, or on what holds already (held.ts). */
+  readonly held?: readonly Held[]
 }
 
 /**
@@ -613,14 +620,21 @@ export const factsOf = (
     // its while the loop may still run past the task's end.
     over: open
       .filter(
-        (s) => s.thread !== null && !going.has(s.thread) && !s.id.startsWith(`${PREFIX}poll:`),
+        (s) =>
+          s.thread !== null &&
+          !going.has(s.thread) &&
+          !s.id.startsWith(`${PREFIX}poll:`) &&
+          !s.id.startsWith(HELD),
       )
       .map((s) => s.id),
     gone: goneOf(db, open, now, upto),
   }
 }
 
-const factsRead = defineRead("core/supervise/facts", (db, now: number) => factsOf(db, now))
+const factsRead = defineRead("core/supervise/facts", (db, now: number) => ({
+  ...factsOf(db, now),
+  held: heldOf(db, now),
+}))
 
 export interface Finding {
   readonly id: string
@@ -804,6 +818,7 @@ export const findingsOf = (
       ),
     ),
   ...pollings(f.polls),
+  ...(f.held ?? []).map((h) => finding(h, `held:${h.thread}:${h.since}`, heldText(h, now))),
 ]
 
 export const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`)
@@ -878,7 +893,13 @@ export const superviseWorker = Layer.effectDiscard(
         yield* resolveSurprise(id)
       }
       const open = new Set(f.open)
-      for (const x of findingsOf(f, now, same, shows)) {
+      const found = findingsOf(f, now, same, shows)
+      // A held wait no longer found held (its task moved, or its wait now fires): resolved.
+      const held = new Set(found.map((x) => x.id).filter((id) => id.startsWith(HELD)))
+      for (const id of f.open.filter((o) => o.startsWith(HELD) && !held.has(o))) {
+        yield* resolveSurprise(id)
+      }
+      for (const x of found) {
         if (open.has(x.id)) {
           continue
         }

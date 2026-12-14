@@ -39,7 +39,7 @@ const COPIED_MS: u64 = 1200;
 /// the bubble's corner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
-    pub part: PartReaction,
+    pub part: Option<PartReaction>,
     pub lines: Vec<Bounds<Pixels>>,
     pub end: Point<Pixels>,
     /// The bubble's width, which the badge keeps inside.
@@ -173,7 +173,32 @@ fn copy_mark(copied: bool, l: &Look) -> gpui::Svg {
 }
 
 /// What a bubble replies to, inset at its top in order, each with the user's reply to it under it.
-fn reply_insets(replies: &[Reply], right: bool, here: &str, words: bool, key: &str, order: u64, sh: &Shared, l: &Look, window: &Window, cx: &App) -> AnyElement {
+// Split only for display. Keep original words intact for copy, edit and reading.
+// An edit can invalidate a caret: fall back to insets above the complete text.
+fn quote_runs<'a>(text: &'a str, refs: &[Reply]) -> Option<(Vec<&'a str>, &'a str)> {
+    let mut runs = Vec::with_capacity(refs.len());
+    let mut rest = text;
+    let mut last = 0;
+    for r in refs {
+        let at = match r {
+            Reply::Quote { anchor, .. } | Reply::Message { anchor, .. } => anchor.at,
+            Reply::Ask { .. } => None,
+        }.unwrap_or(last);
+        let mut left = at.checked_sub(last)?;
+        let mut bytes = 0;
+        while left > 0 {
+            let c = rest[bytes..].chars().next()?;
+            left = left.checked_sub(c.len_utf16() as u64)?;
+            bytes += c.len_utf8();
+        }
+        runs.push(&rest[..bytes]);
+        rest = &rest[bytes..];
+        last = at;
+    }
+    Some((runs, rest))
+}
+
+fn reply_insets(replies: &[Reply], runs: &[&str], right: bool, here: &str, words: bool, key: &str, order: u64, sh: &Shared, l: &Look, window: &Window, cx: &App) -> AnyElement {
     let m = model(cx).read(cx);
     let mut n = 0u32;
     div()
@@ -183,6 +208,9 @@ fn reply_insets(replies: &[Reply], right: bool, here: &str, words: bool, key: &s
         .gap(u(6.))
         .when(words, |d| d.mb(u(6.)))
         .children(replies.iter().enumerate().map(|(i, r)| {
+            let before = runs.get(i).copied().unwrap_or_default();
+            n += 1;
+            let before_key = (order, n);
             let inset_bg = if right { l.black.opacity(0.2) } else { l.ink.opacity(0.08) };
             let inset_ink = if right { l.white.opacity(0.9) } else { l.ink2 };
             let here = here.to_string();
@@ -222,6 +250,7 @@ fn reply_insets(replies: &[Reply], right: bool, here: &str, words: bool, key: &s
                 .flex_col()
                 .min_w_0()
                 .gap(u(4.))
+                .when(!before.is_empty(), |d| d.child(div().whitespace_normal().child(markdown::plain_linked(before, format!("{key}.before{i}"), before_key, &sh.sel, sh.on_link.clone()))))
                 .child(
                     keyed(div().id(SharedString::from(format!("{key}.inset{i}"))), &sh.focus_in(key, &format!("inset{i}"), cx), px(10.), l, window)
                         .mx(u(-6.))
@@ -235,7 +264,7 @@ fn reply_insets(replies: &[Reply], right: bool, here: &str, words: bool, key: &s
                         .text_color(inset_ink)
                         .cursor_pointer()
                         .on_click(move |_, window, cx| match &go {
-                            Reply::Quote { seq, .. } | Reply::Message { seq, .. } => Nav::open_at(here.clone(), Some(*seq), cx),
+                            Reply::Quote { seq, anchor, .. } | Reply::Message { seq, anchor, .. } => Nav::open_at(anchor.source_space.clone().unwrap_or_else(|| here.clone()), Some(*seq), cx),
                             Reply::Ask { id, .. } => window.dispatch_action(Box::new(crate::commands::OpenItem(id.clone())), cx),
                         })
                         .child(body)
@@ -257,27 +286,33 @@ fn part_marks(seq: u64, right: bool, ink: Hsla, sh: &Shared, l: &Look) -> Vec<An
     };
     held.iter()
         .flat_map(|m| {
-            let c = color(&m.part);
+            let Some(part) = &m.part else {
+                let c = if right { l.white } else { ink };
+                return m.lines.iter().map(|b| div().absolute().left(b.left()).top(b.bottom() - px(1.)).w(b.size.width).h(px(1.)).bg(c).into_any_element()).collect::<Vec<_>>();
+            };
+            let c = color(part);
             let mut out: Vec<AnyElement> = m.lines.iter().map(|b| div().absolute().left(b.left()).top(b.bottom() - px(1.)).w(b.size.width).h(px(2.)).bg(c).into_any_element()).collect();
             // At the words' end, its ring in from the bubble's edge when they end at it.
             let x = (m.end.x - l.z(4.)).min(m.width - l.z(20. + 6.));
-            out.push(div().absolute().left(x).top(m.end.y - l.z(12.)).child(tapback::badge(&m.part.reaction, m.part.user, ink, true, l)).into_any_element());
+            out.push(div().absolute().left(x).top(m.end.y - l.z(12.)).child(tapback::badge(&part.reaction, part.user, ink, true, l)).into_any_element());
             out
         })
         .collect()
 }
 
 /// Measures where each reaction to words sits, after the words are laid out: a change draws again.
-fn measure_parts(seq: u64, order: u64, parts: Vec<PartReaction>, sh: Shared) -> impl IntoElement {
+fn measure_parts(seq: u64, order: u64, parts: Vec<PartReaction>, passages: Vec<(usize, String, String)>, sh: Shared) -> impl IntoElement {
     gpui::canvas(
         move |bounds, window, _| {
             let marks: Vec<Mark> = parts
                 .iter()
-                .filter_map(|p| {
-                    let (lines, end) = sh.sel.find(order, &p.text);
+                .map(|p| (Some(p), None, &p.text))
+                .chain(passages.iter().map(|(at, s, source)| (None, Some((*at, source.as_str())), s)))
+                .filter_map(|(p, at, words)| {
+                    let (lines, end) = sh.sel.find_at(order, words, at);
                     let end = end?;
                     let off = |b: Bounds<Pixels>| Bounds::new(b.origin - bounds.origin, b.size);
-                    Some(Mark { part: p.clone(), lines: lines.into_iter().map(off).collect(), end: end - bounds.origin, width: bounds.size.width })
+                    Some(Mark { part: p.cloned(), lines: lines.into_iter().map(off).collect(), end: end - bounds.origin, width: bounds.size.width })
                 })
                 .collect();
             let mut held = sh.marks.borrow_mut();
@@ -407,6 +442,22 @@ pub fn focus_for(id: impl Into<gpui::ElementId>, window: &mut Window, cx: &mut A
 }
 
 pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+    with_passages(Vec::new(), p, sh, l, window, cx)
+}
+
+pub fn with_passages(passages: Vec<(u64, String)>, p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+    // Never move an underline to a different occurrence after an edit.
+    let passages: Vec<_> = passages.into_iter().filter_map(|(start, words)| {
+        let mut units = 0;
+        let at = p.text.char_indices().find_map(|(i, c)| {
+            let yes = units == start;
+            units += c.len_utf16() as u64;
+            yes.then_some(i)
+        })?;
+        if !p.text[at..].starts_with(&words) { return None; }
+        let solid = p.text[..at].chars().filter(|c| !c.is_whitespace()).map(char::len_utf8).sum::<usize>();
+        Some((solid, words, p.text.chars().filter(|c| !c.is_whitespace()).collect::<String>()))
+    }).collect();
     let right = p.who == Who::User;
     let key = p.key.to_string();
     // Drawn anew (scrolled back to): the pointer it had when it went is gone with it.
@@ -414,7 +465,12 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
     let k = key.clone();
     window.use_keyed_state(SharedString::from(format!("{key}.mounted")), cx, move |_, _| held.borrow_mut().retain(|(h, _)| *h != k));
     let reacted = p.reactions.is_some_and(Reactions::any);
-    let has_words = !p.text.is_empty();
+    let (runs, tail_text) = if p.here.is_some() && !p.reply_to.is_empty() {
+        quote_runs(p.text, p.reply_to).unwrap_or_else(|| (Vec::new(), p.text))
+    } else {
+        (Vec::new(), p.text)
+    };
+    let has_words = !tail_text.is_empty();
     // The user's words: plain, clamped to a few lines; a click reads them whole.
     let words: AnyElement = if right {
         let clamped = sh.sel.clamped((p.order, switch_ui::select::WORDS));
@@ -432,11 +488,11 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
                     }
                 })
             })
-            .child(markdown::plain_linked(p.text, format!("{key}.u"), (p.order, switch_ui::select::WORDS), &sh.sel, sh.on_link.clone()).pointer(clamped))
+            .child(markdown::plain_linked(tail_text, format!("{key}.u"), (p.order, switch_ui::select::WORDS), &sh.sel, sh.on_link.clone()).pointer(clamped))
             .into_any_element()
     } else {
         // The agent's words as Markdown: its detail, or past a screen's worth, opens from More.
-        let doc = p.doc.clone().unwrap_or_else(|| Rc::new(Doc::of(p.text)));
+        let doc = p.doc.clone().filter(|_| tail_text.len() == p.text.len()).unwrap_or_else(|| Rc::new(Doc::of(tail_text)));
         let ctx = Ctx { id: key.clone(), order: p.order, sel: sh.sel.clone(), on_link: sh.on_link.clone(), on_picture: sh.on_picture.clone(), ink: None, cell: false, pictures: Default::default(), formulas: Default::default(), reading: None };
         let md = markdown::render(&doc, &ctx, l, window, cx);
         let max = l.z(24. * 20.);
@@ -493,7 +549,7 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
         .when(p.dim, |d| d.opacity(0.5))
         .when(sh.picked.borrow().as_deref() == Some(key.as_str()), |d| d.shadow(switch_ui::kit::outer_ring(l)))
         .when(p.tail, |d| d.child(tail(right, color)))
-        .when(!p.reply_to.is_empty() && p.here.is_some(), |d| d.child(reply_insets(p.reply_to, right, p.here.unwrap_or_default(), has_words, &key, p.order, sh, l, window, cx)))
+        .when(!p.reply_to.is_empty() && p.here.is_some(), |d| d.child(reply_insets(p.reply_to, &runs, right, p.here.unwrap_or_default(), has_words, &key, p.order, sh, l, window, cx)))
         .when(has_words, |d| d.child(words))
         .child(gpui::canvas(
             move |b, _, _| {
@@ -505,8 +561,8 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
             |_, _, _, _| {},
         ).absolute().top_0().left_0().size_full());
     if let Some(s) = seq {
-        if !p.parts.is_empty() {
-            bubble = bubble.child(measure_parts(s, p.order, p.parts.to_vec(), sh.clone())).children(part_marks(s, right, p.ink, sh, l));
+        if !p.parts.is_empty() || !passages.is_empty() {
+            bubble = bubble.child(measure_parts(s, p.order, p.parts.to_vec(), passages, sh.clone())).children(part_marks(s, right, p.ink, sh, l));
         }
         let mine = p.reactions.and_then(|r| r.user.clone());
         let (sh1, sh2, mine1, mine2) = (sh.clone(), sh.clone(), mine.clone(), mine);
