@@ -4,6 +4,7 @@ name: Offline phone shell
 on:
   push:
     branches: [ci/native-interaction-walk]
+    paths: ["apps/iphone/**", ".github/ci-tapback/**"]
 permissions:
   contents: read
 jobs:
