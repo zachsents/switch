@@ -157,6 +157,9 @@ judge() {
       xcrun simctl shutdown "$1" > /dev/null 2>&1 || true
       rm -f "$dir/boot"
       printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$why" > "$dir/tripped"
+      # What ran hottest then, beside it: on Dec 13 a boot went from load 4 to 153 in 30 s, and the
+      # trip left nothing saying which of the simulator's processes (or the Mac's) did it.
+      ps -Ao pcpu=,rss=,comm= -r 2> /dev/null | head -30 > "$dir/tripped.ps" || true
       say "shut down the shared simulator: $why."
       return 1
       ;;
