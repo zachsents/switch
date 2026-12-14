@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       matrix:
-        ref: [9afd147819c75ac8a97df1dd31913cdb6bcadbc2]
+        ref: [4a18f02d3a2eaf7b1bbda22110ff1cd2535d5115]
     steps:
       - uses: actions/checkout@v4
         with:

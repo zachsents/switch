@@ -56,6 +56,8 @@ final class WalkUITests: XCTestCase {
       if app.buttons["Like"].firstMatch.waitForExistence(timeout:3) || app.buttons["Copy"].firstMatch.exists { break }
     }
     shot("paragraph-open")
+    XCTAssertTrue(app.buttons["Copy"].firstMatch.waitForExistence(timeout:4))
+    XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Share")).firstMatch.exists)
     let like = app.buttons["Like"].firstMatch
     XCTAssertTrue(like.waitForExistence(timeout: 4))
     like.tap()
