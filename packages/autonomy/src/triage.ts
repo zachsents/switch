@@ -1234,19 +1234,6 @@ const pendingRead = defineRead("autonomy/triage/pending", (db, after: number) =>
     .all(after),
 )
 
-/** The records a rule may read from `from` on, after `after` (a time). */
-const recordsFromRead = defineRead(
-  "autonomy/triage/records-from",
-  (db, lines: string, from: number, after: number) =>
-    db
-      .query<EventRow, [number, number]>(
-        "SELECT * FROM events WHERE seq >= ? AND time > ? AND (json_extract(payload, '$.stream') IS NOT NULL OR type IN ('item.opened', 'turn.started', 'item.answered')) ORDER BY seq",
-      )
-      .all(from, after)
-      .map(stored)
-      .flatMap((e) => recordOf(db, asRecord(db, e), linesOf(lines).line) ?? []),
-)
-
 /**
  * The wake rules (by their place in `wakeRules`) whose filters let a record in, when `ruled`, and
  * whether the bearing kernel reads it, when `bearing`.
@@ -1269,6 +1256,35 @@ const hitsRead = defineRead(
       bears: bearing && bears(db, t),
     }
   },
+)
+
+// Refill once through a fixed head. Bound each reader turn by input rows, not matches:
+// sparse streams must yield too. Only matched records cross back to the core, rather
+// than sending the entire history there and each record and rule set back again.
+const REFILL_ROWS = 256
+const recordsFromRead = defineRead(
+  "autonomy/triage/records-from",
+  (
+    db,
+    lines: string,
+    wakeRules: readonly WakeRule[],
+    from: number,
+    through: number,
+    after: number,
+  ) =>
+    db
+      .query<EventRow, [number, number, number]>(
+        "SELECT * FROM events WHERE seq BETWEEN ? AND ? AND time > ? AND (json_extract(payload, '$.stream') IS NOT NULL OR type IN ('item.opened', 'turn.started', 'item.answered')) ORDER BY seq",
+      )
+      .all(from, through, after)
+      .flatMap((row) => {
+        const t = recordOf(db, asRecord(db, stored(row)), linesOf(lines).line)
+        if (t === null) {
+          return []
+        }
+        const hit = hitsRead.run(db, lines, wakeRules, t, t.event.type !== ANSWER, true)
+        return hit.bears || hit.rules.length > 0 ? [{ t, hit }] : []
+      }),
 )
 
 /** Batches deferred and not read since, the oldest `limit`, each by its latest deferral. */
@@ -1741,26 +1757,27 @@ export const makeTriage = (config: TriageConfig) =>
       }
       const from = Math.min(...pending.map((p) => p.seq))
       const now = Date.now()
-      const records = yield* brain.read(recordsFromRead, registeredAs, from, now - GIVE_UP_MS)
+      const head = yield* brain.read(headRead)
       const wakeRules = config.wakeRules ? yield* config.wakeRules([HOME]) : []
-      for (const t of records) {
-        // The user's answers to asks are bearing's, as they come (`urgent`), not the rules'.
-        const hit = yield* brain.read(
-          hitsRead,
+      for (let start = from; start <= head; start += REFILL_ROWS) {
+        const records = yield* brain.read(
+          recordsFromRead,
           registeredAs,
           wakeRules,
-          t,
-          t.event.type !== ANSWER,
-          true,
+          start,
+          Math.min(head, start + REFILL_ROWS - 1),
+          now - GIVE_UP_MS,
         )
-        const hits = [
-          ...hit.rules.flatMap((i) => wakeRules[i] ?? []),
-          ...(hit.bears ? [BEARING] : []),
-        ]
-        for (const rule of hits) {
-          const p = pending.find((x) => x.rule === rule.name)
-          if (p !== undefined && t.event.seq >= p.seq) {
-            yield* gather(rule, t, now + batchMs(rule))
+        for (const { t, hit } of records) {
+          const hits = [
+            ...hit.rules.flatMap((i) => wakeRules[i] ?? []),
+            ...(hit.bears ? [BEARING] : []),
+          ]
+          for (const rule of hits) {
+            const p = pending.find((x) => x.rule === rule.name)
+            if (p !== undefined && t.event.seq >= p.seq) {
+              yield* gather(rule, t, now + batchMs(rule))
+            }
           }
         }
       }
