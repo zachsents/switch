@@ -84,7 +84,14 @@ import type { SpawnDelay } from "./stalls.ts"
 import { loopsEvents } from "./loops.ts"
 import { stoppedRunaway } from "./runaway.ts"
 import type { Remote } from "./remote.ts"
-import { reported, ScriptEnded, ScriptRetired, ScriptSet, scriptsFor } from "./scripts.ts"
+import {
+  guardMachines,
+  reported,
+  ScriptEnded,
+  ScriptRetired,
+  ScriptSet,
+  scriptsFor,
+} from "./scripts.ts"
 
 interface Session {
   readonly run: number
@@ -258,6 +265,9 @@ const generationsRead = defineRead("core/runtime/generations", (db) => generatio
 const scriptsForRead = defineRead("core/runtime/scripts-for", (db, machine: string, dir: string) =>
   scriptsFor(db, machine, dir),
 )
+
+/** The machines each host's guard keeps heavy work over ssh off (scripts.ts). */
+const guardMachinesRead = defineRead("core/runtime/guard-machines", (db) => guardMachines(db))
 
 /** The log's head. */
 const headRead = defineRead(
@@ -679,9 +689,10 @@ export const runtimeLayer = (options: {
           if (!options.extensions) {
             return
           }
+          const guard = yield* brain.read(guardMachinesRead)
           for (const host of only === undefined ? hosts.values() : [only]) {
             const list = yield* brain.read(scriptsForRead, host.machine, options.dir)
-            host.link.send({ t: "scripts", scripts: list })
+            host.link.send({ t: "scripts", scripts: list, guard })
           }
         })
 

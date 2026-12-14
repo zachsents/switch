@@ -45,7 +45,7 @@ import type { Scope } from "effect"
 import { Socket } from "effect/socket"
 
 import { BUN } from "./config.ts"
-import { allowFileOf, guardOf, standIn } from "./guard.ts"
+import { allowFileOf, guardOf, installStandalone, machinesFileOf, standIn } from "./guard.ts"
 import { simGate } from "./sim-gate.ts"
 import { decodeToHost, linkTime, pulledAt, SILENT_MS, spec } from "./link.ts"
 import { hostCode, pruneRetired, RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
@@ -472,7 +472,15 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       : wipeStandIns(path.join(root, "wipe-guard", "bin"), allowFileOf(root))
   // Nor run heavy work over ssh on a machine that only serves (service.ts): its ssh, as a turn's.
   if (wipeBin !== null) {
-    standIn(wipeBin, "ssh")
+    standIn(wipeBin, "ssh", machinesFileOf(root))
+  }
+  // A Claude Code session the user starts on a Mac that runs turns has that hook too (guard.ts).
+  if (process.platform === "darwin" && options.turns !== undefined) {
+    try {
+      installStandalone(root)
+    } catch (error) {
+      yield* Effect.logWarning(`The standalone guard wasn't put in Claude Code's settings: ${String(error)}`)
+    }
   }
   // On a Mac, a script's xcrun and xcodebuild boot a simulator only past the gate, as a turn's do:
   // a harness's walks once booted one again and again after it was shut down for overloading the Mac.
@@ -1272,6 +1280,14 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       } else if (m.t === "awake") {
         held.set(m.on)
       } else if (m.t === "scripts") {
+        // The machines its guard keeps heavy work over ssh off (guard.ts).
+        if (m.guard !== undefined) {
+          try {
+            writeFileAtomic(machinesFileOf(root), JSON.stringify(m.guard))
+          } catch {
+            // The last ones it wrote stay.
+          }
+        }
         scripts.want(m.scripts)
       } else if (m.t === "tail") {
         emit({ t: "tailed", id: m.id, text: scripts.tail(m.script, m.lines) })

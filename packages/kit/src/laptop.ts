@@ -138,6 +138,11 @@ const heavyRun = (words: readonly string[], remote = false): string | null => {
     const name = nameOf(rest[at] ?? "")
       .toLowerCase()
       .replace(/\.app$/u, "")
+    // `flock [-w 60] <lock file> <command>`: what it runs is past its lock file.
+    if (name === "flock") {
+      at += 1
+      continue
+    }
     if (remote && remoteWork(name, rest.slice(at + 1), words)) {
       return "maintenance or build"
     }
@@ -499,6 +504,26 @@ const runs = (
   }
   return null
 }
+
+/**
+ * The machine an `ssh` call reaches (as `hostOf` gives it) and the command it runs there, from its
+ * words, past wrappers and options: an empty command is a shell reading what it's fed. Null for
+ * what isn't an ssh call, or one with no machine.
+ */
+export const sshCall = (words: readonly string[]): { host: string; command: string } | null =>
+  sshOf(words)
+
+/** Each `ssh` call a command line makes, at its top or in an `sh -c`, as `sshCall` reads it. */
+export const sshCalls = (line: string, depth = 0): { host: string; command: string }[] =>
+  simpleCommands(line).flatMap((all) => {
+    const words = assign(all, new Map())
+    const call = sshOf(words)
+    if (call !== null) {
+      return [call]
+    }
+    const inner = SHELLS.has(nameOf(words[0] ?? "")) ? dashC(words.slice(1)) : null
+    return inner !== null && depth < DEPTH ? sshCalls(inner, depth + 1) : []
+  })
 
 /** The words of a leading `PERSON_ASKED='…'`: the user asked for exactly this, here. */
 export const personAsked = (command: string): string | null => {
