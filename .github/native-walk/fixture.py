@@ -56,3 +56,10 @@ for name,events in [('tapback',['open','pick','shut','escape']),('asks/card',['h
         pos=src.index('{',src.index(key))+1
         src=src[:pos]+'\n        eprintln!("WALK '+name+':'+event+'");'+src[pos:]
     f.write_text(src)
+p=P('src/shot.rs')
+s=p.read_text().replace('let click = page.starts_with("click:")','let click = page.starts_with("right:") || page.starts_with("click:")').replace('page.strip_prefix("click:").or_else(|| page.strip_prefix("dbl:"))','page.strip_prefix("click:").or_else(|| page.strip_prefix("right:")).or_else(|| page.strip_prefix("dbl:"))').replace('button: gpui::MouseButton::Left, position: at, click_count: n,','button: if page.starts_with("right:") {gpui::MouseButton::Right} else {gpui::MouseButton::Left}, position: at, click_count: n,')
+s=s.replace('let shell = state.read(cx);','let shell = state.read(cx); eprintln!("SHORTCUTS {}", shell.shortcuts);')
+p.write_text(s)
+p=P('src/tapback.rs')
+s=p.read_text().replace('WALK tapback:escape");','WALK tapback:escape typed={:?}",self.typed(cx));').replace('WALK tapback:pick");','WALK tapback:pick {:?} mine={:?}",reaction,self.target.as_ref().map(|t| &t.mine));')
+p.write_text(s)
