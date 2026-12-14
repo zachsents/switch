@@ -794,6 +794,16 @@ const recordedBefore = (db: Database, t: Tagged) => {
   )
 }
 
+/**
+ * A catch-up can first record a message as read, with no earlier record to deduplicate.
+ * Its sent time, not a later receipt's event time, decides whether it is a new arrival.
+ * History and notes keep it; explicit expectations still read the original record.
+ */
+const historicalMessage = (t: Tagged, now: number) => {
+  const m = messageOf(t.event.type, t.event.payload, t.event.time)
+  return m !== null && m.sender.me !== true && m.at < now - LATE_MS
+}
+
 /** The user wrote in a conversation this recently: they're in it now. */
 const ACTIVE_MS = 30 * MINUTE_MS
 /** This many of the user's own messages in a conversation within HANDLED_WITHIN: it's theirs. */
@@ -992,6 +1002,7 @@ const laterIn = (db: Database, batch: readonly Tagged[], owners: ReadonlyMap<num
           : ownWords(t) ||
             answered(db, t) ||
             recordedBefore(db, t) ||
+            historicalMessage(t, Date.now()) ||
             (!fromSomeone(t) && !firstAbout(db, t, t.line.entity)),
       )
       .map((t) => t.event.seq),
@@ -1004,6 +1015,9 @@ const hitsOf = (
   wakeRules: readonly WakeRule[],
   t: Tagged,
 ) => {
+  if (historicalMessage(t, Date.now())) {
+    return []
+  }
   // Never the work it wakes (ponder.rs:80): its own turns would wake it again.
   const stream = text(field(t.event.payload, "stream"))
   if (stream.startsWith("work/") && stream === `work/${threadOf(placed(db, t).home)}`) {
@@ -1129,7 +1143,9 @@ const burstFreshRead = defineRead("autonomy/triage/burst-fresh", (db, records: r
   records
     .filter(
       (t, i) =>
-        records.findIndex((r) => r.event.seq === t.event.seq) === i && !batchWoke(db, t.event.seq),
+        records.findIndex((r) => r.event.seq === t.event.seq) === i &&
+        !historicalMessage(t, Date.now()) &&
+        !batchWoke(db, t.event.seq),
     )
     .map((t) => placed(db, t)),
 )
@@ -1247,6 +1263,7 @@ const fastTagsRead = defineRead(
         t.line.fast !== true &&
         !ownWords(t) &&
         !cameLate(t, now) &&
+        !historicalMessage(t, now) &&
         // A message said again is no news; one in a conversation the user handles
         // themselves waits for its batch, which weighs what it asks.
         !recordedBefore(db, t) &&
