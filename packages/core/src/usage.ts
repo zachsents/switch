@@ -201,26 +201,28 @@ const graphOf = (readings: readonly Reading[], w: Graphed, span: Span, now: numb
     times.push(t)
   }
   const values = times.map((t) => (t > now ? null : usedAt(readings, w, t)))
-  // The latest point holds what's used now, which a step's start may not have seen yet.
+  // Only a live reading replaces the last bucket. A reset or missing window must not
+  // erase a measured point earlier in that bucket.
   const past = times.findLastIndex((t) => t <= now)
-  if (past !== -1) {
+  if (past !== -1 && resets !== null) {
     values[past] = usedAt(readings, w, now)
   }
   if (values.every((v) => v === null)) {
     return null
   }
+  // Native charts mark the last non-null sample, even across a trailing gap. Name
+  // that series as history so its endpoint cannot read as a current measurement.
+  const label = resets === null ? `${w.label} history` : w.label
   const every = tickOf(reach)
   const labels = pointLabels(reach > DAY)
   const keys = times.map((t) => tickKey(t, every))
   return {
-    label: w.label,
-    detail: resets === null ? "Unknown" : `${usedAt(readings, w, now)}% used`,
+    label,
+    detail: resets === null ? "Current unknown" : `${usedAt(readings, w, now)}% used`,
     values: resets === null ? [] : [`Resets ${resetWords(resets)}`],
     labels: times.map((t) => labels.format(t)),
-    ticks: times.map((t, i) => {
-      return i > 0 && keys[i - 1] !== keys[i] ? tickWords(t, every) : ""
-    }),
-    series: [{ name: w.label, values }],
+    ticks: times.map((t, i) => (i > 0 && keys[i - 1] !== keys[i] ? tickWords(t, every) : "")),
+    series: [{ name: label, values }],
   }
 }
 
