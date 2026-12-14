@@ -18,31 +18,42 @@ final class WalkUITests: XCTestCase {
     XCTAssertTrue(el.waitForExistence(timeout:6),label)
     el.tap()
   }
-  func testDraft() {
+  func testEditCancel() {
     let field=app.textFields["Message"].firstMatch
-    XCTAssertTrue(field.waitForExistence(timeout:5))
-    field.tap()
-    field.typeText("cobalt")
+    tap("Message"); field.typeText("cobalt")
+    let line=app.staticTexts["Second color"].firstMatch
+    XCTAssertTrue(line.waitForExistence(timeout:5))
+    line.press(forDuration:0.7)
+    tap("Edit")
+    XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForExistence(timeout:5))
+    XCTAssertEqual(field.value as? String,"Second color")
+    tap("Cancel")
+    XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForNonExistence(timeout:5))
     XCTAssertEqual(field.value as? String,"cobalt")
-    tap("Find"); tap("Studio")
-    XCTAssertTrue(app.navigationBars["Studio"].waitForExistence(timeout:6))
-    XCTAssertFalse(field.exists)
-    app.navigationBars.buttons.firstMatch.tap()
-    XCTAssertTrue(app.buttons["Actions"].firstMatch.waitForExistence(timeout:5))
-    XCTAssertEqual(field.value as? String,"cobalt")
-    shot("draft")
+    shot("edit-cancel")
   }
-  func testTask() {
-    tap("Spaces"); tap("Sample work")
-    let field=app.textFields["Steer"].firstMatch
-    XCTAssertTrue(field.waitForExistence(timeout:6))
-    field.tap()
-    field.typeText("indigo")
-    XCTAssertEqual(field.value as? String,"indigo")
-    shot("task")
-    tap("Send")
-    XCTAssertTrue(app.staticTexts["Offline fixture"].waitForExistence(timeout:6))
-    shot("reject")
-    XCTAssertEqual(field.value as? String, "indigo","Lost draft after rejected task message")
+  func testThread() {
+    let line=app.staticTexts["First color"].firstMatch
+    XCTAssertTrue(line.waitForExistence(timeout:5))
+    line.press(forDuration:0.7)
+    tap("Thread")
+    let box=app.textFields["Reply…"].firstMatch
+    XCTAssertTrue(box.waitForExistence(timeout:6))
+    box.tap(); box.typeText("ocean")
+    XCTAssertEqual(box.value as? String,"ocean")
+    shot("thread")
+  }
+  func testQueueReject() {
+    tap("Spaces"); tap("Pick a color")
+    let box=app.textFields["Reply"].firstMatch
+    XCTAssertTrue(box.waitForExistence(timeout:6))
+    box.tap(); box.typeText("ochre")
+    let send=app.buttons.matching(NSPredicate(format:"label == 'Send' AND enabled == true")).firstMatch
+    XCTAssertTrue(send.waitForExistence(timeout:5))
+    send.tap()
+    XCTAssertTrue(app.staticTexts["Offline fixture"].firstMatch.waitForExistence(timeout:6))
+    XCTAssertEqual(box.value as? String,"ochre")
+    XCTAssertTrue(send.isEnabled)
+    shot("retry")
   }
 }

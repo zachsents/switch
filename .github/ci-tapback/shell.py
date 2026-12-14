@@ -11,7 +11,7 @@ s=s[:s.index('    if let credential = Credential.load()')]+'''    let snapshot: 
       "warm":[["space":"studio","seq":3]],
       "threads":[["id":"task-example","parent":"space:home","title":"Sample work","status":"running","opened":3,"home":"home","stage":"drawing"]],
       "actions":[["id":"review","space":"home","title":"Pick a color","kind":"question","body":"Sample","options":["Blue","Red"]]],
-      "chats":[["space":"home","lines":[["seq":1,"home":"home","who":"agent","text":"First color"],["seq":2,"home":"home","who":"user","text":"Second color"]]]]
+      "chats":[["space":"home","lines":[["seq":1,"home":"home","who":"agent","text":"First color"],["seq":2,"home":"home","who":"user","time":.number(Date().timeIntervalSince1970*1000),"text":"Second color"]]]]
     ]
     brain.applySnapshot(3, Snapshot(snapshot))
   }
