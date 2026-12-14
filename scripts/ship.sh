@@ -375,7 +375,7 @@ swap() {
     if [ "$OS" = Linux ] && [ "${3:-}" = pause ] && [ -f "$S/seal-connections" ]; then
       systemd-run --user --quiet --wait --pipe -p RestrictAddressFamilies=AF_UNIX \
         --setenv=PATH="$PATH" --setenv=SWITCH_KEYCHAIN="${SWITCH_KEYCHAIN:-switch-connections}" \
-        flock -n "$S/backup.lock" sh "$S/src/scripts/seal-swap.sh" "$S" "$b.connections" "$to" ||
+        flock -n "$S/backup.lock" flock -n "$S/brain.db-core.lock" sh "$S/src/scripts/seal-swap.sh" "$S" "$b.connections" "$to" ||
         { say "FAILED: connection conversion refused or incomplete"; exit 1; }
     fi
   fi
