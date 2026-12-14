@@ -1,7 +1,7 @@
 // Autonomy wired to the core: what the brain registers, the two slots it leaves open (memory and
 // triage), and the workers that start work on their own (expectations, reflection, the senses watch,
 // items that close themselves, after checks, the approach check).
-import { Sessions } from "@switch/agent"
+import { repairCodexUsageOnce, Sessions } from "@switch/agent"
 import { Brain, defineRead } from "@switch/brain"
 import type { Line, SpaceId, StoredEvent, ThreadId } from "@switch/brain"
 import { Models } from "@switch/models"
@@ -130,6 +130,22 @@ export const autonomyWorkers = (config: AutonomyConfig) =>
         ),
       )
       yield* Effect.forkScoped(Effect.ignore(untune, { log: "Warn" }))
+      // Codex turns charged a resumed thread's whole life, put right once (usage-repair.ts).
+      const brain = yield* Brain
+      yield* Effect.forkScoped(
+        Effect.ignore(
+          brain
+            .migrate((db) => repairCodexUsageOnce(db))
+            .pipe(
+              Effect.tap((r) =>
+                r.repaired > 0
+                  ? Effect.logInfo(`Repaired ${r.repaired} codex turns' usage, ${r.usd} USD off`)
+                  : Effect.void,
+              ),
+            ),
+          { log: "Warn" },
+        ),
+      )
       // Each expectation wakes its work at most twice.
       yield* Effect.forkScoped(
         expectationWorker({
