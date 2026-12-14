@@ -103,9 +103,13 @@ jobs:
           xcrun simctl status_bar "$udid" override --time 9:41 --batteryLevel 100 --cellularBars 4 || true
           xcrun simctl install "$udid" "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/Switchboard.app"
           cp .github/skeuo-proof/controls.json "$RUNNER_TEMP/controls.json"
-          xcrun simctl launch "$udid" dev.local.nativeproof -controlsFixture "$RUNNER_TEMP/controls.json"
-          sleep 15
-          xcrun simctl io "$udid" screenshot "$out/phone-${{ matrix.side }}.png"
+          for scheme in light dark; do
+            xcrun simctl ui "$udid" appearance "$scheme"
+            xcrun simctl launch "$udid" dev.local.nativeproof -controlsFixture "$RUNNER_TEMP/controls.json" -controlsScheme "$scheme"
+            sleep 12
+            xcrun simctl io "$udid" screenshot "$out/phone-${{ matrix.side }}-$scheme.png"
+            xcrun simctl terminate "$udid" dev.local.nativeproof || true
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
