@@ -22,14 +22,14 @@ const originalChat = `SELECT l.*, d.detail, u.seq AS unsent, mm.model, ms.name A
 const db = new Database(":memory:", { strict: true })
 const source = await Bun.file(new URL("../packages/brain/src/brain.ts", import.meta.url)).text()
 const schema = /const SCHEMA = \x60(?<sql>[^\x60]+)\x60/u.exec(source)?.groups?.sql
-if (!schema) {
+if (schema === undefined || schema === "") {
   throw new Error("Missing schema")
 }
 db.run(schema)
 for (const part of brainParts) {
   for (const projection of part.projections) {
     db.run(projection.create)
-    if (projection.indexes) {
+    if (projection.indexes !== undefined && projection.indexes !== "") {
       db.run(projection.indexes)
     }
   }
