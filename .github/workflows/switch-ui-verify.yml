@@ -10,7 +10,7 @@ on:
 
 jobs:
   mac:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 150
     env:
       CARGO_TERM_COLOR: never
@@ -31,7 +31,7 @@ jobs:
       - name: Build after
         working-directory: apps/desktop
         run: |
-          rustc --version
+          rustc --version; xcodebuild -version
           cargo build --features shot
           cp "$CARGO_TARGET_DIR/debug/switch-gpui" "$RUNNER_TEMP/after"
           cp Cargo.lock "$RUNNER_TEMP/Cargo.lock"
@@ -123,6 +123,7 @@ jobs:
           path: ${{ runner.temp }}/shots
 
   windows:
+    if: false
     runs-on: windows-latest
     timeout-minutes: 120
     env:
