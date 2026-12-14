@@ -230,6 +230,11 @@ impl Root {
             return f.clone();
         }
         let f = cx.new(|cx| FindBar::new(space.to_string(), window, cx));
+        // Escape can remove the focused field before a routed action reaches the root.
+        cx.subscribe_in(&f, window, |this, _, _: &crate::find::Closed, window, cx| {
+            this.focus_page_box(window, cx);
+        })
+        .detach();
         self.finds.insert(space.to_string(), f.clone());
         f
     }
