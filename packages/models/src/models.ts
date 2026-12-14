@@ -315,7 +315,11 @@ const make = Effect.fnUntraced(function* making(profile: Profile | Effect.Effect
               Authorization: `Bearer ${Redacted.value(k)}`,
               "Content-Type": "application/json",
             },
-            body: JSON.stringify(body),
+            // JSON.stringify escapes an isolated UTF-16 surrogate, but strict gateway
+            // parsers reject that escape. Repair strings before escaping, never JSON text.
+            body: JSON.stringify(body, (_key, value: unknown) =>
+              typeof value === "string" ? value.toWellFormed() : value,
+            ),
             signal,
           })
           const text = await res.text()

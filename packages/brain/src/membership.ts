@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { Models } from "@switch/models"
 import type { Choice, Question } from "@switch/models"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Schedule, Schema, Stream } from "effect"
 
 import { Brain } from "./brain.ts"
 import { EventId, SpaceId } from "./ids.ts"
@@ -272,7 +272,14 @@ const STABLE =
 const HOME_QUESTION =
   "Which space's master thread does this event belong in? Pick the single most specific space, or home."
 
-const clip = (text: string, n: number) => (text.length > n ? `${text.slice(0, n)}…` : text)
+const clip = (text: string, n: number) => {
+  if (text.length <= n) {
+    return text
+  }
+  // Don't cut a supplementary character between its surrogate halves.
+  const end = (text.codePointAt(n - 1) ?? 0) > 0xffff ? n - 1 : n
+  return `${text.slice(0, end)}…`
+}
 
 const when = (time: number) =>
   new Date(time).toLocaleString("en-US", {
@@ -574,19 +581,32 @@ export const tagger = (
     const brain = yield* Brain
     const models = yield* Models
 
-    // A conversation's message the model couldn't place goes to Home, so triage still reads it.
+    // Never advance the high-water mark past an unwritten tag. Retry only the
+    // rejected write, not the decisions or earlier records in the chunk.
+    const save = (records: readonly ReturnType<typeof record>[]) =>
+      brain.ingest(records).pipe(
+        Effect.tapError(() =>
+          Effect.logWarning(`Tag write rejected at ${records[0]?.payload.seq}`),
+        ),
+        Effect.retry(Schedule.spaced("1 minute")),
+        Effect.orDie,
+      )
+
+    // A failed decision goes to Home so triage still reads every input.
+    const failed = (first: number, count: number) =>
+      Effect.logWarning(`Tagging fallback at ${first} (${count} events)`)
     const one = (e: Pending) =>
       Effect.gen(function* single() {
         const owner = yield* brain.read(owned, e.event)
         if (owner !== null) {
-          yield* brain.ingest([record(e, owner)])
+          yield* save([record(e, owner)])
           return
         }
-        const placed = homeOf(line, e)
-        const home = yield* e.line.conversation === undefined
-          ? placed
-          : Effect.orElseSucceed(placed, () => HOME)
-        yield* brain.ingest([record(e, home)])
+        const home = yield* homeOf(line, e).pipe(
+          Effect.tapError(() => failed(e.event.seq, 1)),
+          Effect.orElseSucceed(() => HOME),
+        )
+        yield* save([record(e, home)])
       }).pipe(Effect.provideService(Brain, brain), Effect.provideService(Models, models))
 
     const batch = (es: readonly Pending[]) =>
@@ -605,8 +625,13 @@ export const tagger = (
             } satisfies Question,
           ]),
         )
-        const d = yield* models.decide({ stable: STABLE, item }, questions)
-        yield* brain.ingest(es.map((e, i) => record(e, c.pick(d.answers[`e${i}`]?.choice))))
+        const d = yield* models.decide({ stable: STABLE, item }, questions).pipe(
+          Effect.tapError(() => failed(es[0]?.event.seq ?? 0, es.length)),
+          Effect.orElseSucceed(() => null),
+        )
+        yield* save(
+          es.map((e, i) => record(e, d === null ? HOME : c.pick(d.answers[`e${i}`]?.choice))),
+        )
       })
 
     // In order: a run of fast events goes in one call, every other event in its own.
@@ -618,7 +643,7 @@ export const tagger = (
           const l = event.type.startsWith("space.") ? null : line(event)
           if (l?.home !== undefined) {
             yield* flush
-            yield* brain.ingest([record({ event, line: l }, l.home)])
+            yield* save([record({ event, line: l }, l.home)])
           } else if (l !== null && l.fast === true) {
             run.push({ event, line: l })
             if (run.length === BATCH) {
@@ -630,10 +655,7 @@ export const tagger = (
           }
         }
         yield* flush
-      }).pipe(
-        // A failed call leaves its events untagged rather than stopping the tagger.
-        Effect.ignore({ log: "Warn", message: "Tagging failed" }),
-      )
+      })
 
     const after = yield* brain.read(taggedRead)
     return yield* brain
