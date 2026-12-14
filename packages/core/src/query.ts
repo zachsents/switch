@@ -37,7 +37,43 @@ const LATEST = `SELECT json_extract(payload, '$.data.entity') AS entity, json_ex
 /** The bounds of `source`'s event types, then itself. */
 const own = (source: string) => [`${source}.`, `${source}/`, source]
 
+/** Bounded downstream pressure, never a log-head gap or a historical source timestamp. */
+const pressure = (db: Database, source: string) => {
+  const through =
+    db.query<{ through: number }, []>("SELECT through FROM triage_state WHERE id = 1").get()
+      ?.through ?? 0
+  const pending = db
+    .query<{ seq: number; time: number; source: string }, [number]>(
+      "SELECT seq, time, source FROM events INDEXED BY events_type WHERE type = 'space.tagged' AND seq > ? ORDER BY seq LIMIT 128",
+    )
+    .all(through)
+    .filter((r) => r.source !== "triage" && r.source !== "retag")
+  const tail = db
+    .query<{ seq: number }, [string]>(
+      "SELECT seq FROM events INDEXED BY events_type WHERE type = ? ORDER BY seq DESC LIMIT 128",
+    )
+    .all(`${source}.message`)
+  const tagged = db.query("SELECT 1 FROM tags WHERE seq = ?")
+  const untagged = tail.filter((r) => tagged.get(r.seq) === null).length
+  return {
+    columns: ["pending", "oldest_ms", "untagged"],
+    rows: [
+      {
+        pending: pending.length,
+        oldest_ms:
+          pending.length === 0
+            ? 0
+            : Math.max(0, Date.now() - Math.min(...pending.map((r) => r.time))),
+        untagged,
+      },
+    ],
+  }
+}
+
 const answer = (db: Database, q: string, source: string) => {
+  if (q.trim() === "ingestion pressure") {
+    return pressure(db, source)
+  }
   const e = ENTITIES.exec(q.trim())?.groups
   if (e?.id !== undefined) {
     const match = e.op === "==" ? "= ?" : "LIKE ? ESCAPE '\\'"
