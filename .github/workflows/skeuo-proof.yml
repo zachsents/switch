@@ -1,7 +1,7 @@
 name: Controls proof
 on:
   push:
-    branches: ['ci/native-skeuo']
+    branches: ["ci/native-skeuo"]
 permissions:
   contents: read
 jobs:
