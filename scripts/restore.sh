@@ -136,6 +136,11 @@ for f in deploy.json config.json; do
   [ -f "$to/$f" ] || { say "WRONG $f: missing"; bad=1; }
 done
 
+# Check the envelope against the restored rows, even when no canary runs.
+if [ "$(sqlite3 -readonly "$to/brain.db" "SELECT count(*) FROM sqlite_schema WHERE name='connection_secrets'")" = 1 ] || [ -f "$to/keychain/connections.key.wrapped" ]; then
+  bun "$(dirname "$0")/connection-store.ts" restore "$to" "${RESTIC_PASSWORD_FILE:-$HOME/.config/switch/backup.pass}" || die "Can't recover connection secrets"
+fi
+
 if [ "$OS" = Darwin ]; then bin=${SWITCH_BIN:-$S/current/Switch Host.app/Contents/MacOS/switch}; else bin=${SWITCH_BIN:-$S/current/switch}; fi
 if [ "$bin" != none ] && [ -x "$bin" ]; then
   port=$(free_port)

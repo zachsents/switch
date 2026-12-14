@@ -43,6 +43,10 @@ fail() {
 
 label=${1:?usage: backup.sh <label> [brain]}
 brain=${2:-$S/brain.db}
+[ ! -e "$S/keychain/connections.key.pending" ] || fail "Connection migration incomplete"
+if [ -f "$S/keychain/connections.key" ]; then
+  [ -s "$S/keychain/connections.key.wrapped" ] || fail "Missing connection recovery envelope"
+fi
 # A deploy's copy held while it's read (below), a link beside it; a killed run's goes with the next.
 hold=$(dirname "$brain")/.$(basename "$brain").hold
 DEST=$(expand "$(conf backups)")
@@ -288,6 +292,8 @@ cat >"$work/exclude" <<'EOF'
 /gpui-target/
 /gpui-target.local/
 /backups/
+/keychain/connections.key
+/keychain/connections.key.*.tmp
 /canary/
 /canary-brain/
 /updates-gpui/

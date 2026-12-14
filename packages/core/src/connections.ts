@@ -7,7 +7,7 @@
 //   A key the agent gets itself (one a page shows, kept to a file) goes in from that file (`save`),
 //   as Switchboard's browser kept one: only how many characters it held comes back.
 // - session: the extension holds the sign-in itself and adopts it; the ask says which extension.
-// Tokens and keys stay in this Mac's Keychain under the connection's id (on Linux, a file each in
+// Sealed cores hold credentials only in encrypted columns. Otherwise tokens and keys stay in this Mac's Keychain under the connection's id (on Linux, a file each in
 // <dir>/keychain/<service>, 0600 in a 0700 folder, which the encrypted backups carry; on Windows,
 // the same files sealed to the user by DPAPI, which only they open, on this PC); the brain
 // holds only who is connected with which scopes. Extensions get short-lived access tokens over
@@ -62,6 +62,14 @@ import { seal, unseal } from "@switch/agent/windows"
 import type { Models } from "@switch/models"
 import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+
+import { CoreConfig } from "./config.ts"
+import {
+  connectionStore,
+  keyPath,
+  readPrivate,
+  sealed as hasSealedStore,
+} from "./connection-store.ts"
 
 // The Keychain
 
@@ -184,10 +192,49 @@ const fileStore = (root: string, sealing: Sealing) => {
 /** Where this core keeps its connections' secrets: the Keychain on a Mac, else its files. */
 export const keychainDir = () =>
   path.join(process.env.SWITCH_DIR ?? path.join(homedir(), ".switch"), "keychain")
-const keychain =
+const platformStore =
   process.platform === "darwin"
     ? macKeychain
     : fileStore(keychainDir(), process.platform === "win32" ? dpapi : asIs)
+
+type Keychain = Pick<typeof platformStore, "read" | "write" | "remove" | "accounts" | "has">
+
+const refuse = (): never => {
+  throw new Error("Connections unavailable in the canary")
+}
+const openKeychain = Effect.gen(function* opening() {
+  const brain = yield* Brain
+  const config = yield* CoreConfig
+  return yield* brain.migrate((db): Keychain => {
+    const key = keyPath(config.dir)
+    if (!hasSealedStore(db)) {
+      if (existsSync(key) || existsSync(`${key}.wrapped`)) {
+        throw new Error("Connection store missing: restore the matching brain")
+      }
+      return platformStore
+    }
+    // Deploy canaries get a brain but never live credentials. Don't run repair on a missing key.
+    if (config.canary && !existsSync(key)) {
+      return {
+        read: () => null,
+        has: () => null,
+        accounts: () => [],
+        write: refuse,
+        remove: refuse,
+      }
+    }
+    const store = connectionStore(db, SERVICE, readPrivate(key))
+    return {
+      read: (service, id) =>
+        service === SERVICE ? store.read(id) : platformStore.read(service, id),
+      write: store.write,
+      remove: store.remove,
+      has: (id) => store.read(id) !== null,
+      accounts: (service) =>
+        service === SERVICE ? store.accounts() : platformStore.accounts(service),
+    }
+  })
+})
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v)
@@ -322,7 +369,7 @@ interface Client {
 }
 
 /** An OAuth client, kept as data: Keychain `client:<name>`, a provider's download or `{client_id, client_secret}`. */
-const clientOf = (key: string): Client => {
+const clientOf = (keychain: Keychain, key: string): Client => {
   const c = parseJson(keychain.read(SERVICE, `client:${key}`))
   let inner = c
   let kind: Client["kind"] = "flat"
@@ -389,7 +436,7 @@ const clientIn = (raw: string) => {
 const clientIdOf = (raw: string) => clientIn(raw) || str(parseJson(raw).client_id)
 
 /** A grant's OAuth client, kept under the usual key, or beside another client already there. */
-const keepClient = (provider: string, kind: string, raw: string) => {
+const keepClient = (keychain: Keychain, provider: string, kind: string, raw: string) => {
   const usual = `${provider}-${kind}`
   const kept = keychain.read(SERVICE, `client:${usual}`)
   const ours = clientIdOf(raw)
@@ -431,7 +478,7 @@ const accountOf = (p: Provider, t: Readonly<Record<string, unknown>>) => {
 const base64url = (b: Buffer) => b.toString("base64url")
 
 /** The pending ask for a key: its one-time key's private half and whose key it is. */
-const pending = (item: string) => {
+const pending = (keychain: Keychain, item: string) => {
   const held = parseJson(keychain.read(SERVICE, `ask:${item}`))
   return str(held.secretKey) === "" || str(held.provider) === ""
     ? null
@@ -439,10 +486,13 @@ const pending = (item: string) => {
 }
 
 /** The account a Connect ask names: its Connect key's, or its sealed key's; "" for none. */
-const askedFor = (item: {
-  readonly id: string
-  readonly action?: { readonly args?: Readonly<Record<string, unknown>> }
-}) => str(item.action?.args?.account) || (pending(item.id)?.account ?? "")
+const askedFor = (
+  keychain: Keychain,
+  item: {
+    readonly id: string
+    readonly action?: { readonly args?: Readonly<Record<string, unknown>> }
+  },
+) => str(item.action?.args?.account) || (pending(keychain, item.id)?.account ?? "")
 
 // ——— The reads (reads.ts), run in a reader thread ———
 
@@ -522,6 +572,7 @@ const sessionResult = Schema.decodeUnknownSync(
 )
 
 export interface ConnectionsShape {
+  readonly keychain: Keychain
   readonly recover: (
     provider: string,
     account?: string,
@@ -617,6 +668,7 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
     Connections,
     Effect.gen(function* making() {
       const brain = yield* Brain
+      const keychain = yield* openKeychain
       let source: () => readonly (Need & { readonly app: string })[] = none
       let sessionCall: SessionCall = unavailableSession
       const authorizations = new Map<
@@ -680,7 +732,7 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
           ].filter((key) => key !== "")
           return keys.flatMap((key) => {
             try {
-              return [clientOf(key)]
+              return [clientOf(keychain, key)]
             } catch {
               return []
             }
@@ -800,7 +852,8 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
             Effect.map((open) =>
               open.filter(
                 (x) =>
-                  x.id.startsWith(`connect-${provider}-`) && [account, ""].includes(askedFor(x)),
+                  x.id.startsWith(`connect-${provider}-`) &&
+                  [account, ""].includes(askedFor(keychain, x)),
               ),
             ),
           )
@@ -921,8 +974,8 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
           const already = open.find(
             (i) =>
               i.id.startsWith(`connect-${p.provider}-`) &&
-              (p.kind !== "key" || pending(i.id) !== null) &&
-              (!p.multiple || askedFor(i) === wanted),
+              (p.kind !== "key" || pending(keychain, i.id) !== null) &&
+              (!p.multiple || askedFor(keychain, i) === wanted),
           )
           if (already !== undefined) {
             if (input.blocked !== undefined) {
@@ -1030,7 +1083,7 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
         readonly ct?: string
       }) =>
         Effect.gen(function* answering() {
-          const waiting = pending(input.item)
+          const waiting = pending(keychain, input.item)
           if (waiting === null) {
             return { ok: false }
           }
@@ -1266,7 +1319,7 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
           if (wanted === undefined) {
             continue
           }
-          const account = askedFor(i)
+          const account = askedFor(keychain, i)
           yield* brain
             .dispatch({
               id: crypto.randomUUID(),
@@ -1298,7 +1351,9 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
         )) {
           const accounts = [
             ...new Set(
-              open.filter((item) => item.id.startsWith(`connect-${n.provider}-`)).map(askedFor),
+              open
+                .filter((item) => item.id.startsWith(`connect-${n.provider}-`))
+                .map((item) => askedFor(keychain, item)),
             ),
           ]
           for (const account of accounts) {
@@ -1473,7 +1528,7 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
             return yield* Effect.fail(new Error(`${id} isn't connected`))
           }
           const p = yield* Effect.try(() => providerOf(c.provider))
-          const client = yield* Effect.try(() => clientOf(str(held.client) || c.provider))
+          const client = yield* Effect.try(() => clientOf(keychain, str(held.client) || c.provider))
           const fresh = yield* refreshGrant(p, client, str(held.refresh_token))
           if (fresh.scopes.length > 0 && fresh.scopes.join(" ") !== c.scopes.join(" ")) {
             yield* ingest(ConnectionScopesChanged.type, { id, scopes: fresh.scopes })
@@ -1515,9 +1570,9 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
             if (refresh === "" || clientIdOf(raw) === "") {
               return yield* Effect.fail(new Error("No refresh token or client"))
             }
-            const clientKey = keepClient(n.provider, str(grant.client_kind) || "web", raw)
+            const clientKey = keepClient(keychain, n.provider, str(grant.client_kind) || "web", raw)
             const p = yield* Effect.try(() => providerOf(n.provider))
-            const client = yield* Effect.try(() => clientOf(clientKey))
+            const client = yield* Effect.try(() => clientOf(keychain, clientKey))
             const fresh = yield* refreshGrant(p, client, refresh)
             const scopes =
               fresh.scopes.length > 0
@@ -1580,6 +1635,7 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
         }).pipe(Effect.mapError((e) => (e instanceof Error ? e : new Error(String(e)))))
 
       return {
+        keychain,
         readiness,
         recover,
         finish: finishConsent,
@@ -1687,6 +1743,7 @@ export const migrate = (service: string, provider: string, kind: Kind) =>
     const connections = yield* Connections
     // Moved once something was: a mark with none (what it held couldn't be read then) counts not.
     const at = yield* brain.read(migratedAtRead, service)
+    const { keychain } = connections
     const grants = keychain
       .accounts(service)
       .filter((a) => !a.startsWith("oauth-client") && !a.startsWith("client:"))
@@ -2001,6 +2058,7 @@ const oauthClient = tool(
       if (input.client_id.trim() === "") {
         return yield* Effect.fail(new Error("No client id"))
       }
+      const { keychain } = yield* Connections
       keychain.write(
         `client:${input.provider}`,
         JSON.stringify({ installed: { client_id: input.client_id.trim() } }),

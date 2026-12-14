@@ -132,3 +132,21 @@ A bad Switch deploy is rolled back by the watch on its own. By hand:
 `ssh <core machine> sh ~/.switch/current/ship.sh rollback <live sha> <earlier sha>`. A brain to go back
 to: `~/.switch/backups/<time>-<sha>.db.zst`, one per deploy (the last 2 kept), restored with the core stopped, decompressed straight into place (never a clone of a copy: the brain's first write while a clone of it lives holds the file for seconds):
 `launchctl bootout gui/$(id -u)/ax.switch.core; zstd -d -f <backup> -o ~/.switch/brain.db; rm -f ~/.switch/brain.db-wal ~/.switch/brain.db-shm; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ax.switch.core.plist`.
+
+### Linux connection columns
+
+An opt-in offline change, only after the reader is live. Keep the existing encrypted
+backup passphrase separately, off the machine. Use a completed, tested snapshot with
+the same grants. Under ship.lock, brain.lock and backup.lock with the core stopped,
+run `bun scripts/connection-store.ts upgrade <absolute core dir> <absolute backup.pass path> <absolute snapshot dir>`
+and then `verify` with the same paths. The command takes paths only. It checks every
+source byte against the snapshot, imports only the connections service in one FULL
+transaction, verifies through the recovery envelope and retires verified originals.
+Other services, signing files, platform keys and provider sessions stay put.
+
+Repeat upgrade after interruption. Before commit, abort can discard the pending key
+with the originals intact. After commit roll back only to a release with this reader:
+use the same encrypted rows so refreshed grants and revocations survive. Never pair an
+older brain with a new keychain. Take and test a fresh encrypted backup. The live key
+is excluded; restore.sh uses Bun and the original backup.pass (RESTIC_PASSWORD_FILE)
+to unwrap it and authenticate every row. Rewrap before changing the backup password.
