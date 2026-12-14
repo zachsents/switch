@@ -281,17 +281,41 @@ interface Usage {
   output: number
 }
 
+// JSON.stringify escapes lone UTF-16 halves, but Rust rejects the entire request
+// before it can recover the id. Normalize only invalid strings, before escaping.
+export const codexRpc = (proc: Pick<Proc, "write" | "kill">, ackMs = 60_000) => {
+  const send = (m: object): void => {
+    try {
+      const line = JSON.stringify(m, (_, value: unknown) =>
+        typeof value === "string" ? value.toWellFormed() : value,
+      )
+      proc.write(`${line}\n`)
+    } catch {
+      stop("Codex request could not be written")
+    }
+  }
+  const { request, answer, close } = rpc(send)
+  const stop = (message: string) => {
+    close({ error: { message } })
+    proc.kill()
+  }
+  // Bound the acceptance handshake, never the model's work. On a lost reply
+  // retire this thread's connection so a late ack cannot start a second turn.
+  const beginRequest = async (params: Json) => {
+    const timer = setTimeout(() => stop("Codex did not acknowledge turn/start"), ackMs)
+    try {
+      return await request("turn/start", params)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return { send, request, beginRequest, answer, close }
+}
+
 const connect = (s: Start, proc: Proc) =>
   Effect.gen(function* connecting() {
     const out = channel()
-    const send = (m: object) => {
-      try {
-        proc.write(`${JSON.stringify(m)}\n`)
-      } catch {
-        // Exited; the reader ends the turn.
-      }
-    }
-    const { request, answer, close } = rpc(send)
+    const { send, request, beginRequest, answer, close } = codexRpc(proc)
 
     let thread = ""
     let { effort } = s
@@ -621,7 +645,7 @@ const connect = (s: Start, proc: Proc) =>
 
     const begin = async (input: string, uuid: string, images: readonly Image[]) => {
       children.clear()
-      const reply = await request("turn/start", {
+      const reply = await beginRequest({
         threadId: thread,
         input: inputOf(input, images),
         effort,

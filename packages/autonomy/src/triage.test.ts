@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 
-import { checkedReply } from "./triage.ts"
+import { checkedReply, clip } from "./triage.ts"
 
 const wake = { v: "wake", acts: true, person: true, mentions: ["team"], meets: ["job"] }
 const history = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`e${String(i)}`, "i"]))
@@ -23,4 +23,11 @@ test("no missing or invalid answer advances history, and live replies stay struc
   }
   expect(() => Effect.runSync(checkedReply(JSON.stringify(history), 10))).toThrow()
   expect(Effect.runSync(checkedReply(JSON.stringify({ e0: wake }), 1)).e0).toEqual(wake)
+})
+
+test("triage context never cuts an astral character in half", () => {
+  const prefix = "a".repeat(139)
+  expect(clip(`${prefix}🌲after`, 140)).toBe(`${prefix}🌲…`)
+  expect(clip(`${prefix}🌲`, 140)).toBe(`${prefix}🌲`)
+  expect(clip(`${prefix}bc`, 140)).toBe(`${prefix}b…`)
 })
