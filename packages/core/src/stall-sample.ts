@@ -8,18 +8,14 @@ export const stallSampler = () => {
   const capture = async () => {
     const started = performance.now()
     let late = 0
-    const result = await profile(
-      () =>
-        new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 30000)
-          finish = (ms) => {
-            late = ms
-            clearTimeout(timer)
-            resolve()
-          }
-        }),
-      50000,
-    )
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const timer = setTimeout(resolve, 30000)
+    finish = (ms) => {
+      late = ms
+      clearTimeout(timer)
+      resolve()
+    }
+    const result = await profile(() => promise, 50000)
     finish = undefined
     const elapsed = Math.round(performance.now() - started)
     const traces = result.stackTraces.traces
@@ -35,7 +31,7 @@ export const stallSampler = () => {
         .join("/")
       counts.set(stack, (counts.get(stack) ?? 0) + 1)
     }
-    const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 6)
+    const top = [...counts].toSorted((a, b) => b[1] - a[1]).slice(0, 6)
     console.warn("loop sample " + JSON.stringify({ elapsed, late, samples: traces.length, top }))
   }
   return (ms: number) => {
