@@ -433,6 +433,15 @@ def load_brain():
     """Takes up what the brain knows: which accounts are connected, where each one's history was, and what's recorded.
     Run again from the loop, so accounts the brain didn't show at start (the core was still coming up) are picked up.
     In Switch, the accounts with a token here and the history it saved."""
+    try:
+        _load_accounts()
+    except TimeoutError:
+        # A socket read can time out outside urllib's URLError wrapper. Keep
+        # the current cursors and dedup state until both queries succeed.
+        raise RuntimeError("mail account refresh timed out") from None
+
+
+def _load_accounts():
     found = {}
     rows, asked = brain_or_saved('entities | where id startswith "gmail-account:" | project id, facts')
     if SWITCH and asked:
@@ -449,7 +458,7 @@ def load_brain():
         known.setdefault(row["id"], json.dumps(row["facts"], sort_keys=True))
     accounts.update(found)
     accounts_ready.set()
-    log(f"following {', '.join(sorted(found))}")
+    log(f"following {len(found)} additional accounts")
 
 
 # Messages
@@ -792,6 +801,8 @@ def loop():
     every SWEEP_S as well, only to fill a gap a lost notification would leave. While push isn't working (not set up,
     or its subscription failing), every POLL_S instead, and the heartbeat says why."""
     import gmail_push
+    if SWITCH:
+        app._ready.wait()  # connections are invisible before the handshake
     beat = looked = swept = 0
     reported = None
     # periodic: while idle it answers actions only, taking up the accounts again every 15 minutes for them
@@ -810,6 +821,12 @@ def loop():
                 looked = time.time()
             except RuntimeError as e:
                 log(str(e))
+        if not accounts:
+            # Configured push is not a live reader until accounts_ready.
+            looked = 0
+            wake.wait(POLL_S)
+            wake.clear()
+            continue
         sweep = time.time() - swept >= (SWEEP_S * 0.9 if gmail_push.live() else POLL_S)
         with state_lock:
             changed = set(pushed)
