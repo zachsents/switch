@@ -251,6 +251,21 @@ const BATCH = 10
 const CATCH_UP = BATCH * 4
 const COMPACT =
   "Include every event key with its v. Omit only empty strings, empty lists and false fields. Keep notes, mentions and meets."
+const instructionsFor = (size: number) => size > BATCH ? `${SYSTEM}\n\n${COMPACT}` : SYSTEM
+
+// An incomplete answer isn't permission to ignore missing records. Check before
+// any effects so a smaller retry cannot duplicate a wake or close.
+const checkedReply = (words: string, size: number) => {
+  const reply = jsonOf(words)
+  for (let i = 0; i < size; i += 1) {
+    const verdict = field(field(reply, `e${String(i)}`), "v")
+    if (!VERDICTS.some((v) => v === verdict)) {
+      return Effect.fail(new Error(`Missing triage verdict for e${String(i)}`))
+    }
+  }
+  return Effect.succeed(reply)
+}
+
 /** Hand labels a batch reads: the user's latest removals of a mention. */
 const LABELS = 12
 const parseSeqs: (json: string) => readonly number[] = JSON.parse
@@ -1370,7 +1385,7 @@ export const makeTriage = (config: TriageConfig) =>
         ]
           .filter((x) => x !== "")
           .join("\n\n")
-        const instructions = batch.length > BATCH ? `${SYSTEM}\n\n${COMPACT}` : SYSTEM
+        const instructions = instructionsFor(batch.length)
         const stable = read === "" ? instructions : `${instructions}\n\n${read}`
         const handled = yield* brain.read(handledRead, batch)
         const sortedIn = yield* brain.read(contextRead, registeredAs, batch, handled)
@@ -1381,15 +1396,7 @@ export const makeTriage = (config: TriageConfig) =>
         const done = yield* model === undefined
           ? models.complete("triage", stable, c.item)
           : models.completeOn(model, stable, c.item)
-        const reply = jsonOf(done.text)
-        // An incomplete answer isn't permission to ignore missing records. Check
-        // before any effects so a smaller retry cannot duplicate a wake or close.
-        for (const i of batch.keys()) {
-          const verdict = field(field(reply, `e${String(i)}`), "v")
-          if (!VERDICTS.some((v) => v === verdict)) {
-            return yield* Effect.fail(new Error(`Missing triage verdict for e${String(i)}`))
-          }
-        }
+        const reply = yield* checkedReply(done.text, batch.length)
         // What the fast path woke already: noted here, not woken twice.
         const woke = yield* brain.read(fastWokeRead, batch)
         // The work that started each job a record reports on: its record wakes that work, never
