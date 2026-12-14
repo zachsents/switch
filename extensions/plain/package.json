@@ -2,7 +2,7 @@
   "name": "switch-ext-plain",
   "version": "0.1.0",
   "private": true,
-  "description": "plain's native macOS app Images as a Switch extension.",
+  "description": "The Switch apps (plain's native macOS apps) as a Switch extension.",
   "license": "MIT",
   "repository": {
     "type": "git",

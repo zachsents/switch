@@ -13,7 +13,15 @@ import type { Json } from "switch-ext-kit"
 import { lines, parse, spawnChild } from "./child.ts"
 import type { Child } from "./child.ts"
 
-const APPS = [{ prefix: "images", name: "Images" }] as const
+const APPS = [
+  { prefix: "images", name: "Images" },
+  { prefix: "people", name: "People" },
+  { prefix: "reader", name: "Reader" },
+  { prefix: "files", name: "Files" },
+  { prefix: "capture", name: "Capture" },
+  { prefix: "calendar", name: "Calendar" },
+  { prefix: "notes", name: "Notes" },
+] as const
 
 const EXTENSION = "plain"
 const field = (m: Json, key: string): Json => {
@@ -64,16 +72,22 @@ const heard = (m: Json, child: Child) => {
   }
 }
 
-const dir = process.env.PLAIN_APPS ?? path.join(homedir(), "Applications")
+/** Where an app may be installed: `PLAIN_APPS` alone when set, else the Mac's Applications
+ * folder (a release, as `Switch <Name>.app`) and the user's own (a build, as `<Name>.app`). */
+const named = process.env.PLAIN_APPS ?? ""
+const dirs = named === "" ? ["/Applications", path.join(homedir(), "Applications")] : [named]
+const find = (app: (typeof APPS)[number]) =>
+  dirs
+    .flatMap((dir) => [`Switch ${app.name}.app`, `${app.name}.app`].map((b) => path.join(dir, b)))
+    .map((bundle) => path.join(bundle, "Contents", "MacOS", app.prefix))
+    .find((binary) => existsSync(binary))
 const children = new Map<string, Child>()
-const missing: string[] = []
 for (const app of APPS) {
-  const binary = path.join(dir, `${app.name}.app`, "Contents", "MacOS", app.prefix)
-  if (existsSync(binary)) {
-    children.set(app.prefix, spawnChild(app, binary, heard))
+  const binary = find(app)
+  if (binary === undefined) {
+    process.stderr.write(`${app.name} isn't installed in ${dirs.join(" or ")}\n`)
   } else {
-    missing.push(app.name)
-    process.stderr.write(`${app.name} isn't installed in ${dir}: bun run apps\n`)
+    children.set(app.prefix, spawnChild(app, binary, heard))
   }
 }
 
@@ -101,10 +115,8 @@ const beatTo = new Set<unknown>()
 /** How it is: its apps' servers up, what isn't and why. */
 const heartbeat = () => {
   const up = [...children.values()].filter((c) => !c.exited())
-  const down = [
-    ...missing.map((name) => `${name} isn't installed`),
-    ...[...children.values()].filter((c) => c.exited()).map((c) => `${c.name} exited`),
-  ]
+  // An app that isn't installed is left out, not failing: a Mac may have any of them.
+  const down = [...children.values()].filter((c) => c.exited()).map((c) => `${c.name} exited`)
   return {
     entity: `sense:${EXTENSION}`,
     summary: up.map((c) => c.name).join(", ") || "no apps",
@@ -191,8 +203,7 @@ const events = async () => {
   ]
 }
 
-const INSTRUCTIONS =
-  "Images: plain's apps on this computer, their tools named by app (images_). Changes show in the app at once; an app that isn't running is launched in the background. Every tool returns the app's state after the change."
+const INSTRUCTIONS = `${[...children.values()].map((c) => c.name).join(", ") || "No apps"}: the Switch apps on this computer, their tools named by app (images_, people_, reader_, files_, capture_, calendar_, notes_). Changes show in the app at once; an app that isn't running is launched in the background. Every tool returns the app's state after the change.`
 
 /** A response with its result changed, if it has one. */
 const mapResult = (r: Json, f: (result: Json) => Json): Json =>

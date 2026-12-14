@@ -1,5 +1,6 @@
-// The extension as Switch runs it, over fake apps in a folder of their own: Images installed,
-// and no Tasks or Recorder, which plain no longer has.
+// The extension as Switch runs it, over fake apps in a folder of their own: Images as a build
+// names it, People as a release does (`Switch People.app`), the other five not installed, and no
+// Tasks, Recorder or Printers, which it doesn't serve.
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -13,8 +14,13 @@ const root = path.join(import.meta.dir, "..")
 const apps = mkdtempSync(path.join(tmpdir(), "plain-apps-"))
 const fake = path.join(import.meta.dir, "fake-app.ts")
 
-for (const [name, prefix] of [["Images", "images"]] as const) {
-  const macos = path.join(apps, `${name}.app`, "Contents", "MacOS")
+for (const [bundle, prefix] of [
+  ["Images", "images"],
+  ["Switch People", "people"],
+  ["Tasks", "tasks"],
+  ["Switch Printers", "printers"],
+] as const) {
+  const macos = path.join(apps, `${bundle}.app`, "Contents", "MacOS")
   mkdirSync(macos, { recursive: true })
   const binary = path.join(macos, prefix)
   writeFileSync(binary, `#!/bin/sh\nFAKE_APP=${prefix} exec bun ${JSON.stringify(fake)}\n`)
@@ -71,24 +77,30 @@ afterAll(() => {
   rmSync(apps, { recursive: true, force: true })
 })
 
-test("its heartbeat is healthy with Images, and names no Tasks or Recorder", async () => {
+test("its heartbeat is healthy with the apps installed, and names no Tasks or Printers", async () => {
   await ask("initialize", { protocolVersion: "2025-06-18" })
   send({ id: 0, method: "events/stream", params: { name: "plain.heartbeat" } })
   const data = await heartbeat.promise
-  expect(data.facts).toEqual({ failing: null, apps: 1 })
-  expect(data.summary).toBe("Images")
+  expect(data.facts).toEqual({ failing: null, apps: 2 })
+  expect(data.summary).toBe("Images, People")
 })
 
-test("its tools are Images', and they answer", async () => {
+test("its tools are the installed apps', and they answer", async () => {
   const listed = await ask("tools/list")
   const names = (Array.isArray(listed.tools) ? listed.tools : []).map((t) =>
     isJson(t) ? t.name : null,
   )
-  expect(names.map(String).toSorted((a, b) => a.localeCompare(b))).toEqual(["images_ping"])
+  expect(names.map(String).toSorted((a, b) => a.localeCompare(b))).toEqual([
+    "images_ping",
+    "people_ping",
+  ])
   expect(await ask("tools/call", { name: "images_ping", arguments: {} })).toEqual({
     content: [{ type: "text", text: "images pong" }],
   })
-  expect(await ask("tools/call", { name: "tasks_show_list", arguments: {} })).toMatchObject({
+  expect(await ask("tools/call", { name: "people_ping", arguments: {} })).toEqual({
+    content: [{ type: "text", text: "people pong" }],
+  })
+  expect(await ask("tools/call", { name: "tasks_ping", arguments: {} })).toMatchObject({
     isError: true,
   })
 })
