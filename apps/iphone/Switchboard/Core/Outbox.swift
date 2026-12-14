@@ -191,7 +191,7 @@ final class Outbox {
       done(id, seq: seq)
       return seq
     } catch let rejected as Sync.Rejected {
-      done(id)
+      refused(e)
       throw rejected
     } catch {
       if self.sync === sync { sending.remove(id) }
@@ -310,7 +310,7 @@ final class Outbox {
           done(e.id, seq: seq)
         } catch let rejected as Sync.Rejected {
           // The core read it and said no: sending it again won't change that.
-          if e.view != nil { reject(e.id, rejected.reason) } else { done(e.id) }
+          if e.view != nil { reject(e.id, rejected.reason) } else { refused(e) }
         } catch let failed as Blobs.Failed where failed.permanent {
           reject(e.id, failed.reason)
         } catch {
@@ -376,6 +376,20 @@ final class Outbox {
     }
     save()
     try? FileManager.default.removeItem(at: Self.bytes(file))
+  }
+
+  /// A steer has no bubble to recover it from. Restore it only on a definitive refusal,
+  /// never on a disconnect (the command is still queued), and never over a newer draft.
+  private func refused(_ e: Entry) {
+    if e.kind == .command, e.name == "thread.steer", has(e.id) {
+      let place = "thread:\(e.payload["thread"].str)"
+      if here.drafts[place] == nil {
+        let spans = e.payload["dictated"]
+        here.drafts[place] = Draft(text: e.payload["text"].str, dictated: spans.array.isEmpty ? nil : spans)
+        retaken[place, default: 0] += 1
+      }
+    }
+    done(e.id)
   }
 
   private func reject(_ id: String, _ reason: String) {
