@@ -86,3 +86,21 @@ test("the hook refuses an agent's heavy work over ssh on a laptop, from any mach
   // On a machine with builds allowed, its own build still runs.
   expect(hook("--wipes", "cargo build", mark)).toBeNull()
 }, 60_000)
+
+test("remote read probes are not builds, including shell and SQL heredocs", () => {
+  for (const command of [
+    "ssh their-laptop 'sqlite3 -readonly ~/.switch/brain.db' <<'SQL'\nselect seq from events where seq between 1 and 5;\nSQL",
+    "ssh -o ConnectTimeout=4 their-laptop zsh <<'END'\npython3 -I -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' config.json\n/usr/bin/log show --last 5s | grep -E 'tsc|python3|sqlite3'\nEND",
+  ]) {
+    expect(sshHeavy(command, laptops)).toBeNull()
+  }
+  for (const command of [
+    "ssh their-laptop 'sqlite3 -readonly data.db' <<'SQL'\n.backup copy.db\nSQL",
+    "ssh their-laptop 'nice -n 15 zstd -d archive.zst'",
+    "ssh their-laptop 'sh -c \"bun run check\"'",
+    "ssh their-laptop 'python3 restore.py'",
+    "ssh their-laptop 'systemctl --user stop switch-core'",
+  ]) {
+    expect(sshHeavy(command, laptops)).not.toBeNull()
+  }
+})

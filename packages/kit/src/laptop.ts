@@ -122,7 +122,7 @@ const substitute = (word: string, vars: ReadonlyMap<string, string>) =>
     : word
 
 /** The heavy program one command runs, past assignments, options and wrappers, into shells. */
-const heavyRun = (words: readonly string[]): string | null => {
+const heavyRun = (words: readonly string[], remote = false): string | null => {
   // `command -v ffmpeg` only asks where it is.
   for (let i = 0; i + 1 < words.length; i += 1) {
     if (nameOf(words[i] ?? "") === "command" && (words[i + 1] === "-v" || words[i + 1] === "-V")) {
@@ -138,6 +138,9 @@ const heavyRun = (words: readonly string[]): string | null => {
     const name = nameOf(rest[at] ?? "")
       .toLowerCase()
       .replace(/\.app$/u, "")
+    if (remote && remoteWork(name, rest.slice(at + 1), words)) {
+      return "maintenance or build"
+    }
     if (HEAVY.has(name)) {
       return name
     }
@@ -268,6 +271,7 @@ interface Walk {
   readonly read: Reader
   /** Which heavy work counts (all of it when unset): what it doesn't match runs, as light work. */
   readonly only?: (found: string) => boolean
+  readonly remote?: boolean
   /** The machines heavy work is kept off: what `ssh` runs on one of them is read as heavy work. */
   readonly kept?: ReadonlySet<string>
 }
@@ -386,19 +390,49 @@ const sshOf = (words: readonly string[]) => {
   return { host: hostOf(destination), command: words.slice(at + 1).join(" ") }
 }
 
+// Check executables, not names mentioned by a log filter. Inline probes are
+// inspectable; an arbitrary script on another machine is not.
+const remoteWork = (name: string, args: readonly string[], words: readonly string[]) => {
+  if (words.length === 2 && LIGHT.has(words[1] ?? "")) {
+    return false
+  }
+  if (name === "sqlite3") {
+    return !words.includes("-readonly")
+  }
+  if (/^python\d*(?:\.\d+)?$/u.test(name)) {
+    return !words.includes("-c") && !words.includes("-") && args.length > 0
+  }
+  if (SHELLS.has(name) && /(?:restore|ship|backup|build)\w*\.sh$/iu.test(args[0] ?? "")) {
+    return true
+  }
+  if (["bun", "npm", "pnpm", "yarn"].includes(name)) {
+    const task = args[0] === "run" ? args[1] : args[0]
+    return /^(?:install|build|check|typecheck|test)$/u.test(task ?? "")
+  }
+  return /^(?:tsc|oxlint|zstd\w*|restore\w*|restic|gunzip|rsync|fio|dd|tar|ship\.sh|systemd-run)$/iu.test(
+    name,
+  )
+}
+
 /** What an `ssh` to a machine heavy work is kept off runs there: its command, and a here document's. */
 const overSsh = (remote: { readonly host: string; readonly command: string }, h: Here) => {
   const text = [remote.command, ...hereDocuments(h.line)].join("\n")
   // Its scripts are on the other machine: none is read here.
-  // A remote script cannot be inspected locally. Catch wrapped build, restore and bulk database commands too.
+  // Read-only SQLite can still dump or back up the entire database.
   if (
-    /\b(?:(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?(?:install|build|check|typecheck|test)|tsc|oxlint|zstd\w*|restore\w*|restic|gunzip|sqlite3|rsync|fio|dd|tar|python\d*|ship\.sh|systemd-run|vacuum|create\s+(?:unique\s+)?index|reindex|systemctl\s+(?:--user\s+)?(?:stop|restart|kill|disable|mask)\s+switch-core)\b|\.(?:restore|backup)\b/iu.test(
-      text,
-    )
+    (/\b(?:sqlite3|python\d*)\b/iu.test(text) &&
+      /\b(?:vacuum|create\s+(?:unique\s+)?index|reindex|restore\w*|zstd\w*|multiprocessing|subprocess|torch|benchmark|shutil\.copy\w*|os\.system|sqlite3\.connect|concurrent\.futures)\b|(?:^|[\s"'])\.(?:dump|restore|backup|import|read|shell|system|load)\b/iu.test(
+        text,
+      )) ||
+    /\bsystemctl\s+(?:--user\s+)?(?:stop|restart|kill|disable|mask)\s+switch-core\b/iu.test(text)
   ) {
     return `maintenance or build, over ssh on ${remote.host}`
   }
-  const found = runs(text, h.w.home, new Map(), h.depth + 1, { home: h.w.home, read: () => null })
+  const found = runs(text, h.w.home, new Map(), h.depth + 1, {
+    home: h.w.home,
+    read: () => null,
+    remote: true,
+  })
   return found === null ? null : `${found}, over ssh on ${remote.host}`
 }
 
@@ -434,9 +468,9 @@ const runOne = (words: readonly string[], h: Here): string | null => {
   if (name === "eval") {
     return runs(rest.join(" "), h.dir, h.vars, h.depth, h.w)
   }
-  const found = heavyRun(words)
+  const found = heavyRun(words, h.w.remote)
   if (found !== null && (h.w.only === undefined || h.w.only(found))) {
-    return light(found, words) ? null : found
+    return found !== "maintenance or build" && light(found, words) ? null : found
   }
   if (found !== null) {
     return null
