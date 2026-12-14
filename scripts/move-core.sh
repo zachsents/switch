@@ -99,7 +99,7 @@ release_there() {
     [ ! -e "$rel/$f" ] || "$RSYNC" -a -e 'ssh -o BatchMode=yes' "$rel"/$f "$to:.switch/releases/$live/" 2>/dev/null || true
   done
   # This checkout's scripts, which have the Linux paths, until a deploy sends its own.
-  scp -q "$(dirname "$0")/ship.sh" "$(dirname "$0")/os.sh" "$(dirname "$0")/backup.sh" "$(dirname "$0")/health.ts" "$to:.switch/releases/$live/"
+  scp -q "$(dirname "$0")/connection-pair.py" "$(dirname "$0")/ship.sh" "$(dirname "$0")/os.sh" "$(dirname "$0")/backup.sh" "$(dirname "$0")/health.ts" "$to:.switch/releases/$live/"
   there "cd ~/.switch/releases/$live && tar -xzf host-linux-x64.tar.gz && [ -x switch ]" || die "the Linux build of $live didn't unpack there"
 }
 

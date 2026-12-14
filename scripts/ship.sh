@@ -276,6 +276,7 @@ tidy_backups() {
     keep=''
     [ "$kept" -lt 2 ] && keep=1
     kept=$((kept + 1))
+    [ -n "$keep" ] || rm -rf "$S/backups/${b%.zst}.connections"
     [ -n "$keep" ] || rm -f "$S/backups/$b" "$S/backups/$b-shm" "$S/backups/$b-wal" "$S/backups/${b%.zst}.head"
   done
 }
@@ -314,7 +315,7 @@ stores() {
 swap() {
   to=$1 label=$2
   # The last swap's backup still reading the brain would hold this one's checkpoint off.
-  lk 900 "$S/swap-backup.lock" true || say "the last swap's backup is still running"
+  lk 900 "$S/swap-backup.lock" true || { say "the last swap's backup is still running"; exit 1; }
   paused=0
   if [ "${3:-}" = pause ]; then
     paused=$(curl -sf -m 60 -X POST "http://127.0.0.1:$PORT/pause" || true)
@@ -345,6 +346,16 @@ swap() {
     tc=$(now)
     ck=$(sqlite3 -cmd ".timeout 10000" "$S/brain.db" "PRAGMA wal_checkpoint(TRUNCATE);" || true)
     b=$S/backups/$(date +%Y%m%d-%H%M%S)-$label.db
+    if [ "$OS" = Linux ]; then
+      # Only the small service, while the writer is still stopped. No live-key copy.
+      # Reap incomplete pairs under brain.lock, never in the concurrent tidy.
+      for pair in "$S/backups/"????????-??????-*.db.connections; do
+        [ ! -d "$pair" ] || [ -f "${pair%.connections}.zst" ] || rm -rf "$pair"
+      done
+      [ "${ck%%|*}" = 0 ] && [ ! -s "$S/brain.db-wal" ] &&
+        python3 "$(dirname "$SELF")/connection-pair.py" capture "$S" "$b.connections" ||
+        { say "FAILED: can't pair the checkpoint and connection store"; exit 1; }
+    fi
     sqlite3 -readonly "file:$S/brain.db?immutable=1" "SELECT coalesce(max(seq), 0) FROM events;" >"$b.head" 2>/dev/null ||
       rm -f "$b.head"
     steps="$steps, checkpointed $(since "$tc") s"
@@ -410,7 +421,8 @@ backup_brain() {
   # Keep a capped compressor ahead of the paced reader so the held WAL
   # can close well within the next swap's lock timeout.
   [ -z "${SWITCH_BACKUP_MIB:-}" ] || level=-1
-  (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T1 "$level" -c | uncached out "$b.zst.part") && mv "$b.zst.part" "$b.zst" ||
+  (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T1 "$level" -c |
+    pair_stream "$b.connections/brain" | uncached out "$b.zst.part") && mv "$b.zst.part" "$b.zst" ||
     { rm -f "$b.zst.part"; return 1; }
 }
 
@@ -1285,7 +1297,11 @@ backed_up() {
   sha=$1
   lk 900 "$S/swap-backup.lock" true || { say "the swap's backup is still running after 15 min"; return 1; }
   b=$(deploy_backups | head -1)
-  (set -o pipefail; uncached in "$S/backups/$b" | zstd -q -t) 2>/dev/null || say "the swap's backup $b is damaged"
+  case $b in
+    ????????-??????-"$sha".db.zst) ;;
+    *) say "FAILED: missing swap backup for $sha"; return 1 ;;
+  esac
+  (set -o pipefail; uncached in "$S/backups/$b" | zstd -q -t) 2>/dev/null || { say "the swap's backup $b is damaged"; return 1; }
   curl -sf -m 15 --retry 4 --retry-all-errors --retry-delay 5 -X POST "http://127.0.0.1:$PORT/backup?label=$sha&brain=$S/backups/${b%.zst}" >/dev/null ||
     say "backup: the core didn't take it"
 }
@@ -1422,7 +1438,7 @@ build() {
     behind bun build --compile packages/migrate/src/main.ts --outfile "$work/switch-migrate" >/dev/null
   fi
   place "$work/switch-migrate" "$rel"
-  cp scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh scripts/deploy.sh "$rel/"
+  cp scripts/connection-pair.py scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh scripts/deploy.sh "$rel/"
   # Each target's binary and provider runtime, as the hosts take them: a Mac's as "Switch Host.app",
   # signed and zipped (kept unpacked until it's notarized), any other's as scripts/install-host.sh
   # lays it out. A Mac's that won't build or sign fails the deploy, since its hosts couldn't follow
@@ -1528,7 +1544,7 @@ case ${1:-} in
   tidy) tidy; say "tidied: backups $(du -sh "$S/backups" | cut -f1), releases $(du -sh "$S/releases" | cut -f1)" ;;
   # lockf and flock run a program, not a function of this script's: the lock first, then itself at
   # background in it.
-  tidy-bg) lk 0 "$S/tidy.lock" sh "$SELF" tidy-low ;;
+  tidy-bg) lk 900 "$S/swap-backup.lock" true && lk 0 "$S/tidy.lock" sh "$SELF" tidy-low ;;
   tidy-low) background sh "$SELF" tidy ;;
   watch) watch "$2" "${3:-}" ;;
   rollback) rollback "$2" "${3:-}" ;;

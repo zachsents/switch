@@ -310,3 +310,12 @@ tailscale_cli() {
 tailnet_self() {
   "$(tailscale_cli)" status --self --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'
 }
+
+# Receipt for a Linux swap's compressed brain, on the already limited stream.
+pair_stream() {
+  if [ "$OS" = Linux ]; then
+    python3 "$(dirname "$0")/connection-pair.py" stream "$1"
+  else
+    cat
+  fi
+}
