@@ -16,7 +16,7 @@ nonisolated extension SIS.Key {
   /// The light along the foot of a well, where the face meets it.
   static let lip = SIS.color(day: 0xFFFFFF, night: 0xFFFFFF, alpha: (1, 0.3))
   /// A key latched down (a chosen chip): deeper than a held key, so the choice reads at a glance.
-  static let latched = SIS.color(day: 0xD4D4D4, night: 0x1C1C1C)
+  static let latched = SIS.color(day: 0xD4D4D4, night: 0x0E0E0E)
   /// The rim round a dark slot at night, so it holds its shape on the dark face.
   static let rim = SIS.color(day: 0xFFFFFF, night: 0xFFFFFF, alpha: (0, 0.16))
   /// The shade along the top of whatever is down (a held key, a ticked box, a well).

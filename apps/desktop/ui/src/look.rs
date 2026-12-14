@@ -190,7 +190,7 @@ impl Look {
             key_lit_top: h(if on_dark { mix(bg, 0xffffff, 0.19) } else { mix(bg, 0x000000, 0.02) }),
             key_lit_bottom: h(if on_dark { mix(bg, 0xffffff, 0.11) } else { mix(bg, 0x000000, 0.09) }),
             key_pressed: h(if on_dark { mix(bg, 0x000000, 0.35) } else { mix(bg, 0x000000, 0.1) }),
-            key_latched: h(if on_dark { mix(bg, 0xffffff, 0.06) } else { mix(bg, 0x000000, 0.17) }),
+            key_latched: h(if on_dark { mix(bg, 0x000000, 0.45) } else { mix(bg, 0x000000, 0.17) }),
             go: h(go),
             go_press: h(mix(go, 0, 0.2)),
             go_border: h(mix(go, 0, 0.45)),
