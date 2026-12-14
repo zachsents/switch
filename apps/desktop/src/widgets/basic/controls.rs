@@ -267,7 +267,8 @@ pub fn choice_picker(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
             .children(options.iter().map(|(v, label)| {
                 let on = chosen.contains(v);
                 let (choose, v) = (choose.clone(), v.clone());
-                kit::button(ctx.id(c, &format!("chip:{v}")), Btn::Key, true, &l)
+                // Chosen, it's built bare (a key's face would light it under the pointer) and inked.
+                kit::button(ctx.id(c, &format!("chip:{v}")), if on { Btn::Bare } else { Btn::Key }, true, &l)
                     .role(gpui::Role::Button)
                     .aria_label(label.clone())
                     .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
@@ -1012,5 +1013,18 @@ fn inked(d: gpui::Stateful<gpui::Div>, l: &Look) -> gpui::Stateful<gpui::Div> {
     let seat = |color: gpui::Hsla, y: f32, blur: f32, inset: bool| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset };
     let down = vec![seat(gpui::black().opacity(if l.dark { 0.55 } else { 0.5 }), 1., 1.5, true), seat(l.key_light, 1., 0., false)];
     let ink = l.ink;
-    d.mt(px(1.)).mb(px(-1.)).border_color(ink).bg(face).shadow(down).text_color(l.bg).hover(move |s| s.bg(ink))
+    d.h(u(22.))
+        .rounded(u(4.))
+        .px(u(8.))
+        .text_size(u(12.))
+        .line_height(u(16.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .border_1()
+        .mt(px(1.))
+        .mb(px(-1.))
+        .border_color(ink)
+        .bg(face)
+        .shadow(down)
+        .text_color(l.bg)
+        .hover(move |s| s.bg(ink))
 }
