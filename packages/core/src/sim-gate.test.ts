@@ -51,6 +51,7 @@ indexing(`" 1.0 /usr/libexec/mds_stores"`)
 fake(
   "vm_stat",
   `echo "Mach Virtual Memory Statistics: (page size of 16384 bytes)"
+echo "Swapouts:                                          0."
 echo "Pages purgeable:                                    0."
 echo "Pages wired down:                              131072."
 echo "Anonymous pages:                        $(cat "${dir}/used" 2> /dev/null || echo 262144)."
