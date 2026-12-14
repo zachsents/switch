@@ -4,6 +4,7 @@
 // was asked. A read of cold pages holds its reader, never the core.
 import { Database } from "bun:sqlite"
 
+import { cost } from "./cost.ts"
 import { readNames, runAsked } from "./reads.ts"
 import type { Read } from "./reads.ts"
 
@@ -24,6 +25,7 @@ type Ask =
 
 /** A read's answer, with the name of the read that made it. */
 interface Done {
+  readonly runMs: number
   readonly kind: "done"
   readonly id: number
   readonly name: string
@@ -81,11 +83,13 @@ const answered = (db: Database | null, ask: Extract<Ask, { kind: "read" }>): Ans
       throw new Error("The reader has no brain open")
     }
     // Inside one transaction, so a read of several statements sees one moment of the brain.
+    const started = performance.now()
     const ran = timedRead(ask.name, () => db.transaction(() => runAsked(db, ask))())
+    const runMs = performance.now() - started
     if (ran === undefined) {
       throw new Error(`No read ${ask.name} in this reader`)
     }
-    return { kind: "done", id: ask.id, name: ask.name, value: ran.value }
+    return { kind: "done", runMs, id: ask.id, name: ask.name, value: ran.value }
   } catch (error) {
     return {
       kind: "failed",
@@ -114,6 +118,7 @@ export const serveReads = () => {
 }
 
 interface Pending {
+  sent: number
   readonly ask: Extract<Ask, { kind: "read" }>
   readonly eligible: readonly Thread[]
   readonly settle: (done: Done) => void
@@ -145,6 +150,7 @@ const mismatch = (expected: readonly string[], names: readonly string[]) => {
 /** Post only to an idle reader. A worker cannot hand queued work back while it runs SQL. */
 const send = (thread: Thread, pending: Pending) => {
   try {
+    pending.sent = performance.now()
     thread.active = pending
     thread.worker.postMessage(pending.ask)
   } catch (error) {
@@ -302,6 +308,7 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
     next += 1
     const id = next
     const pending: Pending = {
+      sent: t0,
       eligible,
       ask: {
         kind: "read",
@@ -312,6 +319,7 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
       },
       settle: (done) => {
         if (isDoneOf(read, done)) {
+          cost(read.name, behind === 0 ? 0 : pending.sent - t0, done.runMs, performance.now() - t0)
           asked.resolve(done.value)
         } else {
           asked.reject(new Error(`${read.name}: answered as ${done.name}`))
