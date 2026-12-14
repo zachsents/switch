@@ -31,7 +31,7 @@ pub fn entity(cx: &mut App) -> Entity<Replying> {
 }
 
 fn place(space: &str) -> String {
-    format!("space:{space}")
+    if space.starts_with("post:") { space.to_string() } else { format!("space:{space}") }
 }
 
 /// What the box in `space` replies to now.
@@ -94,6 +94,14 @@ pub fn answer(space: &str, at: usize, reply: String, cx: &mut App) {
 /// Something of the user's own is in a reply.
 pub fn answered(replies: &[Reply]) -> bool {
     replies.iter().any(|r| !r.reply().trim().is_empty())
+}
+
+/// The outbox restored a failed post, including its quoted passages.
+pub fn reload(space: &str, cx: &mut App) {
+    entity(cx).update(cx, |r, cx| {
+        r.held.remove(space);
+        cx.notify();
+    });
 }
 
 pub fn clear(space: &str, cx: &mut App) {

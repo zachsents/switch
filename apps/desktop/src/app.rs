@@ -37,6 +37,7 @@ pub const NARROW: f32 = 720.;
 pub struct Root {
     rail: Entity<Rail>,
     chats: HashMap<String, Entity<ChatView>>,
+    discussion: Option<(crate::brain::Reply, Entity<ChatView>)>,
     threads: HashMap<String, Entity<ThreadView>>,
     /// Each task's feed, right of its page (feed.rs).
     feeds: HashMap<String, Entity<Feed>>,
@@ -110,6 +111,9 @@ impl Root {
         .detach();
         cx.observe_window_appearance(window, |this, window, cx| this.restyle(window, cx)).detach();
         cx.observe_in(&Nav::entity(cx), window, |this, _, _, cx| {
+            if Shell::entity(cx).read(cx).discussion.is_some() {
+                Shell::update(cx, |s| s.discussion = None);
+            }
             this.prefetch(cx);
             crate::menu::refresh(&mut this.menus, cx);
             cx.notify();
@@ -119,7 +123,7 @@ impl Root {
         cx.observe_global_in::<Held>(window, |this, window, cx| this.restyle(window, cx)).detach();
         let rail = cx.new(|cx| Rail::new(window, cx));
         let palette = cx.new(|cx| Palette::new(window, cx));
-        let mut root = Root { rail, chats: HashMap::new(), threads: HashMap::new(), feeds: HashMap::new(), columns: HashMap::new(), drew_ready: false, palette, finds: HashMap::new(), rename: None, menus: None, boxed: None, focused_last: None, swipe: (0., std::time::Instant::now(), false), sheet_focus: cx.focus_handle(), sheet_restore: None };
+        let mut root = Root { rail, discussion: None, chats: HashMap::new(), threads: HashMap::new(), feeds: HashMap::new(), columns: HashMap::new(), drew_ready: false, palette, finds: HashMap::new(), rename: None, menus: None, boxed: None, focused_last: None, swipe: (0., std::time::Instant::now(), false), sheet_focus: cx.focus_handle(), sheet_restore: None };
         root.restyle(window, cx);
         root
     }
@@ -188,6 +192,10 @@ impl Root {
 
     /// The cursor in the page's box: a space's, or a running task's steer box.
     fn focus_page_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, side)) = &self.discussion {
+            side.clone().update(cx, |c, cx| c.focus_box(window, cx));
+            return;
+        }
         // The page shown, which may be Home for a space not yet known.
         let Some(page) = self.boxed.clone() else { return };
         match &page {
@@ -307,6 +315,32 @@ impl Render for Root {
         let shell = Shell::entity(cx).read(cx);
         let searching = matches!(shown, Page::Space(_)) && shell.searching_in.as_deref() == Some(here.as_str());
         let shortcuts_open = shell.shortcuts;
+        let source = shell.discussion.as_ref().filter(|(space, _)| space == &here && matches!(&shown, Page::Space(_))).map(|(_, r)| r.clone());
+        if self.discussion.as_ref().map(|(r, _)| r) != source.as_ref() {
+            self.discussion = source.map(|r| {
+                let view = cx.new(|cx| ChatView::in_post(here.clone(), Some(r.clone()), window, cx));
+                (r, view)
+            });
+            if self.discussion.is_none() {
+                cx.defer_in(window, |this, window, cx| this.focus_page_box(window, cx));
+            }
+        }
+        let side = self.discussion.as_ref().map(|(r, view)| {
+            let title = match r {
+                crate::brain::Reply::Quote { text, .. } => text.clone(),
+                _ => "Thread".to_string(),
+            };
+            div()
+                .id("discussion")
+                .flex().flex_col().min_h_0().h_full()
+                .child(div().flex().flex_none().items_center().border_b(px(l.w2)).border_color(l.line2).h(u(30.)).px(u(8.)).gap(u(8.))
+                    .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(l.ink).child(title))
+                    .child(crate::kit::button("close-thread", crate::kit::Btn::Flat, true, &l)
+                        .aria_label("Close thread")
+                        .on_click(|_, _, cx| Shell::update(cx, |s| s.discussion = None))
+                        .child("✕")))
+                .child(div().flex_1().min_h_0().child(view.clone()))
+        });
         let find = searching.then(|| self.find(&here, window, cx));
         if shortcuts_open && self.sheet_restore.is_none() {
             self.sheet_restore = Some(window.focused(cx));
@@ -324,6 +358,16 @@ impl Render for Root {
             // A piece of work opened is the page under the band, its feed of updates at its right.
             let side = self.feed(t, cx);
             div().flex().size_full().child(chat.h_full()).child(side).into_any_element()
+        } else if let Some(side) = side {
+            if width < l.z(WIDE) {
+                side.w_full().into_any_element()
+            } else {
+                div().flex().size_full()
+                    .child(div().flex_none().w(rail_w).h_full().border_r(px(l.w1)).border_color(l.line1).child(self.rail.clone()))
+                    .child(chat.h_full())
+                    .child(side.flex_none().w(window.viewport_size().width * 0.27).border_l(px(l.w1)).border_color(l.line1))
+                    .into_any_element()
+            }
         } else if narrow {
             crate::kit::pane_scroll(
                 "narrow",
@@ -370,6 +414,8 @@ impl Render for Root {
                 } else if s.busy(shown.as_deref()) {
                     // The palette, ⌘F's bar or the rename takes it, as a key of its own.
                     cx.propagate();
+                } else if s.discussion.is_some() && !crate::platform::dictation::dictating(cx) {
+                    Shell::update(cx, |s| s.discussion = None);
                 } else if crate::platform::dictation::dictating(cx) {
                     // Escape drops a dictation under way, else goes up.
                     crate::platform::dictation::cancel(cx);
@@ -445,7 +491,7 @@ impl Render for Root {
             // ⇧⌘A: the system's file panel, its files to the box of the space open.
             .on_action(cx.listener(|this, _: &AttachFiles, window, cx| {
                 let Some(Page::Space(space)) = this.boxed.clone() else { return };
-                let Some(chat) = this.chats.get(&space).cloned() else { return };
+                let Some(chat) = this.discussion.as_ref().map(|(_, v)| v.clone()).or_else(|| this.chats.get(&space).cloned()) else { return };
                 let b = chat.read(cx).chatbox.clone();
                 b.update(cx, |b, cx| b.pick_files(window, cx));
             }))
@@ -462,7 +508,7 @@ impl Render for Root {
             // A paste with nothing focused goes to the page's box, as one from its column does.
             .on_action(cx.listener(|this, _: &ui_sdk::native::text_field::Paste, window, cx| match this.boxed.clone() {
                 Some(Page::Space(space)) => {
-                    if let Some(c) = this.chats.get(&space).cloned() {
+                    if let Some(c) = this.discussion.as_ref().map(|(_, v)| v.clone()).or_else(|| this.chats.get(&space).cloned()) {
                         let b = c.read(cx).chatbox.clone();
                         b.update(cx, |b, cx| b.paste_outside(window, cx));
                     }
@@ -477,7 +523,7 @@ impl Render for Root {
             // Files dropped anywhere on the window join the box of the space open.
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                 if let Page::Space(space) = Nav::entity(cx).read(cx).page.clone()
-                    && let Some(c) = this.chats.get(&space).cloned()
+                    && let Some(c) = this.discussion.as_ref().map(|(_, v)| v.clone()).or_else(|| this.chats.get(&space).cloned())
                 {
                     c.update(cx, |c, cx| c.drop_paths(paths, window, cx));
                 }
@@ -491,10 +537,12 @@ impl Render for Root {
                 let page = Nav::entity(cx).read(cx).page.clone();
                 // Something with the focus that isn't a field is a button: Space presses it.
                 let pressing = window.focused(cx).is_some();
-                let took = match &page {
+                let took = if let Some((_, side)) = &this.discussion {
+                    side.clone().update(cx, |c, cx| c.typed_outside(e, pressing, window, cx))
+                } else { match &page {
                     Page::Space(space) => this.chats.get(space).cloned().is_some_and(|c| c.update(cx, |c, cx| c.typed_outside(e, pressing, window, cx))),
                     Page::Thread(t, _) => this.threads.get(t).cloned().is_some_and(|v| v.update(cx, |v, cx| v.typed_outside(e, pressing, window, cx))),
-                };
+                }};
                 if took {
                     cx.stop_propagation();
                 }

@@ -83,7 +83,14 @@ import {
 import type { ActionItem, ItemFields, ItemWidget } from "./items.ts"
 import { ItemWidgets } from "./item-widgets.ts"
 import { field } from "./json.ts"
-import { MemoryForgotten, MemoryWritten, rulesFor, remember, saidFrom } from "./memory.ts"
+import {
+  ForgetMemory,
+  MemoryForgotten,
+  MemoryWritten,
+  rulesFor,
+  remember,
+  saidFrom,
+} from "./memory.ts"
 import { queryWarning, wakesWarning } from "./names.ts"
 import { prepare, run } from "./records-query.ts"
 import { rulesAt, wakeRuleMemory, wakeRuleName } from "./rules.ts"
@@ -1313,6 +1320,40 @@ const rememberTool = tool(
     }),
 )
 
+const forgetTool = tool(
+  "forget",
+  {
+    closed: true,
+    description:
+      "Forget held memories for good, by id: one the user said is wrong or gone, a rule about something that no longer exists. Each is marked forgotten and leaves your context; nothing it replaced comes back. Say why. To change what one says instead, use remember with its id.",
+    input: Schema.Struct({
+      ids: Schema.Array(Schema.String),
+      why: Schema.String,
+    }),
+  },
+  (input) =>
+    Effect.gen(function* forgetting() {
+      const brain = yield* Brain
+      if (input.ids.length === 0 || !input.why.trim()) {
+        return yield* new Rejected({ reason: "Give the memories' ids and why", check: true })
+      }
+      const forgotten: string[] = []
+      const missing: string[] = []
+      for (const id of new Set(input.ids)) {
+        const done = yield* Effect.result(
+          brain.dispatch({
+            id: crypto.randomUUID(),
+            type: ForgetMemory.type,
+            source: "agent",
+            payload: { id, restore: [] },
+          }),
+        )
+        ;(done._tag === "Success" ? forgotten : missing).push(id)
+      }
+      return missing.length === 0 ? { forgotten } : { forgotten, not_live: missing }
+    }),
+)
+
 /** A resource alarm as its wake rule keeps it, or null without a question or a line to cross. */
 const alarmRule = (
   name: string,
@@ -2070,6 +2111,7 @@ export const autonomyApp = defineApp<
     closeItem,
     followItem,
     rememberTool,
+    forgetTool,
     wakeRuleTool,
     settingTool,
     coverTool,

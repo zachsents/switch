@@ -325,6 +325,19 @@ impl Palette {
         groups(&model(cx).read(cx).brain, &here, &self.query(cx), if self.query(cx).trim().is_empty() || making { &[] } else { &self.hits }, &self.made, making)
     }
 
+    fn quote(&mut self, c: &Choice, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating.is_some() || self.query(cx).trim() != self.settled { return; }
+        let Go::Space(source, Some(seq)) = &c.go else { return };
+        let here = crate::commands::here(cx);
+        let anchor = crate::brain::Anchor { at: Some(0), source_space: Some(source.clone()), ..Default::default() };
+        let quote = crate::brain::Reply::Message { seq: *seq, text: c.label.clone(), anchor, reply: None };
+        self.close(window, cx);
+        let thread = Shell::entity(cx).read(cx).discussion.as_ref()
+            .filter(|(space, _)| space == &here)
+            .and_then(|(_, root)| root.source()).map(|seq| format!("post:{here}:{seq}"));
+        crate::replying::attach(thread.as_deref().unwrap_or(&here), quote, cx);
+    }
+
     fn choose(&mut self, c: Choice, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating.is_some() { return; }
         match c.go {
@@ -414,7 +427,11 @@ impl Palette {
             "enter" => {
                 cx.stop_propagation();
                 if let Some(c) = flat.get(self.highlight.min(flat.len().saturating_sub(1))).cloned() {
-                    self.choose(c, window, cx);
+                    if e.keystroke.modifiers.shift && matches!(&c.go, Go::Space(_, Some(_))) {
+                        self.quote(&c, window, cx);
+                    } else {
+                        self.choose(c, window, cx);
+                    }
                 }
             }
             "escape" => {
@@ -477,6 +494,7 @@ impl Palette {
                     lit_row = rows.len();
                 }
                 let chosen = c.clone();
+                let quoted = c.clone();
                 rows.push(
                     div()
                         .id(ElementId::Name(c.key.clone().into()))
@@ -497,6 +515,15 @@ impl Palette {
                         .on_click(cx.listener(move |this, _, window, cx| this.choose(chosen.clone(), window, cx)))
                         .child(div().flex().w(u(18.)).flex_none().justify_center().child(icon(&c.icon, derived, &l)))
                         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(c.label.clone())))
+                        .when(matches!(&c.go, Go::Space(_, Some(_))), |d| d.child(
+                            kit::button(SharedString::from(format!("quote-{}", c.key)), kit::Btn::Flat, self.creating.is_none(), &l)
+                                .aria_label("Quote")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.quote(&quoted, window, cx);
+                                }))
+                                .child("Quote")
+                        ))
                         .when(!c.keys.is_empty(), |d| d.child(div().flex_none().text_color(l.ink2).child(SharedString::from(c.keys.clone()))))
                         .into_any_element(),
                 );

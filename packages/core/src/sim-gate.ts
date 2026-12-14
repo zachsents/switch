@@ -94,7 +94,7 @@ if [ -n "$boots" ]; then
     # again, past the gate. A harness's walks each booted it again here for 26 min on Dec 9.
     tripped=\${SWITCH_DIR:-$HOME/.switch}/simulator/tripped
     if [ -f "$tripped" ]; then
-      echo "simulator: it was shut down for overloading this Mac ($(cut -d' ' -f3- "$tripped")). Don't boot it here: come back in a later turn (a watch), and boot it only with scripts/simulator.sh up." >&2
+      echo "simulator: it was shut down for overloading this Mac ($(cut -d' ' -f3- "$tripped")). Don't boot it here: set a script running sh scripts/sim-gate.sh 86400, retry when it ends (the Mac eased), and boot it only with scripts/simulator.sh up." >&2
       exit 75
     fi
     sh "$here/sim-gate.sh" 0 || exit 75
@@ -126,7 +126,7 @@ if [ -n "$release" ] && up; then
   echo "cargo: an iPhone simulator is up; this release build waits for it to go down, $((wait_s / 60)) min at most." >&2
   while up; do
     if [ "$waited" -ge "$wait_s" ]; then
-      echo "cargo: the simulator stayed up, so this release build didn't start (both don't fit in memory). Don't retry now: come back in a later turn (a watch)." >&2
+      echo "cargo: the simulator stayed up, so this release build didn't start (both don't fit in memory). Don't retry now: set a script that ends once no launchd_sim runs, and retry when it ends." >&2
       exit 75
     fi
     sleep 15

@@ -39,6 +39,8 @@ struct Said: View {
   var onUnsend: (() -> Void)?
   /// Set once it's in the log: a reply to it whole, in the box.
   var onReply: (() -> Void)?
+  var onThread: ((String?) -> Void)?
+  var onQuote: ((String) -> Void)?
   /// The spaces it shows in, when more than one: each a Remove from it.
   var removals: [(id: String, name: String)] = []
   var onRemove: ((String) -> Void)?
@@ -62,9 +64,31 @@ struct Said: View {
 
   var body: some View { Perf.timed("Said") { timedBody } }
 
+  private var quoteRuns: [String]? {
+    guard insets.contains(where: { $0.reply.anchor?.at != nil }) else { return nil }
+    var last = 0
+    var runs: [String] = []
+    for inset in insets {
+      let next = inset.reply.anchor?.at ?? last
+      guard next >= last, next <= text.utf16.count,
+        let range = Range(NSRange(location: last, length: next - last), in: text)
+      else { return nil }
+      runs.append(String(text[range]))
+      last = next
+    }
+    runs.append(String(text[String.Index(utf16Offset: last, in: text)...]))
+    return runs
+  }
+
   @ViewBuilder private var timedBody: some View {
+    let runs = quoteRuns
+    let tailText = runs?.last ?? text
     InsetStack {
-      ForEach(insets, id: \.reply) { inset in
+      ForEach(insets.indices, id: \.self) { i in
+        let inset = insets[i]
+        if let runs, !runs[i].isEmpty {
+          words(runs[i], last: false).padding(.bottom, 6)
+        }
         InsetRow(inset: inset, right: !agent) { onInset?(inset.reply) }
           .layoutValue(key: Stretched.self, value: true)
           .padding(.horizontal, -6)
@@ -77,7 +101,7 @@ struct Said: View {
             .padding(.bottom, 6)
         }
       }
-      if !text.isEmpty { words }
+      if !tailText.isEmpty { words(tailText, last: true) }
     }
       .padding(.horizontal, 12)
       .padding(.vertical, 7)
@@ -132,11 +156,11 @@ struct Said: View {
       }
   }
 
-  @ViewBuilder private var words: some View {
+  @ViewBuilder private func words(_ segment: String, last: Bool) -> some View {
     if agent {
-      AgentWords(text: text, marks: marks, more: detail?.isEmpty == false, paragraph: paragraph) { onRead?(whole) }
+      AgentWords(text: segment, marks: marks, more: last && detail?.isEmpty == false, paragraph: paragraph) { onRead?(whole) }
     } else {
-      UserWords(text: text, marks: marks) { onRead?(text) }
+      UserWords(text: segment, marks: marks) { onRead?(text) }
     }
   }
 
@@ -150,6 +174,12 @@ struct Said: View {
       return AnyView(
         Group {
           TapbackMenu(mine: was, ink: ink) { r in onWords(words, r, was) }
+          if let onQuote, !words.isEmpty, text.components(separatedBy: words).count == 2 {
+            Button("Quote", systemImage: "quote.opening") { onQuote(words) }
+          }
+          if let onThread, !words.isEmpty, text.components(separatedBy: words).count == 2 {
+            Button("Thread", systemImage: "text.bubble") { onThread(words) }
+          }
           Button {
             UIPasteboard.general.string = words
           } label: {
@@ -169,6 +199,7 @@ struct Said: View {
   }
 
   @ViewBuilder private var keys: some View {
+    if let onThread { Button("Thread", systemImage: "text.bubble") { onThread(nil) } }
     if let onReply { Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply) }
     Button {
       UIPasteboard.general.string = whole
@@ -471,7 +502,10 @@ struct TapbackMenu: View {
     // Two rows of four, spread across the menu: a palette scrolls past six, which hid yes and no.
     row(Reaction.allCases.prefix(4))
     row(Reaction.allCases.dropFirst(4))
-    if let onEmoji { Button("Emoji", systemImage: "face.smiling", action: onEmoji) }
+    if let onEmoji {
+      Button("Emoji", systemImage: "face.smiling", action: onEmoji)
+        .menuActionDismissBehavior(.enabled)
+    }
   }
 
   private func row(_ reactions: ArraySlice<Reaction>) -> some View {
@@ -486,6 +520,8 @@ struct TapbackMenu: View {
             Tapbacks.image(r, chosen: mine == r, ink: ink, scheme: scheme)
           }
         }
+        // Each palette entry commits a single choice, including removing the current one.
+        .menuActionDismissBehavior(.enabled)
       }
     }
     .controlGroupStyle(.palette)
@@ -568,7 +604,7 @@ private struct InsetRow: View {
     Button(action: go) {
       Group {
         switch inset.reply {
-        case .quote(_, let text, _, _), .message(_, let text, _):
+        case .quote(_, let text, _, _, _), .message(_, let text, _, _):
           Text(text)
             .lineLimit(3)
             .multilineTextAlignment(.leading)
