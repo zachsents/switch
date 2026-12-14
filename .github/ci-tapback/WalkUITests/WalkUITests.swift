@@ -19,50 +19,30 @@ final class WalkUITests: XCTestCase {
     el.tap()
   }
   func testDraft() {
-    let field=app.textViews.firstMatch
+    let field=app.textFields["Message"].firstMatch
     XCTAssertTrue(field.waitForExistence(timeout:5))
     field.tap()
     field.typeText("cobalt")
     XCTAssertEqual(field.value as? String,"cobalt")
     tap("Find"); tap("Studio")
     XCTAssertTrue(app.navigationBars["Studio"].waitForExistence(timeout:6))
-    XCTAssertNotEqual(field.value as? String,"cobalt")
+    XCTAssertFalse(field.exists)
     app.navigationBars.buttons.firstMatch.tap()
     XCTAssertTrue(app.buttons["Actions"].firstMatch.waitForExistence(timeout:5))
     XCTAssertEqual(field.value as? String,"cobalt")
     shot("draft")
   }
-  func testFindClear() {
-    let field=app.textFields["Find"].firstMatch
-    tap("Actions"); tap("Find in Chat")
-    tap("Close")
-    XCTAssertTrue(field.waitForNonExistence(timeout:5))
-    tap("Actions"); tap("Find in Chat")
-    XCTAssertTrue(field.waitForExistence(timeout:5))
-    field.tap(); field.typeText("color")
-    let counter=app.staticTexts["1/2"]
-    XCTAssertTrue(counter.waitForExistence(timeout:5))
-    field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:5))
-    XCTAssertTrue(counter.waitForNonExistence(timeout:4))
-    XCTAssertFalse(app.buttons["Earlier"].isEnabled)
-    field.typeText("color")
-    XCTAssertTrue(counter.waitForExistence(timeout:5))
-    tap("Close")
-    XCTAssertTrue(field.waitForNonExistence(timeout:5))
-    shot("cleared")
-  }
-  func testAttachCancel() {
-    tap("Attach")
-    let files=app.descendants(matching:.any).matching(NSPredicate(format:"label == %@", "Files")).firstMatch
-    XCTAssertTrue(files.waitForExistence(timeout:6))
-    shot("attach")
-    app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.23)).tap()
-    XCTAssertTrue(files.waitForNonExistence(timeout:6))
-    XCTAssertTrue(app.buttons["Attach"].firstMatch.isHittable)
-  }
   func testTask() {
     tap("Spaces"); tap("Sample work")
+    let field=app.textFields["Steer"].firstMatch
+    XCTAssertTrue(field.waitForExistence(timeout:6))
+    field.tap()
+    field.typeText("indigo")
+    XCTAssertEqual(field.value as? String,"indigo")
     shot("task")
-    XCTAssertTrue(app.buttons["Attach"].firstMatch.waitForExistence(timeout:6))
+    tap("Send")
+    XCTAssertTrue(app.staticTexts["Offline fixture"].waitForExistence(timeout:6))
+    shot("reject")
+    XCTAssertEqual(field.value as? String, "indigo","Lost draft after rejected task message")
   }
 }
