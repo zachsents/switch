@@ -185,6 +185,7 @@ struct Said: View {
           } label: {
             Label("Copy", systemImage: "doc.on.doc")
           }
+          ShareLink(item: words)
         })
     }
   }
