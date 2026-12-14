@@ -308,7 +308,7 @@ export const TaskEnded = defineEvent(
     task: ThreadId,
     parent: ThreadId,
     title: Schema.String,
-    status: Schema.Literals(STATUSES),
+    status: Schema.Literals([...STATUSES, "blocked"]),
     result: Schema.String,
     costUsd: Schema.Number,
     /** The model that wrote the report. */

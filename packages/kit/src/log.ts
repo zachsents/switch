@@ -159,12 +159,12 @@ const toStored = (row: Row): StoredEvent => ({ ...row, payload: parseJson(row.pa
 
 const checked = (def: { readonly check: Check } | undefined, d: Draft) => {
   if (!def) {
-    return new Rejected({ reason: `Unknown type ${d.type}` })
+    return Rejected.event(d.type)
   }
   const result = def.check(d.payload)
   return Result.isSuccess(result)
     ? { encoded: result.success, json: JSON.stringify(result.success) }
-    : new Rejected({ reason: `${d.type}: ${result.failure}` })
+    : Rejected.event(d.type, result.failure)
 }
 
 const open = (file: string) => {

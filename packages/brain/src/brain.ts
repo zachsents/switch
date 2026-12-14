@@ -173,11 +173,11 @@ const checked = (
   d: { readonly type: string; readonly payload: unknown },
 ) => {
   if (!def) {
-    return new Rejected({ reason: `Unknown type ${d.type}` })
+    return Rejected.event(d.type)
   }
   const result = def.check(d.payload)
   if (Result.isFailure(result)) {
-    return new Rejected({ reason: `${d.type}: ${result.failure}` })
+    return Rejected.event(d.type, result.failure)
   }
   // Every secret in it is its name before it's stored, projected or published (redact.ts).
   const encoded = redactValue(result.success)

@@ -1161,11 +1161,11 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
               task,
               parent,
               title: t.thread.title,
-              status: ended === "blocked" ? "waiting" : end.status,
+              status: ended === "blocked" ? ended : end.status,
               result: end.result,
               costUsd: end.costUsd,
               ...(t.tagged !== null && { model: tagOf(live, t.tagged) }),
-            }),
+            } satisfies typeof TaskEnded.payload.Type),
           )
           // Its progress, while its work carries on by itself, stays on its row: the parent wakes
           // for its end.
