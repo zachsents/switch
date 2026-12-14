@@ -281,6 +281,39 @@ interface Usage {
   output: number
 }
 
+const NONE: Usage = { input: 0, cached: 0, output: 0 }
+const minus = (a: Usage, b: Usage): Usage => ({
+  input: Math.max(0, a.input - b.input),
+  cached: Math.max(0, a.cached - b.cached),
+  output: Math.max(0, a.output - b.output),
+})
+
+/**
+ * Each turn's usage from Codex's thread totals (`thread/tokenUsage/updated`). The totals are the
+ * thread's whole life, a resumed thread's turns before this connection included: until one is seen,
+ * what the thread had before is unknown, so the first update's total less its last call is where
+ * this connection's turns start (or its whole total, when it comes between turns).
+ */
+export const usageMeter = () => {
+  let total: Usage | null = null
+  let atTurnStart: Usage | null = null
+  return {
+    update: (now: Usage, last: Usage, between: boolean) => {
+      atTurnStart ??= between ? now : minus(now, last)
+      total = now
+    },
+    /** The turn just ended's usage; the next starts from here. */
+    take: (): Usage => {
+      if (total === null || atTurnStart === null) {
+        return NONE
+      }
+      const used = minus(total, atTurnStart)
+      atTurnStart = total
+      return used
+    },
+  }
+}
+
 // JSON.stringify escapes lone UTF-16 halves, but Rust rejects the entire request
 // before it can recover the id. Normalize only invalid strings, before escaping.
 export const codexRpc = (proc: Pick<Proc, "write" | "kill">, ackMs = 60_000) => {
@@ -302,7 +335,9 @@ export const codexRpc = (proc: Pick<Proc, "write" | "kill">, ackMs = 60_000) => 
   // Bound the acceptance handshake, never the model's work. On a lost reply
   // retire this thread's connection so a late ack cannot start a second turn.
   const beginRequest = async (params: Json) => {
-    const timer = setTimeout(() => stop("Codex did not acknowledge turn/start"), ackMs)
+    const timer = setTimeout(() => {
+      stop("Codex did not acknowledge turn/start")
+    }, ackMs)
     try {
       return await request("turn/start", params)
     } finally {
@@ -324,8 +359,7 @@ const connect = (s: Start, proc: Proc) =>
     const started = new Set<string>()
     let said = ""
     let snapshot: Json = {}
-    let total: Usage = { input: 0, cached: 0, output: 0 }
-    let atTurnStart: Usage = total
+    const meter = usageMeter()
 
     const finish = (turn: Json) => {
       const id = str(turn.id)
@@ -341,12 +375,7 @@ const connect = (s: Start, proc: Proc) =>
       if (limited) {
         out.push(rateLimitEvent({ ...snapshot, rateLimitReachedType: "limit" }))
       }
-      const used = {
-        input: total.input - atTurnStart.input,
-        cached: total.cached - atTurnStart.cached,
-        output: total.output - atTurnStart.output,
-      }
-      atTurnStart = total
+      const used = meter.take()
       const tokens = {
         input: Math.max(0, used.input - used.cached),
         cacheRead: used.cached,
@@ -498,11 +527,19 @@ const connect = (s: Start, proc: Proc) =>
           const usage = obj(p.tokenUsage)
           const t = obj(usage.total)
           const last = obj(usage.last)
-          total = {
-            input: num(t.inputTokens),
-            cached: num(t.cachedInputTokens),
-            output: num(t.outputTokens),
-          }
+          meter.update(
+            {
+              input: num(t.inputTokens),
+              cached: num(t.cachedInputTokens),
+              output: num(t.outputTokens),
+            },
+            {
+              input: num(last.inputTokens),
+              cached: num(last.cachedInputTokens),
+              output: num(last.outputTokens),
+            },
+            active === null,
+          )
           out.push({
             type: "assistant",
             message: {
