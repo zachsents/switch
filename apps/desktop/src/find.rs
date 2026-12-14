@@ -143,6 +143,14 @@ fn seqs_of(v: &Value) -> Vec<u64> {
     list(v).iter().map(|x| n(x).max(0.) as u64).collect()
 }
 
+fn close_find(window: &mut Window, cx: &mut App) {
+    Shell::update(cx, |s| {
+        s.searching_in = None;
+        s.find_seq = None;
+    });
+    window.dispatch_action(Box::new(crate::app::ToBox), cx);
+}
+
 impl Render for FindBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = Look::get(cx);
@@ -166,24 +174,21 @@ impl Render for FindBar {
             .key_context("FindBar")
             .flex()
             .flex_none()
-            .h(u(24.))
+            .h(u(30.))
             .items_center()
-            .gap(u(12.))
+            .gap(u(4.))
             .border_b(px(l.w2))
             .border_color(l.line2)
             .bg(l.bg)
             .px(u(8.))
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| match e.keystroke.key.as_str() {
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
                 "enter" => {
                     cx.stop_propagation();
                     this.step(if e.keystroke.modifiers.shift { -1 } else { 1 }, cx);
                 }
                 "escape" => {
                     cx.stop_propagation();
-                    Shell::update(cx, |s| {
-                        s.searching_in = None;
-                        s.find_seq = None;
-                    });
+                    close_find(window, cx);
                 }
                 _ => {}
             }))
@@ -191,5 +196,16 @@ impl Render for FindBar {
             .when(asked && ready, |d| {
                 d.child(kit::caption(div()).flex_none().text_color(l.ink3).child(if count == 0 { "None".to_string() } else { format!("{}/{}", self.at.min(count - 1) + 1, count) }))
             })
+            .children([("earlier", "Earlier", "↑", 1), ("later", "Later", "↓", -1)].map(|(id, name, glyph, by)| {
+                kit::button(id, kit::Btn::Flat, ready && count > 1, &l)
+                    .aria_label(name).w(u(24.)).h(u(24.))
+                    .on_click(cx.listener(move |this, _, _, cx| this.step(by, cx)))
+                    .child(glyph)
+            }))
+            .child(kit::button("close-find", kit::Btn::Flat, true, &l)
+                .aria_label("Close find").w(u(24.)).h(u(24.))
+                .on_click(|_, window, cx| close_find(window, cx))
+                .child("✕"))
+
     }
 }

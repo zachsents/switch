@@ -365,6 +365,46 @@ pub struct Drag(pub bool, pub gpui::FocusHandle);
 /// Its knob takes Tab, with the focus ring, named `label` (Base UI's Slider thumb).
 #[allow(clippy::too_many_arguments)]
 pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::FocusHandle, value: f64, min: f64, max: f64, step: f64, on: bool, l: &Look, change: Rc<dyn Fn(f64, &mut App)>) -> AnyElement {
+    draw_track(id, label, drag, focus, value, min, max, step, on, l, change, None)
+}
+
+/// The gallery alone gets the dial. Keep the regular track's mapping, keys and accessibility.
+#[allow(clippy::too_many_arguments)]
+pub fn gallery_track(id: gpui::ElementId, drag: Entity<Drag>, focus: gpui::FocusHandle, at: usize, n: usize, l: &Look, change: Rc<dyn Fn(f64, &mut App)>, cx: &App) -> AnyElement {
+    let pressed = drag.read(cx).0;
+    draw_track(id, "Place", drag, focus, at as f64, 0., (n - 1) as f64, 1., n > 1, l, change, Some(pressed))
+}
+
+fn gallery_line(frac: f32, dark: bool) -> gpui::Div {
+    let color = |day, night| gpui::rgb(if dark { night } else { day });
+    let ticks = (0..=8).map(move |i| {
+        let f = i as f32 / 8.;
+        div().absolute().left(relative(f)).ml(px(-f)).top(px(-11.)).w(px(1.)).h(px(4.)).bg(gpui::rgba(if dark { 0x888888b8 } else { 0x85888cb8 }))
+    });
+    div().relative().w_full().h(px(2.5)).children(ticks)
+        .child(div().absolute().top(px(1.)).size_full().rounded_full().bg(gpui::rgba(if dark { 0xffffff35 } else { 0xffffffff })))
+        .child(div().absolute().size_full().rounded_full().bg(color(0xc5c7c7, 0x434343)))
+        .child(div().absolute().h_full().w(relative(frac)).rounded_full().bg(color(0x52585a, 0xbbbbbb)))
+        .child(div().absolute().w_full().h(px(1.)).rounded_full().bg(gpui::rgba(0x00000055)))
+}
+
+fn dial(pressed: bool) -> gpui::Div {
+    static FACE: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    let image = FACE.get_or_init(|| {
+        let png = include_bytes!("../../../../iphone/Switchboard/Assets.xcassets/GalleryDial.imageset/dial@3x.png");
+        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.to_vec()))
+    });
+    let shade = |x, y, blur, rgba| gpui::BoxShadow {
+        color: gpui::rgba(rgba).into(), offset: gpui::point(px(x), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset: false,
+    };
+    let shadows = if pressed { vec![shade(0., 1., 2., 0x00000055)] } else {
+        vec![shade(0.5, 2., 4., 0x00000033), shade(0., 2., 2., 0x00000044), shade(0., 1., 0., 0x83888aff)]
+    };
+    div().absolute().top(px(if pressed { 0.8 } else { 0. })).size_full().rounded_full().shadow(shadows).child(gpui::img(image.clone()).size_full())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::FocusHandle, value: f64, min: f64, max: f64, step: f64, on: bool, l: &Look, change: Rc<dyn Fn(f64, &mut App)>, gallery: Option<bool>) -> AnyElement {
     // The keys Base UI's slider takes: a step each way, ten with Shift or Page Up and Down, the
     // ends with Home and End.
     let keys = {
@@ -405,7 +445,11 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
         .flex()
         .items_center()
         .when(!on, |d| d.opacity(0.4))
-        .child(div().relative().w_full().h(px(3.)).rounded_full().bg(l.line1).child(div().absolute().left_0().top_0().h_full().w(relative(frac)).rounded_full().bg(l.ink)))
+        .child(if gallery.is_some() {
+            gallery_line(frac, l.dark)
+        } else {
+            div().relative().w_full().h(px(3.)).rounded_full().bg(l.line1).child(div().absolute().left_0().top_0().h_full().w(relative(frac)).rounded_full().bg(l.ink))
+        })
         .child({
             let lk = *l;
             div()
@@ -418,14 +462,12 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
                 .aria_numeric_value_step(step)
                 .absolute()
                 .left(relative(frac))
-                .ml(px(-14. * frac))
-                .size(px(14.))
                 .rounded_full()
-                .border_1()
-                .border_color(l.key_border)
-                .bg(l.bg)
-                .hover(crate::kit::lit(&lk))
-                .when(on, |d| d.track_focus(&focus.clone().tab_index(0).tab_stop(true)).focus_visible(move |s| s.shadow(kit::ring(&lk))).on_key_down(keys))
+                .map(|d| match gallery {
+                    Some(pressed) => d.ml(px(-14. * frac - 3.)).size(px(20.)).child(dial(pressed)),
+                    None => d.ml(px(-14. * frac)).size(px(14.)).border_1().border_color(l.key_border).bg(l.bg).hover(crate::kit::lit(&lk)),
+                })
+                .when(on, |d| d.track_focus(&focus.clone().tab_index(0).tab_stop(true)).focus_visible(move |s| s.shadow(if gallery.is_some() { kit::outer_ring(&lk) } else { kit::ring(&lk) })).on_key_down(keys))
                 // VoiceOver's: a step up or down, or a value set.
                 .when(on, |d| {
                     let (up, down, set) = (change.clone(), change.clone(), change.clone());
@@ -466,7 +508,10 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
                                 window,
                                 cx,
                                 move |e, _, cx| c2(at(e.position.x, b), cx),
-                                move |_, cx| d3.update(cx, |d, _| d.0 = false),
+                                move |window, cx| {
+                                    d3.update(cx, |d, _| d.0 = false);
+                                    if gallery.is_some() { window.refresh(); }
+                                },
                             );
                         }
                     },

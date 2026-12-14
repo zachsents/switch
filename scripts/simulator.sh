@@ -157,6 +157,9 @@ judge() {
       xcrun simctl shutdown "$1" > /dev/null 2>&1 || true
       rm -f "$dir/boot"
       printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$why" > "$dir/tripped"
+      # What ran hottest then, beside it: on Dec 13 a boot went from load 4 to 153 in 30 s, and the
+      # trip left nothing saying which of the simulator's processes (or the Mac's) did it.
+      ps -Ao pcpu=,rss=,comm= -r 2> /dev/null | head -30 > "$dir/tripped.ps" || true
       say "shut down the shared simulator: $why."
       return 1
       ;;
@@ -265,11 +268,13 @@ fi
 # so it outlives the checkout too.
 if ! kill -0 "$(cat "$dir/watcher" 2> /dev/null || echo none)" 2> /dev/null; then
   cp "$0" "$dir/simulator.sh"
-  # From / so a worktree removed under it doesn't fill its log with getcwd errors every minute.
+  # From / so a worktree removed under it doesn't fill its log with getcwd errors every minute. The
+  # whole group off the caller's output: on Dec 13 the subshell that started it kept `up`'s stdout
+  # pipe open after a trip, so a caller's `$(simulator.sh up)` never returned and held heavy.lock.
   (cd / && env -u SWITCH_WORK -u SWITCH_SIM_LOCKED nohup sh -c '
     echo $$ > "$1/watcher"
     while sleep 10; do /usr/bin/lockf -k "$1/lock" env SWITCH_SIM_LOCKED=1 sh "$1/simulator.sh" tick 2>> "$1/log" || break; done
-    rm -f "$1/watcher"' sh "$dir" > /dev/null 2>&1 < /dev/null &)
+    rm -f "$1/watcher"' sh "$dir" > /dev/null 2>&1 < /dev/null &) > /dev/null 2>&1 < /dev/null
 fi
 # No work in a boot's grace: back only once its own load has passed (6 min at most), else 75.
 [ -f "$dir/boot" ] || echo "$(date +%s) $(swap) $(date +%s)" > "$dir/boot"
