@@ -502,7 +502,10 @@ struct TapbackMenu: View {
     // Two rows of four, spread across the menu: a palette scrolls past six, which hid yes and no.
     row(Reaction.allCases.prefix(4))
     row(Reaction.allCases.dropFirst(4))
-    if let onEmoji { Button("Emoji", systemImage: "face.smiling", action: onEmoji) }
+    if let onEmoji {
+      Button("Emoji", systemImage: "face.smiling", action: onEmoji)
+        .menuActionDismissBehavior(.enabled)
+    }
   }
 
   private func row(_ reactions: ArraySlice<Reaction>) -> some View {
@@ -517,6 +520,8 @@ struct TapbackMenu: View {
             Tapbacks.image(r, chosen: mine == r, ink: ink, scheme: scheme)
           }
         }
+        // Each palette entry commits a single choice, including removing the current one.
+        .menuActionDismissBehavior(.enabled)
       }
     }
     .controlGroupStyle(.palette)
