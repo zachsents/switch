@@ -358,13 +358,13 @@ const layerSessions = Layer.unwrap(
       ),
     ]
     // The user's laptops: what an agent runs there over ssh is refused as on them (guard.ts).
-    const machines = () => [
+    const known = () => [
       ...hosts.all.map((h) => h.machine),
       { id: c.machine, provides: c.provides },
     ]
-    const laptops = () => keptOf(machines())
+    const laptops = () => keptOf(known())
     // The machines that only serve, by every name ssh reaches them by: kept light (service.ts).
-    const services = () => servicesOf(machines())
+    const services = () => servicesOf(known())
     return Sessions.layer({
       system: brain
         .read(identityRead)
