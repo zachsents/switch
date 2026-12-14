@@ -86,7 +86,7 @@ const readingsSince = (db: Database, since: number) => {
   const out = new Map<string, Reading[]>()
   const rows = db
     .query<{ time: number; payload: string }, [number]>(
-      "SELECT time, payload FROM events INDEXED BY events_time_type WHERE time >= ? AND type = 'account.state' ORDER BY time",
+      "SELECT time, payload FROM events INDEXED BY events_type WHERE time >= ? AND type = 'account.state' ORDER BY time, seq",
     )
     .all(since)
   for (const r of rows) {
@@ -109,13 +109,19 @@ const windowOf = (r: Reading, w: Graphed) =>
  * reset or when it has none running.
  */
 const usedAt = (readings: readonly Reading[], w: Graphed, t: number) => {
-  let last: Reading | undefined
-  for (const r of readings) {
-    if (r.at > t) {
-      break
+  // Sorted by time. Upper bound preserves the last reading among equal timestamps.
+  let lo = 0
+  let hi = readings.length
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    const reading = readings[mid]
+    if (reading !== undefined && reading.at <= t) {
+      lo = mid + 1
+    } else {
+      hi = mid
     }
-    last = r
   }
+  const last = readings[lo - 1]
   if (last === undefined || last.windows.length === 0) {
     return null
   }
@@ -127,13 +133,13 @@ const zone = () => Temporal.Now.timeZoneId()
 const local = (t: number) => Temporal.Instant.fromEpochMilliseconds(t).toZonedDateTimeISO(zone())
 
 /** A point's time, as its tooltip says it: the clock time, with its weekday past a day. */
-const pointLabel = (t: number, long: boolean) =>
-  local(t).toLocaleString(
-    "en-US",
-    long
-      ? { weekday: "short", hour: "numeric", minute: "2-digit" }
-      : { hour: "numeric", minute: "2-digit" },
-  )
+const pointLabels = (long: boolean) =>
+  new Intl.DateTimeFormat("en-US", {
+    timeZone: zone(),
+    ...(long && { weekday: "short" }),
+    hour: "numeric",
+    minute: "2-digit",
+  })
 
 /** The ticks along a graph of `span` ms: every hour or so for hours, days for a week, weeks past. */
 const tickOf = (span: number) => {
@@ -204,17 +210,15 @@ const graphOf = (readings: readonly Reading[], w: Graphed, span: Span, now: numb
     return null
   }
   const every = tickOf(reach)
-  const long = reach > DAY
+  const labels = pointLabels(reach > DAY)
+  const keys = times.map((t) => tickKey(t, every))
   return {
     label: w.label,
     detail: resets === null ? "Unknown" : `${usedAt(readings, w, now)}% used`,
     values: resets === null ? [] : [`Resets ${resetWords(resets)}`],
-    labels: times.map((t) => pointLabel(t, long)),
+    labels: times.map((t) => labels.format(t)),
     ticks: times.map((t, i) => {
-      const prev = times[i - 1]
-      return prev !== undefined && tickKey(prev, every) !== tickKey(t, every)
-        ? tickWords(t, every)
-        : ""
+      return i > 0 && keys[i - 1] !== keys[i] ? tickWords(t, every) : ""
     }),
     series: [{ name: w.label, values }],
   }

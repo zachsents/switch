@@ -65,6 +65,7 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile --filter '!./extensions/*'
+      - run: python3 scripts/query-growth.py
       - run: bun run check
 
   prepare:

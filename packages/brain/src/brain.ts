@@ -18,6 +18,7 @@ import {
   Stream,
 } from "effect"
 
+import { cost } from "./cost.ts"
 import { Rejected } from "./defs.ts"
 import { writerPragmas } from "./file.ts"
 import { EventId } from "./ids.ts"
@@ -219,11 +220,13 @@ const slowWriteParts = (
   what: string,
 ) => {
   const ms = performance.now() - at.t0
+  const statements = Math.max(0, at.statementsDone - at.t0)
+  cost("writer/statements", 0, statements, statements)
+  cost("writer/commit", 0, ms - statements, ms - statements)
   if (ms < SLOW_READ_MS) {
     return
   }
   const r = process.resourceUsage()
-  const statements = Math.max(0, at.statementsDone - at.t0)
   console.warn(
     `slow brain write: ${Math.round(ms)} ms: ${what}: statements ${Math.round(statements)} ms, commit ${Math.round(ms - statements)} ms, ${r.majorPageFault - at.r0.majorPageFault} page faults, ${r.fsRead - at.r0.fsRead} reads, ${r.fsWrite - at.r0.fsWrite} writes, ${r.voluntaryContextSwitches - at.r0.voluntaryContextSwitches} waits, WAL ${sizeOf(at.wal)} bytes`,
   )
@@ -472,30 +475,52 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
   }
 
   const dispatch = (command: Command) =>
-    lane.withPermit(
-      Effect.suspend(() => {
-        const r = decideAndWrite(command)
-        return r instanceof Rejected
-          ? Effect.fail(r)
-          : Effect.as(publish(r.stored), { seq: r.seq, duplicate: r.duplicate })
-      }),
-    )
+    Effect.suspend(() => {
+      const queued = performance.now()
+      return lane.withPermit(
+        Effect.suspend(() => {
+          const started = performance.now()
+          const r = decideAndWrite(command)
+          const end = performance.now()
+          cost("writer/command", started - queued, end - started, end - queued)
+          return r instanceof Rejected
+            ? Effect.fail(r)
+            : Effect.as(publish(r.stored), { seq: r.seq, duplicate: r.duplicate })
+        }),
+      )
+    })
 
   // Batching writer: whatever arrives while a batch commits goes in the next one.
   const inbox = yield* Queue.unbounded<{
     readonly events: readonly Prepared[]
+    readonly queued: number
     readonly done: Deferred.Deferred<boolean>
   }>()
-  const commitBatch = (events: readonly Prepared[]) =>
-    lane.withPermit(Effect.suspend(() => publish(write(events, null).stored)))
+  const commitBatch = (events: readonly Prepared[], queued: number) =>
+    lane.withPermit(
+      Effect.suspend(() => {
+        const started = performance.now()
+        const { stored } = write(events, null)
+        const end = performance.now()
+        cost("writer/batch", started - queued, end - started, end - queued)
+        return publish(stored)
+      }),
+    )
   yield* Effect.forkScoped(
     Effect.forever(
       Effect.gen(function* batching() {
         const batch = yield* Queue.takeBetween(inbox, 1, 1024)
-        const exit = yield* Effect.exit(commitBatch(batch.flatMap((b) => b.events)))
+        const exit = yield* Effect.exit(
+          commitBatch(
+            batch.flatMap((b) => b.events),
+            batch[0]?.queued ?? performance.now(),
+          ),
+        )
         for (const b of batch) {
           // One bad call must not fail the others in its batch.
-          const own = Exit.isSuccess(exit) ? exit : yield* Effect.exit(commitBatch(b.events))
+          const own = Exit.isSuccess(exit)
+            ? exit
+            : yield* Effect.exit(commitBatch(b.events, b.queued))
           yield* Exit.isSuccess(own)
             ? Deferred.succeed(b.done, true)
             : Deferred.failCause(b.done, own.cause)
@@ -512,7 +537,7 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
       }
       return Effect.flatMap(Deferred.make<boolean>(), (done) =>
         Effect.andThen(
-          Queue.offer(inbox, { events: prepared, done }),
+          Queue.offer(inbox, { events: prepared, done, queued: performance.now() }),
           Effect.asVoid(Deferred.await(done)),
         ),
       )
