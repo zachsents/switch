@@ -157,7 +157,7 @@ export const remoteMachine = (
           id,
           argv: [...argv],
           cwd: options.cwd,
-          ...(options.resolveCwd && { resolveCwd: true }),
+          ...(options.resolveCwd === true && { resolveCwd: true }),
           env: { ...options.env },
           ...(options.secret && { secret: Redacted.value(options.secret) }),
           ...(options.urgent === true && { urgent: true }),
@@ -199,7 +199,7 @@ export const remoteMachine = (
             `slow spawn acknowledgement: ${about.id} pid ${m.pid} in ${secs(waited)} s, held by the host ${held} s`,
           )
         }
-        pid = m.pid
+        ;({ pid } = m)
       })
       return p
     })
@@ -226,7 +226,7 @@ export const remoteMachine = (
   const machine: Machine = {
     id: about.id,
     home: about.home,
-    ...(about.resolveOnSpawn && { resolveOnSpawn: true }),
+    ...(about.resolveOnSpawn === true && { resolveOnSpawn: true }),
     ...(about.dir !== undefined && { dir: about.dir }),
     provides: about.provides,
     env: about.env,

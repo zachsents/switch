@@ -684,7 +684,7 @@ const start = (s: Start) =>
     s.host.machine.spawn(["codex", ...ARGS], {
       cwd: s.cwd,
       env: env(s.host),
-      ...(s.host.machine.resolveOnSpawn && { resolveCwd: true }),
+      ...(s.host.machine.resolveOnSpawn === true && { resolveCwd: true }),
     }),
     (proc) => connect(s, proc),
     (proc, exit) =>

@@ -994,7 +994,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     // Codex needs the real path only after initialization. Resolve it with the spawn rather
     // than waiting a whole round trip (two when the requested folder is missing).
     const cwd =
-      provider === "codex" && m.resolveOnSpawn ? wanted : yield* folderOn(m, wanted)
+      provider === "codex" && m.resolveOnSpawn === true ? wanted : yield* folderOn(m, wanted)
     const before = t.host === null ? undefined : hosts.get(t.host)
     // A session moves within a provider; the adapter starts a new one where this login can't
     // see it, from the record.

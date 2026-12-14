@@ -1043,7 +1043,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       }
       // One that can't start here (a program not on this machine, a folder that isn't) ends at
       // once, saying why: it never takes the host's ears with it.
-      const cwd = m.resolveCwd
+      const cwd = m.resolveCwd === true
         ? ((yield* turnMachine.realpath(m.cwd)) ??
           (yield* turnMachine.realpath(turnMachine.home)) ??
           turnMachine.home)
@@ -1067,7 +1067,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         t: "started",
         id: m.id,
         pid: p.pid,
-        ...(m.resolveCwd && { cwd }),
+        ...(m.resolveCwd === true && { cwd }),
         ...(at !== undefined && { held: Math.round(performance.now() - at) }),
       })
       const out = pump(m.id, p.stdout, 1)
