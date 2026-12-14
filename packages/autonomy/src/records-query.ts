@@ -2114,10 +2114,12 @@ const inTypes = (known: ReadonlySet<string>) => {
   return { sql, args }
 }
 
-const select = (db: Database, sql: readonly string[], args: readonly Arg[]) =>
+const select = (db: Database, sql: readonly string[], args: readonly Arg[], timed = false) =>
   db
     .query<EventRow, Arg[]>(
-      `SELECT seq, id, time, source, payload FROM events WHERE ${sql.join(" AND ")} ORDER BY seq`,
+      // Without stats SQLite equates on type and walks every record of those types in history,
+      // checking each one's time in the table; a time bound reads its own range of (time, type).
+      `SELECT seq, id, time, source, payload FROM events${timed ? " INDEXED BY events_time_type" : ""} WHERE ${sql.join(" AND ")} ORDER BY seq`,
     )
     .all(...args)
 
@@ -2132,11 +2134,13 @@ const recordRows = (db: Database, p: Prepared, ev: Evaluator, known: ReadonlySet
     sql.push(`(${prefixes.map(() => each).join(" OR ")})`)
     args.push(...prefixes.flatMap((x) => [x, `${x}\u{10FFFF}`]))
   }
+  let timed = false
   for (const bound of leading(p.query).flatMap((c) => boundOf(c, ev) ?? [])) {
     sql.push(bound.sql)
     args.push(bound.arg)
+    timed ||= bound.sql.startsWith("time ")
   }
-  return select(db, sql, args).flatMap((r) => {
+  return select(db, sql, args, timed).flatMap((r) => {
     const env = envelopeOf(r.source, parsed(r.payload))
     return env !== null && patterns.some((x) => streamMatches(x, env.stream))
       ? [recordRow(r, env)]
