@@ -1,5 +1,5 @@
-//! A2UI's icons as old Switchboard drew them (the desktop's `widgets/basic/icons.ts`, plain's
-//! a2ui-gpui `icon_file`): its kit's Phosphor icons, bold weight (MIT), each one path on a 256 box.
+//! A2UI's icons as old Switchboard drew them (the desktop's `widgets/basic/icons.ts`): Phosphor
+//! icons, bold weight (MIT), each one path on a 256 box.
 
 /// Each of A2UI's icon names, its Phosphor path.
 pub const ICONS: &[(&str, &str)] = &[
