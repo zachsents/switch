@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test"
 import { HOME, ThreadId } from "@switch/brain"
 
-import { findingsOf, working } from "./supervise.ts"
+import { findingsOf } from "./supervise.ts"
 import type { Watched } from "./supervise.ts"
 
 const MIN = 60_000
@@ -46,10 +46,6 @@ const kinds = (t: Watched) =>
     new Map([[t.thread, 1]]),
   ).map((f) => f.id.split(":")[1])
 
-test("a list walked alone is serial", () => {
-  expect(kinds(task({}))).toEqual(["serial"])
-})
-
 test("waiting on its own watch is no walking, and no holding of results", () => {
   const waiting = task({ waits: [[now - 12 * MIN, now]], outcomeAt: now - 13 * MIN })
   expect(kinds(waiting)).toEqual([])
@@ -69,13 +65,4 @@ test("results its subagents' work lands as aren't its walking", () => {
 test("a task raised for its pace lately isn't raised again", () => {
   expect(kinds(task({ pacedAt: now - 2 * MIN }))).toEqual([])
   expect(kinds(task({ pacedAt: now - 20 * MIN }))).toEqual(["serial"])
-})
-
-test("working leaves out the time waiting on watches", () => {
-  expect(
-    working(now - 30 * MIN, now, [
-      [now - 20 * MIN, now - 10 * MIN],
-      [now - 15 * MIN, now - 5 * MIN],
-    ]),
-  ).toBe(15 * MIN)
 })

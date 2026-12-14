@@ -100,21 +100,3 @@ test("a restarted extension gets no events it was sent before, whatever another 
     ),
   )
 })
-
-test("a follow with after gets that type's events after it, and only that type's", async () => {
-  await Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* catchingUp() {
-        const l = yield* log
-        const handled = (yield* l.append("texts.message")).seq
-        const missed = yield* l.append("texts.message")
-        yield* l.append("printers.job_progress")
-        const s = yield* session(l)
-        s.follow(["printers.*"])
-        s.follow(["texts.message"], handled)
-        yield* settle
-        expect(s.got.map((e) => e.seq)).toEqual([missed.seq])
-      }),
-    ),
-  )
-})

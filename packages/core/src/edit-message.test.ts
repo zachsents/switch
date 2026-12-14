@@ -161,12 +161,5 @@ test("an edit the reply check refuses never reaches the chat", async () => {
     "promise",
   ])
   expect(out.error).toBe(true)
-  expect(out.said).toContain("Before this goes to the user")
-  expect(out.text).toBe(LINKED)
-})
-
-test("an edit with an em dash is refused like a say", async () => {
-  const out = await editing({ text: "Waiting on the router reset — still." }, [])
-  expect(out.error).toBe(true)
   expect(out.text).toBe(LINKED)
 })

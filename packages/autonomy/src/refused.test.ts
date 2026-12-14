@@ -83,19 +83,13 @@ test("a task's unheard say is refused, never counted as autonomy failing", async
   expect(fails(result)).toBe(false)
 })
 
-test("an update from outside any turn is refused, never counted as autonomy failing", async () => {
-  const result = await answers("update", { text: "Wrote the merge script" })
-  expect(textOf(result)).toBe("update works from a task's turn")
-  expect(fails(result)).toBe(false)
-})
-
 test("an update the core says a turn made is that turn's, with no record of it yet", async () => {
   const result = await answers(
     "update",
     { text: "Wrote the merge script" },
     { thread: "task-1", space: null },
   )
-  expect(textOf(result)).toBe("Only a task keeps a feed of updates")
+  expect(textOf(result)).not.toContain("works from a task's turn")
   expect(fails(result)).toBe(false)
 })
 

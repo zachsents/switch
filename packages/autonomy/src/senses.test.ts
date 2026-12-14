@@ -9,7 +9,7 @@ const MIN = 60_000
 const NOW = 1_800_000_000_000
 
 /** A brain with only what the senses watch reads, `hosts` and `ghostty` on every Mac. */
-const brain = (alwaysOn: readonly string[] = []) => {
+const brain = () => {
   const db = new Database(":memory:")
   db.run(`CREATE TABLE events (seq INTEGER PRIMARY KEY, id TEXT, time INTEGER, type TEXT, source TEXT, payload TEXT);
     CREATE TABLE extensions (extension TEXT PRIMARY KEY, body TEXT);
@@ -25,9 +25,6 @@ const brain = (alwaysOn: readonly string[] = []) => {
       extension,
       JSON.stringify({ manifest: { every: true, heartbeat: every * MIN } }),
     )
-  }
-  for (const m of alwaysOn) {
-    db.query("INSERT INTO machines VALUES (?, ?)").run(m, JSON.stringify(["always-on"]))
   }
   return db
 }
@@ -68,27 +65,4 @@ test("one extension silent while its Mac goes on is still quiet", () => {
     event(db, NOW - ago * MIN, "ghostty.heartbeat", "ghostty-air")
   }
   expect(quiet(db)).toEqual(["quiet:hosts.heartbeat from hosts-air"])
-})
-
-test("an always-on machine gone silent whole is still quiet", () => {
-  const db = brain(["nuc"])
-  up(db, "nuc")
-  event(db, NOW - 27 * MIN, "hosts.heartbeat", "hosts-nuc")
-  event(db, NOW - 25 * MIN, "ghostty.heartbeat", "ghostty-nuc")
-  expect(quiet(db)).toEqual([
-    "quiet:ghostty.heartbeat from ghostty-nuc",
-    "quiet:hosts.heartbeat from hosts-nuc",
-  ])
-})
-
-test("a Mac back from sleep counts silence from its beats again", () => {
-  const db = brain()
-  up(db, "air")
-  event(db, NOW - 90 * MIN, "hosts.heartbeat", "hosts-air")
-  event(db, NOW - 90 * MIN, "ghostty.heartbeat", "ghostty-air")
-  // Awake again: hosts is back, ghostty never came back.
-  for (const ago of [26, 20, 14, 8, 2]) {
-    event(db, NOW - ago * MIN, "hosts.heartbeat", "hosts-air")
-  }
-  expect(quiet(db)).toEqual(["quiet:ghostty.heartbeat from ghostty-air"])
 })

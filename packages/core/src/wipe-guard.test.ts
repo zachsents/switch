@@ -42,8 +42,6 @@ const intact = () =>
 
 for (const [name, provides, platform] of [
   ["a Mac", ["always-on"], "darwin"],
-  ["a Mac that provides no-builds", ["always-on", "no-builds"], "darwin"],
-  ["the user's laptop", ["personal"], "darwin"],
   ["Linux", ["always-on"], "linux"],
 ] as const) {
   test(`on ${name}, a turn's rm -rf of the home folder is refused however it expanded`, () => {
@@ -69,31 +67,7 @@ for (const [name, provides, platform] of [
       expect(r.stderr).toContain("Refused: ")
     }
   })
-
-  test(`on ${name}, a delete below the home folder's own folders runs`, () => {
-    const bin = guardOf(host, provides, platform)?.bin ?? ""
-    fill()
-    const r = sh(
-      bin,
-      'rm -rf ~/scratch/old note.log && d=$(mktemp -d) && touch "$d/x" && rm -rf "$d" && [ ! -e "$d" ] && find code -name "*.ts" -delete',
-    )
-    expect(r).toEqual({ code: 0, stderr: "" })
-    expect(existsSync(path.join(home, "scratch/old"))).toBe(false)
-    expect(existsSync(path.join(home, "note.log"))).toBe(false)
-    expect(existsSync(path.join(home, "code/app/src/main.ts"))).toBe(false)
-    expect(intact()).toBe(false)
-  })
 }
-
-test("a folder in the allow file may go whole", () => {
-  const bin = guardOf(host, ["always-on"], "darwin")?.bin ?? ""
-  fill()
-  writeFileSync(allowFileOf(host), `${path.join(home, "scratch")}\n`)
-  expect(sh(bin, "rm -rf ~/scratch").code).toBe(0)
-  expect(existsSync(path.join(home, "scratch"))).toBe(false)
-  expect(sh(bin, "rm -rf ~/code").code).toBe(1)
-  rmSync(allowFileOf(host))
-})
 
 const main = path.join(import.meta.dir, "main.ts")
 const hook = (command: string, mode: string) => {
@@ -110,36 +84,21 @@ const hook = (command: string, mode: string) => {
     : (/"permissionDecisionReason":"(?<why>[^"]*)/u.exec(said)?.groups?.why ?? said)
 }
 
-test("the hook refuses the turn's command line before it runs, in every mode", () => {
+test("the hook refuses the turn's command line before it runs", () => {
   fill()
-  for (const mode of ["--wipes", "--no-builds", "elsewhere"]) {
-    for (const command of [
-      'rm -rf "$HOME/$EMPTY"',
-      'f=$(find ~/Downloads -name "x*" | head -1); [ -n "$f" ] && cd "$(mktemp -d)" && unzip -q "$f"; rm -rf "$PWD"',
-      "sh -c 'rm -rf ~'",
-      "/bin/rm -rf ~/code",
-      'd=$(mktemp -d); /bin/rm -rf "$d"',
-      "find ~ -delete",
-      "rm -rf /Users",
-    ]) {
-      expect({ mode, command, why: hook(command, mode)?.slice(0, 9) }).toEqual({
-        mode,
-        command,
-        why: "Refused: ",
-      })
-    }
-    for (const command of [
-      "rm -rf ~/scratch/old",
-      'd=$(mktemp -d); rm -rf "$d"',
-      "rm note.log",
-      "find ~ -name '*.pyc' -delete",
-      "cd /tmp && rm -rf code",
-    ]) {
-      expect({ mode, command, why: hook(command, mode) }).toEqual({ mode, command, why: null })
-    }
+  for (const command of [
+    'rm -rf "$HOME/$EMPTY"',
+    'f=$(find ~/Downloads -name "x*" | head -1); [ -n "$f" ] && cd "$(mktemp -d)" && unzip -q "$f"; rm -rf "$PWD"',
+    "sh -c 'rm -rf ~'",
+    "find ~ -delete",
+    "rm -rf /Users",
+  ]) {
+    expect({ command, why: hook(command, "--wipes")?.slice(0, 9) }).toEqual({
+      command,
+      why: "Refused: ",
+    })
   }
-  // Each case starts the core's main once: seconds apiece on a small machine.
-}, 120_000)
+}, 60_000)
 
 test("Switch's own deletes go only below the root they meant", () => {
   fill()

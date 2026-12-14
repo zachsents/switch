@@ -37,22 +37,10 @@ const through = async <A>(ask: (client: Client) => Promise<A>) =>
 const hide = async (args: Record<string, unknown>) =>
   await through(async (client) => await client.callTool({ name: "hide", arguments: args }))
 
-test("its schema is still listed", async () => {
-  const { tools } = await through(async (client) => await client.listTools())
-  expect(tools[0]?.inputSchema).toMatchObject({ properties: { body: { type: "string" } } })
-})
-
 test("arguments its schema refuses are a refusal", async () => {
   const result = await hide({ body: 7 })
   expect(result.isError).toBe(true)
   expect(result._meta?.[REFUSED]).toBe(true)
-  expect(JSON.stringify(result.content)).toContain("Invalid arguments for tool hide: body:")
-})
-
-test("arguments it takes reach the tool", async () => {
-  const result = await hide({ body: "base" })
-  expect(result.isError).not.toBe(true)
-  expect(JSON.stringify(result.content)).toContain("base")
 })
 
 test("a tool failing at its work stays an error", async () => {

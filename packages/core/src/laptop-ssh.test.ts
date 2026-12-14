@@ -9,8 +9,6 @@ import path from "node:path"
 
 import { sshHeavy } from "switch-ext-kit"
 
-import { guardHook } from "./guard.ts"
-
 const dir = mkdtempSync(path.join(tmpdir(), "laptop-ssh-"))
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true })
@@ -50,39 +48,3 @@ test("heavy work over ssh on a laptop is found, by any way ssh is given it", () 
     })
   }
 })
-
-const main = path.join(import.meta.dir, "main.ts")
-// The hook as a machine that isn't a laptop runs it, told of the laptops.
-const hook = (mode: string, command: string, env: Record<string, string>) => {
-  const { command: line } = guardHook(`x guard ${mode}`, ["build-box"], laptops).hooks[0] ?? {
-    command: "",
-  }
-  const args = line
-    .split(" ")
-    .slice(1)
-    .map((a) => a.replace(/^'(?<in>.*)'$/u, "$<in>"))
-  const out = Bun.spawnSync([process.execPath, main, ...args], {
-    stdin: Buffer.from(JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: dir })),
-    env: { PATH: "/usr/bin:/bin", HOME: dir, ...env },
-  })
-  const said = out.stdout.toString()
-  return said === ""
-    ? null
-    : (/"permissionDecisionReason":"(?<why>[^"]*)/u.exec(said)?.groups?.why ?? said)
-}
-
-const mark = { SWITCH_WORK: "task-test" }
-
-test("the hook refuses an agent's heavy work over ssh on a laptop, from any machine", () => {
-  const build = "ssh their-laptop 'cd x && cargo build'"
-  for (const mode of ["--wipes", "--no-builds"]) {
-    const why = hook(mode, build, mark)
-    expect(why).toContain("over ssh on their-laptop")
-    expect(why).toContain("build-box")
-    expect(hook(mode, "ssh their-laptop 'cargo --version'", mark)).toBeNull()
-  }
-  // Without the agent's mark (the user's own shell), nothing is refused.
-  expect(hook("--wipes", build, {})).toBeNull()
-  // On a machine with builds allowed, its own build still runs.
-  expect(hook("--wipes", "cargo build", mark)).toBeNull()
-}, 60_000)

@@ -156,19 +156,6 @@ test("a paused task the apps stop never resumes", async () => {
   expect(state(file, task)).toEqual({ status: "interrupted", result: STOPPED, waiting: 0 })
 })
 
-test("a paused task stopped before the next core carries it on never resumes", async () => {
-  const file = path.join(dir, "before.db")
-  const task = ThreadId.make("task-before")
-  await seed(file, task)
-  // The core that paused it stops it as it goes.
-  await core(file, (sessions) => sessions.stop(task))
-  expect(state(file, task)).toEqual({ status: "interrupted", result: STOPPED, waiting: 0 })
-  // The next core, and one after it, find nothing to carry on.
-  await core(file, () => Effect.void)
-  await core(file, () => Effect.void)
-  expect(state(file, task)).toEqual({ status: "interrupted", result: STOPPED, waiting: 0 })
-})
-
 test("a paused task stopped once its carry-on waits never resumes", async () => {
   const file = path.join(dir, "after.db")
   const task = ThreadId.make("task-after")

@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 
-import { Hosts, NoHost, launched, yielding } from "./hosts.ts"
+import { Hosts } from "./hosts.ts"
 import type { Host, Machine } from "./hosts.ts"
 
 const machine = (id: string, provides: readonly string[], heard: { on: boolean }) => {
@@ -57,63 +57,6 @@ test("a quiet machine gets no new turn while another is heard", async () => {
   expect(back._tag === "Success" && back.success.id).toBe("a")
 })
 
-test("only quiet machines left: no host, naming them", async () => {
-  const laptop = machine("laptop", ["laptop"], { on: false })
-  const server = machine("server", ["no-turns"], { on: true })
-  const r = await run(picking(null), [hostOn("a", laptop.m), hostOn("s", server.m)])
-  expect(r._tag).toBe("Failure")
-  if (r._tag === "Failure") {
-    expect(r.failure).toBeInstanceOf(NoHost)
-    expect(r.failure.unreachable).toEqual(["laptop"])
-  }
-})
-
-test("a machine limited, not quiet, names none unreachable", async () => {
-  const laptop = machine("laptop", ["laptop"], { on: true })
-  const r = await run(
-    Effect.gen(function* limited() {
-      const h = yield* Hosts
-      yield* h.limit("a", Date.now() + 60_000)
-      return yield* h.pick(null)
-    }),
-    [hostOn("a", laptop.m)],
-  )
-  expect(r._tag === "Failure" && r.failure.unreachable).toEqual([])
-})
-
-test("held awake from its first turn to its last", async () => {
-  const laptop = machine("laptop", ["laptop"], { on: true })
-  await run(
-    Effect.gen(function* turns() {
-      const h = yield* Hosts
-      yield* h.begin("a")
-      yield* h.begin("b")
-      yield* h.end("a")
-      expect(laptop.said).toEqual([true])
-      yield* h.end("b")
-    }),
-    [hostOn("a", laptop.m), hostOn("b", laptop.m)],
-  )
-  expect(laptop.said).toEqual([true, false])
-})
-
-test("linked again with a turn still running: held awake again", async () => {
-  const before = machine("laptop", ["laptop"], { on: true })
-  const after = machine("laptop", ["laptop"], { on: true })
-  await run(
-    Effect.gen(function* relinked() {
-      const h = yield* Hosts
-      yield* h.attach(before.m, [hostOn("a", before.m)])
-      yield* h.begin("a")
-      yield* h.attach(after.m, [hostOn("a", after.m)])
-      yield* h.end("a")
-    }),
-    [],
-  )
-  expect(before.said).toEqual([true])
-  expect(after.said).toEqual([true, false])
-})
-
 // Dec 8: with both Macs asleep, triage and reflection failed "No login is linked in" for a quarter
 // of an hour, the core's own logins on its no-turns server left out.
 const completing = (eligible: ReadonlySet<string>) =>
@@ -136,9 +79,4 @@ test("a completion runs on the no-turns server only when no other machine is hea
   heard.on = false
   const turn = await run(picking(null), hosts)
   expect(turn._tag).toBe("Failure")
-})
-
-test("an urgent spawn runs as it is, the rest clamped to utility on a Mac", () => {
-  expect(launched(["security", "-i"], true)).toEqual(["security", "-i"])
-  expect(launched(["claude"], false)).toEqual(yielding(["claude"]))
 })

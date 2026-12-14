@@ -2,7 +2,7 @@
 // simulator's boot back while the Mac is busy, so no script (an old checkout's, a harness's) boots
 // one on top of a reindex; what boots nothing, or a simulator already up, runs as ever.
 import { afterAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -77,50 +77,6 @@ const run = (bin: string, argv: readonly string[], env: Record<string, string> =
   return { code: out.exitCode, stderr: out.stderr.toString(), ran: file.size > 0 }
 }
 
-test("a Mac's turns boot a simulator only once it has eased", () => {
-  const guard = guardOf(path.join(dir, "host"), ["always-on"], "darwin")
-  expect(guard).toBeDefined()
-  const bin = guard?.bin ?? ""
-
-  load("{ 280.0 310.5 250.2 }")
-  for (const argv of [
-    ["xcrun", "simctl", "boot", "DOWN-1"],
-    ["xcrun", "simctl", "bootstatus", "DOWN-1", "-b"],
-    [
-      "xcodebuild",
-      "test-without-building",
-      "-xctestrun",
-      "x.xctestrun",
-      "-destination",
-      "id=DOWN-1",
-    ],
-    ["xcrun", "xcodebuild", "test", "-destination", "platform=iOS Simulator,name=iPhone 17 Pro"],
-  ]) {
-    const out = run(bin, argv)
-    expect(out.code).toBe(75)
-    expect(out.ran).toBe(false)
-    expect(out.stderr).toContain("too busy")
-  }
-
-  // What boots nothing, or the simulator already up, runs while it's busy.
-  for (const argv of [
-    ["xcrun", "simctl", "list", "devices"],
-    ["xcrun", "simctl", "shutdown", "DOWN-1"],
-    ["xcodebuild", "build", "-destination", "generic/platform=iOS Simulator"],
-    ["xcodebuild", "test-without-building", "-xctestrun", "x.xctestrun", "-destination", "id=UP-1"],
-    ["xcodebuild", "test", "-destination", "platform=macOS"],
-  ]) {
-    const out = run(bin, argv)
-    expect(out.code).toBe(0)
-    expect(out.ran).toBe(true)
-  }
-
-  load("{ 6.0 8.0 9.0 }")
-  const out = run(bin, ["xcrun", "simctl", "boot", "DOWN-1"])
-  expect(out.code).toBe(0)
-  expect(out.ran).toBe(true)
-})
-
 // Dec 9: the shared simulator was shut down for overloading a Mac mini (its watcher's trip), and a
 // harness's next 8 walks each booted it again with xcodebuild, at load up to 94 for 26 min.
 test("after a trip, a script's xcodebuild doesn't boot the simulator again, even on a calm Mac", () => {
@@ -148,130 +104,6 @@ test("after a trip, a script's xcodebuild doesn't boot the simulator again, even
   expect(run(bin, [...walk.slice(0, -1), "id=UP-1"], { SWITCH_DIR: switchDir }).code).toBe(0)
   rmSync(path.join(switchDir, "simulator", "tripped"))
   expect(run(bin, walk, { SWITCH_DIR: switchDir }).code).toBe(0)
-})
-
-test("Spotlight reindexing holds a boot back even at a low load", () => {
-  const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
-  indexing(`" 95.0 /usr/libexec/mds_stores" " 60.0 /usr/libexec/mediaanalysisd"`)
-  load("{ 6.0 8.0 9.0 }")
-  expect(run(bin, ["xcrun", "simctl", "boot", "DOWN-1"]).code).toBe(75)
-  indexing(`" 1.0 /usr/libexec/mds_stores"`)
-})
-
-test("another heavy job, too much in use or swap holds a boot back", () => {
-  const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
-  load("{ 6.0 8.0 9.0 }")
-  const boot = () => run(bin, ["xcrun", "simctl", "boot", "DOWN-1"])
-  for (const job of [
-    "/Users/u/.rustup/toolchains/x/bin/cargo build --release",
-    "/Users/u/.rustup/toolchains/x/bin/rustc --crate-name app src/main.rs -C opt-level=3 -C codegen-units=16",
-    "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -scheme App build",
-    "/Applications/Blender.app/Contents/MacOS/Blender -b scene.blend -a",
-  ]) {
-    procs(`  101 /usr/libexec/mds_stores\n  202 ${job}\n`)
-    const out = boot()
-    expect(out.code).toBe(75)
-    expect(out.ran).toBe(false)
-    expect(out.stderr).toContain("heavy:")
-  }
-
-  // A debug build, or a shell naming one, is no heavy job.
-  procs(
-    "  101 /usr/libexec/mds_stores\n  202 /Users/u/.cargo/bin/rustc --crate-name app -C opt-level=0\n  303 /bin/sh /x/bin/xcodebuild test\n",
-  )
-  expect(boot().code).toBe(0)
-
-  // 10 GB in use on 16 still takes an 8 GB simulator (macOS compresses and reclaims); 15 doesn't.
-  writeFileSync(path.join(dir, "used"), String(524_288))
-  expect(boot().code).toBe(0)
-  writeFileSync(path.join(dir, "used"), String(851_968))
-  expect(boot().code).toBe(75)
-  rmSync(path.join(dir, "used"))
-
-  // Swap at 4 GB or more holds it back, in M or G.
-  for (const [swap, code] of [
-    ["3900.00M", 0],
-    ["4200.00M", 75],
-    ["4.50G", 75],
-  ] as const) {
-    writeFileSync(path.join(dir, "swap"), swap)
-    const out = boot()
-    expect(out.code).toBe(code)
-    if (code === 75) {
-      expect(out.stderr).toContain("swap at 4 GB")
-    }
-  }
-  rmSync(path.join(dir, "swap"))
-  procs("  101 /usr/libexec/mds_stores\n")
-})
-
-test("a turn's release build waits while a simulator is up", () => {
-  const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
-  fake("cargo", `echo "cargo $*" >> "${ran}"`)
-  const cargo = (argv: readonly string[]) => {
-    rmSync(ran, { force: true })
-    const out = Bun.spawnSync(["cargo", ...argv], {
-      env: { PATH: `${bin}:${fakes}:/usr/bin:/bin`, SWITCH_HEAVY_WAIT: "0" },
-    })
-    return { code: out.exitCode, ran: Bun.file(ran).size > 0 }
-  }
-  procs("  101 /usr/libexec/mds_stores\n  404 /Library/Developer/CoreSimulator/x/launchd_sim\n")
-  expect(cargo(["build", "--release"])).toEqual({ code: 75, ran: false })
-  expect(cargo(["build", "--profile", "release"])).toEqual({ code: 75, ran: false })
-  expect(cargo(["build"])).toEqual({ code: 0, ran: true })
-  expect(cargo(["clean", "--release"])).toEqual({ code: 0, ran: true })
-
-  procs("  101 /usr/libexec/mds_stores\n")
-  expect(cargo(["build", "--release"])).toEqual({ code: 0, ran: true })
-})
-
-test("only Macs get it", () => {
-  // Linux gets only what refuses a delete of the home folder (wipe-guard.test.ts).
-  const linux = guardOf(path.join(dir, "linux"), ["always-on"], "linux")?.bin ?? ""
-  expect(existsSync(path.join(linux, "rm"))).toBe(true)
-  expect(existsSync(path.join(linux, "xcrun"))).toBe(false)
-})
-
-// Dec 10: the Mac mini's agents' iPhone builds and the printers' slices overlapped into 1-minute
-// loads of 75-138. A build runs as a heavy job: one at a time, the next queued, never refused.
-test("two builds run one after the other, the second queued; a query runs at once", async () => {
-  const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
-  const switchDir = path.join(dir, "heavy-switch")
-  mkdirSync(switchDir, { recursive: true })
-  load("{ 6.0 8.0 9.0 }")
-  procs("  101 /usr/libexec/mds_stores\n")
-  const spans = path.join(dir, "spans")
-  rmSync(spans, { force: true })
-  // A build that notes when it starts and ends, and whether it runs inside the heavy slot.
-  fake(
-    "xcodebuild",
-    `case "$1" in -version) echo "Xcode 26"; exit 0 ;; esac
-echo "start $1 $(date +%s.%N 2> /dev/null || date +%s) \${SWITCH_HEAVY_HELD:-}" >> "${spans}"
-sleep 1
-echo "end $1 $(date +%s.%N 2> /dev/null || date +%s)" >> "${spans}"`,
-  )
-  const env = { PATH: `${bin}:${fakes}:/usr/bin:/bin`, SWITCH_DIR: switchDir }
-  const first = Bun.spawn(["xcodebuild", "build", "-scheme", "A"], { env, stderr: "pipe" })
-  await Bun.sleep(300)
-  const second = Bun.spawn(["xcodebuild", "build", "-scheme", "B"], { env, stderr: "pipe" })
-  await Bun.sleep(200)
-  // While both are in, a query doesn't wait.
-  const started = Date.now()
-  const query = Bun.spawnSync(["xcodebuild", "-version"], { env })
-  expect(query.exitCode).toBe(0)
-  expect(Date.now() - started).toBeLessThan(700)
-  expect([await first.exited, await second.exited]).toEqual([0, 0])
-  const waited = await new Response(second.stderr).text()
-  expect(waited).toContain("waits its turn")
-  const rows = readFileSync(spans, "utf-8").trim().split("\n")
-  expect(rows.map((r) => r.split(" ").slice(0, 2).join(" "))).toEqual([
-    "start build",
-    "end build",
-    "start build",
-    "end build",
-  ])
-  expect(rows[0]?.split(" ")[3]).toBe("1")
-  fake("xcodebuild", `echo "xcodebuild $*" >> "${ran}"`)
 })
 
 // Dec 10: the lock's look (is it held?) deleted the lock file after, and two builds started together

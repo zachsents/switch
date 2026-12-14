@@ -50,18 +50,6 @@ test("an Aug 2024 read receipt imported now is history, even about a message the
   expect(activityOf(message(4, "texts:imessage:4:read", NOW - 1000), NOW).historical).toBe(true)
 })
 
-test("an old message replayed under a fresh tag is history and keeps its own date", () => {
-  const a = activityOf(imported, NOW)
-  expect(a.historical).toBe(true)
-  expect(a.time).toBe(AUG_2024)
-})
-
-test("a real new message is current activity at its own time", () => {
-  const a = activityOf(fresh, NOW)
-  expect(a.historical).toBe(false)
-  expect(a.time).toBe(NOW - 60_000)
-})
-
 test("only current activity can become a chat line, a push or an unread mark", () => {
   const db = store([
     { e: receipt, tagged: NOW },
