@@ -299,17 +299,58 @@ pub fn set_draft(place: &str, d: Draft) {
 /// A message the core said no to, back in its box (after what's there) and out of the chat.
 pub fn restore(id: &str, place: &str) {
     let Some(e) = find(id) else { return };
-    let text = e.payload.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
-    let had = draft(place).unwrap_or_default();
-    let mut files = had.files.clone().unwrap_or_default();
+    let mut d = draft(place).unwrap_or_default();
+    let mut files = d.files.take().unwrap_or_default();
     files.extend(e.files.clone().unwrap_or_default());
-    set_draft(place, Draft { text: if had.text.is_empty() { text } else { format!("{}\n{text}", had.text) }, files: Some(files), ..had });
+    d.files = Some(files);
+    restore_words(&mut d, &e.payload, place.starts_with("post:"));
+    set_draft(place, d);
     drop(id, true);
     let o = outbox();
     let change = Change::Restored(place.into());
     for l in &o.listeners {
         l(&change);
     }
+}
+
+/// Invert the composer's join. Each inline quote owns the words immediately before it;
+/// the trailing edit field keeps the remaining words. The thread itself supplies the parent.
+fn restore_words(d: &mut Draft, payload: &Value, thread: bool) {
+    let text = payload["text"].as_str().unwrap_or_default();
+    let mut refs = d.reply_to.take().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    let mut spans = d.dictated.take().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    if !d.text.is_empty() && !text.is_empty() { d.text.push('\n'); }
+    let mut start = 0;
+    let mut units = 0;
+    for r in payload["replyTo"].as_array().into_iter().flatten() {
+        if thread && r["parent"].as_bool() == Some(true) { continue; }
+        let mut kept = r.clone();
+        if let Some(at) = r["at"].as_u64() {
+            let from = start;
+            while units < at && start < text.len() {
+                let Some(c) = text[start..].chars().next() else { break };
+                start += c.len_utf8();
+                units += c.len_utf16() as u64;
+            }
+            d.text.push_str(&text[from..start]);
+            kept["reply"] = Value::String(std::mem::take(&mut d.text));
+            spans.clear();
+        }
+        refs.push(kept);
+    }
+    let prefix = d.text.encode_utf16().count();
+    for span in payload["dictated"].as_array().into_iter().flatten() {
+        let Some(at) = span["start"].as_u64() else { continue };
+        let byte = text.char_indices().nth(at as usize).map_or(text.len(), |(i, _)| i);
+        let words = span["text"].as_str().unwrap_or_default();
+        if byte >= start && !words.is_empty() && text[byte..].starts_with(words) {
+            let offset = prefix + text[start..byte].encode_utf16().count();
+            spans.push(serde_json::json!({"start": offset, "end": offset + words.encode_utf16().count()}));
+        }
+    }
+    d.text.push_str(&text[start..]);
+    d.reply_to = (!refs.is_empty()).then_some(Value::Array(refs));
+    d.dictated = (!spans.is_empty()).then_some(Value::Array(spans));
 }
 
 /// Where a kept file's bytes are.

@@ -108,7 +108,8 @@ struct Box: View {
   /// An edit is in it: what's typed isn't kept.
   @State private var paused = false
   @FocusState private var focused: Bool
-  /// The field's selection: set only to put the caret past a pasted address's space.
+  /// A selection survives opening the quote picker. Offsets are in the full draft.
+  @State private var caret: Int?
   @State private var selection: TextSelection?
   /// The field is made: until a beat after the box first shows, a look-alike stands in, so the text
   /// field's text view isn't made in the frame that opens a space (on the phone, its first open of
@@ -147,7 +148,20 @@ struct Box: View {
       } else if let stopped = writing.stopped {
         stoppedNote(stopped)
       }
-      ForEach(Array(replies.enumerated()), id: \.element) { at, r in replyRow(r, at) }
+      if !paused {
+        ForEach(Array(replies.enumerated()), id: \.offset) { at, reply in
+          if reply.anchor?.at != nil {
+            TextField("", text: segment(at), axis: .vertical)
+              .font(SIS.text(16))
+              .lineLimit(1...4)
+              .disabled(writing.dictating)
+              .padding(.horizontal, SIS.inset)
+              .frame(minHeight: 32)
+              .accessibilityLabel("Before quote")
+          }
+          replyRow(reply, at)
+        }
+      }
       if !tray.isEmpty { Chips(tray: tray) }
       HStack(alignment: .bottom, spacing: 12) {
         if attaches {
@@ -177,11 +191,17 @@ struct Box: View {
               focused = true
             }
         } else {
-          TextField(ghost ?? placeholder, text: Binding(get: { writing.text }, set: { typed($0) }), selection: $selection, axis: .vertical)
+          TextField(ghost ?? placeholder, text: segment(replies.count), selection: $selection, axis: .vertical)
             .font(SIS.text(16))
             .foregroundStyle(SIS.ink)
             .lineLimit(1...8)
             .focused($focused)
+            .onChange(of: selection) {
+              guard !paused, let selection, case .selection(let range) = selection.indices else { return }
+              let tail = segment(replies.count).wrappedValue
+              guard range.upperBound <= tail.endIndex else { return }
+              caret = writing.text.utf16.count - tail.utf16.count + range.upperBound.utf16Offset(in: tail)
+            }
             .padding(.vertical, 6)
             .accessibilityLabel(placeholder)
             .onKeyPress(.tab) {
@@ -220,7 +240,18 @@ struct Box: View {
     }
     .onChange(of: Outbox.shared.retaken[place]) {
       let had = replies.count
+      let insertion = caret ?? writing.text.utf16.count
+      let old = writing.text
       restore()
+      if replies.count == had + 1, replies.last?.anchor?.at != nil, writing.text == old {
+        let minimum = replies.dropLast().compactMap { $0.anchor?.at }.last ?? 0
+        let at = min(max(minimum, insertion), old.utf16.count)
+        if Range(NSRange(location: at, length: 0), in: old) != nil {
+          replies[had] = replies[had].placed(at: at)
+          selection = TextSelection(insertionPoint: segment(replies.count).wrappedValue.startIndex)
+          caret = at
+        }
+      }
       // One just attached takes the keys.
       if replies.count > had { focused = true }
     }
@@ -235,6 +266,37 @@ struct Box: View {
         paused = false
         restore()
       }
+    }
+  }
+
+  /// Keep one text and its dictation ranges. A quote splits only the editable view.
+  private func bounds(_ index: Int) -> Range<String.Index>? {
+    let text = writing.text
+    guard !paused else { return text.startIndex..<text.endIndex }
+    guard index <= replies.count else { return nil }
+    let start = replies.prefix(index).compactMap { $0.anchor?.at }.last ?? 0
+    let end = index == replies.count ? text.utf16.count : replies[index].anchor?.at ?? start
+    guard start >= 0, end >= start, end <= text.utf16.count else { return nil }
+    return Range(NSRange(location: start, length: end - start), in: text)
+  }
+
+  private func segment(_ index: Int) -> Binding<String> {
+    Binding {
+      guard let range = bounds(index) else { return "" }
+      return String(writing.text[range])
+    } set: { new in
+      guard let range = bounds(index), !writing.dictating else { return }
+      if paused || !replies.contains(where: { $0.anchor?.at != nil }) {
+        typed(new)
+        return
+      }
+      let old = writing.text
+      let delta = new.utf16.count - old[range].utf16.count
+      let next = old.replacingCharacters(in: range, with: new)
+      for i in index..<replies.count {
+        if let at = replies[i].anchor?.at { replies[i] = replies[i].placed(at: at + delta) }
+      }
+      writing.text = next
     }
   }
 
@@ -258,7 +320,13 @@ struct Box: View {
   private func send() {
     let words = writing.words.trimmed
     guard !words.isEmpty || !tray.isEmpty, !tray.failed, !tray.reading else { return }
-    onSend(words, tray.handOver(), replies)
+    let trim = writing.text.prefix(while: { $0.isWhitespace }).utf16.count
+    let refs = replies.map { ref -> Reply in
+      guard let at = ref.anchor?.at else { return ref }
+      return ref.placed(at: min(words.text.utf16.count, max(0, at - trim)))
+    }
+    onSend(words, tray.handOver(), paused ? [] : refs)
+    caret = nil
     replies = []
     writing.clear()
   }
@@ -275,9 +343,9 @@ struct Box: View {
       guard let start = s["start"].number.map({ Int($0) }) else { return nil }
       return start..<start + s["text"].str.unicodeScalars.count
     }
+    replies = d.replyTo?.array.compactMap(Reply.init) ?? []
     writing.restore(Words(d.text, dictated: Spans(spans ?? [])))
     tray.restore(d.files ?? [])
-    replies = d.replyTo?.array.compactMap(Reply.init) ?? []
   }
 
   private static func draft(_ words: Words, _ files: [Outbox.File], _ replies: [Reply]) -> Outbox.Draft {
@@ -292,9 +360,9 @@ struct Box: View {
     HStack(spacing: 8) {
       Group {
         switch r {
-        case .quote(_, let text, _, _): Text(text)
+        case .quote(_, let text, _, _, _): Text(text)
         // Its opening and its ending both in view: cut in the middle, where its own … is.
-        case .message(_, let text, _): Text(text).truncationMode(.middle)
+        case .message(_, let text, _, _): Text(text).truncationMode(.middle)
         case .ask(_, let title, _): Text(title ?? "")
         }
       }
@@ -305,7 +373,7 @@ struct Box: View {
       .overlay(alignment: .leading) { Rectangle().fill(SIS.ink3).frame(width: 2) }
       Spacer(minLength: 0)
       Button {
-        replies.remove(at: at)
+        if replies.indices.contains(at) { replies.remove(at: at) }
       } label: {
         Image(systemName: "xmark").font(SIS.text(13)).foregroundStyle(SIS.ink2).frame(width: 32, height: 32).contentShape(.rect)
       }

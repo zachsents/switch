@@ -15,6 +15,7 @@ struct PaletteView: View {
     /// Matched too, but not shown: where it is.
     let also: String
     let icon: AnyView
+    var quote: (() -> Void)? = nil
     var go: (() -> Void)?
     var act: (() async throws -> Void)?
   }
@@ -87,7 +88,7 @@ struct PaletteView: View {
     }
     // What the brain found holds the words already, if not as typed. A line opens at its place.
     let hits = (words.isEmpty ? [] : found).filter { brain.spaces[$0.space] != nil }.map { h in
-      Choice(id: "f:\(h.id)", label: h.line, also: name(h.space), icon: h.kind == "item" ? AnyView(Hand()) : ring(h.space)) {
+      var choice = Choice(id: "f:\(h.id)", label: h.line, also: name(h.space), icon: h.kind == "item" ? AnyView(Hand()) : ring(h.space)) {
         if h.kind == "memory" {
           phone.open(.memory)
         } else if let seq = h.seq {
@@ -96,6 +97,16 @@ struct PaletteView: View {
           phone.open(.space(h.space))
         }
       }
+      if h.kind == "message", let seq = h.seq {
+        choice.quote = {
+          var anchor = PostAnchor()
+          anchor.sourceSpace = h.space
+          anchor.at = 0
+          Outbox.shared.reply(.message(seq: seq, text: h.line, said: "", anchor: anchor), at: "space:\(here)")
+          phone.finding = false
+        }
+      }
+      return choice
     }
     return [
       ("Needs you", needs.filter(match)), ("Running", running.filter(match)), ("Spaces", spaces.filter(match)),
@@ -132,6 +143,7 @@ struct PaletteView: View {
           ForEach(Array(groups().enumerated()), id: \.element.0) { i, group in
             BoardSection(label: group.0, first: i == 0) {
               ForEach(group.1) { c in
+                HStack(spacing: 0) {
                 RowButton {
                   choose(c)
                 } label: {
@@ -141,6 +153,14 @@ struct PaletteView: View {
                   if c.id.hasPrefix("f:") {
                     Text(c.also).font(SIS.text(13)).foregroundStyle(SIS.ink3).lineLimit(1)
                   }
+                }
+                if let quote = c.quote {
+                  Button(action: quote) {
+                    Image(systemName: "quote.opening").frame(width: 44, height: 44).contentShape(.rect)
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityLabel("Quote")
+                }
                 }
               }
             }

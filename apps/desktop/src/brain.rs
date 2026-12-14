@@ -180,20 +180,91 @@ impl Reactions {
     }
 }
 
+/// Coordinates in UTF-16, including when saved in drafts and the offline outbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Anchor {
+    pub start: Option<u64>,
+    pub end: Option<u64>,
+    pub at: Option<u64>,
+    pub revision: Option<u64>,
+    pub parent: bool,
+    pub source_space: Option<String>,
+}
+
+impl Anchor {
+    fn read(r: &Value) -> Self {
+        let number = |key: &str| r.get(key).and_then(Value::as_u64);
+        Self {
+            source_space: opt(r, "sourceSpace"),
+            start: number("start"), end: number("end"), at: number("at"),
+            revision: number("revision"), parent: r.get("parent").and_then(Value::as_bool) == Some(true),
+        }
+    }
+
+    fn write(&self, mut r: Value) -> Value {
+        for (key, n) in [("start", self.start), ("end", self.end), ("at", self.at), ("revision", self.revision)] {
+            if let Some(n) = n { r[key] = n.into(); }
+        }
+        if let Some(space) = &self.source_space { r["sourceSpace"] = space.clone().into(); }
+        if self.parent { r["parent"] = true.into(); }
+        r
+    }
+}
+
 /// What a message of the user's replies to: words of a message (by its seq), a message whole (its
 /// seq and an excerpt, never all of it), or an action item; each with the user's own reply to it,
 /// when there is one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Reply {
-    Quote { seq: u64, text: String, reply: Option<String> },
-    Message { seq: u64, text: String, reply: Option<String> },
+    Quote { seq: u64, text: String, anchor: Anchor, reply: Option<String> },
+    Message { seq: u64, text: String, anchor: Anchor, reply: Option<String> },
     Ask { id: String, title: Option<String>, reply: Option<String> },
 }
 
 impl Reply {
     /// A reply to a message whole: its seq, and its opening and its ending for the words.
     pub fn whole(line: &Line) -> Reply {
-        Reply::Message { seq: line.seq, text: excerpt(&line.general()), reply: None }
+        Reply::Message { anchor: Anchor::default(), seq: line.seq, text: excerpt(&line.general()), reply: None }
+    }
+
+    pub fn source(&self) -> Option<u64> {
+        match self {
+            Self::Quote { seq, .. } | Self::Message { seq, .. } => Some(*seq),
+            Self::Ask { .. } => None,
+        }
+    }
+
+    pub fn inline(&self) -> bool {
+        match self {
+            Self::Quote { anchor, .. } | Self::Message { anchor, .. } => anchor.at.is_some(),
+            Self::Ask { .. } => false,
+        }
+    }
+
+    /// In a draft the field before an inline quote is its reply. On the wire it is
+    /// part of the single message text; only the insertion point travels with it.
+    pub fn place(&mut self, at: u64) {
+        match self {
+            Self::Quote { anchor, reply, .. } | Self::Message { anchor, reply, .. } => {
+                anchor.at = Some(at);
+                *reply = None;
+            }
+            Self::Ask { .. } => {}
+        }
+    }
+
+    pub fn parent(&self) -> bool {
+        match self {
+            Self::Quote { anchor, .. } | Self::Message { anchor, .. } => anchor.parent,
+            Self::Ask { .. } => false,
+        }
+    }
+
+    pub fn set_parent(&mut self, parent: bool) {
+        match self {
+            Self::Quote { anchor, .. } | Self::Message { anchor, .. } => anchor.parent = parent,
+            Self::Ask { .. } => {}
+        }
     }
 
     fn said(&self) -> &Option<String> {
@@ -215,8 +286,8 @@ impl Reply {
     /// The same quote (seq and words), the same message or the same ask.
     pub fn same(&self, other: &Reply) -> bool {
         match (self, other) {
-            (Reply::Quote { seq: a, text: x, .. }, Reply::Quote { seq: b, text: y, .. }) => a == b && x == y,
-            (Reply::Message { seq: a, .. }, Reply::Message { seq: b, .. }) => a == b,
+            (Reply::Quote { seq: a, text: x, anchor: u, .. }, Reply::Quote { seq: b, text: y, anchor: v, .. }) => a == b && x == y && u == v,
+            (Reply::Message { seq: a, anchor: x, .. }, Reply::Message { seq: b, anchor: y, .. }) => a == b && x.at == y.at,
             (Reply::Ask { id: a, .. }, Reply::Ask { id: b, .. }) => a == b,
             _ => false,
         }
@@ -225,8 +296,8 @@ impl Reply {
     /// Its ref alone, without the user's reply.
     fn bare(&self) -> Value {
         match self {
-            Reply::Quote { seq, text, .. } => serde_json::json!({ "kind": "quote", "seq": seq, "text": text }),
-            Reply::Message { seq, text, .. } => serde_json::json!({ "kind": "message", "seq": seq, "text": text }),
+            Reply::Quote { seq, text, anchor, .. } => anchor.write(serde_json::json!({ "kind": "quote", "seq": seq, "text": text })),
+            Reply::Message { seq, text, anchor, .. } => anchor.write(serde_json::json!({ "kind": "message", "seq": seq, "text": text })),
             Reply::Ask { id, .. } => serde_json::json!({ "kind": "ask", "id": id }),
         }
     }
@@ -320,8 +391,8 @@ pub fn replies_of(raw: &Value) -> Vec<Reply> {
         .filter_map(|r| {
             let reply = Some(gs(r, "reply")).filter(|x| !x.trim().is_empty());
             match gs(r, "kind").as_str() {
-                "quote" if !gs(r, "text").is_empty() => Some(Reply::Quote { seq: gu(r, "seq"), text: gs(r, "text"), reply }),
-                "message" if !gs(r, "text").is_empty() => Some(Reply::Message { seq: gu(r, "seq"), text: gs(r, "text"), reply }),
+                "quote" if !gs(r, "text").is_empty() => Some(Reply::Quote { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply }),
+                "message" if !gs(r, "text").is_empty() => Some(Reply::Message { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply }),
                 "ask" if !gs(r, "id").is_empty() => Some(Reply::Ask { id: gs(r, "id"), title: opt(r, "title").filter(|t| !t.is_empty()), reply }),
                 _ => None,
             }
@@ -337,8 +408,8 @@ pub fn replies_kept(raw: &Value) -> Vec<Reply> {
         .filter_map(|r| {
             let reply = r.get("reply").and_then(Value::as_str).map(str::to_string);
             match gs(r, "kind").as_str() {
-                "quote" => Some(Reply::Quote { seq: gu(r, "seq"), text: gs(r, "text"), reply }),
-                "message" => Some(Reply::Message { seq: gu(r, "seq"), text: gs(r, "text"), reply }),
+                "quote" => Some(Reply::Quote { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply }),
+                "message" => Some(Reply::Message { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply }),
                 "ask" => Some(Reply::Ask { id: gs(r, "id"), title: opt(r, "title"), reply }),
                 _ => None,
             }
@@ -392,6 +463,8 @@ fn strings(v: &Value) -> Vec<String> {
 /// A line in a space's chat.
 #[derive(Clone, Debug)]
 pub struct Line {
+    pub revision: u64,
+    pub backlinks: Vec<(u64, String, bool, Option<(u64, String)>, bool)>,
     pub seq: u64,
     pub time: f64,
     pub who: Who,
@@ -452,6 +525,8 @@ impl Line {
     /// A line with nothing but its place, side and words.
     pub fn bare(seq: u64, time: f64, who: Who, text: String, home: String) -> Self {
         Line {
+            revision: seq,
+            backlinks: vec![],
             seq,
             time,
             who,
@@ -649,10 +724,10 @@ pub fn replies_strict(raw: &Value) -> Option<Vec<Reply>> {
         .iter()
         .map(|r| match r.get("kind").and_then(Value::as_str) {
             Some("quote") if r.get("seq").is_some_and(Value::is_number) && r.get("text").is_some_and(Value::is_string) && opt_str(r, "reply") => {
-                Some(Reply::Quote { seq: gu(r, "seq"), text: gs(r, "text"), reply: opt(r, "reply") })
+                Some(Reply::Quote { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply: opt(r, "reply") })
             }
             Some("message") if r.get("seq").is_some_and(Value::is_number) && r.get("text").is_some_and(Value::is_string) && opt_str(r, "reply") => {
-                Some(Reply::Message { seq: gu(r, "seq"), text: gs(r, "text"), reply: opt(r, "reply") })
+                Some(Reply::Message { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply: opt(r, "reply") })
             }
             Some("ask") if r.get("id").is_some_and(Value::is_string) && opt_str(r, "title") && opt_str(r, "reply") => {
                 Some(Reply::Ask { id: gs(r, "id"), title: opt(r, "title"), reply: opt(r, "reply") })
@@ -888,6 +963,8 @@ pub fn line_of(raw: &Value) -> Line {
         unsent: gb(raw, "unsent"),
         reactions: reactions_of(get(raw, "reactions")),
         reply_to: replies_of(get(raw, "replyTo")),
+        revision: gu(raw, "revision").max(gu(raw, "seq")),
+        backlinks: list(get(raw, "backlinks")).iter().map(|v| (gu(v, "seq"), gs(v, "space"), gu(v, "parent") == 1, opt(v, "passage").map(|words| (gu(v, "start"), words)), get(v, "stale").as_bool() == Some(true))).collect(),
         parts: parts_of(get(raw, "parts")),
         files: files_of(get(raw, "fileReactions")),
         model: model_of(get(raw, "model")),
@@ -1258,6 +1335,22 @@ impl Brain {
             if self.pending.len() != before {
                 self.touch_chat(&at);
             }
+            for r in &line.reply_to {
+                if let Reply::Message { seq, .. } | Reply::Quote { seq, .. } = r {
+                    self.edit_line(*seq, |source| {
+                        let passage = match r {
+                            Reply::Quote { anchor, text, .. } => anchor.start.map(|start| (start, text.clone())),
+                            _ => None,
+                        };
+                        if let Some(old) = source.backlinks.iter_mut().find(|b| b.0 == e.seq) {
+                            old.2 |= r.parent();
+                            if r.parent() { old.3 = passage; }
+                        } else {
+                            source.backlinks.push((e.seq, at.clone(), r.parent(), passage, false));
+                        }
+                    });
+                }
+            }
             self.insert_line(&at, Arc::new(line));
         } else if kind.starts_with("item.") {
             self.items.fold(kind, e.time, p);
@@ -1295,7 +1388,15 @@ impl Brain {
         } else if kind == "message.revised" {
             self.revised(e);
         } else if kind == "message.unsent" {
-            self.unsent(gu(p, "seq"), true);
+            let seq = gu(p, "seq");
+            if let Some(post) = self.find_line(seq) {
+                for r in &post.reply_to {
+                    if let Reply::Message { seq: target, .. } | Reply::Quote { seq: target, .. } = r {
+                        self.edit_line(*target, |line| line.backlinks.retain(|b| b.0 != seq));
+                    }
+                }
+            }
+            self.unsent(seq, true);
         } else if kind == "message.reacted" {
             self.reacted(e);
         } else if kind == "triage.sorted" {
@@ -1741,6 +1842,8 @@ impl Brain {
             }
             self.edit_line_in(space, seq, |l| {
                 l.text = text.clone();
+                for link in &mut l.backlinks { link.4 |= link.3.is_some(); }
+                l.revision = e.seq;
                 l.edited = true;
                 l.was.push(was.clone());
             });
@@ -1770,6 +1873,8 @@ impl Brain {
         for space in &line.spaces() {
             self.edit_line_in(space, seq, |l| {
                 l.text = text.clone();
+                for link in &mut l.backlinks { link.4 |= link.3.is_some(); }
+                l.revision = e.seq;
                 l.edited = true;
                 l.was.push(was.clone());
             });
