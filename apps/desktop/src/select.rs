@@ -61,6 +61,25 @@ impl Sel {
         (a.key.0 == b.key.0).then_some(a.key.0)
     }
 
+    /// Resolve a selection against the original post, never the first of several
+    /// identical phrases. A single rendered run can disambiguate repeated words.
+    pub fn quote_start(&self, source: &str, words: &str) -> Option<u64> {
+        let (a, b) = self.range()?;
+        if a.key.1 < WORDS || a.key.0 != b.key.0 || words.is_empty() { return None; }
+        let unique = |needle: &str| {
+            let byte = source.find(needle)?;
+            (source.rfind(needle) == Some(byte)).then_some(byte)
+        };
+        let start = unique(words).or_else(|| {
+            if a.key != b.key { return None; }
+            let (_, run) = self.runs(a.key..=a.key).into_iter().next()?;
+            let selection = run.get(a.offset..b.offset)?;
+            if selection.trim() != words { return None; }
+            Some(unique(run.as_ref())? + a.offset + (selection.len() - selection.trim_start().len()))
+        })?;
+        Some(source[..start].encode_utf16().count() as u64)
+    }
+
     /// Whether a run's words ran past its clamp.
     pub fn clamped(&self, key: Key) -> bool {
         self.is_clamped(key)
@@ -74,6 +93,10 @@ impl Sel {
     /// Where words of an entry are drawn: the lines they cover, and where they end (whitespace
     /// aside, as the words may be laid out in blocks). Empty when they don't show.
     pub fn find(&self, order: u64, text: &str) -> (Vec<Bounds<Pixels>>, Option<gpui::Point<Pixels>>) {
+        self.find_at(order, text, None)
+    }
+
+    pub fn find_at(&self, order: u64, text: &str, at: Option<(usize, &str)>) -> (Vec<Bounds<Pixels>>, Option<gpui::Point<Pixels>>) {
         let needle: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         if needle.is_empty() {
             return (vec![], None);
@@ -89,7 +112,21 @@ impl Sel {
             }
         }
         let hay: String = chars.iter().map(|c| c.2).collect();
-        let Some(byte_at) = hay.find(&needle) else { return (vec![], None) };
+        // Underline only when the entire rendered stream agrees. Emphasis
+        // markers can disappear, never a word. No search fallback for a pinned quote.
+        let (byte_at, needle) = if let Some((offset, source)) = at {
+            let visible = |c: &char| !matches!(*c, '*' | '_' | '~' | '`') || hay.contains(*c);
+            let project = |s: &str| s.chars().filter(visible).collect::<String>();
+            let Some(prefix) = source.get(..offset) else { return (vec![], None) };
+            if project(source) != hay { return (vec![], None); }
+            (project(prefix).len(), project(&needle))
+        } else {
+            let Some(i) = hay.find(&needle) else { return (vec![], None) };
+            (i, needle)
+        };
+        if needle.is_empty() || !hay.get(byte_at..).is_some_and(|s| s.starts_with(&needle)) {
+            return (vec![], None);
+        }
         let start = hay[..byte_at].chars().count();
         let len = needle.chars().count();
         let mut out = vec![];
