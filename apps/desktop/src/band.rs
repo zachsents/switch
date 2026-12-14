@@ -281,6 +281,12 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
                 .when(down, |d| {
                     d.child(div().flex().items_center().gap(u(6.)).text_size(u(12.)).line_height(u(16.)).text_color(l.ink).child(marks::stop(l.z(12.), l)).child(if crate::net::tailnet_off() { "Tailscale is off on this Mac" } else { "Can't reach the brain" }))
                 })
+                .when(cx.try_global::<crate::settings::Updates>().is_some_and(|u| !u.waiting.is_empty()), |d| {
+                    d.child(crate::kit::no_drag(crate::kit::button("restart-update", crate::kit::Btn::Go, true, l))
+                        .aria_label("Restart to update")
+                        .child("Restart to update")
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::settings::UpdateNow), cx)))
+                })
                 .children(feed.map(|(thread, on)| updates_key(thread, on, l))),
         )
         .when(cfg!(windows), |d| d.child(crate::kit::caption_keys(window, l)))

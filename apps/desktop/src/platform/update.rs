@@ -6,7 +6,8 @@
 //! not this window's focus (a Mac they reach over Universal Control has neither). A core that
 //! doesn't answer holds it too; 4 h after it was downloaded it goes anyway. Never while the user is
 //! typing (a key in a field in the last minute) or dictating, as old Switchboard's hold.rs held it.
-//! Or at once when the user asks from the system page (`UpdateNow`). Settings reads what's running and what
+//! On Mac, a normal quit installs without reopening. Restart to update in the titlebar or Settings
+//! applies it now (UpdateNow). Settings reads what's running and what
 //! waits (`settings::Updates`).
 //!
 //! It can't loop: each version is put in by itself once (an apply that fails relaunches the old app,
@@ -131,6 +132,25 @@ mod sys {
 
     pub fn same_signer(app: &Path) -> Result<(), String> {
         same_team(app)
+    }
+
+    /// A normal quit must not reopen the app. Exchange in one step before returning
+    /// to the OS, so an immediate relaunch sees the new bundle, never a missing one.
+    #[cfg(target_os = "macos")]
+    pub fn install_on_quit(live: &Path, app: &Path) -> Result<(), String> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        same_signer(app)?;
+        let path = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
+        let (old, new) = (path(live)?, path(app)?);
+        // SAFETY: both strings are NUL terminated and live through the call.
+        if unsafe { libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_SWAP) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        // The old bundle now occupies this version's private staging directory.
+        let _ = std::fs::remove_dir_all(app);
+        Ok(())
     }
 
     /// Once this app has quit: the new one moved in where it was, the old one put back if that
@@ -293,6 +313,14 @@ pub fn start(cx: &mut App) {
     if FEED.is_none() || crate::outbox::quiet() {
         return;
     }
+    #[cfg(target_os = "macos")]
+    cx.on_app_quit(|cx| {
+        if entity(cx).read(cx).ready.is_some() && local().auto_update {
+            put_in(Apply::OnQuit, cx);
+        }
+        async {}
+    })
+    .detach();
     #[cfg(windows)]
     sys::sweep_later();
     cx.spawn(async move |cx| {
@@ -432,7 +460,7 @@ fn apply(cx: &mut App) {
     }
     if at.elapsed() >= HOLD_MAX {
         log::info!("Update goes: waited {} min, the most it waits", at.elapsed().as_secs() / 60);
-        put_in(false, cx);
+        put_in(Apply::Quiet, cx);
         return;
     }
     if e.read(cx).asking {
@@ -465,16 +493,24 @@ fn apply(cx: &mut App) {
             }
             if e.read(cx).ready.is_some() && !held(cx) && local().auto_update {
                 log::info!("Update goes: they're away");
-                put_in(false, cx);
+                put_in(Apply::Quiet, cx);
             }
         });
     })
     .detach();
 }
 
-/// Puts the waiting version in (a relaunch), unless it's running already, was tried already, or the
-/// last one didn't take and the wait after it isn't over. `asked`: from the system page.
-fn put_in(asked: bool, cx: &mut App) {
+enum Apply {
+    Quiet,
+    Restart,
+    #[cfg(target_os = "macos")]
+    OnQuit,
+}
+
+/// Use the same retry record for all three paths. A restart already queued
+/// its own swap, so the quit callback must not exchange that bundle again.
+fn put_in(mode: Apply, cx: &mut App) {
+    let asked = matches!(mode, Apply::Restart);
     let e = entity(cx);
     let Some((want, app)) = e.read(cx).ready.as_ref().map(|r| (r.info.clone(), r.app.clone())) else { return };
     let drop_ready = |cx: &mut App| {
@@ -502,10 +538,22 @@ fn put_in(asked: bool, cx: &mut App) {
         return;
     }
     let Some(live) = sys::live() else { return };
-    keep_tried(&Tried { hash: want.hash.clone(), at: now_ms(), failed: t.map(|t| t.failed).unwrap_or(0), open: true });
+    let attempt = Tried { hash: want.hash.clone(), at: now_ms(), failed: t.map(|t| t.failed).unwrap_or(0), open: true };
+    #[cfg(target_os = "macos")]
+    if matches!(mode, Apply::OnQuit) {
+        match sys::install_on_quit(&live, &app) {
+            Ok(()) => keep_tried(&attempt),
+            Err(e) => report(&e),
+        }
+        return;
+    }
+    keep_tried(&attempt);
     let spawned = sys::swap(&live, &app, &want.hash);
     match spawned {
-        Ok(()) => cx.quit(),
+        Ok(()) => {
+            drop_ready(cx);
+            cx.quit();
+        }
         Err(e) => report(&e),
     }
 }
@@ -513,7 +561,7 @@ fn put_in(asked: bool, cx: &mut App) {
 /// What Settings asks: the waiting update applied now.
 pub fn apply_now(cx: &mut App) {
     if entity(cx).read(cx).ready.is_some() && !crate::outbox::quiet() {
-        put_in(true, cx);
+        put_in(Apply::Restart, cx);
     }
 }
 
