@@ -40,9 +40,15 @@ sends on an isolated copy. Only the deploy swaps releases; recovery is an operat
   It's the Mac's one simulator, shared by every task: never make one, download or delete an iOS
   runtime, or delete a simulator yourself. It boots only once the Mac has eased (no other heavy
   job, such as a release build; memory not under pressure; swap low); exit 75 means the Mac stayed
-  busy: come back in a later turn (a watch), never retry in a loop. On a Mac, every other way to boot one
-  (`simctl boot`, `xcodebuild test`, an old script) is held back the same, and a release build
-  waits while it's up.
+  busy: set a script (scripts_set) running `sh scripts/sim-gate.sh 86400`, which ends once the
+  Mac eases, and retry when it ends (expect on its end); never retry in a loop. On a Mac, every
+  other way to boot one (`simctl boot`, `xcodebuild test`, an old script) is held back the same, and
+  a release build waits while it's up.
+- A Mac's capacity is decided only by its guards: heavy work queues on `~/.switch/heavy.lock`
+  (`/usr/bin/lockf -k ~/.switch/heavy.lock <command>`) and the load gate (`scripts/sim-gate.sh`),
+  which wait and retry by themselves. Never hold work for a clearance, a slot or a go-ahead from an
+  orchestrator or another task, and never tell a task to: queue on the heavy lock and let it decide.
+  Native UI proof can run on hosted GitHub macOS runners instead.
 - `bun run check` (denylist, UI copy, lint, format) and `bun run typecheck` after edits.
 - UI copy is labels, data and a one- or two-word placeholder; `ui-captions` fails on the rest.
   Its allowlist (`scripts/ui-captions.allow`) is for real information only, such as a permission
