@@ -123,7 +123,27 @@ if [ "$OS" != Darwin ]; then
     say "made $REPO (encrypted)"
   fi
   compact() { :; }
-  used() { du -sk "$MNT/snapshots" | cut -f1; }
+  # What the snapshots hold, kept in .snapshots-used with the folder's entries it was counted for.
+  # du over every snapshot walks millions of paths, and it ran on each prune step and twice more at
+  # the end: its metadata reads, which ionice can't hold back under mq-deadline, saturated the disk
+  # the core's writes wait on, and the core's thread stalled 1.0 to 1.6 s (Dec 13 18:47 to 18:53),
+  # 9 s once (17:44), each while a backup's du ran. A drop or a new snapshot adjusts it by what only
+  # that one holds (each file once, however many snapshots link it, as du counts); anything else
+  # that changed the folder is counted again whole.
+  USEDF=$DEST/.snapshots-used
+  entries() { ls -1A "$MNT/snapshots" | LC_ALL=C sort | tr '\n' /; }
+  counted() { [ -f "$USEDF" ] && [ "$(sed -n 2p "$USEDF")" = "${1:-$(entries)}" ]; }
+  used() {
+    if counted; then
+      sed -n 1p "$USEDF"
+    else
+      kb=$(du -sk "$MNT/snapshots" | cut -f1)
+      printf '%s\n%s\n' "$kb" "$(entries)" >"$USEDF"
+      echo "$kb"
+    fi
+  }
+  # What only this snapshot holds, in KB: its folders, and its files no other snapshot links.
+  only() { find "$1" \( -type d -o -links 1 \) -printf '%k\n' | awk '{ s += $1 } END { print s + 0 }'; }
 fi
 IMG=$DEST/switch.sparsebundle
 [ "$OS" = Darwin ] || IMG=$REPO
@@ -207,7 +227,17 @@ trap 'stopping=1; exit 1' INT TERM HUP
 SNAP=$MNT/snapshots
 # A snapshot keeps each copied folder's own mode, and a folder its owner can't write (a tool's
 # read-only temp tree) can't be emptied: made writable first, so dropping it never fails.
-drop() { chmod -R u+w "$1" 2>/dev/null || true; rm -rf "$1"; }
+drop() {
+  adjust=''
+  if [ "$OS" != Darwin ] && [ "$(dirname "$1")" = "$SNAP" ] && counted; then
+    kb=$(used)
+    freed=$(only "$1")
+    adjust=1
+  fi
+  chmod -R u+w "$1" 2>/dev/null || true
+  rm -rf "$1"
+  [ -z "$adjust" ] || printf '%s\n%s\n' $((kb - freed)) "$(entries)" >"$USEDF"
+}
 mkdir -p "$SNAP"
 rm -f "$SNAP"/.brain.db*
 # What a run cut short (a deploy restarts the core that runs it) copied is carried on from.
@@ -487,6 +517,10 @@ fi
   echo "files $((plain + $(awk '{ n += $1 } END { print n + 0 }' "$work/module-files")))"
 } >"$new/manifest"
 mv "$new" "$SNAP/$name"
+# Counted as it was before this run, the new one's own files are added to it.
+if [ "$OS" != Darwin ] && counted "$(ls -1A "$SNAP" | grep -vxF "$name" | LC_ALL=C sort | tr '\n' /)"; then
+  printf '%s\n%s\n' $(($(sed -n 1p "$USEDF") + $(only "$SNAP/$name"))) "$(entries)" >"$USEDF"
+fi
 # On Linux, the snapshot into the encrypted repository too, as it is, tagged with its name; the
 # repository keeps what prune keeps. It goes in from inside itself (its files at the top), against
 # the repository's newest snapshot as its parent, ctime aside: a file the snapshot hard-links from
