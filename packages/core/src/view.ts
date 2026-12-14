@@ -421,7 +421,25 @@ const repliedTo = (db: Database, seqs: readonly number[]) => {
 }
 
 /** A space's chat lines before `before`, newest `limit`, oldest first: its own and those mentioning it. */
-const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
+// One redacted breakdown per snapshot. Fixed stage names and elapsed microseconds only.
+// SQLite calls include Bun's native row conversion. Assembly is the remaining JS work.
+const snapshotClock = () => {
+  let start = performance.now()
+  const us = new Map<string, number>()
+  const mark = (phase: string) => {
+    const now = performance.now()
+    us.set(phase, (us.get(phase) ?? 0) + Math.round((now - start) * 1000))
+    start = now
+  }
+  return {
+    mark,
+    finish: () => console.warn("snapshot us " + JSON.stringify(Object.fromEntries(us))),
+  }
+}
+
+type Mark = ReturnType<typeof snapshotClock>["mark"]
+
+const chat = (db: Database, space: SpaceId, before: number, limit: number, mark?: Mark) => {
   // Merge two descending index walks. Apply removals before the page boundary;
   // details are one-to-one and only needed for the surviving page.
   const rows = db
@@ -445,6 +463,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
        ORDER BY l.seq DESC`,
     )
     .all(space, before, limit + 1)
+  mark?.("chatRows")
   const page = rows.slice(0, limit).toReversed()
   // The quiet lines between: an app's outcomes.
   const from = rows.length > limit ? (page[0]?.seq ?? 0) : 0
@@ -453,6 +472,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
       "SELECT seq, time, note, updated FROM chat_events WHERE space = ? AND seq > ? AND seq < ? ORDER BY seq",
     )
     .all(space, from, before)
+  mark?.("chatEvents")
   // The spaces each shows in besides: those it's mentioned in, and where it was taken out.
   const mentions = new Map<number, string[]>()
   const removed = new Map<number, string[]>()
@@ -464,6 +484,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
         `SELECT seq, space FROM mentions x WHERE seq IN (${marks}) AND NOT ${removedFrom("x.seq", "x.space")}`,
       )
       .all(...seqs)
+    mark?.("mentions")
     for (const m of found) {
       mentions.set(m.seq, [...(mentions.get(m.seq) ?? []), m.space])
     }
@@ -475,27 +496,35 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
       removed.set(r.seq, [...(removed.get(r.seq) ?? []), r.space])
     }
   }
+  mark?.("removals")
   const reacted = reactionsTo(
     db,
     page.map((r) => r.seq),
   )
+  mark?.("reactions")
   const parts = partReactionsTo(
     db,
     page.map((r) => r.seq),
   )
+  mark?.("parts")
   const fileReacted = fileReactionsTo(
     db,
     page.map((r) => r.seq),
   )
+  mark?.("files")
   const replied = repliedTo(
     db,
     page.map((r) => r.seq),
   )
+  mark?.("chatReplies")
   const versions = versionsOf(
     db,
     page.map((r) => r.seq),
   )
-  return {
+  mark?.("versions")
+  const learned = learnedLines(db, space, from, before)
+  mark?.("learned")
+  const result = {
     space,
     more: rows.length > limit,
     lines: [
@@ -531,7 +560,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
         kind: "event",
         until: e.updated,
       })),
-      ...learnedLines(db, space, from, before).map((l) => ({
+      ...learned.map((l) => ({
         ...quiet(l.seq, l.time, space),
         kind: "learned",
         text: l.text,
@@ -540,6 +569,8 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
       })),
     ].toSorted((a, b) => a.seq - b.seq),
   }
+  mark?.("chatAssembly")
+  return result
 }
 
 /** A line of its own between what's said: no one's words. */
@@ -674,7 +705,7 @@ const resultOf = (r: ThreadRow, stopped: boolean) => {
     : ""
 }
 
-const threads = (db: Database) => {
+const threads = (db: Database, mark: Mark) => {
   // Skip the run- completion range in the thread key index before fetching result bodies.
   // IN restores table order. Keep the client visibility check below as well.
   const rows = db
@@ -691,13 +722,29 @@ const threads = (db: Database) => {
     )
     .all()
     .filter((r) => !isCompletion(r.thread))
+  mark("threadRows")
   const waits = waiting(db)
+  mark("waiting")
   return rows.map((r) => {
     const running = r.status === "running" && r.turn !== null
     const stopped = r.status === "failed" || r.status === "limited"
     // Any thread's, as clients read a turn's start: a check's fix turn runs on a thread of its own.
+    mark("threadAssembly")
     const woken = r.turn !== null && wokenTurn(db, r.turn)
+    mark("woken")
+    const sensed = woken && r.turn !== null && sensedTurn(db, r.turn)
+    const since = running ? startedAt(db, r.thread, r.turn) : r.ended_at
+    mark("turnDetails")
     // Its turn over while its work goes on (a watch of its own, a script it set): waiting.
+    const suggestion =
+      r.status === "done" && r.turn !== null && r.thread.startsWith("space:")
+        ? suggestionOf(db, r.turn)
+        : ""
+    mark("suggestions")
+    const transcript = running ? items(db, r.thread, Number.MAX_SAFE_INTEGER, RUNNING_ITEMS).items : []
+    if (running) {
+      mark("runningItems")
+    }
     return {
       id: r.thread,
       parent: r.parent,
@@ -707,7 +754,7 @@ const threads = (db: Database) => {
       opened: r.opened ?? 0,
       /** Its own tag; a client walks up the parents when it has none. */
       home: r.home,
-      since: running ? startedAt(db, r.thread, r.turn) : r.ended_at,
+      since,
       result: resultOf(r, stopped),
       /** Where a task's work stands, as it says. */
       blocked: r.blocked ?? "",
@@ -717,13 +764,10 @@ const threads = (db: Database) => {
       /** Its latest turn has none of the user's words in it. */
       woken,
       /** And the senses woke it: nothing shows it running. */
-      sensed: woken && r.turn !== null && sensedTurn(db, r.turn),
+      sensed,
       /** What the user might say next, while its last turn stands done. */
-      suggestion:
-        r.status === "done" && r.turn !== null && r.thread.startsWith("space:")
-          ? suggestionOf(db, r.turn)
-          : "",
-      items: running ? items(db, r.thread, Number.MAX_SAFE_INTEGER, RUNNING_ITEMS).items : [],
+      suggestion,
+      items: transcript,
     }
   })
 }
@@ -808,29 +852,38 @@ const background = defineRead("core/view/background", (db, event: StoredEvent): 
   payload: { backgroundJobs: backgroundJobs(db) },
 }))
 
+const measured = <T>(mark: Mark, phase: string, value: T) => {
+  mark(phase)
+  return value
+}
+
 const snapshot = (db: Database) => {
+  const { mark, finish } = snapshotClock()
   const tree = spaces(db)
-  return {
+  mark("spaces")
+  const result = {
     spaces: tree,
-    warm: warm(db),
-    reads: reads.snapshot(db),
-    replies: replies(db),
-    threads: threads(db),
-    backgroundJobs: backgroundJobs(db),
-    actions: actions(db),
-    closedActions: closedActions(db),
-    widgets: widgets(db),
-    layouts: layouts(db),
-    prefs: prefs(db),
-    connections: allConnections(db),
-    extensions: installedExtensions(db),
-    accounts: labeledAccounts(db),
-    credentials: listed(db, Date.now()),
-    activities: runningActivities(db),
+    warm: measured(mark, "warm", warm(db)),
+    reads: measured(mark, "reads", reads.snapshot(db)),
+    replies: measured(mark, "replies", replies(db)),
+    threads: measured(mark, "threads", threads(db, mark)),
+    backgroundJobs: measured(mark, "backgroundJobs", backgroundJobs(db)),
+    actions: measured(mark, "actions", actions(db)),
+    closedActions: measured(mark, "closedActions", closedActions(db)),
+    widgets: measured(mark, "widgets", widgets(db)),
+    layouts: measured(mark, "layouts", layouts(db)),
+    prefs: measured(mark, "prefs", prefs(db)),
+    connections: measured(mark, "connections", allConnections(db)),
+    extensions: measured(mark, "extensions", installedExtensions(db)),
+    accounts: measured(mark, "accounts", labeledAccounts(db)),
+    credentials: measured(mark, "credentials", listed(db, Date.now())),
+    activities: measured(mark, "activities", runningActivities(db)),
     chats: tree
       .filter((s) => !s.archived)
-      .map((s) => chat(db, s.id, Number.MAX_SAFE_INTEGER, CHAT_PAGE)),
+      .map((s) => chat(db, s.id, Number.MAX_SAFE_INTEGER, CHAT_PAGE, mark)),
   }
+  finish()
+  return result
 }
 
 const SHOWN = [
