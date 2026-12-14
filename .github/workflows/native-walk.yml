@@ -49,7 +49,7 @@ jobs:
             SWITCH_GPUI_SHOT="$out/$1" SWITCH_GPUI_PAGES="$2" sandbox-exec -p '(version 1)(allow default)(deny network*)' target/debug/audit-probe 2>&1 | tee "$out/$1.log"
             test -n "$(find "$out/$1" -name '*.png' -print -quit)"
           }
-          walk widgets 'home,work,click:441:687,click:441:711,click:879:735,key:right,click:572:761,key:a,key:b,key:enter,click:482:787,key:escape'
+          walk widgets 'home,work,click:441:687,click:441:711,click:879:735,key:right,click:572:761,key:a,key:b,key:enter,click:482:787,key:escape,click:482:787,click:644:222,key:escape'
       - name: Normalize screenshot paths
         if: always()
         run: |
