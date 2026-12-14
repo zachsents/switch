@@ -14,6 +14,7 @@ struct Walk: View {
     VStack(spacing:40) {
       Text("Actions: \(count)")
       Said(agent:true,ink:.blue,text:"One message",reactions:states[0] ?? Reactions(),onReact:{pick(0,$0)},onEmoji:{target=0},onReply:{count += 1})
+      Said(agent:true,ink:.blue,text:"First line\n\nSecond line",onWords:{words,_,_ in count += words == "First line" ? 1 : 100})
       Attached(attachments:[Attachment(blob:"", name:"Notes.txt",type:"text/plain",size:8)],right:false,tapbacks:FileTapbacks(reactions:[0:states[1] ?? Reactions()],ink:.blue,react:{pick($0+1,$1)},emoji:{target=$0+1}))
       Text("Video tile").padding().background(.gray).modifier(FileBadges(tapback:FileTapback(reactions:states[2] ?? Reactions(),ink:.blue,react:{pick(2,$0)},emoji:{target=2}),right:false,menu:true))
       if target != nil {

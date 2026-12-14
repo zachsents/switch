@@ -1,10 +1,9 @@
 # One-off: the iPhone reaction menu's dismissal on the interaction38 fixture (no core, no token),
 # Integrated tree, hosted arm64 Mac.
-name: Offline phone shell
+name: Tapback dismissal
 on:
   push:
     branches: [ci/native-interaction-walk]
-    paths: ["apps/iphone/**", ".github/ci-tapback/**"]
 permissions:
   contents: read
 jobs:
@@ -24,7 +23,8 @@ jobs:
           brew install xcodegen
       - name: Fixture
         run: |
-          python3 .github/ci-tapback/shell.py
+          f=apps/iphone/Switchboard/SwitchboardApp.swift
+          { cat .github/ci-tapback/fixture.swift; sed -n '/^enum Route:/,$p' "$f"; } > "$f.tmp" && mv "$f.tmp" "$f"
           git diff --stat
       - name: UI test
         working-directory: apps/iphone
@@ -35,7 +35,7 @@ jobs:
           udid=$(xcrun simctl create walk ${dt#* } ${dt% *}); echo "device $dt $udid"
           xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b
           set +e
-          xcodebuild test -project Switchboard.xcodeproj -scheme Walk -destination "id=$udid" \
+          xcodebuild test -project Switchboard.xcodeproj -scheme Walk -only-testing:WalkUITests/WalkUITests/testParagraph -only-testing:WalkUITests/WalkUITests/testRapid -destination "id=$udid" \
             -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$RUNNER_TEMP/walk.xcresult" \
             -skipPackagePluginValidation -skipMacroValidation ARCHS=arm64 \
             APP_BUNDLE_ID=dev.local.interaction38 CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/test.log" 2>&1
