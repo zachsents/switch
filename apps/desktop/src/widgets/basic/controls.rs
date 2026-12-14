@@ -391,7 +391,7 @@ pub const SLOT: gpui::Rgba = gpui::Rgba { r: 0.098, g: 0.11, b: 0.118, a: 1. };
 
 /// The slot cut in the face: shade along its top inside, the face's light under it.
 pub fn slot_shadows(dark: bool) -> Vec<gpui::BoxShadow> {
-    let lip = gpui::rgba(if dark { 0xffffff38 } else { 0xffffffff });
+    let lip = gpui::rgba(if dark { 0xffffff4c } else { 0xffffffff });
     let shade = |color: gpui::Hsla, y: f32, blur: f32, inset: bool| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset };
     vec![shade(gpui::black(), 1.5, 2., true), shade(lip.into(), 1., 0., false), shade(gpui::rgba(if dark { 0x000000aa } else { 0x888d8f80 }).into(), -1., 0., false)]
 }

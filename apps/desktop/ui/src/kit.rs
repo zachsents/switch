@@ -113,39 +113,27 @@ pub fn latched(d: Stateful<Div>, l: &Look) -> Stateful<Div> {
     d.mt(px(1.)).mb(px(-1.)).bg(l.key_pressed).shadow(sunk(l))
 }
 
-/// The green key (the prototype's send key): a cap standing in its dark well on a ledge of its own
-/// green. Held, the cap goes down into the well, and its words with it.
+/// The green key (the prototype's send key): a cap on its green ledges, standing in a dark well
+/// (drawn round it as shadows, so the well stays put while the cap moves). Held, the cap goes two
+/// points down into the well, shaded inside, its ledges gone.
 fn go_key(d: Stateful<Div>, on: bool, l: &Look) -> Stateful<Div> {
     let lip = if l.dark { gpui::white().opacity(0.28) } else { l.key_light };
+    let spread = |color: gpui::Hsla, y: f32, by: f32| gpui::BoxShadow { color, offset: point(px(0.), px(y)), blur_radius: px(0.), spread_radius: px(by), inset: false };
     let cap_face = gpui::linear_gradient(180., gpui::linear_color_stop(l.go.blend(l.go_light.opacity(0.14)), 0.), gpui::linear_color_stop(l.go, 0.6));
     let up = vec![
+        spread(lip, 2., 2.),
+        spread(l.go_well, 1., 2.),
+        spread(l.go_border, 2., 0.),
+        spread(l.go_press, 1., 0.),
         shade(l.go_light, 1., 0., true),
         shade(l.go_drop.opacity(0.7), -1., 1., true),
-        shade(l.go_press, 1., 0., false),
-        shade(l.go_border, 2., 0., false),
-        shade(gpui::black().opacity(0.25), 2., 2., false),
     ];
-    let down = vec![shade(l.go_drop.opacity(0.85), 1., 3., true), shade(l.go_light.opacity(0.6), -1., 0., true)];
-    let cap = div()
-        .id("go-cap")
-        .absolute()
-        .top(px(1.))
-        .left(px(1.))
-        .right(px(1.))
-        .bottom(px(3.))
-        .rounded(u(3.5))
-        .bg(cap_face)
+    let down = vec![spread(lip, 0., 2.), spread(l.go_well, -1., 2.), shade(l.go_drop.opacity(0.85), 1., 3., true), shade(l.go_light.opacity(0.6), -1., 0., true)];
+    let (held, lit_cap) = (l.go, gpui::linear_gradient(180., gpui::linear_color_stop(l.go.blend(l.go_light.opacity(0.24)), 0.), gpui::linear_color_stop(l.go.blend(l.go_light.opacity(0.08)), 0.6)));
+    d.bg(cap_face)
         .shadow(up)
-        .when(on, |c| c.group_active("go-key", move |s| s.top(px(3.)).bottom(px(1.)).shadow(down)));
-    d.relative()
-        .group("go-key")
-        .rounded(u(5.))
-        .bg(l.go_well)
-        .shadow(vec![shade(lip, 1., 0., false), shade(gpui::black().opacity(0.9), 1., 3., true)])
         .text_color(l.white)
-        .pb(px(2.))
-        .child(cap)
-        .when(on, |d| d.active(|s| s.pb(px(0.)).pt(px(2.))))
+        .when(on, |d| d.hover(move |s| s.bg(lit_cap)).active(move |s| s.mt(px(2.)).mb(px(-2.)).bg(held).shadow(down)))
 }
 
 /// The one hover (DESIGN.md rule 1): under the pointer the background lights to `hover`, instantly;
