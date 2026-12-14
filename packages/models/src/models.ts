@@ -176,6 +176,7 @@ export interface ModelsShape {
     system: string,
     prompt: string,
     images?: readonly Uint8Array[],
+    codexEffort?: "low",
   ) => Effect.Effect<Completion, ModelError>
   /** `images` (JPEG or PNG) go with the prompt, to a gateway model only. */
   readonly complete: (
@@ -183,6 +184,7 @@ export interface ModelsShape {
     system: string,
     prompt: string,
     images?: readonly Uint8Array[],
+    codexEffort?: "low",
   ) => Effect.Effect<Completion, ModelError>
   /** Pictures from a gateway image model: from words alone, or from reference pictures too. */
   readonly image: (request: ImageRequest) => Effect.Effect<Pictures, ModelError>
@@ -427,13 +429,13 @@ const make = Effect.fnUntraced(function* making(profile: Profile | Effect.Effect
       )
     })
 
-  const complete: ModelsShape["complete"] = (role, system, prompt, images = []) =>
+  const complete: ModelsShape["complete"] = (role, system, prompt, images = [], codexEffort) =>
     Effect.gen(function* completingRole() {
       const p = yield* Effect.isEffect(profile) ? profile : Effect.succeed(profile)
-      return yield* completeOn(p.roles[role], system, prompt, images)
+      return yield* completeOn(p.roles[role], system, prompt, images, codexEffort)
     })
 
-  const completeOn: ModelsShape["completeOn"] = (given, system, prompt, images = []) =>
+  const completeOn: ModelsShape["completeOn"] = (given, system, prompt, images = [], codexEffort) =>
     Effect.gen(function* completing() {
       const model = yield* routed(given)
       // Subscriptions run through the session runner, whichever provider.
@@ -442,6 +444,9 @@ const make = Effect.fnUntraced(function* making(profile: Profile | Effect.Effect
           model: `${model.provider === "claude-code" ? "claude" : model.provider}:${model.id}`,
           system,
           prompt,
+          ...(model.provider === "codex" && codexEffort !== undefined
+            ? { effort: codexEffort }
+            : {}),
           ...(model.account === undefined ? {} : { account: model.account }),
         })
       }
