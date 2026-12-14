@@ -4,7 +4,7 @@ import SwiftUI
 // `machined_line` and `drum`): keys raised on a ledge that go down when held, the green key's cap in
 // its well, a machined slide on a slot under a ruler, a drum counter. Words and lists stay flat.
 
-extension SIS.Key {
+nonisolated extension SIS.Key {
   /// The go key's well, its cap's lit top edge, the ledge under the cap and the side below that.
   static let goWell = SIS.color(day: 0x214837, night: 0x16301F)
   static let goLight = SIS.color(day: 0xB3FFE0, night: 0x8FE6C2, alpha: (0.85, 0.6))
@@ -57,7 +57,7 @@ struct GoFace: View {
       Group {
         if pressed {
           cap.fill(SIS.Key.goBottom.shadow(.inner(color: Color(red: 0, green: 0.1, blue: 0.07).opacity(0.75), radius: 2.5, y: 1.5)))
-            .overlay(alignment: .bottom) { cap.stroke(SIS.Key.goLight.opacity(0.6), lineWidth: 1).mask(Rectangle().frame(height: 1.5)) }
+            .overlay { cap.stroke(SIS.Key.goLight.opacity(0.6), lineWidth: 1).mask(alignment: .bottom) { Rectangle().frame(height: 1.5) } }
         } else {
           cap.fill(
             LinearGradient(colors: [SIS.Key.goTop, SIS.Key.goBottom], startPoint: .top, endPoint: .bottom)
@@ -94,11 +94,12 @@ struct MachinedTrack: View {
       let x = edge + (width - 2 * edge) * min(max(fraction, 0), 1)
       let mid = g.size.height / 2
       let slot = Capsule()
+      let tick = SIS.color(day: 0x5A5F63, night: 0xA0A4A8).opacity(0.63)
       ZStack(alignment: .topLeading) {
         ForEach(0...20, id: \.self) { i in
           let long = i % 5 == 0
           Rectangle()
-            .fill(SIS.color(day: 0x5A5F63, night: 0xA0A4A8).opacity(0.63))
+            .fill(tick)
             .frame(width: 1, height: long ? 5 : 2.5)
             .offset(x: edge - 0.5 + (width - 2 * edge) * CGFloat(i) / 20, y: mid - 5.5 - (long ? 5 : 2.5))
         }
