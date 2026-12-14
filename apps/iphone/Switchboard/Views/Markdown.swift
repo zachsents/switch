@@ -265,7 +265,6 @@ private struct ParagraphMenu: ViewModifier {
     if let menu, !words.isEmpty {
       content
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .textSelection(.disabled)
         .contextMenu { menu(words) }
     } else {
       content
