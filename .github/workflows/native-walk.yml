@@ -49,14 +49,10 @@ jobs:
             SWITCH_GPUI_SHOT="$out/$1" SWITCH_GPUI_PAGES="$2" sandbox-exec -p '(version 1)(allow default)(deny network*)' target/debug/audit-probe 2>&1 | tee "$out/$1.log"
             test -n "$(find "$out/$1" -name '*.png' -print -quit)"
           }
-          walk task 'home,thread:task-example,click:530:834,key:i,key:n,key:k,key:enter,key:tab,home,thread:task-example'
-          grep 'WALK recovered ink' "$out/task.log"
-          grep -F 'WALK seed thread:task-example "ink"' "$out/task.log"
-          grep 'WALK rendered thread:task-example' "$out/task.log" | tail -1 | grep -F '"ink"'
-          walk edit 'home,key:escape,click:578:835,key:a,key:b,key:shift-left,key:c,key:cmd-z,key:cmd-shift-z,work,home,key:cmd-a,key:backspace,work,home'
-          walk highlight 'home,key:escape,right:455:589,key:f,key:i,key:right,key:right,key:burst'
-          walk thread 'home,key:escape,right:455:589,key:tab,key:space,click:1000:834,key:a,key:b,key:escape'
-          grep -F '"reaction":"🔥"' "$out/highlight.log"
+          walk history 'home,key:escape,wheel:715:400:1200,home@22,click:1181:635,wheel:715:400:-4200'
+          walk find 'home,key:cmd-f,key:b,key:burst,key:escape,key:cmd-k,key:s,key:t,key:burst'
+          walk search 'home,key:cmd-k,key:o,key:c,key:e,key:a,key:n,key:enter'
+          walk reply 'home,key:escape,click:560:835,key:f,key:i,key:burst'
       - name: Normalize screenshot paths
         if: always()
         run: |

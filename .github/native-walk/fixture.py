@@ -10,19 +10,22 @@ s=s.replace('        own::sweep();','').replace('        platform::opened(window
 s=s.replace('mod net;', '#[path="audit_net.rs"] mod net;')
 net=P('src/net.rs').read_text().replace('        rt.spawn(run(rx, ui, net.clone()));','''        drop(rx);
         assert!(outbox::quiet());
-        let snapshot=json!({"spaces":[{"id":"work","name":"Studio","parent":"home"}],
+        let mut snapshot=json!({"spaces":[{"id":"work","name":"Studio","parent":"home"}],
         "threads":[{"id":"task-example","parent":"space:home","title":"Sample work","status":"running","opened":3,"home":"home","stage":"drawing"}],
         "warm":[{"space":"work","seq":2}],
         "actions":[{"id":"review","space":"home","body":"Choose a color","title":"Choose a print","kind":"question","options":["Blue","Red"],"at":1}],
         "chats":[{"space":"work","lines":[{"seq":4,"home":"work","who":"agent","text":"","attachments":[{"blob":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"Notes.txt","type":"text/plain","size":8}]}]},{"space":"home","lines":[{"seq":1,"home":"home","who":"agent","text":"Which print should we use?"},{"seq":2,"home":"home","who":"user","text":"Show me both colors."},{"seq":3,"home":"home","who":"agent","text":"Ocean blue or deep red?"}]}]});
+        if std::env::var("SWITCH_GPUI_SHOT").unwrap().ends_with("/history") {
+            snapshot["chats"][1]["lines"]=json!((1..=95).map(|i| json!({"home":"home","who":"agent","text":format!("Sample line {i}"),"seq":i})).collect::<Vec<_>>());
+        }
         ui.unbounded_send(Incoming::Authed).unwrap();
         ui.unbounded_send(Incoming::Link(Link::Open)).unwrap();
-        ui.unbounded_send(Incoming::Snapshot(Box::new(Snapshot::of(4,&snapshot)))).unwrap();''').replace('        let message = json!({ "type": "page",','''        if name=="thread" {
+        ui.unbounded_send(Incoming::Snapshot(Box::new(Snapshot::of(95,&snapshot)))).unwrap();''').replace('        let message = json!({ "type": "page",','''        if name=="thread" {
             let _=reply.send(Ok(json!({"items":[],"more":false})));
             return rx;
         }
         if name=="find" {
-            let result=if args.get("space").is_some(){json!([1,3])}else{json!([{"kind":"message","id":"3","seq":3,"space":"home","line":"Ocean blue or deep red?"}])};
+            let result=if args["query"].as_str().unwrap_or("").ends_with("re"){json!([])}else if args.get("space").is_some(){json!([1,3])}else{json!([{"kind":"message","id":"3","seq":3,"space":"home","line":"Ocean blue or deep red?"}])};
             let _=reply.send(Ok(result));
             return rx;
         }
@@ -109,3 +112,8 @@ s=s.replace('let caret = self.input.read(cx).field().read(cx).selection_end();',
 s=s.replace('outbox::set_draft(&self.opts.place, d);','eprintln!("WALK keep {} {:?}",self.opts.place,d.text); outbox::set_draft(&self.opts.place, d);')
 s=s.replace('        self.focus_reply(window, cx);','        eprintln!("WALK rendered {} {:?}",self.opts.place,self.text(cx)); self.focus_reply(window, cx);')
 p.write_text(s)
+for name,prefix in [('find','fn step('),('palette','fn choose(')]:
+    p=P('src/'+name+'.rs')
+    s=p.read_text()
+    pos=s.index('{',s.index(prefix))+1
+    p.write_text(s[:pos]+'\n        eprintln!("WALK '+name+' query={:?} field={:?}",self.query(cx),self.input.read(cx).field().read(cx).value());'+s[pos:])
