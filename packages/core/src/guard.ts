@@ -428,13 +428,12 @@ export const withStandalone = (settings: string | null, dir: string): string | n
   ]
     .map(quote)
     .join(" ")
-  const all = parsed as Record<string, unknown>
-  const hooks =
+  const all: Record<string, unknown> = Object.fromEntries(Object.entries(parsed))
+  const hooks: Record<string, unknown> =
     typeof all.hooks === "object" && all.hooks !== null && !Array.isArray(all.hooks)
-      ? (all.hooks as Record<string, unknown>)
+      ? Object.fromEntries(Object.entries(all.hooks))
       : {}
-  const before = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
-  const ours = (entry: unknown) => JSON.stringify(entry).includes("'--standalone'")
+  const before: unknown[] = Array.isArray(hooks.PreToolUse) ? [...hooks.PreToolUse] : []
   const entry = { matcher: "Bash", hooks: [{ type: "command", command, timeout: 10 }] }
   if (before.some((e) => JSON.stringify(e) === JSON.stringify(entry))) {
     return null
@@ -442,6 +441,9 @@ export const withStandalone = (settings: string | null, dir: string): string | n
   const PreToolUse = [...before.filter((e) => !ours(e)), entry]
   return `${JSON.stringify({ ...all, hooks: { ...hooks, PreToolUse } }, null, 2)}\n`
 }
+
+/** Whether a settings entry is the standalone hook, as any host's release wrote it. */
+const ours = (entry: unknown) => JSON.stringify(entry).includes("'--standalone'")
 
 /** Puts the standalone hook in the user's Claude Code settings in `home`, if it isn't there. */
 export const installStandalone = (dir: string, home = os.homedir()) => {

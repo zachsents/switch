@@ -100,13 +100,12 @@ const pullShape = (command: string) => {
     return true
   }
   const words = command.split(" ")
-  const locked =
-    words[0] === "flock" && words[1] === "-w" && /^\d{1,5}$/u.test(words[2] ?? "")
-      ? LOCK.test(words[3] ?? "")
-        ? words.slice(4)
-        : null
-      : words
-  if (locked === null || locked.length !== READ.length + 1) {
+  const lock = words[0] === "flock" && words[1] === "-w" && /^\d{1,5}$/u.test(words[2] ?? "")
+  if (lock && !LOCK.test(words[3] ?? "")) {
+    return false
+  }
+  const locked = lock ? words.slice(4) : words
+  if (locked.length !== READ.length + 1) {
     return false
   }
   const root = locked.at(-1) ?? ""

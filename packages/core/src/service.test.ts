@@ -69,14 +69,14 @@ test("a machine that only serves is known by its name and its aliases, an addres
 test("the backup pull's read and timestamp pass from its own host script, in their shape only", () => {
   expect(sshArgvRefusal(pull, services, pulling)).toBeNull()
   expect(sshArgvRefusal(pull.toSpliced(3, 4), services, pulling)).toBeNull()
-  expect(sshArgvRefusal(pull.with(-1, "/home/me/backups/switch.sparsebundle/"), services, pulling)).toBeNull()
+  expect(sshArgvRefusal(pull.with(pull.length - 1, "/home/me/backups/switch.sparsebundle/"), services, pulling)).toBeNull()
   expect(sshArgvRefusal(receipt, services, pulling)).toBeNull()
   for (const args of [
-    pull.with(-1, "/"),
-    pull.with(-1, "/home/me/../../etc/switch.restic/"),
-    pull.with(-1, "/home/me/.ssh/"),
+    pull.with(pull.length - 1, "/"),
+    pull.with(pull.length - 1, "/home/me/../../etc/switch.restic/"),
+    pull.with(pull.length - 1, "/home/me/.ssh/"),
     pull.with(6, "$(touch x)/.switch/backup.lock"),
-    pull.toSpliced(-2, 0, "--remove-source-files"),
+    pull.toSpliced(pull.length - 2, 0, "--remove-source-files"),
     pull.with(9, "--receiver"),
     ["me@core-box", "date +%s > ~/.switch/backup-pulled; systemctl --user stop switch-core"],
   ]) {
@@ -162,14 +162,12 @@ test("the hook and the stand-in are told them, in place of a guard made by hand"
 test("the standalone hook goes in the user's settings once, beside what else is there", () => {
   const theirs = { matcher: "Bash", hooks: [{ type: "command", command: "/x/their-hook" }] }
   const first = withStandalone(JSON.stringify({ model: "x", hooks: { PreToolUse: [theirs] } }), dir)
-  const settings = JSON.parse(first ?? "{}") as {
-    model: string
-    hooks: { PreToolUse: { hooks: { command: string }[] }[] }
-  }
-  expect(settings.model).toBe("x")
-  expect(settings.hooks.PreToolUse).toHaveLength(2)
-  expect(settings.hooks.PreToolUse[0]).toEqual(theirs)
-  expect(settings.hooks.PreToolUse[1]?.hooks[0]?.command).toContain("'--standalone'")
+  const settings: unknown = JSON.parse(first ?? "{}")
+  expect(settings).toMatchObject({
+    model: "x",
+    hooks: { PreToolUse: [theirs, { matcher: "Bash", hooks: [{ type: "command" }] }] },
+  })
+  expect(first).toContain("'--standalone'")
   expect(withStandalone(first, dir)).toBeNull()
   expect(withStandalone("{ not json", dir)).toBeNull()
 })
