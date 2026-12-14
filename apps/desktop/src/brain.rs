@@ -114,6 +114,7 @@ pub struct ThreadRow {
     /// Drafts the reply gate sent back: never shown.
     pub rejected: HashSet<String>,
     /// Where a task's work stands, as it says ("building"); empty when it hasn't said.
+    pub blocked: String,
     pub stage: String,
     /// It keeps a feed of updates on its page.
     pub updates: bool,
@@ -502,6 +503,29 @@ pub enum ActivityState {
     Done,
 }
 
+/// Only active, one-shot task jobs. The server never sends script bodies or logs.
+#[derive(Clone, Debug)]
+pub struct BackgroundJob {
+    pub name: String,
+    pub since: f64,
+}
+
+fn background_jobs(state: &Value) -> HashMap<String, Vec<BackgroundJob>> {
+    let mut jobs = HashMap::<String, Vec<BackgroundJob>>::new();
+    let mut ids = HashSet::new();
+    for row in list(get(state, "backgroundJobs")) {
+        let id = gs(row, "id");
+        let owner = gs(row, "thread");
+        if !id.is_empty() && owner.starts_with("task-") && ids.insert(id) {
+            jobs.entry(owner).or_default().push(BackgroundJob { name: gs(row, "name"), since: gn(row, "since") });
+        }
+    }
+    for group in jobs.values_mut() {
+        group.sort_by(|a,b| a.since.total_cmp(&b.since).then(a.name.cmp(&b.name)));
+    }
+    jobs
+}
+
 /// An extension's long job, as its Live Activity says: a print, a deploy.
 #[derive(Clone, Debug)]
 pub struct Activity {
@@ -723,6 +747,7 @@ pub struct Snapshot {
     pub subscriptions: IndexMap<String, Subscription>,
     pub extensions: Vec<Extension>,
     pub credentials: IndexMap<String, Credential>,
+    pub background_jobs: HashMap<String, Vec<BackgroundJob>>,
     pub activities: IndexMap<String, Activity>,
     pub chats: Vec<(String, Vec<Line>, bool)>,
 }
@@ -797,6 +822,7 @@ fn thread_of(t: &Value) -> ThreadRow {
         streaming: String::new(),
         items: list(get(t, "items")).iter().map(item_of).collect(),
         rejected: HashSet::new(),
+        blocked: gs(t, "blocked").trim().to_string(),
         stage: gs(t, "stage"),
         updates: gb(t, "updates"),
         woken: gb(t, "woken"),
@@ -1001,6 +1027,7 @@ impl Snapshot {
             subscriptions: list(get(st, "accounts")).iter().map(|a| (gs(a, "host"), subscription_of(a, None))).collect(),
             extensions: list(get(st, "extensions")).iter().map(extension_of).collect(),
             credentials: list(get(st, "credentials")).iter().map(|c| (gs(c, "id"), credential_of(c, None, 0.))).collect(),
+            background_jobs: background_jobs(st),
             activities: list(get(st, "activities")).iter().map(|a| (gs(a, "id"), activity_of(a))).collect(),
             chats: list(get(st, "chats"))
                 .iter()
@@ -1048,6 +1075,7 @@ pub struct Brain {
     pub extensions: Vec<String>,
     pub extension_info: HashMap<String, Extension>,
     pub credentials: IndexMap<String, Credential>,
+    pub background_jobs: HashMap<String, Vec<BackgroundJob>>,
     pub activities: IndexMap<String, Activity>,
     pub chats: HashMap<String, Chat>,
     pub transcripts: HashMap<String, Transcript>,
@@ -1098,6 +1126,7 @@ impl Brain {
         self.extensions = snap.extensions.iter().map(|e| e.name.clone()).collect();
         self.extension_info = snap.extensions.into_iter().map(|e| (e.name.clone(), e)).collect();
         self.credentials = snap.credentials;
+        self.background_jobs = snap.background_jobs;
         self.activities = snap.activities;
         // What landed is in it (or gone with a restore): only what's still kept stays.
         self.pending.retain(|p| p.landed.is_none());
@@ -1197,6 +1226,12 @@ impl Brain {
             self.fold_space(e);
         } else if kind.starts_with("thread.") || kind.starts_with("turn.") {
             self.fold_turn(e);
+        } else if kind == "task.dropped" {
+            let task = gs(p, "task");
+            if let Some(t) = self.threads.get_mut(&task) {
+                t.blocked.clear();
+                self.touch_thread(&task);
+            }
         } else if kind == "gate.decided" {
             // A reply the gate bounced: its draft goes, and the revision takes its place.
             if gs(p, "exit") == "reply" && get(p, "pass").as_bool() == Some(false) {
@@ -1230,6 +1265,8 @@ impl Brain {
             crate::items::fold_placed(&mut self.placed, kind, p);
         } else if kind.starts_with("credential.") {
             self.fold_credential(e);
+        } else if kind == "background.changed" {
+            self.background_jobs = background_jobs(p);
         } else if kind == "iphone.activity" {
             let id = gs(p, "id");
             if gs(p, "phase") == "end" {
@@ -1356,6 +1393,7 @@ impl Brain {
                     streaming: String::new(),
                     items: vec![],
                     rejected: HashSet::new(),
+                    blocked: String::new(),
                     stage: String::new(),
                     updates: false,
                     woken: false,
@@ -1405,6 +1443,7 @@ impl Brain {
                     t.since = e.time;
                     t.streaming.clear();
                 }
+                "thread.blocked" => t.blocked = gs(p, "reason").trim().to_string(),
                 "thread.staged" => t.stage = gs(p, "stage").trim().to_string(),
                 "thread.updates" => t.updates = gb(p, "on"),
                 "turn.delta" => t.streaming.push_str(&gs(p, "text")),
