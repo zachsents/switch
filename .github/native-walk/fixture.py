@@ -75,3 +75,17 @@ p.write_text(s)
 p.write_text(s.replace('WALK tapback:open");','WALK tapback:open quote={:?}",target.quote);'))
 p=P('src/model.rs')
 p.write_text(p.read_text().replace('let answer = self.command("message.react", payload, cx);','eprintln!("WALK reaction {}", payload); let answer = self.command("message.react", payload, cx);'))
+p=P('src/shot.rs')
+s=p.read_text()
+mark='                        let k = gpui::Keystroke::parse(Box::leak(rest.into_boxed_str()))'
+assert mark in s
+s=s.replace(mark,'''                        if rest == "burst" {
+                            for key in ["r","e","enter"] {
+                                let k = gpui::Keystroke::parse(key).unwrap();
+                                window.dispatch_keystroke(k.clone(), cx);
+                                window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: k }), cx);
+                            }
+                            return;
+                        }
+'''+mark)
+p.write_text(s)
