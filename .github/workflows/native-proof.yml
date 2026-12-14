@@ -1,0 +1,40 @@
+name: Native proof
+on:
+  push:
+    branches: ['ci/native-*']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: macos-26
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          rustup update stable --no-self-update
+          rustup default stable
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+      - working-directory: apps/desktop
+        run: cargo build --bin switch-gpui
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+  phone:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          brew install xcodegen
+      - working-directory: apps/iphone
+        run: |
+          set -o pipefail
+          xcodegen
+          xcodebuild -project Switchboard.xcodeproj -scheme Switchboard -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            -skipPackagePluginValidation -skipMacroValidation ARCHS=arm64 \
+            APP_BUNDLE_ID=dev.local.nativeproof CODE_SIGNING_ALLOWED=NO build | grep -E 'error:|warning:|BUILD (FAILED|SUCCEEDED)'
