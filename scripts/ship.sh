@@ -741,11 +741,20 @@ PY
 # A bundle zipped as ditto packs it (the bundle's folder inside, its links kept), which a Mac's host
 # unpacks with `ditto -x -k` (packages/core/src/release.ts), on any machine. Written beside, then
 # renamed into place: a host may be fetching the one it replaces.
+# Cap only preparation processes. No limit on the serving core or the swap.
+budgeted() {
+  if [ "$OS" = Linux ] && [ "$(conf prepared)" = actions ]; then
+    systemd-run --user --scope --quiet --collect -p CPUQuota=50% -p MemoryHigh=768M "$@"
+  else
+    "$@"
+  fi
+}
+
 zip_app() {
   if [ "$OS" = Darwin ]; then
     ditto -c -k --keepParent "$1" "$2.part"
   else
-    background python3 - "$1" "$2.part" <<'PY'
+    budgeted python3 - "$1" "$2.part" <<'PY'
 import os, shutil, stat, sys, time, zipfile
 app, out = sys.argv[1:]
 base = os.path.dirname(os.path.abspath(app))
@@ -1101,7 +1110,7 @@ SQL
   # A brain this build can't open (events no upcast reads, a newer build's tables) fails here, with
   # the live core untouched, rather than in the swap.
   if ! SWITCH_DIR=$canary SWITCH_CONFIG=$S/config.json SWITCH_BRAIN=$cbrain \
-    "$bin" prepare >>"$LOGS/canary.log" 2>&1; then
+    budgeted "$bin" prepare >>"$LOGS/canary.log" 2>&1; then
     tail -5 "$LOGS/canary.log"
     rm -rf "$canary" 2>/dev/null || true
     touch "$rel/bad"
@@ -1110,6 +1119,14 @@ SQL
   fi
   prepared=$(since "$tp")
   say "canary brain prepared in $prepared s"
+  # The private fixture above still gates schema compatibility. Boot the
+  # release here on the small generated log; CI already booted the large one.
+  if [ "$(conf prepared)" = actions ]; then
+    cbrain=$canary/brain.db
+    cp "$rel/canary.db" "$cbrain"
+    [ "$(sqlite3 -readonly -bail "$cbrain" 'SELECT max(seq) FROM events')" = 288 ] ||
+      { say "FAILED: missing or invalid hosted fixture"; exit 1; }
+  fi
   # Its brain read once through, so the turn test times the core, not a cold disk: only where the
   # two brains fit in memory together. Where they don't (an 8.2 GB brain in 7 GB), the read pushed
   # the live brain out of the cache, and the live core's next reads waited on the disk the read kept
@@ -1180,7 +1197,11 @@ held_canary() {
 start_canary() {
   bin=$1 canary=$2 cbrain=$3
   if [ "$OS" != Darwin ]; then
-    systemd-run --user --quiet --collect --unit=switch-canary -p TimeoutStopSec=10 \
+    set --
+    if [ "$(conf prepared)" = actions ]; then
+      set -- -p CPUQuota=80% -p Nice=15 -p MemoryHigh=640M -p MemoryMax=1G -p IOSchedulingClass=idle
+    fi
+    systemd-run --user --quiet --collect "$@" --unit=switch-canary -p TimeoutStopSec=10 \
       -p EnvironmentFile=-"$S/core.env" -p StandardOutput=append:"$LOGS/canary.log" -p StandardError=append:"$LOGS/canary.log" \
       --setenv=PATH="$PATH" --setenv=SWITCH_DIR="$canary" --setenv=SWITCH_CONFIG="$S/config.json" \
       --setenv=SWITCH_HOST=127.0.0.1 --setenv=SWITCH_PORT="$CANARY_PORT" --setenv=SWITCH_BRAIN="$cbrain" \
@@ -1396,6 +1417,7 @@ build() {
     mkdir "$work/host-linux-x64"
     background tar -xzf "$work/host-linux-x64.tar.gz" -C "$work/host-linux-x64"
     [ "$(cat "$work/revision")" = "$sha" ] || exit 1
+    place "$work/canary.db" "$rel"
   else
     behind bun build --compile packages/migrate/src/main.ts --outfile "$work/switch-migrate" >/dev/null
   fi
@@ -1410,7 +1432,7 @@ build() {
     case $t in
       darwin-*)
         if compile_target "$out" "$t" >"$LOGS/build-$t.log" 2>&1 &&
-          behind sh "$SELF" bundle "$out" >>"$LOGS/build-$t.log" 2>&1 && zip_app "$out/Switch Host.app" "$out.zip"; then
+          budgeted nice -n 10 sh "$SELF" bundle "$out" >>"$LOGS/build-$t.log" 2>&1 && zip_app "$out/Switch Host.app" "$out.zip"; then
           # The bundle stays unpacked beside its zip until it's notarized (notarize).
           { place "$out.zip" "$rel" && place "$out" "$rel"; } || { say "FAILED to put the $t bundle in the release"; exit 1; }
           continue
@@ -1455,7 +1477,7 @@ ready() {
   # The hosts on other machines fetch this release ahead, while it's notarized and waits for turns.
   told=$(curl -sf -m 10 -X POST "http://127.0.0.1:$PORT/hosts/next?release=$sha" || true)
   say "${told:-no} hosts told $sha comes next"
-  if background sh "$SELF" notarize "$rel" >"$LOGS/notarize.log" 2>&1; then say "notarized ($(since "$t0") s)"; else say "NOT notarized; its Macs take it signed"; fi
+  if budgeted nice -n 19 sh "$SELF" notarize "$rel" >"$LOGS/notarize.log" 2>&1; then say "notarized ($(since "$t0") s)"; else say "NOT notarized; its Macs take it signed"; fi
 }
 
 # $sha swapped in for $prev, healthy, or rolled back.
