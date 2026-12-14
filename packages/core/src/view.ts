@@ -184,7 +184,7 @@ const saidBy = (e: StoredEvent) => line(e) ?? recordLine(e)
 // supplied the displayed words, not just the condition's opening event.
 const lineSource = (db: Database, seq: number, fallback?: number) => {
   const e = activityAt(db, seq, fallback)
-  return e?.type.startsWith("client.") ? null : e
+  return e?.type.startsWith("client.") === true ? null : e
 }
 
 /** A condition's line in a space's chat: the latest line of its key, and what its latest event said. */
@@ -990,11 +990,11 @@ const publicLines = defineRead(
     if (!p) {
       return null
     }
-    const items = p.items.flatMap((i) => {
+    const lines = p.items.flatMap((i) => {
       const e = i.line === true ? lineSource(db, i.seq, event.time) : null
       return e ? [{ ...i, time: e.time }] : []
     })
-    return items.length > 0 ? { ...event, payload: { ...p, items } } : null
+    return lines.length > 0 ? { ...event, payload: { ...p, items: lines } } : null
   },
   { urgent: true },
 )

@@ -221,7 +221,7 @@ interface Note {
 /** A space's notes after `since`, oldest first. */
 export const notesSince = (db: Database, space: SpaceId, since: number): Note[] =>
   db
-    .query<EventRow & Note & { received: number }, [string, number]>(
+    .query<EventRow & Note & { received: number }, [string, number, number]>(
       `SELECT e.*, n.home, n.note, coalesce(g.time, e.time) AS received
          FROM triage_notes n CROSS JOIN events e ON e.seq = n.seq
          LEFT JOIN events g ON g.id = 'tag:' || e.id
