@@ -1178,6 +1178,39 @@ seen = {"rowid": None, "unread": {}, "read_at": 0, "skipped": {}}
 """`skipped`: each message it couldn't record, by guid: its row, when it was sent, and why. Tried
 again each time it starts, so a fix records them; until then they're its failure."""
 retried = {"done": False}
+# Only history yields. Fresh rows and read-state changes run on every database change.
+HISTORY_CHECK_S = 15
+FRESH_S = 10 * 60
+history = {"due": 0, "held": False, "pretag_since": None, "error": None}
+
+
+def history_allowed(now):
+    if now < history["due"]:
+        return not history["held"]
+    history["due"] = now + HISTORY_CHECK_S
+    try:
+        p = switch_core.query("ingestion pressure", timeout=2)["rows"][0]
+        busy = p["pending"] >= 64 and p["oldest_ms"] >= 30000
+        # A static tail can include intentionally untagged rows. Require a substantial
+        # missing tail, and periodically let one page probe progress, never hold forever.
+        pretag = p["untagged"] >= 64
+        if pretag and history["pretag_since"] is None:
+            history["pretag_since"] = now
+        if not pretag:
+            history["pretag_since"] = None
+        probe = pretag and now - history["pretag_since"] >= 60
+        if busy or (pretag and not probe):
+            history["held"] = True
+        elif probe or (p["pending"] < 16 and p["oldest_ms"] < 10000):
+            history["held"] = False
+            history["pretag_since"] = None
+        history["error"] = None
+    except Exception as e:
+        history["held"] = True
+        history["error"] = f"{type(e).__name__}: {e}"
+    if not history["held"]:
+        history["due"] = now
+    return not history["held"]
 
 
 def load_seen():
@@ -1219,6 +1252,11 @@ MESSAGE_ROWS = (f"SELECT {MESSAGE_COLUMNS}, c.guid AS chat FROM message m "
                 "LEFT JOIN chat_message_join j ON j.message_id = m.ROWID LEFT JOIN chat c ON c.ROWID = j.chat_id ")
 
 
+def message_read(row):
+    """The same normalized read state for emission and live/history deduplication."""
+    return bool(row["is_from_me"]) or bool(row["is_read"])
+
+
 def message_body(con, row):
     """One message as the record of it: who, which chat, its words and files, and whether the user has read it."""
     d = public_message(con, row)
@@ -1226,7 +1264,7 @@ def message_body(con, row):
     name = contact_name(who) if who else None
     facts = {"guid": row["guid"], "chat": row["chat"], "from_me": d["from_me"], "from": who, "name": name,
              "text": d["text"], "files": d["files"], "service": d["service"], "at": d["at"],
-             "read_by_user": d.get("read_by_user", True)}
+             "read_by_user": message_read(row)}
     who_said = "The user" if d["from_me"] else (name or (pretty(who) if who else "Someone"))
     return {"entity": f"imessage:{row['guid']}", "summary": f"{who_said}: {d['text'] or 'File'}"[:200], "facts": facts}
 
@@ -1310,31 +1348,59 @@ def messages_once(now=None, changed_db=True):
             retry_skipped(con)
         top = con.execute("SELECT max(ROWID) FROM message").fetchone()[0] or 0
         born = db_born()
-        if seen["rowid"] is not None and seen["rowid"] > top:
+        highest = max(seen["rowid"] or 0, seen.get("live_rowid", 0))
+        if highest > top:
             # A chat.db made anew (Messages set up again, a restore) numbers its rows from 1: a cursor
             # past its last row would skip everything it gets. Only a file born after the one the
             # cursor was read from is new; the same file showing fewer rows (cut off from its log,
             # read part-way, a restore of older rows) is trouble, never a reason to read it again.
             if not made_anew(seen.get("db_born"), born):
-                raise ChatDbBehind(f"chat.db shows rows up to {top}, fewer than the {seen['rowid']} already read "
+                raise ChatDbBehind(f"chat.db shows rows up to {top}, fewer than the {highest} already read "
                                    "in the same file: not read again until it's past them")
             app.log(f"chat.db was made anew (born {born}, last row {top}, cursor {seen['rowid']}): reading its latest")
             seen["unread"] = {}
             seen["rowid"] = None
+            seen.pop("live_rowid", None)
+            seen.pop("live_emitted", None)
         if seen["rowid"] is None:
             seen["rowid"] = max(0, top - BACKFILL)
         if seen.get("db_born") != born:
             seen["db_born"] = born
             save_seen()
-        rows = con.execute(MESSAGE_ROWS + "WHERE m.ROWID > ? AND m.item_type = 0 AND m.associated_message_type = 0 "
-                           "ORDER BY m.ROWID LIMIT ?", (seen["rowid"], MESSAGE_PAGE)).fetchall()
+        # A distinct live cursor scans ahead even while the historical cursor yields.
+        # Keep the emitted read-state until history passes it, not just a GUID flag:
+        # a later read update still needs its own record.
+        live = seen.setdefault("live_emitted", {})
+        live_after = seen.get("live_rowid", seen["rowid"])
+        fresh = con.execute(MESSAGE_ROWS + "WHERE m.ROWID > ? AND m.ROWID <= ? AND m.date >= ? "
+                            "AND m.item_type = 0 AND m.associated_message_type = 0 ORDER BY m.ROWID",
+                            (live_after, top, int((now - FRESH_S - APPLE_EPOCH) * 1e9))).fetchall()
+        for row in fresh:
+            try:
+                read = emit_message(con, row)
+                live[row["guid"]] = {"rowid": row["rowid"], "read": read}
+                if not read:
+                    seen["unread"][row["guid"]] = row["rowid"]
+            except Exception as e:
+                skip(row, e)
+        seen["live_rowid"] = top
+        allowed = top > seen["rowid"] and history_allowed(now)
+        rows = con.execute(MESSAGE_ROWS + "WHERE m.ROWID > ? AND m.ROWID <= ? AND m.item_type = 0 AND m.associated_message_type = 0 "
+                           "ORDER BY m.ROWID LIMIT ?", (seen["rowid"], top, MESSAGE_PAGE)).fetchall() if allowed else []
         for row in rows:
             try:
-                if not emit_message(con, row) and now - (apple_ms(row["date"]) or 0) / 1000 < UNREAD_FOR_S:
+                emitted = live.get(row["guid"])
+                read = message_read(row)
+                if emitted is None or emitted["read"] != read:
+                    read = emit_message(con, row)
+                if read:
+                    seen["unread"].pop(row["guid"], None)
+                if not read and now - (apple_ms(row["date"]) or 0) / 1000 < UNREAD_FOR_S:
                     seen["unread"][row["guid"]] = row["rowid"]
             except Exception as e:
                 skip(row, e)
             seen["rowid"] = row["rowid"]
+            live.pop(row["guid"], None)
         if seen["unread"] and changed_db:
             seen["read_at"] = now
             marks = ",".join("?" * len(seen["unread"]))
@@ -1344,12 +1410,15 @@ def messages_once(now=None, changed_db=True):
                     if row["is_read"]:
                         try:
                             emit_message(con, row)
+                            if row["guid"] in live:
+                                live[row["guid"]]["read"] = True
                         except Exception as e:
                             skip(row, e)
                     seen["unread"].pop(row["guid"], None)
-        if rows or seen["read_at"] == now:
-            save_seen()
-        return len(rows) < MESSAGE_PAGE
+        if allowed and len(rows) < MESSAGE_PAGE:
+            seen["rowid"] = top
+        save_seen()
+        return seen["rowid"] >= top
     finally:
         con.close()
 
@@ -1446,7 +1515,7 @@ def heartbeat():
     if watching:
         summary += f"; watching {watching} send{'s' if watching != 1 else ''}"
     app.emit("heartbeat", {"entity": f"sense:{NAME}", "summary": summary[:600],
-                           "facts": {"behind_ms": behind_ms, "chat_db": db_ok, "messages_running": messages_running(), "watching": watching,
+                           "facts": {"history_paused": history["held"], "history_pressure_error": history["error"], "behind_ms": behind_ms, "chat_db": db_ok, "messages_running": messages_running(), "watching": watching,
                                      "sends": state["sends"], "failed": state["failed"], "last_send": state["last_send"],
                                      "failing": trouble, "skipped": seen.get("skipped") or {},
                                      "last_failure": state["last_failure"], "last_failure_at": state["last_failure_at"]}})
@@ -1475,14 +1544,16 @@ def watch():
             mark("messages", f"{type(e).__name__}: {e}")
         if state["caught_up"]:
             state["caught_up_at"] = int(time.time() * 1000)
-        if time.time() - last_beat >= HEARTBEAT_S or said != (failing(), state["caught_up"]):
-            said = (failing(), state["caught_up"])
+        if time.time() - last_beat >= HEARTBEAT_S or said != (failing(), state["caught_up"], history["held"], history["error"]):
+            said = (failing(), state["caught_up"], history["held"], history["error"])
             heartbeat()
             sweep_staged()
             last_beat = time.time()
         dues = [d for d in (next_due(x) for x in list(SENDS.values()) if x.get("watch")) if d]
         until = min([last_beat + HEARTBEAT_S, *dues])
-        if more:
+        if more and history["held"]:
+            until = min(until, history["due"])
+        elif more:
             until = time.time()  # a page left unread: read on at once
         before = seen_change
         seen_change = CHANGES.next(seen_change, until - time.time())
