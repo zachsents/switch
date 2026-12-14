@@ -26,9 +26,9 @@ use crate::attached::{FileKind, kind_of};
 use crate::brain::Reply;
 use crate::chat_marks;
 use crate::files::{self, Chosen, Upload};
-use crate::kit::{self, Btn};
-use crate::look::{Look, u};
-use crate::marks;
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, u};
+use switch_ui::marks;
 use crate::model::model;
 use crate::nav::Beat;
 use crate::outbox;
@@ -739,7 +739,7 @@ fn note(text: String, on_click: Option<Rc<dyn Fn(&mut App)>>, l: &Look) -> AnyEl
         .child(marks::stop(px(12.), l))
         .child(div().min_w_0().truncate().child(text));
     match on_click {
-        Some(f) => row.hover(crate::kit::lit(&l)).tab_index(0).focus_visible(|s| s.bg(l.hover)).on_click(move |_, _, cx| f(cx)).into_any_element(),
+        Some(f) => row.hover(switch_ui::kit::lit(&l)).tab_index(0).focus_visible(|s| s.bg(l.hover)).on_click(move |_, _, cx| f(cx)).into_any_element(),
         None => row.into_any_element(),
     }
 }
@@ -928,7 +928,7 @@ impl Render for ChatBox {
                 let status: AnyElement = match uploads.get(&c.id) {
                     Some(Upload::Failed { reason, .. }) => {
                         let why = SharedString::from(reason.clone());
-                        div().id(SharedString::from(format!("chip-err-{id}"))).flex().flex_none().items_center().tooltip(crate::band::tip(why)).child(marks::stop(px(12.), &l)).into_any_element()
+                        div().id(SharedString::from(format!("chip-err-{id}"))).flex().flex_none().items_center().tooltip(switch_ui::kit::tip(why)).child(marks::stop(px(12.), &l)).into_any_element()
                     }
                     Some(Upload::Up(_)) => div().flex_none().text_size(u(11.)).font_features(crate::chat_marks::tabular()).text_color(l.ink3).child(files::size_of(c.size)).into_any_element(),
                     _ => chat_marks::spin12(&l, beat).into_any_element(),
@@ -979,7 +979,7 @@ impl Render for ChatBox {
                             .justify_center()
                             .rounded(u(4.))
                             .text_color(l.ink3)
-                            .hover(crate::kit::lit(&l))
+                            .hover(switch_ui::kit::lit(&l))
                             .on_click(cx.listener(move |b, _: &ClickEvent, _, cx| b.remove(&id, cx)))
                             .child("×"),
                     )

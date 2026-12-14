@@ -4,9 +4,9 @@
 use gpui::{AnyElement, App, Global, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, prelude::*};
 
 use crate::commands::sheet_lines;
-use crate::kit::{self, Btn, W40};
+use switch_ui::kit::{self, Btn, W40};
 use crate::local::{Local, local, set_local};
-use crate::look::Look;
+use switch_ui::look::Look;
 
 /// The version running and one downloaded that waits to be applied ("" for none), as the updater
 /// last said.
@@ -65,7 +65,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         }, window, cx)))
         .into_any_element()];
     if let Some(e) = &local.error {
-        app.push(kit::small(div()).id("login-error").role(gpui::Role::Alert).px(crate::look::u(8.)).py(crate::look::u(8.)).text_color(l.red).child(e.clone()).into_any_element());
+        app.push(kit::small(div()).id("login-error").role(gpui::Role::Alert).px(switch_ui::look::u(8.)).py(switch_ui::look::u(8.)).text_color(l.red).child(e.clone()).into_any_element());
     }
     app.push(
         kit::setting("Updates", W40, &l)

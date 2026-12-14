@@ -15,7 +15,7 @@ use serde_json::Value;
 use super::data;
 use super::figures::{Figures, figure};
 use super::parts::{self, TipRead, TipRow, bounds, k};
-use crate::look::Look;
+use switch_ui::look::Look;
 use crate::widgets::palette;
 use crate::widgets::render::Ctx;
 

@@ -19,7 +19,7 @@ use gpui::{
     WindowBounds, WindowHandle, WindowOptions, canvas, div, img, list, point, px, size,
 };
 
-use crate::look::{Look, MONO, SANS, u};
+use switch_ui::look::{Look, MONO, SANS, u};
 use crate::media::{self, Player, surface};
 use crate::model3d::{self, ModelView};
 use crate::platform::preview_win::{self, Hosted};
@@ -310,10 +310,10 @@ impl Preview {
     fn strip(&self, l: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let path = self.path();
         let count = (self.files.len() > 1).then(|| format!("{} of {}", self.at + 1, self.files.len()));
-        let open = crate::kit::no_drag(crate::kit::button("open", crate::kit::Btn::Key, true, l))
+        let open = switch_ui::kit::no_drag(switch_ui::kit::button("open", switch_ui::kit::Btn::Key, true, l))
             .on_click(move |_, _, cx| cx.open_with_system(&path))
             .child("Open");
-        crate::kit::drags(div().id("strip"), "preview-strip", window, cx)
+        switch_ui::kit::drags(div().id("strip"), "preview-strip", window, cx)
             .flex()
             .flex_none()
             .items_center()
@@ -325,7 +325,7 @@ impl Preview {
             .child(div().min_w_0().truncate().text_size(u(13.)).font_weight(gpui::FontWeight::MEDIUM).text_color(l.ink).child(name_of(&self.files[self.at])))
             .children(count.map(|c| div().flex_none().ml(u(8.)).text_size(u(12.)).text_color(l.ink2).child(c)))
             .child(div().ml_auto().pl(u(12.)).flex().items_center().child(open))
-            .child(crate::kit::caption_keys(window, l))
+            .child(switch_ui::kit::caption_keys(window, l))
             .into_any_element()
     }
 
@@ -333,7 +333,7 @@ impl Preview {
     fn itself(&self, l: &Look, why: Option<&str>) -> AnyElement {
         let path = self.path();
         let size = std::fs::metadata(&path).map(|m| size_of_file(m.len())).unwrap_or_default();
-        let open = crate::kit::button("open-big", crate::kit::Btn::Key, true, l).on_click(move |_, _, cx| cx.open_with_system(&path)).child("Open");
+        let open = switch_ui::kit::button("open-big", switch_ui::kit::Btn::Key, true, l).on_click(move |_, _, cx| cx.open_with_system(&path)).child("Open");
         div()
             .size_full()
             .flex()

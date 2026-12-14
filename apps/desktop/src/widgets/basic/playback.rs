@@ -15,8 +15,8 @@ use futures::StreamExt;
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
-use crate::kit::{self, Btn};
-use crate::look::u;
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::u;
 use crate::webview::{self, Source, WebView};
 use crate::widgets::basic::controls::{Drag, track};
 use crate::widgets::basic::{data, glyph, nothing, share, span_of};

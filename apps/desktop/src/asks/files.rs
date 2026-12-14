@@ -6,7 +6,7 @@ use gpui::{AnyElement, App, IntoElement, ParentElement, ScrollHandle, Styled, Wi
 
 use crate::attached::{Size, files as drawn, shown_of};
 use crate::items::Attachment;
-use crate::look::{Look, u};
+use switch_ui::look::{Look, u};
 
 /// It as a message's file, when the core keeps it.
 fn kept(a: &Attachment) -> Option<crate::brain::Attachment> {

@@ -28,10 +28,10 @@ use gpui::{
 use serde_json::{Value, json};
 use ui_sdk::components::input::{Textarea, TextareaOptions, TextareaSubmitShortcut};
 
-use crate::kit::{self, Btn};
-use crate::look::{Look, SANS, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, SANS, u};
 use crate::markdown::{self, Doc, Mark};
-use crate::select::{Key, Sel};
+use switch_ui::select::{Key, Sel};
 
 /// Shows or hides the contents.
 #[derive(Clone, Debug, PartialEq, Default, gpui::Action)]
@@ -339,7 +339,7 @@ pub struct Reader {
     /// The run each mark was first drawn in, by what it names: where its notes go.
     placed: Rc<RefCell<HashMap<String, Key>>>,
     /// Where each marked passage's first line was drawn, for its note to stand level with it.
-    spots: crate::select::Spots,
+    spots: switch_ui::select::Spots,
     /// The note under the pointer, which offers Edit and Delete.
     over_note: Option<String>,
     /// The note being edited, and its box.
@@ -1089,7 +1089,7 @@ impl Reader {
                 .flex_none()
                 .line_clamp(2)
                 .text_ellipsis()
-                .tooltip(crate::band::tip(e.title.clone()))
+                .tooltip(switch_ui::kit::tip(e.title.clone()))
                 .when(on, |d| d.font_weight(FontWeight::MEDIUM))
                 .pl(u(if e.level == 3 { 20. } else { 10. }))
                 .pr(u(12.))
@@ -1100,7 +1100,7 @@ impl Reader {
                 .line_height(u(18.))
                 .text_color(if on { l.ink } else { l.ink2 })
                 .cursor_pointer()
-                .hover(crate::kit::lit(&l))
+                .hover(switch_ui::kit::lit(&l))
                 .on_click(move |_, window, cx| {
                     me.update(cx, |r, cx| r.go_to(i, window, cx)).ok();
                 })
@@ -1179,7 +1179,7 @@ impl Reader {
                     if let Side::Remark(r) = side
                         && r.lost
                     {
-                        return (r.quote.section == order && keys.start == crate::select::WORDS).then_some(((order, keys.start), i));
+                        return (r.quote.section == order && keys.start == switch_ui::select::WORDS).then_some(((order, keys.start), i));
                     }
                     let k = *placed.borrow().get(anchor)?;
                     (k.0 == order && keys.contains(&k.1)).then_some((k, i))
@@ -1592,7 +1592,7 @@ impl Reader {
 /// before), below the one above it when they'd meet.
 struct Pinned {
     notes: Vec<(String, AnyElement)>,
-    spots: crate::select::Spots,
+    spots: switch_ui::select::Spots,
     floor: Rc<std::cell::Cell<Option<Pixels>>>,
     /// The first in its section: what's above it is another section's.
     reset: bool,
@@ -2158,7 +2158,7 @@ impl Reader {
                             .border_b(px(l.w2))
                             .border_color(l.line2)
                             .cursor_pointer()
-                            .hover(crate::kit::lit(&l))
+                            .hover(switch_ui::kit::lit(&l))
                             .on_click(move |_, _, cx| {
                                 me.update(cx, |r, cx| r.open_thread(&id, cx)).ok();
                             })
@@ -2265,7 +2265,7 @@ impl Reader {
                     .border_l_2()
                     .border_color(l.line1)
                     .cursor_pointer()
-                    .hover(crate::kit::lit(&l))
+                    .hover(switch_ui::kit::lit(&l))
                     .text_size(u(13.))
                     .line_height(u(18.))
                     .text_color(l.ink2)
@@ -2491,7 +2491,7 @@ impl Render for Reader {
                     }
                 }))
                 .child(words)
-                .child(crate::select::drag_anywhere(
+                .child(switch_ui::select::drag_anywhere(
                     &sel_up,
                     move || view.viewport_bounds(),
                     move |by, window, _| {

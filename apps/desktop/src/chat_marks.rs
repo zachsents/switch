@@ -4,7 +4,7 @@
 
 use gpui::{Div, Hsla, Pixels, Styled, div, prelude::*, px, svg};
 
-use crate::look::Look;
+use switch_ui::look::Look;
 
 fn on_16(body: &str) -> String {
     format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">{body}</svg>"#)

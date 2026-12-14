@@ -18,7 +18,7 @@ use gpui::{AnyElement, App, Context, Entity, IntoElement, ParentElement, Styled,
 use serde_json::Value;
 
 use crate::a2ui::{self, Pressed};
-use crate::look::u;
+use switch_ui::look::u;
 use crate::model3d::{self, ModelView, Show};
 use crate::widgets::render::Ctx;
 
@@ -103,7 +103,7 @@ pub fn model(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
     frame.style().aspect_ratio = Some(shape);
     frame
         .child(view)
-        .when(failed, |d| d.child(div().absolute().top(u(10.)).left(u(10.)).child(crate::marks::stop(px(12.), &l))))
+        .when(failed, |d| d.child(div().absolute().top(u(10.)).left(u(10.)).child(switch_ui::marks::stop(px(12.), &l))))
         .into_any_element()
 }
 

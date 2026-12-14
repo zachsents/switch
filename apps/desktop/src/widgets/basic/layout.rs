@@ -12,8 +12,8 @@ use gpui::{
 };
 use serde_json::Value;
 
-use crate::kit::{self, Btn};
-use crate::look::u;
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::u;
 use crate::widgets::basic::{glyph, glyph24, icons, nothing, share};
 use crate::widgets::media::{WebPictures, safe_url};
 use crate::widgets::render::{Ctx, Plate, has_feed, holds};
@@ -176,7 +176,7 @@ pub fn modal(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
     let popup = Dialog::content(&dialog, DialogContentProps::default(), cx).map(|p| {
         let close = Dialog::close_part(&dialog, "close", DialogCloseProps::default(), cx)
             .aria_label("Close")
-            .with(move |el, _| el.hover(crate::kit::lit(&l)).active(|s| s.bg(l.hover)).focus_visible(move |s| s.shadow(kit::ring(&l))))
+            .with(move |el, _| el.hover(switch_ui::kit::lit(&l)).active(|s| s.bg(l.hover)).focus_visible(move |s| s.shadow(kit::ring(&l))))
             .flex()
             .items_center()
             .justify_center()

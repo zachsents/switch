@@ -1,12 +1,27 @@
 //! Switch's look (DESIGN.md, `index.css`, `ui/theme.ts`): one background, the three
 //! lines, the words' three inks worked out from the background, the lamps, the green key, and the
-//! text size. The theme (`theme.rs`: the brain's `pref theme`, this Mac's copy until it comes) sets
-//! it, its side for the appearance shown (the system's when the theme follows the system).
+//! text size. The theme (`theme.rs`: in the desktop the brain's `pref theme`, this Mac's copy until
+//! it comes; in another app the copy it follows, `follow.rs`) sets it, its side for the appearance
+//! shown (the system's when the theme follows the system).
 
 use gpui::{App, Global, Hsla, Rems, rems, rgb};
 
-use crate::derive::{Station, hex};
 use crate::theme::{Appearance, Theme, zoom_of};
+
+/// A station on its line: "K", "K03"; empty for Home; and its line's ink, day and night.
+#[derive(Clone, Debug, Default)]
+pub struct Station {
+    pub code: String,
+    pub ink: Option<(u32, u32)>,
+}
+
+/// A color as `0xrrggbb`: any CSS color, as the desktop draws a space's ink (`#abc`, `#aabbcc`,
+/// `rgb(…)`, a name).
+pub fn hex(s: &str) -> Option<u32> {
+    let c = csscolorparser::parse(s.trim()).ok()?;
+    let [r, g, b, _] = c.to_rgba8();
+    Some(((r as u32) << 16) | ((g as u32) << 8) | b as u32)
+}
 
 #[derive(Clone, Copy)]
 pub struct Look {

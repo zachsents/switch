@@ -104,7 +104,7 @@ fn work_area(h: HWND) -> Option<RECT> {
 pub fn about() {}
 
 /// Windows' own panels follow the system's theme; the app's windows take the theme's colors.
-pub fn set_appearance(_a: crate::theme::Appearance) {}
+pub fn set_appearance(_a: switch_ui::theme::Appearance) {}
 
 pub fn bring_all_to_front() {}
 

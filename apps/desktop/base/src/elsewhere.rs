@@ -73,6 +73,7 @@ pub mod webview {
     pub fn keys_to_app(_window: &Window) {}
     pub fn keys_from_nothing(_window: &Window) {}
     pub fn cover(_bounds: Bounds<Pixels>, _window: &Window, _cx: &App) {}
+    pub fn cut(_bounds: Bounds<Pixels>, _window: &Window, _cx: &App) {}
     pub fn covering() -> impl IntoElement {
         div()
     }

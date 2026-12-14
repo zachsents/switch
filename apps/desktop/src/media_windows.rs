@@ -21,7 +21,7 @@ use ui_sdk::components::slider::{Slider, SliderOptions};
 use ui_sdk::kernel::ActionOutcome;
 
 use crate::chat::key_look;
-use crate::look::{Look, u};
+use switch_ui::look::{Look, u};
 use crate::net::Net;
 use crate::platform::media_engine::{Ask, Engine};
 
@@ -546,7 +546,7 @@ pub fn controls(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut
     let mute = p.mute_key.as_ref().map(|k| key_look(Button::root(k, cx), &l).flex_none().px(u(6.)).aria_label(if p.muted { "Unmute" } else { "Mute" }).child(glyph_of(if silent { "muted" } else { "speaker" }).text_color(l.ink)));
     // Drawn as the track is: a line, its filled part and a round thumb.
     let loud = p.loudness.as_ref().map(|s| {
-        let thumb = Slider::thumb(s, 0, cx).aria_label("Volume").size(u(12.)).rounded_full().border_1().border_color(l.key_border).bg(l.bg).hover(crate::kit::lit(&l));
+        let thumb = Slider::thumb(s, 0, cx).aria_label("Volume").size(u(12.)).rounded_full().border_1().border_color(l.key_border).bg(l.bg).hover(switch_ui::kit::lit(&l));
         let line = Slider::track(s, cx).h(px(3.)).w_full().rounded_full().bg(l.line1).child(Slider::indicator(s, cx).rounded_full().bg(l.ink)).child(thumb);
         Slider::root(s, cx).flex_none().w(u(56.)).child(Slider::control(s, cx).flex().items_center().h(u(24.)).child(line))
     });
@@ -586,7 +586,7 @@ fn transport(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut Ap
         .border_1()
         .border_color(l.key_border)
         .bg(l.bg)
-        .hover(crate::kit::lit(&l));
+        .hover(switch_ui::kit::lit(&l));
     let line = Slider::track(&track, cx)
         .h(px(3.))
         .w_full()

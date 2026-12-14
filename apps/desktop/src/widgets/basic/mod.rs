@@ -18,7 +18,7 @@ use std::time::Duration;
 use gpui::{AnyElement, App, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative, svg};
 use serde_json::Value;
 
-use crate::look::{Look, u};
+use switch_ui::look::{Look, u};
 use crate::widgets::render::Ctx;
 
 /// A part of the basic catalog drawn, or none when it isn't one of its parts.
@@ -111,7 +111,7 @@ pub fn mark(name: &str, size: Pixels, color: Hsla) -> gpui::Svg {
 }
 
 /// Didn't go as expected: a red triangle, with its "!" when it's over 10 px.
-pub use crate::marks::warn;
+pub use switch_ui::marks::warn;
 
 /// A check mark, the select's (`kit/select.tsx` Check): 12 px.
 pub fn check_mark(color: Hsla) -> gpui::Svg {

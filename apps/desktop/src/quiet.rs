@@ -12,11 +12,11 @@ use gpui::{
 };
 
 use crate::brain::Quiet;
-use crate::kit::{self, Btn};
-use crate::look::{Look, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, u};
 use crate::markdown;
-use crate::marks;
-use crate::select::Sel;
+use switch_ui::marks;
+use switch_ui::select::Sel;
 use crate::time::{time_of, when_of};
 
 /// A blip's few words: its text's first clause, up to about forty characters.
@@ -71,7 +71,7 @@ pub fn blip(key: &str, quiet: &Quiet, text: &str, order: u64, sel: &Sel, at: Rc<
                 })
                 .child(marks::blip(mark, l.ink2))
                 // Its words are the page's, as ⌘A takes them; a press on them is the blip's.
-                .child(div().min_w_0().truncate().child(markdown::plain(&gist(text), format!("{key}.gist"), (order, crate::select::WORDS), sel).pointer(true)))
+                .child(div().min_w_0().truncate().child(markdown::plain(&gist(text), format!("{key}.gist"), (order, switch_ui::select::WORDS), sel).pointer(true)))
                 .child(gpui::canvas(move |b, _, _| {
                     at.borrow_mut().insert(k2.clone(), b);
                 }, |_, _, _, _| {}).absolute().top_0().left_0().size_full()),

@@ -2,7 +2,8 @@
 //! and a pick (a select with Find), a confirm, what floats, a setting's row and a group, a pane that
 //! scrolls, a text field. Every press is instant: no transition, and hover never changes a line or
 //! the layout. Each takes the look and is styled from it; one with state of its own keeps it keyed
-//! to its element (`use_keyed_state`).
+//! to its element (`use_keyed_state`). What only the desktop knows (its pages under what floats,
+//! its shortcuts, its clipboard, its window drags on Windows) comes through `hooks`.
 
 use std::rc::Rc;
 
@@ -13,7 +14,8 @@ use gpui::{
 use ui_sdk::components::input::{Input, InputOptions, TextFieldStyle};
 use ui_sdk::components::scroll_area::{ScrollArea, ScrollAreaOptions, ScrollAreaOrientation, ScrollAreaType};
 
-use crate::look::{Look, MONO, u};
+use crate::hooks::hooks;
+use crate::look::{Look, MONO, SANS, u};
 
 /// A button's look.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,18 +56,18 @@ pub fn data(d: Div) -> Div {
 /// A button in a look. `on` false is disabled: dimmed, and it takes no press.
 /// A control's keys, bare beside it: a glyph, no keycap.
 pub fn keys(label: &str, l: &Look) -> Div {
-    div().flex_none().text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::NORMAL).text_color(l.ink3).child(crate::commands::keys_named(label))
+    div().flex_none().text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::NORMAL).text_color(l.ink3).child((hooks().keys_named)(label))
 }
 
 pub fn button(id: impl Into<ElementId>, look: Btn, on: bool, l: &Look) -> Stateful<Div> {
     let d = div().id(id.into()).role(gpui::Role::Button).flex().flex_none().items_center().justify_center().gap(u(6.)).whitespace_nowrap();
     let key = |d: Stateful<Div>| d.h(u(22.)).rounded(u(4.)).px(u(8.)).text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM);
     let d = match look {
-        Btn::Key => key(d).border_1().border_color(l.key_border).bg(l.bg).text_color(l.ink).when(on, |d| d.hover(crate::kit::lit(&l)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
+        Btn::Key => key(d).border_1().border_color(l.key_border).bg(l.bg).text_color(l.ink).when(on, |d| d.hover(lit(&l)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
         Btn::Go => key(d).border_1().border_color(l.go_border).bg(l.go).text_color(l.white).when(on, |d| d.hover(|s| s.bg(l.go_press)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
-        Btn::Danger => key(d).border_1().border_color(l.key_border).bg(l.bg).text_color(l.red).when(on, |d| d.hover(crate::kit::lit(&l)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
-        Btn::Flat | Btn::Plate => d.h(u(22.)).rounded(u(4.)).px(u(6.)).text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink2).when(on, |d| d.hover(crate::kit::lit(&l)).active(|s| s.bg(l.hover))),
-        Btn::Row => d.relative().h(u(24.)).w_full().justify_start().gap(u(8.)).px(u(8.)).text_size(u(13.)).line_height(u(16.)).text_color(l.ink).when(on, |d| d.hover(crate::kit::lit(&l)).active(|s| s.bg(l.hover))),
+        Btn::Danger => key(d).border_1().border_color(l.key_border).bg(l.bg).text_color(l.red).when(on, |d| d.hover(lit(&l)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
+        Btn::Flat | Btn::Plate => d.h(u(22.)).rounded(u(4.)).px(u(6.)).text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink2).when(on, |d| d.hover(lit(&l)).active(|s| s.bg(l.hover))),
+        Btn::Row => d.relative().h(u(24.)).w_full().justify_start().gap(u(8.)).px(u(8.)).text_size(u(13.)).line_height(u(16.)).text_color(l.ink).when(on, |d| d.hover(lit(&l)).active(|s| s.bg(l.hover))),
         Btn::Bare => d,
     };
     // Each takes Tab, Space and Enter, and shows its focus as a ring that moves nothing; focused,
@@ -189,7 +191,7 @@ fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if picked { l.ink } else { l.ink2 })
                 .when(picked, |d| d.bg(l.hover))
-                .hover(crate::kit::lit(&l))
+                .hover(lit(&l))
                 .when(i > 0, |d| d.border_l_1().border_color(l.line1))
                 .focus_visible(move |s| s.shadow(r))
                 .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
@@ -224,7 +226,7 @@ pub fn setting(label: impl Into<SharedString>, w: f32, l: &Look) -> Div {
         .border_b(px(l.w2))
         .border_color(l.line2)
         // Under the pointer, the whole label, should it be cut short.
-        .child(ui(div()).id(ElementId::Name(format!("setting-{label}").into())).w(u(w)).flex_none().truncate().text_color(l.ink2).when(!label.is_empty(), |d| d.tooltip(crate::band::tip(label.clone()))).child(label))
+        .child(ui(div()).id(ElementId::Name(format!("setting-{label}").into())).w(u(w)).flex_none().truncate().text_color(l.ink2).when(!label.is_empty(), |d| d.tooltip(tip(label.clone()))).child(label))
 }
 
 /// A setting row's controls: wrapping, beside its label.
@@ -261,7 +263,7 @@ pub fn group(label: impl Into<SharedString>, action: Option<AnyElement>, rows: i
 /// little rounded, never a shadow. It appears at once.
 pub fn float(l: &Look) -> Div {
     // Drawn over the window: a page (a web view) under it hides.
-    div().relative().overflow_hidden().rounded(u(6.)).border_1().border_color(l.line1).bg(l.bg).text_color(l.ink).child(crate::webview::covering())
+    div().relative().overflow_hidden().rounded(u(6.)).border_1().border_color(l.line1).bg(l.bg).text_color(l.ink).child(covering())
 }
 
 /// A dialog's place: over the window, its top 72 px down, centred, at most the window less 32.
@@ -290,7 +292,7 @@ fn scrolled(id: impl Into<ElementId>, label: Option<&'static str>, child: impl I
     let bar = ScrollArea::scrollbar(&scroll, ScrollAreaOrientation::Vertical, cx)
         .w(px(8.))
         .p(px(2.))
-        .with(|el, state| el.opacity(if state.visible { 1. } else { 0. }).when(state.visible, |el| el.child(crate::webview::cutting())))
+        .with(|el, state| el.opacity(if state.visible { 1. } else { 0. }).when(state.visible, |el| el.child(cutting())))
         .child(thumb);
     let viewport = ScrollArea::viewport(&scroll, cx).size_full();
     let viewport = match label {
@@ -439,7 +441,7 @@ fn trigger(id: ElementId, open: bool, on: bool, focus: &gpui::FocusHandle, l: &L
             d.track_focus(focus).tab_index(0).focus_visible(move |s| s.shadow(r))
         })
         .when(open, |d| d.bg(l.hover))
-        .when(on, |d| d.hover(crate::kit::lit(&l)))
+        .when(on, |d| d.hover(lit(&l)))
         .when(!on, |d| d.opacity(0.4))
 }
 
@@ -741,7 +743,7 @@ pub fn pick(id: impl Into<SharedString>, label: impl Into<SharedString>, options
             let h = gpui::Focusable::focus_handle(find.read(cx), cx);
             window.focus(&h, cx);
         }
-        let q = crate::palette::fold(find.read(cx).get_value().trim());
+        let q = fold(find.read(cx).get_value().trim());
         if st.read(cx).query != q {
             // New words: the first match is highlighted again.
             let q2 = q.clone();
@@ -758,7 +760,7 @@ pub fn pick(id: impl Into<SharedString>, label: impl Into<SharedString>, options
                 groups.push(o.group.clone());
             }
         }
-        let shown: Vec<Opt> = groups.iter().flat_map(|g| options.iter().filter(move |o| &o.group == g)).filter(|o| q.is_empty() || crate::palette::fold(&o.label).contains(&q)).cloned().collect();
+        let shown: Vec<Opt> = groups.iter().flat_map(|g| options.iter().filter(move |o| &o.group == g)).filter(|o| q.is_empty() || fold(&o.label).contains(&q)).cloned().collect();
         let lit = st.read(cx).highlight.min(shown.len().saturating_sub(1));
         let (rows, lit_row) = list_rows(&id, &shown, lit, &value, true, &st, &f, &l);
         let scroll = st.read(cx).scroll.clone();
@@ -895,7 +897,7 @@ fn asking(id: impl Into<SharedString>, opener: Opener, act: &str, question: &str
                     .key_context("KitFloat")
                     .occlude()
                     .relative()
-                    .child(crate::webview::covering())
+                    .child(covering())
                     .w(vs.width)
                     .h(vs.height)
                     .on_action(move |_: &Dismiss, window, cx| s2(window, cx))
@@ -934,9 +936,9 @@ fn asking(id: impl Into<SharedString>, opener: Opener, act: &str, question: &str
     el.into_any_element()
 }
 
-base::kept_local! {
+thread_local! {
     /// A spin was drawn this frame: the beat redraws what holds it (else nothing moves).
-    static SPUN: std::cell::Cell<bool> = std::cell::Cell::new(false);
+    static SPUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether a spin was drawn since the last ask, which clears it.
@@ -950,9 +952,9 @@ pub fn spin(step: usize, l: &Look) -> impl IntoElement {
     gpui::svg().path(format!("spin/{}.svg", step % 8)).flex_none().size(l.z(12.)).text_color(l.ink3)
 }
 
-base::kept_local! {
+thread_local! {
     /// A press landed on a control inside a strip that drags the window.
-    static ON_CONTROL: std::cell::Cell<bool> = std::cell::Cell::new(false);
+    static ON_CONTROL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Windows' minimize, maximize and close, at the band's right end as a Windows titlebar has them:
@@ -960,7 +962,7 @@ base::kept_local! {
 pub fn caption_keys(window: &Window, l: &Look) -> impl IntoElement {
     use gpui::WindowControlArea as Area;
     let glyph = |id: &'static str, area: Area, glyph: &'static str, close: bool| {
-        crate::kit::no_drag(div().id(id))
+        no_drag(div().id(id))
             .flex()
             .items_center()
             .justify_center()
@@ -969,7 +971,7 @@ pub fn caption_keys(window: &Window, l: &Look) -> impl IntoElement {
             .font_family("Segoe MDL2 Assets")
             .text_size(px(10.))
             .text_color(l.ink)
-            .map(|d| if close { d.hover(|s| s.bg(gpui::rgb(0xc42b1c)).text_color(gpui::white())) } else { d.hover(crate::kit::lit(l)) })
+            .map(|d| if close { d.hover(|s| s.bg(gpui::rgb(0xc42b1c)).text_color(gpui::white())) } else { d.hover(lit(l)) })
             .window_control_area(area)
             .child(glyph)
     };
@@ -1035,8 +1037,8 @@ pub fn drags(el: Stateful<Div>, key: &str, window: &mut Window, cx: &mut App) ->
         if *moved.read(cx) {
             moved.update(cx, |h, _| *h = false);
             // Only on a real drag of this press: AppKit drags the window by the event it's handling.
-            if e.pressed_button == Some(gpui::MouseButton::Left) && crate::platform::appkit::left_dragging() {
-                crate::platform::appkit::start_move(window);
+            if e.pressed_button == Some(gpui::MouseButton::Left) && (hooks().left_dragging)() {
+                (hooks().start_move)(window);
             }
         }
     })
@@ -1144,7 +1146,7 @@ pub fn selecting(id: impl Into<SharedString>, window: &mut Window, cx: &mut App,
             if t.is_empty() {
                 cx.propagate();
             } else {
-                crate::platform::watch::copy_text(cx, t);
+                (hooks().copy_text)(cx, t);
             }
         })
         .on_action(move |_: &ui_sdk::native::text_field::SelectAll, window, _| {
@@ -1197,7 +1199,7 @@ pub fn tip_under_at(el: Stateful<Div>, key: &str, label: impl Into<SharedString>
                 div().absolute().top_full().left_0().right_0().mt(l.z(offset)).flex().justify_center().child(
                     div()
                         .relative()
-                        .child(crate::webview::covering())
+                        .child(covering())
                         .flex_none()
                         .max_w(u(280.))
                         .rounded(u(4.))
@@ -1209,10 +1211,70 @@ pub fn tip_under_at(el: Stateful<Div>, key: &str, label: impl Into<SharedString>
                         .text_size(u(12.))
                         .line_height(u(16.))
                         .text_color(l.ink)
-                        .font_family(crate::look::SANS)
+                        .font_family(SANS)
                         .font_weight(FontWeight::NORMAL)
                         .child(label),
                 ),
             ))
         })
+}
+
+/// Words as a find compares them: case and accents set aside (the collator's `base`).
+pub fn fold(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).collect::<String>().to_lowercase()
+}
+
+/// Put in anything drawn over the window (a popup, a menu, a sheet, a tooltip): its whole box
+/// covers what the app draws natively under it (the desktop's pages), through `hooks`.
+pub fn covering() -> impl IntoElement {
+    gpui::canvas(|bounds, window, cx| (hooks().cover)(bounds, window, cx), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+}
+
+/// Put in something small drawn over the pages (Latest, a scroll thumb): its box is cut out of
+/// them, through `hooks`; they stay.
+pub fn cutting() -> impl IntoElement {
+    gpui::canvas(|bounds, window, cx| (hooks().cut)(bounds, window, cx), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+}
+
+/// A tooltip: under the pointer a moment, its words in a hairline.
+pub struct Tip(pub SharedString);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let l = Look::get(cx);
+        div()
+            .relative()
+            .child(covering())
+            .max_w(u(280.))
+            .rounded(u(4.))
+            .border_1()
+            .border_color(l.line1)
+            .bg(l.bg)
+            .px(u(8.))
+            .py(u(4.))
+            .text_size(u(12.))
+            .line_height(u(16.))
+            .text_color(l.ink)
+            .font_family(SANS)
+            .child(self.0.clone())
+    }
+}
+
+/// A tooltip's builder, for `.tooltip(…)`.
+pub fn tip(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let label: SharedString = label.into();
+    move |_, cx| cx.new(|_| Tip(label.clone())).into()
+}
+
+/// The keys the kit's parts listen for, as an app binds them (`cx.bind_keys`): Esc closes what
+/// floats (a select's list, a pick's, a confirm) before anything under it hears it; ⌘C and ⌘A in
+/// selectable words. The desktop binds these among its own.
+pub fn bindings() -> Vec<gpui::KeyBinding> {
+    use ui_sdk::native::text_field;
+    vec![
+        gpui::KeyBinding::new("escape", Dismiss, Some("KitFloat")),
+        gpui::KeyBinding::new("cmd-c", text_field::Copy, Some("Selectable")),
+        gpui::KeyBinding::new("cmd-a", text_field::SelectAll, Some("Selectable")),
+    ]
 }

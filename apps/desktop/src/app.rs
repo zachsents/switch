@@ -16,7 +16,7 @@ use crate::band::{RenameField, band};
 use crate::chat::ChatView;
 use crate::commands::{Do, Escape};
 use crate::find::FindBar;
-use crate::look::{Look, SANS, u};
+use switch_ui::look::{Look, SANS, u};
 use crate::menu::MenuModel;
 use crate::model::model;
 use crate::nav::{Nav, Page};
@@ -335,7 +335,7 @@ impl Render for Root {
                 .flex().flex_col().min_h_0().h_full()
                 .child(div().flex().flex_none().items_center().border_b(px(l.w2)).border_color(l.line2).h(u(30.)).px(u(8.)).gap(u(8.))
                     .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(l.ink).child(title))
-                    .child(crate::kit::button("close-thread", crate::kit::Btn::Flat, true, &l)
+                    .child(switch_ui::kit::button("close-thread", switch_ui::kit::Btn::Flat, true, &l)
                         .aria_label("Close thread")
                         .on_click(|_, _, cx| Shell::update(cx, |s| s.discussion = None))
                         .child("✕")))
@@ -369,7 +369,7 @@ impl Render for Root {
                     .into_any_element()
             }
         } else if narrow {
-            crate::kit::pane_scroll(
+            switch_ui::kit::pane_scroll(
                 "narrow",
                 None,
                 div()
@@ -555,7 +555,7 @@ impl Render for Root {
             .text_color(l.ink)
             .font_family(SANS)
             // Figures line up: times and counts in tabular digits (`tabular-nums`).
-            .font_features(crate::look::tabular())
+            .font_features(switch_ui::look::tabular())
             .text_size(u(13.))
             .line_height(u(16.))
             .map(|d| match pairing {
@@ -563,7 +563,7 @@ impl Render for Root {
                 // desktop (pairing.tsx).
                 Some(code) => d
                     .child(
-                        crate::kit::drags(div().id("pairing-band"), "pairing-band", window, cx).flex_none().h(u(30.)).border_b(px(l.w1)).border_color(l.line1),
+                        switch_ui::kit::drags(div().id("pairing-band"), "pairing-band", window, cx).flex_none().h(u(30.)).border_b(px(l.w1)).border_color(l.line1),
                     )
                     .child(
                         div()
@@ -578,10 +578,10 @@ impl Render for Root {
                                     .justify_center()
                                     .border_b(px(l.w2))
                                     .border_color(l.line2)
-                                    .font_family(crate::look::MONO)
+                                    .font_family(switch_ui::look::MONO)
                                     .text_size(u(22.))
                                     .line_height(u(22.))
-                                    .child(crate::kit::selectable_all("pairing-code", code, window, cx)),
+                                    .child(switch_ui::kit::selectable_all("pairing-code", code, window, cx)),
                             ),
                     ),
                 None => d.child(band).child(div().flex().flex_1().min_h_0().child(body)),

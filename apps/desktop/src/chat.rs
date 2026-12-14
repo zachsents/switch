@@ -29,10 +29,10 @@ use crate::chatbox::{BoxEvent, BoxOptions, ChatBox, Sent};
 use crate::follow::{self, Follow};
 use crate::derive::typing_since;
 use crate::items::ActionItem;
-use crate::kit::{self, Btn};
-use crate::look::{Look, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, u};
 use crate::markdown::{Doc, OnLink, OnPicture};
-use crate::marks;
+use switch_ui::marks;
 use crate::model::{Post, model};
 use crate::nav::{Beat, Nav, Page};
 use crate::quiet;
@@ -220,7 +220,7 @@ pub fn on_picture() -> OnPicture {
 
 /// The time over a line after a gap ("Today 9:12 PM", "Friday, Nov 20 9:12 PM"): words of the page, as ⌘A and a drag take them (its line's
 /// first run).
-fn gap_time(t: f64, order: u64, sel: &crate::select::Sel, l: &Look) -> gpui::Div {
+fn gap_time(t: f64, order: u64, sel: &switch_ui::select::Sel, l: &Look) -> gpui::Div {
     let day = if same_day(t, now_ms()) { "Today".to_string() } else { day_of(t) };
     let words = format!("{day} {}", time_of(t));
     div().pt(u(16.)).pb(u(8.)).flex().justify_center().text_size(u(11.)).line_height(u(14.)).font_weight(FontWeight::MEDIUM).text_color(l.ink2).child(crate::markdown::plain(&words, format!("gap.{order}"), (order, 0), sel))
@@ -1564,7 +1564,7 @@ impl ChatView {
                     .child({
                         let (view, up) = (self.list.clone(), cx.entity().downgrade());
                         let moved = cx.entity().downgrade();
-                        crate::select::drag_anywhere(
+                        switch_ui::select::drag_anywhere(
                             &self.sh.sel,
                             move || view.viewport_bounds(),
                             move |by, _, cx| {
@@ -1627,5 +1627,5 @@ pub fn key_look(part: ui_sdk::kernel::Part<ui_sdk::components::button::ButtonSta
         .text_size(u(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(l.ink)
-        .hover(crate::kit::lit(&l))
+        .hover(switch_ui::kit::lit(&l))
 }

@@ -123,7 +123,7 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
                         .role(gpui::Role::Button)
                         .aria_label(SharedString::from(name.clone()))
                         .tab_index(0)
-                        .focus_visible(move |s| s.shadow(crate::kit::ring(&l)))
+                        .focus_visible(move |s| s.shadow(switch_ui::kit::ring(&l)))
                         .flex_none()
                         .h(h)
                         .relative()
@@ -134,7 +134,7 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
                             Some(p) => d.child(img(p).h(h).max_w(l.z(420.)).object_fit(ObjectFit::Cover)),
                             None => d.w(h),
                         })
-                        .child(crate::kit::wash(&l, gpui::px(0.)))
+                        .child(switch_ui::kit::wash(&l, gpui::px(0.)))
                         .into_any_element()
                 }
                 // Whole in the slider's frame: one not in yet keeps the last one in its place.

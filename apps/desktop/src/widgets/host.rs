@@ -15,7 +15,7 @@ use gpui::{App, AppContext, Context, Entity, Global};
 use serde_json::{Map, Value, json};
 
 use crate::a2ui::{self, Pressed, Surface};
-use crate::look::Look;
+use switch_ui::look::Look;
 use crate::model::{Heard, model};
 use crate::net::Net;
 

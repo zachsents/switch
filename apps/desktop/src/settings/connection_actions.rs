@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::commands::OpenItem;
 use crate::json::get;
-use crate::kit::{self, Btn};
-use crate::look::Look;
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::Look;
 use crate::model::model;
 use crate::platform::oauth::{self, ConnectionStart};
 use crate::settings::calls::{act, mounted};

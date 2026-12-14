@@ -16,7 +16,7 @@ use gpui::{
     Pixels, Window, canvas, fill, point, px,
 };
 
-use crate::look::Look;
+use switch_ui::look::Look;
 
 /// How near the end, px, counts as at it: following comes back there.
 const REARM_PX: f32 = 40.;
@@ -215,7 +215,7 @@ pub fn thumb(list: &ListState, l: &Look) -> impl gpui::IntoElement {
             });
             if let Some((y0, at0)) = grab.get() {
                 let (l2, l3, g3) = (list.clone(), list.clone(), grab.clone());
-                crate::kit::hold(
+                switch_ui::kit::hold(
                     window,
                     cx,
                     move |e, window, cx| {
@@ -272,7 +272,7 @@ pub fn handle_thumb(handle: &gpui::ScrollHandle, l: &Look) -> impl gpui::IntoEle
             });
             if let Some((y0, at0)) = grab.get() {
                 let (h2, g3) = (h0.clone(), grab.clone());
-                crate::kit::hold(
+                switch_ui::kit::hold(
                     window,
                     cx,
                     move |e, window, cx| {

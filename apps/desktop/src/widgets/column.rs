@@ -8,7 +8,7 @@
 
 use gpui::{AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px};
 
-use crate::look::Look;
+use switch_ui::look::Look;
 use crate::model::model;
 use crate::widgets::host::{Host, Source};
 use crate::widgets::media::WebPictures;
@@ -131,7 +131,7 @@ impl Render for WidgetColumn {
             .border_l(px(l.w1))
             .border_color(l.line1)
             .child(out_of_view)
-            .child(crate::kit::pane_scroll(gpui::ElementId::Name(format!("widgets-{}", self.space).into()), Some("Widgets"), div().flex().flex_col().children(cells), window, cx))
+            .child(switch_ui::kit::pane_scroll(gpui::ElementId::Name(format!("widgets-{}", self.space).into()), Some("Widgets"), div().flex().flex_col().children(cells), window, cx))
             .into_any_element()
     }
 }

@@ -7,7 +7,7 @@
 use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
 use serde_json::Value;
 
-use crate::look::u;
+use switch_ui::look::u;
 use crate::widgets::basic::{nothing, share};
 use crate::widgets::render::Ctx;
 
@@ -55,7 +55,7 @@ pub fn text(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
         doc.update(cx, |d, _| *d = (text.clone(), parsed));
     }
     let doc = doc.read(cx).1.clone();
-    let drawn = crate::kit::selecting(key.clone(), window, cx, move |sel, window, cx| {
+    let drawn = switch_ui::kit::selecting(key.clone(), window, cx, move |sel, window, cx| {
         let m = crate::markdown::Ctx { id: key, order: 0, sel: sel.clone(), on_link: crate::chat::on_link(), on_picture: crate::chat::on_picture(), ink: None, cell: true, pictures: Default::default(), formulas: Default::default(), reading: None };
         crate::markdown::render(&doc, &m, &l, window, cx).into_any_element()
     });
