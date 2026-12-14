@@ -98,3 +98,38 @@ test("a waiting task on an unrelated watch isn't held", () => {
   vitals(db, "lab-desk-tower", 2)
   expect(heldOf(db, NOW)).toEqual([])
 })
+
+test("an overload monitor, a fit's clearance and a negated clearance aren't capacity waits", () => {
+  const db = brain()
+  for (const [id, what] of [
+    ["task-a", "The tower is overloaded again (5-min load over 10): stop the newest heavy job"],
+    ["task-b", "Customer sends updated mount files (more ear clearance so they snap)"],
+    ["task-c", "Run guarded checks. Tower only, no clearance. Exit 75 reset gate watch"],
+  ] as const) {
+    task(db, id, "done", 60 * MIN)
+    db.query("INSERT INTO expectations VALUES (?, ?, ?, NULL, '{}', 'open')").run(
+      `x-${id}`,
+      id,
+      what,
+    )
+  }
+  vitals(db, "lab-desk-tower", 2)
+  expect(heldOf(db, NOW)).toEqual([])
+})
+
+test("waiting on a recovery clearance or on the machine's recovery, while calm, is met", () => {
+  const db = brain()
+  task(db, "task-a", "done", 60 * MIN)
+  db.run(
+    "INSERT INTO expectations VALUES ('x1', 'task-a', 'No heavy work until explicit recovery clearance', NULL, '{}', 'open')",
+  )
+  task(db, "task-b", "done", 60 * MIN)
+  db.run(
+    "INSERT INTO expectations VALUES ('x2', 'task-b', 'On tower recovery use its browser for the searches', NULL, '{}', 'open')",
+  )
+  vitals(db, "lab-desk-tower", 2)
+  expect(heldOf(db, NOW).map((h) => [String(h.thread), h.why])).toEqual([
+    ["task-a", "met"],
+    ["task-b", "met"],
+  ])
+})
