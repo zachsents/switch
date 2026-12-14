@@ -2,7 +2,7 @@
 // and handle exactly one person holds to their id. Contacts keeps people on its own machine, which
 // needn't be the core's, so the inbox asks it rather than reading its file. Kept a minute, so a
 // client's recall doesn't ask again for each call.
-import { Context, Effect, Exit, Layer, Schema } from "effect"
+import { Context, Effect, Exit, Layer, Option, Schema } from "effect"
 
 import { keyString, stranger } from "./contacts.ts"
 import type { Person } from "./contacts.ts"
@@ -81,6 +81,21 @@ const decodeOwners = Schema.decodeUnknownOption(
   }),
 )
 
+// What Contacts answered before it named people: only the owners. A deploy swaps the core before
+// the extensions it updates, so for a moment the new core asks a Contacts that answers this way.
+const decodeBare = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.String))
+
+const directoryOf = (result: unknown) => {
+  const decoded = decodeOwners(result)
+  if (decoded._tag === "Some") {
+    return decoded
+  }
+  const bare = decodeBare(result)
+  return bare._tag === "Some"
+    ? Option.some({ owners: bare.value, names: {}, shared: [] })
+    : Option.none()
+}
+
 export class ContactOwners extends Context.Service<
   ContactOwners,
   {
@@ -103,7 +118,7 @@ export class ContactOwners extends Context.Service<
           try: async () => await asking("contacts_owners", {}),
           catch: (error) => new Error(`Contacts' owners failed: ${String(error)}`),
         })
-        const decoded = decodeOwners(result)
+        const decoded = directoryOf(result)
         if (decoded._tag === "None") {
           return yield* Effect.fail(
             new Error("Contacts' owners answered in a shape it doesn't know"),
