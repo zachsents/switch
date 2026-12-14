@@ -1,5 +1,6 @@
 // Hosted synthetic replay only. Compare the entire view, changing one SQL statement at a time.
 import { Database } from "bun:sqlite"
+import { versionsForPages } from "../packages/brain/src/messages.ts"
 import { brainParts } from "../packages/core/src/server.ts"
 import { clientView } from "../packages/core/src/view.ts"
 import { removedFrom } from "../packages/brain/src/membership.ts"
@@ -155,5 +156,45 @@ for (const count of [6000, 60000]) {
   if (plans.size !== 2 || (count === 60000 && (medians[3] ?? 0) >= (medians[0] ?? 0))) {
     throw new Error("Check thread plans and snapshot cost")
   }
+}
+// Compare a shared read with the exact per-page statement on overlapping pages,
+// including an empty page, two edit types, absent history and a page boundary.
+db.run(`
+  INSERT INTO events(seq,id,time,type,v,source,payload)
+    SELECT 100000+n,'edit-'||n,n,iif(n%2=0,'message.edited','message.revised'),1,'agent',
+      json_object('seq', 100000-(n%1000), 'was', iif(n%13=0,NULL,'previous-'||n))
+    FROM numbers WHERE n<=2500`)
+const pages = Array.from({length:40}, (_, i) =>
+  Array.from({length:50}, (_, j) => 100000 - i*25 - j))
+pages.push([], [99999, 100001], [100001])
+const oneByOne = () => pages.map((seqs) => {
+  const out = new Map<number,string[]>()
+  if (seqs.length === 0) {
+    return out
+  }
+  const wanted = new Set(seqs)
+  for (const r of query<{seq:number;was:string|null},[number]>(
+    `SELECT json_extract(payload, '$.seq') AS seq, json_extract(payload, '$.was') AS was FROM events
+     WHERE type IN ('message.edited', 'message.revised') AND seq > ?1 ORDER BY seq`).all(Math.min(...seqs))) {
+    if (wanted.has(r.seq) && r.was !== null) {
+      out.set(r.seq,[...(out.get(r.seq) ?? []),r.was])
+    }
+  }
+  return out
+})
+const expected = oneByOne()
+const actual = versionsForPages(db,pages)
+if (!Bun.deepEquals(actual,expected)) {
+  throw new Error("Edit histories differ")
+}
+for (const replay of [oneByOne, () => versionsForPages(db, pages)]) {
+  const times = []
+  for (let n=0;n<20;n+=1) {
+    const start=performance.now()
+    replay()
+    times.push(performance.now()-start)
+  }
+  times.sort((a,b)=>a-b)
+  console.log("history", replay === oneByOne ? "separate" : "shared", "p50/p95/max",times[9],times[18],times[19])
 }
 db.close()
