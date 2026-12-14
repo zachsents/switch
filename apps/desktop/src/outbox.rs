@@ -273,6 +273,24 @@ pub fn latest(name: &str, matches: impl Fn(&Value) -> bool) -> Option<Entry> {
     here(|c| c.entries.iter().rev().find(|o| o.name == name && matches(&o.payload)).cloned())
 }
 
+/// A refused steer has no bubble. Remove it and return its words to an empty box in
+/// the same write, so a newer draft always wins, even when the thread isn't on screen.
+pub fn refused_steer(id: &str) {
+    let mut o = outbox();
+    let core = o.core.clone();
+    let Some(c) = o.doc.cores.get_mut(&core) else { return };
+    let Some(i) = c.entries.iter().position(|e| e.id == id && e.name == "thread.steer") else { return };
+    let e = c.entries.remove(i);
+    let place = format!("thread:{}", e.payload["thread"].as_str().unwrap_or_default());
+    let change = if let std::collections::btree_map::Entry::Vacant(slot) = c.drafts.entry(place.clone()) {
+        restore_words(slot.insert(Draft::default()), &e.payload, false);
+        Change::Restored(place)
+    } else {
+        Change::Kept
+    };
+    write(&mut o, change);
+}
+
 /// A box's draft: `space:<id>` or `thread:<id>`.
 pub fn draft(place: &str) -> Option<Draft> {
     here(|c| c.drafts.get(place).cloned())
