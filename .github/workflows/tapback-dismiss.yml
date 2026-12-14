@@ -1,0 +1,70 @@
+# One-off: the iPhone reaction menu's dismissal on the interaction38 fixture (no core, no token),
+# Integrated tree, hosted arm64 Mac.
+name: Tapback dismissal
+on:
+  push:
+    branches: [ci/native-interaction-walk]
+permissions:
+  contents: read
+jobs:
+  walk:
+    runs-on: macos-26
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [merged]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$x"
+          xcodebuild -version; xcrun simctl list runtimes
+          brew install xcodegen
+      - name: Fixture
+        run: |
+          f=apps/iphone/Switchboard/SwitchboardApp.swift
+          { cat .github/ci-tapback/fixture.swift; sed -n '/^enum Route:/,$p' "$f"; } > "$f.tmp" && mv "$f.tmp" "$f"
+          git diff --stat
+      - name: UI test
+        working-directory: apps/iphone
+        run: |
+          (cd ../.. && python3 .github/ci-tapback/addtest.py)
+          xcodegen
+          dt=$(xcrun simctl list -j runtimes | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x["platform"]=="iOS" and x["isAvailable"]][-1]; p=[t for t in r["supportedDeviceTypes"] if t.get("productFamily")=="iPhone"]; print(r["identifier"], next((t for t in p if "Pro" in t["name"] and "Max" not in t["name"]), p[-1])["identifier"])')
+          udid=$(xcrun simctl create walk ${dt#* } ${dt% *}); echo "device $dt $udid"
+          xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b
+          set +e
+          xcodebuild test -project Switchboard.xcodeproj -scheme Walk -destination "id=$udid" \
+            -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$RUNNER_TEMP/walk.xcresult" \
+            -skipPackagePluginValidation -skipMacroValidation ARCHS=arm64 \
+            APP_BUNDLE_ID=dev.local.interaction38 CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/test.log" 2>&1
+          code=$?
+          echo "xcodebuild exit $code"
+          set -e
+          out="$RUNNER_TEMP/out/${{ matrix.variant }}"; mkdir -p "$out/shots"
+          echo "$code" > "$RUNNER_TEMP/xcodebuild-exit"
+          grep -E "Test Case .*(passed|failed)|error: -\[|XCTAssert" "$RUNNER_TEMP/test.log" | tee "$out/results.txt"
+          tail -60 "$RUNNER_TEMP/test.log" > "$out/test-tail.log"
+          if [ -d "$RUNNER_TEMP/walk.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/walk.xcresult" --output-path "$out/shots" || true
+            xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/walk.xcresult" > "$out/tests.json" || true
+            (cd "$RUNNER_TEMP" && ditto -c -k --keepParent walk.xcresult "$out/walk.xcresult.zip")
+          fi
+      - name: Clean
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/walk.xcresult"; find "$RUNNER_TEMP" -name '*.xcresult' -prune -exec rm -rf {} + ; xcrun simctl shutdown all || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tapback-${{ matrix.variant }}
+          path: ${{ runner.temp }}/out/${{ matrix.variant }}
+      - name: Verdict
+        if: always()
+        run: |
+          # Fails the job when the tests failed or none ran: a green run with zero tests never passes.
+          code=$(cat "$RUNNER_TEMP/xcodebuild-exit" 2> /dev/null || echo missing)
+          ran=$(grep -cE "Test Case .*(passed|failed)" "$RUNNER_TEMP/test.log" 2> /dev/null || true)
+          echo "xcodebuild exit $code, test cases run: ${ran:-0}"
+          [ "${ran:-0}" -gt 0 ] || { echo "::error::no tests ran"; exit 1; }
+          [ "$code" = 0 ] || { echo "::error::tests failed (xcodebuild exit $code)"; exit 1; }

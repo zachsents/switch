@@ -53,6 +53,7 @@ jobs:
           grep -F 'page="key:cmd-k" palette=true search=None' "$out/pointer.log"
           grep -F 'page="key:enter" palette=false search=Some("home") match=Some(1)' "$out/keyboard.log"
           grep -F 'page="key:shift-enter" palette=false search=Some("home") match=Some(3)' "$out/keyboard.log"
+          walk queue 'home,click:450:725,click:450:725,ax:held,key:escape,home,dbl:430:590,key:escape'
           walk chat 'home,key:a,key:b,work,home,wheel:450:400:160,wheel:450:400:-160,narrow:home,wide:home,settings:memory,settings:system,ask:review'
       - uses: actions/upload-artifact@v4
         if: always()
