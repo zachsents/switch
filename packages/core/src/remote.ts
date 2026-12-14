@@ -3,8 +3,9 @@
 import type { Guard, Machine, Proc } from "@switch/agent"
 import { Effect, Redacted } from "effect"
 
-import { QUIET_MS } from "./link.ts"
-import type { Link, ToCore } from "./link.ts"
+import { linkTime, pulledAt, QUIET_MS } from "./link.ts"
+import type { Link, SpawnWrite, ToCore } from "./link.ts"
+import type { SpawnDelay } from "./stalls.ts"
 
 const encoder = new TextEncoder()
 
@@ -75,6 +76,7 @@ export const remoteMachine = (
     readonly fsMs?: number
     /** A file ask this slow is logged with the host's share (SLOW_ASK_MS; shorter in tests). */
     readonly slowAskMs?: number
+    readonly delayed?: (delay: SpawnDelay) => void
   },
 ): Remote => {
   const children = new Map<string, Child>()
@@ -151,6 +153,8 @@ export const remoteMachine = (
           }
         },
       })
+      const sent = linkTime()
+      const trace: SpawnWrite = {}
       if (!closed) {
         link.send({
           t: "spawn",
@@ -161,7 +165,7 @@ export const remoteMachine = (
           env: { ...options.env },
           ...(options.secret && { secret: Redacted.value(options.secret) }),
           ...(options.urgent === true && { urgent: true }),
-        })
+        }, trace)
       }
       const p: Proc = {
         get cwd() {
@@ -189,15 +193,38 @@ export const remoteMachine = (
         return p
       }
       // spawn returns as soon as the request is sent. The first RPC includes this wait.
-      const sent = performance.now()
       started.set(id, (m) => {
         cwd = m.cwd ?? options.cwd
-        const waited = performance.now() - sent
-        if (waited >= SLOW_ASK_MS) {
-          const held = m.held === undefined ? "?" : secs(m.held)
-          console.warn(
-            `slow spawn acknowledgement: ${about.id} pid ${m.pid} in ${secs(waited)} s, held by the host ${held} s`,
-          )
+        const now = linkTime()
+        const ms = now - sent
+        if (ms >= SLOW_ASK_MS) {
+          const corePulled = pulledAt.get(m)
+          const h = m.timing
+          const { queued, writing, written } = trace
+          if (corePulled !== undefined && h?.writing !== undefined &&
+            queued !== undefined && writing !== undefined) {
+            const delay = {
+              request: id, sent, ms, corePulled,
+              hostPulled: h.pulled,
+              hostWriting: h.writing,
+              serializeMs: queued - sent,
+              sendQueueMs: writing - queued,
+              writeMs: written === undefined ? null : written - writing,
+              hostDecodeMs: h.received - h.pulled,
+              hostQueueMs: h.running - h.received,
+              spawnMs: h.ready - h.running,
+              ackQueueMs: h.writing - h.ready,
+              dispatchMs: now - corePulled,
+              // Inclusive of writeMs. Never subtract timestamps from different machines.
+              transitMs: corePulled - writing - (h.writing - h.pulled),
+            }
+            console.warn(`slow spawn acknowledgement: pid ${m.pid} ${JSON.stringify(delay)}`)
+            if (ms >= 3000) {
+              about.delayed?.(delay)
+            }
+          } else {
+            console.warn(`slow spawn acknowledgement: ${id} pid ${m.pid} ${ms} ms, host ${m.held ?? "?"} ms`)
+          }
         }
         ;({ pid } = m)
       })

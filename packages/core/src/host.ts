@@ -47,7 +47,7 @@ import { Socket } from "effect/socket"
 import { BUN } from "./config.ts"
 import { allowFileOf, guardOf } from "./guard.ts"
 import { simGate } from "./sim-gate.ts"
-import { decodeToHost, SILENT_MS, spec } from "./link.ts"
+import { decodeToHost, linkTime, pulledAt, SILENT_MS, spec } from "./link.ts"
 import { hostCode, pruneRetired, RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
 import { LOOPS_MS, runningLoops } from "./loops.ts"
 import { EVERY_MS, runaways } from "./runaway.ts"
@@ -1035,6 +1035,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   const heardAsk = new Map<string, number>()
   const startTurn = (m: Extract<ToHost, { t: "spawn" }>) =>
     Effect.gen(function* starting() {
+      const runningAt = linkTime()
       const at = heardAsk.get(m.id)
       heardAsk.delete(m.id)
       if (turnMachine === null) {
@@ -1068,7 +1069,15 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         id: m.id,
         pid: p.pid,
         ...(m.resolveCwd === true && { cwd }),
-        ...(at !== undefined && { held: Math.round(performance.now() - at) }),
+        ...(at !== undefined && {
+          held: linkTime() - at,
+          timing: {
+            pulled: pulledAt.get(m) ?? at,
+            received: at,
+            running: runningAt,
+            ready: linkTime(),
+          },
+        }),
       })
       const out = pump(m.id, p.stdout, 1)
       const err = pump(m.id, p.stderr, 2)
@@ -1088,7 +1097,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       t: "fsDone",
       id,
       value,
-      ...(at !== undefined && { held: Math.round(performance.now() - at) }),
+      ...(at !== undefined && { held: linkTime() - at }),
     })
   }
 
@@ -1361,7 +1370,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     const session: Link = {
       send: (m) => {
         if (m.t === "fs" || m.t === "spawn") {
-          heardAsk.set(m.id, performance.now())
+          heardAsk.set(m.id, linkTime())
         }
         Queue.offerUnsafe(inbox, m)
       },
@@ -1416,11 +1425,27 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
         session.send(m)
       }
       let heard = Date.now()
-      const out = session.receive.pipe(Stream.runForEach((m) => writer.write(JSON.stringify(m))))
+      const out = session.receive.pipe(
+        Stream.runForEach((m) => {
+          if (m.t !== "started" || m.timing === undefined) {
+            return writer.write(JSON.stringify(m))
+          }
+          const writing = linkTime()
+          const frame = JSON.stringify({ ...m, timing: { ...m.timing, writing } })
+          return Effect.tap(writer.write(frame), () => Effect.sync(() => {
+            // Completion cannot ride its own frame. Log a blocked writer under the same id.
+            const ms = linkTime() - writing
+            if (ms >= 100 && /^[a-f0-9-]{36}$/u.test(m.id)) {
+              console.warn(`slow spawn ack write: ${m.id} ${ms} ms`)
+            }
+          }))
+        }),
+      )
       // Until the link drops, or the release going in is swapped in here (true).
       const inbound = Effect.gen(function* hearing() {
         for (;;) {
           const frames = yield* reader.pull
+          const arrival = linkTime()
           heard = Date.now()
           linked.at ??= heard
           for (const frame of frames) {
@@ -1429,6 +1454,9 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
               continue
             }
             if (m.value.t !== "next") {
+              if (m.value.t === "spawn") {
+                pulledAt.set(m.value, arrival)
+              }
               session.send(m.value)
             } else if (yield* takeNext(url, m.value)) {
               return true
