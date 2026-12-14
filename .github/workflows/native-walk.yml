@@ -54,10 +54,10 @@ jobs:
           grep -F 'page="key:cmd-k" palette=true search=None' "$out/pointer.log"
           grep -F 'page="key:enter" palette=false search=Some("home") match=Some(1)' "$out/keyboard.log"
           grep -F 'page="key:shift-enter" palette=false search=Some("home") match=Some(3)' "$out/keyboard.log"
-          walk context 'home,key:escape,right:433:589,key:f,key:i,key:escape,key:escape,key:cmd-k,key:escape'
-          walk toggle 'home,key:escape,dbl:433:589,key:f,key:i,key:r,key:e,key:enter,dbl:433:589,key:h,key:e,key:a,key:r,key:t,key:enter,dbl:433:589,key:h,key:e,key:a,key:r,key:t,key:enter'
-          walk selection 'home,key:escape,down:420:589,drag:475:589,up:475:589,right:455:589,key:escape'
-          walk keys 'home,key:escape,key:cmd-?,key:escape,key:cmd-k,key:escape,work,key:cmd-[,key:cmd-]'
+          walk selection 'home,key:escape,down:441:589,drag:478:589,drag:515:589,up:515:589,right:455:589,key:f,key:i,key:r,key:e,key:enter'
+          walk undo 'home,key:escape,click:450:725,click:1098:772,key:tab,click:454:764,key:y,key:o,work,home'
+          walk file 'work,key:escape,right:465:762,key:f,key:i,key:r,key:e,key:enter'
+          walk focus 'home,key:escape,dbl:433:589,key:tab,key:space,key:escape,key:cmd-k,key:escape'
       - name: Normalize screenshot paths
         if: always()
         run: |

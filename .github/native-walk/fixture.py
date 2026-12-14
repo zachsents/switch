@@ -12,10 +12,10 @@ net=P('src/net.rs').read_text().replace('        rt.spawn(run(rx, ui, net.clone(
         let snapshot=json!({"spaces":[{"id":"work","name":"Studio","parent":"home"}],
         "warm":[{"space":"work","seq":2}],
         "actions":[{"id":"review","space":"home","body":"Choose a color","title":"Choose a print","kind":"question","options":["Blue","Red"],"at":1}],
-        "chats":[{"space":"home","lines":[{"seq":1,"home":"home","who":"agent","text":"Which print should we use?"},{"seq":2,"home":"home","who":"user","text":"Show me both colors."},{"seq":3,"home":"home","who":"agent","text":"Ocean blue or deep red?"}]}]});
+        "chats":[{"space":"work","lines":[{"seq":4,"home":"work","who":"agent","text":"","attachments":[{"blob":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"Notes.txt","type":"text/plain","size":8}]}]},{"space":"home","lines":[{"seq":1,"home":"home","who":"agent","text":"Which print should we use?"},{"seq":2,"home":"home","who":"user","text":"Show me both colors."},{"seq":3,"home":"home","who":"agent","text":"Ocean blue or deep red?"}]}]});
         ui.unbounded_send(Incoming::Authed).unwrap();
         ui.unbounded_send(Incoming::Link(Link::Open)).unwrap();
-        ui.unbounded_send(Incoming::Snapshot(Box::new(Snapshot::of(3,&snapshot)))).unwrap();''').replace('        let message = json!({ "type": "page",','''        if name=="find" {
+        ui.unbounded_send(Incoming::Snapshot(Box::new(Snapshot::of(4,&snapshot)))).unwrap();''').replace('        let message = json!({ "type": "page",','''        if name=="find" {
             let result=if args.get("space").is_some(){json!([1,3])}else{json!([{"kind":"message","id":"3","seq":3,"space":"home","line":"Ocean blue or deep red?"}])};
             let _=reply.send(Ok(result));
             return rx;
