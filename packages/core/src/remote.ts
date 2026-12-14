@@ -66,6 +66,7 @@ export const remoteMachine = (
   about: {
     readonly id: string
     readonly home: string
+    readonly resolveOnSpawn?: boolean
     readonly dir?: string
     readonly provides: readonly string[]
     readonly env: Readonly<Record<string, string>>
@@ -78,7 +79,7 @@ export const remoteMachine = (
 ): Remote => {
   const children = new Map<string, Child>()
   const asks = new Map<string, (value: string | boolean | null, held?: number) => void>()
-  const started = new Map<string, (pid: number) => void>()
+  const started = new Map<string, (m: Extract<ToCore, { t: "started" }>) => void>()
   // When an ask last went unanswered: a Mac back asleep after a dark wake (its link fresh, so
   // heard) answers none, and each turn placed there waited out FS_MS twice (Dec 8, 40 s each).
   let closed = false
@@ -138,6 +139,7 @@ export const remoteMachine = (
       const err = relayed()
       const { promise: exited, resolve: done } = Promise.withResolvers<number>()
       let pid = 0
+      let cwd = options.cwd
       children.set(id, {
         out,
         err,
@@ -155,12 +157,16 @@ export const remoteMachine = (
           id,
           argv: [...argv],
           cwd: options.cwd,
+          ...(options.resolveCwd && { resolveCwd: true }),
           env: { ...options.env },
           ...(options.secret && { secret: Redacted.value(options.secret) }),
           ...(options.urgent === true && { urgent: true }),
         })
       }
       const p: Proc = {
+        get cwd() {
+          return cwd
+        },
         get pid() {
           return pid
         },
@@ -184,19 +190,23 @@ export const remoteMachine = (
       }
       // spawn returns as soon as the request is sent. The first RPC includes this wait.
       const sent = performance.now()
-      started.set(id, (n) => {
+      started.set(id, (m) => {
+        cwd = m.cwd ?? options.cwd
         const waited = performance.now() - sent
         if (waited >= SLOW_ASK_MS) {
-          console.warn(`slow spawn acknowledgement: ${about.id} pid ${n} in ${secs(waited)} s`)
+          const held = m.held === undefined ? "?" : secs(m.held)
+          console.warn(
+            `slow spawn acknowledgement: ${about.id} pid ${m.pid} in ${secs(waited)} s, held by the host ${held} s`,
+          )
         }
-        pid = n
+        pid = m.pid
       })
       return p
     })
 
   const route = (m: ToCore) => {
     if (m.t === "started") {
-      started.get(m.id)?.(m.pid)
+      started.get(m.id)?.(m)
       started.delete(m.id)
     } else if (m.t === "out") {
       const c = children.get(m.id)
@@ -216,6 +226,7 @@ export const remoteMachine = (
   const machine: Machine = {
     id: about.id,
     home: about.home,
+    ...(about.resolveOnSpawn && { resolveOnSpawn: true }),
     ...(about.dir !== undefined && { dir: about.dir }),
     provides: about.provides,
     env: about.env,

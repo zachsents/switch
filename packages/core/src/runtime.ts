@@ -830,6 +830,7 @@ export const runtimeLayer = (options: {
               const r = remoteMachine(link, {
                 id: m.machine,
                 home: m.turns.home,
+                ...(m.turns.resolveOnSpawn && { resolveOnSpawn: true }),
                 ...(m.turns.dir !== undefined && { dir: m.turns.dir }),
                 provides: m.provides,
                 env: m.turns.env,

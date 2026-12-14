@@ -547,7 +547,6 @@ const connect = (s: Start, proc: Proc) =>
     })
 
     const settings = {
-      cwd: s.cwd,
       model: s.model,
       ...policy(s.permissions),
       baseInstructions: s.system,
@@ -595,16 +594,18 @@ const connect = (s: Start, proc: Proc) =>
         },
       })
       send({ method: "initialized" })
+      // The host sends the actual folder with the pid before it forwards stdout.
+      const config = { ...settings, cwd: proc.cwd ?? s.cwd }
       if (s.session !== null) {
         const resumed = await startup("thread/resume", {
-          ...settings,
+          ...config,
           threadId: s.session,
           excludeTurns: true,
         })
         thread = str(obj(obj(resumed.result).thread).id)
       }
       if (thread === "") {
-        const reply = await startup("thread/start", settings)
+        const reply = await startup("thread/start", config)
         thread = str(obj(obj(reply.result).thread).id)
         const history = historyItems(await Effect.runPromise(s.history()))
         if (thread !== "" && history.length > 0) {
@@ -680,7 +681,11 @@ const connect = (s: Start, proc: Proc) =>
 
 const start = (s: Start) =>
   Effect.acquireUseRelease(
-    s.host.machine.spawn(["codex", ...ARGS], { cwd: s.cwd, env: env(s.host) }),
+    s.host.machine.spawn(["codex", ...ARGS], {
+      cwd: s.cwd,
+      env: env(s.host),
+      ...(s.host.machine.resolveOnSpawn && { resolveCwd: true }),
+    }),
     (proc) => connect(s, proc),
     (proc, exit) =>
       exit._tag === "Failure"

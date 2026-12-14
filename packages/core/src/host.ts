@@ -1031,17 +1031,26 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   // A turn that never started here ends as a shell's command not found does: a failure, never -1,
   // which is a link gone (remote.ts) and has the core carry the turn on as cut off by a restart.
   const NOT_STARTED = 127
+  // From receipt through the host queue and local work, separate from link and core delays.
+  const heardAsk = new Map<string, number>()
   const startTurn = (m: Extract<ToHost, { t: "spawn" }>) =>
     Effect.gen(function* starting() {
+      const at = heardAsk.get(m.id)
+      heardAsk.delete(m.id)
       if (turnMachine === null) {
         emit({ t: "exit", id: m.id, code: NOT_STARTED })
         return
       }
       // One that can't start here (a program not on this machine, a folder that isn't) ends at
       // once, saying why: it never takes the host's ears with it.
+      const cwd = m.resolveCwd
+        ? ((yield* turnMachine.realpath(m.cwd)) ??
+          (yield* turnMachine.realpath(turnMachine.home)) ??
+          turnMachine.home)
+        : m.cwd
       const spawned = yield* Effect.exit(
         turnMachine.spawn(m.argv, {
-          cwd: m.cwd,
+          cwd,
           env: m.env,
           ...(m.secret !== undefined && { secret: Redacted.make(m.secret) }),
           ...(m.urgent === true && { urgent: true }),
@@ -1054,7 +1063,13 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       }
       const p = spawned.value
       turns.set(m.id, p)
-      emit({ t: "started", id: m.id, pid: p.pid })
+      emit({
+        t: "started",
+        id: m.id,
+        pid: p.pid,
+        ...(m.resolveCwd && { cwd }),
+        ...(at !== undefined && { held: Math.round(performance.now() - at) }),
+      })
       const out = pump(m.id, p.stdout, 1)
       const err = pump(m.id, p.stderr, 2)
       void Promise.all([p.exited, out, err]).then(([code]) => {
@@ -1066,8 +1081,6 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
 
   const SIGNALS = new Set<string>(["SIGTERM", "SIGKILL", "SIGINT", "SIGHUP"])
 
-  // When each file ask was heard, so its answer says how long it was held here.
-  const heardAsk = new Map<string, number>()
   const answer = (id: string, value: string | boolean | null) => {
     const at = heardAsk.get(id)
     heardAsk.delete(id)
@@ -1308,6 +1321,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       ...(options.turns && {
         turns: {
           home: homedir(),
+          resolveOnSpawn: true,
           dir: options.dir,
           env: Object.fromEntries(
             Object.entries(process.env).filter((kv): kv is [string, string] => kv[1] !== undefined),
@@ -1346,7 +1360,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     )
     const session: Link = {
       send: (m) => {
-        if (m.t === "fs") {
+        if (m.t === "fs" || m.t === "spawn") {
           heardAsk.set(m.id, performance.now())
         }
         Queue.offerUnsafe(inbox, m)
