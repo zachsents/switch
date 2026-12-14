@@ -182,6 +182,7 @@ export const TROUBLE = [
   ...SENSED,
   "push:",
   "alarm:",
+  "triage-gap:",
   "regressed:",
   "unsaved:",
   // An error a part of Switch reported, one spiking, a part gone silent (core errors-watch.ts).
