@@ -433,7 +433,8 @@ export const withStandalone = (settings: string | null, dir: string): string | n
     typeof all.hooks === "object" && all.hooks !== null && !Array.isArray(all.hooks)
       ? Object.fromEntries(Object.entries(all.hooks))
       : {}
-  const before: unknown[] = Array.isArray(hooks.PreToolUse) ? [...hooks.PreToolUse] : []
+  const pre: unknown = hooks.PreToolUse
+  const before: unknown[] = Array.isArray(pre) ? pre.map((e: unknown) => e) : []
   const entry = { matcher: "Bash", hooks: [{ type: "command", command, timeout: 10 }] }
   if (before.some((e) => JSON.stringify(e) === JSON.stringify(entry))) {
     return null
