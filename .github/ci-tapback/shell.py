@@ -25,3 +25,13 @@ p.write_text(s)
 p=Path('apps/iphone/Switchboard/Views/RootView.swift')
 s=p.read_text().replace('if phone.credential == nil {','if !phone.brain.ready {')
 p.write_text(s)
+# Exercise the outbox's real refusal path. No session, credentials or network.
+p=Path('apps/iphone/Switchboard/SwitchboardApp.swift')
+s=p.read_text().replace(' throw Sync.Rejected(reason: "Offline fixture") ',' return try await Outbox.shared.send(type, payload) ')
+p.write_text(s)
+p=Path('apps/iphone/Switchboard/Core/Outbox.swift')
+s=p.read_text()
+a=s.index('  func now(_ id:')
+b=s.index('    } catch let rejected as Sync.Rejected',a)
+s=s[:a]+s[a:b].replace('    guard let sync else { throw Sync.Rejected(reason: "No core") }','    let sync = self.sync').replace('      let seq = try await deliver(e, sync)','      guard let sync else { throw Sync.Rejected(reason: "Offline fixture") }\n      let seq = try await deliver(e, sync)')+s[b:]
+p.write_text(s)
