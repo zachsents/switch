@@ -40,9 +40,11 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$RUNNER_TEMP/walk.xcresult" \
             -skipPackagePluginValidation -skipMacroValidation ARCHS=arm64 \
             APP_BUNDLE_ID=dev.local.interaction38 CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/test.log" 2>&1
-          echo "xcodebuild exit $?"
+          code=$?
+          echo "xcodebuild exit $code"
           set -e
           out="$RUNNER_TEMP/out/${{ matrix.variant }}"; mkdir -p "$out/shots"
+          echo "$code" > "$RUNNER_TEMP/xcodebuild-exit"
           grep -E "Test Case .*(passed|failed)|error: -\[|XCTAssert" "$RUNNER_TEMP/test.log" | tee "$out/results.txt"
           tail -60 "$RUNNER_TEMP/test.log" > "$out/test-tail.log"
           if [ -d "$RUNNER_TEMP/walk.xcresult" ]; then
@@ -58,3 +60,12 @@ jobs:
         with:
           name: tapback-${{ matrix.variant }}
           path: ${{ runner.temp }}/out/${{ matrix.variant }}
+      - name: Verdict
+        if: always()
+        run: |
+          # Fails the job when the tests failed or none ran: a green run with zero tests never passes.
+          code=$(cat "$RUNNER_TEMP/xcodebuild-exit" 2> /dev/null || echo missing)
+          ran=$(grep -cE "Test Case .*(passed|failed)" "$RUNNER_TEMP/test.log" 2> /dev/null || true)
+          echo "xcodebuild exit $code, test cases run: ${ran:-0}"
+          [ "${ran:-0}" -gt 0 ] || { echo "::error::no tests ran"; exit 1; }
+          [ "$code" = 0 ] || { echo "::error::tests failed (xcodebuild exit $code)"; exit 1; }
