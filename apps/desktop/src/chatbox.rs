@@ -294,7 +294,9 @@ impl ChatBox {
     }
 
     fn changed(&mut self, value: String, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.heard_base.is_some() {
+        // Reset has already saved its clear. Its deferred echo can arrive after a
+        // refused message has returned to the draft but before the field re-seeds.
+        if self.heard_base.is_some() || (value.is_empty() && self.last_text.is_empty()) {
             return;
         }
         let caret = self.input.read(cx).field().read(cx).selection_end();
