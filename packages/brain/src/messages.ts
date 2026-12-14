@@ -467,17 +467,15 @@ const anchored = (
   return { ...r, sourceSpace: source.space, start, end, revision: r.revision ?? through }
 }
 
+const needsSource = (r: ReplyRef) =>
+  r.kind !== "ask" && (r.parent === true || r.at !== undefined || r.revision !== undefined)
+
 const preparePost = (db: Database, post: typeof MessagePosted.payload.Type) => {
   if (db.query("SELECT id FROM spaces WHERE id = ?").get(post.space) === null) {
     return "No such space"
   }
   const refs = post.replyTo ?? []
-  if (
-    !refs.some(
-      (r) =>
-        r.kind !== "ask" && (r.parent === true || r.at !== undefined || r.revision !== undefined),
-    )
-  ) {
+  if (!refs.some(needsSource)) {
     return post
   }
   const through = db
@@ -486,12 +484,20 @@ const preparePost = (db: Database, post: typeof MessagePosted.payload.Type) => {
   if (through === undefined) {
     return "No source post"
   }
-  const changes = new Map<number, number>()
+  return resolveRefs(db, post, refs, through)
+}
+
+const resolveRefs = (
+  db: Database,
+  post: typeof MessagePosted.payload.Type,
+  refs: readonly ReplyRef[],
+  through: number,
+) => {
   const replyTo: ReplyRef[] = []
   let parent = false
   let previous = 0
   for (const r of refs) {
-    if (r.kind === "ask" || (r.parent !== true && r.at === undefined && r.revision === undefined)) {
+    if (r.kind === "ask" || !needsSource(r)) {
       replyTo.push(r)
       continue
     }
@@ -502,12 +508,8 @@ const preparePost = (db: Database, post: typeof MessagePosted.payload.Type) => {
     if (r.sourceSpace !== undefined && r.sourceSpace !== source.space) {
       return "Source post moved"
     }
-    if (r.revision !== undefined) {
-      const changed = changes.get(r.seq) ?? lastChange(db, r.seq)
-      changes.set(r.seq, changed)
-      if (changed > r.revision) {
-        return "Stale source revision"
-      }
+    if (r.revision !== undefined && lastChange(db, r.seq) > r.revision) {
+      return "Stale source revision"
     }
     if (r.parent === true) {
       if (parent || source.space !== post.space) {
