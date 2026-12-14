@@ -87,11 +87,16 @@ impl FindBar {
         }
         let space = self.space.clone();
         self.fetching = true;
+        if self.settled != q {
+            self.seqs.clear();
+            self.publish(cx);
+        }
         self.asking = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(120)).await;
             let Ok(answer) = this.update(cx, |_, cx| cx.global::<Net>().page("find", json!({ "query": q, "space": space }))) else { return };
             let got = answer.await;
             this.update(cx, |this, cx| {
+                if this.query(cx) != q { return; }
                 // New words start again at the latest.
                 if this.settled != q {
                     this.at = 0;
@@ -115,6 +120,7 @@ impl FindBar {
 
     /// One back in time (1) or forward (-1), wrapping.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.fetching || self.query(cx) != self.settled { return; }
         let n = self.seqs.len() as isize;
         if n > 0 {
             self.at = ((self.at as isize + by + n) % n) as usize;

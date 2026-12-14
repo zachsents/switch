@@ -116,13 +116,24 @@ export const repliesLine = (db: Database, refs: readonly ReplyRef[], item: strin
     const named = title.get(r.id)?.title ?? null
     return `(On action item ${named === null ? "" : `"${named}" `}${r.id}.)`
   }
+  const label = (r: ReplyRef) => {
+    if (r.kind === "ask") {
+      return on(r)
+    }
+    const thread =
+      r.parent === true
+        ? `Thread parent ${String(r.seq)}. Reply with say parent=${String(r.seq)}. `
+        : ""
+    const position = r.at === undefined ? "" : `Quote at UTF-16 offset ${String(r.at)}. `
+    return thread + position + on(r)
+  }
   if (!answersEach(all)) {
-    return all.map(on).join("\n")
+    return all.map(label).join("\n")
   }
   return all
     .map((r) => {
       const reply = (r.reply ?? "").trim()
-      return reply === "" ? on(r) : `${on(r)}\nTheir reply to it: ${reply}`
+      return reply === "" ? label(r) : `${label(r)}\nTheir reply to it: ${reply}`
     })
     .join("\n\n")
 }

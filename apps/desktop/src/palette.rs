@@ -206,6 +206,7 @@ pub struct Palette {
     error: Option<String>,
     /// The id a new space by these words takes.
     made: String,
+    creating: Option<String>,
     focus: FocusHandle,
     was_open: bool,
 }
@@ -240,7 +241,7 @@ impl Palette {
             }
         })
         .detach();
-        Palette { restore: None, scroll: gpui::ScrollHandle::new(), reveal: false, found: Default::default(), input, settled: String::new(), hits: vec![], asking: Task::ready(()), highlight: 0, error: None, made: new_space_id(""), focus: cx.focus_handle(), was_open: false }
+        Palette { restore: None, scroll: gpui::ScrollHandle::new(), reveal: false, found: Default::default(), input, settled: String::new(), hits: vec![], asking: Task::ready(()), highlight: 0, error: None, made: new_space_id(""), creating: None, focus: cx.focus_handle(), was_open: false }
     }
 
     fn query(&self, cx: &App) -> String {
@@ -253,13 +254,12 @@ impl Palette {
         let q = self.query(cx).trim().to_string();
         self.highlight = 0;
         self.made = new_space_id(&q);
-        if q == self.settled {
-            cx.notify();
-            return;
-        }
+        // Drop old hits immediately. Returning to the previous query must also cancel the
+        // intervening debounce, even if the previous results are still cached.
+        self.hits.clear();
+        self.settled.clear();
+        self.error = None;
         if q.is_empty() {
-            self.settled.clear();
-            self.hits.clear();
             self.asking = Task::ready(());
             cx.notify();
             return;
@@ -281,7 +281,7 @@ impl Palette {
                 if let Ok(Ok(v)) = got {
                     let hits = found_of(&v);
                     this.found.insert(q.clone(), (std::time::Instant::now(), hits.clone()));
-                    if this.settled == q {
+                    if this.settled == q && this.query(cx).trim() == q {
                         this.hits = hits;
                     }
                 }
@@ -294,6 +294,7 @@ impl Palette {
 
     fn shut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.was_open = false;
+        self.creating = None;
         self.error = None;
         self.settled.clear();
         self.hits.clear();
@@ -325,6 +326,7 @@ impl Palette {
     }
 
     fn choose(&mut self, c: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating.is_some() { return; }
         match c.go {
             Go::Space(id, at) => {
                 Nav::open_at(id, at, cx);
@@ -341,7 +343,10 @@ impl Palette {
             }
             Go::Make(_, name, _) if name.is_empty() => {}
             Go::Make(id, name, parent) => {
-                Nav::open(Page::Space(id.clone()), cx);
+                self.creating = Some(id.clone());
+                let created = id.clone();
+                let refused = id.clone();
+                self.error = None;
                 let this = cx.entity().downgrade();
                 let this2 = this.clone();
                 crate::spaces::create(
@@ -351,6 +356,9 @@ impl Palette {
                     Box::new(move |cx| {
                         if let Some(p) = this.upgrade() {
                             p.update(cx, |p, cx| {
+                                if p.creating.as_ref() != Some(&created) { return; }
+                                p.creating = None;
+                                Nav::open(Page::Space(created), cx);
                                 p.error = None;
                                 Shell::update(cx, |s| {
                                     s.finding = false;
@@ -363,6 +371,8 @@ impl Palette {
                     Box::new(move |reason, cx| {
                         if let Some(p) = this2.upgrade() {
                             p.update(cx, |p, cx| {
+                                if p.creating.as_ref() != Some(&refused) { return; }
+                                p.creating = None;
                                 p.error = Some(if reason.is_empty() { "Didn't go through".into() } else { reason });
                                 cx.notify();
                             });
@@ -375,6 +385,10 @@ impl Palette {
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating.is_some() && e.keystroke.key.as_str() != "escape" {
+            cx.stop_propagation();
+            return;
+        }
         let flat: Vec<Choice> = self.choices(cx).into_iter().flat_map(|(_, c)| c).collect();
         match e.keystroke.key.as_str() {
             // Tab on a space: the composer, aimed there, over wherever the window is.

@@ -407,6 +407,14 @@ impl ReactMenu {
         }
     }
 
+    // Input can change again before the next frame. Keys and drawing must agree on the highlight.
+    fn sync_highlight(&mut self, typed: &str) {
+        if self.seen != typed {
+            self.seen = typed.to_string();
+            self.lit = 0;
+        }
+    }
+
     /// A key while it's open: arrows move through what's found, Enter picks, Esc clears then closes;
     /// over words, the first letter typed goes to the search.
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -414,6 +422,7 @@ impl ReactMenu {
             return false;
         }
         let typed = self.typed(cx);
+        self.sync_highlight(&typed);
         let found = find_emoji(&typed, MOST);
         let k = e.keystroke.key.as_str();
         let step: Option<isize> = match k {
@@ -474,10 +483,7 @@ impl Render for ReactMenu {
         let Some(t) = self.target.clone() else { return div().into_any_element() };
         let l = Look::get(cx);
         let typed = self.typed(cx);
-        if typed != self.seen {
-            self.seen = typed.clone();
-            self.lit = 0;
-        }
+        self.sync_highlight(&typed);
         let found = find_emoji(&typed, MOST);
         let lit = self.lit.min(found.len().saturating_sub(1));
         let words = t.quote.is_some();

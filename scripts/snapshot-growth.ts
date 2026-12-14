@@ -5,7 +5,7 @@ import { brainParts } from "../packages/core/src/server.ts"
 import { clientView } from "../packages/core/src/view.ts"
 import { removedFrom } from "../packages/brain/src/membership.ts"
 
-const originalChat = `SELECT l.*, d.detail, u.seq AS unsent, mm.model, ms.name AS sender, mg.mode AS gallery FROM (
+const originalChat = `SELECT l.*, coalesce((SELECT max(revision) FROM post_changes WHERE post=l.seq), l.seq) AS revision, d.detail, u.seq AS unsent, mm.model, ms.name AS sender, mg.mode AS gallery FROM (
          SELECT seq, time, space, source, text, turn, widget, attachments, item FROM messages
            WHERE space = ?1 AND seq < ?2
          UNION ALL

@@ -8,6 +8,8 @@
 #
 #   sh scripts/sim-gate.sh [seconds]   waits up to that long (default 0) for the Mac to ease:
 #                                      0 once it has, else 75 with what held it on stderr.
+#                                      A refused job's retry: this with 86400, set as a script whose
+#                                      end wakes it, never a hold someone has to lift.
 #
 # scripts/simulator.sh waits on it before booting; on a Mac, the core puts it under every agent
 # turn's `xcrun` and `xcodebuild` (packages/core/src/sim-gate.ts), so no other way boots one.
@@ -64,7 +66,7 @@ while :; do
     quiet=0
   fi
   if [ "$waited" -ge "$wait_s" ]; then
-    echo "simulator: this Mac is too busy to boot a simulator ($held). Don't retry now: come back in a later turn (a watch), and boot it only with scripts/simulator.sh up." >&2
+    echo "simulator: this Mac is too busy to boot a simulator ($held). Don't retry in a loop: set a script running \`sh scripts/sim-gate.sh 86400\` and watch its end (it ends once the Mac eases), then boot it with scripts/simulator.sh up. No one releases this by hand." >&2
     exit 75
   fi
   [ "$waited" -gt 0 ] || echo "simulator: waiting for the Mac to ease before booting ($held), $((wait_s / 60)) min at most." >&2

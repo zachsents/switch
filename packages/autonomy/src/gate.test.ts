@@ -116,3 +116,62 @@ test("a reply sent back twice goes the third time, and the second bounce says it
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// Dec 13, 18:40-20:00: freshStatus and promise withheld, so a reply about a task's state, read that
+// very turn, was sent back up to 32 times in a row, bypass or not, while the user asked "hello??".
+// They object like any other question now: past two bounces the reply goes, as does a bare status
+// line the pattern guard stops.
+test("a status objection or a status line goes past its bounces", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "gate-"))
+  const models: ModelsShape = {
+    routed: () => Effect.die("not asked here"),
+    keyed: Effect.succeed(false),
+    complete: none,
+    completeOn: none,
+    image: none,
+    embed: none,
+    decide: (_input: Input, questions: Readonly<Record<string, Question>>) =>
+      Effect.succeed({
+        answers: Object.fromEntries(
+          Object.keys(questions).map((n) => {
+            const yes = n === "freshStatus" || n === "promise" ? 0.99 : 0
+            return [n, { choice: yes >= 0.5 ? "yes" : "no", probabilities: { yes, no: 1 - yes } }]
+          }),
+        ),
+        ms: 0,
+        cost: 0,
+      }),
+  }
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(
+      Brain.layer({
+        path: path.join(dir, "brain.db"),
+        events: [...gateConfig.events],
+        projections: [settings, ...gateConfig.projections],
+        commands: [],
+      }),
+      Layer.succeed(Models, models),
+    ),
+  )
+  const send = async (key: string, text: string) =>
+    await runtime.runPromise(gate("reply", { key, space: SpaceId.make("home"), text, context: "" }))
+  try {
+    const claim = "The install task is running now; it was held for the mini."
+    const sent = [
+      await send("reply:s", claim),
+      await send("reply:s", claim),
+      await send("reply:s", claim),
+    ]
+    expect(sent.map((v) => v.pass)).toEqual([false, false, true])
+    expect(sent[1]?.reasons).toContain(LAST)
+    const bare = [
+      await send("reply:b", "It's done."),
+      await send("reply:b", "It's done."),
+      await send("reply:b", "It's done."),
+    ]
+    expect(bare.map((v) => v.pass)).toEqual([false, false, true])
+  } finally {
+    await runtime.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

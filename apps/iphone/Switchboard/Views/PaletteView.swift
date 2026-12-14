@@ -7,6 +7,7 @@ struct PaletteView: View {
   /// The brain's find for the words, a moment after they stop changing.
   @State private var found: [Found] = []
   @State private var error: String?
+  @State private var pending = false
   @FocusState private var focused: Bool
 
   fileprivate struct Choice: Identifiable {
@@ -149,10 +150,12 @@ struct PaletteView: View {
       }
       .scrollDismissesKeyboard(.immediately)
     }
+    .disabled(pending)
     .background(SIS.paper)
     .onAppear { focused = true }
     .task(id: query) {
       let words = query.trimmingCharacters(in: .whitespaces)
+      found = []
       guard !words.isEmpty else { return }
       try? await Task.sleep(for: .milliseconds(150))
       guard !Task.isCancelled else { return }
@@ -162,13 +165,16 @@ struct PaletteView: View {
   }
 
   private func choose(_ c: Choice) {
+    guard !pending else { return }
     error = nil
     if let go = c.go {
       phone.finding = false
       go()
     }
     if let act = c.act {
+      pending = true
       Task {
+        defer { pending = false }
         do {
           try await act()
           phone.finding = false
