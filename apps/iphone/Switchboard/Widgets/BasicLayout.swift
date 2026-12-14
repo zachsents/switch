@@ -186,9 +186,8 @@ struct BasicTabs: View {
   }
 }
 
-/// One choice of a few, side by side (desktop's Segmented): equal widths and heights, one rule
-/// round them and between them, the chosen one in the selection's wash, its words in ink. Choosing
-/// moves nothing.
+/// One choice of a few, side by side (desktop's Segmented): equal widths and heights, a strip of
+/// raised keys on one ledge, the chosen one down in it, its words in ink. Choosing moves nothing.
 struct Segments: View {
   let titles: [String]
   @Binding var chosen: Int
@@ -197,7 +196,7 @@ struct Segments: View {
     let shape = RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous)
     HStack(spacing: 0) {
       ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
-        if index > 0 { Rectangle().fill(SIS.rule).frame(width: SIS.line) }
+        if index > 0 { Rectangle().fill(SIS.Key.border).frame(width: SIS.line) }
         Button {
           chosen = index
         } label: {
@@ -207,16 +206,18 @@ struct Segments: View {
             .lineLimit(1)
             .padding(.horizontal, SIS.gap)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(index == chosen ? SIS.selected : Color.clear)
+            .background(index == chosen ? AnyShapeStyle(SIS.Key.pressed.shadow(.inner(color: SIS.Key.down, radius: 1.5, y: 1))) : AnyShapeStyle(Color.clear))
             .contentShape(.rect)
         }
-        .buttonStyle(Lit())
+        .buttonStyle(.plain)
         .accessibilityAddTraits(index == chosen ? .isSelected : [])
       }
     }
     .frame(height: SIS.key)
+    .background(KeyFace())
     .clipShape(shape)
-    .overlay(shape.strokeBorder(SIS.rule, lineWidth: SIS.line))
+    .overlay(shape.strokeBorder(SIS.Key.border, lineWidth: SIS.line))
+    .background(shape.fill(SIS.Key.edge).offset(y: 1.5))
     .accessibilityElement(children: .contain)
     .accessibilityAddTraits(.isTabBar)
   }

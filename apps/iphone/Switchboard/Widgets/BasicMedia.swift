@@ -174,6 +174,7 @@ struct BasicVideo: View {
 struct BasicAudio: View {
   let node: Node
   @State private var model = AudioModel()
+  @State private var seeking = false
   @Environment(\.laid) private var laid
   @Environment(\.lineUp) private var lineUp
 
@@ -190,8 +191,9 @@ struct BasicAudio: View {
         }
         .buttonStyle(KeyStyle())
         .accessibilityLabel(model.playing ? "Pause" : "Play")
-        Slider(value: Binding(get: { model.at }, set: { model.seek($0) }), in: 0...max(model.length, 0.1))
-          .tint(SIS.ink)
+        Slider(value: Binding(get: { model.at }, set: { model.seek($0) }), in: 0...max(model.length, 0.1), onEditingChanged: { seeking = $0 })
+          .mask(Color.clear)
+          .overlay { MachinedTrack(fraction: CGFloat(model.at / max(model.length, 0.1)), pressed: seeking) }
         Figure("\(Self.clock(model.at)) / \(Self.clock(model.length))")
       }
     }

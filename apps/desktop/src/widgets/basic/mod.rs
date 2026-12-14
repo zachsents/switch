@@ -7,6 +7,8 @@
 
 #[cfg(feature = "shot")]
 pub mod gallery;
+#[cfg(feature = "shot")]
+pub mod controls_shot;
 pub mod controls;
 pub mod icons;
 pub mod layout;

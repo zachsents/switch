@@ -296,15 +296,12 @@ pub fn open_app_menu(window: &mut Window, cx: &mut App) {
     let _ = (window, cx);
 }
 
-/// A task's Updates key, square: filled in ink while its feed is on, a hairline round it while
-/// off; a click turns it over.
+/// A task's Updates key: a raised key, latched down while its feed is on; a click turns it over.
 fn updates_key(thread: String, on: bool, l: &Look) -> AnyElement {
-    switch_ui::kit::no_drag(switch_ui::kit::button("updates", switch_ui::kit::Btn::Flat, true, l))
+    switch_ui::kit::no_drag(switch_ui::kit::button("updates", switch_ui::kit::Btn::Key, true, l))
         .aria_label("Updates")
         .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-        .rounded(px(0.))
-        .border_1()
-        .map(|d| if on { d.bg(l.ink).border_color(l.ink).text_color(l.bg).hover(|s| s.bg(l.ink).opacity(0.85)) } else { d.border_color(l.line1).text_color(l.ink2) })
+        .map(|d| if on { switch_ui::kit::latched(d, l) } else { d.text_color(l.ink2) })
         .on_click(move |_, _, cx| model(cx).update(cx, |m, cx| m.set_updates(&thread, !on, cx)))
         .child("Updates")
         .into_any_element()

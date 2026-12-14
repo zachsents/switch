@@ -145,7 +145,7 @@ fn transport(c: &Value, ctx: &Ctx, media: &gpui::Entity<Media>, window: &mut Win
                     }
                 }),
         )
-        .child(track(ctx.id(c, "position"), "Position", drag, focus, at, 0., if known { length } else { 1. }, 1., known, &l, seek))
+        .child(track(ctx.id(c, "position"), "Position", drag, focus, at, 0., if known { length } else { 1. }, 1., known, &l, seek, cx))
         .child(data(format!("{} / {}", span_of(at * 1000., false), if known { span_of(length * 1000., false) } else { "–:––".into() }), &l))
         .into_any_element()
 }

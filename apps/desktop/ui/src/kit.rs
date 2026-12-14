@@ -63,9 +63,9 @@ pub fn button(id: impl Into<ElementId>, look: Btn, on: bool, l: &Look) -> Statef
     let d = div().id(id.into()).role(gpui::Role::Button).flex().flex_none().items_center().justify_center().gap(u(6.)).whitespace_nowrap();
     let key = |d: Stateful<Div>| d.h(u(22.)).rounded(u(4.)).px(u(8.)).text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM);
     let d = match look {
-        Btn::Key => key(d).border_1().border_color(l.key_border).bg(l.bg).text_color(l.ink).when(on, |d| d.hover(lit(&l)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
-        Btn::Go => key(d).border_1().border_color(l.go_border).bg(l.go).text_color(l.white).when(on, |d| d.hover(|s| s.bg(l.go_press)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
-        Btn::Danger => key(d).border_1().border_color(l.key_border).bg(l.bg).text_color(l.red).when(on, |d| d.hover(lit(&l)).active(|s| s.mt(px(1.)).mb(px(-1.)))),
+        Btn::Key => key_face(key(d), on, l).text_color(l.ink),
+        Btn::Go => go_key(key(d), on, l),
+        Btn::Danger => key_face(key(d), on, l).text_color(l.red),
         Btn::Flat | Btn::Plate => d.h(u(22.)).rounded(u(4.)).px(u(6.)).text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink2).when(on, |d| d.hover(lit(&l)).active(|s| s.bg(l.hover))),
         Btn::Row => d.relative().h(u(24.)).w_full().justify_start().gap(u(8.)).px(u(8.)).text_size(u(13.)).line_height(u(16.)).text_color(l.ink).when(on, |d| d.hover(lit(&l)).active(|s| s.bg(l.hover))),
         Btn::Bare => d,
@@ -74,6 +74,77 @@ pub fn button(id: impl Into<ElementId>, look: Btn, on: bool, l: &Look) -> Statef
     // one shown only under the pointer shows too.
     let d = d.focus_visible(|s| s.shadow(ring(l)).opacity(1.));
     d.when(on, |d| d.tab_index(0)).when(!on, |d| d.opacity(0.4))
+}
+
+/// One shadow of the controls' family: `y` down, `blur`, inside or not.
+fn shade(color: gpui::Hsla, y: f32, blur: f32, inset: bool) -> gpui::BoxShadow {
+    gpui::BoxShadow { color, offset: point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset }
+}
+
+/// A raised key's edges: the light along its top inside, its ledge a point under it.
+pub fn raised(l: &Look) -> Vec<gpui::BoxShadow> {
+    vec![shade(l.key_light, 1., 0., true), shade(l.key_drop, 1., 0., false)]
+}
+
+/// A key held down, or a well: shade along its top inside, no ledge.
+pub fn sunk(l: &Look) -> Vec<gpui::BoxShadow> {
+    vec![shade(gpui::black().opacity(if l.dark { 0.7 } else { 0.28 }), 1., 2., true)]
+}
+
+/// A raised key's face, lit from above.
+pub fn key_fill(l: &Look) -> gpui::Background {
+    gpui::linear_gradient(180., gpui::linear_color_stop(l.key_top, 0.), gpui::linear_color_stop(l.key_bottom, 1.))
+}
+
+/// A key in its hairline, raised on its ledge (old Switchboard's rev A); lit under the pointer, it
+/// sinks a point when pressed, its ledge gone and its face shaded.
+pub fn key_face(d: Stateful<Div>, on: bool, l: &Look) -> Stateful<Div> {
+    let (lit_face, pressed, down) = (gpui::linear_gradient(180., gpui::linear_color_stop(l.key_lit_top, 0.), gpui::linear_color_stop(l.key_lit_bottom, 1.)), l.key_pressed, sunk(l));
+    d.border_1()
+        .border_color(l.key_border)
+        .bg(key_fill(l))
+        .shadow(raised(l))
+        .when(on, |d| d.hover(move |s| s.bg(lit_face)).active(move |s| s.mt(px(1.)).mb(px(-1.)).bg(pressed).shadow(down)))
+}
+
+/// A key that stays down while it's on (a chosen chip, a latched toggle): sunk a point, shaded.
+pub fn latched(d: Stateful<Div>, l: &Look) -> Stateful<Div> {
+    let pressed = l.key_pressed;
+    d.mt(px(1.)).mb(px(-1.)).bg(pressed).shadow(sunk(l)).hover(move |s| s.bg(pressed))
+}
+
+/// The green key (the prototype's send key): a cap standing in its dark well on a ledge of its own
+/// green. Held, the cap goes down into the well, and its words with it.
+fn go_key(d: Stateful<Div>, on: bool, l: &Look) -> Stateful<Div> {
+    let lip = if l.dark { gpui::white().opacity(0.28) } else { l.key_light };
+    let cap_face = gpui::linear_gradient(180., gpui::linear_color_stop(l.go.blend(l.go_light.opacity(0.14)), 0.), gpui::linear_color_stop(l.go, 0.6));
+    let up = vec![
+        shade(l.go_light, 1., 0., true),
+        shade(l.go_drop.opacity(0.7), -1., 1., true),
+        shade(l.go_press, 1., 0., false),
+        shade(l.go_border, 2., 0., false),
+        shade(gpui::black().opacity(0.25), 2., 2., false),
+    ];
+    let down = vec![shade(l.go_drop.opacity(0.85), 1., 3., true), shade(l.go_light.opacity(0.6), -1., 0., true)];
+    let cap = div()
+        .absolute()
+        .top(px(1.))
+        .left(px(1.))
+        .right(px(1.))
+        .bottom(px(3.))
+        .rounded(u(3.5))
+        .bg(cap_face)
+        .shadow(up)
+        .when(on, |c| c.group_active("go-key", move |s| s.top(px(3.)).bottom(px(1.)).shadow(down)));
+    d.relative()
+        .group("go-key")
+        .rounded(u(5.))
+        .bg(l.go_well)
+        .shadow(vec![shade(lip, 1., 0., false), shade(gpui::black().opacity(0.9), 1., 3., true)])
+        .text_color(l.white)
+        .pb(px(2.))
+        .child(cap)
+        .when(on, |d| d.active(|s| s.pb(px(0.)).pt(px(2.))))
 }
 
 /// The one hover (DESIGN.md rule 1): under the pointer the background lights to `hover`, instantly;
@@ -163,12 +234,15 @@ fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &
         .overflow_hidden()
         .rounded(u(4.))
         .border_1()
-        .border_color(l.line1)
+        .border_color(l.key_border)
+        .bg(key_fill(l))
+        .shadow(raised(l))
         .children(options.iter().enumerate().map(|(i, (v, label))| {
             let picked = *v == value;
             let (f, v) = (f.clone(), v.to_string());
             let hs2 = hs.clone();
             let r = ring(l);
+            let lit_face = gpui::linear_gradient(180., gpui::linear_color_stop(l.key_lit_top, 0.), gpui::linear_color_stop(l.key_lit_bottom, 1.));
             div()
                 .id(ElementId::Name(format!("{id}-{v}").into()))
                 // A tracked handle carries its own place in the tab order (gpui ignores the
@@ -190,9 +264,9 @@ fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &
                 .line_height(u(16.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if picked { l.ink } else { l.ink2 })
-                .when(picked, |d| d.bg(l.hover))
-                .hover(lit(&l))
-                .when(i > 0, |d| d.border_l_1().border_color(l.line1))
+                // The chosen one stays down in the strip; the others stand up, lit under the pointer.
+                .map(|d| if picked { d.bg(l.key_pressed).shadow(sunk(l)) } else { d.hover(move |s| s.bg(lit_face)).active(|s| s.shadow(sunk(l))) })
+                .when(i > 0, |d| d.border_l_1().border_color(l.key_border))
                 .focus_visible(move |s| s.shadow(r))
                 .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
                     let to = match e.keystroke.key.as_str() {
