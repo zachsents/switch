@@ -131,7 +131,7 @@ impl Net {
         let net = Net { tx, rt: rt.clone(), auth, http, callers };
         rt.spawn(run(rx, ui, net.clone()));
         #[cfg(target_os = "macos")]
-        crate::plain_access::start(&net);
+        crate::switch_access::start(&net);
         net
     }
 

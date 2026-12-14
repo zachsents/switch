@@ -10,7 +10,7 @@ pub fn folder() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join(".switch"))
 }
 pub fn policy() -> Option<Value> {
-    let path = folder()?.join("plain-access.json");
+    let path = folder()?.join("switch-access.json");
     let f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

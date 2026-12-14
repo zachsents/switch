@@ -70,7 +70,7 @@ mod model3d;
 mod nav;
 mod net;
 #[cfg(target_os = "macos")]
-mod plain_access;
+mod switch_access;
 mod outbox;
 mod own;
 mod palette;

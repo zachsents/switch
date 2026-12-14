@@ -85,7 +85,7 @@ async fn serve(mut socket: UnixStream, net: Net) -> Option<()> {
         return None;
     }
     let team = policy["team"].as_str()?;
-    if !peer::accepts(socket.as_raw_fd(), team, &format!("com.plain.{}", r.app)) {
+    if !peer::accepts(socket.as_raw_fd(), team, &format!("ax.switch.{}", r.app)) {
         return None;
     }
     if app == "switch" {
@@ -132,7 +132,7 @@ pub fn start(net: &Net) {
         return;
     }
     let Some(dir) = peer::folder() else { return };
-    let path = dir.join("plain-access.sock");
+    let path = dir.join("switch-access.sock");
     let client = net.clone();
     net.rt.spawn(async move {
         if let Ok(meta) = path.symlink_metadata() {
