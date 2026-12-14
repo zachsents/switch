@@ -16,6 +16,7 @@ import {
   TurnTool,
 } from "@switch/agent"
 import {
+  activityAt,
   conditionKey,
   GateDecided,
   ItemOpened,
@@ -49,7 +50,7 @@ import {
   defineRead,
   isCompletion,
 } from "@switch/brain"
-import type { EventId, Projection, StoredEvent, View, TurnId } from "@switch/brain"
+import type { Projection, StoredEvent, View, TurnId } from "@switch/brain"
 import { Option, Schema } from "effect"
 
 import { accountLabels } from "./account-schema.ts"
@@ -175,24 +176,16 @@ export const bouncedDrafts: Projection = {
 
 const parseJson: (json: string) => unknown = JSON.parse
 
-interface EventRow {
-  readonly seq: number
-  readonly id: EventId
-  readonly time: number
-  readonly type: string
-  readonly v: number
-  readonly source: string
-  readonly payload: string
-}
-
-const eventAt = (db: Database, seq: number) => {
-  const row = db.query<EventRow, [number]>("SELECT * FROM events WHERE seq = ?").get(seq)
-  return row ? { ...row, payload: parseJson(row.payload) } : null
-}
-
 // What an event with a line said: an extension's health has no line now, but its record says
 // itself.
 const saidBy = (e: StoredEvent) => line(e) ?? recordLine(e)
+
+// Read through old projections without rebuilding the log. Check the event that
+// supplied the displayed words, not just the condition's opening event.
+const lineSource = (db: Database, seq: number, fallback?: number) => {
+  const e = activityAt(db, seq, fallback)
+  return e?.type.startsWith("client.") === true ? null : e
+}
 
 /** A condition's line in a space's chat: the latest line of its key, and what its latest event said. */
 export const openLine = (db: Database, space: SpaceId, key: string): OpenLine | null => {
@@ -204,12 +197,15 @@ export const openLine = (db: Database, space: SpaceId, key: string): OpenLine | 
   if (!row) {
     return null
   }
-  const e = eventAt(db, row.last)
+  const e = lineSource(db, row.last)
+  if (!e) {
+    return null
+  }
   return {
     seq: row.seq,
     note: row.note,
-    updated: row.updated,
-    said: e ? (saidBy(e)?.text ?? "") : "",
+    updated: e.time,
+    said: saidBy(e)?.text ?? "",
   }
 }
 
@@ -223,21 +219,18 @@ export const openLines = (db: Database, space: SpaceId): OpenLine[] =>
       "SELECT seq, note, updated, last FROM chat_events WHERE space = ? AND updated > ? ORDER BY updated DESC LIMIT 8",
     )
     .all(space, Date.now() - OPEN_MS)
-    .map((row) => {
-      const e = eventAt(db, row.last)
-      return {
-        seq: row.seq,
-        note: row.note,
-        updated: row.updated,
-        said: e ? (saidBy(e)?.text ?? "") : "",
-      }
+    .flatMap((row) => {
+      const e = lineSource(db, row.last)
+      return e
+        ? [{ seq: row.seq, note: row.note, updated: e.time, said: saidBy(e)?.text ?? "" }]
+        : []
     })
 
 type Sorted = (typeof TriageSorted.payload.Type)["items"][number]
 
 // A line sorted before lines had keys: its key, and the line it continues.
 const earlier = (db: Database, i: Sorted) => {
-  const e = eventAt(db, i.seq)
+  const e = lineSource(db, i.seq)
   const l = e ? saidBy(e) : null
   if (!e || !l) {
     return { key: "", same: null }
@@ -257,13 +250,6 @@ const ENDED = /\b(?:recovered|back up|resumed|fixed|restored)\b/iu
 
 // An app's outcomes triage marked as lines in their space's chat (an order paid, a job failed): one
 // per condition, revised as it continues.
-/** A client's own reports (a crash, a hang) are diagnostics, never a chat line. */
-const diagnostic = (db: Database, seq: number) =>
-  db
-    .query<{ type: string }, [number]>("SELECT type FROM events WHERE seq = ?")
-    .get(seq)
-    ?.type.startsWith("client.") === true
-
 export const chatEvents: Projection = {
   name: "chat_events",
   version: 4,
@@ -274,11 +260,13 @@ export const chatEvents: Projection = {
     CREATE INDEX chat_events_space ON chat_events (space, seq);
     CREATE INDEX chat_events_key ON chat_events (space, key, seq);`,
   on: [
-    on(TriageSorted, (db, p) => {
-      for (const i of p.items) {
-        if (i.line !== true || diagnostic(db, i.seq)) {
+    on(TriageSorted, (db, p, sorted) => {
+      for (const item of p.items) {
+        const source = item.line === true ? lineSource(db, item.seq, sorted.time) : null
+        if (!source) {
           continue
         }
+        const i = { ...item, time: source.time }
         const { key, same } = i.key === undefined ? earlier(db, i) : { key: i.key, same: i.same }
         const revised =
           typeof same === "number" &&
@@ -472,8 +460,8 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number, mark?
   // The quiet lines between: an app's outcomes.
   const from = rows.length > limit ? (page[0]?.seq ?? 0) : 0
   const events = db
-    .query<{ seq: number; time: number; note: string; updated: number }, [string, number, number]>(
-      "SELECT seq, time, note, updated FROM chat_events WHERE space = ? AND seq > ? AND seq < ? ORDER BY seq",
+    .query<{ seq: number; time: number; note: string; last: number }, [string, number, number]>(
+      "SELECT seq, time, note, last FROM chat_events WHERE space = ? AND seq > ? AND seq < ? ORDER BY seq",
     )
     .all(space, from, before)
   mark?.("chatEvents")
@@ -558,12 +546,21 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number, mark?
           ...(fileReacted.has(r.seq) && { fileReactions: fileReacted.get(r.seq) }),
         }
       }),
-      ...events.map((e) => ({
-        ...quiet(e.seq, e.time, space),
-        text: e.note,
-        kind: "event",
-        until: e.updated,
-      })),
+      ...events.flatMap((e) => {
+        const last = lineSource(db, e.last)
+        if (!last) {
+          return []
+        }
+        const first = e.seq === e.last ? last : lineSource(db, e.seq)
+        return [
+          {
+            ...quiet(e.seq, first?.time ?? last.time, space),
+            text: e.note,
+            kind: "event",
+            until: last.time,
+          },
+        ]
+      }),
       ...learned.map((l) => ({
         ...quiet(l.seq, l.time, space),
         kind: "learned",
@@ -762,7 +759,9 @@ const threads = (db: Database, mark: Mark) => {
     if (r.thread.startsWith("space:")) {
       mark("suggestions")
     }
-    const transcript = running ? items(db, r.thread, Number.MAX_SAFE_INTEGER, RUNNING_ITEMS).items : []
+    const transcript = running
+      ? items(db, r.thread, Number.MAX_SAFE_INTEGER, RUNNING_ITEMS).items
+      : []
     if (running) {
       mark("runningItems")
     }
@@ -798,7 +797,8 @@ const readItem = recordOf("action item", ItemOpened.payload)
 
 /** Open items, oldest first, with when each opened as `seq`. */
 const actions = (rows: ReturnType<typeof allItems>) =>
-  rows.filter((i) => i.status === "open")
+  rows
+    .filter((i) => i.status === "open")
     .toReversed()
     .flatMap((i) => {
       const fields = readItem(i)
@@ -953,9 +953,6 @@ const live = (db: Database, e: StoredEvent) => {
   if (e.type === GateDecided.type) {
     return Option.getOrNull(decodeGate(e.payload))?.exit === "reply"
   }
-  if (e.type === TriageSorted.type) {
-    return Option.getOrNull(decodeSorted(e.payload))?.items.some((i) => i.line === true) === true
-  }
   if (e.type.startsWith("thread.") || e.type.startsWith("turn.")) {
     const thread = Option.getOrNull(decodeThreadOf(e.payload))?.thread
     if (thread !== undefined && isCompletion(thread)) {
@@ -984,6 +981,24 @@ const decodeThreadOf = Schema.decodeUnknownOption(Schema.Struct({ thread: Schema
 const decodeGate = Schema.decodeUnknownOption(GateDecided.payload)
 const decodeSorted = Schema.decodeUnknownOption(TriageSorted.payload)
 
+// A mixed batch is not a boolean decision. Send only its public lines,
+// including to a widget watching this type.
+const publicLines = defineRead(
+  "core/view/lines",
+  (db, event: StoredEvent): StoredEvent | null => {
+    const p = Option.getOrNull(decodeSorted(event.payload))
+    if (!p) {
+      return null
+    }
+    const lines = p.items.flatMap((i) => {
+      const e = i.line === true ? lineSource(db, i.seq, event.time) : null
+      return e ? [{ ...i, time: e.time }] : []
+    })
+    return lines.length > 0 ? { ...event, payload: { ...p, items: lines } } : null
+  },
+  { urgent: true },
+)
+
 const before = Schema.optionalKey(Schema.Number)
 const chatArgs = Schema.decodeUnknownOption(Schema.Struct({ space: SpaceId, before }))
 const threadArgs = Schema.decodeUnknownOption(Schema.Struct({ thread: ThreadId, before }))
@@ -993,6 +1008,7 @@ export const clientView: View = {
   snapshot: defineRead("core/view/snapshot", snapshot),
   live: defineRead("core/view/live", live, { urgent: true }),
   project: new Map([
+    [TriageSorted.type, publicLines],
     ["script.set", background],
     ["script.started", background],
     ["script.ended", background],

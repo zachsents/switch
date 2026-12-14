@@ -100,6 +100,8 @@ export { heldLeads, LeadNoted, LeadTaken } from "./leads.ts"
 export type { Lead } from "./leads.ts"
 export type { ReflectConfig } from "./reflect.ts"
 export {
+  activityAt,
+  activityOf,
   conditionKey,
   delta,
   LINE_FRESH,

@@ -11,7 +11,7 @@
 // What waits to go is kept in the brain as due times (`notify.queued`, `notify.ready`,
 // `notify.done`), so a deploy inside a reply's few minutes, or a burst's seconds, loses no push.
 import type { Database } from "bun:sqlite"
-import { dialNumber, rulesAt } from "@switch/autonomy"
+import { activityAt, activityOf, dialNumber, rulesAt } from "@switch/autonomy"
 import {
   Brain,
   defineEvent,
@@ -330,6 +330,11 @@ const seenRead = defineRead(
 )
 
 /** What waits to notify. */
+// A direct app alert already queued by a previous version still needs its source check.
+const currentAlert = defineRead(
+  "core/notify/current-alert",
+  (db, seq: number, due: number) => activityAt(db, seq, due) !== null,
+)
 const queuedRead = defineRead("core/notify/queued", (db) => queued(db))
 
 /** What an activity's end last told, else null. */
@@ -498,6 +503,10 @@ export const notifier = (phone: Phone) =>
       const check = (q: Queued) =>
         Effect.gen(function* checking() {
           const n = q.note
+          if (q.direct && !(yield* brain.read(currentAlert, q.since, q.due))) {
+            yield* record([done(q.key)])
+            return
+          }
           if (n.kind === "reply" || n.kind === "report") {
             const read = yield* brain.read(seenRead, n.space, n.seq ?? 0, q.since)
             if (read) {
@@ -602,6 +611,10 @@ export const notifier = (phone: Phone) =>
         Effect.gen(function* handling() {
           const alerted = alertOf(e)
           if (alerted !== null) {
+            // A replayed extension notification is still history, not a fresh push.
+            if (activityOf(e, Date.now()).historical) {
+              return
+            }
             const space = yield* brain.read(spaceAboutRead, alerted.about ?? [])
             const { data } = alerted
             // An app's own notification goes at once.
