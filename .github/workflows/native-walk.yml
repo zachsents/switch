@@ -2,7 +2,7 @@ name: Native interaction walk
 on:
   push:
     branches: [ci/native-interaction-walk]
-    paths: ["apps/desktop/**", ".github/native-walk/**"]
+    paths: ["apps/desktop/**", ".github/native-walk/**", ".github/workflows/native-walk.yml"]
 permissions:
   contents: read
 jobs:
