@@ -143,12 +143,15 @@ fn seqs_of(v: &Value) -> Vec<u64> {
     list(v).iter().map(|x| n(x).max(0.) as u64).collect()
 }
 
-fn close_find(window: &mut Window, cx: &mut App) {
+pub struct Closed;
+impl gpui::EventEmitter<Closed> for FindBar {}
+
+fn close_find(cx: &mut Context<FindBar>) {
     Shell::update(cx, |s| {
         s.searching_in = None;
         s.find_seq = None;
     });
-    window.dispatch_action(Box::new(crate::app::ToBox), cx);
+    cx.emit(Closed);
 }
 
 impl Render for FindBar {
@@ -181,14 +184,14 @@ impl Render for FindBar {
             .border_color(l.line2)
             .bg(l.bg)
             .px(u(8.))
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| match e.keystroke.key.as_str() {
                 "enter" => {
                     cx.stop_propagation();
                     this.step(if e.keystroke.modifiers.shift { -1 } else { 1 }, cx);
                 }
                 "escape" => {
                     cx.stop_propagation();
-                    close_find(window, cx);
+                    close_find(cx);
                 }
                 _ => {}
             }))
@@ -204,7 +207,7 @@ impl Render for FindBar {
             }))
             .child(kit::button("close-find", kit::Btn::Flat, true, &l)
                 .aria_label("Close find").w(u(24.)).h(u(24.))
-                .on_click(|_, window, cx| close_find(window, cx))
+                .on_click(cx.listener(|_, _, _, cx| close_find(cx)))
                 .child("✕"))
 
     }
