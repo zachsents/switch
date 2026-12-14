@@ -247,7 +247,7 @@ struct BasicChoicePicker: View {
     let on = selected.contains(option.value)
     // A small key, latched down while chosen.
     return Button(option.label) { pick(option.value) }
-      .font(SIS.text(SIS.Size.caption + 0.5, weight: on ? .semibold : .regular))
+      .font(SIS.text(SIS.Size.caption + 0.5))
       .foregroundStyle(SIS.ink)
       .padding(.horizontal, SIS.gap + 2)
       .frame(height: SIS.key - 6)

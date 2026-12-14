@@ -271,7 +271,7 @@ pub fn choice_picker(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
                     .role(gpui::Role::Button)
                     .aria_label(label.clone())
                     .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .map(|d| if on { switch_ui::kit::latched(d, &l).font_weight(gpui::FontWeight::SEMIBOLD) } else { d })
+                    .map(|d| if on { switch_ui::kit::latched(d, &l) } else { d })
                     .child(label.clone())
                     .on_click(move |_, _, cx| choose(v.clone(), cx))
             }))
