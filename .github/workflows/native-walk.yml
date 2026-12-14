@@ -1,0 +1,56 @@
+name: Post screenshots
+on:
+  push:
+    branches: [ci/post-walk]
+permissions:
+  contents: read
+jobs:
+  walk:
+    runs-on: macos-26
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: apps/desktop
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/desktop/target
+          key: native-walk-${{ runner.arch }}-${{ hashFiles('apps/desktop/Cargo.lock') }}
+      - name: Prepare isolated fixture
+        run: |
+          xcodebuild -version
+          rustup update stable --no-self-update
+          rustup default stable
+          mkdir -p proof
+          python3 ../../.github/native-walk/fixture.py
+          printf '\n[[bin]]\nname="audit-probe"\npath="src/audit_probe.rs"\n' >> Cargo.toml
+      - name: Build isolated desktop
+        run: cargo build --locked --features shot --bin audit-probe -j 3
+      - name: Drive desktop
+        run: |
+          set -eo pipefail
+          out="$PWD/proof"
+          mkdir -p "$RUNNER_TEMP/offline"
+          export HOME="$RUNNER_TEMP/offline" SWITCH_GPUI_DATA="$RUNNER_TEMP/offline" SWITCH_GPUI_QUIET=1 SWITCH_GPUI_QUIT=1
+          walk() {
+            mkdir -p "$out/$1"
+            SWITCH_GPUI_SHOT="$out/$1" SWITCH_GPUI_PAGES="$2" sandbox-exec -p '(version 1)(allow default)(deny network*)' target/debug/audit-probe 2>&1 | tee "$out/$1.log"
+            test -n "$(find "$out/$1" -name '*.png' -print -quit)"
+          }
+          walk posts 'home,main,key:cmd-f,key:b,key:escape,key:cmd-k,key:b'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-interactions
+          path: apps/desktop/proof
+          retention-days: 5
