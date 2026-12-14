@@ -406,7 +406,11 @@ release_brain() {
 # months).
 backup_brain() {
   b=$1
-  (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T1 -6 -c | uncached out "$b.zst.part") && mv "$b.zst.part" "$b.zst" ||
+  level=-6
+  # Keep a capped compressor ahead of the paced reader so the held WAL
+  # can close well within the next swap's lock timeout.
+  [ -z "${SWITCH_BACKUP_MIB:-}" ] || level=-1
+  (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T1 "$level" -c | uncached out "$b.zst.part") && mv "$b.zst.part" "$b.zst" ||
     { rm -f "$b.zst.part"; return 1; }
 }
 
@@ -1291,6 +1295,17 @@ detach() {
   script=$1
   shift
   if [ "$OS" != Darwin ]; then
+    # nice alone lets compression take a whole CPU. Bound the entire backup
+    # pipeline, not the swap, live core, health watch or print services.
+    case "$1" in
+      swap-backup|backed-up|tidy-bg)
+        if [ "$(conf prepared)" = actions ]; then
+          systemd-run --user --quiet --collect -p CPUQuota=30% --setenv=SWITCH_BACKUP_MIB=16 \
+            -p StandardOutput=append:"$LOGS/ship.log" -p StandardError=append:"$LOGS/ship.log" \
+            --setenv=PATH="$PATH" sh "$script" "$@"
+          return
+        fi ;;
+    esac
     systemd-run --user --quiet --collect -p StandardOutput=append:"$LOGS/ship.log" -p StandardError=append:"$LOGS/ship.log" \
       --setenv=PATH="$PATH" sh "$script" "$@"
   else
