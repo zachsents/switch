@@ -83,6 +83,8 @@ mod replying;
 mod select;
 mod settings;
 mod shared;
+#[cfg(target_os = "macos")]
+mod draft_socket;
 mod shell;
 mod shortcuts;
 #[cfg(feature = "shot")]
@@ -230,6 +232,8 @@ fn main() {
             },
         )
         .expect("window");
+        #[cfg(target_os = "macos")]
+        draft_socket::start(cx);
         #[cfg(feature = "shot")]
         shot::start(window.into(), cx);
         #[cfg(feature = "shot")]

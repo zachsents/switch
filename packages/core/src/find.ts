@@ -182,7 +182,7 @@ const everywhere = (db: Database, query: string) => {
     )
     .all(match, RESULTS * 2)
   const message = db.query<MessageRow, [number]>(
-    "SELECT seq, time, space, source FROM messages WHERE seq = ? AND widget IS NULL",
+    "SELECT seq, time, space, source FROM messages m WHERE seq = ? AND widget IS NULL AND NOT EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = m.seq)",
   )
   const item = db.query<{ space: SpaceId; title: string; opened_at: number }, [string]>(
     "SELECT space, json_extract(data, '$.title') AS title, opened_at FROM action_items WHERE id = ?",
@@ -241,10 +241,12 @@ const inSpace = (db: Database, space: SpaceId, query: string) => {
   return db
     .query<{ seq: number }, [string, string]>(
       `SELECT seq FROM messages WHERE space = ?1 AND widget IS NULL AND text LIKE ?2 ESCAPE '\\'
+         AND NOT EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = messages.seq)
          AND NOT ${removedFrom("seq", "?1")}
        UNION
        SELECT m.seq FROM mentions x JOIN messages m ON m.seq = x.seq
          WHERE x.space = ?1 AND m.widget IS NULL AND m.text LIKE ?2 ESCAPE '\\'
+           AND NOT EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = m.seq)
            AND NOT ${removedFrom("m.seq", "?1")}
        ORDER BY seq`,
     )

@@ -29,6 +29,7 @@ pub struct Marks {
 /// Work under way in a space itself.
 #[derive(Clone, Debug)]
 pub struct Work {
+    pub background: bool,
     pub thread: String,
     pub title: String,
     pub stage: String,
@@ -44,6 +45,7 @@ pub struct Derived {
     pub marks: HashMap<String, Marks>,
     /// Each space's own: running tasks, open asks, oldest first.
     pub running: HashMap<String, Vec<Work>>,
+    pub blocked: HashMap<String, Vec<String>>,
     pub asks: HashMap<String, Vec<Ask>>,
     /// The spaces right inside each, warmest first.
     pub children: HashMap<String, Vec<String>>,
@@ -177,17 +179,26 @@ impl Derived {
             kids.sort_by(|a, c| warmth(&b.spaces[c]).total_cmp(&warmth(&b.spaces[a])));
         }
         // Tasks under way in a space itself, not a space's own chat turn (the chat shows it typing);
-        // a turn the senses woke isn't work under way, nor one waiting (a watch or a script still
-        // open): it isn't running.
+        // Only an active one-shot job can keep a waiting task visible.
         let apps = app_names(b);
         for t in b.threads.values() {
             if !is_task(t) {
                 continue;
             }
-            if t.status == Status::Running && !t.sensed {
-                let work = Work { thread: t.id.clone(), title: t.title.clone(), stage: t.stage.clone(), since: t.since, step: live_step(t, &apps) };
+            // An explicit blocker outlives individual turns. Hide it only while the turn has a row.
+            if !t.blocked.is_empty() && (t.status != Status::Running || t.sensed) {
+                d.blocked.entry(space_of(b, t).to_string()).or_default().push(t.id.clone());
+            } else if t.status == Status::Running && !t.sensed {
+                let work = Work { background: false, thread: t.id.clone(), title: t.title.clone(), stage: t.stage.clone(), since: t.since, step: live_step(t, &apps) };
+                d.running.entry(space_of(b, t).to_string()).or_default().push(work);
+            } else if !t.sensed && let Some(jobs) = b.background_jobs.get(&t.id) && let Some(first) = jobs.first() {
+                let stage = format!("Background · {}", jobs.iter().map(|j| j.name.as_str()).collect::<Vec<_>>().join(", "));
+                let work = Work { background: true, thread: t.id.clone(), title: t.title.clone(), stage, since: first.since, step: String::new() };
                 d.running.entry(space_of(b, t).to_string()).or_default().push(work);
             }
+        }
+        for list in d.blocked.values_mut() {
+            list.sort_by_key(|id| b.threads[id].opened);
         }
         for list in d.running.values_mut() {
             list.sort_by(|a, b| a.since.total_cmp(&b.since));
@@ -455,4 +466,61 @@ pub fn unread_at(b: &Brain, id: &str) -> Option<u64> {
 /// Whether the space, or one under it, has a reply the user hasn't read.
 pub fn unread(b: &Brain, id: &str) -> bool {
     subtree(b, id).iter().any(|x| !b.spaces.get(x).is_some_and(|s| s.archived) && unread_at(b, x).is_some())
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::Derived;
+    use crate::brain::{Brain, Event, HOME, Snapshot, Status};
+    use serde_json::json;
+
+    #[test]
+    fn explicit_block_survives_turns_but_not_clear_or_drop() {
+        let mut b = Brain::default();
+        b.take_snapshot(Snapshot::of(1, &json!({"threads":[
+            {"id":"task-a","home":"work","status":"done","blocked":"missing input"},
+            {"id":"task-watch","home":"work","status":"waiting"}
+        ]})));
+        let change = |seq: u64, kind: &str, payload: serde_json::Value| Event::of(&json!({"seq":seq,"type":kind,"payload":payload}));
+        assert_eq!(Derived::of(&b).blocked["work"], vec!["task-a"]);
+        b.apply(&[change(2, "turn.started", json!({"thread":"task-a","turn":"one","text":"try"}))]);
+        let active = Derived::of(&b);
+        assert!(active.blocked.is_empty());
+        assert_eq!(active.running["work"].len(), 1);
+        b.apply(&[change(3, "turn.ended", json!({"thread":"task-a","turn":"one","going":true}))]);
+        assert_eq!(Derived::of(&b).blocked["work"], vec!["task-a"]);
+        b.apply(&[change(4, "thread.blocked", json!({"thread":"task-a","reason":""}))]);
+        assert!(Derived::of(&b).blocked.is_empty());
+        b.apply(&[change(5, "thread.blocked", json!({"thread":"task-a","reason":"offline"}))]);
+        assert_eq!(b.threads["task-a"].blocked, "offline");
+        b.apply(&[change(6, "task.dropped", json!({"task":"task-a"}))]);
+        assert!(Derived::of(&b).blocked.is_empty());
+    }
+
+    #[test]
+    fn waiting_job_survives_turn_changes_but_not_an_empty_refresh() {
+        let mut b = Brain::default();
+        let job = json!({"id":"s-1","name":"audit-merge-check","thread":"task-a","since":1234});
+        let state = json!({
+            "threads":[{"id":"task-a","title":"Audit","status":"waiting"},
+                       {"id":"task-watch","status":"waiting"}],
+            "backgroundJobs":[job,job,{"id":"s-2","name":"verify","thread":"task-a","since":1500}]
+        });
+        b.take_snapshot(Snapshot::of(1, &state));
+        let d = Derived::of(&b);
+        let rows = &d.running[HOME];
+        assert_eq!(rows.len(), 1);
+        assert!(d.marks[HOME].running && rows[0].background);
+        assert_eq!(rows[0].stage, "Background · audit-merge-check, verify");
+        assert_eq!(rows[0].since, 1234.);
+        b.threads.get_mut("task-a").unwrap().status = Status::Running;
+        let active = Derived::of(&b);
+        assert_eq!(active.running[HOME].len(), 1);
+        assert!(!active.running[HOME][0].background);
+        b.threads.get_mut("task-a").unwrap().status = Status::Waiting;
+        assert!(Derived::of(&b).running[HOME][0].background);
+        b.apply(&[Event::of(&json!({"seq":2,"type":"background.changed","payload":{"backgroundJobs":[]}}))]);
+        let cleared = Derived::of(&b);
+        assert!(!cleared.marks[HOME].running && cleared.running.is_empty());
+    }
 }

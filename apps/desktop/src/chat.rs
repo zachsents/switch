@@ -154,6 +154,8 @@ fn runs(kinds: Vec<(String, Kind_, u64, Option<String>)>, shown: &HashSet<u64>) 
                 l.parts.hash(&mut h);
                 l.files.hash(&mut h);
                 l.reply_to.hash(&mut h);
+                l.revision.hash(&mut h);
+                l.backlinks.hash(&mut h);
                 l.detail.hash(&mut h);
                 l.model.hash(&mut h);
                 l.from.hash(&mut h);
@@ -250,6 +252,7 @@ fn replies_to(line: &Line) -> Vec<Reply> {
 }
 
 pub struct ChatView {
+    root: Option<Reply>,
     space: String,
     list: ListState,
     entries: Vec<Entry>,
@@ -299,6 +302,10 @@ pub struct ChatView {
 
 impl ChatView {
     pub fn new(space: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::in_post(space, None, window, cx)
+    }
+
+    pub fn in_post(space: String, root: Option<Reply>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let m = model(cx);
         cx.observe(&m, |_, _, cx| cx.notify()).detach();
         // A picture keeps the height it's drawn at while it comes, so its row needn't be measured
@@ -334,7 +341,9 @@ impl ChatView {
         .detach();
         let name = m.read(cx).brain.spaces.get(&space).map(|s| s.name.clone()).unwrap_or_else(|| "Chat".into());
         let placeholder = if space == HOME { "Talk to Switch…".to_string() } else { format!("Talk to Switch about {name}…") };
-        let menu = cx.new(|cx| ReactMenu::new(window, cx));
+        let thread = root.as_ref().and_then(Reply::source).map(|seq| format!("post:{space}:{seq}"));
+        let place = thread.clone().unwrap_or_else(|| format!("space:{space}"));
+        let menu = cx.new(|cx| ReactMenu::new(thread, window, cx));
         cx.subscribe_in(&menu, window, |this: &mut ChatView, _, e: &crate::tapback::Closed, window, cx| {
             if e.chosen && this.sh.sel.entry().is_some() {
                 this.sh.sel.clear();
@@ -357,7 +366,8 @@ impl ChatView {
             }
         })
         .detach();
-        let chatbox = cx.new(|cx| ChatBox::new(BoxOptions { placeholder, place: format!("space:{space}"), attach: true, words_only: false }, window, cx));
+        let placeholder = if root.is_some() { "Reply…".to_string() } else { placeholder };
+        let chatbox = cx.new(|cx| ChatBox::new(BoxOptions { placeholder, place, attach: true, words_only: false }, window, cx));
         cx.subscribe_in(&chatbox, window, |this: &mut ChatView, _, e: &BoxEvent, window, cx| match e {
             BoxEvent::Send(sent) => this.send(sent, window, cx),
             BoxEvent::Recall => {
@@ -384,6 +394,7 @@ impl ChatView {
             weak.update(cx, |this, cx| this.hint_key(e, window, cx)).ok();
         });
         ChatView {
+            root,
             space,
             fl: Follow::new(list.clone()),
             rem: px(16.),
@@ -485,7 +496,7 @@ impl ChatView {
     /// R or ↵ on the line picked: a reply to it whole in the box.
     fn reply_picked(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some((line, _)) = self.picked_line() else { return };
-        crate::replying::attach(&self.space, Reply::whole(&line), cx);
+        crate::replying::attach(&self.reply_key(), Reply::whole(&line), cx);
         self.unpick(cx);
     }
 
@@ -543,7 +554,7 @@ impl ChatView {
         match line {
             Some(line) => {
                 self.clear_hints(cx);
-                crate::replying::attach(&self.space, Reply::whole(&line), cx);
+                crate::replying::attach(&self.reply_key(), Reply::whole(&line), cx);
             }
             None => self.cancel_hints(window, cx),
         }
@@ -628,6 +639,7 @@ impl ChatView {
 
     /// ↑ in the empty box: the user's last message here, to edit, unless it's still being sent.
     fn recall(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        if self.root.is_some() { return None; }
         let last = self.entries.iter().rev().find_map(|e| match &e.kind {
             Kind_::Line(l) if l.who == Who::User && l.widget.is_none() => Some(Some(l.clone())),
             Kind_::Pending(_) => Some(None),
@@ -643,15 +655,22 @@ impl ChatView {
         Some(line.general())
     }
 
+    fn reply_key(&self) -> String {
+        self.root.as_ref().and_then(Reply::source).map(|seq| format!("post:{}:{seq}", self.space)).unwrap_or_else(|| self.space.clone())
+    }
+
     fn send(&mut self, sent: &Sent, _window: &mut Window, cx: &mut Context<Self>) {
         self.chatbox.update(cx, |b, _| b.error = None);
         self.follow(cx);
         let space = self.space.clone();
         match self.editing.take() {
             None => {
-                let reply_to = replying::replying_to(&space, cx);
+                let mut reply_to = sent.reply_to.clone();
+                if let Some(root) = &self.root {
+                    reply_to.insert(0, root.clone());
+                }
                 model(cx).update(cx, |m, cx| m.post_message(Post { id: None, space: space.clone(), text: sent.text.clone(), dictated: sent.dictated.clone(), files: sent.files.clone(), attachments: vec![], reply_to }, cx));
-                replying::clear(&space, cx);
+                replying::clear(&self.reply_key(), cx);
             }
             Some(seq) => {
                 self.chatbox.update(cx, |b, _| b.editing = false);
@@ -681,7 +700,7 @@ impl ChatView {
             m.update(cx, |m, cx| m.want_chat(&space, cx));
         }
         // A line to bring into view: older pages come in until it's held.
-        if let Some(t) = crate::find::target(&space, cx) {
+        if self.root.is_none() && let Some(t) = crate::find::target(&space, cx) {
             let short = m.read(cx).brain.chats.get(&space).is_some_and(|c| c.more && c.lines.first().is_some_and(|f| f.seq > t));
             if short {
                 m.update(cx, |m, cx| m.older_chat(&space, cx));
@@ -689,15 +708,22 @@ impl ChatView {
         }
         let m = m.read(cx);
         let b = &m.brain;
-        let since = typing_since(b, &space);
+        let root = self.root.as_ref().and_then(Reply::source);
+        let since = typing_since(b, &space).filter(|_| root.is_none());
         let empty = vec![];
         let lines = b.chats.get(&space).map(|c| &c.lines).unwrap_or(&empty);
+        let belongs = |refs: &[Reply]| root.is_none() || refs.iter().any(|r| r.parent() && r.source() == root);
+        let side_lines: Vec<_>;
+        let lines = if let Some(seq) = root {
+            side_lines = lines.iter().filter(|l| l.seq == seq || belongs(&l.reply_to)).cloned().collect();
+            &side_lines
+        } else { lines };
         // Typing until its reply lands.
         let typing = since.is_some_and(|s| !lines.iter().any(|l| l.who == Who::Agent && l.time >= s));
         self.typing = typing;
         let undelivered = undelivered(b, &space);
-        let open = b.items.open_in(&space);
-        let closed = b.items.closed_in(&space);
+        let open = if root.is_none() { b.items.open_in(&space) } else { vec![] };
+        let closed = if root.is_none() { b.items.closed_in(&space) } else { vec![] };
         // A card is an open ask's: closed or gone, its card goes, so open again it's a fresh one
         // (ask-in-chat.tsx), whether or not its closed line was ever drawn.
         self.cards.retain(|id, _| open.iter().any(|i| &i.id == id));
@@ -719,7 +745,7 @@ impl ChatView {
         // The message the chat's turn answered: their last one here.
         let last_said = lines.iter().rev().find(|l| l.who == Who::User && l.widget.is_none() && l.home == space).map(|l| l.seq);
         // Lines, then what's sent and not yet in the log, with the asks where they were raised.
-        let pending: Vec<&Pending> = b.pending.iter().filter(|p| p.space == space).collect();
+        let pending: Vec<&Pending> = b.pending.iter().filter(|p| p.space == space && belongs(&p.reply_to)).collect();
         let times: Vec<Option<f64>> = lines.iter().map(|l| Some(l.time)).chain(pending.iter().map(|_| None)).collect();
         let mut kinds: Vec<(String, Kind_, u64, Option<String>)> = vec![];
         for slot in crate::asks::chat::with_asks(&times, open, closed) {
@@ -810,7 +836,7 @@ impl ChatView {
 
     /// On screen in the window the user is in: read to its latest reply, here and on every device.
     fn mark_read(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !window.is_window_active() {
+        if !window.is_window_active() || !self.fl.is_following() {
             return;
         }
         let at = model(cx).read(cx).brain.unread_at(&self.space);
@@ -936,6 +962,8 @@ impl ChatView {
         }
         if p.failed {
             let (id, space) = (p.id.clone(), self.space.clone());
+            let parent = p.reply_to.iter().find(|r| r.parent()).cloned();
+            let place = parent.as_ref().and_then(Reply::source).map(|seq| format!("post:{space}:{seq}")).unwrap_or_else(|| format!("space:{space}"));
             col = col.child(
                 kit::button(SharedString::from(format!("{}.notsent", e.key)), Btn::Bare, true, l)
                     .mt(u(4.))
@@ -944,7 +972,13 @@ impl ChatView {
                     .text_size(u(12.))
                     .text_color(l.red)
                     // Its words and files back in the box, to change and send again.
-                    .on_click(move |_, _, cx| model(cx).update(cx, |m, _| m.restore(&id, &format!("space:{space}"))))
+                    .on_click(move |_, _, cx| {
+                        model(cx).update(cx, |m, _| m.restore(&id, &place));
+                        replying::reload(if parent.is_some() { &place } else { &space }, cx);
+                        if let Some(root) = &parent {
+                            crate::shell::Shell::update(cx, |s| s.discussion = Some((space.clone(), root.clone())));
+                        }
+                    })
                     .child(marks::stop(px(12.), l))
                     .child("Not sent"),
             );
@@ -1037,7 +1071,8 @@ impl ChatView {
         } else if !line.text.is_empty() || !line.reply_to.is_empty() || line.item.is_some() {
             let text = line.general();
             let doc = (line.who != Who::User).then(|| self.doc(line.seq, &text));
-            let replies = replies_to(line);
+            let mut replies = replies_to(line);
+            if self.root.is_some() { replies.retain(|r| !r.parent() || !r.reply().is_empty()); }
             // A peer's name over the first of its run, as a group chat names a sender.
             if line.who == Who::Peer
                 && e.lead != Lead::Run
@@ -1045,7 +1080,14 @@ impl ChatView {
             {
                 out = out.child(div().self_start().px(u(12.)).pb(px(2.)).text_size(u(12.)).line_height(u(16.)).text_color(l.ink2).child(from.clone()));
             }
-            out = out.child(said::said(
+            let mut passages = Vec::new();
+            if !unsent {
+                for range in line.backlinks.iter().filter(|b| b.2 && !b.4).filter_map(|b| b.3.as_ref()) {
+                    if !passages.contains(range) { passages.push(range.clone()); }
+                }
+            }
+            out = out.child(said::with_passages(
+                passages,
                 Said {
                     who: line.who,
                     ink,
@@ -1071,6 +1113,34 @@ impl ChatView {
                 window,
                 cx,
             ));
+        }
+        if !unsent && self.root.is_none() && !line.backlinks.is_empty() {
+            let mut links = div().flex().flex_wrap().items_center().gap(u(4.)).map(|d| if right { d.self_end() } else { d.self_start() });
+            let count = line.backlinks.iter().filter(|b| b.2).count();
+            if count > 0 {
+                let mut root = Reply::whole(line);
+                root.set_parent(true);
+                let dest = line.home.clone();
+                let mut label = if count == 1 { "1 reply".to_string() } else { format!("{count} replies") };
+                if line.backlinks.iter().any(|b| b.2 && b.4) { label.push_str(" · earlier version"); }
+                links = links.child(
+                    kit::button(SharedString::from(format!("{key}.thread")), Btn::Flat, true, l)
+                        .text_color(ink).text_size(u(12.)).px(u(6.))
+                        .on_click(move |_, _, cx| crate::shell::Shell::update(cx, |s| s.discussion = Some((dest.clone(), root.clone()))))
+                        .child(label),
+                );
+            }
+            for (seq, space, _, _, stale) in line.backlinks.iter().filter(|b| !b.2) {
+                let name = model(cx).read(cx).brain.spaces.get(space).map(|s| s.name.clone()).unwrap_or_default();
+                let (dest, post) = (space.clone(), *seq);
+                links = links.child(
+                    kit::button(SharedString::from(format!("{key}.link{post}")), Btn::Flat, true, l)
+                        .text_color(l.ink2).text_size(u(12.)).px(u(6.))
+                        .on_click(move |_, _, cx| Nav::open_at(dest.clone(), Some(post), cx))
+                        .child(if *stale { format!("Earlier version quoted in {name}") } else { format!("Quoted in {name}") }),
+                );
+            }
+            out = out.child(links);
         }
         // Edited: a click shows the words it had before, or puts them away.
         if line.edited && line.quiet.is_none() && !unsent {
@@ -1213,7 +1283,13 @@ impl ChatView {
         }
         let mine = model(cx).read(cx).brain.part_of(seq, &text);
         let space = self.space.clone();
-        self.menu.update(cx, |m, cx| m.open(Target { seq, space, quote: Some(text), file: None, mine, anchor }, window, cx));
+        let source = model(cx).read(cx).brain.find_line(seq);
+        let start = source.as_ref().and_then(|line| self.sh.sel.quote_start(&line.text, &text));
+        self.menu.update(cx, |m, cx| {
+            m.open(Target { seq, space, quote: Some(text), file: None, mine, anchor }, window, cx);
+            m.quote_start = start;
+            m.quote_revision = source.as_ref().filter(|_| start.is_some()).map(|line| line.revision);
+        });
     }
 
     /// Keys over the column with no field taking them: the scrolling keys move it; a letter typed,
@@ -1333,8 +1409,7 @@ impl ChatView {
                 cx.notify();
             });
         }
-        self.bring_into_view(cx);
-        self.mark_read(window, cx);
+        if self.root.is_none() { self.bring_into_view(cx); }
         self.sh.sel.frame();
         let ready = model(cx).read(cx).brain.ready;
         // The agent typing is no message: "No messages" stays under its dots.
@@ -1358,12 +1433,13 @@ impl ChatView {
         });
         // Older history comes in within half a screen of the top.
         let top = -self.list.scroll_px_offset_for_scrollbar().y;
-        if top < self.list.viewport_bounds().size.height / 2. && self.asked != Some((top, self.entries.len())) {
+        if self.root.is_none() && top < self.list.viewport_bounds().size.height / 2. && self.asked != Some((top, self.entries.len())) {
             self.asked = Some((top, self.entries.len()));
             let space = self.space.clone();
             model(cx).update(cx, |m, cx| m.older_chat(&space, cx));
         }
         self.fl.settle(window);
+        if self.root.is_none() { self.mark_read(window, cx); }
         // What floats keeps to what it's over as the column scrolls: a bubble, words chosen, a blip.
         let follow_to = self.menu.read(cx).target.as_ref().and_then(|t| match (&t.quote, &t.file) {
             (Some(_), _) => self.sh.sel.first_rect(),

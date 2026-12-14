@@ -18,7 +18,7 @@ struct ChatFind: View {
   }
 
   private func step(_ by: Int) {
-    guard !seqs.isEmpty else { return }
+    guard !seqs.isEmpty, settled == query.trimmingCharacters(in: .whitespaces) else { return }
     n = (n + by + seqs.count) % seqs.count
     show()
   }
@@ -26,7 +26,7 @@ struct ChatFind: View {
   var body: some View {
     let words = query.trimmingCharacters(in: .whitespaces)
     VStack(spacing: 0) {
-      HStack(spacing: 10) {
+      HStack(spacing: 0) {
         TextField("Find", text: $query)
           .font(SIS.text(16))
           .foregroundStyle(SIS.ink)
@@ -36,17 +36,17 @@ struct ChatFind: View {
         if !words.isEmpty, settled == words {
           Text(seqs.isEmpty ? "None" : "\(n + 1)/\(seqs.count)").font(SIS.text(12)).foregroundStyle(SIS.ink3)
         }
-        Button { step(1) } label: { Image(systemName: "chevron.up") }
+        Button { step(1) } label: { Image(systemName: "chevron.up").frame(width: 40, height: 44).contentShape(.rect) }
           .accessibilityLabel("Earlier")
-          .disabled(seqs.isEmpty)
-        Button { step(-1) } label: { Image(systemName: "chevron.down") }
+          .disabled(seqs.count < 2 || settled != words)
+        Button { step(-1) } label: { Image(systemName: "chevron.down").frame(width: 40, height: 44).contentShape(.rect) }
           .accessibilityLabel("Later")
-          .disabled(seqs.isEmpty)
+          .disabled(seqs.count < 2 || settled != words)
         Button {
           phone.chatAt[space] = nil
           phone.findingIn = nil
         } label: {
-          Image(systemName: "xmark")
+          Image(systemName: "xmark").frame(width: 40, height: 44).contentShape(.rect)
         }
         .accessibilityLabel("Close")
       }
@@ -58,6 +58,7 @@ struct ChatFind: View {
     .background(SIS.paper)
     .onAppear { focused = true }
     .task(id: words) {
+      phone.chatAt[space] = nil
       guard !words.isEmpty else {
         seqs = []
         settled = ""

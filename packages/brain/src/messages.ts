@@ -42,7 +42,17 @@ export type Dictated = typeof Dictated.Type
  * Several may go on one message, each with the user's own reply to it (`reply`), apart from the
  * message's general words.
  */
+const position = {
+  /** UTF-16 insertion point in the new post, not in the source. */
+  at: Schema.optionalKey(Schema.Int),
+  /** Source as of this log position, inclusive. */
+  revision: Schema.optionalKey(Schema.Int),
+  parent: Schema.optionalKey(Schema.Boolean),
+  sourceSpace: Schema.optionalKey(SpaceId),
+}
+
 export const Quote = Schema.Struct({
+  ...position,
   kind: Schema.Literal("quote"),
   seq: Schema.Number,
   text: Schema.String,
@@ -51,6 +61,7 @@ export const Quote = Schema.Struct({
   reply: Schema.optionalKey(Schema.String),
 })
 export const MessageRef = Schema.Struct({
+  ...position,
   kind: Schema.Literal("message"),
   seq: Schema.Number,
   text: Schema.String,
@@ -356,12 +367,158 @@ export const MessageRead = defineEvent(
   }),
 )
 
+// A position between the two halves of one scalar is not a caret.
+const caret = (text: string, at: number) =>
+  Number.isSafeInteger(at) &&
+  at >= 0 &&
+  at <= text.length &&
+  !(at > 0 && (text.codePointAt(at - 1) ?? 0) > 0xff_ff)
+
+/** The log is the only history. Include pre-read corrections, even when text compares equal. */
+const lastChange = (db: Database, seq: number) =>
+  db
+    .query<{ seq: number }, [number]>(
+      "SELECT revision AS seq FROM post_changes WHERE post = ? ORDER BY revision DESC LIMIT 1",
+    )
+    .get(seq)?.seq ?? seq
+
+const available = (db: Database, seq: number) =>
+  db
+    .query<{ space: SpaceId; text: string }, [number]>(
+      `SELECT space,text FROM messages m WHERE seq = ?1
+     AND NOT EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = m.seq)
+     AND NOT EXISTS (SELECT 1 FROM removals r WHERE r.seq = m.seq AND r.space = m.space)`,
+    )
+    .get(seq)
+
+export const postAt = (db: Database, seq: number, requested?: number) => {
+  const source = available(db, seq)
+  const head = db
+    .query<{ seq: number }, []>("SELECT seq FROM events ORDER BY seq DESC LIMIT 1")
+    .get()?.seq
+  if (!source || head === undefined) {
+    return null
+  }
+  const revision = requested ?? head
+  if (revision < seq || revision > head || !Number.isSafeInteger(revision)) {
+    return null
+  }
+  const currentRevision = lastChange(db, seq)
+  const stale = currentRevision > revision
+  const text = stale
+    ? db
+        .query<{ text: string | null }, [number, number]>(
+          `SELECT json_extract(payload,'$.text') AS text FROM events
+     WHERE seq = coalesce((SELECT max(revision) FROM post_changes WHERE post = ?1 AND revision <= ?2),?1)`,
+        )
+        .get(seq, revision)?.text
+    : source.text
+  return typeof text === "string"
+    ? { seq, sourceSpace: source.space, text, revision, currentRevision, stale }
+    : null
+}
+
+const anchored = (
+  r: Exclude<ReplyRef, { kind: "ask" }>,
+  source: { text: string; space: SpaceId },
+  through: number,
+): ReplyRef | string => {
+  if (r.revision !== undefined && (r.revision < r.seq || r.revision > through)) {
+    return "Invalid source revision"
+  }
+  if (r.kind === "message") {
+    return {
+      ...r,
+      sourceSpace: source.space,
+      revision: r.revision ?? through,
+      text: source.text.slice(0, caret(source.text, 90) ? 90 : 91),
+    }
+  }
+  const start = r.start ?? source.text.indexOf(r.text)
+  const end = r.end ?? start + r.text.length
+  if (
+    !r.text ||
+    !caret(source.text, start) ||
+    !caret(source.text, end) ||
+    source.text.slice(start, end) !== r.text
+  ) {
+    return "Quote no longer matches the source"
+  }
+  if (r.start === undefined && source.text.includes(r.text, start + 1)) {
+    return "Repeated quote: specify its UTF-16 start"
+  }
+  return { ...r, sourceSpace: source.space, start, end, revision: r.revision ?? through }
+}
+
+const preparePost = (db: Database, post: typeof MessagePosted.payload.Type) => {
+  if (db.query("SELECT id FROM spaces WHERE id = ?").get(post.space) === null) {
+    return "No such space"
+  }
+  const refs = post.replyTo ?? []
+  if (
+    !refs.some(
+      (r) =>
+        r.kind !== "ask" && (r.parent === true || r.at !== undefined || r.revision !== undefined),
+    )
+  ) {
+    return post
+  }
+  const through = db
+    .query<{ seq: number }, []>("SELECT seq FROM events ORDER BY seq DESC LIMIT 1")
+    .get()?.seq
+  if (through === undefined) {
+    return "No source post"
+  }
+  const changes = new Map<number, number>()
+  const replyTo: ReplyRef[] = []
+  let parent = false
+  let previous = 0
+  for (const r of refs) {
+    if (r.kind === "ask" || (r.parent !== true && r.at === undefined && r.revision === undefined)) {
+      replyTo.push(r)
+      continue
+    }
+    const source = available(db, r.seq)
+    if (!source) {
+      return "Source post unavailable"
+    }
+    if (r.sourceSpace !== undefined && r.sourceSpace !== source.space) {
+      return "Source post moved"
+    }
+    if (r.revision !== undefined) {
+      const changed = changes.get(r.seq) ?? lastChange(db, r.seq)
+      changes.set(r.seq, changed)
+      if (changed > r.revision) {
+        return "Stale source revision"
+      }
+    }
+    if (r.parent === true) {
+      if (parent || source.space !== post.space) {
+        return "Choose one parent in this space"
+      }
+      parent = true
+    }
+    if (r.at !== undefined) {
+      if (r.at < previous || !caret(post.text, r.at)) {
+        return "Quote positions must be ordered UTF-16 offsets in the message"
+      }
+      previous = r.at
+    }
+    const ref = anchored(r, source, through)
+    if (typeof ref === "string") {
+      return ref
+    }
+    replyTo.push(ref)
+  }
+  return { ...post, replyTo }
+}
+
 export const PostMessage = defineCommand({
   type: "message.post",
   payload: MessagePosted.payload,
-  load: (db, p) => db.query("SELECT id FROM spaces WHERE id = ?").get(p.space) !== null,
-  decide: (exists, p) =>
-    exists ? { events: [MessagePosted.make(p)] } : { reject: "No such space" },
+  load: preparePost,
+  decide: (post) =>
+    typeof post === "string" ? { reject: post } : { events: [MessagePosted.make(post)] },
 })
 
 /** An exchange moved to another space's chat: `seqs` are its lines, `seq` the first. */
@@ -764,6 +921,34 @@ export const messageReplies: Projection = {
   snapshot: () => null,
 }
 
+// The reverse of replyTo. Keep only ids so edits, moves and unsends need no copied text.
+const changedPost = (db: Database, p: { seq: number }, e: { seq: number }) => {
+  db.query("INSERT OR IGNORE INTO post_changes VALUES (?,?)").run(p.seq, e.seq)
+}
+
+export const messageLinks: Projection = {
+  name: "message_links",
+  version: 2,
+  tables: ["message_links", "post_changes"],
+  create: `CREATE TABLE message_links (target INTEGER, post INTEGER, parent INTEGER, PRIMARY KEY(target, post)) WITHOUT ROWID;
+    CREATE TABLE post_changes (post INTEGER, revision INTEGER, PRIMARY KEY(post,revision)) WITHOUT ROWID;`,
+  on: [
+    on(MessageEdited, changedPost),
+    on(MessageRevised, changedPost),
+    on(MessageRead, changedPost),
+    on(MessagePosted, (db, p, e) => {
+      for (const ref of p.replyTo ?? []) {
+        if (ref.kind !== "ask") {
+          db.query(
+            "INSERT INTO message_links VALUES (?, ?, ?) ON CONFLICT(target,post) DO UPDATE SET parent = max(parent, excluded.parent)",
+          ).run(ref.seq, e.seq, ref.parent === true ? 1 : 0)
+        }
+      }
+    }),
+  ],
+  snapshot: () => null,
+}
+
 // Which of the agent's messages were revised, for their edited mark: apart from the messages
 // table, as their details are, so adding it changed no table.
 export const messageRevisions: Projection = {
@@ -851,6 +1036,7 @@ export const messagesConfig = {
     messageSenders,
     messageGalleries,
     messageReplies,
+    messageLinks,
     messageRevisions,
     reactions,
     partReactions,

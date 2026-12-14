@@ -114,6 +114,7 @@ pub struct ThreadRow {
     /// Drafts the reply gate sent back: never shown.
     pub rejected: HashSet<String>,
     /// Where a task's work stands, as it says ("building"); empty when it hasn't said.
+    pub blocked: String,
     pub stage: String,
     /// It keeps a feed of updates on its page.
     pub updates: bool,
@@ -179,20 +180,91 @@ impl Reactions {
     }
 }
 
+/// Coordinates in UTF-16, including when saved in drafts and the offline outbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Anchor {
+    pub start: Option<u64>,
+    pub end: Option<u64>,
+    pub at: Option<u64>,
+    pub revision: Option<u64>,
+    pub parent: bool,
+    pub source_space: Option<String>,
+}
+
+impl Anchor {
+    fn read(r: &Value) -> Self {
+        let number = |key: &str| r.get(key).and_then(Value::as_u64);
+        Self {
+            source_space: opt(r, "sourceSpace"),
+            start: number("start"), end: number("end"), at: number("at"),
+            revision: number("revision"), parent: r.get("parent").and_then(Value::as_bool) == Some(true),
+        }
+    }
+
+    fn write(&self, mut r: Value) -> Value {
+        for (key, n) in [("start", self.start), ("end", self.end), ("at", self.at), ("revision", self.revision)] {
+            if let Some(n) = n { r[key] = n.into(); }
+        }
+        if let Some(space) = &self.source_space { r["sourceSpace"] = space.clone().into(); }
+        if self.parent { r["parent"] = true.into(); }
+        r
+    }
+}
+
 /// What a message of the user's replies to: words of a message (by its seq), a message whole (its
 /// seq and an excerpt, never all of it), or an action item; each with the user's own reply to it,
 /// when there is one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Reply {
-    Quote { seq: u64, text: String, reply: Option<String> },
-    Message { seq: u64, text: String, reply: Option<String> },
+    Quote { seq: u64, text: String, anchor: Anchor, reply: Option<String> },
+    Message { seq: u64, text: String, anchor: Anchor, reply: Option<String> },
     Ask { id: String, title: Option<String>, reply: Option<String> },
 }
 
 impl Reply {
     /// A reply to a message whole: its seq, and its opening and its ending for the words.
     pub fn whole(line: &Line) -> Reply {
-        Reply::Message { seq: line.seq, text: excerpt(&line.general()), reply: None }
+        Reply::Message { anchor: Anchor::default(), seq: line.seq, text: excerpt(&line.general()), reply: None }
+    }
+
+    pub fn source(&self) -> Option<u64> {
+        match self {
+            Self::Quote { seq, .. } | Self::Message { seq, .. } => Some(*seq),
+            Self::Ask { .. } => None,
+        }
+    }
+
+    pub fn inline(&self) -> bool {
+        match self {
+            Self::Quote { anchor, .. } | Self::Message { anchor, .. } => anchor.at.is_some(),
+            Self::Ask { .. } => false,
+        }
+    }
+
+    /// In a draft the field before an inline quote is its reply. On the wire it is
+    /// part of the single message text; only the insertion point travels with it.
+    pub fn place(&mut self, at: u64) {
+        match self {
+            Self::Quote { anchor, reply, .. } | Self::Message { anchor, reply, .. } => {
+                anchor.at = Some(at);
+                *reply = None;
+            }
+            Self::Ask { .. } => {}
+        }
+    }
+
+    pub fn parent(&self) -> bool {
+        match self {
+            Self::Quote { anchor, .. } | Self::Message { anchor, .. } => anchor.parent,
+            Self::Ask { .. } => false,
+        }
+    }
+
+    pub fn set_parent(&mut self, parent: bool) {
+        match self {
+            Self::Quote { anchor, .. } | Self::Message { anchor, .. } => anchor.parent = parent,
+            Self::Ask { .. } => {}
+        }
     }
 
     fn said(&self) -> &Option<String> {
@@ -214,8 +286,8 @@ impl Reply {
     /// The same quote (seq and words), the same message or the same ask.
     pub fn same(&self, other: &Reply) -> bool {
         match (self, other) {
-            (Reply::Quote { seq: a, text: x, .. }, Reply::Quote { seq: b, text: y, .. }) => a == b && x == y,
-            (Reply::Message { seq: a, .. }, Reply::Message { seq: b, .. }) => a == b,
+            (Reply::Quote { seq: a, text: x, anchor: u, .. }, Reply::Quote { seq: b, text: y, anchor: v, .. }) => a == b && x == y && u == v,
+            (Reply::Message { seq: a, anchor: x, .. }, Reply::Message { seq: b, anchor: y, .. }) => a == b && x.at == y.at,
             (Reply::Ask { id: a, .. }, Reply::Ask { id: b, .. }) => a == b,
             _ => false,
         }
@@ -224,8 +296,8 @@ impl Reply {
     /// Its ref alone, without the user's reply.
     fn bare(&self) -> Value {
         match self {
-            Reply::Quote { seq, text, .. } => serde_json::json!({ "kind": "quote", "seq": seq, "text": text }),
-            Reply::Message { seq, text, .. } => serde_json::json!({ "kind": "message", "seq": seq, "text": text }),
+            Reply::Quote { seq, text, anchor, .. } => anchor.write(serde_json::json!({ "kind": "quote", "seq": seq, "text": text })),
+            Reply::Message { seq, text, anchor, .. } => anchor.write(serde_json::json!({ "kind": "message", "seq": seq, "text": text })),
             Reply::Ask { id, .. } => serde_json::json!({ "kind": "ask", "id": id }),
         }
     }
@@ -319,8 +391,8 @@ pub fn replies_of(raw: &Value) -> Vec<Reply> {
         .filter_map(|r| {
             let reply = Some(gs(r, "reply")).filter(|x| !x.trim().is_empty());
             match gs(r, "kind").as_str() {
-                "quote" if !gs(r, "text").is_empty() => Some(Reply::Quote { seq: gu(r, "seq"), text: gs(r, "text"), reply }),
-                "message" if !gs(r, "text").is_empty() => Some(Reply::Message { seq: gu(r, "seq"), text: gs(r, "text"), reply }),
+                "quote" if !gs(r, "text").is_empty() => Some(Reply::Quote { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply }),
+                "message" if !gs(r, "text").is_empty() => Some(Reply::Message { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply }),
                 "ask" if !gs(r, "id").is_empty() => Some(Reply::Ask { id: gs(r, "id"), title: opt(r, "title").filter(|t| !t.is_empty()), reply }),
                 _ => None,
             }
@@ -336,8 +408,8 @@ pub fn replies_kept(raw: &Value) -> Vec<Reply> {
         .filter_map(|r| {
             let reply = r.get("reply").and_then(Value::as_str).map(str::to_string);
             match gs(r, "kind").as_str() {
-                "quote" => Some(Reply::Quote { seq: gu(r, "seq"), text: gs(r, "text"), reply }),
-                "message" => Some(Reply::Message { seq: gu(r, "seq"), text: gs(r, "text"), reply }),
+                "quote" => Some(Reply::Quote { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply }),
+                "message" => Some(Reply::Message { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply }),
                 "ask" => Some(Reply::Ask { id: gs(r, "id"), title: opt(r, "title"), reply }),
                 _ => None,
             }
@@ -391,6 +463,8 @@ fn strings(v: &Value) -> Vec<String> {
 /// A line in a space's chat.
 #[derive(Clone, Debug)]
 pub struct Line {
+    pub revision: u64,
+    pub backlinks: Vec<(u64, String, bool, Option<(u64, String)>, bool)>,
     pub seq: u64,
     pub time: f64,
     pub who: Who,
@@ -451,6 +525,8 @@ impl Line {
     /// A line with nothing but its place, side and words.
     pub fn bare(seq: u64, time: f64, who: Who, text: String, home: String) -> Self {
         Line {
+            revision: seq,
+            backlinks: vec![],
             seq,
             time,
             who,
@@ -500,6 +576,29 @@ pub enum ActivityState {
     Needs,
     Failed,
     Done,
+}
+
+/// Only active, one-shot task jobs. The server never sends script bodies or logs.
+#[derive(Clone, Debug)]
+pub struct BackgroundJob {
+    pub name: String,
+    pub since: f64,
+}
+
+fn background_jobs(state: &Value) -> HashMap<String, Vec<BackgroundJob>> {
+    let mut jobs = HashMap::<String, Vec<BackgroundJob>>::new();
+    let mut ids = HashSet::new();
+    for row in list(get(state, "backgroundJobs")) {
+        let id = gs(row, "id");
+        let owner = gs(row, "thread");
+        if !id.is_empty() && owner.starts_with("task-") && ids.insert(id) {
+            jobs.entry(owner).or_default().push(BackgroundJob { name: gs(row, "name"), since: gn(row, "since") });
+        }
+    }
+    for group in jobs.values_mut() {
+        group.sort_by(|a,b| a.since.total_cmp(&b.since).then(a.name.cmp(&b.name)));
+    }
+    jobs
 }
 
 /// An extension's long job, as its Live Activity says: a print, a deploy.
@@ -625,10 +724,10 @@ pub fn replies_strict(raw: &Value) -> Option<Vec<Reply>> {
         .iter()
         .map(|r| match r.get("kind").and_then(Value::as_str) {
             Some("quote") if r.get("seq").is_some_and(Value::is_number) && r.get("text").is_some_and(Value::is_string) && opt_str(r, "reply") => {
-                Some(Reply::Quote { seq: gu(r, "seq"), text: gs(r, "text"), reply: opt(r, "reply") })
+                Some(Reply::Quote { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply: opt(r, "reply") })
             }
             Some("message") if r.get("seq").is_some_and(Value::is_number) && r.get("text").is_some_and(Value::is_string) && opt_str(r, "reply") => {
-                Some(Reply::Message { seq: gu(r, "seq"), text: gs(r, "text"), reply: opt(r, "reply") })
+                Some(Reply::Message { anchor: Anchor::read(r), seq: gu(r, "seq"), text: gs(r, "text"), reply: opt(r, "reply") })
             }
             Some("ask") if r.get("id").is_some_and(Value::is_string) && opt_str(r, "title") && opt_str(r, "reply") => {
                 Some(Reply::Ask { id: gs(r, "id"), title: opt(r, "title"), reply: opt(r, "reply") })
@@ -723,6 +822,7 @@ pub struct Snapshot {
     pub subscriptions: IndexMap<String, Subscription>,
     pub extensions: Vec<Extension>,
     pub credentials: IndexMap<String, Credential>,
+    pub background_jobs: HashMap<String, Vec<BackgroundJob>>,
     pub activities: IndexMap<String, Activity>,
     pub chats: Vec<(String, Vec<Line>, bool)>,
 }
@@ -797,6 +897,7 @@ fn thread_of(t: &Value) -> ThreadRow {
         streaming: String::new(),
         items: list(get(t, "items")).iter().map(item_of).collect(),
         rejected: HashSet::new(),
+        blocked: gs(t, "blocked").trim().to_string(),
         stage: gs(t, "stage"),
         updates: gb(t, "updates"),
         woken: gb(t, "woken"),
@@ -862,6 +963,8 @@ pub fn line_of(raw: &Value) -> Line {
         unsent: gb(raw, "unsent"),
         reactions: reactions_of(get(raw, "reactions")),
         reply_to: replies_of(get(raw, "replyTo")),
+        revision: gu(raw, "revision").max(gu(raw, "seq")),
+        backlinks: list(get(raw, "backlinks")).iter().map(|v| (gu(v, "seq"), gs(v, "space"), gu(v, "parent") == 1, opt(v, "passage").map(|words| (gu(v, "start"), words)), get(v, "stale").as_bool() == Some(true))).collect(),
         parts: parts_of(get(raw, "parts")),
         files: files_of(get(raw, "fileReactions")),
         model: model_of(get(raw, "model")),
@@ -1001,6 +1104,7 @@ impl Snapshot {
             subscriptions: list(get(st, "accounts")).iter().map(|a| (gs(a, "host"), subscription_of(a, None))).collect(),
             extensions: list(get(st, "extensions")).iter().map(extension_of).collect(),
             credentials: list(get(st, "credentials")).iter().map(|c| (gs(c, "id"), credential_of(c, None, 0.))).collect(),
+            background_jobs: background_jobs(st),
             activities: list(get(st, "activities")).iter().map(|a| (gs(a, "id"), activity_of(a))).collect(),
             chats: list(get(st, "chats"))
                 .iter()
@@ -1048,6 +1152,7 @@ pub struct Brain {
     pub extensions: Vec<String>,
     pub extension_info: HashMap<String, Extension>,
     pub credentials: IndexMap<String, Credential>,
+    pub background_jobs: HashMap<String, Vec<BackgroundJob>>,
     pub activities: IndexMap<String, Activity>,
     pub chats: HashMap<String, Chat>,
     pub transcripts: HashMap<String, Transcript>,
@@ -1098,6 +1203,7 @@ impl Brain {
         self.extensions = snap.extensions.iter().map(|e| e.name.clone()).collect();
         self.extension_info = snap.extensions.into_iter().map(|e| (e.name.clone(), e)).collect();
         self.credentials = snap.credentials;
+        self.background_jobs = snap.background_jobs;
         self.activities = snap.activities;
         // What landed is in it (or gone with a restore): only what's still kept stays.
         self.pending.retain(|p| p.landed.is_none());
@@ -1197,6 +1303,12 @@ impl Brain {
             self.fold_space(e);
         } else if kind.starts_with("thread.") || kind.starts_with("turn.") {
             self.fold_turn(e);
+        } else if kind == "task.dropped" {
+            let task = gs(p, "task");
+            if let Some(t) = self.threads.get_mut(&task) {
+                t.blocked.clear();
+                self.touch_thread(&task);
+            }
         } else if kind == "gate.decided" {
             // A reply the gate bounced: its draft goes, and the revision takes its place.
             if gs(p, "exit") == "reply" && get(p, "pass").as_bool() == Some(false) {
@@ -1223,6 +1335,22 @@ impl Brain {
             if self.pending.len() != before {
                 self.touch_chat(&at);
             }
+            for r in &line.reply_to {
+                if let Reply::Message { seq, .. } | Reply::Quote { seq, .. } = r {
+                    self.edit_line(*seq, |source| {
+                        let passage = match r {
+                            Reply::Quote { anchor, text, .. } => anchor.start.map(|start| (start, text.clone())),
+                            _ => None,
+                        };
+                        if let Some(old) = source.backlinks.iter_mut().find(|b| b.0 == e.seq) {
+                            old.2 |= r.parent();
+                            if r.parent() { old.3 = passage; }
+                        } else {
+                            source.backlinks.push((e.seq, at.clone(), r.parent(), passage, false));
+                        }
+                    });
+                }
+            }
             self.insert_line(&at, Arc::new(line));
         } else if kind.starts_with("item.") {
             self.items.fold(kind, e.time, p);
@@ -1230,6 +1358,8 @@ impl Brain {
             crate::items::fold_placed(&mut self.placed, kind, p);
         } else if kind.starts_with("credential.") {
             self.fold_credential(e);
+        } else if kind == "background.changed" {
+            self.background_jobs = background_jobs(p);
         } else if kind == "iphone.activity" {
             let id = gs(p, "id");
             if gs(p, "phase") == "end" {
@@ -1258,7 +1388,15 @@ impl Brain {
         } else if kind == "message.revised" {
             self.revised(e);
         } else if kind == "message.unsent" {
-            self.unsent(gu(p, "seq"), true);
+            let seq = gu(p, "seq");
+            if let Some(post) = self.find_line(seq) {
+                for r in &post.reply_to {
+                    if let Reply::Message { seq: target, .. } | Reply::Quote { seq: target, .. } = r {
+                        self.edit_line(*target, |line| line.backlinks.retain(|b| b.0 != seq));
+                    }
+                }
+            }
+            self.unsent(seq, true);
         } else if kind == "message.reacted" {
             self.reacted(e);
         } else if kind == "triage.sorted" {
@@ -1356,6 +1494,7 @@ impl Brain {
                     streaming: String::new(),
                     items: vec![],
                     rejected: HashSet::new(),
+                    blocked: String::new(),
                     stage: String::new(),
                     updates: false,
                     woken: false,
@@ -1405,6 +1544,7 @@ impl Brain {
                     t.since = e.time;
                     t.streaming.clear();
                 }
+                "thread.blocked" => t.blocked = gs(p, "reason").trim().to_string(),
                 "thread.staged" => t.stage = gs(p, "stage").trim().to_string(),
                 "thread.updates" => t.updates = gb(p, "on"),
                 "turn.delta" => t.streaming.push_str(&gs(p, "text")),
@@ -1702,6 +1842,8 @@ impl Brain {
             }
             self.edit_line_in(space, seq, |l| {
                 l.text = text.clone();
+                for link in &mut l.backlinks { link.4 |= link.3.is_some(); }
+                l.revision = e.seq;
                 l.edited = true;
                 l.was.push(was.clone());
             });
@@ -1731,6 +1873,8 @@ impl Brain {
         for space in &line.spaces() {
             self.edit_line_in(space, seq, |l| {
                 l.text = text.clone();
+                for link in &mut l.backlinks { link.4 |= link.3.is_some(); }
+                l.revision = e.seq;
                 l.edited = true;
                 l.was.push(was.clone());
             });

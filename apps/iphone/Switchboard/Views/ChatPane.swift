@@ -8,6 +8,9 @@ import SwiftUI
 struct ChatPane: View {
   let phone: Phone
   let id: String
+  var root: Reply? = nil
+  @State private var discussion: Reply?
+  private var place: String { root?.sourceSeq.map { "post:\(id):\($0)" } ?? "space:\(id)" }
   @State private var reading: Reading?
   @Environment(\.scenePhase) private var phase
   @Environment(\.undoManager) private var undo
@@ -17,6 +20,7 @@ struct ChatPane: View {
   @State private var position = ScrollPosition(edge: .bottom)
   /// Kept at the latest.
   @State private var following = true
+  @State private var positioned = false
   /// The user is moving it.
   @State private var touched = false
   @State private var atBottom = true
@@ -92,7 +96,7 @@ struct ChatPane: View {
 
   /// To the line find opened, paging older chat in until it's held.
   private func settle(_ lines: [Brain.ChatLine]) {
-    guard let at = phone.chatAt[id], at != shown else { return }
+    guard root == nil, let at = phone.chatAt[id], at != shown else { return }
     following = false
     if let n = lines.firstIndex(where: { $0.line.seq == at && $0.pending == nil }) {
       window = max(window, lines.count - n + 4)
@@ -113,19 +117,24 @@ struct ChatPane: View {
   var body: some View { Perf.timed("ChatPane") { timedBody } }
 
   @ViewBuilder private var timedBody: some View {
-    let lines = brain.chat(id)
+    let channel = brain.chat(id)
+    let lines = root?.sourceSeq.map { seq in
+      channel.filter { row in
+        row.line.seq == seq || row.line.replyTo.contains { $0.anchor?.parent == true && $0.sourceSeq == seq }
+      }
+    } ?? channel
     let drawn = lines.count > window ? Array(lines.suffix(window)) : lines
     let last = lines.last(where: { !$0.line.agent && $0.pending == nil && $0.line.quiet == nil && $0.line.home == id })
-    let passes = brain.passes.filter { $0.space == id }
+    let passes = brain.passes.filter { root == nil && $0.space == id }
     let mine = id == HOME ? SIS.own : brain.station(id).ink
     // Only the find bar's current match is marked.
     let ringed = phone.findingIn == id ? phone.chatAt[id] : nil
     let runs = Runs.of(lines)
     let title = brain.spaces[id]?.name ?? ""
     // Its asks, each where it was raised.
-    let asks = AskInChat.placed(lines, brain.actions.values.filter { $0.space == id } + brain.closedActions.filter { $0.space == id })
+    let asks = AskInChat.placed(lines, root != nil ? [] : brain.actions.values.filter { $0.space == id } + brain.closedActions.filter { $0.space == id })
     VStack(spacing: 0) {
-      if phone.findingIn == id { ChatFind(phone: phone, space: id) }
+      if root == nil, phone.findingIn == id { ChatFind(phone: phone, space: id) }
       // Made only while an emoji's being chosen: a text field made with the chat held its opening.
       if emojiFor != nil {
         EmojiField(open: Binding(get: { emojiFor != nil }, set: { if !$0 { emojiFor = nil } })) { r in
@@ -139,7 +148,7 @@ struct ChatPane: View {
       }
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          if drawn.count < lines.count || brain.chatHeld(id)?.more != false {
+          if drawn.count < lines.count || (root == nil && brain.chatHeld(id)?.more != false) {
             // Only scrolled up to does it take more at once: on opening, the lazy stack made the top
             // with the rest and it grew the window 16 lines at a time within the same frame, every
             // line made before the first frame showed (on the phone: all 55 bubbles, 270 ms). Shown
@@ -158,7 +167,7 @@ struct ChatPane: View {
             VStack(alignment: .leading, spacing: 0) {
               ForEach(asks.before[l.id] ?? []) { a in AskInChat(phone: phone, item: a).padding(.bottom, 12) }
               if case .gap(let time) = lead { GapTime(time: time) }
-              entry(l, mine: mine, ringed: ringed, lead: lead, tail: runs.ends.contains(l.id), title: title, edit: l.id == last?.id,
+              entry(l, mine: mine, ringed: ringed, lead: lead, tail: runs.ends.contains(l.id), title: title, edit: root == nil && l.id == last?.id,
                 undelivered: l.id == last?.id ? brain.undelivered(id) : nil)
             }
             // Every row the column's full width, so none moves it sideways.
@@ -168,7 +177,7 @@ struct ChatPane: View {
           ForEach(asks.after) { a in AskInChat(phone: phone, item: a).padding(.top, 12) }
           ForEach(passes) { p in PassRow(phone: phone, pass: p).padding(.top, 12) }
           // Typing until its reply lands.
-          if let since = brain.typingSince(id), !lines.contains(where: { $0.line.agent && $0.line.from == nil && $0.line.time >= since }) {
+          if root == nil, let since = brain.typingSince(id), !lines.contains(where: { $0.line.agent && $0.line.from == nil && $0.line.time >= since }) {
             Typing().padding(.top, 12)
           }
         }
@@ -221,17 +230,26 @@ struct ChatPane: View {
       }
       .onAppear {
         Perf.shared.lines = lines.count
-        if phone.chatAt[id] != nil { settle(lines) } else { toLatest() }
+        if root == nil, phone.chatAt[id] != nil {
+          settle(lines)
+        } else if !positioned {
+          toLatest()
+        }
+        positioned = true
       }
       Box(
-        placeholder: id == HOME ? "Message" : "Message \(title)", place: "space:\(id)", error: editError,
-        attaches: true, editing: editing?.text, suggestion: suggestion, onCancel: { editing = nil }
+        placeholder: root != nil ? "Reply…" : id == HOME ? "Message" : "Message \(title)", place: place, error: editError,
+        attaches: true, editing: editing?.text, suggestion: root == nil ? suggestion : nil, onCancel: { editing = nil }
       ) { words, files, replies in
         editError = nil
         toLatest()
         guard let was = editing else {
-          phone.chatAt[id] = nil
-          phone.post(id, words, files, replies)
+          if let root {
+            phone.post(id, words, files, [root] + replies)
+          } else {
+            phone.chatAt[id] = nil
+            phone.post(id, words, files, replies)
+          }
           return
         }
         editing = nil
@@ -245,11 +263,20 @@ struct ChatPane: View {
       }
     }
     .background(SIS.paper)
+    .navigationDestination(item: $discussion) { source in
+      ChatPane(phone: phone, id: id, root: source)
+        .navigationTitle("Thread")
+        .navigationBarTitleDisplayMode(.inline)
+    }
     .sheet(item: $reading) { ReadingSheet(reading: $0) }
-    .onAppear { if phase == .active { phone.read(id) } }
-    .onChange(of: brain.unreadAt(id)) { if phase == .active { phone.read(id) } }
-    .onChange(of: phase) { if phase == .active { phone.read(id) } }
+    .onAppear { if root == nil, discussion == nil, phase == .active, following, !pinned, phone.chatAt[id] == nil { phone.read(id) } }
+    .onChange(of: brain.unreadAt(id)) { if root == nil, discussion == nil, phase == .active, following, !pinned, phone.chatAt[id] == nil { phone.read(id) } }
+    .onChange(of: following) { _, now in
+      if now, root == nil, discussion == nil, phase == .active, !pinned { phone.read(id) }
+    }
+    .onChange(of: phase) { if root == nil, discussion == nil, phase == .active, following, !pinned, phone.chatAt[id] == nil { phone.read(id) } }
     .onDisappear {
+      guard root == nil, discussion == nil else { return }
       phone.chatAt[id] = nil
       if phone.findingIn == id { phone.findingIn = nil }
     }
@@ -265,8 +292,10 @@ struct ChatPane: View {
   /// To what a reply is on: the quoted message, brought into view; an open ask, opened.
   private func go(_ r: Reply) {
     switch r {
-    case .quote(let seq, _, _, _), .message(let seq, _, _):
-      if phone.chatAt[id] == seq {
+    case .quote(let seq, _, _, _, _), .message(let seq, _, _, _):
+      if let source = r.anchor?.sourceSpace, source != id {
+        phone.open(source, at: seq)
+      } else if phone.chatAt[id] == seq {
         shown = nil
         settle(brain.chat(id))
       } else {
@@ -310,19 +339,71 @@ struct ChatPane: View {
           agent: l.line.agent, ink: mine, dim: !held, ringed: held && l.line.seq == ringed, text: l.line.general,
           detail: l.line.detail, tail: tail, time: held ? l.line.time : nil, model: l.line.model, reactions: l.line.reactions,
           // An ask shows once it's known: an old reply's item id that names none shows nothing.
-          insets: l.line.replyTo.map(inset).filter { if case .ask = $0.reply { !$0.name.isEmpty } else { true } }, marks: WordMark.of(l.line.parts, agent: l.line.agent, ink: mine),
+          insets: l.line.replyTo.filter { root == nil || $0.anchor?.parent != true || !$0.said.isEmpty }.map(inset).filter { if case .ask = $0.reply { !$0.name.isEmpty } else { true } }, marks: WordMark.of(l.line, ink: mine),
           onInset: { go($0) },
           onReact: held ? { r in phone.react(l.line.seq, r, was: l.line.reactions.user) } : nil,
           onWords: held && l.line.agent ? { [seq = l.line.seq] words, r, was in phone.react(seq, r, was: was, words: words) } : nil,
           onEmoji: held ? { emojiFor = (seq: l.line.seq, file: nil) } : nil,
           onEdit: edit && Self.fresh(l.line) ? { editing = (l.line.seq, l.line.text) } : nil,
           onUnsend: held && Self.fresh(l.line) ? { phone.unsend(l.line.seq) } : nil,
-          onReply: held ? { Outbox.shared.reply(.whole(l.line), at: "space:\(id)") } : nil,
+          onReply: held ? { Outbox.shared.reply(.whole(l.line), at: place) } : nil,
+          onThread: held && l.line.home == id ? { words in
+            var anchor = PostAnchor()
+            anchor.parent = true
+            let ref: Reply
+            if let words {
+              anchor.revision = l.line.revision ?? l.line.seq
+              anchor.sourceSpace = l.line.home
+              ref = .quote(seq: l.line.seq, text: words, start: nil, said: "", anchor: anchor)
+            } else {
+              ref = .message(seq: l.line.seq, text: Reply.excerpt(l.line.general), said: "", anchor: anchor)
+            }
+            discussion = ref
+          } : nil,
+          onQuote: held ? { words in
+            var anchor = PostAnchor()
+            anchor.revision = l.line.revision ?? l.line.seq
+            anchor.at = 0
+            anchor.sourceSpace = l.line.home
+            let ref = Reply.quote(seq: l.line.seq, text: words, start: nil, said: "", anchor: anchor)
+            Outbox.shared.reply(ref, at: place)
+          } : nil,
           // This space first: the one it's most likely out of place in.
           removals: held ? phone.removable(l.line).sorted { a, _ in a.id == id } : [],
           onRemove: { [seq = l.line.seq] space in phone.remove(seq, from: space, undo: undo) }
         ) { text in
           reading = Reading(title: title, text: text)
+        }
+      }
+      if held, root == nil, !l.line.backlinks.isEmpty {
+        let count = l.line.backlinks.filter(\.parent).count
+        if count > 0, l.line.home == id {
+          Button {
+            var anchor = PostAnchor()
+            anchor.parent = true
+            discussion = .message(seq: l.line.seq, text: Reply.excerpt(l.line.general), said: "", anchor: anchor)
+          } label: {
+            Text((count == 1 ? "1 reply" : "\(count) replies") + (l.line.backlinks.contains { $0.parent && $0.stale } ? " · earlier version" : ""))
+              .font(SIS.text(13)).foregroundStyle(mine)
+              .padding(.horizontal, 12).frame(minHeight: 32).contentShape(.rect)
+          }
+          .buttonStyle(.plain)
+          .frame(maxWidth: .infinity, alignment: l.line.agent ? .leading : .trailing)
+        }
+        ForEach(l.line.backlinks.filter { !$0.parent }) { link in
+          Button {
+            if link.space == id {
+              phone.chatAt[id] = link.id
+            } else {
+              phone.open(link.space, at: link.id)
+            }
+          } label: {
+            Text((link.stale ? "Earlier version quoted in " : "Quoted in ") + (brain.spaces[link.space]?.name ?? link.space))
+              .font(SIS.text(13)).foregroundStyle(SIS.ink2)
+              .padding(.horizontal, 12).frame(minHeight: 32).contentShape(.rect)
+          }
+          .buttonStyle(.plain)
+          .frame(maxWidth: .infinity, alignment: l.line.agent ? .leading : .trailing)
         }
       }
       if l.line.edited && !l.line.unsent {
@@ -354,7 +435,12 @@ struct ChatPane: View {
     if let p = l.pending, p.failed {
       // Back in the box, to change or send again.
       Button {
-        phone.retake(p.id, space: p.space)
+        if let source = p.replyTo.first(where: { $0.anchor?.parent == true }), let seq = source.sourceSeq {
+          Outbox.shared.retake(p.id, into: "post:\(p.space):\(seq)")
+          if root == nil { discussion = source }
+        } else {
+          phone.retake(p.id, space: p.space)
+        }
       } label: {
         HStack(spacing: 6) {
           Stop(size: 12)

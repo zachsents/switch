@@ -53,6 +53,7 @@ nonisolated struct ThreadRow: Identifiable, Hashable {
   var result: String
   /// Where a task's work stands, as it says ("building"); empty when it hasn't said.
   var stage = ""
+  var blocked = ""
   /// It keeps a feed of updates on its page.
   var updates = false
   /// Its latest turn has none of the user's words in it (no steer of theirs joined it).
@@ -122,6 +123,24 @@ nonisolated struct Post: Identifiable, Hashable {
   }
 }
 
+nonisolated struct Backlink: Hashable, Identifiable {
+  let id: Int
+  let space: String
+  let parent: Bool
+  var stale = false
+  var passage: String?
+  var start: Int?
+
+  init(id: Int, space: String, parent: Bool, ref: JSON) {
+    self.id = id
+    self.space = space
+    self.parent = parent
+    stale = ref["stale"].bool == true
+    passage = ref["kind"].str == "quote" ? ref["text"].string : ref["passage"].string
+    start = ref["start"].number.map { Int($0) }
+  }
+}
+
 /// A line in a space's chat: where it was said, and the other spaces it mentions.
 nonisolated struct Line: Identifiable, Hashable {
   let seq: Int
@@ -156,6 +175,8 @@ nonisolated struct Line: Identifiable, Hashable {
   var widget: Shown? = nil
   /// What it replies to, in order: words of a message, an ask.
   var replyTo: [Reply] = []
+  var revision: Int? = nil
+  var backlinks: [Backlink] = []
   /// Each side's tapbacks on words of it.
   var parts: [PartReaction] = []
   /// Each side's tapbacks on its files, by each one's place among them.
@@ -181,16 +202,30 @@ nonisolated struct Line: Identifiable, Hashable {
 /// stand in its text (`start`, `end`: UTF-16 offsets into it, when known), a message whole (its
 /// seq and an excerpt, never all of it), or an ask, with its title when known; each with the
 /// user's words to it (`reply`), when it has its own.
+nonisolated struct PostAnchor: Hashable {
+  var at: Int?
+  var revision: Int?
+  var sourceSpace: String?
+  var parent = false
+
+  init(_ j: JSON = .object([:])) {
+    at = j["at"].number.flatMap { Int(exactly: $0) }
+    revision = j["revision"].number.flatMap { Int(exactly: $0) }
+    sourceSpace = j["sourceSpace"].string
+    parent = j["parent"].bool == true
+  }
+}
+
 nonisolated enum Reply: Hashable {
-  case quote(seq: Int, text: String, start: Int?, said: String)
-  case message(seq: Int, text: String, said: String)
+  case quote(seq: Int, text: String, start: Int?, said: String, anchor: PostAnchor = PostAnchor())
+  case message(seq: Int, text: String, said: String, anchor: PostAnchor = PostAnchor())
   case ask(id: String, title: String?, said: String)
 
   init?(_ j: JSON) {
     switch j["kind"].str {
     case "quote":
-      self = .quote(seq: Int(j["seq"].number ?? 0), text: j["text"].str, start: j["start"].number.map { Int($0) }, said: j["reply"].str)
-    case "message": self = .message(seq: Int(j["seq"].number ?? 0), text: j["text"].str, said: j["reply"].str)
+      self = .quote(seq: Int(j["seq"].number ?? 0), text: j["text"].str, start: j["start"].number.map { Int($0) }, said: j["reply"].str, anchor: PostAnchor(j))
+    case "message": self = .message(seq: Int(j["seq"].number ?? 0), text: j["text"].str, said: j["reply"].str, anchor: PostAnchor(j))
     case "ask": self = .ask(id: j["id"].str, title: j["title"].string, said: j["reply"].str)
     default: return nil
     }
@@ -229,11 +264,17 @@ nonisolated enum Reply: Hashable {
     let said = self.said.trimmingCharacters(in: .whitespacesAndNewlines)
     var j: [String: JSON]
     switch self {
-    case .quote(let seq, let text, let start, _):
+    case .quote(let seq, let text, let start, _, _):
       j = ["kind": "quote", "seq": .number(Double(seq)), "text": .string(text)]
       if let start { j["start"] = .number(Double(start)) }
-    case .message(let seq, let text, _): j = ["kind": "message", "seq": .number(Double(seq)), "text": .string(text)]
+    case .message(let seq, let text, _, _): j = ["kind": "message", "seq": .number(Double(seq)), "text": .string(text)]
     case .ask(let id, _, _): j = ["kind": "ask", "id": .string(id)]
+    }
+    if let anchor {
+      if let at = anchor.at { j["at"] = .number(Double(at)) }
+      if let revision = anchor.revision { j["revision"] = .number(Double(revision)) }
+      if let space = anchor.sourceSpace { j["sourceSpace"] = .string(space) }
+      if anchor.parent { j["parent"] = .bool(true) }
     }
     if !said.isEmpty { j["reply"] = .string(said) }
     return .object(j)
@@ -249,10 +290,36 @@ nonisolated enum Reply: Hashable {
     return out
   }
 
+  var sourceSeq: Int? {
+    switch self {
+    case .quote(let seq, _, _, _, _), .message(let seq, _, _, _): seq
+    case .ask: nil
+    }
+  }
+
+  func placed(at offset: Int) -> Reply {
+    guard var anchor else { return self }
+    anchor.at = offset
+    switch self {
+    case .quote(let seq, let text, let start, let said, _):
+      return .quote(seq: seq, text: text, start: start, said: said, anchor: anchor)
+    case .message(let seq, let text, let said, _):
+      return .message(seq: seq, text: text, said: said, anchor: anchor)
+    case .ask: return self
+    }
+  }
+
+  var anchor: PostAnchor? {
+    switch self {
+    case .quote(_, _, _, _, let anchor), .message(_, _, _, let anchor): anchor
+    case .ask: nil
+    }
+  }
+
   /// The user's own words to it.
   var said: String {
     switch self {
-    case .quote(_, _, _, let said), .message(_, _, let said), .ask(_, _, let said): said
+    case .quote(_, _, _, let said, _), .message(_, _, let said, _), .ask(_, _, let said): said
     }
   }
 }
@@ -346,6 +413,25 @@ nonisolated enum Quiet: Hashable {
   case event
   /// A memory a turn learned here, and what it replaced: Undo forgets it and puts those back.
   case learned(id: String, restore: [String])
+}
+
+nonisolated struct BackgroundJob: Sendable {
+  let name: String
+  let since: Double
+
+  static func groups(_ state: JSON) -> [String: [BackgroundJob]] {
+    var jobs: [String: [BackgroundJob]] = [:]
+    var ids = Set<String>()
+    for row in state["backgroundJobs"].array {
+      let id = row["id"].str
+      let owner = row["thread"].str
+      guard owner.hasPrefix("task-"), !id.isEmpty, ids.insert(id).inserted else { continue }
+      jobs[owner, default: []].append(BackgroundJob(name: row["name"].str, since: row["since"].number ?? 0))
+    }
+    return jobs.mapValues { group in
+      group.sorted { ($0.since, $0.name) < ($1.since, $1.name) }
+    }
+  }
 }
 
 /// An extension's long job, as its Live Activity says: a print, a deploy.
@@ -667,6 +753,7 @@ nonisolated struct Snapshot: Sendable {
   var revising: [String: ActionItem] = [:]
   var closedActions: [ActionItem] = []
   var expectations: [String: Expectation] = [:]
+  var backgroundJobs: [String: [BackgroundJob]] = [:]
   var activities: [String: Job] = [:]
   var extensions: Set<String> = []
   var accounts: [String: Account] = [:]
@@ -691,7 +778,7 @@ nonisolated struct Snapshot: Sendable {
       threads[id] = ThreadRow(
         id: id, parent: t["parent"].string, title: t["title"].str, status: t["status"].string ?? "idle",
         turn: t["turn"].string, opened: Int(t["opened"].number ?? 0), home: t["home"].string,
-        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str,
+        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str, blocked: t["blocked"].str.trimmingCharacters(in: .whitespacesAndNewlines),
         updates: t["updates"].bool == true, woken: t["woken"].bool == true, sensed: t["sensed"].bool == true,
         suggestion: t["suggestion"].str, items: t["items"].array.compactMap(Brain.item))
     }
@@ -713,6 +800,7 @@ nonisolated struct Snapshot: Sendable {
       let id = e["id"].str
       expectations[id] = Expectation(id: id, space: e["space"].str, what: e["what"].str, by: e["by"].number, lapsed: e["lapsed"].bool == true)
     }
+    backgroundJobs = BackgroundJob.groups(state)
     activities = Dictionary(state["activities"].array.map { ($0["id"].str, Job($0)) }, uniquingKeysWith: { _, b in b })
     extensions = Set(state["extensions"].array.map { $0["extension"].str }.filter { !$0.isEmpty })
     accounts = Dictionary(state["accounts"].array.map { ($0["host"].str, Account($0)) }, uniquingKeysWith: { _, b in b })
@@ -768,6 +856,7 @@ final class Brain {
   @ObservationIgnored private let threadSignals = Keyed()
   /// The threads whose turn runs now.
   private(set) var running: Set<String> = []
+  private(set) var blockers: [String: String] = [:]
   /// Each thread by the seq it opened at, for the tag that names it.
   @ObservationIgnored private var openedAt: [Int: String] = [:]
   /// Each space's chat as held: read in a view through `chatHeld(_:)`, by space.
@@ -791,6 +880,7 @@ final class Brain {
   var expectations: [String: Expectation] = [:]
   var widgets: [Placement] = []
   var passes: [IssuedPass] = []
+  var backgroundJobs: [String: [BackgroundJob]] = [:]
   var activities: [String: Job] = [:]
   var accounts: [String: Account] = [:]
   /// The installed extensions' names, to tell a tool's app from its machine.
@@ -846,11 +936,14 @@ final class Brain {
     prefs = s.prefs
     threads = s.threads
     var opened: [Int: String] = [:]
+    var blocked: [String: String] = [:]
     var now: Set<String> = []
     for (id, t) in s.threads {
       opened[t.opened] = id
+      if !t.blocked.isEmpty { blocked[id] = t.blocked }
       if t.status == "running" { now.insert(id) }
     }
+    blockers = blocked
     openedAt = opened
     if running != now { running = now }
     chats = s.chats
@@ -858,6 +951,7 @@ final class Brain {
     revising = s.revising
     closedActions = s.closedActions
     expectations = s.expectations
+    backgroundJobs = s.backgroundJobs
     activities = s.activities
     extensions = s.extensions
     accounts = s.accounts
@@ -880,7 +974,11 @@ final class Brain {
       detail: j["detail"].string.flatMap { $0.isEmpty ? nil : $0 }, edited: j["edited"].bool == true,
       was: j["was"].array.map(\.str), unsent: j["unsent"].bool == true,
       reactions: Reactions(j["reactions"]), widget: Shown(j["widget"]),
-      replyTo: Reply.of(j["replyTo"], item: j["item"]), parts: j["parts"].array.compactMap(PartReaction.init),
+      replyTo: Reply.of(j["replyTo"], item: j["item"]),
+      revision: j["revision"].number.flatMap { Int(exactly: $0) },
+      backlinks: j["backlinks"].array.map {
+        Backlink(id: Int($0["seq"].number ?? 0), space: $0["space"].str, parent: $0["parent"].number == 1, ref: $0)
+      }, parts: j["parts"].array.compactMap(PartReaction.init),
       files: fileReactions(j["fileReactions"]), model: j["model"]["name"].string)
   }
 
@@ -995,6 +1093,11 @@ final class Brain {
             guard case .ask(let ask, nil, let said) = r else { return r }
             return .ask(id: ask, title: (actions[ask] ?? revising[ask])?.title ?? closedActions.first { $0.id == ask }?.title, said: said)
           }, model: p["model"]["name"].string))
+      for ref in p["replyTo"].array {
+        guard let target = ref["seq"].number else { continue }
+        let link = Backlink(id: e.seq, space: home, parent: ref["parent"].bool == true, ref: ref)
+        backlink(Int(target), link, remove: false)
+      }
       warmUp(home, e.seq)
       // A peer's words are neither the space's reply nor the user's reading of it.
       if e.source == "agent" { replies[home] = e.seq } else if !peer { readTo(home, e.seq) }
@@ -1079,6 +1182,16 @@ final class Brain {
     case "widget.removed":
       let gone = Placement(p).id
       widgets.removeAll { $0.id == gone }
+    case "thread.blocked", "task.dropped":
+      let dropped = e.type == "task.dropped"
+      let owner = p[dropped ? "task" : "thread"].str
+      let reason = dropped ? "" : p["reason"].str.trimmingCharacters(in: .whitespacesAndNewlines)
+      threads[owner]?.blocked = reason
+      blockers[owner] = reason.isEmpty ? nil : reason
+      threadSignals.changed(owner)
+      threadSignals.changed("head:\(owner)")
+    case "background.changed":
+      backgroundJobs = BackgroundJob.groups(p)
     case "iphone.activity":
       activities[id] = p["phase"].str == "end" ? nil : Job(p)
     case "account.state":
@@ -1236,6 +1349,11 @@ final class Brain {
       chats[space]?.lines.removeAll { $0.agent && $0.from == nil && $0.quiet == nil && $0.home == line.home && $0.seq > at && $0.seq < e.seq }
       if let i = chats[space]?.lines.firstIndex(where: { $0.seq == at }) {
         chats[space]?.lines[i].text = e.payload["text"].str
+        let links = chats[space]?.lines[i].backlinks ?? []
+        for j in links.indices where links[j].passage != nil {
+          chats[space]?.lines[i].backlinks[j].stale = true
+        }
+        chats[space]?.lines[i].revision = e.seq
         chats[space]?.lines[i].edited = true
         chats[space]?.lines[i].was.append(e.payload["was"].str)
       }
@@ -1250,9 +1368,28 @@ final class Brain {
   }
 
   /// A message unsent, or (`false`) an unsend the brain refused: its line in every chat holding it.
+  private func backlink(_ target: Int, _ link: Backlink, remove: Bool) {
+    for space in Array(chats.keys) {
+      guard let index = chats[space]?.lines.firstIndex(where: { $0.seq == target }) else { continue }
+      var links = chats[space]?.lines[index].backlinks ?? []
+      if remove {
+        links.removeAll { $0.id == link.id }
+      } else if let old = links.firstIndex(where: { $0.id == link.id }) {
+        if link.parent { links[old] = link }
+      } else {
+        links.append(link)
+      }
+      chats[space]?.lines[index].backlinks = links
+    }
+  }
+
   func unsent(_ seq: Int, _ on: Bool) {
     changingChats {
       guard let line = chats.values.lazy.compactMap({ $0.lines.first { $0.seq == seq } }).first else { return }
+      for ref in line.replyTo {
+        guard let target = ref.json["seq"].number else { continue }
+        backlink(Int(target), Backlink(id: seq, space: line.home, parent: ref.anchor?.parent == true, ref: ref.json), remove: on)
+      }
       for space in line.spaces {
         if let i = chats[space]?.lines.firstIndex(where: { $0.seq == seq }) {
           chats[space]?.lines[i].unsent = on
@@ -1270,6 +1407,11 @@ final class Brain {
     for space in line.spaces {
       if let i = chats[space]?.lines.firstIndex(where: { $0.seq == at }) {
         chats[space]?.lines[i].text = e.payload["text"].str
+        let links = chats[space]?.lines[i].backlinks ?? []
+        for j in links.indices where links[j].passage != nil {
+          chats[space]?.lines[i].backlinks[j].stale = true
+        }
+        chats[space]?.lines[i].revision = e.seq
         chats[space]?.lines[i].edited = true
         chats[space]?.lines[i].was.append(e.payload["was"].str)
       }

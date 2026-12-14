@@ -249,7 +249,10 @@ impl gpui::EventEmitter<EditAsked> for ReactMenu {}
 
 /// The reactions menu, over a bubble or words in it.
 pub struct ReactMenu {
+    thread: Option<String>,
     pub target: Option<Target>,
+    pub quote_revision: Option<u64>,
+    pub quote_start: Option<u64>,
     search: Entity<Input>,
     lit: usize,
     /// What was typed when it was last drawn: typing anew lights the first found.
@@ -257,7 +260,7 @@ pub struct ReactMenu {
 }
 
 impl ReactMenu {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(thread: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             Input::new(
                 InputOptions::default()
@@ -271,7 +274,7 @@ impl ReactMenu {
         // menu is told of a change after the field's own update: never from inside it, where the
         // menu may be the one clearing the field.
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        ReactMenu { target: None, search, lit: 0, seen: String::new() }
+        ReactMenu { thread, target: None, quote_start: None, quote_revision: None, search, lit: 0, seen: String::new() }
     }
 
     /// What it's over moved.
@@ -293,6 +296,8 @@ impl ReactMenu {
     pub fn open(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let words = target.quote.is_some();
         self.target = Some(target);
+        self.quote_start = None;
+        self.quote_revision = None;
         self.lit = 0;
         self.search.update(cx, |s, cx| {
             s.clear(ChangeOptions::default(), window, cx);
@@ -378,19 +383,27 @@ impl ReactMenu {
             return (false, false);
         }
         let last = b.chats.get(&t.space).and_then(|c| c.lines.iter().rev().find(|l| l.who == Who::User && l.quiet.is_none()).map(|l| l.seq));
-        let edit = last == Some(line.seq) && line.home == t.space && line.widget.is_none() && b.pending.iter().all(|p| p.space != t.space);
+        let edit = self.thread.is_none() && last == Some(line.seq) && line.home == t.space && line.widget.is_none() && b.pending.iter().all(|p| p.space != t.space);
         (true, edit)
     }
 
     /// The words chosen, or the message whole, go to the box as what it replies to.
-    fn reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reply(&mut self, parent: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.target.clone() {
             let to = match t.quote {
-                Some(q) => Some(Reply::Quote { seq: t.seq, text: q, reply: None }),
+                Some(q) => Some(Reply::Quote { anchor: crate::brain::Anchor { start: self.quote_start, revision: self.quote_revision, ..Default::default() }, seq: t.seq, text: q, reply: None }),
                 None => model(cx).read(cx).brain.find_line(t.seq).map(|l| Reply::whole(&l)),
             };
-            if let Some(r) = to {
-                crate::replying::attach(&t.space, r, cx);
+            if let Some(mut r) = to {
+                if !parent && self.quote_start.is_some() && matches!(&r, Reply::Quote { .. }) {
+                    r.place(0);
+                }
+                r.set_parent(parent);
+                if parent {
+                    crate::shell::Shell::update(cx, |s| s.discussion = Some((t.space, r)));
+                } else {
+                    crate::replying::attach(self.thread.as_deref().unwrap_or(&t.space), r, cx);
+                }
             }
         }
         self.shut(true, window, cx);
@@ -576,6 +589,19 @@ impl Render for ReactMenu {
                     .into_any_element(),
             );
         }
+        let can_thread = t.file.is_none() && model(cx).read(cx).brain.find_line(t.seq).is_some_and(|line| {
+            line.home == t.space && (t.quote.is_none() || self.quote_start.is_some())
+        });
+        if can_thread {
+            rows.push(
+                kit::button("menu-thread", Btn::Row, true, &l)
+                    .h(u(28.))
+                    .px(u(10.))
+                    .on_click(cx.listener(|m, _, window, cx| m.reply(true, window, cx)))
+                    .child("Thread")
+                    .into_any_element(),
+            );
+        }
         // A file's: its actions, in their groups.
         let groups: Vec<Vec<AnyElement>> = match &t.file {
             Some(f) => crate::platform::files::actions(&f.route, &f.name)
@@ -615,9 +641,9 @@ impl Render for ReactMenu {
                     .rounded_full()
                     .px(px(10.))
                     .text_color(l.ink)
-                    .on_click(cx.listener(|m, _, window, cx| m.reply(window, cx)))
-                    .aria_label("Reply")
-                    .child("Reply"),
+                    .on_click(cx.listener(|m, _, window, cx| m.reply(false, window, cx)))
+                    .aria_label(if words && self.quote_start.is_some() { "Quote" } else { "Reply" })
+                    .child(if words && self.quote_start.is_some() { "Quote" } else { "Reply" }),
             )
             .child(search);
         let body = kit::float(&l)

@@ -44,6 +44,7 @@ import {
   SpaceId,
   SpaceTagged,
   ThreadId,
+  postAt,
   versionsOf,
   whoOf,
   defineRead,
@@ -360,6 +361,7 @@ const replies = (db: Database) =>
     .flatMap((r) => (r.seq === null ? [] : [{ space: r.space, seq: r.seq }]))
 
 interface LineRow {
+  readonly revision: number
   readonly seq: number
   readonly time: number
   readonly space: SpaceId
@@ -404,7 +406,7 @@ const repliedTo = (db: Database, seqs: readonly number[]) => {
   )
   return (r: { readonly seq: number; readonly source: string; readonly text: string }) => {
     if (r.source === "agent") {
-      return { text: r.text, replyTo: [] }
+      return { text: r.text, replyTo: refs.get(r.seq) ?? [] }
     }
     const own = refs.get(r.seq) ?? null
     const read = repliesOf(r.text, own)
@@ -421,10 +423,66 @@ const repliedTo = (db: Database, seqs: readonly number[]) => {
 }
 
 /** A space's chat lines before `before`, newest `limit`, oldest first: its own and those mentioning it. */
+interface Backlink {
+  target: number
+  seq: number
+  space: SpaceId
+  parent: number
+  stale?: boolean
+  revision?: number
+  end?: number
+  passage?: string
+  start?: number
+}
+
+const linksTo = (db: Database, seqs: readonly number[]) => {
+  const links = new Map<number, Backlink[]>()
+  if (seqs.length === 0) {
+    return links
+  }
+  const rows = db
+    .query<Backlink & { refs: string | null; changed: number | null }, number[]>(
+      `SELECT l.target, m.seq, m.space, l.parent, r.refs, (SELECT max(revision) FROM post_changes WHERE post=l.target) AS changed FROM message_links l
+       LEFT JOIN message_replies r ON r.seq = l.post
+       JOIN messages m ON m.seq = l.post
+       WHERE l.target IN (${seqs.map(() => "?").join(",")})
+       AND NOT EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = l.post)
+       AND NOT ${removedFrom("m.seq", "m.space")}
+       ORDER BY l.target, l.post`,
+    )
+    .all(...seqs)
+  for (const { refs, changed, ...row } of rows) {
+    if (refs !== null) {
+      const read = Schema.decodeUnknownOption(Schema.Array(ReplyRef))(parseJson(refs))
+      if (read._tag === "Some") {
+        const ref = read.value.find(
+          (r) =>
+            r.kind === "quote" &&
+            (r.parent === true) === (row.parent === 1) &&
+            r.seq === row.target,
+        )
+        if (ref?.kind === "quote" && ref.start !== undefined) {
+          if (ref.revision !== undefined) {
+            row.revision = ref.revision
+            row.stale = changed !== null && changed > ref.revision
+          }
+          row.end = ref.end ?? ref.start + ref.text.length
+          row.passage = ref.text
+          row.start = ref.start
+        }
+      }
+    }
+    const group = links.get(row.target) ?? []
+    group.push(row)
+    links.set(row.target, group)
+  }
+  return links
+}
+
 const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
   const rows = db
     .query<LineRow, [string, number, number]>(
-      `SELECT l.*, d.detail, u.seq AS unsent, mm.model, ms.name AS sender, mg.mode AS gallery FROM (
+      `SELECT l.*, coalesce((SELECT max(revision) FROM post_changes WHERE post=l.seq), l.seq) AS revision, d.detail, u.seq AS unsent, mm.model, ms.name AS sender, mg.mode AS gallery FROM (
          SELECT seq, time, space, source, text, turn, widget, attachments, item FROM messages
            WHERE space = ?1 AND seq < ?2
          UNION ALL
@@ -482,6 +540,10 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
     db,
     page.map((r) => r.seq),
   )
+  const links = linksTo(
+    db,
+    page.map((r) => r.seq),
+  )
   const replied = repliedTo(
     db,
     page.map((r) => r.seq),
@@ -502,6 +564,8 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
           who: whoOf(r.source),
           ...(r.sender !== null && { from: r.sender }),
           text: said.text,
+          revision: r.revision,
+          ...(links.has(r.seq) && { backlinks: links.get(r.seq) }),
           ...(said.replyTo.length > 0 && { replyTo: said.replyTo }),
           ...(parts.has(r.seq) && { parts: parts.get(r.seq) }),
           home: r.space,
@@ -865,6 +929,9 @@ const decodeGate = Schema.decodeUnknownOption(GateDecided.payload)
 const decodeSorted = Schema.decodeUnknownOption(TriageSorted.payload)
 
 const before = Schema.optionalKey(Schema.Number)
+const postArgs = Schema.decodeUnknownOption(
+  Schema.Struct({ seq: Schema.Int, revision: Schema.optionalKey(Schema.Int) }),
+)
 const chatArgs = Schema.decodeUnknownOption(Schema.Struct({ space: SpaceId, before }))
 const threadArgs = Schema.decodeUnknownOption(Schema.Struct({ thread: ThreadId, before }))
 
@@ -880,6 +947,15 @@ export const clientView: View = {
     system: defineRead("core/view/system", (db, _args: unknown) => systemPage(db)),
     present: defineRead("core/view/present", (db, _args: unknown) => ({ on: presence(db) })),
     find: defineRead("core/view/find", findPage),
+    post: defineRead("core/view/post", (db, args: unknown) =>
+      Option.match(postArgs(args), {
+        onNone: () => null,
+        onSome: ({ seq, revision }) => {
+          const post = postAt(db, seq, revision)
+          return post === null ? null : { ...post, backlinks: linksTo(db, [seq]).get(seq) ?? [] }
+        },
+      }),
+    ),
     chat: defineRead("core/view/chat", (db, args: unknown) =>
       Option.match(chatArgs(args), {
         onNone: () => [],

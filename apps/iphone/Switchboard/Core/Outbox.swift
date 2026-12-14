@@ -251,6 +251,7 @@ final class Outbox {
     here.entries.removeAll { $0.id == id }
     var d = here.drafts[place] ?? Draft(text: "")
     let text = e.payload["text"].str
+    let offset = d.text.isEmpty || text.isEmpty ? d.text.utf16.count : d.text.utf16.count + 1
     let at = d.text.isEmpty ? 0 : d.text.unicodeScalars.count + 1
     let moved = e.payload["dictated"].array.map { s in
       JSON.object(["start": .number((s["start"].number ?? 0) + Double(at)), "text": s["text"]])
@@ -260,7 +261,15 @@ final class Outbox {
     d.dictated = dictated.isEmpty ? nil : .array(dictated)
     let files = (d.files ?? []) + (e.files ?? [])
     d.files = files.isEmpty ? nil : files
-    let replies = (d.replyTo?.array ?? []) + e.payload["replyTo"].array
+    // The thread supplies its parent at send time. Quote positions, unlike dictation, count UTF-16.
+    let restored = e.payload["replyTo"].array.compactMap { ref -> JSON? in
+      if ref["parent"].bool == true, place.hasPrefix("post:") { return nil }
+      guard let position = ref["at"].number else { return ref }
+      var fields = ref.object
+      fields["at"] = .number(position + Double(offset))
+      return .object(fields)
+    }
+    let replies = (d.replyTo?.array ?? []) + restored
     d.replyTo = replies.isEmpty ? nil : .array(replies)
     here.drafts[place] = d
     retaken[place, default: 0] += 1
