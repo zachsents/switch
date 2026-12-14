@@ -105,6 +105,14 @@ test("its tools are the installed apps', and they answer", async () => {
   })
 })
 
+test("an app that exits is started again, and isn't failing", async () => {
+  expect(await ask("tools/call", { name: "people_exit", arguments: {} })).toEqual({})
+  await Bun.sleep(3000)
+  expect(await ask("tools/call", { name: "people_ping", arguments: {} })).toEqual({
+    content: [{ type: "text", text: "people pong" }],
+  })
+}, 10_000)
+
 test("it declares no widget", async () => {
   expect(await ask("resources/list")).toEqual({ resources: [] })
   const manifest: unknown = await Bun.file(path.join(root, "package.json")).json()
