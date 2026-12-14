@@ -221,11 +221,17 @@ interface Note {
 /** A space's notes after `since`, oldest first. */
 export const notesSince = (db: Database, space: SpaceId, since: number): Note[] =>
   db
-    .query<Note, [string, number]>(
-      `SELECT seq, home, note, time FROM triage_notes n
-         WHERE space = ?1 AND seq > ?2 AND NOT ${removedFrom("n.seq", "?1")} ORDER BY seq`,
+    .query<EventRow & Note & { received: number }, [string, number, number]>(
+      `SELECT e.*, n.home, n.note, coalesce(g.time, e.time) AS received
+         FROM triage_notes n CROSS JOIN events e ON e.seq = n.seq
+         LEFT JOIN events g ON g.id = 'tag:' || e.id
+         WHERE n.space = ?1 AND n.seq > ?2 AND n.time >= coalesce(g.time, e.time) - ?3 AND NOT ${removedFrom("n.seq", "?1")} ORDER BY n.seq`,
     )
-    .all(space, since)
+    .all(space, since, LATE_MS)
+    .flatMap((row) => {
+      const { time, historical } = activityOf(stored(row), row.received)
+      return historical ? [] : [{ seq: row.seq, home: row.home, note: row.note, time }]
+    })
 
 const SYSTEM = `You triage events for Switch, the user's personal agent. Switch keeps a tree of spaces (projects and sub-projects), each with one master thread and an agent working in it. Every event below already lives in one space (given). For each event decide:
 
@@ -249,6 +255,10 @@ const BATCH = 10
 // Amortize the fixed prompt and session launch over a backlog. Still one model call
 // at a time, in tag order, and only advance past an answered or deferred batch.
 const CATCH_UP = BATCH * 4
+// Only history cleared the late check in wakes above BATCH. Leave ordinary,
+// urgent and deferred traffic at the configured effort.
+const catchUpEffort = (size: number, deferred: boolean): "low" | undefined =>
+  !deferred && size > BATCH ? "low" : undefined
 // Short forms cover the common history replies without dropping any answer fields.
 const COMPACT = `Answer with JSON only, one key per event. Use these exact short forms when all other fields are false or empty:
 "i" for ignore; "p:one line" for note with person true and acts false; "n:one line" for note with person false and acts false. Replace one line with the actual note.
@@ -295,7 +305,20 @@ const EARLIER = 2
 const EARLIER_WITHIN = 2 * 3600 * 1000
 /** An event that happened this long before it's read came late: no fast wake, and its batch says now. */
 const LATE_MS = 10 * 60_000
-const cameLate = (t: Tagged, now: number) => t.event.time < now - LATE_MS
+const readChange = (e: StoredEvent) => e.id.endsWith(":read")
+
+/** The receipt clock belongs to the observation, not to the words it carries.
+ * Compare with the original membership tag, never the clock at replay or delayed sorting.
+ * A first observation can already be read, so unread=false alone is not a receipt. */
+export const activityOf = (e: StoredEvent, received: number) => {
+  const message = messageOf(e.type, e.payload, e.time)
+  const time = message?.at ?? e.time
+  const receipt = message !== null && readChange(e)
+  return { time, historical: receipt || time < received - LATE_MS }
+}
+
+const original = (t: Tagged) => activityOf(t.event, t.tag.time)
+const cameLate = (t: Tagged, now: number) => original(t).time < now - LATE_MS
 
 const FAST =
   "You triage events for Switch, the user's personal agent. Switch keeps a tree of spaces (projects and " +
@@ -379,6 +402,9 @@ export const clip = (s: string, n: number) => {
 
 const when = (time: number) =>
   new Date(time).toLocaleString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
@@ -398,6 +424,22 @@ interface EventRow {
 }
 
 const stored = (r: EventRow): StoredEvent => ({ ...r, payload: parseJson(r.payload) })
+
+/** The indexed original tag fixes arrival in time even if triage or a replay runs much later. */
+export const activityAt = (db: Database, seq: number, fallback?: number) => {
+  const row = db
+    .query<EventRow & { received: number | null }, [number]>(
+      `SELECT e.*, g.time AS received FROM events e
+     LEFT JOIN events g ON g.id = 'tag:' || e.id WHERE e.seq = ?`,
+    )
+    .get(seq)
+  if (!row) {
+    return null
+  }
+  const e = stored(row)
+  const { time, historical } = activityOf(e, row.received ?? fallback ?? e.time)
+  return historical ? null : { ...e, time }
+}
 
 interface Tagged {
   readonly tag: StoredEvent
@@ -562,11 +604,11 @@ const context = (
     const before =
       c === undefined || t.line.fast === true
         ? []
-        : earlier.all(c, t.event.time - EARLIER_WITHIN, t.event.seq, EARLIER).toReversed()
+        : earlier.all(c, original(t).time - EARLIER_WITHIN, t.event.seq, EARLIER).toReversed()
     const hints = named(spaces, lineage(byId, t.home), t.line.text)
     const last = handled.get(t.event.seq)
     return [
-      `e${i} (${when(t.event.time)}), lives in ${t.home}: ${t.line.text}`,
+      `e${i} (${when(original(t).time)}), lives in ${t.home}: ${t.line.text}`,
       ...(last === undefined
         ? []
         : [`  the user handles this conversation themselves (last wrote ${when(last)})`]),
@@ -628,7 +670,7 @@ const quick = (db: Database, t: Tagged, lineOf: (event: StoredEvent) => string) 
           .query<EventRow, [string, number, number, number]>(
             "SELECT e.* FROM tags t JOIN events e ON e.seq = t.seq WHERE t.conversation = ? AND e.time > ? AND t.seq < ? ORDER BY t.seq DESC LIMIT ?",
           )
-          .all(c, t.event.time - EARLIER_WITHIN, t.event.seq, EARLIER)
+          .all(c, original(t).time - EARLIER_WITHIN, t.event.seq, EARLIER)
           .toReversed()
   const expected = openExpectations(db, [t.home]).filter(plain)
   return [
@@ -642,7 +684,7 @@ const quick = (db: Database, t: Tagged, lineOf: (event: StoredEvent) => string) 
     before.length > 0
       ? `Earlier in its conversation: ${before.map((r) => clip(lineOf(stored(r)), 160)).join(" | ")}`
       : "",
-    `Event (${when(t.event.time)}): ${t.line.text}`,
+    `Event (${when(original(t).time)}): ${t.line.text}`,
   ]
     .filter((x) => x !== "")
     .join("\n\n")
@@ -689,6 +731,7 @@ const answerOf = (
     // and a client's own report (a crash, a hang) is a diagnostic, never a line, nor a job's.
     line:
       !owned &&
+      !original(t).historical &&
       field(a, "line") === true &&
       t.line.home === undefined &&
       t.line.fast !== true &&
@@ -838,7 +881,7 @@ const recordedBefore = (db: Database, t: Tagged) => {
  */
 const historicalMessage = (t: Tagged, now: number) => {
   const m = messageOf(t.event.type, t.event.payload, t.event.time)
-  return m !== null && m.sender.me !== true && m.at < now - LATE_MS
+  return m !== null && (readChange(t.event) || (m.sender.me !== true && m.at < now - LATE_MS))
 }
 
 /** The user wrote in a conversation this recently: they're in it now. */
@@ -1096,6 +1139,7 @@ const hitsOf = (
 const bears = (db: Database, t: Tagged) =>
   BEARING.wakes !== null &&
   lets(BEARING.wakes, t.event) &&
+  !activityOf(t.event, Date.now()).historical &&
   firstAbout(db, t, text(field(bodyOf(t.event.payload), "entity")))
 
 // Triage's reads, by name, so they run in the core's reader threads (brain's reads.ts). `lines`
@@ -1384,7 +1428,7 @@ export const makeTriage = (config: TriageConfig) =>
         const where = `${space}\n${key}`
         const open = shown.get(where) ?? (yield* brain.read(openLineRead, registeredAs, space, key))
         const said =
-          open !== null && t.event.time - open.updated < LINE_FRESH && open.said === t.line.text
+          open !== null && original(t).time - open.updated < LINE_FRESH && open.said === t.line.text
             ? open.seq
             : null
         const id = Number(a.same.slice(1))
@@ -1394,7 +1438,7 @@ export const makeTriage = (config: TriageConfig) =>
         shown.set(where, {
           seq: same ?? t.event.seq,
           note,
-          updated: t.event.time,
+          updated: original(t).time,
           said: t.line.text,
         })
         return same === null ? { line: true, key } : { line: true, key, same }
@@ -1434,7 +1478,7 @@ export const makeTriage = (config: TriageConfig) =>
           lines: (space: SpaceId): ReadonlySet<number> => sortedIn.shown.get(space) ?? new Set(),
         }
         const done = yield* model === undefined
-          ? models.complete("triage", stable, c.item)
+          ? models.complete("triage", stable, c.item, [], catchUpEffort(batch.length, late))
           : models.completeOn(model, stable, c.item)
         const reply = yield* checkedReply(done.text, batch.length)
         // What the fast path woke already: noted here, not woken twice.
@@ -1501,7 +1545,7 @@ export const makeTriage = (config: TriageConfig) =>
             )
             items.push({
               seq: t.event.seq,
-              time: t.event.time,
+              time: original(t).time,
               space: home,
               verdict,
               note,
@@ -1556,14 +1600,7 @@ export const makeTriage = (config: TriageConfig) =>
           // including a source replaying old messages under fresh tags.
           if (batch.length > BATCH) {
             const now = Date.now()
-            if (
-              !batch.every(
-                (t) =>
-                  cameLate(t, now) ||
-                  (messageOf(t.event.type, t.event.payload, t.event.time)?.at ?? now) <
-                    now - LATE_MS,
-              )
-            ) {
+            if (!batch.every((t) => cameLate(t, now))) {
               size = BATCH
               continue
             }
@@ -1719,7 +1756,7 @@ export const makeTriage = (config: TriageConfig) =>
               source: "triage",
               payload: {
                 seq: t.event.seq,
-                time: t.event.time,
+                time: original(t).time,
                 space: t.home,
                 note: clip(t.line.text, 120),
                 probability: p,
@@ -1918,7 +1955,7 @@ export const makeTriage = (config: TriageConfig) =>
               source: "triage",
               payload: {
                 seq: t.event.seq,
-                time: t.event.time,
+                time: original(t).time,
                 space: t.home,
                 note,
                 probability,

@@ -84,6 +84,8 @@ export interface Receipt {
 }
 
 export interface BrainShape {
+  /** Last event from before this process opened the log. */
+  readonly openedAt: number
   readonly dispatch: (command: Command) => Effect.Effect<Receipt, Rejected>
   /** Batched with other calls into one transaction; resolves once committed. */
   readonly ingest: (events: readonly Incoming[]) => Effect.Effect<void, Rejected>
@@ -691,6 +693,7 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
     )
 
   return {
+    openedAt: head(),
     dispatch,
     ingest,
     register,

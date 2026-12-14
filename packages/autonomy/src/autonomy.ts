@@ -24,6 +24,7 @@ import { seedAlarms, seedMemories } from "./seeds.ts"
 import { sensesWatch } from "./senses.ts"
 import { dialNumber, settingsConfig, untune } from "./settings.ts"
 import { surpriseConfig } from "./surprise.ts"
+import { triageWatch } from "./triage-gap.ts"
 import { triageConfig, triageLayer } from "./triage.ts"
 import type { TriageConfig } from "./triage.ts"
 
@@ -140,6 +141,7 @@ export const autonomyWorkers = (config: AutonomyConfig) =>
       yield* Effect.forkScoped(afterChecks)
       // Extensions in trouble wake Home's work at once.
       yield* Effect.forkScoped(sensesWatch({ threadOf: config.threadOf, kick: sessions.kick }))
+      yield* Effect.forkScoped(triageWatch({ threadOf: config.threadOf, kick: sessions.kick }))
       // Running work going about it the wrong way is asked, once, whether there's a better way.
       yield* Effect.forkScoped(approachWatch(sessions.kick))
       // Items that close themselves once their query finds something, as Switchboard's watches did.
