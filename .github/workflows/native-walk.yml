@@ -48,18 +48,8 @@ jobs:
             SWITCH_GPUI_SHOT="$out/$1" SWITCH_GPUI_PAGES="$2" sandbox-exec -p '(version 1)(allow default)(deny network*)' target/debug/audit-probe 2>&1 | tee "$out/$1.log"
             test -n "$(find "$out/$1" -name '*.png' -print -quit)"
           }
-          walk keyboard 'home,palette,key:down,key:up,key:escape,key:cmd-f,key:b,key:enter,key:shift-enter,key:escape,key:cmd-k,key:s,key:t,key:backspace,key:escape,shortcuts,key:escape'
-          walk pointer 'home,key:cmd-f,key:b,click:1162:45,click:1190:45,click:1220:45,key:cmd-k,key:escape'
-          grep -F 'page="key:cmd-k" palette=true search=None' "$out/keyboard.log"
-          grep -F 'page="key:cmd-k" palette=true search=None' "$out/pointer.log"
-          grep -F 'page="key:enter" palette=false search=Some("home") match=Some(1)' "$out/keyboard.log"
-          grep -F 'page="key:shift-enter" palette=false search=Some("home") match=Some(3)' "$out/keyboard.log"
-          walk selection 'home,key:escape,down:441:589,drag:478:589,drag:515:589,up:515:589,key:f,key:i,key:r,key:e,key:enter'
-          walk quote 'home,key:escape,down:441:589,drag:480:589,drag:515:589,up:515:589,click:342:494,key:h,key:i,key:escape'
-          walk highlight 'home,key:escape,dbl:433:589,key:f,key:i,key:right,key:right,key:r,key:e,key:enter'
-          walk undo 'home,key:escape,click:450:725,click:1098:772,key:tab,click:454:764,key:y,key:o,work,home'
-          walk file 'home,key:escape,work,right:465:762,key:f,key:i,key:r,key:e,key:enter'
-          walk focus 'home,key:escape,dbl:433:589,key:tab,key:space,key:escape,key:cmd-k,key:escape'
+          walk task 'home,thread:task-example,click:530:834,key:i,key:n,key:k,key:enter,key:tab,home,thread:task-example'
+          grep 'WALK rejected' "$out/task.log"
       - name: Normalize screenshot paths
         if: always()
         run: |

@@ -11,6 +11,7 @@ s=s.replace('mod net;', '#[path="audit_net.rs"] mod net;')
 net=P('src/net.rs').read_text().replace('        rt.spawn(run(rx, ui, net.clone()));','''        drop(rx);
         assert!(outbox::quiet());
         let snapshot=json!({"spaces":[{"id":"work","name":"Studio","parent":"home"}],
+        "threads":[{"id":"task-example","parent":"space:home","title":"Sample work","status":"running","opened":3,"home":"home","stage":"drawing"}],
         "warm":[{"space":"work","seq":2}],
         "actions":[{"id":"review","space":"home","body":"Choose a color","title":"Choose a print","kind":"question","options":["Blue","Red"],"at":1}],
         "chats":[{"space":"work","lines":[{"seq":4,"home":"work","who":"agent","text":"","attachments":[{"blob":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"Notes.txt","type":"text/plain","size":8}]}]},{"space":"home","lines":[{"seq":1,"home":"home","who":"agent","text":"Which print should we use?"},{"seq":2,"home":"home","who":"user","text":"Show me both colors."},{"seq":3,"home":"home","who":"agent","text":"Ocean blue or deep red?"}]}]});
@@ -25,6 +26,13 @@ net=P('src/net.rs').read_text().replace('        rt.spawn(run(rx, ui, net.clone(
 net=net[:net.index('pub fn held_snapshot()')]+'''pub fn held_snapshot() -> Option<Snapshot> { None }
 '''+net[net.index('#[cfg(test)]',net.index('pub fn held_snapshot()')):]
 assert 'rt.spawn(run(rx' not in net and 'platform::start(cx)' not in s
+i=net.index('        if outbox::quiet() {',net.index('pub fn command(&self'))
+net=net[:i]+'''        if command=="thread.steer" {
+            eprintln!("WALK rejected {}",payload);
+            let _=reply.send(Err("Offline fixture".into()));
+            return rx;
+        }
+'''+net[i:]
 P('src/audit_net.rs').write_text(net)
 P('src/audit_probe.rs').write_text(s)
 s=s.replace('        reading::init(cx);','''        assert!(outbox::quiet());
