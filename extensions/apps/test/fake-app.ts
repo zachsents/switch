@@ -13,6 +13,10 @@ await lines(Bun.stdin.stream(), (line) => {
   const m = parse(line)
   if (m?.id !== undefined) {
     const method = typeof m.method === "string" ? m.method : ""
+    // `exit` ends it, as an app reinstalled under it does.
+    if (method === "tools/call" && JSON.stringify(m.params).includes('"name":"exit"')) {
+      process.exit(0)
+    }
     process.stdout.write(
       `${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: results[method] ?? {} })}\n`,
     )

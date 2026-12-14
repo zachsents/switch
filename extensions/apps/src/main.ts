@@ -83,11 +83,21 @@ const find = (app: (typeof APPS)[number]) =>
     .find((binary) => existsSync(binary))
 const children = new Map<string, Child>()
 for (const app of APPS) {
-  const binary = find(app)
-  if (binary === undefined) {
+  if (find(app) === undefined) {
     process.stderr.write(`${app.name} isn't installed in ${dirs.join(" or ")}\n`)
   } else {
-    children.set(app.prefix, spawnChild(app, binary, heard))
+    // Started again by itself whenever it exits (an app reinstalled), found afresh each time.
+    children.set(
+      app.prefix,
+      spawnChild(
+        app,
+        () => find(app),
+        heard,
+        () => {
+          beat()
+        },
+      ),
+    )
   }
 }
 
@@ -115,8 +125,9 @@ const beatTo = new Set<unknown>()
 /** How it is: its apps' servers up, what isn't and why. */
 const heartbeat = () => {
   const up = [...children.values()].filter((c) => !c.exited())
-  // An app that isn't installed is left out, not failing: a Mac may have any of them.
-  const down = [...children.values()].filter((c) => c.exited()).map((c) => `${c.name} exited`)
+  // An app that isn't installed is left out, not failing: a Mac may have any of them. One that
+  // exited is started again; it's failing only while it keeps exiting or its binary is gone.
+  const down = [...children.values()].map((c) => c.failing()).filter((f) => f !== null)
   return {
     entity: `sense:${EXTENSION}`,
     summary: up.map((c) => c.name).join(", ") || "no apps",
