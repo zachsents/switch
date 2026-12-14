@@ -1334,6 +1334,73 @@ def retry_skipped(con):
 
 MESSAGE_PAGE = 200
 """How many messages one look reads at most; the rest wait for the next."""
+BACKFILL_AGE_NS = 7 * 86400 * 10**9
+BACKFILL_PAGES = 20
+BACKFILL_PREDICATE = "icloud-sync-cluster-v1"
+"""Old texts downloading onto this Mac from iCloud Messages are not new events. A row is one only when
+Messages marks it as synced from the cloud (ck_sync_state 1 and a CloudKit record id), it is older
+than the newest message this sense recorded as live by more than a week, and a row next to it (its
+ROWID neighbour) is the same: a downloaded run, never a lone old message among live ones. A message
+that arrived while this was down is newer than the newest live one; a late delivery arrives alone
+and not yet synced. Both, and anything the database can't show, are recorded as ever."""
+
+
+def live_horizon(con, now):
+    """The newest send time (chat.db ns) of a message recorded live, or, before there is one, of the
+    newest message Messages has not yet synced up (one made here, so live). None when unknown."""
+    d = seen.get("live_date")
+    if d is None:
+        try:
+            row = con.execute("SELECT max(date) FROM message WHERE ck_sync_state = 0 AND date <= ?",
+                              (int((now - APPLE_EPOCH) * 1e9),)).fetchone()
+            d = row[0] if row else None
+        except sqlite3.Error:
+            d = None
+        if d:
+            seen["live_date"] = d
+    return d
+
+
+def cloud_backfill(con, rows, horizon):
+    """The ROWIDs among rows verified as old iCloud Messages sync (BACKFILL_PREDICATE)."""
+    if not horizon or not rows:
+        return set()
+    cutoff = horizon - BACKFILL_AGE_NS
+    ids = [r["rowid"] for r in rows]
+    want = sorted({i + d for i in ids for d in (-1, 0, 1) if i + d > 0})
+    try:
+        found = {r[0]: (r[1], r[2], r[3]) for r in con.execute(
+            "SELECT ROWID, date, ck_sync_state, ck_record_id IS NOT NULL FROM message "
+            f"WHERE ROWID IN ({','.join('?' * len(want))})", want)}
+    except sqlite3.Error:
+        return set()
+
+    def old(i):
+        x = found.get(i)
+        return x is not None and bool(x[0]) and x[0] < cutoff and x[1] == 1 and bool(x[2])
+
+    return {i for i in ids if old(i) and (old(i - 1) or old(i + 1))}
+
+
+def record_backfill(rows, born):
+    """Rows not recorded as new events, as one audit record: the predicate, their ROWID span, how many,
+    their send-time span and a digest of their guids with a few hashed samples, never the texts."""
+    if not rows:
+        return
+    guids = sorted(r["guid"] for r in rows)
+    times = [t for t in (apple_ms(r["date"]) for r in rows) if t]
+    digest = hashlib.sha256("\n".join(guids).encode()).hexdigest()
+    first, last = rows[0]["rowid"], rows[-1]["rowid"]
+    total = seen.setdefault("backfill", {"count": 0, "last_rowid": 0})
+    total["count"] += len(rows)
+    total["last_rowid"] = last
+    facts = {"predicate": BACKFILL_PREDICATE, "decision": "skipped", "count": len(rows), "total": total["count"],
+             "from_rowid": first, "to_rowid": last, "db_born": born,
+             "oldest_at": iso(min(times)) if times else None, "newest_at": iso(max(times)) if times else None,
+             "guid_digest": digest,
+             "samples": [hashlib.sha256(g.encode()).hexdigest()[:16] for g in guids[:5]]}
+    app.emit("backfill_skipped", {"entity": f"sense:{NAME}:backfill", "summary": f"Skipped {len(rows)} old iCloud Messages sync rows"[:200],
+                                  "facts": facts}, id=f"backfill-skipped:{born}:{first}-{last}")
 
 
 def messages_once(now=None, changed_db=True):
@@ -1375,19 +1442,51 @@ def messages_once(now=None, changed_db=True):
         fresh = con.execute(MESSAGE_ROWS + "WHERE m.ROWID > ? AND m.ROWID <= ? AND m.date >= ? "
                             "AND m.item_type = 0 AND m.associated_message_type = 0 ORDER BY m.ROWID",
                             (live_after, top, int((now - FRESH_S - APPLE_EPOCH) * 1e9))).fetchall()
+        horizon = live_horizon(con, now)
         for row in fresh:
             try:
                 read = emit_message(con, row)
                 live[row["guid"]] = {"rowid": row["rowid"], "read": read}
                 if not read:
                     seen["unread"][row["guid"]] = row["rowid"]
+                seen["live_date"] = max(seen.get("live_date") or 0, row["date"] or 0)
             except Exception as e:
                 skip(row, e)
         seen["live_rowid"] = top
+        # Old iCloud sync (BACKFILL_PREDICATE) is no new event, held or not: the cursor passes it unrecorded.
+        for _ in range(BACKFILL_PAGES):
+            if top <= seen["rowid"]:
+                break
+            page = con.execute(MESSAGE_ROWS + "WHERE m.ROWID > ? AND m.ROWID <= ? AND m.item_type = 0 AND m.associated_message_type = 0 "
+                               "ORDER BY m.ROWID LIMIT ?", (seen["rowid"], top, MESSAGE_PAGE)).fetchall()
+            old = cloud_backfill(con, page, horizon)
+            lead = []
+            for row in page:
+                # One the live lane already recorded passes with them; it keeps its read-state in unread.
+                if row["rowid"] not in old and row["guid"] not in live:
+                    break
+                lead.append(row)
+            if not any(r["rowid"] in old for r in lead):
+                break
+            record_backfill([r for r in lead if r["rowid"] in old], born)
+            seen["rowid"] = lead[-1]["rowid"]
+            for row in lead:
+                live.pop(row["guid"], None)
+            if len(lead) < len(page):
+                break
+            if len(page) < MESSAGE_PAGE:
+                seen["rowid"] = top
+                break
         allowed = top > seen["rowid"] and history_allowed(now)
         rows = con.execute(MESSAGE_ROWS + "WHERE m.ROWID > ? AND m.ROWID <= ? AND m.item_type = 0 AND m.associated_message_type = 0 "
                            "ORDER BY m.ROWID LIMIT ?", (seen["rowid"], top, MESSAGE_PAGE)).fetchall() if allowed else []
+        old = cloud_backfill(con, rows, horizon)
+        record_backfill([r for r in rows if r["rowid"] in old], born)
         for row in rows:
+            if row["rowid"] in old:
+                seen["rowid"] = row["rowid"]
+                live.pop(row["guid"], None)
+                continue
             try:
                 emitted = live.get(row["guid"])
                 read = message_read(row)
