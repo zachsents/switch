@@ -51,6 +51,9 @@ jobs:
           }
           walk task 'home,thread:task-example,click:530:834,key:i,key:n,key:k,key:enter,key:tab,home,thread:task-example'
           grep 'WALK recovered ink' "$out/task.log"
+          grep -F 'WALK seed thread:task-example "ink"' "$out/task.log"
+          grep 'WALK rendered thread:task-example' "$out/task.log" | tail -1 | grep -F '"ink"'
+          walk edit 'home,key:escape,click:578:835,key:a,key:b,key:shift-left,key:c,key:cmd-z,key:cmd-shift-z,work,home,key:cmd-a,key:backspace,work,home'
           walk highlight 'home,key:escape,right:455:589,key:f,key:i,key:right,key:right,key:burst'
           walk thread 'home,key:escape,right:455:589,key:tab,key:space,click:1000:834,key:a,key:b,key:escape'
           grep -F '"reaction":"🔥"' "$out/highlight.log"
