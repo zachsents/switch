@@ -131,6 +131,8 @@ export {
   provides,
   refusal,
   simpleCommands,
+  sshCall,
+  sshCalls,
   sshHeavy,
   sshRefusal,
   standIns,

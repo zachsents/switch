@@ -26,10 +26,17 @@
 // command's heredoc or already on the disk; only a repository's own tracked script runs, as its
 // waits are bounded and reviewed. A script set through scripts_set isn't a shell command, and stays
 // allowed.
+// On every machine, an agent's heavy work over ssh on a machine that only serves (`service-only`,
+// the core's) is refused, by any name ssh reaches it by (service.ts): by the hook, and by the ssh
+// stand-in in a turn's shell and a script's, which read the machines from a file the core keeps
+// on each host (guard-machines.json). On a Mac, a Claude Code session the user starts themselves,
+// carrying no mark, has the same hook too (`--standalone`, in ~/.claude/settings.json), as on Dec 13
+// one stopped what it shouldn't have over ssh; their own terminal's ssh stays as it is. Until then
+// a guard made by hand outside the repository did this, and refused the backup pull's timestamp.
 // On every machine, a pkill or pgrep with an option after its pattern is refused, and a pkill -f
 // matching the user's name or home folder (pkill.ts): macOS reads late options as more patterns,
 // and on Dec 11 one killed every extension, Claude session and app of the user's on a Mac.
-import { readFileSync, statSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type { Guard } from "@switch/agent"
@@ -55,6 +62,7 @@ import { maintenance } from "./maintenance.ts"
 import { pkillMisordered, pkillRefusal } from "./pkill.ts"
 import { simGate } from "./sim-gate.ts"
 import { compiled } from "./self.ts"
+import { serviceRefusal, sshArgvRefusal } from "./service.ts"
 
 // A heredoc's lines, unless a shell (sh, bash, zsh, ssh) runs them: what `cat` or `tee` writes to a
 // file, or `python` reads, is data, not this command's loop.
@@ -172,10 +180,56 @@ export const SLEEP_LOOP =
 
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
+/** Where a host keeps the machines its guard keeps heavy work over ssh off, as the core sends them. */
+export const machinesFileOf = (dir: string) => path.join(dir, "guard-machines.json")
+
+const GuardMachines = Schema.Struct({
+  kept: Schema.Array(Schema.String),
+  services: Schema.Array(Schema.String),
+})
+const decodeMachines = Schema.decodeUnknownOption(Schema.fromJsonString(GuardMachines))
+
+/** The machines in `file` (machinesFileOf), none when it's missing or unreadable. */
+export const readMachines = (file: string | undefined) => {
+  const text = file === undefined || file === "" ? null : textOf(file)
+  const found = text === null ? Option.none() : decodeMachines(text)
+  return Option.isSome(found) ? found.value : { kept: [], services: [] }
+}
+
+const selfWords = () => (compiled ? [process.execPath] : [process.execPath, Bun.main])
+
+/**
+ * In `bin`, the stand-in for `program` that rechecks an agent's call of it after expansion, even
+ * when a script runs it or the provider has no hook: one that stops the core or bulk-writes the
+ * brain; for ssh, given the host's `machines` file, too, heavy work on a machine that only serves
+ * (service.ts). Written in place of what was there, a link to a guard made by hand too.
+ */
+export const standIn = (bin: string, program: string, machines?: string) => {
+  const ssh = program === "ssh" && machines !== undefined
+  const self = [...(ssh ? [`SWITCH_GUARD_MACHINES=${quote(machines ?? "")}`] : []), ...selfWords().map(quote)].join(" ")
+  // Every ssh call, once the host has machines to keep heavy work off.
+  const services = ssh
+    ? `
+    *) if [ -s ${quote(machines ?? "")} ]; then ${self} guard --argv ssh "$@" || exit 1; fi ;;`
+    : ""
+  writeFileAtomic(
+    path.join(bin, program),
+    `#!/bin/sh
+if [ -n "$SWITCH_WORK" ]; then
+  case "$*" in
+    *switch-core*|*ax.switch.core*|*brain.db*) ${self} guard --argv ${program} "$@" || exit 1 ;;${services}
+  esac
+fi
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF ${quote(bin)} | paste -sd: -)
+export PATH
+exec ${program} "$@"
+`,
+    { mode: 0o755 },
+  )
+}
+
 // Sourced before each shell command: `bin` first on PATH, however the shell's PATH was changed.
-const envFileOf = (root: string, bin: string) => {
-  // Recheck after expansion, even when a script runs the command or the provider has no hook.
-  const self = compiled ? [process.execPath] : [process.execPath, Bun.main]
+const envFileOf = (root: string, bin: string, machines: string) => {
   for (const program of ["ssh", "systemctl", "launchctl", "sqlite3"]) {
     if (program === "systemctl" && process.platform !== "linux") {
       continue
@@ -183,20 +237,7 @@ const envFileOf = (root: string, bin: string) => {
     if (program === "launchctl" && process.platform !== "darwin") {
       continue
     }
-    writeFileAtomic(
-      path.join(bin, program),
-      `#!/bin/sh
-if [ -n "$SWITCH_WORK" ]; then
-  case "$*" in
-    *switch-core*|*ax.switch.core*|*brain.db*) ${self.map(quote).join(" ")} guard --argv ${program} "$@" || exit 1 ;;
-  esac
-fi
-PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF ${quote(bin)} | paste -sd: -)
-export PATH
-exec ${program} "$@"
-`,
-      { mode: 0o755 },
-    )
+    standIn(bin, program, machines)
   }
   const envFile = path.join(root, "env.sh")
   writeFileAtomic(envFile, `export PATH=${quote(bin)}:"$PATH"\n`)
@@ -228,12 +269,12 @@ export const guardOf = (
   if (provides.includes(PERSONAL)) {
     const root = path.join(dir, "laptop-guard")
     const bin = wipeStandIns(standIns(path.join(root, "bin")), allow)
-    return { hook: hookOf(), bin, envFile: envFileOf(root, bin) }
+    return { hook: hookOf(), bin, envFile: envFileOf(root, bin, machinesFileOf(dir)) }
   }
   if (platform !== "darwin") {
     const root = path.join(dir, "wipe-guard")
     const bin = wipeStandIns(path.join(root, "bin"), allow)
-    return { hook: hookOf("--wipes"), bin, envFile: envFileOf(root, bin) }
+    return { hook: hookOf("--wipes"), bin, envFile: envFileOf(root, bin, machinesFileOf(dir)) }
   }
   const root = path.join(dir, "sim-gate")
   const noBuilds = provides.includes(NO_BUILDS)
@@ -245,19 +286,21 @@ export const guardOf = (
   return {
     hook: hookOf(noBuilds ? "--no-builds" : "--wipes"),
     bin,
-    envFile: envFileOf(root, bin),
+    envFile: envFileOf(root, bin, machinesFileOf(dir)),
   }
 }
 
 /**
- * Its hook in Claude Code's settings, naming the machines to run heavy work on instead, and the
- * user's laptops (`--laptops=`, last, which an older host's guard passes over): what an agent runs
- * there over ssh is refused as on them.
+ * Its hook in Claude Code's settings, naming the machines to run heavy work on instead, the user's
+ * laptops (`--laptops=`), what an agent runs there over ssh refused as on them, and the machines
+ * that only serve (`--services=`), by every name ssh reaches them by: last, which an older host's
+ * guard passes over.
  */
 export const guardHook = (
   hook: string,
   elsewhere: readonly string[],
   laptops: readonly string[] = [],
+  services: readonly string[] = [],
 ) => {
   const words = [hook]
   if (elsewhere.length > 0) {
@@ -265,6 +308,9 @@ export const guardHook = (
   }
   if (laptops.length > 0) {
     words.push(quote(`--laptops=${laptops.join(",")}`))
+  }
+  if (services.length > 0) {
+    words.push(quote(`--services=${services.join(",")}`))
   }
   return {
     matcher: "Bash",
@@ -283,14 +329,19 @@ const decodeInput = Schema.decodeUnknownOption(
 )
 
 /**
- * `switch guard --allow=<file> [--no-builds | --wipes] [machines] [--laptops=<machines>]`: a
+ * `switch guard --allow=<file> [--no-builds | --wipes] [machines] [--laptops=<machines>]
+ * [--services=<names>]`: a
  * PreToolUse hook's answer, on stdout. Every mode refuses a delete of what `kept` protects, and an
  * agent's heavy work over ssh on a laptop; `--no-builds` refuses an agent's cargo builds too, and
  * on the laptop (machines, or nothing), all heavy work.
  */
 export const guard = async () => {
   if (process.argv[3] === "--argv") {
-    const why = maintenance(process.argv.slice(4).join(" "))
+    const [program = "", ...rest] = process.argv.slice(4)
+    const { services } = readMachines(process.env.SWITCH_GUARD_MACHINES)
+    const why =
+      maintenance([program, ...rest].join(" ")) ??
+      (program === "ssh" ? sshArgvRefusal(rest, services) : null)
     if (why !== null) {
       console.error(why)
       process.exitCode = 1
@@ -308,6 +359,13 @@ export const guard = async () => {
   }
   const cwd = input.value.cwd === undefined ? {} : { cwd: input.value.cwd }
   const args = process.argv.slice(3)
+  if (args.includes("--standalone")) {
+    const why = standaloneRefusal(command, args, cwd)
+    if (why !== null) {
+      deny(why)
+    }
+    return
+  }
   const allowFile = args.find((a) => a.startsWith("--allow="))?.slice("--allow=".length)
   const wiped = wipes(command, { ...cwd, allow: allowed(allowFile) })
   if (wiped !== null) {
@@ -332,6 +390,105 @@ export const guard = async () => {
 }
 
 /**
+ * In a session the user started themselves (`--standalone`, no mark), why its command is refused:
+ * only what it runs over ssh on a laptop or a machine that only serves (`--machines=`, the host's
+ * file), and a stop of the core or a bulk write of the brain. Nothing else of the turns' guard.
+ */
+export const standaloneRefusal = (command: string, args: readonly string[], cwd: { cwd?: string }) => {
+  const file = args.find((a) => a.startsWith("--machines="))?.slice("--machines=".length)
+  const { kept, services } = readMachines(file)
+  const remote = sshHeavy(command, kept, cwd)
+  return (
+    maintenance(command) ??
+    serviceRefusal(command, services) ??
+    (remote === null ? null : sshRefusal(`run ${remote}`))
+  )
+}
+
+/**
+ * The entry in Claude Code's user settings (`settings`, ~/.claude/settings.json's) that gives a
+ * session the user starts themselves the standalone hook, in place of one an older host put there;
+ * its other entries are kept. Null when the settings can't be read as an object, or already have it.
+ */
+export const withStandalone = (settings: string | null, dir: string): string | null => {
+  let parsed: unknown = {}
+  try {
+    parsed = settings === null || settings.trim() === "" ? {} : JSON.parse(settings)
+  } catch {
+    return null
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null
+  }
+  const command = [
+    ...selfWords(),
+    "guard",
+    "--standalone",
+    `--machines=${machinesFileOf(dir)}`,
+  ]
+    .map(quote)
+    .join(" ")
+  const all: Record<string, unknown> = Object.fromEntries(Object.entries(parsed))
+  const hooks: Record<string, unknown> =
+    typeof all.hooks === "object" && all.hooks !== null && !Array.isArray(all.hooks)
+      ? Object.fromEntries(Object.entries(all.hooks))
+      : {}
+  const pre: unknown = hooks.PreToolUse
+  const before: unknown[] = Array.isArray(pre) ? pre.map((e: unknown) => e) : []
+  const entry = { matcher: "Bash", hooks: [{ type: "command", command, timeout: 10 }] }
+  if (before.some((e) => JSON.stringify(e) === JSON.stringify(entry))) {
+    return null
+  }
+  const PreToolUse = [...before.map(without).filter((g) => g !== null), entry]
+  return `${JSON.stringify({ ...all, hooks: { ...hooks, PreToolUse } }, null, 2)}\n`
+}
+
+/** Whether a hook is the standalone guard, as any host's release wrote it: `<switch> guard --standalone …`. */
+const ours = (hook: unknown) =>
+  typeof hook === "object" &&
+  hook !== null &&
+  "command" in hook &&
+  typeof hook.command === "string" &&
+  /^'[^']*' (?:'[^']*' )?'guard' '--standalone' /u.test(hook.command)
+
+/**
+ * A settings group without the standalone guard's hook, or null when that was all it held; any
+ * other hook in it stays.
+ */
+const without = (group: unknown): unknown => {
+  if (typeof group !== "object" || group === null || !("hooks" in group) || !Array.isArray(group.hooks)) {
+    return group
+  }
+  const all: unknown[] = group.hooks.map((h: unknown) => h)
+  const left = all.filter((h) => !ours(h))
+  if (left.length === all.length) {
+    return group
+  }
+  return left.length === 0 ? null : { ...group, hooks: left }
+}
+
+/** Puts the standalone hook in the user's Claude Code settings in `home`, if it isn't there. */
+export const installStandalone = (dir: string, home = os.homedir()) => {
+  const file = path.join(home, ".claude", "settings.json")
+  const there = existsSync(file) ? lstatSync(file) : null
+  // A link (to a dotfiles repository) is theirs to change: written over, it would stop being one.
+  if (there?.isSymbolicLink() === true) {
+    return false
+  }
+  const text = textOf(file)
+  if (text === null && there !== null) {
+    return false
+  }
+  const next = withStandalone(text, dir)
+  if (next !== null) {
+    mkdirSync(path.dirname(file), { recursive: true })
+    // As private as it was: Claude Code keeps it 0600.
+    writeFileAtomic(file, next, { mode: there === null ? 0o600 : there.mode % 0o1000 })
+  }
+  return next !== null
+}
+
+/**
  * Why the heavy work a command runs is refused, by the hook's mode, or null: over ssh on one of
  * the user's laptops (`--laptops=`) from any machine, and by the mode, cargo builds or all of it.
  */
@@ -342,8 +499,11 @@ const heavyRefusal = (command: string, args: readonly string[], cwd: { cwd?: str
   const laptops = (args.find((a) => a.startsWith("--laptops="))?.slice("--laptops=".length) ?? "")
     .split(",")
     .filter((m) => m !== "")
+  const services = (args.find((a) => a.startsWith("--services="))?.slice("--services=".length) ?? "")
+    .split(",")
+    .filter((m) => m !== "")
   // On Dec 10 a task on another machine built the desktop app over ssh on the user's laptop.
-  const unsafe = marked ? maintenance(command) : null
+  const unsafe = marked ? (maintenance(command) ?? serviceRefusal(command, services)) : null
   if (unsafe !== null) {
     return unsafe
   }

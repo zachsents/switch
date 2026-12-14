@@ -118,6 +118,7 @@ import { credentialsConfig, extensionToken } from "./credentials.ts"
 import { IDENTITY, line, makeContext, spaceOf, threadOf } from "./context.ts"
 import { findConfig, historyApp } from "./find.ts"
 import { guardHook, guardOf } from "./guard.ts"
+import { keptOf, servicesOf } from "./service.ts"
 import { makeHost } from "./host.ts"
 import { notifier, notifyConfig } from "./notify.ts"
 import { reportsConfig } from "./reports.ts"
@@ -357,13 +358,13 @@ const layerSessions = Layer.unwrap(
       ),
     ]
     // The user's laptops: what an agent runs there over ssh is refused as on them (guard.ts).
-    const laptops = () => [
-      ...new Set(
-        [...hosts.all.map((h) => h.machine), { id: c.machine, provides: c.provides }]
-          .filter((m) => m.provides.includes(PERSONAL) || m.provides.includes("service-only"))
-          .map((m) => m.id),
-      ),
+    const known = () => [
+      ...hosts.all.map((h) => h.machine),
+      { id: c.machine, provides: c.provides },
     ]
+    const laptops = () => keptOf(known())
+    // The machines that only serve, by every name ssh reaches them by: kept light (service.ts).
+    const services = () => servicesOf(known())
     return Sessions.layer({
       system: brain
         .read(identityRead)
@@ -384,7 +385,9 @@ const layerSessions = Layer.unwrap(
         Effect.map(query(m), (q) =>
           hookSettings(
             `${base(m)}/hooks`,
-            m.guard?.hook === undefined ? [] : [guardHook(m.guard.hook, elsewhere(), laptops())],
+            m.guard?.hook === undefined
+              ? []
+              : [guardHook(m.guard.hook, elsewhere(), laptops(), services())],
             q,
           ),
         ),

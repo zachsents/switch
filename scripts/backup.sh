@@ -104,11 +104,18 @@ say "$label: start"
 # step that ran then (the freezes during the Dec 13 19:59 backup could be told from no step's lines).
 step_at=$t0
 step_name=setup
+# step <name> ends the running step and starts <name>; step_end ends the last one.
 step() {
+  next=${1:?step takes the name of the step that starts}
   now=$(date +%s)
-  say "step $step_name done in $((now - step_at)) s${1:+, $1 starts}"
+  say "step $step_name done in $((now - step_at)) s, $next starts"
   step_at=$now
-  step_name=$1
+  step_name=$next
+}
+step_end() {
+  now=$(date +%s)
+  say "step $step_name done in $((now - step_at)) s"
+  step_at=$now
 }
 gb() { awk -v k="$1" 'BEGIN { printf "%.1f GB", k / 1048576 }'; }
 # Free space on the disk the backups are on, in KB.
@@ -580,7 +587,7 @@ for s in json.load(sys.stdin): print(s["short_id"], (s.get("tags") or [""])[0])'
   fi
   unset RESTIC_PASSWORD_FILE
 fi
-step
+step_end
 say "$label: $name in $(($(date +%s) - t0)) s, $packed node_modules packed; image $(gb "$(used)") used of its $(gb "$CAP")"
 room=$((CAP - $(used)))
 done_
