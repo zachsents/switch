@@ -100,6 +100,21 @@ const block = (c: Json): Block[] => {
  */
 const CALLERS_FAULT =
   /^(?:\w+: )?(?:invalid parameters\b|missing required argument `|unknown (?:command|tool) `)/u
+/**
+ * A batch's answer when a step failed: JSON, the step's own words in \`failed.error\`. The batch is
+ * the caller's fault when that step was (a point not on a face, a name the design lacks).
+ */
+const stepRefused = (why: string): boolean => {
+  if (!why.trimStart().startsWith("{")) {
+    return false
+  }
+  try {
+    const error = asJson(asJson(JSON.parse(why))?.failed)?.error
+    return typeof error === "string" && CALLERS_FAULT.test(error)
+  } catch {
+    return false
+  }
+}
 /** JSON-RPC's Invalid params. */
 const INVALID_PARAMS = -32_602
 
@@ -109,7 +124,7 @@ const INVALID_PARAMS = -32_602
  * couldn't write) stays an error.
  */
 export const failure = (why: string, code: number | null = null): Error =>
-  code === INVALID_PARAMS || CALLERS_FAULT.test(why)
+  code === INVALID_PARAMS || CALLERS_FAULT.test(why) || stepRefused(why)
     ? new Rejected({ reason: why, check: true })
     : new TypeError(why)
 

@@ -43,3 +43,9 @@ test("SolidCraft failing at the work stays an error", async () => {
   expect(refusal(error)).toBeNull()
   expect(String(error)).toContain("extrude failed")
 })
+
+test("a batch whose step the caller got wrong is a refusal, one the kernel failed is an error", async () => {
+  const bad = await execute({ command: "batch.position" })
+  expect(refusal(bad)).toContain("is not on a face of a body")
+  expect(refusal(await execute({ command: "batch.kernel" }))).toBeNull()
+})

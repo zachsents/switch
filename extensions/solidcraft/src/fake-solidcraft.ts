@@ -34,6 +34,20 @@ for await (const line of createInterface({ input: process.stdin })) {
           "invalid parameters for `browser.visibility`: no sketch, body, construction item or joint `body:base`",
         ),
       )
+    } else if (command === "batch.position") {
+      answer(
+        message.id,
+        said(
+          '{ "ok": false, "failed": { "command": "solid.hole", "error": "invalid parameters for `solid.hole`: `position` [0, 17, 5] is not on a face of a body", "index": 6 } }',
+        ),
+      )
+    } else if (command === "batch.kernel") {
+      answer(
+        message.id,
+        said(
+          '{ "ok": false, "failed": { "command": "extrude", "error": "extrude failed: no shell", "index": 2 } }',
+        ),
+      )
     } else {
       answer(message.id, said("extrude failed: the kernel couldn't close the shell"))
     }
