@@ -52,7 +52,7 @@ const deferrals = (db: Database, after: number) => {
     hole = db
       .query<Deferred, [number]>(`${columns} AND seq > ? ORDER BY seq DESC LIMIT 16`)
       .all(verified)
-      .reverse()
+      .toReversed()
       .find(unresolved)
   }
   return { verified, complete, saved, hole, through: latest?.through ?? 0, time: latest?.time ?? 0 }
@@ -68,15 +68,13 @@ interface Sample {
   at: number
 }
 
-const sampleRead = defineRead("autonomy/triage-gap/sample", (db, previous: Sample | null) => {
-  const deferred = deferrals(db, previous?.verified ?? 0)
-  const sorted =
-    db.query<{ through: number }, []>("SELECT through FROM triage_state WHERE id = 1").get()
-      ?.through ?? 0
-  const through = Math.max(sorted, deferred.through)
-  const head =
-    db.query<{ seq: number }, []>("SELECT seq FROM events ORDER BY seq DESC LIMIT 1").get()?.seq ??
-    0
+const oldest = (
+  db: Database,
+  through: number,
+  head: number,
+  deferredAt: number,
+  previous: Sample | null,
+) => {
   // Skip only known non-inputs. A full page of them is not proof of recovery.
   const rows = db
     .query<{ seq: number; time: number; source: string }, [number, number]>(
@@ -97,31 +95,58 @@ const sampleRead = defineRead("autonomy/triage-gap/sample", (db, previous: Sampl
         "SELECT time FROM events INDEXED BY events_type WHERE type = 'triage.sorted' ORDER BY seq DESC LIMIT 1",
       )
       .get()
-    since = Math.max(tag.time, last?.time ?? 0, deferred.time)
+    since = Math.max(tag.time, last?.time ?? 0, deferredAt)
   }
-  const gap = head - through
-  const next = { verified: deferred.verified, probe, first, since, gap, age, at: now }
+  return { probe, first, since, age, now, known: tag !== undefined || rows.length < PAGE }
+}
+
+const regular = (db: Database, next: Sample, previous: Sample | null) => {
+  const { age, at: now, since, first } = next
   const open = db.query("SELECT 1 FROM surprises WHERE id = ? AND status = 'open'")
   const lag = open.get(LAG) !== null
   const stopped = open.get(STOP) !== null
-  const waiting = open.get(HOLE) !== null
   const raise: string[] = []
   const clear: string[] = []
-  if (tag || rows.length < PAGE) {
-    const stuck = age >= STILL && now - since >= STILL
-    if (stuck) {
-      if (!stopped) {
-        raise.push(STOP)
-      }
-    } else if (stopped && (first === 0 || (previous && previous.first !== first))) {
-      clear.push(STOP)
+  const stuck = age >= STILL && now - since >= STILL
+  if (stuck) {
+    if (!stopped) {
+      raise.push(STOP)
     }
-    if (age >= OLD && !lag && !stopped && !stuck) {
-      raise.push(LAG)
-    } else if (age < CLEAR && lag) {
-      clear.push(LAG)
-    }
+  } else if (stopped && (first === 0 || (previous && previous.first !== first))) {
+    clear.push(STOP)
   }
+  if (age >= OLD && !lag && !stopped && !stuck) {
+    raise.push(LAG)
+  } else if (age < CLEAR && lag) {
+    clear.push(LAG)
+  }
+
+  return { raise, clear }
+}
+
+const sampleRead = defineRead("autonomy/triage-gap/sample", (db, previous: Sample | null) => {
+  const deferred = deferrals(db, previous?.verified ?? 0)
+  const sorted =
+    db.query<{ through: number }, []>("SELECT through FROM triage_state WHERE id = 1").get()
+      ?.through ?? 0
+  const through = Math.max(sorted, deferred.through)
+  const head =
+    db.query<{ seq: number }, []>("SELECT seq FROM events ORDER BY seq DESC LIMIT 1").get()?.seq ??
+    0
+  const { probe, first, since, age, now, known } = oldest(
+    db,
+    through,
+    head,
+    deferred.time,
+    previous,
+  )
+  const gap = head - through
+  const next = { verified: deferred.verified, probe, first, since, gap, age, at: now }
+  const { raise, clear }: { raise: string[]; clear: string[] } = known
+    ? regular(db, next, previous)
+    : { raise: [], clear: [] }
+  const waiting =
+    db.query("SELECT 1 FROM surprises WHERE id = ? AND status = 'open'").get(HOLE) !== null
   const { hole } = deferred
   if (hole && now - hole.time >= OLD && !waiting) {
     raise.push(HOLE)
