@@ -12,6 +12,7 @@ export class ClaudeCode extends Context.Service<
       readonly account?: string
       readonly system: string
       readonly prompt: string
+      readonly effort?: "low"
     }) => Effect.Effect<Completion, ModelError>
   }
 >()("switch/ClaudeCode") {

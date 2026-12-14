@@ -249,6 +249,10 @@ const BATCH = 10
 // Amortize the fixed prompt and session launch over a backlog. Still one model call
 // at a time, in tag order, and only advance past an answered or deferred batch.
 const CATCH_UP = BATCH * 4
+// Only history cleared the late check in wakes above BATCH. Leave ordinary,
+// urgent and deferred traffic at the configured effort.
+const catchUpEffort = (size: number, deferred: boolean): "low" | undefined =>
+  !deferred && size > BATCH ? "low" : undefined
 // Short forms cover the common history replies without dropping any answer fields.
 const COMPACT = `Answer with JSON only, one key per event. Use these exact short forms when all other fields are false or empty:
 "i" for ignore; "p:one line" for note with person true and acts false; "n:one line" for note with person false and acts false. Replace one line with the actual note.
@@ -1444,7 +1448,7 @@ export const makeTriage = (config: TriageConfig) =>
           lines: (space: SpaceId): ReadonlySet<number> => sortedIn.shown.get(space) ?? new Set(),
         }
         const done = yield* model === undefined
-          ? models.complete("triage", stable, c.item)
+          ? models.complete("triage", stable, c.item, [], catchUpEffort(batch.length, late))
           : models.completeOn(model, stable, c.item)
         const reply = yield* checkedReply(done.text, batch.length)
         // What the fast path woke already: noted here, not woken twice.

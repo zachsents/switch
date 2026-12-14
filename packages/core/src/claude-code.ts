@@ -111,6 +111,7 @@ export const claudeCodeLayer = Layer.effect(
         readonly account?: string
         readonly system: string
         readonly prompt: string
+        readonly effort?: "low"
       }) =>
         Effect.gen(function* running() {
           const sessions = yield* Deferred.await(late)
@@ -139,6 +140,7 @@ export const claudeCodeLayer = Layer.effect(
                 {
                   title: "Completion",
                   model: request.model,
+                  ...(request.effort === undefined ? {} : { effort: request.effort }),
                   ...(request.account === undefined ? {} : { account: request.account }),
                   permissions: { tools: [], mode: "dontAsk", delegate: false },
                   once: true,

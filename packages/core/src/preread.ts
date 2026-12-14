@@ -162,7 +162,9 @@ export const preRead = (
   Effect.gen(function* reading() {
     const models = yield* Models
     const about = [at.text, note].filter((p) => p !== "").join("\n\n")
-    const out = yield* models.complete("triage", SYSTEM, `${about}\n\nMessage:\n${text}`)
+    // This bounded extraction runs alongside the real turn. It needs neither
+    // that turn's reasoning budget nor a change to the regular triage profile.
+    const out = yield* models.complete("triage", SYSTEM, `${about}\n\nMessage:\n${text}`, [], "low")
     const r = yield* decodeReply(strip(out.text))
     // Parts only for spaces that exist, and only when there's more than one.
     const parts = r.parts.filter((p) => at.known.has(p.space) && p.text.trim() !== "")
