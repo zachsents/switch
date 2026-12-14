@@ -54,9 +54,11 @@ jobs:
           grep -F 'page="key:cmd-k" palette=true search=None' "$out/pointer.log"
           grep -F 'page="key:enter" palette=false search=Some("home") match=Some(1)' "$out/keyboard.log"
           grep -F 'page="key:shift-enter" palette=false search=Some("home") match=Some(3)' "$out/keyboard.log"
-          walk selection 'home,key:escape,down:441:589,drag:478:589,drag:515:589,up:515:589,right:455:589,key:f,key:i,key:r,key:e,key:enter'
+          walk selection 'home,key:escape,down:441:589,drag:478:589,drag:515:589,up:515:589,key:f,key:i,key:r,key:e,key:enter'
+          walk quote 'home,key:escape,down:441:589,drag:480:589,drag:515:589,up:515:589,click:342:494,key:h,key:i,key:escape'
+          walk highlight 'home,key:escape,dbl:433:589,key:f,key:i,key:right,key:right,key:r,key:e,key:enter'
           walk undo 'home,key:escape,click:450:725,click:1098:772,key:tab,click:454:764,key:y,key:o,work,home'
-          walk file 'work,key:escape,right:465:762,key:f,key:i,key:r,key:e,key:enter'
+          walk file 'home,key:escape,work,right:465:762,key:f,key:i,key:r,key:e,key:enter'
           walk focus 'home,key:escape,dbl:433:589,key:tab,key:space,key:escape,key:cmd-k,key:escape'
       - name: Normalize screenshot paths
         if: always()

@@ -3,6 +3,7 @@ s=P('src/main.rs').read_text()
 s=s[:s.index('    // `--dictation`')] + '''    let application = gpui_platform::application().with_assets(Assets);
     application.run(move |cx: &mut App| {
         ui_sdk::init("audit", cx);
+        install_hooks();
 ''' + s[s.index('        let (tx, rx) = futures::channel::mpsc::unbounded();'):]
 s=s[:s.index('        cx.spawn(async move |cx| {')]+s[s.index('        reading::init(cx);'):]
 s=s.replace('        own::sweep();','').replace('        platform::opened(window, cx);','').replace('        cx.activate(true);','').replace('        let bounds = platform::lifecycle::first_frame(cx);','        let bounds = gpui::Bounds::new(point(px(0.), px(0.)), size(px(1240.), px(860.)));').replace('                window_bounds:', '                show: false, focus: false, window_bounds:')
