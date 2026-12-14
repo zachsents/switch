@@ -19,6 +19,7 @@ import {
 } from "@switch/agent"
 import {
   agentRoute,
+  ContactOwners,
   brainApp,
   extensionFailingConfig,
   Gateway,
@@ -500,6 +501,21 @@ const layerDraftCopies = Layer.effectDiscard(
   }),
 )
 
+// The inbox asks Contacts who senders are, wherever Contacts runs, once the gateway is up.
+const layerContactOwners = Layer.effectDiscard(
+  Effect.gen(function* contactOwners() {
+    const gateway = yield* Gateway
+    const owners = yield* ContactOwners
+    owners.from(async (name, args) => {
+      const result = await gateway.call(name, args)
+      if (result.isError === true) {
+        throw new TypeError(`${name} failed`)
+      }
+      return result.structuredContent
+    })
+  }),
+)
+
 // An item's widgets are kept as show_widget keeps a chat's, once the gateway is up.
 const layerItemWidgets = Layer.effectDiscard(
   Effect.gen(function* itemWidgets() {
@@ -819,6 +835,7 @@ export const layerServer = (
     layerNeeds,
     layerAbilities,
     layerDraftCopies,
+    layerContactOwners,
     layerItemWidgets,
     layerBrainApp,
     pictureRedaction,
@@ -833,7 +850,13 @@ export const layerServer = (
     Layer.provideMerge(layerRuntime),
     Layer.provideMerge(layerGateway),
     Layer.provideMerge(
-      Layer.mergeAll(Abilities.layer, DraftCopies.layer, ItemWidgets.layer, rulesAboutLayer),
+      Layer.mergeAll(
+        Abilities.layer,
+        ContactOwners.layer,
+        DraftCopies.layer,
+        ItemWidgets.layer,
+        rulesAboutLayer,
+      ),
     ),
     Layer.provideMerge(Images.layer),
     Layer.provideMerge(Connections.layer),

@@ -18,6 +18,7 @@ export type {
 export { Activity, makeIphone } from "./iphone/app.ts"
 export type { IphoneOptions, Note } from "./iphone/app.ts"
 export { inboxApp } from "./inbox/app.ts"
+export { ContactOwners } from "./inbox/owners.ts"
 export { Preview } from "./preview.ts"
 export { linked, nameOf as contactName, peopleFor } from "./inbox/contacts.ts"
 export type { Person } from "./inbox/contacts.ts"

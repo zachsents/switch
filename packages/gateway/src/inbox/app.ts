@@ -8,8 +8,9 @@ import { Effect, Schema } from "effect"
 
 import { BASIC_CATALOG, defineApp, isJson, messageOf, SWITCH_CATALOG, tool } from "switch-ext-kit"
 import type { Received as Message } from "switch-ext-kit"
-import { distinctOwners, keyString, nameOf, peopleFor, stranger } from "./contacts.ts"
+import { keyString, nameOf, peopleFor, stranger } from "./contacts.ts"
 import type { Person } from "./contacts.ts"
+import { ContactOwners } from "./owners.ts"
 import { messagesIn, saidWith } from "./people.ts"
 
 /** How far back it reads: the latest this many events. */
@@ -228,57 +229,61 @@ const thread = tool(
     }),
 )
 
-/** Read-only contact evidence, joined again at read time, never by display name.
- * Only a sender's own words, not what someone else in that thread said. */
-const recallRead = defineRead("gateway/inbox/recall", (db, sources: readonly string[]) => {
-  const owners = distinctOwners(db)
-  const seen = new Set<string>()
-  const found: { person: string; record: string; channel: string; at: number; text: string }[] = []
-  const rows = db
-    .query<Row, []>(
-      `SELECT time, type, payload FROM (SELECT * FROM events ORDER BY seq DESC LIMIT ${WINDOW})
+/** Read-only contact evidence, joined again at read time, never by display name, by `owners`
+ * (Contacts' own: each sender key one person holds). Only a sender's own words, not what someone
+ * else in that thread said. */
+const recallRead = defineRead(
+  "gateway/inbox/recall",
+  (db, sources: readonly string[], owners: ReadonlyMap<string, string>) => {
+    const seen = new Set<string>()
+    const found: { person: string; record: string; channel: string; at: number; text: string }[] =
+      []
+    const rows = db
+      .query<Row, []>(
+        `SELECT time, type, payload FROM (SELECT * FROM events ORDER BY seq DESC LIMIT ${WINDOW})
          WHERE json_extract(payload, '$.message.conversation') IS NOT NULL ORDER BY seq DESC`,
-    )
-    .all()
-  for (const r of rows) {
-    const payload = parse(r.payload)
-    const m = messageOf(r.type, payload, r.time)
-    if (
-      m === null ||
-      !sources.includes(m.extension) ||
-      m.sender.me === true ||
-      m.sender.agent === true
-    ) {
-      continue
+      )
+      .all()
+    for (const r of rows) {
+      const payload = parse(r.payload)
+      const m = messageOf(r.type, payload, r.time)
+      if (
+        m === null ||
+        !sources.includes(m.extension) ||
+        m.sender.me === true ||
+        m.sender.agent === true
+      ) {
+        continue
+      }
+      const key = keyString(m.sender)
+      const person = key === null ? null : owners.get(key)
+      const id = JSON.stringify([m.extension, m.conversation, m.id])
+      if (
+        person === undefined ||
+        person === null ||
+        seen.has(id) ||
+        (m.sender.person !== undefined && m.sender.person !== person)
+      ) {
+        continue
+      }
+      seen.add(id)
+      const data = isJson(payload) ? payload.data : null
+      const facts = isJson(data) ? data.facts : null
+      const link =
+        isJson(facts) && typeof facts.link === "string" && facts.link.startsWith("https://")
+          ? facts.link
+          : null
+      found.push({
+        person,
+        record: link ?? m.conversation,
+        channel: m.channel ?? m.extension,
+        at: m.at,
+        text: clip([m.subject, m.text].filter(Boolean).join(" · "), 500),
+      })
     }
-    const key = keyString(m.sender)
-    const person = key === null ? null : owners.get(key)
-    const id = JSON.stringify([m.extension, m.conversation, m.id])
-    if (
-      person === undefined ||
-      person === null ||
-      seen.has(id) ||
-      (m.sender.person !== undefined && m.sender.person !== person)
-    ) {
-      continue
-    }
-    seen.add(id)
-    const data = isJson(payload) ? payload.data : null
-    const facts = isJson(data) ? data.facts : null
-    const link =
-      isJson(facts) && typeof facts.link === "string" && facts.link.startsWith("https://")
-        ? facts.link
-        : null
-    found.push({
-      person,
-      record: link ?? m.conversation,
-      channel: m.channel ?? m.extension,
-      at: m.at,
-      text: clip([m.subject, m.text].filter(Boolean).join(" · "), 500),
-    })
-  }
-  return { conversations: found }
-})
+    return { conversations: found }
+  },
+)
 
 const recall = tool(
   "recall",
@@ -290,8 +295,9 @@ const recall = tool(
   },
   (input) =>
     Effect.gen(function* recalling() {
+      const owners = yield* (yield* ContactOwners).owners
       const brain = yield* Brain
-      return yield* brain.read(recallRead, input.sources)
+      return yield* brain.read(recallRead, input.sources, owners)
     }),
 )
 
@@ -308,7 +314,7 @@ const surface = (id: string, components: readonly Record<string, unknown>[]) => 
   { version: "1.0", updateComponents: { surfaceId: id, components } },
 ]
 
-export const inboxApp = defineApp<Brain>({
+export const inboxApp = defineApp<Brain | ContactOwners>({
   name: "inbox",
   version: "1",
   instructions:

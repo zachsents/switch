@@ -89,27 +89,6 @@ const softly = <A>(read: () => A | null): A | null => {
   }
 }
 
-/** A private index for recall. A shared handle is never resolved by confidence. */
-export const distinctOwners = (brain: Database) => {
-  const owners = new Map<string, string | null>()
-  const db = peopleIn(brain)
-  if (db !== null) {
-    const rows = db
-      .query<{ person: string; kind: string; norm: string }, []>(
-        `SELECT f.person, f.kind, f.norm FROM fields f JOIN people p ON p.id = f.person
-         WHERE f.kind IN ('phone','email','handle') AND f.suggested = 0
-           AND p.merged_into IS NULL AND p.retired = 0`,
-      )
-      .all()
-    for (const row of rows) {
-      const key = `${row.kind}:${row.norm}`
-      const other = owners.get(key)
-      owners.set(key, other === undefined || other === row.person ? row.person : null)
-    }
-  }
-  return owners
-}
-
 /** The Contacts id of whoever `s` is, if Contacts knows them. */
 export const personOf = (brain: Database, s: Sender): string | null =>
   softly(() => personIn(brain, s))
