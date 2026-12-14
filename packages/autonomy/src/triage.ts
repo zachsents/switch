@@ -198,6 +198,22 @@ export interface OpenLine {
   readonly said: string
 }
 
+/**
+ * Tags of a known import of old history passed without a model read (`importOf`): which, so the
+ * record says what was sorted and what wasn't. Written with its batch's `sorted`.
+ */
+export const TriageSkipped = defineEvent(
+  "triage.skipped",
+  1,
+  Schema.Struct({
+    through: Schema.Number,
+    /** The import they came in. */
+    cohort: Schema.String,
+    /** The records, by seq; their tags are the batch's. */
+    seqs: Schema.Array(Schema.Number),
+  }),
+)
+
 /** Lines of one app's events about one thing are one condition's. */
 export const conditionKey = (event: StoredEvent, line: Line) =>
   `${event.type} from ${event.source}${line.entity === undefined ? "" : ` on ${line.entity}`}`
@@ -206,7 +222,7 @@ export const conditionKey = (event: StoredEvent, line: Line) =>
 export const LINE_FRESH = 6 * 3600 * 1000
 
 export const triageConfig = {
-  events: [TriageSorted, TriageWoke, TriageDecided, TriageGathering, TriageDeferred],
+  events: [TriageSorted, TriageWoke, TriageDecided, TriageGathering, TriageDeferred, TriageSkipped],
   projections: [triage],
   commands: [],
 }
@@ -319,6 +335,51 @@ export const activityOf = (e: StoredEvent, received: number) => {
 
 const original = (t: Tagged) => activityOf(t.event, t.tag.time)
 const cameLate = (t: Tagged, now: number) => original(t).time < now - LATE_MS
+
+/**
+ * Messages' iCloud download of years of old texts onto the Mini, Dec 13 2026: what the texts
+ * source emitted from its first imported row (Mini ROWID 1007, record 3630428) until history
+ * was held (record 4037077), sent before that chat.db was made (Dec 7 13:34:58). The user asked
+ * that they be skipped (4055991): they stay in the record, unsorted. A live message is sent after
+ * then, and one sent since the database began is sorted as ever.
+ */
+export const IMPORTS = [
+  {
+    cohort: "texts-icloud-2026-12-13",
+    from: 3_630_428,
+    through: 4_037_077,
+    before: 1_796_679_298_000,
+  },
+] as const
+
+/** The known import an event came in, if any. */
+export const importOf = (event: StoredEvent) => {
+  const sent = messageOf(event.type, event.payload, event.time)?.at ?? event.time
+  return event.source === "texts" && event.type === "texts.message"
+    ? IMPORTS.find(
+        (c) =>
+          event.seq >= c.from && event.seq <= c.through && sent < c.before && event.time < c.before,
+      )?.cohort
+    : undefined
+}
+
+/** A batch's tags less a known import's, and the record of those it passed, by import. */
+const passImports = (read: readonly Tagged[], through: number) => {
+  const passed = read.flatMap((t) => {
+    const cohort = importOf(t.event)
+    return cohort === undefined ? [] : [{ cohort, seq: t.event.seq }]
+  })
+  const skipped = [...new Set(passed.map((p) => p.cohort))].map((cohort): Incoming => ({
+    id: EventId.make(`skipped:${String(through)}:${cohort}`),
+    type: TriageSkipped.type,
+    source: "triage",
+    payload: { through, cohort, seqs: passed.filter((p) => p.cohort === cohort).map((p) => p.seq) },
+  }))
+  return {
+    batch: passed.length === 0 ? read : read.filter((t) => importOf(t.event) === undefined),
+    skipped,
+  }
+}
 
 const FAST =
   "You triage events for Switch, the user's personal agent. Switch keeps a tree of spaces (projects and " +
@@ -1461,6 +1522,7 @@ export const makeTriage = (config: TriageConfig) =>
       through: number,
       model?: { readonly provider: "gateway"; readonly id: string },
       late = false,
+      also: readonly Incoming[] = [],
     ) =>
       Effect.gen(function* sorting() {
         const rules = yield* rulesFor(
@@ -1575,6 +1637,7 @@ export const makeTriage = (config: TriageConfig) =>
         yield* Effect.orDie(
           brain.ingest([
             ...extra,
+            ...also,
             sorted(through, items, done.ms, done.cost),
             ...waking.map(([thread, lines]) =>
               waitingEvent(`sorted:${String(through)}:${thread}`, {
@@ -1600,9 +1663,11 @@ export const makeTriage = (config: TriageConfig) =>
         for (let i = 0; i < tags.length;) {
           const chunk = tags.slice(i, i + size)
           const through = chunk.at(-1)?.seq ?? 0
-          const batch = yield* brain.read(readTagsRead, registeredAs, chunk)
+          const read = yield* brain.read(readTagsRead, registeredAs, chunk)
+          // A known import's old messages pass unread by the model, said with its `sorted`.
+          const { batch, skipped } = passImports(read, through)
           if (batch.length === 0) {
-            yield* Effect.orDie(brain.ingest([sorted(through, [], 0, 0)]))
+            yield* Effect.orDie(brain.ingest([...skipped, sorted(through, [], 0, 0)]))
             i += chunk.length
             continue
           }
@@ -1615,7 +1680,7 @@ export const makeTriage = (config: TriageConfig) =>
               continue
             }
           }
-          const woke = yield* Effect.result(sort(batch, through))
+          const woke = yield* Effect.result(sort(batch, through, undefined, false, skipped))
           if (woke._tag === "Success") {
             out.push(...woke.success)
             i += chunk.length
@@ -1838,15 +1903,19 @@ export const makeTriage = (config: TriageConfig) =>
       const out: Wake[] = []
       for (const d of left) {
         const seqs = parseSeqs(d.tags)
-        const batch = yield* brain.read(tagsAtRead, registeredAs, seqs)
+        const { batch, skipped } = passImports(
+          yield* brain.read(tagsAtRead, registeredAs, seqs),
+          d.through,
+        )
         const woke = yield* Effect.result(
           batch.length === 0
-            ? Effect.as(Effect.orDie(brain.ingest([sorted(d.through, [], 0, 0)])), [])
+            ? Effect.as(Effect.orDie(brain.ingest([...skipped, sorted(d.through, [], 0, 0)])), [])
             : sort(
                 batch,
                 d.through,
                 d.model === null ? undefined : parseModel(d.model),
                 d.late === 1,
+                skipped,
               ),
         )
         if (woke._tag === "Failure") {
