@@ -20,7 +20,7 @@ const senderKey = (kind: string, norm: string) => {
 }
 
 /** Each sender key held by one live person, to their id. */
-export const distinctOwners = (db: Database): Record<string, string> => {
+export const distinctOwners = (db: Database) => {
   const owners = new Map<string, string | null>()
   const rows = db
     .query<{ person: string; kind: string; norm: string }, []>(
@@ -43,5 +43,24 @@ export const distinctOwners = (db: Database): Record<string, string> => {
       out[key] = person
     }
   }
-  return out
+  const names = new Map<string, string[]>()
+  for (const row of db
+    .query<{ id: string; value: string | null }, []>(
+      `SELECT p.id, f.value FROM people p LEFT JOIN fields f ON f.person=p.id
+       AND f.suggested=0 AND f.kind IN ('name','given','family','nickname')
+     WHERE p.merged_into IS NULL AND p.retired=0
+     ORDER BY f.kind='name' DESC, f.confidence DESC`,
+    )
+    .all()) {
+    const list = names.get(row.id) ?? []
+    if (row.value !== null && row.value !== "") {
+      list.push(row.value)
+    }
+    names.set(row.id, list)
+  }
+  return {
+    owners: out,
+    names: Object.fromEntries(names),
+    shared: [...owners].flatMap(([key, id]) => (id === null ? [key] : [])),
+  }
 }

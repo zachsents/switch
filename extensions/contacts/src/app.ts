@@ -353,7 +353,7 @@ const ownersTool = tool(
   () =>
     Effect.gen(function* owning() {
       const log = yield* Log
-      return { owners: yield* log.read(distinctOwners) }
+      return yield* log.read(distinctOwners)
     }),
 )
 

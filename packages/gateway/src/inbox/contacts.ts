@@ -89,31 +89,6 @@ const softly = <A>(read: () => A | null): A | null => {
   }
 }
 
-/** The Contacts id of whoever `s` is, if Contacts knows them. */
-export const personOf = (brain: Database, s: Sender): string | null =>
-  softly(() => personIn(brain, s))
-
-const personIn = (brain: Database, s: Sender): string | null => {
-  const db = peopleIn(brain)
-  if (s.me === true || db === null) {
-    return null
-  }
-  const key = keyOf(s)
-  if (key === null) {
-    return null
-  }
-  const row = db
-    .query<{ person: string }, [string, string]>(
-      "SELECT person FROM fields WHERE kind = ? AND norm = ? AND suggested = 0 ORDER BY confidence DESC LIMIT 1",
-    )
-    .get(key[0], key[1])
-  return row === null ? null : live(db, row.person)
-}
-
-/** A person's name as Contacts has it. */
-export const nameOf = (brain: Database, person: string): string | null =>
-  softly(() => nameIn(brain, person))
-
 const nameIn = (brain: Database, person: string): string | null => {
   const db = peopleIn(brain)
   if (db === null) {
@@ -273,10 +248,4 @@ export const stranger = (handle: string): Person | null => {
   return key === null || !/^(?:[+\d\s().-]+|[^@\s]+@[^@\s]+)$/u.test(h)
     ? null
     : { id: "", name: h, handles: [h], keys: [key] }
-}
-
-/** A sender with its Contacts link, when there is one. */
-export const linked = (db: Database, s: Sender): Sender => {
-  const person = personOf(db, s)
-  return person === null ? s : { ...s, person }
 }

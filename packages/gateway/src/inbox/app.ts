@@ -8,13 +8,17 @@ import { Effect, Schema } from "effect"
 
 import { BASIC_CATALOG, defineApp, isJson, messageOf, SWITCH_CATALOG, tool } from "switch-ext-kit"
 import type { Received as Message } from "switch-ext-kit"
-import { keyString, nameOf, peopleFor, stranger } from "./contacts.ts"
+import { stranger } from "./contacts.ts"
 import type { Person } from "./contacts.ts"
-import { ContactOwners } from "./owners.ts"
-import { messagesIn, saidWith } from "./people.ts"
+import type { Directory } from "./owners.ts"
+import { ContactOwners, candidates, ownerOf } from "./owners.ts"
+import { MESSAGE_TYPES, messagesIn, saidWith } from "./people.ts"
 
-/** How far back it reads: the latest this many events. */
-const WINDOW = 20_000
+// Bound the response per contact as well as overall: one busy chat must not
+// crowd quieter people out of the history.
+const PER_PERSON = 100
+const MAX_RESULTS = 10_000
+const READ_MS = 12_000
 
 interface Row {
   readonly time: number
@@ -28,8 +32,7 @@ const parse: (json: string) => unknown = JSON.parse
 const recent = (db: Database): Message[] => {
   const rows = db
     .query<Row, []>(
-      `SELECT time, type, payload FROM (SELECT * FROM events ORDER BY seq DESC LIMIT ${WINDOW})
-       WHERE json_extract(payload, '$.message.conversation') IS NOT NULL ORDER BY seq DESC`,
+      `SELECT time,type,payload FROM events WHERE type IN (${MESSAGE_TYPES}) ORDER BY seq DESC LIMIT 2000`,
     )
     .all()
   const seen = new Set<string>()
@@ -44,11 +47,12 @@ const recent = (db: Database): Message[] => {
   return out.toSorted((a, b) => b.at - a.at)
 }
 
-const whoOf = (db: Database, m: Message) => {
+const whoOf = (directory: Directory, m: Message) => {
   if (m.sender.me === true) {
     return "Me"
   }
-  const linked = m.sender.person === undefined ? null : nameOf(db, m.sender.person)
+  const owner = ownerOf(directory, m.sender)
+  const linked = owner === null ? null : directory.names.get(owner)?.[0]
   return linked ?? m.sender.name ?? m.sender.handle
 }
 
@@ -67,7 +71,7 @@ interface Conversation {
   readonly at: number
 }
 
-const conversations = (db: Database, limit: number): Conversation[] => {
+const conversations = (db: Database, limit: number, directory: Directory): Conversation[] => {
   const by = new Map<string, Message[]>()
   for (const m of recent(db)) {
     const list = by.get(m.conversation) ?? []
@@ -85,8 +89,8 @@ const conversations = (db: Database, limit: number): Conversation[] => {
         return {
           conversation,
           channel: latest?.channel ?? "",
-          name: them === undefined ? "" : whoOf(db, them),
-          person: them?.sender.person ?? null,
+          name: them === undefined ? "" : whoOf(directory, them),
+          person: them === undefined ? null : ownerOf(directory, them.sender),
           text: clip(subject ?? latest?.text ?? "", 80),
           unread: ms.filter((m) => m.unread === true).length,
           at: latest?.at ?? 0,
@@ -97,8 +101,9 @@ const conversations = (db: Database, limit: number): Conversation[] => {
   )
 }
 
-const conversationsRead = defineRead("gateway/inbox/conversations", (db, limit: number) =>
-  conversations(db, limit),
+const conversationsRead = defineRead(
+  "gateway/inbox/conversations",
+  (db, limit: number, directory: Directory) => conversations(db, limit, directory),
 )
 
 const inbox = tool(
@@ -112,7 +117,11 @@ const inbox = tool(
   (input) =>
     Effect.gen(function* reading() {
       const brain = yield* Brain
-      const list = yield* brain.read(conversationsRead, input.limit ?? 8)
+      const list = yield* brain.read(
+        conversationsRead,
+        input.limit ?? 8,
+        yield* (yield* ContactOwners).owners,
+      )
       return {
         unread: list.reduce((n, c) => n + c.unread, 0),
         conversations: list.map((c) => ({
@@ -126,8 +135,8 @@ const inbox = tool(
 )
 
 /** A message as a conversation's line shows it. */
-const shown = (db: Database, m: Message, channels: boolean) => {
-  const who = whoOf(db, m)
+const shown = (directory: Directory, m: Message, channels: boolean) => {
+  const who = whoOf(directory, m)
   return {
     who,
     mine: m.sender.me === true,
@@ -145,8 +154,8 @@ const shown = (db: Database, m: Message, channels: boolean) => {
 const none = { title: "", channel: "", conversation: "", messages: [] }
 
 /** Everything with one person on every channel, oldest first. */
-const withPerson = (db: Database, p: Person, limit: number) => {
-  const ms = saidWith(db, messagesIn(db), p, limit).toReversed()
+const withPerson = (db: Database, p: Person, limit: number, directory: Directory) => {
+  const ms = saidWith(db, messagesIn(db), p, Math.max(1, Math.min(1000, limit)), true).toReversed()
   const channels = [...new Set(ms.map((m) => m.channel ?? ""))]
   return {
     title: p.name,
@@ -155,7 +164,7 @@ const withPerson = (db: Database, p: Person, limit: number) => {
     channel: channels.join(", "),
     conversation: ms.at(-1)?.conversation ?? "",
     conversations: [...new Set(ms.map((m) => m.conversation))],
-    messages: ms.map((m) => shown(db, m, channels.length > 1)),
+    messages: ms.map((m) => shown(directory, m, channels.length > 1)),
   }
 }
 
@@ -165,10 +174,11 @@ const threadRead = defineRead(
   (
     db,
     input: { readonly conversation?: string; readonly with?: string; readonly limit?: number },
+    directory: Directory,
   ) => {
     const who = input.conversation === undefined ? input.with : undefined
     if (who !== undefined) {
-      const people = peopleFor(db, who)
+      const people = candidates(directory, who)
       const [one] = people
       if (people.length > 1) {
         return {
@@ -177,8 +187,14 @@ const threadRead = defineRead(
         }
       }
       const p = one ?? stranger(who)
+      if (
+        one === undefined &&
+        (p?.keys.some((key) => directory.shared.has(key)) === true || who.trim().startsWith("@"))
+      ) {
+        return none
+      }
       if (p !== null) {
-        return withPerson(db, p, input.limit ?? 20)
+        return withPerson(db, p, input.limit ?? 20, directory)
       }
     }
     // Someone Contacts doesn't know, by the name they write under.
@@ -190,7 +206,7 @@ const threadRead = defineRead(
             (m) =>
               want === undefined ||
               m.sender.handle.toLowerCase().includes(want) ||
-              whoOf(db, m).toLowerCase().includes(want),
+              whoOf(directory, m).toLowerCase().includes(want),
           )
         : all.find((m) => m.conversation === input.conversation)
     if (first === undefined) {
@@ -202,10 +218,10 @@ const threadRead = defineRead(
       .toReversed()
     const them = ms.find((m) => m.sender.me !== true) ?? first
     return {
-      title: whoOf(db, them),
+      title: whoOf(directory, them),
       channel: first.channel,
       conversation: first.conversation,
-      messages: ms.map((m) => shown(db, m, false)),
+      messages: ms.map((m) => shown(directory, m, false)),
     }
   },
 )
@@ -225,63 +241,96 @@ const thread = tool(
   (input) =>
     Effect.gen(function* reading() {
       const brain = yield* Brain
-      return yield* brain.read(threadRead, input)
+      return yield* brain.read(threadRead, input, yield* (yield* ContactOwners).owners)
     }),
 )
+
+interface Evidence {
+  person: string
+  record: string
+  channel: string
+  at: number
+  text: string
+}
+
+const balanced = (byPerson: Map<string, Map<string, Evidence>>) => {
+  const lists = [...byPerson.values()].map((items) =>
+    [...items.values()].toSorted((a, b) => b.at - a.at).slice(0, PER_PERSON),
+  )
+  const found: Evidence[] = []
+  for (let i = 0; i < PER_PERSON && found.length < MAX_RESULTS; i += 1) {
+    for (const list of lists) {
+      const item = list[i]
+      if (item !== undefined) {
+        found.push(item)
+      }
+      if (found.length === MAX_RESULTS) {
+        break
+      }
+    }
+  }
+  return found.toSorted((a, b) => b.at - a.at)
+}
 
 /** Read-only contact evidence, joined again at read time, never by display name, by `owners`
  * (Contacts' own: each sender key one person holds). Only a sender's own words, not what someone
  * else in that thread said. */
 const recallRead = defineRead(
   "gateway/inbox/recall",
-  (db, sources: readonly string[], owners: ReadonlyMap<string, string>) => {
-    const seen = new Set<string>()
-    const found: { person: string; record: string; channel: string; at: number; text: string }[] =
-      []
-    const rows = db
-      .query<Row, []>(
-        `SELECT time, type, payload FROM (SELECT * FROM events ORDER BY seq DESC LIMIT ${WINDOW})
-         WHERE json_extract(payload, '$.message.conversation') IS NOT NULL ORDER BY seq DESC`,
-      )
+  (db, sources: readonly string[], owners: Directory) => {
+    const deadline = performance.now() + READ_MS
+    // Seek through distinct event types rather than sampling the newest
+    // payload: messages and non-messages can share a type.
+    const types = db
+      .query<{ type: string }, []>(`WITH RECURSIVE t(type) AS (
+      SELECT min(type) FROM events UNION ALL
+      SELECT (SELECT min(type) FROM events WHERE type>t.type) FROM t WHERE t.type IS NOT NULL)
+      SELECT type FROM t WHERE type IS NOT NULL`)
       .all()
-    for (const r of rows) {
-      const payload = parse(r.payload)
-      const m = messageOf(r.type, payload, r.time)
-      if (
-        m === null ||
-        !sources.includes(m.extension) ||
-        m.sender.me === true ||
-        m.sender.agent === true
-      ) {
-        continue
+      .filter(({ type }) => sources.includes(type.split(".")[0] ?? ""))
+    const query = db.query<Row, [string]>(
+      "SELECT time,type,payload FROM events WHERE type=? ORDER BY seq DESC",
+    )
+    const byPerson = new Map<string, Map<string, Evidence>>()
+    for (const { type } of types) {
+      const counts = new Map<string, number>()
+      for (const r of query.iterate(type)) {
+        if (performance.now() > deadline) {
+          throw new Error("Inbox history exceeded its read deadline")
+        }
+        const payload = parse(r.payload)
+        const m = messageOf(r.type, payload, r.time)
+        if (m === null || m.sender.agent === true) {
+          continue
+        }
+        const person = ownerOf(owners, m.sender)
+        if (person === null) {
+          continue
+        }
+        const items = byPerson.get(person) ?? new Map<string, Evidence>()
+        const id = JSON.stringify([m.extension, m.conversation, m.id])
+        const count = counts.get(person) ?? 0
+        if (items.has(id) || count >= PER_PERSON) {
+          continue
+        }
+        counts.set(person, count + 1)
+        byPerson.set(person, items)
+        const data = isJson(payload) ? payload.data : null
+        const facts = isJson(data) ? data.facts : null
+        const link =
+          isJson(facts) && typeof facts.link === "string" && facts.link.startsWith("https://")
+            ? facts.link
+            : null
+        items.set(id, {
+          person,
+          record: link ?? m.conversation,
+          channel: m.channel ?? m.extension,
+          at: m.at,
+          text: clip([m.subject, m.text].filter(Boolean).join(" · "), 500),
+        })
       }
-      const key = keyString(m.sender)
-      const person = key === null ? null : owners.get(key)
-      const id = JSON.stringify([m.extension, m.conversation, m.id])
-      if (
-        person === undefined ||
-        person === null ||
-        seen.has(id) ||
-        (m.sender.person !== undefined && m.sender.person !== person)
-      ) {
-        continue
-      }
-      seen.add(id)
-      const data = isJson(payload) ? payload.data : null
-      const facts = isJson(data) ? data.facts : null
-      const link =
-        isJson(facts) && typeof facts.link === "string" && facts.link.startsWith("https://")
-          ? facts.link
-          : null
-      found.push({
-        person,
-        record: link ?? m.conversation,
-        channel: m.channel ?? m.extension,
-        at: m.at,
-        text: clip([m.subject, m.text].filter(Boolean).join(" · "), 500),
-      })
     }
-    return { conversations: found }
+    return { conversations: balanced(byPerson) }
   },
 )
 

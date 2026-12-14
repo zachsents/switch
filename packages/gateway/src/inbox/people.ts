@@ -22,7 +22,7 @@ export interface Sent {
 }
 
 // The types whose latest event is a message, each type found by a seek on the type index.
-const MESSAGE_TYPES = `WITH RECURSIVE t(type) AS (
+export const MESSAGE_TYPES = `WITH RECURSIVE t(type) AS (
     SELECT min(type) FROM events
     UNION ALL SELECT (SELECT min(type) FROM events WHERE type > t.type) FROM t WHERE t.type IS NOT NULL)
   SELECT type FROM t WHERE type IS NOT NULL AND (SELECT json_extract(payload, '$.message.conversation') IS NOT NULL
@@ -73,6 +73,7 @@ export const saidWith = (
   rows: readonly Sent[],
   p: Person,
   limit: number,
+  resolved = false,
 ): readonly Received[] => {
   const keys = new Set(p.keys)
   const linked = new Map<string, boolean>()
@@ -88,11 +89,11 @@ export const saidWith = (
     if (r.me === 1) {
       return false
     }
-    if (r.person !== null && isThem(r.person)) {
+    if (!resolved && r.person !== null && isThem(r.person)) {
       return true
     }
     const k = r.handle === null ? null : keyString({ handle: r.handle, via: r.via ?? "" })
-    return k !== null && keys.has(k)
+    return k !== null && keys.has(k) && (!resolved || r.person === null || r.person === p.id)
   }
   const conversations = new Set(
     rows
