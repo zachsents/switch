@@ -43,3 +43,16 @@ s=s.replace('                    window.render_to_image()', '''                 
                     eprintln!("STATE page={page:?} palette={} search={:?} match={:?}",shell.finding,shell.searching_in,shell.find_seq);
                     window.render_to_image()''',1)
 p.write_text(s)
+# A hidden window may have no display tick. Ask GPUI to lay it out before dispatching or saving.
+s=s.replace('let shot = cx.update_window(shoot, |_, window, _| window.render_to_image());','let shot = cx.update_window(shoot, |_, window, cx| { window.refresh(); window.draw(cx).clear(cx); window.render_to_image() });')
+s=s.replace('                    let state = crate::shell::Shell::entity(cx);','                    window.refresh(); window.draw(cx).clear(cx);\n                    let state = crate::shell::Shell::entity(cx);')
+s=s.replace('if click || hover {','if click || hover {\n                        window.refresh(); window.draw(cx).clear(cx);')
+p.write_text(s)
+for name,events in [('tapback',['open','pick','shut','escape']),('asks/card',['hold','undo','go','send_reply'])]:
+    f=P('src/'+name+'.rs')
+    src=f.read_text()
+    for event in events:
+        key='fn '+event+'(&mut self,'
+        pos=src.index('{',src.index(key))+1
+        src=src[:pos]+'\n        eprintln!("WALK '+name+':'+event+'");'+src[pos:]
+    f.write_text(src)

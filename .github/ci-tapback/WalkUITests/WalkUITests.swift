@@ -77,6 +77,21 @@ final class WalkUITests: XCTestCase {
     pick("Yes", count: 1)
   }
 
+  func testCustomEmoji() {
+    open(message)
+    menu.tap()
+    XCTAssertTrue(menu.waitForNonExistence(timeout: 3))
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    shot("system-keyboard")
+    // First visible face in the simulator's Frequently Used section.
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.065, dy: 0.669)).tap()
+    shot("custom-picked")
+    XCTAssertTrue(app.staticTexts["Actions: 1"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+    open(message)
+    pick("Love", count: 2)
+  }
+
   func testFileTile() {
     open(app.staticTexts["Notes.txt"]); pick("Like", count: 1)
   }
