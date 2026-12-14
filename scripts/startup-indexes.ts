@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite"
 
 const source = await Bun.file(new URL("../packages/brain/src/brain.ts", import.meta.url)).text()
 const schema = /const SCHEMA = `(?<sql>[^\x60]+)`/u.exec(source)?.groups?.sql
-if (!schema) {
+if (schema === undefined || schema === "") {
   throw new Error("Cannot check the brain's startup schema")
 }
 const existing = new Set([

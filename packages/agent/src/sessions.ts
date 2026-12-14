@@ -2093,7 +2093,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const closeDetached = (live: Live) =>
     lock(live.thread).withPermit(
       Effect.suspend(() => {
-        if (stopping || lives.get(live.thread) !== live || live.turn?.interrupted) {
+        if (stopping || lives.get(live.thread) !== live || live.turn?.interrupted === true) {
           return Effect.void
         }
         return live.turn ? Effect.asVoid(fork(interrupt(live.thread, CUT_OFF))) : close(live)
