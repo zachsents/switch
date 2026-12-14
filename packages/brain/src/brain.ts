@@ -130,6 +130,8 @@ CREATE INDEX IF NOT EXISTS events_ended_spend ON events
   WHERE type = 'turn.ended';
 CREATE INDEX IF NOT EXISTS events_woken_turns ON events (seq, json_extract(payload, '$.turn'))
   WHERE type = 'turn.started' AND json_extract(payload, '$.text') = '';
+CREATE INDEX IF NOT EXISTS events_entity ON events (type, json_extract(payload, '$.data.entity'), seq)
+  WHERE json_extract(payload, '$.data.entity') IS NOT NULL;
 CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, seq INTEGER NOT NULL);
 DROP TABLE IF EXISTS outbox;
 CREATE TABLE IF NOT EXISTS projections (name TEXT PRIMARY KEY, version INTEGER NOT NULL);
