@@ -1987,7 +1987,7 @@ const imageTool = tool(
   "image",
   {
     description:
-      'Draw pictures with an image model. `prompt`; `images`, paths (on the machine you run on) or blobs to work from or edit, and a `mask` whose transparent part is what changes in the first; `size` ("1536x1024", or Gemini\'s "1K"/"2K"/"4K") or `aspect` ("16:9"); `quality` (low, medium, high); `n` pictures; `background` transparent; `format` png, jpeg or webp; `model`, a Gateway image model (the profile\'s by default). Returns each file\'s `blob` and its `path` on the core\'s machine, with the `cost` in dollars.',
+      'Draw pictures with an image model. `prompt`; `images`, paths (on the machine you run on) or blobs to work from or edit, and a `mask` whose transparent part is what changes in the first; `size` ("1536x1024", or Gemini\'s "1K"/"2K"/"4K") or `aspect` ("16:9"); `quality` (low, medium, high); `n` pictures; `background` transparent; `format` png, jpeg or webp; `model`, a Gateway image model such as `google/gemini-nano-banana-3` for Nano Banana 3 (the profile\'s by default). Returns each file\'s `blob` and its `path` on the core\'s machine, with the `cost` in dollars.',
     input: Schema.Struct({
       prompt: Schema.String,
       images: Schema.optionalKey(Schema.Array(Schema.String)),

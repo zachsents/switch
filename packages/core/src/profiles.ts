@@ -123,6 +123,7 @@ export const imageModels = [
   "openai/gpt-image-2.6-sunburst",
   "openai/gpt-image-2.6-flare",
   "openai/gpt-image-1-mini",
+  "google/gemini-nano-banana-3",
   "google/gemini-3-pro-image",
   "google/gemini-3.1-flash-image",
   "google/gemini-3.1-flash-lite-image",

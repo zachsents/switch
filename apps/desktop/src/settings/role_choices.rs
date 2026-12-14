@@ -61,10 +61,11 @@ fn serves(role: &str, a: &Capability) -> bool {
 }
 
 const COMPLETION_MODELS: [&str; 3] = ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"];
-const IMAGE_MODELS: [&str; 15] = [
+const IMAGE_MODELS: [&str; 16] = [
     "openai/gpt-image-2.6-sunburst",
     "openai/gpt-image-2.6-flare",
     "openai/gpt-image-1-mini",
+    "google/gemini-nano-banana-3",
     "google/gemini-3-pro-image",
     "google/gemini-3.1-flash-image",
     "google/gemini-3.1-flash-lite-image",
