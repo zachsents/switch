@@ -36,7 +36,7 @@
 // On every machine, a pkill or pgrep with an option after its pattern is refused, and a pkill -f
 // matching the user's name or home folder (pkill.ts): macOS reads late options as more patterns,
 // and on Dec 11 one killed every extension, Claude session and app of the user's on a Mac.
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type { Guard } from "@switch/agent"
@@ -439,24 +439,51 @@ export const withStandalone = (settings: string | null, dir: string): string | n
   if (before.some((e) => JSON.stringify(e) === JSON.stringify(entry))) {
     return null
   }
-  const PreToolUse = [...before.filter((e) => !ours(e)), entry]
+  const PreToolUse = [...before.map(without).filter((g) => g !== null), entry]
   return `${JSON.stringify({ ...all, hooks: { ...hooks, PreToolUse } }, null, 2)}\n`
 }
 
-/** Whether a settings entry is the standalone hook, as any host's release wrote it. */
-const ours = (entry: unknown) => JSON.stringify(entry).includes("'--standalone'")
+/** Whether a hook is the standalone guard, as any host's release wrote it: `<switch> guard --standalone …`. */
+const ours = (hook: unknown) =>
+  typeof hook === "object" &&
+  hook !== null &&
+  "command" in hook &&
+  typeof hook.command === "string" &&
+  /^'[^']*' (?:'[^']*' )?'guard' '--standalone' /u.test(hook.command)
+
+/**
+ * A settings group without the standalone guard's hook, or null when that was all it held; any
+ * other hook in it stays.
+ */
+const without = (group: unknown): unknown => {
+  if (typeof group !== "object" || group === null || !("hooks" in group) || !Array.isArray(group.hooks)) {
+    return group
+  }
+  const all: unknown[] = group.hooks.map((h: unknown) => h)
+  const left = all.filter((h) => !ours(h))
+  if (left.length === all.length) {
+    return group
+  }
+  return left.length === 0 ? null : { ...group, hooks: left }
+}
 
 /** Puts the standalone hook in the user's Claude Code settings in `home`, if it isn't there. */
 export const installStandalone = (dir: string, home = os.homedir()) => {
   const file = path.join(home, ".claude", "settings.json")
+  const there = existsSync(file) ? lstatSync(file) : null
+  // A link (to a dotfiles repository) is theirs to change: written over, it would stop being one.
+  if (there?.isSymbolicLink() === true) {
+    return false
+  }
   const text = textOf(file)
-  if (text === null && existsSync(file)) {
+  if (text === null && there !== null) {
     return false
   }
   const next = withStandalone(text, dir)
   if (next !== null) {
     mkdirSync(path.dirname(file), { recursive: true })
-    writeFileAtomic(file, next)
+    // As private as it was: Claude Code keeps it 0600.
+    writeFileAtomic(file, next, { mode: there === null ? 0o600 : there.mode & 0o777 })
   }
   return next !== null
 }

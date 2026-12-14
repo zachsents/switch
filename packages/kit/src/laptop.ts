@@ -411,14 +411,21 @@ const remoteWork = (name: string, args: readonly string[], words: readonly strin
   if (/^python\d*(?:\.\d+)?$/u.test(name)) {
     return !words.includes("-c") && !words.includes("-") && args.length > 0
   }
-  if (SHELLS.has(name) && /(?:restore|ship|backup|build)\w*\.sh$/iu.test(args[0] ?? "")) {
+  // A restore, a backup, a ship or a build, by its script: run by a shell or by its path.
+  const script = SHELLS.has(name) ? (args[0] ?? "") : name
+  if (/(?:restore|ship|backup|build|deploy)\w*\.sh$/iu.test(nameOf(script))) {
     return true
   }
   if (["bun", "npm", "pnpm", "yarn"].includes(name)) {
     const task = args[0] === "run" ? args[1] : args[0]
-    return /^(?:install|build|check|typecheck|test)$/u.test(task ?? "")
+    // A task that builds or checks, or a file of code it runs (`bun run scripts/build.ts`).
+    return /^(?:install|build|check|typecheck|test)$|\/|\.[cm]?[jt]sx?$/u.test(task ?? "")
   }
-  return /^(?:tsc|oxlint|zstd\w*|restore\w*|restic|gunzip|rsync|fio|dd|tar|ship\.sh|systemd-run)$/iu.test(
+  // What only lists or tests an archive reads it.
+  if (/^(?:gzip|unzip)$/u.test(name)) {
+    return !words.some((w) => /^(?:-[lt]|--list|--test|-Z)$/u.test(w))
+  }
+  return /^(?:tsc|oxlint|zstd\w*|restore\w*|restic|gunzip|rsync|fio|dd|tar|g?make|cmake|ninja|systemd-run)$/iu.test(
     name,
   )
 }

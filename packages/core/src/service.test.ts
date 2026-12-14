@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
@@ -17,7 +18,14 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { hostOf } from "switch-ext-kit/laptop"
 
-import { guardHook, machinesFileOf, standaloneRefusal, standIn, withStandalone } from "./guard.ts"
+import {
+  guardHook,
+  installStandalone,
+  machinesFileOf,
+  standaloneRefusal,
+  standIn,
+  withStandalone,
+} from "./guard.ts"
 import { keptOf, serviceRefusal, servicesOf, sshArgvRefusal } from "./service.ts"
 
 const dir = mkdtempSync(path.join(tmpdir(), "service-guard-"))
@@ -99,6 +107,12 @@ test("an agent's backup, restore, stop, copy or fed shell over ssh there is refu
     ["core.tail.ts.net", "systemctl --user restart switch-core"],
     ["core-box", "rsync", "--server", "-r", "-t", ".", "/home/me/backups/"],
     ["core-box", "cargo build --release"],
+    ["core-box", "make -j8"],
+    ["core-box", "gzip -d brain.db.gz"],
+    ["core-box", "unzip release.zip"],
+    ["core-box", "cd ~/switch && ./backup.sh"],
+    ["core-box", "./deploy.sh"],
+    ["core-box", "bun run scripts/build.ts"],
     ["core-box"],
     ["-T", "core-box", "bash", "-s"],
   ]) {
@@ -116,6 +130,12 @@ test("an agent's backup, restore, stop, copy or fed shell over ssh there is refu
     "cat run.sh | ssh core-box",
     "ssh core-box bash -s < run.sh",
     "ssh core-box bash -s <<'EOF'\nrestic restore latest\nEOF",
+    "ssh core-box 'cd ~/switch && make -j8'",
+    "ssh core-box 'gzip -d brain.db.gz'",
+    "ssh core-box 'unzip release.zip'",
+    "ssh core-box ./backup.sh",
+    "ssh core-box 'cd ~/switch && ./deploy.sh'",
+    "ssh core-box 'bun run scripts/build.ts'",
   ]) {
     expect({ command, refused: standalone(command) !== null }).toEqual({ command, refused: true })
   }
@@ -129,7 +149,9 @@ test("reads and light probes there, and heavy work on other machines, run", () =
     "ssh core-box 'journalctl -u backup.service -n 50'",
     "ssh core-box 'cargo --version; git status'",
     "ssh core-box 'sqlite3 -readonly ~/.switch/brain.db \"select count(*) from events\"'",
-    "ssh core-box bash -s <<'EOF'\nuptime\nEOF",
+    "ssh core-box 'gzip -l notes.gz; unzip -l a.zip; ls ~/backups'",
+    "ssh core-box 'make --version'",
+    "ssh core-box bun --version",
     "ssh worker 'restic restore latest'",
     "ssh worker < run.sh",
   ]) {
@@ -170,4 +192,32 @@ test("the standalone hook goes in the user's settings once, beside what else is 
   expect(first).toContain("'--standalone'")
   expect(withStandalone(first, dir)).toBeNull()
   expect(withStandalone("{ not json", dir)).toBeNull()
+  // In a group with another hook, only the guard's own is taken out.
+  const ourHook = { type: "command", command: "'/old/switch' 'guard' '--standalone' '--machines=x'" }
+  const mixed = { matcher: "Bash", hooks: [ourHook, theirs.hooks[0]] }
+  const again = withStandalone(JSON.stringify({ hooks: { PreToolUse: [mixed] } }), dir) ?? ""
+  const parsed: unknown = JSON.parse(again)
+  expect(parsed).toMatchObject({
+    hooks: { PreToolUse: [{ matcher: "Bash", hooks: [theirs.hooks[0]] }, { matcher: "Bash" }] },
+  })
+  expect(again).not.toContain("/old/switch")
+})
+
+test("installed, the user's settings stay private, and a link to them is left alone", () => {
+  const home = path.join(dir, "home")
+  const settings = path.join(home, ".claude", "settings.json")
+  mkdirSync(path.dirname(settings), { recursive: true })
+  writeFileSync(settings, JSON.stringify({ hooks: { PreToolUse: [] } }), { mode: 0o600 })
+  expect(installStandalone(dir, home)).toBe(true)
+  expect(statSync(settings).mode & 0o777).toBe(0o600)
+  expect(readFileSync(settings, "utf-8")).toContain("'--standalone'")
+  expect(installStandalone(dir, home)).toBe(false)
+  const linked = path.join(dir, "linked")
+  const target = path.join(dir, "dotfiles-settings.json")
+  mkdirSync(path.join(linked, ".claude"), { recursive: true })
+  writeFileSync(target, "{}")
+  symlinkSync(target, path.join(linked, ".claude", "settings.json"))
+  expect(installStandalone(dir, linked)).toBe(false)
+  expect(lstatSync(path.join(linked, ".claude", "settings.json")).isSymbolicLink()).toBe(true)
+  expect(readFileSync(target, "utf-8")).toBe("{}")
 })
