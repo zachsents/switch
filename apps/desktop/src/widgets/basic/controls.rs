@@ -271,7 +271,7 @@ pub fn choice_picker(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
                     .role(gpui::Role::Button)
                     .aria_label(label.clone())
                     .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .map(|d| if on { switch_ui::kit::latched(d, &l) } else { d })
+                    .map(|d| if on { inked(d, &l) } else { d })
                     .child(label.clone())
                     .on_click(move |_, _, cx| choose(v.clone(), cx))
             }))
@@ -1004,4 +1004,13 @@ impl FlagOf for Ctx {
     fn flag_of(&self, c: &Value, key: &str) -> bool {
         self.scope.flag(c, key)
     }
+}
+
+/// A chosen chip: down in its seat in ink, as a ticked box is, its words in the face's colour.
+fn inked(d: gpui::Stateful<gpui::Div>, l: &Look) -> gpui::Stateful<gpui::Div> {
+    let face = gpui::linear_gradient(180., gpui::linear_color_stop(l.ink.blend(l.bg.opacity(0.28)), 0.), gpui::linear_color_stop(l.ink, 0.7));
+    let seat = |color: gpui::Hsla, y: f32, blur: f32, inset: bool| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset };
+    let down = vec![seat(gpui::black().opacity(if l.dark { 0.55 } else { 0.5 }), 1., 1.5, true), seat(l.key_light, 1., 0., false)];
+    let ink = l.ink;
+    d.mt(px(1.)).mb(px(-1.)).border_color(ink).bg(face).shadow(down).text_color(l.bg).hover(move |s| s.bg(ink))
 }

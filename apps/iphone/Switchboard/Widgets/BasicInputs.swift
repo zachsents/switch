@@ -248,11 +248,18 @@ struct BasicChoicePicker: View {
     // A small key, latched down while chosen.
     return Button(option.label) { pick(option.value) }
       .font(SIS.text(SIS.Size.caption + 0.5))
-      .foregroundStyle(SIS.ink)
+      .foregroundStyle(on ? SIS.paper : SIS.ink)
       .padding(.horizontal, SIS.gap + 2)
       .frame(height: SIS.key - 6)
       .offset(y: on ? SIS.sink : 0)
-      .background(KeyFace(pressed: on, latched: on))
+      .background {
+        // Chosen, it's down in its seat in ink, as a ticked box is.
+        if on {
+          InkSeat(shape: RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous)).offset(y: SIS.sink)
+        } else {
+          KeyFace()
+        }
+      }
       .padding(.bottom, 1.5)
       .buttonStyle(.plain)
       .accessibilityAddTraits(on ? .isSelected : [])
