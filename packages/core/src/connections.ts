@@ -207,6 +207,9 @@ const openKeychain = Effect.gen(function* opening() {
   const config = yield* CoreConfig
   return yield* brain.migrate((db): Keychain => {
     const key = keyPath(config.dir)
+    if (existsSync(`${key}.pending`)) {
+      throw new Error("Finish connection recovery before startup")
+    }
     if (!hasSealedStore(db)) {
       if (existsSync(key) || existsSync(`${key}.wrapped`)) {
         throw new Error("Connection store missing: restore the matching brain")
@@ -222,6 +225,10 @@ const openKeychain = Effect.gen(function* opening() {
         write: refuse,
         remove: refuse,
       }
+    }
+    const legacy = path.join(path.dirname(key), Buffer.from(SERVICE).toString("hex"))
+    if (existsSync(legacy) || !existsSync(`${key}.wrapped`)) {
+      throw new Error("Connection store incomplete or ambiguous")
     }
     const store = connectionStore(db, SERVICE, readPrivate(key))
     return {

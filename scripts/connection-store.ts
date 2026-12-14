@@ -118,7 +118,9 @@ export const operate = (
         requireOk(wrap.open(service, readPrivate(wrapped)).equals(readPrivate(key)))
         unlinkSync(wrapped)
       }
-      unlinkSync(key)
+      if (existsSync(key)) {
+        unlinkSync(key)
+      }
       unlinkSync(`${key}.pending`)
       sync(path.dirname(key))
       return 0
