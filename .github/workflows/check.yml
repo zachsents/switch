@@ -66,6 +66,7 @@ jobs:
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile --filter '!./extensions/*'
       - run: python3 scripts/query-growth.py
+      - run: bun scripts/snapshot-growth.ts
       - run: bun run check
 
   prepare:
