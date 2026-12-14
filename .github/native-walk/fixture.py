@@ -117,3 +117,21 @@ for name,prefix in [('find','fn step('),('palette','fn choose(')]:
     s=p.read_text()
     pos=s.index('{',s.index(prefix))+1
     p.write_text(s[:pos]+'\n        eprintln!("WALK '+name+' query={:?} field={:?}",self.query(cx),self.input.read(cx).field().read(cx).value());'+s[pos:])
+p=P('src/audit_net.rs')
+s=p.read_text().replace('        ui.unbounded_send(Incoming::Authed)', '''        snapshot["chats"][0]["lines"]=json!([{"seq":4,"home":"work","who":"agent","widget":{"app":"brain","name":"fixture"}}]);
+        ui.unbounded_send(Incoming::Authed)''')
+p.write_text(s)
+p=P('src/widgets/host.rs')
+s=p.read_text()
+i=s.index('{',s.index('    pub fn want('))+1
+s=s[:i]+'''
+        if source.name=="fixture" {
+            if !self.surfaces.contains_key(key) {
+                let body: Vec<Value> = serde_json::from_str(r#"'''+P('../../.github/ci-tapback/widget.json').read_text()+'''"#).unwrap();
+                self.hold(key,&body);
+            }
+            return;
+        }
+'''+s[i:]
+i=s.index('{',s.index('    pub fn write('))+1
+p.write_text(s[:i]+'\n        eprintln!("WRITE {key} {path} {value}");'+s[i:])

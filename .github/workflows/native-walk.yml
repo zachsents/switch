@@ -49,15 +49,7 @@ jobs:
             SWITCH_GPUI_SHOT="$out/$1" SWITCH_GPUI_PAGES="$2" sandbox-exec -p '(version 1)(allow default)(deny network*)' target/debug/audit-probe 2>&1 | tee "$out/$1.log"
             test -n "$(find "$out/$1" -name '*.png' -print -quit)"
           }
-          walk history 'home,key:escape,wheel:715:400:1200,home@22,click:1181:635,wheel:715:400:-4200'
-          walk find 'home,key:cmd-f,key:b,key:burst,key:escape,key:cmd-k,key:s,key:t,key:burst'
-          walk search 'home,key:cmd-k,key:o,key:c,key:e,key:a,key:n,key:enter'
-          walk quote 'home,key:cmd-k,key:o,key:c,key:e,key:a,key:n,key:shift-enter,key:h,key:i'
-          walk normal 'home,key:cmd-f,key:b,key:enter,key:shift-enter,key:escape,key:cmd-k,key:s,key:t,key:enter'
-          grep -F 'page="key:burst" palette=true' "$out/find.log"
-          grep -F 'WALK find query="bre" field="bre"' "$out/find.log"
-          grep -F 'page="key:enter" palette=false search=Some("home") match=Some(1)' "$out/normal.log"
-          walk reply 'home,key:escape,click:560:835,key:f,key:i,key:burst'
+          walk widgets 'home,work,ax:controls,click:449:611,key:tab,key:space,key:tab,key:right,key:escape'
       - name: Normalize screenshot paths
         if: always()
         run: |

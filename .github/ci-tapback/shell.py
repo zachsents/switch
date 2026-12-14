@@ -35,3 +35,11 @@ a=s.index('  func now(_ id:')
 b=s.index('    } catch let rejected as Sync.Rejected',a)
 s=s[:a]+s[a:b].replace('    guard let sync else { throw Sync.Rejected(reason: "No core") }','    let sync = self.sync').replace('      let seq = try await deliver(e, sync)','      guard let sync else { throw Sync.Rejected(reason: "Offline fixture") }\n      let seq = try await deliver(e, sync)')+s[b:]
 p.write_text(s)
+import json
+p=Path('apps/iphone/Switchboard/SwitchboardApp.swift')
+s=p.read_text().replace('"chats":[["space":"home"', '"chats":[["space":"home","lines":[["seq":1,"home":"home","who":"agent","text":"","widget":["app":"brain","name":"fixture"]]]],["space":"studio"')
+p.write_text(s)
+p=Path('apps/iphone/Switchboard/Widgets/WidgetHost.swift')
+s=p.read_text()
+i=s.index('  private func get(_ path: String) async -> JSON? {')+len('  private func get(_ path: String) async -> JSON? {')
+p.write_text(s[:i]+'\n    if path.contains("brain/fixture") { return JSON.parse(Data(#"'+json.dumps(json.loads(Path('.github/ci-tapback/widget.json').read_text()))+'"#.utf8)) }\n'+s[i:])

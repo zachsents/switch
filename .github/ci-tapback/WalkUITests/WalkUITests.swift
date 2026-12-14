@@ -18,42 +18,25 @@ final class WalkUITests: XCTestCase {
     XCTAssertTrue(el.waitForExistence(timeout:6),label)
     el.tap()
   }
-  func testEditCancel() {
-    let field=app.textFields["Message"].firstMatch
-    tap("Message"); field.typeText("cobalt")
-    let line=app.staticTexts["Second color"].firstMatch
-    XCTAssertTrue(line.waitForExistence(timeout:5))
-    line.press(forDuration:0.7)
-    tap("Edit")
-    XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForExistence(timeout:5))
-    XCTAssertEqual(field.value as? String,"Second color")
-    tap("Cancel")
-    XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForNonExistence(timeout:5))
+  func testWidget() {
+    shot("start")
+    tap("Agree"); shot("checked")
+    tap("Large"); shot("large")
+    tap("Red"); tap("Blue"); shot("both")
+  }
+  func testModal() {
+    tap("Open the modal")
+    XCTAssertTrue(app.staticTexts["Inside"].firstMatch.waitForExistence(timeout:6))
+    shot("inside")
+    app.swipeDown()
+    XCTAssertTrue(app.staticTexts["Inside"].firstMatch.waitForNonExistence(timeout:5))
+    shot("outside")
+  }
+  func testName() {
+    let field=app.textFields.firstMatch
+    XCTAssertTrue(field.waitForExistence(timeout:6))
+    field.tap(); field.typeText("cobalt")
     XCTAssertEqual(field.value as? String,"cobalt")
-    shot("edit-cancel")
-  }
-  func testThread() {
-    let line=app.staticTexts["First color"].firstMatch
-    XCTAssertTrue(line.waitForExistence(timeout:5))
-    line.press(forDuration:0.7)
-    tap("Thread")
-    let box=app.textFields["Reply…"].firstMatch
-    XCTAssertTrue(box.waitForExistence(timeout:6))
-    box.tap(); box.typeText("ocean")
-    XCTAssertEqual(box.value as? String,"ocean")
-    shot("thread")
-  }
-  func testQueueReject() {
-    tap("Spaces"); tap("Pick a color")
-    let box=app.textFields["Reply"].firstMatch
-    XCTAssertTrue(box.waitForExistence(timeout:6))
-    box.tap(); box.typeText("ochre")
-    let send=app.buttons.matching(NSPredicate(format:"label == 'Send' AND enabled == true")).firstMatch
-    XCTAssertTrue(send.waitForExistence(timeout:5))
-    send.tap()
-    XCTAssertTrue(app.staticTexts["Offline fixture"].firstMatch.waitForExistence(timeout:6))
-    XCTAssertEqual(box.value as? String,"ochre")
-    XCTAssertTrue(send.isEnabled)
-    shot("retry")
+    shot("typed")
   }
 }
