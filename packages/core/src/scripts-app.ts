@@ -14,6 +14,7 @@ import {
 import { Effect, Schema } from "effect"
 
 import { CoreConfig } from "./config.ts"
+import { maintenance } from "./maintenance.ts"
 import { Runtime } from "./runtime.ts"
 import {
   getScript,
@@ -106,6 +107,10 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
           const name = input.name.trim()
           if (name === "" || input.run.trim() === "") {
             return yield* new Rejected({ reason: "Give a name and the script to run" })
+          }
+          const unsafe = maintenance(input.run)
+          if (unsafe !== null) {
+            return yield* new Rejected({ reason: unsafe })
           }
           const known = yield* brain.read(machinesRead)
           const host = caller.thread === null ? null : yield* brain.read(hostRead, caller.thread)
