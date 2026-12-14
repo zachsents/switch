@@ -101,6 +101,8 @@ jobs:
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl status_bar "$udid" override --time 9:41 --batteryLevel 100 --cellularBars 4 || true
+          # Past the first-boot banners before any shot.
+          sleep 45
           xcrun simctl install "$udid" "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/Switchboard.app"
           cp .github/skeuo-proof/controls.json "$RUNNER_TEMP/controls.json"
           for scheme in light dark; do
