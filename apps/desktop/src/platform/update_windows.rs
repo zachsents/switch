@@ -39,10 +39,14 @@ fn beside(live: &Path, ext: &str) -> PathBuf {
     live.with_file_name(format!("{name}.{ext}"))
 }
 
+pub fn staged(_dir: &Path) -> Result<PathBuf, String> {
+    let live = live().ok_or("can't find the app's folder")?;
+    Ok(beside(&live, "update"))
+}
+
 /// The app's folder unpacked from the zip, beside the installed one.
 pub fn unpack(zip: &Path, _dir: &Path) -> Result<PathBuf, String> {
-    let live = live().ok_or("can't find the app's folder")?;
-    let to = beside(&live, "update");
+    let to = staged(_dir)?;
     let _ = std::fs::remove_dir_all(&to);
     let file = std::fs::File::open(zip).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("the update didn't unpack ({e})"))?;
