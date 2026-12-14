@@ -337,7 +337,11 @@ const spaces = (db: Database) => {
 const warm = (db: Database) =>
   db
     .query<{ space: SpaceId; seq: number }, []>(
-      "SELECT space, max(seq) AS seq FROM messages GROUP BY space",
+      `WITH RECURSIVE s(space) AS (
+         SELECT min(space) FROM messages
+         UNION ALL SELECT (SELECT min(space) FROM messages WHERE space > s.space) FROM s WHERE s.space IS NOT NULL)
+       SELECT space, (SELECT max(m.seq) FROM messages m WHERE m.space = s.space) AS seq
+       FROM s WHERE space IS NOT NULL ORDER BY space`,
     )
     .all()
 
@@ -645,8 +649,12 @@ const threadPage = (db: Database, thread: ThreadId, before: number) => ({
 const startedAt = (db: Database, thread: ThreadId, turn: TurnId) =>
   db
     .query<{ time: number }, [string, string]>(
-      `SELECT e.time FROM events e WHERE e.seq =
-         (SELECT min(seq) FROM thread_items WHERE thread = ? AND turn = ?)`,
+      // TurnStarted creates the first transcript item and span at the same seq. A resumed
+      // turn keeps the first span. Fall back for old transcripts without a matching span.
+      `SELECT e.time FROM events e WHERE e.seq = coalesce(
+         (SELECT i.seq FROM turn_spans s JOIN thread_items i ON i.seq = s.first
+          WHERE s.thread = ?1 AND s.turn = ?2 AND i.thread = s.thread AND i.turn = s.turn),
+         (SELECT min(seq) FROM thread_items WHERE thread = ?1 AND turn = ?2))`,
     )
     .get(thread, turn)?.time ?? 0
 
@@ -709,9 +717,19 @@ const threads = (db: Database, mark: Mark) => {
   // Skip the run- completion range in the thread key index before fetching result bodies.
   // IN restores table order. Keep the client visibility check below as well.
   const rows = db
-    .query<ThreadRow, []>(
+    .query<ThreadRow & { woken: number | null; sensed: number }, []>(
       `SELECT t.thread, t.parent, t.title, t.status, t.turn, t.result, t.ended_at, s.opened, s.home,
-         g.stage, b.reason AS blocked, u.updates FROM threads t LEFT JOIN thread_spaces s ON s.thread = t.thread
+         g.stage, b.reason AS blocked, u.updates,
+         start.blank = 1 AND NOT EXISTS (
+           SELECT 1 FROM turn_words steer WHERE steer.turn = span.turn AND steer.thread = span.thread
+             AND steer.seq BETWEEN span.first AND span.last AND steer.kind = 'steer') AS woken,
+         CASE WHEN start.blank = 1 THEN EXISTS (
+           SELECT 1 FROM turn_words i WHERE i.turn = span.turn AND i.thread = span.thread
+             AND i.seq BETWEEN span.first AND span.last AND i.kind IN ('wake','user') AND i.sensed = 1)
+           ELSE 0 END AS sensed
+         FROM threads t LEFT JOIN thread_spaces s ON s.thread = t.thread
+         LEFT JOIN turn_spans span ON span.turn = t.turn
+         LEFT JOIN turn_words start ON start.seq = span.first
          LEFT JOIN thread_blocks b ON b.thread=t.thread
          LEFT JOIN thread_stages g ON g.thread = t.thread
          LEFT JOIN thread_updates u ON u.thread = t.thread
@@ -722,25 +740,28 @@ const threads = (db: Database, mark: Mark) => {
     )
     .all()
     .filter((r) => !isCompletion(r.thread))
-  mark("threadRows")
+  mark("threadsWithTurns")
   const waits = waiting(db)
   mark("waiting")
   return rows.map((r) => {
     const running = r.status === "running" && r.turn !== null
     const stopped = r.status === "failed" || r.status === "limited"
     // Any thread's, as clients read a turn's start: a check's fix turn runs on a thread of its own.
+    const woken = r.woken === 1
+    const sensed = woken && r.sensed === 1
     mark("threadAssembly")
-    const woken = r.turn !== null && wokenTurn(db, r.turn)
-    mark("woken")
-    const sensed = woken && r.turn !== null && sensedTurn(db, r.turn)
     const since = running ? startedAt(db, r.thread, r.turn) : r.ended_at
-    mark("turnDetails")
+    if (running) {
+      mark("startedAt")
+    }
     // Its turn over while its work goes on (a watch of its own, a script it set): waiting.
     const suggestion =
       r.status === "done" && r.turn !== null && r.thread.startsWith("space:")
         ? suggestionOf(db, r.turn)
         : ""
-    mark("suggestions")
+    if (r.thread.startsWith("space:")) {
+      mark("suggestions")
+    }
     const transcript = running ? items(db, r.thread, Number.MAX_SAFE_INTEGER, RUNNING_ITEMS).items : []
     if (running) {
       mark("runningItems")
@@ -776,8 +797,8 @@ const threads = (db: Database, mark: Mark) => {
 const readItem = recordOf("action item", ItemOpened.payload)
 
 /** Open items, oldest first, with when each opened as `seq`. */
-const actions = (db: Database) =>
-  allItems(db, { status: "open" })
+const actions = (rows: ReturnType<typeof allItems>) =>
+  rows.filter((i) => i.status === "open")
     .toReversed()
     .flatMap((i) => {
       const fields = readItem(i)
@@ -788,8 +809,8 @@ const CLOSED = 30
 
 /** The latest closed items, newest first, to reopen: how each closed and when, the user's answer,
  * and whether what Approve ran went through. */
-const closedActions = (db: Database) =>
-  allItems(db)
+const closedActions = (rows: ReturnType<typeof allItems>) =>
+  rows
     .filter((i) => i.status !== "open" && i.kind !== "sealed")
     .toSorted((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
     .slice(0, CLOSED)
@@ -861,6 +882,8 @@ const snapshot = (db: Database) => {
   const { mark, finish } = snapshotClock()
   const tree = spaces(db)
   mark("spaces")
+  const cards = allItems(db)
+  mark("itemRows")
   const result = {
     spaces: tree,
     warm: measured(mark, "warm", warm(db)),
@@ -868,8 +891,8 @@ const snapshot = (db: Database) => {
     replies: measured(mark, "replies", replies(db)),
     threads: measured(mark, "threads", threads(db, mark)),
     backgroundJobs: measured(mark, "backgroundJobs", backgroundJobs(db)),
-    actions: measured(mark, "actions", actions(db)),
-    closedActions: measured(mark, "closedActions", closedActions(db)),
+    actions: measured(mark, "actions", actions(cards)),
+    closedActions: measured(mark, "closedActions", closedActions(cards)),
     widgets: measured(mark, "widgets", widgets(db)),
     layouts: measured(mark, "layouts", layouts(db)),
     prefs: measured(mark, "prefs", prefs(db)),

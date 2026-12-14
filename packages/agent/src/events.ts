@@ -811,7 +811,7 @@ export const waiting = (db: Database) =>
            SELECT thread FROM expectations WHERE status = 'open' AND thread IS NOT NULL
            UNION ALL
            SELECT thread FROM scripts WHERE status = 'running' AND thread IS NOT NULL) w
-         JOIN threads t ON t.thread = w.thread AND t.status = 'done'`,
+         CROSS JOIN threads t ON t.thread = w.thread AND t.status = 'done'`,
       )
       .all()
       .map((r) => r.thread),
