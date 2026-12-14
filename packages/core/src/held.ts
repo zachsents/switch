@@ -23,9 +23,13 @@ const FRESH_MS = 10 * MIN
 const CALM_LOAD = 1
 const CALM_DISK_GB = 10
 
-/** A wait on a machine's capacity, as tasks word it. */
+/**
+ * A wait for a machine's capacity to come back, as tasks word it. Not a watch for an overload (that
+ * waits for the opposite), a negation ("no clearance") or a fit ("ear clearance"): Dec 13 live, the
+ * first look raised those three.
+ */
 const CAPACITY =
-  /\b(?:headroom|overload(?:ed|s)?|clearance|(?:explicit|heavy|build|free) slot|(?:on|after|until|once)\s+(?:the\s+)?(?:\S+\s+)?(?:recovery|recovers|recovered|eases|eased|calms|is idle))\b/iu
+  /\b(?:headroom|(?:explicit|recovery|machine|load) clearance|(?:explicit|heavy|build|free) slot|(?:on|after|until|once)\s+(?:the\s+)?(?:\S+\s+)?(?:recovery|recovers|recovered|eases|eased|calms|is idle))\b/iu
 /** Parts of a machine's name too common to say which machine a text means. */
 const GENERIC = new Set(["macbook", "macos", "linux", "host", "local", "server", "desktop"])
 

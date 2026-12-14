@@ -159,3 +159,12 @@ snapshot's `connections` manifest entry binds the service fingerprint and
 compressed brain checksum. Use the same SWITCH_KEYCHAIN on deploy and restore.
 Restore the complete snapshot into an empty directory, not the brain alone.
 A pre-conversion pair is for offline recovery checks, not a code rollback.
+
+For Linux, request the offline step in a forward deploy with a private (0600)
+`~/.switch/seal-connections` file. Write three newline-terminated lines: the
+full minimum compatible release commit (reader and paired backups), the
+effective SWITCH_KEYCHAIN service, and the absolute tested snapshot directory.
+Only arm after verifying recovery. The deploy takes backup.lock without waiting
+inside the stopped swap, compares the frozen fingerprint and all originals,
+runs upgrade and verify without IP sockets, and consumes the request on success.
+Rollback never converts or restores credentials. Review any refusal before retry.
