@@ -3,6 +3,8 @@
 import { Brain, defineEvent, EventId } from "@switch/brain"
 import { Effect, Layer, Schema } from "effect"
 
+import { stallSampler } from "./stall-sample.ts"
+
 export const CoreStalled = defineEvent(
   "core.stalled",
   1,
@@ -42,17 +44,18 @@ const STALL_MS = 1000
 export const stallsWatch = Layer.effectDiscard(
   Effect.gen(function* watching() {
     const brain = yield* Brain
-    let last = performance.now()
+    const sample = stallSampler()
     yield* Effect.forkScoped(
       // periodic: a stall detector; a tick that comes back late is the only sign the loop was held.
       Effect.forever(
         Effect.gen(function* tick() {
+          const last = performance.now()
           yield* Effect.sleep(`${TICK_MS} millis`)
           const now = performance.now()
           const late = Math.round(now - last - TICK_MS)
-          last = now
           if (late >= STALL_MS) {
             console.warn(`event loop stalled ${late} ms`)
+            sample(late)
             yield* Effect.ignore(
               brain.ingest([
                 {
