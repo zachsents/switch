@@ -316,6 +316,14 @@ node_modules/
 *.sqlite-shm
 *.sqlite3
 EOF
+pair=''
+if [ "$OS" = Linux ] && [ "$brain" != "$S/brain.db" ]; then
+  pair=$brain.connections
+  [ -d "$pair" ] && [ -f "$brain.zst" ] && [ ! -e "$brain" ] || fail "Missing deploy pair"
+  service=$(python3 -c 'import os; print(os.environ.get("SWITCH_KEYCHAIN", "switch-connections").encode().hex())')
+  [ -n "$service" ] || fail "Missing connection service"
+  printf '/keychain/%s\n/keychain/%s.retiring\n/keychain/connections.key.*\n' "$service" "$service" >>"$work/exclude"
+fi
 # Each cache's folder, from ~/.switch, as a pattern that matches only it (its wildcards escaped).
 prune_dirs -o -name node_modules \) -prune -o -type f -name CACHEDIR.TAG -print |
   while read -r tag; do
@@ -418,7 +426,7 @@ elif [ -n "$deploys" ] && zst=$(held "$brain.zst"); then
   ln "$zst" "$new/files/brain.db.zst" 2>/dev/null ||
     (set -o pipefail; uncached in "$zst" | uncached out "$new/files/brain.db.zst") 2>"$work/cp.err" ||
     fail "Can't copy $brain.zst into the backup image: $(why "$work/cp.err")"
-  (set -o pipefail; uncached in "$new/files/brain.db.zst" | zstd -q -t) 2>"$work/zstd.err" ||
+  (set -o pipefail; uncached in "$new/files/brain.db.zst" | pair_stream "$work/brain" | zstd -q -t) 2>"$work/zstd.err" ||
     fail "The brain's copy in the backup image is damaged: $(why "$work/zstd.err")"
   if [ -z "$head" ]; then
     (set -o pipefail; uncached in "$zst" | zstd -q -d -c | uncached out "$copy") 2>"$work/zstd.err" ||
@@ -460,11 +468,17 @@ fi
   fail "Can't read the brain's copy"
 rm -f "$copy" "$hold"
 
+if [ -n "$pair" ]; then
+  record=$(python3 "$(dirname "$OSSH")/connection-pair.py" publish "$pair" "$new/files" "$work/brain") ||
+    fail "Wrong connection store for deploy brain"
+fi
+
 # What a restore checks itself against.
 {
   echo "label $label"
   echo "release $(basename "$(readlink "$S/current" 2>/dev/null || echo none)")"
   echo "events $head"
+  [ -z "$pair" ] || echo "connections $record"
   echo "blobs $(find "$new/files/blobs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
   echo "extensions $(ls -1 "$new/files/extensions" 2>/dev/null | tr '\n' ' ')"
   echo "logins $(find "$new/files/logins" -type f 2>/dev/null | wc -l | tr -d ' ')"

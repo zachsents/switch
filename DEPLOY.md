@@ -150,3 +150,12 @@ use the same encrypted rows so refreshed grants and revocations survive. Never p
 older brain with a new keychain. Take and test a fresh encrypted backup. The live key
 is excluded; restore.sh uses Bun and the original backup.pass (RESTIC_PASSWORD_FILE)
 to unwrap it and authenticate every row. Rewrap before changing the backup password.
+
+Linux deploys capture the connection service at the stopped checkpoint, not from
+the later running core. The private sibling `<brain>.connections` holds legacy
+files or the recovery envelope, never the raw key. It expires with its deploy
+copy. Compression and validation hash the existing paced streams. A deploy
+snapshot's `connections` manifest entry binds the service fingerprint and
+compressed brain checksum. Use the same SWITCH_KEYCHAIN on deploy and restore.
+Restore the complete snapshot into an empty directory, not the brain alone.
+A pre-conversion pair is for offline recovery checks, not a code rollback.

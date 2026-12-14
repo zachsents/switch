@@ -31,6 +31,7 @@ to=${1:?usage: restore.sh <folder> [snapshot]}
 want=${2:-}
 [ ! -e "$to/brain.db" ] && [ ! -e "$to/brain.db.zst" ] || die "$to already holds a brain"
 mkdir -p "$to"
+[ -z "$(ls -A "$to")" ] || die "Restore needs an empty folder"
 to=$(cd "$to" && pwd)
 dest=${SWITCH_BACKUPS:-$(expand "$(conf backups)")}
 [ -n "$dest" ] || die "No backups folder: set deploy.json's backups or SWITCH_BACKUPS"
@@ -99,7 +100,7 @@ say "restoring $snap (release $(m release)) to $to"
 
 t0=$(date +%s)
 rsync -aH "$from/files/" "$to/" || die "Copying files failed"
-zstd -q -d "$to/brain.db.zst" -o "$to/brain.db" && rm -f "$to/brain.db.zst" || die "Can't decompress the brain"
+zstd -q -d "$to/brain.db.zst" -o "$to/brain.db" || die "Can't decompress the brain"
 find "$to" -name .node_modules.tar.zst | while read -r a; do
   zstd -q -dc "$a" | tar -xf - -C "$(dirname "$a")" || die "Can't unpack $a"
   rm -f "$a" "$(dirname "$a")/.node_modules.sig"
@@ -116,6 +117,13 @@ check() {
     bad=1
   fi
 }
+# Count before opening SQLite creates WAL side files. The archive replaces the DB one for one.
+check "files" "$(find "$to" \( -type f -o -type l \) ! -path "$to/brain.db.zst" | wc -l | tr -d ' ')" "$(m files)"
+if grep -Eq '^connections( |$)' "$from/manifest"; then
+  python3 "$(dirname "$0")/connection-pair.py" verify "$to" "$(m connections)" ||
+    die "Wrong connection store for restored brain"
+fi
+rm -f "$to/brain.db.zst"
 check "brain" "$(sqlite3 -readonly "$to/brain.db" 'PRAGMA quick_check;')" ok
 check "events" "$(sqlite3 -readonly "$to/brain.db" 'SELECT coalesce(max(seq), 0) FROM events;')" "$(m events)"
 check "blobs" "$(find "$to/blobs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')" "$(m blobs)"
@@ -130,7 +138,6 @@ say "      blobs named in events: $(wc -l <"$to/.named" | tr -d ' '), not here: 
 rm -f "$to/.named"
 check "extensions" "$(ls -1 "$to/extensions" 2>/dev/null | tr '\n' ' ')" "$(m extensions)"
 check "logins" "$(find "$to/logins" -type f 2>/dev/null | wc -l | tr -d ' ')" "$(m logins)"
-check "files" "$(find "$to" \( -type f -o -type l \) | wc -l | tr -d ' ')" "$(m files)"
 find "$to" -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) ! -path "$to/brain.db" | while read -r db; do
   r=$(sqlite3 -readonly "$db" 'PRAGMA quick_check;' 2>/dev/null || echo unreadable)
   [ "$r" = ok ] || say "WRONG ${db#"$to"/}: $r"
@@ -139,6 +146,10 @@ for f in deploy.json config.json; do
   [ -f "$to/$f" ] || { say "WRONG $f: missing"; bad=1; }
 done
 
+[ "$bad" = 0 ] || die "Snapshot differs before recovery"
+for f in "$to/keychain/connections.key" "$to/keychain/connections.key.pending" "$to/keychain"/connections.key.*.tmp; do
+  [ ! -e "$f" ] && [ ! -L "$f" ] || die "Unexpected connection key or pending migration"
+done
 # Check the envelope against the restored rows, even when no canary runs.
 if [ "$(sqlite3 -readonly "$to/brain.db" "SELECT count(*) FROM sqlite_schema WHERE name='connection_secrets'")" = 1 ] || [ -f "$to/keychain/connections.key.wrapped" ]; then
   bun "$(dirname "$0")/connection-store.ts" restore "$to" "${RESTIC_PASSWORD_FILE:-$HOME/.config/switch/backup.pass}" || die "Can't recover connection secrets"
