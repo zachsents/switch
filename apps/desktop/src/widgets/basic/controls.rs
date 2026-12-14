@@ -170,14 +170,17 @@ fn ring_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div
 /// A box's key: raised on its ledge while empty, down in ink while on.
 fn box_face(d: gpui::Stateful<gpui::Div>, on: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
     let lit_face = gpui::linear_gradient(180., gpui::linear_color_stop(l.key_lit_top, 0.), gpui::linear_color_stop(l.key_lit_bottom, 1.));
-    let down = vec![gpui::BoxShadow { color: gpui::black().opacity(if l.dark { 0.55 } else { 0.45 }), offset: gpui::point(px(0.), px(1.)), blur_radius: px(1.5), spread_radius: px(0.), inset: true }];
+    // On, it's down in its seat: ink shaded from its top, the face's light along its foot.
+    let ink_face = gpui::linear_gradient(180., gpui::linear_color_stop(l.ink.blend(l.bg.opacity(0.28)), 0.), gpui::linear_color_stop(l.ink, 0.7));
+    let seat = |color: gpui::Hsla, y: f32, blur: f32, inset: bool| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset };
+    let down = vec![seat(gpui::black().opacity(if l.dark { 0.55 } else { 0.5 }), 1., 1.5, true), seat(l.key_light, 1., 0., false)];
     d.flex()
         .flex_none()
         .size(px(14.))
         .items_center()
         .justify_center()
         .border_1()
-        .map(|d| if on { d.border_color(l.ink).bg(l.ink).shadow(down) } else { d.border_color(l.key_border).bg(switch_ui::kit::key_fill(l)).shadow(switch_ui::kit::raised(l)).hover(move |s| s.bg(lit_face)) })
+        .map(|d| if on { d.border_color(l.ink).bg(ink_face).shadow(down) } else { d.border_color(l.key_border).bg(switch_ui::kit::key_fill(l)).shadow(switch_ui::kit::raised(l)).hover(move |s| s.bg(lit_face)) })
 }
 
 pub fn check_box(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -268,7 +271,7 @@ pub fn choice_picker(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
                     .role(gpui::Role::Button)
                     .aria_label(label.clone())
                     .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .map(|d| if on { switch_ui::kit::latched(d, &l) } else { d })
+                    .map(|d| if on { switch_ui::kit::latched(d, &l).font_weight(gpui::FontWeight::SEMIBOLD) } else { d.text_color(l.ink2) })
                     .child(label.clone())
                     .on_click(move |_, _, cx| choose(v.clone(), cx))
             }))

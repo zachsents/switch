@@ -84,10 +84,17 @@ struct KeyStyle: ButtonStyle {
       .font(SIS.text(13, weight: go ? .semibold : .medium))
       .foregroundStyle(go ? Color.white : SIS.ink)
       .shadow(color: go ? SIS.Key.goShade : .clear, radius: 0.5, y: -0.5)
-      .offset(y: go ? (pressed ? 1.5 : -1.5) : (pressed ? SIS.sink : 0))
+      .offset(y: go && enabled ? (pressed ? 1.5 : -1.5) : (pressed ? SIS.sink : 0))
       .padding(.horizontal, go ? 14 : 12)
       .frame(height: SIS.key)
-      .background(KeyFace(go: go, pressed: pressed))
+      .background {
+        // A go key that's off is a flat green plate, dimmed: nothing to press.
+        if go && !enabled {
+          RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous).fill(SIS.Key.goBottom)
+        } else {
+          KeyFace(go: go, pressed: pressed)
+        }
+      }
       .opacity(enabled ? 1 : 0.4)
   }
 }

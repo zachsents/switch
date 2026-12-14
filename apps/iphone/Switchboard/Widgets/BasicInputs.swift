@@ -248,7 +248,7 @@ struct BasicChoicePicker: View {
     // A small key, latched down while chosen.
     return Button(option.label) { pick(option.value) }
       .font(SIS.text(SIS.Size.caption + 0.5, weight: on ? .semibold : .regular))
-      .foregroundStyle(SIS.ink)
+      .foregroundStyle(on ? SIS.ink : SIS.ink2)
       .padding(.horizontal, SIS.gap + 2)
       .frame(height: SIS.key - 6)
       .offset(y: on ? SIS.sink : 0)
@@ -466,7 +466,7 @@ struct CheckSquare: View {
     let shape = RoundedRectangle(cornerRadius: SIS.boxRadius, style: .continuous)
     Group {
       if on {
-        shape.fill(SIS.ink.shadow(.inner(color: .black.opacity(0.45), radius: 1, y: 1)))
+        InkSeat(shape: shape)
           .overlay(CheckTick().stroke(SIS.paper, style: StrokeStyle(lineWidth: SIS.glyph * SIS.checkbox / 16, lineCap: .round, lineJoin: .round)))
       } else {
         shape.fill(LinearGradient(colors: [SIS.Box.top, SIS.Box.bottom], startPoint: .top, endPoint: .bottom).shadow(.inner(color: SIS.Key.light, radius: 0, y: 1)))

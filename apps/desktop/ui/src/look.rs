@@ -192,7 +192,7 @@ impl Look {
             go_press: h(mix(go, 0, 0.2)),
             go_border: h(mix(go, 0, 0.45)),
             go_drop: h(mix(go, 0, 0.6)),
-            go_well: h(mix(go, 0, 0.62)),
+            go_well: h(mix(go, 0, if on_dark { 0.42 } else { 0.62 })),
             go_light: h(mix(go, 0xffffff, 0.65)),
             yellow: h(hex(&s.needs).unwrap_or(0xffc000)),
             orange: h(hex(&s.running).unwrap_or(0xf26419)),

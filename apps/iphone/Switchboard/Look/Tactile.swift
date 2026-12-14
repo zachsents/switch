@@ -6,7 +6,9 @@ import SwiftUI
 
 nonisolated extension SIS.Key {
   /// The go key's well, its cap's lit top edge, the ledge under the cap and the side below that.
-  static let goWell = SIS.color(day: 0x214837, night: 0x16301F)
+  static let goWell = SIS.color(day: 0x214837, night: 0x1E4632)
+  /// The face's light under the go key's well: faint at night, so it never reads as a glow.
+  static let goLip = SIS.color(day: 0xFFFFFF, night: 0xFFFFFF, alpha: (1, 0.1))
   static let goLight = SIS.color(day: 0xB3FFE0, night: 0x8FE6C2, alpha: (0.85, 0.6))
   static let goShade = SIS.color(day: 0x003823, night: 0x002818)
   static let goLedge = SIS.color(day: 0x007446, night: 0x006A40)
@@ -71,7 +73,7 @@ struct GoFace: View {
       }
       .padding(EdgeInsets(top: pressed ? 4 : 1, leading: 1.5, bottom: pressed ? 1 : 4, trailing: 1.5))
     }
-    .background(well.fill(SIS.Key.lip).offset(y: 1))
+    .background(well.fill(SIS.Key.goLip).offset(y: 1))
   }
 }
 
@@ -180,7 +182,7 @@ struct RadioMark: View {
   var body: some View {
     Group {
       if on {
-        Circle().fill(SIS.ink.shadow(.inner(color: .black.opacity(0.45), radius: 1, y: 1)))
+        InkSeat(shape: Circle())
           .overlay(Circle().fill(SIS.paper).frame(width: SIS.checkbox * 0.36, height: SIS.checkbox * 0.36))
       } else {
         Circle()
@@ -190,5 +192,20 @@ struct RadioMark: View {
       }
     }
     .frame(width: SIS.checkbox, height: SIS.checkbox)
+  }
+}
+
+/// What's on in a box (a tick's box, a chosen round): ink down in its seat, shaded from its top,
+/// the face's light along its foot.
+struct InkSeat<S: Shape>: View {
+  let shape: S
+
+  var body: some View {
+    shape
+      .fill(
+        LinearGradient(colors: [SIS.ink.opacity(0.72), SIS.ink], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.7))
+          .shadow(.inner(color: .black.opacity(0.5), radius: 1, y: 1))
+      )
+      .background(shape.fill(SIS.Key.light).offset(y: 1))
   }
 }

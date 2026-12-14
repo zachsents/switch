@@ -117,23 +117,29 @@ pub fn latched(d: Stateful<Div>, l: &Look) -> Stateful<Div> {
 /// (drawn round it as shadows, so the well stays put while the cap moves). Held, the cap goes two
 /// points down into the well, shaded inside, its ledges gone.
 fn go_key(d: Stateful<Div>, on: bool, l: &Look) -> Stateful<Div> {
-    let lip = if l.dark { gpui::white().opacity(0.28) } else { l.key_light };
+    // Off, it's a flat green plate, dimmed: nothing to press.
+    if !on {
+        return d.bg(l.go).text_color(l.white);
+    }
+    let lip = if l.dark { gpui::white().opacity(0.1) } else { l.key_light };
     let spread = |color: gpui::Hsla, y: f32, by: f32| gpui::BoxShadow { color, offset: point(px(0.), px(y)), blur_radius: px(0.), spread_radius: px(by), inset: false };
     let cap_face = gpui::linear_gradient(180., gpui::linear_color_stop(l.go.blend(l.go_light.opacity(0.14)), 0.), gpui::linear_color_stop(l.go, 0.6));
+    // The well a point round the cap (two under it), the face's light under the well.
     let up = vec![
-        spread(lip, 2., 2.),
-        spread(l.go_well, 1., 2.),
+        spread(lip, 2., 1.),
+        spread(l.go_well, 1., 1.),
         spread(l.go_border, 2., 0.),
         spread(l.go_press, 1., 0.),
         shade(l.go_light, 1., 0., true),
         shade(l.go_drop.opacity(0.7), -1., 1., true),
     ];
-    let down = vec![spread(lip, 0., 2.), spread(l.go_well, -1., 2.), shade(l.go_drop.opacity(0.85), 1., 3., true), shade(l.go_light.opacity(0.6), -1., 0., true)];
-    let (held, lit_cap) = (l.go, gpui::linear_gradient(180., gpui::linear_color_stop(l.go.blend(l.go_light.opacity(0.24)), 0.), gpui::linear_color_stop(l.go.blend(l.go_light.opacity(0.08)), 0.6)));
+    let down = vec![spread(lip, 0., 1.), spread(l.go_well, -1., 1.), shade(l.go_drop.opacity(0.85), 1., 3., true), shade(l.go_light.opacity(0.6), -1., 0., true)];
+    let (held, lit_cap) = (l.go_press, gpui::linear_gradient(180., gpui::linear_color_stop(l.go.blend(l.go_light.opacity(0.24)), 0.), gpui::linear_color_stop(l.go.blend(l.go_light.opacity(0.08)), 0.6)));
     d.bg(cap_face)
         .shadow(up)
         .text_color(l.white)
-        .when(on, |d| d.hover(move |s| s.bg(lit_cap)).active(move |s| s.mt(px(2.)).mb(px(-2.)).bg(held).shadow(down)))
+        .hover(move |s| s.bg(lit_cap))
+        .active(move |s| s.mt(px(2.)).mb(px(-2.)).bg(held).shadow(down))
 }
 
 /// The one hover (DESIGN.md rule 1): under the pointer the background lights to `hover`, instantly;
