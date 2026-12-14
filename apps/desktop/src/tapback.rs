@@ -329,7 +329,8 @@ impl ReactMenu {
     }
 
     fn typed(&self, cx: &App) -> String {
-        self.search.read(cx).get_value().to_string()
+        // Enter can arrive before Input has mirrored the field's latest edit.
+        self.search.read(cx).field().read(cx).value().to_string()
     }
 
     fn pick(&mut self, reaction: String, window: &mut Window, cx: &mut Context<Self>) {
