@@ -117,7 +117,12 @@ export const clockWork = (db: Database, thread: string): ClockWork | null => {
   const started =
     db
       .query<{ seq: number | null }, [string, string]>(
-        "SELECT min(seq) AS seq FROM thread_items WHERE thread = ? AND turn = ?",
+        // The writer must not walk the entire thread to place a clock. As for the
+        // snapshot, confirm the span's first item and fall back for older transcripts.
+        `SELECT coalesce(
+           (SELECT i.seq FROM turn_spans s JOIN thread_items i ON i.seq = s.first
+            WHERE s.thread = ?1 AND s.turn = ?2 AND i.thread = s.thread AND i.turn = s.turn),
+           (SELECT min(seq) FROM thread_items WHERE thread = ?1 AND turn = ?2)) AS seq`,
       )
       .get(thread, t.turn)?.seq ?? 0
   const tasks = db
