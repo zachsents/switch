@@ -122,6 +122,23 @@ nonisolated struct Post: Identifiable, Hashable {
   }
 }
 
+nonisolated struct Backlink: Hashable, Identifiable {
+  let id: Int
+  let space: String
+  let parent: Bool
+  var passage: String?
+  var start: Int?
+
+  init(id: Int, space: String, parent: Bool, ref: JSON) {
+    self.id = id
+    self.space = space
+    self.parent = parent
+    guard parent else { return }
+    passage = ref["kind"].str == "quote" ? ref["text"].string : ref["passage"].string
+    start = ref["start"].number.map { Int($0) }
+  }
+}
+
 /// A line in a space's chat: where it was said, and the other spaces it mentions.
 nonisolated struct Line: Identifiable, Hashable {
   let seq: Int
@@ -156,6 +173,7 @@ nonisolated struct Line: Identifiable, Hashable {
   var widget: Shown? = nil
   /// What it replies to, in order: words of a message, an ask.
   var replyTo: [Reply] = []
+  var backlinks: [Backlink] = []
   /// Each side's tapbacks on words of it.
   var parts: [PartReaction] = []
   /// Each side's tapbacks on its files, by each one's place among them.
@@ -181,16 +199,30 @@ nonisolated struct Line: Identifiable, Hashable {
 /// stand in its text (`start`, `end`: UTF-16 offsets into it, when known), a message whole (its
 /// seq and an excerpt, never all of it), or an ask, with its title when known; each with the
 /// user's words to it (`reply`), when it has its own.
+nonisolated struct PostAnchor: Hashable {
+  var at: Int?
+  var revision: Int?
+  var sourceSpace: String?
+  var parent = false
+
+  init(_ j: JSON = .object([:])) {
+    at = j["at"].number.flatMap { Int(exactly: $0) }
+    revision = j["revision"].number.flatMap { Int(exactly: $0) }
+    sourceSpace = j["sourceSpace"].string
+    parent = j["parent"].bool == true
+  }
+}
+
 nonisolated enum Reply: Hashable {
-  case quote(seq: Int, text: String, start: Int?, said: String)
-  case message(seq: Int, text: String, said: String)
+  case quote(seq: Int, text: String, start: Int?, said: String, anchor: PostAnchor = PostAnchor())
+  case message(seq: Int, text: String, said: String, anchor: PostAnchor = PostAnchor())
   case ask(id: String, title: String?, said: String)
 
   init?(_ j: JSON) {
     switch j["kind"].str {
     case "quote":
-      self = .quote(seq: Int(j["seq"].number ?? 0), text: j["text"].str, start: j["start"].number.map { Int($0) }, said: j["reply"].str)
-    case "message": self = .message(seq: Int(j["seq"].number ?? 0), text: j["text"].str, said: j["reply"].str)
+      self = .quote(seq: Int(j["seq"].number ?? 0), text: j["text"].str, start: j["start"].number.map { Int($0) }, said: j["reply"].str, anchor: PostAnchor(j))
+    case "message": self = .message(seq: Int(j["seq"].number ?? 0), text: j["text"].str, said: j["reply"].str, anchor: PostAnchor(j))
     case "ask": self = .ask(id: j["id"].str, title: j["title"].string, said: j["reply"].str)
     default: return nil
     }
@@ -229,11 +261,17 @@ nonisolated enum Reply: Hashable {
     let said = self.said.trimmingCharacters(in: .whitespacesAndNewlines)
     var j: [String: JSON]
     switch self {
-    case .quote(let seq, let text, let start, _):
+    case .quote(let seq, let text, let start, _, _):
       j = ["kind": "quote", "seq": .number(Double(seq)), "text": .string(text)]
       if let start { j["start"] = .number(Double(start)) }
-    case .message(let seq, let text, _): j = ["kind": "message", "seq": .number(Double(seq)), "text": .string(text)]
+    case .message(let seq, let text, _, _): j = ["kind": "message", "seq": .number(Double(seq)), "text": .string(text)]
     case .ask(let id, _, _): j = ["kind": "ask", "id": .string(id)]
+    }
+    if let anchor {
+      if let at = anchor.at { j["at"] = .number(Double(at)) }
+      if let revision = anchor.revision { j["revision"] = .number(Double(revision)) }
+      if let space = anchor.sourceSpace { j["sourceSpace"] = .string(space) }
+      if anchor.parent { j["parent"] = .bool(true) }
     }
     if !said.isEmpty { j["reply"] = .string(said) }
     return .object(j)
@@ -249,10 +287,36 @@ nonisolated enum Reply: Hashable {
     return out
   }
 
+  var sourceSeq: Int? {
+    switch self {
+    case .quote(let seq, _, _, _, _), .message(let seq, _, _, _): seq
+    case .ask: nil
+    }
+  }
+
+  func placed(at offset: Int) -> Reply {
+    guard var anchor else { return self }
+    anchor.at = offset
+    switch self {
+    case .quote(let seq, let text, let start, let said, _):
+      return .quote(seq: seq, text: text, start: start, said: said, anchor: anchor)
+    case .message(let seq, let text, let said, _):
+      return .message(seq: seq, text: text, said: said, anchor: anchor)
+    case .ask: return self
+    }
+  }
+
+  var anchor: PostAnchor? {
+    switch self {
+    case .quote(_, _, _, _, let anchor), .message(_, _, _, let anchor): anchor
+    case .ask: nil
+    }
+  }
+
   /// The user's own words to it.
   var said: String {
     switch self {
-    case .quote(_, _, _, let said), .message(_, _, let said), .ask(_, _, let said): said
+    case .quote(_, _, _, let said, _), .message(_, _, let said, _), .ask(_, _, let said): said
     }
   }
 }
@@ -880,7 +944,10 @@ final class Brain {
       detail: j["detail"].string.flatMap { $0.isEmpty ? nil : $0 }, edited: j["edited"].bool == true,
       was: j["was"].array.map(\.str), unsent: j["unsent"].bool == true,
       reactions: Reactions(j["reactions"]), widget: Shown(j["widget"]),
-      replyTo: Reply.of(j["replyTo"], item: j["item"]), parts: j["parts"].array.compactMap(PartReaction.init),
+      replyTo: Reply.of(j["replyTo"], item: j["item"]),
+      backlinks: j["backlinks"].array.map {
+        Backlink(id: Int($0["seq"].number ?? 0), space: $0["space"].str, parent: $0["parent"].number == 1, ref: $0)
+      }, parts: j["parts"].array.compactMap(PartReaction.init),
       files: fileReactions(j["fileReactions"]), model: j["model"]["name"].string)
   }
 
@@ -995,6 +1062,11 @@ final class Brain {
             guard case .ask(let ask, nil, let said) = r else { return r }
             return .ask(id: ask, title: (actions[ask] ?? revising[ask])?.title ?? closedActions.first { $0.id == ask }?.title, said: said)
           }, model: p["model"]["name"].string))
+      for ref in p["replyTo"].array {
+        guard let target = ref["seq"].number else { continue }
+        let link = Backlink(id: e.seq, space: home, parent: ref["parent"].bool == true, ref: ref)
+        backlink(Int(target), link, remove: false)
+      }
       warmUp(home, e.seq)
       // A peer's words are neither the space's reply nor the user's reading of it.
       if e.source == "agent" { replies[home] = e.seq } else if !peer { readTo(home, e.seq) }
@@ -1250,9 +1322,28 @@ final class Brain {
   }
 
   /// A message unsent, or (`false`) an unsend the brain refused: its line in every chat holding it.
+  private func backlink(_ target: Int, _ link: Backlink, remove: Bool) {
+    for space in Array(chats.keys) {
+      guard let index = chats[space]?.lines.firstIndex(where: { $0.seq == target }) else { continue }
+      var links = chats[space]?.lines[index].backlinks ?? []
+      if remove {
+        links.removeAll { $0.id == link.id }
+      } else if let old = links.firstIndex(where: { $0.id == link.id }) {
+        if link.parent { links[old] = link }
+      } else {
+        links.append(link)
+      }
+      chats[space]?.lines[index].backlinks = links
+    }
+  }
+
   func unsent(_ seq: Int, _ on: Bool) {
     changingChats {
       guard let line = chats.values.lazy.compactMap({ $0.lines.first { $0.seq == seq } }).first else { return }
+      for ref in line.replyTo {
+        guard let target = ref.json["seq"].number else { continue }
+        backlink(Int(target), Backlink(id: seq, space: line.home, parent: ref.anchor?.parent == true, ref: ref.json), remove: on)
+      }
       for space in line.spaces {
         if let i = chats[space]?.lines.firstIndex(where: { $0.seq == seq }) {
           chats[space]?.lines[i].unsent = on

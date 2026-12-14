@@ -295,6 +295,7 @@ struct Gallery: View {
   @State private var index = 0
   @State private var ratio: CGFloat?
   @State private var dragFrom: Int?
+  @State private var adjusting = false
 
   static let height: CGFloat = 160
   static let tall: CGFloat = 320
@@ -374,8 +375,16 @@ struct Gallery: View {
         if cell {
           Scrub(index: $index, at: i, count: n)
         } else {
-          Slider(value: Binding(get: { Double(i) }, set: { index = Int($0.rounded()) }), in: 0...Double(max(n - 1, 1)), step: 1)
-            .tint(SIS.ink)
+          // Keep the system slider's sizing, touch handling and VoiceOver actions. Only replace its paint.
+          Slider(
+            value: Binding(get: { Double(i) }, set: { index = Int($0.rounded()) }),
+            in: 0...Double(max(n - 1, 1)), step: 1, onEditingChanged: { adjusting = $0 }
+          )
+            .mask(Color.clear)
+            .overlay {
+              GalleryTrack(at: i, count: n, inset: 15, pressed: adjusting)
+                .opacity(n < 2 ? 0.4 : 1)
+            }
             .disabled(n < 2)
             .accessibilityValue("\(i + 1) of \(n)")
         }
@@ -672,29 +681,73 @@ struct ShareSheet: UIViewControllerRepresentable {
   func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-/// A cell's slider track: a hairline, the part done in ink, a small thumb; a tap or a drag along it
-/// picks one. Slimmer than the system's, so the pictures over it get the room.
+/// Paint only. The channel and cell keep their original controls and end stops.
+private struct GalleryTrack: View {
+  let at: Int
+  let count: Int
+  let inset: CGFloat
+  let pressed: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    GeometryReader { g in
+      let width = g.size.width
+      let f = count > 1 ? CGFloat(at) / CGFloat(count - 1) : 0
+      let edge = min(inset, width / 2)
+      let x = edge + (width - 2 * edge) * f
+      ZStack(alignment: .leading) {
+        ForEach(0...8, id: \.self) { i in
+          Rectangle()
+            .fill(SIS.color(day: 0x85888C, night: 0x888888).opacity(0.72))
+            .frame(width: 1, height: 4)
+            .offset(x: max(0, width - 1) * CGFloat(i) / 8, y: -10)
+        }
+        Capsule().fill(SIS.color(day: 0xFFFFFF, night: 0xFFFFFF, alpha: (1, 0.21)))
+          .frame(height: 2.5).offset(y: 1)
+        ZStack(alignment: .leading) {
+          SIS.color(day: 0xC5C7C7, night: 0x434343)
+          SIS.color(day: 0x52585A, night: 0xBBBBBB).frame(width: x)
+          VStack(spacing: 0) {
+            Color.black.opacity(1.0 / 3).frame(height: 1)
+            Spacer(minLength: 0)
+          }
+        }
+        .frame(height: 2.5).clipShape(Capsule())
+        Image("GalleryDial").renderingMode(.original)
+          .shadow(color: pressed ? .clear : SIS.color(day: 0x83888A, night: 0x83888A), radius: 0, y: 1)
+          .shadow(color: .black.opacity(pressed ? 0.33 : 0.27), radius: 1, y: pressed ? 1 : 2)
+          .shadow(color: .black.opacity(pressed ? 0 : 0.2), radius: 2, x: 0.5, y: 2)
+          .offset(y: pressed ? 0.8 : 0)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: pressed)
+          .offset(x: x - 10)
+      }
+      .frame(width: width, height: g.size.height, alignment: .leading)
+    }
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+}
+
+/// A cell's slimmer control keeps its own tap and continuous drag.
 private struct Scrub: View {
   @Binding var index: Int
   let at: Int
   let count: Int
+  @GestureState private var pressed = false
 
   var body: some View {
     GeometryReader { g in
       let w = max(g.size.width - 12, 1)
-      let x = count > 1 ? w * CGFloat(at) / CGFloat(count - 1) : 0
-      ZStack(alignment: .leading) {
-        Rectangle().fill(SIS.rule).frame(height: 2)
-        Rectangle().fill(SIS.ink).frame(width: x + 6, height: 2)
-        Circle().fill(SIS.ink).frame(width: 12, height: 12).offset(x: x)
-      }
-      .frame(maxHeight: .infinity)
-      .contentShape(.rect)
-      .gesture(
-        DragGesture(minimumDistance: 0).onChanged { v in
-          guard count > 1 else { return }
-          index = min(count - 1, max(0, Int(((v.location.x - 6) / w * CGFloat(count - 1)).rounded())))
-        })
+      Color.clear
+        .overlay { GalleryTrack(at: at, count: count, inset: 6, pressed: pressed) }
+        .contentShape(.rect)
+        .gesture(
+          DragGesture(minimumDistance: 0)
+            .updating($pressed) { _, down, _ in down = count > 1 }
+            .onChanged { v in
+              guard count > 1 else { return }
+              index = min(count - 1, max(0, Int(((v.location.x - 6) / w * CGFloat(count - 1)).rounded())))
+            })
     }
     .frame(height: 20)
     .accessibilityElement()

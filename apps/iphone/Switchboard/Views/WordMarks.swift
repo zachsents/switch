@@ -4,7 +4,8 @@ import SwiftUI
 /// their end (desktop's ui/said-replies.tsx PartMarks).
 struct WordMark: Hashable {
   let text: String
-  let reaction: Reaction
+  let reaction: Reaction?
+  var offset: Int? = nil
   /// The user's own: ringed in their ink.
   let mine: Bool
   let line: Color
@@ -12,8 +13,18 @@ struct WordMark: Hashable {
 
   /// A line's reactions on its words, colored for its bubble: the user's in their ink (white on
   /// their own bubble), the agent's in its gray.
-  static func of(_ parts: [PartReaction], agent: Bool, ink: Color) -> [WordMark] {
-    parts.map { p in
+  static func of(_ source: Line, ink: Color) -> [WordMark] {
+    let agent = source.agent
+    var result: [WordMark] = []
+    for link in source.backlinks {
+      guard let words = link.passage, let start = link.start, start >= 0,
+        let range = Range(NSRange(location: start, length: words.utf16.count), in: source.text),
+        source.text[range] == words else { continue }
+      let offset = source.text[..<range.lowerBound].filter { !$0.isWhitespace }.count
+      let mark = WordMark(text: words, reaction: nil, offset: offset, mine: false, line: agent ? ink : .white, ink: ink)
+      if !result.contains(mark) { result.append(mark) }
+    }
+    return result + source.parts.map { p in
       let line = agent ? (p.agent ? SIS.ink3 : ink) : (p.agent ? SIS.bubble : Color.white)
       return WordMark(text: p.text, reaction: p.reaction, mine: !p.agent, line: line, ink: ink)
     }
@@ -37,7 +48,14 @@ struct WordMark: Hashable {
     var tags = chars.map { [Tag?](repeating: nil, count: $0.count) }
     for (n, mark) in marks.enumerated() {
       let needle = Array(mark.text.filter { !$0.isWhitespace })
-      guard !needle.isEmpty, let start = find(needle, in: joined) else { continue }
+      guard !needle.isEmpty else { continue }
+      let start: Int
+      if let offset = mark.offset {
+        guard offset + needle.count <= joined.count, joined[offset..<(offset + needle.count)].elementsEqual(needle) else { continue }
+        start = offset
+      } else if let found = find(needle, in: joined) {
+        start = found
+      } else { continue }
       let span = solid[start..<(start + needle.count)]
       for b in Set(span.map(\.block)) {
         let inBlock = span.filter { $0.block == b }.map(\.at)
@@ -102,8 +120,8 @@ struct WordMark: Hashable {
           guard let tag = run[Tag.self] else { continue }
           let box = run.typographicBounds
           let r = box.rect
-          ctx.fill(Path(CGRect(x: r.minX, y: box.origin.y + 1.5, width: r.width, height: 2)), with: .color(tag.mark.line))
-          if tag.last { ends[tag.id] = (tag.mark, r) }
+          ctx.fill(Path(CGRect(x: r.minX, y: box.origin.y + 1.5, width: r.width, height: tag.mark.reaction == nil ? 1 : 2)), with: .color(tag.mark.line))
+          if tag.last && tag.mark.reaction != nil { ends[tag.id] = (tag.mark, r) }
         }
       }
       for (mark, r) in ends.values { badge(mark, at: CGPoint(x: r.maxX + 5, y: r.minY - 3), in: &ctx) }
@@ -112,18 +130,19 @@ struct WordMark: Hashable {
     /// A small badge, as the bubble's corner one: the bubble's gray, its glyph in color, the user's
     /// ringed in their ink, the agent's in the page.
     private func badge(_ m: WordMark, at c: CGPoint, in ctx: inout GraphicsContext) {
+      guard let reaction = m.reaction else { return }
       let d: CGFloat = 18
       ctx.fill(Path(ellipseIn: CGRect(x: c.x - d / 2 - 1.5, y: c.y - d / 2 - 1.5, width: d + 3, height: d + 3)), with: .color(m.mine ? m.ink : SIS.paper))
       ctx.fill(Path(ellipseIn: CGRect(x: c.x - d / 2, y: c.y - d / 2, width: d, height: d)), with: .color(SIS.bubble))
-      let tint = m.reaction.tapback?.color ?? SIS.ink
+      let tint = reaction.tapback?.color ?? SIS.ink
       let size = d * 0.55
-      switch m.reaction.tapback {
+      switch reaction.tapback {
       case .laugh:
         let ha = ctx.resolve(Text("HA").font(.system(size: size * 0.55, weight: .black)).foregroundStyle(tint))
         ctx.draw(ha, at: CGPoint(x: c.x, y: c.y - size * 0.22))
         ctx.draw(ha, at: CGPoint(x: c.x, y: c.y + size * 0.22))
       default:
-        ctx.draw(ctx.resolve(Self.glyph(m.reaction, size).foregroundStyle(tint)), at: c)
+        ctx.draw(ctx.resolve(Self.glyph(reaction, size).foregroundStyle(tint)), at: c)
       }
     }
 

@@ -404,7 +404,7 @@ const repliedTo = (db: Database, seqs: readonly number[]) => {
   )
   return (r: { readonly seq: number; readonly source: string; readonly text: string }) => {
     if (r.source === "agent") {
-      return { text: r.text, replyTo: [] }
+      return { text: r.text, replyTo: refs.get(r.seq) ?? [] }
     }
     const own = refs.get(r.seq) ?? null
     const read = repliesOf(r.text, own)
@@ -421,6 +421,49 @@ const repliedTo = (db: Database, seqs: readonly number[]) => {
 }
 
 /** A space's chat lines before `before`, newest `limit`, oldest first: its own and those mentioning it. */
+interface Backlink {
+  target: number
+  seq: number
+  space: SpaceId
+  parent: number
+  passage?: string
+  start?: number
+}
+
+const linksTo = (db: Database, seqs: readonly number[]) => {
+  const links = new Map<number, Backlink[]>()
+  if (seqs.length === 0) {
+    return links
+  }
+  const rows = db
+    .query<Backlink & { refs: string | null }, number[]>(
+      `SELECT l.target, m.seq, m.space, l.parent, r.refs FROM message_links l
+       LEFT JOIN message_replies r ON l.parent = 1 AND r.seq = l.post
+       JOIN messages m ON m.seq = l.post
+       WHERE l.target IN (${seqs.map(() => "?").join(",")})
+       AND NOT EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = l.post)
+       AND NOT ${removedFrom("m.seq", "m.space")}
+       ORDER BY l.target, l.post`,
+    )
+    .all(...seqs)
+  for (const { refs, ...row } of rows) {
+    if (refs !== null) {
+      const read = Schema.decodeUnknownOption(Schema.Array(ReplyRef))(parseJson(refs))
+      if (read._tag === "Some") {
+        const ref = read.value.find((r) => r.kind === "quote" && r.parent && r.seq === row.target)
+        if (ref?.kind === "quote" && ref.start !== undefined) {
+          row.passage = ref.text
+          row.start = ref.start
+        }
+      }
+    }
+    const group = links.get(row.target) ?? []
+    group.push(row)
+    links.set(row.target, group)
+  }
+  return links
+}
+
 const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
   const rows = db
     .query<LineRow, [string, number, number]>(
@@ -482,6 +525,10 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
     db,
     page.map((r) => r.seq),
   )
+  const links = linksTo(
+    db,
+    page.map((r) => r.seq),
+  )
   const replied = repliedTo(
     db,
     page.map((r) => r.seq),
@@ -502,6 +549,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
           who: whoOf(r.source),
           ...(r.sender !== null && { from: r.sender }),
           text: said.text,
+          ...(links.has(r.seq) && { backlinks: links.get(r.seq) }),
           ...(said.replyTo.length > 0 && { replyTo: said.replyTo }),
           ...(parts.has(r.seq) && { parts: parts.get(r.seq) }),
           home: r.space,
