@@ -88,7 +88,15 @@ const decodeClientMessage = Schema.decodeUnknownOption(Schema.fromJsonString(cli
 const watches = (watched: readonly string[], type: string) =>
   watched.some((w) => w === type || (w.startsWith("*.") && type.endsWith(w.slice(1))))
 
-const encode = (message: SyncMessage) => JSON.stringify(message)
+const encode = (message: SyncMessage) => {
+  if (message.type !== "snapshot") {
+    return JSON.stringify(message)
+  }
+  const start = performance.now()
+  const frame = JSON.stringify(message)
+  console.warn("snapshot encode us " + Math.round((performance.now() - start) * 1000))
+  return frame
+}
 const text = new TextDecoder()
 
 const head = (db: Database) =>
