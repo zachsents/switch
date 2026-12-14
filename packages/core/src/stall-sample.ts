@@ -8,12 +8,12 @@ export const stallSampler = () => {
   const capture = async () => {
     const started = performance.now()
     let late = 0
-    const { promise, resolve } = Promise.withResolvers<void>()
-    const timer = setTimeout(resolve, 30000)
+    const { promise, resolve } = Promise.withResolvers<null>()
+    const timer = setTimeout(() => resolve(null), 30000)
     finish = (ms) => {
       late = ms
       clearTimeout(timer)
-      resolve()
+      resolve(null)
     }
     const result = await profile(() => promise, 50000)
     finish = undefined
