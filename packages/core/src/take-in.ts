@@ -13,6 +13,7 @@
 // that reports on the new space's subject stays and shows there too, as a mention.
 import type { Database } from "bun:sqlite"
 import {
+  activityAt,
   Expect,
   fieldsOf,
   getExpectation,
@@ -107,13 +108,13 @@ export const chatIn = (db: Database, parent: SpaceId): Held[] => {
       return [{ key: String(m.seq), text, event, line: l, kind: "message" as const }]
     })
   const shown = db
-    .query<{ seq: number; note: string }, [SpaceId]>(
-      "SELECT seq, note FROM chat_events WHERE space = ? ORDER BY seq",
+    .query<{ seq: number; note: string; last: number }, [SpaceId]>(
+      "SELECT seq, note, last FROM chat_events WHERE space = ? ORDER BY seq",
     )
     .all(parent)
     .flatMap((r) => {
-      const event = eventAt(db, r.seq)
-      if (event === null) {
+      const event = activityAt(db, r.seq)
+      if (event === null || (r.seq !== r.last && !activityAt(db, r.last))) {
         return []
       }
       const text = `(${when(event.time)}) Event: ${clip(r.note, 400)}`

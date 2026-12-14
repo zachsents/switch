@@ -24,7 +24,7 @@ export interface View {
   /** Whether a live event goes to clients. High-rate streams don't, unless a widget watches the type. */
   readonly live: Read<[event: StoredEvent], boolean>
   /** A private transition may only travel as its public projection, even under a widget watch. */
-  readonly project?: ReadonlyMap<string, Read<[event: StoredEvent], StoredEvent>>
+  readonly project?: ReadonlyMap<string, Read<[event: StoredEvent], StoredEvent | null>>
   /** Older history, by name: a space's chat, a thread's transcript. */
   readonly pages: Readonly<Record<string, Read<[args: unknown], unknown>>>
   /** Whether a client may send this command; some only the core's own routes dispatch. */
@@ -200,7 +200,10 @@ export const syncLayer = (view: View) =>
 
           // A short gap replays; a long one (or none given) starts from a snapshot, read in one go so
           // its seq matches what it holds. So does a cursor past the head, as after a restore.
-          const behind = since === null ? null : (yield* brain.read(headRead)) - since
+          // A cursor from a previous core can hold lines its projection used to show.
+          // Replace that cache, even across a short deploy. Resume normally within this core.
+          const behind =
+            since === null || since <= brain.openedAt ? null : (yield* brain.read(headRead)) - since
           let after = since ?? 0
           if (behind === null || behind < 0 || behind > RESUME_MAX) {
             const snapshot = yield* brain.read(snapshotRead, view.snapshot.name)
