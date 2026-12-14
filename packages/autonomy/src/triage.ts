@@ -368,7 +368,14 @@ export const lets = (w: WakeFilter, e: StoredEvent) => {
 // rest. Against 147 corpus events Opus labeled with hindsight (.experiments/polish), its default
 // 0.5 had precision .49, recall .82; the batch had .54 and .32.
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s)
+export const clip = (s: string, n: number) => {
+  if (s.length <= n) {
+    return s
+  }
+  // Include the low half too if the boundary lands inside a code point.
+  const end = (s.codePointAt(n - 1) ?? 0) > 0xff_ff ? n + 1 : n
+  return end === s.length ? s : `${s.slice(0, end)}…`
+}
 
 const when = (time: number) =>
   new Date(time).toLocaleString("en-US", {
