@@ -24,8 +24,14 @@ final class WalkUITests: XCTestCase {
 
   func open(_ target: XCUIElement) {
     XCTAssertTrue(target.waitForExistence(timeout: 5), "no \(target)")
-    target.press(forDuration: 0.6)
-    XCTAssertTrue(menu.waitForExistence(timeout: 5), "the menu didn't open")
+    // A press can land before the app takes touches (just launched, or a menu still closing): up to
+    // three, each 0.6 s, before it counts as not opening.
+    var opened = false
+    for _ in 0..<3 where !opened {
+      target.press(forDuration: 0.6)
+      opened = menu.waitForExistence(timeout: 3)
+    }
+    XCTAssertTrue(opened, "the menu didn't open")
     shot("menu")
   }
 
