@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { codexRpc } from "./codex.ts"
+import { codexRpc, usageMeter } from "./codex.ts"
 
 test("Codex receives valid scalar strings, preserving pairs and literal escapes", async () => {
   const lines: string[] = []
@@ -45,4 +45,27 @@ test("a swallowed turn/start fails once and a late reply cannot revive the conne
   expect(await rpc.beginRequest({})).toEqual(reply)
   expect(lines).toHaveLength(1)
   expect(kills).toBe(1)
+})
+
+test("a resumed thread's turns count only their own usage, not the thread's life before", () => {
+  const meter = usageMeter()
+  const call = { input: 80_000, cached: 70_000, output: 500 }
+  // Resumed: the thread had 45M in before this connection; the turn makes two calls.
+  meter.update({ input: 45_080_000, cached: 44_070_000, output: 60_500 }, call, false)
+  meter.update({ input: 45_160_000, cached: 44_140_000, output: 61_000 }, call, false)
+  expect(meter.take()).toEqual({ input: 160_000, cached: 140_000, output: 1000 })
+  meter.update({ input: 45_240_000, cached: 44_210_000, output: 61_500 }, call, false)
+  expect(meter.take()).toEqual(call)
+  expect(meter.take()).toEqual({ input: 0, cached: 0, output: 0 })
+})
+
+test("totals sent between turns are where the next turn starts", () => {
+  const meter = usageMeter()
+  meter.update({ input: 1000, cached: 500, output: 10 }, { input: 1, cached: 1, output: 1 }, true)
+  meter.update(
+    { input: 1300, cached: 700, output: 30 },
+    { input: 300, cached: 200, output: 20 },
+    false,
+  )
+  expect(meter.take()).toEqual({ input: 300, cached: 200, output: 20 })
 })

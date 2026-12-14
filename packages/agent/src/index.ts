@@ -83,6 +83,7 @@ export {
   spentByAccount,
 } from "./accounts.ts"
 export type { Account, Login, Spent } from "./accounts.ts"
+export { repairCodexUsageOnce } from "./usage-repair.ts"
 export {
   claudeCredential,
   loginsSettled,
