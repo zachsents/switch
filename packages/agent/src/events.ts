@@ -682,6 +682,12 @@ export const getThread = (db: Database, thread: ThreadId) => {
  * rented server ran read "done" to the watch on it, which closed). It reads autonomy's
  * expectations and the core's scripts, which the core, the only brain with threads, always has.
  */
+// A list of work tests many threads. Build the two small sets once, instead of
+// searching every script and open watch again for each finished thread.
+const WAITING_IN_LIST = `threads.status = 'done' AND (
+  threads.thread IN (SELECT thread FROM expectations WHERE status = 'open')
+  OR threads.thread IN (SELECT thread FROM scripts WHERE status = 'running'))`
+
 const WAITING = `threads.status = 'done' AND (
   EXISTS (SELECT 1 FROM expectations x WHERE x.thread = threads.thread AND x.status = 'open')
   OR EXISTS (SELECT 1 FROM scripts s WHERE s.thread = threads.thread AND s.status = 'running'))`
@@ -1008,7 +1014,7 @@ export const threads: Projection = {
       name: "work",
       description:
         "Threads: thread (\"space:<id>\" for a space's chat, \"side:<extension>:<space>:<key>\" for an extension's side thread, else a task or child), lifetime (durable or turn, steer the durable parent for turn children), last_action, waiting_on, parent, title, status (idle, running, done, blocked, waiting, interrupted, failed, limited; blocked: explicitly unfinished, waiting_on names the blocker; waiting: its turn ended but its work goes on, a watch of its own open or a script it set running; done: nothing of it goes on), result (its last reply), cost_usd, ended_at, link (its page in the apps: a space's chat is its space's).",
-      select: `SELECT thread, parent, title, CASE WHEN status != 'running' AND EXISTS (SELECT 1 FROM thread_blocks b WHERE b.thread=threads.thread) THEN 'blocked' WHEN ${WAITING} THEN 'waiting' ELSE status END AS status, turn, result, cost_usd, ended_at, CASE WHEN thread LIKE 'space:%' THEN 'switchboard://space/' || substr(thread, 7) ELSE 'switchboard://thread/' || thread END AS link, rowid AS n, 'durable' AS lifetime,
+      select: `SELECT thread, parent, title, CASE WHEN status != 'running' AND EXISTS (SELECT 1 FROM thread_blocks b WHERE b.thread=threads.thread) THEN 'blocked' WHEN ${WAITING_IN_LIST} THEN 'waiting' ELSE status END AS status, turn, result, cost_usd, ended_at, CASE WHEN thread LIKE 'space:%' THEN 'switchboard://space/' || substr(thread, 7) ELSE 'switchboard://thread/' || thread END AS link, rowid AS n, 'durable' AS lifetime,
  (SELECT json_extract(body,'$.name') FROM thread_items i WHERE i.thread=threads.thread AND i.turn=threads.turn AND json_extract(body,'$.kind')='tool' ORDER BY i.seq DESC LIMIT 1) AS last_action,
  coalesce((SELECT reason FROM thread_blocks b WHERE b.thread=threads.thread),(SELECT group_concat(x.what,'; ') FROM expectations x WHERE x.status='open' AND x.thread=threads.thread),
  (SELECT group_concat(s.name,'; ') FROM scripts s WHERE s.thread=threads.thread AND s.status='running')) AS waiting_on FROM threads

@@ -904,7 +904,7 @@ const threadArgs = Schema.decodeUnknownOption(Schema.Struct({ thread: ThreadId, 
 /** What a client's snapshot holds, its events and its pages, each read in a reader thread. */
 export const clientView: View = {
   snapshot: defineRead("core/view/snapshot", snapshot),
-  live: defineRead("core/view/live", live),
+  live: defineRead("core/view/live", live, { urgent: true }),
   project: new Map([
     ["script.set", background],
     ["script.started", background],

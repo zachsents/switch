@@ -194,15 +194,19 @@ const asCaller = (c: Credential): Caller => ({ id: c.id, kind: c.kind, scopes: c
  * The extension a token is signed for, by its generation, else null. Its key is read (made, the
  * first time) in the reader too, as it was where the generation is read.
  */
-const extensionRead = defineRead("core/auth/extension", (db, dir: string, token: string) =>
-  extensionOf(dir, token, (name) => generationOf(db, name)),
+const extensionRead = defineRead(
+  "core/auth/extension",
+  (db, dir: string, token: string) => extensionOf(dir, token, (name) => generationOf(db, name)),
+  { urgent: true },
 )
 
 /** A credential by id, else null. */
-const byIdRead = defineRead("core/auth/by-id", (db, id: string) => byId(db, id))
+const byIdRead = defineRead("core/auth/by-id", (db, id: string) => byId(db, id), { urgent: true })
 
 /** A credential by its token's hash, else null. */
-const byHashRead = defineRead("core/auth/by-hash", (db, hash: string) => byHash(db, hash))
+const byHashRead = defineRead("core/auth/by-hash", (db, hash: string) => byHash(db, hash), {
+  urgent: true,
+})
 
 /** A pairing offer by its code's hash, else null. */
 const offerRead = defineRead("core/auth/offer", (db, hash: string) => offerByHash(db, hash))

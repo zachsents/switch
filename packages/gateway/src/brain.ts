@@ -64,8 +64,10 @@ import type { View } from "./views.ts"
 const parse: (json: string) => unknown = JSON.parse
 
 // The brain app's reads of the brain, by name (reads.ts), so they run in a reader thread.
-const spaceNamedRead = defineRead("gateway/brain/space-named", (db, given: string) =>
-  spaceNamed(db, given, { archived: true }),
+const spaceNamedRead = defineRead(
+  "gateway/brain/space-named",
+  (db, given: string) => spaceNamed(db, given, { archived: true }),
+  { urgent: "heavy" },
 )
 const spacesRead = defineRead("gateway/brain/spaces", (db) =>
   db
@@ -183,7 +185,7 @@ const queryTool = (sources: readonly QuerySource[]) =>
         if (after !== undefined) {
           where.push({ field: "seq", op: ">", value: after })
         }
-        const found = yield* brain.query({ ...rest, where })
+        const found = yield* brain.query({ ...rest, where }, "interactive")
         // The log's rows keep the shape this tool has always answered with.
         return (rest.from ?? "events") === "events" ? { events: found.rows } : found
       }),

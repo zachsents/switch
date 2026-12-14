@@ -1261,6 +1261,7 @@ const readThroughRead = defineRead("autonomy/triage/read-through", readThrough)
 const notesSinceRead = defineRead(
   "autonomy/triage/notes-since",
   (db, space: SpaceId, since: number) => notesSince(db, space, since),
+  { urgent: "heavy" },
 )
 
 /** Sorts the tags in each batch the brain commits; returns the turns to wake. */

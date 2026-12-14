@@ -357,6 +357,7 @@ const candidatesRead = defineRead(
       .slice(0, k)
     return [...new Set([...byVector, ...byText])].flatMap((id) => getMemory(db, id) ?? [])
   },
+  { urgent: "heavy" },
 )
 
 /** Candidates for `query`: vector top 20 and full-text top 20, minus what `skip` holds. */
@@ -395,6 +396,7 @@ const situationRead = defineRead(
     skip: new Set([...conveyed(db, space), ...(skip ?? [])]),
     before: before ?? exchangeBefore(db, space),
   }),
+  { urgent: "heavy" },
 )
 
 export interface RecallOptions {
@@ -470,7 +472,9 @@ const nearestRead = defineRead(
 )
 
 /** The core fields' text for a space. */
-const coreRead = defineRead("autonomy/recall/core", (db, space: SpaceId) => coreText(db, space))
+const coreRead = defineRead("autonomy/recall/core", (db, space: SpaceId) => coreText(db, space), {
+  urgent: "heavy",
+})
 
 /** Memories tied to this kind of call, filtered against it. `before` is the turn so far. */
 export const triggered = (
