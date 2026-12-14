@@ -1040,6 +1040,8 @@ export const threads: Projection = {
       ],
       time: "ended_at",
       order: "n",
+      // Each thread's last action reads its items, and its waiting its watches and scripts.
+      keysFirst: true,
       depends: [
         "turn.child",
         "turn.tool",
