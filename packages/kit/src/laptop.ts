@@ -346,11 +346,15 @@ const dashC = (rest: readonly string[]) => {
 /** ssh's options that take a value (`-p 22`, `-o X`). */
 const SSH_VALUED = new Set("BbcDEeFIiJLlmOoPpQRSWw")
 
-/** A machine's short name as ssh is given it: no user, port or domain (`u@box.lan:22` is `box`). */
+/**
+ * A machine's short name as ssh is given it: no user, port or domain (`u@box.lan:22` is `box`). An
+ * IPv4 address stays whole: cut at its first dot, every address on a network was one machine.
+ */
 export const hostOf = (destination: string): string => {
   const bare = destination.replace(/^ssh:\/\//u, "")
   const host = bare.slice(bare.lastIndexOf("@") + 1)
-  return (host.split(/[:.]/u)[0] ?? "").toLowerCase()
+  const ip = /^\d{1,3}(?:\.\d{1,3}){3}(?=$|:)/u.exec(host)
+  return ip === null ? (host.split(/[:.]/u)[0] ?? "").toLowerCase() : ip[0]
 }
 
 /** The machine an `ssh` command reaches and the command it runs there, past wrappers and options. */

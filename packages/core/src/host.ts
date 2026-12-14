@@ -45,7 +45,7 @@ import type { Scope } from "effect"
 import { Socket } from "effect/socket"
 
 import { BUN } from "./config.ts"
-import { allowFileOf, guardOf } from "./guard.ts"
+import { allowFileOf, guardOf, standIn } from "./guard.ts"
 import { simGate } from "./sim-gate.ts"
 import { decodeToHost, linkTime, pulledAt, SILENT_MS, spec } from "./link.ts"
 import { hostCode, pruneRetired, RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
@@ -470,6 +470,10 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     process.platform === "win32"
       ? null
       : wipeStandIns(path.join(root, "wipe-guard", "bin"), allowFileOf(root))
+  // Nor run heavy work over ssh on a machine that only serves (service.ts): its ssh, as a turn's.
+  if (wipeBin !== null) {
+    standIn(wipeBin, "ssh")
+  }
   // On a Mac, a script's xcrun and xcodebuild boot a simulator only past the gate, as a turn's do:
   // a harness's walks once booted one again and again after it was shut down for overloading the Mac.
   const simBin =

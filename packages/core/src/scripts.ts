@@ -36,6 +36,7 @@ import { HttpRouter } from "effect/http"
 import { CoreConfig } from "./config.ts"
 import { threadOf } from "./context.ts"
 import { scriptOf, scriptToken } from "./credentials.ts"
+import { servicesOf } from "./service.ts"
 import type { ScriptSpec, ToCore } from "./link.ts"
 import { web } from "./web.ts"
 
@@ -252,13 +253,34 @@ export const scriptsConfig = {
   commands: [SetScript, RetireScript],
 }
 
+/** The machines reported, as what they provide: none before any is (placement.ts). */
+const machinesOf = (db: Database) => {
+  try {
+    return db
+      .query<{ machine: string; provides: string }, []>("SELECT machine, provides FROM machines")
+      .all()
+      .map((m) => {
+        const provides: unknown = JSON.parse(m.provides)
+        return {
+          id: m.machine,
+          provides: Array.isArray(provides)
+            ? provides.filter((p): p is string => typeof p === "string")
+            : [],
+        }
+      })
+  } catch {
+    return []
+  }
+}
+
 /**
  * What `machine`'s host runs, or keeps the log of: each with the credential it fires events with,
- * and its work as `SWITCH_WORK`, the mark a Mac's runaway stopper knows it and all it starts by
- * (runaway.ts).
+ * its work as `SWITCH_WORK`, the mark a Mac's runaway stopper knows it and all it starts by
+ * (runaway.ts), and the machines that only serve as `SWITCH_SERVICES`, for its ssh (service.ts).
  */
-export const scriptsFor = (db: Database, machine: string, dir: string): ScriptSpec[] =>
-  db
+export const scriptsFor = (db: Database, machine: string, dir: string): ScriptSpec[] => {
+  const services = servicesOf(machinesOf(db)).join(",")
+  return db
     .query<Row, [string]>("SELECT * FROM scripts WHERE machine = ? AND status != 'retired'")
     .all(machine)
     .map((r) => ({
@@ -266,11 +288,16 @@ export const scriptsFor = (db: Database, machine: string, dir: string): ScriptSp
       gen: r.gen,
       name: r.name,
       run: r.run,
-      env: { SWITCH_TOKEN: scriptToken(dir, r.id), SWITCH_WORK: r.thread ?? threadOf(r.space) },
+      env: {
+        SWITCH_TOKEN: scriptToken(dir, r.id),
+        SWITCH_WORK: r.thread ?? threadOf(r.space),
+        SWITCH_SERVICES: services,
+      },
       ...(r.status === "ended" && { ended: true }),
       ...(r.pid !== null && { pid: r.pid }),
       restarts: r.restarts,
     }))
+}
 
 /** A record of a script's, as its events and its end are. */
 const recordOf = (s: Script, kind: string, data: unknown) => ({

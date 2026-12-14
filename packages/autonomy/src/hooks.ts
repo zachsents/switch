@@ -17,10 +17,17 @@ import { renderMemories, triggered } from "./recall.ts"
 
 /**
  * The `--settings` value that points a Claude Code session's hooks at `url` (served by `hooks`),
- * with any other PreToolUse hooks first. `query` (`?token=…`) goes on each hook's address.
+ * with any other PreToolUse hooks first. `query` (`?token=…`) goes on each hook's address; `env`
+ * is set in the session's environment.
  */
-export const hookSettings = (url: string, before: readonly object[] = [], query = "") =>
+export const hookSettings = (
+  url: string,
+  before: readonly object[] = [],
+  query = "",
+  env: Readonly<Record<string, string>> = {},
+) =>
   JSON.stringify({
+    ...(Object.keys(env).length > 0 && { env }),
     hooks: {
       PreToolUse: [
         ...before,

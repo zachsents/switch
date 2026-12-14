@@ -118,6 +118,7 @@ import { credentialsConfig, extensionToken } from "./credentials.ts"
 import { IDENTITY, line, makeContext, spaceOf, threadOf } from "./context.ts"
 import { findConfig, historyApp } from "./find.ts"
 import { guardHook, guardOf } from "./guard.ts"
+import { SERVICE_ONLY, servicesOf, sshNames } from "./service.ts"
 import { makeHost } from "./host.ts"
 import { notifier, notifyConfig } from "./notify.ts"
 import { reportsConfig } from "./reports.ts"
@@ -357,13 +358,19 @@ const layerSessions = Layer.unwrap(
       ),
     ]
     // The user's laptops: what an agent runs there over ssh is refused as on them (guard.ts).
+    const machines = () => [
+      ...hosts.all.map((h) => h.machine),
+      { id: c.machine, provides: c.provides },
+    ]
     const laptops = () => [
       ...new Set(
-        [...hosts.all.map((h) => h.machine), { id: c.machine, provides: c.provides }]
-          .filter((m) => m.provides.includes(PERSONAL) || m.provides.includes("service-only"))
-          .map((m) => m.id),
+        machines()
+          .filter((m) => m.provides.includes(PERSONAL) || m.provides.includes(SERVICE_ONLY))
+          .flatMap(sshNames),
       ),
     ]
+    // The machines that only serve, by every name ssh reaches them by: kept light (service.ts).
+    const services = () => servicesOf(machines())
     return Sessions.layer({
       system: brain
         .read(identityRead)
@@ -384,8 +391,12 @@ const layerSessions = Layer.unwrap(
         Effect.map(query(m), (q) =>
           hookSettings(
             `${base(m)}/hooks`,
-            m.guard?.hook === undefined ? [] : [guardHook(m.guard.hook, elsewhere(), laptops())],
+            m.guard?.hook === undefined
+              ? []
+              : [guardHook(m.guard.hook, elsewhere(), laptops(), services())],
             q,
+            // For its ssh stand-in, which a script the turn runs reaches past the hook.
+            { SWITCH_SERVICES: services().join(",") },
           ),
         ),
       folders: (t) => brain.read(foldersRead, t),

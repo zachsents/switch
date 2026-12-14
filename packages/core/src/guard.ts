@@ -26,6 +26,10 @@
 // command's heredoc or already on the disk; only a repository's own tracked script runs, as its
 // waits are bounded and reviewed. A script set through scripts_set isn't a shell command, and stays
 // allowed.
+// On every machine, an agent's heavy work over ssh on a machine that only serves (`service-only`,
+// the core's) is refused, by any name ssh reaches it by: by the hook (`--services=`) and the ssh
+// stand-in, here and in a script's shell (service.ts). From Dec 13 to the move here, a hand-made
+// copy outside the repository refused the backup pull's own timestamp.
 // On every machine, a pkill or pgrep with an option after its pattern is refused, and a pkill -f
 // matching the user's name or home folder (pkill.ts): macOS reads late options as more patterns,
 // and on Dec 11 one killed every extension, Claude session and app of the user's on a Mac.
@@ -55,6 +59,7 @@ import { maintenance } from "./maintenance.ts"
 import { pkillMisordered, pkillRefusal } from "./pkill.ts"
 import { simGate } from "./sim-gate.ts"
 import { compiled } from "./self.ts"
+import { serviceRefusal, sshRefusal } from "./service.ts"
 
 // A heredoc's lines, unless a shell (sh, bash, zsh, ssh) runs them: what `cat` or `tee` writes to a
 // file, or `python` reads, is data, not this command's loop.
@@ -172,10 +177,39 @@ export const SLEEP_LOOP =
 
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
+/**
+ * In `bin`, the stand-in for `program` that rechecks an agent's call of it after expansion, even
+ * when a script runs it or the provider has no hook: one that stops the core or bulk-writes the
+ * brain; for ssh, too, heavy work on a machine that only serves (SWITCH_SERVICES, service.ts).
+ * Written in place of what was there, a link to a hand-made guard too.
+ */
+export const standIn = (bin: string, program: string) => {
+  const self = (compiled ? [process.execPath] : [process.execPath, Bun.main])
+    .map(quote)
+    .join(" ")
+  const services =
+    program === "ssh"
+      ? `
+    *) [ -z "$SWITCH_SERVICES" ] || ${self} guard --argv ssh "$@" || exit 1 ;;`
+      : ""
+  writeFileAtomic(
+    path.join(bin, program),
+    `#!/bin/sh
+if [ -n "$SWITCH_WORK" ]; then
+  case "$*" in
+    *switch-core*|*ax.switch.core*|*brain.db*) ${self} guard --argv ${program} "$@" || exit 1 ;;${services}
+  esac
+fi
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF ${quote(bin)} | paste -sd: -)
+export PATH
+exec ${program} "$@"
+`,
+    { mode: 0o755 },
+  )
+}
+
 // Sourced before each shell command: `bin` first on PATH, however the shell's PATH was changed.
 const envFileOf = (root: string, bin: string) => {
-  // Recheck after expansion, even when a script runs the command or the provider has no hook.
-  const self = compiled ? [process.execPath] : [process.execPath, Bun.main]
   for (const program of ["ssh", "systemctl", "launchctl", "sqlite3"]) {
     if (program === "systemctl" && process.platform !== "linux") {
       continue
@@ -183,20 +217,7 @@ const envFileOf = (root: string, bin: string) => {
     if (program === "launchctl" && process.platform !== "darwin") {
       continue
     }
-    writeFileAtomic(
-      path.join(bin, program),
-      `#!/bin/sh
-if [ -n "$SWITCH_WORK" ]; then
-  case "$*" in
-    *switch-core*|*ax.switch.core*|*brain.db*) ${self.map(quote).join(" ")} guard --argv ${program} "$@" || exit 1 ;;
-  esac
-fi
-PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF ${quote(bin)} | paste -sd: -)
-export PATH
-exec ${program} "$@"
-`,
-      { mode: 0o755 },
-    )
+    standIn(bin, program)
   }
   const envFile = path.join(root, "env.sh")
   writeFileAtomic(envFile, `export PATH=${quote(bin)}:"$PATH"\n`)
@@ -250,14 +271,16 @@ export const guardOf = (
 }
 
 /**
- * Its hook in Claude Code's settings, naming the machines to run heavy work on instead, and the
- * user's laptops (`--laptops=`, last, which an older host's guard passes over): what an agent runs
- * there over ssh is refused as on them.
+ * Its hook in Claude Code's settings, naming the machines to run heavy work on instead, the user's
+ * laptops (`--laptops=`), what an agent runs there over ssh refused as on them, and the machines
+ * that only serve (`--services=`), by every name ssh reaches them by: last, which an older host's
+ * guard passes over.
  */
 export const guardHook = (
   hook: string,
   elsewhere: readonly string[],
   laptops: readonly string[] = [],
+  services: readonly string[] = [],
 ) => {
   const words = [hook]
   if (elsewhere.length > 0) {
@@ -265,6 +288,9 @@ export const guardHook = (
   }
   if (laptops.length > 0) {
     words.push(quote(`--laptops=${laptops.join(",")}`))
+  }
+  if (services.length > 0) {
+    words.push(quote(`--services=${services.join(",")}`))
   }
   return {
     matcher: "Bash",
@@ -283,14 +309,19 @@ const decodeInput = Schema.decodeUnknownOption(
 )
 
 /**
- * `switch guard --allow=<file> [--no-builds | --wipes] [machines] [--laptops=<machines>]`: a
+ * `switch guard --allow=<file> [--no-builds | --wipes] [machines] [--laptops=<machines>]
+ * [--services=<names>]`: a
  * PreToolUse hook's answer, on stdout. Every mode refuses a delete of what `kept` protects, and an
  * agent's heavy work over ssh on a laptop; `--no-builds` refuses an agent's cargo builds too, and
  * on the laptop (machines, or nothing), all heavy work.
  */
 export const guard = async () => {
   if (process.argv[3] === "--argv") {
-    const why = maintenance(process.argv.slice(4).join(" "))
+    const [program = "", ...rest] = process.argv.slice(4)
+    const services = (process.env.SWITCH_SERVICES ?? "").split(",").filter((m) => m !== "")
+    const why =
+      maintenance([program, ...rest].join(" ")) ??
+      (program === "ssh" ? sshRefusal(rest, services) : null)
     if (why !== null) {
       console.error(why)
       process.exitCode = 1
@@ -342,8 +373,11 @@ const heavyRefusal = (command: string, args: readonly string[], cwd: { cwd?: str
   const laptops = (args.find((a) => a.startsWith("--laptops="))?.slice("--laptops=".length) ?? "")
     .split(",")
     .filter((m) => m !== "")
+  const services = (args.find((a) => a.startsWith("--services="))?.slice("--services=".length) ?? "")
+    .split(",")
+    .filter((m) => m !== "")
   // On Dec 10 a task on another machine built the desktop app over ssh on the user's laptop.
-  const unsafe = marked ? maintenance(command) : null
+  const unsafe = marked ? (maintenance(command) ?? serviceRefusal(command, services)) : null
   if (unsafe !== null) {
     return unsafe
   }
