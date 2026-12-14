@@ -110,7 +110,7 @@ pub fn key_face(d: Stateful<Div>, on: bool, l: &Look) -> Stateful<Div> {
 /// A key that stays down while it's on (a chosen chip, a latched toggle): sunk a point, shaded.
 /// Under the pointer it lights as a key does (its hover is the key's own).
 pub fn latched(d: Stateful<Div>, l: &Look) -> Stateful<Div> {
-    d.mt(px(1.)).mb(px(-1.)).bg(l.key_pressed).shadow(sunk(l))
+    d.mt(px(1.)).mb(px(-1.)).bg(l.key_latched).shadow(sunk(l))
 }
 
 /// The green key (the prototype's send key): a cap on its green ledges, standing in a dark well

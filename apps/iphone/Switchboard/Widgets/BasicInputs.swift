@@ -248,11 +248,11 @@ struct BasicChoicePicker: View {
     // A small key, latched down while chosen.
     return Button(option.label) { pick(option.value) }
       .font(SIS.text(SIS.Size.caption + 0.5, weight: on ? .semibold : .regular))
-      .foregroundStyle(on ? SIS.ink : SIS.ink2)
+      .foregroundStyle(SIS.ink)
       .padding(.horizontal, SIS.gap + 2)
       .frame(height: SIS.key - 6)
       .offset(y: on ? SIS.sink : 0)
-      .background(KeyFace(pressed: on))
+      .background(KeyFace(pressed: on, latched: on))
       .padding(.bottom, 1.5)
       .buttonStyle(.plain)
       .accessibilityAddTraits(on ? .isSelected : [])

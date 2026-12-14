@@ -271,7 +271,7 @@ pub fn choice_picker(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
                     .role(gpui::Role::Button)
                     .aria_label(label.clone())
                     .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .map(|d| if on { switch_ui::kit::latched(d, &l).font_weight(gpui::FontWeight::SEMIBOLD) } else { d.text_color(l.ink2) })
+                    .map(|d| if on { switch_ui::kit::latched(d, &l).font_weight(gpui::FontWeight::SEMIBOLD) } else { d })
                     .child(label.clone())
                     .on_click(move |_, _, cx| choose(v.clone(), cx))
             }))
@@ -386,7 +386,7 @@ fn machined_line(dark: bool) -> gpui::Div {
         .w_full()
         .h(px(5.))
         .child(div().absolute().left(px(half)).right(px(half)).bottom_0().h_0().children(ticks))
-        .child(div().absolute().size_full().rounded_full().bg(SLOT).shadow(slot_shadows(dark)))
+        .child(div().absolute().size_full().rounded_full().bg(SLOT).shadow(slot_shadows(dark)).when(dark, |d| d.border_1().border_color(gpui::white().opacity(0.16))))
 }
 
 /// The slot's dark face.
@@ -599,7 +599,7 @@ fn drum(shown: &str, widest: &str, l: &Look) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(u(4.))
+        .gap(u(3.))
         .child(
             div()
                 .flex()
@@ -609,7 +609,7 @@ fn drum(shown: &str, widest: &str, l: &Look) -> AnyElement {
                 .overflow_hidden()
                 .rounded(px(3.))
                 .border_1()
-                .border_color(gpui::rgb(0x18191b))
+                .border_color(if l.dark { gpui::white().opacity(0.16) } else { gpui::rgb(0x18191b).into() })
                 .bg(gpui::rgb(0x08090a))
                 .shadow(vec![shade(lip.into(), 1.), shade(gpui::rgba(if l.dark { 0x000000aa } else { 0x888d8f80 }).into(), -1.)])
                 .children(wheels.chars().map(wheel)),

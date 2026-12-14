@@ -15,6 +15,10 @@ nonisolated extension SIS.Key {
   static let goSide = SIS.color(day: 0x004D34, night: 0x003A27)
   /// The light along the foot of a well, where the face meets it.
   static let lip = SIS.color(day: 0xFFFFFF, night: 0xFFFFFF, alpha: (1, 0.3))
+  /// A key latched down (a chosen chip): deeper than a held key, so the choice reads at a glance.
+  static let latched = SIS.color(day: 0xD4D4D4, night: 0x1C1C1C)
+  /// The rim round a dark slot at night, so it holds its shape on the dark face.
+  static let rim = SIS.color(day: 0xFFFFFF, night: 0xFFFFFF, alpha: (0, 0.16))
   /// The shade along the top of whatever is down (a held key, a ticked box, a well).
   static let down = SIS.color(day: 0x000000, night: 0x000000, alpha: (0.28, 0.7))
 }
@@ -24,6 +28,7 @@ nonisolated extension SIS.Key {
 struct KeyFace: View {
   var go = false
   var pressed = false
+  var latched = false
 
   var body: some View {
     if go {
@@ -32,7 +37,7 @@ struct KeyFace: View {
       let shape = RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous)
       Group {
         if pressed {
-          shape.fill(SIS.Key.pressed.shadow(.inner(color: SIS.Key.down, radius: 1.5, y: 1)))
+          shape.fill((latched ? SIS.Key.latched : SIS.Key.pressed).shadow(.inner(color: SIS.Key.down, radius: 1.5, y: 1)))
         } else {
           shape.fill(
             LinearGradient(colors: [SIS.Key.top, SIS.Key.bottom], startPoint: .top, endPoint: .bottom)
@@ -107,6 +112,7 @@ struct MachinedTrack: View {
         }
         slot.fill(SIS.Key.lip).frame(width: width, height: 6).offset(y: mid - 3 + 1)
         slot.fill(Color(red: 0.098, green: 0.11, blue: 0.118).shadow(.inner(color: .black, radius: 1.5, y: 1.5)))
+          .overlay(slot.strokeBorder(SIS.Key.rim, lineWidth: 1))
           .frame(width: width, height: 6).offset(y: mid - 3)
         Image("SliderThumb").renderingMode(.original)
           .resizable()
@@ -148,6 +154,7 @@ struct Drum: View {
       .background(Color(red: 0.03, green: 0.035, blue: 0.04))
       .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
       .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color(red: 0.094, green: 0.098, blue: 0.106), lineWidth: 1.5))
+      .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(SIS.Key.rim, lineWidth: 1))
       .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(SIS.Key.lip).offset(y: 1))
       if !unit.isEmpty { Text(unit).font(SIS.text(SIS.Size.caption, weight: .bold)).foregroundStyle(SIS.ink2) }
     }
