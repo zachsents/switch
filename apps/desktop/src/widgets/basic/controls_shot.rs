@@ -130,25 +130,32 @@ pub fn shot(cx: &mut App) {
             });
         };
         let at = |x: f32, y: f32| point(px(x), px(y));
-        save(cx, "rest");
-        // Each held in turn, in each appearance: the key, the go key, the slider (pressed on its track).
+        // `$SWITCH_GPUI_HOLD`: one control held (`key-light`, `send-dark`, `slider-light`...) or the go
+        // key under the pointer (`hover-light`), as the run's first input: a window that isn't on a
+        // screen draws no frame of its own, so a second press would land on the first one's hitboxes.
         let y0 = 16. + ROW / 2.;
-        for (name, x, y) in [("key", 16. + 14., y0), ("send", 16. + CELL + 14., y0), ("slider", 16. + 260., 16. + 2. * ROW + ROW / 2.)] {
-            for (side, dx) in [("light", 0.), ("dark", COLUMN)] {
+        let hold = std::env::var("SWITCH_GPUI_HOLD").unwrap_or_default();
+        let (name, side) = hold.split_once('-').unwrap_or(("", ""));
+        let dx = if side == "dark" { COLUMN } else { 0. };
+        let target = match name {
+            "key" => Some((16. + 14., y0)),
+            "send" | "hover" => Some((16. + CELL + 14., y0)),
+            "slider" => Some((16. + 260., 16. + 2. * ROW + ROW / 2.)),
+            _ => None,
+        };
+        match target {
+            None => save(cx, "rest"),
+            Some((x, y)) => {
                 let position = at(x + dx, y);
                 send(cx, gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Default::default() }));
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                send(cx, gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position, modifiers: Default::default(), click_count: 1, first_mouse: false }));
-                cx.background_executor().timer(Duration::from_millis(400)).await;
-                save(cx, &format!("{name}-{side}"));
-                send(cx, gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position, modifiers: Default::default(), click_count: 1 }));
                 cx.background_executor().timer(Duration::from_millis(300)).await;
+                if name != "hover" {
+                    send(cx, gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position, modifiers: Default::default(), click_count: 1, first_mouse: false }));
+                    cx.background_executor().timer(Duration::from_millis(400)).await;
+                }
+                save(cx, &hold);
             }
         }
-        // Under the pointer: the go key, lit.
-        send(cx, gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at(16. + CELL + 14., y0), pressed_button: None, modifiers: Default::default() }));
-        cx.background_executor().timer(Duration::from_millis(400)).await;
-        save(cx, "hover-light");
         let _ = cx.update(|cx| cx.quit());
     })
     .detach();
