@@ -33,7 +33,7 @@ export type Mcp = Readonly<Record<string, { readonly url: string; readonly token
 
 export interface Start {
   readonly host: Host
-  /** Real: no symlinks. */
+  /** Real unless the adapter resolves it with the host at spawn. */
   readonly cwd: string
   /** The thread's last session; resumed when this login can see it. */
   readonly session: string | null
