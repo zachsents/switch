@@ -1,0 +1,25 @@
+name: Native candidates typecheck
+on:
+  push:
+    branches: [ci/native-interaction-walk]
+    paths: ['.github/workflows/native-types.yml']
+permissions:
+  contents: read
+jobs:
+  types:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        ref: [f2d63b04ffbdd8399e21d8785e8dab0b14c03a06, f05c04d847dca1ba99caddc46109855cfabd8d2c]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile --filter '!./extensions/*'
+      - run: bun run check
+      - run: bun run typecheck
