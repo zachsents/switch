@@ -422,22 +422,27 @@ const repliedTo = (db: Database, seqs: readonly number[]) => {
 
 /** A space's chat lines before `before`, newest `limit`, oldest first: its own and those mentioning it. */
 const chat = (db: Database, space: SpaceId, before: number, limit: number) => {
+  // Merge two descending index walks. Apply removals before the page boundary;
+  // details are one-to-one and only needed for the surviving page.
   const rows = db
     .query<LineRow, [string, number, number]>(
-      `SELECT l.*, d.detail, u.seq AS unsent, mm.model, ms.name AS sender, mg.mode AS gallery FROM (
-         SELECT seq, time, space, source, text, turn, widget, attachments, item FROM messages
-           WHERE space = ?1 AND seq < ?2
+      `WITH recent AS MATERIALIZED (
+         SELECT m.seq FROM messages m
+           WHERE m.space = ?1 AND m.seq < ?2 AND NOT ${removedFrom("m.seq", "?1")}
          UNION ALL
-         SELECT m.seq, m.time, m.space, m.source, m.text, m.turn, m.widget, m.attachments, m.item
-           FROM mentions x JOIN messages m ON m.seq = x.seq
-           WHERE x.space = ?1 AND x.seq < ?2 AND m.space != ?1
-       ) l LEFT JOIN message_details d ON d.seq = l.seq
+         SELECT x.seq FROM mentions x CROSS JOIN messages m ON m.seq = x.seq
+           WHERE x.space = ?1 AND x.seq < ?2 AND m.space != ?1 AND NOT ${removedFrom("x.seq", "?1")}
+         ORDER BY 1 DESC LIMIT ?3
+       )
+       SELECT l.seq, l.time, l.space, l.source, l.text, l.turn, l.widget, l.attachments, l.item,
+         d.detail, u.seq AS unsent, mm.model, ms.name AS sender, mg.mode AS gallery
+       FROM recent CROSS JOIN messages l ON l.seq = recent.seq
+         LEFT JOIN message_details d ON d.seq = l.seq
          LEFT JOIN message_unsends u ON u.seq = l.seq
          LEFT JOIN message_models mm ON mm.seq = l.seq
          LEFT JOIN message_senders ms ON ms.seq = l.seq
          LEFT JOIN message_galleries mg ON mg.seq = l.seq
-       WHERE NOT ${removedFrom("l.seq", "?1")}
-       ORDER BY l.seq DESC LIMIT ?3`,
+       ORDER BY l.seq DESC`,
     )
     .all(space, before, limit + 1)
   const page = rows.slice(0, limit).toReversed()
@@ -670,13 +675,19 @@ const resultOf = (r: ThreadRow, stopped: boolean) => {
 }
 
 const threads = (db: Database) => {
+  // Skip the run- completion range in the thread key index before fetching result bodies.
+  // IN restores table order. Keep the client visibility check below as well.
   const rows = db
     .query<ThreadRow, []>(
       `SELECT t.thread, t.parent, t.title, t.status, t.turn, t.result, t.ended_at, s.opened, s.home,
          g.stage, b.reason AS blocked, u.updates FROM threads t LEFT JOIN thread_spaces s ON s.thread = t.thread
          LEFT JOIN thread_blocks b ON b.thread=t.thread
          LEFT JOIN thread_stages g ON g.thread = t.thread
-         LEFT JOIN thread_updates u ON u.thread = t.thread`,
+         LEFT JOIN thread_updates u ON u.thread = t.thread
+         WHERE t.rowid IN (
+           SELECT rowid FROM threads WHERE thread < 'run-'
+           UNION ALL SELECT rowid FROM threads WHERE thread >= 'run.'
+         ) ORDER BY t.rowid`,
     )
     .all()
     .filter((r) => !isCompletion(r.thread))
