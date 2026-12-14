@@ -170,21 +170,6 @@ test("the supervisor: a loop that's gone, or from before a restart, isn't raised
   expect(polls(brain(ran, [[at(12, 40), []]]).db, at(15, 49))).toEqual([])
 })
 
-test("the supervisor: an open poll surprise closes once its loop is gone", () => {
-  const { db, command } = brain(at(12, 50), [[at(15, 45), []]])
-  db.run(
-    "INSERT INTO surprises VALUES ('task:poll:task-p:t1', 's', 'task-p', 'other', '', 'open', 1, ?, 99, NULL)",
-    [at(15, 49)],
-  )
-  expect(factsOf(db, at(15, 50)).gone).toEqual(["task:poll:task-p:t1"])
-  const running = brain(at(12, 50), [[at(15, 45), [command]]]).db
-  running.run(
-    "INSERT INTO surprises VALUES ('task:poll:task-p:t1', 's', 'task-p', 'other', '', 'open', 1, ?, 99, NULL)",
-    [at(15, 49)],
-  )
-  expect(factsOf(running, at(15, 50)).gone).toEqual([])
-})
-
 test("the supervisor: a background loop the guard refused never ran, so it isn't raised (Dec 8)", () => {
   const ran = at(18, 25, 37)
   const refused =

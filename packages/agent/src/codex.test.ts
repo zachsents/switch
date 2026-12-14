@@ -15,11 +15,11 @@ test("Codex receives valid scalar strings, preserving pairs and literal escapes"
   const half = "🌲".slice(0, 1)
   const started = rpc.beginRequest({ input: [{ text: `🌲${half}...\\ud800` }] })
   expect(lines).toEqual([
-    JSON.stringify({
+    `${JSON.stringify({
       id: 1,
       method: "turn/start",
       params: { input: [{ text: "🌲�...\\ud800" }] },
-    }) + "\n",
+    })}\n`,
   ])
   rpc.answer(1, { result: "ok" })
   expect(await started).toEqual({ result: "ok" })

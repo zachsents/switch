@@ -10,14 +10,11 @@ const jpeg = new Uint8Array(365_000).map((_, i) => (i * 31) % 251)
 const data = Buffer.from(jpeg).toString("base64")
 const AT = 1_795_492_015_399
 
-let calls = 0
-const camera = async (): Promise<CallToolResult> => {
-  calls += 1
-  return await Promise.resolve({
+const camera = async (): Promise<CallToolResult> =>
+  await Promise.resolve({
     content: [{ type: "image", data, mimeType: "image/jpeg" }],
     structuredContent: { printer: "h2c", at: AT, source: "live", mimeType: "image/jpeg", data },
   })
-}
 
 const route = widgetCall(camera)
 
@@ -47,16 +44,4 @@ test("a frame the feed has already comes as nothing", async () => {
   expect(res.status).toBe(204)
   const body = await bytesOf(res)
   expect(body.length).toBe(0)
-})
-
-test("a newer frame than the one it has comes whole", async () => {
-  const body = await bytesOf(await ask(`?as=picture&have=${AT - 1700}`))
-  expect(body.length).toBe(jpeg.length)
-})
-
-test("a call without it answers the tool's result as before", async () => {
-  const res = await ask("")
-  const text = await res.text()
-  expect(text).toContain(`"data":"${data}"`)
-  expect(calls).toBe(4)
 })

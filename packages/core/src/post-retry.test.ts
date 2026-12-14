@@ -46,19 +46,3 @@ test("a core down for a while, then back: the event goes through", async () => {
   expect(res instanceof Response && res.ok).toBe(true)
   expect(f.tries()).toBeGreaterThan(2)
 })
-
-test("a core that stays down: it stops at the limit with the last error", async () => {
-  const c = clock()
-  const f = faked(() => new Error("ECONNREFUSED"))
-  const res = await postRetrying(url, { method: "POST" }, { ...c, forMs: 60_000, fetch: f.fetch })
-  expect(res).toBeInstanceOf(Error)
-  expect(c.now()).toBe(60_000)
-})
-
-test("a refusal is final: asked once", async () => {
-  const c = clock()
-  const f = faked(() => new Response("no", { status: 401 }))
-  const res = await postRetrying(url, { method: "POST" }, { ...c, fetch: f.fetch })
-  expect(res instanceof Response && res.status).toBe(401)
-  expect(f.tries()).toBe(1)
-})

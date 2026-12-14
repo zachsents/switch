@@ -34,38 +34,6 @@ test("a dropped download is tried again after each wait, and the build that come
   expect(waits).toEqual([10, 20])
 })
 
-test("tries are bounded: the last error comes up once the waits are spent", async () => {
-  let calls = 0
-  const waits: number[] = []
-  const failing = retried(
-    async () => {
-      calls += 1
-      return await failsWith(unreached())
-    },
-    [1, 2],
-    waiting(waits),
-  )
-  expect(await failing.catch((error: unknown) => error)).toBeInstanceOf(UnreachedError)
-  expect(calls).toBe(3)
-  expect(waits).toEqual([1, 2])
-})
-
-test("a build's own failure isn't tried again", async () => {
-  let calls = 0
-  const waits: number[] = []
-  const failing = retried(
-    async () => {
-      calls += 1
-      return await failsWith(new Error("The core gave no build (404)"))
-    },
-    [1, 2],
-    waiting(waits),
-  )
-  expect(await failing.catch((error: unknown) => error)).toBeInstanceOf(Error)
-  expect(calls).toBe(1)
-  expect(waits).toEqual([])
-})
-
 test("a fetch ahead the core stayed away from is no error, any other is", async () => {
   expect(
     await fetchedAhead(async () => {

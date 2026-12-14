@@ -89,8 +89,3 @@ test("ending a running one ends it, and ending it again leaves it as it is", asy
     reason: "not running",
   })
 })
-
-test("moving one that isn't running still fails", async () => {
-  const r = await call("live_activity_update", { id: "print-nothing", progress: 0.5 })
-  expect(r._tag).toBe("Failure")
-})

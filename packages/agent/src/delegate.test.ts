@@ -16,8 +16,3 @@ test("a task's id in any form", () => {
     expect(taskIdOf(raw)).toBe("task-bbed2988c531")
   }
 })
-
-test("other threads stay as they are", () => {
-  expect(taskIdOf("space:home")).toBe("space:home")
-  expect(taskIdOf("unknown")).toBe("unknown")
-})

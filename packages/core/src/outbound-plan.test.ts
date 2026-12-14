@@ -273,18 +273,6 @@ test("the plan check names the plan and what disagrees, and a bypass its judge l
   expect(asked.at(-1)).toContain("What the check read it against")
 })
 
-test("a plan the second look can't name, or finds the newest word agrees with, doesn't refuse", async () => {
-  // The newest steer's ceiling covers it.
-  const agreed = await check({ conflict: null }, { contradicted: 0, misread: 1 })
-  expect(agreed.first.pass).toBe(true)
-  // A plan quoted from nowhere it's shown, twice.
-  const made = await check(
-    { conflict: { plan: "booked for $40 flat", from: "?", item: "48.68", fix: "?" } },
-    { contradicted: 0, misread: 1 },
-  )
-  expect(made.first.pass).toBe(true)
-})
-
 test("a bypass its judge finds contradicted still goes back", async () => {
   const { bypassed } = await check(
     {

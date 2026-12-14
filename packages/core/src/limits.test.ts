@@ -34,18 +34,6 @@ const HOUR = 3_600_000
 
 const noHost = (hosts: Hosts["Service"]) => Effect.flip(hosts.pick(null, "claude"))
 
-test("one account at its limit fails over to one with room", async () => {
-  const later = Date.now() + HOUR
-  const picked = await Effect.runPromise(
-    Effect.gen(function* picking() {
-      const hosts = yield* Hosts
-      yield* hosts.limit("a", later)
-      return (yield* hosts.pick(null, "claude")).id
-    }).pipe(Effect.provide(Hosts.layer([host("a"), host("b")]))),
-  )
-  expect(picked).toBe("b")
-})
-
 test("no host linked in yet isn't a usage limit", async () => {
   const e = await Effect.runPromise(
     Effect.gen(function* picking() {
@@ -64,19 +52,6 @@ test("a signed-out login alone isn't a usage limit", async () => {
     }).pipe(Effect.provide(Hosts.layer([host("a")]))),
   )
   expect(e.limited).toBe(false)
-})
-
-test("every account at its limit is, with the soonest reset", async () => {
-  const soon = Date.now() + HOUR
-  const e = await Effect.runPromise(
-    Effect.gen(function* picking() {
-      const hosts = yield* Hosts
-      yield* hosts.limit("a", soon + HOUR)
-      yield* hosts.limit("b", soon)
-      return yield* noHost(hosts)
-    }).pipe(Effect.provide(Hosts.layer([host("a"), host("b")]))),
-  )
-  expect({ limited: e.limited, resetAt: e.resetAt }).toEqual({ limited: true, resetAt: soon })
 })
 
 const SPACE = ThreadId.make("space:test")

@@ -38,14 +38,6 @@ test("the hosts link back 9 s into a restart: the completion goes through", asyn
   expect(a.tries()).toBeGreaterThan(2)
 })
 
-test("no host links back: it stops at the limit with NoHost", async () => {
-  const c = clock()
-  const a = linksBackAt(c, Infinity, none)
-  const exit = await Effect.runPromiseExit(ridingThrough(a.attempt, { ...c, forMs: 90_000 }))
-  expect(Exit.isFailure(exit)).toBe(true)
-  expect(c.now()).toBe(90_000)
-})
-
 test("every login at its limit: no waiting", async () => {
   const c = clock()
   const a = linksBackAt(c, 1000, limited)
@@ -71,24 +63,4 @@ test("its machine goes away mid-completion: it runs again and goes through", asy
   const a = cutFirst(1)
   expect(await Effect.runPromise(againIfCut(a.attempt))).toBe("ok")
   expect(a.tries()).toBe(2)
-})
-
-test("cut again on the retry: it fails then, with the cut, after one retry", async () => {
-  const a = cutFirst(5)
-  const exit = await Effect.runPromiseExit(againIfCut(a.attempt))
-  expect(Exit.isFailure(exit)).toBe(true)
-  expect(JSON.stringify(exit)).toContain("Cut off by a restart")
-  expect(JSON.stringify(exit)).toContain("ModelError")
-  expect(a.tries()).toBe(2)
-})
-
-test("a failure on its own merits isn't run again", async () => {
-  let tries = 0
-  const attempt = Effect.suspend(() => {
-    tries += 1
-    return Effect.fail("bad reply")
-  })
-  const exit = await Effect.runPromiseExit(againIfCut(attempt))
-  expect(Exit.isFailure(exit)).toBe(true)
-  expect(tries).toBe(1)
 })

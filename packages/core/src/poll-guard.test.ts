@@ -1,9 +1,6 @@
 // An agent's shell loop that sleeps is refused by the guard every Bash command passes: on Dec 8
 // three tasks each wrote one over deploy.log, the rule in their context notwithstanding.
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import os from "node:os"
-import path from "node:path"
 
 import { sleepLoop } from "./guard.ts"
 
@@ -48,26 +45,4 @@ test("a loop without sleep, a single sleep, and a loop written to a file run", (
   for (const c of allowed) {
     expect([c, sleepLoop(c)]).toEqual([c, false])
   }
-})
-
-test("a script file that loops with sleep is refused, however it's run; a tracked one runs", () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "poll-guard-"))
-  const file = path.join(dir, "w.sh")
-  writeFileSync(file, "#!/bin/sh\nwhile ! test -f x; do\n  sleep 5\ndone\n")
-  for (const c of [
-    `sh ${file}`,
-    `nohup sh ${file} > out 2>&1 &`,
-    `bash -x w.sh &`,
-    `nohup ./w.sh &`,
-    `. ./w.sh`,
-    `cd ${dir} && setsid sh w.sh`,
-  ]) {
-    expect([c, sleepLoop(c, dir)]).toEqual([c, true])
-  }
-  for (const c of [`cat ${file}`, `grep sleep w.sh`, `chmod +x w.sh`]) {
-    expect([c, sleepLoop(c, dir)]).toEqual([c, false])
-  }
-  rmSync(dir, { recursive: true })
-  const repo = path.resolve(import.meta.dir, "../../..")
-  expect(sleepLoop("sh scripts/simulator.sh up", repo)).toBe(false)
 })

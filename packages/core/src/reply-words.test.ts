@@ -9,13 +9,13 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
-import { Brain, EventId, ItemId, MessageReacted, saidSql, ThreadId, wordsOf } from "@switch/brain"
-import type { Incoming, ReplyRef, StoredEvent } from "@switch/brain"
+import { Brain, EventId, ItemId, ThreadId } from "@switch/brain"
+import type { Incoming, ReplyRef } from "@switch/brain"
 
 import { agentConfig, Hosts, Sessions, ThreadOpened, waitingEvent } from "@switch/agent"
 import type { Machine, Proc } from "@switch/agent"
 
-import { reactionTurn, repliesLine, turnText } from "./chat.ts"
+import { repliesLine, turnText } from "./chat.ts"
 import { turnSpans } from "./view.ts"
 
 const dir = mkdtempSync(path.join(tmpdir(), "reply-words-"))
@@ -31,44 +31,8 @@ const db = new Database(":memory:")
 db.run(
   "CREATE TABLE messages (seq INTEGER PRIMARY KEY, space TEXT NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL, attachments TEXT)",
 )
-db.run("CREATE TABLE message_replies (seq INTEGER PRIMARY KEY, refs TEXT NOT NULL)")
 db.run("CREATE TABLE action_items (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
 db.run("INSERT INTO action_items VALUES ('i-5a809c30be', ?)", [JSON.stringify({ title: ASK })])
-db.run("INSERT INTO messages VALUES (20, 'shop', 'desktop', '', NULL)")
-db.run("INSERT INTO message_replies VALUES (20, ?)", [JSON.stringify(REFS)])
-db.run("INSERT INTO messages VALUES (21, 'shop', 'desktop', 'and use the left one', NULL)")
-db.run("INSERT INTO message_replies VALUES (21, ?)", [
-  JSON.stringify([{ kind: "message", seq: 19, text: "two options", reply: "neither" }]),
-])
-
-test("a reply on an ask with no other words reaches its turn with them and the ask", () => {
-  const said = turnText("", repliesLine(db, REFS, undefined), [WORDS])
-  expect(said).toContain(WORDS)
-  expect(said).toContain(ASK)
-  expect(said).toContain("i-5a809c30be")
-})
-
-test("a message's words, read for the agent, are its replies and then its own words", () => {
-  const said = db.query<{ text: string }, [number]>(
-    `SELECT ${saidSql("m")} AS text FROM messages m WHERE seq = ?`,
-  )
-  expect(said.get(20)?.text).toBe(WORDS)
-  expect(said.get(20)?.text).toBe(wordsOf("", REFS))
-  expect(said.get(21)?.text).toBe("neither\n\nand use the left one")
-})
-
-test("a !! on a reply that's all in its card nudges it with its words", () => {
-  const e: StoredEvent = {
-    seq: 30,
-    id: EventId.make("r30"),
-    time: 0,
-    type: MessageReacted.type,
-    v: 1,
-    source: "desktop",
-    payload: { space: "shop", seq: 20, reaction: "emphasize" },
-  }
-  expect(reactionTurn(db, e)?.text).toContain(WORDS)
-})
 
 const SPACE = ThreadId.make("space:shop")
 

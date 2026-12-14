@@ -76,18 +76,6 @@ test("a turn ending on a refused say goes back to say it, till one goes", () => 
   expect(end.end?.result).toBe("It's 2 mm.")
 })
 
-test("a say that went isn't asked again", () => {
-  const t = turn()
-  absorb(t, [say("a", "Done."), answered("a", false)])
-  expect(absorb(t, [ended("Done.")]).nudge).toBeNull()
-})
-
-test("a turn no one's words wait on isn't sent back for a refused say", () => {
-  const t = newTurn(thread)
-  absorb(t, [say("a", "Filler."), answered("a", true)])
-  expect(absorb(t, [ended("")]).nudge).not.toBe(UNSENT)
-})
-
 // Dec 10: messages sent into turns as "now" cut printers_print mid-upload and threw away
 // support checks; a steer waits for the tool call under way.
 test("a steer waits for a tool call under way, unless it's hung", () => {

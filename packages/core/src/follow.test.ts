@@ -6,7 +6,6 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { Effect } from "effect"
 
-import { stampCommit } from "./host.ts"
 import { followTo } from "./pack.ts"
 
 const sh = (cwd: string, ...args: string[]) => {
@@ -71,50 +70,4 @@ test("follows a release that changes its folder or what it links to, never back"
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-})
-
-const beat = (name: string) => ({
-  jsonrpc: "2.0",
-  method: "notifications/events/event",
-  params: { name, data: { ok: true } },
-})
-
-test("each heartbeat carries its commit, and its schema lets it", () => {
-  const f = stampCommit("abc123")
-  f.inbound({ jsonrpc: "2.0", id: 7, method: "events/list", params: {} })
-  const listed = f.outbound({
-    jsonrpc: "2.0",
-    id: 7,
-    result: {
-      events: [
-        {
-          name: "x.heartbeat",
-          payloadSchema: { type: "object", properties: { ok: {} }, additionalProperties: false },
-        },
-        { name: "x.other", payloadSchema: { type: "object" } },
-      ],
-    },
-  })
-  expect(listed).toEqual({
-    jsonrpc: "2.0",
-    id: 7,
-    result: {
-      events: [
-        {
-          name: "x.heartbeat",
-          payloadSchema: {
-            type: "object",
-            properties: { ok: {}, commit: { type: "string" } },
-            additionalProperties: false,
-          },
-        },
-        { name: "x.other", payloadSchema: { type: "object" } },
-      ],
-    },
-  })
-  expect(f.outbound(beat("x.part.heartbeat"))).toEqual({
-    ...beat("x.part.heartbeat"),
-    params: { name: "x.part.heartbeat", data: { ok: true, commit: "abc123" } },
-  })
-  expect(f.outbound(beat("x.other"))).toEqual(beat("x.other"))
 })

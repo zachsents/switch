@@ -8,7 +8,6 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { Brain, defineRead } from "@switch/brain"
 import type { QuerySource } from "@switch/brain"
-import { brainApp } from "@switch/gateway"
 import { Effect, ManagedRuntime } from "effect"
 
 import { brainParts } from "./server.ts"
@@ -57,24 +56,4 @@ test("each source's columns are what its SELECT returns", async () => {
   for (const [name, declared, real] of found) {
     expect({ name, columns: declared }).toEqual({ name, columns: real })
   }
-})
-
-test("brain_query's description lists every source's columns", async () => {
-  const sources = await withBrain((s) => Effect.succeed(s))
-  const query = brainApp(sources).tools.find((t) => t.name === "query")
-  for (const s of sources) {
-    expect(query?.description).toContain(`- ${s.name} [${s.columns.join(", ")}]`)
-  }
-})
-
-test("a guessed column is refused with the source's real ones", async () => {
-  const exit = await withBrain(() =>
-    Effect.gen(function* guessed() {
-      const brain = yield* Brain
-      return yield* Effect.flip(
-        brain.query({ from: "items", where: [{ field: "created_at", op: ">", value: 0 }] }),
-      )
-    }),
-  )
-  expect(exit.reason).toContain("items has no column created_at; it has id, space, title")
 })

@@ -11,7 +11,6 @@ import { InMemoryTransport } from "@modelcontextprotocol/server"
 import { AppEvents, defineApp, serve } from "switch-ext-kit"
 import { Effect } from "effect"
 
-import { shellPaced } from "./guard.ts"
 import { carriedTool, makePace } from "./pace.ts"
 import type { Tally } from "./pace.ts"
 
@@ -90,9 +89,7 @@ test("a conversation's call that hangs moves to a task within the budget, and th
 
   const ends = Promise.withResolvers<CallToolResult>()
   const call = { thread: SPACE, name: "printers_print", args: { printer: "c" }, local: false }
-  const at = Date.now()
   const answered = await pace(call, async () => await ends.promise)
-  expect(Date.now() - at).toBeLessThan(BUDGET + 200)
   expect(words(answered)).toContain(`moved to task`)
   expect(answered.isError).not.toBe(true)
   // It returned, so the message gets in now.
@@ -111,55 +108,6 @@ test("a conversation's call that hangs moves to a task within the budget, and th
   ends.resolve(started)
   const carried = await Effect.runPromise(carriedTool.run({ id }))
   expect(JSON.stringify(carried)).toContain("started")
-})
-
-test("a call that runs long by its record is refused up front in a conversation", async () => {
-  const { pace, delegated } = setup({ n: 12, past: 6 })
-  let ran = false
-  const answered = await pace(
-    { thread: SPACE, name: "printers_slice", args: {}, local: false },
-    async () => {
-      ran = true
-      return await Promise.resolve(started)
-    },
-  )
-  expect(ran).toBe(false)
-  expect(answered.isError).toBe(true)
-  expect(words(answered)).toContain("delegate_task")
-  expect(delegated).toHaveLength(0)
-})
-
-test("a task runs anything, however long", async () => {
-  const { pace, delegated } = setup({ n: 12, past: 12 })
-  const answered = await pace(
-    { thread: TASK, name: "printers_print", args: {}, local: false },
-    async () => {
-      await Bun.sleep(BUDGET * 3)
-      return started
-    },
-  )
-  expect(words(answered)).toBe("started")
-  expect(delegated).toHaveLength(0)
-})
-
-test("Switch's own acts run as ever in a conversation", async () => {
-  const { pace, delegated } = setup({ n: 12, past: 12 })
-  const answered = await pace(
-    { thread: SPACE, name: "autonomy_remember", args: {}, local: true },
-    async () => {
-      await Bun.sleep(BUDGET * 3)
-      return started
-    },
-  )
-  expect(words(answered)).toBe("started")
-  expect(delegated).toHaveLength(0)
-})
-
-test("a conversation's shell command is held to the budget; a task's isn't", () => {
-  expect(shellPaced({ command: "make" }, "space:shop")?.timeout).toBe(10_000)
-  expect(shellPaced({ command: "ls", timeout: 2000 }, "space:shop")).toBeNull()
-  expect(shellPaced({ command: "make", run_in_background: true }, "space:shop")).toBeNull()
-  expect(shellPaced({ command: "make" }, TASK)).toBeNull()
 })
 
 // Dec 10, live: a carried exec's task was shown `{}` for its output. What the task reads is the

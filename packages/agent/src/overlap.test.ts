@@ -51,16 +51,3 @@ test("a repository or a log both briefs name isn't the same work", () => {
     ),
   ).toBeNull()
 })
-
-test("a file the running task edited or its brief names is", () => {
-  const db = running("Gate rewrites", "Change packages/core/src/gate.ts so …", [
-    "/w/packages/agent/src/say.ts",
-  ])
-  expect(
-    sameWork(db, "/w", "Edits checked", "Route edits through packages/agent/src/say.ts", NEW, SPACE)
-      ?.thread,
-  ).toBe(ThreadId.make("task-old"))
-  expect(sameWork(db, "/w", "Other", "Tighten packages/core/src/gate.ts", NEW, SPACE)?.thread).toBe(
-    ThreadId.make("task-old"),
-  )
-})

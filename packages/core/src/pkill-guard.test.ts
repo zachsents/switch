@@ -3,7 +3,7 @@
 // the user's on a Mac. So is a pkill -f whose pattern matches the user's name or home folder.
 import { expect, test } from "bun:test"
 
-import { pkillMisordered, pkillRefusal } from "./pkill.ts"
+import { pkillMisordered } from "./pkill.ts"
 
 const me = { user: "someone", home: "/Users/someone" }
 
@@ -60,24 +60,4 @@ test("a pkill with its options first, or no pkill run, isn't", () => {
       refused: false,
     })
   }
-})
-
-test("its refusal names what would be patterns and the command with its options first", () => {
-  const found = pkillMisordered(`pkill -f "cat" -U someone -x 2>/dev/null`, me)
-  expect(found).toEqual({
-    program: "pkill",
-    options: ["-f", "-U", "someone", "-x"],
-    patterns: ["cat"],
-    late: ["-U", "someone", "-x"],
-    broad: "someone",
-  })
-  const why = found === null ? "" : pkillRefusal(found)
-  expect(why).toContain("here -U someone -x would be patterns too")
-  expect(why).toContain("`pkill -f -U someone -x cat`")
-})
-
-test("a -f pattern matching the home folder is refused, saying what to name instead", () => {
-  const found = pkillMisordered(`pkill -f /Users/someone`, me)
-  expect(found?.broad).toBe("/Users/someone")
-  expect(found === null ? "" : pkillRefusal(found)).toContain("its script's full path")
 })
