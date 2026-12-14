@@ -7,6 +7,8 @@ use crate::brain::HOME;
 
 #[derive(Default)]
 pub struct Shell {
+    /// The selected source and channel, not another agent session.
+    pub discussion: Option<(String, crate::brain::Reply)>,
     /// ⌘K is open.
     pub finding: bool,
     /// ⌘K is open to name a new space.
