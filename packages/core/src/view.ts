@@ -46,6 +46,7 @@ import {
   SpaceTagged,
   ThreadId,
   versionsOf,
+  versionsForPages,
   whoOf,
   defineRead,
   isCompletion,
@@ -431,7 +432,7 @@ const snapshotClock = () => {
 
 type Mark = ReturnType<typeof snapshotClock>["mark"]
 
-const chat = (db: Database, space: SpaceId, before: number, limit: number, mark?: Mark) => {
+const chatRows = (db: Database, space: SpaceId, before: number, limit: number) => {
   // Merge two descending index walks. Apply removals before the page boundary;
   // details are one-to-one and only needed for the surviving page.
   const rows = db
@@ -455,10 +456,17 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number, mark?
        ORDER BY l.seq DESC`,
     )
     .all(space, before, limit + 1)
-  mark?.("chatRows")
-  const page = rows.slice(0, limit).toReversed()
+  return {space, before, more: rows.length > limit, page: rows.slice(0, limit).toReversed()}
+}
+
+const chat = (
+  db: Database,
+  {space, before, more, page}: ReturnType<typeof chatRows>,
+  edits?: Map<number, string[]>,
+  mark?: Mark,
+) => {
   // The quiet lines between: an app's outcomes.
-  const from = rows.length > limit ? (page[0]?.seq ?? 0) : 0
+  const from = more ? (page[0]?.seq ?? 0) : 0
   const events = db
     .query<{ seq: number; time: number; note: string; last: number }, [string, number, number]>(
       "SELECT seq, time, note, last FROM chat_events WHERE space = ? AND seq > ? AND seq < ? ORDER BY seq",
@@ -509,7 +517,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number, mark?
     page.map((r) => r.seq),
   )
   mark?.("chatReplies")
-  const versions = versionsOf(
+  const versions = edits ?? versionsOf(
     db,
     page.map((r) => r.seq),
   )
@@ -518,7 +526,7 @@ const chat = (db: Database, space: SpaceId, before: number, limit: number, mark?
   mark?.("learned")
   const result = {
     space,
-    more: rows.length > limit,
+    more,
     lines: [
       ...page.map((r) => {
         const said = replied(r)
@@ -878,6 +886,15 @@ const measured = <T>(mark: Mark, phase: string, value: T) => {
   return value
 }
 
+const chats = (db: Database, tree: ReturnType<typeof spaces>, mark: Mark) => {
+  const pages = tree.filter((s) => !s.archived)
+    .map((s) => chatRows(db, s.id, Number.MAX_SAFE_INTEGER, CHAT_PAGE))
+  mark("chatRows")
+  const edits = versionsForPages(db, pages.map(({page}) => page.map((r) => r.seq)))
+  mark("versions")
+  return pages.map((p, i) => chat(db, p, edits[i], mark))
+}
+
 const snapshot = (db: Database) => {
   const { mark, finish } = snapshotClock()
   const tree = spaces(db)
@@ -901,9 +918,7 @@ const snapshot = (db: Database) => {
     accounts: measured(mark, "accounts", labeledAccounts(db)),
     credentials: measured(mark, "credentials", listed(db, Date.now())),
     activities: measured(mark, "activities", runningActivities(db)),
-    chats: tree
-      .filter((s) => !s.archived)
-      .map((s) => chat(db, s.id, Number.MAX_SAFE_INTEGER, CHAT_PAGE, mark)),
+    chats: chats(db, tree, mark),
   }
   finish()
   return result
@@ -1031,7 +1046,7 @@ export const clientView: View = {
     chat: defineRead("core/view/chat", (db, args: unknown) =>
       Option.match(chatArgs(args), {
         onNone: () => [],
-        onSome: (a) => chat(db, a.space, a.before ?? Number.MAX_SAFE_INTEGER, CHAT_PAGE),
+        onSome: (a) => chat(db, chatRows(db, a.space, a.before ?? Number.MAX_SAFE_INTEGER, CHAT_PAGE)),
       }),
     ),
     thread: defineRead("core/view/thread", (db, args: unknown) =>
