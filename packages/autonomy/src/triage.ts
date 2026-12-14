@@ -1353,11 +1353,21 @@ const quickRead = defineRead("autonomy/triage/quick", (db, lines: string, t: Tag
   return quick(db, t, (e) => l.line(e)?.text ?? "")
 })
 
-/** The records rules may read among these events. */
+// The urgent stream replays from its cursor too, up to eight chunks in flight.
+// Match on the reader. Returning every record and then sending each one back
+// with the full rule set congested the core even when no rules matched.
+const URGENT_ROWS = 128
 const recordsOfRead = defineRead(
   "autonomy/triage/records-of",
-  (db, lines: string, events: readonly StoredEvent[]) =>
-    events.flatMap((e) => recordOf(db, e, linesOf(lines).line) ?? []),
+  (db, lines: string, wakeRules: readonly WakeRule[], events: readonly StoredEvent[]) =>
+    events.flatMap((e) => {
+      const t = recordOf(db, e, linesOf(lines).line)
+      if (t === null) {
+        return []
+      }
+      const { rules } = hitsRead.run(db, lines, wakeRules, t, true, false)
+      return rules.length === 0 ? [] : [{ t, rules }]
+    }),
 )
 
 /** The records among these events that the bearing kernel reads. */
@@ -1980,11 +1990,17 @@ export const makeTriage = (config: TriageConfig) =>
         const wakeRules = config.wakeRules ? yield* config.wakeRules([HOME]) : []
         if (wakeRules.length > 0) {
           const now = Date.now()
-          const records = yield* brain.read(recordsOfRead, registeredAs, events)
-          for (const t of records) {
-            const hit = yield* brain.read(hitsRead, registeredAs, wakeRules, t, true, false)
-            for (const rule of hit.rules.flatMap((i) => wakeRules[i] ?? [])) {
-              yield* gather(rule, t, now + batchMs(rule))
+          for (let start = 0; start < events.length; start += URGENT_ROWS) {
+            const records = yield* brain.read(
+              recordsOfRead,
+              registeredAs,
+              wakeRules,
+              events.slice(start, start + URGENT_ROWS),
+            )
+            for (const { t, rules } of records) {
+              for (const rule of rules.flatMap((i) => wakeRules[i] ?? [])) {
+                yield* gather(rule, t, now + batchMs(rule))
+              }
             }
           }
         }
