@@ -89,6 +89,18 @@ const retire = (legacy: string, store: ReturnType<typeof connectionStore>) => {
   }
 }
 
+const verifiedSource = (legacy: string, snapshot: string, service: string) => {
+  const source = entries(legacy)
+  const copy = entries(path.join(snapshot, "files", "keychain", hex(service)))
+  requireOk(
+    existsSync(path.join(snapshot, "manifest")) && source.size > 0 && source.size === copy.size,
+  )
+  for (const [id, value] of source) {
+    requireOk(copy.get(id) === value)
+  }
+  return source
+}
+
 export const operate = (
   mode: string,
   dir: string,
@@ -127,14 +139,7 @@ export const operate = (
     }
     if (mode === "upgrade" && !sealed(db)) {
       // Match every original against a completed backup. Unknown files stop the migration.
-      const source = entries(legacy)
-      const copy = entries(path.join(snapshot, "files", "keychain", hex(service)))
-      requireOk(
-        existsSync(path.join(snapshot, "manifest")) && source.size > 0 && source.size === copy.size,
-      )
-      for (const [id, value] of source) {
-        requireOk(copy.get(id) === value)
-      }
+      const source = verifiedSource(legacy, snapshot, service)
       requireOk(!existsSync(retired))
       if (!existsSync(`${key}.pending`)) {
         requireOk(!existsSync(key) && !existsSync(wrapped))
