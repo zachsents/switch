@@ -368,6 +368,7 @@ export const runQuery = (
   if (source instanceof Rejected) {
     return source
   }
+  const started = performance.now()
   const q = byTypes(db, source, asked)
   if (q === null) {
     return { rows: [] }
@@ -388,8 +389,35 @@ export const runQuery = (
   const order = q.oldest === true ? "ASC" : "DESC"
   const final = `SELECT ${cols} FROM (${body.sql}) AS r ORDER BY r.${source.order} ${order} LIMIT ${limit}`
   try {
+    const prepared = performance.now()
     const rows = db.query<Record<string, unknown>, Arg[]>(final).all(...body.args)
-    return { rows: rows.map((r) => decodeRow(source, r)) }
+    const fetched = performance.now()
+    const result = rows.map((r) => decodeRow(source, r))
+    const end = performance.now()
+    if (end - started >= 100) {
+      // Both log and projection queries use brain/query. Only fixed column/operator labels,
+      // counts and durations: never values, payload paths, SQL or caller-supplied names.
+      const events = source === EVENTS
+      const filters = events
+        ? asked.where?.slice(0, 12).map(({ field, op }) => [
+            EVENTS.columns.includes(field) ? field : "nested",
+            OPS.includes(op) ? op : "other",
+          ])
+        : undefined
+      console.warn("slow structured read " + JSON.stringify({
+        events,
+        filters,
+        since: asked.since !== undefined,
+        latest: asked.latest !== undefined,
+        oldest: asked.oldest === true,
+        limit,
+        rows: rows.length,
+        prepareMs: Math.round(prepared - started),
+        fetchMs: Math.round(fetched - prepared),
+        decodeMs: Math.round(end - fetched),
+      }))
+    }
+    return { rows: result }
   } catch (error) {
     return fail(`The query failed: ${error instanceof Error ? error.message : String(error)}`)
   }
