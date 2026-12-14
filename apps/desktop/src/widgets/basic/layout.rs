@@ -208,6 +208,15 @@ pub fn modal(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
         .child(Dialog::trigger(&dialog, "trigger", DialogTriggerProps::default(), cx).aria_label(named).children(trigger))
         .children(backdrop)
         .children(popup)
+        // The window binds Escape to going up a space before the dialog sees the raw key.
+        // A click on selectable trigger text can leave the focus there, outside the popup.
+        .on_action(move |_: &crate::commands::Escape, window, cx| {
+            if dialog.read(cx).is_open() {
+                dialog.update(cx, |d, cx| d.close(Default::default(), window, cx));
+            } else {
+                cx.propagate();
+            }
+        })
         .into_any_element()
 }
 
