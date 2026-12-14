@@ -85,6 +85,7 @@ jobs:
           bun build --compile packages/migrate/src/main.ts --outfile out/switch-migrate
           bun scripts/build-core.ts out/host-linux-x64 bun-linux-x64
           bun scripts/build-core.ts out/host-darwin-arm64 bun-darwin-arm64
+          bash scripts/hosted-canary.sh
           tar -czf out/host-linux-x64.tar.gz -C out/host-linux-x64 switch provider-runtime
           rm -rf out/host-linux-x64
           echo "$GITHUB_SHA" > out/revision
