@@ -569,6 +569,10 @@ export const retagged = (
 
 const ownedByNone = defineRead("brain/membership/owned-by-none", (): SpaceId | null => null)
 
+// A failed decision goes to Home so triage still reads every input.
+const tagFallback = (first: number, count: number) =>
+  Effect.logWarning(`Tagging fallback at ${first} (${count} events)`)
+
 /**
  * `owned`: the space of the work an event belongs to, when some work owns it (a job it started):
  * the event goes there without a model.
@@ -592,9 +596,6 @@ export const tagger = (
         Effect.orDie,
       )
 
-    // A failed decision goes to Home so triage still reads every input.
-    const failed = (first: number, count: number) =>
-      Effect.logWarning(`Tagging fallback at ${first} (${count} events)`)
     const one = (e: Pending) =>
       Effect.gen(function* single() {
         const owner = yield* brain.read(owned, e.event)
@@ -603,7 +604,7 @@ export const tagger = (
           return
         }
         const home = yield* homeOf(line, e).pipe(
-          Effect.tapError(() => failed(e.event.seq, 1)),
+          Effect.tapError(() => tagFallback(e.event.seq, 1)),
           Effect.orElseSucceed(() => HOME),
         )
         yield* save([record(e, home)])
@@ -626,7 +627,7 @@ export const tagger = (
           ]),
         )
         const d = yield* models.decide({ stable: STABLE, item }, questions).pipe(
-          Effect.tapError(() => failed(es[0]?.event.seq ?? 0, es.length)),
+          Effect.tapError(() => tagFallback(es[0]?.event.seq ?? 0, es.length)),
           Effect.orElseSucceed(() => null),
         )
         yield* save(
