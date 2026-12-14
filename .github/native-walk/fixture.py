@@ -89,3 +89,6 @@ s=s.replace(mark,'''                        if rest == "burst" {
                         }
 '''+mark)
 p.write_text(s)
+
+p=P('src/tapback.rs')
+p.write_text(p.read_text().replace('let k = e.keystroke.key.as_str();','let k = e.keystroke.key.as_str(); eprintln!("WALK key={k} mirrored={:?} live={typed:?} index={}",self.search.read(cx).get_value(),self.lit);'))
