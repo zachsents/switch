@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use ui_sdk::components::input::{Input, InputOptions};
 
 use crate::json::{list, n};
-use crate::kit;
-use crate::look::{Look, u};
+use switch_ui::kit;
+use switch_ui::look::{Look, u};
 use crate::nav::Nav;
 use crate::net::Net;
 use crate::shell::Shell;

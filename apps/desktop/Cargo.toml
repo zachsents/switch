@@ -76,7 +76,9 @@ tokio-util = { version = "0.7", features = ["io"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 base = { path = "base", package = "switch-gpui-base" }
-ui-sdk = { git = "https://github.com/zachsents/ui-sdk-gpui", tag = "v0.5.0" }
+ui-sdk.workspace = true
+# Switch's design system (ui/): the look, the theme, the kit, the marks.
+switch-ui = { path = "ui" }
 url.workspace = true
 uuid = { version = "1", features = ["v4"] }
 unicode-normalization = "0.1"
@@ -137,16 +139,18 @@ embed-resource = "3"
 [features]
 # Saves the window's frames as pictures ($SWITCH_GPUI_SHOT), for looking at the app where the screen
 # can't be captured.
-shot = ["base/shot"]
+shot = ["base/shot", "switch-ui/shot"]
 # Hot reloading (UI SDK for gpui's), which `sh scripts/dev.sh` runs the app with; debug builds only.
 hot-reload = ["ui-sdk/hot-reload"]
 
-# The app is a crate of its own, outside the TypeScript workspace.
+# The app is a crate of its own, outside the TypeScript workspace; its design system (ui/) is one
+# that other apps take too.
 [workspace]
-members = ["base"]
+members = ["base", "ui"]
 
-# What the app and its base (base/) both take, at one version.
+# What the app, its base (base/) and its design system (ui/) take, at one version.
 [workspace.dependencies]
+ui-sdk = { git = "https://github.com/zachsents/ui-sdk-gpui", tag = "v0.5.0" }
 gpui = { git = "https://github.com/zed-industries/zed.git", rev = "2f808b3c2de049ecfdbad0fdb26763cebfcaa3b4" }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSAppearance", "NSView", "NSMenu", "NSMenuItem", "NSEvent", "NSApplication", "NSColor", "NSColorPanel", "NSColorSpace", "NSPanel", "NSWindow", "NSGraphics", "NSRunningApplication", "NSWorkspace", "NSButton", "NSControl", "NSScreen", "block2", "objc2-core-foundation", "NSAccessibility", "NSPasteboard", "NSPasteboardItem", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSSharingService", "libc"] }

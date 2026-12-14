@@ -6,8 +6,8 @@ use gpui::{AnyElement, App, ParentElement, Window, div, prelude::*};
 use serde_json::json;
 
 use crate::brain::HOME;
-use crate::kit::{self, W40};
-use crate::look::Look;
+use switch_ui::kit::{self, W40};
+use switch_ui::look::Look;
 use crate::model::model;
 use crate::spaces::{inside_banners, inside_key, set_pref, warmest};
 

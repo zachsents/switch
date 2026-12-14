@@ -10,8 +10,8 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px};
 use serde_json::{Map, Value};
 
-use crate::look::u;
-use crate::marks;
+use switch_ui::look::u;
+use switch_ui::marks;
 use crate::time::now_ms;
 use crate::widgets::basic::{data, span_of, warn};
 use crate::widgets::house::{record, runner};
@@ -167,9 +167,9 @@ pub fn check(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
         .size(px(14.))
         .rounded_full()
         .border(px(1.5))
-        .map(|d| if done { d.border_color(l.ink3).bg(l.ink3) } else { d.border_color(l.ink2).hover(crate::kit::lit(&l)) })
+        .map(|d| if done { d.border_color(l.ink3).bg(l.ink3) } else { d.border_color(l.ink2).hover(switch_ui::kit::lit(&l)) })
         .when(pending, |d| d.opacity(0.4))
-        .when(!pending, |d| crate::kit::focusable(d, &l).on_click(move |_, _, cx| run(&key, &tool, args.clone(), Map::new(), state.clone(), |_| {}, cx)));
+        .when(!pending, |d| switch_ui::kit::focusable(d, &l).on_click(move |_, _, cx| run(&key, &tool, args.clone(), Map::new(), state.clone(), |_| {}, cx)));
     line_base()
         .border_b(px(l.w2))
         .border_color(l.line2)
@@ -203,7 +203,7 @@ fn writing(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Entity<Wr
 }
 
 fn entry_options(placeholder: &str, off: bool) -> ui_sdk::components::input::InputOptions {
-    ui_sdk::components::input::InputOptions::default().placeholder(placeholder.to_string()).disabled(off).field_style(crate::kit::field_style())
+    ui_sdk::components::input::InputOptions::default().placeholder(placeholder.to_string()).disabled(off).field_style(switch_ui::kit::field_style())
 }
 
 pub fn entry(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {

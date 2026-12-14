@@ -19,9 +19,9 @@ use ui_sdk::kernel::ChangeOptions;
 use crate::brain::{Brain, HOME};
 use crate::derive::{Derived, above};
 use crate::json::{gs, gu, list};
-use crate::kit;
-use crate::look::{Look, u};
-use crate::marks;
+use switch_ui::kit::{self, fold};
+use switch_ui::look::{Look, u};
+use switch_ui::marks;
 use crate::model::model;
 use crate::nav::{Nav, Page};
 use crate::net::Net;
@@ -181,12 +181,6 @@ fn groups(b: &Brain, here: &str, query: &str, hits: &[Found], made: &str, making
         out.sort_by_key(|(s, _, _)| std::cmp::Reverse(*s));
     }
     out.into_iter().map(|(_, g, items)| (g, items)).collect()
-}
-
-/// Words as the find compares them: case and accents set aside (the collator's `base`).
-pub fn fold(s: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
-    s.nfd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).collect::<String>().to_lowercase()
 }
 
 pub struct Palette {

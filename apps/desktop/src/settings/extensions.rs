@@ -8,10 +8,10 @@ use gpui::{AnyElement, App, ElementId, Focusable, InteractiveElement, IntoElemen
 use ui_sdk::components::input::Input;
 use ui_sdk::kernel::ChangeOptions;
 
-use crate::band::tip;
+use switch_ui::kit::tip;
 use crate::brain::{Credential, CredentialStatus};
-use crate::kit::{self, Btn};
-use crate::look::{Look, MONO, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, MONO, u};
 use crate::model::model;
 use crate::nav::Beat;
 use crate::settings::calls::{act, mounted};
@@ -97,7 +97,7 @@ fn access(page: &gpui::Entity<Page>, window: &mut Window, cx: &mut App) -> AnyEl
             line(&l)
                 .id(ElementId::Name(format!("access-{}", c.id).into()))
                 .group("line")
-                .hover(crate::kit::lit(&l))
+                .hover(switch_ui::kit::lit(&l))
                 .child(div().min_w_0().flex_1().truncate().child(c.name.clone()))
                 .child(data(label, Some(72.), &l))
                 .child(div().id(ElementId::Name(format!("access-seen-{}", c.id).into())).when(at > 0., |d| d.tooltip(tip(when_of(at)))).child(data(if at > 0. { seen_label(at, now) } else { String::new() }, Some(72.), &l)))
@@ -198,7 +198,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
                 line(&l)
                     .id(ElementId::Name(format!("extension-{name}").into()))
                     .group("line")
-                    .hover(crate::kit::lit(&l))
+                    .hover(switch_ui::kit::lit(&l))
                     .when(!x.from.is_empty(), |d| d.tooltip(tip(x.from.clone())))
                     .child(div().min_w_0().truncate().child(name.clone()))
                     .child(div().ml_auto())

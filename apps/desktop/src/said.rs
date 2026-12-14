@@ -22,13 +22,13 @@ use gpui::{
 
 use crate::brain::{PartReaction, Reactions, Reply, Who};
 use crate::chat_marks;
-use crate::kit::{self, Btn};
-use crate::look::{Look, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, u};
 use crate::markdown::{self, Ctx, Doc, OnLink, OnPicture};
-use crate::marks;
+use switch_ui::marks;
 use crate::model::model;
 use crate::nav::Nav;
-use crate::select::Sel;
+use switch_ui::select::Sel;
 use crate::tapback::{self, ReactMenu, Target};
 use crate::time::{stamp_of, when_of};
 
@@ -239,7 +239,7 @@ fn reply_insets(replies: &[Reply], right: bool, here: &str, words: bool, key: &s
                             Reply::Ask { id, .. } => window.dispatch_action(Box::new(crate::commands::OpenItem(id.clone())), cx),
                         })
                         .child(body)
-                        .child(crate::kit::wash(l, px(10.))),
+                        .child(switch_ui::kit::wash(l, px(10.))),
                 )
                 .when(!reply.is_empty(), |d| d.child(div().whitespace_normal().child(markdown::plain_linked(&reply, format!("{key}.r{i}"), reply_key, &sh.sel, sh.on_link.clone()))))
         }))
@@ -330,10 +330,10 @@ fn drawn_at(sh: &Shared, key: &str, bar: bool) -> impl IntoElement {
 fn said_bar(time: f64, model: Option<&str>, text: String, right: bool, key: &str, sh: &Shared, l: &Look, window: &Window, cx: &mut App) -> AnyElement {
     let copied = sh.copied.borrow().as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < Duration::from_millis(COPIED_MS));
     let (who_copied, k) = (sh.copied.clone(), key.to_string());
-    let stamp = div().id(SharedString::from(format!("{key}.stamp"))).px(u(4.)).child(stamp_of(time)).tooltip(crate::band::tip(when_of(time)));
+    let stamp = div().id(SharedString::from(format!("{key}.stamp"))).px(u(4.)).child(stamp_of(time)).tooltip(switch_ui::kit::tip(when_of(time)));
     let focus = sh.focus_of(key, cx);
     let focused = sh.within(key, window);
-    let copy = kit::button(SharedString::from(format!("{key}.copy")), Btn::Flat, true, l).track_focus(&focus).aria_label("Copy").size(u(28.)).p(u(6.)).tooltip(crate::band::tip(if copied { "Copied" } else { "Copy" }))
+    let copy = kit::button(SharedString::from(format!("{key}.copy")), Btn::Flat, true, l).track_focus(&focus).aria_label("Copy").size(u(28.)).p(u(6.)).tooltip(switch_ui::kit::tip(if copied { "Copied" } else { "Copy" }))
         .on_click(move |_, window, cx| {
             crate::platform::watch::copy_text(cx, text.clone());
             *who_copied.borrow_mut() = Some((k.clone(), Instant::now()));
@@ -417,7 +417,7 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
     let has_words = !p.text.is_empty();
     // The user's words: plain, clamped to a few lines; a click reads them whole.
     let words: AnyElement = if right {
-        let clamped = sh.sel.clamped((p.order, crate::select::WORDS));
+        let clamped = sh.sel.clamped((p.order, switch_ui::select::WORDS));
         let (title, text, sel) = (sh.title.clone(), p.text.to_string(), sh.sel.clone());
         let words = div().id(SharedString::from(format!("{key}.words")));
         let words = if clamped { keyed(words, &sh.focus_in(&key, "words", cx), px(4.), l, window) } else { words };
@@ -432,7 +432,7 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
                     }
                 })
             })
-            .child(markdown::plain_linked(p.text, format!("{key}.u"), (p.order, crate::select::WORDS), &sh.sel, sh.on_link.clone()).pointer(clamped))
+            .child(markdown::plain_linked(p.text, format!("{key}.u"), (p.order, switch_ui::select::WORDS), &sh.sel, sh.on_link.clone()).pointer(clamped))
             .into_any_element()
     } else {
         // The agent's words as Markdown: its detail, or past a screen's worth, opens from More.
@@ -491,7 +491,7 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
         .bg(color)
         .text_color(if right { l.white } else { l.ink })
         .when(p.dim, |d| d.opacity(0.5))
-        .when(sh.picked.borrow().as_deref() == Some(key.as_str()), |d| d.shadow(crate::kit::outer_ring(l)))
+        .when(sh.picked.borrow().as_deref() == Some(key.as_str()), |d| d.shadow(switch_ui::kit::outer_ring(l)))
         .when(p.tail, |d| d.child(tail(right, color)))
         .when(!p.reply_to.is_empty() && p.here.is_some(), |d| d.child(reply_insets(p.reply_to, right, p.here.unwrap_or_default(), has_words, &key, p.order, sh, l, window, cx)))
         .when(has_words, |d| d.child(words))

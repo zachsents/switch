@@ -7,7 +7,7 @@ use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{Hsla, Rgba};
 
-use crate::look::{Look, contrast, mix};
+use switch_ui::look::{Look, contrast, mix};
 
 /// What every cell's colour is read from.
 pub struct Palette {

@@ -11,8 +11,8 @@
 use gpui::{AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative};
 use serde_json::Value;
 
-use crate::look::{Look, SIGN, u};
-use crate::marks;
+use switch_ui::look::{Look, SIGN, u};
+use switch_ui::marks;
 use crate::time::now_ms;
 use crate::widgets::basic::{data, span_of, tick, warn};
 use crate::widgets::house::runner;
@@ -68,7 +68,7 @@ pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElemen
         .text_color(if alert && !plate { l.ink } else { l.ink2 })
         .child(ctx.scope.text(c, "detail"));
     // The note, the detail in full, under it while the pointer is over it.
-    let detail = if note.is_empty() { detail } else { crate::kit::tip_under_at(detail.cursor_default(), &format!("{:?}", ctx.id(c, "detail")), note.clone(), 14., window, cx) };
+    let detail = if note.is_empty() { detail } else { switch_ui::kit::tip_under_at(detail.cursor_default(), &format!("{:?}", ctx.id(c, "detail")), note.clone(), 14., window, cx) };
     let mut head = div()
         .relative()
         .flex()
@@ -96,9 +96,9 @@ pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElemen
     } else {
         // The whole line a key (Base UI's Button): Tab, Space and Enter open it too, named as the line.
         let open = url.clone();
-        crate::kit::focusable(div().id(ctx.id(c, "open")).role(gpui::Role::Button).aria_label(ctx.scope.text(c, "label")), &l)
+        switch_ui::kit::focusable(div().id(ctx.id(c, "open")).role(gpui::Role::Button).aria_label(ctx.scope.text(c, "label")), &l)
             .relative()
-            .hover(crate::kit::lit(&l))
+            .hover(switch_ui::kit::lit(&l))
             .active(|s| s.bg(l.hover))
             .on_click(move |_, _, cx| cx.open_url(&open))
             .child(head)

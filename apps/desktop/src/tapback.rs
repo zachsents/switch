@@ -21,8 +21,8 @@ use crate::brain::{Reactions, Reply, Who};
 use crate::chat::CHANGE_MS;
 use crate::time::now_ms;
 use crate::chat_marks;
-use crate::kit::{self, Btn};
-use crate::look::{Look, SANS, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, SANS, u};
 use crate::model::model;
 
 /// The tapbacks, in the menu's order: the brain's `REACTIONS` (packages/brain/src/reactions.ts).
@@ -104,7 +104,7 @@ fn own(r: &str) -> Option<std::sync::Arc<gpui::Image>> {
 pub fn badge(r: &str, mine: bool, ink: Hsla, small: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
     let (size, inner) = if small { (20., 11.) } else { (28., 14.) };
     let (round, ring) = (l.z(size), l.z(2.));
-    div().id(SharedString::from(format!("badge-{r}-{mine}-{small}"))).tooltip(crate::band::tip(name_of(r)))
+    div().id(SharedString::from(format!("badge-{r}-{mine}-{small}"))).tooltip(switch_ui::kit::tip(name_of(r)))
         .flex()
         .flex_none()
         .items_center()
@@ -466,7 +466,7 @@ fn round_key(id: impl Into<gpui::ElementId>, pressed: bool, l: &Look) -> gpui::S
         .size(px(32.))
         .rounded_full()
         .when(pressed, |d| d.bg(l.hover))
-        .hover(crate::kit::lit(&l))
+        .hover(switch_ui::kit::lit(&l))
 }
 
 impl Render for ReactMenu {
@@ -550,7 +550,7 @@ impl Render for ReactMenu {
                         .h(u(28.))
                         .px(u(10.))
                         .on_click(cx.listener(move |m, _, window, cx| m.remove(to.clone(), window, cx)))
-                        .child(crate::marks::ring(&st.code, l.ink_of(&st), l.z(14.), l.bg, l.ink, id == crate::brain::HOME))
+                        .child(switch_ui::marks::ring(&st.code, l.ink_of(&st), l.z(14.), l.bg, l.ink, id == crate::brain::HOME))
                         .child(SharedString::from(format!("Remove from {name}")))
                         .into_any_element()
                 })

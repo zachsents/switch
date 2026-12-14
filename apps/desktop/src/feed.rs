@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, Render, ScrollHandle, Styled, Window, div, prelude::*, px};
 
 use crate::brain::Post;
-use crate::look::{Look, u};
+use switch_ui::look::{Look, u};
 use crate::model::model;
 use crate::widgets::chat_widget::ChatWidget;
 
@@ -104,7 +104,7 @@ impl Render for Feed {
             .h_full()
             .border_l(px(l.w1))
             .border_color(l.line1)
-            .child(crate::kit::scroll_quiet(gpui::ElementId::Name(format!("feed-{}", self.thread).into()), Some("Updates"), body, window, cx))
+            .child(switch_ui::kit::scroll_quiet(gpui::ElementId::Name(format!("feed-{}", self.thread).into()), Some("Updates"), body, window, cx))
             .into_any_element()
     }
 }

@@ -464,7 +464,7 @@ pub fn bindings() -> Vec<KeyBinding> {
     out.extend([
         key_binding("escape", Escape, Some("Composer")),
         // Esc closes what floats (a select's list, a pick's, a confirm) before anything under it hears it.
-        key_binding("escape", crate::kit::Dismiss, Some("KitFloat")),
+        key_binding("escape", switch_ui::kit::Dismiss, Some("KitFloat")),
         key_binding("cmd-c", crate::reading::CopyWords, Some("Reading")),
         key_binding("cmd-a", text_field::SelectAll, Some("Reading")),
         key_binding("escape", crate::platform::windows::CloseOne, Some("OneThing")),
@@ -614,7 +614,8 @@ pub fn run(c: &Command, window: &mut Window, cx: &mut App) {
             window.on_next_frame(|window, cx| window.dispatch_action(Box::new(crate::app::AttachFiles), cx));
         }
         Command::TextSize(by) => {
-            use crate::theme::{Held, Size};
+            use crate::theme::Held;
+            use switch_ui::theme::Size;
             let mut t = Held::theme(cx);
             t.size = match (by, t.size) {
                 (0, _) => Size::Default,
@@ -626,9 +627,10 @@ pub fn run(c: &Command, window: &mut Window, cx: &mut App) {
             Held::set(t, cx);
         }
         Command::Appearance => {
-            use crate::theme::{Appearance, Held};
+            use crate::theme::Held;
+            use switch_ui::theme::Appearance;
             let mut t = Held::theme(cx);
-            t.appearance = if crate::look::Look::get(cx).dark { Appearance::Light } else { Appearance::Dark };
+            t.appearance = if switch_ui::look::Look::get(cx).dark { Appearance::Light } else { Appearance::Dark };
             Held::set(t, cx);
         }
         Command::Rename(id) => {

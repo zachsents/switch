@@ -10,7 +10,7 @@ use gpui::{
 };
 use serde_json::Value;
 
-use crate::look::{Look, SANS, SIGN, u};
+use switch_ui::look::{Look, SANS, SIGN, u};
 use crate::widgets::host::{Host, Source};
 use crate::widgets::media::WebPictures;
 use crate::widgets::render::{self, Ctx};
@@ -143,8 +143,8 @@ impl WidgetWindow {
                     .flex_none()
                     .items_center()
                     .h(u(30.))
-                    .pl(crate::kit::lights(84.))
-                    .pr(crate::kit::strip_end())
+                    .pl(switch_ui::kit::lights(84.))
+                    .pr(switch_ui::kit::strip_end())
                     .border_b(px(l.w1))
                     .border_color(l.line1)
                     .on_mouse_down(MouseButton::Left, |e, window, _| {
@@ -155,11 +155,11 @@ impl WidgetWindow {
                         }
                     })
                     .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(15.)).child(SharedString::from(fills.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| self.view.name.clone()).to_uppercase())))
-                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(crate::kit::caption_keys(window, &l))),
+                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(switch_ui::kit::caption_keys(window, &l))),
             )
             .child(match fills {
                 Some(_) => div().flex_1().min_h_0().child(content),
-                None => div().flex_1().min_h_0().child(crate::kit::pane_scroll("cell", None, content, window, cx)),
+                None => div().flex_1().min_h_0().child(switch_ui::kit::pane_scroll("cell", None, content, window, cx)),
             })
             .child(ui_sdk::foundation::platform::live_regions(window))
     }

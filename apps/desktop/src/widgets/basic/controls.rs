@@ -17,8 +17,8 @@ use ui_sdk::components::date_input::{DateInputSegmentType, HourCycle, TextFieldA
 use ui_sdk::components::date_picker::{CalendarValue, DatePicker, DatePickerContentProps, DatePickerOptions, DatePickerValue};
 use ui_sdk::components::input::{Input, InputOptions, TextFieldKind, Textarea, TextareaOptions};
 
-use crate::kit::{self, Btn};
-use crate::look::{Look, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, u};
 use crate::widgets::basic::{check_mark, data, held, line2_b, problems, share};
 use crate::widgets::render::Ctx;
 
@@ -168,7 +168,7 @@ pub fn tick_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui:
         .border_1()
         .border_color(if on { l.ink } else { l.key_border })
         .bg(if on { l.ink } else { l.bg })
-        .when(!on, |d| d.hover(crate::kit::lit(&l)))
+        .when(!on, |d| d.hover(switch_ui::kit::lit(&l)))
         .when(on, |d| d.child(check_mark(l.bg)))
 }
 
@@ -187,7 +187,7 @@ fn ring_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div
         .border_1()
         .border_color(if on { l.ink } else { l.key_border })
         .bg(if on { l.ink } else { l.bg })
-        .when(!on, |d| d.hover(crate::kit::lit(&l)))
+        .when(!on, |d| d.hover(switch_ui::kit::lit(&l)))
         .when(on, |d| d.child(div().size(px(5.)).rounded_full().bg(l.bg)))
 }
 
@@ -424,7 +424,7 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
                 .border_1()
                 .border_color(l.key_border)
                 .bg(l.bg)
-                .hover(crate::kit::lit(&lk))
+                .hover(switch_ui::kit::lit(&lk))
                 .when(on, |d| d.track_focus(&focus.clone().tab_index(0).tab_stop(true)).focus_visible(move |s| s.shadow(kit::ring(&lk))).on_key_down(keys))
                 // VoiceOver's: a step up or down, or a value set.
                 .when(on, |d| {
@@ -462,7 +462,7 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
                             }
                         });
                         if d2.read(cx).0 {
-                            crate::kit::hold(
+                            switch_ui::kit::hold(
                                 window,
                                 cx,
                                 move |e, _, cx| c2(at(e.position.x, b), cx),
@@ -583,7 +583,7 @@ fn day(picker: &Entity<DatePicker>, date: SharedString, l: &Look, cx: &App) -> A
     DatePicker::day(picker, date, 0, cx)
         .with(move |el, st| {
             el.when(st.selected, |el| el.bg(l.ink).text_color(l.bg))
-                .when(!st.selected, |el| el.text_color(if st.disabled || st.outside { l.ink3 } else { l.ink }).hover(crate::kit::lit(&l)))
+                .when(!st.selected, |el| el.text_color(if st.disabled || st.outside { l.ink3 } else { l.ink }).hover(switch_ui::kit::lit(&l)))
                 .when(st.today && !st.selected, |el| el.border_1().border_color(l.ink3))
                 .when(st.unavailable, |el| el.line_through())
                 .child(st.label.clone())
@@ -608,7 +608,7 @@ fn calendar(picker: &Entity<DatePicker>, l: &Look, cx: &App) -> Option<AnyElemen
             .flex()
             .items_center()
             .rounded(u(4.))
-            .hover(crate::kit::lit(&l))
+            .hover(switch_ui::kit::lit(&l))
             .focus(move |s| s.bg(l.hover))
             .child(glyph)
     };

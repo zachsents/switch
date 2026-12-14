@@ -13,9 +13,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
-
-use gpui::{App, DevicePixels, Hsla, RenderImage, SvgSize, size};
+use gpui::{App, DevicePixels, Hsla, SvgSize, size};
+use switch_ui::select::Art;
 
 /// The private use area's characters stand in for formulas, the first for the first.
 const FIRST: u32 = 0xE000;
@@ -265,14 +264,16 @@ pub fn alone<'a>(words: &str, formulas: &'a [Formula]) -> Option<&'a Formula> {
     formula_of(c, formulas).filter(|f| f.display)
 }
 
-/// A formula drawn: its picture, and its size in the window's pixels, from its baseline.
-pub struct Drawn {
-    pub image: Arc<RenderImage>,
-    pub width: f32,
-    /// Above the baseline.
-    pub height: f32,
-    /// Below it.
-    pub depth: f32,
+/// A formula in a run of selectable words (`SelText::math`): drawn larger than the words, as one
+/// beside them is.
+impl switch_ui::select::Inline for Formula {
+    fn draw(&self, font_size: f32, ink: Hsla, scale: f32, cx: &App) -> Option<Rc<Art>> {
+        draw(&self.tex, false, font_size * INLINE_SCALE, ink, scale, cx)
+    }
+
+    fn written(&self) -> String {
+        Formula::written(self)
+    }
 }
 
 /// Room round a drawing so its edges aren't cut, in the window's pixels.
@@ -283,11 +284,11 @@ type DrawnKey = (String, bool, u32, u32, u32);
 thread_local! {
     /// Every formula drawn, by its TeX, style, size, ink and the screen's scale; none when RaTeX
     /// can't read it. Kept for the app's life: a formula is drawn once however often it shows.
-    static DRAWN: RefCell<HashMap<DrawnKey, Option<Rc<Drawn>>>> = RefCell::new(HashMap::new());
+    static DRAWN: RefCell<HashMap<DrawnKey, Option<Rc<Art>>>> = RefCell::new(HashMap::new());
 }
 
 /// `tex` drawn at `font_size` (the window's pixels a em) in `color`, for a screen of `scale`.
-pub fn draw(tex: &str, display: bool, font_size: f32, color: Hsla, scale: f32, cx: &App) -> Option<Rc<Drawn>> {
+pub fn draw(tex: &str, display: bool, font_size: f32, color: Hsla, scale: f32, cx: &App) -> Option<Rc<Art>> {
     let rgba = color.to_rgb();
     let ink = u32::from_be_bytes([rgba.r, rgba.g, rgba.b, rgba.a].map(|v| (v.clamp(0., 1.) * 255.).round() as u8));
     let key = (tex.to_string(), display, (font_size * 8.).round() as u32, ink, (scale * 8.).round() as u32);
@@ -299,7 +300,7 @@ pub fn draw(tex: &str, display: bool, font_size: f32, color: Hsla, scale: f32, c
     made
 }
 
-fn render(tex: &str, display: bool, font_size: f32, rgba: gpui::Rgba, scale: f32, cx: &App) -> Option<Drawn> {
+fn render(tex: &str, display: bool, font_size: f32, rgba: gpui::Rgba, scale: f32, cx: &App) -> Option<Art> {
     use ratex_types::{Color, MathStyle};
     let nodes = ratex_parser::parse(tex).ok()?;
     let options = ratex_layout::LayoutOptions::default()
@@ -324,7 +325,7 @@ fn render(tex: &str, display: bool, font_size: f32, rgba: gpui::Rgba, scale: f32
     let parsed = renderer.parse_svg(svg.as_bytes()).ok()?;
     let pixels = size(DevicePixels((width * scale).ceil() as i32), DevicePixels(((height + depth) * scale).ceil() as i32));
     let image = renderer.render_parsed(&parsed, SvgSize::ExactSize(pixels)).ok()?;
-    Some(Drawn { image, width, height, depth })
+    Some(Art { image, width, height, depth })
 }
 
 #[cfg(test)]

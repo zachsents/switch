@@ -49,5 +49,5 @@ pub fn record(v: &Value) -> serde_json::Map<String, Value> {
 pub fn runner(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     use gpui::{IntoElement, px};
     crate::widgets::basic::tick(c, ctx, 125, window, cx);
-    crate::marks::runner_mark(px(14.), crate::nav::Beat::step(cx), ctx.look.orange).into_any_element()
+    switch_ui::marks::runner_mark(px(14.), crate::nav::Beat::step(cx), ctx.look.orange).into_any_element()
 }

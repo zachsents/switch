@@ -5,8 +5,8 @@
 use gpui::{AnyElement, App, ParentElement, Window, div, prelude::*};
 use serde_json::{Value, json};
 
-use crate::kit::{self, W40};
-use crate::look::Look;
+use switch_ui::kit::{self, W40};
+use switch_ui::look::Look;
 use crate::model::model;
 use crate::spaces::set_pref;
 

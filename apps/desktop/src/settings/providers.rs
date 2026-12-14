@@ -14,9 +14,9 @@ use super::accounts::{Mark, Row, SUBSCRIPTIONS, Section, Standing, is_login_prov
 use super::act::{self, eid, error_row};
 use super::parts::action_error;
 use super::role_choices::provider_label;
-use crate::kit::{self, Btn, Opt, W48};
-use crate::look::{Look, u};
-use crate::marks;
+use switch_ui::kit::{self, Btn, Opt, W48};
+use switch_ui::look::{Look, u};
+use switch_ui::marks;
 use crate::model::model;
 use crate::mutations::{Adding, urlencode};
 use crate::nav::Beat;
@@ -173,7 +173,7 @@ fn standing_mark(id: &str, s: &Standing, l: &Look) -> Option<AnyElement> {
         Mark::Stop => marks::stop(size, l).into_any_element(),
         Mark::Warn => marks::warn(size, l).into_any_element(),
     };
-    Some(div().id(eid(format!("standing-{id}"))).flex().flex_none().child(glyph).tooltip(crate::band::tip(s.words.clone())).into_any_element())
+    Some(div().id(eid(format!("standing-{id}"))).flex().flex_none().child(glyph).tooltip(switch_ui::kit::tip(s.words.clone())).into_any_element())
 }
 
 /// An account on its line under its provider (T3 Code's account row): who it is, how it stands and
@@ -324,7 +324,7 @@ fn provider_models(key: &str, models: &[String], window: &mut Window, cx: &mut A
                             .text_color(l.ink)
                             .border_b(px(l.w2))
                             .border_color(l.line2)
-                            .child(div().min_w_0().truncate().child(crate::select::SelText::new(eid(format!("model-{list_key}-{i}")), (i as u64, 0), sel, m.clone(), None)))
+                            .child(div().min_w_0().truncate().child(switch_ui::select::SelText::new(eid(format!("model-{list_key}-{i}")), (i as u64, 0), sel, m.clone(), None)))
                     }))
                     .into_any_element()
             })

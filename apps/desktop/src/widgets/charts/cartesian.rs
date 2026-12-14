@@ -18,7 +18,7 @@ use super::data::{self, Points, Series};
 use super::figures::{self, Figures, figure, tick};
 use super::parts::{self, Interval, KeyKind, Pointer, TipRead, TipRow, Within, Word, bounds, k};
 use super::scale::{self, Bin, Scale};
-use crate::look::Look;
+use switch_ui::look::Look;
 use crate::widgets::render::Ctx;
 
 /// Lines ending in their value, at most.

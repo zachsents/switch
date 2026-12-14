@@ -18,14 +18,14 @@ use gpui::{
 use crate::brain::{Item, ItemKind, Status, Who};
 use crate::chatbox::{BoxEvent, BoxOptions, ChatBox};
 use crate::follow::{self, Follow};
-use crate::kit::{self, Btn};
-use crate::look::{Look, MONO, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, MONO, u};
 use crate::markdown::Doc;
-use crate::marks;
+use switch_ui::marks;
 use crate::model::model;
 use crate::nav::Beat;
 use crate::said::{self, Said, Shared};
-use crate::select::SelText;
+use switch_ui::select::SelText;
 use crate::smooth::Pacer;
 use crate::derive::live_step;
 use crate::steps::{OWN_APPS, describe_with, tool_label};
@@ -279,7 +279,7 @@ impl ThreadView {
                         .text_size(u(11.))
                         .line_height(u(14.))
                         .text_color(l.ink2)
-                        .hover(crate::kit::lit(&l))
+                        .hover(switch_ui::kit::lit(&l))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.opened.remove(&seq) {
                                 this.opened.insert(seq);
@@ -403,7 +403,7 @@ impl ThreadView {
                                     .line_height(u(14.))
                                     .whitespace_nowrap()
                                     .text_color(l.ink3)
-                                    .hover(crate::kit::lit(&l))
+                                    .hover(switch_ui::kit::lit(&l))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !this.shut.remove(&k) {
                                             this.shut.insert(k);
@@ -761,7 +761,7 @@ impl ThreadView {
                     .child(list)
                     .child({
                         let (view, moved) = (self.list.clone(), cx.entity().downgrade());
-                        crate::select::drag_anywhere(
+                        switch_ui::select::drag_anywhere(
                             &self.sh.sel,
                             move || view.viewport_bounds(),
                             move |by, _, cx| {

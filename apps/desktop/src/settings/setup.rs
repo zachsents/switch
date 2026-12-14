@@ -13,8 +13,8 @@ use std::process::Command;
 use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, prelude::*};
 use serde_json::Value;
 
-use crate::kit::{self, Btn};
-use crate::look::{Look, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, u};
 use crate::model::model;
 use crate::nav::Beat;
 use crate::settings::calls::{act, land, mounted};

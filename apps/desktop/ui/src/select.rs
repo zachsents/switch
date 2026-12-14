@@ -3,15 +3,17 @@
 //! selects across bubbles, a double-click a word and a triple-click its paragraph, a drag after
 //! them extends by words or paragraphs, ⇧ extends by the same unit; ⌘C copies what's selected.
 //! A column's `Sel` is its selection over every run of words it draws, keyed by the entry's order
-//! and the run's place in it; a `SelText` is a run, with its formulas (`math.rs`) drawn over the
-//! room the words leave them.
+//! and the run's place in it; a `SelText` is a run, with what's set in it (`Inline`: the desktop's
+//! formulas) drawn over the room the words leave them.
 
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
+use std::sync::Arc;
+
 use gpui::{
-    App, Bounds, CursorStyle, Element, ElementId, GlobalElementId, Hitbox, Hsla, InspectorElementId, IntoElement,
+    App, Bounds, RenderImage, CursorStyle, Element, ElementId, GlobalElementId, Hitbox, Hsla, InspectorElementId, IntoElement,
     LayoutId, Pixels, SharedString, TextRun, Window, point,
 };
 use ui_sdk::native::selectable_text::{Join, LinkLook, SelectableText, TextSelection};
@@ -135,8 +137,8 @@ pub struct SelText {
     sel: Sel,
     words: SharedString,
     runs: Option<Vec<TextRun>>,
-    /// Formulas in the words (`math.rs`): where each one's stand-in is, and its ink.
-    math: Vec<(usize, crate::math::Formula, Hsla)>,
+    /// What's set in the words (formulas): where each one's stand-in is, and its ink.
+    math: Vec<(usize, Rc<dyn Inline>, Hsla)>,
     /// The runs the formulas' words are styled by.
     math_runs: Option<Vec<TextRun>>,
     /// Laid out (`request_layout`): where each formula stands in the words drawn, and its drawing.
@@ -180,7 +182,25 @@ struct Drawn {
     room: f32,
     ascent: f32,
     descent: f32,
-    drawing: Rc<crate::math::Drawn>,
+    drawing: Rc<Art>,
+}
+
+/// A drawing set in a run of words: its picture, its width, and how far it reaches above the
+/// baseline and below it.
+pub struct Art {
+    pub image: Arc<RenderImage>,
+    pub width: f32,
+    /// Above the baseline.
+    pub height: f32,
+    /// Below it.
+    pub depth: f32,
+}
+
+/// What's set in a run of words in a room of its own (a formula): drawn for words of `font_size`
+/// in `ink` at the window's `scale`, or written out (also what a copy takes) when it can't be.
+pub trait Inline {
+    fn draw(&self, font_size: f32, ink: Hsla, scale: f32, cx: &App) -> Option<Rc<Art>>;
+    fn written(&self) -> String;
 }
 
 impl SelText {
@@ -215,10 +235,10 @@ impl SelText {
         self
     }
 
-    /// The formulas whose stand-ins are in the words (`math::tokened`), at their byte offsets, each
+    /// What's set in the words (formulas) whose stand-ins are in them, at their byte offsets, each
     /// drawn in its ink in its place. Its runs are what `new` was given.
-    pub fn math(mut self, math: Vec<(usize, crate::math::Formula, Hsla)>, runs: Option<Vec<TextRun>>) -> Self {
-        self.math = math;
+    pub fn math<I: Inline + 'static>(mut self, math: Vec<(usize, I, Hsla)>, runs: Option<Vec<TextRun>>) -> Self {
+        self.math = math.into_iter().map(|(at, i, ink)| (at, Rc::new(i) as Rc<dyn Inline>, ink)).collect();
         self.math_runs = runs;
         self
     }
@@ -257,9 +277,8 @@ impl SelText {
             let Some(c) = old.get(at..).and_then(|r| r.chars().next()) else { continue };
             words.push_str(&old[last..at]);
             let run = run_at(at);
-            let size = f32::from(font_size) * crate::math::INLINE_SCALE;
             let start = words.len();
-            match crate::math::draw(&formula.tex, false, size, *ink, scale, cx) {
+            match formula.draw(f32::from(font_size), *ink, scale, cx) {
                 Some(d) => {
                     let probe = TextRun { len: ROOM.len_utf8(), ..run.clone() };
                     let unit = window.text_system().layout_line(ROOM.encode_utf8(&mut [0; 4]), font_size, &[probe], None);

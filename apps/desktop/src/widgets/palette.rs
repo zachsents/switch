@@ -4,7 +4,7 @@
 
 use gpui::{Hsla, Rgba, rgb};
 
-use crate::look::Look;
+use switch_ui::look::Look;
 
 const SERIES: [(u32, u32); 8] = [
     (0x2a78d6, 0x3987e5),

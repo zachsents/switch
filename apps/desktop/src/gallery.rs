@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px};
 
-use crate::look::{Look, u};
+use switch_ui::look::{Look, u};
 use crate::widgets::basic::controls::{Drag, track};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -13,8 +13,8 @@ use futures::StreamExt;
 use gpui::{AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, relative};
 use serde_json::Value;
 
-use crate::kit::{Btn, button};
-use crate::look::{Look, u};
+use switch_ui::kit::{Btn, button};
+use switch_ui::look::{Look, u};
 use crate::net::Net;
 use crate::webview::{self, Source, WebView};
 
@@ -157,7 +157,7 @@ impl Portal {
             self.watch = Some(v);
         }
         let l = Look::get(cx);
-        crate::kit::focusable(div().id(gpui::ElementId::Name(format!("portal-{}", self.item).into())), &l)
+        switch_ui::kit::focusable(div().id(gpui::ElementId::Name(format!("portal-{}", self.item).into())), &l)
             .track_focus(&self.screen)
             .relative()
             .w_full()

@@ -9,8 +9,8 @@ use gpui::{AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement,
 
 use crate::asks::card::AskCard;
 use crate::items::{ActionItem, detail_of, ending_of};
-use crate::look::{Look, u};
-use crate::marks;
+use switch_ui::look::{Look, u};
+use switch_ui::marks;
 
 /// Where each entry goes: a line (its index), or an ask (open or not).
 pub enum Slot {
@@ -56,7 +56,7 @@ pub fn closed(item: &ActionItem, l: &Look, _cx: &mut App) -> AnyElement {
     let detail = detail_of(item);
     let id = item.id.clone();
     // A key: Tab reaches it, Space and Enter open it.
-    crate::kit::focusable(div().id(gpui::ElementId::Name(format!("ask-closed-{}", item.id).into())), l)
+    switch_ui::kit::focusable(div().id(gpui::ElementId::Name(format!("ask-closed-{}", item.id).into())), l)
         .role(gpui::Role::Button)
         .aria_label(match &detail {
             Some(d) => format!("{} {}{}", item.title, d.who.as_ref().map(|w| format!("{w} ")).unwrap_or_default(), d.words),
@@ -72,7 +72,7 @@ pub fn closed(item: &ActionItem, l: &Look, _cx: &mut App) -> AnyElement {
         .rounded(u(4.))
         .px(px(6.))
         .py(u(4.))
-        .hover(crate::kit::lit(&l))
+        .hover(switch_ui::kit::lit(&l))
         .on_click(move |_, _, cx| crate::asks::window::open(&id, cx))
         .child(
             div()
@@ -83,7 +83,7 @@ pub fn closed(item: &ActionItem, l: &Look, _cx: &mut App) -> AnyElement {
                 .text_size(u(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(l.ink2)
-                .child(marks::ending(ending_of(item), px(14.), l))
+                .child(crate::marks::ending(ending_of(item), px(14.), l))
                 .child(div().min_w_0().truncate().child(item.title.clone())),
         )
         .when_some(detail, |d, detail| {

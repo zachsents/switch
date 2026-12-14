@@ -18,7 +18,7 @@ use gpui::{
 
 use super::appkit;
 use super::timing;
-use crate::look::{Look, SANS, u};
+use switch_ui::look::{Look, SANS, u};
 
 actions!(switch, [CloseOne]);
 

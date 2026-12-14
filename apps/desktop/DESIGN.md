@@ -6,9 +6,10 @@ sit in their hairline and sink a point when pressed (old Switchboard's); nothing
 what floats is set apart by a line-1 hairline. Old Switchboard's style (switchboard/mac, rev D), with
 its north star a page of printers: full-bleed cameras on black name plates.
 
-Every value is a token in `src/look.rs` (Look: the background, lines, inks, lamps, text size, from
-the brain's theme, `src/theme.rs`); parts are in `src/kit.rs` (buttons in their looks, segmented,
-select, pick, confirm, a setting's row), `src/marks.rs`, and the band in `src/band.rs`. File names
+Every value is a token in `ui/src/look.rs` (Look: the background, lines, inks, lamps, text size,
+from the brain's theme, `ui/src/theme.rs`); parts are in `ui/src/kit.rs` (buttons in their looks,
+segmented, select, pick, confirm, a setting's row), `ui/src/marks.rs`, and the band in
+`src/band.rs`. `ui/` is the crate `switch-ui`, which other apps take to look like this. File names
 in parentheses below are the old Electrobun app's, where this was first written; PORTING.md's
 ledger names each one's Rust module.
 
