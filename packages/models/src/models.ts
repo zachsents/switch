@@ -429,14 +429,15 @@ const make = Effect.fnUntraced(function* making(profile: Profile | Effect.Effect
       )
     })
 
-  const complete: ModelsShape["complete"] = (role, system, prompt, images = [], codexEffort) =>
+  const complete: ModelsShape["complete"] = (role, system, prompt, images, codexEffort) =>
     Effect.gen(function* completingRole() {
       const p = yield* Effect.isEffect(profile) ? profile : Effect.succeed(profile)
       return yield* completeOn(p.roles[role], system, prompt, images, codexEffort)
     })
 
-  const completeOn: ModelsShape["completeOn"] = (given, system, prompt, images = [], codexEffort) =>
+  const completeOn: ModelsShape["completeOn"] = (given, system, prompt, givenImages, codexEffort) =>
     Effect.gen(function* completing() {
+      const images = givenImages ?? []
       const model = yield* routed(given)
       // Subscriptions run through the session runner, whichever provider.
       if (model.provider === "claude-code" || SUBSCRIPTIONS.some((p) => p === model.provider)) {

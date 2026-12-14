@@ -1417,8 +1417,11 @@ export const makeTriage = (config: TriageConfig) =>
           ...sortedIn,
           lines: (space: SpaceId): ReadonlySet<number> => sortedIn.shown.get(space) ?? new Set(),
         }
+        // Only a history-only chunk passed the late check in wakes above BATCH.
+        // Keep ordinary, urgent and deferred traffic at the configured effort.
+        const history = !late && batch.length > BATCH
         const done = yield* model === undefined
-          ? models.complete("triage", stable, c.item)
+          ? models.complete("triage", stable, c.item, [], history ? "low" : undefined)
           : models.completeOn(model, stable, c.item)
         const reply = yield* checkedReply(done.text, batch.length)
         // What the fast path woke already: noted here, not woken twice.
