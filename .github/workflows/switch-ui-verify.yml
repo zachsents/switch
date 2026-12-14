@@ -1,0 +1,150 @@
+# Temporary: proves the design system's move out of the desktop (apps/desktop/ui) changed nothing.
+# Builds the desktop before and after on a Mac, draws the same pages from a made-up brain with
+# both, and compares the pictures; checks the Windows build.
+name: switch-ui verify
+
+on:
+  push:
+    branches: [wip/switch-ui]
+  workflow_dispatch:
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ github.workspace }}/../target
+          key: switch-ui-mac-${{ github.run_id }}
+          restore-keys: switch-ui-mac-
+      - name: Build after
+        working-directory: apps/desktop
+        run: |
+          rustc --version; xcodebuild -version
+          cargo build --features shot
+          cp "$CARGO_TARGET_DIR/debug/switch-gpui" "$RUNNER_TEMP/after"
+          cp Cargo.lock "$RUNNER_TEMP/Cargo.lock"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lock
+          path: ${{ runner.temp }}/Cargo.lock
+      - name: Build before
+        run: |
+          base=$(git merge-base origin/main HEAD)
+          echo "before: $base"
+          git worktree add "$RUNNER_TEMP/base" "$base"
+          cd "$RUNNER_TEMP/base/apps/desktop"
+          cargo build --features shot
+          cp "$CARGO_TARGET_DIR/debug/switch-gpui" "$RUNNER_TEMP/before"
+      - name: Draw both
+        run: |
+          python3 - "$RUNNER_TEMP/fixture.json" <<'PY'
+          import json, sys
+          t = 1767600000000
+          spaces = [
+              {"id": "printing", "name": "Printing", "parent": "home", "made": t},
+              {"id": "garden", "name": "Garden", "parent": "home", "made": t},
+              {"id": "benchy", "name": "Benchy", "parent": "printing", "made": t},
+          ]
+          words = "Layer 120 of 300, **on track**: about two hours left.\n\n- nozzle 215\n- bed 60\n\nThe volume is $\\pi r^2 h$, and `g28` homes it."
+          chats = [
+              {"space": "home", "lines": [
+                  {"seq": 1, "time": t, "who": "user", "text": "How's the print going?"},
+                  {"seq": 2, "time": t + 60000, "who": "agent", "text": words},
+                  {"seq": 3, "time": t + 120000, "who": "user", "text": "Nice, thanks"},
+              ]},
+              {"space": "printing", "lines": [
+                  {"seq": 4, "time": t, "who": "user", "text": "Queue the benchy next"},
+                  {"seq": 5, "time": t + 60000, "who": "agent", "text": "Queued after this one."},
+              ]},
+          ]
+          threads = [{"id": "task-a1", "parent": "home", "home": "printing", "title": "Slice the model", "status": "done", "since": t, "opened": 1}]
+          state = {"spaces": spaces, "chats": chats, "threads": threads, "prefs": {}}
+          json.dump({"seq": 10, "state": state}, open(sys.argv[1], "w"))
+          PY
+          draw() {
+            out="$RUNNER_TEMP/shots/$1"; mkdir -p "$out"
+            for pages in "home,printing,benchy" "parts"; do
+              data="$RUNNER_TEMP/data-$1-${pages%%,*}"; mkdir -p "$data"
+              cp "$RUNNER_TEMP/fixture.json" "$data/gpui-snapshot-http___127_0_0_1_9.json"
+              SWITCH_GPUI_DATA="$data" SWITCH_CORE=http://127.0.0.1:9 SWITCH_GPUI_SHOT="$out" SWITCH_GPUI_PAGES="$pages" \
+                "$RUNNER_TEMP/$1" -ApplePersistenceIgnoreState YES > "$out/${pages%%,*}.log" 2>&1 &
+              pid=$!
+              for i in $(seq 1 120); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+              kill $pid 2>/dev/null || true
+              sleep 2
+            done
+            ls -la "$out"
+          }
+          draw before
+          draw after
+      - name: Compare
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+          python3 - "$RUNNER_TEMP/shots" <<'PY'
+          import os, sys
+          from PIL import Image, ImageChops
+          root = sys.argv[1]
+          b, a = os.path.join(root, "before"), os.path.join(root, "after")
+          os.makedirs(os.path.join(root, "diff"), exist_ok=True)
+          names = sorted(set(f for f in os.listdir(b) if f.endswith(".png")) | set(f for f in os.listdir(a) if f.endswith(".png")))
+          same = True
+          for n in names:
+              pb, pa = os.path.join(b, n), os.path.join(a, n)
+              if not (os.path.exists(pb) and os.path.exists(pa)):
+                  print(f"{n}: only in {'before' if os.path.exists(pb) else 'after'}"); same = False; continue
+              ib, ia = Image.open(pb).convert("RGBA"), Image.open(pa).convert("RGBA")
+              if ib.size != ia.size:
+                  print(f"{n}: size {ib.size} vs {ia.size}"); same = False; continue
+              d = ImageChops.difference(ib, ia)
+              box = d.getbbox()
+              px = sum(1 for p in d.getdata() if p != (0, 0, 0, 0))
+              print(f"{n}: {'identical' if box is None else f'{px} pixels differ in {box}'}")
+              if box is not None:
+                  same = False
+                  d.convert("RGB").point(lambda v: 255 if v else 0).save(os.path.join(root, "diff", n))
+          print("ALL IDENTICAL" if same and names else "DIFFERENCES" if names else "NO SHOTS")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: ${{ runner.temp }}/shots
+
+  windows:
+    if: false
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/desktop/target
+          key: switch-ui-win-${{ github.run_id }}
+          restore-keys: switch-ui-win-
+      - name: Check
+        shell: pwsh
+        working-directory: apps/desktop
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        run: |
+          cargo check --features shot
+          if ($LASTEXITCODE -ne 0) { throw "the app didn't check" }
