@@ -312,30 +312,47 @@ export const messageUnsends: Projection = {
   snapshot: () => null,
 }
 
-/**
- * The words each of messages `seqs` had before its edits, oldest first: read from the edits'
- * own records (each keeps what it replaced), never a copy.
- */
-export const versionsOf = (db: Database, seqs: readonly number[]) => {
-  const out = new Map<number, string[]>()
-  if (seqs.length === 0) {
-    return out
+/** Read edit history once per snapshot, not once per space. A mentioned line can
+ * belong to several pages. Keep each page's original lower bound and edit order. */
+export const versionsForPages = (db: Database, pages: readonly (readonly number[])[]) => {
+  const wanted = new Map<number, { first: number; versions: Map<number, string[]> }[]>()
+  let earliest = Number.POSITIVE_INFINITY
+  const result = pages.map((seqs) => {
+    const first = Math.min(...seqs)
+    const versions = new Map<number, string[]>()
+    earliest = Math.min(earliest, first)
+    for (const seq of new Set(seqs)) {
+      const targets = wanted.get(seq) ?? []
+      targets.push({ first, versions })
+      wanted.set(seq, targets)
+    }
+    return versions
+  })
+  if (wanted.size === 0) {
+    return result
   }
-  const first = Math.min(...seqs)
-  const wanted = new Set(seqs)
   const rows = db
-    .query<{ seq: number; was: string | null }, [number]>(
-      `SELECT json_extract(payload, '$.seq') AS seq, json_extract(payload, '$.was') AS was FROM events
+    .query<{ edited: number; seq: number; was: string | null }, [number]>(
+      `SELECT seq AS edited, json_extract(payload, '$.seq') AS seq, json_extract(payload, '$.was') AS was FROM events
        WHERE type IN ('message.edited', 'message.revised') AND seq > ?1 ORDER BY seq`,
     )
-    .all(first)
+    .all(earliest)
   for (const r of rows) {
-    if (wanted.has(r.seq) && r.was !== null) {
-      out.set(r.seq, [...(out.get(r.seq) ?? []), r.was])
+    if (r.was !== null) {
+      for (const {first, versions} of wanted.get(r.seq) ?? []) {
+        if (r.edited > first) {
+          const texts = versions.get(r.seq) ?? []
+          texts.push(r.was)
+          versions.set(r.seq, texts)
+        }
+      }
     }
   }
-  return out
+  return result
 }
+
+export const versionsOf = (db: Database, seqs: readonly number[]) =>
+  versionsForPages(db, [seqs])[0] ?? new Map<number, string[]>()
 
 export const EFFORTS = ["low", "medium", "high", "xhigh"] as const
 export type Effort = (typeof EFFORTS)[number]

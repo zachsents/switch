@@ -79,6 +79,7 @@ export {
   ReviseMessage,
   UnsendMessage,
   versionsOf,
+  versionsForPages,
   MessagePosted,
   MessageMoved,
   MessageRead,
