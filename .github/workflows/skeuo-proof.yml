@@ -44,14 +44,17 @@ jobs:
           out="$GITHUB_WORKSPACE/proof/desktop-${{ matrix.side }}"
           mkdir -p "$out" "$RUNNER_TEMP/home"
           export HOME="$RUNNER_TEMP/home" SWITCH_GPUI_DATA="$RUNNER_TEMP/home" SWITCH_GPUI_SHOT="$out" SWITCH_GPUI_PAGES=controls
-          ( sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip))' target/debug/switch-gpui > "$out.log" 2>&1 & echo $! > "$RUNNER_TEMP/pid" )
-          for i in $(seq 1 120); do
-            [ -f "$out/controls-hover-light.png" ] && break
-            sleep 2
+          for hold in rest key-light key-dark send-light send-dark slider-light slider-dark hover-light; do
+            SWITCH_GPUI_HOLD="$hold" sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip))' target/debug/switch-gpui > "$out-$hold.log" 2>&1 &
+            pid=$!
+            for i in $(seq 1 60); do
+              [ -f "$out/controls-$hold.png" ] && break
+              sleep 2
+            done
+            sleep 1
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
           done
-          sleep 2
-          kill "$(cat "$RUNNER_TEMP/pid")" 2>/dev/null || true
-          tail -40 "$out.log"
           ls -la "$out"
           test -f "$out/controls-rest.png"
       - uses: actions/upload-artifact@v4
