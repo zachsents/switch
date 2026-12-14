@@ -53,6 +53,7 @@ nonisolated struct ThreadRow: Identifiable, Hashable {
   var result: String
   /// Where a task's work stands, as it says ("building"); empty when it hasn't said.
   var stage = ""
+  var blocked = ""
   /// It keeps a feed of updates on its page.
   var updates = false
   /// Its latest turn has none of the user's words in it (no steer of theirs joined it).
@@ -346,6 +347,25 @@ nonisolated enum Quiet: Hashable {
   case event
   /// A memory a turn learned here, and what it replaced: Undo forgets it and puts those back.
   case learned(id: String, restore: [String])
+}
+
+nonisolated struct BackgroundJob: Sendable {
+  let name: String
+  let since: Double
+
+  static func groups(_ state: JSON) -> [String: [BackgroundJob]] {
+    var jobs: [String: [BackgroundJob]] = [:]
+    var ids = Set<String>()
+    for row in state["backgroundJobs"].array {
+      let id = row["id"].str
+      let owner = row["thread"].str
+      guard owner.hasPrefix("task-"), !id.isEmpty, ids.insert(id).inserted else { continue }
+      jobs[owner, default: []].append(BackgroundJob(name: row["name"].str, since: row["since"].number ?? 0))
+    }
+    return jobs.mapValues { group in
+      group.sorted { ($0.since, $0.name) < ($1.since, $1.name) }
+    }
+  }
 }
 
 /// An extension's long job, as its Live Activity says: a print, a deploy.
@@ -667,6 +687,7 @@ nonisolated struct Snapshot: Sendable {
   var revising: [String: ActionItem] = [:]
   var closedActions: [ActionItem] = []
   var expectations: [String: Expectation] = [:]
+  var backgroundJobs: [String: [BackgroundJob]] = [:]
   var activities: [String: Job] = [:]
   var extensions: Set<String> = []
   var accounts: [String: Account] = [:]
@@ -691,7 +712,7 @@ nonisolated struct Snapshot: Sendable {
       threads[id] = ThreadRow(
         id: id, parent: t["parent"].string, title: t["title"].str, status: t["status"].string ?? "idle",
         turn: t["turn"].string, opened: Int(t["opened"].number ?? 0), home: t["home"].string,
-        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str,
+        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str, blocked: t["blocked"].str.trimmingCharacters(in: .whitespacesAndNewlines),
         updates: t["updates"].bool == true, woken: t["woken"].bool == true, sensed: t["sensed"].bool == true,
         suggestion: t["suggestion"].str, items: t["items"].array.compactMap(Brain.item))
     }
@@ -713,6 +734,7 @@ nonisolated struct Snapshot: Sendable {
       let id = e["id"].str
       expectations[id] = Expectation(id: id, space: e["space"].str, what: e["what"].str, by: e["by"].number, lapsed: e["lapsed"].bool == true)
     }
+    backgroundJobs = BackgroundJob.groups(state)
     activities = Dictionary(state["activities"].array.map { ($0["id"].str, Job($0)) }, uniquingKeysWith: { _, b in b })
     extensions = Set(state["extensions"].array.map { $0["extension"].str }.filter { !$0.isEmpty })
     accounts = Dictionary(state["accounts"].array.map { ($0["host"].str, Account($0)) }, uniquingKeysWith: { _, b in b })
@@ -768,6 +790,7 @@ final class Brain {
   @ObservationIgnored private let threadSignals = Keyed()
   /// The threads whose turn runs now.
   private(set) var running: Set<String> = []
+  private(set) var blockers: [String: String] = [:]
   /// Each thread by the seq it opened at, for the tag that names it.
   @ObservationIgnored private var openedAt: [Int: String] = [:]
   /// Each space's chat as held: read in a view through `chatHeld(_:)`, by space.
@@ -791,6 +814,7 @@ final class Brain {
   var expectations: [String: Expectation] = [:]
   var widgets: [Placement] = []
   var passes: [IssuedPass] = []
+  var backgroundJobs: [String: [BackgroundJob]] = [:]
   var activities: [String: Job] = [:]
   var accounts: [String: Account] = [:]
   /// The installed extensions' names, to tell a tool's app from its machine.
@@ -846,11 +870,14 @@ final class Brain {
     prefs = s.prefs
     threads = s.threads
     var opened: [Int: String] = [:]
+    var blocked: [String: String] = [:]
     var now: Set<String> = []
     for (id, t) in s.threads {
       opened[t.opened] = id
+      if !t.blocked.isEmpty { blocked[id] = t.blocked }
       if t.status == "running" { now.insert(id) }
     }
+    blockers = blocked
     openedAt = opened
     if running != now { running = now }
     chats = s.chats
@@ -858,6 +885,7 @@ final class Brain {
     revising = s.revising
     closedActions = s.closedActions
     expectations = s.expectations
+    backgroundJobs = s.backgroundJobs
     activities = s.activities
     extensions = s.extensions
     accounts = s.accounts
@@ -1079,6 +1107,16 @@ final class Brain {
     case "widget.removed":
       let gone = Placement(p).id
       widgets.removeAll { $0.id == gone }
+    case "thread.blocked", "task.dropped":
+      let dropped = e.type == "task.dropped"
+      let owner = p[dropped ? "task" : "thread"].str
+      let reason = dropped ? "" : p["reason"].str.trimmingCharacters(in: .whitespacesAndNewlines)
+      threads[owner]?.blocked = reason
+      blockers[owner] = reason.isEmpty ? nil : reason
+      threadSignals.changed(owner)
+      threadSignals.changed("head:\(owner)")
+    case "background.changed":
+      backgroundJobs = BackgroundJob.groups(p)
     case "iphone.activity":
       activities[id] = p["phase"].str == "end" ? nil : Job(p)
     case "account.state":

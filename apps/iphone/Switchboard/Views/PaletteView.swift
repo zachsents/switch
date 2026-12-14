@@ -31,7 +31,7 @@ struct PaletteView: View {
     let needs = brain.actions.values.sorted { $0.at < $1.at }.map { a in
       Choice(id: "a:\(a.id)", label: a.title, also: name(a.space), icon: AnyView(Hand())) { phone.asking = a.id }
     }
-    let running = brain.spaces.keys.flatMap { brain.work($0) }.sorted { $0.thread.since < $1.thread.since }.map { w in
+    let running = brain.spaces.keys.flatMap { brain.work($0) }.sorted { $0.since < $1.since }.map { w in
       Choice(id: "t:\(w.thread.id)", label: w.thread.title, also: name(w.space), icon: AnyView(Runner())) { phone.open(.thread(w.thread.id)) }
     }
     let spaces = brain.warmest.map { x in
