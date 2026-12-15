@@ -717,7 +717,7 @@ def review(tab, seconds=15, then=""):
 
 
 APT = 'input[placeholder="Apt / Suite / Floor"]'
-PHONE = 'input[aria-label^="Please enter a phone number"]'
+PHONE = 'input[aria-label$="hone number"]'  # Uber's label was "Please enter a phone number…", now "Phone number"
 RECIPIENT = 'input[placeholder="Recipient name"]'
 DROP_NOTE = 'textarea[placeholder="Add a dropoff note"]'
 SET_FIELD = ("const e = [...document.querySelectorAll('main ' + {sel})][{i}]; if (!e) throw new Error('Uber has no field ' + {sel}); "
