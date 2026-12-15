@@ -717,7 +717,8 @@ def review(tab, seconds=15, then=""):
 
 
 APT = 'input[placeholder="Apt / Suite / Floor"]'
-PHONE = 'input[aria-label^="Please enter a phone number"]'
+# Uber has relabelled this field before ("Please enter a phone number" -> "Phone number"); its type is what stays.
+PHONE = 'input[inputmode="tel"]'
 RECIPIENT = 'input[placeholder="Recipient name"]'
 DROP_NOTE = 'textarea[placeholder="Add a dropoff note"]'
 SET_FIELD = ("const e = [...document.querySelectorAll('main ' + {sel})][{i}]; if (!e) throw new Error('Uber has no field ' + {sel}); "
