@@ -33,6 +33,24 @@ nonisolated enum Warm {
     }
   }
 
+  /// The keyboard's first bring-up loads its settings for the language on the main thread as the
+  /// field takes focus (on the phone, a 152 ms stall, all UIKit's). What the public API reaches of
+  /// that is asked once here, at an idle moment after launch, so the first tap finds more of it
+  /// loaded. Nothing takes focus.
+  @MainActor static func keyboard() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+      MainActor.assumeIsolated {
+        guard UIApplication.shared.applicationState == .active else { return }
+        _ = UITextInputMode.activeInputModes.map(\.primaryLanguage)
+        let field = UITextField()
+        field.autocorrectionType = .yes
+        _ = field.textInputMode
+        _ = field.inputAssistantItem.leadingBarButtonGroups
+        _ = UITextChecker.availableLanguages
+      }
+    }
+  }
+
   /// A file's kind as Quick Look reads it, read here first, off the main thread: a preview asks the
   /// type database for it on the main thread, and the first ask of a launch waits on the system's
   /// service (on the phone, a 174 ms stall opening a file).

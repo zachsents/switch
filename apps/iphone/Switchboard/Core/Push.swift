@@ -196,6 +196,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     Crashes.shared.start()
     Perf.shared.start()
     Warm.atLaunch()
+    Warm.keyboard()
     AppleTapbacks.warm()
     return true
   }
