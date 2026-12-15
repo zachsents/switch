@@ -128,3 +128,34 @@ test("jobs started at once never overlap", async () => {
   const marks = readFileSync(spans, "utf-8").trim().split("\n")
   expect(marks.map((m) => m[0]).join("")).toBe("+-+-+-+-+-+-")
 })
+
+// Dec 15: a caller retrying simulator.sh up in a loop booted a Mac mini 8 times in 6 hours, each
+// admitted at 10 of 16 GB in use and tripped on swap 70 s in. Trips in a row hold the next boot.
+test("after the shared simulator's boots trip, the gate holds the next one back", () => {
+  const gateScript = path.join(import.meta.dir, "..", "..", "..", "scripts", "sim-gate.sh")
+  const switchDir = path.join(dir, "switch-trips")
+  mkdirSync(path.join(switchDir, "simulator"), { recursive: true })
+  const trips = path.join(switchDir, "simulator", "trips")
+  const now = Math.floor(Date.now() / 1000)
+  load("{ 2.0 2.0 2.0 }")
+  procs("  101 /usr/libexec/mds_stores\n")
+  // 10 GB in use: a boot fits only by reclaiming a couple of GB.
+  writeFileSync(path.join(dir, "used"), String(655360 - 131072))
+  const gateRun = () => run(fakes, ["sh", gateScript, "0"], { SWITCH_DIR: switchDir })
+  expect(gateRun().code).toBe(0)
+  // Two trips in a row, the last 90 min ago: two hours' hold.
+  writeFileSync(trips, `2 ${now - 5400} load\n`)
+  const held = gateRun()
+  expect(held.code).toBe(75)
+  expect(held.stderr).toContain(
+    "last 2 boot(s) in a row tripped its watcher, so none for another 30 min",
+  )
+  // Its hold over, a load trip admits it again; a memory trip doesn't, with nothing to reclaim.
+  writeFileSync(trips, `1 ${now - 4000} load\n`)
+  expect(gateRun().code).toBe(0)
+  writeFileSync(trips, `1 ${now - 4000} memory\n`)
+  const memory = gateRun()
+  expect(memory.code).toBe(75)
+  expect(memory.stderr).toContain("none to reclaim after a memory trip")
+  rmSync(path.join(dir, "used"))
+})
