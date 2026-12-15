@@ -308,6 +308,8 @@ interface Pending {
   readonly line: Line
 }
 
+const noMentions: readonly SpaceId[] = []
+
 const record = (e: Pending, home: SpaceId) => ({
   id: EventId.make(`tag:${e.event.id}`),
   type: SpaceTagged.type,
@@ -315,7 +317,7 @@ const record = (e: Pending, home: SpaceId) => ({
   payload: {
     seq: e.event.seq,
     home,
-    mentions: [],
+    mentions: [...noMentions],
     conversation: e.line.conversation ?? null,
     links: [...(e.line.links ?? [])],
   },
@@ -569,6 +571,26 @@ export const retagged = (
 
 const ownedByNone = defineRead("brain/membership/owned-by-none", (): SpaceId | null => null)
 
+/** The spaces an event is shown in besides its home, as triage tagged them. */
+const mentionedRead = defineRead("brain/membership/mentioned", (db, seq: number) =>
+  db
+    .query<{ space: SpaceId }, [number]>("SELECT space FROM mentions WHERE seq = ?")
+    .all(seq)
+    .map((m) => m.space),
+)
+
+// An event whose decision failed is on Home so triage still reads it, and is decided again later:
+// every LATER_EVERY while the backend is down, LATER_TRIES times at most, and at most LATER_KEPT
+// waiting (the oldest let go). A space it picks then takes it as a retag, which isn't news again.
+const LATER_EVERY = "1 minute"
+const LATER_TRIES = 5
+const LATER_KEPT = 200
+
+interface Later {
+  readonly pending: Pending
+  readonly tries: number
+}
+
 // A failed decision goes to Home so triage still reads every input.
 const tagFallback = (first: number, count: number) =>
   Effect.logWarning(`Tagging fallback at ${first} (${count} events)`)
@@ -596,6 +618,43 @@ export const tagger = (
         Effect.orDie,
       )
 
+    const waiting: Later[] = []
+    const defer = (es: readonly Pending[]) => {
+      for (const pending of es) {
+        waiting.push({ pending, tries: 0 })
+      }
+      waiting.splice(0, Math.max(0, waiting.length - LATER_KEPT))
+    }
+
+    // Decides the failed ones again, oldest first. The first to fail again means the backend is
+    // still down: the rest wait for the next round untouched.
+    const settleLater = Effect.gen(function* settling() {
+      const round = waiting.splice(0)
+      for (const [i, w] of round.entries()) {
+        const home = yield* homeOf(line, w.pending).pipe(
+          Effect.provideService(Brain, brain),
+          Effect.provideService(Models, models),
+          Effect.orElseSucceed(() => null),
+        )
+        if (home === null) {
+          const tries = w.tries + 1
+          if (tries < LATER_TRIES) {
+            waiting.unshift({ pending: w.pending, tries })
+          } else {
+            yield* Effect.logWarning(`Tagging given up at ${w.pending.event.seq}`)
+          }
+          waiting.push(...round.slice(i + 1))
+          return
+        }
+        if (home !== HOME) {
+          const mentions = (yield* brain.read(mentionedRead, w.pending.event.seq)).filter(
+            (m) => m !== home,
+          )
+          yield* save([retagged(w.pending.event, w.pending.line, home, mentions, "tag-later")])
+        }
+      }
+    })
+
     const one = (e: Pending) =>
       Effect.gen(function* single() {
         const owner = yield* brain.read(owned, e.event)
@@ -604,7 +663,10 @@ export const tagger = (
           return
         }
         const home = yield* homeOf(line, e).pipe(
-          Effect.tapError(() => tagFallback(e.event.seq, 1)),
+          Effect.tapError(() => {
+            defer([e])
+            return tagFallback(e.event.seq, 1)
+          }),
           Effect.orElseSucceed(() => HOME),
         )
         yield* save([record(e, home)])
@@ -627,7 +689,10 @@ export const tagger = (
           ]),
         )
         const d = yield* models.decide({ stable: STABLE, item }, questions).pipe(
-          Effect.tapError(() => tagFallback(es[0]?.event.seq ?? 0, es.length)),
+          Effect.tapError(() => {
+            defer(es)
+            return tagFallback(es[0]?.event.seq ?? 0, es.length)
+          }),
           Effect.orElseSucceed(() => null),
         )
         yield* save(
@@ -657,6 +722,10 @@ export const tagger = (
         }
         yield* flush
       })
+
+    yield* Effect.forkScoped(
+      Effect.forever(Effect.sleep(LATER_EVERY).pipe(Effect.andThen(settleLater))),
+    )
 
     const after = yield* brain.read(taggedRead)
     return yield* brain
