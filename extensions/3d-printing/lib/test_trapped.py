@@ -112,6 +112,18 @@ class Synthetic(unittest.TestCase):
     def test_no_support_nothing_to_find(self):
         self.assertEqual(bambu.trapped_supports(cup_without_support()), ([], None))
 
+    def test_a_room_behind_a_window_is_heavy_though_not_trapped(self):
+        burden = {}
+        self.assertEqual(bambu.trapped_supports(bottle(mouth=10), None, burden)[0], [])
+        self.assertGreater(burden["inside_mm3"], bambu.TRAP_HEAVY_MM3)
+        self.assertGreater(burden["inside_share"], 0.8)
+        self.assertTrue(burden["bands"])
+
+    def test_an_open_overhang_is_not_heavy(self):
+        burden = {}
+        bambu.trapped_supports(shelf(), None, burden)
+        self.assertLess(burden["inside_mm3"], bambu.TRAP_HEAVY_MM3)
+
     def test_the_picture_is_drawn(self):
         found, grid = bambu.trapped_supports(bottle(mouth=2), {1: "bottle"})
         self.assertEqual(found[0]["objects"], ["bottle"])
