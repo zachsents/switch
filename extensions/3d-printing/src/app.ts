@@ -1117,7 +1117,9 @@ const trappedOf = (p: Planned) => ({
     : {}),
   // How much support sits out of a hand's reach (rooms, behind windows): always given when the plate has support, so a
   // card that offers the plate can say it; the check's HEAVY SUPPORT REMOVAL line is the warning (never a refusal).
-  ...(p.burden !== undefined && Object.keys(p.burden).length > 0 ? { support_burden: p.burden } : {}),
+  ...(p.burden !== undefined && Object.keys(p.burden).length > 0
+    ? { support_burden: p.burden }
+    : {}),
 })
 
 /** The library's print planning: the CLI's `bambu print` up to the send (lib/bambu.py plan). */
