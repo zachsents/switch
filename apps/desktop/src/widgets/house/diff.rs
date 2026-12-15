@@ -12,7 +12,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-use crate::look::{Look, MONO, tabular, u};
+use switch_ui::look::{Look, MONO, tabular, u};
 use crate::widgets::render::Ctx;
 use crate::widgets::window::{self, View};
 
@@ -420,7 +420,7 @@ fn fold(key: usize, n: usize, ctx: &Ctx, c: &Value, open: &Entity<BTreeSet<usize
         .border_b(px(l.w2))
         .border_color(l.line2)
         .cursor_pointer()
-        .hover(crate::kit::lit(l))
+        .hover(switch_ui::kit::lit(l))
         .on_click(move |_, _, cx| {
             open.update(cx, |o, cx| {
                 o.insert(key);
@@ -462,14 +462,14 @@ pub fn diff(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
             .id(ctx.id(c, "line"))
             .role(gpui::Role::Button)
             .tab_index(0)
-            .focus_visible(|st| st.shadow(crate::kit::ring(&l)))
+            .focus_visible(|st| st.shadow(switch_ui::kit::ring(&l)))
             .flex()
             .items_center()
             .gap(u(8.))
             .h(u(32.))
             .px(u(8.))
             .cursor_pointer()
-            .hover(crate::kit::lit(&l))
+            .hover(switch_ui::kit::lit(&l))
             .on_click(move |_, _, cx| {
                 window::open(View { app: app.clone(), name: widget.clone(), input: Some(input.clone()) }, cx);
             })
@@ -565,6 +565,6 @@ pub fn diff(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
         .flex()
         .flex_col()
         .child(top)
-        .child(div().flex_1().min_h_0().child(crate::kit::pane_scroll(ctx.id(c, "scroll"), None, body, window, cx)))
+        .child(div().flex_1().min_h_0().child(switch_ui::kit::pane_scroll(ctx.id(c, "scroll"), None, body, window, cx)))
         .into_any_element()
 }

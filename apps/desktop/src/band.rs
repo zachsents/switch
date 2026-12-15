@@ -5,7 +5,7 @@
 //! in place (`rename-field.tsx`); a right-click on a station or the name is the space's menu.
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window, div, prelude::*, px,
 };
@@ -13,43 +13,13 @@ use ui_sdk::components::input::{Input, InputOptions};
 
 use crate::brain::{HOME, Link};
 use crate::derive::above;
-use crate::look::{Look, SIGN, u};
-use crate::marks;
+use switch_ui::look::{Look, SIGN, u};
+use switch_ui::marks;
 use crate::menu::space_items;
 use crate::model::model;
 use crate::nav::{Beat, Nav, Page};
 use crate::shell::Shell;
 use crate::spaces::space_menu_of;
-
-/// A tooltip: under the pointer a moment, its words in a hairline.
-pub struct Tip(pub SharedString);
-
-impl Render for Tip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = Look::get(cx);
-        div()
-            .relative()
-            .child(crate::webview::covering())
-            .max_w(u(280.))
-            .rounded(u(4.))
-            .border_1()
-            .border_color(l.line1)
-            .bg(l.bg)
-            .px(u(8.))
-            .py(u(4.))
-            .text_size(u(12.))
-            .line_height(u(16.))
-            .text_color(l.ink)
-            .font_family(crate::look::SANS)
-            .child(self.0.clone())
-    }
-}
-
-/// A tooltip's builder, for `.tooltip(…)`.
-pub fn tip(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let label: SharedString = label.into();
-    move |_, cx| cx.new(|_| Tip(label.clone())).into()
-}
 
 /// The space's right-click menu, at the pointer.
 pub fn space_menu(id: &str, window: &mut Window, cx: &mut App) {
@@ -69,7 +39,7 @@ impl RenameField {
     pub fn new(id: String, name: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             Input::new(
-                InputOptions::default().default_value(name).field_style(crate::kit::field_style()),
+                InputOptions::default().default_value(name).field_style(switch_ui::kit::field_style()),
                 window,
                 cx,
             )
@@ -105,7 +75,7 @@ impl Render for RenameField {
             self._blur = Some(cx.on_blur(&handle, window, |_, _, cx| Shell::stop_rename(cx)));
         }
         // A press or drag in the field is the field's, not the band's (NO_DRAG).
-        crate::kit::no_drag(div().id("rename"))
+        switch_ui::kit::no_drag(div().id("rename"))
             .key_context("Rename")
             .ml(u(6.))
             .flex()
@@ -159,10 +129,10 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
     let (can_back, can_forward) = (nav.can_back(), nav.can_forward());
     let down = m.link == Link::Down;
     let step = Beat::step(cx);
-    let marks_of: Vec<(String, crate::derive::Station)> = way.iter().map(|id| (id.clone(), m.derived.station(id))).collect();
+    let marks_of: Vec<(String, switch_ui::look::Station)> = way.iter().map(|id| (id.clone(), m.derived.station(id))).collect();
     // ‹ ›: a key each, quiet with nowhere to go (no tip, no tab stop).
     let key = |id: &'static str, back: bool, on: bool, label: String, window: &mut Window, cx: &mut App| {
-        let d = crate::kit::no_drag(div().id(id))
+        let d = switch_ui::kit::no_drag(div().id(id))
             .role(gpui::Role::Button)
             .aria_label(if back { "Back" } else { "Forward" })
             .w(u(24.))
@@ -172,10 +142,10 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
             .items_center()
             .justify_center()
             .rounded(u(4.))
-            .when(on, |d| d.hover(crate::kit::lit(&l)).active(|s| s.bg(l.hover)))
+            .when(on, |d| d.hover(switch_ui::kit::lit(&l)).active(|s| s.bg(l.hover)))
             .when(!on, |d| d.opacity(0.4))
             .child(marks::arrow(back, l.z(12.), l.ink2));
-        if on { crate::kit::tip_under(crate::kit::focusable(d, l), id, label, window, cx) } else { d }
+        if on { switch_ui::kit::tip_under(switch_ui::kit::focusable(d, l), id, label, window, cx) } else { d }
     };
     let back = key("back", true, can_back, crate::commands::platform_glyphs("Back ⌘["), window, cx).when(can_back, |d| d.on_click(|_, _, cx| Nav::back(cx)));
     let forward = key("forward", false, can_forward, crate::commands::platform_glyphs("Forward ⌘]"), window, cx).when(can_forward, |d| d.on_click(|_, _, cx| Nav::forward(cx)));
@@ -186,7 +156,7 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
             stations.push(div().h(l.z(2.)).w(u(10.)).flex_none().bg(l.ink_of(sst)).into_any_element());
         }
         let (to, menu) = (id.clone(), id.clone());
-        let d = crate::kit::no_drag(div().id(ElementId::Name(format!("station-{id}").into())))
+        let d = switch_ui::kit::no_drag(div().id(ElementId::Name(format!("station-{id}").into())))
             .role(gpui::Role::Button)
             .aria_label(if id == HOME { "Home".to_string() } else { names[i].clone() })
             .px(u(2.))
@@ -195,7 +165,7 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
             .flex_none()
             .items_center()
             .rounded(u(4.))
-            .hover(crate::kit::lit(&l))
+            .hover(switch_ui::kit::lit(&l))
             .active(|s| s.bg(l.hover))
             .on_click(move |_, _, cx| Nav::open(Page::Space(to.clone()), cx))
             .on_mouse_down(MouseButton::Right, move |_, window, cx| {
@@ -204,11 +174,11 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
             })
             .child(marks::ring(&sst.code, sink, ring, l.bg, l.ink, id == HOME));
         let label = if id == HOME { crate::commands::platform_glyphs("Home ⇧⌘H") } else { names[i].clone() };
-        stations.push(crate::kit::tip_under(crate::kit::focusable(d, l), &format!("station-{id}"), label, window, cx).into_any_element());
+        stations.push(switch_ui::kit::tip_under(switch_ui::kit::focusable(d, l), &format!("station-{id}"), label, window, cx).into_any_element());
     }
     let renaming = title.is_none() && rename.is_some();
     let (rename_id, menu_id) = (space.clone(), space.clone());
-    crate::kit::drags(div().id("band"), "band", window, cx)
+    switch_ui::kit::drags(div().id("band"), "band", window, cx)
         .flex()
         .flex_none()
         .items_center()
@@ -243,7 +213,7 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
                     .aria_label(own.clone())
                     // A space's name is a key (a double-click renames it); a thread's title is words.
                     .when(title.is_none(), |d| {
-                        let r = crate::kit::ring(l);
+                        let r = switch_ui::kit::ring(l);
                         d.tab_index(0).focus_visible(move |s| s.shadow(r))
                     })
                     .ml(u(6.))
@@ -282,23 +252,23 @@ pub fn band(page: &Page, space: &str, rename: Option<Entity<RenameField>>, l: &L
                     d.child(div().flex().items_center().gap(u(6.)).text_size(u(12.)).line_height(u(16.)).text_color(l.ink).child(marks::stop(l.z(12.), l)).child(if crate::net::tailnet_off() { "Tailscale is off on this Mac" } else { "Can't reach the brain" }))
                 })
                 .when(cx.try_global::<crate::settings::Updates>().is_some_and(|u| !u.waiting.is_empty()), |d| {
-                    let key = crate::kit::no_drag(crate::kit::button("restart-update", crate::kit::Btn::Go, true, l))
+                    let key = switch_ui::kit::no_drag(switch_ui::kit::button("restart-update", switch_ui::kit::Btn::Go, true, l))
                         .aria_label("Restart to update")
                         .w(u(22.)).px(px(0.))
                         .child(marks::restart(l.z(14.), l.white))
                         .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::settings::UpdateNow), cx));
-                    d.child(crate::kit::tip_under(key, "restart-update", "Restart to update", window, cx))
+                    d.child(switch_ui::kit::tip_under(key, "restart-update", "Restart to update", window, cx))
                 })
                 .children(feed.map(|(thread, on)| updates_key(thread, on, l))),
         )
-        .when(cfg!(windows), |d| d.child(crate::kit::caption_keys(window, l)))
+        .when(cfg!(windows), |d| d.child(switch_ui::kit::caption_keys(window, l)))
         .into_any_element()
 }
 
 /// Windows' menu key, the band's first: the menu bar's menus (Windows has no menu bar), as F10
 /// opens them too.
 fn app_menu_key(l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
-    let d = crate::kit::no_drag(div().id("app-menu"))
+    let d = switch_ui::kit::no_drag(div().id("app-menu"))
         .role(gpui::Role::Button)
         .aria_label("Menu")
         .w(u(24.))
@@ -308,14 +278,14 @@ fn app_menu_key(l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
         .items_center()
         .justify_center()
         .rounded(u(4.))
-        .hover(crate::kit::lit(l))
+        .hover(switch_ui::kit::lit(l))
         .active(|s| s.bg(l.hover))
         .font_family("Segoe MDL2 Assets")
         .text_size(l.z(12.))
         .text_color(l.ink2)
         .child("\u{E700}")
         .on_click(|_, window, cx| open_app_menu(window, cx));
-    crate::kit::tip_under(crate::kit::focusable(d, l), "app-menu", "Menu F10", window, cx).into_any_element()
+    switch_ui::kit::tip_under(switch_ui::kit::focusable(d, l), "app-menu", "Menu F10", window, cx).into_any_element()
 }
 
 /// The app menu under its key, at the band's left.
@@ -326,15 +296,12 @@ pub fn open_app_menu(window: &mut Window, cx: &mut App) {
     let _ = (window, cx);
 }
 
-/// A task's Updates key, square: filled in ink while its feed is on, a hairline round it while
-/// off; a click turns it over.
+/// A task's Updates key: a raised key, latched down while its feed is on; a click turns it over.
 fn updates_key(thread: String, on: bool, l: &Look) -> AnyElement {
-    crate::kit::no_drag(crate::kit::button("updates", crate::kit::Btn::Flat, true, l))
+    switch_ui::kit::no_drag(switch_ui::kit::button("updates", switch_ui::kit::Btn::Key, true, l))
         .aria_label("Updates")
         .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-        .rounded(px(0.))
-        .border_1()
-        .map(|d| if on { d.bg(l.ink).border_color(l.ink).text_color(l.bg).hover(|s| s.bg(l.ink).opacity(0.85)) } else { d.border_color(l.line1).text_color(l.ink2) })
+        .map(|d| if on { switch_ui::kit::latched(d, l) } else { d.text_color(l.ink2) })
         .on_click(move |_, _, cx| model(cx).update(cx, |m, cx| m.set_updates(&thread, !on, cx)))
         .child("Updates")
         .into_any_element()

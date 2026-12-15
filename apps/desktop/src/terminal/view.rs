@@ -27,7 +27,7 @@ use super::colors::{Palette, hsla};
 use super::keys;
 use super::session::{Ended, Session, Size};
 use super::{Op, TerminalDo};
-use crate::look::{Look, MONO};
+use switch_ui::look::{Look, MONO};
 
 /// A key the terminal takes before the app's bindings would (Esc, Tab), by its name.
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
@@ -443,7 +443,7 @@ fn frame(s: &Session, focused: bool, l: &Look, m: Metrics) -> Frame {
             fg = b;
         }
         if flags.contains(Flags::DIM) {
-            fg = crate::look::mix(fg, bg.unwrap_or(palette.bg), 0.4);
+            fg = switch_ui::look::mix(fg, bg.unwrap_or(palette.bg), 0.4);
         }
         if flags.contains(Flags::HIDDEN) {
             fg = bg.unwrap_or(palette.bg);

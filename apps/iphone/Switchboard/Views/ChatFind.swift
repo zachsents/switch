@@ -13,18 +13,20 @@ struct ChatFind: View {
   @State private var n = 0
   @FocusState private var focused: Bool
 
+  private var words: String { query.trimmingCharacters(in: .whitespaces) }
+  private var canStep: Bool { !words.isEmpty && words == settled && !seqs.isEmpty }
+
   private func show() {
     phone.chatAt[space] = seqs.isEmpty ? nil : seqs[seqs.count - 1 - n]
   }
 
   private func step(_ by: Int) {
-    guard !seqs.isEmpty else { return }
+    guard canStep else { return }
     n = (n + by + seqs.count) % seqs.count
     show()
   }
 
   var body: some View {
-    let words = query.trimmingCharacters(in: .whitespaces)
     VStack(spacing: 0) {
       HStack(spacing: 10) {
         TextField("Find", text: $query)
@@ -38,10 +40,10 @@ struct ChatFind: View {
         }
         Button { step(1) } label: { Image(systemName: "chevron.up") }
           .accessibilityLabel("Earlier")
-          .disabled(seqs.isEmpty)
+          .disabled(!canStep)
         Button { step(-1) } label: { Image(systemName: "chevron.down") }
           .accessibilityLabel("Later")
-          .disabled(seqs.isEmpty)
+          .disabled(!canStep)
         Button {
           phone.chatAt[space] = nil
           phone.findingIn = nil
@@ -57,7 +59,8 @@ struct ChatFind: View {
     }
     .background(SIS.paper)
     .onAppear { focused = true }
-    .task(id: words) {
+    .task(id: words) { [words] in
+      phone.chatAt[space] = nil
       guard !words.isEmpty else {
         seqs = []
         settled = ""

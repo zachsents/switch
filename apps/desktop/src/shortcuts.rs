@@ -4,8 +4,8 @@
 use gpui::{App, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px};
 
 use crate::commands::sheet_lines;
-use crate::kit;
-use crate::look::{Look, u};
+use switch_ui::kit;
+use switch_ui::look::{Look, u};
 use crate::shell::Shell;
 
 pub fn sheet(focus: &gpui::FocusHandle, window: &mut Window, cx: &mut App) -> impl IntoElement {

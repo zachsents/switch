@@ -1077,6 +1077,7 @@ const planned = Schema.Struct({
   errors: Schema.Finite,
   trapped: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   trapped_picture: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  burden: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   setting: Schema.NullOr(
     Schema.Struct({
       ams_id: Schema.Finite,
@@ -1107,13 +1108,19 @@ type Planned = typeof planned.Type
  * figure's legs). Never a refusal: the heuristic leans sensitive, so it's for the agent and the user to look before
  * the start, with the picture of each spot.
  */
-const trappedOf = (p: Planned) =>
-  p.trapped !== undefined && p.trapped.length > 0
+const trappedOf = (p: Planned) => ({
+  ...(p.trapped !== undefined && p.trapped.length > 0
     ? {
         warning: `TRAPPED SUPPORT: ${p.trapped.length} spot(s) of support the part may enclose. Look at the picture (${p.trapped_picture ?? "not drawn"}) and the supports in 3D before starting, and put the picture at the top of the print card.`,
         trapped: { spots: p.trapped, picture: p.trapped_picture ?? null },
       }
-    : {}
+    : {}),
+  // How much support sits out of a hand's reach (rooms, behind windows): always given when the plate has support, so a
+  // card that offers the plate can say it; the check's HEAVY SUPPORT REMOVAL line is the warning (never a refusal).
+  ...(p.burden !== undefined && Object.keys(p.burden).length > 0
+    ? { support_burden: p.burden }
+    : {}),
+})
 
 /** The library's print planning: the CLI's `bambu print` up to the send (lib/bambu.py plan). */
 const planPrint = async (request: Record<string, unknown>): Promise<Planned> => {

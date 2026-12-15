@@ -26,9 +26,9 @@ use crate::attached::{FileKind, kind_of};
 use crate::brain::Reply;
 use crate::chat_marks;
 use crate::files::{self, Chosen, Upload};
-use crate::kit::{self, Btn};
-use crate::look::{Look, u};
-use crate::marks;
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, u};
+use switch_ui::marks;
 use crate::model::model;
 use crate::nav::Beat;
 use crate::outbox;
@@ -57,6 +57,7 @@ pub struct Sent {
     pub text: String,
     pub dictated: Vec<Value>,
     pub files: Vec<Chosen>,
+    pub reply_to: Vec<Reply>,
 }
 
 /// A key typed outside any field that the box takes, as the desktop's `typed`: one printable
@@ -170,7 +171,7 @@ impl ChatBox {
         })
         .detach();
         cx.observe(&model(cx), |_, _, cx| cx.notify()).detach();
-        let replies_of = opts.place.strip_prefix("space:").map(str::to_string);
+        let replies_of = opts.place.strip_prefix("space:").map(str::to_string).or_else(|| opts.place.starts_with("post:").then(|| opts.place.clone()));
         if replies_of.is_some() {
             let r = replying::entity(cx);
             cx.observe_in(&r, window, |b: &mut ChatBox, _, window, cx| {
@@ -293,7 +294,9 @@ impl ChatBox {
     }
 
     fn changed(&mut self, value: String, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.heard_base.is_some() {
+        // Reset has already saved its clear. Its deferred echo can arrive after a
+        // refused message has returned to the draft but before the field re-seeds.
+        if self.heard_base.is_some() || (value.is_empty() && self.last_text.is_empty()) {
             return;
         }
         let caret = self.input.read(cx).field().read(cx).selection_end();
@@ -345,20 +348,33 @@ impl ChatBox {
             dict::stop(cx);
             return;
         }
-        let text = self.text(cx);
-        let more = self.more(cx);
-        if more && text.trim().is_empty() && self.files.is_empty() {
-            self.send(Sent { text: String::new(), dictated: vec![], files: vec![] }, window, cx);
+        let mut reply_to = if self.editing { vec![] } else {
+            self.replies_of.as_ref().map(|s| replying::replying_to(s, cx)).unwrap_or_default()
+        };
+        let mut text = String::new();
+        for r in &reply_to {
+            if r.inline() { text.push_str(r.reply()); }
+        }
+        let prefix = text.len();
+        text.push_str(&self.text(cx));
+        let more = replying::answered(&reply_to);
+        if text.trim().is_empty() && !more && (self.opts.words_only || self.files.is_empty()) {
             return;
         }
-        let valid = if self.opts.words_only { !text.trim().is_empty() } else { !text.trim().is_empty() || !self.files.is_empty() };
-        if !valid {
-            return;
+        let spans: Vec<Span> = self.dictated.iter().map(|s| Span { start: prefix + s.start, end: prefix + s.end }).collect();
+        let lead = text.len() - text.trim_start().len();
+        let mut bytes = 0;
+        for r in &mut reply_to {
+            if r.inline() {
+                bytes += r.reply().len();
+                let end = bytes.max(lead).min(lead + text.trim().len());
+                r.place(text[lead..end].encode_utf16().count() as u64);
+            }
         }
-        let (text, dictated) = words::said(&text, &self.dictated);
+        let (text, dictated) = words::said(&text, &spans);
         let dictated = dictated.and_then(|v| v.as_array().cloned()).unwrap_or_default();
         let files = std::mem::take(&mut self.files);
-        self.send(Sent { text, dictated, files }, window, cx);
+        self.send(Sent { text, dictated, files, reply_to }, window, cx);
     }
 
     fn send(&mut self, sent: Sent, window: &mut Window, cx: &mut Context<Self>) {
@@ -642,12 +658,49 @@ impl ChatBox {
         self.keep(cx);
     }
 
+    fn remove_ref(&mut self, space: &str, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let refs = replying::replying_to(space, cx);
+        if let Some(r) = refs.get(at).filter(|r| r.inline() && !r.reply().is_empty()) {
+            if let Some((index, next)) = refs.iter().enumerate().skip(at + 1).find(|(_, r)| r.inline()) {
+                let joined = format!("{}{}", r.reply(), next.reply());
+                replying::answer(space, index, joined.clone(), cx);
+                if let Some((_, field)) = self.replies.get(index) {
+                    field.update(cx, |t, cx| t.set_value(joined, ChangeOptions::default(), window, cx));
+                }
+            } else {
+                let field = self.input.read(cx).field().clone();
+                field.update(cx, |t, cx| t.replace_range(0..0, r.reply(), window, cx));
+            }
+        }
+        replying::detach(space, at, cx);
+    }
+
     /// The reply just attached takes the keys, its caret at the end, once the box draws: after
     /// whatever else the press that attached it moved the focus to (a menu closing, a pick).
     fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(space) = self.replies_of.clone() else { return };
         let Some(at) = replying::entity(cx).update(cx, |r, _| r.take_focus(&space)) else { return };
-        let Some((_, f)) = self.replies.get(at) else { return };
+        let Some((r, f)) = self.replies.get(at) else { return };
+        if r.inline() {
+            let f = f.clone();
+            let value = self.text(cx);
+            let split = self.input.read(cx).field().read(cx).selection().end;
+            // Leave dictated stretches in their original field.
+            if r.reply().is_empty() && !self.editing && self.dictated.is_empty() && self.listening(cx).is_none()
+                && split > 0 && value.is_char_boundary(split)
+            {
+                let prefix = value[..split].to_owned();
+                replying::answer(&space, at, prefix.clone(), cx);
+                f.update(cx, |t, cx| t.set_value(prefix, ChangeOptions::default(), window, cx));
+                self.put_text(value[split..].to_owned(), window, cx);
+                let field = self.input.read(cx).field().clone();
+                field.update(cx, |t, cx| {
+                    t.set_selection_range(0, 0, ui_sdk::native::SelectionDirection::None, window, cx);
+                });
+            }
+            self.focus(window, cx);
+            return;
+        }
         let field = f.read(cx).field().clone();
         field.update(cx, |t, cx| {
             let end = t.len();
@@ -688,7 +741,7 @@ fn note(text: String, on_click: Option<Rc<dyn Fn(&mut App)>>, l: &Look) -> AnyEl
         .child(marks::stop(px(12.), l))
         .child(div().min_w_0().truncate().child(text));
     match on_click {
-        Some(f) => row.hover(crate::kit::lit(&l)).tab_index(0).focus_visible(|s| s.bg(l.hover)).on_click(move |_, _, cx| f(cx)).into_any_element(),
+        Some(f) => row.hover(switch_ui::kit::lit(&l)).tab_index(0).focus_visible(|s| s.bg(l.hover)).on_click(move |_, _, cx| f(cx)).into_any_element(),
         None => row.into_any_element(),
     }
 }
@@ -815,6 +868,7 @@ impl Render for ChatBox {
         let pairs: Vec<AnyElement> = self
             .replies
             .iter()
+            .filter(|_| !self.editing)
             .enumerate()
             .map(|(i, (r, f))| {
                 let head: AnyElement = match r {
@@ -837,6 +891,8 @@ impl Render for ChatBox {
                 };
                 let space = self.replies_of.clone().unwrap_or_default();
                 let focus_field = f.clone();
+                let editor = div().child(Textarea::root(f, cx).aria_label(if r.inline() { "Before quote" } else { "Reply" }).w_full().max_h(u(160.)).min_h(u(22.)).py(px(1.)).text_size(u(14.)).line_height(u(20.)).text_color(l.ink));
+                let label = div().flex().min_h(u(24.)).min_w_0().items_center().text_size(u(12.)).line_height(u(16.)).text_color(l.ink2).child(head);
                 div()
                     .flex()
                     .min_w_0()
@@ -858,10 +914,9 @@ impl Render for ChatBox {
                             .pb(u(4.))
                             .cursor_text()
                             .on_click(move |_, window, cx| focus_field.update(cx, |t, cx| t.focus(window, cx)))
-                            .child(div().flex().min_h(u(24.)).min_w_0().items_center().text_size(u(12.)).line_height(u(16.)).text_color(l.ink2).child(head))
-                            .child(div().child(Textarea::root(f, cx).aria_label("Reply").w_full().max_h(u(160.)).min_h(u(22.)).py(px(1.)).text_size(u(14.)).line_height(u(20.)).text_color(l.ink))),
+                            .map(|d| if r.inline() { d.child(editor).child(label) } else { d.child(label).child(editor) }),
                     )
-                    .child(kit::button(SharedString::from(format!("reply-remove-{i}")), Btn::Flat, true, &l).aria_label("Remove").gap(u(4.)).mt(u(6.)).on_click(move |_, _, cx| replying::detach(&space, i, cx)).child("✕").child(kit::keys("Cancel Reply", &l)))
+                    .child(kit::button(SharedString::from(format!("reply-remove-{i}")), Btn::Flat, true, &l).aria_label("Remove").gap(u(4.)).mt(u(6.)).on_click(cx.listener(move |b, _, window, cx| b.remove_ref(&space, i, window, cx))).child("✕").child(kit::keys("Cancel Reply", &l)))
                     .into_any_element()
             })
             .collect();
@@ -875,7 +930,7 @@ impl Render for ChatBox {
                 let status: AnyElement = match uploads.get(&c.id) {
                     Some(Upload::Failed { reason, .. }) => {
                         let why = SharedString::from(reason.clone());
-                        div().id(SharedString::from(format!("chip-err-{id}"))).flex().flex_none().items_center().tooltip(crate::band::tip(why)).child(marks::stop(px(12.), &l)).into_any_element()
+                        div().id(SharedString::from(format!("chip-err-{id}"))).flex().flex_none().items_center().tooltip(switch_ui::kit::tip(why)).child(marks::stop(px(12.), &l)).into_any_element()
                     }
                     Some(Upload::Up(_)) => div().flex_none().text_size(u(11.)).font_features(crate::chat_marks::tabular()).text_color(l.ink3).child(files::size_of(c.size)).into_any_element(),
                     _ => chat_marks::spin12(&l, beat).into_any_element(),
@@ -926,7 +981,7 @@ impl Render for ChatBox {
                             .justify_center()
                             .rounded(u(4.))
                             .text_color(l.ink3)
-                            .hover(crate::kit::lit(&l))
+                            .hover(switch_ui::kit::lit(&l))
                             .on_click(cx.listener(move |b, _: &ClickEvent, _, cx| b.remove(&id, cx)))
                             .child("×"),
                     )
@@ -968,7 +1023,7 @@ impl Render for ChatBox {
                 } else if b.editing && b.is_focused(window, cx) {
                     b.cancel_edit(window, cx);
                 } else if let (Some(at), Some(space)) = (reply, b.replies_of.clone()) {
-                    replying::detach(&space, at, cx);
+                    b.remove_ref(&space, at, window, cx);
                     b.focus(window, cx);
                 } else {
                     cx.propagate();

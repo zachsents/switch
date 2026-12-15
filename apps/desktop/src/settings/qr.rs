@@ -4,7 +4,7 @@
 use gpui::{Bounds, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, canvas, fill, point, prelude::FluentBuilder, size};
 use qrcode::{Color, EcLevel, QrCode};
 
-use crate::look::Look;
+use switch_ui::look::Look;
 
 pub fn qr(text: &str, px: f32, l: &Look) -> impl IntoElement {
     let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L).ok();

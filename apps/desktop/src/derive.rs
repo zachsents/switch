@@ -10,13 +10,7 @@ use std::collections::{HashMap, HashSet};
 use crate::brain::{Activity, ActivityState, Ask, Attachment, Brain, HOME, ItemKind, Line, PartReaction, Pending, Quiet, Reactions, Reply, Shown, SpaceRow, Status, ThreadRow, Who};
 use crate::items::Placed;
 use crate::steps::{OWN_APPS, describe};
-
-/// A station on its line: "K", "K03"; empty for Home; and its line's ink, day and night.
-#[derive(Clone, Debug, Default)]
-pub struct Station {
-    pub code: String,
-    pub ink: Option<(u32, u32)>,
-}
+use switch_ui::look::{Station, hex};
 
 /// A space's live marks, for it and the spaces under it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -29,6 +23,7 @@ pub struct Marks {
 /// Work under way in a space itself.
 #[derive(Clone, Debug)]
 pub struct Work {
+    pub background: bool,
     pub thread: String,
     pub title: String,
     pub stage: String,
@@ -44,6 +39,7 @@ pub struct Derived {
     pub marks: HashMap<String, Marks>,
     /// Each space's own: running tasks, open asks, oldest first.
     pub running: HashMap<String, Vec<Work>>,
+    pub blocked: HashMap<String, Vec<String>>,
     pub asks: HashMap<String, Vec<Ask>>,
     /// The spaces right inside each, warmest first.
     pub children: HashMap<String, Vec<String>>,
@@ -61,13 +57,6 @@ const LINES: [(u32, u32); 8] = [
     (0x9E6A86, 0x9E6A86),
 ];
 const FALLBACK: (u32, u32) = (0x8E9BA6, 0x9AA7B2);
-
-pub fn hex(s: &str) -> Option<u32> {
-    // Any CSS color, as the desktop draws a space's ink (`#abc`, `#aabbcc`, `rgb(…)`, a name).
-    let c = csscolorparser::parse(s.trim()).ok()?;
-    let [r, g, b, _] = c.to_rgba8();
-    Some(((r as u32) << 16) | ((g as u32) << 8) | b as u32)
-}
 
 /// A task the agent set going, as `task-…`; not a space's chat, nor the core's own threads (a
 /// one-shot model call's `run-…`, a check's fix turn, a reflection), which aren't work of the user's.
@@ -177,17 +166,26 @@ impl Derived {
             kids.sort_by(|a, c| warmth(&b.spaces[c]).total_cmp(&warmth(&b.spaces[a])));
         }
         // Tasks under way in a space itself, not a space's own chat turn (the chat shows it typing);
-        // a turn the senses woke isn't work under way, nor one waiting (a watch or a script still
-        // open): it isn't running.
+        // Only an active one-shot job can keep a waiting task visible.
         let apps = app_names(b);
         for t in b.threads.values() {
             if !is_task(t) {
                 continue;
             }
-            if t.status == Status::Running && !t.sensed {
-                let work = Work { thread: t.id.clone(), title: t.title.clone(), stage: t.stage.clone(), since: t.since, step: live_step(t, &apps) };
+            // An explicit blocker outlives individual turns. Hide it only while the turn has a row.
+            if !t.blocked.is_empty() && (t.status != Status::Running || t.sensed) {
+                d.blocked.entry(space_of(b, t).to_string()).or_default().push(t.id.clone());
+            } else if t.status == Status::Running && !t.sensed {
+                let work = Work { background: false, thread: t.id.clone(), title: t.title.clone(), stage: t.stage.clone(), since: t.since, step: live_step(t, &apps) };
+                d.running.entry(space_of(b, t).to_string()).or_default().push(work);
+            } else if !t.sensed && let Some(jobs) = b.background_jobs.get(&t.id) && let Some(first) = jobs.first() {
+                let stage = format!("Background · {}", jobs.iter().map(|j| j.name.as_str()).collect::<Vec<_>>().join(", "));
+                let work = Work { background: true, thread: t.id.clone(), title: t.title.clone(), stage, since: first.since, step: String::new() };
                 d.running.entry(space_of(b, t).to_string()).or_default().push(work);
             }
+        }
+        for list in d.blocked.values_mut() {
+            list.sort_by_key(|id| b.threads[id].opened);
         }
         for list in d.running.values_mut() {
             list.sort_by(|a, b| a.since.total_cmp(&b.since));

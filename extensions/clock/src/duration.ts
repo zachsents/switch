@@ -1,4 +1,4 @@
-// Durations in plain words, as Plain's Clock takes them, read without a model: "5 minutes",
+// Durations in plain words, as a clock takes them, read without a model: "5 minutes",
 // "1:30", "1h 30m", "90s", "until 3pm". A bare number is minutes.
 
 const UNITS = { h: 3_600_000, m: 60_000, s: 1000 }

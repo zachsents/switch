@@ -371,6 +371,13 @@ swap() {
       steps="$steps, backed up $(since "$tb") s"
       json="$json, \"backedUp\": $(since "$tb")"
     fi
+    # Never on rollback. A one-shot request is bound to a tested snapshot.
+    if [ "$OS" = Linux ] && [ "${3:-}" = pause ] && [ -f "$S/seal-connections" ]; then
+      systemd-run --user --quiet --wait --pipe -p RestrictAddressFamilies=AF_UNIX \
+        --setenv=PATH="$PATH" --setenv=SWITCH_KEYCHAIN="${SWITCH_KEYCHAIN:-switch-connections}" \
+        flock -n "$S/backup.lock" flock -n "$S/brain.db-core.lock" sh "$S/src/scripts/seal-swap.sh" "$S" "$b.connections" "$to" ||
+        { say "FAILED: connection conversion refused or incomplete"; exit 1; }
+    fi
   fi
   tp=$(now)
   install_bundle "$to"
@@ -862,7 +869,10 @@ app_build() {
   version="0.1.$(date +%s)"
   url="https://$(tailnet_self):8446"
   work=$S/app-work
-  rm -rf "$work" && mkdir -p "$work"
+  rm -rf "$work" && mkdir -p "$work" || return 1
+  # The detached lane can outlive the release that launched it while waiting on
+  # the Mac. Keep its signer with the build before that release can be pruned.
+  cp "$(dirname "$SELF")/sign.sh" "$work/sign.sh" || return 1
   built='' broke=''
   # The next build Mac is tried only when one can't be reached (ssh's 255): a source that doesn't
   # compile fails the same on each, and was once said as none answering.
@@ -881,8 +891,10 @@ app_build() {
   rm -f "$work.tar"
   [ -z "$broke" ] || { echo "the app didn't build on $broke: its log is above"; return 1; }
   [ -n "$built" ] || { echo "no build Mac answered (${BUILDERS:-none named})"; return 1; }
-  sh "$(dirname "$SELF")/sign.sh" app "$work/Switchboard.app" "$work/app.entitlements"
-  sh "$(dirname "$SELF")/sign.sh" notarize "$work/Switchboard.app" 15 || echo "not notarized (signed)"
+  # app_build is called in an if, where sh ignores errexit. Never publish an
+  # ad hoc build if signing fails, even when the old feed is still usable.
+  sh "$work/sign.sh" app "$work/Switchboard.app" "$work/app.entitlements" || return 1
+  sh "$work/sign.sh" notarize "$work/Switchboard.app" 15 || echo "not notarized (signed)"
   feed=$S/updates-gpui
   rm -rf "$feed.new" && mkdir -p "$feed.new"
   zip=Switch-$sha.zip
@@ -1521,6 +1533,9 @@ lanes() {
   # Detached like the other lanes: on Linux the deploy runs in a transient unit, whose end kills
   # whatever it left in its cgroup, a nohup'd lane too (no app published from 553cb0c9 to f5a4d231).
   # The build Mac waits for capacity under its heavy lock, independent of the core.
+  # A standalone connection maintenance deploy changes no app inputs.
+  if [ -f "$rel/seal-complete" ] && git -C "$S/src" diff --quiet "$prev" "$sha" -- \
+    . ':!scripts/ship.sh' ':!scripts/seal-swap.sh' ':!DEPLOY.md'; then return 0; fi
   detach "$rel/ship.sh" app-bg "$sha"
 }
 

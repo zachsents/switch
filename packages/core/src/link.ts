@@ -63,7 +63,17 @@ const toHost = Schema.Union([
   /** Everything this host should run; anything else it stops. */
   Schema.Struct({ t: Schema.Literal("want"), extensions: Schema.Array(spec) }),
   /** Every script this host should run or keep the log of; any other it stops and clears. */
-  Schema.Struct({ t: Schema.Literal("scripts"), scripts: Schema.Array(scriptSpec) }),
+  Schema.Struct({
+    t: Schema.Literal("scripts"),
+    scripts: Schema.Array(scriptSpec),
+    /**
+     * The machines its guard keeps an agent's heavy work over ssh off, by every name ssh reaches
+     * them by (guard.ts, service.ts): `kept`, the laptops and services; `services`, those alone.
+     */
+    guard: Schema.optionalKey(
+      Schema.Struct({ kept: Schema.Array(Schema.String), services: Schema.Array(Schema.String) }),
+    ),
+  }),
   /** A script's last lines of output, answered by `tailed` with the same id. */
   Schema.Struct({
     t: Schema.Literal("tail"),

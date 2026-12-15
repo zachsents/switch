@@ -229,9 +229,7 @@ struct BasicChoicePicker: View {
     } label: {
       HStack(spacing: 10) {
         if one {
-          Circle().strokeBorder(on ? SIS.ink : SIS.Box.border, lineWidth: on ? SIS.checkbox * 0.3 : SIS.line)
-            .background(Circle().fill(SIS.paper))
-            .frame(width: SIS.checkbox, height: SIS.checkbox)
+          RadioMark(on: on)
         } else {
           CheckSquare(on: on)
         }
@@ -247,44 +245,56 @@ struct BasicChoicePicker: View {
 
   private func chip(_ option: Option) -> some View {
     let on = selected.contains(option.value)
-    let shape = RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous)
+    // A small key, latched down while chosen.
     return Button(option.label) { pick(option.value) }
-      .font(SIS.text(SIS.Size.caption + 0.5, weight: on ? .semibold : .regular))
+      .font(SIS.text(SIS.Size.caption + 0.5))
       .foregroundStyle(on ? SIS.paper : SIS.ink)
       .padding(.horizontal, SIS.gap + 2)
       .frame(height: SIS.key - 6)
-      .background(on ? SIS.ink : SIS.paper, in: shape)
-      .overlay(shape.strokeBorder(on ? SIS.ink : SIS.rule, lineWidth: SIS.line))
+      .offset(y: on ? SIS.sink : 0)
+      .background {
+        // Chosen, it's down in its seat in ink, as a ticked box is.
+        if on {
+          InkSeat(shape: RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous)).offset(y: SIS.sink)
+        } else {
+          KeyFace()
+        }
+      }
+      .padding(.bottom, 1.5)
       .buttonStyle(.plain)
       .accessibilityAddTraits(on ? .isSelected : [])
       .accessibilityIdentifier("a2ui-\(node.id)-\(option.value)")
   }
 }
 
-/// A number picked along a track, the number as a figure beside it.
+/// A number picked along a machined track, the number on a drum counter beside it.
 struct BasicSlider: View {
   let node: Node
   @Environment(\.laid) private var laid
   @Environment(\.lineUp) private var lineUp
+  @State private var adjusting = false
 
   var body: some View {
     let low = node.double(for: "min") ?? 0
     let high = max(low + 0.001, node.double(for: "max") ?? 100)
     let value = node.binding(for: "value", default: low)
     let step = (node.int(for: "steps") ?? node.double(for: "steps").map { Int($0) }).flatMap { $0 > 0 ? (high - low) / Double($0) : nil }
-    let shown = Self.figure(value.wrappedValue, step: step, unit: node.string(for: "unit") ?? "")
+    let unit = node.string(for: "unit") ?? ""
+    let shown = Self.figure(value.wrappedValue, step: step, unit: unit)
     Labeled(node: node) {
       HStack(spacing: 10) {
+        // The system slider keeps its touch, sizing and VoiceOver's actions; only its paint is ours.
         Group {
           if let step {
-            Slider(value: value, in: low...high, step: step)
+            Slider(value: value, in: low...high, step: step, onEditingChanged: { adjusting = $0 })
           } else {
-            Slider(value: value, in: low...high)
+            Slider(value: value, in: low...high, onEditingChanged: { adjusting = $0 })
           }
         }
-        .tint(SIS.ink)
+        .mask(Color.clear)
+        .overlay { MachinedTrack(fraction: CGFloat((value.wrappedValue - low) / (high - low)), pressed: adjusting) }
         .accessibilityValue(shown)
-        Text(shown).font(SIS.number(SIS.Size.stub)).foregroundStyle(SIS.ink).frame(minWidth: SIS.avatar, alignment: .trailing)
+        Drum(shown: shown, widest: Self.figure(high, step: step, unit: unit))
       }
       .accessibilityIdentifier("a2ui-\(node.id)")
       .a2uiAccessibilityControl(for: node, defaultLabel: node.string(for: "label"))
@@ -453,7 +463,8 @@ struct CheckNote: View {
   }
 }
 
-/// A checkbox's box: a small raised key when empty, ink with a tick when on.
+/// A checkbox's box: a small raised key on its ledge when empty; ticked, down and solid ink with a
+/// tick.
 struct CheckSquare: View {
   let on: Bool
   var error = false
@@ -462,9 +473,10 @@ struct CheckSquare: View {
     let shape = RoundedRectangle(cornerRadius: SIS.boxRadius, style: .continuous)
     Group {
       if on {
-        shape.fill(SIS.ink).overlay(CheckTick().stroke(SIS.paper, style: StrokeStyle(lineWidth: SIS.glyph * SIS.checkbox / 16, lineCap: .round, lineJoin: .round)))
+        InkSeat(shape: shape)
+          .overlay(CheckTick().stroke(SIS.paper, style: StrokeStyle(lineWidth: SIS.glyph * SIS.checkbox / 16, lineCap: .round, lineJoin: .round)))
       } else {
-        shape.fill(LinearGradient(colors: [SIS.Box.top, SIS.Box.bottom], startPoint: .top, endPoint: .bottom))
+        shape.fill(LinearGradient(colors: [SIS.Box.top, SIS.Box.bottom], startPoint: .top, endPoint: .bottom).shadow(.inner(color: SIS.Key.light, radius: 0, y: 1)))
           .overlay(shape.strokeBorder(error ? SIS.stopped : SIS.Box.border, lineWidth: SIS.line))
           .background(shape.fill(SIS.Key.edge.opacity(0.5)).offset(y: SIS.line))
       }

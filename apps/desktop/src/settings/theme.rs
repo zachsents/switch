@@ -9,9 +9,10 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder};
 use ui_sdk::components::input::{Input, InputOptions};
 
-use crate::kit::{self, Btn, W40};
-use crate::look::{Look, MONO, u};
-use crate::theme::{Appearance, Held, PRESET_KEYS, Side, Size, Theme, preset_name, preset_of, preset_theme};
+use switch_ui::kit::{self, Btn, W40};
+use switch_ui::look::{Look, MONO, u};
+use crate::theme::Held;
+use switch_ui::theme::{Appearance, PRESET_KEYS, Side, Size, Theme, preset_name, preset_of, preset_theme};
 
 const WIDTHS: [(&str, &str); 3] = [("0.5", "Hairline"), ("1", "1 pt"), ("2", "2 pt")];
 
@@ -89,7 +90,7 @@ fn color_field(dark: bool, name: &str, label: &str, value: &str, set: Set, outsi
             )
         }
     });
-    let bg = crate::derive::hex(value).map(|h| gpui::Hsla::from(gpui::rgb(h))).unwrap_or(l.bg);
+    let bg = switch_ui::look::hex(value).map(|h| gpui::Hsla::from(gpui::rgb(h))).unwrap_or(l.bg);
     div()
         .flex()
         .items_center()

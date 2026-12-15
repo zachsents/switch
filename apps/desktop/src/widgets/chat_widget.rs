@@ -7,7 +7,7 @@
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 
 use crate::brain::Shown;
-use crate::look::Look;
+use switch_ui::look::Look;
 use crate::widgets::host::{Host, Source};
 use crate::widgets::media::WebPictures;
 use crate::widgets::render::{self, Ctx};

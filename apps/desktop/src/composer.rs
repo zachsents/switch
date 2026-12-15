@@ -21,13 +21,13 @@ use serde_json::{Value, json};
 
 use crate::brain::HOME;
 use crate::chatbox::{BoxEvent, BoxOptions, ChatBox, Sent};
-use crate::kit::{self, Btn};
-use crate::look::{Look, SANS, u};
-use crate::marks;
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, SANS, u};
+use switch_ui::marks;
 use crate::model::{Post, model};
 use crate::nav::{Beat, Nav, Page};
 use crate::net::Net;
-use crate::palette::fold;
+use switch_ui::kit::fold;
 use crate::platform::appkit::{self, Front};
 use crate::spaces::{new_space_id, warmest};
 
@@ -600,7 +600,7 @@ impl ComposerView {
             .bg(l.bg)
             .text_color(l.ink)
             .font_family(SANS)
-            .font_features(crate::look::tabular())
+            .font_features(switch_ui::look::tabular())
             .child(content)
             .child(ui_sdk::foundation::platform::live_regions(window))
             .into_any_element()

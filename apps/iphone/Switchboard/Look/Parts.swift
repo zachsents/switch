@@ -72,24 +72,29 @@ struct Figure: View {
   var body: some View { Text(text).font(SIS.text(12)).foregroundStyle(SIS.ink3).lineLimit(1) }
 }
 
-/// A key, lit from above in its border (no shadow), sinking a point when pressed; `go` is the green one that sends.
+/// A key raised on its ledge, lit from above (`KeyFace`), going down when pressed; `go` is the green
+/// one that sends, whose cap goes down into its well.
 struct KeyStyle: ButtonStyle {
   var go = false
   @Environment(\.isEnabled) private var enabled
 
   func makeBody(configuration: Configuration) -> some View {
-    let pressed = configuration.isPressed
+    let pressed = configuration.isPressed && enabled
     configuration.label
-      .font(SIS.text(13, weight: .medium))
+      .font(SIS.text(13, weight: go ? .semibold : .medium))
       .foregroundStyle(go ? Color.white : SIS.ink)
-      .padding(.horizontal, 12)
+      .shadow(color: go ? SIS.Key.goShade : .clear, radius: 0.5, y: -0.5)
+      .offset(y: go && enabled ? (pressed ? 1.5 : -1.5) : (pressed ? SIS.sink : 0))
+      .padding(.horizontal, go ? 14 : 12)
       .frame(height: SIS.key)
-      .background(
-        RoundedRectangle(cornerRadius: SIS.controlRadius)
-          .fill(LinearGradient(colors: go ? [SIS.Key.goTop, SIS.Key.goBottom] : [SIS.Key.top, SIS.Key.bottom], startPoint: .top, endPoint: .bottom))
-      )
-      .overlay(RoundedRectangle(cornerRadius: SIS.controlRadius).stroke(go ? SIS.Key.goBorder : SIS.Key.border, lineWidth: 1))
-      .offset(y: pressed ? SIS.sink : 0)
+      .background {
+        // A go key that's off is a flat green plate, dimmed: nothing to press.
+        if go && !enabled {
+          RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous).fill(SIS.Key.goBottom)
+        } else {
+          KeyFace(go: go, pressed: pressed)
+        }
+      }
       .opacity(enabled ? 1 : 0.4)
   }
 }

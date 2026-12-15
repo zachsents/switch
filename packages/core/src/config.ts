@@ -12,6 +12,7 @@ import { Config, Context, Effect, Layer, Option, Schema } from "effect"
 
 import { spec } from "./link.ts"
 import type { Spec } from "./link.ts"
+import { ALIAS } from "./service.ts"
 import { compiled } from "./self.ts"
 
 const extensionOptions = Schema.Record(
@@ -71,6 +72,11 @@ const file = Schema.Struct({
    * "no-turns", a server that keeps the core alone, none (its logins only lent).
    */
   provides: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * The other names ssh reaches this machine by (a tailnet address, a domain): a guard keeping heavy
+   * work off it over ssh knows it by them too (service.ts). Among what it provides, as `ssh:<name>`.
+   */
+  aliases: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The machine whose login profile has AI_GATEWAY_API_KEY, read over ssh when it isn't set here. */
   keyHost: Schema.optionalKey(Schema.String),
   /** The core a host on this machine reports to, like http://laptop:4871. */
@@ -263,7 +269,12 @@ const load = Effect.gen(function* loading() {
     readOnly: yield* readOnlyOf(f.readOnly),
     canary,
     machine,
-    provides: [osName(), ...hardware(), ...(f.provides ?? [])],
+    provides: [
+      osName(),
+      ...hardware(),
+      ...(f.provides ?? []),
+      ...(f.aliases ?? []).map((a) => `${ALIAS}${a}`),
+    ],
     core: yield* Config.String("SWITCH_CORE").pipe(Config.withDefault(f.core ?? null)),
     local: `http://${reachable}:${port}`,
     // Never the machine's name as the user gave it ("Zoe's Mac"), which an address can't hold.

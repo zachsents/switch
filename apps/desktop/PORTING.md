@@ -8,6 +8,12 @@ the sync socket with `?since=`, older pages on request. It writes nothing but `m
 
 Run: `sh scripts/bundle.sh && open "build/Switch GPUI.app"`.
 
+The design system is a crate of its own, `ui/` (`switch-ui`, its README), which other apps take
+too: where the ledger names `look.rs`, `kit.rs`, `marks.rs` (the kit's drawings), `select.rs` and
+`step_icons.rs`, they're in `ui/src/`, as are the theme's model and presets (`ui/src/theme.rs`) and
+the band's tooltip (`kit::tip`); `src/theme.rs` holds the theme and syncs it with the brain, and
+`src/marks.rs` the desktop's own drawings. What only the desktop knows it installs as `hooks`.
+
 ## In the slice
 
 - The rail: the spaces inside (banners or rows, as `pref space.inside` says), Needs you, Running,

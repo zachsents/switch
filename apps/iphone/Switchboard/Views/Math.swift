@@ -6,16 +6,16 @@ import UIKit
 /// words' own ink.
 enum Math {
   /// A formula held out of the Markdown: a character of the private use area stands in for it.
-  struct Formula: Equatable {
+  nonisolated struct Formula: Equatable, Sendable {
     let tex: String
     let display: Bool
   }
 
-  static let first: UInt32 = 0xE000
+  nonisolated static let first: UInt32 = 0xE000
 
   /// The words with each formula a character standing in for it, and the formulas. A `$$` formula
   /// on lines of its own stays a line of its own, which `alone` finds.
-  static func tokened(_ text: String) -> (String, [Formula]) {
+  nonisolated static func tokened(_ text: String) -> (String, [Formula]) {
     let segments = MathSplit.split(text)
     guard segments.contains(where: { $0.kind != .text }) else { return (text, []) }
     var formulas: [Formula] = []
@@ -33,14 +33,14 @@ enum Math {
     return (out, formulas)
   }
 
-  private static func formula(_ c: Unicode.Scalar, _ formulas: [Formula]) -> Formula? {
+  nonisolated private static func formula(_ c: Unicode.Scalar, _ formulas: [Formula]) -> Formula? {
     guard c.value >= first else { return nil }
     let n = Int(c.value - first)
     return n < formulas.count ? formulas[n] : nil
   }
 
   /// The `$$` formula a line is, when it's that alone.
-  static func alone(_ line: String, _ formulas: [Formula]) -> Formula? {
+  nonisolated static func alone(_ line: String, _ formulas: [Formula]) -> Formula? {
     let scalars = Array(line.trimmingCharacters(in: .whitespaces).unicodeScalars)
     guard scalars.count == 1, let f = formula(scalars[0], formulas), f.display else { return nil }
     return f

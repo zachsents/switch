@@ -100,6 +100,23 @@ rm -f "$S/backups"/.*.hold
 
 t0=$(date +%s)
 say "$label: start"
+# Each step logged as it starts, with how long the last one took: a core stall's moment names the
+# step that ran then (the freezes during the Dec 13 19:59 backup could be told from no step's lines).
+step_at=$t0
+step_name=setup
+# step <name> ends the running step and starts <name>; step_end ends the last one.
+step() {
+  next=${1:?step takes the name of the step that starts}
+  now=$(date +%s)
+  say "step $step_name done in $((now - step_at)) s, $next starts"
+  step_at=$now
+  step_name=$next
+}
+step_end() {
+  now=$(date +%s)
+  say "step $step_name done in $((now - step_at)) s"
+  step_at=$now
+}
 gb() { awk -v k="$1" 'BEGIN { printf "%.1f GB", k / 1048576 }'; }
 # Free space on the disk the backups are on, in KB.
 host_free() { df -k "$DEST" | awk 'NR == 2 { print $4 }'; }
@@ -285,6 +302,7 @@ prune() {
     say "dropped $s for room"
   done
 }
+step measure
 prune
 
 name=$(date +%Y%m%d-%H%M%S)-$label
@@ -297,6 +315,7 @@ fi
 mkdir -p "$new/files"
 
 # The retired landing checkout's dependencies are rebuildable too. Keep the checkout itself.
+step copy-files
 # Folders the walks below never go into: what's left out, and node_modules, packed on its own.
 prune_dirs() {
   find "$S" \( -path "$S/releases" -o -path "$S/src" -o -path "$S/clone" -o -path "$S/release-src" -o -path "$S/gpui-src" -o -path "$S/gpui-target" -o -path "$S/gpui-target.local" -o -path "$S/backups" \
@@ -378,6 +397,7 @@ if [ "$rc" != 0 ] && [ -z "$gone" ]; then
   fail "Copying files failed: $(why "$work/rsync.err")"
 fi
 
+step pack-modules
 # A node_modules folder (an extension's packages: most of the files) as one archive beside it,
 # .node_modules.tar.zst, made again only when its files changed (.node_modules.sig): a snapshot
 # links a few hundred thousand fewer files. restore.sh unpacks them. One in a folder left out (a
@@ -410,6 +430,7 @@ while read -r d; do
   echo "$sig" >"$at/.node_modules.sig"
 done <"$work/modules"
 
+step copy-dbs
 # SQLite files: each a consistent copy (VACUUM INTO reads one transaction), the brain compressed.
 # A copy of brain size passes the file cache by (uncached, os.sh).
 sq() { printf %s "$1" | sed "s/'/''/g"; }
@@ -431,6 +452,7 @@ done <"$work/dbs"
 # written), its head the one tidy wrote beside it (<brain>.head; one compressed before tidy wrote
 # heads is read through a copy in the image). The live brain, or a copy with a WAL beside it, is
 # compacted into the image first (VACUUM INTO reads one transaction).
+step copy-brain
 copy=$SNAP/.brain.db
 head=''
 # A deploy's copy is held beside itself (a link can't leave its disk: the work folder may be on
@@ -528,6 +550,7 @@ fi
 # unread, and only what changed is read. Under its own name each time it had no parent, and restic
 # read the whole snapshot (21 GB, past the 7 GB of memory) through the file cache every run, which
 # pushed the live brain out of it: the core's next reads waited on the disk (Dec 9 00:30).
+step upload
 if [ "$OS" != Darwin ]; then
   parent=$(RESTIC_PASSWORD_FILE=$PASSFILE restic -r "$REPO" snapshots --host switch --json 2>/dev/null |
     python3 -c 'import json, sys
@@ -537,8 +560,10 @@ print(max(s, key=lambda x: x["time"])["id"] if s else "")' 2>/dev/null) || paren
     --ignore-ctime ${parent:+--parent "$parent"} -- .) >/dev/null 2>"$work/restic.err" ||
     fail "Can't put the snapshot in $REPO: $(why "$work/restic.err")"
 fi
+step measure-after
 date +%s >"$S/backup-last"
 prune
+step repository
 if [ "$OS" != Darwin ]; then
   # The repository forgets what the folder dropped, and gives back its room weekly, or once the disk
   # is short of it. A killed run's lock is cleared first (unlock takes only stale ones; backup.lock
@@ -562,6 +587,7 @@ for s in json.load(sys.stdin): print(s["short_id"], (s.get("tags") or [""])[0])'
   fi
   unset RESTIC_PASSWORD_FILE
 fi
+step_end
 say "$label: $name in $(($(date +%s) - t0)) s, $packed node_modules packed; image $(gb "$(used)") used of its $(gb "$CAP")"
 room=$((CAP - $(used)))
 done_

@@ -18,7 +18,7 @@ use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window,
 use serde_json::{Map, Value, json};
 
 use crate::a2ui::Pressed;
-use crate::look::Look;
+use switch_ui::look::Look;
 use crate::webview::{self, Sandbox, Source, WebView};
 use crate::widgets::functions;
 use crate::widgets::host::{self, Host};
@@ -781,7 +781,7 @@ pub fn draw(name: &str, c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App)
     let host = ctx.state(c, "page", window, cx, |_, _| PageHost::new(&key));
     let surface = ctx.scope.surface.clone();
     let in_window = ctx.in_window;
-    let dark = crate::look::Look::get(cx).dark;
+    let dark = switch_ui::look::Look::get(cx).dark;
     let (height, width) = host.update(cx, |h, cx| {
         h.surface = Some(surface);
         h.paths = paths;

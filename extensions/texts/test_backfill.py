@@ -58,10 +58,15 @@ class Backfill(unittest.TestCase):
                    mock.patch.object(main, "save_seen", lambda: None),
                    mock.patch.object(main, "history_allowed", lambda now: not self.held),
                    mock.patch.object(main.app, "log", lambda *_: None),
-                   mock.patch.object(main.app, "emit", lambda kind, body, **kw: self.audits.append((kind, body, kw)))]
+                   mock.patch.object(main.app, "emit", self.emit)]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+
+    def emit(self, kind, body, **kw):
+        # As the real app does: an event not declared with event() is refused, and stops the sense.
+        self.assertIn(kind, main.app._events, f"{kind!r} is emitted but never declared")
+        self.audits.append((kind, body, kw))
 
     def run_once(self):
         main.messages_once(now=NOW)

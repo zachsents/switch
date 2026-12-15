@@ -1438,6 +1438,12 @@ pub fn cover(bounds: Bounds<Pixels>, window: &Window, cx: &App) {
     over(bounds, false, window, cx);
 }
 
+/// Says that something small drawn over the window (a scroll thumb) is at `bounds` this frame: it's
+/// cut out of a page under it, which stays.
+pub fn cut(bounds: Bounds<Pixels>, window: &Window, cx: &App) {
+    over(bounds, true, window, cx);
+}
+
 fn over(bounds: Bounds<Pixels>, cut: bool, window: &Window, cx: &App) {
     if let Some(pages) = cx.try_global::<Pages>() {
         pages.1.borrow_mut().push((gpui::Window::window_handle(window).window_id(), next_order(), bounds, cut));
@@ -1453,7 +1459,7 @@ pub fn covering() -> impl IntoElement {
 /// Put in something small drawn over the pages (Latest, a scroll thumb): its box is cut out of the
 /// pages under it, which stay.
 pub fn cutting() -> impl IntoElement {
-    canvas(|bounds, window, cx| over(bounds, true, window, cx), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+    canvas(|bounds, window, cx| cut(bounds, window, cx), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
 }
 
 /// A page's place in the layout: `height` tall (or all its parent's room), the full width; its

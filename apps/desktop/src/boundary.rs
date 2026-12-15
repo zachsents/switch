@@ -22,9 +22,9 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, App, Context, Global, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 
-use crate::kit::{Btn, button};
-use crate::look::{Look, u};
-use crate::marks;
+use switch_ui::kit::{Btn, button};
+use switch_ui::look::{Look, u};
+use switch_ui::marks;
 
 base::kept_local! {
     static INSIDE: Cell<u32> = Cell::new(0);

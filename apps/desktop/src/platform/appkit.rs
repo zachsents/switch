@@ -80,13 +80,13 @@ pub fn about() {
 
 /// The app in the theme's appearance: light or dark, or none of its own (the system's). Every
 /// window takes it, and with it every web view's `prefers-color-scheme`, menu and panel.
-pub fn set_appearance(a: crate::theme::Appearance) {
+pub fn set_appearance(a: switch_ui::theme::Appearance) {
     let mtm = MainThreadMarker::new().expect("main thread");
     // SAFETY: AppKit's own constant names, read on the main thread.
     let name = match a {
-        crate::theme::Appearance::Light => Some(unsafe { NSAppearanceNameAqua }),
-        crate::theme::Appearance::Dark => Some(unsafe { NSAppearanceNameDarkAqua }),
-        crate::theme::Appearance::System => None,
+        switch_ui::theme::Appearance::Light => Some(unsafe { NSAppearanceNameAqua }),
+        switch_ui::theme::Appearance::Dark => Some(unsafe { NSAppearanceNameDarkAqua }),
+        switch_ui::theme::Appearance::System => None,
     };
     NSApplication::sharedApplication(mtm).setAppearance(name.and_then(NSAppearance::appearanceNamed).as_deref());
 }
@@ -144,13 +144,6 @@ pub fn keep_frames_through_full_screen() {
         std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(NSWindowWillEnterFullScreenNotification), None, Some(&main), &keep));
         std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(NSWindowDidExitFullScreenNotification), None, Some(&main), &give_back));
     }
-}
-
-/// Whether the event AppKit is handling now is the left button dragged: a window drag started on
-/// any other (a stale press, a move with the button up) moves the window by an old offset.
-pub fn left_dragging() -> bool {
-    let Some(mtm) = MainThreadMarker::new() else { return false };
-    NSApplication::sharedApplication(mtm).currentEvent().is_some_and(|e| e.r#type() == objc2_app_kit::NSEventType::LeftMouseDragged)
 }
 
 /// The display the pointer is on, as Quartz numbers it.

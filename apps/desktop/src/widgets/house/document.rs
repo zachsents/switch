@@ -7,7 +7,7 @@
 use gpui::{AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*};
 use serde_json::{Value, json};
 
-use crate::look::u;
+use switch_ui::look::u;
 use crate::reader::{Data, Reader, Tools};
 use crate::widgets::render::Ctx;
 use crate::widgets::window::{self, View};
@@ -33,14 +33,14 @@ pub fn document(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyE
             .id(ctx.id(c, "line"))
             .role(gpui::Role::Button)
             .tab_index(0)
-            .focus_visible(|st| st.shadow(crate::kit::ring(&l)))
+            .focus_visible(|st| st.shadow(switch_ui::kit::ring(&l)))
             .flex()
             .items_center()
             .gap(u(8.))
             .h(u(32.))
             .px(u(8.))
             .cursor_pointer()
-            .hover(crate::kit::lit(&l))
+            .hover(switch_ui::kit::lit(&l))
             .on_click(move |_, _, cx| {
                 window::open(View { app: app.clone(), name: widget.clone(), input: Some(input.clone()) }, cx);
             })

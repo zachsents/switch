@@ -138,6 +138,11 @@ const heavyRun = (words: readonly string[], remote = false): string | null => {
     const name = nameOf(rest[at] ?? "")
       .toLowerCase()
       .replace(/\.app$/u, "")
+    // `flock [-w 60] <lock file> <command>`: what it runs is past its lock file.
+    if (name === "flock") {
+      at += 1
+      continue
+    }
     if (remote && remoteWork(name, rest.slice(at + 1), words)) {
       return "maintenance or build"
     }
@@ -346,11 +351,15 @@ const dashC = (rest: readonly string[]) => {
 /** ssh's options that take a value (`-p 22`, `-o X`). */
 const SSH_VALUED = new Set("BbcDEeFIiJLlmOoPpQRSWw")
 
-/** A machine's short name as ssh is given it: no user, port or domain (`u@box.lan:22` is `box`). */
+/**
+ * A machine's short name as ssh is given it: no user, port or domain (`u@box.lan:22` is `box`). An
+ * IPv4 address stays whole: cut at its first dot, every address on a network was one machine.
+ */
 export const hostOf = (destination: string): string => {
   const bare = destination.replace(/^ssh:\/\//u, "")
   const host = bare.slice(bare.lastIndexOf("@") + 1)
-  return (host.split(/[:.]/u)[0] ?? "").toLowerCase()
+  const ip = /^\d{1,3}(?:\.\d{1,3}){3}(?=$|:)/u.exec(host)
+  return ip === null ? (host.split(/[:.]/u)[0] ?? "").toLowerCase() : ip[0]
 }
 
 /** The machine an `ssh` command reaches and the command it runs there, past wrappers and options. */
@@ -402,14 +411,21 @@ const remoteWork = (name: string, args: readonly string[], words: readonly strin
   if (/^python\d*(?:\.\d+)?$/u.test(name)) {
     return !words.includes("-c") && !words.includes("-") && args.length > 0
   }
-  if (SHELLS.has(name) && /(?:restore|ship|backup|build)\w*\.sh$/iu.test(args[0] ?? "")) {
+  // A restore, a backup, a ship or a build, by its script: run by a shell or by its path.
+  const script = SHELLS.has(name) ? (args[0] ?? "") : name
+  if (/(?:restore|ship|backup|build|deploy)\w*\.sh$/iu.test(nameOf(script))) {
     return true
   }
   if (["bun", "npm", "pnpm", "yarn"].includes(name)) {
     const task = args[0] === "run" ? args[1] : args[0]
-    return /^(?:install|build|check|typecheck|test)$/u.test(task ?? "")
+    // A task that builds or checks, or a file of code it runs (`bun run scripts/build.ts`).
+    return /^(?:install|build|check|typecheck|test)$|\/|\.[cm]?[jt]sx?$/u.test(task ?? "")
   }
-  return /^(?:tsc|oxlint|zstd\w*|restore\w*|restic|gunzip|rsync|fio|dd|tar|ship\.sh|systemd-run)$/iu.test(
+  // What only lists or tests an archive reads it.
+  if (/^(?:gzip|unzip)$/u.test(name)) {
+    return !words.some((w) => /^(?:-[lt]|--list|--test|-Z)$/u.test(w))
+  }
+  return /^(?:tsc|oxlint|zstd\w*|restore\w*|restic|gunzip|rsync|fio|dd|tar|g?make|cmake|ninja|systemd-run)$/iu.test(
     name,
   )
 }
@@ -495,6 +511,26 @@ const runs = (
   }
   return null
 }
+
+/**
+ * The machine an `ssh` call reaches (as `hostOf` gives it) and the command it runs there, from its
+ * words, past wrappers and options: an empty command is a shell reading what it's fed. Null for
+ * what isn't an ssh call, or one with no machine.
+ */
+export const sshCall = (words: readonly string[]): { host: string; command: string } | null =>
+  sshOf(words)
+
+/** Each `ssh` call a command line makes, at its top or in an `sh -c`, as `sshCall` reads it. */
+export const sshCalls = (line: string, depth = 0): { host: string; command: string }[] =>
+  simpleCommands(line).flatMap((all) => {
+    const words = assign(all, new Map())
+    const call = sshOf(words)
+    if (call !== null) {
+      return [call]
+    }
+    const inner = SHELLS.has(nameOf(words[0] ?? "")) ? dashC(words.slice(1)) : null
+    return inner !== null && depth < DEPTH ? sshCalls(inner, depth + 1) : []
+  })
 
 /** The words of a leading `PERSON_ASKED='…'`: the user asked for exactly this, here. */
 export const personAsked = (command: string): string | null => {

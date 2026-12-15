@@ -5,8 +5,8 @@ import Foundation
 /// knows (`example.com/path`, as `https://`), found by the system's data detector. A trailing
 /// period, comma or unmatched parenthesis stays words. `scripts/autolink-cases.json` holds both
 /// surfaces to the same answers.
-enum AutoLink {
-  private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+nonisolated enum AutoLink {
+  nonisolated(unsafe) private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
   /// Top-level domains that are files' extensions too (`main.rs`, `notes.md`, `Mail.app`): a bare
   /// name on one is a link only with a path after it (`docs.rs/linkify`).

@@ -17,8 +17,8 @@ use ui_sdk::components::date_input::{DateInputSegmentType, HourCycle, TextFieldA
 use ui_sdk::components::date_picker::{CalendarValue, DatePicker, DatePickerContentProps, DatePickerOptions, DatePickerValue};
 use ui_sdk::components::input::{Input, InputOptions, TextFieldKind, Textarea, TextareaOptions};
 
-use crate::kit::{self, Btn};
-use crate::look::{Look, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, u};
 use crate::widgets::basic::{check_mark, data, held, line2_b, problems, share};
 use crate::widgets::render::Ctx;
 
@@ -154,41 +154,33 @@ pub fn text_field(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> An
     share(line2_b(div().flex().flex_col(), &l), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
 }
 
-/// A box to tick, a small raised key; ticked, solid ink with a check; lit under the pointer while
-/// it isn't.
+/// A box to tick, a small raised key on its ledge; ticked, it's down and solid ink with a check;
+/// lit under the pointer while it isn't.
 pub fn tick_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
     let l = *l;
-    kit::focusable(div().id(id), &l)
-        .flex()
-        .flex_none()
-        .size(px(14.))
-        .items_center()
-        .justify_center()
-        .rounded(u(4.))
-        .border_1()
-        .border_color(if on { l.ink } else { l.key_border })
-        .bg(if on { l.ink } else { l.bg })
-        .when(!on, |d| d.hover(crate::kit::lit(&l)))
-        .when(on, |d| d.child(check_mark(l.bg)))
+    box_face(kit::focusable(div().id(id), &l).rounded(u(4.)), on, &l).when(on, |d| d.child(check_mark(l.bg)))
 }
 
-/// A round box to choose; chosen, solid ink with a dot; lit under the pointer while it isn't.
+/// A round box to choose, the same key round; chosen, down and solid ink with a dot.
 fn ring_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
     let l = *l;
-    div()
-        .id(id)
-        .focus_visible(move |s| s.shadow(kit::ring(&l)))
-        .flex()
+    box_face(div().id(id).focus_visible(move |s| s.shadow(kit::ring(&l))).rounded_full(), on, &l).when(on, |d| d.child(div().size(px(5.)).rounded_full().bg(l.bg)))
+}
+
+/// A box's key: raised on its ledge while empty, down in ink while on.
+fn box_face(d: gpui::Stateful<gpui::Div>, on: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
+    let lit_face = gpui::linear_gradient(180., gpui::linear_color_stop(l.key_lit_top, 0.), gpui::linear_color_stop(l.key_lit_bottom, 1.));
+    // On, it's down in its seat: ink shaded from its top, the face's light along its foot.
+    let ink_face = gpui::linear_gradient(180., gpui::linear_color_stop(l.ink.blend(l.bg.opacity(0.28)), 0.), gpui::linear_color_stop(l.ink, 0.7));
+    let seat = |color: gpui::Hsla, y: f32, blur: f32, inset: bool| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset };
+    let down = vec![seat(gpui::black().opacity(if l.dark { 0.55 } else { 0.5 }), 1., 1.5, true), seat(l.key_light, 1., 0., false)];
+    d.flex()
         .flex_none()
         .size(px(14.))
         .items_center()
         .justify_center()
-        .rounded_full()
         .border_1()
-        .border_color(if on { l.ink } else { l.key_border })
-        .bg(if on { l.ink } else { l.bg })
-        .when(!on, |d| d.hover(crate::kit::lit(&l)))
-        .when(on, |d| d.child(div().size(px(5.)).rounded_full().bg(l.bg)))
+        .map(|d| if on { d.border_color(l.ink).bg(ink_face).shadow(down) } else { d.border_color(l.key_border).bg(switch_ui::kit::key_fill(l)).shadow(switch_ui::kit::raised(l)).hover(move |s| s.bg(lit_face)) })
 }
 
 pub fn check_box(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -275,11 +267,12 @@ pub fn choice_picker(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
             .children(options.iter().map(|(v, label)| {
                 let on = chosen.contains(v);
                 let (choose, v) = (choose.clone(), v.clone());
-                kit::button(ctx.id(c, &format!("chip:{v}")), Btn::Key, true, &l)
+                // Chosen, it's built bare (a key's face would light it under the pointer) and inked.
+                kit::button(ctx.id(c, &format!("chip:{v}")), if on { Btn::Bare } else { Btn::Key }, true, &l)
                     .role(gpui::Role::Button)
                     .aria_label(label.clone())
                     .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .when(on, |d| d.bg(l.hover))
+                    .map(|d| if on { inked(d, &l) } else { d })
                     .child(label.clone())
                     .on_click(move |_, _, cx| choose(v.clone(), cx))
             }))
@@ -364,7 +357,105 @@ pub struct Drag(pub bool, pub gpui::FocusHandle);
 /// line color, filled in ink to the value, under a round raised knob that stays within the track.
 /// Its knob takes Tab, with the focus ring, named `label` (Base UI's Slider thumb).
 #[allow(clippy::too_many_arguments)]
-pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::FocusHandle, value: f64, min: f64, max: f64, step: f64, on: bool, l: &Look, change: Rc<dyn Fn(f64, &mut App)>) -> AnyElement {
+pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::FocusHandle, value: f64, min: f64, max: f64, step: f64, on: bool, l: &Look, change: Rc<dyn Fn(f64, &mut App)>, cx: &App) -> AnyElement {
+    let pressed = drag.read(cx).0;
+    draw_track(id, label, drag, focus, value, min, max, step, on, l, change, Knob::Machined(pressed))
+}
+
+/// What rides a track: the gallery's turned dial, or the machined slide every other track takes
+/// (the prototype's console slider), each pressed or not.
+#[derive(Clone, Copy)]
+enum Knob {
+    Dial(bool),
+    Machined(bool),
+}
+
+/// The machined slide's size, its picture's (`SliderThumb`, shared with the iPhone).
+pub const SLIDE: (f32, f32) = (21., 18.);
+
+/// The machined track: a dark slot cut in the face, a ruler over it (a tick every twentieth, a long
+/// one every quarter), no fill; the slide says where.
+fn machined_line(dark: bool) -> gpui::Div {
+    let half = SLIDE.0 / 2.;
+    let ticks = (0..=20).map(move |i| {
+        let f = i as f32 / 20.;
+        let long = i % 5 == 0;
+        div().absolute().left(relative(f)).ml(px(-f)).bottom(px(6.5)).w(px(1.)).h(px(if long { 4. } else { 2. })).bg(gpui::rgba(if dark { 0xa0a4a8a0 } else { 0x5a5f63a0 }))
+    });
+    div()
+        .relative()
+        .w_full()
+        .h(px(5.))
+        .child(div().absolute().left(px(half)).right(px(half)).bottom_0().h_0().children(ticks))
+        .child(div().absolute().size_full().rounded_full().bg(SLOT).shadow(slot_shadows(dark)).when(dark, |d| d.border_1().border_color(gpui::white().opacity(0.16))))
+}
+
+/// The slot's dark face.
+pub const SLOT: gpui::Rgba = gpui::Rgba { r: 0.098, g: 0.11, b: 0.118, a: 1. };
+
+/// The slot cut in the face: shade along its top inside, the face's light under it.
+pub fn slot_shadows(dark: bool) -> Vec<gpui::BoxShadow> {
+    let lip = gpui::rgba(if dark { 0xffffff4c } else { 0xffffffff });
+    let shade = |color: gpui::Hsla, y: f32, blur: f32, inset: bool| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset };
+    vec![shade(gpui::black(), 1.5, 2., true), shade(lip.into(), 1., 0., false), shade(gpui::rgba(if dark { 0x000000aa } else { 0x888d8f80 }).into(), -1., 0., false)]
+}
+
+/// The machined slide: brushed metal with its index line, standing on its ledge; held, it's down a
+/// point on the slot.
+pub fn slide(pressed: bool) -> gpui::Div {
+    static FACE: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    let image = FACE.get_or_init(|| {
+        let png = include_bytes!("../../../../iphone/Switchboard/Assets.xcassets/SliderThumb.imageset/thumb@3x.png");
+        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.to_vec()))
+    });
+    let shade = |x, y, blur, rgba| gpui::BoxShadow { color: gpui::rgba(rgba).into(), offset: gpui::point(px(x), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset: false };
+    let shadows = if pressed { vec![shade(0., 1., 0., 0x333333ff), shade(0., 1.5, 2., 0x00000088)] } else { vec![shade(0., 1., 0., 0x55595bff), shade(0., 2., 0., 0x232325ff), shade(0.5, 2.5, 3., 0x00000066)] };
+    div().absolute().top(px(if pressed { 1. } else { 0. })).size_full().rounded(px(3.5)).shadow(shadows).child(gpui::img(image.clone()).size_full())
+}
+
+/// The gallery alone gets the dial. Keep the regular track's mapping, keys and accessibility.
+#[allow(clippy::too_many_arguments)]
+pub fn gallery_track(id: gpui::ElementId, drag: Entity<Drag>, focus: gpui::FocusHandle, at: usize, n: usize, l: &Look, change: Rc<dyn Fn(f64, &mut App)>, cx: &App) -> AnyElement {
+    let pressed = drag.read(cx).0;
+    draw_track(id, "Place", drag, focus, at as f64, 0., (n - 1) as f64, 1., n > 1, l, change, Knob::Dial(pressed))
+}
+
+fn gallery_line(frac: f32, dark: bool) -> gpui::Div {
+    let color = |day, night| gpui::rgb(if dark { night } else { day });
+    let ticks = (0..=8).map(move |i| {
+        let f = i as f32 / 8.;
+        div().absolute().left(relative(f)).ml(px(-f)).top(px(-11.)).w(px(1.)).h(px(4.)).bg(gpui::rgba(if dark { 0x888888b8 } else { 0x85888cb8 }))
+    });
+    div().relative().w_full().h(px(2.5)).children(ticks)
+        .child(div().absolute().top(px(1.)).size_full().rounded_full().bg(gpui::rgba(if dark { 0xffffff35 } else { 0xffffffff })))
+        .child(div().absolute().size_full().rounded_full().bg(color(0xc5c7c7, 0x434343)))
+        .child(div().absolute().h_full().w(relative(frac)).rounded_full().bg(color(0x52585a, 0xbbbbbb)))
+        .child(div().absolute().w_full().h(px(1.)).rounded_full().bg(gpui::rgba(0x00000055)))
+}
+
+fn dial(pressed: bool) -> gpui::Div {
+    static FACE: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    let image = FACE.get_or_init(|| {
+        let png = include_bytes!("../../../../iphone/Switchboard/Assets.xcassets/GalleryDial.imageset/dial@3x.png");
+        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.to_vec()))
+    });
+    let shade = |x, y, blur, rgba| gpui::BoxShadow {
+        color: gpui::rgba(rgba).into(), offset: gpui::point(px(x), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset: false,
+    };
+    let shadows = if pressed { vec![shade(0., 1., 2., 0x00000055)] } else {
+        vec![shade(0.5, 2., 4., 0x00000033), shade(0., 2., 2., 0x00000044), shade(0., 1., 0., 0x83888aff)]
+    };
+    div().absolute().top(px(if pressed { 0.8 } else { 0. })).size_full().rounded_full().shadow(shadows).child(gpui::img(image.clone()).size_full())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::FocusHandle, value: f64, min: f64, max: f64, step: f64, on: bool, l: &Look, change: Rc<dyn Fn(f64, &mut App)>, knob: Knob) -> AnyElement {
+    let gallery = match knob {
+        Knob::Dial(p) => Some(p),
+        Knob::Machined(_) => None,
+    };
+    // Half the knob's travel inset at each end: the dial's 7, the slide's half width.
+    let half = if gallery.is_some() { 7. } else { SLIDE.0 / 2. };
     // The keys Base UI's slider takes: a step each way, ten with Shift or Page Up and Down, the
     // ends with Home and End.
     let keys = {
@@ -391,8 +482,8 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
     };
     let frac = if max > min { ((value - min) / (max - min)).clamp(0., 1.) } else { 0. } as f32;
     let at = move |x: Pixels, b: Bounds<Pixels>| {
-        let w = f32::from(b.size.width) - 14.;
-        let f = if w > 0. { ((f32::from(x - b.origin.x) - 7.) / w).clamp(0., 1.) } else { 0. } as f64;
+        let w = f32::from(b.size.width) - 2. * half;
+        let f = if w > 0. { ((f32::from(x - b.origin.x) - half) / w).clamp(0., 1.) } else { 0. } as f64;
         let v = min + f * (max - min);
         let v = if step > 0. { min + ((v - min) / step).round() * step } else { v };
         v.clamp(min, max)
@@ -405,7 +496,11 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
         .flex()
         .items_center()
         .when(!on, |d| d.opacity(0.4))
-        .child(div().relative().w_full().h(px(3.)).rounded_full().bg(l.line1).child(div().absolute().left_0().top_0().h_full().w(relative(frac)).rounded_full().bg(l.ink)))
+        .child(if gallery.is_some() {
+            gallery_line(frac, l.dark)
+        } else {
+            machined_line(l.dark)
+        })
         .child({
             let lk = *l;
             div()
@@ -418,14 +513,12 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
                 .aria_numeric_value_step(step)
                 .absolute()
                 .left(relative(frac))
-                .ml(px(-14. * frac))
-                .size(px(14.))
                 .rounded_full()
-                .border_1()
-                .border_color(l.key_border)
-                .bg(l.bg)
-                .hover(crate::kit::lit(&lk))
-                .when(on, |d| d.track_focus(&focus.clone().tab_index(0).tab_stop(true)).focus_visible(move |s| s.shadow(kit::ring(&lk))).on_key_down(keys))
+                .map(|d| match gallery {
+                    Some(pressed) => d.ml(px(-14. * frac - 3.)).size(px(20.)).child(dial(pressed)),
+                    None => d.ml(px(-SLIDE.0 * frac)).w(px(SLIDE.0)).h(px(SLIDE.1)).rounded(px(3.5)).child(slide(matches!(knob, Knob::Machined(true)))),
+                })
+                .when(on, |d| d.track_focus(&focus.clone().tab_index(0).tab_stop(true)).focus_visible(move |s| s.shadow(kit::outer_ring(&lk))).on_key_down(keys))
                 // VoiceOver's: a step up or down, or a value set.
                 .when(on, |d| {
                     let (up, down, set) = (change.clone(), change.clone(), change.clone());
@@ -462,11 +555,14 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
                             }
                         });
                         if d2.read(cx).0 {
-                            crate::kit::hold(
+                            switch_ui::kit::hold(
                                 window,
                                 cx,
                                 move |e, _, cx| c2(at(e.position.x, b), cx),
-                                move |_, cx| d3.update(cx, |d, _| d.0 = false),
+                                move |window, cx| {
+                                    d3.update(cx, |d, _| d.0 = false);
+                                    window.refresh();
+                                },
                             );
                         }
                     },
@@ -477,6 +573,49 @@ pub fn track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui::
                 .size_full(),
             )
         })
+        .into_any_element()
+}
+
+/// A slider's figure on a drum counter (the prototype's): its digits each on a dark wheel, as
+/// many as its largest has (leading noughts), its unit after it in print.
+fn drum(shown: &str, widest: &str, l: &Look) -> AnyElement {
+    let numeric = |t: &str| t.chars().take_while(|ch| ch.is_ascii_digit() || matches!(ch, '.' | ',' | '-' | '\u{2212}')).count();
+    let (count, wide) = (numeric(shown), numeric(widest));
+    let (number, unit) = shown.split_at(shown.char_indices().nth(count).map(|(i, _)| i).unwrap_or(shown.len()));
+    let pad = if number.contains([',', '-', '\u{2212}']) { 0 } else { wide.saturating_sub(count) };
+    let wheels: String = "0".repeat(pad) + number;
+    let wheel = |ch: char| {
+        let narrow = !ch.is_ascii_digit();
+        div()
+            .relative()
+            .flex_none()
+            .w(px(if narrow { 5. } else { 10. }))
+            .h_full()
+            .child(div().absolute().top_0().left_0().w_full().h(relative(0.5)).bg(gpui::linear_gradient(180., gpui::linear_color_stop(gpui::rgb(0x0a0c0e), 0.), gpui::linear_color_stop(gpui::rgb(0x34383a), 0.75))))
+            .child(div().absolute().bottom_0().left_0().w_full().h(relative(0.5)).border_t_1().border_color(gpui::rgb(0x0f1011)).bg(gpui::linear_gradient(180., gpui::linear_color_stop(gpui::rgb(0x25272a), 0.), gpui::linear_color_stop(gpui::rgb(0x0b0d0f), 1.))))
+            .child(div().absolute().size_full().flex().items_center().justify_center().text_size(u(12.)).line_height(u(16.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(gpui::white()).child(ch.to_string()))
+    };
+    let lip = gpui::rgba(if l.dark { 0xffffff38 } else { 0xffffffff });
+    let shade = |color: gpui::Hsla, y: f32| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(0.), spread_radius: px(0.), inset: false };
+    div()
+        .flex()
+        .items_center()
+        .gap(u(3.))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .h(u(18.))
+                .gap(px(1.))
+                .overflow_hidden()
+                .rounded(px(3.))
+                .border_1()
+                .border_color(if l.dark { gpui::white().opacity(0.16) } else { gpui::rgb(0x18191b).into() })
+                .bg(gpui::rgb(0x08090a))
+                .shadow(vec![shade(lip.into(), 1.), shade(gpui::rgba(if l.dark { 0x000000aa } else { 0x888d8f80 }).into(), -1.)])
+                .children(wheels.chars().map(wheel)),
+        )
+        .when(!unit.trim().is_empty(), |d| d.child(data(unit.trim().to_string(), l)))
         .into_any_element()
 }
 
@@ -522,9 +661,13 @@ pub fn slider(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEle
         .text_size(u(13.))
         // Its label in a column of its own, so sliders one under another line up.
         .when(!label.is_empty(), |d| d.child(div().flex_none().min_w(u(64.)).text_color(l.ink2).child(label.clone())))
-        .child(track(ctx.id(c, "thumb"), if label.is_empty() { "Value" } else { &label }, drag, focus, value, min, max, step, true, &l, change))
+        .child(track(ctx.id(c, "thumb"), if label.is_empty() { "Value" } else { &label }, drag, focus, value, min, max, step, true, &l, change, cx))
         // Its figure in a column of its own too, so the tracks end together.
-        .child(div().flex_none().w(u(56.)).flex().justify_end().child(data(figure(value, divisions.map(|_| step), &ctx.scope.words(c, "unit")), &l)));
+        .child({
+            let unit = ctx.scope.words(c, "unit");
+            let places = divisions.map(|_| step);
+            div().flex_none().min_w(u(56.)).flex().justify_end().child(drum(&figure(value, places, &unit), &figure(max, places, &unit), &l))
+        });
     share(line2_b(div().flex().flex_col(), &l), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
 }
 
@@ -583,7 +726,7 @@ fn day(picker: &Entity<DatePicker>, date: SharedString, l: &Look, cx: &App) -> A
     DatePicker::day(picker, date, 0, cx)
         .with(move |el, st| {
             el.when(st.selected, |el| el.bg(l.ink).text_color(l.bg))
-                .when(!st.selected, |el| el.text_color(if st.disabled || st.outside { l.ink3 } else { l.ink }).hover(crate::kit::lit(&l)))
+                .when(!st.selected, |el| el.text_color(if st.disabled || st.outside { l.ink3 } else { l.ink }).hover(switch_ui::kit::lit(&l)))
                 .when(st.today && !st.selected, |el| el.border_1().border_color(l.ink3))
                 .when(st.unavailable, |el| el.line_through())
                 .child(st.label.clone())
@@ -608,7 +751,7 @@ fn calendar(picker: &Entity<DatePicker>, l: &Look, cx: &App) -> Option<AnyElemen
             .flex()
             .items_center()
             .rounded(u(4.))
-            .hover(crate::kit::lit(&l))
+            .hover(switch_ui::kit::lit(&l))
             .focus(move |s| s.bg(l.hover))
             .child(glyph)
     };
@@ -862,4 +1005,26 @@ impl FlagOf for Ctx {
     fn flag_of(&self, c: &Value, key: &str) -> bool {
         self.scope.flag(c, key)
     }
+}
+
+/// A chosen chip: down in its seat in ink, as a ticked box is, its words in the face's colour.
+fn inked(d: gpui::Stateful<gpui::Div>, l: &Look) -> gpui::Stateful<gpui::Div> {
+    let face = gpui::linear_gradient(180., gpui::linear_color_stop(l.ink.blend(l.bg.opacity(0.28)), 0.), gpui::linear_color_stop(l.ink, 0.7));
+    let seat = |color: gpui::Hsla, y: f32, blur: f32, inset: bool| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset };
+    let down = vec![seat(gpui::black().opacity(if l.dark { 0.55 } else { 0.5 }), 1., 1.5, true), seat(l.key_light, 1., 0., false)];
+    let ink = l.ink;
+    d.h(u(22.))
+        .rounded(u(4.))
+        .px(u(8.))
+        .text_size(u(12.))
+        .line_height(u(16.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .border_1()
+        .mt(px(1.))
+        .mb(px(-1.))
+        .border_color(ink)
+        .bg(face)
+        .shadow(down)
+        .text_color(l.bg)
+        .hover(move |s| s.bg(ink))
 }

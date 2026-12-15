@@ -5,9 +5,9 @@
 
 use gpui::{AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*};
 
-use crate::band::tip;
-use crate::kit::{self, Btn, W48};
-use crate::look::{Look, u};
+use switch_ui::kit::tip;
+use switch_ui::kit::{self, Btn, W48};
+use switch_ui::look::{Look, u};
 use crate::model::model;
 use crate::queries;
 use crate::settings::calls::{act, land, mounted};
@@ -66,7 +66,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
             providers.push(x.clone());
         }
     }
-    let row = |id: String| line(&l).id(ElementId::Name(id.into())).group("line").hover(crate::kit::lit(&l));
+    let row = |id: String| line(&l).id(ElementId::Name(id.into())).group("line").hover(switch_ui::kit::lit(&l));
     let mut rows: Vec<AnyElement> = vec![];
     for pv in &providers {
         let need = need_list.iter().find(|n| &n.provider == pv);

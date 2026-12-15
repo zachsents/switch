@@ -11,7 +11,7 @@ use gpui::{
     Styled, Subscription, TextAlign, TextRun, Window, div, fill, font, point, px, size,
 };
 
-use crate::look::{Look, SANS};
+use switch_ui::look::{Look, SANS};
 
 /// A chart's own height, its axes in it, unless it's given one.
 pub const HEIGHT: f32 = 200.;
@@ -457,7 +457,7 @@ pub fn pointer(ctx: &crate::widgets::render::Ctx, c: &serde_json::Value, window:
 /// The surface the keys reach (Recharts' `accessibilityLayer`): it takes Tab with the focus ring, and
 /// → ← and Enter move and show its tooltip over `n` labels.
 pub fn keyed(id: ElementId, pointer: &Entity<Pointer>, n: usize, l: &Look, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let ring = crate::kit::ring(l);
+    let ring = switch_ui::kit::ring(l);
     let p = pointer.clone();
     div()
         .id(id)
@@ -595,7 +595,7 @@ pub fn tip_box(id: ElementId, t: &TipRead, l: &Look) -> AnyElement {
         .child(column(t.rows.iter().enumerate().map(|(i, r)| cell().text_color(l.ink2).child(said(("name", i), r.name.clone())).into_any_element()).collect()))
         // Its four columns are always there, the notes' empty but for the gap before it.
         .child(column(t.rows.iter().enumerate().map(|(i, r)| cell().text_color(l.ink3).child(said(("note", i), r.note.clone())).into_any_element()).collect()));
-    crate::kit::float(l)
+    switch_ui::kit::float(l)
         .id(id)
         .font_features(tnum())
         .flex()

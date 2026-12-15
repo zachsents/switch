@@ -34,7 +34,7 @@ const Check = ({
       onChange={(e) => {
         onChange(e.target.checked)
       }}
-      className="size-4 accent-current"
+      className="box"
     />
     {label}
   </label>
@@ -55,20 +55,23 @@ export const Generator = ({ onUse }: { onUse?: (value: string) => void }) => {
       </div>
       <form.Field name="style">
         {(field) => (
-          <div className="flex h-line items-center gap-1 px-inset hairline-b">
-            {STYLES.map(([style, label]) => (
-              <button
-                key={style}
-                type="button"
-                onClick={() => {
-                  field.handleChange(style)
-                  form.setFieldValue("length", style === "pin" ? 6 : 24)
-                }}
-                className={`h-7 rounded-chip px-2.5 text-small outline-none hover:bg-wash ${field.state.value === style ? "bg-selection text-ink" : "text-ink2"}`}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="flex h-line items-center px-inset hairline-b">
+            <div className="strip">
+              {STYLES.map(([style, label]) => (
+                <button
+                  key={style}
+                  type="button"
+                  onClick={() => {
+                    field.handleChange(style)
+                    form.setFieldValue("length", style === "pin" ? 6 : 24)
+                  }}
+                  aria-pressed={field.state.value === style}
+                  className="key"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </form.Field>
@@ -77,16 +80,18 @@ export const Generator = ({ onUse }: { onUse?: (value: string) => void }) => {
           {(field) => (
             <label className="flex h-line items-center gap-3 px-inset hairline-b">
               <span className="w-label flex-none text-small text-ink2">Length</span>
-              <input
-                type="range"
-                min={ranged[0]}
-                max={ranged[1]}
-                value={field.state.value}
-                onChange={(e) => {
-                  field.handleChange(Number(e.target.value))
-                }}
-                className="min-w-0 flex-1 accent-current"
-              />
+              <div className="ruler">
+                <input
+                  type="range"
+                  min={ranged[0]}
+                  max={ranged[1]}
+                  value={field.state.value}
+                  onChange={(e) => {
+                    field.handleChange(Number(e.target.value))
+                  }}
+                  className="slot"
+                />
+              </div>
               <span className="w-8 flex-none text-right font-mono text-data text-ink3">
                 {field.state.value}
               </span>

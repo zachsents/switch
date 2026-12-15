@@ -23,7 +23,7 @@ use gpui::surface;
 use crate::media::surface;
 
 use crate::attached::{FileKind, kind_of};
-use crate::look::{Look, SANS, u};
+use switch_ui::look::{Look, SANS, u};
 use crate::media::{self, Player};
 use crate::model3d::{self, ModelView};
 use crate::pictures::{DISPLAY, Pictures, format_of};

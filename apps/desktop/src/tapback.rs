@@ -21,8 +21,8 @@ use crate::brain::{Reactions, Reply, Who};
 use crate::chat::CHANGE_MS;
 use crate::time::now_ms;
 use crate::chat_marks;
-use crate::kit::{self, Btn};
-use crate::look::{Look, SANS, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, SANS, u};
 use crate::model::model;
 
 /// The tapbacks, in the menu's order: the brain's `REACTIONS` (packages/brain/src/reactions.ts).
@@ -104,7 +104,7 @@ fn own(r: &str) -> Option<std::sync::Arc<gpui::Image>> {
 pub fn badge(r: &str, mine: bool, ink: Hsla, small: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
     let (size, inner) = if small { (20., 11.) } else { (28., 14.) };
     let (round, ring) = (l.z(size), l.z(2.));
-    div().id(SharedString::from(format!("badge-{r}-{mine}-{small}"))).tooltip(crate::band::tip(name_of(r)))
+    div().id(SharedString::from(format!("badge-{r}-{mine}-{small}"))).tooltip(switch_ui::kit::tip(name_of(r)))
         .flex()
         .flex_none()
         .items_center()
@@ -249,7 +249,10 @@ impl gpui::EventEmitter<EditAsked> for ReactMenu {}
 
 /// The reactions menu, over a bubble or words in it.
 pub struct ReactMenu {
+    thread: Option<String>,
     pub target: Option<Target>,
+    pub quote_revision: Option<u64>,
+    pub quote_start: Option<u64>,
     search: Entity<Input>,
     lit: usize,
     /// What was typed when it was last drawn: typing anew lights the first found.
@@ -257,7 +260,7 @@ pub struct ReactMenu {
 }
 
 impl ReactMenu {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(thread: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             Input::new(
                 InputOptions::default()
@@ -271,7 +274,7 @@ impl ReactMenu {
         // menu is told of a change after the field's own update: never from inside it, where the
         // menu may be the one clearing the field.
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        ReactMenu { target: None, search, lit: 0, seen: String::new() }
+        ReactMenu { thread, target: None, quote_start: None, quote_revision: None, search, lit: 0, seen: String::new() }
     }
 
     /// What it's over moved.
@@ -293,6 +296,8 @@ impl ReactMenu {
     pub fn open(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let words = target.quote.is_some();
         self.target = Some(target);
+        self.quote_start = None;
+        self.quote_revision = None;
         self.lit = 0;
         self.search.update(cx, |s, cx| {
             s.clear(ChangeOptions::default(), window, cx);
@@ -324,7 +329,8 @@ impl ReactMenu {
     }
 
     fn typed(&self, cx: &App) -> String {
-        self.search.read(cx).get_value().to_string()
+        // Enter can arrive before Input has mirrored the field's latest edit.
+        self.search.read(cx).field().read(cx).value().to_string()
     }
 
     fn pick(&mut self, reaction: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -378,19 +384,27 @@ impl ReactMenu {
             return (false, false);
         }
         let last = b.chats.get(&t.space).and_then(|c| c.lines.iter().rev().find(|l| l.who == Who::User && l.quiet.is_none()).map(|l| l.seq));
-        let edit = last == Some(line.seq) && line.home == t.space && line.widget.is_none() && b.pending.iter().all(|p| p.space != t.space);
+        let edit = self.thread.is_none() && last == Some(line.seq) && line.home == t.space && line.widget.is_none() && b.pending.iter().all(|p| p.space != t.space);
         (true, edit)
     }
 
     /// The words chosen, or the message whole, go to the box as what it replies to.
-    fn reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reply(&mut self, parent: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.target.clone() {
             let to = match t.quote {
-                Some(q) => Some(Reply::Quote { seq: t.seq, text: q, reply: None }),
+                Some(q) => Some(Reply::Quote { anchor: crate::brain::Anchor { start: self.quote_start, revision: self.quote_revision, ..Default::default() }, seq: t.seq, text: q, reply: None }),
                 None => model(cx).read(cx).brain.find_line(t.seq).map(|l| Reply::whole(&l)),
             };
-            if let Some(r) = to {
-                crate::replying::attach(&t.space, r, cx);
+            if let Some(mut r) = to {
+                if !parent && self.quote_start.is_some() && matches!(&r, Reply::Quote { .. }) {
+                    r.place(0);
+                }
+                r.set_parent(parent);
+                if parent {
+                    crate::shell::Shell::update(cx, |s| s.discussion = Some((t.space, r)));
+                } else {
+                    crate::replying::attach(self.thread.as_deref().unwrap_or(&t.space), r, cx);
+                }
             }
         }
         self.shut(true, window, cx);
@@ -407,6 +421,14 @@ impl ReactMenu {
         }
     }
 
+    // Input can change again before the next frame. Keys and drawing must agree on the highlight.
+    fn sync_highlight(&mut self, typed: &str) {
+        if self.seen != typed {
+            self.seen = typed.to_string();
+            self.lit = 0;
+        }
+    }
+
     /// A key while it's open: arrows move through what's found, Enter picks, Esc clears then closes;
     /// over words, the first letter typed goes to the search.
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -414,6 +436,7 @@ impl ReactMenu {
             return false;
         }
         let typed = self.typed(cx);
+        self.sync_highlight(&typed);
         let found = find_emoji(&typed, MOST);
         let k = e.keystroke.key.as_str();
         let step: Option<isize> = match k {
@@ -466,7 +489,7 @@ fn round_key(id: impl Into<gpui::ElementId>, pressed: bool, l: &Look) -> gpui::S
         .size(px(32.))
         .rounded_full()
         .when(pressed, |d| d.bg(l.hover))
-        .hover(crate::kit::lit(&l))
+        .hover(switch_ui::kit::lit(&l))
 }
 
 impl Render for ReactMenu {
@@ -474,10 +497,7 @@ impl Render for ReactMenu {
         let Some(t) = self.target.clone() else { return div().into_any_element() };
         let l = Look::get(cx);
         let typed = self.typed(cx);
-        if typed != self.seen {
-            self.seen = typed.clone();
-            self.lit = 0;
-        }
+        self.sync_highlight(&typed);
         let found = find_emoji(&typed, MOST);
         let lit = self.lit.min(found.len().saturating_sub(1));
         let words = t.quote.is_some();
@@ -550,7 +570,7 @@ impl Render for ReactMenu {
                         .h(u(28.))
                         .px(u(10.))
                         .on_click(cx.listener(move |m, _, window, cx| m.remove(to.clone(), window, cx)))
-                        .child(crate::marks::ring(&st.code, l.ink_of(&st), l.z(14.), l.bg, l.ink, id == crate::brain::HOME))
+                        .child(switch_ui::marks::ring(&st.code, l.ink_of(&st), l.z(14.), l.bg, l.ink, id == crate::brain::HOME))
                         .child(SharedString::from(format!("Remove from {name}")))
                         .into_any_element()
                 })
@@ -573,6 +593,19 @@ impl Render for ReactMenu {
                     .px(u(10.))
                     .on_click(cx.listener(|m, _, window, cx| m.unsend(window, cx)))
                     .child("Undo Send")
+                    .into_any_element(),
+            );
+        }
+        let can_thread = t.file.is_none() && model(cx).read(cx).brain.find_line(t.seq).is_some_and(|line| {
+            line.home == t.space && (t.quote.is_none() || self.quote_start.is_some())
+        });
+        if can_thread {
+            rows.push(
+                kit::button("menu-thread", Btn::Row, true, &l)
+                    .h(u(28.))
+                    .px(u(10.))
+                    .on_click(cx.listener(|m, _, window, cx| m.reply(true, window, cx)))
+                    .child("Thread")
                     .into_any_element(),
             );
         }
@@ -615,9 +648,9 @@ impl Render for ReactMenu {
                     .rounded_full()
                     .px(px(10.))
                     .text_color(l.ink)
-                    .on_click(cx.listener(|m, _, window, cx| m.reply(window, cx)))
-                    .aria_label("Reply")
-                    .child("Reply"),
+                    .on_click(cx.listener(|m, _, window, cx| m.reply(false, window, cx)))
+                    .aria_label(if words && self.quote_start.is_some() { "Quote" } else { "Reply" })
+                    .child(if words && self.quote_start.is_some() { "Quote" } else { "Reply" }),
             )
             .child(search);
         let body = kit::float(&l)

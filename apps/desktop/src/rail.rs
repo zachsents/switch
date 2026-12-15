@@ -16,8 +16,8 @@ use ui_sdk::kernel::roles::Role;
 
 use crate::brain::HOME;
 use crate::derive::Work;
-use crate::look::{Look, SIGN, u};
-use crate::marks;
+use switch_ui::look::{Look, SIGN, u};
+use switch_ui::marks;
 use crate::model::model;
 use crate::nav::{Beat, Nav, Page};
 use crate::pictures::Pictures;
@@ -183,6 +183,9 @@ impl Rail {
     }
 
     fn stop(&mut self, thread: String, cx: &mut Context<Self>) {
+        if !model(cx).read(cx).brain.threads.get(&thread).is_some_and(|t| t.status == crate::brain::Status::Running && !t.sensed) {
+            return;
+        }
         if self.stopping.contains(&thread) {
             return;
         }
@@ -225,7 +228,7 @@ fn heading(mark: Option<AnyElement>, label: &'static str, count: usize, l: &Look
         .when(count > 0, |d| d.child(div().ml_auto().font_weight(FontWeight::NORMAL).text_color(l.ink3).child(count.to_string())))
 }
 
-use crate::kit::focusable;
+use switch_ui::kit::focusable;
 
 /// A row's whole width and height are its click; the pointer lights only its background. It takes
 /// Tab, Enter and Space, and ↑ ↓ move from it to the next.
@@ -243,7 +246,7 @@ fn bare_row(id: impl Into<SharedString>, l: &Look) -> gpui::Stateful<gpui::Div> 
         .min_w_0()
         .border_t(px(l.w2))
         .border_color(l.line2)
-        .hover(crate::kit::lit(&l))
+        .hover(switch_ui::kit::lit(&l))
         .active(|s| s.bg(l.hover))
 }
 
@@ -275,7 +278,7 @@ impl Rail {
             _ => here == HOME,
         };
         // What each row shows, read out of the brain before any picture is asked for.
-        let rows_of: Vec<(String, String, crate::derive::Station, crate::derive::Marks, Option<String>)> = inside
+        let rows_of: Vec<(String, String, switch_ui::look::Station, crate::derive::Marks, Option<String>)> = inside
             .iter()
             .filter_map(|id| {
                 let s = m.brain.spaces.get(id)?;
@@ -479,7 +482,7 @@ impl Rail {
                     )
                     .child(div().flex_none().text_size(u(11.)).text_color(l.ink3).child(span_of(now_ms() - w.since))),
             )
-            .when(hovered, |d| {
+            .when(hovered && !w.background, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -491,7 +494,7 @@ impl Rail {
                         .gap(u(6.))
                         .pr(u(4.))
                         .when(failed, |d| d.child(marks::warn(l.z(14.), l)))
-                        .child(crate::kit::press(crate::kit::button(ElementId::Name(format!("stop-{}", w.thread).into()), crate::kit::Btn::Danger, !stopping, l).track_focus(&stop_focus), !stopping, cx.listener(move |this, _, _, cx| this.stop(stop_id.clone(), cx))).aria_label("Stop").child("Stop")),
+                        .child(switch_ui::kit::press(switch_ui::kit::button(ElementId::Name(format!("stop-{}", w.thread).into()), switch_ui::kit::Btn::Danger, !stopping, l).track_focus(&stop_focus), !stopping, cx.listener(move |this, _, _, cx| this.stop(stop_id.clone(), cx))).aria_label("Stop").child("Stop")),
                 )
             })
             .into_any_element()
@@ -534,7 +537,7 @@ impl Rail {
                     .on_click(move |_, _, cx| crate::asks::window::open(&id, cx))
                     .child(marks::ring(&st.code, l.ink_of(&st), l.z(18.), l.bg, l.ink, a.space == HOME))
                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(a.title.clone()))
-                    .child(div().id(ElementId::Name(format!("ask-at-{}", a.id).into())).flex_none().text_size(u(11.)).text_color(l.ink3).tooltip(crate::band::tip(crate::time::when_of(a.at))).child(age_of(now - a.at)))
+                    .child(div().id(ElementId::Name(format!("ask-at-{}", a.id).into())).flex_none().text_size(u(11.)).text_color(l.ink3).tooltip(switch_ui::kit::tip(crate::time::when_of(a.at))).child(age_of(now - a.at)))
                     .into_any_element()
             })
             .collect();
@@ -549,6 +552,14 @@ impl Rail {
         );
 
         let space_name = m.brain.spaces.get(&here).map(|s| s.name.clone()).unwrap_or_default();
+        if let Some(ids) = d.blocked.get(&here) {
+            let rows = ids.iter().filter_map(|id| m.brain.threads.get(id)).map(|t| {
+                div().flex().flex_col().gap(u(5.)).px(u(14.)).py(u(7.))
+                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(if t.title.is_empty() { space_name.clone() } else { t.title.clone() }))
+                    .child(div().text_size(u(12.)).line_height(u(16.)).text_color(l.ink2).child(t.blocked.clone()))
+            });
+            sections.push(div().flex().flex_col().child(heading(None, "Blocked", ids.len(), &l)).children(rows).into_any_element());
+        }
         let running = d.running.get(&here).cloned().unwrap_or_default();
         let activities: Vec<crate::brain::Activity> = crate::derive::activities(&m.brain, &here).into_iter().cloned().collect();
         let count = running.len() + activities.len();

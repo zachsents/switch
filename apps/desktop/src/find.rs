@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use ui_sdk::components::input::{Input, InputOptions};
 
 use crate::json::{list, n};
-use crate::kit;
-use crate::look::{Look, u};
+use switch_ui::kit;
+use switch_ui::look::{Look, u};
 use crate::nav::Nav;
 use crate::net::Net;
 use crate::shell::Shell;
@@ -72,7 +72,7 @@ impl FindBar {
     }
 
     fn query(&self, cx: &App) -> String {
-        self.input.read(cx).get_value().trim().to_string()
+        self.input.read(cx).field().read(cx).value().trim().to_string()
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
@@ -87,11 +87,16 @@ impl FindBar {
         }
         let space = self.space.clone();
         self.fetching = true;
+        if self.settled != q {
+            self.seqs.clear();
+            self.publish(cx);
+        }
         self.asking = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(120)).await;
             let Ok(answer) = this.update(cx, |_, cx| cx.global::<Net>().page("find", json!({ "query": q, "space": space }))) else { return };
             let got = answer.await;
             this.update(cx, |this, cx| {
+                if this.query(cx) != q { return; }
                 // New words start again at the latest.
                 if this.settled != q {
                     this.at = 0;
@@ -115,6 +120,7 @@ impl FindBar {
 
     /// One back in time (1) or forward (-1), wrapping.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.fetching || self.query(cx) != self.settled { return; }
         let n = self.seqs.len() as isize;
         if n > 0 {
             self.at = ((self.at as isize + by + n) % n) as usize;
@@ -135,6 +141,17 @@ impl FindBar {
 
 fn seqs_of(v: &Value) -> Vec<u64> {
     list(v).iter().map(|x| n(x).max(0.) as u64).collect()
+}
+
+pub struct Closed;
+impl gpui::EventEmitter<Closed> for FindBar {}
+
+fn close_find(cx: &mut Context<FindBar>) {
+    Shell::update(cx, |s| {
+        s.searching_in = None;
+        s.find_seq = None;
+    });
+    cx.emit(Closed);
 }
 
 impl Render for FindBar {
@@ -160,9 +177,9 @@ impl Render for FindBar {
             .key_context("FindBar")
             .flex()
             .flex_none()
-            .h(u(24.))
+            .h(u(30.))
             .items_center()
-            .gap(u(12.))
+            .gap(u(4.))
             .border_b(px(l.w2))
             .border_color(l.line2)
             .bg(l.bg)
@@ -174,10 +191,7 @@ impl Render for FindBar {
                 }
                 "escape" => {
                     cx.stop_propagation();
-                    Shell::update(cx, |s| {
-                        s.searching_in = None;
-                        s.find_seq = None;
-                    });
+                    close_find(cx);
                 }
                 _ => {}
             }))
@@ -185,5 +199,16 @@ impl Render for FindBar {
             .when(asked && ready, |d| {
                 d.child(kit::caption(div()).flex_none().text_color(l.ink3).child(if count == 0 { "None".to_string() } else { format!("{}/{}", self.at.min(count - 1) + 1, count) }))
             })
+            .children([("earlier", "Earlier", "↑", 1), ("later", "Later", "↓", -1)].map(|(id, name, glyph, by)| {
+                kit::button(id, kit::Btn::Flat, ready && count > 1, &l)
+                    .aria_label(name).w(u(24.)).h(u(24.))
+                    .on_click(cx.listener(move |this, _, _, cx| this.step(by, cx)))
+                    .child(glyph)
+            }))
+            .child(kit::button("close-find", kit::Btn::Flat, true, &l)
+                .aria_label("Close find").w(u(24.)).h(u(24.))
+                .on_click(cx.listener(|_, _, _, cx| close_find(cx)))
+                .child("✕"))
+
     }
 }

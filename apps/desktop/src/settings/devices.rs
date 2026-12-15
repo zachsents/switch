@@ -7,10 +7,10 @@
 
 use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*};
 
-use crate::band::tip;
+use switch_ui::kit::tip;
 use crate::brain::{Credential, CredentialStatus};
-use crate::kit::{self, Btn};
-use crate::look::{Look, u};
+use switch_ui::kit::{self, Btn};
+use switch_ui::look::{Look, u};
 use crate::model::model;
 use crate::mutations::Offer;
 use crate::settings::calls::{act as run, mounted};
@@ -178,7 +178,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
             line(&l)
                 .id(ElementId::Name(format!("device-{}", c.id).into()))
                 .group("line")
-                .hover(crate::kit::lit(&l))
+                .hover(switch_ui::kit::lit(&l))
                 .child(div().min_w_0().flex_1().truncate().child(c.name.clone()))
                 .child(data(d.kind(), Some(56.), &l))
                 .child(div().id(ElementId::Name(format!("seen-{}", c.id).into())).tooltip(tip(when_of(at))).child(data(seen_label(at, now), Some(72.), &l)))

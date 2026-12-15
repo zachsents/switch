@@ -11,7 +11,7 @@ use gpui::{
 
 use super::session::Ended;
 use super::view::TerminalView;
-use crate::look::{Look, SANS, u};
+use switch_ui::look::{Look, SANS, u};
 
 pub struct TerminalWindow {
     id: String,
@@ -113,8 +113,8 @@ impl Render for TerminalWindow {
                     .flex_none()
                     .items_center()
                     .h(u(30.))
-                    .pl(crate::kit::lights(84.))
-                    .pr(crate::kit::strip_end())
+                    .pl(switch_ui::kit::lights(84.))
+                    .pr(switch_ui::kit::strip_end())
                     .border_b(px(l.w1))
                     .border_color(l.line1)
                     .on_mouse_down(MouseButton::Left, |e, window, _| {
@@ -125,7 +125,7 @@ impl Render for TerminalWindow {
                         }
                     })
                     .child(div().min_w_0().truncate().text_size(u(12.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink2).child(SharedString::from(name)))
-                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(crate::kit::caption_keys(window, &l))),
+                    .when(cfg!(windows), |d| d.child(div().flex_1()).child(switch_ui::kit::caption_keys(window, &l))),
             )
             .child(div().flex_1().min_h_0().child(self.view.clone()))
     }

@@ -1260,6 +1260,8 @@ TRAP_MAX_VOXELS = 60_000_000  # about 60 MB a mask: the whole check stays well u
 TRAP_OPENING_MM = 4.0  # support can come out of a cavity only through an opening at least this wide
 TRAP_CLOSE_MM = 1.2  # part beads closer than twice this are one solid (sparse infill's gaps)
 TRAP_CORNER_MM = float(os.environ.get("TRAP_CORNER_MM", 2.0))  # air this far (through air) from the swept air is a corner, not a pocket
+TRAP_HAND_MM = 20.0  # a hand with a tool reaches support only through an opening this wide
+TRAP_HEAVY_MM3 = 3000.0  # support the hand can't reach from outside, past which removal is heavy bench work (a warning, never a refusal)
 TRAP_MIN_MM3 = 3.0  # trapped support smaller than this is a rasterizing crumb at a wall
 TRAP_LEFT_OUT = re.compile(r"(?i)brim|skirt|prime tower|wipe tower|purge|custom|wipe|unknown")
 
@@ -1313,8 +1315,9 @@ def cube_filter(mask, r: int, grow: bool):
     return out.astype(bool)
 
 
-def trapped_supports(layers: list[dict], names: dict | None = None) -> tuple[list[dict], dict | None]:
-    """Support the part encloses: [{z0, z1, box (mm), mm3, objects}], biggest first, and what to draw them from."""
+def trapped_supports(layers: list[dict], names: dict | None = None, burden: dict | None = None) -> tuple[list[dict], dict | None]:
+    """Support the part encloses: [{z0, z1, box (mm), mm3, objects}], biggest first, and what to draw them from.
+    `burden`, when given, is filled with how much support sits where a hand can't reach from outside (see below)."""
     import numpy as np
     from scipy import ndimage
     if not any(is_support(s[0]) for layer in layers for s in layer["strokes"]):
@@ -1343,6 +1346,8 @@ def trapped_supports(layers: list[dict], names: dict | None = None) -> tuple[lis
     del labels
     reached = cube_filter(out, r + 1, grow=True) & free  # the air a cube from outside sweeps (one voxel to spare)
     del out
+    if burden is not None:
+        burden.update(support_burden(free, sup, v, pad, layers))
     # A corner the cube can't reach into isn't a pocket: support within TRAP_CORNER_MM of that air, through air, comes out.
     reached = ndimage.binary_dilation(reached, iterations=max(1, round(TRAP_CORNER_MM / v)), mask=free)
     trapped = sup & free & ~reached
@@ -1360,6 +1365,35 @@ def trapped_supports(layers: list[dict], names: dict | None = None) -> tuple[lis
     for f in found:
         f["objects"] = trap_objects(layers, f, names or {})
     return found, ({"free": free, "sup": sup, "trapped": groups > 0, "x0": x0, "y0": y0, "pad": pad, "v": v} if found else None)
+
+
+def support_burden(free, sup, v: float, pad: int, layers: list[dict]) -> dict:
+    """How much support is out of a hand's reach: the support voxels in air that a TRAP_HAND_MM cube can't reach from outside the
+    part (rooms behind a window or a door, under a floor, inside a case), against all the support. {support_mm3, inside_mm3,
+    inside_share, floors: [[z0, z1, mm3] ...] the heaviest bands of height}. The 4 mm check above asks whether support can come
+    out at all; this asks how much of it is a room's worth of hand work."""
+    import numpy as np
+    from scipy import ndimage
+    r = max(1, int(round(TRAP_HAND_MM / 2 / v)))
+    roomy = cube_filter(free, r, grow=False)
+    labels, _ = ndimage.label(roomy)
+    del roomy
+    edge = np.unique(np.concatenate([labels[0].ravel(), labels[-1].ravel(), labels[:, 0].ravel(), labels[:, -1].ravel(),
+                                     labels[:, :, 0].ravel(), labels[:, :, -1].ravel()]))
+    out = np.isin(labels, edge[edge > 0])
+    del labels
+    reached = cube_filter(out, r + 1, grow=True) & free
+    del out
+    inside = sup & free & ~reached
+    del reached
+    cell = v**3
+    total, deep = float(sup.sum()) * cell, float(inside.sum()) * cell
+    per_z = inside.reshape(inside.shape[0], -1).sum(axis=1) * cell
+    band = max(1, round(10 / v))  # 10 mm bands, heaviest first
+    bands = sorted(([round((k - pad) * v, 1), round((k + band - pad) * v, 1), round(float(per_z[k:k + band].sum()), 0)]
+                    for k in range(0, len(per_z), band) if per_z[k:k + band].sum() * 1 >= 1), key=lambda b: -b[2])
+    return {"support_mm3": round(total, 0), "inside_mm3": round(deep, 0), "inside_share": round(deep / total, 2) if total else 0.0,
+            "bands": bands[:5]}
 
 
 def trap_objects(layers: list[dict], f: dict, names: dict) -> list[str]:
@@ -1646,9 +1680,9 @@ def check(path: Path, max_z: float | None = None) -> dict:
         if cfg.get("support_on_build_plate_only") == "1":
             warnings.append("supports from the bed only: overhangs above other parts of the model get none; check them, or use --supports everywhere")
 
-    trapped, picture = [], None
+    trapped, picture, burden = [], None, {}
     if supports:
-        found, grid = trapped_supports(layers, names)
+        found, grid = trapped_supports(layers, names, burden)
         if found:
             picture = draw_trapped(found, grid, CACHE / "trapped" / f"{path.name.removesuffix('.gcode.3mf')}-trapped.png", path.name)
             del grid
@@ -1660,11 +1694,19 @@ def check(path: Path, max_z: float | None = None) -> dict:
                             "supports in 3D before printing: re-orient, block that support (a support blocker or support_on_build_plate_only), "
                             "or print as is only if it's a false alarm. Put the picture at the top of the print card")
 
+    if burden.get("inside_mm3", 0) >= TRAP_HEAVY_MM3:
+        warnings.append(f"HEAVY SUPPORT REMOVAL: {burden['inside_mm3'] / 1000:.1f} cm³ of the plate's {burden['support_mm3'] / 1000:.1f} cm³ of support "
+                        f"({burden['inside_share']:.0%}) sits where a hand can't reach from outside the part (behind windows and doors, in rooms, "
+                        "under floors): "
+                        + listing([f"z {b[0]:g}-{b[1]:g}: {b[2] / 1000:.1f} cm³" for b in burden["bands"]], 4)
+                        + ". It comes out piece by piece with cutters and picks, hours at the bench, and thin features (window frames, rails) "
+                        "break doing it. A warning, never a refusal: say it on any card that offers this plate, and prefer a split (each floor "
+                        "printed face-up) or a support blocker in the rooms")
     checked = f"to z {max_z:g}" if max_z is not None and layers and layers[-1]["z"] > max_z else "all"
     print(f"check {path.name}: {cfg.get('filament_type', '?')}, {len(layers)} layers ({checked} checked) in {time.monotonic() - started:.1f} s")
     return {"errors": errors, "warnings": warnings, "tree_floating": bool(tree and islands),
             "wants_brim": bool(small or (not raft and bare_pads) or (tree and perched_pads)),
-            "trapped": trapped, "trapped_picture": str(picture) if picture else None}
+            "trapped": trapped, "trapped_picture": str(picture) if picture else None, "burden": burden}
 
 
 def report_check(path: Path, max_z: float | None = None) -> dict:
@@ -2544,6 +2586,8 @@ def plan_cmd(args):
             result = report_check(path)
         errors = len(result["errors"])
         trapped = {"trapped": result["trapped"], "trapped_picture": result["trapped_picture"]} if result["trapped"] else {}
+        if result.get("burden"):
+            trapped["burden"] = result["burden"]
         if errors and not req["force"]:
             raise PrinterError("not sending: check found errors (fix the slice, or pass force if you've looked and it's fine):\n"
                                + checked.getvalue().rstrip())

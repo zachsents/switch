@@ -140,7 +140,7 @@ struct AskCard: View {
         } else if item.kind == .sealed {
           sealedField
         } else {
-          answer
+          answer.disabled(sending)
           Hairline()
           replyField
         }
@@ -244,11 +244,14 @@ struct AskCard: View {
         .font(SIS.text(16)).lineLimit(1...6).padding(.vertical, 6)
       Button("Send") {
         let words = replying.trimmingCharacters(in: .whitespacesAndNewlines)
-        replying = ""
-        run { try await phone.reply(item, words) }
+        let draft = replying
+        run {
+          try await phone.reply(item, words)
+          if replying == draft { replying = "" }
+        }
       }
       .buttonStyle(KeyStyle())
-      .disabled(replying.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      .disabled(sending || replying.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
     .padding(.horizontal, SIS.inset).padding(.vertical, 8)
   }
@@ -350,6 +353,7 @@ struct AskCard: View {
   /// Holds a command on the item a few seconds with Undo, kept in the Outbox from the tap, so the
   /// app ending first still sends it; then sends it.
   private func hold(_ label: String, _ name: String, _ fields: [String: JSON]) {
+    guard held == nil, !sending else { return }
     failure = nil
     held = label
     var payload = fields
@@ -381,6 +385,8 @@ struct AskCard: View {
   }
 
   private func run(_ action: @escaping () async throws -> Void, closes: Bool = false) {
+    guard !sending else { return }
+    failure = nil
     sending = true
     Task {
       defer { sending = false }

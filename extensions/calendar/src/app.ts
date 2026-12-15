@@ -63,6 +63,8 @@ const list = tool(
       from: Schema.optionalKey(time),
       to: Schema.optionalKey(time),
       query: Schema.optionalKey(Schema.String),
+      /** Preserve each account’s own occurrence and response. */
+      separate: Schema.optionalKey(Schema.Boolean),
       calendar: Schema.optionalKey(Schema.String),
     }),
   },
@@ -72,7 +74,9 @@ const list = tool(
       const from = yield* at(input.from, Date.now())
       const to = yield* at(input.to, from + 7 * DAY)
       const q = input.query?.toLowerCase()
-      const events = c.merged(from, to).filter((e) => {
+      const rows =
+        input.separate === true ? c.store.between(from, to).map((s) => s.event) : c.merged(from, to)
+      const events = rows.filter((e) => {
         if (
           input.calendar !== undefined &&
           e.calendar !== input.calendar &&
