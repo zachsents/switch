@@ -243,7 +243,7 @@ private struct UserWords: View {
   @MainActor private static var kept: [String: AttributedString] = [:]
 
   private static func keep(_ text: String, _ string: AttributedString) {
-    if kept.count >= 600 { kept.removeAll(keepingCapacity: true) }
+    if kept.count >= 2000 { kept.removeAll(keepingCapacity: true) }
     kept[text] = string
   }
 
@@ -257,11 +257,14 @@ private struct UserWords: View {
 
   /// Words linked ahead, off the main thread.
   static func warm(_ texts: [String]) {
-    let todo = Array(Set(texts.filter { !$0.isEmpty && kept[$0] == nil }))
+    var seen = Set<String>()
+    let todo = texts.filter { !$0.isEmpty && kept[$0] == nil && seen.insert($0).inserted }
     guard !todo.isEmpty else { return }
-    Task.detached(priority: .utility) {
-      let made = todo.map { ($0, UserWords.linked($0)) }
-      await MainActor.run { for (text, string) in made where kept[text] == nil { keep(text, string) } }
+    Task.detached(priority: .userInitiated) {
+      for chunk in stride(from: 0, to: todo.count, by: 12).map({ Array(todo[$0..<min($0 + 12, todo.count)]) }) {
+        let made = chunk.map { ($0, UserWords.linked($0)) }
+        await MainActor.run { for (text, string) in made where kept[text] == nil { keep(text, string) } }
+      }
     }
   }
 
@@ -299,8 +302,12 @@ extension Brain {
   func readAhead() {
     var agent: [String] = []
     var user: [String] = []
-    for (id, chat) in chats where spaces[id]?.archived != true {
-      for line in chat.lines.suffix(24) where line.quiet == nil && line.widget == nil {
+    // The spaces last spoken in first, and only what opening one draws at once: past a cache's
+    // worth, the first read were dropped again (on the phone, a first open still parsed its own).
+    let recent = chats.filter { spaces[$0.key]?.archived != true }
+      .sorted { ($0.value.lines.last?.time ?? 0) > ($1.value.lines.last?.time ?? 0) }
+    for (_, chat) in recent {
+      for line in chat.lines.suffix(12).reversed() where line.quiet == nil && line.widget == nil {
         if line.agent { agent.append(line.general) } else { user.append(line.general) }
       }
     }

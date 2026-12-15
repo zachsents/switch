@@ -39,12 +39,16 @@ struct ChatPane: View {
   /// How many of its latest lines it draws: opening a space made every bubble's views at once (its
   /// on-device stall stacks are all bubbles being made and measured), so it opens on the latest
   /// few and takes the rest in a screenful at a time as it's scrolled up to them.
-  @State private var window = Self.first
+  @State private var window = Self.opening
   private static let step = 16
   /// Unscrolled, it takes the lines above in a few at a time, a frame of their own each: on the
   /// phone, the first open of a launch spent a 217 ms frame on 16 at once, 120 ms in.
   private static let few = 4
-  /// A screenful: what's drawn in the frame that opens it, the rest a beat later.
+  /// What the frame that opens it draws: the latest few, the newest at the bottom; the rest of a
+  /// screenful the next frame, while the page still slides in (on the phone, the first open of a
+  /// launch spent its one long frame, 191 ms, making and measuring 8 bubbles at once).
+  private static let opening = 4
+  /// A screenful: drawn by the second frame, the rest a beat later.
   private static let first = 8
   /// The top of the drawn lines is in view (or about to be, as the lazy stack made it).
   @State private var topInView = false
@@ -223,6 +227,11 @@ struct ChatPane: View {
         }
       }
       .task(id: window) {
+        if window == Self.opening {
+          try? await Task.sleep(for: .milliseconds(16))
+          if !Task.isCancelled, window == Self.opening, lines.count > window { window = Self.first }
+          return
+        }
         // Once the push has settled, then a few more each beat while the top's still in view.
         try? await Task.sleep(for: .milliseconds(window == Self.first ? 450 : touched ? 400 : 60))
         if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines, by: touched ? Self.step : Self.few) }

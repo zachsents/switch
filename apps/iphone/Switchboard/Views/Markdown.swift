@@ -103,7 +103,7 @@ struct Markdown: View {
 
   /// A few screens' worth; past that it starts again, rather than keep every reply ever drawn.
   private static func keep(_ text: String, _ made: Parsed) {
-    if kept.count >= 600 { kept.removeAll(keepingCapacity: true) }
+    if kept.count >= 2000 { kept.removeAll(keepingCapacity: true) }
     kept[text] = made
   }
 
@@ -123,11 +123,16 @@ struct Markdown: View {
   /// Texts parsed ahead, off the main thread, so the bubbles that show them draw without parsing:
   /// a space's latest lines, before it's opened.
   static func warm(_ texts: [String]) {
-    let todo = Array(Set(texts.filter { !$0.isEmpty && kept[$0] == nil }))
+    var seen = Set<String>()
+    let todo = texts.filter { !$0.isEmpty && kept[$0] == nil && seen.insert($0).inserted }
     guard !todo.isEmpty else { return }
-    Task.detached(priority: .utility) {
-      let made = todo.map { ($0, Markdown.reading($0)) }
-      await MainActor.run { for (text, parsed) in made where kept[text] == nil { keep(text, parsed) } }
+    // In the order given (the spaces most likely opened first), handed back a few at a time: a
+    // space opened while the rest are still being read finds its own ready.
+    Task.detached(priority: .userInitiated) {
+      for chunk in stride(from: 0, to: todo.count, by: 12).map({ Array(todo[$0..<min($0 + 12, todo.count)]) }) {
+        let made = chunk.map { ($0, Markdown.reading($0)) }
+        await MainActor.run { for (text, parsed) in made where kept[text] == nil { keep(text, parsed) } }
+      }
     }
   }
 
