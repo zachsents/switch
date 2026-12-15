@@ -103,6 +103,8 @@ interface ToolCache {
 const TOOL_CACHES: readonly ToolCache[] = [
   { name: "uv's cache", path: ".cache/uv", trim: ["uv", "cache", "prune"], users: ["uv", "uvx"] },
   { name: "Bun's cache", path: ".bun/install/cache" },
+  { name: "Cargo's unpacked crates", path: ".cargo/registry/src", users: ["cargo", "rustc"] },
+  { name: "Cargo's git checkouts", path: ".cargo/git/checkouts", users: ["cargo", "rustc"] },
   { name: "npm's cache", path: ".npm/_cacache", users: ["npm", "npx"] },
   { name: "pnpm's store", path: "Library/pnpm/store", trim: ["pnpm", "store", "prune"] },
   { name: "Yarn's cache", path: "Library/Caches/Yarn", users: ["yarn"] },
@@ -122,7 +124,7 @@ const KEPT: readonly (readonly [string, string])[] = [
   ["iOS simulators", "Library/Developer/CoreSimulator/Devices"],
   ["Xcode's device support", "Library/Developer/Xcode/iOS DeviceSupport"],
   ["Xcode's archives", "Library/Developer/Xcode/Archives"],
-  ["Cargo's registry", ".cargo/registry"],
+  ["Cargo's registry index and downloads", ".cargo/registry/cache"],
   ["Rust toolchains", ".rustup/toolchains"],
   ["Hugging Face models", ".cache/huggingface"],
   ["PyTorch models", ".cache/torch"],
