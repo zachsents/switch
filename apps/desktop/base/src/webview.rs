@@ -267,13 +267,35 @@ thread_local! {
 
 /// A click anywhere in a window but on the page that has its keys gives them back to the window,
 /// as a click out of a frame takes its focus.
-fn watch_clicks() {
+fn watch_input() {
     if WATCHING.with(|w| w.replace(true)) {
         return;
     }
     use objc2_app_kit::NSEventMask as M;
     let block = block2::RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let e = unsafe { event.as_ref() };
+        // GPUIView handles performKeyEquivalent: before AppKit's Edit menu, even when its
+        // WKWebView child is first responder. A paste can then reach the old gpui field or
+        // the chat's paste-anywhere fallback. Give only an actual web responder its paste;
+        // never read the pasteboard or grant focus because a page asked for it.
+        if e.r#type() == objc2_app_kit::NSEventType::KeyDown {
+            use objc2_app_kit::NSEventModifierFlags as F;
+            if e.modifierFlags().intersection(F::Command | F::Control | F::Shift | F::Option) == F::Command
+                && let Some(w) = e.window(MainThreadMarker::new().expect("main thread"))
+                && let Some(r) = w.firstResponder()
+                && let Some(web) = r.downcast_ref::<Web>()
+                && !web.isHiddenOrHasHiddenAncestor()
+                && e.charactersIgnoringModifiers().is_some_and(|s| s.to_string().eq_ignore_ascii_case("v"))
+            {
+                // SAFETY: WKWebView implements the standard paste: action. The event and
+                // responder belong to this window on the AppKit main thread.
+                unsafe {
+                    let _: () = msg_send![web, paste: std::ptr::null::<NSObject>()];
+                }
+                return std::ptr::null_mut();
+            }
+            return event.as_ptr();
+        }
         if let Some(w) = e.window(MainThreadMarker::new().expect("main thread"))
             && let Some(r) = w.firstResponder()
             && let Some(web) = r.downcast_ref::<Web>()
@@ -290,7 +312,7 @@ fn watch_clicks() {
         }
         event.as_ptr()
     });
-    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(M::LeftMouseDown | M::RightMouseDown | M::OtherMouseDown, &block) };
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(M::LeftMouseDown | M::RightMouseDown | M::OtherMouseDown | M::KeyDown, &block) };
     // It watches for as long as the app runs.
     std::mem::forget(monitor);
 }
@@ -629,7 +651,7 @@ impl WebView {
             }
         };
         let view = Rc::new(view);
-        watch_clicks();
+        watch_input();
         if !cx.has_global::<Pages>() {
             cx.set_global(Pages(RefCell::default(), RefCell::default()));
         }
