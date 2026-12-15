@@ -73,6 +73,8 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     var signpost: OSSignpostIntervalState
     /// The longest frame's parts.
     var longestParts: [String: (n: Int, s: Double)] = [:]
+    /// An open's first frames, each one's length: which of them is the long one.
+    var each: [Double] = []
   }
 
   func start() {
@@ -141,6 +143,7 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     if m.frames == 0 { m.first = delta }
     m.frames += 1
     if delta > m.longest { m.longestParts = Self.frameParts }
+    if m.kind == "open", m.each.count < 24 { m.each.append(delta) }
     Self.frameParts = [:]
     m.longest = max(m.longest, delta)
     if delta > expected * 1.5 {
@@ -178,6 +181,7 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     if m.kind == "open" {
       record["parts"] = Self.json(Self.parts)
       record["longestParts"] = Self.json(m.longestParts)
+      record["frameMs"] = .array(m.each.map { .number(Self.ms($0)) })
     }
     batch.append(.object(record))
     if batch.count >= 12 { flush() }

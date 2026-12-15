@@ -41,6 +41,9 @@ struct ChatPane: View {
   /// few and takes the rest in a screenful at a time as it's scrolled up to them.
   @State private var window = Self.first
   private static let step = 16
+  /// Unscrolled, it takes the lines above in a few at a time, a frame of their own each: on the
+  /// phone, the first open of a launch spent a 217 ms frame on 16 at once, 120 ms in.
+  private static let few = 4
   /// A screenful: what's drawn in the frame that opens it, the rest a beat later.
   private static let first = 8
   /// The top of the drawn lines is in view (or about to be, as the lazy stack made it).
@@ -109,9 +112,9 @@ struct ChatPane: View {
   }
 
   /// Older lines above the drawn ones: the next held ones, or the core's.
-  private func more(_ drawn: [Brain.ChatLine], _ lines: [Brain.ChatLine]) {
+  private func more(_ drawn: [Brain.ChatLine], _ lines: [Brain.ChatLine], by: Int = Self.step) {
     paging = drawn.first?.line.seq ?? 0
-    if drawn.count < lines.count { window += Self.step } else { phone.olderChat(id) }
+    if drawn.count < lines.count { window += by } else { phone.olderChat(id) }
   }
 
   var body: some View { Perf.timed("ChatPane") { timedBody } }
@@ -220,8 +223,9 @@ struct ChatPane: View {
         }
       }
       .task(id: window) {
-        try? await Task.sleep(for: .milliseconds(window == Self.first ? 120 : 400))
-        if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines) }
+        // Once the push has settled, then a few more each beat while the top's still in view.
+        try? await Task.sleep(for: .milliseconds(window == Self.first ? 450 : touched ? 400 : 60))
+        if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines, by: touched ? Self.step : Self.few) }
       }
       .onChange(of: lines.count) { settle(lines) }
       .onChange(of: phone.chatAt[id]) {

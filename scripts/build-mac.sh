@@ -44,11 +44,18 @@ serve() {
 # In the source's copy so even existing build Macs pick up the guard.
 queue() {
   export CARGO_BUILD_JOBS=2
-  exec /usr/bin/lockf -k "$HOME/.switch/heavy.lock" sh "$0" guarded "$@"
+  # Wait for disk and load first, with no lock held; then take the lock and re-check once. If the
+  # Mac stopped being ready meanwhile (75), the lock is released and the wait starts over.
+  while :; do
+    sh "$(dirname "$0")/desktop-ready.sh"
+    rc=0
+    /usr/bin/lockf -k "$HOME/.switch/heavy.lock" sh "$0" guarded "$@" || rc=$?
+    [ "$rc" = 75 ] || exit "$rc"
+  done
 }
 
 guarded() {
-  sh "$(dirname "$0")/desktop-ready.sh"
+  READY_ONCE=1 sh "$(dirname "$0")/desktop-ready.sh" || exit $?
   build "$@"
 }
 

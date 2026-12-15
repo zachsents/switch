@@ -20,6 +20,7 @@ export type Person = typeof person.Type
 export const event = Schema.Struct({
   /** `<calendar>/<the provider's id>`. */
   id: Schema.String,
+  revision: Schema.optionalKey(Schema.String),
   calendar: Schema.String,
   /** The calendar's name, as the user sees it. */
   calendarName: Schema.String,

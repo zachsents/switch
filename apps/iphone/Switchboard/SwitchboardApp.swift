@@ -170,6 +170,7 @@ final class Phone {
 
   private func snapshot(_ seq: Int, _ state: Snapshot) {
     brain.applySnapshot(seq, state)
+    brain.readAhead()
     Push.shared.tidy(open: Set(brain.actions.keys))
     if let wanted {
       self.wanted = nil

@@ -133,13 +133,21 @@ struct Blip<Mark: View, Whole: View, Actions: View>: View {
 /// A blip's few words: its text's first clause, up to about forty characters.
 func blipGist(_ text: String) -> String {
   let line = text.components(separatedBy: "\n").first ?? text
-  let first =
-    line.range(of: #"(?<=[.;:])\s|\s[–—]\s"#, options: .regularExpression).map { String(line[..<$0.lowerBound]) } ?? line
-  let clause = first.replacingOccurrences(of: #"[.;:,]$"#, with: "", options: .regularExpression)
+  let first = Gist.clauseEnd.firstMatch(in: line, range: NSRange(line.startIndex..., in: line))
+    .flatMap { Range($0.range, in: line) }.map { String(line[..<$0.lowerBound]) } ?? line
+  let clause = Gist.stop.stringByReplacingMatches(in: first, range: NSRange(first.startIndex..., in: first), withTemplate: "")
   guard clause.count > 44 else { return clause }
   let head = String(clause.prefix(42))
-  let cut = head.range(of: #"\s\S*$"#, options: .regularExpression).map { String(head[..<$0.lowerBound]) } ?? head
+  let cut = Gist.lastWord.firstMatch(in: head, range: NSRange(head.startIndex..., in: head))
+    .flatMap { Range($0.range, in: head) }.map { String(head[..<$0.lowerBound]) } ?? head
   return cut + "…"
+}
+
+/// A gist's patterns, each made once: a pattern given as words is compiled again on every use.
+private enum Gist {
+  nonisolated(unsafe) static let clauseEnd = try! NSRegularExpression(pattern: #"(?<=[.;:])\s|\s[–—]\s"#)
+  nonisolated(unsafe) static let stop = try! NSRegularExpression(pattern: #"[.;:,]$"#)
+  nonisolated(unsafe) static let lastWord = try! NSRegularExpression(pattern: #"\s\S*$"#)
 }
 
 /// A blip's mark: an SF Symbol drawn small.

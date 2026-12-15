@@ -502,12 +502,17 @@ def colour_3mf(path, names):
     shutil.move(tmp, path)
 
 
+Z_TO_Y_UP = trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0])
+"""(x, y, z) to (x, z, -y): the plate's up (+Z, the print's) becomes glTF's (+Y)."""
+
+
 def glb(parts, path):
     """The plate as a .glb: each object its own mesh with its own named PBR material, so any glTF viewer shows the colours."""
     from trimesh.visual.material import PBRMaterial
     scene = trimesh.Scene()
     for name, m in parts:
         m = m.copy()
+        m.apply_transform(Z_TO_Y_UP)  # glTF is Y-up, a plate is Z-up: else the part lies on its side
         m.visual = trimesh.visual.TextureVisuals(material=PBRMaterial(name=name, baseColorFactor=GLB_RGBA[name],
                                                                       metallicFactor=0.0, roughnessFactor=0.8))
         scene.add_geometry(m, node_name=name, geom_name=name)

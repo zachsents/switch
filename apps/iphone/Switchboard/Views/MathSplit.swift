@@ -5,9 +5,9 @@ import Foundation
 /// the words only when its dollars hug it (no space after the opening one, none before the closing
 /// one, no digit after it), so "$215" and "costs $5 and $10" stay money; `\$` is a dollar, and
 /// nothing in code is math.
-enum MathSplit {
-  struct Segment: Equatable {
-    enum Kind: String { case text, inline, display }
+nonisolated enum MathSplit {
+  nonisolated struct Segment: Equatable {
+    nonisolated enum Kind: String { case text, inline, display }
     let kind: Kind
     let text: String
   }

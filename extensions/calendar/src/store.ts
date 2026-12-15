@@ -314,9 +314,9 @@ export const openStore = (file: string) => {
       >("SELECT id, tool, args, item, summary, done_at FROM held WHERE id = ?")
       .get(id)
 
-  const heldDone = (id: string) => {
-    db.query("UPDATE held SET done_at = ? WHERE id = ?").run(Date.now(), id)
-  }
+  const heldDone = (id: string) =>
+    db.query("UPDATE held SET done_at = ? WHERE id = ? AND done_at IS NULL").run(Date.now(), id)
+      .changes === 1
 
   return {
     db,

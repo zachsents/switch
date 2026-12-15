@@ -415,7 +415,7 @@ nonisolated enum Quiet: Hashable {
   case learned(id: String, restore: [String])
 }
 
-nonisolated struct BackgroundJob: Sendable {
+nonisolated struct BackgroundJob: Sendable, Equatable {
   let name: String
   let since: Double
 
@@ -835,7 +835,8 @@ nonisolated struct Snapshot: Sendable {
 
   func changed(_ key: String) { ticks[key]?.n += 1 }
 
-  func changedAll() { for tick in ticks.values { tick.n += 1 } }
+  /// The keys `which` picks, changed.
+  func changed(_ which: (String) -> Bool) { for (key, tick) in ticks where which(key) { tick.n += 1 } }
 }
 
 /// The brain as the app reads it: the snapshot's projections, then the log folded in, as the
@@ -932,8 +933,15 @@ final class Brain {
 
   /// The core's client view, replacing what was held.
   func applySnapshot(_ seq: Int, _ s: Snapshot) {
-    spaces = s.spaces
-    prefs = s.prefs
+    // Each part set only when it differs: a snapshot again on coming back to the app (or on a
+    // reconnect) is mostly what's held already, and setting a part redraws every view that reads
+    // it, each chat on the stack laying out all its bubbles again with nothing changed.
+    func keep<T: Equatable>(_ path: ReferenceWritableKeyPath<Brain, T>, _ value: T) {
+      if self[keyPath: path] != value { self[keyPath: path] = value }
+    }
+    keep(\.spaces, s.spaces)
+    keep(\.prefs, s.prefs)
+    let changedThreads = Set(threads.keys).union(s.threads.keys).filter { threads[$0] != s.threads[$0] }
     threads = s.threads
     var opened: [Int: String] = [:]
     var blocked: [String: String] = [:]
@@ -943,27 +951,30 @@ final class Brain {
       if !t.blocked.isEmpty { blocked[id] = t.blocked }
       if t.status == "running" { now.insert(id) }
     }
-    blockers = blocked
+    keep(\.blockers, blocked)
     openedAt = opened
-    if running != now { running = now }
+    keep(\.running, now)
+    let changedChats = Set(chats.keys).union(s.chats.keys).filter { chats[$0] != s.chats[$0] }
     chats = s.chats
-    actions = s.actions
-    revising = s.revising
-    closedActions = s.closedActions
-    expectations = s.expectations
-    backgroundJobs = s.backgroundJobs
-    activities = s.activities
-    extensions = s.extensions
-    accounts = s.accounts
-    widgets = s.widgets
-    warm = s.warm
-    reads = s.reads
-    replies = s.replies
+    keep(\.actions, s.actions)
+    keep(\.revising, s.revising)
+    keep(\.closedActions, s.closedActions)
+    keep(\.expectations, s.expectations)
+    keep(\.backgroundJobs, s.backgroundJobs)
+    keep(\.activities, s.activities)
+    keep(\.extensions, s.extensions)
+    keep(\.accounts, s.accounts)
+    keep(\.widgets, s.widgets)
+    keep(\.warm, s.warm)
+    keep(\.reads, s.reads)
+    keep(\.replies, s.replies)
     self.seq = seq
-    pending = [:]
-    ready = true
-    threadSignals.changedAll()
-    chatSignals.changedAll()
+    keep(\.pending, [:])
+    keep(\.ready, true)
+    threadSignals.changed { key in
+      changedThreads.contains(key.hasPrefix("head:") ? String(key.dropFirst(5)) : key.hasPrefix("stream:") ? String(key.dropFirst(7)) : key)
+    }
+    chatSignals.changed { changedChats.contains($0) }
   }
 
   nonisolated static func line(_ j: JSON) -> Line {

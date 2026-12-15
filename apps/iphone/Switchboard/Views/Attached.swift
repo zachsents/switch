@@ -458,8 +458,12 @@ struct Gallery: View {
         for await (i, url) in group { all[i] = url }
         return all
       }
+      guard let tapped = fetched[at] else {
+        opening = nil
+        return
+      }
+      _ = await Warm.forPreview(tapped)
       opening = nil
-      guard let tapped = fetched[at] else { return }
       files = fetched.compactMap(\.self)
       preview = tapped
     }
@@ -656,7 +660,9 @@ struct Opens: ViewModifier {
     failure = nil
     Task {
       do {
-        then(try await Blobs.file(attachment))
+        // Its kind read off the main thread first: Quick Look and the share sheet read it on it.
+        let file = try await Blobs.file(attachment)
+        then(await Warm.forPreview(file))
       } catch {
         failure = (error as? Blobs.Failed)?.reason ?? "Didn't download"
       }

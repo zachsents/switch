@@ -3,7 +3,7 @@
 // invites live in the providers, so they stay the source of truth: a write lands there first.
 import { Context, Effect, Layer, Option, Queue, Schema } from "effect"
 
-import { AppEvents, Host, isJson } from "switch-ext-kit"
+import { AppEvents, Asks, Host, isJson } from "switch-ext-kit"
 import type { Followed } from "switch-ext-kit"
 import { hookUrl } from "./hooks/hooks.ts"
 import type { Post, Reply } from "./hooks/hooks.ts"
@@ -52,8 +52,26 @@ const BEAT_MS = 5 * MINUTE
 type Due = string
 const ALL: Due = "all"
 
-const hhmm = (ms: number) =>
-  new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+const schedule = (ms: number) =>
+  new Date(ms).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  })
+
+const describeChange = (fields: Fields) =>
+  [
+    ...(fields.title === undefined ? [] : [`title: ${fields.title}`]),
+    ...(fields.start === undefined ? [] : [`start: ${schedule(fields.start)}`]),
+    ...(fields.end === undefined ? [] : [`end: ${schedule(fields.end)}`]),
+    ...(fields.location === undefined ? [] : [`location: ${fields.location ?? "none"}`]),
+    ...(fields.notes === undefined ? [] : [`notes: ${fields.notes ?? "none"}`]),
+    ...(fields.busy === undefined ? [] : [fields.busy ? "busy" : "free"]),
+    ...(fields.allDay === undefined ? [] : [fields.allDay ? "all day" : "timed"]),
+  ].join(", ")
 
 const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString()
 
@@ -715,15 +733,25 @@ const make = (settings: Settings) =>
       })
 
     /** Held for the user: the write would email others, so an action item asks first. */
-    const hold = (tool: string, args: unknown, what: string, who: readonly string[]) =>
+    const hold = (
+      tool: string,
+      args: unknown,
+      what: string,
+      who: readonly string[],
+      before?: Event,
+    ) =>
       Effect.gen(function* holding() {
         const id = heldId()
-        const r = yield* core.actionItem(
-          `Send: ${what}`,
-          `${what}. Google emails ${who.join(", ")}. Approve, and I send it (${id}).`,
-        )
-        const item = r !== null && typeof r.id === "string" ? r.id : null
-        store.hold({ id, tool, args, item, summary: what })
+        const asks = yield* Effect.serviceOption(Asks)
+        if (Option.isNone(asks)) {
+          return yield* Effect.fail(new Error("Calendar approval unavailable"))
+        }
+        const { id: item } = yield* asks.value.open({
+          kind: "approval",
+          title: "Calendar",
+          body: `${what}. Google emails ${who.join(", ")}.`,
+        })
+        store.hold({ id, tool, args: { request: args, before }, item, summary: what })
         const held: Held = {
           held: id,
           item,
@@ -732,7 +760,7 @@ const make = (settings: Settings) =>
         return held
       })
 
-    /** A held write may go once the user closed its item as done. */
+    /** A held write may go once the user approved its item. */
     const approvedArgs = (held: string, tool: string) =>
       Effect.gen(function* approving() {
         const h = store.held(held)
@@ -742,13 +770,32 @@ const make = (settings: Settings) =>
         if (h.done_at !== null) {
           return yield* Effect.fail(new Error(`${held} was sent already`))
         }
-        const ok = h.item !== null && (yield* core.itemDone(h.item))
+        const ok = h.item !== null && (yield* core.itemApproved(h.item))
         if (!ok) {
           return yield* Effect.fail(new Error("Not approved yet"))
         }
-        store.heldDone(held)
-        const args: unknown = JSON.parse(h.args)
-        return args
+        const saved = Schema.decodeUnknownSync(
+          Schema.fromJsonString(
+            Schema.Struct({
+              request: Schema.Unknown,
+              before: Schema.optionalKey(event),
+            }),
+          ),
+        )(h.args)
+        if (saved.before !== undefined) {
+          const current = yield* find(saved.before.id)
+          if (
+            current.revision !== saved.before.revision ||
+            changesOf(current, saved.before).length > 0 ||
+            current.organizer?.email !== saved.before.organizer?.email
+          ) {
+            return yield* Effect.fail(new Error("Event changed since approval was requested"))
+          }
+        }
+        if (!store.heldDone(held)) {
+          return yield* Effect.fail(new Error(`${held} was claimed already`))
+        }
+        return saved.request
       })
 
     const create = (input: {
@@ -772,8 +819,13 @@ const make = (settings: Settings) =>
         if (guests.length > 0 && input.approved !== true) {
           return yield* hold(
             "create",
-            input,
-            `Invite to ${input.fields.title}, ${hhmm(input.fields.start)}`,
+            {
+              ...input.fields,
+              calendar: calendar.id,
+              attendees: guests,
+              call: input.call === true,
+            },
+            `Invite from ${calendar.account}: ${describeChange(input.fields)}${input.call === true ? ", Google Meet" : ""}`,
             guests,
           )
         }
@@ -834,9 +886,21 @@ const make = (settings: Settings) =>
           f = { ...f, allDay: before.allDay }
         }
         if (guests.length > 0 && input.approved !== true) {
-          return yield* hold("update", input, `Change ${before.title}`, guests)
+          return yield* hold(
+            "update",
+            { id: before.id, ...f },
+            `Change ${before.title} (${schedule(before.start)}, ${calendar.account}): ${describeChange(f)}`,
+            guests,
+            before,
+          )
         }
-        const after = yield* google.patch(calendar, before.id, f, guests.length > 0)
+        const after = yield* google.patch(
+          calendar,
+          before.id,
+          f,
+          guests.length > 0,
+          before.revision,
+        )
         if (after.id !== before.id) {
           store.put({ ...before, status: "cancelled" })
         }
@@ -868,9 +932,15 @@ const make = (settings: Settings) =>
           )
         }
         if (guests.length > 0 && input.approved !== true) {
-          return yield* hold("cancel", input, `Cancel ${before.title}`, guests)
+          return yield* hold(
+            "cancel",
+            input,
+            `Cancel ${before.title} (${schedule(before.start)}, ${calendar.account})`,
+            guests,
+            before,
+          )
         }
-        yield* google.remove(calendar, before.id, guests.length > 0)
+        yield* google.remove(calendar, before.id, guests.length > 0, before.revision)
         const write = yield* logged(
           input.undoes === undefined ? "cancel" : "undo",
           calendar,
@@ -900,11 +970,21 @@ const make = (settings: Settings) =>
         const notify = input.notify === true
         if (notify && input.approved !== true) {
           const organizer = before.organizer?.email ?? "the organizer"
-          return yield* hold("rsvp", input, `Answer ${before.title}: ${input.response}`, [
-            organizer,
-          ])
+          return yield* hold(
+            "rsvp",
+            input,
+            `Answer ${before.title} (${schedule(before.start)}, ${calendar.account}): ${input.response}`,
+            [organizer],
+            before,
+          )
         }
-        const after = yield* google.respond(calendar, before.id, input.response, notify)
+        const after = yield* google.respond(
+          calendar,
+          before.id,
+          input.response,
+          notify,
+          before.revision,
+        )
         const write = yield* logged(
           input.undoes === undefined ? "rsvp" : "undo",
           calendar,
@@ -937,6 +1017,11 @@ const make = (settings: Settings) =>
         }
         if (w.before !== null && w.after === null) {
           const b = w.before
+          if (others(b).length > 0) {
+            return yield* Effect.fail(
+              new Error("Restoring a shared event requires a new invitation"),
+            )
+          }
           // Google keeps a cancelled event: confirming it brings it back as it was.
           const after = yield* google.patch(
             calendar,

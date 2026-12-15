@@ -1,6 +1,8 @@
 #!/bin/sh
-# Under the build Mac's shared heavy.lock. Wait here, not in the core deploy or
-# behind a marker that can outlive the pressure. Only diagnostics go to stderr.
+# Waits for the build Mac to be ready. Run it BEFORE taking the shared heavy.lock (a build never sits
+# on the lock while it waits for disk or load: every other heavy job would queue behind it). With
+# READY_ONCE=1 it checks once, under the lock, and exits 75 when not ready so the caller releases
+# the lock and waits again. Only diagnostics go to stderr.
 set -eu
 here=$(dirname "$0")
 while :; do
@@ -14,5 +16,6 @@ while :; do
   else
     echo "desktop: waiting for load and memory to ease" >&2
   fi
+  [ -z "${READY_ONCE:-}" ] || exit 75
   sleep 30
 done

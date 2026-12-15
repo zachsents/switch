@@ -85,15 +85,20 @@ extension ActionItem {
   /// A draft's words as they went: as approved, else as the card showed them.
   func went(_ d: Draft) -> String { answer?.drafts[d.name] ?? shown(d) }
 
+  /// A label's "To …" and an address in brackets, each made once (a regex literal is parsed again
+  /// each time it's evaluated, here each time an ask in the chat is drawn).
+  nonisolated(unsafe) private static let addressed = /^(?i)(?:\p{L}+\s+)?to\s+(.+)$/
+  nonisolated(unsafe) private static let bracketed = /[<(]([^>)]+)[>)]/
+
   /// Who a draft goes to, from its label ("To Ann Lee <ann@x.com> · Re: …", "Email to ann@x.com"):
   /// the name it gives, else the address; nil when it names no one.
   static func recipient(_ label: String, to: String?) -> String? {
     let head = label.components(separatedBy: " · ").first ?? ""
-    guard let m = head.firstMatch(of: /^(?i)(?:\p{L}+\s+)?to\s+(.+)$/) else { return to.flatMap { $0.isEmpty ? nil : $0 } }
+    guard let m = head.firstMatch(of: Self.addressed) else { return to.flatMap { $0.isEmpty ? nil : $0 } }
     let named = String(m.1).trimmingCharacters(in: .whitespaces)
     let name = named.split(whereSeparator: { $0 == "<" || $0 == "(" }).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
     if !name.isEmpty, !named.hasPrefix("<"), !named.hasPrefix("(") { return name }
-    if let inner = named.firstMatch(of: /[<(]([^>)]+)[>)]/) { return String(inner.1) }
+    if let inner = named.firstMatch(of: Self.bracketed) { return String(inner.1) }
     return named
   }
 
