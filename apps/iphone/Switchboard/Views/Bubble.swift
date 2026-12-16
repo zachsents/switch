@@ -314,6 +314,13 @@ extension Brain {
     Markdown.warm(agent)
     UserWords.warm(user)
   }
+
+  /// One chat's lines read ahead, the newest first.
+  func readAhead(_ lines: [Line]) {
+    let shown = lines.reversed().filter { $0.quiet == nil && $0.widget == nil }
+    Markdown.warm(shown.filter(\.agent).map(\.general))
+    UserWords.warm(shown.filter { !$0.agent }.map(\.general))
+  }
 }
 
 /// The agent's words as Markdown: its detail, or past about 24 lines, opens from More.
@@ -699,6 +706,15 @@ private struct InsetStack: Layout {
   }
 
   private func measure(_ proposal: ProposedViewSize, _ subviews: Subviews, _ cache: inout Cache) -> CGSize {
+    // Words alone, no insets: measured once, its width and height together (the two passes below
+    // laid a bubble's words out twice, the larger share of a scroll's stalled frames).
+    if subviews.count == 1, !subviews[0][Stretched.self] {
+      if let kept = cache.widest[proposal.width], let height = cache.heights[kept]?.first { return CGSize(width: kept, height: height) }
+      let size = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+      cache.widest[proposal.width] = size.width
+      cache.heights[size.width] = [size.height]
+      return size
+    }
     let width = widest(proposal, subviews, &cache)
     let height = heights(width, subviews, &cache).reduce(0, +)
     return CGSize(width: width, height: height)

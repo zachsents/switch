@@ -40,7 +40,6 @@ struct ChatPane: View {
   /// on-device stall stacks are all bubbles being made and measured), so it opens on the latest
   /// few and takes the rest in a screenful at a time as it's scrolled up to them.
   @State private var window = Self.opening
-  private static let step = 16
   /// Unscrolled, it takes the lines above in a few at a time, a frame of their own each: on the
   /// phone, the first open of a launch spent a 217 ms frame on 16 at once, 120 ms in.
   private static let few = 4
@@ -116,7 +115,7 @@ struct ChatPane: View {
   }
 
   /// Older lines above the drawn ones: the next held ones, or the core's.
-  private func more(_ drawn: [Brain.ChatLine], _ lines: [Brain.ChatLine], by: Int = Self.step) {
+  private func more(_ drawn: [Brain.ChatLine], _ lines: [Brain.ChatLine], by: Int = Self.few) {
     paging = drawn.first?.line.seq ?? 0
     if drawn.count < lines.count { window += by } else { phone.olderChat(id) }
   }
@@ -233,8 +232,8 @@ struct ChatPane: View {
           return
         }
         // Once the push has settled, then a few more each beat while the top's still in view.
-        try? await Task.sleep(for: .milliseconds(window == Self.first ? 450 : touched ? 400 : 60))
-        if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines, by: touched ? Self.step : Self.few) }
+        try? await Task.sleep(for: .milliseconds(window == Self.first ? 450 : touched ? 50 : 60))
+        if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines, by: Self.few) }
       }
       .onChange(of: lines.count) { settle(lines) }
       .onChange(of: phone.chatAt[id]) {
@@ -243,6 +242,10 @@ struct ChatPane: View {
       }
       .onAppear {
         Perf.shared.lines = lines.count
+        // The rest of what it holds, read ahead off the main thread before it's scrolled up to:
+        // bubbles that parsed their words as they came in stalled the scroll (on the phone, 100 to
+        // 125 ms frames a second apart).
+        brain.readAhead(lines.map(\.line))
         if root == nil, phone.chatAt[id] != nil {
           settle(lines)
         } else if !positioned {
