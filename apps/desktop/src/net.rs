@@ -417,7 +417,11 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
                 TAILNET_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
                 let offline = off || matches!(&other, Ok(Err(e)) if no_network(e));
                 if let Some(for_) = down.failed(offline) {
-                    if for_ > Duration::from_secs(180) {
+                    if for_ > Duration::from_secs(180) && internet_down().await {
+                        // Joined to a network that goes nowhere (a hotspot or a Wi-Fi with no uplink): the
+                        // core isn't what's out of reach, so this stretch starts over like being offline.
+                        down = DownClock::default();
+                    } else if for_ > Duration::from_secs(180) {
                         let why = match &other {
                             Ok(Err(e)) => e.to_string(),
                             _ => "timed out".into(),
@@ -565,6 +569,16 @@ fn no_network(e: &WsError) -> bool {
     matches!(io.kind(), NetworkUnreachable | NetworkDown | HostUnreachable | AddrNotAvailable)
         || io.to_string().contains("failed to lookup address")
         || io.to_string().contains("nodename nor servname")
+}
+
+/// Whether this Mac reaches no public address at all: its network has an address and a route, yet
+/// nothing past it answers (Dec 16: the Air sat 23 minutes on a Wi-Fi with no uplink, its dials to the
+/// core timing out and filed as "Can't reach the core"). Two well-known resolvers on the HTTPS port,
+/// tried at once; one answering is internet enough, and then the core is what's out of reach.
+async fn internet_down() -> bool {
+    let dial = |addr: &'static str| async move { matches!(tokio::time::timeout(Duration::from_secs(4), tokio::net::TcpStream::connect(addr)).await, Ok(Ok(_))) };
+    let (a, b) = tokio::join!(dial("1.1.1.1:443"), dial("8.8.8.8:443"));
+    !a && !b
 }
 
 /// Whether the last failed dial found this Mac off the tailnet its core is on (Tailscale stopped):
