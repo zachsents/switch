@@ -32,6 +32,7 @@ import {
   start,
   tail,
   took,
+  Unreadable,
 } from "./jobs.ts"
 import type { Job } from "./jobs.ts"
 import { unfollowedWhy } from "./failing.ts"
@@ -84,6 +85,18 @@ export const Heartbeat = defineEvent(
 /** What a throwing step says, as the tool's failure. */
 const attempt = <A>(f: () => A) =>
   Effect.try({ try: f, catch: (e) => (e instanceof Error ? e : new Error(String(e))) })
+
+/** What a log lookup says no to (a job or file the caller named that isn't there) is a refusal, not the extension failing. */
+const logLookup = <A>(f: () => A) =>
+  Effect.try({
+    try: f,
+    catch: (e) =>
+      e instanceof Unreadable
+        ? new Rejected({ reason: e.message, check: true })
+        : e instanceof Error
+          ? e
+          : new Error(String(e)),
+  })
 
 const said = (e: unknown) =>
   (e instanceof Error ? e.message : String(e)).split("\n")[0]?.slice(0, 160) ?? ""
@@ -254,7 +267,7 @@ const logOf = (job: string, lines: number) => {
     const names = all()
       .map((x) => x.name)
       .join(", ")
-    throw new Error(
+    throw new Unreadable(
       j === undefined ? `no job ${job}; jobs: ${names || "none"}` : `${job} has no log`,
     )
   }
@@ -291,7 +304,7 @@ const status = tool(
         }))
       const lines = Math.max(1, Math.min(400, Math.round(input.lines ?? 40)))
       const log =
-        input.job === undefined ? null : yield* attempt(() => logOf(input.job ?? "", lines))
+        input.job === undefined ? null : yield* logLookup(() => logOf(input.job ?? "", lines))
       return {
         ...about,
         ...vitals(),

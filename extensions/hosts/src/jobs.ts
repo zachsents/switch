@@ -143,6 +143,11 @@ export const matching = (words: string, procs = processes()) => {
 // oxlint-disable-next-line no-control-regex
 const ANSI = /\u001B\[[\d;?]*[A-Za-z]/gu
 
+/** A log the caller named that can't be read (no such file, a folder): theirs to fix, not this extension failing. */
+export class Unreadable extends Error {}
+
+const NOT_A_LOG = new Set(["ENOENT", "ENOTDIR", "EISDIR", "EACCES"])
+
 /** A file's last `lines` lines, as a terminal would have left them (a progress bar's last state). */
 export const tail = (file: string, lines: number): string[] => {
   let fd: number | null = null
@@ -162,12 +167,11 @@ export const tail = (file: string, lines: number): string[] => {
     }
     return got.slice(-lines)
   } catch (error) {
-    throw new Error(
-      `can't read ${file}: ${error instanceof Error ? error.message : String(error)}`,
-      {
-        cause: error,
-      },
-    )
+    const why = `can't read ${file}: ${error instanceof Error ? error.message : String(error)}`
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    throw code !== undefined && NOT_A_LOG.has(code)
+      ? new Unreadable(why, { cause: error })
+      : new Error(why, { cause: error })
   } finally {
     if (fd !== null) {
       closeSync(fd)
