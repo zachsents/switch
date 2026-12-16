@@ -174,6 +174,38 @@ class CornerRule(unittest.TestCase):
         self.assertEqual(bambu.brim_ear_points([[], []], 10), "")
 
 
+class PlateObjects(unittest.TestCase):
+    """What skip reads: slice_info's identify_ids and names, placed by plate_1.json's boxes (whose ids are Studio's
+    print-object ids, not the identify_ids, so they're matched by name)."""
+
+    def plate(self, info: str, boxes: list[dict]) -> Path:
+        import json, tempfile, zipfile  # noqa: E401
+        path = Path(tempfile.mkdtemp()) / "p.gcode.3mf"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("Metadata/slice_info.config", info)
+            z.writestr("Metadata/plate_1.json", json.dumps({"bbox_objects": boxes}))
+        self.addCleanup(lambda: __import__("shutil").rmtree(path.parent, ignore_errors=True))
+        return path
+
+    def test_each_object_with_its_id_and_where_it_sits(self):
+        info = ('<config><plate><metadata key="label_object_enabled" value="true"/>'
+                '<object identify_id="88" name="guard-w9.60-3dot.stl" skipped="false" />'
+                '<object identify_id="77" name="guard-w9.50-2dot.stl" skipped="false" />'
+                '<object identify_id="66" name="guard-w9.40-1dot.stl" skipped="false" /></plate></config>')
+        boxes = [{"id": 52, "name": "guard-w9.60-3dot.stl", "bbox": [182.3, 164.7, 204.0, 186.4]},
+                 {"id": 53, "name": "guard-w9.50-2dot.stl", "bbox": [146.0, 164.7, 167.6, 186.4]},
+                 {"id": 54, "name": "guard-w9.40-1dot.stl", "bbox": [164.2, 133.6, 185.7, 155.3]}]
+        plate = bambu.plate_objects(self.plate(info, boxes))
+        self.assertTrue(plate["labels"])
+        self.assertEqual([(o["index"], o["id"], o["name"], o["where"]) for o in plate["objects"]],
+                         [(1, 88, "guard-w9.60-3dot", "back-right"), (2, 77, "guard-w9.50-2dot", "back-left"), (3, 66, "guard-w9.40-1dot", "front")])
+
+    def test_a_plate_without_labels_says_so(self):
+        info = ('<config><plate><metadata key="label_object_enabled" value="false"/>'
+                '<object identify_id="2" name="a.stl" skipped="false" /></plate></config>')
+        self.assertFalse(bambu.plate_objects(self.plate(info, []))["labels"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

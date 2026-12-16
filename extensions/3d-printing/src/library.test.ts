@@ -45,3 +45,36 @@ test.skipIf(Bun.which("uv") === null)(
   },
   300_000,
 )
+
+// A multi-object plate sliced here labels its objects, so one can be skipped mid-print (lib/test_labels.py). Slices
+// with Bambu Studio's CLI, so only where it's installed.
+test.skipIf(
+  Bun.which("uv") === null ||
+    !(await Bun.file("/Applications/BambuStudio.app/Contents/MacOS/BambuStudio").exists()),
+)(
+  "a sliced plate labels its objects",
+  () => {
+    const lib = path.join(import.meta.dir, "..", "lib")
+    const run = Bun.spawnSync(
+      [
+        "uv",
+        "run",
+        "--quiet",
+        "--with",
+        "numpy",
+        "--with",
+        "scipy",
+        "--with",
+        "pillow",
+        "python",
+        "-m",
+        "unittest",
+        "test_labels",
+      ],
+      { cwd: lib, stdout: "pipe", stderr: "pipe" },
+    )
+    expect(run.stderr.toString()).toContain("OK")
+    expect(run.exitCode).toBe(0)
+  },
+  900_000,
+)

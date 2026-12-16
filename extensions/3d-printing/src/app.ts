@@ -26,6 +26,8 @@ import {
 } from "switch-ext-kit"
 import type { AsksService, Draft, WidgetDef } from "switch-ext-kit"
 import { Camera, eyeFor } from "./camera.ts"
+import { decodePlate, listOf, pick, skipObjects, skippedOf } from "./skip.ts"
+import type { Plate as PlateObjects } from "./skip.ts"
 import {
   addPrinter,
   COMMANDS,
@@ -44,7 +46,7 @@ import { ftpsCard } from "./files.ts"
 import type { Card } from "./files.ts"
 import { history, loadJobs, printingMs, record, saveJobs } from "./jobs.ts"
 import type { Job, JobTimelapse } from "./jobs.ts"
-import { libraryJson } from "./lib.ts"
+import { libraryJson, WORK } from "./lib.ts"
 import { Link, mqttDial } from "./link.ts"
 import type { Reply } from "./link.ts"
 import { noActivities } from "./live.ts"
@@ -932,6 +934,91 @@ const resume = control(
   "Resume a paused job. plateMarker: false first turns off the plate marker check (as options does), for a job paused on 05008062.",
 )
 const stop = control("stop", "Stop a printer's job. It can't be resumed.")
+
+/** The objects on the plate a printer runs, from the copy sent to it (work/send), or null when none is kept. */
+const plateOf = async (file: string): Promise<PlateObjects | null> => {
+  const sent = path.join(WORK, "send", `${file}.gcode.3mf`)
+  if (!existsSync(sent)) {
+    return null
+  }
+  return decodePlate(await libraryJson(["objects", sent], 60_000))
+}
+
+const skip = tool(
+  "skip",
+  {
+    description:
+      "Skip objects on a printing plate: the printer stops printing them and goes on with the rest (a failed one, spaghetti). objects: each an object's number on the plate (1, 2...), its id, or its name (or a part only it has); without objects, it answers the plate's objects (number, id, name, where on the bed as seen from the front, skipped or not) and skips nothing. Name the object you saw fail, by where it sits on the bed; never every object (stop does that). It can't be undone.",
+    input: Schema.Struct({
+      printer: Schema.String,
+      objects: Schema.optionalKey(Schema.Array(Schema.Union([Schema.String, Schema.Number]))),
+    }),
+  },
+  (input: { readonly printer: string; readonly objects?: readonly (string | number)[] }) =>
+    Effect.gen(function* skipping() {
+      const printers = yield* Printers
+      const e = yield* find(printers, input.printer)
+      const { link } = e
+      if (!link.online()) {
+        return yield* Effect.fail(new Error(`${e.printer.name} is offline`))
+      }
+      if (!isActive(stateOf(link.raw))) {
+        return yield* Effect.fail(new Error(`${e.printer.name} isn't printing`))
+      }
+      const file = typeof link.raw.subtask_name === "string" ? link.raw.subtask_name : ""
+      const plate = yield* attempt(async () => {
+        const read = await plateOf(file)
+        return read
+      })
+      if (plate === null) {
+        return yield* Effect.fail(
+          new Error(
+            `${e.printer.name}'s job (${file || "unnamed"}) wasn't sent from here, so its objects aren't known`,
+          ),
+        )
+      }
+      if (!plate.labels || plate.objects.length < 2) {
+        return yield* Effect.fail(
+          new Error(
+            `${file} has ${plate.objects.length < 2 ? "one object" : "no object labels"}, so nothing on it can be skipped; stop ends the whole job`,
+          ),
+        )
+      }
+      const before = skippedOf(link.raw)
+      if (input.objects === undefined || input.objects.length === 0) {
+        return `${e.printer.name}, ${file}:\n${listOf(plate.objects, before)}`
+      }
+      const chosen = yield* Effect.try({
+        try: () => pick(plate.objects, input.objects ?? []),
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      })
+      // The printer takes the whole list each time: what's already skipped, and these.
+      const ids = [...new Set([...before, ...chosen.map((o) => o.id)])]
+      if (plate.objects.every((o) => ids.includes(o.id))) {
+        return yield* Effect.fail(
+          new Error("That would skip every object on the plate; stop ends the job instead"),
+        )
+      }
+      yield* attempt(async () => {
+        await sendAndConfirm(
+          link,
+          skipObjects(link.nextSeq(), ids),
+          (r) => ids.every((id) => skippedOf(r).includes(id)),
+          15_000,
+        )
+      })
+      const now = skippedOf(link.raw)
+      const missing = ids.filter((id) => !now.includes(id))
+      if (missing.length > 0) {
+        return yield* Effect.fail(
+          new Error(
+            `${e.printer.name} took the skip but doesn't show it yet (skipped: ${now.join(", ") || "none"})`,
+          ),
+        )
+      }
+      return `${e.printer.name} skips ${chosen.map((o) => `${o.name}${o.where === undefined ? "" : ` (${o.where})`}`).join(", ")} and goes on with the rest:\n${listOf(plate.objects, now)}`
+    }),
+)
 
 const setFilament = tool(
   "set_filament",
@@ -2574,6 +2661,7 @@ export const printersApp = defineApp<Printers | AsksService>({
     "Bambu printers on the LAN, as status lists them (model, external spool, AMS slots A1-A4, HT1 for an AMS HT). Name the printer whenever you report on one.",
     "Designing a part to print: read rules (design) first.",
     "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); FAILED or FINISH and their old errors are the last job's and never hold a send (status: sendable), so send it rather than waiting for idle or asking for the error to be cleared; print (dryRun first to see the plan): it follows the start to the first layer and recovers its known pauses itself, so read its start; when it's still watching, wait until printing (short; it answers at once on a pause or error). Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
+    "One part failing mid-print (spaghetti, knocked loose) while the others print fine: skip it rather than stop the job. skip without objects lists the plate's objects with where each sits on the bed (seen from the printer's front); match the failed one on the camera to that, and when you can't tell which it is, ask with the picture instead of guessing.",
     "Swapping the external spool: heat to the old filament's temperature, unload, have the new one fed in, extrude until it runs clean, then set_filament.",
     "heat sets any heater (nozzle, left/right on an H2, bed, chamber on an H2), mid-print too; extrude and load (an AMS slot, or unload) only on an idle printer. The widgets' controls call the same tools.",
     "After a spool swap, set_filament on that slot or the external spool right away: print matches the plate against what the printer reports.",
@@ -2590,6 +2678,7 @@ export const printersApp = defineApp<Printers | AsksService>({
     pause,
     resume,
     stop,
+    skip,
     options,
     print,
     wait,
