@@ -217,6 +217,26 @@ def phone10(phone):
     return digits if len(digits) == 10 else ""
 
 
+ORDER_CODE = re.compile(r"\bKF-[A-Z0-9]{4}(?![A-Z0-9])", re.I)
+
+
+def order_codes(orders):
+    """The order codes a courier carries, as a list of upper-case codes, each once (None when none): one courier can carry
+    several orders, and each of them moves with it. Accepts a list or words holding codes; refuses what isn't a code."""
+    items = re.split(r"[\s,;]+", orders) if isinstance(orders, str) else list(orders or [])
+    codes = []
+    for x in items:
+        if not str(x).strip():
+            continue
+        m = ORDER_CODE.fullmatch(str(x).strip())
+        if not m:
+            raise CourierError(f"{x!r} isn't an order code (like KF-3MAW)")
+        code = m.group(0).upper()
+        if code not in codes:
+            codes.append(code)
+    return codes or None
+
+
 def delivery_key(text):
     """A delivery's key: the ref the user gave (or the drop-off's street), as lowercase words joined by dashes."""
     k = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")[:40].strip("-")
@@ -342,7 +362,7 @@ def update(key, **facts):
 RECORD_KEYS = ("delivery", "status", "customer", "dropoff", "unit", "product", "fare", "tip", "total", "card", "dropoff_eta", "promised_by",
                "session", "ceiling", "trip", "stage", "driver", "car", "plate", "staged_at", "booked_at", "ended_at", "note", "warnings",
                "phase", "source", "pickup_at", "dropoff_at", "picked_up_at", "delivered_at", "fare_paid", "uber_says", "found_at",
-               "driver_told", "driver_told_at", "staged_by", "booked_by", "flagged")
+               "driver_told", "driver_told_at", "staged_by", "booked_by", "flagged", "orders")
 
 
 def record(c):
@@ -808,25 +828,29 @@ STAGE_SCHEMA = {"type": "object", "required": ["dropoff"], "properties": {
     "large": {"type": "boolean", "description": "Too big or heavy for a bike."},
     "tip": {"type": ["string", "number"], "description": "lowest (default: the lowest non-zero tip Uber suggests) or one of its suggested amounts."},
     "again": {"type": "boolean", "description": "Stage it even though a courier for this delivery was already booked."},
+    "orders": {"type": "array", "items": {"type": "string"}, "description":
+               "Every order code this one courier carries (['KF-3MAW', 'KF-B5RA']), when it's for more than the one the ref names: its pickup and drop-off move each of them."},
 }}
 
 
 @app.tool(name="stage", open_world=True, schema=STAGE_SCHEMA)
 def stage(dropoff: str, name: str = "", phone: str = "", unit: str = "", note: str = "", ref: str = "", promised_by=None,
-          vehicle: str = "auto", large: bool = False, tip=None, again: bool = False, ctx=None):
+          vehicle: str = "auto", large: bool = False, tip=None, again: bool = False, orders=None, ctx=None):
     """Stage an Uber Courier delivery in the user's browser, stopping at Confirm delivery: the configured pickup (its
     unit and phone, meet at curb), the drop-off from Uber's own place search, the unit, recipient's name and number,
     Leave at door, the note, and the lowest non-zero tip. Picks the vehicle and skips any Uber shows Unavailable, reads
     everything back, and answers the fare, tip, total, card and drop-off estimate with `approval` (the words and the
-    uber-courier_confirm call that books it). Nothing is booked. Records uber-courier:<delivery>."""
+    uber-courier_confirm call that books it). Nothing is booked. Records uber-courier:<delivery>, with `orders` when
+    the one courier carries several orders."""
     health["calls"] += 1
+    carried = order_codes(orders)
     key = delivery_key(ref or (dropoff or "").split(",")[0])
     if vehicle not in ("auto", "bike", "car", "saver"):
         raise CourierError("vehicle is auto, bike, car or saver")
     if not _lock.acquire(timeout=240):
         raise CourierError("Another courier is being staged or booked right now; try again in a minute")
     try:
-        return _stage(key, dropoff, name, phone, unit, note, promise_ms(promised_by), vehicle, large, tip, again, ctx)
+        return _stage(key, dropoff, name, phone, unit, note, promise_ms(promised_by), vehicle, large, tip, again, ctx, carried)
     except Exception as e:
         health["failed"] += 1
         health["last_error"] = f"stage {key}: {type(e).__name__}: {e}"[:400]
@@ -840,7 +864,7 @@ LAST_TRIP = ("ended_at", "ended_seen_at", "ending_seen", "found_at", "source", "
 """What a courier's earlier trip left on its delivery's record, cleared when another is staged."""
 
 
-def _stage(key, dropoff, to_name, to_phone, unit, note, promised, vehicle, large, tip, again, ctx):
+def _stage(key, dropoff, to_name, to_phone, unit, note, promised, vehicle, large, tip, again, ctx, orders=None):
     progress = (lambda m: ctx.progress(m)) if ctx is not None else (lambda m: None)
     pickup = pickup_cfg()
     if not (dropoff or "").strip():
@@ -963,7 +987,7 @@ def _stage(key, dropoff, to_name, to_phone, unit, note, promised, vehicle, large
                    staged_at=now_ms(), warnings=warnings or None,
                    trip=None, driver=None, car=None, plate=None, booked_at=None, pressed_at=None,
                    staged_by=getattr(ctx, "work", None), booked_by=None, driver_told=False, driver_told_at=None,
-                   flagged=None, **{k: None for k in LAST_TRIP})
+                   flagged=None, orders=orders, **{k: None for k in LAST_TRIP})
         health["staged"] += 1
         health["last"] = {"delivery": key, "status": "staged", "at": c["staged_at"]}
         health["last_error"] = None

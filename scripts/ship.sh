@@ -1434,7 +1434,8 @@ build() {
   work=$(scratch)
   if [ "$prepared" = actions ]; then
     case "$work" in /dev/shm/*) ;; *) say "no memory scratch"; exit 75;; esac
-    TMPDIR="$work" background timeout 300 gh run download "$run" -n prepared -D "$work"
+    # Resumed, and cut only by stalling (fetch-artifact.sh); a link at 170 KB/s needs half an hour for it.
+    background timeout 5400 sh scripts/fetch-artifact.sh "$run" prepared "$work"
     background tar -xf "$work/prepared.tar" -C "$work"
     rm "$work/prepared.tar"
     mkdir "$work/host-linux-x64"

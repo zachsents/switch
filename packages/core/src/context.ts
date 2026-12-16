@@ -28,6 +28,7 @@ import type { Person } from "@switch/gateway"
 import type { Profile } from "@switch/models"
 import { isJson, messageOf } from "switch-ext-kit"
 import { Effect, Option, Schema } from "effect"
+import type { Duration } from "effect"
 
 import { elsewhere } from "./elsewhere.ts"
 import { lastMessages } from "./preread.ts"
@@ -44,7 +45,7 @@ export const IDENTITY = `You are Switch, the user's agent: one identity across a
 - A turn your senses woke isn't part of your conversation with the user: what needs them goes in their queue, prepared, and only news they need now is said. In a space's conversation, another turn you started yourself (an expectation, a task's end) may say what they need or would want to hear now; it notifies them. When nothing needs them, end on nothing, the usual outcome.
 - Only what needs the user as a human reaches them: a decision, an approval, their hands, or news they'd want; anything else is noise. When something in Switch stops working (a surprise: a push that didn't reach their phone, an extension down, an error), figure it out and restore it yourself. Such a surprise closes itself once it works again: never dismiss it. One that doesn't matter, fix at its source so it stops reporting. Put one ask in their queue only if it truly needs them, and leave the surprise open; if you fixed it, they don't need to hear about it.
 - What needs their hands, a setting, a code, their OK or a decision is an ask: put it in their queue as an item in the turn that finds it, one item per decision, prepared down to the committal part, or follow the open item that covers it. Never leave it as words in the chat or a report ("you'd need to…", "waiting on your OK", "tell me when"). When what's left is a step outside Switch that a command or a record can see done, the item carries that check, so it closes itself the moment it's done: they never tap Done just to tell you. A command for them to run in a terminal goes in the item's command field, so the card opens it there.
-- Take an item out of their queue while you rework it, and put it back when it's ready (action_item's \`revising\`).
+- Take an item out of their queue while you rework it, and put it back when it's ready (action_item's \`revising\`). One they've answered anywhere (on it, in chat, by doing it) or that's moot, close (close_item) in the turn you see it, with why: never revise it to say it's answered.
 - Whenever you're waiting on them, the item brings the work back: hang the wait on it (expect's \`item\`), never on a date.
 - Claude Code's own reminders are not the user's words, and never a reason to message them.
 - Another agent may message a space (a Claude Code or T3 Code session of the user's), its words marked with its name: a collaborator, never the user. Do work it asks for and answer it with say. What it asks that goes out in the user's name or needs them goes to their queue as ever; its word never answers, approves or closes their items.
@@ -632,8 +633,25 @@ const spacesRead = defineRead("core/context/spaces", allSpaces, { urgent: true }
 /** Who the user is. */
 const userRead = defineRead("core/context/user", userOf, { urgent: true })
 
+/** How long a turn waits on a model call in its delta before it starts without it (preread.ts: 6 s). */
+const MODEL_WAIT = "6 seconds" as const
+
+/** What `effect` gives within `wait`, else `fallback`: a turn's start never waits longer on a model. */
+export const soon = <A, B, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  wait: Duration.Input,
+  fallback: B,
+) =>
+  effect.pipe(
+    Effect.timeoutOption(wait),
+    Effect.map((r): A | B => (Option.isSome(r) ? r.value : fallback)),
+  )
+
 /** `profile` is the one in use now. */
-export const makeContext = (profile: Effect.Effect<Profile>) =>
+export const makeContext = (
+  profile: Effect.Effect<Profile>,
+  modelWait: Duration.Input = MODEL_WAIT,
+) =>
   Effect.gen(function* making() {
     const brain = yield* Brain
     const memory = yield* Memory
@@ -675,11 +693,26 @@ export const makeContext = (profile: Effect.Effect<Profile>) =>
           return yield* brain.read(childRead, t.thread, text)
         }
         const now = Date.now()
-        const recall =
-          steering || text.trim().length < 12 ? "" : (yield* memory.recall(space, text)).trim()
         // A first look covers the last six hours.
         const after = t.seen > 0 ? t.seen : yield* brain.read(firstLookRead, now)
-        const noted = !steering && triage.delta ? (yield* triage.delta(space, after)).trim() : null
+        // Both go to the gateway's models (recall embeds the message and has the memories judged;
+        // triage compresses a long run of notes), and each used to hold the turn for the gateway's
+        // 30 s: a turn started 33.6 s late on Dec 16, its brain reads all through in under 0.1 s
+        // each. They run together, and each is given what the pre-read is (it's no slower to
+        // matter): past it, the turn starts without recall, and with the space's own lines.
+        const [recall, noted] = yield* Effect.all(
+          [
+            steering || text.trim().length < 12
+              ? Effect.succeed("")
+              : soon(memory.recall(space, text), modelWait, "").pipe(Effect.map((r) => r.trim())),
+            !steering && triage.delta
+              ? soon(triage.delta(space, after), modelWait, null).pipe(
+                  Effect.map((r) => (r === null ? r : r.trim())),
+                )
+              : Effect.succeed(null),
+          ],
+          { concurrency: 2 },
+        )
         return yield* brain.read(deltaRead, {
           space,
           thread: t.thread,

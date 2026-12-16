@@ -15,6 +15,8 @@ export interface PrintActivity {
   readonly percent: number
   readonly layer: number
   readonly layers: number
+  /** What it's printing with ("Bambu PETG", "PLA"), when the printer says; "" when it doesn't. */
+  readonly filament: string
   /** When it'll be done, in ms. */
   readonly endsAt: number | null
 }
@@ -67,9 +69,11 @@ const stateOf = (phase: string) => {
   return phase === "finished" ? "done" : "running"
 }
 
+/** Its line names the print and its filament, never how far or how long: the bar and the island's
+ * ring say that, and a number beside them reads as a second gauge. */
 const contentOf = (a: PrintActivity) => ({
   title: a.name,
-  line: [plate(a.file), a.layers > 0 ? `${a.layer}/${a.layers}` : ""].filter(Boolean).join(" · "),
+  line: [plate(a.file), a.filament].filter(Boolean).join(" · "),
   progress: Math.max(0, Math.min(1, a.percent / 100)),
   ...(a.endsAt === null ? {} : { endsAt: a.endsAt }),
 })

@@ -6,6 +6,68 @@ export const JA_VOICE = "G3EZ8O36A0x9lmeOtr0f"
 export const EN_VOICE = "cgSgspJ2msm6clMCkdW9"
 const LLM = "gemini-3.5-flash"
 
+/**
+ * What a business sounds like when it picks up: someone saying hello over a full room. Each sound
+ * the recognizer took for speech cut the agent off mid-word, so it never finished its introduction:
+ * Azai (Dec 15) heard "Hi, I'm an..." and "Hello! I am..." before hanging up twice, the room's
+ * chatter (in French) taken for the host and answered. Background speech is filtered out of what
+ * the agent hears, and an opener or a backchannel alone ("hello?", "yeah", はい) lets it finish.
+ */
+const IGNORED = [
+  "hello",
+  "hello?",
+  "hi",
+  "hey",
+  "yes",
+  "yeah",
+  "yep",
+  "uh huh",
+  "mm hmm",
+  "mhm",
+  "okay",
+  "ok",
+  "sure",
+  "right",
+  "go ahead",
+  "are you there",
+  "もしもし",
+  "はい",
+  "はいはい",
+  "ええ",
+  "うん",
+]
+
+/**
+ * The agent's settings a call can't override, kept on ElevenLabs' agent as written here: tune sends
+ * them whenever the live agent has drifted (an agent made or edited by hand before they were known).
+ */
+export const TUNING = {
+  vad: { background_voice_detection: true },
+  turn: {
+    interruption_ignore_terms: IGNORED,
+    interruption_ignore_term_languages: ["en", "ja"],
+    merge_with_default_ignore_terms: true,
+  },
+} as const
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+/** A field of a JSON object, or undefined. */
+const at = (v: unknown, key: string): unknown =>
+  typeof v === "object" && v !== null && key in v ? Reflect.get(v, key) : undefined
+
+/**
+ * The PATCH that brings a live agent (as GET /v1/convai/agents/:id answers) to TUNING, or null when
+ * it's there already.
+ */
+export const tuningPatch = (live: unknown) => {
+  const config = at(live, "conversation_config")
+  const drifted = Object.entries(TUNING).some(([section, fields]) =>
+    Object.entries(fields).some(([key, want]) => !same(at(at(config, section), key), want)),
+  )
+  return drifted ? { conversation_config: TUNING } : null
+}
+
 export const agentBody = (name = "Switch phone (calls businesses for the user)") => ({
   name,
   tags: ["switchboard", "phone-call"],
@@ -18,7 +80,9 @@ export const agentBody = (name = "Switch phone (calls businesses for the user)")
       mode: "turn",
       turn_eagerness: "patient",
       silence_end_call_timeout: 180,
+      ...TUNING.turn,
     },
+    vad: TUNING.vad,
     tts: {
       model_id: "eleven_v4_turbo",
       voice_id: JA_VOICE,

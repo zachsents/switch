@@ -26,7 +26,7 @@ import {
   whenDue,
 } from "@switch/brain"
 import type { Incoming, Projection, StoredEvent } from "@switch/brain"
-import { Activity, Gateway } from "@switch/gateway"
+import { Activity, clipWords, Gateway, notificationText, plainText } from "@switch/gateway"
 import type { Note } from "@switch/gateway"
 import { Models } from "@switch/models"
 import type { Question } from "@switch/models"
@@ -38,6 +38,7 @@ import { here, macs } from "./presence.ts"
 import { pushFailed, pushWorks } from "./trouble.ts"
 
 const CLIP = 240
+const TITLE = 120
 
 const NoteSchema = Schema.Struct({
   kind: Schema.Literals(["item", "reply", "report", "alert"]),
@@ -299,8 +300,12 @@ const answersPeer = (db: Database, space: string, seq: number) =>
     )
     .get(space, seq)?.source === PEER
 
-const clipTo = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
-const clip = (s: string) => clipTo(s, CLIP)
+/** A note as it's shown: its words plain text, clipped (notificationText), on every surface. */
+const shown = (n: Note): Note => ({
+  ...n,
+  title: notificationText(n.title, TITLE),
+  body: notificationText(n.body, CLIP),
+})
 
 const spaceName = (db: Database, id: string) =>
   db.query<{ name: string }, [string]>("SELECT name FROM spaces WHERE id = ?").get(id)?.name ??
@@ -401,7 +406,7 @@ const together = (news: readonly Note[]): Note => {
     kind: "reply",
     space: one ? first.space : HOME,
     title,
-    body: clip(news.map((n) => clipTo(lineOfNote(n), 70)).join(" · ")),
+    body: clipWords(news.map((n) => notificationText(lineOfNote(n), 70)).join(" · "), CLIP),
   }
 }
 
@@ -456,8 +461,14 @@ export const notifier = (phone: Phone) =>
         })
 
       /** Where they are: the Mac they're at, else their iPhones, else the Mac they used last. */
-      const send = (n: Note) =>
+      const send = (given: Note) =>
         Effect.gen(function* sending() {
+          // One queued by an earlier version may still hold Markdown; a burst's lines are told already.
+          const n = {
+            ...given,
+            title: clipWords(plainText(given.title), TITLE),
+            body: clipWords(plainText(given.body), CLIP),
+          }
           const now = Date.now()
           const at = yield* brain.read(hereRead, now)
           if (at !== null && (yield* onMac(at.machine, n))) {
@@ -471,12 +482,12 @@ export const notifier = (phone: Phone) =>
               yield* pushWorks
               return
             }
-            yield* pushFailed(n.space, clipTo(lineOfNote(n), 70), pushed.reason)
+            yield* pushFailed(n.space, notificationText(lineOfNote(n), 70), pushed.reason)
           } else if (yield* phone.reachable) {
             const pushed = yield* phone.alert(n)
             yield* pushed.sent > 0
               ? pushWorks
-              : pushFailed(n.space, clipTo(lineOfNote(n), 70), pushed.reason)
+              : pushFailed(n.space, notificationText(lineOfNote(n), 70), pushed.reason)
             return
           }
           const [last] = yield* brain.read(macsRead, now)
@@ -494,7 +505,7 @@ export const notifier = (phone: Phone) =>
             id: EventId.make(`notify:${String(e.seq)}`),
             type: NotifyQueued.type,
             source: "core",
-            payload: { key, note, due, since: e.seq, ...(direct && { direct: true }) },
+            payload: { key, note: shown(note), due, since: e.seq, ...(direct && { direct: true }) },
           },
         ])
 
@@ -601,7 +612,7 @@ export const notifier = (phone: Phone) =>
               kind: "alert",
               space: a.space,
               title: a.state === "failed" ? `${a.title}: failed` : a.title,
-              body: clip(a.line ?? ""),
+              body: a.line ?? "",
             },
             Date.now(),
           )
@@ -624,7 +635,7 @@ export const notifier = (phone: Phone) =>
                 kind: "alert",
                 space,
                 title: data.title ?? data.summary ?? "",
-                body: clip(data.text),
+                body: data.text,
               },
               Date.now(),
               true,
@@ -690,7 +701,7 @@ export const notifier = (phone: Phone) =>
               kind: report === null ? "reply" : "report",
               space,
               title: report ?? "",
-              body: clip(posted.text),
+              body: posted.text,
               seq: e.seq,
             },
             e.time + minutes * 60_000,

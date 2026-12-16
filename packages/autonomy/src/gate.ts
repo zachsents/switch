@@ -513,7 +513,16 @@ const CHECKS: Readonly<Record<Exit, Check>> = {
         ask: "Is the same thing already waiting in the user's queue (their open items are listed, an app's among them), so this would ask them twice?",
         at: 0.8,
         reason:
-          "It's already in their queue: follow that item (follow_item) instead of asking twice.",
+          "It's already in their queue: follow that item (follow_item) instead of asking twice. If that item is already answered or moot, close it (close_item) first.",
+      },
+      // The user, Dec 16, on a card a task had rewritten to "(answered)" rather than closed, after
+      // he'd answered it in chat: "if that's the case then it shouldn't be in my queue anymore".
+      {
+        name: "settled",
+        ask: "Does this item, as written, say its ask is already answered, decided, done, superseded or moot (answered in chat, replaced by another item, nothing left for them), so nothing on it waits on the user?",
+        at: 0.6,
+        reason:
+          "Nothing on it waits on them: close it (close_item, done or dismissed, with why) instead of keeping it in their queue.",
       },
       // The user, Nov 23, tapping Done on a card to approve an SSH login elsewhere: "This is another
       // instance of me having to click Done after I did something to let the agent know I did it,

@@ -1,3 +1,4 @@
+import Metal
 import SceneKit
 import SwiftUI
 
@@ -414,7 +415,21 @@ enum ModelScene {
     scene.rootNode.addChildNode(eye)
     light(scene, radius: radius, floor: low.y - center.y)
     Studio.dress(scene, dark: UITraitCollection.current.userInterfaceStyle == .dark)
+    await prepared(scene)
     return Made(scene: scene, aspect: aspect)
+  }
+
+  /// Renders nothing: what SceneKit makes for a scene's first frame (its materials' shaders, the
+  /// mesh on the GPU), made here on a thread of its own before the scene is shown. Shown unprepared,
+  /// the chat's first layout of it waited on SceneKit's render thread making them (on the phone, a
+  /// 268 ms freeze scrolling up to a model).
+  private static let warmer = MTLCreateSystemDefaultDevice().map { SCNRenderer(device: $0, options: nil) }
+
+  static func prepared(_ scene: SCNScene) async {
+    guard let warmer else { return }
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      warmer.prepare([scene]) { _ in done.resume() }
+    }
   }
 
   /// The studio's lights, round the camera as the render extension's hero shot has them: the key
@@ -483,25 +498,33 @@ struct ModelCanvas: UIViewRepresentable {
 
   func makeUIView(context: Context) -> SCNView {
     let view = SCNView()
-    view.scene = scene
     view.backgroundColor = .clear
     view.antialiasingMode = .multisampling4X
-    view.pointOfView = scene.rootNode.childNode(withName: "eye", recursively: false)
     Studio.dress(scene, dark: scheme == .dark)
+    var eye = scene.rootNode.childNode(withName: "eye", recursively: false)
     if inline {
       let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pan(_:)))
       pan.delegate = context.coordinator
       view.addGestureRecognizer(pan)
       view.addGestureRecognizer(UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinch(_:))))
       view.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap)))
-    } else if let eye = view.pointOfView?.clone() {
+    } else if let own = eye?.clone() {
       // A camera of its own, so turning it here leaves the inline view as it was.
-      eye.name = "whole"
-      scene.rootNode.addChildNode(eye)
-      view.pointOfView = eye
+      own.name = "whole"
+      scene.rootNode.addChildNode(own)
+      eye = own
       view.allowsCameraControl = true
       view.defaultCameraController.interactionMode = .orbitTurntable
       view.defaultCameraController.inertiaEnabled = true
+    }
+    // Its own renderer's pipelines made off the main thread, the scene shown once they are: a view
+    // made again as the chat scrolls back to it never makes the main thread wait on them.
+    nonisolated(unsafe) let shown = (view: view, scene: scene, pov: eye)
+    view.prepare([scene]) { _ in
+      DispatchQueue.main.async {
+        shown.view.scene = shown.scene
+        shown.view.pointOfView = shown.pov
+      }
     }
     return view
   }
