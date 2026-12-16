@@ -172,6 +172,17 @@ const ignore = () => {
   // The iPhone's tool failing must not stop the extension.
 }
 
+/** The filament fed to the toolhead now (its brand unless Generic), else the external spool's. */
+export const filamentOf = (v: View) => {
+  const fed = v.slots.find((s) => s.active && s.loaded && s.type !== undefined)
+  if (fed?.type !== undefined) {
+    return fed.brand === undefined || fed.brand === "" || fed.brand === "Generic"
+      ? fed.type
+      : `${fed.brand} ${fed.type}`
+  }
+  return v.spool?.type ?? ""
+}
+
 const activityOf = (v: View): PrintActivity => ({
   printer: v.id,
   name: v.name,
@@ -180,6 +191,7 @@ const activityOf = (v: View): PrintActivity => ({
   percent: v.percent,
   layer: v.layer,
   layers: v.layers,
+  filament: filamentOf(v),
   endsAt: v.endsAt,
 })
 

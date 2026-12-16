@@ -397,7 +397,7 @@ export const makeIphone = (options: IphoneOptions) => {
     "live_activity_start",
     {
       description:
-        "Starts a Live Activity on the iPhone's lock screen and Dynamic Island. template: progress (a print, a deploy: give progress 0-1 and/or endsAt), countdown (a timer, leaving for a meeting: endsAt), status (a line that changes). endsAt is ISO 8601 or ms. follow: true while the user follows it, so they hear when it ends.",
+        "Starts a Live Activity on the iPhone's lock screen and Dynamic Island. template: progress (a print, a deploy: give progress 0-1 and/or endsAt), countdown (a timer, leaving for a meeting: endsAt), status (a line that changes). line names what it is (a print: the part and its filament), never a percent or a time: progress and endsAt draw the one gauge. endsAt is ISO 8601 or ms. follow: true while the user follows it, so they hear when it ends.",
       input: startInput,
     },
     (i) =>
