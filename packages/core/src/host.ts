@@ -59,6 +59,42 @@ import { loginSession, makeScripts } from "./script-host.ts"
 import type { Link, Spec, ToCore, ToHost } from "./link.ts"
 import { compiled } from "./self.ts"
 
+/**
+ * What the extensions say through the host (their calls and answers, and their coming and going)
+ * is the link's bulk: a printer's live camera sent frames of base64 through it at 1.6 MB/s for
+ * hours, and one fsDone or started behind them reached the core 2 to 4 s late (the mini's turns
+ * started 5 to 7 s slow, all of it in the folder's ask, which the host answered in 0.0 s). Every
+ * other message goes ahead of the bulk, each lane in its own order.
+ */
+const BULK = new Set<ToCore["t"]>(["rpc", "up", "down"])
+
+/** What a host says to the core over one link, control ahead of bulk. */
+export interface Outbound {
+  readonly offer: (m: ToCore) => void
+  readonly receive: Stream.Stream<ToCore>
+  readonly close: Effect.Effect<void>
+}
+
+export const outbound = () =>
+  Effect.gen(function* lanes() {
+    const control: ToCore[] = []
+    const bulk: ToCore[] = []
+    // One token per message, so each take is one message: the control's first, else the bulk's.
+    const tokens = yield* Queue.unbounded<null>()
+    const out: Outbound = {
+      offer: (m) => {
+        ;(BULK.has(m.t) ? bulk : control).push(m)
+        Queue.offerUnsafe(tokens, null)
+      },
+      receive: Stream.fromQueue(tokens).pipe(
+        Stream.map(() => control.shift() ?? bulk.shift()),
+        Stream.filter((m): m is ToCore => m !== undefined),
+      ),
+      close: Queue.shutdown(tokens).pipe(Effect.asVoid),
+    }
+    return out
+  })
+
 const PING_MS = 60_000
 const MISSES = 3
 const STABLE_MS = 60_000
@@ -479,7 +515,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     try {
       installStandalone(root)
     } catch (error) {
-      yield* Effect.logWarning(`The standalone guard wasn't put in Claude Code's settings: ${String(error)}`)
+      yield* Effect.logWarning(
+        `The standalone guard wasn't put in Claude Code's settings: ${String(error)}`,
+      )
     }
   }
   // On a Mac, a script's xcrun and xcodebuild boot a simulator only past the gate, as a turn's do:
@@ -505,14 +543,12 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   const running = new Map<string, Running>()
   const wanted = new Map<string, Spec>()
   const fibers = yield* FiberMap.make<string>()
-  let link: Queue.Queue<ToCore> | null = null
+  let link: Outbound | null = null
   let runs = Date.now()
   let refollows = 0
 
   const emit = (m: ToCore) => {
-    if (link !== null) {
-      Queue.offerUnsafe(link, m)
-    }
+    link?.offer(m)
   }
   // Scripts run apart from this host and outlive it (script-host.ts), each reaching the core as
   // the credential the core gave it.
@@ -1056,11 +1092,12 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       }
       // One that can't start here (a program not on this machine, a folder that isn't) ends at
       // once, saying why: it never takes the host's ears with it.
-      const cwd = m.resolveCwd === true
-        ? ((yield* turnMachine.realpath(m.cwd)) ??
-          (yield* turnMachine.realpath(turnMachine.home)) ??
-          turnMachine.home)
-        : m.cwd
+      const cwd =
+        m.resolveCwd === true
+          ? ((yield* turnMachine.realpath(m.cwd)) ??
+            (yield* turnMachine.realpath(turnMachine.home)) ??
+            turnMachine.home)
+          : m.cwd
       const spawned = yield* Effect.exit(
         turnMachine.spawn(m.argv, {
           cwd,
@@ -1339,9 +1376,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   }
 
   const connect = Effect.gen(function* connecting() {
-    const q = yield* Queue.unbounded<ToCore>()
+    const q = yield* outbound()
     link = q
-    Queue.offerUnsafe(q, {
+    q.offer({
       t: "hello",
       machine: options.machine,
       os: options.os,
@@ -1370,7 +1407,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     })
     for (const r of running.values()) {
       if (r.proc !== null) {
-        Queue.offerUnsafe(q, { t: "up", extension: r.spec.name, run: r.run })
+        q.offer({ t: "up", extension: r.spec.name, run: r.run })
       }
     }
     yield* Effect.addFinalizer(() =>
@@ -1385,7 +1422,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         // Nothing reads them now: the core carries them on from the record.
         stopTurns()
         held.set(false)
-      }).pipe(Effect.andThen(Queue.shutdown(q))),
+      }).pipe(Effect.andThen(q.close)),
     )
     const session: Link = {
       send: (m) => {
@@ -1394,7 +1431,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         }
         Queue.offerUnsafe(inbox, m)
       },
-      receive: Stream.fromQueue(q),
+      receive: q.receive,
     }
     return session
   })
@@ -1403,7 +1440,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     if (link === null) {
       return false
     }
-    Queue.offerUnsafe(link, { t: "errors", reports: [...reports] })
+    link.offer({ t: "errors", reports: [...reports] })
     return true
   }
 
@@ -1452,13 +1489,15 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
           }
           const writing = linkTime()
           const frame = JSON.stringify({ ...m, timing: { ...m.timing, writing } })
-          return Effect.tap(writer.write(frame), () => Effect.sync(() => {
-            // Completion cannot ride its own frame. Log a blocked writer under the same id.
-            const ms = linkTime() - writing
-            if (ms >= 100 && /^[a-f0-9-]{36}$/u.test(m.id)) {
-              console.warn(`slow spawn ack write: ${m.id} ${ms} ms`)
-            }
-          }))
+          return Effect.tap(writer.write(frame), () =>
+            Effect.sync(() => {
+              // Completion cannot ride its own frame. Log a blocked writer under the same id.
+              const ms = linkTime() - writing
+              if (ms >= 100 && /^[a-f0-9-]{36}$/u.test(m.id)) {
+                console.warn(`slow spawn ack write: ${m.id} ${ms} ms`)
+              }
+            }),
+          )
         }),
       )
       // Until the link drops, or the release going in is swapped in here (true).
