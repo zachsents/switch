@@ -40,7 +40,18 @@ import {
   wipeStandIns,
 } from "switch-ext-kit"
 import type { Filter, Json } from "switch-ext-kit"
-import { Cause, Effect, Exit, FiberMap, Option, Queue, Redacted, Schema, Stream } from "effect"
+import {
+  Cause,
+  Effect,
+  Exit,
+  FiberMap,
+  Layer,
+  Option,
+  Queue,
+  Redacted,
+  Schema,
+  Stream,
+} from "effect"
 import type { Scope } from "effect"
 import { Socket } from "effect/socket"
 
@@ -64,36 +75,95 @@ import { compiled } from "./self.ts"
  * is the link's bulk: a printer's live camera sent frames of base64 through it at 1.6 MB/s for
  * hours, and one fsDone or started behind them reached the core 2 to 4 s late (the mini's turns
  * started 5 to 7 s slow, all of it in the folder's ask, which the host answered in 0.0 s). Every
- * other message goes ahead of the bulk, each lane in its own order.
+ * other message goes ahead of the bulk, each lane in its own order. In the bulk, the extensions
+ * take turns, each in its own order: Contacts' answer, 3 ms on the mini, waited behind the
+ * camera's frames past the core's 5 s (Dec 16).
  */
 const BULK = new Set<ToCore["t"]>(["rpc", "up", "down"])
 
 /** What a host says to the core over one link, control ahead of bulk. */
 export interface Outbound {
   readonly offer: (m: ToCore) => void
+  /** One message at a time, chosen as it's taken: what comes while one is written can go next. */
   readonly receive: Stream.Stream<ToCore>
   readonly close: Effect.Effect<void>
 }
 
+const extensionOf = (m: ToCore) => ("extension" in m ? m.extension : "")
+
 export const outbound = () =>
   Effect.gen(function* lanes() {
     const control: ToCore[] = []
-    const bulk: ToCore[] = []
+    /** Each extension's bulk, in its order; `turns` is whose goes next, each named once. */
+    const bulk = new Map<string, ToCore[]>()
+    const turns: string[] = []
+    const nextBulk = (): ToCore | undefined => {
+      const ext = turns.shift()
+      const waiting = ext === undefined ? [] : (bulk.get(ext) ?? [])
+      const m = waiting.shift()
+      if (ext === undefined) {
+        return m
+      }
+      if (waiting.length > 0) {
+        turns.push(ext)
+      } else {
+        bulk.delete(ext)
+      }
+      return m
+    }
     // One token per message, so each take is one message: the control's first, else the bulk's.
-    const tokens = yield* Queue.unbounded<null>()
+    const tokens = yield* Queue.unbounded<null, Cause.Done>()
     const out: Outbound = {
       offer: (m) => {
-        ;(BULK.has(m.t) ? bulk : control).push(m)
+        if (BULK.has(m.t)) {
+          const ext = extensionOf(m)
+          const waiting = bulk.get(ext)
+          if (waiting === undefined) {
+            bulk.set(ext, [m])
+            turns.push(ext)
+          } else {
+            waiting.push(m)
+          }
+        } else {
+          control.push(m)
+        }
         Queue.offerUnsafe(tokens, null)
       },
-      receive: Stream.fromQueue(tokens).pipe(
-        Stream.map(() => control.shift() ?? bulk.shift()),
-        Stream.filter((m): m is ToCore => m !== undefined),
-      ),
-      close: Queue.shutdown(tokens).pipe(Effect.asVoid),
+      receive: Stream.fromEffectRepeat(
+        Effect.map(Queue.take(tokens), () => control.shift() ?? nextBulk()),
+      ).pipe(Stream.filter((m): m is ToCore => m !== undefined)),
+      close: Queue.end(tokens).pipe(Effect.asVoid),
     }
     return out
   })
+
+/**
+ * Under this many bytes waiting in the link's socket, the next message is written. The socket
+ * itself never says no: every write went into its buffer at once, so the lanes chose nothing and
+ * a small answer waited behind every frame already buffered (Dec 16: 2 to 5 s on the mini's
+ * Wi-Fi). Holding the rest in the lanes lets what's urgent go next.
+ */
+const SOCKET_ROOM = 256 * 1024
+const DRAIN_POLL_MS = 5
+
+/** The global WebSocket, keeping the last one made, whose `bufferedAmount` the writer waits on. */
+const watchedSockets = () => {
+  const made: { last: WebSocket | null } = { last: null }
+  const layer = Layer.succeed(Socket.WebSocketConstructor)((url, options) => {
+    if (options !== undefined && typeof options !== "string" && !Array.isArray(options)) {
+      throw new TypeError("WebSocket client options are not supported by the global WebSocket")
+    }
+    const ws = new globalThis.WebSocket(url, options)
+    made.last = ws
+    return ws
+  })
+  const drained = Effect.gen(function* draining() {
+    while ((made.last?.bufferedAmount ?? 0) > SOCKET_ROOM) {
+      yield* Effect.sleep(DRAIN_POLL_MS)
+    }
+  })
+  return { layer, drained }
+}
 
 const PING_MS = 60_000
 const MISSES = 3
@@ -1455,8 +1525,9 @@ const text = new TextDecoder()
  * this host took another release in its place (release.ts), the core's before it said anything to
  * it or the next one as the deploy puts it in: it exits.
  */
-const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
-  Effect.scoped(
+const link1 = (host: HostShape, url: string, linked: { at: number | null }) => {
+  const sockets = watchedSockets()
+  return Effect.scoped(
     Effect.gen(function* dialing() {
       const socket = yield* Socket.makeWebSocket(url)
       const reader = yield* socket.reader
@@ -1485,7 +1556,7 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
       const out = session.receive.pipe(
         Stream.runForEach((m) => {
           if (m.t !== "started" || m.timing === undefined) {
-            return writer.write(JSON.stringify(m))
+            return Effect.andThen(writer.write(JSON.stringify(m)), sockets.drained)
           }
           const writing = linkTime()
           const frame = JSON.stringify({ ...m, timing: { ...m.timing, writing } })
@@ -1497,7 +1568,7 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
                 console.warn(`slow spawn ack write: ${m.id} ${ms} ms`)
               }
             }),
-          )
+          ).pipe(Effect.andThen(sockets.drained))
         }),
       )
       // Until the link drops, or the release going in is swapped in here (true).
@@ -1561,7 +1632,8 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) =>
       )
       return ended === true
     }),
-  ).pipe(Effect.provide(Socket.layerWebSocketConstructorGlobal))
+  ).pipe(Effect.provide(sockets.layer))
+}
 
 /**
  * Why a link that held dropped, for the host's log: Dec 11 one dropped and the log said only "not
