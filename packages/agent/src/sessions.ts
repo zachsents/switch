@@ -64,6 +64,7 @@ import {
   TurnStarted,
   TurnSuggested,
   stillGoing,
+  endNote,
   taskEnd,
   waitingEvent,
   waitingFor,
@@ -1177,7 +1178,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
               waitingEvent(`${t.id}:task:wake`, {
                 thread: parent,
                 text: "",
-                note: `Task ${task} "${t.thread.title}" ${ended}: ${end.result}`,
+                note: endNote(task, t.thread.title, ended, end.result),
                 from: "steer",
               }),
             )

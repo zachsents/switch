@@ -801,6 +801,15 @@ export const taskEnd = (db: Database, thread: ThreadId, status: string, turn: st
   return goesOn(db, thread) ? "waiting" : "done"
 }
 
+/**
+ * What wakes a task's parent when it ends: the end, and for one that ended blocked (unfinished, by
+ * its own declaration) the job of restarting or taking the work over, not telling the user.
+ */
+export const endNote = (task: string, title: string, ended: string, result: string) =>
+  ended === "blocked"
+    ? `Task ${task} "${title}" ended UNFINISHED (blocked): ${result}\nIts work isn't done. Restart it (task_steer) or take it over (delegate again from its notes) in this turn; clear its block once resolved. Not news for the user.`
+    : `Task ${task} "${title}" ${ended}: ${result}`
+
 /** Every waiting thread, in one read from the open watches and running scripts: what `stillGoing`
  * says of each, for a list of all threads. */
 export const waiting = (db: Database) =>
