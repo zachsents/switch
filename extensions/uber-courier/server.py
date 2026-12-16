@@ -24,18 +24,6 @@ CONNECTIONS = [
     session("uber", "Uber"),
 ]
 
-app = sbmcp.Server(NAME, version="1", instructions=(
-    "Uber couriers in the user's own browser, signed in as the user: quote, stage, confirm, track, wait and discard. confirm books and speaks for the user, and runs only with their approval; stage answers the approval to put up. Signing in and human checks are the user's to do in their browser: the tool stops there and answers the ask to put up."),
-    notifies=True, connections=CONNECTIONS, reaches={"calls": ["browser_act", "browser_run"]})
-
-app.event("heartbeat", "How it is itself", stream=f"vitals/{NAME}", kind="observation", retention="signal")
-
-
-def browser(part):
-    """The user's browser for one part, in a tab of its own."""
-    return Browser(app, session=f"{NAME}-{part}")
-
-
 def home(*parts):
     """A path in the extension's home; folders made as needed."""
     path = os.path.join(sbmcp.home(), *parts)
@@ -53,6 +41,25 @@ def config(part):
 
 
 _locks = {}
+
+
+def related_tool():
+    """The tool that answers a customer's other open orders, as config.json's uber.related names it (`<app>_<tool>`; "" when none)."""
+    r = config("uber").get("related")
+    t = str(r.get("tool") or "") if isinstance(r, dict) else ""
+    return t if "_" in t else ""
+
+
+app = sbmcp.Server(NAME, version="1", instructions=(
+    "Uber couriers in the user's own browser, signed in as the user: quote, stage, confirm, track, wait and discard. confirm books and speaks for the user, and runs only with their approval; stage answers the approval to put up. Signing in and human checks are the user's to do in their browser: the tool stops there and answers the ask to put up."),
+    notifies=True, connections=CONNECTIONS, reaches={"calls": ["browser_act", "browser_run", *([related_tool()] if related_tool() else [])]})
+
+app.event("heartbeat", "How it is itself", stream=f"vitals/{NAME}", kind="observation", retention="signal")
+
+
+def browser(part):
+    """The user's browser for one part, in a tab of its own."""
+    return Browser(app, session=f"{NAME}-{part}")
 
 
 def load(part, name="state.json", default=None):

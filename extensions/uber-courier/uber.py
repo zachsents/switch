@@ -41,7 +41,8 @@ except ImportError:  # Python < 3.9
     ZoneInfo = None
 
 from browser import Browser, BrowserError
-from server import NAME, app, config, load, notify, now_ms, save, session_live
+import switch_core
+from server import NAME, app, config, load, related_tool, notify, now_ms, save, session_live
 
 PART = "uber"
 WATCH_S = float(os.environ.get("ERRANDS_UBER_WATCH_S") or 40)
@@ -235,6 +236,51 @@ def order_codes(orders):
         if code not in codes:
             codes.append(code)
     return codes or None
+
+
+def related_orders(code):
+    """The other open orders of the customer order `code` is for, from the shop's board: the tool config.json's
+    uber.related names (`<app>_<tool>`, taking {code}, answering {found, related: [{code, customer, status, why}]}).
+    A list, or None when the board can't say (nothing configured, it's down, the order isn't on it)."""
+    app_tool = related_tool()
+    if not app_tool:
+        return None
+    try:
+        res = switch_core.call(*app_tool.split("_", 1), {"code": code}, 60)
+        got = switch_core.output(res)
+    except Exception:
+        return None
+    if not isinstance(got, dict) or not got.get("found"):
+        return None
+    return [r for r in got.get("related") or [] if isinstance(r, dict) and r.get("code")]
+
+
+def carried_orders(ref, dropoff, orders, exclude=None, lookup=None):
+    """Every order one courier carries: the codes the caller named, plus the other open orders of the customer of each
+    code the ref, drop-off or orders name (paid through ready for delivery, same contact or address), minus `exclude`.
+    Answers (codes or None, [{code, customer, status, why}] of those added, [warnings])."""
+    lookup = lookup or related_orders
+    named = order_codes(orders) or []
+    skip = set(order_codes(exclude) or [])
+    primary = []
+    for text in (ref, (dropoff or "").split(",")[0]):
+        m = ORDER_CODE.search(text or "")
+        if m and m.group(0).upper() not in primary:
+            primary.append(m.group(0).upper())
+    codes = [c for c in dict.fromkeys(primary + named) if c not in skip]
+    added, warnings = [], []
+    for code in list(codes):
+        found = lookup(code)
+        if found is None:
+            warnings.append(f"Couldn't look up {code}'s other open orders on the shop's board: this courier carries "
+                            + (", ".join(codes) if len(codes) > 1 else "only it") + ".")
+            continue
+        for r in found:
+            c = str(r["code"]).upper()
+            if c not in codes and c not in skip and c not in [a["code"] for a in added]:
+                added.append({"code": c, "customer": r.get("customer"), "status": r.get("status"), "why": r.get("why")})
+    carried = codes + [a["code"] for a in added]
+    return (carried or None) if (len(carried) > 1 or named) else None, added, warnings
 
 
 def delivery_key(text):
@@ -808,6 +854,11 @@ def approval_for(c):
              f"Pickup: {c.get('pickup') or 'the configured pickup'}, meet at curb. Drop-off: leave at door"
              + (f", note \"{c['note']}\"" if c.get("note") else "") + ".",
              "", f"Confirm books it while it's no more than **${c['ceiling']:.2f}**."]
+    if c.get("orders"):
+        why = {a["code"]: a for a in c.get("orders_added") or []}
+        lines += ["", "Carries: " + ", ".join(
+            o + (f" ({why[o]['customer'] + ', ' if why[o].get('customer') else ''}{why[o].get('why') or 'same customer'}, added automatically)" if o in why else "")
+            for o in c["orders"]) + ". Their pickup and drop-off move each of them."]
     for w in c.get("warnings") or []:
         lines += ["", f"Heads up: {w}"]
     return {"title": f"Book Uber courier: {(c['customer'] or 'recipient').split()[0]}, {c.get('city') or c['dropoff']}"[:60],
@@ -829,28 +880,31 @@ STAGE_SCHEMA = {"type": "object", "required": ["dropoff"], "properties": {
     "tip": {"type": ["string", "number"], "description": "lowest (default: the lowest non-zero tip Uber suggests) or one of its suggested amounts."},
     "again": {"type": "boolean", "description": "Stage it even though a courier for this delivery was already booked."},
     "orders": {"type": "array", "items": {"type": "string"}, "description":
-               "Every order code this one courier carries (['KF-3MAW', 'KF-B5RA']), when it's for more than the one the ref names: its pickup and drop-off move each of them."},
+               "Order codes this one courier carries beyond the one the ref names (['KF-3MAW']). The customer's other open orders are added by themselves; this only names more."},
+    "exclude": {"type": "array", "items": {"type": "string"}, "description":
+                "Order codes NOT to put on this courier, even though they're the same customer's (['KF-B5RA'])."},
 }}
 
 
 @app.tool(name="stage", open_world=True, schema=STAGE_SCHEMA)
 def stage(dropoff: str, name: str = "", phone: str = "", unit: str = "", note: str = "", ref: str = "", promised_by=None,
-          vehicle: str = "auto", large: bool = False, tip=None, again: bool = False, orders=None, ctx=None):
+          vehicle: str = "auto", large: bool = False, tip=None, again: bool = False, orders=None, exclude=None, ctx=None):
     """Stage an Uber Courier delivery in the user's browser, stopping at Confirm delivery: the configured pickup (its
     unit and phone, meet at curb), the drop-off from Uber's own place search, the unit, recipient's name and number,
     Leave at door, the note, and the lowest non-zero tip. Picks the vehicle and skips any Uber shows Unavailable, reads
     everything back, and answers the fare, tip, total, card and drop-off estimate with `approval` (the words and the
-    uber-courier_confirm call that books it). Nothing is booked. Records uber-courier:<delivery>, with `orders` when
-    the one courier carries several orders."""
+    uber-courier_confirm call that books it). Nothing is booked. Records uber-courier:<delivery>. When the ref (or
+    drop-off) names an order code, the same customer's other open orders (paid through ready for delivery) ride along
+    by themselves: the result and its approval list the `orders` carried and why each was added; `exclude` leaves one off."""
     health["calls"] += 1
-    carried = order_codes(orders)
+    carried, added, lookup_warnings = carried_orders(ref, dropoff, orders, exclude)
     key = delivery_key(ref or (dropoff or "").split(",")[0])
     if vehicle not in ("auto", "bike", "car", "saver"):
         raise CourierError("vehicle is auto, bike, car or saver")
     if not _lock.acquire(timeout=240):
         raise CourierError("Another courier is being staged or booked right now; try again in a minute")
     try:
-        return _stage(key, dropoff, name, phone, unit, note, promise_ms(promised_by), vehicle, large, tip, again, ctx, carried)
+        return _stage(key, dropoff, name, phone, unit, note, promise_ms(promised_by), vehicle, large, tip, again, ctx, carried, added, lookup_warnings)
     except Exception as e:
         health["failed"] += 1
         health["last_error"] = f"stage {key}: {type(e).__name__}: {e}"[:400]
@@ -864,7 +918,7 @@ LAST_TRIP = ("ended_at", "ended_seen_at", "ending_seen", "found_at", "source", "
 """What a courier's earlier trip left on its delivery's record, cleared when another is staged."""
 
 
-def _stage(key, dropoff, to_name, to_phone, unit, note, promised, vehicle, large, tip, again, ctx, orders=None):
+def _stage(key, dropoff, to_name, to_phone, unit, note, promised, vehicle, large, tip, again, ctx, orders=None, added=None, lookup_warnings=None):
     progress = (lambda m: ctx.progress(m)) if ctx is not None else (lambda m: None)
     pickup = pickup_cfg()
     if not (dropoff or "").strip():
@@ -883,7 +937,7 @@ def _stage(key, dropoff, to_name, to_phone, unit, note, promised, vehicle, large
         phone = pickup["phone"]  # Uber refuses Confirm delivery with the recipient's phone blank
     unit = unit_of(unit)
     drop_note = " ".join(x for x in (note_prefix(), (note or "").strip()) if x)[:240]
-    warnings = []
+    warnings = list(lookup_warnings or [])
     if customer == "the recipient":
         warnings.append("No recipient name, so Uber shows \"the recipient\": give name.")
     if not theirs:
@@ -987,7 +1041,7 @@ def _stage(key, dropoff, to_name, to_phone, unit, note, promised, vehicle, large
                    staged_at=now_ms(), warnings=warnings or None,
                    trip=None, driver=None, car=None, plate=None, booked_at=None, pressed_at=None,
                    staged_by=getattr(ctx, "work", None), booked_by=None, driver_told=False, driver_told_at=None,
-                   flagged=None, orders=orders, **{k: None for k in LAST_TRIP})
+                   flagged=None, orders=orders, orders_added=added or None, **{k: None for k in LAST_TRIP})
         health["staged"] += 1
         health["last"] = {"delivery": key, "status": "staged", "at": c["staged_at"]}
         health["last_error"] = None
@@ -995,10 +1049,12 @@ def _stage(key, dropoff, to_name, to_phone, unit, note, promised, vehicle, large
                 "product": c["product"], "fare": c["fare"], "tip": c["tip"], "total": c["total"], "card": c["card"],
                 "dropoff_eta": c["dropoff_eta"], "pickup_minutes": c["pickup_minutes"], "promise": c["promise"], "late": late,
                 "note": drop_note or None, "offered": c["offered"], "session": tab.session,
-                "ceiling": c["ceiling"], "warnings": warnings, "approval": approval_for(c), "after_approve": RUNS_ITSELF,
+                "ceiling": c["ceiling"], "warnings": warnings, "orders": orders, "orders_added": added or None, "approval": approval_for(c), "after_approve": RUNS_ITSELF,
                 "summary": (f"Staged, not booked: {c['product']} for {key} to {customer}, ${c['fare']:.2f}"
                             + (f" + ${c['tip']:.2f} tip" if c['tip'] else "") + f" = ${c['total']:.2f}"
-                            + (f", dropoff about {c['dropoff_eta']}" if c['dropoff_eta'] else "") + ". uber-courier_confirm books it.")}
+                            + (f", dropoff about {c['dropoff_eta']}" if c['dropoff_eta'] else "")
+                            + (f". Carries {', '.join(orders)}" + (f" (added: {', '.join(a['code'] for a in added)})" if added else "") if orders else "")
+                            + ". uber-courier_confirm books it.")}
     except CourierError:
         raise
     except Exception as e:

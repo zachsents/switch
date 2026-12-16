@@ -194,5 +194,47 @@ class CarriedOrders(unittest.TestCase):
         self.assertEqual(facts["orders"], ["KF-3MAW", "KF-B5RA"])
 
 
+BOARD = {  # the shop's board as its related tool answers it: each order's other open orders of the same customer
+    "KF-ZJE8": [{"code": "KF-AAAA", "customer": "Sri R", "status": "paid", "why": "same contact"}],
+    "KF-AAAA": [{"code": "KF-ZJE8", "customer": "Sri", "status": "paid", "why": "same contact"}],
+    "KF-B5RA": [],
+}
+
+
+class CarriedOrders(unittest.TestCase):
+    """One courier carries the customer's other open orders without anyone remembering to say so."""
+
+    def test_a_customer_with_two_open_orders_gets_both(self):
+        codes, added, warnings = uber.carried_orders("kf-zje8", "12 Oak St, Springfield", None, None, BOARD.get)
+        self.assertEqual(codes, ["KF-ZJE8", "KF-AAAA"])
+        self.assertEqual([a["code"] for a in added], ["KF-AAAA"])
+        self.assertEqual((added[0]["why"], warnings), ("same contact", []))
+
+    def test_another_customers_order_is_not_included(self):
+        codes, added, warnings = uber.carried_orders("kf-b5ra", "9 Pine Ave", None, None, BOARD.get)
+        self.assertIsNone(codes)
+        self.assertEqual((added, warnings), ([], []))
+        self.assertNotIn("KF-B5RA", [a["code"] for a in uber.carried_orders("kf-zje8", "x", None, None, BOARD.get)[1]])
+
+    def test_the_caller_can_leave_one_off(self):
+        codes, added, _ = uber.carried_orders("kf-zje8", "x", None, ["kf-aaaa"], BOARD.get)
+        self.assertEqual((codes, added), (None, []))
+
+    def test_named_orders_still_ride_and_a_board_that_cant_say_is_a_heads_up(self):
+        codes, added, warnings = uber.carried_orders("kf-zje8", "x", ["KF-B5RA"], None, lambda c: None)
+        self.assertEqual((codes, added), (["KF-ZJE8", "KF-B5RA"], []))
+        self.assertEqual(len(warnings), 2)
+
+    def test_a_ref_that_names_no_order_adds_nothing(self):
+        self.assertEqual(uber.carried_orders("moms birthday", "x", None, None, BOARD.get), (None, [], []))
+
+    def test_the_approval_shows_each_code_and_which_were_added(self):
+        c = {"delivery": "kf-zje8", "customer": "Sri", "dropoff": "12 Oak St", "product": "Courier", "fare": 10.0, "tip": 2.0,
+             "total": 12.0, "ceiling": 13.0, "orders": ["KF-ZJE8", "KF-AAAA"],
+             "orders_added": [{"code": "KF-AAAA", "customer": "Sri R", "why": "same contact"}]}
+        text = uber.approval_for(c)["text"]
+        self.assertIn("Carries: KF-ZJE8, KF-AAAA (Sri R, same contact, added automatically)", text)
+
+
 if __name__ == "__main__":
     unittest.main()
