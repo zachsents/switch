@@ -7,8 +7,25 @@ import path from "node:path"
 import { Effect, Semaphore } from "effect"
 import { removeWithin } from "switch-ext-kit"
 
-/** One pack at a time in a process: extensions starting together share a clone and its fetches. */
-const one = Semaphore.makeUnsafe(1)
+/**
+ * One pack at a time per clone in a process: extensions starting together from one repository share
+ * its clone and its fetches. Another repository's slow fetch (a big pack over a slow link) never holds
+ * them back.
+ */
+const locks = new Map<string, Semaphore.Semaphore>()
+const one = (clone: string) => {
+  const held = locks.get(clone) ?? Semaphore.makeUnsafe(1)
+  locks.set(clone, held)
+  return held
+}
+
+/** The bare clone of `from`'s repository under `<dir>/extension-src`. */
+const cloneOf = (dir: string, from: string) =>
+  path.join(
+    dir,
+    "extension-src",
+    `${(from.split("#")[0] ?? "").replace(/^github:/u, "").replaceAll("/", "-")}.git`,
+  )
 
 const gitWith = (env: Readonly<Record<string, string>>, ...args: string[]) =>
   Effect.tryPromise({
@@ -145,7 +162,7 @@ export const packFolder = (dir: string, from: string, folder: string) =>
       renameSync(part, pack)
     }
     return { pack, commit }
-  }).pipe(one.withPermits(1))
+  }).pipe(one(cloneOf(dir, from)).withPermits(1))
 
 /**
  * The commit an extension installed from `from`'s `folder` moves to as the core's release
@@ -190,4 +207,4 @@ export const followTo = (dir: string, from: string, folder: string, release: str
       )
     const [was, now] = [yield* tree(pinned), yield* tree(release)]
     return now === null || was === now ? null : release
-  }).pipe(one.withPermits(1))
+  }).pipe(one(cloneOf(dir, from)).withPermits(1))
