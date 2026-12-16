@@ -175,5 +175,24 @@ class FareDialog(unittest.TestCase):
             self.assertEqual(r.returncode, 0, f"{code[:120]}: {r.stderr[-300:]}")
 
 
+class CarriedOrders(unittest.TestCase):
+    def test_codes_from_a_list_or_words(self):
+        self.assertEqual(uber.order_codes(["KF-3MAW", "kf-b5ra", "KF-3MAW"]), ["KF-3MAW", "KF-B5RA"])
+        self.assertEqual(uber.order_codes("KF-3MAW, kf-b5ra"), ["KF-3MAW", "KF-B5RA"])
+        self.assertIsNone(uber.order_codes(None))
+        self.assertIsNone(uber.order_codes([]))
+
+    def test_refuses_what_is_not_a_code(self):
+        with self.assertRaises(uber.CourierError):
+            uber.order_codes(["KF-3MAW", "the other one"])
+
+    def test_the_courier_record_carries_the_list(self):
+        stage()
+        with mock.patch.object(uber.app, "emit") as emit:
+            uber.update(KEY, orders=["KF-3MAW", "KF-B5RA"])
+        facts = emit.call_args.args[1]["facts"]
+        self.assertEqual(facts["orders"], ["KF-3MAW", "KF-B5RA"])
+
+
 if __name__ == "__main__":
     unittest.main()
