@@ -4,7 +4,7 @@ import path from "node:path"
 import { Effect, Result, Schema } from "effect"
 import { writeFileAtomic } from "switch-ext-kit"
 
-import { EN_VOICE, JA_VOICE } from "./agent.ts"
+import { EN_VOICE, JA_VOICE, tuningPatch } from "./agent.ts"
 import {
   callerName,
   eleven,
@@ -288,10 +288,36 @@ export const placeCall = (args: CallArgs) =>
         brief: override.agent.prompt.prompt,
       }
     }
+    yield* tune(s)
     yield* progress(
       `Dialing ${textOr(args.business, to)} (${to}) in ${LANGS[lang]} from ${line()}${args.may_book === true ? `, may spend up to ${money(limit)}` : ""}`,
     )
     return yield* dial(s, to, lang, args, override, maxMinutes, limit)
+  })
+
+/**
+ * Brings the caller and callback agents to agent.ts's TUNING when they've drifted from it. A call
+ * still goes out if ElevenLabs won't take it; the progress says why.
+ */
+const tune = (s: Json) =>
+  Effect.gen(function* tuning() {
+    for (const key of ["agent_id", "callback_agent_id"]) {
+      if (truthy(s[key])) {
+        const route = `/v1/convai/agents/${str(s[key])}`
+        const done = yield* Effect.result(
+          Effect.gen(function* patching() {
+            const patch = tuningPatch(yield* eleven("GET", route))
+            if (patch !== null) {
+              yield* eleven("PATCH", route, patch)
+              yield* progress(`Tuned ${key} to ride out background speech and openers`)
+            }
+          }),
+        )
+        if (Result.isFailure(done)) {
+          yield* progress(`(couldn't tune ${key}: ${done.failure.message})`)
+        }
+      }
+    }
   })
 
 const termsPath = (cid: unknown) => path.join(HOME, "calls", `${str(cid)}.json`)

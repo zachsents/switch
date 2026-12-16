@@ -17,7 +17,8 @@
     "format": "oxfmt --write .",
     "fix": "bun run lint && bun run format",
     "captions": "ui-captions src",
-    "check": "bun run typecheck && bun run captions && bun run fix"
+    "check": "bun run typecheck && bun run captions && bun run fix",
+    "test": "bun test"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
