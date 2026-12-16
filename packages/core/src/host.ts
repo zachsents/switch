@@ -22,6 +22,7 @@ import {
   statSync,
 } from "node:fs"
 import { appendFile } from "node:fs/promises"
+import { connect as dialTcp } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { caffeinate, keepAwake, localMachine, startedBy } from "@switch/agent"
@@ -267,6 +268,37 @@ export const signalled = (reason: string) => /^Exited (?:143|137|130|129)$/u.tes
 /** Whether a failed attempt to reach the core is trouble: only once it's been away past a restart. */
 export const downTooLong = (reached: number, now: number) => now - reached >= DOWN_REPORTED_MS
 const RESTART_RETRY_MS = 1000
+
+/**
+ * Two well-known resolvers on the HTTPS port: a Mac reaching neither has no uplink (Dec 16, twice:
+ * its Wi-Fi joined a network with an address and a route that went nowhere), so the core isn't what
+ * is out of reach. The desktop app asks the same of the same two (`internet_down`, net.rs).
+ */
+const UPLINK_PROBES = [
+  { host: "1.1.1.1", port: 443 },
+  { host: "8.8.8.8", port: 443 },
+] as const
+const UPLINK_PROBE_MS = 4000
+
+const answers = (host: string, port: number) =>
+  Effect.callback<boolean>((resume) => {
+    const socket = dialTcp({ host, port, timeout: UPLINK_PROBE_MS })
+    socket.once("connect", () => {
+      resume(Effect.succeed(true))
+    })
+    socket.once("timeout", () => {
+      resume(Effect.succeed(false))
+    })
+    socket.once("error", () => {
+      resume(Effect.succeed(false))
+    })
+    return Effect.sync(() => socket.destroy())
+  })
+
+/** Whether this machine reaches no public address at all; one answering is internet enough. */
+export const uplinkDown = Effect.forEach(UPLINK_PROBES, (p) => answers(p.host, p.port), {
+  concurrency: "unbounded",
+}).pipe(Effect.map((up) => !up.includes(true)))
 /** How long a host waits for the core to say its release; one from before releases says nothing. */
 const RELEASE_WAIT_MS = 5000
 /** How long an always-on Mac stays held awake past its host, for a release swapped in. */
@@ -1664,6 +1696,7 @@ export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>
   Effect.gen(function* keeping() {
     let failures = 0
     let reached = Date.now()
+    const lost = { at: 0 }
     // gap-filler: not a clock: each pass holds the link until it drops; the sleep is a retry's
     // jittered backoff.
     for (;;) {
@@ -1672,17 +1705,29 @@ export const dial = <E, R>(host: HostShape, address: Effect.Effect<string, E, R>
       const linked: { at: number | null } = { at: null }
       // A core down for a restart (a deploy's swap) is retried quietly; only one still away past
       // DOWN_REPORTED_MS is a failure, logged as one and so reported.
-      const away = reached
+      const away = Math.max(reached, lost.at)
       const taken = yield* link1(host, url, linked).pipe(
         Effect.catchCause((cause) => {
           if (linked.at !== null) {
             return Effect.logInfo(droppedWhy(Date.now() - linked.at, cause)).pipe(Effect.as(false))
           }
-          return (
-            downTooLong(away, Date.now())
-              ? Effect.logWarning(`Core at ${shown}`, cause)
-              : Effect.logInfo(`Core at ${shown} not reached yet, retrying`)
-          ).pipe(Effect.as(false))
+          if (!downTooLong(away, Date.now())) {
+            return Effect.logInfo(`Core at ${shown} not reached yet, retrying`).pipe(
+              Effect.as(false),
+            )
+          }
+          // Past a restart's length: a core out of reach is a failure, unless this machine has no
+          // uplink, when the stretch starts over as it does for a restart.
+          return uplinkDown.pipe(
+            Effect.flatMap((down) => {
+              if (down) {
+                lost.at = Date.now()
+                return Effect.logInfo(`Core at ${shown} not reached: no uplink, retrying`)
+              }
+              return Effect.logWarning(`Core at ${shown}`, cause)
+            }),
+            Effect.as(false),
+          )
         }),
       )
       if (taken) {
