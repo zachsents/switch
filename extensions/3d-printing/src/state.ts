@@ -15,6 +15,13 @@ const list = (x: unknown): readonly unknown[] => (Array.isArray(x) ? x : [])
 export const isActive = (state: string) =>
   state === "PREPARE" || state === "RUNNING" || state === "PAUSE"
 
+/**
+ * Whether a printer in this gcode_state takes a new job: every state but a job's own (PREPARE,
+ * RUNNING, PAUSE). FAILED and FINISH are the last job's leftovers, and the error codes beside them
+ * are that job's: Bambu takes a new project_file from either, so neither holds a send.
+ */
+export const takesJob = (state: string) => state !== "" && !isActive(state)
+
 /** Bambu's print_error for a print someone stopped: "The task was canceled." */
 export const CANCELED = "0300400C"
 
@@ -57,7 +64,13 @@ export interface Message {
   /** A status push to merge, if this was one. */
   readonly push?: Raw
   /** A reply to one of our requests, by its sequence_id. */
-  readonly reply?: { readonly seq: string; readonly ok: boolean; readonly reason?: string }
+  readonly reply?: {
+    readonly seq: string
+    readonly ok: boolean
+    readonly reason?: string
+    /** A refusal as the printer sent it, to quote. */
+    readonly said?: string
+  }
 }
 
 /** One MQTT message from the printer. */
@@ -84,10 +97,12 @@ export const parseMessage = (payload: string): Message => {
   }
   const result = str(body.result) ?? ""
   const reason = str(body.reason)
+  const ok = !/fail/iu.test(result)
   const reply = {
     seq: String(body.sequence_id),
-    ok: !/fail/iu.test(result),
+    ok,
     ...(reason === undefined ? {} : { reason }),
+    ...(ok ? {} : { said: JSON.stringify(body) }),
   }
   const push = withXcamSet(status, body === xcam && result !== "" && reply.ok ? xcam : undefined)
   return push ? { push, reply } : { reply }
@@ -429,6 +444,26 @@ export interface View {
   readonly heaters: readonly Heater[]
   /** The heat it's holding while idle, by heater, until `until` (ms). */
   readonly hold?: Readonly<Partial<Record<HeaterKey, number>>> & { readonly until: number }
+  /** Whether a print may be sent to it now: online, no job on it (none on its way, in the status tool). */
+  readonly sendable: boolean
+  /** What a FAILED or FINISH state is: the last job's leftover, never a block on the next. */
+  readonly lastJob?: string
+}
+
+/** What a leftover FAILED or FINISH says, so it's never read as a printer refusing work. */
+export const leftoverOf = (state: string, errors: readonly Alert[]): string | undefined => {
+  const codes = errors.filter((e) => e.code !== CANCELED).map((e) => e.code)
+  const theirs =
+    codes.length === 0
+      ? ""
+      : ` (its error${codes.length === 1 ? "" : "s"} ${codes.join(", ")} ${codes.length === 1 ? "is" : "are"} that job's)`
+  if (state === "FAILED") {
+    return `FAILED is left over from the last job${theirs}: sendable. A new print starts from here (on a clear bed, as any print); the error needs no clearing first.`
+  }
+  if (state === "FINISH") {
+    return `FINISH is the last job done${theirs}: sendable once its part is off the bed.`
+  }
+  return undefined
 }
 
 /** The external spool's record: `vt_tray`, or on H2 and P2S the main extruder's in `vir_slot` (255). */
@@ -476,6 +511,7 @@ export const viewOf = (
   const file = text(raw.subtask_name)
   const left = active ? (num(raw.mc_remaining_time) ?? 0) : 0
   const plateMarker = plateMarkerOf(raw)
+  const lastJob = online ? leftoverOf(state, errors) : undefined
   return {
     id: printer.id,
     name: printer.name,
@@ -500,5 +536,7 @@ export const viewOf = (
     errors,
     ...lightOf(raw),
     ...(plateMarker === undefined ? {} : { plateMarker }),
+    sendable: online && takesJob(state),
+    ...(lastJob === undefined ? {} : { lastJob }),
   }
 }

@@ -88,6 +88,25 @@ class MixedPlan(unittest.TestCase):
         self.assertEqual(payload["ams_mapping2"], [{"ams_id": 0, "slot_id": 0}, {"ams_id": 1, "slot_id": 1}])
 
 
+PLA_ONLY = [{"id": 1, "type": "PLA", "color": "00AE42", "idx": "GFL95", "extruder": 1}]
+PLAIN = {"ams": None, "ams_map": None, "force": False}
+
+
+class LeftoverState(unittest.TestCase):
+    """FAILED and FINISH are the last job's: only a job on the printer holds a send."""
+
+    def test_failed_with_an_old_error_takes_a_job(self):
+        failed = {**P1S, "gcode_state": "FAILED", "print_error": 0x0300400B, "hms": [{"attr": 0x03000200, "code": 0x0001000B}]}
+        self.assertIsNone(bambu.unfit(failed, PLA_ONLY, PLAIN, "P1S"))
+
+    def test_finish_takes_a_job(self):
+        self.assertIsNone(bambu.unfit({**P1S, "gcode_state": "FINISH"}, PLA_ONLY, PLAIN, "P1S"))
+
+    def test_a_job_on_it_holds_it(self):
+        for state in ("RUNNING", "PREPARE", "PAUSE"):
+            self.assertEqual(bambu.unfit({**P1S, "gcode_state": state}, PLA_ONLY, PLAIN, "P1S"), state)
+
+
 class ExternalSpool(unittest.TestCase):
     def test_reads_vir_slot_on_an_h2(self):
         self.assertEqual(bambu.ext_tray(h2(right="TPU", left="PLA"))["tray_type"], "TPU")

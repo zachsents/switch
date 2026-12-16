@@ -46,6 +46,7 @@ import { history, loadJobs, printingMs, record, saveJobs } from "./jobs.ts"
 import type { Job, JobTimelapse } from "./jobs.ts"
 import { libraryJson } from "./lib.ts"
 import { Link, mqttDial } from "./link.ts"
+import type { Reply } from "./link.ts"
 import { noActivities } from "./live.ts"
 import type { LiveActivities, PrintActivity } from "./live.ts"
 import {
@@ -92,9 +93,9 @@ import {
   worthTelling,
 } from "./heat.ts"
 import type { Told } from "./heat.ts"
-import { progressOf, within } from "./sending.ts"
+import { busyWhy, faultAfterSend, progressOf, within } from "./sending.ts"
 import type { Sending } from "./sending.ts"
-import { GOALS, HOMING, Start } from "./start.ts"
+import { codesOf, GOALS, HOMING, Start } from "./start.ts"
 import type { Hands, StartResult } from "./start.ts"
 import { Judge } from "./wait.ts"
 import type { Verdict } from "./wait.ts"
@@ -773,6 +774,10 @@ const find = (printers: typeof Printers.Service, name: string) => {
   return Effect.succeed(e)
 }
 
+/** What a refusal says: its reason and the printer's reply as it sent it, to quote. */
+const refusal = (reply: Reply) =>
+  `Refused${reply.reason === undefined ? "" : `: ${reply.reason}`}${reply.said === undefined ? "" : `. The printer answered: ${reply.said.slice(0, 800)}`}`
+
 /** Sends, then waits for the printer's reports to show it. */
 const sendAndConfirm = async (
   link: Link,
@@ -782,7 +787,7 @@ const sendAndConfirm = async (
 ) => {
   const reply = await link.send(request)
   if (reply && !reply.ok) {
-    throw new Error(`Refused${reply.reason === undefined ? "" : `: ${reply.reason}`}`)
+    throw new Error(refusal(reply))
   }
   if (await link.waitFor(confirmed, ms)) {
     return
@@ -800,7 +805,7 @@ const status = tool(
   "status",
   {
     description:
-      "Every printer, or one: state, progress, time left, layer, temperatures, the AMS slots and errors.",
+      "Every printer, or one: state, progress, time left, layer, temperatures, the AMS slots and errors. sendable: whether print may send to it now (only a job on it, PREPARE, RUNNING or PAUSE, or a start on its way holds it, said in `busy`). A FAILED or FINISH state and the error codes beside it are the last job's (`lastJob` says so): sendable, never a reason to hold a print or ask for the error to be cleared first.",
     readOnly: true,
     input: Schema.Struct({ printer: Schema.optionalKey(Schema.String) }),
   },
@@ -809,7 +814,14 @@ const status = tool(
       const printers = yield* Printers
       const chosen =
         input.printer === undefined ? printers.entries : [yield* find(printers, input.printer)]
-      return { asOf: Date.now(), printers: chosen.map(printers.view) }
+      return {
+        asOf: Date.now(),
+        printers: chosen.map((e) => {
+          const v = printers.view(e)
+          const busy = v.online ? alreadyGoing(printers, e) : null
+          return busy === null ? v : { ...v, sendable: false, busy }
+        }),
+      }
     }),
 )
 
@@ -1182,7 +1194,7 @@ const loadedTook = (raw: Raw, setting: NonNullable<Planned["setting"]>) => {
 const sendChecked = async (link: Link, request: Parameters<Link["send"]>[0]) => {
   const reply = await link.send(request)
   if (reply && !reply.ok) {
-    throw new Error(`Refused${reply.reason === undefined ? "" : `: ${reply.reason}`}`)
+    throw new Error(refusal(reply))
   }
 }
 
@@ -1254,21 +1266,47 @@ const sendPlate = async (
   )
 }
 
-/** Every printer's report for the library to plan against, or why there's none. */
+/**
+ * Whether a job sent shows on the printer within SHOW_MS. A fault it shows instead (FAILED with a
+ * new code, a new print_error) throws with the printer's own words, to quote; `before` is the codes
+ * it had before the send, the last job's.
+ */
+const showsJob = async (
+  printers: typeof Printers.Service,
+  e: Entry,
+  before: ReadonlySet<string>,
+) => {
+  const { link } = e
+  const shown = await link.waitFor(
+    (r) => isActive(stateOf(r)) || faultAfterSend(before, r) !== null,
+    SHOW_MS,
+  )
+  const fault = faultAfterSend(before, link.raw)
+  if (fault !== null) {
+    const v = printers.view(e)
+    const said = v.errors
+      .filter((x) => fault.includes(x.code))
+      .map((x) => (x.text === undefined ? x.code : `${x.code} "${x.text}"`))
+      .join(", ")
+    throw new Error(
+      `${e.printer.name} didn't take the print: right after it was sent it reports ${v.state}, ${said} (print_error ${JSON.stringify(link.raw.print_error ?? 0)}, hms ${JSON.stringify(link.raw.hms ?? [])})`,
+    )
+  }
+  return shown
+}
+
+/** Where a printer stands, for a note: its state and its error codes. */
+const standing = (v: View) =>
+  `${v.state}${v.errors.length === 0 ? "" : `, ${v.errors.map((x) => (x.text === undefined ? x.code : `${x.code} "${x.text}"`)).join(", ")}`}`
+
 /**
  * Why a start to this printer isn't sent, when one is on its way or it's printing: a start sent
  * again after the first call was cut off learns from the printer whether that one went.
  */
 const alreadyGoing = (printers: typeof Printers.Service, e: Entry): string | null => {
-  const going = printers.sending.get(e.printer.id)
-  if (going) {
-    return `${e.printer.name} already has a start on its way, ${progressOf(going, Date.now())}; it starts on its own once it's up. Not sending another.`
-  }
-  const v = printers.view(e)
-  if (isActive(v.state)) {
-    return `${e.printer.name} is already ${v.state === "PAUSE" ? "paused on" : "printing"} ${v.file ?? "a job"} (layer ${String(v.layer)} of ${String(v.layers)}, ${String(v.percent)}%). Not sending another.`
-  }
-  return null
+  const { id } = e.printer
+  const start = printers.starts.get(id)
+  return busyWhy(printers.view(e), printers.sending.get(id), start?.holding === true, Date.now())
 }
 
 const statesOf = (printers: typeof Printers.Service) =>
@@ -1350,12 +1388,15 @@ const watchStart = (printers: typeof Printers.Service, e: Entry, plate: Plate) =
       )
     },
     again: async () => {
+      const before = new Set(codesOf(link.raw))
       await sendPlate(printers, e, plate)
       if (plate.interval !== null) {
         await Effect.runPromise(startTimelapse(printers, e, plate.file, plate.interval))
       }
-      if (!(await link.waitFor((r) => isActive(stateOf(r)), SHOW_MS))) {
-        throw new Error(`${e.printer.name} didn't show the job sent again`)
+      if (!(await showsJob(printers, e, before))) {
+        throw new Error(
+          `${e.printer.name} didn't show the job sent again; it reports ${standing(printers.view(e))}`,
+        )
       }
     },
     resume: async () => {
@@ -1411,7 +1452,7 @@ const print = tool(
   "print",
   {
     description:
-      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force; support the part encloses, which may not come out, is a loud warning at the top of the answer with a picture of each spot, never a refusal), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
+      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force; support the part encloses, which may not come out, is a loud warning at the top of the answer with a picture of each spot, never a refusal), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went; FAILED or FINISH from the last job, and its old error codes, never hold a send: it goes, and a printer that refuses or faults on it answers with the printer's own words): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
     input: Schema.Struct({
       printer: Schema.String,
       file: Schema.String,
@@ -1523,6 +1564,7 @@ const print = tool(
       }
       printers.sending.set(id, sending)
       // The upload, the start and its watch go on past the answer: a plate over weak Wi-Fi takes minutes.
+      const before = new Set(codesOf(link.raw))
       const run = (async () => {
         try {
           await sendPlate(printers, e, plate, (bytes) => {
@@ -1536,8 +1578,10 @@ const print = tool(
               ...(await Effect.runPromise(startTimelapse(printers, e, name, plate.interval))),
             )
           }
-          if (!(await link.waitFor((r) => isActive(stateOf(r)), SHOW_MS))) {
-            later.push(`${e.printer.name} doesn't show the job yet`)
+          if (!(await showsJob(printers, e, before))) {
+            later.push(
+              `${e.printer.name} doesn't show the job yet; it reports ${standing(printers.view(e))}`,
+            )
           }
           return { watch: watchStart(printers, e, plate), later }
         } finally {
@@ -2529,7 +2573,7 @@ export const printersApp = defineApp<Printers | AsksService>({
   instructions: [
     "Bambu printers on the LAN, as status lists them (model, external spool, AMS slots A1-A4, HT1 for an AMS HT). Name the printer whenever you report on one.",
     "Designing a part to print: read rules (design) first.",
-    "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); print (dryRun first to see the plan): it follows the start to the first layer and recovers its known pauses itself, so read its start; when it's still watching, wait until printing (short; it answers at once on a pause or error). Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
+    "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); FAILED or FINISH and their old errors are the last job's and never hold a send (status: sendable), so send it rather than waiting for idle or asking for the error to be cleared; print (dryRun first to see the plan): it follows the start to the first layer and recovers its known pauses itself, so read its start; when it's still watching, wait until printing (short; it answers at once on a pause or error). Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
     "Swapping the external spool: heat to the old filament's temperature, unload, have the new one fed in, extrude until it runs clean, then set_filament.",
     "heat sets any heater (nozzle, left/right on an H2, bed, chamber on an H2), mid-print too; extrude and load (an AMS slot, or unload) only on an idle printer. The widgets' controls call the same tools.",
     "After a spool swap, set_filament on that slot or the external spool right away: print matches the plate against what the printer reports.",

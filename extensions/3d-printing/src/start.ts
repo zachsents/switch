@@ -97,6 +97,14 @@ export class Start {
     return this.result !== null
   }
 
+  /**
+   * Whether the job it watches holds the printer: seen on it and short of its first layer, or a
+   * recovery under way. A job that never showed holds nothing: a send may go again.
+   */
+  get holding() {
+    return !this.done && (this.busy || this.seenActive)
+  }
+
   /** Whether it's on the printer's pause now, or will be on the next look: a wait leaves it be. */
   get recovering() {
     return !this.done && (this.busy || this.next(this.hands.raw()) !== null)

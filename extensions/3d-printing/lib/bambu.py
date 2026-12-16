@@ -2463,10 +2463,15 @@ def project_file_payload(name: str, md5: str, plan: dict, timelapse: bool = Fals
                       **({"nozzle_mapping": plan["nozzle_mapping"]} if plan.get("nozzle_mapping") else {})}}
 
 
+BUSY = ("RUNNING", "PREPARE", "PAUSE")
+"""A printer's gcode_state while a job is on it: the only states that hold a send."""
+
+
 def unfit(s: dict, filaments: list[dict], req: dict, model: str | None = None) -> str | None:
     """Why printer `auto` can't use a printer in state `s`, or None if it can."""
     state = s.get("gcode_state")
-    if state not in ("IDLE", "FINISH"):
+    # FAILED and FINISH are the last job's leftovers (their error codes too): Bambu takes a new job from either.
+    if not state or state in BUSY:
         return f"{state or 'no state reported'}"
     try:
         with_hotends(s, filaments, plan_filaments(s, filaments, req["ams"], req["ams_map"], req["force"], model), model, req["force"])
@@ -2484,7 +2489,7 @@ def stock_unfit(here: str | None, sliced: str | None) -> str | None:
 
 
 def pick_printer(path: Path, printers: dict, req: dict) -> tuple[str, str]:
-    """Printer `auto`: an IDLE printer, else a FINISH one (its last print may still be on the bed), that has the
+    """Printer `auto`: an IDLE printer, else a FINISH or FAILED one (its last job's leftover; a part may still be on the bed), that has the
     slice's filaments loaded (external spool, or AMS slots by type and color); a known match beats an unknown spool,
     then a printer of the model the slice was made for, then the order they're given in. `printers` is id -> {state
     (its report, or a string saying why there's none), model}. Returns the id and a line saying why."""
@@ -2500,7 +2505,9 @@ def pick_printer(path: Path, printers: dict, req: dict) -> tuple[str, str]:
                                                                     printers[n].get("model")), printers[n].get("model"), req["force"]) for n in ok}
     best = min(ok, key=lambda n: (results[n].get("gcode_state") != "IDLE", not plans[n]["known"], printers[n].get("model") != model, names.index(n)))
     state = results[best].get("gcode_state")
-    return best, f"auto: picked {best} ({state}, {describe_plan(plans[best])})" + ("; FINISH means the last print may still be on its plate" if state == "FINISH" else "")
+    leftover = {"FINISH": "; FINISH means the last print may still be on its plate",
+                "FAILED": "; FAILED is left over from its last job, which may have left plastic on its plate"}.get(state, "")
+    return best, f"auto: picked {best} ({state}, {describe_plan(plans[best])})" + leftover
 
 
 # SHORT_PRIME as it comes out of the slicer, which may slip M73 progress lines in between.
@@ -2607,7 +2614,7 @@ def plan_cmd(args):
                            f"and this one was sliced for the {sliced_model(path) or 'unknown printer'}; re-slice with machine {here.lower()}")
     if isinstance(state, str):
         raise PrinterError(f"{name}: {state}")
-    if state.get("gcode_state") in ("RUNNING", "PREPARE", "PAUSE"):
+    if state.get("gcode_state") in BUSY:
         raise PrinterError(f"{name} is busy ({state.get('gcode_state')}); not sending")
     filaments, model = sliced_filaments(path), sliced_model(path)
     setting = None
