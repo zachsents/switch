@@ -61,6 +61,10 @@ DUPLICATE_S = 15 * 60
 STALE_S = float(os.environ.get("TEXTS_STALE_S") or 24 * 3600)
 """How long chat.db may go without a new message before Messages on this Mac counts as not syncing:
 when it stops (signed out of iMessage), the texts go to the user's other devices and none comes here."""
+FORWARD_FLOW_S = 6 * 3600
+"""iMessage newer than this means the Mac is receiving, so a silent SMS/RCS side is the iPhone's forwarding."""
+FORWARD_MIN = 8
+"""SMS/RCS texts in the fortnight before the newest one that make its silence worth a flag."""
 IDS_ACCOUNTS = os.environ.get("TEXTS_IDS_ACCOUNTS") or os.path.expanduser("~/Library/IdentityServices/Persistence/accounts.data")
 """identityservicesd's record of this Mac's Apple registrations, iMessage's among them."""
 MAX_FILE_BYTES = 100 * 1024 * 1024
@@ -1565,6 +1569,41 @@ def imessage_registration():
         return None
 
 
+def forwarding_silent(con, now=None):
+    """Why SMS and RCS texts seem to have stopped reaching this Mac while iMessage still does, or None.
+    They come here only when the user's iPhone forwards them (Text Message Forwarding); iMessage arrives
+    on its own, so a quiet forwarder never makes chat.db stale as a whole. Silent means: iMessage newer
+    than FORWARD_FLOW_S, the newest SMS/RCS older than STALE_S and than 10x its usual gap (its busiest
+    fortnight before it counted over at least FORWARD_MIN messages, so a thread that is quiet anyway never trips it)."""
+    now = now or time.time()
+    row = con.execute("SELECT max(CASE WHEN service = 'iMessage' THEN date END), "
+                      "max(CASE WHEN service IN ('SMS', 'RCS') THEN date END) FROM message WHERE item_type = 0").fetchone()
+    imsg_ms, fwd_ms = apple_ms(row[0]), apple_ms(row[1])
+    if not imsg_ms or not fwd_ms or now - imsg_ms / 1000 > FORWARD_FLOW_S:
+        return None
+    gap = now - fwd_ms / 1000
+    if gap < STALE_S:
+        return None
+    fortnight = 14 * 86400
+    lo = fwd_ms / 1000 - fortnight
+    # chat.db dates are nanoseconds since 2001 (or seconds in old rows): count in the unit the newest is in
+    scale = 1e9 if row[1] > 1e11 else 1
+    n = con.execute("SELECT count(*) FROM message WHERE item_type = 0 AND service IN ('SMS', 'RCS') AND date > ?",
+                    ((lo - APPLE_EPOCH) * scale,)).fetchone()[0]
+    if n < FORWARD_MIN or gap < 10 * fortnight / n:
+        return None
+    per = {}
+    for service in ("SMS", "RCS"):
+        d = con.execute("SELECT max(date) FROM message WHERE item_type = 0 AND service = ?", (service,)).fetchone()[0]
+        if d:
+            per[service] = local(apple_ms(d))
+    last = ", ".join(f"{k} {v}" for k, v in per.items())
+    return (f"no SMS or RCS text in chat.db for {int(gap // 3600)} h (newest {last}) while iMessage still arrives "
+            f"(newest {local(imsg_ms)}): the user's iPhone has stopped forwarding them to this Mac, so every watch of "
+            f"a text thread over SMS or RCS is blind; on the iPhone, Settings > Apps > Messages > Text Message Forwarding "
+            f"must have this Mac on (switching it off and on again re-sends the link)")
+
+
 def stale(con, now=None):
     """Why Messages on this Mac seems to have stopped receiving, or None: chat.db has had no new message
     for STALE_S, with what identityservicesd says of the Mac's iMessage registration."""
@@ -1602,6 +1641,7 @@ def heartbeat():
         con.execute("SELECT 1 FROM message LIMIT 1").fetchone()
         try:
             mark("sync", stale(con))
+            mark("forwarding", forwarding_silent(con))
         finally:
             con.close()
         db_ok = True

@@ -16,3 +16,5 @@ Runs on a Mac signed in to Messages, which must provide `messages`. Its process 
 
 Its heartbeat fails (`sync`) once chat.db has had no new message for 24 h (`TEXTS_STALE_S`), naming the cause when
 identityservicesd shows the Mac's iMessage registration lapsed: signed out, texts reach the user's other devices but not this one.
+
+It also fails (`forwarding`) when SMS and RCS texts stop arriving while iMessage still does: they reach this Mac only through the user's iPhone (Text Message Forwarding), so a quiet forwarder blinds every watch of an SMS or RCS thread without chat.db ever going stale as a whole.
