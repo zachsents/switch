@@ -13,6 +13,7 @@ import { Effect, Schedule, Schema } from "effect"
 import { AppEvents, Caller, defineApp, defineEvent, tool } from "switch-ext-kit"
 import type { AppEventsService } from "switch-ext-kit"
 import { makeApns } from "./apns.ts"
+import { notificationText, plainText } from "../plain.ts"
 import type { Apns, Push, Target } from "./apns.ts"
 import { pushKeyFile, walletFiles } from "./keys.ts"
 import { certificate, checkBytes, checkLink, makeBundle, MIME, MIME_MANY } from "./check.ts"
@@ -244,8 +245,8 @@ const alerts = (ds: readonly Device[]) => [
 ]
 
 const contentState = (a: ActivityPayload) => ({
-  title: a.title,
-  ...(a.line !== undefined && { line: a.line }),
+  title: plainText(a.title),
+  ...(a.line !== undefined && { line: plainText(a.line) }),
   ...(a.progress !== undefined && { progress: a.progress }),
   startedAt: a.startedAt,
   ...(a.endsAt !== undefined && { endsAt: a.endsAt }),
@@ -358,7 +359,7 @@ export const makeIphone = (options: IphoneOptions) => {
                   ...(ink.day !== null && { ink: ink.day }),
                   ...(ink.night !== null && { night: ink.night }),
                 },
-                alert: { title: a.title, body: a.line ?? name },
+                alert: { title: notificationText(a.title, 120), body: notificationText(a.line ?? name) },
               },
             },
           })
@@ -572,7 +573,7 @@ export const makeIphone = (options: IphoneOptions) => {
         const sent = yield* send(alerts(ds), {
           type: "alert",
           payload: {
-            aps: { alert: { title: i.title, body: "Wallet" }, sound: "default", category: "pass" },
+            aps: { alert: { title: notificationText(i.title, 120), body: "Wallet" }, sound: "default", category: "pass" },
             pass: made.serial,
             space,
           },
@@ -696,7 +697,7 @@ export const makeIphone = (options: IphoneOptions) => {
           type: "alert",
           payload: {
             aps: {
-              alert: { title: i.title, body: i.body },
+              alert: { title: notificationText(i.title, 120), body: notificationText(i.body) },
               sound: "default",
               badge,
               category: options_.length > 0 ? "ask.options" : "ask",
@@ -765,10 +766,11 @@ export const makeIphone = (options: IphoneOptions) => {
       const brain = yield* Brain
       const { ds, badge, name } = yield* brain.read(alertRead, n.space)
       const aps = {
+        // The core tells a note plain already (notificationText); this is the last guard.
         alert:
           n.kind === "reply"
-            ? { title: name, body: n.body }
-            : { title: n.title, subtitle: name, body: n.body },
+            ? { title: name, body: plainText(n.body) }
+            : { title: plainText(n.title), subtitle: name, body: plainText(n.body) },
         sound: "default",
         badge,
         category: n.kind === "item" ? categoryOf(n.itemKind) : "reply",
