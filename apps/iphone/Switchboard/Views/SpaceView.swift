@@ -10,6 +10,8 @@ struct SpaceView: View {
   /// The tabs made so far: the rail and the widgets only once first chosen, so opening a space makes
   /// only its chat.
   @State private var made: Set<Tab> = [.chat]
+  /// The actions' menu, made a frame after the page: in its first frame, the same glyph alone.
+  @State private var menu = false
 
   enum Tab { case rail, chat, widgets }
 
@@ -54,8 +56,17 @@ struct SpaceView: View {
           Image(systemName: "magnifyingglass")
         }
         .accessibilityLabel("Find")
-        Actions(phone: phone, id: id)
+        if menu {
+          Actions(phone: phone, id: id)
+        } else {
+          Button {} label: { Image(systemName: "ellipsis") }
+            .accessibilityLabel("Actions")
+        }
       }
+    }
+    .task {
+      try? await Task.sleep(for: .milliseconds(16))
+      menu = true
     }
     .modifier(Seen(phone: phone, surface: "space", item: id))
     // Scrolled to on arriving, not on later visits.

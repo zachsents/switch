@@ -1,17 +1,26 @@
 // The disk as this extension watches it: the census every six hours, what each piece of work's
 // build folders hold every ten minutes, and a forecast that says, a day or two ahead, when it'll be
-// low and what grew. Each is an event, so triage can wake a turn on a disk about to fill. Nothing
-// is deleted unless `make_room` is called.
+// low and what grew. Each is an event, so triage can wake a turn on a disk about to fill. It also
+// keeps the disk by itself (`keep`): every six hours it trims tool caches over 2 GB and clears what
+// finished work left in the temp folders and ~/scratch; under 30 GB free it does so every half hour
+// and runs `make_room` toward 35 GB, long before a build's guard (19 GB) would refuse.
 import path from "node:path"
 import { Effect, Schema } from "effect"
 
 import { AppEvents, defineEvent, tool } from "switch-ext-kit"
-import { census, free, GB, outlook } from "./disk.ts"
+import { census, free, GB, outlook, trimCaches } from "./disk.ts"
 import { said, watch } from "./health.ts"
-import { byHolder, byWork, freedOf, makeRoom, scan } from "./sweeps.ts"
+import { byHolder, byWork, freedOf, makeRoom, scan, tidyLeftovers } from "./sweeps.ts"
 import type { ByWork, Cleared, Swept } from "./sweeps.ts"
 
 const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+/** A tool cache over this is trimmed by the upkeep, whatever the free space. */
+const CAP = 2 * GB
+/** Under this much free the upkeep runs every half hour and makes room. */
+const TIGHT = 30 * GB
+/** What it makes room toward when tight. */
+const ROOM = 35 * GB
 const machine = process.env.SWITCH_MACHINE ?? "mac"
 const look = outlook(path.join(process.cwd(), "disk.json"))
 
@@ -98,6 +107,50 @@ const sweptOf = (c: Cleared) => ({
   trimmed: c.trimmed.map((t) => ({ name: t.name, freedGb: gb(t.freed) })),
 })
 
+/** A disk kept without anyone asking: tool caches over `CAP`, finished work's leftovers, and room when tight. */
+export const DiskKept = defineEvent(
+  "macos.disk_kept",
+  1,
+  Schema.Struct({
+    machine: Schema.String,
+    freedGb: Schema.Finite,
+    freeGb: Schema.Finite,
+    tight: Schema.Boolean,
+    folders: Schema.Array(Schema.Struct({ folder: Schema.String, gb: Schema.Finite })),
+    trimmed: Schema.Array(Schema.Struct({ name: Schema.String, freedGb: Schema.Finite })),
+  }),
+)
+
+const keep = async () => {
+  const before = free()
+  const tight = before < TIGHT
+  const trimmed = [...(await trimCaches(CAP, Number.POSITIVE_INFINITY))]
+  const tidied = await tidyLeftovers(tight ? { tempQuiet: 3 * HOUR, scratchQuiet: 24 * HOUR } : {})
+  const room = tight && free() < TIGHT ? await makeRoom(ROOM) : null
+  if (room !== null) {
+    trimmed.push(...room.cleared.trimmed)
+  }
+  const folders = [
+    ...tidied.map((t) => ({ folder: t.folder, gb: gb(t.freed) })),
+    ...(room?.cleared.swept.map((s) => ({ folder: s.folder, gb: gb(s.freed) })) ?? []),
+  ]
+  look.cleared(Date.now(), {
+    ...Object.fromEntries(trimmed.map((t) => [t.name, t.freed])),
+    "build folders":
+      room === null
+        ? 0
+        : freedOf(room.cleared) - room.cleared.trimmed.reduce((s, t) => s + t.freed, 0),
+  })
+  return {
+    machine,
+    freedGb: gb(Math.max(0, free() - before)),
+    freeGb: gb(free()),
+    tight,
+    folders,
+    trimmed: trimmed.map((t) => ({ name: t.name, freedGb: gb(t.freed) })),
+  }
+}
+
 let latest: ReturnType<typeof look.facts> | null = null
 let works: readonly ByWork[] = []
 
@@ -117,6 +170,8 @@ export const watchDisk = Effect.gen(function* watching() {
   const events = yield* AppEvents
   const emit = (e: Parameters<typeof events.emit>[0]) => events.emit(e).pipe(Effect.ignore)
   let counted = 0
+  let kept = 0
+  let keepFailed: string | null = null
   let over = ""
   // What failed last time, until it works again: the census is tried again each minute until it
   // does, what each work holds every ten.
@@ -156,7 +211,18 @@ export const watchDisk = Effect.gen(function* watching() {
         }
       }
     }
-    const failed = [censusFailed, worksFailed].filter((f) => f !== null)
+    if (now - kept >= (free() < TIGHT ? 30 * MINUTE : 6 * HOUR)) {
+      kept = now
+      const done = yield* Effect.result(task(async () => await exclusive(keep)))
+      keepFailed = done._tag === "Failure" ? `keep: ${said(done.failure)}` : null
+      if (
+        done._tag === "Success" &&
+        (done.success.freedGb > 0 || done.success.folders.length > 0)
+      ) {
+        yield* emit(DiskKept.make(done.success))
+      }
+    }
+    const failed = [censusFailed, worksFailed, keepFailed].filter((f) => f !== null)
     yield* diskLooked(failed.length === 0 ? null : failed.join(", "))
     yield* Effect.sleep("1 minute")
   }
@@ -199,4 +265,4 @@ export const makeRoomTool = tool(
     }),
 )
 
-export const diskEvents = [DiskUse, DiskLow, DiskByWork]
+export const diskEvents = [DiskUse, DiskLow, DiskByWork, DiskKept]

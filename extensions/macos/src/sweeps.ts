@@ -2,9 +2,10 @@
 // cache: the next build there makes it again. Build folders are found by what's in them (Cargo's
 // record of rustc, Xcode's info.plist) or, in a git worktree, by being a build output git ignores
 // (target, build, dist…); a piece of work is a linked worktree, and what each holds is counted
-// against its 8 GB budget. Nothing is deleted on its own: `make_room` clears tool caches, then
-// build folders nothing built in for half an hour and nothing works in, oldest first, toward the
-// room asked for.
+// against its 8 GB budget. `make_room` clears tool caches, then build folders nothing built in for
+// half an hour and nothing works in, oldest first, toward the room asked for; `tidyLeftovers`
+// clears what finished work left in the temp folders and in ~/scratch, and the disk's upkeep
+// (upkeep.ts) runs both by itself.
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs"
 import type { Dirent } from "node:fs"
 import { homedir, tmpdir } from "node:os"
@@ -305,6 +306,80 @@ const sweepIdle = async (s: Scan, idle: number, enough: number) => {
     }
     return true
   })
+  return out
+}
+
+const HOUR = 60 * MINUTE
+/** A temp folder's entry under this isn't worth sweeping. */
+const TEMP_LEAST = 0.1 * GB
+/** Other tools' live state in a temp folder: never swept, whatever its age. */
+const TEMP_STATE = /^(\.|claude-|codex|com\.apple|switch|bun-|node-compile-cache|host-|cc-socks)/
+/** A task's folder in ~/scratch. */
+const TASK_SCRATCH = /^task-[0-9a-f]{12}$/
+
+export interface Tidied {
+  readonly folder: string
+  readonly freed: number
+}
+
+/** Whether anything at any depth in `folder` changed in the last `ms`. */
+const changedDeep = async (folder: string, ms: number) => {
+  const minutes = Math.max(1, Math.round(ms / MINUTE))
+  const { out } = await run(["find", folder, "-mmin", `-${minutes}`, "-print", "-quit"], 120_000)
+  return out.trim() !== ""
+}
+
+export interface TidyWhere {
+  readonly temps?: readonly string[]
+  readonly scratch?: string
+  /** How long a temp folder's entry must be quiet. */
+  readonly tempQuiet?: number
+  /** How long a finished task's scratch folder must be quiet. */
+  readonly scratchQuiet?: number
+  readonly least?: number
+}
+
+/**
+ * What finished work left behind: entries of the temp folders (this user's, 100 MB or more) and
+ * tasks' folders in ~/scratch, once nothing in them changed for a day (three for scratch) and
+ * nothing runs in or from them. Other tools' live state in a temp folder (Claude's, Codex's,
+ * macOS's) is never touched.
+ */
+export const tidyLeftovers = async (where: TidyWhere = {}): Promise<readonly Tidied[]> => {
+  const least = where.least ?? TEMP_LEAST
+  const tempQuiet = where.tempQuiet ?? 24 * HOUR
+  const scratchQuiet = where.scratchQuiet ?? 72 * HOUR
+  const mine = process.getuid?.()
+  const found: { path: string; quiet: number; least: number }[] = []
+  for (const t of where.temps ?? temps()) {
+    for (const e of entries(t)) {
+      if (!TEMP_STATE.test(e.name) && !e.isSymbolicLink()) {
+        found.push({ path: path.join(t, e.name), quiet: tempQuiet, least })
+      }
+    }
+  }
+  const scratch = where.scratch ?? path.join(home, "scratch")
+  for (const e of entries(scratch)) {
+    if (isDir(e) && TASK_SCRATCH.test(e.name)) {
+      found.push({ path: path.join(scratch, e.name), quiet: scratchQuiet, least: 0 })
+    }
+  }
+  const mineOnly = found.filter((f) => {
+    try {
+      return statSync(f.path).uid === mine
+    } catch {
+      return false
+    }
+  })
+  const measure = await sizes(mineOnly.map((f) => f.path))
+  const big = mineOnly.filter((f) => measure(f.path) >= Math.max(f.least, 1))
+  const using = big.length > 0 ? await inUse() : () => false
+  const out: Tidied[] = []
+  for (const f of big) {
+    if (!using(f.path) && !(await changedDeep(f.path, f.quiet))) {
+      out.push({ folder: f.path, freed: await remove(f.path) })
+    }
+  }
   return out
 }
 

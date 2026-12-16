@@ -616,7 +616,8 @@ fn terminal_tool(name: &str, input: &Map<String, Value>, tx: oneshot::Sender<Res
 /// lets its socket go never hears it close, and wakes to one that looks open and is never spoken to
 /// again (half-open): this side only answers, so nothing would ever find out. A ping every
 /// `net::PING_EVERY` finds out, and a socket that hears nothing for `net::SILENT_FOR` is let go and
-/// dialed again.
+/// dialed again. The watch runs from the moment the socket opens, through the handshake: a socket
+/// that went half-open before the core's `initialize` came would otherwise wait for it forever.
 async fn session(desktop: Desktop, url: String, token: String) -> Result<(), String> {
     let mut request = url.into_client_request().map_err(|e| e.to_string())?;
     request.headers_mut().insert("authorization", format!("Bearer {token}").parse().map_err(|_| "header")?);
@@ -646,7 +647,11 @@ async fn session(desktop: Desktop, url: String, token: String) -> Result<(), Str
             }
         }
     }));
-    let running = rmcp::serve_server(desktop, (sink, stream)).await.map_err(|e| e.to_string())?;
+    let served = async {
+        let running = rmcp::serve_server(desktop, (sink, stream)).await.map_err(|e| e.to_string())?;
+        let _ = running.waiting().await;
+        Ok::<(), String>(())
+    };
     let alive = async {
         loop {
             tokio::time::sleep(crate::net::PING_EVERY).await;
@@ -657,10 +662,12 @@ async fn session(desktop: Desktop, url: String, token: String) -> Result<(), Str
         }
     };
     tokio::select! {
-        _ = running.waiting() => {}
-        quiet = alive => log::info!("desktop extension: nothing heard in {} s, dialing again", quiet.as_secs()),
+        served = served => served,
+        quiet = alive => {
+            log::info!("desktop extension: nothing heard in {} s, dialing again", quiet.as_secs());
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 /// A task that ends with what started it.

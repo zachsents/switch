@@ -27,7 +27,9 @@
 # keeps watching for an hour, or until `up` boots it again past the gate: a boot any other way (a
 # script's xcodebuild against it, simctl) is shut down at once, and the sim-gate stand-ins
 # (packages/core/src/sim-gate.ts) refuse one while <dir>/tripped is there. A boot outside `up` with
-# no trip is watched as one of its own. What tripped it is in <dir>/tripped and its log.
+# no trip is watched as one of its own. What tripped it is in <dir>/tripped and its log. Trips in a
+# row are counted in <dir>/trips (cleared by a boot that settles): the gate then holds the next boot
+# an hour, doubling to a day, so a caller retrying `up` gets 75 instead of booting into a storm.
 #
 #   sh scripts/simulator.sh verdict <s since boot> <settled 0|1> <load1> <load5> <pressure level> <swap MB>
 #                                   <swap MB at boot> <cores>   prints "trip <why>", "settled" (its
@@ -150,13 +152,22 @@ judge() {
     "$(sysctl -n kern.memorystatus_vm_pressure_level 2> /dev/null || echo 1)" \
     "$(swap)" "${swap0:-0}" "$(sysctl -n hw.logicalcpu 2> /dev/null || echo 8)")
   case $v in
-    settled) echo "${since:-0} ${swap0:-0} $(date +%s)" > "$dir/boot" ;;
+    settled)
+      echo "${since:-0} ${swap0:-0} $(date +%s)" > "$dir/boot"
+      rm -f "$dir/trips"
+      ;;
     trip\ *)
       why=${v#trip }
       rm -f "$holders"/*
       xcrun simctl shutdown "$1" > /dev/null 2>&1 || true
       rm -f "$dir/boot"
       printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$why" > "$dir/tripped"
+      # Trips in a row, for the gate's backoff (scripts/sim-gate.sh): a caller retrying `up` in a
+      # loop booted a Mac mini into 8 storms on Dec 15, each tripped on swap in its grace.
+      read -r trips _ < "$dir/trips" 2> /dev/null || trips=0
+      case $trips in "" | *[!0-9]*) trips=0 ;; esac
+      case $why in swap* | memory*) kind=memory ;; *) kind=load ;; esac
+      echo "$((${trips:-0} + 1)) $(date +%s) $kind" > "$dir/trips"
       # What ran hottest then, beside it: on Dec 13 a boot went from load 4 to 153 in 30 s, and the
       # trip left nothing saying which of the simulator's processes (or the Mac's) did it.
       ps -Ao pcpu=,rss=,comm= -r 2> /dev/null | head -30 > "$dir/tripped.ps" || true

@@ -11,6 +11,14 @@
 #                                      A refused job's retry: this with 86400, set as a script whose
 #                                      end wakes it, never a hold someone has to lift.
 #
+# After the shared simulator's boots trip its watcher (scripts/simulator.sh writes
+# <dir>/simulator/trips: "<boots in a row> <when> <memory|load>"), no boot for an hour, doubling
+# with each trip in a row up to a day, and after a memory trip only with no memory to reclaim at all
+# (in use plus the boot's within physical memory): on Dec 15 a caller retrying `up` in a loop booted
+# a Mac mini 8 times in 6 hours, each boot admitted at 10 of 16 GB in use, each tripped on swap
+# 70 s in, each a storm (load 65-116, the simulator's daemons killed mid-boot). A boot that settles
+# clears it.
+#
 # scripts/simulator.sh waits on it before booting; on a Mac, the core puts it under every agent
 # turn's `xcrun` and `xcodebuild` (packages/core/src/sim-gate.ts), so no other way boots one.
 set -u
@@ -48,9 +56,27 @@ while :; do
     n == "xcodebuild" || n == "Blender" || n == "blender" ||
       (n == "rustc" && rest ~ /opt-level=[123sz] /) ||
       (n == "cargo" && (rest ~ / (--release|-r|--profile[= ]release|install) /)) { printf "%s%s (%s)", sep, n, $1; sep = ", " }')
-  held="load $loads on $cores cores, pressure $level, used ${used_mb} MB of $total_mb MB plus $sim_mb MB, swap at $((${swap_mb:-0} / 1024)) GB ($swap_mb MB), swapouts $swapouts, indexing ${indexing}% CPU${heavy:+, heavy: $heavy}"
-  if [ "$level" = 1 ] && [ "$indexing" -lt 50 ] && [ -z "$heavy" ] &&
-    [ -n "$used_mb" ] && [ $((used_mb + sim_mb)) -le $((total_mb + 2048)) ] &&
+  # The shared simulator's trips in a row (see above): how long it still waits, and whether the
+  # last one was memory's.
+  backoff=
+  reclaim_mb=2048
+  if read -r trips tripped_at trip_kind < "${SWITCH_DIR:-$HOME/.switch}/simulator/trips" 2> /dev/null &&
+    [ "${trips:-0}" -gt 0 ] 2> /dev/null && [ "${tripped_at:-0}" -gt 0 ] 2> /dev/null; then
+    hold=3600
+    n=1
+    while [ "$n" -lt "$trips" ] && [ "$hold" -lt 86400 ]; do
+      hold=$((hold * 2))
+      n=$((n + 1))
+    done
+    [ "$hold" -le 86400 ] || hold=86400
+    left=$((tripped_at + hold - $(date +%s)))
+    [ "$left" -le 0 ] || backoff="the shared simulator's last $trips boot(s) in a row tripped its watcher, so none for another $(((left + 59) / 60)) min"
+    [ "$trip_kind" != memory ] || reclaim_mb=0
+  fi
+  held="load $loads on $cores cores, pressure $level, used ${used_mb} MB of $total_mb MB plus $sim_mb MB, swap at $((${swap_mb:-0} / 1024)) GB ($swap_mb MB), swapouts $swapouts, indexing ${indexing}% CPU${heavy:+, heavy: $heavy}${backoff:+, $backoff}"
+  [ "$reclaim_mb" -gt 0 ] || held="$held, none to reclaim after a memory trip"
+  if [ -z "$backoff" ] && [ "$level" = 1 ] && [ "$indexing" -lt 50 ] && [ -z "$heavy" ] &&
+    [ -n "$used_mb" ] && [ $((used_mb + sim_mb)) -le $((total_mb + reclaim_mb)) ] &&
     [ $(((used_mb + sim_mb) * 10)) -le $((total_mb * 14)) ] &&
     [ -n "$swap_mb" ] && [ "$swap_mb" -lt "$swap_max_mb" ] &&
     printf '%s\n' "$loads" | awk -v c="$cores" 'NF >= 2 && $1 <= c && $2 <= c { ok=1 } END { exit !ok }'; then
