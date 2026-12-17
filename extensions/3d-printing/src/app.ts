@@ -17,7 +17,7 @@ import {
   Asks,
   Caller,
   defineApp,
-  Models,
+  Host,
   openSealed,
   sealedKey,
   surface,
@@ -259,6 +259,9 @@ const REHOME_MS = 1_800_000
 
 /** Each printer's last print's spool signature (the CLI's last-spool-<id>.json), in the extension's folder. */
 const LAST_SPOOL = path.resolve("last-spool.json")
+/** A vision model's answer through the host (models/see). */
+const sight = Schema.Struct({ text: Schema.String, ms: Schema.Number, cost: Schema.Number })
+
 const decodeSpools = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 )
@@ -306,7 +309,7 @@ export class Printers extends Context.Service<
       Printers,
       Effect.gen(function* making() {
         const events = yield* AppEvents
-        const models = yield* Effect.serviceOption(Models)
+        const hosted = yield* Effect.serviceOption(Host)
         const asks = yield* Effect.serviceOption(Asks)
         const activities = options.activities ?? noActivities
         const texts = loadTexts()
@@ -622,10 +625,22 @@ export class Printers extends Context.Service<
           return e
         }
         const watch =
-          models._tag === "Some" && asks._tag === "Some"
+          hosted._tag === "Some" && asks._tag === "Some"
             ? new Watch({
+                // models/see straight through the host: the kit published to npm may not have see yet.
                 see: async (model, system, prompt, images) =>
-                  await Effect.runPromise(models.value.see(model, system, prompt, images)),
+                  await Effect.runPromise(
+                    hosted.value.request(
+                      "models/see",
+                      {
+                        model,
+                        system,
+                        prompt,
+                        images: images.map((i) => Buffer.from(i).toString("base64")),
+                      },
+                      sight,
+                    ),
+                  ),
                 frame: async (id) => {
                   const f = await byId(id).camera.frame()
                   return f && { jpeg: f.jpeg, at: f.at, live: f.source === "live" }
