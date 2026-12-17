@@ -88,6 +88,25 @@ class MixedPlan(unittest.TestCase):
         self.assertEqual(payload["ams_mapping2"], [{"ams_id": 0, "slot_id": 0}, {"ams_id": 1, "slot_id": 1}])
 
 
+PLA_ONLY = [{"id": 1, "type": "PLA", "color": "00AE42", "idx": "GFL95", "extruder": 1}]
+PLAIN = {"ams": None, "ams_map": None, "force": False}
+
+
+class LeftoverState(unittest.TestCase):
+    """FAILED and FINISH are the last job's: only a job on the printer holds a send."""
+
+    def test_failed_with_an_old_error_takes_a_job(self):
+        failed = {**P1S, "gcode_state": "FAILED", "print_error": 0x0300400B, "hms": [{"attr": 0x03000200, "code": 0x0001000B}]}
+        self.assertIsNone(bambu.unfit(failed, PLA_ONLY, PLAIN, "P1S"))
+
+    def test_finish_takes_a_job(self):
+        self.assertIsNone(bambu.unfit({**P1S, "gcode_state": "FINISH"}, PLA_ONLY, PLAIN, "P1S"))
+
+    def test_a_job_on_it_holds_it(self):
+        for state in ("RUNNING", "PREPARE", "PAUSE"):
+            self.assertEqual(bambu.unfit({**P1S, "gcode_state": state}, PLA_ONLY, PLAIN, "P1S"), state)
+
+
 class ExternalSpool(unittest.TestCase):
     def test_reads_vir_slot_on_an_h2(self):
         self.assertEqual(bambu.ext_tray(h2(right="TPU", left="PLA"))["tray_type"], "TPU")
@@ -153,6 +172,38 @@ class CornerRule(unittest.TestCase):
         text = bambu.brim_ear_points([[(57.0, 78.0)], [], [(-1.5, 2.0)]], 10)
         self.assertEqual(text, "brim_points_format_version=1\nobject_id=1|57.0000 78.0000 -1000 10 -1\nobject_id=3|-1.5000 2.0000 -1000 10 -1\n")
         self.assertEqual(bambu.brim_ear_points([[], []], 10), "")
+
+
+class PlateObjects(unittest.TestCase):
+    """What skip reads: slice_info's identify_ids and names, placed by plate_1.json's boxes (whose ids are Studio's
+    print-object ids, not the identify_ids, so they're matched by name)."""
+
+    def plate(self, info: str, boxes: list[dict]) -> Path:
+        import json, tempfile, zipfile  # noqa: E401
+        path = Path(tempfile.mkdtemp()) / "p.gcode.3mf"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("Metadata/slice_info.config", info)
+            z.writestr("Metadata/plate_1.json", json.dumps({"bbox_objects": boxes}))
+        self.addCleanup(lambda: __import__("shutil").rmtree(path.parent, ignore_errors=True))
+        return path
+
+    def test_each_object_with_its_id_and_where_it_sits(self):
+        info = ('<config><plate><metadata key="label_object_enabled" value="true"/>'
+                '<object identify_id="88" name="guard-w9.60-3dot.stl" skipped="false" />'
+                '<object identify_id="77" name="guard-w9.50-2dot.stl" skipped="false" />'
+                '<object identify_id="66" name="guard-w9.40-1dot.stl" skipped="false" /></plate></config>')
+        boxes = [{"id": 52, "name": "guard-w9.60-3dot.stl", "bbox": [182.3, 164.7, 204.0, 186.4]},
+                 {"id": 53, "name": "guard-w9.50-2dot.stl", "bbox": [146.0, 164.7, 167.6, 186.4]},
+                 {"id": 54, "name": "guard-w9.40-1dot.stl", "bbox": [164.2, 133.6, 185.7, 155.3]}]
+        plate = bambu.plate_objects(self.plate(info, boxes))
+        self.assertTrue(plate["labels"])
+        self.assertEqual([(o["index"], o["id"], o["name"], o["where"]) for o in plate["objects"]],
+                         [(1, 88, "guard-w9.60-3dot", "back-right"), (2, 77, "guard-w9.50-2dot", "back-left"), (3, 66, "guard-w9.40-1dot", "front")])
+
+    def test_a_plate_without_labels_says_so(self):
+        info = ('<config><plate><metadata key="label_object_enabled" value="false"/>'
+                '<object identify_id="2" name="a.stl" skipped="false" /></plate></config>')
+        self.assertFalse(bambu.plate_objects(self.plate(info, []))["labels"])
 
 
 if __name__ == "__main__":

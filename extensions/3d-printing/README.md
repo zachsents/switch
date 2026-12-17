@@ -1,6 +1,6 @@
 # switch-ext-3d-printing
 
-Bambu Lab printers on the LAN, and the only thing that talks to them: one MQTT session and one camera stream per printer. Live state, AMS filament, job control, the whole print (slice, plate, check, plan, purge, upload, start, wait), timelapses, the chamber light kept on through a job, the camera's plate marker check on or off (`options`, or `resume` with `plateMarker`), job history and events for every job's start, pause, loss, end and timelapse, with printing and design rules (src/rules.md). Widgets: one per printer, its live camera (never an old frame) with its name and state laid on it, and under it every AMS slot and the external spool, each set from the widget (`set_filament`: what the slot holds, nothing moved), and under them its heaters (each nozzle, the bed, the chamber where it reports one) read in °C and °F and set from the widget (`heat`; a nozzle or the bed off mid-print asks to be set again), and while it's idle the extruder once a nozzle is hot (`extrude`) and the AMS's load and unload (`load`). Heat and the extruder go as G-code to a P1 and as Bambu's JSON commands (`set_nozzle_temp`, `set_bed_temp`, `set_ctt`, `set_extrusion_length`) to the H2 and P2S, which refuse hand-sent G-code; `printers.vitals` tells the heaters as they move. The swap offers what `stock` says is on hand first, then the usual types and colors, and any RRGGBB. Slicing, the check and print planning run in its own library, `lib/bambu.py`, which never connects to a printer.
+Bambu Lab printers on the LAN, and the only thing that talks to them: one MQTT session and one camera stream per printer. Live state, AMS filament, job control (and `skip`: one failed object stops printing while the rest go on, Bambu's `skip_objects` by the identify_ids the plate's slice_info lists), the whole print (slice, plate, check, plan, purge, upload, start, wait), timelapses, the chamber light kept on through a job, the camera's plate marker check on or off (`options`, or `resume` with `plateMarker`), job history and events for every job's start, pause, loss, end and timelapse, with printing and design rules (src/rules.md). Widgets: one per printer, its live camera (never an old frame) with its name and state laid on it, and under it every AMS slot and the external spool, each set from the widget (`set_filament`: what the slot holds, nothing moved), and under them its heaters (each nozzle, the bed, the chamber where it reports one) read in °C and °F and set from the widget (`heat`; a nozzle or the bed off mid-print asks to be set again), and while it's idle the extruder once a nozzle is hot (`extrude`) and the AMS's load and unload (`load`). Heat and the extruder go as G-code to a P1 and as Bambu's JSON commands (`set_nozzle_temp`, `set_bed_temp`, `set_ctt`, `set_extrusion_length`) to the H2 and P2S, which refuse hand-sent G-code; `printers.vitals` tells the heaters as they move. The swap offers what `stock` says is on hand first, then the usual types and colors, and any RRGGBB. Slicing, the check and print planning run in its own library, `lib/bambu.py`, which never connects to a printer.
 
 A [Switch](https://switch.ax) extension, built on
 [switch-ext-kit](../../packages/kit).
@@ -34,6 +34,20 @@ On the machine that runs it:
   it was down is still reported; every job's history (`jobs.jsonl`, the `jobs` tool); recordings
   in progress (`timelapses.json`, carried on after a restart into the same frames); each printer's
   last spool (`last-spool.json`, for the purge after a spool change); and slicing scratch (`work/`).
+- The print watcher (`src/watch.ts`): while a job runs it takes a camera frame every
+  `PRINTERS_WATCH_MINUTES` (default 3) and sends it, with the print's first frame and its last two,
+  the layer and the plate's objects, to a cheap vision model (`PRINTERS_WATCH_SCREEN`); only when that
+  sees something off do the same frames go to a stronger one (`PRINTERS_WATCH_JUDGE`), and when that
+  one is sure, to a second opinion (`PRINTERS_WATCH_SECOND`). A failure the judge is sure of that the
+  second opinion agrees with, or that the judge is sure of on `PRINTERS_WATCH_STRIKES` checks in a
+  row (default 2), skips the failed
+  object on a plate of several labelled objects, or else pauses the job, puts up one card (urgent when
+  it paused, Resume or Stop on it) with the frames, and records `printers.watch_caught`. A stray string,
+  a fallen support twig or a hidden view is never a failure. `PRINTERS_WATCH=log` judges and keeps
+  verdicts without acting; `off` stops it. A printer's `WATCH_NOTE` (in its env file) says what's in
+  its view that isn't a print. Every verdict is kept with its frames in `watch/` (frames of checks
+  that didn't act for 14 days); `watch` answers frames, checks and dollars per day. The models are
+  the core's (`models/see`, through the gateway), so the extension holds no key.
 - `printers.heartbeat` comes from the ticker that steps the printers, every 5 minutes and at once
   when `failing` changes: what's wrong now (a printer's session down a minute for a reason other
   than nothing answering, work on a printer's reports that threw, finding moved printers), or null.

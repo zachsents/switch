@@ -1101,6 +1101,39 @@ def object_names(path: Path) -> dict[int, str]:
     return {int(m[1]): m[2].removesuffix(".stl") for m in re.finditer(r'identify_id="(\d+)" name="([^"]*)"', info)}
 
 
+def plate_objects(path: Path) -> dict:
+    """The objects on plate 1 a printer can skip mid-print: {labels (the G-code labels its objects, so skip_objects
+    works), objects: [{index (1-based, as listed), id (the identify_id skip_objects takes), name, x, y (its footprint's
+    center on the bed, mm; y grows toward the back), where (front-left ... back-right on the plate)}]}."""
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        info = z.read("Metadata/slice_info.config").decode(errors="ignore") if "Metadata/slice_info.config" in names else ""
+        boxes = json.loads(z.read("Metadata/plate_1.json")).get("bbox_objects", []) if "Metadata/plate_1.json" in names else []
+    labels = bool(re.search(r'key="label_object_enabled" value="true"', info))
+    found = [(int(m[1]), m[2].removesuffix(".stl")) for m in re.finditer(r'<object identify_id="(\d+)" name="([^"]*)"', info)]
+    by_id = {b.get("id"): b for b in boxes}
+    by_name: dict[str, list[dict]] = {}
+    for b in boxes:
+        by_name.setdefault(str(b.get("name", "")).removesuffix(".stl"), []).append(b)
+    objects = []
+    for n, (oid, name) in enumerate(found, 1):
+        o = {"index": n, "id": oid, "name": name}
+        b = by_id.get(oid) or (by_name[name].pop(0) if by_name.get(name) else None)
+        if b and len(b.get("bbox", [])) == 4:
+            x0, y0, x1, y1 = b["bbox"]
+            o |= {"x": round((x0 + x1) / 2, 1), "y": round((y0 + y1) / 2, 1)}
+        objects.append(o)
+    placed = [o for o in objects if "x" in o]
+    if len(placed) > 1:
+        xl, xh = min(o["x"] for o in placed), max(o["x"] for o in placed)
+        yl, yh = min(o["y"] for o in placed), max(o["y"] for o in placed)
+        third = lambda v, lo, hi, names: names[1] if hi - lo < 5 else names[min(2, int(3 * (v - lo) / (hi - lo + 1e-9)))]  # noqa: E731
+        for o in placed:
+            row, col = third(o["y"], yl, yh, ("front", "middle", "back")), third(o["x"], xl, xh, ("left", "center", "right"))
+            o["where"] = "center" if (row, col) == ("middle", "center") else row if col == "center" else col if row == "middle" else f"{row}-{col}"
+    return {"labels": labels and bool(found), "objects": objects}
+
+
 def arc_points(x, y, nx, ny, i, j, clockwise: bool) -> list[tuple[float, float]]:
     """Points along a G2/G3 arc (center at x+i, y+j) every ~0.3 mm, ending at (nx, ny). A full circle has nx, ny == x, y."""
     import math
@@ -1702,6 +1735,10 @@ def check(path: Path, max_z: float | None = None) -> dict:
                         + ". It comes out piece by piece with cutters and picks, hours at the bench, and thin features (window frames, rails) "
                         "break doing it. A warning, never a refusal: say it on any card that offers this plate, and prefer a split (each floor "
                         "printed face-up) or a support blocker in the rooms")
+    on_plate = plate_objects(path)
+    if len(on_plate["objects"]) > 1 and not on_plate["labels"]:
+        warnings.append(f"no object labels: the G-code doesn't label this plate's {len(on_plate['objects'])} objects, so a failed one "
+                        "can't be skipped mid-print (skip); slice it again here, which labels them")
     checked = f"to z {max_z:g}" if max_z is not None and layers and layers[-1]["z"] > max_z else "all"
     print(f"check {path.name}: {cfg.get('filament_type', '?')}, {len(layers)} layers ({checked} checked) in {time.monotonic() - started:.1f} s")
     return {"errors": errors, "warnings": warnings, "tree_floating": bool(tree and islands),
@@ -2463,10 +2500,15 @@ def project_file_payload(name: str, md5: str, plan: dict, timelapse: bool = Fals
                       **({"nozzle_mapping": plan["nozzle_mapping"]} if plan.get("nozzle_mapping") else {})}}
 
 
+BUSY = ("RUNNING", "PREPARE", "PAUSE")
+"""A printer's gcode_state while a job is on it: the only states that hold a send."""
+
+
 def unfit(s: dict, filaments: list[dict], req: dict, model: str | None = None) -> str | None:
     """Why printer `auto` can't use a printer in state `s`, or None if it can."""
     state = s.get("gcode_state")
-    if state not in ("IDLE", "FINISH"):
+    # FAILED and FINISH are the last job's leftovers (their error codes too): Bambu takes a new job from either.
+    if not state or state in BUSY:
         return f"{state or 'no state reported'}"
     try:
         with_hotends(s, filaments, plan_filaments(s, filaments, req["ams"], req["ams_map"], req["force"], model), model, req["force"])
@@ -2484,7 +2526,7 @@ def stock_unfit(here: str | None, sliced: str | None) -> str | None:
 
 
 def pick_printer(path: Path, printers: dict, req: dict) -> tuple[str, str]:
-    """Printer `auto`: an IDLE printer, else a FINISH one (its last print may still be on the bed), that has the
+    """Printer `auto`: an IDLE printer, else a FINISH or FAILED one (its last job's leftover; a part may still be on the bed), that has the
     slice's filaments loaded (external spool, or AMS slots by type and color); a known match beats an unknown spool,
     then a printer of the model the slice was made for, then the order they're given in. `printers` is id -> {state
     (its report, or a string saying why there's none), model}. Returns the id and a line saying why."""
@@ -2500,7 +2542,9 @@ def pick_printer(path: Path, printers: dict, req: dict) -> tuple[str, str]:
                                                                     printers[n].get("model")), printers[n].get("model"), req["force"]) for n in ok}
     best = min(ok, key=lambda n: (results[n].get("gcode_state") != "IDLE", not plans[n]["known"], printers[n].get("model") != model, names.index(n)))
     state = results[best].get("gcode_state")
-    return best, f"auto: picked {best} ({state}, {describe_plan(plans[best])})" + ("; FINISH means the last print may still be on its plate" if state == "FINISH" else "")
+    leftover = {"FINISH": "; FINISH means the last print may still be on its plate",
+                "FAILED": "; FAILED is left over from its last job, which may have left plastic on its plate"}.get(state, "")
+    return best, f"auto: picked {best} ({state}, {describe_plan(plans[best])})" + leftover
 
 
 # SHORT_PRIME as it comes out of the slicer, which may slip M73 progress lines in between.
@@ -2607,7 +2651,7 @@ def plan_cmd(args):
                            f"and this one was sliced for the {sliced_model(path) or 'unknown printer'}; re-slice with machine {here.lower()}")
     if isinstance(state, str):
         raise PrinterError(f"{name}: {state}")
-    if state.get("gcode_state") in ("RUNNING", "PREPARE", "PAUSE"):
+    if state.get("gcode_state") in BUSY:
         raise PrinterError(f"{name} is busy ({state.get('gcode_state')}); not sending")
     filaments, model = sliced_filaments(path), sliced_model(path)
     setting = None
@@ -2782,6 +2826,8 @@ def main():
     so.add_argument("file")
     so.add_argument("minutes", type=int, metavar="MIN")
     so.add_argument("--out", help="write the soaked plate here instead of over the file")
+    ob = sub.add_parser("objects", help="the objects on a sliced plate a printer can skip mid-print (JSON): id, name, where on the bed")
+    ob.add_argument("file")
     i = sub.add_parser("info", help="summarise a sliced .gcode.3mf")
     i.add_argument("file")
     ck = sub.add_parser("check", help="review a sliced .gcode.3mf before printing: floating islands, brims, first-layer temps (print runs it too)")
@@ -2803,7 +2849,8 @@ def main():
     li.add_argument("--seconds", type=float, default=12)
     args = ap.parse_args()
     commands = {"slice": slice_cmd, "inspect": inspect_cmd, "discover": discover_cmd, "check": check_cmd, "soak": soak_cmd,
-                "plan": plan_cmd, "listen": listen_cmd, "encode": encode_cmd, "info": lambda a: info(Path(a.file).expanduser().resolve())}
+                "plan": plan_cmd, "listen": listen_cmd, "encode": encode_cmd, "info": lambda a: info(Path(a.file).expanduser().resolve()),
+                "objects": lambda a: print(json.dumps(plate_objects(Path(a.file).expanduser().resolve())))}
     commands[args.cmd](args)
 
 

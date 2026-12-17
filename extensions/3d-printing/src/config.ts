@@ -40,6 +40,8 @@ export interface Printer {
   readonly model: string
   /** Another job tracker can own completion/failure events for this printer. */
   readonly jobOutcomes: boolean
+  /** What the print watcher should know about its camera's view (WATCH_NOTE): things in it that aren't prints. */
+  readonly watchNote?: string
 }
 
 /** KEY=VALUE lines, skipping # comments, like the CLI's read_env. */
@@ -155,6 +157,9 @@ const fromFiles = (): Printer[] => {
             name: name === "" ? id : name,
             model: MODELS[c.serial.slice(0, 3)] ?? "Bambu",
             jobOutcomes: !["off", "false", "0"].includes((env.JOB_OUTCOMES ?? "").toLowerCase()),
+            ...(env.WATCH_NOTE === undefined || env.WATCH_NOTE === ""
+              ? {}
+              : { watchNote: env.WATCH_NOTE }),
           },
         ]
       } catch {

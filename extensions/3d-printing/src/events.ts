@@ -227,6 +227,26 @@ export const Vitals = defineEvent(
   }),
 )
 
+/**
+ * The print watcher saw a failure it was sure of on the camera, twice running: what it saw and what it
+ * did (skipped the object, paused the job, or only logged it when acting is off), with its card.
+ */
+export const WatchCaught = defineEvent(
+  "printers.watch_caught",
+  1,
+  Schema.Struct({
+    ...job,
+    layer: Schema.Finite,
+    kind: Schema.String,
+    where: Schema.String,
+    why: Schema.String,
+    confidence: Schema.Finite,
+    action: Schema.Literals(["skipped", "paused", "logged"]),
+    object: Schema.optionalKey(Schema.String),
+    item: Schema.optionalKey(Schema.String),
+  }),
+)
+
 export const EVENTS = [
   StateChanged,
   PrinterRenamed,
@@ -246,5 +266,6 @@ export const EVENTS = [
   CameraUnreachable,
   CameraUnreachableEnded,
   Vitals,
+  WatchCaught,
   Heartbeat,
 ]

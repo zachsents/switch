@@ -69,7 +69,8 @@ export class Judge {
     if (state === "PAUSE") {
       return "paused"
     }
-    if (state === "FAILED") {
+    // A FAILED there from the start, before any job showed, is the last job's: a start may follow it.
+    if (state === "FAILED" && (this.seenActive || this.first !== "FAILED")) {
       return errorsOf(raw, NO_TEXTS).some((e) => e.code === CANCELED) ? "cancelled" : "failed"
     }
     return codesOf(raw).some((c) => !this.before.has(c)) ? "error" : null

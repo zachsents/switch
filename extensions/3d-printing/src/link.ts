@@ -99,6 +99,8 @@ export const mqttDial: Dial = (id, events) => {
 export interface Reply {
   readonly ok: boolean
   readonly reason?: string
+  /** The reply as the printer sent it. */
+  readonly said?: string
 }
 
 export class Link {

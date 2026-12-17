@@ -17,6 +17,7 @@ import {
   Asks,
   Caller,
   defineApp,
+  Models,
   openSealed,
   sealedKey,
   surface,
@@ -26,6 +27,9 @@ import {
 } from "switch-ext-kit"
 import type { AsksService, Draft, WidgetDef } from "switch-ext-kit"
 import { Camera, eyeFor } from "./camera.ts"
+import { decodePlate, listOf, pick, skipObjects, skippedOf } from "./skip.ts"
+import { JUDGE, MODE as WATCH_MODE, SCREEN, verdicts, Watch, WATCH_MS } from "./watch.ts"
+import type { Plate as PlateObjects } from "./skip.ts"
 import {
   addPrinter,
   COMMANDS,
@@ -44,8 +48,9 @@ import { ftpsCard } from "./files.ts"
 import type { Card } from "./files.ts"
 import { history, loadJobs, printingMs, record, saveJobs } from "./jobs.ts"
 import type { Job, JobTimelapse } from "./jobs.ts"
-import { libraryJson } from "./lib.ts"
+import { libraryJson, WORK } from "./lib.ts"
 import { Link, mqttDial } from "./link.ts"
+import type { Reply } from "./link.ts"
 import { noActivities } from "./live.ts"
 import type { LiveActivities, PrintActivity } from "./live.ts"
 import {
@@ -79,6 +84,7 @@ import {
   CameraUnreachableEnded,
   StateChanged,
   Vitals,
+  WatchCaught,
 } from "./events.ts"
 import { isActive, plateMarkerOf, slotsOf, takesJson, trayTempOf, viewOf } from "./state.ts"
 import {
@@ -92,9 +98,9 @@ import {
   worthTelling,
 } from "./heat.ts"
 import type { Told } from "./heat.ts"
-import { progressOf, within } from "./sending.ts"
+import { busyWhy, faultAfterSend, progressOf, within } from "./sending.ts"
 import type { Sending } from "./sending.ts"
-import { GOALS, HOMING, Start } from "./start.ts"
+import { codesOf, GOALS, HOMING, Start } from "./start.ts"
 import type { Hands, StartResult } from "./start.ts"
 import { Judge } from "./wait.ts"
 import type { Verdict } from "./wait.ts"
@@ -291,6 +297,8 @@ export class Printers extends Context.Service<
     readonly add: (printer: Printer) => void
     /** Stops a printer's session and camera and forgets its state. */
     readonly drop: (id: string) => void
+    /** The print watcher (watch.ts): null when no host answers models. */
+    readonly watch: Watch | null
   }
 >()("switch/printers/Printers") {
   static readonly layer = (options: { readonly activities?: LiveActivities } = {}) =>
@@ -298,6 +306,8 @@ export class Printers extends Context.Service<
       Printers,
       Effect.gen(function* making() {
         const events = yield* AppEvents
+        const models = yield* Effect.serviceOption(Models)
+        const asks = yield* Effect.serviceOption(Asks)
         const activities = options.activities ?? noActivities
         const texts = loadTexts()
         const emit = (draft: Draft) => {
@@ -604,6 +614,103 @@ export class Printers extends Context.Service<
           }
         }
 
+        const byId = (id: string) => {
+          const e = entries.find((x) => x.printer.id === id)
+          if (!e) {
+            throw new Error(`No printer ${id}`)
+          }
+          return e
+        }
+        const watch =
+          models._tag === "Some" && asks._tag === "Some"
+            ? new Watch({
+                see: async (model, system, prompt, images) =>
+                  await Effect.runPromise(models.value.see(model, system, prompt, images)),
+                frame: async (id) => {
+                  const f = await byId(id).camera.frame()
+                  return f && { jpeg: f.jpeg, at: f.at, live: f.source === "live" }
+                },
+                objects: async (file) => {
+                  const plate = await plateOf(file)
+                  return plate?.objects ?? null
+                },
+                skip: async (id, ids) => {
+                  const now = await skipOn(byId(id), ids)
+                  return `skipped: ${now.join(", ")}`
+                },
+                pause: async (id) => {
+                  const { link } = byId(id)
+                  await sendAndConfirm(
+                    link,
+                    jobControl(link.nextSeq(), "pause"),
+                    (r) => stateOf(r) === "PAUSE",
+                    15_000,
+                  )
+                },
+                card: async (c) => {
+                  const opened = await Effect.runPromise(
+                    asks.value.open({
+                      title: c.title,
+                      body: c.body,
+                      kind: c.options.length > 0 ? "question" : "task",
+                      ...(c.options.length > 0
+                        ? { options: [...c.options], answerTo: "watch_answer" }
+                        : {}),
+                      urgent: c.urgent,
+                      attachments: c.frames.map((blob, i) => ({
+                        name: `${c.printer}-${i === 0 ? "before" : "now"}.jpg`,
+                        type: "image/jpeg",
+                        blob,
+                      })),
+                      ...(c.space === undefined ? {} : { space: c.space }),
+                    }),
+                  )
+                  watchCards.set(opened.id, c.printer)
+                  return opened.id
+                },
+                closeCard: async (id) => {
+                  watchCards.delete(id)
+                  await Effect.runPromise(asks.value.close(id, "done"))
+                },
+                blob: putBlob,
+                caught: (c) => {
+                  emit(WatchCaught.make(c))
+                },
+                log: (words) => {
+                  console.error(words)
+                },
+              })
+            : null
+        /** A printer's running job, looked at by the watcher; any other state ends its watch. */
+        const watching = (e: Entry) => {
+          if (watch === null) {
+            return
+          }
+          const v = view(e)
+          const job = jobs.get(v.id)
+          if (
+            job !== undefined &&
+            job.endedAt === null &&
+            (v.state === "RUNNING" || v.state === "PAUSE")
+          ) {
+            watch.look({
+              id: v.id,
+              name: v.name,
+              model: v.model,
+              ...(e.printer.watchNote === undefined ? {} : { note: e.printer.watchNote }),
+              state: v.state,
+              file: v.file ?? job.file,
+              layer: v.layer,
+              layers: v.layers,
+              job: job.id,
+              ...(job.space === undefined ? {} : { space: job.space }),
+              skipped: skippedOf(e.link.raw),
+            })
+          } else {
+            watch.ended(v.id)
+          }
+        }
+
         const starts = new Map<string, Start>()
         const mind = (e: Entry) => {
           const s = starts.get(e.printer.id)
@@ -622,6 +729,7 @@ export class Printers extends Context.Service<
           guard(e, "start", mind)
           guard(e, "heat hold", keep)
           guard(e, "light", keepLight)
+          guard(e, "watch", watching)
           guard(e, "camera reach", (x) => {
             x.reach.tick()
           })
@@ -747,6 +855,7 @@ export class Printers extends Context.Service<
             add(printer)
           },
           drop,
+          watch,
         }
       }),
     )
@@ -773,6 +882,10 @@ const find = (printers: typeof Printers.Service, name: string) => {
   return Effect.succeed(e)
 }
 
+/** What a refusal says: its reason and the printer's reply as it sent it, to quote. */
+const refusal = (reply: Reply) =>
+  `Refused${reply.reason === undefined ? "" : `: ${reply.reason}`}${reply.said === undefined ? "" : `. The printer answered: ${reply.said.slice(0, 800)}`}`
+
 /** Sends, then waits for the printer's reports to show it. */
 const sendAndConfirm = async (
   link: Link,
@@ -782,7 +895,7 @@ const sendAndConfirm = async (
 ) => {
   const reply = await link.send(request)
   if (reply && !reply.ok) {
-    throw new Error(`Refused${reply.reason === undefined ? "" : `: ${reply.reason}`}`)
+    throw new Error(refusal(reply))
   }
   if (await link.waitFor(confirmed, ms)) {
     return
@@ -800,7 +913,7 @@ const status = tool(
   "status",
   {
     description:
-      "Every printer, or one: state, progress, time left, layer, temperatures, the AMS slots and errors.",
+      "Every printer, or one: state, progress, time left, layer, temperatures, the AMS slots and errors. sendable: whether print may send to it now (only a job on it, PREPARE, RUNNING or PAUSE, or a start on its way holds it, said in `busy`). A FAILED or FINISH state and the error codes beside it are the last job's (`lastJob` says so): sendable, never a reason to hold a print or ask for the error to be cleared first.",
     readOnly: true,
     input: Schema.Struct({ printer: Schema.optionalKey(Schema.String) }),
   },
@@ -809,7 +922,14 @@ const status = tool(
       const printers = yield* Printers
       const chosen =
         input.printer === undefined ? printers.entries : [yield* find(printers, input.printer)]
-      return { asOf: Date.now(), printers: chosen.map(printers.view) }
+      return {
+        asOf: Date.now(),
+        printers: chosen.map((e) => {
+          const v = printers.view(e)
+          const busy = v.online ? alreadyGoing(printers, e) : null
+          return busy === null ? v : { ...v, sendable: false, busy }
+        }),
+      }
     }),
 )
 
@@ -920,6 +1040,202 @@ const resume = control(
   "Resume a paused job. plateMarker: false first turns off the plate marker check (as options does), for a job paused on 05008062.",
 )
 const stop = control("stop", "Stop a printer's job. It can't be resumed.")
+
+/** The watcher's open cards, by item: which printer each is about. */
+const watchCards = new Map<string, string>()
+
+/** A JPEG in the core's blobs (as the asks' attachments take it): its key. */
+const putBlob = async (jpeg: Uint8Array) => {
+  const url = new URL("/blobs", process.env.SWITCH_URL ?? "http://127.0.0.1:4871")
+  if (process.env.SWITCH_TOKEN !== undefined) {
+    url.searchParams.set("token", process.env.SWITCH_TOKEN)
+  }
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: { "Content-Type": "image/jpeg" },
+    body: jpeg,
+    signal: AbortSignal.timeout(60_000),
+  })
+  const said: unknown = await res.json().catch(() => ({}))
+  const hash = field(said, "hash")
+  if (!res.ok || typeof hash !== "string") {
+    const error = field(said, "error")
+    throw new Error(`blob put: ${typeof error === "string" ? error : String(res.status)}`)
+  }
+  return `sha256:${hash}`
+}
+
+/** The objects on the plate a printer runs, from the copy sent to it (work/send), or null when none is kept. */
+const plateOf = async (file: string): Promise<PlateObjects | null> => {
+  const sent = path.join(WORK, "send", `${file}.gcode.3mf`)
+  if (!existsSync(sent)) {
+    return null
+  }
+  return decodePlate(await libraryJson(["objects", sent], 60_000))
+}
+
+/** Skips `ids` on top of what's already skipped, and waits for the printer to show it. */
+const skipOn = async (e: Entry, ids: readonly number[]) => {
+  const { link } = e
+  const all = [...new Set([...skippedOf(link.raw), ...ids])]
+  await sendAndConfirm(
+    link,
+    skipObjects(link.nextSeq(), all),
+    (r) => all.every((id) => skippedOf(r).includes(id)),
+    15_000,
+  )
+  const now = skippedOf(link.raw)
+  const missing = all.filter((id) => !now.includes(id))
+  if (missing.length > 0) {
+    throw new Error(
+      `${e.printer.name} took the skip but doesn't show it yet (skipped: ${now.join(", ") || "none"})`,
+    )
+  }
+  return now
+}
+
+const skip = tool(
+  "skip",
+  {
+    description:
+      "Skip objects on a printing plate: the printer stops printing them and goes on with the rest (a failed one, spaghetti). objects: each an object's number on the plate (1, 2...), its id, or its name (or a part only it has); without objects, it answers the plate's objects (number, id, name, where on the bed as seen from the front, skipped or not) and skips nothing. Name the object you saw fail, by where it sits on the bed; never every object (stop does that). It can't be undone.",
+    input: Schema.Struct({
+      printer: Schema.String,
+      objects: Schema.optionalKey(Schema.Array(Schema.Union([Schema.String, Schema.Number]))),
+    }),
+  },
+  (input: { readonly printer: string; readonly objects?: readonly (string | number)[] }) =>
+    Effect.gen(function* skipping() {
+      const printers = yield* Printers
+      const e = yield* find(printers, input.printer)
+      const { link } = e
+      if (!link.online()) {
+        return yield* Effect.fail(new Error(`${e.printer.name} is offline`))
+      }
+      if (!isActive(stateOf(link.raw))) {
+        return yield* Effect.fail(new Error(`${e.printer.name} isn't printing`))
+      }
+      const file = typeof link.raw.subtask_name === "string" ? link.raw.subtask_name : ""
+      const plate = yield* attempt(async () => {
+        const read = await plateOf(file)
+        return read
+      })
+      if (plate === null) {
+        return yield* Effect.fail(
+          new Error(
+            `${e.printer.name}'s job (${file || "unnamed"}) wasn't sent from here, so its objects aren't known`,
+          ),
+        )
+      }
+      if (!plate.labels || plate.objects.length < 2) {
+        return yield* Effect.fail(
+          new Error(
+            `${file} has ${plate.objects.length < 2 ? "one object" : "no object labels"}, so nothing on it can be skipped; stop ends the whole job`,
+          ),
+        )
+      }
+      const before = skippedOf(link.raw)
+      if (input.objects === undefined || input.objects.length === 0) {
+        return `${e.printer.name}, ${file}:\n${listOf(plate.objects, before)}`
+      }
+      const chosen = yield* Effect.try({
+        try: () => pick(plate.objects, input.objects ?? []),
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      })
+      // The printer takes the whole list each time: what's already skipped, and these.
+      const ids = [...new Set([...before, ...chosen.map((o) => o.id)])]
+      if (plate.objects.every((o) => ids.includes(o.id))) {
+        return yield* Effect.fail(
+          new Error("That would skip every object on the plate; stop ends the job instead"),
+        )
+      }
+      const now = yield* attempt(async () => await skipOn(e, ids))
+      return `${e.printer.name} skips ${chosen.map((o) => `${o.name}${o.where === undefined ? "" : ` (${o.where})`}`).join(", ")} and goes on with the rest:\n${listOf(plate.objects, now)}`
+    }),
+)
+
+const watchTool = tool(
+  "watch",
+  {
+    description:
+      "The print watcher: while a print runs it looks at the camera every few minutes (a cheap vision model, a stronger one when that sees something off) and on a failure it's sure of twice running skips the failed object, or pauses the job and puts up one urgent card with the frames. This answers its frames, checks, judged frames, catches and dollars per day and printer (days back, default 1), and its last verdicts (recent, default 10; a printer's only with printer). Every verdict is kept with its frames in watch/ to review a false alarm or a miss.",
+    readOnly: true,
+    input: Schema.Struct({
+      printer: Schema.optionalKey(Schema.String),
+      days: Schema.optionalKey(Schema.Finite),
+      recent: Schema.optionalKey(Schema.Finite),
+    }),
+  },
+  (input) =>
+    Effect.gen(function* watching() {
+      const printers = yield* Printers
+      if (printers.watch === null) {
+        return yield* Effect.fail(new Error("The watcher is off: no host answers models here"))
+      }
+      const id =
+        input.printer === undefined ? undefined : (yield* find(printers, input.printer)).printer.id
+      const since = new Date(Date.now() - (input.days ?? 1) * 86_400_000).toLocaleDateString(
+        "en-CA",
+      )
+      const days = [...printers.watch.ledger]
+        .filter(([key, l]) => l.day >= since && (id === undefined || key.endsWith(` ${id}`)))
+        .map(([key, l]) => ({ printer: key.split(" ")[1], ...l, cost: Number(l.cost.toFixed(4)) }))
+      const recent = verdicts()
+        .filter((v) => id === undefined || v.printer === id)
+        .slice(-(input.recent ?? 10))
+      return {
+        mode: WATCH_MODE,
+        everyMinutes: WATCH_MS / 60_000,
+        screen: SCREEN,
+        judge: JUDGE,
+        days,
+        recent,
+      }
+    }),
+)
+
+const watchAnswer = tool(
+  "watch_answer",
+  {
+    description: "The watcher's card answered: Resume or Stop the printer it paused.",
+    appOnly: true,
+    input: Schema.Struct({
+      item: Schema.String,
+      status: Schema.String,
+      answer: Schema.optionalKey(Schema.Unknown),
+    }),
+  },
+  (input) =>
+    Effect.gen(function* answering() {
+      const printers = yield* Printers
+      const id = watchCards.get(input.item)
+      watchCards.delete(input.item)
+      const said = JSON.stringify(input.answer ?? "").toLowerCase()
+      let action: "resume" | "stop" | null = null
+      if (said.includes("resume")) {
+        action = "resume"
+      } else if (said.includes("stop")) {
+        action = "stop"
+      }
+      if (id === undefined || action === null || input.status !== "answered") {
+        return { done: false }
+      }
+      const e = yield* find(printers, id)
+      const { link } = e
+      if (stateOf(link.raw) !== "PAUSE") {
+        return { done: false, state: stateOf(link.raw) }
+      }
+      yield* attempt(async () => {
+        await sendAndConfirm(
+          link,
+          jobControl(link.nextSeq(), action),
+          action === "resume" ? (r) => stateOf(r) === "RUNNING" : (r) => !isActive(stateOf(r)),
+          15_000,
+        )
+      })
+      return { done: true, action, printer: e.printer.name }
+    }),
+)
 
 const setFilament = tool(
   "set_filament",
@@ -1182,7 +1498,7 @@ const loadedTook = (raw: Raw, setting: NonNullable<Planned["setting"]>) => {
 const sendChecked = async (link: Link, request: Parameters<Link["send"]>[0]) => {
   const reply = await link.send(request)
   if (reply && !reply.ok) {
-    throw new Error(`Refused${reply.reason === undefined ? "" : `: ${reply.reason}`}`)
+    throw new Error(refusal(reply))
   }
 }
 
@@ -1254,21 +1570,47 @@ const sendPlate = async (
   )
 }
 
-/** Every printer's report for the library to plan against, or why there's none. */
+/**
+ * Whether a job sent shows on the printer within SHOW_MS. A fault it shows instead (FAILED with a
+ * new code, a new print_error) throws with the printer's own words, to quote; `before` is the codes
+ * it had before the send, the last job's.
+ */
+const showsJob = async (
+  printers: typeof Printers.Service,
+  e: Entry,
+  before: ReadonlySet<string>,
+) => {
+  const { link } = e
+  const shown = await link.waitFor(
+    (r) => isActive(stateOf(r)) || faultAfterSend(before, r) !== null,
+    SHOW_MS,
+  )
+  const fault = faultAfterSend(before, link.raw)
+  if (fault !== null) {
+    const v = printers.view(e)
+    const said = v.errors
+      .filter((x) => fault.includes(x.code))
+      .map((x) => (x.text === undefined ? x.code : `${x.code} "${x.text}"`))
+      .join(", ")
+    throw new Error(
+      `${e.printer.name} didn't take the print: right after it was sent it reports ${v.state}, ${said} (print_error ${JSON.stringify(link.raw.print_error ?? 0)}, hms ${JSON.stringify(link.raw.hms ?? [])})`,
+    )
+  }
+  return shown
+}
+
+/** Where a printer stands, for a note: its state and its error codes. */
+const standing = (v: View) =>
+  `${v.state}${v.errors.length === 0 ? "" : `, ${v.errors.map((x) => (x.text === undefined ? x.code : `${x.code} "${x.text}"`)).join(", ")}`}`
+
 /**
  * Why a start to this printer isn't sent, when one is on its way or it's printing: a start sent
  * again after the first call was cut off learns from the printer whether that one went.
  */
 const alreadyGoing = (printers: typeof Printers.Service, e: Entry): string | null => {
-  const going = printers.sending.get(e.printer.id)
-  if (going) {
-    return `${e.printer.name} already has a start on its way, ${progressOf(going, Date.now())}; it starts on its own once it's up. Not sending another.`
-  }
-  const v = printers.view(e)
-  if (isActive(v.state)) {
-    return `${e.printer.name} is already ${v.state === "PAUSE" ? "paused on" : "printing"} ${v.file ?? "a job"} (layer ${String(v.layer)} of ${String(v.layers)}, ${String(v.percent)}%). Not sending another.`
-  }
-  return null
+  const { id } = e.printer
+  const start = printers.starts.get(id)
+  return busyWhy(printers.view(e), printers.sending.get(id), start?.holding === true, Date.now())
 }
 
 const statesOf = (printers: typeof Printers.Service) =>
@@ -1350,12 +1692,15 @@ const watchStart = (printers: typeof Printers.Service, e: Entry, plate: Plate) =
       )
     },
     again: async () => {
+      const before = new Set(codesOf(link.raw))
       await sendPlate(printers, e, plate)
       if (plate.interval !== null) {
         await Effect.runPromise(startTimelapse(printers, e, plate.file, plate.interval))
       }
-      if (!(await link.waitFor((r) => isActive(stateOf(r)), SHOW_MS))) {
-        throw new Error(`${e.printer.name} didn't show the job sent again`)
+      if (!(await showsJob(printers, e, before))) {
+        throw new Error(
+          `${e.printer.name} didn't show the job sent again; it reports ${standing(printers.view(e))}`,
+        )
       }
     },
     resume: async () => {
@@ -1411,7 +1756,7 @@ const print = tool(
   "print",
   {
     description:
-      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force; support the part encloses, which may not come out, is a loud warning at the top of the answer with a picture of each spot, never a refusal), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
+      "Send a sliced plate (.gcode.3mf on this machine) to a printer, or \"auto\" (an idle printer with the plate's filament loaded), and start it: the pre-print check (it refuses on errors unless force; support the part encloses, which may not come out, is a loud warning at the top of the answer with a picture of each spot, never a refusal), the AMS plan, the nozzle check (each filament's nozzle must be the size it was sliced for, and hardened for CF or GF; on a printer with a hotend rack, the H2C, it picks such a hotend and tells the printer, and refuses when none is there, force or not), the full purge after a spool change (quickStart skips it), the upload, the start, a timelapse (timelapse false skips it; interval seconds, default 15), then follows the start toward its first layer (about 2 minutes at most in all; it answers within about a minute while the upload is still going, with its progress, and the upload and start go on by themselves, ending in printers.job_started or printers.start_failed; a second print for a printer with a start on its way, or already printing, is refused with where that one is, so one sent again after a cut-off call says whether the first went; FAILED or FINISH from the last job, and its old error codes, never hold a send: it goes, and a printer that refuses or faults on it answers with the printer's own words): a pause before anything prints on 0500809C (homing) is stopped and the plate sent again, on 05008062 (plate marker) resumed with the check off, once each, on its own (printers.job_recovered); start says how it went (sending: still uploading or not shown yet; printing, paused, ended, unrecovered, or watching: it goes on recovering after answering). Only on a cleared bed, and only when the user wants it printed. slots: the AMS slot per filament in order (A1, A3, HT1 for an AMS HT) or ext (an H2 mixes them: ext is the external spool of the extruder the slice maps that filament to); by default each filament takes the slot holding its type and color. loaded: the slice's one filament was just put on; that spool or slot is set from the slice first. light: keep the chamber light on through the job. level (default true), vibration: calibrations. dryRun runs the check and the plan and sends nothing.",
     input: Schema.Struct({
       printer: Schema.String,
       file: Schema.String,
@@ -1523,6 +1868,7 @@ const print = tool(
       }
       printers.sending.set(id, sending)
       // The upload, the start and its watch go on past the answer: a plate over weak Wi-Fi takes minutes.
+      const before = new Set(codesOf(link.raw))
       const run = (async () => {
         try {
           await sendPlate(printers, e, plate, (bytes) => {
@@ -1536,8 +1882,10 @@ const print = tool(
               ...(await Effect.runPromise(startTimelapse(printers, e, name, plate.interval))),
             )
           }
-          if (!(await link.waitFor((r) => isActive(stateOf(r)), SHOW_MS))) {
-            later.push(`${e.printer.name} doesn't show the job yet`)
+          if (!(await showsJob(printers, e, before))) {
+            later.push(
+              `${e.printer.name} doesn't show the job yet; it reports ${standing(printers.view(e))}`,
+            )
           }
           return { watch: watchStart(printers, e, plate), later }
         } finally {
@@ -2529,7 +2877,8 @@ export const printersApp = defineApp<Printers | AsksService>({
   instructions: [
     "Bambu printers on the LAN, as status lists them (model, external spool, AMS slots A1-A4, HT1 for an AMS HT). Name the printer whenever you report on one.",
     "Designing a part to print: read rules (design) first.",
-    "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); print (dryRun first to see the plan): it follows the start to the first layer and recovers its known pauses itself, so read its start; when it's still watching, wait until printing (short; it answers at once on a pause or error). Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
+    "Printing: inspect STLs made elsewhere and pick the bed face; slice; read the summary (time, filament_g, objects, bed_C) and every check WARNING, and say the time; confirm the printer's bed is clear (FINISH means the last part is likely still on it); FAILED or FINISH and their old errors are the last job's and never hold a send (status: sendable), so send it rather than waiting for idle or asking for the error to be cleared; print (dryRun first to see the plan): it follows the start to the first layer and recovers its known pauses itself, so read its start; when it's still watching, wait until printing (short; it answers at once on a pause or error). Every print records a timelapse (timelapse list; timelapse_saved says where); jobs is the history.",
+    "One part failing mid-print (spaghetti, knocked loose) while the others print fine: skip it rather than stop the job. skip without objects lists the plate's objects with where each sits on the bed (seen from the printer's front); match the failed one on the camera to that, and when you can't tell which it is, ask with the picture instead of guessing.",
     "Swapping the external spool: heat to the old filament's temperature, unload, have the new one fed in, extrude until it runs clean, then set_filament.",
     "heat sets any heater (nozzle, left/right on an H2, bed, chamber on an H2), mid-print too; extrude and load (an AMS slot, or unload) only on an idle printer. The widgets' controls call the same tools.",
     "After a spool swap, set_filament on that slot or the external spool right away: print matches the plate against what the printer reports.",
@@ -2546,6 +2895,9 @@ export const printersApp = defineApp<Printers | AsksService>({
     pause,
     resume,
     stop,
+    skip,
+    watchTool,
+    watchAnswer,
     options,
     print,
     wait,
