@@ -17,6 +17,7 @@ import {
   Asks,
   Caller,
   defineApp,
+  Models,
   openSealed,
   sealedKey,
   surface,
@@ -27,6 +28,7 @@ import {
 import type { AsksService, Draft, WidgetDef } from "switch-ext-kit"
 import { Camera, eyeFor } from "./camera.ts"
 import { decodePlate, listOf, pick, skipObjects, skippedOf } from "./skip.ts"
+import { JUDGE, MODE as WATCH_MODE, SCREEN, verdicts, Watch, WATCH_MS } from "./watch.ts"
 import type { Plate as PlateObjects } from "./skip.ts"
 import {
   addPrinter,
@@ -82,6 +84,7 @@ import {
   CameraUnreachableEnded,
   StateChanged,
   Vitals,
+  WatchCaught,
 } from "./events.ts"
 import { isActive, plateMarkerOf, slotsOf, takesJson, trayTempOf, viewOf } from "./state.ts"
 import {
@@ -294,6 +297,8 @@ export class Printers extends Context.Service<
     readonly add: (printer: Printer) => void
     /** Stops a printer's session and camera and forgets its state. */
     readonly drop: (id: string) => void
+    /** The print watcher (watch.ts): null when no host answers models. */
+    readonly watch: Watch | null
   }
 >()("switch/printers/Printers") {
   static readonly layer = (options: { readonly activities?: LiveActivities } = {}) =>
@@ -301,6 +306,8 @@ export class Printers extends Context.Service<
       Printers,
       Effect.gen(function* making() {
         const events = yield* AppEvents
+        const models = yield* Effect.serviceOption(Models)
+        const asks = yield* Effect.serviceOption(Asks)
         const activities = options.activities ?? noActivities
         const texts = loadTexts()
         const emit = (draft: Draft) => {
@@ -607,6 +614,103 @@ export class Printers extends Context.Service<
           }
         }
 
+        const byId = (id: string) => {
+          const e = entries.find((x) => x.printer.id === id)
+          if (!e) {
+            throw new Error(`No printer ${id}`)
+          }
+          return e
+        }
+        const watch =
+          models._tag === "Some" && asks._tag === "Some"
+            ? new Watch({
+                see: async (model, system, prompt, images) =>
+                  await Effect.runPromise(models.value.see(model, system, prompt, images)),
+                frame: async (id) => {
+                  const f = await byId(id).camera.frame()
+                  return f && { jpeg: f.jpeg, at: f.at, live: f.source === "live" }
+                },
+                objects: async (file) => {
+                  const plate = await plateOf(file)
+                  return plate?.objects ?? null
+                },
+                skip: async (id, ids) => {
+                  const now = await skipOn(byId(id), ids)
+                  return `skipped: ${now.join(", ")}`
+                },
+                pause: async (id) => {
+                  const { link } = byId(id)
+                  await sendAndConfirm(
+                    link,
+                    jobControl(link.nextSeq(), "pause"),
+                    (r) => stateOf(r) === "PAUSE",
+                    15_000,
+                  )
+                },
+                card: async (c) => {
+                  const opened = await Effect.runPromise(
+                    asks.value.open({
+                      title: c.title,
+                      body: c.body,
+                      kind: c.options.length > 0 ? "question" : "task",
+                      ...(c.options.length > 0
+                        ? { options: [...c.options], answerTo: "watch_answer" }
+                        : {}),
+                      urgent: c.urgent,
+                      attachments: c.frames.map((blob, i) => ({
+                        name: `${c.printer}-${i === 0 ? "before" : "now"}.jpg`,
+                        type: "image/jpeg",
+                        blob,
+                      })),
+                      ...(c.space === undefined ? {} : { space: c.space }),
+                    }),
+                  )
+                  watchCards.set(opened.id, c.printer)
+                  return opened.id
+                },
+                closeCard: async (id) => {
+                  watchCards.delete(id)
+                  await Effect.runPromise(asks.value.close(id, "done"))
+                },
+                blob: putBlob,
+                caught: (c) => {
+                  emit(WatchCaught.make(c))
+                },
+                log: (words) => {
+                  console.error(words)
+                },
+              })
+            : null
+        /** A printer's running job, looked at by the watcher; any other state ends its watch. */
+        const watching = (e: Entry) => {
+          if (watch === null) {
+            return
+          }
+          const v = view(e)
+          const job = jobs.get(v.id)
+          if (
+            job !== undefined &&
+            job.endedAt === null &&
+            (v.state === "RUNNING" || v.state === "PAUSE")
+          ) {
+            watch.look({
+              id: v.id,
+              name: v.name,
+              model: v.model,
+              ...(e.printer.watchNote === undefined ? {} : { note: e.printer.watchNote }),
+              state: v.state,
+              file: v.file ?? job.file,
+              layer: v.layer,
+              layers: v.layers,
+              job: job.id,
+              ...(job.space === undefined ? {} : { space: job.space }),
+              skipped: skippedOf(e.link.raw),
+            })
+          } else {
+            watch.ended(v.id)
+          }
+        }
+
         const starts = new Map<string, Start>()
         const mind = (e: Entry) => {
           const s = starts.get(e.printer.id)
@@ -625,6 +729,7 @@ export class Printers extends Context.Service<
           guard(e, "start", mind)
           guard(e, "heat hold", keep)
           guard(e, "light", keepLight)
+          guard(e, "watch", watching)
           guard(e, "camera reach", (x) => {
             x.reach.tick()
           })
@@ -750,6 +855,7 @@ export class Printers extends Context.Service<
             add(printer)
           },
           drop,
+          watch,
         }
       }),
     )
@@ -935,6 +1041,30 @@ const resume = control(
 )
 const stop = control("stop", "Stop a printer's job. It can't be resumed.")
 
+/** The watcher's open cards, by item: which printer each is about. */
+const watchCards = new Map<string, string>()
+
+/** A JPEG in the core's blobs (as the asks' attachments take it): its key. */
+const putBlob = async (jpeg: Uint8Array) => {
+  const url = new URL("/blobs", process.env.SWITCH_URL ?? "http://127.0.0.1:4871")
+  if (process.env.SWITCH_TOKEN !== undefined) {
+    url.searchParams.set("token", process.env.SWITCH_TOKEN)
+  }
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: { "Content-Type": "image/jpeg" },
+    body: jpeg,
+    signal: AbortSignal.timeout(60_000),
+  })
+  const said: unknown = await res.json().catch(() => ({}))
+  const hash = field(said, "hash")
+  if (!res.ok || typeof hash !== "string") {
+    const error = field(said, "error")
+    throw new Error(`blob put: ${typeof error === "string" ? error : String(res.status)}`)
+  }
+  return `sha256:${hash}`
+}
+
 /** The objects on the plate a printer runs, from the copy sent to it (work/send), or null when none is kept. */
 const plateOf = async (file: string): Promise<PlateObjects | null> => {
   const sent = path.join(WORK, "send", `${file}.gcode.3mf`)
@@ -942,6 +1072,26 @@ const plateOf = async (file: string): Promise<PlateObjects | null> => {
     return null
   }
   return decodePlate(await libraryJson(["objects", sent], 60_000))
+}
+
+/** Skips `ids` on top of what's already skipped, and waits for the printer to show it. */
+const skipOn = async (e: Entry, ids: readonly number[]) => {
+  const { link } = e
+  const all = [...new Set([...skippedOf(link.raw), ...ids])]
+  await sendAndConfirm(
+    link,
+    skipObjects(link.nextSeq(), all),
+    (r) => all.every((id) => skippedOf(r).includes(id)),
+    15_000,
+  )
+  const now = skippedOf(link.raw)
+  const missing = all.filter((id) => !now.includes(id))
+  if (missing.length > 0) {
+    throw new Error(
+      `${e.printer.name} took the skip but doesn't show it yet (skipped: ${now.join(", ") || "none"})`,
+    )
+  }
+  return now
 }
 
 const skip = tool(
@@ -999,24 +1149,91 @@ const skip = tool(
           new Error("That would skip every object on the plate; stop ends the job instead"),
         )
       }
+      const now = yield* attempt(async () => await skipOn(e, ids))
+      return `${e.printer.name} skips ${chosen.map((o) => `${o.name}${o.where === undefined ? "" : ` (${o.where})`}`).join(", ")} and goes on with the rest:\n${listOf(plate.objects, now)}`
+    }),
+)
+
+const watchTool = tool(
+  "watch",
+  {
+    description:
+      "The print watcher: while a print runs it looks at the camera every few minutes (a cheap vision model, a stronger one when that sees something off) and on a failure it's sure of twice running skips the failed object, or pauses the job and puts up one urgent card with the frames. This answers its frames, checks, judged frames, catches and dollars per day and printer (days back, default 1), and its last verdicts (recent, default 10; a printer's only with printer). Every verdict is kept with its frames in watch/ to review a false alarm or a miss.",
+    readOnly: true,
+    input: Schema.Struct({
+      printer: Schema.optionalKey(Schema.String),
+      days: Schema.optionalKey(Schema.Finite),
+      recent: Schema.optionalKey(Schema.Finite),
+    }),
+  },
+  (input) =>
+    Effect.gen(function* watching() {
+      const printers = yield* Printers
+      if (printers.watch === null) {
+        return yield* Effect.fail(new Error("The watcher is off: no host answers models here"))
+      }
+      const id =
+        input.printer === undefined ? undefined : (yield* find(printers, input.printer)).printer.id
+      const since = new Date(Date.now() - (input.days ?? 1) * 86_400_000).toLocaleDateString(
+        "en-CA",
+      )
+      const days = [...printers.watch.ledger]
+        .filter(([key, l]) => l.day >= since && (id === undefined || key.endsWith(` ${id}`)))
+        .map(([key, l]) => ({ printer: key.split(" ")[1], ...l, cost: Number(l.cost.toFixed(4)) }))
+      const recent = verdicts()
+        .filter((v) => id === undefined || v.printer === id)
+        .slice(-(input.recent ?? 10))
+      return {
+        mode: WATCH_MODE,
+        everyMinutes: WATCH_MS / 60_000,
+        screen: SCREEN,
+        judge: JUDGE,
+        days,
+        recent,
+      }
+    }),
+)
+
+const watchAnswer = tool(
+  "watch_answer",
+  {
+    description: "The watcher's card answered: Resume or Stop the printer it paused.",
+    appOnly: true,
+    input: Schema.Struct({
+      item: Schema.String,
+      status: Schema.String,
+      answer: Schema.optionalKey(Schema.Unknown),
+    }),
+  },
+  (input) =>
+    Effect.gen(function* answering() {
+      const printers = yield* Printers
+      const id = watchCards.get(input.item)
+      watchCards.delete(input.item)
+      const said = JSON.stringify(input.answer ?? "").toLowerCase()
+      let action: "resume" | "stop" | null = null
+      if (said.includes("resume")) {
+        action = "resume"
+      } else if (said.includes("stop")) {
+        action = "stop"
+      }
+      if (id === undefined || action === null || input.status !== "answered") {
+        return { done: false }
+      }
+      const e = yield* find(printers, id)
+      const { link } = e
+      if (stateOf(link.raw) !== "PAUSE") {
+        return { done: false, state: stateOf(link.raw) }
+      }
       yield* attempt(async () => {
         await sendAndConfirm(
           link,
-          skipObjects(link.nextSeq(), ids),
-          (r) => ids.every((id) => skippedOf(r).includes(id)),
+          jobControl(link.nextSeq(), action),
+          action === "resume" ? (r) => stateOf(r) === "RUNNING" : (r) => !isActive(stateOf(r)),
           15_000,
         )
       })
-      const now = skippedOf(link.raw)
-      const missing = ids.filter((id) => !now.includes(id))
-      if (missing.length > 0) {
-        return yield* Effect.fail(
-          new Error(
-            `${e.printer.name} took the skip but doesn't show it yet (skipped: ${now.join(", ") || "none"})`,
-          ),
-        )
-      }
-      return `${e.printer.name} skips ${chosen.map((o) => `${o.name}${o.where === undefined ? "" : ` (${o.where})`}`).join(", ")} and goes on with the rest:\n${listOf(plate.objects, now)}`
+      return { done: true, action, printer: e.printer.name }
     }),
 )
 
@@ -2679,6 +2896,8 @@ export const printersApp = defineApp<Printers | AsksService>({
     resume,
     stop,
     skip,
+    watchTool,
+    watchAnswer,
     options,
     print,
     wait,

@@ -34,6 +34,20 @@ On the machine that runs it:
   it was down is still reported; every job's history (`jobs.jsonl`, the `jobs` tool); recordings
   in progress (`timelapses.json`, carried on after a restart into the same frames); each printer's
   last spool (`last-spool.json`, for the purge after a spool change); and slicing scratch (`work/`).
+- The print watcher (`src/watch.ts`): while a job runs it takes a camera frame every
+  `PRINTERS_WATCH_MINUTES` (default 3) and sends it, with the print's first frame and its last two,
+  the layer and the plate's objects, to a cheap vision model (`PRINTERS_WATCH_SCREEN`); only when that
+  sees something off do the same frames go to a stronger one (`PRINTERS_WATCH_JUDGE`), and when that
+  one is sure, to a second opinion (`PRINTERS_WATCH_SECOND`). A failure the judge is sure of that the
+  second opinion agrees with, or that the judge is sure of on `PRINTERS_WATCH_STRIKES` checks in a
+  row (default 2), skips the failed
+  object on a plate of several labelled objects, or else pauses the job, puts up one card (urgent when
+  it paused, Resume or Stop on it) with the frames, and records `printers.watch_caught`. A stray string,
+  a fallen support twig or a hidden view is never a failure. `PRINTERS_WATCH=log` judges and keeps
+  verdicts without acting; `off` stops it. A printer's `WATCH_NOTE` (in its env file) says what's in
+  its view that isn't a print. Every verdict is kept with its frames in `watch/` (frames of checks
+  that didn't act for 14 days); `watch` answers frames, checks and dollars per day. The models are
+  the core's (`models/see`, through the gateway), so the extension holds no key.
 - `printers.heartbeat` comes from the ticker that steps the printers, every 5 minutes and at once
   when `failing` changes: what's wrong now (a printer's session down a minute for a reason other
   than nothing answering, work on a printer's reports that threw, finding moved printers), or null.
