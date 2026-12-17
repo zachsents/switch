@@ -9,6 +9,7 @@ import { googleEvent, said } from "./events.ts"
 import type { datedOf } from "./events.ts"
 import { blankNonMarkup } from "../page.ts"
 import { mathCss, withMath } from "../math/html.ts"
+import { phoneLinked } from "./phones.ts"
 import type { PageBody } from "./records.ts"
 import { SURFACE_CSS, surfaceHtml } from "./surface-html.ts"
 
@@ -184,12 +185,12 @@ const SAFE_HREF = /^(?:https?:|mailto:|tel:|#|\/p\/)/iu
 
 /**
  * A document's markdown as HTML: GitHub's flavor, with raw HTML left out, links only to the web,
- * mail, phone or within the page, and images from blobs or the web (`image` says where each is
- * read from, or null to leave it out).
+ * mail, phone or within the page, its phone numbers links, and images from blobs or the web
+ * (`image` says where each is read from, or null to leave it out).
  */
 export const markdownHtml = (text: string, image: (src: string) => string | null) =>
-  withMath(text, (markdown) => Bun.markdown.html(markdown, MARKDOWN))
-    .html.replaceAll(/<a href="(?<href>[^"]*)"/gu, (whole, href: string) =>
+  phoneLinked(withMath(text, (markdown) => Bun.markdown.html(markdown, MARKDOWN)).html)
+    .replaceAll(/<a href="(?<href>[^"]*)"/gu, (whole, href: string) =>
       SAFE_HREF.test(href) ? whole : "<a",
     )
     .replaceAll(/<img src="(?<src>[^"]*)"(?<rest>[^>]*)>/gu, (_, src: string, rest: string) => {

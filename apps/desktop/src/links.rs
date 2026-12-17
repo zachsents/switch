@@ -111,6 +111,12 @@ pub fn page_of_link(b: &Brain, url: &str) -> Page {
     }
 }
 
+/// Whether a link in words goes to the system, which opens it in its app: the web, mail, and a
+/// phone number (`tel:`, a call from the Mac through FaceTime and the iPhone, as on the iPhone).
+pub fn to_system(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "mailto" | "tel"))
+}
+
 /// Opens a link here: an open action item in its window, any other page in this one.
 pub fn open_link(url: &str, cx: &mut App) {
     let (first, id) = target_of(url);
@@ -255,5 +261,15 @@ mod tests {
         assert_eq!(page_token(&format!("https://x.net/p/{t}/pdf")), None);
         assert_eq!(page_token("https://x.net/p/passkey/0123"), None);
         assert_eq!(page_token("https://example.com/article"), None);
+    }
+
+    #[test]
+    fn web_mail_and_phone_links_go_to_the_system() {
+        for url in ["https://a.com", "http://a.com", "mailto:a@b.co", "tel:+14243724408", "TEL:+14243724408"] {
+            assert!(super::to_system(url), "{url}");
+        }
+        for url in ["switchboard://space/x", "file:///etc/hosts", "javascript:alert(1)", "ftp://a.com", "#fn1", "plain"] {
+            assert!(!super::to_system(url), "{url}");
+        }
     }
 }
