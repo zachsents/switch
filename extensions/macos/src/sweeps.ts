@@ -422,3 +422,210 @@ export const makeRoom = async (want: number | undefined) => {
     .slice(0, 5)
   return { s, cleared, before, after, target, held }
 }
+
+/** What a finished piece of work's worktree may hold besides git's files: all of it is made again. */
+const REGENERABLE = new Set([
+  ...OUTPUTS,
+  "node_modules",
+  "__pycache__",
+  ".pytest_cache",
+  ".DS_Store",
+])
+/** A worktree must be quiet this long (nothing changed, nothing running in it) before it's tidied. */
+const WORKTREE_QUIET = 24 * HOUR
+/** A subagent's or a tool's output in a Claude session older than this is compressed. */
+const TRANSCRIPT_AGE_DAYS = 7
+/** Where a piece of work's worktree lives: nothing else (the user's own checkouts) is ever removed. */
+const workRoots = () => [
+  path.join(STATE, "wt"),
+  path.join(home, ".switch/wt"),
+  path.join(home, "code/worktrees"),
+  path.join(home, "code"),
+]
+const isWorkTree = (w: string, roots: readonly string[]) =>
+  roots.some(
+    (r) =>
+      path.dirname(w) === r && (r !== path.join(home, "code") || /^wt-/.test(path.basename(w))),
+  )
+
+const git = (w: string, args: readonly string[], ms = 60_000) => run(["git", "-C", w, ...args], ms)
+
+/** Whether anything in the worktree besides what's made again (and git's own record) changed lately. */
+const worktreeChanged = async (w: string, ms: number) => {
+  const minutes = Math.max(1, Math.round(ms / MINUTE))
+  const { out } = await run(
+    [
+      "find",
+      w,
+      "(",
+      ...[...REGENERABLE, ".git", ".venv"].flatMap((n, i) =>
+        i === 0 ? ["-name", n] : ["-o", "-name", n],
+      ),
+      ")",
+      "-prune",
+      "-o",
+      "-mmin",
+      `-${minutes}`,
+      "-print",
+      "-quit",
+    ],
+    120_000,
+  )
+  if (out.trim() !== "") {
+    return true
+  }
+  const dir = (await git(w, ["rev-parse", "--absolute-git-dir"], 10_000)).out.trim()
+  return ["HEAD", "index"].some((f) => Date.now() - lastChange(path.join(dir, f)) < ms)
+}
+
+/** Whether the worktree's commit is on a branch the remote has: nothing here is lost by removing it. */
+const pushed = async (w: string) => {
+  await git(w, ["fetch", "-q", "origin"], 90_000)
+  const head = await git(w, ["rev-parse", "--verify", "-q", "HEAD"], 10_000)
+  if (head.code !== 0) {
+    return false
+  }
+  const on = await git(w, ["branch", "-r", "--contains", "HEAD"], 30_000)
+  return on.code === 0 && on.out.split("\n").some((l) => l.trim() !== "" && !l.includes("->"))
+}
+
+/** The names of everything git ignores in the worktree: all must be made again to remove it whole. */
+const onlyRegenerable = async (w: string) => {
+  const { out, code } = await git(w, ["status", "--porcelain", "--ignored=traditional"], 120_000)
+  if (code !== 0) {
+    return false
+  }
+  const lines = out.split("\n").filter((l) => l !== "")
+  return lines.every(
+    (l) => l.startsWith("!! ") && REGENERABLE.has(path.basename(l.slice(3).replace(/\/+$/, ""))),
+  )
+}
+
+/** A worktree's node_modules (and build outputs git ignores), the parts made again by an install. */
+const regenerableIn = async (w: string) => {
+  const found: string[] = []
+  const folders: [string, number][] = [[w, 0]]
+  for (let next = folders.pop(); next !== undefined; next = folders.pop()) {
+    const [folder, level] = next
+    for (const e of entries(folder)) {
+      if (!isDir(e) || e.name === ".git") {
+        continue
+      }
+      const p = path.join(folder, e.name)
+      if (e.name === "node_modules") {
+        found.push(p)
+      } else if (level < 3 && !existsSync(path.join(p, ".git"))) {
+        folders.push([p, level + 1])
+      }
+    }
+  }
+  const ok = await Promise.all(found.map(async (p) => ((await ignored(p)) ? [p] : [])))
+  return [...ok.flat(), ...(await buildsIn(w))]
+}
+
+/**
+ * What finished tasks' worktrees hold. A worktree of a piece of work (~/.switch/wt, ~/code/worktrees,
+ * ~/code/wt-*) that nothing runs in and nothing changed in for a day goes whole when git has
+ * nothing to lose in it (clean, no stash, its commit on a branch the remote has, and nothing ignored
+ * but what's made again); else its node_modules and build folders go, which an install makes again.
+ * Xcode's DerivedData folders quiet for a day go too.
+ */
+export const tidyWorktrees = async (
+  quiet = WORKTREE_QUIET,
+  roots: readonly string[] = workRoots(),
+): Promise<readonly Tidied[]> => {
+  const using = await inUse()
+  const out: Tidied[] = []
+  const candidates = [...new Set(roots)].flatMap((r) =>
+    entries(r)
+      .filter((e) => isDir(e) && existsSync(path.join(r, e.name, ".git")))
+      .map((e) => path.join(r, e.name))
+      .filter((w) => isWorkTree(w, roots) && statSync(path.join(w, ".git")).isFile()),
+  )
+  for (const w of candidates) {
+    if (using(w) || (await worktreeChanged(w, quiet))) {
+      continue
+    }
+    const clean = (await git(w, ["status", "--porcelain"], 120_000)).out.trim() === ""
+    const stashed = (await git(w, ["stash", "list"], 10_000)).out.trim() !== ""
+    if (clean && !stashed && (await pushed(w)) && (await onlyRegenerable(w))) {
+      const freed = (await sizes([w]))(w)
+      const gone = await git(w, ["worktree", "remove", w], 300_000)
+      if (gone.code === 0 && !existsSync(w)) {
+        out.push({ folder: w, freed })
+        continue
+      }
+    }
+    for (const f of (await regenerableIn(w)).filter((p) => existsSync(p) && !kept(p))) {
+      out.push({ folder: f, freed: await remove(f) })
+    }
+  }
+  for (const e of entries(DERIVED_DATA)) {
+    const p = path.join(DERIVED_DATA, e.name)
+    if (isDir(e) && !using(p) && !(await changedDeep(p, quiet))) {
+      out.push({ folder: p, freed: await remove(p) })
+    }
+  }
+  return out
+}
+
+/**
+ * Old Claude sessions' subagent and tool-result files, compressed in place once untouched for a
+ * week: a session's own transcript stays as it is (so it resumes), and what a running session writes
+ * is never old. Returns what it freed, across at most `budgetMs`.
+ */
+export const compressTranscripts = async (
+  root = path.join(STATE, "accounts/claude"),
+  ageDays = TRANSCRIPT_AGE_DAYS,
+  budgetMs = 10 * MINUTE,
+) => {
+  if (!existsSync(root)) {
+    return 0
+  }
+  const { out } = await run(
+    [
+      "find",
+      root,
+      "-type",
+      "f",
+      "(",
+      "-path",
+      "*/subagents/*",
+      "-o",
+      "-path",
+      "*/tool-results/*",
+      ")",
+      "!",
+      "-name",
+      "*.gz",
+      "-mtime",
+      `+${ageDays}`,
+      "-size",
+      "+64k",
+    ],
+    300_000,
+  )
+  const files = out.split("\n").filter((f) => f !== "")
+  const until = Date.now() + budgetMs
+  let freed = 0
+  for (const f of files) {
+    if (Date.now() > until) {
+      break
+    }
+    let before = 0
+    try {
+      before = statSync(f).size
+    } catch {
+      continue
+    }
+    const done = await run(["nice", "-n", "19", "gzip", "-9", "-n", "-k", "-f", f], 120_000)
+    const tested = done.code === 0 && (await run(["gzip", "-t", `${f}.gz`], 120_000)).code === 0
+    if (tested) {
+      rmSync(f, { force: true })
+      freed += Math.max(0, before - statSync(`${f}.gz`).size)
+    } else {
+      rmSync(`${f}.gz`, { force: true })
+    }
+  }
+  return freed
+}

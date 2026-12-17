@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { tidyLeftovers } from "./sweeps.ts"
+import { compressTranscripts, tidyLeftovers, tidyWorktrees } from "./sweeps.ts"
 
 const dir = mkdtempSync(path.join(tmpdir(), "tidy-"))
 afterAll(() => {
@@ -36,5 +37,66 @@ describe("tidyLeftovers", () => {
     expect(existsSync(path.join(temps, "claude-501"))).toBe(true)
     expect(existsSync(path.join(scratch, "task-ba9876543210"))).toBe(true)
     expect(existsSync(path.join(scratch, "glass"))).toBe(true)
+  })
+})
+
+describe("tidyWorktrees", () => {
+  test("compresses only old subagent files, keeping the session's own transcript", async () => {
+    const root = path.join(dir, "claude")
+    const old = path.join(root, "a/projects/p/s1/subagents/agent-x.jsonl")
+    const own = path.join(root, "a/projects/p/s1.jsonl")
+    const fresh = path.join(root, "a/projects/p/s2/subagents/agent-y.jsonl")
+    for (const f of [old, own, fresh]) {
+      mkdirSync(path.dirname(f), { recursive: true })
+      writeFileSync(f, "x".repeat(200_000))
+    }
+    const at = new Date(Date.now() - 10 * 86_400_000)
+    utimesSync(old, at, at)
+    utimesSync(own, at, at)
+    const freed = await compressTranscripts(root, 7)
+    expect(freed).toBeGreaterThan(100_000)
+    expect(existsSync(`${old}.gz`)).toBe(true)
+    expect(existsSync(old)).toBe(false)
+    expect(existsSync(own)).toBe(true)
+    expect(existsSync(fresh)).toBe(true)
+  })
+})
+
+describe("tidyWorktrees", () => {
+  const sh = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "pipe" })
+  test("removes a pushed, clean, quiet worktree and keeps one with unpushed work", async () => {
+    const base = path.join(dir, "git")
+    const remote = path.join(base, "remote.git")
+    const main = path.join(base, "main")
+    const wts = path.join(base, "wt")
+    mkdirSync(wts, { recursive: true })
+    sh(base, "init", "-q", "--bare", remote)
+    sh(base, "clone", "-q", remote, main)
+    writeFileSync(path.join(main, "a.txt"), "a")
+    sh(main, "add", ".")
+    sh(main, "commit", "-qm", "a")
+    sh(main, "push", "-q", "origin", "HEAD:main")
+    sh(main, "worktree", "add", "-q", path.join(wts, "done"), "-b", "done")
+    sh(main, "worktree", "add", "-q", path.join(wts, "unpushed"), "-b", "unpushed")
+    writeFileSync(path.join(wts, "unpushed", "b.txt"), "b")
+    sh(path.join(wts, "unpushed"), "add", ".")
+    sh(path.join(wts, "unpushed"), "commit", "-qm", "b")
+    mkdirSync(path.join(wts, "unpushed", "node_modules"), { recursive: true })
+    writeFileSync(path.join(wts, "unpushed", "node_modules", "x"), "x".repeat(5000))
+    writeFileSync(path.join(wts, "unpushed", ".gitignore"), "node_modules\n")
+    for (const w of ["done", "unpushed"]) {
+      const old = new Date(Date.now() - 3 * 86_400_000)
+      const gitdir = path.join(main, ".git/worktrees", w)
+      const files = ["a.txt", "b.txt", ".gitignore"].map((n) => path.join(wts, w, n))
+      for (const f of [...files, path.join(wts, w), path.join(gitdir, "HEAD"), path.join(gitdir, "index")]) {
+        if (existsSync(f)) {
+          utimesSync(f, old, old)
+        }
+      }
+    }
+    await tidyWorktrees(3_600_000, [wts])
+    expect(existsSync(path.join(wts, "done"))).toBe(false)
+    expect(existsSync(path.join(wts, "unpushed", "b.txt"))).toBe(true)
   })
 })
