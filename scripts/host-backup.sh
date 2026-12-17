@@ -98,7 +98,8 @@ trap 'rm -rf "$work"' EXIT
 prune() {
   find "$S" \( -path "$S/releases" -o -path "$S/current" -o -path "$S/previous" -o -path "$S/src" \
     -o -path "$S/release-src" -o -path "$S/release-out" -o -path "$S/gpui-src" -o -path "$S/clone" \
-    -o -path "$S/gpui-target" -o -path "$S/gpui-target.local" -o -path "$S/extension-src" \
+    -o -path "$S/gpui-target" -o -path "$S/gpui-target.local" -o -path "$S/gpui-build" \
+    -o -path "$S/extension-src" -o -path "$S/host/bundles" \
     -o -path "$S/backups" -o -path "$S/canary" -o -path "$S/canary-brain" \
     -o -path "$S/updates-gpui" \
     -o -path "$S/updates-gpui.old" -o -path "$S/iphone-builds" -o -path "$S/preview" \
@@ -117,7 +118,9 @@ cat >"$work/exclude" <<'EOF'
 /gpui-src/
 /gpui-target/
 /gpui-target.local/
+/gpui-build/
 /extension-src/
+/host/bundles/
 /backups/
 /canary/
 /canary-brain/
@@ -152,10 +155,16 @@ prune -o -type f -name CACHEDIR.TAG -print |
     printf '%s/\n' "$(dirname "$rel")" | sed 's/[][*?]/\\&/g'
   done >>"$work/exclude"
 
+# Paced: the push shares the link to the core's machine with the host's own (a Mac on Wi-Fi, its
+# cameras' frames through it). Dec 16 21:05 a push of 600 MB (two retired releases' bundles and the
+# desktop's build, rebuilt and now left out above) beside the hourly pull of the backups held every
+# answer the core waited on from that Mac 3 to 7 s: Contacts' past its 5 s, turns' folders.
+pace=--bwlimit=${SWITCH_BACKUP_KBPS:-2048}
+
 t0=$(date +%s)
 $ssh "$core" "mkdir -p '$dest'" || { say "FAILED: can't reach $core"; exit 1; }
 # The files; what's excluded stays there (no --delete-excluded), the databases below among it.
-rsync -a --delete --exclude-from="$work/exclude" -e "$ssh" "$S/" "$core:$dest/" ||
+rsync -a "$pace" --delete --exclude-from="$work/exclude" -e "$ssh" "$S/" "$core:$dest/" ||
   { say "FAILED: the files didn't reach $core"; exit 1; }
 # Each database as a consistent copy, at its own path; unchanged ones aren't sent again (-c), so the
 # core's snapshots link them.
@@ -168,6 +177,6 @@ prune -o -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -pr
     mkdir -p "$work/db/$(dirname "$rel")"
     sqlite3 "$db" ".backup '$work/db/$rel'" 2>/dev/null || say "skipped $rel: it didn't copy"
   done
-rsync -a -c -e "$ssh" "$work/db/" "$core:$dest/" || { say "FAILED: the databases didn't reach $core"; exit 1; }
+rsync -a -c "$pace" -e "$ssh" "$work/db/" "$core:$dest/" || { say "FAILED: the databases didn't reach $core"; exit 1; }
 $ssh "$core" "date +%s > '$dest/.pushed'"
 say "pushed to $core:$dest in $(($(date +%s) - t0)) s"
