@@ -12,10 +12,13 @@
 // the link drops: the core carries them on from the record.
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -27,7 +30,7 @@ import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { caffeinate, keepAwake, localMachine, startedBy } from "@switch/agent"
 import { posixBin } from "@switch/agent/windows"
-import { lastLines, reportError } from "@switch/brain"
+import { reportError } from "@switch/brain"
 import type { ErrorReport } from "@switch/brain"
 import { writeFileAtomic } from "@switch/brain/files"
 import type { Login, Proc } from "@switch/agent"
@@ -295,6 +298,63 @@ const pipesSeen = async (pipes: string, pids: readonly number[]) => {
 /** Exits by a signal (SIGTERM, SIGKILL, SIGINT, SIGHUP), as a shell or Bun says them. */
 export const signalled = (reason: string) => /^Exited (?:143|137|130|129)$/u.test(reason)
 
+/**
+ * Exits it was asked for (SIGTERM, SIGINT, SIGHUP): a stop or a restart, by the host or by someone
+ * on the machine, never a crash. Dec 16 the restarts of 16 runs that had gone silent each filed a
+ * crash ("Exited 143", one "Exited 130"). A SIGKILL is still one: it's what a stop that wasn't
+ * heeded, a runaway or the system's memory comes to.
+ */
+export const askedToStop = (reason: string) => /^Exited (?:143|130|129)$/u.test(reason)
+
+/** A file's length, 0 when there's none. */
+const lengthOf = (file: string) => (existsSync(file) ? statSync(file).size : 0)
+
+/**
+ * The last lines a run wrote to its log, from `from` (its length as the run started) on: none when it
+ * wrote nothing. Dec 16 a browser's exit came with its log's last lines, three days old (a Chrome
+ * "Launch failed" from Dec 13), and they read as why it ended.
+ */
+export const runTail = (file: string, from: number, lines = 14) => {
+  try {
+    const size = lengthOf(file)
+    // Shorter than as it started: made anew since, all of it the run's.
+    const start = size < from ? 0 : from
+    const n = Math.min(size - start, 8192)
+    if (n <= 0) {
+      return ""
+    }
+    const buf = Buffer.alloc(n)
+    const fd = openSync(file, "r")
+    try {
+      readSync(fd, buf, 0, n, size - n)
+    } finally {
+      closeSync(fd)
+    }
+    return buf.toString("utf-8").trimEnd().split("\n").slice(-lines).join("\n")
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * Where a run taken up from a host before began in its log: as its record says, else (a record from
+ * before it said) all of it when the log was written since the run started, or none of it.
+ */
+export const logFromOf = (
+  file: string,
+  record: { readonly logFrom?: number | undefined; readonly started: string },
+) => {
+  if (record.logFrom !== undefined) {
+    return record.logFrom
+  }
+  const started = Date.parse(record.started)
+  if (!existsSync(file) || Number.isNaN(started)) {
+    return 0
+  }
+  const { mtimeMs, size } = statSync(file)
+  return mtimeMs >= started ? 0 : size
+}
+
 /** Whether a failed attempt to reach the core is trouble: only once it's been away past a restart. */
 export const downTooLong = (reached: number, now: number) => now - reached >= DOWN_REPORTED_MS
 const RESTART_RETRY_MS = 1000
@@ -386,6 +446,8 @@ interface Running {
   ready: boolean
   /** A run a host before left running, taken up as this one's first (kept-runs.ts). */
   adopted: KeptRun | null
+  /** Its log's length as its run started: what's after it is the run's own (`runTail`). */
+  logFrom: number
   /**
    * The brain's event types its run follows (`switch/follow`): the core's session keeps them, so a
    * new one (the core restarted, while the run went on) is told them again.
@@ -961,6 +1023,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         return yield* attached(r, adopted, log)
       }
       rotate(log)
+      const logFrom = lengthOf(log)
       const pkg = r.spec.package
       let argv = r.spec.command ?? []
       let env = envOf(r.spec, folder)
@@ -1010,6 +1073,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
                 run,
                 spec: specKey(r.spec),
                 commit,
+                logFrom,
               }),
             catch: (e) => `Can't start: ${String(e)}`,
           }),
@@ -1025,7 +1089,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         stop,
       )
       runs = run
-      return yield* running1(r, proc, run, commit, log, [])
+      return yield* running1(r, proc, run, commit, log, [], logFrom)
     })
 
   /** A run kept to outlive this host (kept-runs.ts): let go as the host leaves, else stopped. */
@@ -1041,7 +1105,15 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       if (k.record.run > runs) {
         runs = k.record.run
       }
-      return yield* running1(r, proc, k.record.run, k.record.commit, log, k.record.follows)
+      return yield* running1(
+        r,
+        proc,
+        k.record.run,
+        k.record.commit,
+        log,
+        k.record.follows,
+        logFromOf(log, k.record),
+      )
     })
 
   /** One run under way, until it ends or stops answering: why it ended. */
@@ -1052,10 +1124,12 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     commit: string,
     log: string,
     follows: readonly string[],
+    logFrom: number,
   ) =>
     Effect.gen(function* runningOne() {
       r.run = run
       r.proc = proc
+      r.logFrom = logFrom
       r.follows.clear()
       for (const t of follows) {
         r.follows.add(t)
@@ -1124,6 +1198,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         asks: new Map(),
         ready: false,
         adopted,
+        logFrom: 0,
         follows: new Set(),
       }
       running.set(s.name, r)
@@ -1150,18 +1225,21 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         yield* Effect.logInfo(`${s.name}: ${reason}`)
         // Killed by a signal: the host's own stop (launchd or systemd stopping it, a swap, a
         // reinstall) signals its children as it goes, and its interruption lands within the grace
-        // and ends this pass unreported. An exit nothing in the host asked for outlives it: a crash.
+        // and ends this pass unreported. An exit nothing in the host asked for outlives it: a crash,
+        // but for one it was asked for (a stop or restart from someone on the machine).
         if (signalled(reason)) {
           yield* Effect.sleep(STOPPED_GRACE_MS)
         }
-        const from = s.package?.from ?? s.package?.source ?? ""
-        reportError({
-          surface: `extension:${s.name}`,
-          kind: "crash",
-          message: reason,
-          stack: lastLines(path.join(options.dir, "extensions", s.name, "log")),
-          version: from.includes("#") ? (from.split("#").at(-1) ?? "").slice(0, 12) : "",
-        })
+        if (!askedToStop(reason)) {
+          const from = s.package?.from ?? s.package?.source ?? ""
+          reportError({
+            surface: `extension:${s.name}`,
+            kind: "crash",
+            message: reason,
+            stack: runTail(path.join(options.dir, "extensions", s.name, "log"), r.logFrom),
+            version: from.includes("#") ? (from.split("#").at(-1) ?? "").slice(0, 12) : "",
+          })
+        }
         failures = Date.now() - started > STABLE_MS ? 0 : failures + 1
         yield* Effect.sleep(Math.min(1000 * 2 ** failures, MAX_BACKOFF_MS))
       }
@@ -1655,11 +1733,13 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) => {
       const bulkOut =
         bulk === null || session.split === undefined
           ? Effect.never
-          : session.split().pipe(
-              Stream.runForEach((m) =>
-                Effect.andThen(bulk.writer.write(JSON.stringify(m)), bulk.drained),
-              ),
-            )
+          : session
+              .split()
+              .pipe(
+                Stream.runForEach((m) =>
+                  Effect.andThen(bulk.writer.write(JSON.stringify(m)), bulk.drained),
+                ),
+              )
       let heard = Date.now()
       const out = session.receive.pipe(
         Stream.runForEach((m) => {

@@ -75,6 +75,8 @@ const Kept = Schema.Struct({
   code: Schema.optional(Schema.String),
   /** The launchd job it runs as, its label. */
   job: Schema.optional(Schema.String),
+  /** Its log's length as it started: what it wrote is after it (host.ts `runTail`). */
+  logFrom: Schema.optional(Schema.Number),
 })
 export type Kept = typeof Kept.Type
 const decodeKept = Schema.decodeUnknownOption(Schema.fromJsonString(Kept))
@@ -223,6 +225,7 @@ export interface KeptRuns {
       readonly run: number
       readonly spec: string
       readonly commit: string
+      readonly logFrom: number
     },
   ) => KeptRun
   /** The run a host before left of `name`, taken up when it runs `spec` still. */
@@ -500,6 +503,7 @@ export const keptRuns = (
           follows: [],
           ...(options.code !== undefined && { code: options.code.id }),
           job: label,
+          logFrom: o.logFrom,
         }
         writeFileAtomic(recordFile(name), JSON.stringify(record))
         mkdirSync(path.dirname(procFile(pid)), { recursive: true })
