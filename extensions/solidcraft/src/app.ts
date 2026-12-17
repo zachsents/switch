@@ -115,6 +115,17 @@ const stepRefused = (why: string): boolean => {
     return false
   }
 }
+/**
+ * SolidCraft's no to a file outside its allowed folders (`export: <path>: <path>: outside the folders
+ * this agent may use (<folders>); allow another folder with \`--allow-path DIR\``): the caller asked
+ * for a place it may not use, which is its to fix, not the extension failing.
+ */
+const OUTSIDE_FOLDERS = /: outside the folders this agent may use\b/u
+
+/** What the caller does about it: the folders SolidCraft named stay in its words; the way out follows. */
+const outsideAdvice = (why: string): string =>
+  `${why.replace(/;\s*allow another folder with `--allow-path DIR`/u, "")}\n(Only the folders above are reachable, and \`--allow-path\` isn't something a caller passes. Export inside a folder it lists, such as ~/SolidCraft/<task>, then copy the file where it should go with a shell command. \`folders\` can add one if it should stay.)`
+
 /** JSON-RPC's Invalid params. */
 const INVALID_PARAMS = -32_602
 
@@ -123,10 +134,14 @@ const INVALID_PARAMS = -32_602
  * which never counts toward the extension failing; anything else (a kernel failing, a save that
  * couldn't write) stays an error.
  */
-export const failure = (why: string, code: number | null = null): Error =>
-  code === INVALID_PARAMS || CALLERS_FAULT.test(why) || stepRefused(why)
+export const failure = (why: string, code: number | null = null): Error => {
+  if (OUTSIDE_FOLDERS.test(why)) {
+    return new Rejected({ reason: outsideAdvice(why), check: true })
+  }
+  return code === INVALID_PARAMS || CALLERS_FAULT.test(why) || stepRefused(why)
     ? new Rejected({ reason: why, check: true })
     : new TypeError(why)
+}
 
 const forward = (upstream: Upstream, t: UpstreamTool): Tool<never> => ({
   name: t.name,

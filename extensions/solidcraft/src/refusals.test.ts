@@ -49,3 +49,12 @@ test("a batch whose step the caller got wrong is a refusal, one the kernel faile
   expect(refusal(bad)).toContain("is not on a face of a body")
   expect(refusal(await execute({ command: "batch.kernel" }))).toBeNull()
 })
+
+test("a file outside its folders is a refusal that says how to export inside one and copy out", async () => {
+  const error = await execute({ command: "export.outside" })
+  const why = refusal(error)
+  expect(why).toContain("outside the folders this agent may use (/h/SolidCraft, /h/SolidCraft/t)")
+  expect(why).toContain("~/SolidCraft/<task>")
+  expect(why).toContain("copy")
+  expect(why).not.toContain("allow another folder")
+})

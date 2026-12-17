@@ -34,6 +34,13 @@ for await (const line of createInterface({ input: process.stdin })) {
           "invalid parameters for `browser.visibility`: no sketch, body, construction item or joint `body:base`",
         ),
       )
+    } else if (command === "export.outside") {
+      answer(
+        message.id,
+        said(
+          "export: /x/a.glb: /x/a.glb: outside the folders this agent may use (/h/SolidCraft, /h/SolidCraft/t); allow another folder with `--allow-path DIR`",
+        ),
+      )
     } else if (command === "batch.position") {
       answer(
         message.id,
