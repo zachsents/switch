@@ -204,8 +204,7 @@ fn links(cites: bool) -> OnLink {
         } else if crate::links::page_token(url).is_some() {
             // A page the brain published: in the reader.
             crate::links::open_page(url.to_string(), cx);
-        } else if url.split_once(':').is_some_and(|(scheme, _)| matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "mailto")) {
-            // Only the web and mail go to the system, as the desktop lets them (`bun/index.ts`).
+        } else if crate::links::to_system(url) {
             cx.open_url(url);
         }
     })

@@ -2,9 +2,10 @@ import Foundation
 
 /// Bare addresses in words, made links, as the Mac finds them (its `autolink.rs`): `http://` and
 /// `https://` addresses, `www.` ones (as `http://`), emails, and a bare name on a domain the system
-/// knows (`example.com/path`, as `https://`), found by the system's data detector. A trailing
-/// period, comma or unmatched parenthesis stays words. `scripts/autolink-cases.json` holds both
-/// surfaces to the same answers.
+/// knows (`example.com/path`, as `https://`), found by the system's data detector; and a US phone
+/// number written as one (`(424) 372-4408`, `+1 424 372 4408`, as `tel:+1…`). A trailing period,
+/// comma or unmatched parenthesis stays words. `scripts/autolink-cases.json` holds every surface to
+/// the same answers.
 nonisolated enum AutoLink {
   nonisolated(unsafe) private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
@@ -12,8 +13,38 @@ nonisolated enum AutoLink {
   /// name on one is a link only with a path after it (`docs.rs/linkify`).
   private static let files: Set<String> = ["md", "rs", "py", "sh", "zip", "mov", "app"]
 
-  /// Each address in the words: where it is, and where it goes.
+  /// A US number as people write one: `+1` or `1` maybe, the area code (in parentheses or not), then
+  /// the exchange and the line, with spaces, dots or dashes between; or `+1` and ten digits. Area
+  /// codes and exchanges start 2 to 9, so a date, a version or an order number isn't one.
+  nonisolated(unsafe) private static let phone = try? NSRegularExpression(
+    pattern: #"(?:\+1[ .-]?|1[ .-])?(?:\([2-9]\d{2}\) ?|[2-9]\d{2}[ .-])[2-9]\d{2}[ .-]\d{4}|\+1[2-9]\d{9}"#)
+
+  /// Each phone number in the words, as `tel:+1` and its ten digits: none touching a letter, a digit
+  /// or what makes it part of something else (`#`, `$`, `/`, `@`, a `-` or `.` going on to digits).
+  static func phones(_ text: String) -> [(range: Range<String.Index>, url: URL)] {
+    guard let phone else { return [] }
+    return phone.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { m in
+      guard let range = Range(m.range, in: text) else { return nil }
+      let before = range.lowerBound > text.startIndex ? text[text.index(before: range.lowerBound)] : nil
+      let next = range.upperBound < text.endIndex ? text[range.upperBound] : nil
+      let then = next == nil || text.index(after: range.upperBound) == text.endIndex ? nil : text[text.index(after: range.upperBound)]
+      if let before, before.isLetter || before.isNumber || "_-.+/#$@&=?".contains(before) { return nil }
+      if let next, next.isLetter || next.isNumber || "_/@".contains(next) { return nil }
+      if let next, let then, "-.".contains(next), then.isASCII, then.isNumber { return nil }
+      let digits = text[range].filter { $0.isASCII && $0.isNumber }
+      return URL(string: "tel:+1" + digits.suffix(10)).map { (range, $0) }
+    }
+  }
+
+  /// Each address in the words: where it is, and where it goes, in order.
   static func found(_ text: String) -> [(range: Range<String.Index>, url: URL)] {
+    let web = addresses(text)
+    let calls = phones(text).filter { p in !web.contains { $0.range.overlaps(p.range) } }
+    return (web + calls).sorted { $0.range.lowerBound < $1.range.lowerBound }
+  }
+
+  /// The web addresses and emails in the words.
+  private static func addresses(_ text: String) -> [(range: Range<String.Index>, url: URL)] {
     guard let detector else { return [] }
     return detector.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { m in
       guard let range = Range(m.range, in: text), let url = m.url else { return nil }
@@ -51,7 +82,7 @@ nonisolated enum AutoLink {
   static func one(_ text: String) -> String? {
     let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
     let all = found(text)
-    guard all.count == 1, all[0].range == text.startIndex..<text.endIndex, all[0].url.scheme != "mailto" else { return nil }
+    guard all.count == 1, all[0].range == text.startIndex..<text.endIndex, all[0].url.scheme != "mailto", all[0].url.scheme != "tel" else { return nil }
     return text
   }
 

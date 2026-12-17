@@ -1,8 +1,9 @@
 //! Bare addresses in words, made links, as the iPhone finds them (its `AutoLink.swift`, the
 //! system's data detector): `http://` and `https://` addresses, `www.` ones (as `http://`), emails,
-//! and a bare name on a known top-level domain (`example.com/path`, as `https://`). A trailing
-//! period, comma or unmatched parenthesis stays words (linkify). `scripts/autolink-cases.json`
-//! holds both surfaces to the same answers.
+//! a bare name on a known top-level domain (`example.com/path`, as `https://`), and a US phone
+//! number written as one (`(424) 372-4408`, `+1 424 372 4408`, as `tel:+1…`). A trailing period,
+//! comma or unmatched parenthesis stays words (linkify). `scripts/autolink-cases.json` holds every
+//! surface to the same answers.
 
 use std::ops::Range;
 
@@ -10,11 +11,11 @@ use std::ops::Range;
 /// name on one is a link only with a path after it (`docs.rs/linkify`).
 const FILES: [&str; 7] = ["md", "rs", "py", "sh", "zip", "mov", "app"];
 
-/// Each address in the words: where it is, and where it goes.
+/// Each address in the words: where it is, and where it goes, in order.
 pub fn links_in(text: &str) -> Vec<(Range<usize>, String)> {
     let mut finder = linkify::LinkFinder::new();
     finder.url_must_have_scheme(false);
-    finder
+    let mut found: Vec<(Range<usize>, String)> = finder
         .links(text)
         .filter_map(|l| {
             let url = match l.kind() {
@@ -22,6 +23,37 @@ pub fn links_in(text: &str) -> Vec<(Range<usize>, String)> {
                 _ => web(l.as_str())?,
             };
             Some((l.start()..l.end(), url))
+        })
+        .collect();
+    let phones: Vec<_> = phones_in(text).into_iter().filter(|(r, _)| !found.iter().any(|(f, _)| f.start < r.end && r.start < f.end)).collect();
+    found.extend(phones);
+    found.sort_by_key(|(r, _)| r.start);
+    found
+}
+
+/// A US number as people write one: `+1` or `1` maybe, the area code (in parentheses or not), then
+/// the exchange and the line, with spaces, dots or dashes between; or `+1` and ten digits. Area
+/// codes and exchanges start 2 to 9, so a date, a version or an order number isn't one.
+const PHONE: &str = r"(?:\+1[ .-]?|1[ .-])?(?:\([2-9]\d{2}\) ?|[2-9]\d{2}[ .-])[2-9]\d{2}[ .-]\d{4}|\+1[2-9]\d{9}";
+
+/// Each phone number in the words, as `tel:+1` and its ten digits: none touching a letter, a digit
+/// or what makes it part of something else (`#`, `$`, `/`, `@`, a `-` or `.` going on to digits).
+pub fn phones_in(text: &str) -> Vec<(Range<usize>, String)> {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(PHONE).expect("phone pattern"));
+    RE.find_iter(text)
+        .filter(|m| {
+            let before = text[..m.start()].chars().next_back();
+            let mut after = text[m.end()..].chars();
+            let next = after.next();
+            let then = after.next();
+            let joined_before = before.is_some_and(|c| c.is_alphanumeric() || "_-.+/#$@&=?".contains(c));
+            let joined_after = next.is_some_and(|c| c.is_alphanumeric() || "_/@".contains(c)) || (next.is_some_and(|c| "-.".contains(c)) && then.is_some_and(|c| c.is_ascii_digit()));
+            !joined_before && !joined_after
+        })
+        .map(|m| {
+            let digits: String = m.as_str().chars().filter(char::is_ascii_digit).collect();
+            let ten = &digits[digits.len() - 10..];
+            (m.range(), format!("tel:+1{ten}"))
         })
         .collect()
 }
@@ -50,7 +82,7 @@ fn web(s: &str) -> Option<String> {
 fn one_link(text: &str) -> Option<&str> {
     let text = text.trim();
     match links_in(text).as_slice() {
-        [(range, url)] if range.start == 0 && range.end == text.len() && !url.starts_with("mailto:") => Some(text),
+        [(range, url)] if range.start == 0 && range.end == text.len() && !url.starts_with("mailto:") && !url.starts_with("tel:") => Some(text),
         _ => None,
     }
 }
