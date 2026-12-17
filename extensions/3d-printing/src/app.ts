@@ -107,6 +107,7 @@ import type { Verdict } from "./wait.ts"
 import type { HeaterKey, Raw, View } from "./state.ts"
 import { makingTools } from "./making.ts"
 import { INTERVAL_S, MIN_INTERVAL_S, plateStem, Recorders, timelapseRoot } from "./timelapse.ts"
+import { holdSleeve, pausedOnSleeve, resumeSleeve } from "./sleeve.ts"
 import { GONE_MS, heldErrors, track } from "./track.ts"
 import { BEAT_MS, heartbeat } from "./vitals.ts"
 import { plateRoute, tunnelUpload } from "./tunnel.ts"
@@ -431,6 +432,41 @@ export class Printers extends Context.Service<
           }
         }
 
+        /**
+         * A pause on 05008093 (nozzle silicone sleeve not installed, a false alarm on the P2S) resumed
+         * on its own, its pause and error held back; told the usual way only if it won't resume.
+         */
+        const sleeving = new Map<string, Draft[]>()
+        const holdUp = (e: Entry, held: Draft[]) => {
+          const id = e.printer.id
+          const open = sleeving.get(id)
+          if (open) {
+            open.push(...held)
+            return
+          }
+          sleeving.set(id, [...held])
+          console.error(`${id}: paused on the sleeve code 05008093, resuming`)
+          resumeSleeve({
+            resume: () => resumeJob(e),
+            stillPaused: () => e.link.online() && pausedOnSleeve(view(e)),
+            wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+          })
+            .then((ok) => {
+              const told = sleeving.get(id) ?? []
+              sleeving.delete(id)
+              if (!ok) {
+                console.error(`${id}: wouldn't resume after 05008093, telling it`)
+                told.forEach(emit)
+              }
+            })
+            .catch((err: unknown) => {
+              const told = sleeving.get(id) ?? []
+              sleeving.delete(id)
+              console.error(`${id}: sleeve resume failed: ${String(err)}`)
+              told.forEach(emit)
+            })
+        }
+
         /** What changed since this printer's last report, as events, its job and the print's activity. */
         const step = (e: Entry) => {
           const v = view(e)
@@ -462,7 +498,11 @@ export class Printers extends Context.Service<
                 : j,
             )
           }
-          for (const d of out.drafts) {
+          const sleeve = holdSleeve(v, out.drafts)
+          if (sleeve.held.length > 0) {
+            holdUp(e, sleeve.held)
+          }
+          for (const d of sleeve.pass) {
             if (
               e.printer.jobOutcomes ||
               (d.type !== JobFinished.type && d.type !== JobFailed.type)
@@ -972,6 +1012,15 @@ const setPlateMarker = (e: Entry, on: boolean) =>
     return plateMarkerOf(link.raw)
   })
 
+/** Resumes a paused job and waits for the printer to run it: what the resume tool sends. */
+const resumeJob = (e: Entry) =>
+  sendAndConfirm(
+    e.link,
+    jobControl(e.link.nextSeq(), "resume"),
+    (r) => stateOf(r) === "RUNNING",
+    15_000,
+  )
+
 const options = tool(
   "options",
   {
@@ -1028,6 +1077,10 @@ const control = (action: "pause" | "resume" | "stop", description: string) =>
           stop: (r: Raw) => !isActive(stateOf(r)),
         }[action]
         yield* attempt(async () => {
+          if (action === "resume") {
+            await resumeJob(e)
+            return
+          }
           await sendAndConfirm(link, jobControl(link.nextSeq(), action), confirmed, 15_000)
         })
         return printers.view(e)
