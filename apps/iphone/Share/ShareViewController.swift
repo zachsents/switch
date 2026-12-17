@@ -4,48 +4,89 @@ import UniformTypeIdentifiers
 
 /// Switchboard in the share sheet: what's shared (photos, videos, files) goes up to the core's blobs
 /// and into the draft on the Mac the user is at (the core's draft.ts), with the app's own pairing
-/// (Credential.swift, in the Keychain group they share). One tap: it goes as it opens, and closes
-/// once it's in.
+/// (Credential.swift, in the Keychain group they share). One tap: it goes as it opens, says Sent once
+/// it's in, and says why when it isn't, reported to the core (POST /draft/failed) with the steps it
+/// got through. It never closes without a word.
 final class ShareViewController: UIViewController {
   private let spinner = UIActivityIndicatorView(style: .large)
   private let said = UILabel()
+  private let why = UILabel()
+  private var trail: [String] = []
+  private var started = false
 
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .black
     overrideUserInterfaceStyle = .dark
     spinner.color = .white
-    spinner.translatesAutoresizingMaskIntoConstraints = false
     said.textColor = .white
     said.font = .preferredFont(forTextStyle: .headline)
-    said.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(spinner)
-    view.addSubview(said)
+    said.textAlignment = .center
+    why.textColor = .lightGray
+    why.font = .preferredFont(forTextStyle: .footnote)
+    why.textAlignment = .center
+    why.numberOfLines = 3
+    let stack = UIStackView(arrangedSubviews: [spinner, said, why])
+    stack.axis = .vertical
+    stack.alignment = .center
+    stack.spacing = 8
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(stack)
     NSLayoutConstraint.activate([
-      spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-      said.centerXAnchor.constraint(equalTo: view.centerXAnchor), said.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+      stack.centerXAnchor.constraint(equalTo: view.centerXAnchor), stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+      stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+      stack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
     ])
     spinner.startAnimating()
+  }
+
+  /// Once it's on screen, so whatever it says is seen.
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    guard !started else { return }
+    started = true
     let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
+    note("opened \(providers.count): \(providers.map { $0.registeredTypeIdentifiers.joined(separator: "+") }.joined(separator: ", "))")
     Task { await send(providers) }
   }
 
+  private func note(_ step: String) { trail.append(step) }
+
   private func send(_ providers: [NSItemProvider]) async {
+    let credential = Credential.load()
     do {
-      guard let credential = Credential.load() else { throw Shared.Failed(reason: "Not paired") }
+      guard let credential else { throw Shared.Failed(reason: "Not paired") }
+      guard !providers.isEmpty else { throw Shared.Failed(reason: "Nothing to send") }
       var shared: [Shared.File] = []
-      for (n, p) in providers.enumerated() { shared.append(try await Shared.file(p, n)) }
+      for (n, p) in providers.enumerated() {
+        let f = try await Shared.file(p, n)
+        note("read \(f.name) \(f.type)")
+        shared.append(f)
+      }
       defer { for f in shared { try? FileManager.default.removeItem(at: f.url.deletingLastPathComponent()) } }
       let files = try await Shared.upload(shared, credential)
-      guard !files.isEmpty else { throw Shared.Failed(reason: "Nothing to send") }
+      note("uploaded \(files.count)")
       try await Shared.draft(files, credential)
-      extensionContext?.completeRequest(returningItems: nil)
+      note("in the draft")
+      spinner.stopAnimating()
+      said.text = "Sent"
+      try? await Task.sleep(for: .seconds(0.6))
+      done(nil)
     } catch {
       spinner.stopAnimating()
-      said.text = (error as? Shared.Failed)?.reason ?? "Can't reach the core"
-      try? await Task.sleep(for: .seconds(1.5))
-      extensionContext?.cancelRequest(withError: error)
+      let reason = (error as? Shared.Failed)?.reason ?? "Didn't send"
+      said.text = reason
+      why.text = error is Shared.Failed ? nil : error.localizedDescription
+      if let credential { await Shared.report(reason, error, trail, credential) }
+      try? await Task.sleep(for: .seconds(3))
+      done(error)
     }
+  }
+
+  /// Closes the share sheet; with no request to answer (none came), it's this view that goes.
+  private func done(_ error: Error?) {
+    guard let context = extensionContext else { return dismiss(animated: true) }
+    if let error { context.cancelRequest(withError: error) } else { context.completeRequest(returningItems: nil) }
   }
 }
 
@@ -137,5 +178,21 @@ nonisolated enum Shared {
     r.timeoutInterval = 30
     let (_, response) = try await URLSession.shared.data(for: r)
     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failed(reason: "Didn't go through") }
+  }
+
+  /// A share that didn't go, to the core's errors, with what it got through. Best effort: one the core
+  /// can't take is still said on screen.
+  static func report(_ reason: String, _ error: Error, _ trail: [String], _ c: Credential) async {
+    var r = c.request("draft/failed")
+    r.httpMethod = "POST"
+    r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    r.timeoutInterval = 5
+    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+    r.httpBody =
+      JSON.object([
+        "device": .string(Pairing.device), "build": .string(build), "summary": .string("Share: \(reason)"),
+        "trail": .array(trail.map(JSON.string)), "report": .string(String(describing: error)),
+      ]).data
+    _ = try? await URLSession.shared.data(for: r)
   }
 }
