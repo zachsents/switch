@@ -159,9 +159,11 @@ projections, follow `changes`.
 
 An extension holds no model keys. `Models.layer` asks the host that runs it, over MCP, which answers
 with the user's profile: `decide(input, questions, role?)` picks among choices with
-probabilities, `complete(role, system, prompt)` writes text. The host declares the
-`ax.switch/models` client extension and answers `models/decide` and `models/complete`; without
-one, each call fails with `ModelError`.
+probabilities, `complete(role, system, prompt)` writes text, and `see(model, system, prompt, images)`
+writes text about pictures (up to 8 JPEGs or PNGs) on a gateway vision model it names
+(`provider/model`), with the gateway's cost. The host declares the `ax.switch/models` client
+extension and answers `models/decide`, `models/complete` and `models/see`; without one, each call
+fails with `ModelError`.
 
 ## Action items
 

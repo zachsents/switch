@@ -374,6 +374,38 @@ const completeRequest = {
   ),
 }
 
+/** Pictures to a gateway vision model the extension names: `images` are base64 JPEG or PNG. */
+const SEE_IMAGES = 8
+const SEE_BYTES = 4_000_000
+const seeRequest = {
+  params: Schema.toStandardSchemaV1(
+    Schema.Struct({
+      model: Schema.String,
+      system: Schema.String,
+      prompt: Schema.String,
+      images: Schema.Array(Schema.String),
+    }),
+  ),
+  result: Schema.toStandardSchemaV1(
+    Schema.Struct({ text: Schema.String, ms: Schema.Number, cost: Schema.Number }),
+  ),
+}
+
+/** A `models/see` request's pictures, or what's wrong with them. */
+export const seeImages = (images: readonly string[]): Uint8Array[] | string => {
+  if (images.length === 0 || images.length > SEE_IMAGES) {
+    return `1 to ${SEE_IMAGES} pictures`
+  }
+  const bytes = images.map((b) => Buffer.from(b, "base64"))
+  const bad = bytes.findIndex(
+    (b) =>
+      b.length === 0 ||
+      b.length > SEE_BYTES ||
+      !((b[0] === 0xff && b[1] === 0xd8) || (b[0] === 0x89 && b[1] === 0x50)),
+  )
+  return bad === -1 ? bytes : `Picture ${bad + 1} isn't a JPEG or PNG under 4 MB`
+}
+
 const asksOpen = {
   params: Schema.toStandardSchemaV1(
     Schema.Struct({
@@ -421,6 +453,7 @@ const asksOpen = {
         ),
         resolveWhen: Schema.optionalKey(Schema.String),
         notify: Schema.optionalKey(Schema.Boolean),
+        urgent: Schema.optionalKey(Schema.Boolean),
         answerTo: Schema.optionalKey(Schema.String),
         sealed: Schema.optionalKey(Schema.Struct({ key: Schema.String, use: Schema.String })),
         passkey: Schema.optionalKey(Schema.String),
@@ -1340,6 +1373,27 @@ export class Gateway extends Context.Service<
                 completeRequest,
                 async (p) => await answered(models.complete(p.role, p.system, p.prompt)),
               )
+              // Pictures to a gateway model it names (a camera's frames to a vision model).
+              client.setRequestHandler("models/see", seeRequest, async (p) => {
+                const images = seeImages(p.images)
+                if (typeof images === "string") {
+                  throw new ProtocolError(ProtocolErrorCode.InvalidParams, images)
+                }
+                if (!/^[a-z0-9-]+\/[A-Za-z0-9._:-]+$/u.test(p.model)) {
+                  throw new ProtocolError(
+                    ProtocolErrorCode.InvalidParams,
+                    `${p.model} isn't a gateway model (provider/model)`,
+                  )
+                }
+                return await answered(
+                  models.completeOn(
+                    { provider: "gateway", id: p.model },
+                    p.system,
+                    p.prompt,
+                    images,
+                  ),
+                )
+              })
               // An extension's own items: its id prefixes theirs, and it closes only its own.
               client.setRequestHandler("asks/open", asksOpen, async (p) => {
                 const { space, widgets, ...ask } = p.ask

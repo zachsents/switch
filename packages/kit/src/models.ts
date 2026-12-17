@@ -89,6 +89,16 @@ export interface ModelsShape {
     system: string,
     prompt: string,
   ) => Effect.Effect<Completion, ModelError>
+  /**
+   * Writes text about pictures (JPEG or PNG, at most 8 of 4 MB) on a gateway vision model named
+   * outright (`provider/model`, as "anthropic/claude-haiku-5.5"); the gateway's own bill is `cost`.
+   */
+  readonly see: (
+    model: string,
+    system: string,
+    prompt: string,
+    images: readonly Uint8Array[],
+  ) => Effect.Effect<Completion, ModelError>
 }
 
 /** The `Models` service's identifier, as a requirement. */
@@ -202,6 +212,8 @@ export interface AskInput {
   readonly widgets?: readonly AskWidget[]
   readonly resolveWhen?: string
   readonly notify?: boolean
+  /** It can't wait (a failure happening now): its notification breaks through Focus. */
+  readonly urgent?: boolean
   readonly answerTo?: string
   /** A sealed ask's one-time key (`sealedKey().key`) and what the secret is for. */
   readonly sealed?: { readonly key: string; readonly use: string }
@@ -449,6 +461,17 @@ const modelsLayer: Layer.Layer<HostServices> = Layer.effectContext(
         ask("models/decide", { input, questions, role }, decision),
       complete: (role, system, prompt) =>
         ask("models/complete", { role, system, prompt }, completion),
+      see: (model, system, prompt, images) =>
+        ask(
+          "models/see",
+          {
+            model,
+            system,
+            prompt,
+            images: images.map((i) => Buffer.from(i).toString("base64")),
+          },
+          completion,
+        ),
     }
     const asks: AsksShape = {
       open: (input, id) =>
