@@ -436,12 +436,23 @@ const WORKTREE_QUIET = 24 * HOUR
 /** A subagent's or a tool's output in a Claude session older than this (days) is compressed. */
 const TRANSCRIPT_AGE_DAYS = 3
 /** Where a piece of work's worktree lives: nothing else (the user's own checkouts) is ever removed. */
-const workRoots = () => [
-  path.join(STATE, "wt"),
-  path.join(home, ".switch/wt"),
-  path.join(home, "code/worktrees"),
-  path.join(home, "code"),
-]
+const workRoots = () => {
+  const code = path.join(home, "code")
+  const codex = path.join(home, ".codex/worktrees")
+  return [
+    path.join(STATE, "wt"),
+    path.join(home, ".switch/wt"),
+    path.join(code, "worktrees"),
+    code,
+    // `<name>-worktrees` folders in ~/code, and Codex's `<id>/<repo>` worktrees.
+    ...entries(code)
+      .filter((e) => isDir(e) && e.name.endsWith("-worktrees"))
+      .map((e) => path.join(code, e.name)),
+    ...entries(codex)
+      .filter((e) => isDir(e))
+      .map((e) => path.join(codex, e.name)),
+  ]
+}
 const isWorkTree = (w: string, roots: readonly string[]) =>
   roots.some(
     (r) =>
