@@ -28,7 +28,7 @@ import {
 import type { AsksService, Draft, WidgetDef } from "switch-ext-kit"
 import { Camera, eyeFor } from "./camera.ts"
 import { decodePlate, listOf, pick, skipObjects, skippedOf } from "./skip.ts"
-import { JUDGE, MODE as WATCH_MODE, SCREEN, verdicts, Watch, WATCH_MS } from "./watch.ts"
+import { JUDGE, MODE as WATCH_MODE, SCREEN, SECOND, verdicts, Watch, WATCH_MS } from "./watch.ts"
 import type { Plate as PlateObjects } from "./skip.ts"
 import {
   addPrinter,
@@ -1158,7 +1158,7 @@ const watchTool = tool(
   "watch",
   {
     description:
-      "The print watcher: while a print runs it looks at the camera every few minutes (a cheap vision model, a stronger one when that sees something off) and on a failure it's sure of twice running skips the failed object, or pauses the job and puts up one urgent card with the frames. This answers its frames, checks, judged frames, catches and dollars per day and printer (days back, default 1), and its last verdicts (recent, default 10; a printer's only with printer). Every verdict is kept with its frames in watch/ to review a false alarm or a miss.",
+      "The print watcher: while a print runs it looks at the camera every few minutes (a cheap vision model, a stronger judge when that sees something off, a second opinion when the judge is sure) and on a failure the judge is sure of and the second opinion agrees with, or the judge is sure of twice running, skips the failed object, or pauses the job and puts up one urgent card with the frames. This answers its frames, checks, judged frames, catches and dollars per day and printer (days back, default 1), and its last verdicts (recent, default 10; a printer's only with printer). Every verdict is kept with its frames in watch/ to review a false alarm or a miss.",
     readOnly: true,
     input: Schema.Struct({
       printer: Schema.optionalKey(Schema.String),
@@ -1188,6 +1188,7 @@ const watchTool = tool(
         everyMinutes: WATCH_MS / 60_000,
         screen: SCREEN,
         judge: JUDGE,
+        second: SECOND,
         days,
         recent,
       }
