@@ -1238,9 +1238,8 @@ const BASIC: Record<string, Part> = {
       return ""
     }
     const said = s.text(p.description)
-    return line(
-      `<a class="s-name" href="${esc(url)}" rel="noreferrer">${esc(said === "" ? fileOf(url) : said)}</a>`,
-    )
+    const named = said === "" ? fileOf(url) : said
+    return `<div class="s-audio">${said === "" ? "" : `<div class="s-muted">${esc(said)}</div>`}<audio controls preload="metadata" src="${esc(url)}" aria-label="${esc(named)}"></audio></div>`
   },
   Row: (p, s) => `<div class="s-row${flexClasses(p)}">${s.children(p.children).join("")}</div>`,
   Column: (p, s) => `<div class="s-col${flexClasses(p)}">${s.children(p.children).join("")}</div>`,
@@ -1626,6 +1625,8 @@ export const SURFACE_CSS: string = [
   ".s-item{display:flex;flex-direction:column}",
   ".s-hair{border-bottom:1px solid var(--soft)}",
   ".s-name{flex:1;min-width:0}",
+  ".s-audio{display:flex;flex-direction:column;gap:4px;padding:3px 8px;font-size:13px}",
+  ".s-audio audio{display:block;width:100%;max-width:420px;height:40px}",
   ".s-strong{flex:none;font-weight:500}",
   ".s-detail{flex:1;min-width:0;color:var(--muted);font-size:13px}",
   ".s-detail.s-alert{color:var(--fg)}",

@@ -546,54 +546,43 @@ struct VideoTile: View {
   }
 }
 
-/// A sound: play or pause, its name, and how long it is.
+/// A sound: play or pause, how far it's got along a track to drag, and the time, as wide as a picture may be.
 struct BlobAudio: View {
   let attachment: Attachment
-  @State private var player: AVPlayer?
-  @State private var playing = false
-  @State private var length: Double?
+  @State private var model = AudioModel()
+  @State private var seeking = false
 
   var body: some View {
     HStack(spacing: 10) {
       Button {
-        toggle()
+        try? AVAudioSession.sharedInstance().setCategory(.playback)
+        model.toggle(Blobs.source(attachment))
       } label: {
-        Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 20)
+        Image(systemName: model.playing ? "pause.fill" : "play.fill").frame(width: 20)
       }
       .buttonStyle(KeyStyle())
-      .accessibilityLabel(playing ? "Pause" : "Play")
-      Text(attachment.name).font(SIS.text(14)).foregroundStyle(SIS.ink).lineLimit(1).truncationMode(.middle)
-      if let length {
-        Figure(Duration.seconds(length.rounded()).formatted(.time(pattern: .minuteSecond)))
-      }
+      .accessibilityLabel(model.playing ? "Pause" : "Play")
+      Slider(value: Binding(get: { model.at }, set: { model.seek($0) }), in: 0...max(model.length, 0.1), onEditingChanged: { seeking = $0 })
+        .mask(Color.clear)
+        .overlay { MachinedTrack(fraction: CGFloat(model.at / max(model.length, 0.1)), pressed: seeking) }
+        .accessibilityLabel("Position")
+      Figure("\(BasicAudio.clock(model.at)) / \(BasicAudio.clock(model.length))")
     }
     .padding(.horizontal, 10)
     .frame(minHeight: SIS.row)
+    .frame(maxWidth: 420)
     .background(SIS.paper)
     .framed()
     .task(id: attachment) {
       guard let url = Blobs.source(attachment) else { return }
       let asset = AVURLAsset(url: url)
-      if let d = try? await asset.load(.duration), d.seconds.isFinite { length = d.seconds }
+      if let d = try? await asset.load(.duration) { model.know(d.seconds) }
     }
     .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
-      guard let item = note.object as? AVPlayerItem, item == player?.currentItem else { return }
-      playing = false
-      player?.seek(to: .zero)
+      guard let item = note.object as? AVPlayerItem, model.plays(item) else { return }
+      model.ended()
     }
-    .onDisappear {
-      player?.pause()
-      playing = false
-    }
-  }
-
-  private func toggle() {
-    if player == nil, let url = Blobs.source(attachment) {
-      try? AVAudioSession.sharedInstance().setCategory(.playback)
-      player = AVPlayer(url: url)
-    }
-    if playing { player?.pause() } else { player?.play() }
-    playing.toggle()
+    .onDisappear { model.stop() }
   }
 }
 

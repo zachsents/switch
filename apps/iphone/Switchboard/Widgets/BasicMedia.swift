@@ -230,10 +230,25 @@ struct BasicAudio: View {
         }
       }
       self.player = player
+      if at > 0 { player.seek(to: CMTime(seconds: at, preferredTimescale: 600)) }
     }
     guard let player else { return }
     if player.rate > 0 { player.pause() } else { player.play() }
     playing = player.rate > 0
+  }
+
+  /// Its length, read before it plays.
+  func know(_ length: Double) {
+    if self.length == 0, length.isFinite { self.length = length }
+  }
+
+  /// Whether `item` is what it plays.
+  func plays(_ item: AVPlayerItem) -> Bool { item == player?.currentItem }
+
+  /// Played through: stopped, back at the start.
+  func ended() {
+    stop()
+    seek(0)
   }
 
   func seek(_ seconds: Double) {

@@ -492,9 +492,11 @@ fn attached_file(f: &Shown, at: usize, size: Size, right: bool, key: &str, scrol
             capped(frame(pic), size, l).into_any_element()
         }
         FileKind::Video => gallery_of(std::slice::from_ref(f), &[at], Mode::Strip, size, right, false, key, scroll, react, l, window, cx),
+        // A line as wide as a picture may be, its track taking what the keys leave.
         FileKind::Audio => {
             let player = crate::media::audio_player(&f.route, &f.kind, &f.name, fm, window, cx);
-            reacted(player, at, right, room, Tile::Alone, react, l)
+            let line = div().flex().min_w_0().max_w_full().when_some(max, |d, m| d.w(m)).child(player);
+            capped(reacted(line, at, right, room, Tile::Alone, react, l), size, l).into_any_element()
         }
         // A model being sent whose bytes aren't linked yet is its name until they are.
         FileKind::Model if f.route.starts_with("own:") => file_line(f, true, size, key, fm, frame, l, window, cx),
