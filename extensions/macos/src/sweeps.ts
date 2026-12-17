@@ -433,8 +433,8 @@ const REGENERABLE = new Set([
 ])
 /** A worktree must be quiet this long (nothing changed, nothing running in it) before it's tidied. */
 const WORKTREE_QUIET = 24 * HOUR
-/** A subagent's or a tool's output in a Claude session older than this is compressed. */
-const TRANSCRIPT_AGE_DAYS = 7
+/** A subagent's or a tool's output in a Claude session older than this (days) is compressed. */
+const TRANSCRIPT_AGE_DAYS = 3
 /** Where a piece of work's worktree lives: nothing else (the user's own checkouts) is ever removed. */
 const workRoots = () => [
   path.join(STATE, "wt"),
@@ -618,7 +618,7 @@ export const compressTranscripts = async (
     } catch {
       continue
     }
-    const done = await run(["nice", "-n", "19", "gzip", "-9", "-n", "-k", "-f", f], 120_000)
+    const done = await run(["nice", "-n", "19", "gzip", "-6", "-n", "-k", "-f", f], 120_000)
     const tested = done.code === 0 && (await run(["gzip", "-t", `${f}.gz`], 120_000)).code === 0
     if (tested) {
       rmSync(f, { force: true })
