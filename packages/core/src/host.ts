@@ -79,14 +79,28 @@ import { compiled } from "./self.ts"
  * other message goes ahead of the bulk, each lane in its own order. In the bulk, the extensions
  * take turns, each in its own order: Contacts' answer, 3 ms on the mini, waited behind the
  * camera's frames past the core's 5 s (Dec 16).
+ *
+ * Going first in the lanes wasn't enough: once written, a frame waits in its socket's buffers (the
+ * WebSocket's and the kernel's, 400 to 840 KB on the mini's Wi-Fi) and nothing overtakes it there.
+ * A capture of the mini's link (Dec 16, 60 s) was 96% the cameras' frames, 1.3 MB/s, and its asks
+ * still waited up to 4 s in the lanes for the socket to drain and 5 s more in it. So the bulk has
+ * a socket of its own once the core offers one (`split`), and control's socket stays empty.
  */
 const BULK = new Set<ToCore["t"]>(["rpc", "up", "down"])
 
 /** What a host says to the core over one link, control ahead of bulk. */
 export interface Outbound {
   readonly offer: (m: ToCore) => void
-  /** One message at a time, chosen as it's taken: what comes while one is written can go next. */
+  /**
+   * One message at a time, chosen as it's taken: what comes while one is written can go next.
+   * Once split, control alone.
+   */
   readonly receive: Stream.Stream<ToCore>
+  /**
+   * The bulk from now on, for a socket of its own; `receive` keeps control. Called before anything
+   * is taken, so each extension's messages stay in their order on the one socket they go by.
+   */
+  readonly split: () => Stream.Stream<ToCore>
   readonly close: Effect.Effect<void>
 }
 
@@ -98,6 +112,7 @@ export const outbound = () =>
     /** Each extension's bulk, in its order; `turns` is whose goes next, each named once. */
     const bulk = new Map<string, ToCore[]>()
     const turns: string[] = []
+    let split = false
     const nextBulk = (): ToCore | undefined => {
       const ext = turns.shift()
       const waiting = ext === undefined ? [] : (bulk.get(ext) ?? [])
@@ -113,7 +128,9 @@ export const outbound = () =>
       return m
     }
     // One token per message, so each take is one message: the control's first, else the bulk's.
+    // Once split, the bulk's tokens go to its own queue; a token left from before is a no-op.
     const tokens = yield* Queue.unbounded<null, Cause.Done>()
+    const bulkTokens = yield* Queue.unbounded<null, Cause.Done>()
     const out: Outbound = {
       offer: (m) => {
         if (BULK.has(m.t)) {
@@ -125,15 +142,27 @@ export const outbound = () =>
           } else {
             waiting.push(m)
           }
+          Queue.offerUnsafe(split ? bulkTokens : tokens, null)
         } else {
           control.push(m)
+          Queue.offerUnsafe(tokens, null)
         }
-        Queue.offerUnsafe(tokens, null)
       },
       receive: Stream.fromEffectRepeat(
-        Effect.map(Queue.take(tokens), () => control.shift() ?? nextBulk()),
+        Effect.map(Queue.take(tokens), () => control.shift() ?? (split ? undefined : nextBulk())),
       ).pipe(Stream.filter((m): m is ToCore => m !== undefined)),
-      close: Queue.end(tokens).pipe(Effect.asVoid),
+      split: () => {
+        split = true
+        for (const waiting of bulk.values()) {
+          for (let i = 0; i < waiting.length; i++) {
+            Queue.offerUnsafe(bulkTokens, null)
+          }
+        }
+        return Stream.fromEffectRepeat(Effect.map(Queue.take(bulkTokens), nextBulk)).pipe(
+          Stream.filter((m): m is ToCore => m !== undefined),
+        )
+      },
+      close: Effect.andThen(Queue.end(tokens), Queue.end(bulkTokens)).pipe(Effect.asVoid),
     }
     return out
   })
@@ -1534,6 +1563,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         Queue.offerUnsafe(inbox, m)
       },
       receive: q.receive,
+      split: q.split,
     }
     return session
   })
@@ -1553,6 +1583,38 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
 const text = new TextDecoder()
 
 /**
+ * Opens the link's bulk socket (`/hosts/bulk?link=<id>`, the core's offer with its release) and
+ * waits for the core's beat on it: null when it doesn't come, and the bulk stays on the link's own.
+ */
+const openBulk = (url: string, id: string) => {
+  const sockets = watchedSockets()
+  const address = new URL(url)
+  address.pathname = "/hosts/bulk"
+  address.searchParams.set("link", id)
+  return Effect.gen(function* opening() {
+    const socket = yield* Socket.makeWebSocket(address.href)
+    const reader = yield* socket.reader
+    const writer = yield* socket.writer
+    const ready = yield* reader.pull.pipe(Effect.timeoutOption(RELEASE_WAIT_MS))
+    if (Option.isNone(ready)) {
+      console.warn("The core's bulk socket didn't answer: the bulk goes by the link's own")
+      return null
+    }
+    // The core only beats on it; a pull fails once it's gone.
+    const gone = Effect.forever(reader.pull)
+    return { writer, drained: sockets.drained, gone }
+  }).pipe(
+    Effect.provide(sockets.layer),
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        console.warn(`The core's bulk socket didn't open: ${Cause.pretty(cause).split("\n")[0]}`)
+        return null
+      }),
+    ),
+  )
+}
+
+/**
  * One link to the core at `url`, until it drops. `linked` is set once the core answers. True when
  * this host took another release in its place (release.ts), the core's before it said anything to
  * it or the next one as the deploy puts it in: it exits.
@@ -1569,6 +1631,7 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) => {
         linked.at = Date.now()
       }
       const early: ToHost[] = []
+      let bulkId: string | undefined
       for (const frame of Option.getOrElse(first, () => [])) {
         const m = decodeToHost(typeof frame === "string" ? frame : text.decode(frame))
         if (Option.isNone(m) || m.value.t === "beat") {
@@ -1578,12 +1641,24 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) => {
           early.push(m.value)
         } else if (yield* takeRelease(url, m.value)) {
           return true
+        } else {
+          bulkId = m.value.bulk
         }
       }
+      // The bulk's own socket, when the core offers one and it opens; else it all goes by this one.
+      const bulk = bulkId === undefined ? null : yield* openBulk(url, bulkId)
       const session = yield* host.connect
       for (const m of early) {
         session.send(m)
       }
+      const bulkOut =
+        bulk === null || session.split === undefined
+          ? Effect.never
+          : session.split().pipe(
+              Stream.runForEach((m) =>
+                Effect.andThen(bulk.writer.write(JSON.stringify(m)), bulk.drained),
+              ),
+            )
       let heard = Date.now()
       const out = session.receive.pipe(
         Stream.runForEach((m) => {
@@ -1658,8 +1733,10 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) => {
           last = now
         }
       })
+      // The bulk's socket going is the link going: both are dialed again together.
+      const bulkGone = bulk === null ? Effect.never : bulk.gone
       const ended = yield* Effect.raceFirst(
-        out,
+        Effect.raceFirst(out, Effect.raceFirst(bulkOut, bulkGone)),
         Effect.raceFirst(inbound, Effect.raceFirst(beats, woke)),
       )
       return ended === true

@@ -46,6 +46,7 @@ import type { Json } from "switch-ext-kit"
 import type { Cause } from "effect"
 import {
   Context,
+  Deferred,
   Effect,
   FiberMap,
   Layer,
@@ -1290,6 +1291,27 @@ const VET_MS = 30_000
 
 const text = new TextDecoder()
 
+/** The frames a host's link reads off one socket, decoded, `started` marked with when they came. */
+const decodedFrames = (frames: ReadonlyArray<string | Uint8Array>) => {
+  const arrival = linkTime()
+  return frames.flatMap((f) => {
+    const decoded = decodeToCore(typeof f === "string" ? f : text.decode(f))
+    if (Option.isSome(decoded) && decoded.value.t === "started") {
+      pulledAt.set(decoded.value, arrival)
+    }
+    return Option.toArray(decoded)
+  })
+}
+
+/**
+ * Each linked host's bulk socket, by the id its link offered with its release: where its frames go
+ * (into that link's), and its link's end, which ends it too.
+ */
+const bulkSockets = new Map<
+  string,
+  { readonly put: (ms: readonly ToCore[]) => void; readonly ended: Effect.Effect<void> }
+>()
+
 /** GET /hosts: a machine's extension host links in. One silent for SILENT_MS is dropped. */
 export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
   Effect.gen(function* linking() {
@@ -1312,6 +1334,24 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
           }))
         })))
         let heard = Date.now()
+        // Its bulk (the extensions' traffic) comes by a socket of its own once the host opens it.
+        const bulkId = crypto.randomUUID()
+        const bulkIn = yield* Queue.unbounded<ToCore>()
+        const over = yield* Deferred.make<void>()
+        const greeted = yield* Deferred.make<void>()
+        bulkSockets.set(bulkId, {
+          put: (ms) => {
+            heard = Date.now()
+            Queue.offerAllUnsafe(bulkIn, ms)
+          },
+          ended: Deferred.await(over),
+        })
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => bulkSockets.delete(bulkId)).pipe(
+            Effect.andThen(Deferred.succeed(over, undefined)),
+            Effect.asVoid,
+          ),
+        )
         const link: Link = {
           send: (m, trace) => {
             const frame = JSON.stringify(m)
@@ -1323,21 +1363,27 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
             }
           },
           heard: () => heard,
-          receive: Stream.fromEffectRepeat(
-            reader.pull.pipe(
-              Effect.map((frames) => {
-                heard = Date.now()
-                const arrival = linkTime()
-                return frames.flatMap((f) => {
-                  const decoded = decodeToCore(typeof f === "string" ? f : text.decode(f))
-                  if (Option.isSome(decoded) && decoded.value.t === "started") {
-                    pulledAt.set(decoded.value, arrival)
-                  }
-                  return Option.toArray(decoded)
-                })
-              }),
+          receive: Stream.merge(
+            Stream.fromEffectRepeat(
+              reader.pull.pipe(
+                Effect.map((frames) => {
+                  heard = Date.now()
+                  return decodedFrames(frames)
+                }),
+                Effect.tap((ms) =>
+                  ms.some((m) => m.t === "hello")
+                    ? Deferred.succeed(greeted, undefined)
+                    : Effect.void,
+                ),
+              ),
+            ).pipe(Stream.flattenIterable, Stream.ignore),
+            // After its hello: an extension's `up` is about the machine the hello names.
+            Stream.fromEffect(Deferred.await(greeted)).pipe(
+              Stream.flatMap(() => Stream.fromQueue(bulkIn)),
             ),
-          ).pipe(Stream.flattenIterable, Stream.ignore),
+            // The link's own socket going ends it: the bulk's only ever comes while it lasts.
+            { haltStrategy: "left" },
+          ),
         }
         // Silent: a deadline each frame moves on, looked at only once it's reached.
         const silent: Effect.Effect<void> = Effect.suspend(() => {
@@ -1345,8 +1391,36 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
           return left < 0 ? Effect.void : Effect.andThen(Effect.sleep(left + 1), silent)
         })
         // Its release before anything else: a host on another takes it before its hello.
-        link.send(releaseOf(c.dir))
+        link.send({ ...releaseOf(c.dir), bulk: bulkId })
         yield* Effect.raceFirst(runtime.serve(link), silent)
+      }),
+    ).pipe(Effect.ignore)
+    return HttpServerResponse.empty()
+  }),
+)
+
+/**
+ * GET /hosts/bulk?link=<id>: a linked host's bulk socket (the extensions' traffic), apart from its
+ * link's, so what a turn asks there never waits behind a camera's frames in one socket's buffers
+ * (Dec 16: the mini's asks up to 9 s). A beat says it's taken; it lasts as long as its link.
+ */
+export const bulkRoute = HttpRouter.add("GET", "/hosts/bulk", (request) =>
+  Effect.gen(function* bulking() {
+    const id = new URL(request.url, "http://core").searchParams.get("link") ?? ""
+    const into = bulkSockets.get(id)
+    if (into === undefined) {
+      return HttpServerResponse.text("No such link", { status: 404 })
+    }
+    const socket: Socket.Socket = yield* request.upgrade
+    yield* Effect.scoped(
+      Effect.gen(function* streaming() {
+        const writer = yield* socket.writer
+        const reader = yield* socket.reader
+        yield* writer.write(JSON.stringify({ t: "beat" }))
+        const reading = Effect.forever(
+          Effect.map(reader.pull, (frames) => into.put(decodedFrames(frames))),
+        )
+        yield* Effect.raceFirst(reading, into.ended)
       }),
     ).pipe(Effect.ignore)
     return HttpServerResponse.empty()

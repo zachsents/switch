@@ -34,12 +34,16 @@ export const pictureOf = (
   }
   const r = record(result.structuredContent)
   const data = typeof r.data === "string" ? r.data : ""
+  // A tool that heard `have` leaves out the frame the client has: it's still that one.
+  let at = typeof r.at === "number" ? String(r.at) : ""
+  if (at === "" && data !== "") {
+    at = Bun.hash(data).toString(36)
+  }
+  if (at !== "" && have === at) {
+    return new Response(null, { status: 204, headers: { ...base, [PICTURE_AT]: at } })
+  }
   if (data === "") {
     return new Response(null, { status: 200, headers: base })
-  }
-  const at = typeof r.at === "number" ? String(r.at) : Bun.hash(data).toString(36)
-  if (have === at) {
-    return new Response(null, { status: 204, headers: { ...base, [PICTURE_AT]: at } })
   }
   const type = typeof r.mimeType === "string" ? r.mimeType : "image/jpeg"
   return new Response(Buffer.from(data, "base64"), {

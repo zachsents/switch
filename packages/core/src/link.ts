@@ -106,6 +106,12 @@ const toHost = Schema.Union([
     t: Schema.Literal("release"),
     release: Schema.NullOr(Schema.String),
     builds: Schema.Record(Schema.String, Schema.NullOr(Schema.String)),
+    /**
+     * The link's bulk socket (`/hosts/bulk?link=<this>`): what the extensions say goes there, so a
+     * turn's ask never waits behind a camera's frames in one socket's buffers. A host before it
+     * ignores it and keeps everything on the one socket.
+     */
+    bulk: Schema.optionalKey(Schema.String),
   }),
   /** A release on its way, its builds as `release`'s: fetched ahead; `now`, it's going in. */
   Schema.Struct({
@@ -288,4 +294,6 @@ export interface Link {
   readonly receive: Stream.Stream<ToCore>
   /** When anything last came over it (ms); unset for one that's never quiet (the core's own). */
   readonly heard?: () => number
+  /** A host's side: its bulk from now on, for a socket of its own (host.ts `Outbound.split`). */
+  readonly split?: () => Stream.Stream<ToCore>
 }

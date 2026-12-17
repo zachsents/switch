@@ -63,8 +63,8 @@ const DEPLOY = new Set([
   "/app-published",
   "/redactions/sweep",
 ])
-/** A host's link, and its release's build (release.ts). */
-const HOSTS = new Set(["/hosts", "/hosts/build"])
+/** A host's link, its bulk socket, and its release's build (release.ts). */
+const HOSTS = new Set(["/hosts", "/hosts/bulk", "/hosts/build"])
 /**
  * Routes that want one thing each: whether a credential is good (any), other agents' MCP server
  * (peer.ts), and a script's own events, with the credential its host gave it (scripts.ts).

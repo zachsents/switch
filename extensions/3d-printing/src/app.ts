@@ -1044,7 +1044,17 @@ const camera = tool(
     description:
       "A printer's camera, now. fresh: only a frame from the last few seconds, else no picture (data empty).",
     readOnly: true,
-    input: Schema.Struct({ printer: Schema.String, fresh: Schema.optionalKey(Schema.Boolean) }),
+    input: Schema.Struct({
+      printer: Schema.String,
+      fresh: Schema.optionalKey(Schema.Boolean),
+      /**
+       * A feed's call for its picture alone (the core's `?as=picture`, which names the frame it
+       * has, "" for none): the frame once, in the data only, and none when it's the one it has.
+       * Every frame crossed its host's link twice in base64, a new one or not: 96% of the mini's
+       * link, 1.3 MB/s, with turns' asks waiting behind it (Dec 16).
+       */
+      have: Schema.optionalKey(Schema.String),
+    }),
   },
   (input) =>
     Effect.gen(function* looking() {
@@ -1060,11 +1070,18 @@ const camera = tool(
       if (!frame) {
         return yield* Effect.fail(new Error(e.camera.problem || "No picture"))
       }
+      const about = {
+        printer: e.printer.id,
+        at: frame.at,
+        source: frame.source,
+        mimeType: "image/jpeg",
+      }
+      if (input.have !== undefined) {
+        const data = input.have === String(frame.at) ? "" : frame.jpeg.toString("base64")
+        return answer({ ...about, data }, [{ type: "text", text: e.printer.id }])
+      }
       const data = frame.jpeg.toString("base64")
-      return answer(
-        { printer: e.printer.id, at: frame.at, source: frame.source, mimeType: "image/jpeg", data },
-        [{ type: "image", data, mimeType: "image/jpeg" }],
-      )
+      return answer({ ...about, data }, [{ type: "image", data, mimeType: "image/jpeg" }])
     }),
 )
 

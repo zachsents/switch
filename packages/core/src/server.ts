@@ -139,6 +139,7 @@ import { portalPageRoute, portalRoute } from "./portal.ts"
 import { buildRoute, releaseConfig } from "./release.ts"
 import {
   appPublishedRoute,
+  bulkRoute,
   deployedRoute,
   hostsRoute,
   nextRoute,
@@ -729,6 +730,7 @@ const layerRoutes = HttpRouter.serve(
     sweepRoute,
     hooksRoute,
     hostsRoute,
+    bulkRoute,
     buildRoute,
     nextRoute,
     deployedRoute,

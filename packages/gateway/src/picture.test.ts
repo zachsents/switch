@@ -45,3 +45,48 @@ test("a frame the feed has already comes as nothing", async () => {
   const body = await bytesOf(res)
   expect(body.length).toBe(0)
 })
+
+test("the tool hears which frame the feed has, and one it leaves out is that frame", async () => {
+  const heard: Record<string, unknown>[] = []
+  const leaving = widgetCall(async (_, args): Promise<CallToolResult> => {
+    heard.push(args)
+    return await Promise.resolve({
+      content: [{ type: "text", text: "h2c" }],
+      structuredContent: { printer: "h2c", at: AT, source: "live", mimeType: "image/jpeg", data: "" },
+    })
+  })
+  const res = await leaving(
+    new Request(`http://core/widgets/printers/camera?as=picture&have=${AT}`, {
+      method: "POST",
+      body: JSON.stringify({ printer: "h2c", fresh: true }),
+    }),
+    "printers__camera",
+  )
+  expect(res.status).toBe(204)
+  expect(heard).toEqual([{ printer: "h2c", fresh: true, have: String(AT) }])
+  const first = await leaving(
+    new Request("http://core/widgets/printers/camera?as=picture", {
+      method: "POST",
+      body: JSON.stringify({ printer: "h2c" }),
+    }),
+    "printers__camera",
+  )
+  expect(heard[1]).toEqual({ printer: "h2c", have: "" })
+  expect(first.status).toBe(200)
+})
+
+test("a call for its result, not its picture, passes no have", async () => {
+  const heard: Record<string, unknown>[] = []
+  const plain = widgetCall(async (_, args): Promise<CallToolResult> => {
+    heard.push(args)
+    return await camera()
+  })
+  await plain(
+    new Request("http://core/widgets/printers/camera", {
+      method: "POST",
+      body: JSON.stringify({ printer: "h2c" }),
+    }),
+    "printers__camera",
+  )
+  expect(heard).toEqual([{ printer: "h2c" }])
+})
