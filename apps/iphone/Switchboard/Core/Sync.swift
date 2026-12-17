@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import UIKit
 
 /// One event of the brain's log, as the sync socket sends it.
 nonisolated struct StoredEvent: Sendable {
@@ -89,6 +90,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   private var order: [String] = []
   private let path = NWPathMonitor()
   private var lastPath: NWPath.Status?
+  private var observers: [NSObjectProtocol] = []
   private(set) var link: Link = .connecting
 
   private var stopped = false
@@ -152,6 +154,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     stopped = true
     generation += 1
     path.cancel()
+    for o in observers { NotificationCenter.default.removeObserver(o) }
+    observers = []
     retry?.cancel()
     establishing?.cancel()
     down?.cancel()
@@ -168,11 +172,20 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
       Task { @MainActor in self?.pathChanged(p.status) }
     }
     path.start(queue: .main)
+    // Down time counts only while the app is in front and dialing: a suspended app isn't dialing, and what
+    // it finds on waking is the first failure of a new stretch (Dec 16: "down 289 s, 0 tries" filed twice).
+    for name in [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification] {
+      observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.downSince = nil }
+      })
+    }
     open()
   }
 
   private func pathChanged(_ status: NWPath.Status) {
     defer { lastPath = status }
+    // No satisfied path: the phone is what's out of reach, so the stretch starts over.
+    if status != .satisfied { downSince = nil }
     guard let lastPath, lastPath != status || status == .satisfied else { return }
     wake(status == .satisfied ? .networkChanged : .offline)
   }
@@ -345,7 +358,9 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
       downSince = since
       let status = (task?.response as? HTTPURLResponse)?.statusCode
       let down = Int(Date().timeIntervalSince(since))
-      if down > 180 {
+      let reachable = lastPath == .satisfied && UIApplication.shared.applicationState == .active
+      if !reachable { downSince = nil }
+      if down > 180, reachable {
         Crashes.shared.failed(
           "connect", "Can't reach the core\(lastFailure.isEmpty ? "" : ": \(lastFailure)")",
           "down \(down) s, \(failures) tries\(status.map { ", status \($0)" } ?? "")")
