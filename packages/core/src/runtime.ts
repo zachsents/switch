@@ -831,7 +831,10 @@ export const runtimeLayer = (options: {
           const linked = crypto.randomUUID()
           let host: Connected | null = null
           let away: Remote | null = null
-          const control = yield* Queue.unbounded<ToCore | { t: "delay"; delay: SpawnDelay }, Cause.Done>()
+          const control = yield* Queue.unbounded<
+            ToCore | { t: "delay"; delay: SpawnDelay },
+            Cause.Done
+          >()
           let lastDelay = 0
           let heard = Date.now()
           // A host that beats can go silent; the core's own, linked by queues, never does.
@@ -921,12 +924,16 @@ export const runtimeLayer = (options: {
           const handled = Stream.fromQueue(control).pipe(
             Stream.runForEach((m) => {
               if (m.t === "delay") {
-                return Effect.ignore(brain.ingest([{
-                  id: EventId.make(`spawn-delayed:${m.delay.request}`),
-                  type: SpawnDelayed.type,
-                  source: "core",
-                  payload: m.delay,
-                }]))
+                return Effect.ignore(
+                  brain.ingest([
+                    {
+                      id: EventId.make(`spawn-delayed:${m.delay.request}`),
+                      type: SpawnDelayed.type,
+                      source: "core",
+                      payload: m.delay,
+                    },
+                  ]),
+                )
               }
               if (m.t === "hello") {
                 return hello(m)
@@ -1292,7 +1299,7 @@ const VET_MS = 30_000
 const text = new TextDecoder()
 
 /** The frames a host's link reads off one socket, decoded, `started` marked with when they came. */
-const decodedFrames = (frames: ReadonlyArray<string | Uint8Array>) => {
+const decodedFrames = (frames: readonly (string | Uint8Array)[]) => {
   const arrival = linkTime()
   return frames.flatMap((f) => {
     const decoded = decodeToCore(typeof f === "string" ? f : text.decode(f))
@@ -1312,6 +1319,51 @@ const bulkSockets = new Map<
   { readonly put: (ms: readonly ToCore[]) => void; readonly ended: Effect.Effect<boolean> }
 >()
 
+/**
+ * What a host's link says, in one order: its own socket's frames as they come, and its bulk
+ * socket's (`put`) only after its hello. An extension's `up` is about the machine the hello names,
+ * and one heard before it was dropped. Dec 16: a host's runs it took up from the host before it
+ * (kept-runs.ts) say `up` on the bulk socket the moment it links, beside its hello; the bulk was let
+ * through once the hello was read but before it was passed on, so those `up`s went ahead of it and
+ * were lost, and the core never opened a session to any of them (16 extensions on one Mac, two on
+ * another, silent until each was restarted).
+ */
+export const hostInbound = <E>(pull: Effect.Effect<readonly ToCore[], E>) =>
+  Effect.gen(function* hearing() {
+    const inbox = yield* Queue.unbounded<ToCore, Cause.Done>()
+    let greeted = false
+    const early: ToCore[] = []
+    // The link's own socket going ends it, once what came before is passed on.
+    yield* Effect.forkScoped(
+      Effect.forever(
+        pull.pipe(
+          Effect.tap((ms) =>
+            Effect.sync(() => {
+              for (const m of ms) {
+                Queue.offerUnsafe(inbox, m)
+                if (!greeted && m.t === "hello") {
+                  greeted = true
+                  Queue.offerAllUnsafe(inbox, early.splice(0))
+                }
+              }
+            }),
+          ),
+        ),
+      ).pipe(Effect.ignore, Effect.ensuring(Queue.end(inbox))),
+    )
+    return {
+      /** The bulk socket's frames: passed on in their order, held until the hello's gone ahead. */
+      put: (ms: readonly ToCore[]) => {
+        if (greeted) {
+          Queue.offerAllUnsafe(inbox, ms)
+        } else {
+          early.push(...ms)
+        }
+      },
+      receive: Stream.fromQueue(inbox),
+    }
+  })
+
 /** GET /hosts: a machine's extension host links in. One silent for SILENT_MS is dropped. */
 export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
   Effect.gen(function* linking() {
@@ -1323,26 +1375,38 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
         const writer = yield* socket.writer
         const reader = yield* socket.reader
         const out = yield* Queue.unbounded<string | { frame: string; trace: SpawnWrite }>()
-        yield* Effect.forkScoped(Effect.forever(Effect.flatMap(Queue.take(out), (next) => {
-          if (typeof next === "string") {
-            return writer.write(next)
-          }
-          const { frame, trace } = next
-          trace.writing = linkTime()
-          return Effect.tap(writer.write(frame), () => Effect.sync(() => {
-            trace.written = linkTime()
-          }))
-        })))
+        yield* Effect.forkScoped(
+          Effect.forever(
+            Effect.flatMap(Queue.take(out), (next) => {
+              if (typeof next === "string") {
+                return writer.write(next)
+              }
+              const { frame, trace } = next
+              trace.writing = linkTime()
+              return Effect.tap(writer.write(frame), () =>
+                Effect.sync(() => {
+                  trace.written = linkTime()
+                }),
+              )
+            }),
+          ),
+        )
         let heard = Date.now()
         // Its bulk (the extensions' traffic) comes by a socket of its own once the host opens it.
         const bulkId = crypto.randomUUID()
-        const bulkIn = yield* Queue.unbounded<ToCore>()
+        const inbound = yield* hostInbound(
+          reader.pull.pipe(
+            Effect.map((frames) => {
+              heard = Date.now()
+              return decodedFrames(frames)
+            }),
+          ),
+        )
         const over = yield* Deferred.make<boolean>()
-        const greeted = yield* Deferred.make<boolean>()
         bulkSockets.set(bulkId, {
           put: (ms) => {
             heard = Date.now()
-            Queue.offerAllUnsafe(bulkIn, ms)
+            inbound.put(ms)
           },
           ended: Deferred.await(over),
         })
@@ -1355,35 +1419,15 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
         const link: Link = {
           send: (m, trace) => {
             const frame = JSON.stringify(m)
-            if (trace !== undefined) {
+            if (trace === undefined) {
+              Queue.offerUnsafe(out, frame)
+            } else {
               trace.queued = linkTime()
               Queue.offerUnsafe(out, { frame, trace })
-            } else {
-              Queue.offerUnsafe(out, frame)
             }
           },
           heard: () => heard,
-          receive: Stream.merge(
-            Stream.fromEffectRepeat(
-              reader.pull.pipe(
-                Effect.map((frames) => {
-                  heard = Date.now()
-                  return decodedFrames(frames)
-                }),
-                Effect.tap((ms) =>
-                  ms.some((m) => m.t === "hello")
-                    ? Deferred.succeed(greeted, true)
-                    : Effect.void,
-                ),
-              ),
-            ).pipe(Stream.flattenIterable, Stream.ignore),
-            // After its hello: an extension's `up` is about the machine the hello names.
-            Stream.fromEffect(Deferred.await(greeted)).pipe(
-              Stream.flatMap(() => Stream.fromQueue(bulkIn)),
-            ),
-            // The link's own socket going ends it: the bulk's only ever comes while it lasts.
-            { haltStrategy: "left" },
-          ),
+          receive: inbound.receive,
         }
         // Silent: a deadline each frame moves on, looked at only once it's reached.
         const silent: Effect.Effect<void> = Effect.suspend(() => {
@@ -1418,7 +1462,13 @@ export const bulkRoute = HttpRouter.add("GET", "/hosts/bulk", (request) =>
         const reader = yield* socket.reader
         yield* writer.write(JSON.stringify({ t: "beat" }))
         const reading = Effect.forever(
-          reader.pull.pipe(Effect.tap((frames) => Effect.sync(() => into.put(decodedFrames(frames))))),
+          reader.pull.pipe(
+            Effect.tap((frames) =>
+              Effect.sync(() => {
+                into.put(decodedFrames(frames))
+              }),
+            ),
+          ),
         )
         yield* Effect.raceFirst(reading, into.ended)
       }),
