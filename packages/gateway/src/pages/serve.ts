@@ -10,7 +10,7 @@ import { datedOf, ics } from "./events.ts"
 import { Pages } from "./pages.ts"
 import { PageBody, PageEvent, allPages } from "./records.ts"
 import type { PageRow } from "./records.ts"
-import { SPY_HASH, blankPage, escape, imageAt, missing, render } from "./render.ts"
+import { PLAYER_HASH, SPY_HASH, blankPage, escape, imageAt, missing, render } from "./render.ts"
 
 /** Every answer: the token never leaves in a referrer, and nothing indexes it. */
 const PRIVATE = {
@@ -19,8 +19,8 @@ const PRIVATE = {
   "X-Content-Type-Options": "nosniff",
   "Cache-Control": "no-cache",
 }
-/** A document or a surface runs nothing but its outline's own script. */
-const STATIC_POLICY = `default-src 'none'; script-src '${SPY_HASH}'; img-src 'self' https: data:; media-src 'self' https:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+/** A document or a surface runs nothing but its outline's and its sound players' own scripts. */
+const STATIC_POLICY = `default-src 'none'; script-src '${SPY_HASH}' '${PLAYER_HASH}'; img-src 'self' https: data:; media-src 'self' https:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
 /** The agent's HTML, an article or a blank page, runs its own scripts, in an origin of its own, reaching nothing. */
 const PAGE_POLICY =
   "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' https: data: blob:; font-src data:; media-src 'self' https: data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"

@@ -1239,7 +1239,9 @@ const BASIC: Record<string, Part> = {
     }
     const said = s.text(p.description)
     const named = said === "" ? fileOf(url) : said
-    return `<div class="s-audio">${said === "" ? "" : `<div class="s-muted">${esc(said)}</div>`}<audio controls preload="metadata" src="${esc(url)}" aria-label="${esc(named)}"></audio></div>`
+    // The browser's own controls until the page's player script takes over (render.ts).
+    const player = `<div class="s-player" hidden><button type="button" class="s-play" aria-label="Play" title="Play"><svg class="s-tri" width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path d="M1 1l8 5-8 5z" fill="currentColor"/></svg><svg class="s-bars" width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path d="M1 1h3v10H1zM6 1h3v10H6z" fill="currentColor"/></svg></button><input type="range" class="s-seek" min="0" max="0" step="0.1" value="0" aria-label="Position"><span class="s-clock">0:00 / –:––</span></div>`
+    return `<div class="s-audio">${said === "" ? "" : `<div class="s-muted">${esc(said)}</div>`}<audio controls preload="metadata" src="${esc(url)}" aria-label="${esc(named)}"></audio>${player}</div>`
   },
   Row: (p, s) => `<div class="s-row${flexClasses(p)}">${s.children(p.children).join("")}</div>`,
   Column: (p, s) => `<div class="s-col${flexClasses(p)}">${s.children(p.children).join("")}</div>`,
@@ -1627,6 +1629,14 @@ export const SURFACE_CSS: string = [
   ".s-name{flex:1;min-width:0}",
   ".s-audio{display:flex;flex-direction:column;gap:4px;padding:3px 8px;font-size:13px}",
   ".s-audio audio{display:block;width:100%;max-width:420px;height:40px}",
+  ".s-audio audio:not([controls]){display:none}",
+  ".s-player{display:flex;align-items:center;gap:10px;box-sizing:border-box;width:100%;max-width:420px;height:40px;padding:0 12px;border:1px solid var(--line);border-radius:18px}",
+  ".s-player[hidden]{display:none}",
+  ".s-play{flex:none;display:grid;place-items:center;width:30px;height:24px;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--soft);color:var(--fg);cursor:pointer}",
+  ".s-play .s-bars,.s-play.s-on .s-tri{display:none}",
+  ".s-play.s-on .s-bars{display:block}",
+  ".s-seek{flex:1;min-width:0;margin:0;accent-color:var(--fg)}",
+  ".s-clock{flex:none;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}",
   ".s-strong{flex:none;font-weight:500}",
   ".s-detail{flex:1;min-width:0;color:var(--muted);font-size:13px}",
   ".s-detail.s-alert{color:var(--fg)}",
