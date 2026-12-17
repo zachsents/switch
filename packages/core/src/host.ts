@@ -154,9 +154,10 @@ export const outbound = () =>
       split: () => {
         split = true
         for (const waiting of bulk.values()) {
-          for (let i = 0; i < waiting.length; i++) {
-            Queue.offerUnsafe(bulkTokens, null)
-          }
+          Queue.offerAllUnsafe(
+            bulkTokens,
+            waiting.map(() => null),
+          )
         }
         return Stream.fromEffectRepeat(Effect.map(Queue.take(bulkTokens), nextBulk)).pipe(
           Stream.filter((m): m is ToCore => m !== undefined),
@@ -1601,8 +1602,8 @@ const openBulk = (url: string, id: string) => {
       return null
     }
     // The core only beats on it; a pull fails once it's gone.
-    const gone = Effect.forever(reader.pull)
-    return { writer, drained: sockets.drained, gone }
+    const lost = Effect.forever(reader.pull)
+    return { writer, drained: sockets.drained, lost }
   }).pipe(
     Effect.provide(sockets.layer),
     Effect.catchCause((cause) =>
@@ -1734,7 +1735,7 @@ const link1 = (host: HostShape, url: string, linked: { at: number | null }) => {
         }
       })
       // The bulk's socket going is the link going: both are dialed again together.
-      const bulkGone = bulk === null ? Effect.never : bulk.gone
+      const bulkGone = bulk === null ? Effect.never : bulk.lost
       const ended = yield* Effect.raceFirst(
         Effect.raceFirst(out, Effect.raceFirst(bulkOut, bulkGone)),
         Effect.raceFirst(inbound, Effect.raceFirst(beats, woke)),

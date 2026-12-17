@@ -1799,11 +1799,11 @@ export const widgetCall = (
   return async (request: Request, name: string): Promise<Response> => {
     const url = new URL(request.url)
     const headers = { "Access-Control-Allow-Origin": "*" }
-    const asked = decodeBody(await request.text()).pipe(Option.getOrElse(() => ({})))
+    const given = decodeBody(await request.text()).pipe(Option.getOrElse(() => ({})))
     const picture = url.searchParams.get("as") === "picture"
     // For its picture alone, the tool hears which frame the client has (`have`, "" for none), so
     // one it has doesn't cross from its machine at all (picture.ts).
-    const args = picture ? { ...asked, have: url.searchParams.get("have") ?? "" } : asked
+    const args = picture ? { ...given, have: url.searchParams.get("have") ?? "" } : given
     const id = url.searchParams.get("id")
     const had = id === null ? undefined : calls.get(id)
     const calling = async () => {

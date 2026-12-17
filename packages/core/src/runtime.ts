@@ -1309,7 +1309,7 @@ const decodedFrames = (frames: ReadonlyArray<string | Uint8Array>) => {
  */
 const bulkSockets = new Map<
   string,
-  { readonly put: (ms: readonly ToCore[]) => void; readonly ended: Effect.Effect<void> }
+  { readonly put: (ms: readonly ToCore[]) => void; readonly ended: Effect.Effect<boolean> }
 >()
 
 /** GET /hosts: a machine's extension host links in. One silent for SILENT_MS is dropped. */
@@ -1337,8 +1337,8 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
         // Its bulk (the extensions' traffic) comes by a socket of its own once the host opens it.
         const bulkId = crypto.randomUUID()
         const bulkIn = yield* Queue.unbounded<ToCore>()
-        const over = yield* Deferred.make<void>()
-        const greeted = yield* Deferred.make<void>()
+        const over = yield* Deferred.make<boolean>()
+        const greeted = yield* Deferred.make<boolean>()
         bulkSockets.set(bulkId, {
           put: (ms) => {
             heard = Date.now()
@@ -1348,7 +1348,7 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
         })
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => bulkSockets.delete(bulkId)).pipe(
-            Effect.andThen(Deferred.succeed(over, undefined)),
+            Effect.andThen(Deferred.succeed(over, true)),
             Effect.asVoid,
           ),
         )
@@ -1372,7 +1372,7 @@ export const hostsRoute = HttpRouter.add("GET", "/hosts", (request) =>
                 }),
                 Effect.tap((ms) =>
                   ms.some((m) => m.t === "hello")
-                    ? Deferred.succeed(greeted, undefined)
+                    ? Deferred.succeed(greeted, true)
                     : Effect.void,
                 ),
               ),
@@ -1418,7 +1418,7 @@ export const bulkRoute = HttpRouter.add("GET", "/hosts/bulk", (request) =>
         const reader = yield* socket.reader
         yield* writer.write(JSON.stringify({ t: "beat" }))
         const reading = Effect.forever(
-          Effect.map(reader.pull, (frames) => into.put(decodedFrames(frames))),
+          reader.pull.pipe(Effect.tap((frames) => Effect.sync(() => into.put(decodedFrames(frames))))),
         )
         yield* Effect.raceFirst(reading, into.ended)
       }),
