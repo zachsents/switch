@@ -571,7 +571,7 @@ export const tidyWorktrees = async (
 
 /**
  * Old Claude sessions' subagent and tool-result files, compressed in place once untouched for a
- * week: a session's own transcript stays as it is (so it resumes), and what a running session writes
+ * three days: a session's own transcript stays as it is (so it resumes), and what a running session writes
  * is never old. Returns what it freed, across at most `budgetMs`.
  */
 export const compressTranscripts = async (
@@ -628,4 +628,38 @@ export const compressTranscripts = async (
     }
   }
   return freed
+}
+
+/** Xcode's per-iOS-version symbol folders for devices it has seen: each is extracted again from a device when connected. */
+const DEVICE_SUPPORT = ["iOS", "watchOS", "tvOS", "visionOS"].map((p) =>
+  path.join(home, "Library/Developer/Xcode", `${p} DeviceSupport`),
+)
+
+/**
+ * Device-support folders for versions not used in `quietDays` days, keeping the newest `keepNewest` of each
+ * kind (a folder holds several GB of symbols that connecting the device makes again). Nothing is
+ * touched while Xcode runs.
+ */
+export const tidyDeviceSupport = async (
+  quietDays = 21,
+  keepNewest = 1,
+  places: readonly string[] = DEVICE_SUPPORT,
+): Promise<readonly Tidied[]> => {
+  const out: Tidied[] = []
+  const { out: procs } = await run(["ps", "-axo", "comm="])
+  if (procs.split("\n").some((l) => /\/(Xcode|lldb|debugserver)$|\/Xcode$/.test(l.trim()))) {
+    return out
+  }
+  for (const place of places) {
+    const versions = entries(place)
+      .filter((e) => isDir(e))
+      .map((e) => ({ folder: path.join(place, e.name), at: lastChange(path.join(place, e.name)) }))
+      .toSorted((a, b) => b.at - a.at)
+      .slice(keepNewest)
+      .filter((v) => Date.now() - v.at > quietDays * 24 * HOUR)
+    for (const v of versions) {
+      out.push({ folder: v.folder, freed: await remove(v.folder) })
+    }
+  }
+  return out
 }

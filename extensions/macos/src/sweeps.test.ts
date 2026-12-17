@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { compressTranscripts, tidyLeftovers, tidyWorktrees } from "./sweeps.ts"
+import { compressTranscripts, tidyDeviceSupport, tidyLeftovers, tidyWorktrees } from "./sweeps.ts"
 
 const dir = mkdtempSync(path.join(tmpdir(), "tidy-"))
 afterAll(() => {
@@ -98,5 +98,17 @@ describe("tidyWorktrees", () => {
     await tidyWorktrees(3_600_000, [wts])
     expect(existsSync(path.join(wts, "done"))).toBe(false)
     expect(existsSync(path.join(wts, "unpushed", "b.txt"))).toBe(true)
+  })
+})
+
+describe("tidyDeviceSupport", () => {
+  test("keeps the newest version and recent ones, removes older idle ones", async () => {
+    const place = path.join(dir, "ds")
+    aged(path.join(place, "17.0"), 24 * 60)
+    aged(path.join(place, "18.0"), 24 * 40)
+    aged(path.join(place, "19.0"), 24 * 2)
+    const done = await tidyDeviceSupport(21, 1, [place])
+    expect(done.map((d) => path.basename(d.folder)).toSorted()).toEqual(["17.0", "18.0"])
+    expect(existsSync(path.join(place, "19.0"))).toBe(true)
   })
 })

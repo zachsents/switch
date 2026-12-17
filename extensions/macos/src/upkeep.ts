@@ -18,6 +18,7 @@ import {
   freedOf,
   makeRoom,
   scan,
+  tidyDeviceSupport,
   tidyLeftovers,
   tidyWorktrees,
 } from "./sweeps.ts"
@@ -136,7 +137,10 @@ const keep = async () => {
   const tight = before < TIGHT
   const trimmed = [...(await trimCaches(CAP, Number.POSITIVE_INFINITY))]
   const tidied = await tidyLeftovers(tight ? { tempQuiet: 3 * HOUR, scratchQuiet: 24 * HOUR } : {})
-  const worktrees = await tidyWorktrees().catch(() => [])
+  const worktrees = [
+    ...(await tidyWorktrees().catch(() => [])),
+    ...(await tidyDeviceSupport().catch(() => [])),
+  ]
   const compressed = await compressTranscripts().catch(() => 0)
   const room = tight && free() < TIGHT ? await makeRoom(ROOM) : null
   if (room !== null) {
