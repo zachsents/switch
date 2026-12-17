@@ -84,13 +84,17 @@ fi
 from=${1:?usage: backup-pull.sh <ssh target> [folder]}
 to=${2:-$HOME/switch-backups}
 remote=${3:-}
+# Paced: the pull shares the link from the core's machine with that machine's host link, and each
+# deploy's backup adds most of a GB to pull. Unpaced beside a push (host-backup.sh), Dec 16 21:05
+# held the core's answers from a Mac on Wi-Fi 3 to 7 s: Contacts past its 5 s, turns' folders.
+pace=--bwlimit=${SWITCH_BACKUP_KBPS:-2048}
 cd "$to"
 # By its name in the folder (cd above): a folder with a space in its path would split the command.
 ssh="ssh -i ./id -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 # Unrestricted: the folder by its path, and the pull said by writing its time there.
 if [ -n "$remote" ]; then
   mkdir -p "$to/switch.restic"
-  rsync -rt --delete -e "ssh -o BatchMode=yes" "$from:$remote/switch.restic/" "$to/switch.restic/"
+  rsync -rt "$pace" --delete -e "ssh -o BatchMode=yes" "$from:$remote/switch.restic/" "$to/switch.restic/"
   ssh -o BatchMode=yes "$from" 'date +%s > ~/.switch/backup-pulled'
   exit 0
 fi
@@ -101,7 +105,7 @@ esac
 # Which image the core's machine keeps: its repository when it has one (a pull of one it hasn't
 # fails, leaving nothing here), else its sparsebundle.
 mkdir -p "$to/switch.restic"
-if rsync -rt --delete -e "$ssh" "$from:switch.restic/" "$to/switch.restic/" 2>/dev/null; then
+if rsync -rt "$pace" --delete -e "$ssh" "$from:switch.restic/" "$to/switch.restic/" 2>/dev/null; then
   $ssh "$from" pulled
   exit 0
 fi
@@ -114,7 +118,7 @@ mkdir -p "$to/.partial"
 link=''
 [ -z "$prev" ] || link=--link-dest=$to/$prev/switch.sparsebundle
 # shellcheck disable=SC2086
-rsync -a --delete -i -e "$ssh" $link "$from:switch.sparsebundle/" "$to/.partial/switch.sparsebundle/" >"$to/.changes"
+rsync -a "$pace" --delete -i -e "$ssh" $link "$from:switch.sparsebundle/" "$to/.partial/switch.sparsebundle/" >"$to/.changes"
 if [ -n "$prev" ] && ! grep -qv '^cd' "$to/.changes"; then
   rm -rf "$to/.partial"
 else

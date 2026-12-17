@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Entity, IntoElement, Render, Rems, Styled, Window, div, relative};
+use gpui::{AnyElement, App, Entity, IntoElement, Render, Rems, Styled, Window, div};
 
 use switch_ui::look::{Look, u};
 
@@ -64,7 +64,7 @@ pub fn video_tile(
 /// A sound's line, empty.
 pub fn audio_player(_route: &str, _kind: &str, _name: &str, _on_menu: Rc<dyn Fn(&mut Window, &mut App)>, _window: &mut Window, cx: &mut App) -> AnyElement {
     let l = Look::get(cx);
-    div().flex_none().h(u(40.)).w(u(320.)).max_w(relative(0.8)).rounded(u(18.)).border_1().border_color(l.line1).into_any_element()
+    div().h(u(40.)).w_full().min_w_0().rounded(u(18.)).border_1().border_color(l.line1).into_any_element()
 }
 
 pub fn video(_route: &str, _kind: &str, _name: &str, _cx: &mut App) -> Option<Entity<Player>> {

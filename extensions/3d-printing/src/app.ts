@@ -17,7 +17,7 @@ import {
   Asks,
   Caller,
   defineApp,
-  Models,
+  Host,
   openSealed,
   sealedKey,
   surface,
@@ -28,7 +28,7 @@ import {
 import type { AsksService, Draft, WidgetDef } from "switch-ext-kit"
 import { Camera, eyeFor } from "./camera.ts"
 import { decodePlate, listOf, pick, skipObjects, skippedOf } from "./skip.ts"
-import { JUDGE, MODE as WATCH_MODE, SCREEN, verdicts, Watch, WATCH_MS } from "./watch.ts"
+import { JUDGE, MODE as WATCH_MODE, SCREEN, SECOND, verdicts, Watch, WATCH_MS } from "./watch.ts"
 import type { Plate as PlateObjects } from "./skip.ts"
 import {
   addPrinter,
@@ -260,6 +260,9 @@ const REHOME_MS = 1_800_000
 
 /** Each printer's last print's spool signature (the CLI's last-spool-<id>.json), in the extension's folder. */
 const LAST_SPOOL = path.resolve("last-spool.json")
+/** A vision model's answer through the host (models/see). */
+const sight = Schema.Struct({ text: Schema.String, ms: Schema.Number, cost: Schema.Number })
+
 const decodeSpools = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 )
@@ -307,7 +310,7 @@ export class Printers extends Context.Service<
       Printers,
       Effect.gen(function* making() {
         const events = yield* AppEvents
-        const models = yield* Effect.serviceOption(Models)
+        const hosted = yield* Effect.serviceOption(Host)
         const asks = yield* Effect.serviceOption(Asks)
         const activities = options.activities ?? noActivities
         const texts = loadTexts()
@@ -662,10 +665,22 @@ export class Printers extends Context.Service<
           return e
         }
         const watch =
-          models._tag === "Some" && asks._tag === "Some"
+          hosted._tag === "Some" && asks._tag === "Some"
             ? new Watch({
+                // models/see straight through the host: the kit published to npm may not have see yet.
                 see: async (model, system, prompt, images) =>
-                  await Effect.runPromise(models.value.see(model, system, prompt, images)),
+                  await Effect.runPromise(
+                    hosted.value.request(
+                      "models/see",
+                      {
+                        model,
+                        system,
+                        prompt,
+                        images: images.map((i) => Buffer.from(i).toString("base64")),
+                      },
+                      sight,
+                    ),
+                  ),
                 frame: async (id) => {
                   const f = await byId(id).camera.frame()
                   return f && { jpeg: f.jpeg, at: f.at, live: f.source === "live" }
@@ -1211,7 +1226,7 @@ const watchTool = tool(
   "watch",
   {
     description:
-      "The print watcher: while a print runs it looks at the camera every few minutes (a cheap vision model, a stronger one when that sees something off) and on a failure it's sure of twice running skips the failed object, or pauses the job and puts up one urgent card with the frames. This answers its frames, checks, judged frames, catches and dollars per day and printer (days back, default 1), and its last verdicts (recent, default 10; a printer's only with printer). Every verdict is kept with its frames in watch/ to review a false alarm or a miss.",
+      "The print watcher: while a print runs it looks at the camera every few minutes (a cheap vision model, a stronger judge when that sees something off, a second opinion when the judge is sure) and on a failure the judge is sure of and the second opinion agrees with, or the judge is sure of twice running, skips the failed object, or pauses the job and puts up one urgent card with the frames. This answers its frames, checks, judged frames, catches and dollars per day and printer (days back, default 1), and its last verdicts (recent, default 10; a printer's only with printer). Every verdict is kept with its frames in watch/ to review a false alarm or a miss.",
     readOnly: true,
     input: Schema.Struct({
       printer: Schema.optionalKey(Schema.String),
@@ -1241,6 +1256,7 @@ const watchTool = tool(
         everyMinutes: WATCH_MS / 60_000,
         screen: SCREEN,
         judge: JUDGE,
+        second: SECOND,
         days,
         recent,
       }

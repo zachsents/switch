@@ -88,6 +88,10 @@ const inPage = (html: string) => html.replaceAll('<a href="#', '<a target="_self
 const SPY = `const a=[...document.querySelectorAll(".outline a")],h=a.map(l=>document.getElementById(decodeURIComponent(l.hash.slice(1))));const spy=()=>{let at=0;h.forEach((e,i)=>{if(e&&e.getBoundingClientRect().top<=80)at=i});if(innerHeight+scrollY>=document.documentElement.scrollHeight-2)at=h.length-1;a.forEach((l,i)=>i===at?l.setAttribute("aria-current","location"):l.removeAttribute("aria-current"));const n=a[0]?.closest("nav"),c=a[at];if(n&&c&&(c.offsetTop<n.scrollTop||c.offsetTop+c.offsetHeight>n.scrollTop+n.clientHeight))n.scrollTop=c.offsetTop-n.clientHeight/3};addEventListener("scroll",spy,{passive:true});addEventListener("resize",spy);spy()`
 export const SPY_HASH = `sha256-${new Bun.CryptoHasher("sha256").update(SPY).digest("base64")}`
 
+/** A page's sound players: a key to play or pause, a track to drag and the time, in place of the browser's controls. */
+const PLAYER = `for(const w of document.querySelectorAll(".s-audio")){const a=w.querySelector("audio"),r=w.querySelector(".s-player");if(!a||!r)continue;const b=r.querySelector("button"),s=r.querySelector("input"),c=r.querySelector(".s-clock");const t=x=>{x=Math.floor(isFinite(x)?x:0);return Math.floor(x/60)+":"+String(x%60).padStart(2,"0")};const draw=()=>{const d=a.duration,k=isFinite(d);s.max=k?d:0;s.value=a.currentTime;c.textContent=t(a.currentTime)+" / "+(k?t(d):"–:––");const on=!a.paused,l=on?"Pause":"Play";b.setAttribute("aria-label",l);b.title=l;b.classList.toggle("s-on",on)};a.controls=false;r.hidden=false;b.addEventListener("click",()=>{if(a.paused){for(const o of document.querySelectorAll(".s-audio audio"))if(o!==a)o.pause();a.play()}else a.pause()});s.addEventListener("input",()=>{a.currentTime=Number(s.value)});for(const e of ["loadedmetadata","durationchange","timeupdate","play","pause","ended"])a.addEventListener(e,draw);draw()}`
+export const PLAYER_HASH = `sha256-${new Bun.CryptoHasher("sha256").update(PLAYER).digest("base64")}`
+
 const outlineNav = (outline: string) =>
   `<nav class="outline" aria-label="Contents">${outline}</nav>`
 const contents = (outline: string) =>
@@ -98,7 +102,7 @@ const contents = (outline: string) =>
  * `outline`, the page's sections, sits beside it on a wide screen.
  */
 export const shell = (title: string, main: string, outline = "") =>
-  `<!doctype html>\n<html lang="en"><head>${HEAD}<base target="_blank"><title>${escape(title)}</title><style>${STYLE}${CALENDAR_STYLE}${SURFACE_CSS}${main.includes('class="katex') ? mathCss() : ""}</style></head><body>${outline === "" ? "" : outlineNav(outline)}<main>${inPage(main)}</main>${outline === "" ? "" : `<script>${SPY}</script>`}</body></html>\n`
+  `<!doctype html>\n<html lang="en"><head>${HEAD}<base target="_blank"><title>${escape(title)}</title><style>${STYLE}${CALENDAR_STYLE}${SURFACE_CSS}${main.includes('class="katex') ? mathCss() : ""}</style></head><body>${outline === "" ? "" : outlineNav(outline)}<main>${inPage(main)}</main>${outline === "" ? "" : `<script>${SPY}</script>`}${main.includes('class="s-audio"') ? `<script>${PLAYER}</script>` : ""}</body></html>\n`
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" }
 const HEADING =

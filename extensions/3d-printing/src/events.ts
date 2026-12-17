@@ -228,7 +228,7 @@ export const Vitals = defineEvent(
 )
 
 /**
- * The print watcher saw a failure it was sure of on the camera, twice running: what it saw and what it
+ * The print watcher saw a failure on the camera that its judge was sure of and a second opinion confirmed, or that its judge was sure of twice running: what it saw and what it
  * did (skipped the object, paused the job, or only logged it when acting is off), with its card.
  */
 export const WatchCaught = defineEvent(

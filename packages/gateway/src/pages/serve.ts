@@ -1,6 +1,6 @@
 // Pages as the world reads them, with no credential: the token in the link is what lets it in.
 // `/p/<token>` is the page; `/pdf` it printed; `/calendar.ics` its dated plans as a calendar;
-// `/blobs/<hash>` an image it shows, and only one it shows. A page taken down says so (410). These
+// `/blobs/<hash>` an image or a sound it shows, and only one it shows. A page taken down says so (410). These
 // are all a pages-only listener serves, which is what a public proxy points at.
 import { Blobs, Brain, defineRead, hashOf } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
@@ -10,7 +10,7 @@ import { datedOf, ics } from "./events.ts"
 import { Pages } from "./pages.ts"
 import { PageBody, PageEvent, allPages } from "./records.ts"
 import type { PageRow } from "./records.ts"
-import { SPY_HASH, blankPage, escape, imageAt, missing, render } from "./render.ts"
+import { PLAYER_HASH, SPY_HASH, blankPage, escape, imageAt, missing, render } from "./render.ts"
 
 /** Every answer: the token never leaves in a referrer, and nothing indexes it. */
 const PRIVATE = {
@@ -19,8 +19,8 @@ const PRIVATE = {
   "X-Content-Type-Options": "nosniff",
   "Cache-Control": "no-cache",
 }
-/** A document or a surface runs nothing but its outline's own script. */
-const STATIC_POLICY = `default-src 'none'; script-src '${SPY_HASH}'; img-src 'self' https: data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+/** A document or a surface runs nothing but its outline's and its sound players' own scripts. */
+const STATIC_POLICY = `default-src 'none'; script-src '${SPY_HASH}' '${PLAYER_HASH}'; img-src 'self' https: data:; media-src 'self' https:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
 /** The agent's HTML, an article or a blank page, runs its own scripts, in an origin of its own, reaching nothing. */
 const PAGE_POLICY =
   "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' https: data: blob:; font-src data:; media-src 'self' https: data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -59,6 +59,38 @@ const imageType = (bytes: Uint8Array) => {
     return "image/webp"
   }
   return null
+}
+
+/** What a file's bytes are, for the sounds a page plays. */
+const soundType = (bytes: Uint8Array) => {
+  const text = (from: number, to: number) => String.fromCodePoint(...bytes.subarray(from, to))
+  if (text(4, 8) === "ftyp") {
+    return "audio/mp4"
+  }
+  if (text(0, 3) === "ID3" || ((bytes[0] ?? 0) === 0xff && (bytes[1] ?? 0) >= 0xe0)) {
+    return "audio/mpeg"
+  }
+  if (text(0, 4) === "RIFF" && text(8, 12) === "WAVE") {
+    return "audio/wav"
+  }
+  if (text(0, 4) === "OggS") {
+    return "audio/ogg"
+  }
+  if (text(0, 4) === "fLaC") {
+    return "audio/flac"
+  }
+  return null
+}
+
+/** The part of `size` bytes a `Range` header asks for, or null for all of them. */
+const rangeOf = (header: string | null, size: number) => {
+  const asked = /^bytes=(?<from>\d*)-(?<to>\d*)$/u.exec(header ?? "")?.groups
+  if (asked === undefined || (asked.from === "" && asked.to === "")) {
+    return null
+  }
+  const from = asked.from === "" ? Math.max(0, size - Number(asked.to)) : Number(asked.from)
+  const to = asked.from === "" || asked.to === "" ? size - 1 : Math.min(size - 1, Number(asked.to))
+  return from <= to ? { from, to } : null
 }
 
 /** A title as a file name any system takes. */
@@ -153,15 +185,29 @@ export const pagesRoute = Effect.gen(function* routing() {
     )
   }
 
-  const image = async (body: PageBody, blob: string) => {
+  /** An image it shows, or a sound it plays (a part of it, as a player asks for). */
+  const image = async (body: PageBody, blob: string, range: string | null) => {
     const shown = await shownBlobs(body)
     const at = shown.get(blob)
     const bytes = at === undefined ? null : new Uint8Array(await Bun.file(at).arrayBuffer())
-    const type = bytes === null ? null : imageType(bytes)
-    if (bytes === null || type === null) {
-      return answer(404, "text/plain; charset=utf-8", "No such image")
+    const picture = bytes === null ? null : imageType(bytes)
+    const sound = bytes === null || picture !== null ? null : soundType(bytes)
+    if (bytes === null || (picture === null && sound === null)) {
+      return answer(404, "text/plain; charset=utf-8", "No such file")
     }
-    return answer(200, type, bytes, { "Cache-Control": "private, max-age=86400" })
+    const cache = { "Cache-Control": "private, max-age=86400" }
+    if (sound === null) {
+      return answer(200, picture ?? "", bytes, cache)
+    }
+    const part = rangeOf(range, bytes.length)
+    if (part === null) {
+      return answer(200, sound, bytes, { ...cache, "Accept-Ranges": "bytes" })
+    }
+    return answer(206, sound, bytes.subarray(part.from, part.to + 1), {
+      ...cache,
+      "Accept-Ranges": "bytes",
+      "Content-Range": `bytes ${part.from}-${part.to}/${bytes.length}`,
+    })
   }
 
   const pdfOf = async (row: PageRow, body: PageBody, token: string) => {
@@ -216,7 +262,7 @@ export const pagesRoute = Effect.gen(function* routing() {
       return calendar(row, token)
     }
     if (what === "blobs" && blob !== undefined) {
-      return await image(body.value, blob)
+      return await image(body.value, blob, request.headers.get("Range"))
     }
     if (what === "pdf") {
       return await pdfOf(row, body.value, token)

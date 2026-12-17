@@ -14,7 +14,7 @@ use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FontFeatures, ImageSource, InteractiveElement, IntoElement,
     MouseButton, ObjectFit, ParentElement, PathBuilder, Pixels, Render, RenderImage, Rems, StatefulInteractiveElement,
     Styled, StyledImage, Task, WeakEntity, Window, WindowBounds, WindowOptions, canvas, div, img, point, prelude::*, px,
-    relative, size, svg,
+    size, svg,
 };
 use ui_sdk::components::button::{Button, ButtonOptions};
 use ui_sdk::components::slider::{Slider, SliderOptions};
@@ -476,12 +476,11 @@ pub fn audio_player(
     let frame = div()
         .id(gpui::ElementId::Name(format!("sound {route}").into()))
         .flex()
-        .flex_none()
         .items_center()
         .gap(u(10.))
         .h(u(40.))
-        .w(u(320.))
-        .max_w(relative(0.8))
+        .w_full()
+        .min_w_0()
         .px(u(12.))
         .rounded(u(18.))
         .border_1()
@@ -490,7 +489,7 @@ pub fn audio_player(
     let Some(player) = player_of(route, kind, name, false, cx) else {
         return frame.into_any_element();
     };
-    frame.children(controls(&player, &l, window, cx)).into_any_element()
+    frame.children(keys_of(&player, false, &l, window, cx)).into_any_element()
 }
 
 /// A video, by its route, type and name, as the chat's tile plays it: the same player.
@@ -501,6 +500,12 @@ pub fn video(route: &str, kind: &str, name: &str, cx: &mut App) -> Option<Entity
 /// A player's keys in a line, as a media element's controls have them: Play or Pause on a key,
 /// where it's at on a track to press or drag, its time and length as figures, Mute and how loud.
 pub fn controls(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+    keys_of(player, true, l, window, cx)
+}
+
+/// `controls`, with how loud on a slider of its own (`loud`) or only Mute: a chat's sound gives the
+/// track the line.
+fn keys_of(player: &Entity<Player>, loud: bool, l: &Look, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let l = *l;
     player.update(cx, |p, cx| {
         p.keys(window, cx);
@@ -521,7 +526,7 @@ pub fn controls(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut
                 )
             }));
         }
-        if p.loudness.is_none() {
+        if loud && p.loudness.is_none() {
             let weak = cx.entity().downgrade();
             let options = SliderOptions::default().value(p.volume).min(0.).max(1.).step(0.05).on_value_change(move |to, _, _, cx| drop(weak.update(cx, |p, cx| p.set_volume(*to, cx))));
             p.loudness = Some(cx.new(|cx| Slider::new(options, window, cx)));
@@ -531,9 +536,9 @@ pub fn controls(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut
     // value it's given.
     let (loudness, volume) = {
         let p = player.read(cx);
-        (p.loudness.clone().expect("loudness"), p.volume)
+        (p.loudness.clone(), p.volume)
     };
-    if loudness.read(cx).state().value != volume {
+    if let Some(loudness) = loudness.filter(|s| s.read(cx).state().value != volume) {
         loudness.update(cx, |s, cx| s.set_controlled_value(Some(volume), cx));
     }
     let p = player.read(cx);
@@ -542,11 +547,12 @@ pub fn controls(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut
         .flex_none()
         .px(u(6.))
         .aria_label(if p.playing { "Pause" } else { "Play" })
+        .tooltip(switch_ui::kit::tip(if p.playing { "Pause" } else { "Play" }))
         .child(glyph_of(if p.playing { "pause" } else { "play" }).text_color(l.ink));
     let silent = p.muted || p.volume <= 0.;
-    let mute = p.mute_key.as_ref().map(|k| key_look(Button::root(k, cx), &l).flex_none().px(u(6.)).aria_label(if p.muted { "Unmute" } else { "Mute" }).child(glyph_of(if silent { "muted" } else { "speaker" }).text_color(l.ink)));
+    let mute = p.mute_key.as_ref().map(|k| key_look(Button::root(k, cx), &l).flex_none().px(u(6.)).aria_label(if p.muted { "Unmute" } else { "Mute" }).tooltip(switch_ui::kit::tip(if p.muted { "Unmute" } else { "Mute" })).child(glyph_of(if silent { "muted" } else { "speaker" }).text_color(l.ink)));
     // Drawn as the track is: a line, its filled part and a round thumb.
-    let loud = p.loudness.as_ref().map(|s| {
+    let loud = p.loudness.as_ref().filter(|_| loud).map(|s| {
         let line = Slider::track(s, cx).h(px(5.)).w_full().rounded_full().bg(SLOT).shadow(slot_shadows(l.dark)).child(slide_thumb(Slider::thumb(s, 0, cx).aria_label("Volume")));
         Slider::root(s, cx).flex_none().w(u(56.)).child(Slider::control(s, cx).flex().items_center().h(u(24.)).child(line))
     });
