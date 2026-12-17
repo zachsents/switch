@@ -6,6 +6,7 @@ Copied as is into each Python extension that needs it (as sbmcp.py is); keep the
 """
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,6 +34,16 @@ SEND = "\n".join([
 
 class CoreError(RuntimeError):
     pass
+
+
+class NoApp(CoreError):
+    """The core's "No app <name>; there's <a>, <b>": no extension instance by that name (a host named wrong)."""
+
+    def __init__(self, said):
+        super().__init__(said)
+        m = re.match(r"No app (\S+?);? ?(?:there's (.*))?$", said.strip())
+        self.app = m.group(1) if m else ""
+        self.known = [a.strip() for a in (m.group(2) or "").split(",") if a.strip()] if m else []
 
 
 def _core():
@@ -139,6 +150,8 @@ def exec_on(mac, command, env=None, timeout=900):
     """A shell command on a Mac, by its macos extension: its stdout, or CoreError with its stderr."""
     result = call(f"macos-{mac}", "exec", {"command": command, "env": env or {}, "timeout_s": timeout}, timeout + 30)
     done = result.get("structuredContent") or {}
+    if result.get("isError") and text_of(result).startswith("No app "):
+        raise NoApp(text_of(result))
     if result.get("isError") or done.get("code") != 0:
         raise CoreError((done.get("stderr") or "").strip() or text_of(result) or f"exec on {mac} didn't run")
     return done.get("stdout") or ""

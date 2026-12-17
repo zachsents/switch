@@ -373,6 +373,13 @@ def mac_instance(mac):
     return mac if "@" in mac else f"macos@{mac}"
 
 
+def unknown_host(mac, e):
+    """What a caller is told when mac names no Mac Switch has: the names that do exist."""
+    hosts = [a.split("-", 1)[1] if a.startswith("macos-") else a for a in e.known if a.startswith("macos-")]
+    names = ", ".join(hosts)
+    return f"no Mac named {mac!r}" + (f"; use one of: {names}" if names else "") + " (mac is a machine name, or macos@<name>)"
+
+
 def receive(args, work, ctx):
     """The file or folder to upload, as a local path, and where it came from."""
     path, mac, blob = args.get("path"), args.get("mac"), args.get("blob")
@@ -388,19 +395,23 @@ def receive(args, work, ctx):
     if not mac:
         local = os.path.expanduser(path)
         if not os.path.exists(local):
-            raise ValueError(f"no such file on {MACHINE}: {path} (for a file on another Mac, say which in mac)")
+            raise sbmcp.Refused(f"no such file on {MACHINE}: {path} (for a file on another Mac, say which in mac)")
         return local, f"{MACHINE}:{path}"
     target = mac_instance(mac)
     if target == RECEIVER:  # on this very Mac: read it where it is, no copy
         local = os.path.expanduser(path)
         if not os.path.exists(local):
-            raise ValueError(f"no such file on {MACHINE}: {path}")
+            raise sbmcp.Refused(f"no such file on {MACHINE}: {path}")
         return local, f"{MACHINE}:{path}"
     dest = os.path.join(work, safe_name(os.path.basename(path.rstrip("/")) or "upload"))
     ctx.progress(f"Bringing {os.path.basename(path.rstrip('/'))} from {target.split('@')[-1]}")
     try:
         switch_core.fetch_file(target.split("@")[-1], path, dest, 1800)
+    except switch_core.NoApp as e:
+        raise sbmcp.Refused(unknown_host(mac, e))
     except (switch_core.CoreError, OSError) as e:
+        if str(e).startswith("no file "):  # the Mac answered: nothing at that path, the caller's to fix
+            raise sbmcp.Refused(f"no such file on {target.split('@')[-1]}: {path}")
         raise ValueError(f"couldn't bring {path} from {target}: {e}")
     local = dest
     if not os.path.exists(local):
