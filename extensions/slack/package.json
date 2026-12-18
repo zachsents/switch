@@ -18,6 +18,7 @@
   "scripts": {
     "start": "bun src/main.ts",
     "typecheck": "tsgo --noEmit",
+    "test": "bun test src/",
     "lint": "oxlint --type-aware --fix --fix-suggestions",
     "format": "oxfmt --write .",
     "fix": "bun run lint && bun run format",

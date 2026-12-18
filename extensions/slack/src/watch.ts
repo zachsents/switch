@@ -19,6 +19,7 @@ import {
   whereOf,
 } from "./names.ts"
 import type { Conv, Kind, Person } from "./names.ts"
+import { failingOf, OUTAGE_MS } from "./outage.ts"
 import { Socket } from "./socket.ts"
 import { loadState, saveState, workspaces } from "./store.ts"
 import type { Workspace } from "./store.ts"
@@ -280,14 +281,7 @@ export class Watch extends Context.Service<
       const beat = async (force = false) => {
         const all = statuses()
         const down = all.filter((s) => !s.live)
-        const problems = [
-          ...down.filter((s) => s.error !== null).map((s) => `${s.workspace}: ${s.error ?? ""}`),
-          ...(catchUpError === null ? [] : [catchUpError]),
-        ]
-        let failing: string | null = problems.length === 0 ? null : problems.join("; ")
-        if (all.length === 0) {
-          failing = "No Slack workspace connected"
-        }
+        const failing = failingOf(all, catchUpError, Date.now())
         const since = down.map((s) => s.downSince ?? Date.now())
         const behind = since.length === 0 ? 0 : Date.now() - Math.min(...since)
         const said = `${failing ?? ""}|${String(behind > 0)}`
@@ -370,8 +364,13 @@ export class Watch extends Context.Service<
                   await beat(true)
                 })()
               },
-              down: () => {
+              down: (error) => {
+                console.error(`slack ${w.domain}: ${error}, redialing`)
                 void beat(true)
+                // timer: once, just past the window, so a workspace still down is said failing
+                setTimeout(() => {
+                  void beat()
+                }, OUTAGE_MS + 1000)
               },
             })
             sockets.set(w.team, { socket, w })
