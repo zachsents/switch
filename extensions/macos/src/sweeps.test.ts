@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -40,7 +40,7 @@ describe("tidyLeftovers", () => {
   })
 })
 
-describe("tidyWorktrees", () => {
+describe("compressTranscripts", () => {
   test("compresses only old subagent files, keeping the session's own transcript", async () => {
     const root = path.join(dir, "claude")
     const old = path.join(root, "a/projects/p/s1/subagents/agent-x.jsonl")
@@ -53,18 +53,50 @@ describe("tidyWorktrees", () => {
     const at = new Date(Date.now() - 10 * 86_400_000)
     utimesSync(old, at, at)
     utimesSync(own, at, at)
-    const freed = await compressTranscripts(root, 7)
+    const freed = await compressTranscripts(root, 7, 60_000, 30)
     expect(freed).toBeGreaterThan(100_000)
     expect(existsSync(`${old}.gz`)).toBe(true)
     expect(existsSync(old)).toBe(false)
     expect(existsSync(own)).toBe(true)
     expect(existsSync(fresh)).toBe(true)
   })
+
+  test("compresses a session's own transcript once old, unless a process still runs it", async () => {
+    const root = path.join(dir, "claude-own")
+    const idle = path.join(root, "a/projects/p/0b1e0174-cd5a-3555-c474-000000000001.jsonl")
+    const recent = path.join(root, "a/projects/p/0b1e0174-cd5a-3555-c474-000000000002.jsonl")
+    const running = path.join(root, "a/projects/p/0b1e0174-cd5a-3555-c474-000000000003.jsonl")
+    for (const f of [idle, recent, running]) {
+      mkdirSync(path.dirname(f), { recursive: true })
+      writeFileSync(f, "x".repeat(200_000))
+    }
+    const at = new Date(Date.now() - 10 * 86_400_000)
+    utimesSync(idle, at, at)
+    utimesSync(running, at, at)
+    const proc = spawn(process.execPath, [
+      "-e",
+      "setTimeout(() => {}, 30000)",
+      "--resume",
+      "0b1e0174-cd5a-3555-c474-000000000003",
+    ])
+    await Bun.sleep(200)
+    const freed = await compressTranscripts(root, 3, 60_000, 7).finally(() => {
+      proc.kill()
+    })
+    expect(freed).toBeGreaterThan(100_000)
+    expect(existsSync(`${idle}.gz`)).toBe(true)
+    expect(existsSync(idle)).toBe(false)
+    expect(existsSync(recent)).toBe(true)
+    expect(existsSync(running)).toBe(true)
+  })
 })
 
 describe("tidyWorktrees", () => {
   const sh = (cwd: string, ...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "pipe" })
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+      cwd,
+      stdio: "pipe",
+    })
   test("removes a pushed, clean, quiet worktree and keeps one with unpushed work", async () => {
     const base = path.join(dir, "git")
     const remote = path.join(base, "remote.git")
@@ -89,7 +121,12 @@ describe("tidyWorktrees", () => {
       const old = new Date(Date.now() - 3 * 86_400_000)
       const gitdir = path.join(main, ".git/worktrees", w)
       const files = ["a.txt", "b.txt", ".gitignore"].map((n) => path.join(wts, w, n))
-      for (const f of [...files, path.join(wts, w), path.join(gitdir, "HEAD"), path.join(gitdir, "index")]) {
+      for (const f of [
+        ...files,
+        path.join(wts, w),
+        path.join(gitdir, "HEAD"),
+        path.join(gitdir, "index"),
+      ]) {
         if (existsSync(f)) {
           utimesSync(f, old, old)
         }

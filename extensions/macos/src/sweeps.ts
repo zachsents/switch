@@ -435,6 +435,8 @@ const REGENERABLE = new Set([
 const WORKTREE_QUIET = 24 * HOUR
 /** A subagent's or a tool's output in a Claude session older than this (days) is compressed. */
 const TRANSCRIPT_AGE_DAYS = 3
+/** A session's own transcript older than this (days), and no longer run, is compressed. */
+const SESSION_AGE_DAYS = 7
 /** Where a piece of work's worktree lives: nothing else (the user's own checkouts) is ever removed. */
 const workRoots = () => {
   const code = path.join(home, "code")
@@ -580,60 +582,87 @@ export const tidyWorktrees = async (
   return out
 }
 
+/** Each file with its size, those gone meanwhile left out. */
+const sized = (files: readonly string[]) =>
+  files.flatMap((f) => {
+    try {
+      return [{ f, size: statSync(f).size }]
+    } catch {
+      return []
+    }
+  })
+
 /**
- * Old Claude sessions' subagent and tool-result files, compressed in place once untouched for a
- * three days: a session's own transcript stays as it is (so it resumes), and what a running session writes
- * is never old. Returns what it freed, across at most `budgetMs`.
+ * Old Claude sessions' files, compressed in place: subagent and tool-result files once untouched for
+ * `ageDays`, a session's own transcript once untouched for `sessionAgeDays` and no process runs it
+ * (its id on no command line). A session whose transcript is gone resumes all the same: Switch
+ * writes it again from the thread's history (claudeAdapter), and the .gz keeps every line. What a
+ * running session writes is never old. Biggest first; returns what it freed, across at most `budgetMs`.
  */
 export const compressTranscripts = async (
   root = path.join(STATE, "accounts/claude"),
   ageDays = TRANSCRIPT_AGE_DAYS,
   budgetMs = 10 * MINUTE,
+  sessionAgeDays = SESSION_AGE_DAYS,
 ) => {
   if (!existsSync(root)) {
     return 0
   }
-  const { out } = await run(
-    [
-      "find",
-      root,
-      "-type",
-      "f",
-      "(",
-      "-path",
-      "*/subagents/*",
-      "-o",
-      "-path",
-      "*/tool-results/*",
-      ")",
-      "!",
-      "-name",
-      "*.gz",
-      "-mtime",
-      `+${ageDays}`,
-      "-size",
-      "+64k",
-    ],
-    300_000,
+  const old = async (days: number, ...match: string[]) => {
+    const found = await run(
+      [
+        "find",
+        root,
+        "-type",
+        "f",
+        ...match,
+        "!",
+        "-name",
+        "*.gz",
+        "-mtime",
+        `+${days}`,
+        "-size",
+        "+64k",
+      ],
+      300_000,
+    )
+    return found.out.split("\n").filter((f) => f !== "")
+  }
+  const sides = await old(
+    ageDays,
+    "(",
+    "-path",
+    "*/subagents/*",
+    "-o",
+    "-path",
+    "*/tool-results/*",
+    ")",
   )
-  const files = out.split("\n").filter((f) => f !== "")
+  const { out: commands } = await run(["ps", "-axo", "command="])
+  const live = new Set(
+    commands.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu),
+  )
+  const transcripts = await old(sessionAgeDays, "-path", "*/projects/*", "-name", "*.jsonl")
+  const sessions = transcripts.filter(
+    (f) =>
+      path.basename(path.dirname(path.dirname(f))) === "projects" &&
+      !live.has(path.basename(f, ".jsonl")) &&
+      !existsSync(`${f}.gz`),
+  )
+  const files = sized([...sides, ...sessions]).toSorted((a, b) => b.size - a.size)
   const until = Date.now() + budgetMs
   let freed = 0
-  for (const f of files) {
+  for (const { f, size } of files) {
     if (Date.now() > until) {
       break
     }
-    let before = 0
-    try {
-      before = statSync(f).size
-    } catch {
-      continue
-    }
     const done = await run(["nice", "-n", "19", "gzip", "-6", "-n", "-k", "-f", f], 120_000)
     const tested = done.code === 0 && (await run(["gzip", "-t", `${f}.gz`], 120_000)).code === 0
-    if (tested) {
+    // Written to while it compressed: left as it is, for a later pass.
+    const still = tested && existsSync(f) && statSync(f).size === size
+    if (still) {
       rmSync(f, { force: true })
-      freed += Math.max(0, before - statSync(`${f}.gz`).size)
+      freed += Math.max(0, size - statSync(`${f}.gz`).size)
     } else {
       rmSync(`${f}.gz`, { force: true })
     }
