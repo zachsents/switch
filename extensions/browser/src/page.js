@@ -1111,9 +1111,18 @@
       return { set: el.value }
     }
     if (editable(el)) return { type: true }
-    throw new Error(
-      `element ${n} (${implicitRole(el)}) isn't something set fills: click it, or type into a field`,
-    )
+    return { refused: notFillable(el, n) }
+  }
+
+  /** Why a set can't fill this element, as the caller reads it. */
+  function notFillable(el, n) {
+    const what = `element ${n} (${implicitRole(el)})`
+    if (el.matches(":disabled, [aria-disabled=true]"))
+      return `${what} is disabled, so set can't fill it`
+    if (el.matches("[readonly], [aria-readonly=true]")) {
+      return `${what} is read-only, so set can't fill it: it may take its value from a picker on the page, so click it`
+    }
+    return `${what} isn't something set fills: click it, or type into a field`
   }
 
   /**

@@ -56,3 +56,46 @@ test("a caller's mistake in a lone op is a refusal too", async () => {
   const error = await failing(failingWith(new CallerError(AMBIGUOUS)), { op: "js", code: "1" })
   expect(error).toBeInstanceOf(Rejected)
 })
+
+/** A tab whose page script answers every call with `answer`. */
+const answering = (answer: Record<string, unknown>) => {
+  const s = new Session("t")
+  s.opened = true
+  const tab = new Tab(s)
+  tab.pageJson = async () => await Promise.resolve(answer)
+  tab.settle = async () => {
+    /* settled */
+  }
+  return tab
+}
+
+const NOT_FILLABLE =
+  "element 330 (textbox) isn't something set fills: click it, or type into a field"
+
+test("set on an element it can't fill is a refusal with how to fix it, in a step or alone", async () => {
+  const tab = answering({ refused: NOT_FILLABLE })
+  for (const args of [
+    { op: "set", element: 330, value: "x" },
+    { steps: [{ op: "set", element: 330, value: "x" }] },
+  ]) {
+    const error = await failing(tab, args)
+    expect(error).toBeInstanceOf(Rejected)
+    if (error instanceof Rejected) {
+      expect(error.check).toBe(true)
+      expect(error.reason).toContain(NOT_FILLABLE)
+    }
+  }
+})
+
+test("type into an element that isn't a text field is a refusal too", async () => {
+  const tab = answering({ editable: false, line: "[7] button Save" })
+  const error = await failing(tab, { op: "type", element: 7, text: "x" })
+  expect(error).toBeInstanceOf(Rejected)
+})
+
+test("a page script failing under set stays an error", async () => {
+  const tab = answering({})
+  tab.pageJson = async () => await Promise.reject(new Error("the page script failed"))
+  const error = await failing(tab, { op: "set", element: 330, value: "x" })
+  expect(error).not.toBeInstanceOf(Rejected)
+})

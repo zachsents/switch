@@ -310,7 +310,7 @@ const typeText = async (tab: Tab, args: Json) => {
         throw new TypeError(refusal(field.sensitive))
       }
       if (field.editable !== true) {
-        throw new Error(
+        throw new CallerError(
           `${str(field.line) || "That element"} isn't a text field: click it, or set it if it's a dropdown or checkbox`,
         )
       }
@@ -344,6 +344,10 @@ const set = async (tab: Tab, args: Json) => {
   }
   const since = Date.now()
   const outcome = await tab.pageJson(`set(${n}, ${tab.known(n)}, ${JSON.stringify(value)})`)
+  if (typeof outcome.refused === "string") {
+    // The element isn't one set fills: the caller's to pick another op or element, never the extension failing.
+    throw new CallerError(outcome.refused)
+  }
   let said: string
   if (outcome.toggle === true) {
     const on = value === true || value === "true" || value === "on" || value === "checked"

@@ -48,3 +48,19 @@ test("acting on an element scrolls it into view first", async () => {
     { scrolled: true, inView: true, hits: "Contact Us" },
   ])
 })
+
+test("set says why it can't fill a textbox, as a refusal the caller can act on", async () => {
+  const got = await probe(
+    "textboxes.html",
+    `${FIND}
+    return ["hi", "Bare widget", "Locked", "Off"].map((words) => __switch.set(find(words).n, undefined, "x"))`,
+  )
+  expect(got).toMatchObject([
+    { type: true },
+    {
+      refused: expect.stringContaining("isn't something set fills: click it, or type into a field"),
+    },
+    { refused: expect.stringContaining("read-only") },
+    { refused: expect.stringContaining("disabled") },
+  ])
+})
