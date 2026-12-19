@@ -81,6 +81,7 @@ const brain = (
   ran: number,
   lists: readonly (readonly [number, readonly string[]])[],
   result?: string,
+  command = `until grep -q live ~/Library/Logs/switch/deploy.log; do sleep 30; done`,
 ) => {
   const db = new Database(":memory:")
   db.run(`CREATE TABLE threads (thread TEXT PRIMARY KEY, parent TEXT, title TEXT NOT NULL, cwd TEXT NOT NULL,
@@ -109,7 +110,6 @@ const brain = (
     `INSERT INTO threads (thread, parent, title, cwd, model, permissions, host, status)
      VALUES ('task-p', 'space:s', 'Wait on a deploy', '/w', 'm', '{}', 'mini:claude-a', 'running')`,
   )
-  const command = `until grep -q live ~/Library/Logs/switch/deploy.log; do sleep 30; done`
   const rows: [number, string, string, string][] = [
     [ran - 1000, "task-p", "turn.started", JSON.stringify({ kind: "user", text: "go", delta: "" })],
     [
@@ -178,6 +178,18 @@ test("the supervisor: a background loop the guard refused never ran, so it isn't
   // One that started in the background still counts until its host's list shows it gone.
   const started = "Command running in background with ID: b1."
   expect(polls(brain(ran, [[at(16, 56), []]], started).db, ran + MIN)).toEqual(["t1"])
+})
+
+// task-945912c58fd4 (Dec 18): a `while read` loop that deletes, then one `sleep 20` after its
+// `done`, in the turn's own shell: no loop sleeps, yet the supervisor's looser pattern raised it.
+// The supervisor reads a loop as the guard does (`sleeps`).
+test("the supervisor: a sleep after a loop's done isn't a loop that sleeps (Dec 18)", () => {
+  const ran = at(16, 49)
+  const command = `while read d; do taskpolicy -d throttle rm -rf -- "$d"; done < /tmp/clones.txt; sleep 20; df -k / | tail -1`
+  expect(polls(brain(ran, [], undefined, command).db, ran + MIN)).toEqual([])
+  // One whose body sleeps still counts.
+  const looping = `while read d; do rm -rf -- "$d"; sleep 20; done < /tmp/clones.txt`
+  expect(polls(brain(ran, [], undefined, looping).db, ran + MIN)).toEqual(["t1"])
 })
 
 // task-57c969c605ee: walked a list until about 17:00 (here 18:00), done, then steered one new item at 19:49;

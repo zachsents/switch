@@ -77,14 +77,20 @@ test("a machine that only serves is known by its name and its aliases, an addres
 test("the backup pull's read and timestamp pass from its own host script, in their shape only", () => {
   expect(sshArgvRefusal(pull, services, pulling)).toBeNull()
   expect(sshArgvRefusal(pull.toSpliced(3, 4), services, pulling)).toBeNull()
-  expect(sshArgvRefusal(pull.with(pull.length - 1, "/home/me/backups/switch.sparsebundle/"), services, pulling)).toBeNull()
+  expect(
+    sshArgvRefusal(
+      pull.with(pull.length - 1, "/home/me/backups/switch.sparsebundle/"),
+      services,
+      pulling,
+    ),
+  ).toBeNull()
   expect(sshArgvRefusal(receipt, services, pulling)).toBeNull()
   for (const args of [
     pull.with(pull.length - 1, "/"),
     pull.with(pull.length - 1, "/home/me/../../etc/switch.restic/"),
     pull.with(pull.length - 1, "/home/me/.ssh/"),
     pull.with(6, "$(touch x)/.switch/backup.lock"),
-    pull.toSpliced(pull.length - 2, 0, "--remove-source-files"),
+    pull.toSpliced(-2, 0, "--remove-source-files"),
     pull.with(9, "--receiver"),
     ["me@core-box", "date +%s > ~/.switch/backup-pulled; systemctl --user stop switch-core"],
   ]) {
@@ -193,7 +199,10 @@ test("the standalone hook goes in the user's settings once, beside what else is 
   expect(withStandalone(first, dir)).toBeNull()
   expect(withStandalone("{ not json", dir)).toBeNull()
   // In a group with another hook, only the guard's own is taken out.
-  const ourHook = { type: "command", command: "'/old/switch' 'guard' '--standalone' '--machines=x'" }
+  const ourHook = {
+    type: "command",
+    command: "'/old/switch' 'guard' '--standalone' '--machines=x'",
+  }
   const mixed = { matcher: "Bash", hooks: [ourHook, theirs.hooks[0]] }
   const again = withStandalone(JSON.stringify({ hooks: { PreToolUse: [mixed] } }), dir) ?? ""
   const parsed: unknown = JSON.parse(again)

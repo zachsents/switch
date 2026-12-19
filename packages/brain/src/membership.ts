@@ -277,7 +277,7 @@ const clip = (text: string, n: number) => {
     return text
   }
   // Don't cut a supplementary character between its surrogate halves.
-  const end = (text.codePointAt(n - 1) ?? 0) > 0xffff ? n - 1 : n
+  const end = (text.codePointAt(n - 1) ?? 0) > 0xff_ff ? n - 1 : n
   return `${text.slice(0, end)}…`
 }
 

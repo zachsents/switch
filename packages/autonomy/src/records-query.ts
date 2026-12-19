@@ -2232,20 +2232,23 @@ export const run = (db: Database, p: Prepared, now: number, zone: string): Table
   if (end - start >= 100) {
     // A resolver runs the same evaluator as an explicit records query. Do not log the
     // query, identifiers, paths, literals, stream names, timestamps or result data.
-    const source = p.query.source
+    const { source } = p.query
     const bounds = leading(p.query).flatMap((c) => boundOf(c, ev)?.sql ?? [])
-    console.warn("slow records read " + JSON.stringify({
-      source: source === "stream" || source === "records" || source === "entities" ? source : "other",
-      bounds: bounds.slice(0, 8),
-      entity: p.entities?.map((e) => e.by).slice(0, 8),
-      ops: p.query.ops.map((op) => op.op).slice(0, 12),
-      timely: p.timely,
-      input: rows.length,
-      output: table.rows.length,
-      typesMs: Math.round(ready - start),
-      loadMs: Math.round(loaded - ready),
-      evaluateMs: Math.round(end - loaded),
-    }))
+    console.warn(
+      `slow records read ${JSON.stringify({
+        source:
+          source === "stream" || source === "records" || source === "entities" ? source : "other",
+        bounds: bounds.slice(0, 8),
+        entity: p.entities?.map((e) => e.by).slice(0, 8),
+        ops: p.query.ops.map((op) => op.op).slice(0, 12),
+        timely: p.timely,
+        input: rows.length,
+        output: table.rows.length,
+        typesMs: Math.round(ready - start),
+        loadMs: Math.round(loaded - ready),
+        evaluateMs: Math.round(end - loaded),
+      })}`,
+    )
   }
   return table
 }

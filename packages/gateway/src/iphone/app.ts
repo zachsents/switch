@@ -359,7 +359,10 @@ export const makeIphone = (options: IphoneOptions) => {
                   ...(ink.day !== null && { ink: ink.day }),
                   ...(ink.night !== null && { night: ink.night }),
                 },
-                alert: { title: notificationText(a.title, 120), body: notificationText(a.line ?? name) },
+                alert: {
+                  title: notificationText(a.title, 120),
+                  body: notificationText(a.line ?? name),
+                },
               },
             },
           })
@@ -573,7 +576,11 @@ export const makeIphone = (options: IphoneOptions) => {
         const sent = yield* send(alerts(ds), {
           type: "alert",
           payload: {
-            aps: { alert: { title: notificationText(i.title, 120), body: "Wallet" }, sound: "default", category: "pass" },
+            aps: {
+              alert: { title: notificationText(i.title, 120), body: "Wallet" },
+              sound: "default",
+              category: "pass",
+            },
             pass: made.serial,
             space,
           },

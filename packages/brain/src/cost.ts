@@ -24,15 +24,14 @@ const summary = (times: number[]) => {
 const flush = (name: string, w: Window, now: number) => {
   windows.delete(name)
   console.warn(
-    "brain cost " +
-      JSON.stringify({
-        name,
-        at: Temporal.Now.instant().epochMilliseconds,
-        spanMs: Math.round(now - w.since),
-        queue: summary(w.queue),
-        run: summary(w.run),
-        total: summary(w.total),
-      }),
+    `brain cost ${JSON.stringify({
+      name,
+      at: Temporal.Now.instant().epochMilliseconds,
+      spanMs: Math.round(now - w.since),
+      queue: summary(w.queue),
+      run: summary(w.run),
+      total: summary(w.total),
+    })}`,
   )
 }
 
@@ -55,7 +54,7 @@ export const cost = (name: string, queue: number, run: number, total: number) =>
   if (now >= next) {
     next = now + 5000
     for (const [key, window] of windows) {
-      if (now - window.since >= 60000) {
+      if (now - window.since >= 60_000) {
         flush(key, window, now)
       }
     }

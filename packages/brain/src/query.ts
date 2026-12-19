@@ -412,23 +412,27 @@ export const runQuery = (
       // counts and durations: never values, payload paths, SQL or caller-supplied names.
       // Source names and top-level columns are labels defined in code, not caller data.
       const events = source === EVENTS
-      const filters = asked.where?.slice(0, 12).map(({ field, op }) => [
-        source.columns.includes(field) ? field : "nested",
-        OPS.includes(op) ? op : "other",
-      ])
-      console.warn("slow structured read " + JSON.stringify({
-        events,
-        source: source.name,
-        filters,
-        since: asked.since !== undefined,
-        latest: asked.latest !== undefined,
-        oldest: asked.oldest === true,
-        limit,
-        rows: rows.length,
-        prepareMs: Math.round(prepared - started),
-        fetchMs: Math.round(fetched - prepared),
-        decodeMs: Math.round(end - fetched),
-      }))
+      const filters = asked.where
+        ?.slice(0, 12)
+        .map(({ field, op }) => [
+          source.columns.includes(field) ? field : "nested",
+          OPS.includes(op) ? op : "other",
+        ])
+      console.warn(
+        `slow structured read ${JSON.stringify({
+          events,
+          source: source.name,
+          filters,
+          since: asked.since !== undefined,
+          latest: asked.latest !== undefined,
+          oldest: asked.oldest === true,
+          limit,
+          rows: rows.length,
+          prepareMs: Math.round(prepared - started),
+          fetchMs: Math.round(fetched - prepared),
+          decodeMs: Math.round(end - fetched),
+        })}`,
+      )
     }
     return { rows: result }
   } catch (error) {
