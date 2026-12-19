@@ -27,6 +27,7 @@ jobs:
           set +e
           cargo check --all-targets > check.log 2>&1; echo "check exit $?" >> check.log
           cargo check --all-targets --features shot > check-shot.log 2>&1; echo "exit $?" >> check-shot.log
+          cargo check --features hot-reload > check-hot.log 2>&1; echo "exit $?" >> check-hot.log
           cargo clippy --all-targets --features shot > clippy.log 2>&1; echo "exit $?" >> clippy.log
           cargo test --features shot > test.log 2>&1; echo "exit $?" >> test.log
           tail -3 check.log check-shot.log clippy.log test.log
