@@ -14,8 +14,8 @@ import gate from "../../../scripts/sim-gate.sh" with { type: "text" }
 // What runs a heavy job (an iPhone build, a slice) on a Mac: one at a time, the next queued on
 // the lock (never refused), at utility priority, below the host and its extensions. On Dec 10 the
 // Mac mini's agents' xcodebuilds and the printers' slices overlapped into 1-minute loads of 75-138.
-// Inside one already (SWITCH_HEAVY_HELD), it runs at once: a heavy job's own heavy step never waits on
-// itself.
+// Inside one already (SWITCH_HEAVY_HELD, or under a process that holds the lock, as a script's bare
+// lockf), it runs at once: a heavy job's own heavy step never waits on itself.
 const heavyScript = `#!/bin/sh
 # heavy <command>...: one heavy job at a time on this Mac (packages/core/src/sim-gate.ts).
 [ $# -gt 0 ] || { echo "usage: heavy <command>..." >&2; exit 2; }
@@ -32,15 +32,40 @@ if ! : >> "$lock" 2> /dev/null; then
 fi
 SWITCH_HEAVY_HELD=1
 export SWITCH_HEAVY_HELD
+# Whether this runs under the lock's holder already: a script that took it with a bare lockf or
+# flock (no SWITCH_HEAVY_HELD) and runs a heavy step inside. Queued, that step waits on its own
+# caller forever: on Dec 18 a script's lockf held the lock and its xcodebuild queued under it for
+# 4 hours, every other heavy job behind them. Looked at only while the lock is busy.
+held_above() {
+  lsof=/usr/sbin/lsof
+  [ -x "$lsof" ] || lsof=lsof
+  holders=$("$lsof" -t "$lock" 2> /dev/null) || return 1
+  ps=/bin/ps
+  [ -x "$ps" ] || ps=ps
+  pid=$$
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    for holder in $holders; do
+      [ "$holder" = "$pid" ] && return 0
+    done
+    pid=$("$ps" -o ppid= -p "$pid" 2> /dev/null | tr -d ' ')
+  done
+  return 1
+}
 said="heavy: another heavy job runs on this Mac (an iPhone build or a slice): this one waits its turn."
 if [ -x /usr/bin/lockf ]; then
   # -k on the look too: without it lockf deletes the file after, and the next one locks a new file
   # beside a holder's (two builds ran at once on Dec 10).
-  /usr/bin/lockf -s -k -t 0 "$lock" true 2> /dev/null || echo "$said" >&2
+  if ! /usr/bin/lockf -s -k -t 0 "$lock" true 2> /dev/null; then
+    held_above && exec $policy "$@"
+    echo "$said" >&2
+  fi
   exec /usr/bin/lockf -k "$lock" $policy "$@"
 fi
 # Elsewhere (Linux, as in CI), flock does the same.
-flock -n "$lock" true 2> /dev/null || echo "$said" >&2
+if ! flock -n "$lock" true 2> /dev/null; then
+  held_above && exec $policy "$@"
+  echo "$said" >&2
+fi
 exec flock "$lock" $policy "$@"
 `
 

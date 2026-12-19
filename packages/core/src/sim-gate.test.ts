@@ -2,7 +2,7 @@
 // simulator's boot back while the Mac is busy, so no script (an old checkout's, a harness's) boots
 // one on top of a reindex; what boots nothing, or a simulator already up, runs as ever.
 import { afterAll, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -127,6 +127,34 @@ test("jobs started at once never overlap", async () => {
   expect(await Promise.all(exits)).toEqual([0, 0, 0, 0, 0, 0])
   const marks = readFileSync(spans, "utf-8").trim().split("\n")
   expect(marks.map((m) => m[0]).join("")).toBe("+-+-+-+-+-+-")
+})
+
+// Dec 18: a script took the lock with a bare lockf (no SWITCH_HEAVY_HELD) and its xcodebuild queued
+// on the same lock under it, for 4 hours. A heavy step under the lock's holder runs at once.
+test("a heavy step under a bare holder of the lock runs at once", async () => {
+  const bin = guardOf(path.join(dir, "host"), ["always-on"], "darwin")?.bin ?? ""
+  const switchDir = path.join(dir, "heavy-nested")
+  mkdirSync(switchDir, { recursive: true })
+  const lock = path.join(switchDir, "heavy.lock")
+  writeFileSync(lock, "")
+  const take = existsSync("/usr/bin/lockf") ? ["/usr/bin/lockf", "-k", lock] : ["flock", lock]
+  const env = { PATH: `${bin}:${fakes}:/usr/bin:/bin`, SWITCH_DIR: switchDir }
+  const proc = Bun.spawn(
+    [...take, "/bin/sh", "-c", `'${path.join(bin, "heavy")}' /bin/echo inner`],
+    {
+      env,
+      stdout: "pipe",
+      stderr: "ignore",
+    },
+  )
+  const timer = setTimeout(() => {
+    proc.kill()
+  }, 10_000)
+  const code = await proc.exited
+  clearTimeout(timer)
+  expect(code).toBe(0)
+  const out = await new Response(proc.stdout).text()
+  expect(out.trim()).toBe("inner")
 })
 
 // Dec 15: a caller retrying simulator.sh up in a loop booted a Mac mini 8 times in 6 hours, each
