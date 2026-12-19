@@ -61,6 +61,7 @@ import { Socket } from "effect/socket"
 
 import { BUN } from "./config.ts"
 import { allowFileOf, guardOf, installStandalone, machinesFileOf, standIn } from "./guard.ts"
+import { pipesSeen } from "./pipes-seen.ts"
 import { simGate } from "./sim-gate.ts"
 import { decodeToHost, linkTime, pulledAt, SILENT_MS, spec } from "./link.ts"
 import { hostCode, pruneRetired, RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
@@ -263,36 +264,6 @@ export const pinging = (
 /** A line of the host's own in a run's log, timed: the run's own lines say no time. */
 const noteIn = (log: string, line: string) => {
   void appendFile(log, `host ${new Date().toISOString()}: ${line}\n`).catch(() => null)
-}
-
-/**
- * How far each end of a kept run's pipes has got (lsof's offsets, by the pipes' names): the bytes
- * this host wrote to its stdin against those it read, and what it wrote out. On Dec 12 a run stopped
- * answering pings while its events still came, and nothing kept said which way the pipe had stalled.
- */
-const pipesSeen = async (pipes: string, pids: readonly number[]) => {
-  if (process.platform !== "darwin") {
-    return "pipes: not looked at here"
-  }
-  try {
-    const p = Bun.spawn(["/usr/sbin/lsof", "-n", "-P", "-p", pids.join(",")], {
-      stdout: "pipe",
-      stderr: "ignore",
-    })
-    // A stuck lsof holds up the stop no more than this.
-    const stuck = setTimeout(() => {
-      p.kill()
-    }, 3000)
-    const out = await new Response(p.stdout).text()
-    clearTimeout(stuck)
-    const lines = out
-      .split("\n")
-      .filter((l) => l.includes(pipes))
-      .map((l) => l.replaceAll(/\s+/gu, " ").trim())
-    return `pipes: ${lines.join(" | ") || "none open"}`
-  } catch (error) {
-    return `pipes: ${String(error)}`
-  }
 }
 
 /** Exits by a signal (SIGTERM, SIGKILL, SIGINT, SIGHUP), as a shell or Bun says them. */
@@ -1179,7 +1150,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         Effect.tap(() =>
           Effect.promise(async () => {
             noteIn(log, `${MISSES} pings in a row unanswered; stopping it`)
-            noteIn(log, await pipesSeen(`${r.spec.name}.${run}.`, [proc.pid, process.pid]))
+            noteIn(log, await pipesSeen(path.join(root, "kept"), `${r.spec.name}.${run}.`))
           }),
         ),
       )
