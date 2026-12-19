@@ -16,6 +16,7 @@ import type { Done } from "./common.ts"
 import { siteCode } from "./codes.ts"
 import { parseKey } from "./tab.ts"
 import type { Tab } from "./tab.ts"
+import { CallerError } from "./caller-error.ts"
 
 /** Pages a sign-in can take: email, password, code, and a spare. */
 const ROUNDS = 6
@@ -316,7 +317,7 @@ export const signIn = async (
         // An account picker: the tile for this account, once.
         const tile = num(await tab.page(`chooser(${JSON.stringify(username)})`).catch(() => null))
         if (tile === null) {
-          throw new Error(
+          throw new CallerError(
             `There's no sign-in field here that ${source.who} can fill: open its sign-in page first`,
           )
         }
@@ -329,7 +330,7 @@ export const signIn = async (
         steps.push(`chose ${what} on the account picker`)
         continue
       } else if (round === 0) {
-        throw new Error("There's no sign-in field here: open the site's sign-in page first")
+        throw new CallerError("There's no sign-in field here: open the site's sign-in page first")
       } else {
         ending = "No sign-in field is left to fill."
       }
@@ -401,7 +402,7 @@ const revealed = async (tab: Tab, n: number | null) => {
     await tab.page(n === null ? "reveal(null)" : `reveal(${n}, ${tab.known(n)})`),
   ).trim()
   if (value === "") {
-    throw new Error("There's nothing there to keep")
+    throw new CallerError("There's nothing there to keep")
   }
   return value
 }
@@ -429,7 +430,7 @@ export const saveAccount = async (tab: Tab, args: Json, element: number | null):
   const passwordFrom = str(args.password).trim()
   const totpFrom = str(args.totp).trim()
   if (passwordFrom === "page" && totpFrom === "page") {
-    throw new Error("One thing comes from the page per call: keep the password, then the key")
+    throw new CallerError("One thing comes from the page per call: keep the password, then the key")
   }
   const onPage = passwordFrom === "page" || totpFrom === "page" || passwordFrom === "generate"
   let url: string | null = null
@@ -444,7 +445,9 @@ export const saveAccount = async (tab: Tab, args: Json, element: number | null):
   }
   if (sites.length === 0) {
     if (url === null) {
-      throw new Error(`Give sites: the domains ${name} may be filled on, like ["example.com"]`)
+      throw new CallerError(
+        `Give sites: the domains ${name} may be filled on, like ["example.com"]`,
+      )
     }
     sites = [accounts.site(url)]
   }
@@ -464,7 +467,7 @@ export const saveAccount = async (tab: Tab, args: Json, element: number | null):
     generated = { length: num(args.length) ?? 20 }
   } else if (passwordFrom === "page") {
     if (element === null) {
-      throw new Error("Name the field or element that shows the password (element or match)")
+      throw new CallerError("Name the field or element that shows the password (element or match)")
     }
     const shown = await revealed(tab, element)
     fields.push(field("password", "Password", "password", shown))
@@ -473,14 +476,14 @@ export const saveAccount = async (tab: Tab, args: Json, element: number | null):
     const read = await fileText(passwordFrom)
     const password = read.replace(/[\r\n]+$/u, "")
     if (password === "") {
-      throw new Error(`${passwordFrom} is empty`)
+      throw new CallerError(`${passwordFrom} is empty`)
     }
     fields.push(field("password", "Password", "password", password))
     said.push(
       `kept the password in ${passwordFrom} (${password.length} characters; delete that file now that the vault has it)`,
     )
   } else if (passwordFrom !== "" && passwordFrom !== "keep") {
-    throw new Error("password is generate, page, a file's path on this Mac, keep or none")
+    throw new CallerError("password is generate, page, a file's path on this Mac, keep or none")
   }
   if (totpFrom === "none") {
     fields.push(field("totp", "One-time code", "totp", ""))
@@ -497,7 +500,7 @@ export const saveAccount = async (tab: Tab, args: Json, element: number | null):
         : `kept the authenticator key in ${totpFrom} (delete that file now that the vault has it)`,
     )
   } else if (totpFrom !== "" && totpFrom !== "keep") {
-    throw new Error("totp is page, a file's path on this Mac, keep or none")
+    throw new CallerError("totp is page, a file's path on this Mac, keep or none")
   }
   let saved = await keeper.deposit({
     kind: "login",
@@ -514,7 +517,7 @@ export const saveAccount = async (tab: Tab, args: Json, element: number | null):
       into = found.filter((f) => f.kind === "password" && f.length === 0)
     }
     if (into.length === 0) {
-      throw new Error(
+      throw new CallerError(
         "There's no new-password field on this page: open the sign-up or change-password form first",
       )
     }

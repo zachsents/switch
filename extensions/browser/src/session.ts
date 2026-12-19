@@ -66,15 +66,44 @@ chrome.onEvent((name, method, params) => {
 })
 
 /** The sessions held for the user (an approval, a code, a human check), newest last, with until when. */
+/** setTimeout can't wait longer than this. */
+const MAX_TIMER_MS = 2 ** 31 - 2
 const held = new Map<string, number>()
-
-export const noteHeld = (name: string, until: number) => {
-  held.delete(name)
-  held.set(name, until)
-}
+const expiring = new Map<string, ReturnType<typeof setTimeout>>()
+const listeners: ((session: string | null) => void)[] = []
+let told: string | null = null
 
 /** The newest session still held, if any. */
 export const newestHeld = () => {
   const now = Date.now()
   return [...held.entries()].findLast(([, until]) => until > now)?.[0] ?? null
+}
+
+/** Says what's held now when it isn't what listeners last heard. */
+const announce = () => {
+  const now = newestHeld()
+  if (now !== told) {
+    told = now
+    for (const listener of listeners) {
+      listener(now)
+    }
+  }
+}
+
+/** Calls `listener` with the held session (or none) each time it changes: a hold, a release, an end. */
+export const onHeld = (listener: (session: string | null) => void) => {
+  listeners.push(listener)
+}
+
+export const noteHeld = (name: string, until: number) => {
+  held.delete(name)
+  clearTimeout(expiring.get(name))
+  expiring.delete(name)
+  held.set(name, until)
+  const left = until - Date.now()
+  if (left > 0) {
+    // Its end is a known time, so it's said then, never found by asking.
+    expiring.set(name, setTimeout(announce, Math.min(left, MAX_TIMER_MS) + 1).unref())
+  }
+  announce()
 }

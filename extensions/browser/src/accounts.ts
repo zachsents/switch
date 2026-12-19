@@ -3,6 +3,8 @@
 // its otpauth link). The vault (keeper.ts) keeps every secret. Ported from Switchboard's
 // accounts.rs.
 
+import { CallerError } from "./caller-error.ts"
+
 /** An authenticator key (RFC 6238), as an `otpauth://` link carries it. */
 export interface Totp {
   /** The key, base32 as sites show it, without spaces. */
@@ -35,7 +37,7 @@ const base32 = (text: string) => {
   for (const c of text.toUpperCase().replaceAll(/[ =-]/gu, "")) {
     const value = BASE32.indexOf(c)
     if (value === -1) {
-      throw new Error("That key isn't base32 (A-Z and 2-7)")
+      throw new CallerError("That key isn't base32 (A-Z and 2-7)")
     }
     buffer = (buffer << 5) | value
     bits += 5
@@ -51,13 +53,13 @@ const base32 = (text: string) => {
 const checked = (t: Totp): Totp => {
   const secret = t.secret.replaceAll(/[ =-]/gu, "").toUpperCase()
   if (base32(secret).length < 10) {
-    throw new Error(
+    throw new CallerError(
       "That key is too short to be an authenticator key: read the whole key, or the otpauth link",
     )
   }
   const sane = t.digits >= 6 && t.digits <= 8 && t.period >= 10 && t.period <= 120
   if (!sane || !["SHA1", "SHA256", "SHA512"].includes(t.algorithm)) {
-    throw new Error("That key asks for codes authenticators don't make")
+    throw new CallerError("That key asks for codes authenticators don't make")
   }
   return { ...t, secret }
 }
@@ -143,7 +145,7 @@ export const parseTotp = (raw: string, needsDigit = false): Totp => {
     const rest = link.slice("otpauth://".length)
     const [kind = "", query = ""] = rest.split("?")
     if (!kind.toLowerCase().startsWith("totp/")) {
-      throw new Error("That's a counter-based (HOTP) key, not a time-based one")
+      throw new CallerError("That's a counter-based (HOTP) key, not a time-based one")
     }
     const params = new URLSearchParams(query)
     return checked({
@@ -161,7 +163,7 @@ export const parseTotp = (raw: string, needsDigit = false): Totp => {
         b.length - a.length,
     )
   if (best === undefined) {
-    throw new Error(
+    throw new CallerError(
       `There's no authenticator key in that text: point at the key itself ("Can't scan it?" shows it), or the otpauth link`,
     )
   }
@@ -175,7 +177,7 @@ export const otpauth = (t: Totp) =>
 /** A name an account can have: short, lowercase, no spaces. */
 export const checkName = (name: string) => {
   if (!/^[a-z0-9][a-z0-9._@-]{0,63}$/u.test(name)) {
-    throw new Error(
+    throw new CallerError(
       `An account's name is lowercase letters, digits and - _ . @ (at most 64), like shop-admin, not ${JSON.stringify(name)}`,
     )
   }
@@ -197,7 +199,9 @@ export const site = (text: string) => {
     "",
   )
   if (host === "" || !(host.includes(".") || host === "localhost") || /[/ *]/u.test(host)) {
-    throw new Error(`${JSON.stringify(text)} isn't a site: give a host or domain like example.com`)
+    throw new CallerError(
+      `${JSON.stringify(text)} isn't a site: give a host or domain like example.com`,
+    )
   }
   return host
 }
@@ -207,10 +211,10 @@ export const allows = (sites: readonly string[], url: string, what = "that login
   const host = hostOf(url)
   const local = host === "localhost" || host === "127.0.0.1"
   if (!url.startsWith("https://") && !(local && url.startsWith("http://"))) {
-    throw new Error(`The tab isn't on an HTTPS page: ${what} is only filled on a secure page`)
+    throw new CallerError(`The tab isn't on an HTTPS page: ${what} is only filled on a secure page`)
   }
   if (!sites.some((s) => host === s || host.endsWith(`.${s}`))) {
-    throw new Error(
+    throw new CallerError(
       `The tab is on ${host}, and ${what} is kept for ${sites.length === 0 ? "no site yet" : sites.join(", ")}: it's never filled anywhere else`,
     )
   }

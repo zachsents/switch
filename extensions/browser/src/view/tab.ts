@@ -4,8 +4,14 @@
 // it as the browser's trusted input. Runs as an MCP App view and speaks the MCP Apps messages
 // itself, asking the extension's tools for frames (view) and applying input (input). What's typed
 // is sent and kept nowhere.
+import { heldSession, NOTHING, retryMs } from "./held.ts"
+
 const PROTOCOL = "2026-01-26"
-/** A frame this often while something's happening, and every IDLE_MS when nothing is. */
+/**
+ * A picture of the page has no event to come on, so while a tab is held its frames come this often
+ * while something's happening, and every IDLE_MS when nothing is. With none held, none are asked
+ * for: the host tells it when a tab is held or released (the extension's browser.held).
+ */
 const FRAME_MS = 500
 const IDLE_MS = 2000
 
@@ -59,16 +65,10 @@ const ignore = () => {
   // Each loop catches its own.
 }
 
-let session = ""
-let initialized = false
-let inputReceived = false
-let framesStarted = false
-const startFrames = () => {
-  if (initialized && inputReceived && !framesStarted) {
-    framesStarted = true
-    frameLoop().catch(ignore)
-  }
-}
+/** The tab held, "" when none is, and null until the host has said. */
+let session: string | null = null
+/** Which run of frames is current: a tab held or released ends the one before it. */
+let run = 0
 let width = 1
 let height = 1
 let busyUntil = 0
@@ -79,34 +79,59 @@ const say = (text: string) => {
   }
 }
 
-const frameLoop = async () => {
+/** The tab held now, or none: its frames start, or stop and say why. */
+const hold = (name: string) => {
+  if (name === session) {
+    return
+  }
+  session = name
+  run += 1
+  if (name === "") {
+    img?.removeAttribute("src")
+    say(NOTHING)
+    return
+  }
+  say("")
+  frameLoop(run, 0).catch(ignore)
+}
+
+const frameLoop = async (mine: number, failed: number) => {
+  let failing = failed
   try {
-    const f = await callTool("view", session === "" ? {} : { session })
+    const f = await callTool("view", { session: session ?? "" })
+    if (mine !== run) {
+      return
+    }
+    failing = 0
     if (img && typeof f.data === "string") {
       img.src = `data:image/jpeg;base64,${f.data}`
-      session = typeof f.session === "string" ? f.session : session
       width = typeof f.width === "number" ? f.width : width
       height = typeof f.height === "number" ? f.height : height
       say("")
       size()
     }
   } catch (error) {
+    if (mine !== run) {
+      return
+    }
+    failing += 1
     img?.removeAttribute("src")
-    say(error instanceof Error ? error.message : "Nothing held")
+    say(error instanceof Error ? error.message : "The tab didn't answer")
   }
-  // periodic: a live picture of the tab, a frame every half second while busy and two otherwise, only
-  // while the widget shows it.
+  const every = Date.now() < busyUntil ? FRAME_MS : IDLE_MS
   setTimeout(
     () => {
-      frameLoop().catch(ignore)
+      if (mine === run) {
+        frameLoop(mine, failing).catch(ignore)
+      }
     },
-    Date.now() < busyUntil ? FRAME_MS : IDLE_MS,
+    failing > 0 ? retryMs(failing, IDLE_MS) : every,
   )
 }
 
 /** Input to the tab; frames come quickly for a while after. */
 const input = (args: Record<string, unknown>) => {
-  if (session === "") {
+  if (session === null || session === "") {
     return
   }
   busyUntil = Date.now() + 5000
@@ -193,22 +218,15 @@ window.addEventListener(
     if (e.source !== window.parent) {
       return
     }
-    if (e.data.method === "ui/notifications/tool-input" && isRecord(e.data.params)) {
-      const { arguments: args } = e.data.params
-      if (isRecord(args) && typeof args.session === "string") {
-        ;({ session } = args)
-      }
-      inputReceived = true
-      startFrames()
+    if (e.data.method === "ui/notifications/tool-result") {
+      hold(heldSession(e.data.params))
       return
     }
     if (typeof e.data.id !== "number") {
       return
     }
     if (e.data.id === 1 && e.data.result !== undefined) {
-      initialized = true
       post({ method: "ui/notifications/initialized" })
-      startFrames()
       return
     }
     const settle = pending.get(e.data.id)
