@@ -9,6 +9,8 @@ import {
   tidyLeftovers,
   tidySimulatorSnapshots,
   tidyWorktrees,
+  isGone,
+  remove,
   reposWorkedIn,
   workFolders,
   workHolds,
@@ -275,5 +277,59 @@ describe("work in a repository", () => {
     expect(a?.folders.map((f) => path.basename(f.folder))).toEqual(["weights.bin"])
     expect(a?.over).toBe(true)
     expect(holds.some((h) => h.work === "task-bbbbbbbbbbbb")).toBe(false)
+  })
+})
+
+describe("remove", () => {
+  const gone = (p: string) =>
+    Object.assign(new Error(`ENOENT: no such file or directory, lstat '${p}'`), { code: "ENOENT" })
+
+  test("skips what another process deletes mid-walk", async () => {
+    const folder = path.join(dir, "vanish", "blobs-thread-x")
+    mkdirSync(path.join(folder, "a"), { recursive: true })
+    writeFileSync(path.join(folder, "a", "f"), "x".repeat(8192))
+    let calls = 0
+    // Another process takes the entry away first, then the walk's lstat finds it missing.
+    const freed = await remove(folder, (p) => {
+      calls += 1
+      rmSync(path.join(p, "a"), { recursive: true, force: true })
+      if (calls === 1) {
+        throw gone(path.join(p, "a"))
+      }
+      rmSync(p, { recursive: true, force: true })
+    })
+    expect(existsSync(folder)).toBe(false)
+    expect(freed).toBeGreaterThan(0)
+    expect(calls).toBe(2)
+
+    // The whole folder gone before removing: nothing to do, no failure.
+    const twice = path.join(dir, "vanish", "blobs-thread-y")
+    mkdirSync(twice, { recursive: true })
+    expect(
+      await remove(twice, (p) => {
+        rmSync(p, { recursive: true, force: true })
+        throw gone(p)
+      }),
+    ).toBe(0)
+  })
+
+  test("a folder already gone frees nothing and doesn't fail", async () => {
+    expect(await remove(path.join(dir, "vanish", "never-there"))).toBe(0)
+  })
+
+  test("still fails on any other error", async () => {
+    const folder = path.join(dir, "vanish", "locked")
+    mkdirSync(folder, { recursive: true })
+    const denied = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })
+    expect(isGone(denied)).toBe(false)
+    let thrown: unknown = null
+    try {
+      await remove(folder, () => {
+        throw denied
+      })
+    } catch (e) {
+      thrown = e
+    }
+    expect(thrown).toBe(denied)
   })
 })
