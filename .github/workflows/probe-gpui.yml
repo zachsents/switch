@@ -63,12 +63,12 @@ jobs:
           last=0; still=0
           for i in $(seq 1 360); do
             sleep 1
-            n=$(grep -c '^shot: ' shots.log)
+            n=$(grep -c '^shot: ' shots.log || true)
             if [ "$n" = "$last" ]; then still=$((still + 1)); else still=0; last=$n; fi
             [ "$n" -gt 0 ] && [ $still -ge 40 ] && break
           done
           screencapture -x shots/screen.png
-          kill $pid
+          kill $pid || true
           echo "$last shots"
       - uses: actions/upload-artifact@v4
         if: always()
