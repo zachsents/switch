@@ -147,7 +147,14 @@ if [ "$OS" != Darwin ]; then
   # 9 s once (17:44), each while a backup's du ran. A drop or a new snapshot adjusts it by what only
   # that one holds (each file once, however many snapshots link it, as du counts); anything else
   # that changed the folder is counted again whole.
-  USEDF=$DEST/.snapshots-used
+  # Its brain.db.zst is counted too, whatever its links: it's only ever its own (never linked from
+  # another snapshot), but a deploy's is a link to the deploy's .zst, so it had two links when the
+  # snapshot was added and wasn't counted, then one once tidy dropped the deploy's, and was taken
+  # off when the snapshot went: each deploy's snapshot left the count 1.5 GB short, and by Dec 19 it
+  # said 29 GB of the 60 GB cap held what was really 60 GB, so no snapshot was dropped for room and
+  # the disk under it fell to 3.6 GB free. The count from then (.snapshots-used) is never read.
+  rm -f "$DEST/.snapshots-used"
+  USEDF=$DEST/.snapshots-held
   entries() { ls -1A "$MNT/snapshots" | LC_ALL=C sort | tr '\n' /; }
   counted() { [ -f "$USEDF" ] && [ "$(sed -n 2p "$USEDF")" = "${1:-$(entries)}" ]; }
   used() {
@@ -159,8 +166,8 @@ if [ "$OS" != Darwin ]; then
       echo "$kb"
     fi
   }
-  # What only this snapshot holds, in KB: its folders, and its files no other snapshot links.
-  only() { find "$1" \( -type d -o -links 1 \) -printf '%k\n' | awk '{ s += $1 } END { print s + 0 }'; }
+  # What only this snapshot holds, in KB: its folders, its brain and its files no other snapshot links.
+  only() { find "$1" \( -type d -o -links 1 -o -path "$1/files/brain.db.zst" \) -printf '%k\n' | awk '{ s += $1 } END { print s + 0 }'; }
 fi
 IMG=$DEST/switch.sparsebundle
 [ "$OS" = Darwin ] || IMG=$REPO
