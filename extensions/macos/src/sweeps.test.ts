@@ -9,6 +9,7 @@ import {
   tidyLeftovers,
   tidySimulatorSnapshots,
   tidyWorktrees,
+  reposWorkedIn,
   workFolders,
   workHolds,
 } from "./sweeps.ts"
@@ -239,5 +240,40 @@ describe("workHolds", () => {
       { builds: 4096, keeps: 4096 },
     )
     expect(tight.filter((h) => h.over).map((h) => h.work)).toEqual(["task-aaaaaaaaaaaa"])
+  })
+})
+
+describe("work in a repository", () => {
+  test("charges a task for the big files made lately in the repository it works in, not the rest", async () => {
+    const code = path.join(dir, "fresh", "code")
+    const repo = path.join(code, "model")
+    const tree = path.join(code, "worktrees", "feature")
+    mkdirSync(path.join(repo, ".git"), { recursive: true })
+    mkdirSync(path.join(repo, "data", "runs"), { recursive: true })
+    mkdirSync(path.join(tree, "src"), { recursive: true })
+    writeFileSync(path.join(repo, "data", "runs", "weights.bin"), "x".repeat(64 * 1024))
+    writeFileSync(path.join(repo, "data", "small.txt"), "x")
+    const cwds = new Map<string, readonly string[]>([
+      ["task-aaaaaaaaaaaa", [path.join(repo, "data")]],
+      ["task-bbbbbbbbbbbb", [path.join(tree, "src")]],
+    ])
+    const worktrees = [{ worktree: tree, folders: [] }]
+    expect(reposWorkedIn(cwds, worktrees, code)).toEqual(new Map([["task-aaaaaaaaaaaa", [repo]]]))
+
+    const holds = await workHolds(
+      { folders: [], works: worktrees },
+      {
+        cwds,
+        marked: new Map(),
+        scratch: path.join(dir, "fresh", "scratch"),
+        code,
+        freshMin: 32 * 1024,
+      },
+      { builds: 1e12, keeps: 32 * 1024 },
+    )
+    const a = holds.find((h) => h.work === "task-aaaaaaaaaaaa")
+    expect(a?.folders.map((f) => path.basename(f.folder))).toEqual(["weights.bin"])
+    expect(a?.over).toBe(true)
+    expect(holds.some((h) => h.work === "task-bbbbbbbbbbbb")).toBe(false)
   })
 })

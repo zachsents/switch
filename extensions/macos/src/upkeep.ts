@@ -120,7 +120,7 @@ export const overBudgetWords = (h: WorkHolds) => {
     .join(", ")
   return [
     `Disk upkeep on ${machine}: this task holds ${gb(h.builds + h.keeps)} GB here (build folders ${gb(h.builds)} GB, budget ${gb(BUDGET)}; scratch and outputs ${gb(h.keeps)} GB, budget ${gb(KEEPS_BUDGET)}): ${list}.`,
-    "Once your current command finishes, delete what nothing you run still reads (intermediates, superseded renders and drafts, old checkpoints), keeping your current best and what your next step needs, with `taskpolicy -d throttle rm`.",
+    "Once your current command finishes, delete what you made that nothing you run still reads (intermediates, superseded renders and drafts, old checkpoints), keeping your current best and what your next step needs, with `taskpolicy -d throttle rm`.",
     "From then on, write over intermediates or delete each once the next step has read it, so you stay under budget. Keep working on your task while you do.",
   ].join(" ")
 }

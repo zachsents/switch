@@ -738,6 +738,77 @@ export const workFolders = (
   return out
 }
 
+/** Where the user's repositories live: a task working in one is charged only for the big files it made lately. */
+const CODE = path.join(home, "code")
+/** A file at least this big, made in the last day, in a repository a task works in counts as that task's. */
+const FRESH_MIN = 50 * 1024 * 1024
+
+/**
+ * The repositories (`~/code/<name>`, not a work's worktree) each running piece of work's processes
+ * work in: a task there is charged for the big files made in them in the last day (`freshIn`),
+ * never for what the repository held before.
+ */
+export const reposWorkedIn = (
+  cwds: ReadonlyMap<string, readonly string[]>,
+  worktrees: readonly Work[],
+  code = CODE,
+): ReadonlyMap<string, readonly string[]> => {
+  const out = new Map<string, string[]>()
+  for (const [work, places] of cwds) {
+    const repos = new Set<string>()
+    for (const place of places) {
+      const rel = path.relative(code, place)
+      const top = rel.split(path.sep)[0] ?? ""
+      const inTree = worktrees.some(
+        (w) => place === w.worktree || place.startsWith(`${w.worktree}/`),
+      )
+      const repo = path.join(code, top)
+      if (
+        rel !== "" &&
+        !rel.startsWith("..") &&
+        !path.isAbsolute(rel) &&
+        !inTree &&
+        existsSync(path.join(repo, ".git"))
+      ) {
+        repos.add(repo)
+      }
+    }
+    if (repos.size > 0) {
+      out.set(work, [...repos])
+    }
+  }
+  return out
+}
+
+/** The files at least `FRESH_MIN` made in the last day in a repository, outside git's own and installs. */
+export const freshIn = async (repo: string, min = FRESH_MIN) => {
+  const { out } = await run(
+    [
+      "find",
+      repo,
+      "-xdev",
+      "(",
+      "-name",
+      ".git",
+      "-o",
+      "-name",
+      "node_modules",
+      ")",
+      "-prune",
+      "-o",
+      "-type",
+      "f",
+      "-size",
+      `+${Math.floor(min / 1024)}k`,
+      "-Btime",
+      "-1",
+      "-print",
+    ],
+    120_000,
+  )
+  return out.split("\n").filter((l) => l.startsWith("/"))
+}
+
 /** Each running piece of work (its `SWITCH_WORK`), with the folders its processes work in. */
 const runningWorks = async () => {
   const [ps, cwds] = await Promise.all([
@@ -810,15 +881,29 @@ export const workHolds = async (
     readonly cwds: ReadonlyMap<string, readonly string[]>
     readonly marked: ReadonlyMap<string, string>
     readonly scratch: string
+    readonly code?: string
+    readonly freshMin?: number
   },
   budgets = { builds: BUDGET, keeps: KEEPS_BUDGET },
 ): Promise<readonly WorkHolds[]> => {
-  const folders = workFolders(
-    found?.cwds ?? (await runningWorks()),
-    s.works,
-    found?.marked ?? (await markedFolders()),
-    found?.scratch ?? SCRATCH,
+  const cwds = found?.cwds ?? (await runningWorks())
+  const folders = new Map(
+    workFolders(cwds, s.works, found?.marked ?? (await markedFolders()), found?.scratch ?? SCRATCH),
   )
+  const repos = reposWorkedIn(cwds, s.works, found?.code ?? CODE)
+  const fresh = new Map(
+    await Promise.all(
+      [...new Set([...repos.values()].flat())].map(
+        async (r) => [r, await freshIn(r, found?.freshMin)] as const,
+      ),
+    ),
+  )
+  for (const [work, rs] of repos) {
+    const files = rs.flatMap((r) => fresh.get(r) ?? []).map((folder) => ({ folder, build: false }))
+    if (files.length > 0) {
+      folders.set(work, [...(folders.get(work) ?? []), ...files])
+    }
+  }
   const measure = await sizes([...folders.values()].flat().map((f) => f.folder))
   return [...folders]
     .map(([work, held]) => {
