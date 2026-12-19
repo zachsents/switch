@@ -278,20 +278,53 @@ const unregister = async (paths: readonly string[]) => {
   await Promise.all(paths.map(async (at) => await run([lsregister, "-u", at])))
 }
 
-/** On a Mac: a staged bundle in place of the running one, the running one set aside. */
-const swapBundle = async (release: string) => {
-  const old = retiredOf(RELEASE ?? "dev")
-  await rm(path.dirname(old), { recursive: true, force: true })
-  await mkdir(path.dirname(old), { recursive: true })
-  await rename(bundle, old)
+/** Why a staged bundle isn't where it should be: what's there instead, so the cause shows. */
+const missingStaged = async (fresh: string) => {
+  const folder = path.dirname(fresh)
+  const found = existsSync(folder) ? await readdir(folder) : null
+  return found === null
+    ? `The staged bundle isn't at ${fresh}: its folder is gone too, removed after it was unpacked`
+    : `The staged bundle isn't at ${fresh}: its folder holds ${found.join(", ") || "nothing"}`
+}
+
+/**
+ * On a Mac: a staged bundle in place of the live one, the live one set aside. Nothing moves unless
+ * the staged one is there, so the live bundle is never out of its place for a swap that can't
+ * finish. `done` when this release was already swapped in (the swap was cut off after its rename,
+ * as a core restart dropped the link): the live bundle is the release's, and moving it again would
+ * set it aside and find nothing to put in its place.
+ */
+export const swapIn = async (
+  paths: { readonly live: string; readonly fresh: string; readonly old: string },
+  done: boolean,
+) => {
+  if (done) {
+    return
+  }
+  if (!existsSync(paths.fresh)) {
+    throw new Error(await missingStaged(paths.fresh))
+  }
+  await rm(path.dirname(paths.old), { recursive: true, force: true })
+  await mkdir(path.dirname(paths.old), { recursive: true })
+  await rename(paths.live, paths.old)
   try {
-    await rename(freshOf(release), bundle)
+    await rename(paths.fresh, paths.live)
   } catch (error) {
-    await rename(old, bundle)
+    await rename(paths.old, paths.live)
     throw error
   }
+}
+
+/** The release whose bundle is swapped in on disk, while this run goes on until it exits. */
+let swapped: string | null = null
+
+/** On a Mac: a staged bundle in place of the running one, the running one set aside. */
+const swapBundle = async (release: string) => {
+  const fresh = freshOf(release)
+  await swapIn({ live: bundle, fresh, old: retiredOf(RELEASE ?? "dev") }, swapped === release)
+  swapped = release
   await rm(staging, { recursive: true, force: true })
-  await unregister([freshOf(release), old])
+  await unregister([fresh, retiredOf(RELEASE ?? "dev")])
 }
 
 /**
@@ -423,6 +456,14 @@ const stage = async (url: string, release: string, want: string | null) => {
     }
   }
   await staged.ready
+  // A bundle staged and since gone (the folder removed under this run): fetched again, not swapped.
+  if (want === null && swapped !== release && !existsSync(freshOf(release))) {
+    console.warn(
+      `The staged bundle for ${release} is gone from ${freshOf(release)}: fetching it again`,
+    )
+    staged = { release, ready: stageBundle(url, release) }
+    await staged.ready
+  }
 }
 
 /** A release staged, or staged now, then swapped in: true once it's in place, to exit. */
