@@ -25,14 +25,17 @@ const SHELL = /^(?:\S*\/)?-?(?:sh|bash|zsh|dash|ksh|ssh)\s/u
 /** A command line kept to this: a shell's own preamble is short, its loop's words come next. */
 const CHARS = 8000
 
-/** The command lines of this machine's shells that loop with sleep. */
-export const runningLoops = () =>
-  Bun.spawnSync(["ps", "-A", "-ww", "-o", "args="])
-    .stdout.toString()
+/** The command lines of this machine's shells that loop with sleep; `ps` runs off the thread. */
+export const runningLoops = async () => {
+  const listed = await new Response(
+    Bun.spawn(["ps", "-A", "-ww", "-o", "args="], { stdout: "pipe", stderr: "ignore" }).stdout,
+  ).text()
+  return listed
     .split("\n")
     .map((l) => l.trim().slice(0, CHARS))
     .filter((l) => SHELL.test(l) && LOOP.test(l))
     .toSorted()
+}
 
 /** A command's letters and digits: what a shell's quoting leaves alone. */
 export const bare = (command: string) => command.replaceAll(/[^\p{L}\p{N}]/gu, "")

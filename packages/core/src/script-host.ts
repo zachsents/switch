@@ -98,13 +98,10 @@ const PS =
     ? ["ps", "-A", "-E", "-ww", "-o", "pid=,pgid=,command="]
     : ["ps", "axeww", "-o", "pid=,pgid=,command="]
 
-/** Every process, by pid; on Windows none: runs are found by their jobs. */
-const processes = (): Table => {
-  if (WINDOWS) {
-    return new Map()
-  }
+/** `ps`'s table, by pid. */
+const tableOf = (listed: string): Table => {
   const out = new Map<number, Seen>()
-  for (const row of Bun.spawnSync(PS).stdout.toString().split("\n")) {
+  for (const row of listed.split("\n")) {
     const m = /^\s*(?<pid>\d+)\s+(?<pgid>\d+)\s+(?<command>.+?)\s*$/u.exec(row)
     if (m?.groups) {
       out.set(Number(m.groups.pid), {
@@ -114,6 +111,23 @@ const processes = (): Table => {
     }
   }
   return out
+}
+
+/** Every process, by pid, read as the thread waits; on Windows none: runs are found by their jobs. */
+const processes = (): Table => (WINDOWS ? new Map() : tableOf(Bun.spawnSync(PS).stdout.toString()))
+
+/**
+ * Every process, by pid, the thread free while `ps` runs. A host's look each tick ran it
+ * synchronously on the core's thread (the core's own host is in its process): with the machine
+ * busy, part of a 1.3 s stall (Dec 19 12:43).
+ */
+const processesLater = async (): Promise<Table> => {
+  if (WINDOWS) {
+    return new Map()
+  }
+  const ps = Bun.spawn(PS, { stdout: "pipe", stderr: "ignore" })
+  const [listed] = await Promise.all([new Response(ps.stdout).text(), ps.exited])
+  return tableOf(listed)
 }
 
 /** The number a command line gives after `at`. */
@@ -323,12 +337,10 @@ export const makeScripts = (options: {
     closeSync(out)
     child.unref()
     starts.set(runOf(s), { pid: child.pid, restarts })
+    started += 1
     report(s, child.pid, restarts)
     // Its end is seen at once, not at the next look.
-    void child.exited.then(() => {
-      settle(processes())
-      return null
-    })
+    void child.exited.then(settleSoon)
   }
 
   const startOnWindows = (s: ScriptSpec, restarts: number, run: string) => {
@@ -357,11 +369,9 @@ export const makeScripts = (options: {
     void child.stdin.end()
     child.unref()
     starts.set(runOf(s), { pid: child.pid, restarts })
+    started += 1
     report(s, child.pid, restarts)
-    void child.exited.then(() => {
-      settle(processes())
-      return null
-    })
+    void child.exited.then(settleSoon)
   }
 
   /**
@@ -438,8 +448,11 @@ export const makeScripts = (options: {
     stopping.add(id)
     signal(left, "SIGTERM")
     setTimeout(() => {
-      stopping.delete(id)
-      signal(leftOf(id, processes(), wanted.get(id)), "SIGKILL")
+      void processesLater().then((procs) => {
+        stopping.delete(id)
+        signal(leftOf(id, procs, wanted.get(id)), "SIGKILL")
+        return null
+      })
     }, STOP_GRACE_MS)
   }
 
@@ -472,11 +485,44 @@ export const makeScripts = (options: {
     }
   }
 
+  /** Runs started by this host: a table read from before one doesn't show it. */
+  let started = 0
+  let settling: Promise<void> | null = null
+  let again = false
+  /**
+   * Every script settled against a table read off the thread, one look at a time; a look asked for
+   * meanwhile is one more after it, and a table a start came during is read again.
+   */
+  const settleSoon = async (): Promise<void> => {
+    if (settling !== null) {
+      again = true
+      await settling
+      return
+    }
+    const look = async (): Promise<void> => {
+      again = false
+      const at = started
+      const procs = await processesLater()
+      if (started !== at) {
+        again = true
+      } else if (wanted.size > 0) {
+        settle(procs)
+      }
+      if (again) {
+        await look()
+      }
+    }
+    settling = look().finally(() => {
+      settling = null
+    })
+    await settling
+  }
+
   // A run's shell writes its exit code as it ends (`WRAP`): that file landing is the end of a run
   // this host didn't start (one from the host before it), seen at once as a spawned one's is.
   const ends = watch(dir, { recursive: true }, (_, name) => {
     if (typeof name === "string" && CODE.test(name) && wanted.size > 0) {
-      settle(processes())
+      void settleSoon()
     }
   })
   ends.on("error", () => {
@@ -484,11 +530,11 @@ export const makeScripts = (options: {
   })
 
   /** Each tick: what ended or stopped with no word (a kill, a reboot), and logs past their bound. */
-  const tick = () => {
+  const tick = async () => {
     if (wanted.size === 0) {
       return
     }
-    settle(processes())
+    await settleSoon()
     for (const s of wanted.values()) {
       const log = logFile(s.id)
       if (existsSync(log) && statSync(log).size > MAX_LOG) {

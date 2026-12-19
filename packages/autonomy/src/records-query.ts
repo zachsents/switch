@@ -2168,10 +2168,10 @@ const observed = (old: Row | undefined, r: EventRow, env: Envelope, body: Row, i
   }
 }
 
-/** Every entity the observations read are about, the newest observed last; a `gone` takes one out. */
-const merged = (rows: readonly EventRow[]) => {
+/** Every entity the observations `each` visits are about, the newest observed last; a `gone` takes one out. */
+const merged = (each: (visit: (r: EventRow) => void) => void) => {
   const entities = new Map<string, Row>()
-  for (const r of rows) {
+  each((r) => {
     const env = envelopeOf(r.source, parsed(r.payload))
     const body = isRecord(env?.data) ? env.data : {}
     const id = body.entity
@@ -2180,18 +2180,119 @@ const merged = (rows: readonly EventRow[]) => {
     } else if (env !== null && typeof id === "string") {
       entities.set(id, observed(entities.get(id), r, env, body, id))
     }
-  }
+  })
   return [...entities.values()].toSorted((a, b) =>
     order(Number(a.observed_at), Number(b.observed_at)),
   )
 }
 
+/**
+ * Visits the records of `recordTypes` that pass `where`, in the log's order, a record at a time:
+ * each type's read in its own order through the type index, the reads merged by seq. One
+ * `ORDER BY seq` over them all sorted every record whole in a temporary B-tree: for an entity query
+ * naming none (all 357,507 observations, Dec 19 13:02), 10 to 59 s a run, its sort spilling to disk
+ * while the core's writes waited on the same disk (one held its thread 3.6 s).
+ */
+const eachInLogOrder =
+  (db: Database, recordTypes: readonly string[], where: readonly string[], args: readonly Arg[]) =>
+  (visit: (r: EventRow) => void) => {
+    const sql = `SELECT seq, id, time, source, payload FROM events INDEXED BY events_type WHERE ${["type = ?", ...where].join(" AND ")} ORDER BY seq`
+    const statements = recordTypes.map(() => db.prepare<EventRow, Arg[]>(sql))
+    try {
+      const cursors = statements.map((s, i) => {
+        const rows = s.iterate(recordTypes[i] ?? "", ...args)
+        return { rows, next: rows.next() }
+      })
+      for (;;) {
+        let first: { readonly cursor: (typeof cursors)[number]; readonly row: EventRow } | null =
+          null
+        for (const cursor of cursors) {
+          const { next } = cursor
+          if (next.done !== true && (first === null || next.value.seq < first.row.seq)) {
+            first = { cursor, row: next.value }
+          }
+        }
+        if (first === null) {
+          return
+        }
+        first.cursor.next = first.cursor.rows.next()
+        visit(first.row)
+      }
+    } finally {
+      for (const s of statements) {
+        s.finalize()
+      }
+    }
+  }
+
+/** What `==` compares a field to, or the list `in` looks in. */
+const comparedTo = (c: Extract<Expr, { readonly t: "binary" }>): readonly Expr[] | null => {
+  if (c.op === "==") {
+    return [c.b]
+  }
+  return c.op === "in" && c.b.t === "list" ? c.b.items : null
+}
+
+/** A fact's key, as a JSON path in SQL names it bare. */
+const FACT_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u
+
+/**
+ * What a leading condition requires one of an entity's observations to have said: `facts.<key> ==`
+ * a text or a number, or `in` a list of them. An entity's fact is the last observation's that names
+ * it, so an entity it finds has at least one observation saying so.
+ */
+const factSaid = (c: Expr): { readonly key: string; readonly values: readonly Arg[] } | null => {
+  if (c.t !== "binary" || c.a.t !== "field" || c.a.path.length !== 2 || c.a.path[0] !== "facts") {
+    return null
+  }
+  const [, key = ""] = c.a.path
+  const items = comparedTo(c)
+  if (!FACT_KEY.test(key) || items === null || items.length === 0) {
+    return null
+  }
+  const values = items.flatMap((i) =>
+    i.t === "value" &&
+    (typeof i.v === "string" || (typeof i.v === "number" && Number.isFinite(i.v)))
+      ? [i.v]
+      : [],
+  )
+  return values.length === items.length ? { key, values } : null
+}
+
+/** The entities an observation of says what `said` requires; read in SQL alone, nothing sorted. */
+const sayingIt = (
+  db: Database,
+  known: ReadonlySet<string>,
+  said: { readonly key: string; readonly values: readonly Arg[] },
+) => {
+  const { sql, args } = inTypes(known)
+  sql.push(
+    "json_extract(payload, '$.kind') = 'observation'",
+    `json_extract(payload, '$.data.facts.${said.key}') IN (${said.values.map(() => "?").join(", ")})`,
+  )
+  const found = new Set<string>()
+  for (const r of db
+    .query<{ entity: unknown }, Arg[]>(
+      `SELECT json_extract(payload, '$.data.entity') AS entity FROM events WHERE ${sql.join(" AND ")}`,
+    )
+    .iterate(...args, ...said.values)) {
+    if (typeof r.entity === "string") {
+      found.add(r.entity)
+    }
+  }
+  return found
+}
+
 /** The entities a query on `entities` reads: those its leading `where` names, else all of them. */
 const entityRows = (db: Database, p: Prepared, known: ReadonlySet<string>) => {
-  const { sql, args } = inTypes(known)
-  sql.push("json_extract(payload, '$.kind') IN ('observation', 'gone')")
+  const where = [
+    "source NOT LIKE 'sb:%'",
+    "json_extract(payload, '$.kind') IN ('observation', 'gone')",
+  ]
+  const args: Arg[] = []
+  const byKind = p.entities?.some((e) => e.by === "kind") === true
   // A kind is the latest observation's, so only all of an entity's records tell it.
-  const ids = p.entities === null || p.entities.some((e) => e.by === "kind") ? [] : p.entities
+  const ids = p.entities === null || byKind ? [] : p.entities
   const parts: string[] = []
   for (const e of ids) {
     if (e.by === "exact") {
@@ -2203,9 +2304,26 @@ const entityRows = (db: Database, p: Prepared, known: ReadonlySet<string>) => {
     }
   }
   if (parts.length > 0) {
-    sql.push(`(${parts.join(" OR ")})`)
+    where.push(`(${parts.join(" OR ")})`)
   }
-  return merged(select(db, sql, args))
+  // Only the entities an observation of said each fact it requires; none when one has no such
+  // entity. Not by kind: the ids it read (`members`) wake it for any of that kind.
+  const facts = byKind ? [] : leading(p.query).flatMap((c) => factSaid(c) ?? [])
+  const sayings = facts.map((said) => sayingIt(db, known, said))
+  const [candidates, ...others] = sayings
+  for (const x of candidates ?? []) {
+    if (others.some((found) => !found.has(x))) {
+      candidates?.delete(x)
+    }
+  }
+  if (candidates?.size === 0) {
+    return []
+  }
+  if (candidates !== undefined) {
+    where.push("json_extract(payload, '$.data.entity') IN (SELECT value FROM json_each(?))")
+    args.push(JSON.stringify([...candidates]))
+  }
+  return merged(eachInLogOrder(db, [...known], where, args))
 }
 
 /** Runs a prepared query over the log as it is now. */

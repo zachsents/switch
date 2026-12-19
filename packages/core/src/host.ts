@@ -748,7 +748,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     Effect.forever(
       Effect.andThen(
         Effect.suspend(() => Effect.sleep(SCRIPT_TICK_MS + Math.random() * 5000)),
-        Effect.sync(scripts.tick),
+        Effect.promise(scripts.tick),
       ),
     ),
   )
@@ -783,8 +783,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     Effect.forever(
       Effect.andThen(
         Effect.sleep(LOOPS_MS),
-        Effect.sync(() => {
-          emit({ t: "loops", commands: runningLoops() })
+        Effect.promise(async () => {
+          emit({ t: "loops", commands: await runningLoops() })
         }),
       ),
     ),
