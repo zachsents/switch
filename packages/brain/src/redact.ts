@@ -6,7 +6,8 @@
 //   (Karp and Rabin, 1987): a rolling hash over every WINDOW characters, cut to BUCKETS so a prefix
 //   names nothing, and each hit checked against SHA-256(salt ‖ the form). All-digit forms count
 //   only between non-digits, numbers written in groups ("4111 1111 …", "123-45-6789") by their
-//   digits, and a security code or PIN, too short to know alone, after its label.
+//   digits, and a security code or PIN, too short to know alone, near its label on its line (either
+//   side), or as a value alone in a record that names a code.
 // - Known shapes: gitleaks' ruleset (gitleaks.toml, github.com/gitleaks/gitleaks v8.30.1's
 //   config/gitleaks.toml, MIT, Copyright (c) 2019 its author, as its LICENSE says), read as its
 //   detector reads it: keywords first, the secret group, entropy and allowlists; and card numbers,
@@ -417,9 +418,20 @@ const luhn = (digits: string) => {
 
 /** Digits in groups, or alone, never part of a word or a decimal. */
 const NUMBER = /(?<![\w.])\d+(?:[ -]\d+)*(?![\w]|\.\d)/gu
-/** A number after its label: how a known security code or PIN, too short to know alone, is written. */
-const LABELLED =
-  /(?<![\w/-])(?:cvc2?|cvv2?|security code|pin)(?:[ \t]*[:#=][ \t]*|[ \t]+)(?<value>\d{3,12})(?![\w]|\.\d)/giu
+/**
+ * What names a security code, a PIN or a one-time code: a known one, too short to know alone, is
+ * known near it. A form's field shows its name and its value apart (`AXTextField "Security code"
+ * desc="Security code" value="…"`, `<input name="cvc" value="…">`), so near is either side of it on
+ * its line, not only right after it.
+ */
+export const CODE_LABEL =
+  /(?<![\p{L}\p{N}])(?:cvc2?|cvv2?|csc|cid|security[ _-]?code|card[ _-]?code|verification[ _-]?(?:code|value)|pin(?:[ _-]?(?:code|number))?|passcode|one[ _-]?time[ _-]?(?:code|password|passcode)|otp|cc[ _-]?csc)(?![\p{L}])/giu
+/** Whether a text holds a code's name: CODE_LABEL, once, from the start. */
+const NAMES_CODE = new RegExp(CODE_LABEL.source, "iu")
+/** How far either side of its label a known code is looked for, on the label's line. */
+const NEAR = 160
+/** A number that may be a code: digits alone, never part of a word or a decimal. */
+const SHORT_NUMBER = /(?<![\w.])\d{3,12}(?![\w]|\.\d)/gu
 
 interface Span {
   readonly start: number
@@ -520,16 +532,44 @@ const numbersIn = (text: string, out: Span[]) => {
   }
 }
 
-/** A known security code or PIN after its label. */
+/** A known security code or PIN near its label, on the label's line: before it or after it. */
 const labelledIn = (text: string, out: Span[]) => {
-  for (const m of text.matchAll(LABELLED)) {
-    const value = m.groups?.value ?? ""
-    const label = knownNumber(value)
-    if (label !== null) {
-      const at = m.index + m[0].length - value.length
-      out.push({ start: at, end: at + value.length, label, rank: 0 })
+  let any = false
+  for (const k of sets.values()) {
+    any ||= k.digitLengths.size > 0
+  }
+  if (!any) {
+    return
+  }
+  let covered = 0
+  for (const m of text.matchAll(CODE_LABEL)) {
+    const lineStart = text.lastIndexOf("\n", m.index) + 1
+    const lineEnd = text.indexOf("\n", m.index)
+    const from = Math.max(lineStart, m.index - NEAR, covered)
+    const to = Math.min(lineEnd === -1 ? text.length : lineEnd, m.index + m[0].length + NEAR)
+    if (from < to) {
+      for (const n of text.slice(from, to).matchAll(SHORT_NUMBER)) {
+        const label = knownNumber(n[0])
+        if (label !== null) {
+          out.push({ start: from + n.index, end: from + n.index + n[0].length, label, rank: 0 })
+        }
+      }
+      covered = to
     }
   }
+}
+
+/** A value that is a known code alone (`"123"`), in a record that names a code (`{label: "CVC"}`). */
+const codeIn = (record: object) =>
+  Object.entries(record).some(
+    ([k, v]) =>
+      NAMES_CODE.test(k) || (typeof v === "string" && v.length < 200 && NAMES_CODE.test(v)),
+  )
+
+/** The label a set knows `text` by, when it's a code alone: digits, nothing else. */
+const knownCode = (text: string) => {
+  const digits = text.trim()
+  return /^\d{3,12}$/u.test(digits) ? knownNumber(digits) : null
 }
 
 /** The rules whose keywords `text` holds, as gitleaks picks them. */
@@ -677,8 +717,13 @@ export const redactValue = (value: unknown, found: string[] = []): unknown => {
     Object.getPrototypeOf(value) === Object.prototype
   ) {
     let out: Record<string, unknown> | null = null
+    const coded = codeIn(value)
     for (const [k, x] of Object.entries(value)) {
-      const y = redactValue(x, found)
+      const code = coded && typeof x === "string" ? knownCode(x) : null
+      if (code !== null) {
+        found.push(code)
+      }
+      const y = code === null ? redactValue(x, found) : `[${code}]`
       if (y !== x) {
         out ??= { ...value }
         out[k] = y
@@ -690,8 +735,19 @@ export const redactValue = (value: unknown, found: string[] = []): unknown => {
 }
 
 /** A record's values redacted, as `redactValue` does. */
-export const redactRecord = (record: object, found: string[] = []): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(record).map(([k, v]) => [k, redactValue(v, found)]))
+export const redactRecord = (record: object, found: string[] = []): Record<string, unknown> => {
+  const coded = codeIn(record)
+  return Object.fromEntries(
+    Object.entries(record).map(([k, v]) => {
+      const code = coded && typeof v === "string" ? knownCode(v) : null
+      if (code !== null) {
+        found.push(code)
+        return [k, `[${code}]`]
+      }
+      return [k, redactValue(v, found)]
+    }),
+  )
+}
 
 // ——— Pictures ———
 

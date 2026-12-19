@@ -4,7 +4,7 @@ import { expect, test } from "bun:test"
 import { Effect, Exit } from "effect"
 import { Rejected } from "switch-ext-kit"
 
-import { failure } from "./hands.ts"
+import { failure, keepConcealed, withConcealed } from "./hands.ts"
 import { source } from "./hands-source.ts"
 
 test("the screen locked behind the password is a refusal, answered but not a fault", () => {
@@ -28,7 +28,7 @@ test("a fault (no Accessibility permission, a helper that died) stays an error",
 test("a refusal thrown in a tool's task reaches the kit still a checked Rejected", async () => {
   const exit = await Effect.runPromiseExit(
     Effect.tryPromise({
-      try: () => Promise.reject(failure("ui", 1, { error: "no ui op x", refused: true })),
+      try: async () => Promise.reject(failure("ui", 1, { error: "no ui op x", refused: true })),
       catch: (e) => (e instanceof Error ? e : new Error(String(e))),
     }),
   )
@@ -53,4 +53,31 @@ test("unlocking declares the person active, so the lock screen checks the passwo
   expect(unlock.lastIndexOf("declareActive()", unlock.indexOf("post(36)"))).toBeGreaterThan(
     unlock.indexOf("typeText(value)"),
   )
+})
+
+test("a field's value is concealed when it's secure, named as a code or password, or a secret went in", () => {
+  const conceal = source.slice(source.indexOf("func concealed("))
+  expect(conceal).toContain('subrole == "AXSecureTextField"')
+  expect(conceal).toContain("concealedFields.contains(signature(e))")
+  expect(conceal).toContain("concealedWords.firstMatch")
+  // Every value shown goes through it: describe, find's match, the focused field.
+  expect(source).toContain('return concealed(e) ? "[concealed]" : v')
+  expect(source).toContain('if concealed(e) {\n    out["concealed"] = true')
+  // set and type with a secret remember where it went.
+  const set = source.slice(source.indexOf('case "set" where s["secret"]'))
+  expect(set.indexOf("remember(e)")).toBeLessThan(set.indexOf('case "set":'))
+  const type = source.slice(source.indexOf('case "type" where s["secret"]'))
+  expect(type.indexOf("remember(raw as! AXUIElement)")).toBeLessThan(type.indexOf('case "type":'))
+})
+
+test("the fields a secret went into are kept and given to every read after", () => {
+  expect(withConcealed("ui", { op: "find" })).toEqual({ op: "find" })
+  keepConcealed('noise\n{"conceal":["123\\u001fAXTextField\\u001f\\u001f\\u001fSecurity code"]}\n')
+  keepConcealed('{"conceal": broken')
+  expect(withConcealed("ui", { op: "find" })).toEqual({
+    op: "find",
+    conceal: ["123\u001FAXTextField\u001F\u001F\u001FSecurity code"],
+  })
+  expect(withConcealed("focused", { pid: 1 })).toHaveProperty("conceal")
+  expect(withConcealed("glance", {})).toEqual({})
 })

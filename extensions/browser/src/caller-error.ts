@@ -1,6 +1,8 @@
 // What a caller asked for that can't be done as asked: its mistake to fix, never the extension failing.
 import { Rejected } from "switch-ext-kit"
 
+import { maskReleased } from "./released.ts"
+
 /**
  * The caller's to resolve (a missing or invalid argument, an element that can't take the op, a script
  * of theirs that threw, a pick that names no one suggestion): throw this for it and `act` (`failure`)
@@ -19,10 +21,15 @@ export class CallerError extends Error {
  */
 export const failureOf = (e: unknown) => {
   if (e instanceof Rejected) {
-    return e
+    const reason = maskReleased(e.reason)
+    return reason === e.reason
+      ? e
+      : new Rejected({ reason, ...(e.check !== undefined && { check: e.check }) })
   }
   if (e instanceof CallerError) {
-    return new Rejected({ reason: e.message, check: true })
+    return new Rejected({ reason: maskReleased(e.message), check: true })
   }
-  return e instanceof Error ? e : new Error(String(e))
+  const error = e instanceof Error ? e : new Error(String(e))
+  const message = maskReleased(error.message)
+  return message === error.message ? error : new Error(message)
 }

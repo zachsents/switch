@@ -12,6 +12,7 @@ import type { Done } from "./common.ts"
 import { luhn, redactUrl } from "./guard.ts"
 import { hostOf } from "./accounts.ts"
 import * as keeper from "./keeper.ts"
+import { keepReleased } from "./released.ts"
 import { dropSession, session } from "./session.ts"
 import { FRAME_FIELD, parseKey, Tab } from "./tab.ts"
 import type { Target } from "./ops.ts"
@@ -87,6 +88,7 @@ const fillInFrame = async (
   const released = await keeper.release({ ref: name }, url)
   const [part = ""] = Object.keys(released.values)
   const put = shaped(released.values[part] ?? "", args)
+  keepReleased(put)
   const { held, world } = await tab.fillInFrame(frame, at, put)
   // A field that spaces a card's digits out holds more characters, but the same digits.
   const digits = put.replaceAll(/\D/gu, "").length
@@ -145,6 +147,7 @@ export const fillSecret = async (tab: Tab, args: Json, t: Target): Promise<Done>
   const released = await keeper.release({ ref: name }, url)
   const [part = ""] = Object.keys(released.values)
   const put = shaped(released.values[part] ?? "", args)
+  keepReleased(put)
   const wanted = put.length
   if (dropdown) {
     await tab.page(`chooseSecret(${n}, ${fp}, ${JSON.stringify(put)})`)

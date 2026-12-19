@@ -59,6 +59,39 @@ export const failure = (op: string, code: number, said: unknown): Error => {
 }
 
 /**
+ * The fields a secret went into (ui's set or type with secret), by the helper's signature of each:
+ * their values are concealed in every op after, as a secure field's are.
+ */
+const concealed = new Set<string>()
+/** The ops that read fields' values. */
+const READS = new Set(["ui", "focused"])
+
+/** The fields the helper's standard error says a secret went into, kept. */
+export const keepConcealed = (stderr: string) => {
+  for (const line of stderr.split("\n")) {
+    if (line.startsWith('{"conceal"')) {
+      let said: unknown = null
+      try {
+        said = JSON.parse(line)
+      } catch {
+        said = null
+      }
+      const list =
+        typeof said === "object" && said !== null && "conceal" in said ? said.conceal : []
+      for (const sig of Array.isArray(list) ? list : []) {
+        if (typeof sig === "string") {
+          concealed.add(sig)
+        }
+      }
+    }
+  }
+}
+
+/** What the helper's args carry of the fields to conceal. */
+export const withConcealed = (op: string, args: Record<string, unknown>) =>
+  READS.has(op) && concealed.size > 0 ? { ...args, conceal: [...concealed] } : args
+
+/**
  * Runs one op; fails with its error. `secrets` (reference → value, from the vault) go in on its
  * standard input, never its command line, and every secret that went in is masked in what it says.
  */
@@ -68,17 +101,23 @@ export const hands = async (
   secrets: Record<string, string> | null = null,
 ): Promise<unknown> => {
   const bin = await helper()
-  const argv = [bin, op, JSON.stringify(secrets === null ? args : { ...args, secrets: true })]
+  const given = withConcealed(op, args)
+  const argv = [bin, op, JSON.stringify(secrets === null ? given : { ...given, secrets: true })]
   const proc = Bun.spawn(argv, {
     stdin: secrets === null ? "ignore" : "pipe",
     stdout: "pipe",
-    stderr: "ignore",
+    stderr: "pipe",
   })
   if (secrets !== null && proc.stdin) {
     await proc.stdin.write(JSON.stringify(secrets))
     await proc.stdin.end()
   }
-  const [code, raw] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+  const [code, raw, said] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ])
+  keepConcealed(said)
   const out = masked(raw)
   const value = out.trim() === "" ? null : parse(out)
   if (code !== 0) {

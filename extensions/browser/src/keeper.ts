@@ -7,6 +7,7 @@ import { seal, sealedKey, openSealed } from "switch-ext-kit"
 
 import { isJson } from "./chrome.ts"
 import type { Json } from "./chrome.ts"
+import { keepReleased } from "./released.ts"
 import { keychainRead, keychainWrite } from "./vault.ts"
 
 const core = () => process.env.SWITCH_URL ?? "http://127.0.0.1:4871"
@@ -203,6 +204,9 @@ export const release = async (
   const values = isJson(parsed)
     ? Object.fromEntries(Object.entries(parsed).map(([k, x]) => [k, String(x)]))
     : {}
+  for (const v of Object.values(values)) {
+    keepReleased(v)
+  }
   const labels = isJson(r.labels)
     ? Object.fromEntries(Object.entries(r.labels).map(([k, x]) => [k, String(x)]))
     : {}

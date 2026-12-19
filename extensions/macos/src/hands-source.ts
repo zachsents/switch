@@ -41,7 +41,65 @@ func text(_ e: AXUIElement, _ name: String) -> String? {
   return s
 }
 
+/// Words that name a field whose value is a secret: a password, a security code, a PIN, a one-time
+/// code, a key. Checked on what names the field (title, description, placeholder, help); its
+/// identifier, often run together (Field-cvcInput), by the parts in CONCEALED_IDS.
+let concealedWords = try! NSRegularExpression(
+  pattern: "(?<![\\p{L}\\p{N}])(cvc2?|cvv2?|csc|cid|security[ _-]?code|card[ _-]?code|verification[ _-]?(code|value)|pin([ _-]?(code|number))?|passcode|pass[ _-]?word|passphrase|one[ _-]?time[ _-]?(code|password|passcode)|otp|2fa|cc[ _-]?csc|api[ _-]?key|secret[ _-]?key|access[ _-]?token)(?![\\p{L}])",
+  options: [.caseInsensitive])
+let concealedIds = ["cvc", "cvv", "csc", "password", "passcode", "securitycode", "security-code", "security_code", "onetimecode", "one-time-code", "cc-csc", "cccsc", "pincode", "pin-code", "pin_code"]
+/// Roles whose value is what was typed into them, rather than a label's words.
+let fieldRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSecureTextField", "AXSearchField"]
+
+/// The fields a secret went into (set or type with secret), by signature: given by the caller, who
+/// keeps them across runs, and those this run filled.
+var concealedFields = Set<String>()
+var newlyConcealed: [String] = []
+
+/// What tells a field apart across runs: its app, role and the words that name it.
+func signature(_ e: AXUIElement) -> String {
+  var pid: pid_t = 0
+  AXUIElementGetPid(e, &pid)
+  let parts = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXIdentifier", "AXPlaceholderValue", "AXDOMIdentifier", "AXHelp"].map { text(e, $0) ?? "" }
+  return ([String(pid)] + parts).joined(separator: "\u{1f}")
+}
+
+func remember(_ e: AXUIElement) {
+  let sig = signature(e)
+  if !concealedFields.contains(sig) {
+    concealedFields.insert(sig)
+    newlyConcealed.append(sig)
+  }
+}
+
+/// Whether a field's value is never shown: a secure field, one named as a secret's, or one a secret
+/// went into.
+func concealed(_ e: AXUIElement) -> Bool {
+  let role = text(e, "AXRole") ?? ""
+  let subrole = text(e, "AXSubrole") ?? ""
+  if role == "AXSecureTextField" || subrole == "AXSecureTextField" { return true }
+  if !fieldRoles.contains(role) { return false }
+  if concealedFields.contains(signature(e)) { return true }
+  var names = ["AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp"].compactMap { text(e, $0) }
+  if let label = attribute(e, "AXTitleUIElement"), CFGetTypeID(label) == AXUIElementGetTypeID(),
+    let t = text(label as! AXUIElement, "AXValue") ?? text(label as! AXUIElement, "AXTitle")
+  {
+    names.append(t)
+  }
+  for n in names where concealedWords.firstMatch(in: n, range: NSRange(n.startIndex..., in: n)) != nil {
+    return true
+  }
+  let ids = ["AXIdentifier", "AXDOMIdentifier"].compactMap { text(e, $0)?.lowercased() }
+  return ids.contains { id in concealedIds.contains { id.contains($0) } }
+}
+
+/// What a field holds, as it may be shown: a concealed one's never.
 func valueText(_ e: AXUIElement) -> String? {
+  guard let v = rawValue(e) else { return nil }
+  return concealed(e) ? "[concealed]" : v
+}
+
+func rawValue(_ e: AXUIElement) -> String? {
   guard let v = attribute(e, "AXValue") else { return nil }
   if let s = v as? String { return s.trimmingCharacters(in: .whitespaces).isEmpty ? nil : s }
   if CFGetTypeID(v) == CFBooleanGetTypeID() { return CFBooleanGetValue((v as! CFBoolean)) ? "true" : "false" }
@@ -338,7 +396,9 @@ func focused(_ pid: pid_t) -> Any {
   let e = raw as! AXUIElement
   let secure = text(e, "AXSubrole") == "AXSecureTextField"
   var out: [String: Any] = ["role": text(e, "AXRole") ?? "", "secure": secure]
-  if !secure {
+  if concealed(e) {
+    out["concealed"] = true
+  } else {
     if let v = clip(text(e, "AXValue"), 3000) { out["text"] = v }
     if let s = clip(text(e, "AXSelectedText"), 3000) { out["selection"] = s }
   }
@@ -482,6 +542,7 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
       try? setAttribute(e, "AXValue", "")
       throw refuse("\(describe(e, value: false)) held \(held) characters after setting it, not its \(value.count), so I emptied it: try type")
     }
+    remember(e)
     return ["set": "AXValue", "on": describe(e, value: false), "secret": s["secret"] as! String, "characters": value.count]
   case "set":
     guard let value = s["value"] else { throw refuse("set needs value") }
@@ -501,6 +562,10 @@ func step(_ s: [String: Any], _ defaultApp: String?) throws -> Any {
   case "type" where s["secret"] is String:
     let value = try secret(s)
     typeText(value)
+    // Where it went: the field with focus, its value concealed from here on.
+    if let raw = attribute(root, "AXFocusedUIElement"), CFGetTypeID(raw) == AXUIElementGetTypeID() {
+      remember(raw as! AXUIElement)
+    }
     return ["typed": value.count, "secret": s["secret"] as! String]
   case "type":
     guard let t = s["text"] as? String else { throw refuse("type needs text") }
@@ -537,6 +602,7 @@ func ui(_ args: [String: Any]) throws -> Any {
   let defaultApp = args["app"] as? String
   let steps = args["steps"] as? [[String: Any]] ?? [args]
   var done: [Any] = []
+  defer { if !newlyConcealed.isEmpty { emitConcealed() } }
   for (i, s) in steps.enumerated() {
     do {
       done.append(try step(s, defaultApp))
@@ -547,6 +613,14 @@ func ui(_ args: [String: Any]) throws -> Any {
     }
   }
   return done.count == 1 ? done[0] : ["done": done]
+}
+
+/// The fields this run put a secret in, for the caller to keep (hands.ts): on standard error, a line
+/// of its own, never in what the agent reads.
+func emitConcealed() {
+  let data = (try? JSONSerialization.data(withJSONObject: ["conceal": newlyConcealed])) ?? Data()
+  FileHandle.standardError.write(data)
+  FileHandle.standardError.write(Data("\n".utf8))
 }
 
 // MARK: Follow
@@ -732,6 +806,7 @@ func follow(_ idleAfter: Double) -> Never {
 let argv = CommandLine.arguments
 let op = argv.count > 1 ? argv[1] : ""
 let args = argv.count > 2 ? (try? JSONSerialization.jsonObject(with: Data(argv[2].utf8))) as? [String: Any] ?? [:] : [:]
+concealedFields = Set(args["conceal"] as? [String] ?? [])
 do {
   switch op {
   case "glance": emit(glance())
