@@ -150,7 +150,7 @@ members = ["base", "ui"]
 
 # What the app, its base (base/) and its design system (ui/) take, at one version.
 [workspace.dependencies]
-ui-sdk = { git = "https://github.com/zachsents/ui-sdk-gpui", branch = "gpui-0.3" }
+ui-sdk = { git = "https://github.com/zachsents/ui-sdk-gpui", tag = "v0.6.0" }
 gpui = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSAppearance", "NSView", "NSMenu", "NSMenuItem", "NSEvent", "NSApplication", "NSColor", "NSColorPanel", "NSColorSpace", "NSPanel", "NSWindow", "NSGraphics", "NSRunningApplication", "NSWorkspace", "NSButton", "NSControl", "NSScreen", "block2", "objc2-core-foundation", "NSAccessibility", "NSPasteboard", "NSPasteboardItem", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSSharingService", "libc"] }
