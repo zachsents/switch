@@ -435,8 +435,11 @@ const REGENERABLE = new Set([
 const WORKTREE_QUIET = 24 * HOUR
 /** A subagent's or a tool's output in a Claude session older than this (days) is compressed. */
 const TRANSCRIPT_AGE_DAYS = 3
-/** A session's own transcript older than this (days), and no longer run, is compressed. */
-const SESSION_AGE_DAYS = 7
+/**
+ * A session's own transcript older than this (days), and no longer run, is compressed. A week let
+ * 2.5 GB of 3-to-7-day-old transcripts sit on the Mac mini while its disk was at a build's line.
+ */
+const SESSION_AGE_DAYS = 3
 /** Where a piece of work's worktree lives: nothing else (the user's own checkouts) is ever removed. */
 const workRoots = () => {
   const code = path.join(home, "code")
@@ -668,6 +671,63 @@ export const compressTranscripts = async (
     }
   }
   return freed
+}
+
+/** Where the simulators' devices live, each in a folder named by its udid. */
+const SIMULATOR_DEVICES = path.join(home, "Library/Developer/CoreSimulator/Devices")
+/** A simulator device's state in its device.plist: 1 is shut down. */
+const SHUT_DOWN = "1"
+
+/**
+ * The wallpaper posters' snapshot caches in each shut-down simulator (`scratch/SnapshotCache.cachedb`
+ * in every poster version under PRBPosterExtensionDataStore): renders of the lock screen the
+ * simulator makes again when it next shows one. Each boot adds a set and nothing removes them: 6 GB
+ * in the shared simulator on the Mac mini in December 2026, a third of what it held. The posters
+ * themselves (their configurations, which take a first boot's downloads to make) are kept. A
+ * device that's booted, or changed state within `quietMs`, is left alone.
+ */
+export const tidySimulatorSnapshots = async (
+  devices = SIMULATOR_DEVICES,
+  quietMs = 10 * MINUTE,
+): Promise<readonly Tidied[]> => {
+  const out: Tidied[] = []
+  for (const device of entries(devices).filter((e) => isDir(e))) {
+    const folder = path.join(devices, device.name)
+    const plist = path.join(folder, "device.plist")
+    const changed = existsSync(plist) ? statSync(plist).mtimeMs : Date.now()
+    if (Date.now() - changed < quietMs) {
+      continue
+    }
+    const { code, out: state } = await run(["plutil", "-extract", "state", "raw", plist])
+    if (code !== 0 || state.trim() !== SHUT_DOWN) {
+      continue
+    }
+    const posters = path.join(
+      folder,
+      "data/Library/Application Support/PRBPosterExtensionDataStore",
+    )
+    if (!existsSync(posters)) {
+      continue
+    }
+    const { out: found } = await run(
+      [
+        "find",
+        posters,
+        "-type",
+        "d",
+        "-path",
+        "*/versions/*/scratch/SnapshotCache.cachedb",
+        "-prune",
+      ],
+      120_000,
+    )
+    for (const cache of found
+      .split("\n")
+      .filter((f) => f.endsWith("/scratch/SnapshotCache.cachedb"))) {
+      out.push({ folder: cache, freed: await remove(cache) })
+    }
+  }
+  return out
 }
 
 /** Xcode's per-iOS-version symbol folders for devices it has seen: each is extracted again from a device when connected. */

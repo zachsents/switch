@@ -3,7 +3,13 @@ import { execFileSync, spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { compressTranscripts, tidyDeviceSupport, tidyLeftovers, tidyWorktrees } from "./sweeps.ts"
+import {
+  compressTranscripts,
+  tidyDeviceSupport,
+  tidyLeftovers,
+  tidySimulatorSnapshots,
+  tidyWorktrees,
+} from "./sweeps.ts"
 
 const dir = mkdtempSync(path.join(tmpdir(), "tidy-"))
 afterAll(() => {
@@ -147,5 +153,35 @@ describe("tidyDeviceSupport", () => {
     const done = await tidyDeviceSupport(21, 1, [place])
     expect(done.map((d) => path.basename(d.folder)).toSorted()).toEqual(["17.0", "18.0"])
     expect(existsSync(path.join(place, "19.0"))).toBe(true)
+  })
+})
+
+describe("tidySimulatorSnapshots", () => {
+  test("clears a shut-down simulator's poster snapshots, keeping the posters and a booted one's", async () => {
+    const devices = path.join(dir, "devices")
+    const posters = "data/Library/Application Support/PRBPosterExtensionDataStore/61/Extensions/x"
+    const version = "descriptors/A/versions/1"
+    for (const [udid, state] of [
+      ["down", 1],
+      ["up", 3],
+    ] as const) {
+      const device = path.join(devices, udid)
+      aged(path.join(device, posters, version, "scratch/SnapshotCache.cachedb/bundle"), 2)
+      aged(path.join(device, posters, version, "contents"), 2)
+      const plist = path.join(device, "device.plist")
+      writeFileSync(plist, "{}")
+      execFileSync("plutil", ["-convert", "xml1", plist])
+      execFileSync("plutil", ["-insert", "state", "-integer", String(state), plist])
+      const at = new Date(Date.now() - 3_600_000)
+      utimesSync(plist, at, at)
+    }
+    const done = await tidySimulatorSnapshots(devices)
+    expect(done.map((d) => d.folder)).toEqual([
+      path.join(devices, "down", posters, version, "scratch/SnapshotCache.cachedb"),
+    ])
+    expect(existsSync(path.join(devices, "down", posters, version, "contents"))).toBe(true)
+    expect(
+      existsSync(path.join(devices, "up", posters, version, "scratch/SnapshotCache.cachedb")),
+    ).toBe(true)
   })
 })
