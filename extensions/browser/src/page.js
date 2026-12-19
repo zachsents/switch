@@ -833,13 +833,9 @@
       el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
       r = rectOf(el)
     }
+    // Viewport coordinates, as clicks take them; the whole of an element taller than the viewport.
     const pad = 8
-    return [
-      Math.max(0, r.left - pad),
-      Math.max(0, r.top - pad),
-      Math.min(innerWidth, r.right + pad),
-      Math.min(innerHeight, r.bottom + pad),
-    ]
+    return [r.left - pad, r.top - pad, r.right + pad, r.bottom + pad]
   }
 
   /** Where the page is scrolled to. */

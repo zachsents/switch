@@ -54,6 +54,7 @@ export const OPS = [
   "attach",
   "show",
   "hold",
+  "close_tab",
   "release",
 ] as const
 
@@ -65,6 +66,7 @@ const SESSION_OPS = new Set([
   "attach",
   "show",
   "hold",
+  "close_tab",
   "release",
   "accounts",
   "save_account",
@@ -435,10 +437,16 @@ const screenshot = async (tab: Tab, args: Json) => {
       await tab.page("unmark()").catch(() => null)
     }
   }
+  const [x0, y0, x1, y1] = shot.region.map(Math.round)
+  const outside =
+    shot.region[0] < 0 ||
+    shot.region[1] < 0 ||
+    shot.region[2] > shot.viewport.width ||
+    shot.region[3] > shot.viewport.height
   let text =
     region === null
       ? `Screenshot of the viewport, ${shot.width}×${shot.height}: its pixels are click coordinates (x, y).`
-      : `Screenshot of x ${Math.round(region[0])}–${Math.round(region[2])}, y ${Math.round(region[1])}–${Math.round(region[3])} at ${zoom}×: image pixel (px, py) is page point (${Math.round(region[0])} + px/${zoom}, ${Math.round(region[1])} + py/${zoom}).`
+      : `Screenshot of x ${x0}–${x1}, y ${y0}–${y1} (viewport coordinates, as clicks take them) at ${zoom}×: image pixel (px, py) is click point (${x0} + px/${zoom}, ${y0} + py/${zoom}).${outside ? ` Part of it is outside the ${shot.viewport.width}×${shot.viewport.height} viewport: scroll before clicking there.` : ""}`
   if (marked !== null) {
     text += `\nNumbered on it:\n${marked.elements
       .filter((e) => e.offscreen === null)
@@ -587,6 +595,9 @@ const consoleOp = (tab: Tab, args: Json) => {
   const shown = lines.slice(-60).join("\n")
   return done(shown === "" ? "No console messages since the tab was opened." : cut(shown))
 }
+
+/** A tab as Chrome describes it: its title and address. */
+const tabLine = (t: Json) => `${str(t.title) || "(untitled)"} — ${redactUrl(str(t.url))}`
 
 /** One op. */
 const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
@@ -806,15 +817,39 @@ const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
         `The tab stays open for ${hours} hours (or until released), for whatever waits on it.`,
       )
     }
+    case "close_tab": {
+      const back = await chrome.call("back_tab", { session: tab.name }, 15_000)
+      if (!isJson(back)) {
+        throw new CallerError(
+          "This session is on the tab it started on: no page opened a tab it moved to, so there's none to go back to (release ends the session, closing its tabs)",
+        )
+      }
+      tab.s.forget()
+      await tab.ensure()
+      const left = isJson(back.left) ? back.left : {}
+      return done(
+        `${back.closed === true ? "Closed" : "Let go of"} ${tabLine(left)}, and went back to the tab it came from.\n${await nowOn(tab)}`,
+      )
+    }
     case "release": {
       const keep = args.keep === true
-      await chrome.call("release", { session: tab.name, keepOpen: keep }, 15_000)
+      const ended = await chrome.call("release", { session: tab.name, keepOpen: keep }, 15_000)
       noteHeld(tab.name, 0)
       tab.s.forget()
+      const tabs = (key: string) =>
+        isJson(ended) && Array.isArray(ended[key]) ? ended[key].filter(isJson).map(tabLine) : []
+      const closed = tabs("closed")
+      const kept = tabs("kept")
       return done(
-        keep
-          ? "Released: the tab is left open for the user, out of the agents' tab group."
-          : "Released: its tabs are closed, and taken-over tabs handed back.",
+        [
+          keep
+            ? "Released: its tabs are left open for the user, out of the agents' tab group."
+            : "Released.",
+          closed.length > 0 ? `Closed: ${closed.join("; ")}.` : "",
+          kept.length > 0 ? `Left open: ${kept.join("; ")}.` : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
       )
     }
     default: {

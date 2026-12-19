@@ -11,6 +11,7 @@ import { ScriptError } from "./script-error.ts"
 import type { Json } from "./chrome.ts"
 import { isJson } from "./chrome.ts"
 import { frameAt } from "./frame-at.ts"
+import { clipFor } from "./shot.ts"
 import { redact } from "./guard.ts"
 import { session } from "./session.ts"
 import type { Session } from "./session.ts"
@@ -280,8 +281,6 @@ const copied = (result: Json): unknown => {
   }
   return str(result.description) || "(a value that can't be copied out)"
 }
-
-const clamp = (v: number, hi: number) => Math.min(Math.max(v, 0), hi)
 
 /** A session's tab, with its gate held: every op on it goes through here. */
 /** A frame from another site in the tab, and its own debugger session when it has one. */
@@ -872,33 +871,27 @@ export class Tab {
 
   /**
    * A JPEG of the viewport at CSS-pixel size (so its pixels are click coordinates), or of a region
-   * of it, `zoom` times larger. Works while the tab is in the background.
+   * `zoom` times larger: in the viewport's coordinates, as clicks take them, reaching anywhere on the
+   * page (above the viewport is negative y). Chrome's clip is in the document's coordinates, so the
+   * region is moved by how far the page is scrolled. Works while the tab is in the background. Says
+   * the region it took, in the viewport's coordinates, cut to the page (shot.ts).
    */
   async screenshot(region: readonly [number, number, number, number] | null, zoom: number) {
-    const { width, height, zoom: pageZoom } = await this.viewport()
+    const metrics = await this.cdp("Page.getLayoutMetrics")
     const world = await this.worldId()
     const ratio = num(await this.evaluate(world, "devicePixelRatio")) ?? 1
-    const [a, b, c, d] = region ?? [0, 0, width, height]
-    const x0 = clamp(a, width)
-    const y0 = clamp(b, height)
-    const x1 = clamp(c, width)
-    const y1 = clamp(d, height)
-    if (x1 - x0 < 1 || y1 - y0 < 1) {
-      throw new CallerError(`That region is outside the viewport (${width}×${height})`)
-    }
-    const clip = {
-      x: x0 * pageZoom,
-      y: y0 * pageZoom,
-      width: (x1 - x0) * pageZoom,
-      height: (y1 - y0) * pageZoom,
-      scale: zoom / ratio,
-    }
-    const shot = await this.cdp("Page.captureScreenshot", { format: "jpeg", quality: 70, clip })
+    const at = clipFor(metrics, region, zoom, ratio)
+    const shot = await this.cdp("Page.captureScreenshot", {
+      format: "jpeg",
+      quality: 70,
+      clip: at.clip,
+      captureBeyondViewport: at.beyond,
+    })
     const data = str(shot.data)
     if (data === "") {
       throw new Error("Chrome sent no image")
     }
-    return { data, width: Math.round((x1 - x0) * zoom), height: Math.round((y1 - y0) * zoom) }
+    return { data, ...at.size, region: at.region, viewport: at.viewport }
   }
 
   /** The `<input type=file>` behind element `n`, as a debugger handle (`loose`: or the page's only one). */

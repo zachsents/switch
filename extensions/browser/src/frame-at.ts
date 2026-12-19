@@ -14,6 +14,8 @@ export type Send = (method: string, params: Json) => Promise<Json>
  * own (a site other than the page's), whose element is all the page's process holds of it. Null when
  * the point is on the page itself.
  *
+ * `at` is in the viewport's coordinates, as a click's; the page may be scrolled.
+ *
  * The hit test skips what has pointer-events: none, as a click does: a page may lay a layer like that
  * over its card boxes (a border or a placeholder drawn above the frame), and the box is still what a
  * click there reaches.
@@ -22,9 +24,12 @@ export const frameAt = async (
   send: Send,
   at: { x: number; y: number },
 ): Promise<{ frameId: string; own: boolean } | null> => {
+  // The hit test takes the document's coordinates; a point, as clicks give it, is the viewport's.
+  const metrics = await send("Page.getLayoutMetrics", {})
+  const view = isJson(metrics.cssVisualViewport) ? metrics.cssVisualViewport : {}
   const hit = await send("DOM.getNodeForLocation", {
-    x: Math.round(at.x),
-    y: Math.round(at.y),
+    x: Math.round(at.x + (num(view.pageX) ?? 0)),
+    y: Math.round(at.y + (num(view.pageY) ?? 0)),
     includeUserAgentShadowDOM: false,
     ignorePointerEventsNone: false,
   })

@@ -320,18 +320,60 @@ async function release(session, keepOpen = false) {
   const meta = (await getSessions())[session]
   await setSession(session, null)
   used.delete(session)
-  if (!meta) return
+  const closed = []
+  const kept = []
+  if (!meta) return { closed, kept }
   const theirs = meta.adopted ? meta.tabId : meta.handBack
   for (const tabId of [meta.tabId, ...meta.others]) {
     if (!(await tabExists(tabId))) continue
+    const tab = await chrome.tabs.get(tabId).catch(() => null)
+    const said = { tabId, url: tab?.url ?? "", title: tab?.title ?? "" }
     if (!keepOpen && tabId !== theirs) {
       await closeTab(tabId)
+      closed.push(said)
       continue
     }
     attached.delete(tabId)
     await chrome.debugger.detach({ tabId }).catch(() => undefined)
     if (tabId !== theirs) await ungroupTab(tabId)
+    kept.push(said)
   }
+  return { closed, kept }
+}
+
+/**
+ * Takes a session back to the tab it came from, when the page opened a new one it moved to (a
+ * link's, a popup's): that tab closes (a tab the session took over is let go of instead), and the
+ * session drives the one before it again, as it was.
+ */
+async function backTab(session) {
+  const meta = (await getSessions())[session]
+  if (!meta || meta.others.length === 0) return null
+  const others = [...meta.others]
+  let previous = others.pop()
+  while (previous != null && !(await tabExists(previous))) previous = others.pop()
+  if (previous == null) return null
+  const current = await chrome.tabs.get(meta.tabId).catch(() => null)
+  const left = { tabId: meta.tabId, url: current?.url ?? "", title: current?.title ?? "" }
+  const wasTheirs = meta.adopted
+  const backToTheirs = previous === meta.handBack
+  await setSession(session, {
+    ...meta,
+    tabId: previous,
+    others,
+    adopted: backToTheirs,
+    handBack: backToTheirs ? undefined : meta.handBack,
+  })
+  if (current) {
+    if (wasTheirs) {
+      attached.delete(meta.tabId)
+      await chrome.debugger.detach({ tabId: meta.tabId }).catch(() => undefined)
+    } else {
+      await closeTab(meta.tabId)
+    }
+  }
+  const now = await chrome.tabs.get(previous)
+  return { left, closed: !wasTheirs, tabId: previous, url: now.url ?? "", title: now.title ?? "" }
 }
 
 /**
@@ -444,8 +486,12 @@ const hands = {
   },
 
   async release({ session, keepOpen }) {
-    await release(session, keepOpen)
-    return null
+    return await release(session, keepOpen)
+  },
+
+  /** Back to the tab the session came from, closing the one the page opened (`backTab`). */
+  async back_tab({ session }) {
+    return await backTab(session)
   },
 
   /** Brings the session's tab to the front. */

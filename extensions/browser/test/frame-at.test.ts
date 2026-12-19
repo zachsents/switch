@@ -29,7 +29,9 @@ const checkout = Bun.serve({
   hostname: "127.0.0.1",
   fetch: (req) => {
     const host = new URL(req.url).searchParams.get("card") ?? "localhost"
+    const pad = Number(new URL(req.url).searchParams.get("pad") ?? "0")
     return html(`
+      <div style="height:${pad}px"></div>
       <p id="title" style="margin:0;height:40px">Payment</p>
       <div style="position:relative;width:300px;height:50px;margin-left:40px">
         <iframe id="card" src="http://${host}:${card.port}/" style="border:0;width:300px;height:50px"></iframe>
@@ -75,6 +77,20 @@ test("a point on the page's own text is no frame", async () => {
   const page = await devtools(`http://127.0.0.1:${checkout.port}/?card=localhost`)
   try {
     expect(await frameAt(page.send, { x: 20, y: 20 })).toBeNull()
+  } finally {
+    await page.close()
+  }
+}, 30_000)
+
+test("on a scrolled page, a point in the viewport's coordinates (as a click's) finds the card's frame", async () => {
+  // The card's box is 1000px further down, and the page scrolled 1000px: it's where it was on screen.
+  const page = await devtools(`http://127.0.0.1:${checkout.port}/?card=localhost&pad=1000`)
+  try {
+    await page.send("Runtime.evaluate", {
+      expression: "document.body.style.height = '3000px'; scrollTo(0, 1000)",
+    })
+    const got = await frameAt(page.send, { x: 150, y: 65 })
+    expect(got).toEqual({ frameId: await cardFrame(page.send), own: true })
   } finally {
     await page.close()
   }

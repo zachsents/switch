@@ -37,7 +37,8 @@ export const nowOn = async (tab: Tab) => {
   }
   if (log.moved) {
     log.moved = false
-    said += "\nThe page opened a new tab, and this session moved to it."
+    said +=
+      "\nThe page opened a new tab, and this session moved to it (close_tab closes it and goes back)."
   }
   return said
 }
