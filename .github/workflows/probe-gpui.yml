@@ -56,7 +56,7 @@ jobs:
       - name: build
         run: |
           # Probe only: each picture's viewport and the window's bounds, as gpui gives them.
-          perl -0pi -e 's/\|_, window, _\| window\.render_to_image\(\)/|_, window, _| { eprintln!("viewport: {:?} bounds: {:?}", window.viewport_size(), window.bounds()); window.render_to_image() }/g' src/widgets/basic/controls_shot.rs src/widgets/basic/gallery.rs src/widgets/charts/gallery.rs
+          perl -0pi -e 's/\|_, window, _\| window\.render_to_image\(\)/|_, window, cx| { eprintln!("viewport: {:?} bounds: {:?} visible: {:?}", window.viewport_size(), window.bounds(), window.display(cx).map(|d| d.visible_bounds())); window.render_to_image() }/g' src/widgets/basic/controls_shot.rs src/widgets/basic/gallery.rs src/widgets/charts/gallery.rs
           git diff --stat
           cargo build --features shot > build.log 2>&1 || { tail -60 build.log; exit 1; }
       - name: shoot
