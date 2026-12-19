@@ -20,7 +20,7 @@ export default defineConfig({
     {
       // A Worker's postMessage takes a transfer list, not a targetOrigin; the rule can't tell it
       // from window.postMessage, as its docs say.
-      files: ["packages/brain/src/readers.ts"],
+      files: ["packages/brain/src/readers.ts", "packages/core/src/stalls.ts"],
       rules: { "unicorn/require-post-message-target-origin": "off" },
     },
   ],

@@ -11,7 +11,7 @@ import { Effect, Queue, Stream } from "effect"
 import { CloseItem, getItem, items } from "./items.ts"
 import type { ActionItem } from "./items.ts"
 import { field } from "./json.ts"
-import { noteType, prepare, run, wakes } from "./records-query.ts"
+import { byEntityAlone, noteType, prepare, run, wakes } from "./records-query.ts"
 import type { Prepared } from "./records-query.ts"
 
 /** How often a query runs, at the most. */
@@ -30,6 +30,11 @@ interface Watch {
   next: number
   ran: number | null
   failing: string | null
+  /**
+   * The log's head its last run found nothing through, for one `byEntityAlone`: the next reads only
+   * the entities later records are about. Its first run here reads them all.
+   */
+  through: number | null
 }
 
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max)}…`)
@@ -50,6 +55,7 @@ const watchOf = (i: ActionItem | null, zone: string): Watch | null => {
       next: 0,
       ran: null,
       failing: null,
+      through: null,
     }
   } catch {
     return null
@@ -57,23 +63,38 @@ const watchOf = (i: ActionItem | null, zone: string): Watch | null => {
 }
 
 /**
- * Its first row now, or why it can't run; with the entities the run read (`members`), which the
- * run keeps on the query it was given, a copy in the reader, for `firstRow` to keep on the watch's.
+ * Its first row now, or why it can't run, from entities records after `after` are about when it's
+ * given; with the head it ran through and the entities the run read (`members`), which the run keeps
+ * on the query it was given, a copy in the reader, for `firstRow` to keep on the watch's.
  */
-const firstRowRead = defineRead("autonomy/resolve/first-row", (db, p: Prepared, zone: string) => {
-  try {
-    return { row: run(db, p, Date.now(), zone).rows[0] ?? null, members: p.members }
-  } catch (error) {
-    return { error: messageOf(error), members: p.members }
-  }
-})
+const firstRowRead = defineRead(
+  "autonomy/resolve/first-row",
+  (db, p: Prepared, zone: string, after: number | null) => {
+    // In the read's one transaction: what it ran through is what it read.
+    const head =
+      db.query<{ seq: number | null }, []>("SELECT max(seq) AS seq FROM events").get()?.seq ?? 0
+    try {
+      return { row: run(db, p, Date.now(), zone, after).rows[0] ?? null, head, members: p.members }
+    } catch (error) {
+      return { error: messageOf(error), members: p.members }
+    }
+  },
+)
 
 /** Its first row now, or why it can't run. */
-const firstRow = (brain: BrainShape, p: Prepared, zone: string) =>
-  Effect.map(brain.read(firstRowRead, p, zone), (found) => {
-    p.members = found.members
-    return found
-  })
+const firstRow = (brain: BrainShape, watch: Watch, zone: string) =>
+  Effect.map(
+    brain.read(
+      firstRowRead,
+      watch.prepared,
+      zone,
+      byEntityAlone(watch.prepared) ? watch.through : null,
+    ),
+    (found) => {
+      watch.prepared.members = found.members
+      return found
+    },
+  )
 
 const headRead = defineRead(
   "autonomy/resolve/head",
@@ -148,7 +169,7 @@ export const resolveWatch = Effect.gen(function* watching() {
         continue
       }
       const started = performance.now()
-      const found = yield* firstRow(brain, watch.prepared, zone)
+      const found = yield* firstRow(brain, watch, zone)
       const took = performance.now() - started
       watch.ran = Date.now()
       watch.dirty = false
@@ -163,6 +184,9 @@ export const resolveWatch = Effect.gen(function* watching() {
         yield* Effect.ignore(close(watch, found.row), { log: "Warn" })
       } else {
         watch.failing = null
+        if (found.row === null && byEntityAlone(watch.prepared)) {
+          watch.through = found.head
+        }
       }
     }
     const due = [...watches.values()].flatMap((w) => [

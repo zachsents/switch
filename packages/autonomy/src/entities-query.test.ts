@@ -4,16 +4,20 @@
 import { Database } from "bun:sqlite"
 import { describe, expect, spyOn, test } from "bun:test"
 
-import { prepare, run } from "./records-query.ts"
+import { byEntityAlone, prepare, run } from "./records-query.ts"
 
 const ZONE = "UTC"
 
-const brain = () => {
+const brain = (entityIndex = true) => {
   const db = new Database(":memory:", { strict: true })
   db.run(`CREATE TABLE events (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, time INTEGER NOT NULL,
     type TEXT NOT NULL, v INTEGER NOT NULL, source TEXT NOT NULL, payload TEXT NOT NULL)`)
   db.run("CREATE INDEX events_type ON events (type, seq)")
   db.run("CREATE INDEX events_time_type ON events (time, type)")
+  if (entityIndex) {
+    db.run(`CREATE INDEX events_entity ON events (type, json_extract(payload, '$.data.entity'), seq)
+      WHERE json_extract(payload, '$.data.entity') IS NOT NULL`)
+  }
   return db
 }
 
@@ -55,8 +59,8 @@ observe(db, "crm.observation", "msg:3", {}, "gone")
 observe(db, "mail.observation", "msg:4", { from: "a@x.com", subject: "Late", n: 7 })
 observe(db, "mail.observation", "msg:4", { from: "c@x.com" })
 
-const ids = (text: string) =>
-  run(db, prepare(text, ZONE), 5000, ZONE).rows.map((r) => [
+const ids = (text: string, after: number | null = null) =>
+  run(db, prepare(text, ZONE), 5000, ZONE, after).rows.map((r) => [
     r.id,
     typeof r.facts === "object" && r.facts !== null && "subject" in r.facts
       ? r.facts.subject
@@ -118,5 +122,76 @@ describe("entities", () => {
         expect(planOf(db, sql)).not.toContain("TEMP B-TREE")
       }
     }
+  })
+
+  test("an entity it names is read through its own index, as are the few a fact narrows to", () => {
+    for (const text of [
+      'entities | where id == "msg:2"',
+      'entities | where facts.from == "a@x.com"',
+    ]) {
+      const prepared = spyOn(db, "prepare")
+      run(db, prepare(text, ZONE), 5000, ZONE)
+      const sqls = prepared.mock.calls.map(([sql]) => sql)
+      prepared.mockRestore()
+      expect(sqls.length).toBeGreaterThan(0)
+      for (const sql of sqls) {
+        const plan = planOf(db, sql)
+        expect(plan).toContain("events_entity")
+        expect(plan).not.toContain("TEMP B-TREE")
+      }
+    }
+  })
+
+  test("after a seq, only the entities later records are about, each folded whole", () => {
+    // Through seq 3 msg:2 had no a@x.com; seq 4 gave it, and its subject came from seq 3.
+    expect(
+      ids('entities | where facts.from == "a@x.com" and facts.subject contains "sign"', 3),
+    ).toEqual([["msg:2", "Signing Summary"]])
+    // msg:1 matched, but nothing about it came after seq 2.
+    expect(ids('entities | where facts.subject == "Renamed"', 2)).toEqual([])
+    expect(ids('entities | where facts.subject == "Renamed"', 1)).toEqual([["msg:1", "Renamed"]])
+    expect(ids('entities | where id == "msg:4"', 6)).toEqual([["msg:4", "Late"]])
+    expect(ids('entities | where id == "msg:1"', 6)).toEqual([])
+    // A gone after it takes the entity out as ever.
+    expect(ids("entities", 4)).toEqual([["msg:4", "Late"]])
+  })
+
+  test("only a query of entities' own facts, nothing of the time, runs from a seq", () => {
+    expect(byEntityAlone(prepare('entities | where facts.from == "a@x.com"', ZONE))).toBe(true)
+    expect(byEntityAlone(prepare("entities | take 1", ZONE))).toBe(false)
+    expect(byEntityAlone(prepare("entities | where observed_at > now() - 1h", ZONE))).toBe(false)
+    expect(byEntityAlone(prepare('records | where kind == "observation"', ZONE))).toBe(false)
+  })
+
+  test("a brain without the entity index reads an entity's records with its type's", () => {
+    const bare = brain(false)
+    for (const row of db.query<Record<string, string | number>, []>("SELECT * FROM events").all()) {
+      bare
+        .query(
+          "INSERT INTO events (seq, id, time, type, v, source, payload) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          row.seq ?? 0,
+          row.id ?? "",
+          row.time ?? 0,
+          row.type ?? "",
+          row.v ?? 1,
+          row.source ?? "",
+          row.payload ?? "",
+        )
+    }
+    const prepared = spyOn(bare, "prepare")
+    const { rows } = run(
+      bare,
+      prepare('entities | where facts.from == "a@x.com"', ZONE),
+      5000,
+      ZONE,
+    )
+    const sqls = prepared.mock.calls.map(([sql]) => sql)
+    prepared.mockRestore()
+    expect(rows.map((r) => r.id)).toEqual(["msg:1", "msg:2"])
+    // One read a type, not one a type and entity.
+    expect(sqls.length).toBe(2)
+    bare.close()
   })
 })

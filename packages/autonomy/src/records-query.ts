@@ -2186,21 +2186,51 @@ const merged = (each: (visit: (r: EventRow) => void) => void) => {
   )
 }
 
+/** One read of the log in seq order: a type's records, or only those about one entity. */
+interface Lane {
+  readonly type: string
+  readonly entity?: string
+}
+
+/** The most entities read each through its own lanes; more are read with their types'. */
+const LANES_PER_ENTITY = 1000
+
 /**
- * Visits the records of `recordTypes` that pass `where`, in the log's order, a record at a time:
- * each type's read in its own order through the type index, the reads merged by seq. One
- * `ORDER BY seq` over them all sorted every record whole in a temporary B-tree: for an entity query
- * naming none (all 357,507 observations, Dec 19 13:02), 10 to 59 s a run, its sort spilling to disk
- * while the core's writes waited on the same disk (one held its thread 3.6 s).
+ * Whether the brain has events_entity, (type, entity, seq) for the records about an entity, which
+ * a lane for one entity reads through. It's made beside a brain, never as one opens (the 6.9 GB
+ * brain's, Dec 19); without it, an entity's lane would read all its type's records.
+ */
+const entityIndexed = (db: Database) =>
+  db
+    .query<{ n: number }, []>(
+      "SELECT count(*) AS n FROM sqlite_schema WHERE type = 'index' AND name = 'events_entity'",
+    )
+    .get()?.n === 1
+
+/**
+ * Visits the records of each lane that pass `where`, in the log's order, a record at a time: each
+ * lane read in its own order through an index (its type's, or its type and entity's), the reads
+ * merged by seq. One `ORDER BY seq` over them all sorted every record whole in a temporary B-tree:
+ * for an entity query naming none (all 357,507 observations, Dec 19 13:02), 10 to 59 s a run, its
+ * sort spilling to disk while the core's writes waited on the same disk (one held its thread 3.6 s).
  */
 const eachInLogOrder =
-  (db: Database, recordTypes: readonly string[], where: readonly string[], args: readonly Arg[]) =>
+  (db: Database, lanes: readonly Lane[], where: readonly string[], args: readonly Arg[]) =>
   (visit: (r: EventRow) => void) => {
-    const sql = `SELECT seq, id, time, source, payload FROM events INDEXED BY events_type WHERE ${["type = ?", ...where].join(" AND ")} ORDER BY seq`
-    const statements = recordTypes.map(() => db.prepare<EventRow, Arg[]>(sql))
+    const byType = `SELECT seq, id, time, source, payload FROM events INDEXED BY events_type WHERE ${["type = ?", ...where].join(" AND ")} ORDER BY seq`
+    // Through events_entity (type, entity, seq), where the brain has it.
+    const byEntity = `SELECT seq, id, time, source, payload FROM events WHERE ${["type = ?", "json_extract(payload, '$.data.entity') = ?", ...where].join(" AND ")} ORDER BY seq`
+    const statements = lanes.map((l) =>
+      db.prepare<EventRow, Arg[]>(l.entity === undefined ? byType : byEntity),
+    )
     try {
       const cursors = statements.map((s, i) => {
-        const rows = s.iterate(recordTypes[i] ?? "", ...args)
+        const lane = lanes[i]
+        const rows = s.iterate(
+          lane?.type ?? "",
+          ...(lane?.entity === undefined ? [] : [lane.entity]),
+          ...args,
+        )
         return { rows, next: rows.next() }
       })
       for (;;) {
@@ -2283,8 +2313,44 @@ const sayingIt = (
   return found
 }
 
-/** The entities a query on `entities` reads: those its leading `where` names, else all of them. */
-const entityRows = (db: Database, p: Prepared, known: ReadonlySet<string>) => {
+/** The entities records after `seq` are about: what can have changed since a run through it. */
+const observedAfter = (db: Database, known: ReadonlySet<string>, seq: number) => {
+  const { sql, args } = inTypes(known)
+  sql.push("seq > ?", "json_extract(payload, '$.kind') IN ('observation', 'gone')")
+  const found = new Set<string>()
+  for (const r of db
+    .query<{ entity: unknown }, Arg[]>(
+      `SELECT json_extract(payload, '$.data.entity') AS entity FROM events WHERE ${sql.join(" AND ")}`,
+    )
+    .iterate(...args, seq)) {
+    if (typeof r.entity === "string") {
+      found.add(r.entity)
+    }
+  }
+  return found
+}
+
+/**
+ * Whether a query's rows are its entities' alone, each by its own records: on `entities`, only
+ * `where`s, nothing of the time. Then one that found nothing through a seq can only find an entity
+ * a later record is about (`run`'s `after`).
+ */
+export const byEntityAlone = (p: Prepared) =>
+  p.query.source === "entities" &&
+  !p.timely &&
+  p.entities?.some((e) => e.by === "kind") !== true &&
+  p.query.ops.every((op) => op.op === "where")
+
+/**
+ * The entities a query on `entities` reads: those its leading `where` names, else all of them; with
+ * `after`, only those records after it are about.
+ */
+const entityRows = (
+  db: Database,
+  p: Prepared,
+  known: ReadonlySet<string>,
+  after: number | null,
+) => {
   const where = [
     "source NOT LIKE 'sb:%'",
     "json_extract(payload, '$.kind') IN ('observation', 'gone')",
@@ -2293,48 +2359,78 @@ const entityRows = (db: Database, p: Prepared, known: ReadonlySet<string>) => {
   const byKind = p.entities?.some((e) => e.by === "kind") === true
   // A kind is the latest observation's, so only all of an entity's records tell it.
   const ids = p.entities === null || byKind ? [] : p.entities
-  const parts: string[] = []
-  for (const e of ids) {
-    if (e.by === "exact") {
-      parts.push("json_extract(payload, '$.data.entity') = ?")
-      args.push(e.id)
-    } else if (e.by === "prefix") {
-      parts.push("lower(substr(json_extract(payload, '$.data.entity'), 1, ?)) = ?")
-      args.push(e.prefix.length, e.prefix.toLowerCase())
+  const exact = ids.flatMap((e) => (e.by === "exact" ? [e.id] : []))
+  const prefixes = ids.flatMap((e) => (e.by === "prefix" ? [e.prefix.toLowerCase()] : []))
+  // Each set an entity must be in, the cheapest first: none, every entity.
+  const sets: Set<string>[] = []
+  if (ids.length > 0 && prefixes.length === 0) {
+    sets.push(new Set(exact))
+  }
+  if (after !== null) {
+    sets.push(observedAfter(db, known, after))
+  } else if (!byKind) {
+    // Only the entities an observation of said each fact it requires. Not by kind: the ids it read
+    // (`members`) wake it for any of that kind. Not after a seq: what's after it is fewer.
+    for (const c of leading(p.query)) {
+      const said = factSaid(c)
+      if (said !== null && sets.every((x) => x.size > 0)) {
+        sets.push(sayingIt(db, known, said))
+      }
     }
   }
-  if (parts.length > 0) {
-    where.push(`(${parts.join(" OR ")})`)
-  }
-  // Only the entities an observation of said each fact it requires; none when one has no such
-  // entity. Not by kind: the ids it read (`members`) wake it for any of that kind.
-  const facts = byKind ? [] : leading(p.query).flatMap((c) => factSaid(c) ?? [])
-  const sayings = facts.map((said) => sayingIt(db, known, said))
-  const [candidates, ...others] = sayings
-  for (const x of candidates ?? []) {
-    if (others.some((found) => !found.has(x))) {
-      candidates?.delete(x)
-    }
-  }
-  if (candidates?.size === 0) {
+  const [first, ...rest] = sets
+  const chosen =
+    first === undefined
+      ? null
+      : new Set(
+          [...first].filter(
+            (x) =>
+              rest.every((other) => other.has(x)) &&
+              (prefixes.length === 0 || prefixes.some((pre) => x.toLowerCase().startsWith(pre))),
+          ),
+        )
+  if (chosen?.size === 0) {
     return []
   }
-  if (candidates !== undefined) {
-    where.push("json_extract(payload, '$.data.entity') IN (SELECT value FROM json_each(?))")
-    args.push(JSON.stringify([...candidates]))
+  if (chosen === null || chosen.size > LANES_PER_ENTITY || !entityIndexed(db)) {
+    if (chosen !== null) {
+      where.push("json_extract(payload, '$.data.entity') IN (SELECT value FROM json_each(?))")
+      args.push(JSON.stringify([...chosen]))
+    } else if (prefixes.length > 0) {
+      where.push(
+        `(${prefixes.map(() => "lower(substr(json_extract(payload, '$.data.entity'), 1, ?)) = ?").join(" OR ")})`,
+      )
+      args.push(...prefixes.flatMap((pre) => [pre.length, pre]))
+    }
+    return merged(
+      eachInLogOrder(
+        db,
+        [...known].map((type) => ({ type })),
+        where,
+        args,
+      ),
+    )
   }
-  return merged(eachInLogOrder(db, [...known], where, args))
+  const lanes = [...known].flatMap((type) => [...chosen].map((entity) => ({ type, entity })))
+  return merged(eachInLogOrder(db, lanes, where, args))
 }
 
 /** Runs a prepared query over the log as it is now. */
-export const run = (db: Database, p: Prepared, now: number, zone: string): Table => {
+export const run = (
+  db: Database,
+  p: Prepared,
+  now: number,
+  zone: string,
+  /** For one `byEntityAlone`: only the entities records after this seq are about. */
+  after: number | null = null,
+): Table => {
   const start = performance.now()
   const ev = new Evaluator({ now, zone })
   const known = typesOf(db)
   const ready = performance.now()
   let rows: readonly Row[] = [{}]
   if (p.query.source === "entities") {
-    rows = entityRows(db, p, known)
+    rows = entityRows(db, p, known, byEntityAlone(p) ? after : null)
     if (p.entities?.some((e) => e.by === "kind") === true) {
       p.members = new Set(rows.map((r) => String(r.id)))
     }

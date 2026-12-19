@@ -41,10 +41,39 @@ export const stallsConfig = { events: [CoreStalled, SpawnDelayed], projections: 
 const TICK_MS = 250
 const STALL_MS = 1000
 
+/** What the kernel wait thread is told of a stall: how late, and when it ended. */
+interface StallTold {
+  readonly late: number
+  readonly at: number
+}
+
+/**
+ * The thread that keeps what the core's thread waited on in the kernel (stall-kernel.ts), on
+ * Linux. Named as it's emitted, `.js`, as the reader is (server.ts).
+ */
+const kernelWaits = Effect.acquireRelease(
+  Effect.sync(() => {
+    if (process.platform !== "linux") {
+      return null
+    }
+    const w = new Worker(new URL("stall-kernel.js", import.meta.url))
+    // Only a measure: one that can't run is said, never the core's end.
+    w.addEventListener("error", (e) => {
+      console.warn(`Kernel wait sampling unavailable: ${e.message}`)
+    })
+    return w
+  }),
+  (w) =>
+    Effect.sync(() => {
+      w?.terminate()
+    }),
+)
+
 export const stallsWatch = Layer.effectDiscard(
   Effect.gen(function* watching() {
     const brain = yield* Brain
     const sample = stallSampler()
+    const waits = yield* kernelWaits
     yield* Effect.forkScoped(
       // periodic: a stall detector; a tick that comes back late is the only sign the loop was held.
       Effect.forever(
@@ -56,6 +85,10 @@ export const stallsWatch = Layer.effectDiscard(
           if (late >= STALL_MS) {
             console.warn(`event loop stalled ${late} ms`)
             sample(late)
+            if (waits !== null) {
+              const told: StallTold = { late, at: Date.now() }
+              waits.postMessage(told)
+            }
             yield* Effect.ignore(
               brain.ingest([
                 {
