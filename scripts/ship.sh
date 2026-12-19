@@ -314,8 +314,6 @@ stores() {
 # the new core, before it says anything to it (packages/core/src/release.ts).
 swap() {
   to=$1 label=$2
-  # The last swap's backup still reading the brain would hold this one's checkpoint off.
-  lk 900 "$S/swap-backup.lock" true || { say "the last swap's backup is still running"; exit 1; }
   paused=0
   if [ "${3:-}" = pause ]; then
     paused=$(curl -sf -m 60 -X POST "http://127.0.0.1:$PORT/pause" || true)
@@ -375,7 +373,7 @@ swap() {
     if [ "$OS" = Linux ] && [ "${3:-}" = pause ] && [ -f "$S/seal-connections" ]; then
       systemd-run --user --quiet --wait --pipe -p RestrictAddressFamilies=AF_UNIX \
         --setenv=PATH="$PATH" --setenv=SWITCH_KEYCHAIN="${SWITCH_KEYCHAIN:-switch-connections}" \
-        flock -n "$S/backup.lock" flock -n "$S/brain.db-core.lock" sh "$S/src/scripts/seal-swap.sh" "$S" "$b.connections" "$to" ||
+        flock -n "$S/brain.db-core.lock" sh "$S/src/scripts/seal-swap.sh" "$S" "$b.connections" "$to" ||
         { say "FAILED: connection conversion refused or incomplete"; exit 1; }
     fi
   fi
@@ -1309,11 +1307,9 @@ landed() {
   say "$sha landing recorded: $said"
 }
 
-# Once the swap's backup is made (it goes on beside the new core, swap_backup): tested where it
-# landed, then handed to the core's backup.
+# The swap's backup tested where it landed, then handed to the core's backup.
 backed_up() {
   sha=$1
-  lk 900 "$S/swap-backup.lock" true || { say "the swap's backup is still running after 15 min"; return 1; }
   b=$(deploy_backups | head -1)
   case $b in
     ????????-??????-"$sha".db.zst) ;;
@@ -1555,11 +1551,21 @@ lanes() {
 [ -z "${SWITCH_SHIP_LIB:-}" ] || return 0
 
 case ${1:-} in
-  swap) swap "$2" "$3" "${4:-}" ;;
+  # swap-backup.lock covers the pinned read, not verification or the core's snapshot (restic).
+  # Wait for both before pausing turns. The swap holds backup.lock through startup, so the
+  # reader can pin the checkpoint at once but starts compressing only once the core serves.
+  swap|backed-up)
+    lk 900 "$S/swap-backup.lock" true || { say "the swap's backup is still running after 15 min"; exit 1; }
+    lane=$1
+    shift
+    lk - "$S/backup.lock" sh "$SELF" "${lane}-held" "$@"
+    ;;
+  swap-held) swap "$2" "$3" "${4:-}" ;;
   swap-backup) swap_backup "$2" ;;
   backup-brain) backup_brain "$2" ;;
-  backup-brain-low) background sh "$SELF" backup-brain "$2" ;;
-  backed-up) backed_up "$2" ;;
+  backup-brain-low) lk - "$S/backup.lock" sh "$SELF" backup-brain-held "$2" ;;
+  backup-brain-held) background sh "$SELF" backup-brain "$2" ;;
+  backed-up-held) backed_up "$2" ;;
   warm) [ ! -f "$S/brain.db" ] || background cat "$S/brain.db" >/dev/null ;;
   settle) settle ;;
   compress) compress ;;
