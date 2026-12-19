@@ -195,18 +195,14 @@ const startedAt = (pid: number) =>
         .stdout.toString()
         .trim()
 
-/** Every process's parent and start (as `ps` says it; on Windows, its FILETIME), by pid. */
-const table = () => {
-  const out = new Map<number, { readonly ppid: number; readonly started: string }>()
-  if (WINDOWS) {
-    for (const [pid, row] of processTable()) {
-      out.set(pid, { ppid: row.ppid, started: row.started })
-    }
-    return out
-  }
-  for (const row of Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid=,lstart="])
-    .stdout.toString()
-    .split("\n")) {
+type Table = Map<number, { readonly ppid: number; readonly started: string }>
+
+const PS_TABLE = ["ps", "-A", "-o", "pid=,ppid=,lstart="]
+
+/** `ps`'s table of parents and starts, by pid. */
+const tableOf = (listed: string): Table => {
+  const out: Table = new Map()
+  for (const row of listed.split("\n")) {
     const m = /^\s*(?<pid>\d+)\s+(?<ppid>\d+)\s+(?<started>.+?)\s*$/u.exec(row)
     if (m?.groups) {
       out.set(Number(m.groups.pid), {
@@ -218,7 +214,33 @@ const table = () => {
   return out
 }
 
-const descendantsIn = (procs: ReturnType<typeof table>, root: number) => {
+/** Every process's parent and start (as `ps` says it; on Windows, its FILETIME), by pid. */
+const table = (): Table => {
+  if (WINDOWS) {
+    const out: Table = new Map()
+    for (const [pid, row] of processTable()) {
+      out.set(pid, { ppid: row.ppid, started: row.started })
+    }
+    return out
+  }
+  return tableOf(Bun.spawnSync(PS_TABLE).stdout.toString())
+}
+
+/**
+ * The table as `table` gives it, with the thread free while `ps` runs. A turn's kill read it on the
+ * core's thread (its own machine's host is in its process): with the disk busy, part of a 1.1 s
+ * stall (Dec 19 13:35).
+ */
+const tableLater = async (): Promise<Table> => {
+  if (WINDOWS) {
+    return table()
+  }
+  const ps = Bun.spawn(PS_TABLE, { stdout: "pipe", stderr: "ignore" })
+  const [listed] = await Promise.all([new Response(ps.stdout).text(), ps.exited])
+  return tableOf(listed)
+}
+
+const descendantsIn = (procs: Table, root: number) => {
   const children = new Map<number, number[]>()
   for (const [pid, p] of procs) {
     children.set(p.ppid, [...(children.get(p.ppid) ?? []), pid])
@@ -376,8 +398,14 @@ export const localMachine = (
           stderr: child.stderr,
           exited,
           kill: (sig) => {
-            // Tools run in shells of their own, so take the whole tree.
-            signal([child.pid, ...descendants(child.pid)], sig ?? "SIGTERM")
+            // Tools run in shells of their own, so take the whole tree, as it is while it runs:
+            // once it's gone what it started is launchd's, and its pid may be another's.
+            void tableLater().then((procs) => {
+              if (child.exitCode === null && child.signalCode === null) {
+                signal([child.pid, ...descendantsIn(procs, child.pid)], sig ?? "SIGTERM")
+              }
+              return null
+            })
           },
         }
       }),
