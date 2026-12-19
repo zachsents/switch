@@ -822,13 +822,24 @@ def do_upload(job, ctx, work):
     acct = find_account(job["account"])
     local = job.get("local")
     if not (local and os.path.isfile(local) and os.path.getsize(local) == job.get("size")):
-        # Nothing staged to carry on from: start from the file itself.
+        # Nothing staged to upload: from what a run before this one received, or from the file itself.
         with lock:
             job.pop("session", None)
-        shutil.rmtree(work, ignore_errors=True)
-        os.makedirs(work, mode=0o700)
-        set_state(job, "receiving", "Getting the file")
-        local, source = receive({k: args.get(k) for k in ("path", "mac", "blob", "name")}, work, ctx)
+        got = job.get("received") or {}
+        if got.get("local") and os.path.exists(got["local"]):
+            local, source = got["local"], got["source"]
+            os.makedirs(work, mode=0o700, exist_ok=True)
+            zip_cut = os.path.join(work, safe_name(args.get("name") or os.path.basename(local.rstrip("/")) + ".zip"))
+            if os.path.isdir(local) and os.path.isfile(zip_cut):  # a zip a restart cut off: made again below
+                os.remove(zip_cut)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+            os.makedirs(work, mode=0o700)
+            set_state(job, "receiving", "Getting the file")
+            local, source = receive({k: args.get(k) for k in ("path", "mac", "blob", "name")}, work, ctx)
+            with lock:  # here now: a restart from here on doesn't fetch it again
+                job["received"] = {"local": local, "source": source}
+                save_jobs()
         if os.path.isdir(local):
             set_state(job, "zipping", f"Zipping {os.path.basename(local.rstrip('/'))}")
             local = zipped(local, work, args.get("name"))
@@ -983,11 +994,15 @@ def resume_uploads():
             shutil.rmtree(os.path.join(incoming, d), ignore_errors=True)
     for job in cut:
         with lock:
-            job["restarts"] = job.get("restarts", 0) + 1
+            # Only restarts that cut it off with nothing gained since the last count: one that keeps moving between
+            # them (deploys come often) carries on as long as it does.
+            mark = [ACTIVE.index(job["state"]), job.get("sent") or 0, bool(job.get("received")), bool(job.get("uploaded"))]
+            job["restarts"] = job.get("restarts", 0) + 1 if mark == job.get("mark") else 1
+            job["mark"] = mark
             job["said"] = f"Carrying on after a restart (it was {job['state']})"
         if job["restarts"] > RESTARTS:
             with lock:
-                job["error"] = f"cut off by a restart {RESTARTS} times; ask for it again"
+                job["error"] = f"cut off by a restart {RESTARTS} times without getting further; ask for it again"
             set_state(job, "failed")
             continue
         log(f"upload {job['id']} cut off while {job['state']}: carrying on")
