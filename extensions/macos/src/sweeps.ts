@@ -707,6 +707,64 @@ export const compressTranscripts = async (
   return freed
 }
 
+/** A compressed session file untouched this long (days) is deleted: no one reads it again. */
+const COMPRESSED_KEEP_DAYS = 14
+const SESSION_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu
+
+/**
+ * Old compressed Claude session files, deleted: a `.gz` that `compressTranscripts` left, untouched
+ * for `days`. Nothing reads one again: a session whose transcript is gone starts from a file Switch
+ * writes from the thread's history (claudeAdapter), and the brain keeps every turn. A session a
+ * process runs (its id on a command line) or a file a process holds open is left. Returns what it freed.
+ */
+export const dropCompressedTranscripts = async (
+  root = path.join(STATE, "accounts/claude"),
+  days = COMPRESSED_KEEP_DAYS,
+) => {
+  if (!existsSync(root)) {
+    return 0
+  }
+  // Real paths, as lsof names what's open (a temp folder is /private/var's).
+  const real = realpathSync(root)
+  const found = await run(
+    ["find", real, "-type", "f", "-path", "*/projects/*", "-name", "*.gz", "-mtime", `+${days}`],
+    300_000,
+  )
+  const files = found.out.split("\n").filter((f) => f !== "")
+  if (files.length === 0) {
+    return 0
+  }
+  const { out: commands } = await run(["ps", "-axo", "command="])
+  const live = new Set(commands.match(SESSION_ID)?.map((id) => id.toLowerCase()))
+  // A failed listing (lsof's code is 1 whenever any process can't be read) still lists the rest;
+  // none at all says nothing of what's open, so nothing goes.
+  const { out: listed } = await run(["lsof", "-n", "-w", "-F", "n"], 120_000)
+  if (listed.trim() === "") {
+    return 0
+  }
+  const open = new Set(
+    listed
+      .split("\n")
+      .filter((l) => l.startsWith("n"))
+      .map((l) => l.slice(1)),
+  )
+  let freed = 0
+  for (const f of files) {
+    const ids = path.relative(real, f).match(SESSION_ID) ?? []
+    if (open.has(f) || ids.some((id) => live.has(id.toLowerCase()))) {
+      continue
+    }
+    try {
+      const { size } = statSync(f)
+      rmSync(f)
+      freed += size
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+  return freed
+}
+
 /** What a running task may keep besides build folders (its scratch folder, its analysis outputs) before it's told to prune. */
 export const KEEPS_BUDGET = 3 * GB
 /** The file naming the work a folder of outputs is for (the analysis extension's render jobs and studies). */

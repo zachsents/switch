@@ -3,7 +3,7 @@
 // low and what grew. Each is an event, so triage can wake a turn on a disk about to fill. It also
 // keeps the disk by itself (`keep`): every six hours it trims tool caches over 2 GB, clears what
 // finished work left in the temp folders and ~/scratch, removes finished tasks' worktrees (or just
-// their node_modules and build folders), deletes shut-down simulators' wallpaper snapshot caches, and compresses old Claude sessions' files (a 3-day-idle session's own transcript too); under 30 GB free it does so every half hour
+// their node_modules and build folders), deletes shut-down simulators' wallpaper snapshot caches, and compresses old Claude sessions' files (a 3-day-idle session's own transcript too), deleting those compressed copies once 14 days old; under 30 GB free it does so every half hour
 // and runs `make_room` toward 35 GB, long before a build's guard (19 GB) would refuse.
 import path from "node:path"
 import { Effect, Schema } from "effect"
@@ -15,6 +15,7 @@ import {
   byHolder,
   byWork,
   compressTranscripts,
+  dropCompressedTranscripts,
   BUDGET,
   freedOf,
   KEEPS_BUDGET,
@@ -176,6 +177,7 @@ const keep = async () => {
     ...(await tidySimulatorSnapshots().catch(() => [])),
   ]
   const compressed = await compressTranscripts().catch(() => 0)
+  const dropped = await dropCompressedTranscripts().catch(() => 0)
   const room = tight && free() < TIGHT ? await makeRoom(ROOM) : null
   if (room !== null) {
     trimmed.push(...room.cleared.trimmed)
@@ -185,6 +187,9 @@ const keep = async () => {
     ...worktrees.map((t) => ({ folder: t.folder, gb: gb(t.freed) })),
     ...(compressed > 0
       ? [{ folder: "old Claude session files, compressed", gb: gb(compressed) }]
+      : []),
+    ...(dropped > 0
+      ? [{ folder: "Claude session files compressed 14+ days ago, deleted", gb: gb(dropped) }]
       : []),
     ...(room?.cleared.swept.map((s) => ({ folder: s.folder, gb: gb(s.freed) })) ?? []),
   ]
