@@ -1084,11 +1084,22 @@ canary_base() {
 # deploy's tidy (compressing backups) and app publish (a build and upload) finish first,
 # and this one's notarization waits until after it. Run where the core runs; fails (exit 1) with
 # the live core untouched, the release marked bad.
+# Whether the desktop app compiles on this machine (a builder named local, or no builders on a Mac).
+app_builds_here() {
+  for b in ${BUILDERS:-$( [ "$OS" = Darwin ] && echo local)}; do
+    [ "$b" != local ] || return 0
+  done
+  return 1
+}
+
 canary() {
   rel=$1 t0=${2:-$(now)}
   tq=$(now)
   lk 900 "$S/tidy.lock" true 2>/dev/null || true
-  lk 900 "$S/app.lock" true 2>/dev/null || true
+  # The app's lane only when it builds on this machine: a core machine whose app builds on a
+  # remote Mac (BUILDERS) takes no CPU or disk from the canary, and the last release's build
+  # (20+ min with notarization) held a newer release's canary and its swap for 15 min, Dec 18.
+  ! app_builds_here || lk 900 "$S/app.lock" true 2>/dev/null || true
   waited=$(since "$tq")
   [ "${waited%.*}" -lt 1 ] || say "waited $waited s for the last deploy's lanes"
   canary=$S/canary
