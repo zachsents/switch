@@ -131,7 +131,7 @@ impl Building {
         self.sent = Some(key.clone());
         cx.notify();
         let job = crate::widgets::host::call_tool(&call.app, &call.tool, &context, cx);
-        let asked = std::time::Instant::now();
+        let asked = web_time::Instant::now();
         cx.spawn(async move |this, cx| {
             let answer = job.await.ok().and_then(Result::ok).filter(|a| a.ok());
             log::debug!("model: {} answered in {} ms", call.tool, asked.elapsed().as_millis());

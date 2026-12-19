@@ -160,7 +160,7 @@ pub fn start(net: &Net) {
             let net = client.clone();
             tokio::spawn(async move {
                 let _slot = slot;
-                let _ = tokio::time::timeout(Duration::from_secs(55), serve(socket, net)).await;
+                let _ = crate::rt::timeout(Duration::from_secs(55), serve(socket, net)).await;
             });
         }
     });

@@ -3,12 +3,16 @@
 
 // A release build on Windows is a windowed app, with no console beside it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// The web build starts from the page (`start`), not a `main`.
+#![cfg_attr(target_family = "wasm", no_main)]
 
 #[cfg(target_os = "macos")]
 use base::{color_panel, native_menu};
 use base::webview;
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 use platform::menus::{color_panel, native_menu};
+#[cfg(target_family = "wasm")]
+use base::{color_panel, native_menu};
 
 mod a2ui;
 mod app;
@@ -66,6 +70,8 @@ mod model;
 mod mutations;
 mod model3d;
 mod nav;
+// In a browser, the sync socket is the page's WebSocket (net_web.rs).
+#[cfg_attr(target_family = "wasm", path = "net_web.rs")]
 mod net;
 #[cfg(target_os = "macos")]
 mod switch_access;
@@ -80,6 +86,7 @@ mod platform;
 mod queries;
 mod rail;
 mod replying;
+mod rt;
 mod settings;
 mod shared;
 mod shell;
@@ -88,6 +95,8 @@ mod shortcuts;
 mod shot;
 mod spaces;
 mod tapback;
+// A browser has no shell to run: terminals are drawn as missing (terminal_web.rs).
+#[cfg_attr(target_family = "wasm", path = "terminal_web.rs")]
 mod terminal;
 mod steps;
 mod theme;
@@ -97,7 +106,7 @@ mod track;
 mod viewer;
 mod widgets;
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui::{App, AppContext, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 
@@ -107,6 +116,16 @@ use crate::net::Net;
 
 gpui::actions!(switch_app, [Quit]);
 
+/// The web build's start, as the page loads it: logging to the console, then the app on the page's
+/// one thread (gpui's single-threaded web platform, which builds on stable Rust).
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start() {
+    gpui_platform::web_init();
+    run(gpui_platform::single_threaded_web(), Instant::now());
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn main() {
     let started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -148,7 +167,11 @@ fn main() {
             }
         });
     }
-    let application = gpui_platform::application().with_assets(Assets);
+    run(gpui_platform::application(), started);
+}
+
+fn run(application: gpui::Application, started: Instant) {
+    let application = application.with_assets(Assets);
     platform::before_run(&application);
     // `switchboard://` links the app is opened with, or sent while it runs.
     let (links_tx, mut links_rx) = futures::channel::mpsc::unbounded::<String>();

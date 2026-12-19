@@ -24,7 +24,7 @@ pub struct Reading {
     /// The pointer's over the words: the thumb shows.
     hovered: bool,
     /// When it last moved (a key, the wheel), and where it was: the thumb shows a moment after.
-    moved: Option<std::time::Instant>,
+    moved: Option<web_time::Instant>,
     last_y: gpui::Pixels,
 }
 
@@ -58,7 +58,7 @@ impl Render for Reading {
         let y = self.scroll.offset().y;
         if y != self.last_y {
             self.last_y = y;
-            self.moved = Some(std::time::Instant::now());
+            self.moved = Some(web_time::Instant::now());
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(crate::follow::THUMB_STAYS).await;
                 this.update(cx, |_, cx| cx.notify()).ok();

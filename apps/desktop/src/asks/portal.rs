@@ -7,7 +7,8 @@
 //! keyboard, whose Esc closes it and nothing else, the keyboard back on the picture.
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use futures::StreamExt;
 use gpui::{AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, relative};

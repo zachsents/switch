@@ -711,7 +711,7 @@ pub struct When {
     /// The model's value the halves were last given.
     given: Option<String>,
     /// Whether the calendar is open, and when a press opened it.
-    opened: Rc<std::cell::Cell<(bool, Option<std::time::Instant>)>>,
+    opened: Rc<std::cell::Cell<(bool, Option<web_time::Instant>)>>,
 }
 
 /// A date (or none) as the picker holds it.
@@ -833,7 +833,7 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
     let state = ctx.state(c, &format!("when:{date}:{time}:{min}:{max}"), window, cx, |window, cx| {
         let sink: Rc<RefCell<(String, Option<Rc<dyn Fn(Value, &mut App)>>)>> = Rc::default();
         // Whether the calendar is open, and when a press opened it; the picker, to tell it.
-        let opened: Rc<std::cell::Cell<(bool, Option<std::time::Instant>)>> = Rc::new(std::cell::Cell::new((false, None)));
+        let opened: Rc<std::cell::Cell<(bool, Option<web_time::Instant>)>> = Rc::new(std::cell::Cell::new((false, None)));
         let held_picker: Rc<RefCell<Option<gpui::WeakEntity<DatePicker>>>> = Rc::default();
         let date_picker = date.then(|| {
             let sink = sink.clone();
@@ -945,7 +945,7 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
                         if opened.get().0 {
                             return;
                         }
-                        opened.set((true, Some(std::time::Instant::now())));
+                        opened.set((true, Some(web_time::Instant::now())));
                         opener.update(cx, |p, cx| p.set_controlled_open(Some(true), cx));
                     });
                 }).child(input))

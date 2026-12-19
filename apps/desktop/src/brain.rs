@@ -705,7 +705,7 @@ pub struct Chat {
     pub next: Option<u64>,
     /// Its latest page was refused this many times running, and isn't asked again before then.
     pub failures: u32,
-    pub retry_at: Option<std::time::Instant>,
+    pub retry_at: Option<web_time::Instant>,
 }
 
 impl Chat {
@@ -714,7 +714,7 @@ impl Chat {
     pub fn backoff(&mut self) {
         self.failures += 1;
         let secs = (5u64 << (self.failures - 1).min(4)).min(60);
-        self.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+        self.retry_at = Some(web_time::Instant::now() + std::time::Duration::from_secs(secs));
     }
 }
 

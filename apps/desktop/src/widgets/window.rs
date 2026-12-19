@@ -36,7 +36,7 @@ pub fn open(view: View, cx: &mut App) -> gpui::Task<Option<gpui::AnyWindowHandle
     let bounds = crate::platform::windows::safe(Bounds::centered(None, size(px(1000.), px(740.)), cx), cx);
     let title: SharedString = view.name.clone().into();
     // Timed from the ask to its first frame, in the desktop log.
-    let opened_at = std::time::Instant::now();
+    let opened_at = web_time::Instant::now();
     let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

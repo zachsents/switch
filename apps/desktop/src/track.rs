@@ -1,7 +1,7 @@
 //! UI analytics (the desktop's `ui/use-track.ts`): what the user looked at, how long, and where
 //! they went next, as events in the brain's log. Best effort, never a word on screen.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui::{App, Global};
 use serde_json::json;

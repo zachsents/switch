@@ -190,7 +190,7 @@ pub struct Palette {
     scroll: gpui::ScrollHandle,
     reveal: bool,
     /// What the brain found for each of the words asked, and when.
-    found: std::collections::HashMap<String, (std::time::Instant, Vec<Found>)>,
+    found: std::collections::HashMap<String, (web_time::Instant, Vec<Found>)>,
     input: Entity<Input>,
     /// The words the brain was last asked about, and what it found.
     settled: String,
@@ -281,7 +281,7 @@ impl Palette {
             this.update(cx, |this, cx| {
                 if let Ok(Ok(v)) = got {
                     let hits = found_of(&v);
-                    this.found.insert(q.clone(), (std::time::Instant::now(), hits.clone()));
+                    this.found.insert(q.clone(), (web_time::Instant::now(), hits.clone()));
                     if this.settled == q && this.query(cx).trim() == q {
                         this.hits = hits;
                     }

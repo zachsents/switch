@@ -412,7 +412,7 @@ struct Popup {
     open: bool,
     highlight: usize,
     typed: String,
-    typed_at: std::time::Instant,
+    typed_at: web_time::Instant,
     focus: gpui::FocusHandle,
     scroll: gpui::ScrollHandle,
     reveal: bool,
@@ -443,7 +443,7 @@ impl Popup {
             open: false,
             highlight: 0,
             typed: String::new(),
-            typed_at: std::time::Instant::now(),
+            typed_at: web_time::Instant::now(),
             focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
             reveal: false,
@@ -680,7 +680,7 @@ pub fn select(id: impl Into<SharedString>, label: impl Into<SharedString>, optio
                         _ => {
                             // Typeahead: what's typed within a moment goes to the option it starts.
                             let Some(ch) = e.keystroke.key_char.clone().filter(|c| !c.trim().is_empty()) else { return };
-                            let now = std::time::Instant::now();
+                            let now = web_time::Instant::now();
                             let typed = {
                                 let p = keys_st.read(cx);
                                 if now.duration_since(p.typed_at).as_millis() > 500 { ch.to_lowercase() } else { format!("{}{}", p.typed, ch.to_lowercase()) }

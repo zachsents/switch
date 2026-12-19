@@ -11,7 +11,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::rc::Rc;
-use std::time::Instant;
+use web_time::Instant;
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};

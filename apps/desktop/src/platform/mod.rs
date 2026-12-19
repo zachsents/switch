@@ -13,12 +13,18 @@ pub mod appkit;
 #[cfg(windows)]
 #[path = "win32.rs"]
 pub mod appkit;
+// A browser's: the page is the one window.
+#[cfg(target_family = "wasm")]
+#[path = "appkit_web.rs"]
+pub mod appkit;
 pub mod dictation;
 #[cfg(windows)]
 pub mod dictation_windows;
+#[cfg(not(target_family = "wasm"))]
 pub mod extension;
 pub mod files;
 pub mod helpers;
+#[cfg(not(target_family = "wasm"))]
 pub mod hotkey;
 #[cfg(windows)]
 pub mod instance;
@@ -27,6 +33,7 @@ pub mod lifecycle;
 pub mod media_engine;
 pub mod mesh;
 pub mod notify;
+#[cfg(not(target_family = "wasm"))]
 pub mod oauth;
 #[cfg(target_os = "macos")]
 pub mod pasteboard;
@@ -71,7 +78,13 @@ pub mod tapbacks {
     }
 }
 pub mod timing;
+#[cfg(not(target_family = "wasm"))]
 pub mod update;
+// What a browser can't do, as the same calls doing nothing (web.rs).
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+pub use web::{extension, hotkey, oauth, pasteboard, update};
 pub mod watch;
 pub mod windows;
 pub mod words;
@@ -80,7 +93,9 @@ use gpui::{App, Application, Window};
 
 /// Before the app runs: what macOS hands it as it launches (links, the Dock's reopen).
 pub fn before_run(app: &Application) {
-    // TLS (an https or wss core) through rustls with ring, the one provider in the app.
+    // TLS (an https or wss core) through rustls with ring, the one provider in the app; a browser
+    // has its own.
+    #[cfg(not(target_family = "wasm"))]
     let _ = rustls::crypto::ring::default_provider().install_default();
     // A panic from here on is a report, the main window or not.
     watch::hook();
@@ -146,6 +161,12 @@ fn running(pid: i32) -> bool {
     }
     // SAFETY: kill with signal 0 only asks whether the process is there.
     unsafe { kill(pid, 0) == 0 }
+}
+
+/// No other copies run in a browser.
+#[cfg(target_family = "wasm")]
+fn running(_pid: i32) -> bool {
+    false
 }
 
 #[cfg(windows)]

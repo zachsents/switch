@@ -9,7 +9,7 @@
 //! close one. Every window takes the theme and text size as they change (Look).
 
 use std::collections::HashMap;
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui::{
     AnyView, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled,

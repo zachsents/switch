@@ -2,7 +2,7 @@
 //! to open it to its first frame on screen.
 
 use std::io::Write;
-use std::time::Instant;
+use web_time::Instant;
 
 use super::helpers::{home, quiet};
 

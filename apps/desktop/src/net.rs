@@ -440,7 +440,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
         TAILNET_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
         send(Incoming::Link(Link::Open));
         let (mut sink, mut stream) = ws.split();
-        let mut heard = std::time::Instant::now();
+        let mut heard = web_time::Instant::now();
         let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
         if !watched.is_empty() {
             let _ = sink.send(Message::text(json!({ "type": "watch", "types": watched }).to_string())).await;
@@ -484,7 +484,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
                 }
                 frame = stream.next() => {
                     let Some(Ok(frame)) = frame else { break };
-                    heard = std::time::Instant::now();
+                    heard = web_time::Instant::now();
                     let Message::Text(text) = frame else { continue };
                     let Ok(m) = serde_json::from_str::<Value>(text.as_str()) else { continue };
                     match get(&m, "type").as_str().unwrap_or_default() {
@@ -522,7 +522,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Out>, ui: UiSender<Incoming>, net: 
 struct DownClock {
     /// When this stretch began, by both clocks: the monotonic one stops while the Mac sleeps and
     /// the wall clock doesn't, so the two drifting apart is a sleep in between.
-    since: Option<(std::time::Instant, std::time::SystemTime)>,
+    since: Option<(web_time::Instant, web_time::SystemTime)>,
 }
 
 impl DownClock {
@@ -532,7 +532,7 @@ impl DownClock {
             self.since = None;
             return None;
         }
-        let now = (std::time::Instant::now(), std::time::SystemTime::now());
+        let now = (web_time::Instant::now(), web_time::SystemTime::now());
         let (at, wall) = *self.since.get_or_insert(now);
         let awake = now.0.duration_since(at);
         let passed = now.1.duration_since(wall).unwrap_or_default();

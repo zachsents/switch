@@ -450,7 +450,7 @@ impl Host {
 }
 
 /// Calls one of an extension's tools for its widget (a swap, a camera frame): its MCP result.
-pub fn call_tool(app: &str, tool: &str, args: &Value, cx: &App) -> tokio::task::JoinHandle<Result<crate::net::Answer, String>> {
+pub fn call_tool(app: &str, tool: &str, args: &Value, cx: &App) -> crate::rt::JoinHandle<Result<crate::net::Answer, String>> {
     let body = if args.is_null() { "{}".to_string() } else { args.to_string() };
     cx.global::<Net>().http("POST", format!("/widgets/{app}/{tool}"), Some(body.into_bytes()))
 }

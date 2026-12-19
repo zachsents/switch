@@ -94,10 +94,16 @@ fn script(command: &Command) -> String {
 }
 
 /// In Windows Terminal where it's installed, else a PowerShell window of its own.
+/// A browser has no terminal to open.
+#[cfg(target_family = "wasm")]
+fn in_terminal(_command: &Command) -> Result<(), String> {
+    Err("No terminal on the web".into())
+}
+
 #[cfg(windows)]
 fn in_terminal(command: &Command) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+    let at = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
     let dir = std::env::temp_dir().join(format!("switch-command-{}-{at}", std::process::id()));
     std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let file = dir.join("Switch.ps1");
@@ -125,7 +131,7 @@ fn which(name: &str) -> bool {
 #[cfg(target_os = "macos")]
 fn in_terminal(command: &Command) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+    let at = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
     let dir = std::env::temp_dir().join(format!("switch-command-{}-{at}", std::process::id()));
     std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let file = dir.join("Switch.command");

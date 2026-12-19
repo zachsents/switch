@@ -4,7 +4,7 @@
 //! started, and text that never streamed, shows at once. When a reply's final text replaces its
 //! draft, what's already shown stays and only the rest is paced.
 
-use std::time::Instant;
+use web_time::Instant;
 
 const MIN_CPS: f32 = 60.;
 const MAX_CPS: f32 = 3000.;
@@ -99,6 +99,12 @@ fn reduce_motion() -> bool {
 }
 
 /// Windows' "Animation effects" (Accessibility ▸ Visual effects), off.
+/// The browser's `prefers-reduced-motion`.
+#[cfg(target_family = "wasm")]
+fn reduce_motion() -> bool {
+    web_sys::window().and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten()).is_some_and(|m| m.matches())
+}
+
 #[cfg(windows)]
 fn reduce_motion() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};

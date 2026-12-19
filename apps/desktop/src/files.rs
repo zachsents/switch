@@ -136,9 +136,14 @@ fn keep_later(id: &str, write: impl FnOnce(&std::path::Path) -> std::io::Result<
     });
 }
 
+/// A browser keeps no files: nothing waits on one.
+#[cfg(target_family = "wasm")]
+pub fn keep_blob(_rt: &crate::rt::Runtime, _http: reqwest::Client, _core: String, _token: String, _id: &str, _blob: &str) {}
+
 /// A file in the core's blobs kept here as file `id`, streamed to disk on `rt` as it comes down,
 /// waited on as it's being kept (`kept`): a file shared from the iPhone (shared.rs).
-pub fn keep_blob(rt: &tokio::runtime::Runtime, http: reqwest::Client, core: String, token: String, id: &str, blob: &str) {
+#[cfg(not(target_family = "wasm"))]
+pub fn keep_blob(rt: &crate::rt::Runtime, http: reqwest::Client, core: String, token: String, id: &str, blob: &str) {
     use tokio::io::AsyncWriteExt;
     let (tx, rx) = tokio::sync::watch::channel(false);
     keeping().lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), rx);
@@ -253,7 +258,7 @@ pub fn system_type(_name: &str) -> String {
 
 /// Files on the clipboard join it as chips (files Explorer copied, a picture's data), as the
 /// desktop's paste takes `clipboardData.files`.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 pub fn pasted() -> Vec<Chosen> {
     use crate::platform::pasteboard;
     let paths = pasteboard::pasted_paths();
@@ -263,7 +268,7 @@ pub fn pasted() -> Vec<Chosen> {
     pasteboard::pasted_picture().map(|png| choose(vec![("image.png".to_string(), "image/png".to_string(), png)])).unwrap_or_default()
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 pub fn pasted_words() -> bool {
     crate::platform::pasteboard::has_words()
 }
@@ -331,7 +336,14 @@ impl UploadError {
     }
 }
 
+/// A browser keeps no files to upload.
+#[cfg(target_family = "wasm")]
+pub async fn upload(_http: &reqwest::Client, _core: &str, _token: &str, _id: &str, _name: &str, _given: &str) -> Result<Attachment, UploadError> {
+    Err(UploadError::Refused("Not on the web".into()))
+}
+
 /// Uploads a kept file to the core's blobs, read from disk as it goes up.
+#[cfg(not(target_family = "wasm"))]
 pub async fn upload(http: &reqwest::Client, core: &str, token: &str, id: &str, name: &str, given: &str) -> Result<Attachment, UploadError> {
     kept(id).await;
     // A quiet copy uploads nothing; the file waits.

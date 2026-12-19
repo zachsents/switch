@@ -114,7 +114,7 @@ base::kept! {
 }
 
 pub fn now_ms() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.)
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.)
 }
 
 /// A test copy run beside the live app (`SWITCH_GPUI_QUIET=1`, or the desktop's `SWITCH_QUIET=1`):

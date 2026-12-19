@@ -625,7 +625,7 @@ impl ChatView {
     fn copy_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((line, key)) = self.picked_line() else { return };
         crate::platform::watch::copy_text(cx, line.general());
-        *self.sh.copied.borrow_mut() = Some((key, std::time::Instant::now()));
+        *self.sh.copied.borrow_mut() = Some((key, web_time::Instant::now()));
         window.refresh();
         cx.notify();
     }

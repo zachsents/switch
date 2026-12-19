@@ -33,7 +33,7 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8], mode: Option<u32>) -> s
 
 /// Milliseconds since the epoch.
 pub fn now_ms() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.).unwrap_or(0.)
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.).unwrap_or(0.)
 }
 
 /// A test copy run beside the live app (`SWITCH_GPUI_QUIET=1`, as the outbox has it, or the

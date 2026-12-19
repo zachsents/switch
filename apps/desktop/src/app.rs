@@ -54,7 +54,7 @@ pub struct Root {
     focused_last: Option<gpui::FocusHandle>,
     /// A two-finger swipe across the trackpad under way: how far it's gone, when it last moved, and
     /// whether it has gone back or forward already.
-    swipe: (f32, std::time::Instant, bool),
+    swipe: (f32, web_time::Instant, bool),
     /// The ⇧⌘/ sheet's focus while it's open, and what had it before, which gets it back.
     sheet_focus: gpui::FocusHandle,
     sheet_restore: Option<Option<gpui::FocusHandle>>,
@@ -123,7 +123,7 @@ impl Root {
         cx.observe_global_in::<Held>(window, |this, window, cx| this.restyle(window, cx)).detach();
         let rail = cx.new(|cx| Rail::new(window, cx));
         let palette = cx.new(|cx| Palette::new(window, cx));
-        let mut root = Root { rail, discussion: None, chats: HashMap::new(), threads: HashMap::new(), feeds: HashMap::new(), columns: HashMap::new(), drew_ready: false, palette, finds: HashMap::new(), rename: None, menus: None, boxed: None, focused_last: None, swipe: (0., std::time::Instant::now(), false), sheet_focus: cx.focus_handle(), sheet_restore: None };
+        let mut root = Root { rail, discussion: None, chats: HashMap::new(), threads: HashMap::new(), feeds: HashMap::new(), columns: HashMap::new(), drew_ready: false, palette, finds: HashMap::new(), rename: None, menus: None, boxed: None, focused_last: None, swipe: (0., web_time::Instant::now(), false), sheet_focus: cx.focus_handle(), sheet_restore: None };
         root.restyle(window, cx);
         root
     }
@@ -438,9 +438,9 @@ impl Render for Root {
                     return;
                 }
                 if this.swipe.1.elapsed() > PAUSE {
-                    this.swipe = (0., std::time::Instant::now(), false);
+                    this.swipe = (0., web_time::Instant::now(), false);
                 }
-                this.swipe.1 = std::time::Instant::now();
+                this.swipe.1 = web_time::Instant::now();
                 this.swipe.0 += dx;
                 if this.swipe.2 {
                     return;

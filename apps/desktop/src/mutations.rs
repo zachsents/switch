@@ -166,7 +166,7 @@ fn failure(a: &Answer) -> String {
     a.json().get("error").and_then(Value::as_str).unwrap_or("Didn't go through").to_string()
 }
 
-async fn joined(job: tokio::task::JoinHandle<Result<Answer, String>>) -> Result<Answer, String> {
+async fn joined(job: crate::rt::JoinHandle<Result<Answer, String>>) -> Result<Answer, String> {
     job.await.unwrap_or_else(|_| Err("Can't reach the core".into()))
 }
 
@@ -203,7 +203,7 @@ impl Model {
         cx.background_executor().spawn(async move { rx.await.unwrap_or_else(|_| Err("Didn't go through".into())) })
     }
 
-    fn http(&self, job: tokio::task::JoinHandle<Result<Answer, String>>, fallback: &'static str, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
+    fn http(&self, job: crate::rt::JoinHandle<Result<Answer, String>>, fallback: &'static str, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
         cx.background_executor().spawn(async move {
             let a = joined(job).await?;
             if a.ok() { Ok(a.json()) } else { Err(refusal(&a, fallback)) }

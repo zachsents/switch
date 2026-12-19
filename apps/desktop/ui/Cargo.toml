@@ -22,6 +22,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 ui-sdk.workspace = true
 unicode-normalization = "0.1"
+# Instant: std's on a Mac or a PC, the browser's clock on the web.
+web-time = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

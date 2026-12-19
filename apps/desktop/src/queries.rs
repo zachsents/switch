@@ -11,7 +11,8 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use gpui::{App, AppContext, Entity, Global, Task};
 use serde::de::DeserializeOwned;
@@ -398,7 +399,7 @@ pub fn models(cx: &mut App) -> QueryState<ModelsView> {
 fn fetch_models(cx: &mut App) -> Task<Result<ModelsView, String>> {
     let net = cx.global::<Net>().clone();
     let job = net.get("/models");
-    let timed = net.rt.spawn(async move { tokio::time::timeout(Duration::from_secs(60), job).await });
+    let timed = net.rt.spawn(async move { crate::rt::timeout(Duration::from_secs(60), job).await });
     cx.background_executor().spawn(async move {
         let a = match timed.await {
             Ok(Ok(Ok(Ok(a)))) => a,

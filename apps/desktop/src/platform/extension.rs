@@ -16,7 +16,8 @@
 //! socket of its own (a JSON-RPC message a line), to try them without the core.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::{SinkExt, StreamExt};
@@ -625,7 +626,7 @@ fn terminal_tool(name: &str, input: &Map<String, Value>, tx: oneshot::Sender<Res
 async fn session(desktop: Desktop, url: String, token: String) -> Result<(), String> {
     let mut request = url.into_client_request().map_err(|e| e.to_string())?;
     request.headers_mut().insert("authorization", format!("Bearer {token}").parse().map_err(|_| "header")?);
-    let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(request)).await.map_err(|_| "Can't reach the core")?.map_err(|_| "Can't reach the core")?;
+    let (ws, _) = crate::rt::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(request)).await.map_err(|_| "Can't reach the core")?.map_err(|_| "Can't reach the core")?;
     let (mut ws_sink, stream) = ws.split();
     // One writer, so the pings and the session's messages share the socket.
     let (out, mut outgoing) = unbounded::<Message>();
@@ -658,7 +659,7 @@ async fn session(desktop: Desktop, url: String, token: String) -> Result<(), Str
     };
     let alive = async {
         loop {
-            tokio::time::sleep(crate::net::PING_EVERY).await;
+            crate::rt::sleep(crate::net::PING_EVERY).await;
             let quiet = heard.lock().map(|at| at.elapsed()).unwrap_or_default();
             if quiet > crate::net::SILENT_FOR || out.unbounded_send(Message::Ping(Default::default())).is_err() {
                 return quiet;
@@ -675,7 +676,7 @@ async fn session(desktop: Desktop, url: String, token: String) -> Result<(), Str
 }
 
 /// A task that ends with what started it.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+struct AbortOnDrop(crate::rt::JoinHandle<()>);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
@@ -712,7 +713,7 @@ pub fn start(cx: &mut App) {
                     log::debug!("desktop extension: {e}");
                 }
             }
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            crate::rt::sleep(Duration::from_secs(3)).await;
         }
     });
 }

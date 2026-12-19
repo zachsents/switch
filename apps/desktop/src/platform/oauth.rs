@@ -214,7 +214,7 @@ async fn run(net: Net, input: ConnectionStart, owner: Option<gpui::WindowId>) ->
     let result = tokio::select! {
         r = flow => r.map_err(|e| safe_error(&e)),
         _ = &mut cancel_rx => failure("Sign-in cancelled."),
-        _ = tokio::time::sleep(TIMEOUT) => failure("Sign-in timed out. Connect again."),
+        _ = crate::rt::sleep(TIMEOUT) => failure("Sign-in timed out. Connect again."),
     };
     let _ = ended_tx.send(true);
     server.unblock();

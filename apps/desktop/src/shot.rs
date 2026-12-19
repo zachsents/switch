@@ -518,7 +518,7 @@ pub fn tour(window: AnyWindowHandle, cx: &mut App) {
     }
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::time::Instant;
+    use web_time::Instant;
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_millis(200)).await;
@@ -619,7 +619,7 @@ pub fn film(window: AnyWindowHandle, cx: &mut App) {
                 continue;
             }
             last = Some(img.as_raw().clone());
-            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+            let at = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap_or_default().as_millis();
             let path = format!("{dir}/{at}.png");
             cx.background_spawn(async move {
                 let _ = img.save(&path);

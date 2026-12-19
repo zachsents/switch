@@ -42,7 +42,36 @@ fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_default()
 }
 
+/// What the page that loads the web build says (web/index.html): a global on its window, set before
+/// the build starts.
+#[cfg(target_family = "wasm")]
+fn page_says(name: &str) -> Option<String> {
+    let w = web_sys::window()?;
+    js_sys::Reflect::get(&w, &wasm_bindgen::JsValue::from_str(name)).ok()?.as_string().filter(|s| !s.is_empty())
+}
+
+/// The core's HTTP origin, in a browser: the one the page names (`SWITCH_CORE`), else the page's
+/// own, whose server passes the core's routes on.
+#[cfg(target_family = "wasm")]
+pub fn core() -> String {
+    page_says("SWITCH_CORE").or_else(|| web_sys::window()?.location().origin().ok()).unwrap_or_else(|| FALLBACK.into())
+}
+
+/// Where the sync socket dials: the page's `SWITCH_SOCKET`, else the core's origin as ws.
+#[cfg(target_family = "wasm")]
+pub fn socket_base(core: &str) -> String {
+    page_says("SWITCH_SOCKET").unwrap_or_else(|| core.replacen("https://", "wss://", 1).replacen("http://", "ws://", 1))
+}
+
+/// A snapshot the page hands the build to draw from before (or without) a core: `SWITCH_SNAPSHOT`,
+/// a sync socket's snapshot frame as JSON.
+#[cfg(target_family = "wasm")]
+pub fn page_snapshot() -> Option<Value> {
+    serde_json::from_str(&page_says("SWITCH_SNAPSHOT")?).ok()
+}
+
 /// The core's HTTP origin.
+#[cfg(not(target_family = "wasm"))]
 pub fn core() -> String {
     let named = std::env::var("SWITCH_CORE").ok().or_else(|| {
         let text = std::fs::read_to_string(home().join(".switch/config.json")).ok()?;
@@ -71,6 +100,33 @@ fn from_file() -> HashMap<String, String> {
 
 fn to_file(all: &HashMap<String, String>) {
     let _ = crate::platform::helpers::write_atomic(&file(), serde_json::to_string(all).unwrap_or_default().as_bytes(), Some(0o600));
+}
+
+/// In a browser the credential is kept in the page's local storage, under the Keychain item's
+/// names: the calls are the Keychain's.
+#[cfg(target_family = "wasm")]
+mod passwords {
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok().flatten()
+    }
+    fn key(service: &str, account: &str) -> String {
+        format!("{service}:{account}")
+    }
+    pub fn get_generic_password(service: &str, account: &str) -> Result<Vec<u8>, ()> {
+        storage().and_then(|s| s.get_item(&key(service, account)).ok().flatten()).map(String::into_bytes).ok_or(())
+    }
+    pub fn set_generic_password(service: &str, account: &str, value: &[u8]) -> Result<(), ()> {
+        let value = std::str::from_utf8(value).map_err(|_| ())?;
+        storage().ok_or(())?.set_item(&key(service, account), value).map_err(|_| ())
+    }
+    pub fn delete_generic_password(service: &str, account: &str) -> Result<(), ()> {
+        storage().ok_or(())?.remove_item(&key(service, account)).map_err(|_| ())
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn quietly<T>(f: impl FnOnce() -> T) -> T {
+    f()
 }
 
 /// The Keychain, asked without ever showing the user a prompt: an item another app made answers
@@ -134,7 +190,8 @@ mod secret {
         if crate::outbox::quiet() {
             return;
         }
-        if !crate::platform::helpers::is_live() {
+        // A browser has only its storage, whatever the build.
+        if !crate::platform::helpers::is_live() && cfg!(not(target_family = "wasm")) {
             let mut all = own();
             all.insert(core.into(), value.into());
             set_own(&all);
@@ -159,7 +216,7 @@ mod secret {
             set_own(&mine);
             return;
         }
-        if !crate::platform::helpers::is_live() {
+        if !crate::platform::helpers::is_live() && cfg!(not(target_family = "wasm")) {
             return;
         }
         let _ = quietly(|| passwords::delete_generic_password(SERVICE, core));
@@ -175,6 +232,12 @@ fn loopback(core: &str) -> bool {
     host.starts_with("127.") || host.starts_with("localhost") || host.starts_with("[::1]")
 }
 
+#[cfg(target_family = "wasm")]
+fn run(_cmd: &str, _args: &[&str]) -> Option<String> {
+    None
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new(cmd).args(args).stderr(std::process::Stdio::null()).output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
@@ -189,7 +252,13 @@ fn computer_name() -> String {
     run("scutil", &["--get", "ComputerName"]).unwrap_or_else(host_name)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// A browser pairs as the browser it is.
+#[cfg(target_family = "wasm")]
+fn computer_name() -> String {
+    "Browser".into()
+}
+
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| host_name())
 }
@@ -228,7 +297,7 @@ async fn refused(http: &reqwest::Client, core: &str, token: &str) -> bool {
 pub async fn good(http: &reqwest::Client, core: &str, token: &str) -> bool {
     for i in 0..REFUSALS {
         if i > 0 {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            crate::rt::sleep(Duration::from_secs(5)).await;
         }
         if !refused(http, core, token).await {
             return true;
@@ -274,17 +343,17 @@ async fn mint(http: &reqwest::Client, core: &str) -> Option<String> {
 async fn pair(http: &reqwest::Client, core: &str, show: &impl Fn(String)) -> String {
     loop {
         let Some(asked) = post(http, format!("{core}/pair"), asking()).await else {
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            crate::rt::sleep(Duration::from_secs(10)).await;
             continue;
         };
         let (pairing, token, code) = (gs(&asked, "pairing"), gs(&asked, "token"), gs(&asked, "code"));
         if pairing.is_empty() || token.is_empty() || code.is_empty() {
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            crate::rt::sleep(Duration::from_secs(10)).await;
             continue;
         }
         show(code);
         let status = loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            crate::rt::sleep(Duration::from_secs(2)).await;
             let polled: Option<Value> = async { http.get(format!("{core}/pair/{pairing}")).bearer_auth(&token).send().await.ok()?.json().await.ok() }.await;
             let status = polled.map(|p| gs(&p, "status")).filter(|s| !s.is_empty()).unwrap_or_else(|| "waiting".into());
             if status != "waiting" {
@@ -329,13 +398,17 @@ pub async fn credential(http: &reqwest::Client, core: &str, show: impl Fn(String
 
 /// A test copy, quitting, revokes the throwaway it minted (`DELETE /auth/self`) and drops it. The
 /// live app and a quiet copy keep theirs, and so does a copy paired with a core elsewhere.
+#[cfg(target_family = "wasm")]
+pub fn release(_net: &crate::net::Net) {}
+
+#[cfg(not(target_family = "wasm"))]
 pub fn release(net: &crate::net::Net) {
     if crate::platform::helpers::is_live() || crate::outbox::quiet() {
         return;
     }
     let Some(a) = net.auth().filter(|a| loopback(&a.core)) else { return };
     let http = net.client();
-    let revoked = net.rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), http.delete(format!("{}/auth/self", a.core)).bearer_auth(&a.token).send()).await });
+    let revoked = net.rt.block_on(async { crate::rt::timeout(Duration::from_secs(2), http.delete(format!("{}/auth/self", a.core)).bearer_auth(&a.token).send()).await });
     log::info!("credential: {}", if matches!(revoked, Ok(Ok(ref r)) if r.status().is_success()) { "revoked on quit" } else { "not revoked on quit" });
     secret::drop(&a.core);
 }
@@ -352,7 +425,7 @@ pub fn keep_paired(net: crate::net::Net) {
     let rt = net.rt.clone();
     rt.spawn(async move {
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            crate::rt::sleep(Duration::from_secs(60)).await;
             if let Some(a) = net.auth()
                 && !good(&net.client(), &a.core, &a.token).await
             {

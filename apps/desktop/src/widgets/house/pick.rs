@@ -76,7 +76,7 @@ pub struct Choosing {
     open: bool,
     /// When a press outside last put the choices away: that press on the trigger doesn't open them
     /// again.
-    shut: Option<std::time::Instant>,
+    shut: Option<web_time::Instant>,
     focus: FocusHandle,
     /// The trigger's, where focus goes back to as the choices close.
     trigger: FocusHandle,
@@ -350,7 +350,7 @@ fn choices(c: &Value, ctx: &Ctx, groups: &[Group], custom: Option<Group>, call: 
         move |cx: &mut App| {
             state.update(cx, |s, cx| {
                 s.open = false;
-                s.shut = Some(std::time::Instant::now());
+                s.shut = Some(web_time::Instant::now());
                 cx.notify();
             })
         }

@@ -34,7 +34,7 @@ pub struct AskWindow {
     fitted: f32,
     /// On screen yet: it comes on once the card is drawn and fitted.
     shown: bool,
-    opened_at: std::time::Instant,
+    opened_at: web_time::Instant,
     title: String,
     /// gpui's focus as the last frame left it: AppKit's keys follow it when it moves.
     focused_last: Option<FocusHandle>,
@@ -91,7 +91,7 @@ fn open_with(id: &str, then: Option<Then>, cx: &mut App) {
     let id = id.to_string();
     let key = id.clone();
     // Timed from the ask to its first frame, in the desktop log.
-    let opened_at = std::time::Instant::now();
+    let opened_at = web_time::Instant::now();
     crate::platform::windows::open_then(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -128,7 +128,7 @@ pub fn handle(id: &str, cx: &App) -> Option<AnyWindowHandle> {
 }
 
 impl AskWindow {
-    fn new(id: String, opened_at: std::time::Instant, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(id: String, opened_at: web_time::Instant, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let item = model(cx).read(cx).brain.items.find(&id).cloned();
         let decided = item.as_ref().is_some_and(|i| !i.is_open());
         let card = item.map(|i| card::make(i, window, cx));

@@ -79,7 +79,7 @@ pub fn open(section: &str, cx: &mut App) {
     };
     let bounds = crate::platform::windows::safe(bounds, cx);
     // Timed from the ask to its first frame, in the desktop log.
-    let opened_at = std::time::Instant::now();
+    let opened_at = web_time::Instant::now();
     crate::platform::windows::open_then(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
