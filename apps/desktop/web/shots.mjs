@@ -8,9 +8,11 @@ mkdirSync(out, { recursive: true })
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // On a Mac, Chrome's own GPU path (Metal under ANGLE and Dawn), not SwiftShader.
+// Its pixel density set as a Retina display's is (not Playwright's emulation, which a page's
+// canvas can't tell from a real one), and at 1x.
 const mac = {
-  "mac-webgpu": ["--enable-unsafe-webgpu"],
-  "mac-webgl2": ["--disable-features=WebGPU"],
+  "mac-2x": ["--enable-unsafe-webgpu", "--window-size=1280,800", "--force-device-scale-factor=2"],
+  "mac-1x": ["--enable-unsafe-webgpu", "--window-size=1280,800", "--force-device-scale-factor=1"],
 }
 const linux = {
   // WebGPU on SwiftShader's Vulkan; gpui falls back to WebGL2 by itself where there's no adapter.
@@ -43,10 +45,9 @@ for (const [mode, args] of Object.entries(modes)) {
     args,
   })
   for (const p of pages) {
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-      deviceScaleFactor: process.platform === "darwin" ? 2 : 1,
-    })
+    const context = await browser.newContext(
+      process.platform === "darwin" ? { viewport: null } : { viewport: { width: 1280, height: 800 } },
+    )
     const page = await context.newPage()
     const log = []
     page.on("console", (m) => log.push(`[${m.type()}] ${m.text()}`))
@@ -73,7 +74,8 @@ for (const [mode, args] of Object.entries(modes)) {
         return { webgpu: Boolean(navigator.gpu), adapter: a ? a.info?.description || a.info?.vendor || "yes" : null }
       })
       .catch((e) => ({ error: String(e) }))
-    log.push(`[probe] ${JSON.stringify(gpu)} after ${Date.now() - started} ms`)
+    const dpr = await page.evaluate(() => [devicePixelRatio, innerWidth, innerHeight]).catch(() => null)
+    log.push(`[probe] ${JSON.stringify(gpu)} dpr, width, height ${JSON.stringify(dpr)} after ${Date.now() - started} ms`)
     writeFileSync(`${out}/${name}.log`, log.join("\n"))
     await context.close()
   }
