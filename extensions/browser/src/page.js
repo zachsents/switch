@@ -1297,6 +1297,31 @@
       ...[...(el.labels ?? [])].map((l) => l.innerText),
     ].join(" ")
 
+  /**
+   * A code box nothing names (no name, id, label or words of its own, as documentportal.info's
+   * "000000" box under "Enter verification code"): a short box for digits alone, whose surroundings
+   * (a few levels up, short of another field: its form and the heading over it) ask for a code.
+   */
+  function unnamedCode(el, type, words) {
+    if (/[a-z]{3}/i.test(words.replace(/\b(undefined|null)\b/g, ""))) return false
+    const digits =
+      type === "number" ||
+      type === "tel" ||
+      (el.inputMode ?? "").toLowerCase() === "numeric" ||
+      /\[0-9\]|\\d/.test(el.pattern ?? "") ||
+      /^[0#•·*_-]{4,10}$/.test(el.placeholder ?? "")
+    const length = el.maxLength
+    if (!digits || !(length >= 4 && length <= 8)) return false
+    // Up to where another field begins: words past it are that field's.
+    for (let at = parentOf(el), depth = 0; at && depth < 5; at = parentOf(at), depth++) {
+      const fields = [...at.querySelectorAll("input, select, textarea")]
+      if (fields.some((f) => f !== el && f.type !== "hidden" && f.checkVisibility())) return false
+      const around = (at.innerText ?? "").slice(0, 600)
+      if (CODE_HINT.test(around)) return !NOT_CODE_HINT.test(around)
+    }
+    return false
+  }
+
   /** What a field on a sign-in page is for: "username", "password", "new password" or "code"; "" for anything else. */
   function signinKind(el) {
     if (!isHtml(el) || el.tagName !== "INPUT" || !editable(el)) return ""
@@ -1314,6 +1339,7 @@
     )
       return "code"
     if (type === "password") return "password"
+    if (unnamedCode(el, type, words)) return "code"
     // A newsletter's or a search's email box in the footer isn't who signs in.
     if (NOT_USERNAME_HINT.test(words) || NOT_USERNAME_HINT.test(el.form?.innerText ?? "")) return ""
     if (type === "email" || /\b(username|email)\b/.test(auto) || USERNAME_HINT.test(words))

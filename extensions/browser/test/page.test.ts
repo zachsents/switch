@@ -82,3 +82,10 @@ test("a code page's trust-this-device box is ticked once, and no other box", asy
   })
   expect(isJson(got) ? String(got.first) : "").toContain("Trust this device for 60 days")
 })
+
+test("a code box nothing names is found by the heading over it, and a digits box elsewhere isn't", async () => {
+  // documentportal.info's code page (Dec 19): one unnamed "000000" box under "Enter verification
+  // code", so the sign-in saw no code field and browser_challenge refused.
+  const got = await probe("unnamed-code.html", `return __switch.signin().map((f) => f.kind)`)
+  expect(got).toEqual(["code"])
+})
