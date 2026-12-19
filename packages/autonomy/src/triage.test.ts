@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import { EventId } from "@switch/brain"
 import type { StoredEvent } from "@switch/brain"
 
-import { checkedReply, clip, importOf } from "./triage.ts"
+import { answerAll, checkedReply, clip, importOf, mergedReply, replyOf } from "./triage.ts"
 
 const wake = { v: "wake", acts: true, person: true, mentions: ["team"], meets: ["job"] }
 const history = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`e${String(i)}`, "i"]))
@@ -16,6 +16,61 @@ test("no missing or invalid answer advances history, and live replies stay struc
   }
   expect(() => Effect.runSync(checkedReply(JSON.stringify(history), 10))).toThrow()
   expect(Effect.runSync(checkedReply(JSON.stringify({ e0: wake }), 1)).e0).toEqual(wake)
+})
+
+const note = { v: "note", note: "Order shipped" }
+const asked = (text: unknown) => ({
+  text: typeof text === "string" ? text : JSON.stringify(text),
+  ms: 1,
+  cost: 1,
+})
+
+test("a reply missing one event's verdict asks just that event again, once", () => {
+  const calls: (readonly number[] | undefined)[] = []
+  const replies = [asked({ e0: wake, e2: note }), asked({ e0: { ...note, same: "e0" } })]
+  const { done, reply } = Effect.runSync(
+    answerAll(3, (events) => {
+      calls.push(events)
+      return Effect.succeed(replies[calls.length - 1] ?? asked(""))
+    }),
+  )
+  expect(calls).toEqual([undefined, [1]])
+  expect(reply).toEqual({ e0: wake, e1: { ...note, same: "e1" }, e2: note })
+  expect(done.ms).toBe(2)
+})
+
+test("a reply in prose asks again, and a second miss still fails the batch", () => {
+  let calls = 0
+  const prose = asked("yo, good question. it was a real gap")
+  const failed = Effect.runSync(
+    Effect.flip(
+      answerAll(1, () => {
+        calls += 1
+        return Effect.succeed(prose)
+      }),
+    ),
+  )
+  expect(calls).toBe(2)
+  expect(failed.message).toContain("Missing triage verdict for e0 of 1")
+  expect(failed.message).toContain("wasn't a JSON object")
+  expect(failed.message).not.toContain("good question")
+})
+
+test("an answered reply is asked once, and merging maps a re-asked event's ids back", () => {
+  let calls = 0
+  Effect.runSync(
+    answerAll(1, () => {
+      calls += 1
+      return Effect.succeed(asked({ e0: wake }))
+    }),
+  )
+  expect(calls).toBe(1)
+  expect(replyOf("", 2).missing).toEqual([0, 1])
+  expect(mergedReply({ e0: note }, [1, 3], { e0: note, e1: { ...note, same: "e0" } })).toEqual({
+    e0: note,
+    e1: note,
+    e3: { ...note, same: "e1" },
+  })
 })
 
 test("triage context never cuts an astral character in half", () => {
