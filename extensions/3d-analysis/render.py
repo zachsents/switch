@@ -29,6 +29,7 @@ import urllib.request
 import uuid
 
 import mesh
+import owner
 import procguard
 import sbmcp
 from server import app, config, key, part_home
@@ -538,6 +539,7 @@ def render(ctx, files: list = None, material: str = None, color: str = None,
     job_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     folder = os.path.join(JOBS_DIR, job_id)
     os.makedirs(folder, exist_ok=True)
+    owner.mark(folder, owner.work_of(ctx))
     try:
         scene = (scene or "desk").lower()
         if scene not in SCENES:

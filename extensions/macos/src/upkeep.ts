@@ -8,22 +8,25 @@
 import path from "node:path"
 import { Effect, Schema } from "effect"
 
-import { AppEvents, defineEvent, tool } from "switch-ext-kit"
+import { AppEvents, defineEvent, Switch, tool } from "switch-ext-kit"
 import { census, free, GB, outlook, trimCaches } from "./disk.ts"
 import { said, watch } from "./health.ts"
 import {
   byHolder,
   byWork,
   compressTranscripts,
+  BUDGET,
   freedOf,
+  KEEPS_BUDGET,
   makeRoom,
   scan,
   tidyDeviceSupport,
   tidyLeftovers,
   tidySimulatorSnapshots,
   tidyWorktrees,
+  workHolds,
 } from "./sweeps.ts"
-import type { ByWork, Cleared, Swept } from "./sweeps.ts"
+import type { ByWork, Cleared, Swept, WorkHolds } from "./sweeps.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -95,6 +98,35 @@ export const DiskByWork = defineEvent(
     ),
   }),
 )
+
+/** A running task told it holds too much: what it holds, and where. */
+export const WorkOverBudget = defineEvent(
+  "macos.work_over_budget",
+  1,
+  Schema.Struct({
+    machine: Schema.String,
+    work: Schema.String,
+    buildsGb: Schema.Finite,
+    keepsGb: Schema.Finite,
+    folders: Schema.Array(Schema.Struct({ folder: Schema.String, gb: Schema.Finite })),
+  }),
+)
+
+/** The words a task over its budget hears, in its own session. */
+export const overBudgetWords = (h: WorkHolds) => {
+  const list = h.folders
+    .slice(0, 8)
+    .map((f) => `${f.folder} (${gb(f.bytes)} GB)`)
+    .join(", ")
+  return [
+    `Disk upkeep on ${machine}: this task holds ${gb(h.builds + h.keeps)} GB here (build folders ${gb(h.builds)} GB, budget ${gb(BUDGET)}; scratch and outputs ${gb(h.keeps)} GB, budget ${gb(KEEPS_BUDGET)}): ${list}.`,
+    "Once your current command finishes, delete what nothing you run still reads (intermediates, superseded renders and drafts, old checkpoints), keeping your current best and what your next step needs, with `taskpolicy -d throttle rm`.",
+    "From then on, write over intermediates or delete each once the next step has read it, so you stay under budget. Keep working on your task while you do.",
+  ].join(" ")
+}
+
+/** When a task was last told, and what it held then: told again only once it grows another GB. */
+const told = new Map<string, number>()
 
 // One at a time: a census and make_room would count and delete the same folders and miscount.
 let queue: Promise<unknown> = Promise.resolve()
@@ -187,6 +219,45 @@ const takeCensus = async () => {
 // A census can take many minutes (du over every holder); a stall is longer than that.
 export const diskLooked = watch("disk", 30 * MINUTE, 2)
 
+/**
+ * Tells each running task over its budget (`workHolds`), in its own session, to prune what it no
+ * longer reads: once when it goes over, again only after it grows another GB. Tasks back under are
+ * forgotten. Only tasks: a space's conversation isn't steered.
+ */
+const tellOverBudget = (
+  holds: readonly WorkHolds[],
+  emit: (e: ReturnType<typeof WorkOverBudget.make>) => Effect.Effect<void>,
+) =>
+  Effect.gen(function* telling() {
+    const agent = yield* Switch
+    const over = holds.filter((h) => h.over && h.work.startsWith("task-"))
+    for (const work of told.keys()) {
+      if (!over.some((h) => h.work === work)) {
+        told.delete(work)
+      }
+    }
+    for (const h of over) {
+      const bytes = h.builds + h.keeps
+      const last = told.get(h.work)
+      if (last !== undefined && bytes < last + GB) {
+        continue
+      }
+      const sent = yield* Effect.result(agent.steer(h.work, overBudgetWords(h)))
+      if (sent._tag === "Success") {
+        told.set(h.work, bytes)
+        yield* emit(
+          WorkOverBudget.make({
+            machine,
+            work: h.work,
+            buildsGb: gb(h.builds),
+            keepsGb: gb(h.keeps),
+            folders: h.folders.slice(0, 8).map((f) => ({ folder: f.folder, gb: gb(f.bytes) })),
+          }),
+        )
+      }
+    }
+  })
+
 /** The disk's watch, while the extension runs. */
 export const watchDisk = Effect.gen(function* watching() {
   const events = yield* AppEvents
@@ -231,6 +302,12 @@ export const watchDisk = Effect.gen(function* watching() {
           over = key
           yield* emit(DiskByWork.make({ machine, overBudget }))
         }
+      }
+      const holds = yield* Effect.result(
+        task(async () => await exclusive(async () => await workHolds(await scan()))),
+      )
+      if (holds._tag === "Success") {
+        yield* tellOverBudget(holds.success, emit)
       }
     }
     if (now - kept >= (free() < TIGHT ? 30 * MINUTE : 6 * HOUR)) {
@@ -287,4 +364,4 @@ export const makeRoomTool = tool(
     }),
 )
 
-export const diskEvents = [DiskUse, DiskLow, DiskByWork, DiskKept]
+export const diskEvents = [DiskUse, DiskLow, DiskByWork, DiskKept, WorkOverBudget]

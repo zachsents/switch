@@ -20,6 +20,7 @@ import time
 
 import cfd_spec as spec
 import hetzner
+import owner
 import sbmcp
 from server import app, config, part_home
 
@@ -90,6 +91,7 @@ def save(st):
     with open(tmp, "w") as f:
         json.dump(st, f, indent=1)
     os.replace(tmp, os.path.join(d, "study.json"))
+    owner.mark(d, st.get("work"))
     if st["state"] in ACTIVE:
         follow(st["id"])
 
@@ -323,6 +325,7 @@ def fetch_results(st, fields=False, include=(), exclude=(), cases=None):
     files, size = listing["files"], listing["bytes"]
     dest = st["results"]
     os.makedirs(dest, exist_ok=True)
+    owner.mark(dest, st.get("work"))
     free = shutil.disk_usage(dest).free
     if size > free - 5e9:
         raise RuntimeError(f"the results are {size / 1e9:.1f} GB and there is {free / 1e9:.1f} GB free here: "
@@ -780,7 +783,7 @@ def start(study, ctx, cases=None, name=None, server_type="cpx51", location="hil"
         matrix = spec.load(cases, src)
         expanded, warnings = spec.expand(matrix, src, BOX_STUDY, BOX_CASES, slots=slots)
         created = now_ms()
-        st = {"id": sid, "name": name or sid, "state": "waiting", "round": 1, "created": created, "requested": created,
+        st = {"id": sid, "name": name or sid, "work": owner.work_of(ctx), "state": "waiting", "round": 1, "created": created, "requested": created,
               "delete_by": None, "hours": float(hours), "server_type": server_type, "location": location,
               "pip": pip or [], "setup": setup or [], "wait_hours": float(wait_hours),
               "waiting_until": created + int(float(wait_hours) * 3_600_000),

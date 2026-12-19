@@ -940,6 +940,8 @@ export const macosApp = defineApp({
   name: "macos",
   version: "1",
   instructions: `The Mac ${machine}: commands, files, vitals, what the user is doing on it, screenshots and any app's interface.`,
+  // The disk's upkeep tells a running task that holds too much here to prune (upkeep.ts).
+  reaches: { steers: ["task-*"] },
   tools: [
     exec,
     readFileTool,

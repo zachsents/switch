@@ -9,6 +9,8 @@ import {
   tidyLeftovers,
   tidySimulatorSnapshots,
   tidyWorktrees,
+  workFolders,
+  workHolds,
 } from "./sweeps.ts"
 
 const dir = mkdtempSync(path.join(tmpdir(), "tidy-"))
@@ -183,5 +185,59 @@ describe("tidySimulatorSnapshots", () => {
     expect(
       existsSync(path.join(devices, "up", posters, version, "scratch/SnapshotCache.cachedb")),
     ).toBe(true)
+  })
+})
+
+describe("workHolds", () => {
+  test("counts each running task's scratch, worktree builds and marked outputs, and flags one over budget", async () => {
+    const scratch = path.join(dir, "held", "scratch")
+    const tree = path.join(dir, "held", "wt", "feature")
+    const target = path.join(tree, "target")
+    const render = path.join(dir, "held", "analysis", "render", "jobs", "job-1")
+    const big = path.join(scratch, "task-aaaaaaaaaaaa")
+    mkdirSync(big, { recursive: true })
+    writeFileSync(path.join(big, "small"), "x".repeat(8192))
+    mkdirSync(path.join(scratch, "task-bbbbbbbbbbbb", "sub"), { recursive: true })
+    mkdirSync(path.join(scratch, "shared-run"), { recursive: true })
+    mkdirSync(target, { recursive: true })
+    mkdirSync(render, { recursive: true })
+    const cwds = new Map<string, readonly string[]>([
+      // Works in another task's scratch and a shared one: only the shared one is its.
+      [
+        "task-aaaaaaaaaaaa",
+        [path.join(scratch, "task-bbbbbbbbbbbb", "sub"), path.join(scratch, "shared-run")],
+      ],
+      ["task-cccccccccccc", [path.join(tree, "src")]],
+      ["task-dddddddddddd", []],
+    ])
+    const marked = new Map([[render, "task-dddddddddddd"]])
+    const worktrees = [{ worktree: tree, folders: [target] }]
+    const folders = workFolders(cwds, worktrees, marked, scratch)
+    expect(
+      folders
+        .get("task-aaaaaaaaaaaa")
+        ?.map((f) => path.basename(f.folder))
+        .toSorted(),
+    ).toEqual(["shared-run", "task-aaaaaaaaaaaa"])
+    expect(folders.get("task-cccccccccccc")).toEqual([{ folder: target, build: true }])
+    expect(folders.get("task-dddddddddddd")).toEqual([{ folder: render, build: false }])
+
+    const holds = await workHolds(
+      { folders: [target], works: worktrees },
+      { cwds, marked, scratch },
+    )
+    const a = holds.find((h) => h.work === "task-aaaaaaaaaaaa")
+    expect(a?.keeps).toBeGreaterThan(0)
+    expect(a?.builds).toBe(0)
+    expect(a?.over).toBe(false)
+    expect(holds.map((h) => h.work)).toContain("task-cccccccccccc")
+
+    // Past a keeps budget of 4 KB, the task with 8 KB of scratch is over; the empty ones aren't.
+    const tight = await workHolds(
+      { folders: [target], works: worktrees },
+      { cwds, marked, scratch },
+      { builds: 4096, keeps: 4096 },
+    )
+    expect(tight.filter((h) => h.over).map((h) => h.work)).toEqual(["task-aaaaaaaaaaaa"])
   })
 })

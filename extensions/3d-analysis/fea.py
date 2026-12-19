@@ -23,6 +23,7 @@ import time
 
 import fea_spec as spec
 import hetzner
+import owner
 import sbmcp
 from server import app, config, part_home
 
@@ -97,6 +98,7 @@ def save(st):
     with open(tmp, "w") as f:
         json.dump(st, f, indent=1)
     os.replace(tmp, os.path.join(d, "study.json"))
+    owner.mark(d, st.get("work"))
     if st["state"] in ACTIVE:
         follow(st["id"])
 
@@ -398,6 +400,7 @@ def fetch_results(st, frd=False, cases=None):
     files, size = listing["files"], listing["bytes"]
     dest = st["results"]
     os.makedirs(dest, exist_ok=True)
+    owner.mark(dest, st.get("work"))
     if size > shutil.disk_usage(dest).free - 5e9:
         raise RuntimeError(f"the results are {size / 1e9:.1f} GB and there is too little room here")
     if files:
@@ -970,7 +973,7 @@ def run(parts, ctx, load=None, material="petg", mesh=None, reference=None, targe
             if affordable < float(hours):
                 warnings.append(f"its delete-by is {affordable} h out, not {float(hours):g}: that's what ${float(max_usd):.2f} buys")
                 hours = affordable
-        st = {"id": sid, "name": name or sid, "state": "waiting", "round": 1, "created": created, "requested": created,
+        st = {"id": sid, "name": name or sid, "work": owner.work_of(ctx), "state": "waiting", "round": 1, "created": created, "requested": created,
               "delete_by": None, "hours": float(hours), "server_type": server_type, "location": location,
               "max_usd": float(max_usd), "wait_hours": float(wait_hours),
               "waiting_until": created + int(float(wait_hours) * 3_600_000),

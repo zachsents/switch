@@ -461,10 +461,12 @@ const workRoots = () => {
 const isWorkTree = (w: string, roots: readonly string[]) =>
   roots.some(
     (r) =>
-      path.dirname(w) === r && (r !== path.join(home, "code") || /^wt-/.test(path.basename(w))),
+      path.dirname(w) === r &&
+      (r !== path.join(home, "code") || path.basename(w).startsWith("wt-")),
   )
 
-const git = (w: string, args: readonly string[], ms = 60_000) => run(["git", "-C", w, ...args], ms)
+const git = async (w: string, args: readonly string[], ms = 60_000) =>
+  run(["git", "-C", w, ...args], ms)
 
 /** Whether anything in the worktree besides what's made again (and git's own record) changed lately. */
 const worktreeChanged = async (w: string, ms: number) => {
@@ -671,6 +673,170 @@ export const compressTranscripts = async (
     }
   }
   return freed
+}
+
+/** What a running task may keep besides build folders (its scratch folder, its analysis outputs) before it's told to prune. */
+export const KEEPS_BUDGET = 3 * GB
+/** The file naming the work a folder of outputs is for (the analysis extension's render jobs and studies). */
+const WORK_MARK = ".sb-work"
+/** A work's own scratch folder: ~/scratch/<its id>. */
+const SCRATCH = path.join(home, "scratch")
+/** Where the analysis extension keeps its jobs and results, each marked with the work that asked. */
+const ANALYSIS = path.join(STATE, "extensions/analysis/home")
+
+export interface WorkFolder {
+  readonly folder: string
+  /** A build folder (made again by the next build), or something it keeps (scratch, outputs). */
+  readonly build: boolean
+}
+
+/**
+ * The folders each running piece of work holds: its own scratch folder (`scratch/<work>`), the
+ * scratch folder or worktree any of its processes works in (the worktree's build folders), and the
+ * folders marked as its (`.sb-work`). `cwds` is each running work's processes' folders; `marked`,
+ * each marked folder's work. Another work's own scratch folder is never counted as this one's.
+ */
+export const workFolders = (
+  cwds: ReadonlyMap<string, readonly string[]>,
+  worktrees: readonly Work[],
+  marked: ReadonlyMap<string, string>,
+  scratch = SCRATCH,
+): ReadonlyMap<string, readonly WorkFolder[]> => {
+  const out = new Map<string, WorkFolder[]>()
+  for (const [work, places] of cwds) {
+    const found = new Map<string, boolean>()
+    const own = path.join(scratch, work)
+    if (existsSync(own)) {
+      found.set(own, false)
+    }
+    for (const place of places) {
+      const rel = path.relative(scratch, place)
+      const top = rel.split(path.sep)[0] ?? ""
+      if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+        if (!(TASK_SCRATCH.test(top) && top !== work)) {
+          found.set(path.join(scratch, top), false)
+        }
+        continue
+      }
+      const tree = worktrees.find((w) => place === w.worktree || place.startsWith(`${w.worktree}/`))
+      for (const f of tree?.folders ?? []) {
+        found.set(f, true)
+      }
+    }
+    for (const [folder, owner] of marked) {
+      if (owner === work) {
+        found.set(folder, false)
+      }
+    }
+    if (found.size > 0) {
+      out.set(
+        work,
+        [...found].map(([folder, build]) => ({ folder, build })),
+      )
+    }
+  }
+  return out
+}
+
+/** Each running piece of work (its `SWITCH_WORK`), with the folders its processes work in. */
+const runningWorks = async () => {
+  const [ps, cwds] = await Promise.all([
+    run(["ps", "-axww", "-E", "-o", "pid=,command="]),
+    run(["lsof", "-a", "-d", "cwd", "-Fpn"], 30_000),
+  ])
+  const workOf = new Map<number, string>()
+  for (const line of ps.out.split("\n")) {
+    const pid = Number(/^\s*(?<pid>\d+)\s/u.exec(line)?.groups?.pid ?? "0")
+    const work = /(?:^|\s)SWITCH_WORK=(?<id>[\w:.-]+)/u.exec(line)?.groups?.id
+    if (pid > 0 && work !== undefined) {
+      workOf.set(pid, work)
+    }
+  }
+  const out = new Map<string, string[]>()
+  let pid = 0
+  for (const line of cwds.out.split("\n")) {
+    if (line.startsWith("p")) {
+      pid = Number(line.slice(1))
+    } else if (line.startsWith("n/")) {
+      const work = workOf.get(pid)
+      if (work !== undefined) {
+        out.set(work, [...(out.get(work) ?? []), line.slice(1)])
+      }
+    }
+  }
+  for (const work of workOf.values()) {
+    if (!out.has(work)) {
+      out.set(work, [])
+    }
+  }
+  return out
+}
+
+/** The folders marked with the work they're for, under `root` (a few levels in), and whose. */
+const markedFolders = async (root = ANALYSIS) => {
+  const out = new Map<string, string>()
+  if (!existsSync(root)) {
+    return out
+  }
+  const { out: found } = await run(["find", root, "-maxdepth", "4", "-name", WORK_MARK], 60_000)
+  for (const f of found.split("\n").filter((l) => l.endsWith(`/${WORK_MARK}`))) {
+    try {
+      const work = readFileSync(f, "utf-8").trim()
+      if (work !== "") {
+        out.set(path.dirname(f), work)
+      }
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+  return out
+}
+
+export interface WorkHolds {
+  readonly work: string
+  /** What its build folders take. */
+  readonly builds: number
+  /** What it keeps besides: scratch, outputs. */
+  readonly keeps: number
+  readonly folders: readonly { readonly folder: string; readonly bytes: number }[]
+  /** Past `BUDGET` for its build folders or `KEEPS_BUDGET` for the rest. */
+  readonly over: boolean
+}
+
+/** What each running piece of work holds on this Mac now, biggest first. */
+export const workHolds = async (
+  s: Scan,
+  found?: {
+    readonly cwds: ReadonlyMap<string, readonly string[]>
+    readonly marked: ReadonlyMap<string, string>
+    readonly scratch: string
+  },
+  budgets = { builds: BUDGET, keeps: KEEPS_BUDGET },
+): Promise<readonly WorkHolds[]> => {
+  const folders = workFolders(
+    found?.cwds ?? (await runningWorks()),
+    s.works,
+    found?.marked ?? (await markedFolders()),
+    found?.scratch ?? SCRATCH,
+  )
+  const measure = await sizes([...folders.values()].flat().map((f) => f.folder))
+  return [...folders]
+    .map(([work, held]) => {
+      const sized = held.map((f) => ({ ...f, bytes: measure(f.folder) }))
+      const builds = sized.filter((f) => f.build).reduce((n, f) => n + f.bytes, 0)
+      const keeps = sized.filter((f) => !f.build).reduce((n, f) => n + f.bytes, 0)
+      return {
+        work,
+        builds,
+        keeps,
+        folders: sized
+          .filter((f) => f.bytes > 0)
+          .toSorted((a, b) => b.bytes - a.bytes)
+          .map((f) => ({ folder: f.folder, bytes: f.bytes })),
+        over: builds > budgets.builds || keeps > budgets.keeps,
+      }
+    })
+    .toSorted((a, b) => b.builds + b.keeps - (a.builds + a.keeps))
 }
 
 /** Where the simulators' devices live, each in a folder named by its udid. */
