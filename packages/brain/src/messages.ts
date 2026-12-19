@@ -350,7 +350,7 @@ export const versionsForPages = (db: Database, pages: readonly (readonly number[
     .all(earliest)
   for (const r of rows) {
     if (r.was !== null) {
-      for (const {first, versions} of wanted.get(r.seq) ?? []) {
+      for (const { first, versions } of wanted.get(r.seq) ?? []) {
         if (r.edited > first) {
           const texts = versions.get(r.seq) ?? []
           texts.push(r.was)

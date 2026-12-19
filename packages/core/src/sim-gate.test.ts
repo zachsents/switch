@@ -140,7 +140,7 @@ test("after the shared simulator's boots trip, the gate holds the next one back"
   load("{ 2.0 2.0 2.0 }")
   procs("  101 /usr/libexec/mds_stores\n")
   // 10 GB in use: a boot fits only by reclaiming a couple of GB.
-  writeFileSync(path.join(dir, "used"), String(655360 - 131072))
+  writeFileSync(path.join(dir, "used"), String(655_360 - 131_072))
   const gateRun = () => run(fakes, ["sh", gateScript, "0"], { SWITCH_DIR: switchDir })
   expect(gateRun().code).toBe(0)
   // Two trips in a row, the last 90 min ago: two hours' hold.

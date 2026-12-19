@@ -59,7 +59,11 @@ const READS = /^(?:cat|stat|ls|head|tail|wc|test)$/u
 /** Why one ssh call's remote command, on a machine that only serves, is refused past sshHeavy. */
 const beyondHeavy = (command: string, fed: boolean) => {
   const words = command.split(/\s+/u).filter((w) => w !== "")
-  if (!fed && (words.length === 0 || (SHELL.test(words[0] ?? "") && words.slice(1).every((w) => w.startsWith("-"))))) {
+  if (
+    !fed &&
+    (words.length === 0 ||
+      (SHELL.test(words[0] ?? "") && words.slice(1).every((w) => w.startsWith("-"))))
+  ) {
     return STDIN_REFUSAL
   }
   if (RECEIPT.test(command) && !(READS.test(words[0] ?? "") && !/[>|;&`$]/u.test(command))) {
@@ -109,15 +113,14 @@ const pullShape = (command: string) => {
     return false
   }
   const root = locked.at(-1) ?? ""
-  return (
-    READ.every((w, i) => locked[i] === w) &&
-    ROOT.test(root) &&
-    !root.split("/").includes("..")
-  )
+  return READ.every((w, i) => locked[i] === w) && ROOT.test(root) && !root.split("/").includes("..")
 }
 
 /** Whether a script's ssh call is the backup pull's own: run by its host script, in its shape. */
-export const pullsBackup = (args: readonly string[], env: Readonly<Record<string, string | undefined>>) => {
+export const pullsBackup = (
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+) => {
   const call = sshCall(["ssh", ...args])
   return (
     env.SWITCH_SCRIPT === BACKUP_PULL &&

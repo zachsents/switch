@@ -52,7 +52,13 @@ test("the tool hears which frame the feed has, and one it leaves out is that fra
     heard.push(args)
     return await Promise.resolve({
       content: [{ type: "text", text: "h2c" }],
-      structuredContent: { printer: "h2c", at: AT, source: "live", mimeType: "image/jpeg", data: "" },
+      structuredContent: {
+        printer: "h2c",
+        at: AT,
+        source: "live",
+        mimeType: "image/jpeg",
+        data: "",
+      },
     })
   })
   const res = await leaving(

@@ -18,6 +18,7 @@ import type { Question } from "@switch/models"
 import { Effect, Layer, Schedule } from "effect"
 
 import { threadOf } from "./context.ts"
+import { sleeps } from "./guard.ts"
 import { heldOf, heldText } from "./held.ts"
 import type { Held } from "./held.ts"
 import { bare, HostLoops, LOOPS_MS } from "./loops.ts"
@@ -136,14 +137,18 @@ const isOutcome = (b: Json) => {
   return name === "Bash" && OUTCOME_SHELL.test(str(inputOf(b).command))
 }
 
-/** A loop that sleeps between looks: polling, where an event or a watch belongs. */
-const POLL = /\b(?:until|while)\b[\s\S]*\bdo\b[\s\S]*\bsleep\s+\d|\bwatch\s+-n\b/u
+/**
+ * A loop that sleeps between looks: polling, where an event or a watch belongs. Read as the guard
+ * reads it (`sleeps`: a `sleep` run inside the loop's body), so a `sleep` after a loop's `done`
+ * isn't one (Dec 18: `while read d; do rm …; done < f; sleep 20` was raised).
+ */
+const WATCH = /\bwatch\s+-n\b/u
 /** A here-document's body: a script written to a file, not run in the turn. */
 const HEREDOC = /<<-?\s*(?<q>['"]?)(?<tag>\w+)\k<q>[\s\S]*?\n\s*\k<tag>\b/gu
 const isPoll = (b: Json) => {
   const name = toolName(b)
   const command = str(inputOf(b).command).replaceAll(HEREDOC, "")
-  return (name === "Bash" || name.endsWith("_exec")) && POLL.test(command)
+  return (name === "Bash" || name.endsWith("_exec")) && (sleeps(command) || WATCH.test(command))
 }
 
 /** How long a call in flight may take before its task reads as idle. */

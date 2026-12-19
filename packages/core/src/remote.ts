@@ -141,7 +141,7 @@ export const remoteMachine = (
       const err = relayed()
       const { promise: exited, resolve: done } = Promise.withResolvers<number>()
       let pid = 0
-      let cwd = options.cwd
+      let { cwd } = options
       children.set(id, {
         out,
         err,
@@ -156,16 +156,19 @@ export const remoteMachine = (
       const sent = linkTime()
       const trace: SpawnWrite = {}
       if (!closed) {
-        link.send({
-          t: "spawn",
-          id,
-          argv: [...argv],
-          cwd: options.cwd,
-          ...(options.resolveCwd === true && { resolveCwd: true }),
-          env: { ...options.env },
-          ...(options.secret && { secret: Redacted.value(options.secret) }),
-          ...(options.urgent === true && { urgent: true }),
-        }, trace)
+        link.send(
+          {
+            t: "spawn",
+            id,
+            argv: [...argv],
+            cwd: options.cwd,
+            ...(options.resolveCwd === true && { resolveCwd: true }),
+            env: { ...options.env },
+            ...(options.secret && { secret: Redacted.value(options.secret) }),
+            ...(options.urgent === true && { urgent: true }),
+          },
+          trace,
+        )
       }
       const p: Proc = {
         get cwd() {
@@ -201,10 +204,17 @@ export const remoteMachine = (
           const corePulled = pulledAt.get(m)
           const h = m.timing
           const { queued, writing, written } = trace
-          if (corePulled !== undefined && h?.writing !== undefined &&
-            queued !== undefined && writing !== undefined) {
+          if (
+            corePulled !== undefined &&
+            h?.writing !== undefined &&
+            queued !== undefined &&
+            writing !== undefined
+          ) {
             const delay = {
-              request: id, sent, ms, corePulled,
+              request: id,
+              sent,
+              ms,
+              corePulled,
               hostPulled: h.pulled,
               hostWriting: h.writing,
               serializeMs: queued - sent,
@@ -223,7 +233,9 @@ export const remoteMachine = (
               about.delayed?.(delay)
             }
           } else {
-            console.warn(`slow spawn acknowledgement: ${id} pid ${m.pid} ${ms} ms, host ${m.held ?? "?"} ms`)
+            console.warn(
+              `slow spawn acknowledgement: ${id} pid ${m.pid} ${ms} ms, host ${m.held ?? "?"} ms`,
+            )
           }
         }
         ;({ pid } = m)

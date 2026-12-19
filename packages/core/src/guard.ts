@@ -206,7 +206,10 @@ const selfWords = () => (compiled ? [process.execPath] : [process.execPath, Bun.
  */
 export const standIn = (bin: string, program: string, machines?: string) => {
   const ssh = program === "ssh" && machines !== undefined
-  const self = [...(ssh ? [`SWITCH_GUARD_MACHINES=${quote(machines ?? "")}`] : []), ...selfWords().map(quote)].join(" ")
+  const self = [
+    ...(ssh ? [`SWITCH_GUARD_MACHINES=${quote(machines ?? "")}`] : []),
+    ...selfWords().map(quote),
+  ].join(" ")
   // Every ssh call, once the host has machines to keep heavy work off.
   const services = ssh
     ? `
@@ -394,7 +397,11 @@ export const guard = async () => {
  * only what it runs over ssh on a laptop or a machine that only serves (`--machines=`, the host's
  * file), and a stop of the core or a bulk write of the brain. Nothing else of the turns' guard.
  */
-export const standaloneRefusal = (command: string, args: readonly string[], cwd: { cwd?: string }) => {
+export const standaloneRefusal = (
+  command: string,
+  args: readonly string[],
+  cwd: { cwd?: string },
+) => {
   const file = args.find((a) => a.startsWith("--machines="))?.slice("--machines=".length)
   const { kept, services } = readMachines(file)
   const remote = sshHeavy(command, kept, cwd)
@@ -420,12 +427,7 @@ export const withStandalone = (settings: string | null, dir: string): string | n
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return null
   }
-  const command = [
-    ...selfWords(),
-    "guard",
-    "--standalone",
-    `--machines=${machinesFileOf(dir)}`,
-  ]
+  const command = [...selfWords(), "guard", "--standalone", `--machines=${machinesFileOf(dir)}`]
     .map(quote)
     .join(" ")
   const all: Record<string, unknown> = Object.fromEntries(Object.entries(parsed))
@@ -456,7 +458,12 @@ const ours = (hook: unknown) =>
  * other hook in it stays.
  */
 const without = (group: unknown): unknown => {
-  if (typeof group !== "object" || group === null || !("hooks" in group) || !Array.isArray(group.hooks)) {
+  if (
+    typeof group !== "object" ||
+    group === null ||
+    !("hooks" in group) ||
+    !Array.isArray(group.hooks)
+  ) {
     return group
   }
   const all: unknown[] = group.hooks.map((h: unknown) => h)
@@ -499,7 +506,9 @@ const heavyRefusal = (command: string, args: readonly string[], cwd: { cwd?: str
   const laptops = (args.find((a) => a.startsWith("--laptops="))?.slice("--laptops=".length) ?? "")
     .split(",")
     .filter((m) => m !== "")
-  const services = (args.find((a) => a.startsWith("--services="))?.slice("--services=".length) ?? "")
+  const services = (
+    args.find((a) => a.startsWith("--services="))?.slice("--services=".length) ?? ""
+  )
     .split(",")
     .filter((m) => m !== "")
   // On Dec 10 a task on another machine built the desktop app over ssh on the user's laptop.

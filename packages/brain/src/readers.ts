@@ -205,7 +205,7 @@ export const makeReaders = (path: string, start: () => Worker, size: number, kep
     }
     while (own.active === null && waiting.length > 0) {
       const at = waiting.findIndex((p) => p.eligible.includes(own))
-      if (at < 0) {
+      if (at === -1) {
         return
       }
       const [pending] = waiting.splice(at, 1)

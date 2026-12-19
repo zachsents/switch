@@ -94,7 +94,7 @@ const encode = (message: SyncMessage) => {
   }
   const start = performance.now()
   const frame = JSON.stringify(message)
-  console.warn("snapshot encode us " + Math.round((performance.now() - start) * 1000))
+  console.warn(`snapshot encode us ${Math.round((performance.now() - start) * 1000)}`)
   return frame
 }
 const text = new TextDecoder()

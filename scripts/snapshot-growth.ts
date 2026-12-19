@@ -22,7 +22,7 @@ const originalChat = `SELECT l.*, coalesce((SELECT max(revision) FROM post_chang
 
 const db = new Database(":memory:", { strict: true })
 const source = await Bun.file(new URL("../packages/brain/src/brain.ts", import.meta.url)).text()
-const schema = /const SCHEMA = \x60(?<sql>[^\x60]+)\x60/u.exec(source)?.groups?.sql
+const schema = /const SCHEMA = \u0060(?<sql>[^\u0060]+)\u0060/u.exec(source)?.groups?.sql
 if (schema === undefined || schema === "") {
   throw new Error("Missing schema")
 }
@@ -72,22 +72,30 @@ db.run(`
 const query = db.query.bind(db)
 // Keep the old per-turn lookups as an independent reference for joined snapshot flags.
 const priorTurns = (sql: string) => {
-  const plain = sql.slice(0, sql.indexOf("u.updates,") + "u.updates".length) + " " +
-    sql.slice(sql.indexOf("FROM threads t LEFT JOIN thread_spaces"), sql.indexOf("LEFT JOIN turn_spans")) +
-    sql.slice(sql.indexOf("LEFT JOIN thread_blocks"))
+  const plain = `${sql.slice(0, sql.indexOf("u.updates,") + "u.updates".length)} ${sql.slice(
+    sql.indexOf("FROM threads t LEFT JOIN thread_spaces"),
+    sql.indexOf("LEFT JOIN turn_spans"),
+  )}${sql.slice(sql.indexOf("LEFT JOIN thread_blocks"))}`
   const rows = query<{ turn: string | null }, []>(plain).all()
   return rows.map((r) => {
-    const woken = r.turn !== null && query<{ woken: number }, [string]>(
-      `SELECT start.blank = 1 AND NOT EXISTS (
+    const woken =
+      r.turn !== null &&
+      query<{ woken: number }, [string]>(
+        `SELECT start.blank = 1 AND NOT EXISTS (
          SELECT 1 FROM turn_words steer WHERE steer.turn = span.turn AND steer.thread = span.thread
            AND steer.seq BETWEEN span.first AND span.last AND steer.kind = 'steer') AS woken
        FROM turn_spans span JOIN turn_words start ON start.seq = span.first
-       WHERE span.turn = ?`).get(r.turn)?.woken === 1
-    const sensed = woken && r.turn !== null && query<{ sensed: number }, [string]>(
-      `SELECT EXISTS (SELECT 1 FROM turn_spans span JOIN turn_words i ON i.turn = span.turn
+       WHERE span.turn = ?`,
+      ).get(r.turn)?.woken === 1
+    const sensed =
+      woken &&
+      r.turn !== null &&
+      query<{ sensed: number }, [string]>(
+        `SELECT EXISTS (SELECT 1 FROM turn_spans span JOIN turn_words i ON i.turn = span.turn
          AND i.thread = span.thread AND i.seq BETWEEN span.first AND span.last
-         WHERE span.turn = ? AND i.kind IN ('wake', 'user') AND i.sensed = 1) AS sensed`).get(r.turn)?.sensed === 1
-    return {...r, woken: Number(woken), sensed: Number(sensed)}
+         WHERE span.turn = ? AND i.kind IN ('wake', 'user') AND i.sensed = 1) AS sensed`,
+      ).get(r.turn)?.sensed === 1
+    return { ...r, woken: Number(woken), sensed: Number(sensed) }
   })
 }
 let previous = false
@@ -102,7 +110,8 @@ Object.defineProperty(db, "query", {
         return { all: () => priorTurns(sql) }
       }
       if (sql.startsWith("SELECT e.time FROM events e WHERE e.seq = coalesce")) {
-        statement = "SELECT e.time FROM events e WHERE e.seq = (SELECT min(seq) FROM thread_items WHERE thread = ? AND turn = ?)"
+        statement =
+          "SELECT e.time FROM events e WHERE e.seq = (SELECT min(seq) FROM thread_items WHERE thread = ? AND turn = ?)"
       }
       if (sql.startsWith("SELECT DISTINCT w.thread")) {
         statement = sql.replace("CROSS JOIN threads", "JOIN threads")
@@ -119,14 +128,14 @@ Object.defineProperty(db, "query", {
     }
     if (sql.includes("WHERE t.rowid IN") && !plans.has(statement)) {
       plans.add(statement)
-      console.log(query("EXPLAIN QUERY PLAN " + statement).all())
+      console.log(query(`EXPLAIN QUERY PLAN ${statement}`).all())
     }
     return query(statement)
   },
 })
 
 const read = db.transaction(() => clientView.snapshot.run(db))
-for (const count of [6000, 60000]) {
+for (const count of [6000, 60_000]) {
   db.query(`INSERT INTO threads(thread,title,cwd,model,permissions,status,result)
     SELECT 'run-'||n,'hidden','','','','done',hex(zeroblob(512)) FROM numbers
     WHERE n BETWEEN ? AND ?`).run(count === 6000 ? 1 : 6001, count)
@@ -141,7 +150,7 @@ for (const count of [6000, 60000]) {
       reference = result
     }
     if (result !== reference || result.includes('"hidden"')) {
-      throw new Error("Snapshot changed: " + mode)
+      throw new Error(`Snapshot changed: ${mode}`)
     }
     const times = []
     for (let i = 0; i < 20; i += 1) {
@@ -149,11 +158,21 @@ for (const count of [6000, 60000]) {
       read()
       times.push(performance.now() - start)
     }
-    times.sort((a,b) => a-b)
+    times.sort((a, b) => a - b)
     medians.push(times[9] ?? 0)
-    console.log("snapshot",count,mode,"p50/p95/max",times[9],times[18],times[19],"ops/s",20000/times.reduce((a,b)=>a+b,0))
+    console.log(
+      "snapshot",
+      count,
+      mode,
+      "p50/p95/max",
+      times[9],
+      times[18],
+      times[19],
+      "ops/s",
+      20_000 / times.reduce((a, b) => a + b, 0),
+    )
   }
-  if (plans.size !== 2 || (count === 60000 && (medians[3] ?? 0) >= (medians[0] ?? 0))) {
+  if (plans.size !== 2 || (count === 60_000 && (medians[3] ?? 0) >= (medians[0] ?? 0))) {
     throw new Error("Check thread plans and snapshot cost")
   }
 }
@@ -164,37 +183,47 @@ db.run(`
     SELECT 100000+n,'edit-'||n,n,iif(n%2=0,'message.edited','message.revised'),1,'agent',
       json_object('seq', 100000-(n%1000), 'was', iif(n%13=0,NULL,'previous-'||n))
     FROM numbers WHERE n<=2500`)
-const pages = Array.from({length:40}, (_, i) =>
-  Array.from({length:50}, (_line, j) => 100000 - i*25 - j))
-pages.push([], [99999, 100001], [100001])
-const oneByOne = () => pages.map((seqs) => {
-  const out = new Map<number,string[]>()
-  if (seqs.length === 0) {
-    return out
-  }
-  const wanted = new Set(seqs)
-  for (const r of query<{seq:number;was:string|null},[number]>(
-    `SELECT json_extract(payload, '$.seq') AS seq, json_extract(payload, '$.was') AS was FROM events
-     WHERE type IN ('message.edited', 'message.revised') AND seq > ?1 ORDER BY seq`).all(Math.min(...seqs))) {
-    if (wanted.has(r.seq) && r.was !== null) {
-      out.set(r.seq,[...(out.get(r.seq) ?? []),r.was])
+const pages = Array.from({ length: 40 }, (_, i) =>
+  Array.from({ length: 50 }, (_line, j) => 100_000 - i * 25 - j),
+)
+pages.push([], [99_999, 100_001], [100_001])
+const oneByOne = () =>
+  pages.map((seqs) => {
+    const out = new Map<number, string[]>()
+    if (seqs.length === 0) {
+      return out
     }
-  }
-  return out
-})
+    const wanted = new Set(seqs)
+    for (const r of query<{ seq: number; was: string | null }, [number]>(
+      `SELECT json_extract(payload, '$.seq') AS seq, json_extract(payload, '$.was') AS was FROM events
+     WHERE type IN ('message.edited', 'message.revised') AND seq > ?1 ORDER BY seq`,
+    ).all(Math.min(...seqs))) {
+      if (wanted.has(r.seq) && r.was !== null) {
+        out.set(r.seq, [...(out.get(r.seq) ?? []), r.was])
+      }
+    }
+    return out
+  })
 const expected = oneByOne()
-const actual = versionsForPages(db,pages)
-if (!Bun.deepEquals(actual,expected)) {
+const actual = versionsForPages(db, pages)
+if (!Bun.deepEquals(actual, expected)) {
   throw new Error("Edit histories differ")
 }
 for (const replay of [oneByOne, () => versionsForPages(db, pages)]) {
   const times = []
-  for (let n=0;n<20;n+=1) {
-    const start=performance.now()
+  for (let n = 0; n < 20; n += 1) {
+    const start = performance.now()
     replay()
-    times.push(performance.now()-start)
+    times.push(performance.now() - start)
   }
-  times.sort((a,b)=>a-b)
-  console.log("history", replay === oneByOne ? "separate" : "shared", "p50/p95/max",times[9],times[18],times[19])
+  times.sort((a, b) => a - b)
+  console.log(
+    "history",
+    replay === oneByOne ? "separate" : "shared",
+    "p50/p95/max",
+    times[9],
+    times[18],
+    times[19],
+  )
 }
 db.close()
