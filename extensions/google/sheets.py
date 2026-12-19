@@ -114,6 +114,20 @@ class Refused(LookupError):
         self.status, self.body = meta.get("status"), meta.get("snippet") or meta.get("title") or meta.get("url")
 
 
+class CallerRefused(Refused, sbmcp.Refused):
+    """What the caller asked for isn't there for it: no such spreadsheet, not shared with the accounts it reads as, or
+    the account it named is signed out of the Chrome it reads through. Said to the caller as what to change, never
+    counted as the extension failing."""
+
+
+def refusal(meta, sheet_id, account):
+    """Why Sheets didn't give the tab, as the error to raise: the caller's to fix, or the reading's own."""
+    why = explain(meta, sheet_id, account)
+    s = meta.get("status")
+    caller = s in (401, 403, 404) or "Page Not Found" in (meta.get("title") or "") or (meta.get("left") and account)
+    return CallerRefused(why, meta) if caller else Refused(why, meta)
+
+
 # Failed calls, kept to look back on: sqlite3 failures.db "select * from failures order by at desc limit 20".
 
 FAILURES = os.path.join(HOME, "failures.db")
@@ -289,9 +303,13 @@ GET_JS = r"""
   const x = new XMLHttpRequest();
   let err = null;
   try { x.open('GET', url, false); x.send(); } catch (e) { err = String(e); }
+  // A request that failed while docs.google.com itself answers was sent off it: Google's sign-in, a redirect the
+  // page may not follow, as for an account signed out of this Chrome. One that fails too is the network.
+  let left = false;
+  if (err) { const p = new XMLHttpRequest(); try { p.open('GET', '/robots.txt', false); p.send(); left = p.status > 0; } catch (e) {} }
   const text = err ? '' : (x.responseText || '');
   const type = err ? '' : (x.getResponseHeader('content-type') || '');
-  const meta = {status: err ? 0 : x.status, url: err ? url : x.responseURL, type: type, length: text.length, error: err};
+  const meta = {status: err ? 0 : x.status, url: err ? url : x.responseURL, type: type, length: text.length, error: err, left: left};
   const title = (text.match(/<title>([^<]*)<\/title>/) || [])[1];
   if (tabs) {
     const un = s => s.replace(/\\x([0-9a-f]{2})/gi, (m, h) => String.fromCharCode(parseInt(h, 16)))
@@ -461,8 +479,18 @@ def base(sheet_id, account=None):
 def explain(meta, sheet_id, account):
     """Why Sheets didn't give the tab, in words."""
     s, url, title = meta.get("status"), meta.get("url") or "", meta.get("title") or ""
+    if meta.get("error") and meta.get("left"):
+        chrome = status_.get("browser") or "the Mac"
+        if account:
+            return (f"{account} is signed out of the Chrome sheets are read through ({chrome}): Google sent the read to "
+                    f"its sign-in page. Sign {account} in to Google in that Chrome, or read as an account signed in "
+                    "there that has access")
+        return (f"Google sent the read of spreadsheet {sheet_id} to its sign-in page: the account it opens as is signed "
+                f"out of the Chrome sheets are read through ({chrome}). Sign it in there, or give account: one signed "
+                "in there that has access")
     if meta.get("error"):
-        return f"the request failed in the browser ({meta['error']})"
+        return (f"the request failed in the browser ({meta['error']}), and docs.google.com didn't answer it either: "
+                "that Chrome's network was down")
     if LOGIN.search(url):
         return "the Chrome it reads through isn't signed in to Google (it landed on Google's sign-in page)"
     if s == 404 or "Page Not Found" in title:
@@ -482,7 +510,7 @@ def sheet_info(sheet_id, account=None, fresh=False):
     b, q = base(sheet_id, account)
     meta = get(f"{b}/htmlview{q}", tabs=True)
     if meta.get("status") != 200 or not meta.get("tabs"):
-        raise Refused(explain(meta, sheet_id, account), meta)
+        raise refusal(meta, sheet_id, account)
     title = html.unescape(re.sub(r"\s+-\s+Google (Drive|Sheets)$", "", meta.get("title") or "")).strip() or None
     u = re.search(r"/spreadsheets/u/(\d+)/", meta.get("url") or "")
     info = {"title": title, "tabs": meta["tabs"], "at": time.time(), "authuser": int(u.group(1)) if u else None}
@@ -568,7 +596,7 @@ def read(sheet, tab=None, rng=None, fmt="csv", header=1, match=None, offset=0, l
         t = pick_tab(info["tabs"], want, info["title"])
         meta = export(sheet_id, t["gid"], cells, account)
     if meta.get("status") != 200 or "text" not in meta:
-        raise Refused(explain(meta, sheet_id, account), meta)
+        raise refusal(meta, sheet_id, account)
     text = meta["text"]
     grid = list(csv.reader(io.StringIO(text)))
     row0, col0 = range_origin(cells)
