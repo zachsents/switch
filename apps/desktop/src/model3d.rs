@@ -2010,10 +2010,11 @@ pub fn measure(path: String, cx: &mut App) {
     // Under the key the measuring window's `model_view` asks for.
     cx.default_global::<Models>().views.insert(format!("{path}#{:?}", Show::default()), view);
     let bounds = Bounds::centered(None, gpui::size(px(960.), px(720.)), cx);
-    let _ = cx.open_window(
+    cx.open_window(
         gpui::WindowOptions { window_bounds: Some(gpui::WindowBounds::Windowed(bounds)), ..Default::default() },
         |_, cx| cx.new(|_| Measure { route: path, name }),
-    );
+    )
+    .detach();
     cx.activate(true);
 }
 

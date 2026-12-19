@@ -2,7 +2,7 @@
 name: Probe gpui
 on:
   push:
-    branches: [gpui-0.3]
+    branches: [gpui-0.3, gpui-baseline]
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop
@@ -25,16 +25,41 @@ jobs:
       - name: check
         run: |
           set +e
-          cargo fmt --all; git diff > fmt.patch
           cargo check --all-targets > check.log 2>&1; echo "check exit $?" >> check.log
           cargo check --all-targets --features shot > check-shot.log 2>&1; echo "exit $?" >> check-shot.log
-          cargo clippy --all-targets > clippy.log 2>&1; echo "exit $?" >> clippy.log
-          tail -3 check.log check-shot.log clippy.log
+          cargo clippy --all-targets --features shot > clippy.log 2>&1; echo "exit $?" >> clippy.log
+          cargo test --features shot > test.log 2>&1; echo "exit $?" >> test.log
+          tail -3 check.log check-shot.log clippy.log test.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mac
           path: |
             apps/desktop/*.log
-            apps/desktop/fmt.patch
             apps/desktop/Cargo.lock
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: apps/desktop
+        shell: bash
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+          cache-on-failure: true
+      - name: check
+        run: |
+          set +e
+          cargo check --all-targets > check-win.log 2>&1; echo "check exit $?" >> check-win.log
+          tail -3 check-win.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows
+          path: apps/desktop/*.log

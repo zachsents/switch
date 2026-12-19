@@ -1511,7 +1511,7 @@ impl ChatView {
             // A press anywhere, or the column scrolled, puts ⌘R's numbers away.
             .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.clear_hints(cx)))
             .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.clear_hints(cx)))
-            .on_scroll_wheel(cx.listener(|this, _: &gpui::ScrollWheelEvent, _, cx| this.clear_hints(cx)))
+            .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, _, cx| this.clear_hints(cx)))
             // Esc clears the reactions menu's search, then closes it; closes a blip; else it's the
             // window's.
             .on_action(cx.listener(|this, _: &crate::commands::Escape, window, cx| {

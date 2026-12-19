@@ -92,7 +92,7 @@ fn open_with(id: &str, then: Option<Then>, cx: &mut App) {
     let key = id.clone();
     // Timed from the ask to its first frame, in the desktop log.
     let opened_at = std::time::Instant::now();
-    let made = cx.open_window(
+    crate::platform::windows::open_then(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some(title), appears_transparent: true, traffic_light_position: Some(point(px(10.), px(8.))) }),
@@ -109,10 +109,11 @@ fn open_with(id: &str, then: Option<Then>, cx: &mut App) {
             window.focus(&focus, cx);
             w
         },
+        move |h, cx| {
+            cx.global_mut::<Open>().0.insert(key, h.into());
+        },
+        cx,
     );
-    if let Ok(h) = made {
-        cx.global_mut::<Open>().0.insert(key, h.into());
-    }
 }
 
 /// An ask's window's card, while it's open.

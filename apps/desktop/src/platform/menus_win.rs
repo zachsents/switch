@@ -376,7 +376,7 @@ pub mod native_menu {
             show: true,
             ..Default::default()
         };
-        let opened = cx.open_window(options, |window, cx| {
+        let opened = cx.open_window(options, move |window, cx| {
             super::round(window);
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
@@ -395,9 +395,7 @@ pub mod native_menu {
                 menu
             })
         });
-        if let Err(e) = opened {
-            log::warn!("menu: {e}");
-        }
+        opened.detach_and_log_err(cx);
     }
 
     /// The About window: the app's icon, name and version.
@@ -487,7 +485,7 @@ pub mod about {
             display_id: display.map(|d| d.id()),
             ..Default::default()
         };
-        let _ = cx.open_window(options, |_, cx| cx.new(|_| About));
+        cx.open_window(options, |_, cx| cx.new(|_| About)).detach();
     }
 }
 
@@ -615,7 +613,7 @@ pub mod color_panel {
             ..Default::default()
         };
         let shared: Heard = Rc::new(RefCell::new(heard));
-        let opened = cx.open_window(options, |window, cx| {
+        crate::platform::windows::open_then(options, move |window, cx| {
             let to = shared.clone();
             let picker = cx.new(|cx| {
                 ColorPicker::new(
@@ -629,10 +627,6 @@ pub mod color_panel {
                 )
             });
             cx.new(|_| Panel { picker, heard: shared })
-        });
-        match opened {
-            Ok(h) => cx.set_global(Open(h)),
-            Err(e) => log::warn!("colors: {e}"),
-        }
+        }, |h, cx| cx.set_global(Open(h)), cx);
     }
 }

@@ -182,8 +182,8 @@ debug = "limited"
 [profile.dev.package]
 # Dependencies carry no debug info: one shared target for every worktree stays a few GB.
 "*" = { debug = false }
-gpui_macros = { opt-level = 3 }
-derive_refineable = { opt-level = 3 }
+gpui-macros = { opt-level = 3 }
+gpui_derive_refineable = { opt-level = 3 }
 quote = { opt-level = 3 }
 syn = { opt-level = 3 }
 proc-macro2 = { opt-level = 3 }

@@ -209,7 +209,7 @@ fn main() {
         // The reading window registers with the platform's windows, so after them.
         reading::init(cx);
         let bounds = platform::lifecycle::first_frame(cx);
-        let window = cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -227,26 +227,27 @@ fn main() {
                 platform::opened(window, cx);
                 cx.new(|cx| app::Root::new(window, cx))
             },
-        )
-        .expect("window");
-        #[cfg(feature = "shot")]
-        shot::start(window.into(), cx);
-        #[cfg(feature = "shot")]
-        shot::tour(window.into(), cx);
-        #[cfg(feature = "shot")]
-        widgets::charts::gallery::shot(cx);
-        #[cfg(feature = "shot")]
-        widgets::basic::gallery::shot(cx);
-        #[cfg(feature = "shot")]
-        widgets::basic::gallery::diff_shot(cx);
-        #[cfg(feature = "shot")]
-        widgets::basic::controls_shot::shot(cx);
-        #[cfg(feature = "shot")]
-        shot::wheel(window.into(), cx);
-        #[cfg(feature = "shot")]
-        shot::film(window.into(), cx);
-        let _ = window;
-        cx.activate(true);
+        );
+        // gpui opens a window on a task, a turn after it's asked for.
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("window");
+            cx.update(|cx| {
+                #[cfg(feature = "shot")]
+                {
+                    shot::start(window.into(), cx);
+                    shot::tour(window.into(), cx);
+                    widgets::charts::gallery::shot(cx);
+                    widgets::basic::gallery::shot(cx);
+                    widgets::basic::gallery::diff_shot(cx);
+                    widgets::basic::controls_shot::shot(cx);
+                    shot::wheel(window.into(), cx);
+                    shot::film(window.into(), cx);
+                }
+                let _ = window;
+                cx.activate(true);
+            });
+        })
+        .detach();
     });
 }
 

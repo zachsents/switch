@@ -552,11 +552,10 @@ pub fn shot(cx: &mut App) {
         return;
     }
     let bounds = Bounds::centered(None, size(px(1280.), px(900.)), cx);
-    let Ok(window) = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| Parts)) else {
-        return;
-    };
+    let opening = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| Parts));
     let _ = std::fs::create_dir_all(&dir);
     cx.spawn(async move |cx| {
+        let Ok(window) = opening.await else { return };
         let save = |cx: &mut gpui::AsyncApp, n: &str| {
             if let Ok(Ok(img)) = cx.update_window(window.into(), |_, window, _| window.render_to_image()) {
                 let path = format!("{dir}/parts-{n}.png");
@@ -813,11 +812,10 @@ pub fn diff_shot(cx: &mut App) {
     ];
     let dark = std::env::var("SWITCH_GPUI_APPEARANCE").is_ok_and(|a| a == "dark");
     let bounds = Bounds::centered(None, size(px(1440.), px(1000.)), cx);
-    let Ok(window) = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| DiffShot { messages, dark })) else {
-        return;
-    };
+    let opening = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| DiffShot { messages, dark }));
     let _ = std::fs::create_dir_all(&dir);
     cx.spawn(async move |cx| {
+        let Ok(window) = opening.await else { return };
         let save = |cx: &mut gpui::AsyncApp, n: &str| {
             if let Ok(Ok(img)) = cx.update_window(window.into(), |_, window, _| window.render_to_image()) {
                 let path = format!("{dir}/{n}.png");
