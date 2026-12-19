@@ -20,7 +20,7 @@
 # for a machine that takes no turns. Here: ax.switch.core stopped and kept, ax.switch.host for this
 # Mac's extensions and turns, ax.switch.forward for this Mac's old addresses (4871, and 4872 behind
 # Funnel), deploy.json's `core`, and backups: the core's pulled hourly onto the backup disk, this
-# Mac's own (its extensions' folders and the vault) nightly, as before.
+# Mac's own stores pushed hourly to the core.
 {
 set -eu
 S=$HOME/.switch
@@ -300,19 +300,19 @@ PY
   b=$S/backups/$(date +%Y%m%d-%H%M%S)-moved.db
   (set -o pipefail; uncached in "$S/brain.db" | zstd -q -T0 -3 -c | uncached out "$b.zst") || die "the brain's last backup here failed (the core serves there)"
   echo "$head" >"$b.head"
-  backups_here "$b"
+  backups_here
   say "moved: the core runs on $to ($name) since $(date +%H:%M); this Mac's stores stay as they were, the way back"
 }
 
-# Backups once the core is there: its own (there, nightly) pulled hourly onto this Mac's backup
-# disk, beside its image; and this Mac's own stores (its extensions' folders, the vault), nightly
-# into its image as before, the brain in them the one it stopped with (cheap: a compressed copy).
-# Both run as scripts of the core's (POST /scripts, on its machine), which this Mac's host runs, not
-# as launchd jobs: launchd's /bin/sh may not read or write the backup disk (TCC: "Operation not
-# permitted"), the host may. The pull reads the folder by its path (backup-pull.sh's third
+# Push this Mac's stores to the core, whose backups include them. Pull the encrypted
+# backups onto this Mac's disk through the host: launchd's shell may lack disk access.
+# The pull reads the folder by its path (backup-pull.sh's third
 # argument): the core's machine may be reached by Tailscale SSH, which ignores authorized_keys and
 # so the pull key's forced command.
 backups_here() {
+  self=$(tailnet_self)
+  self=${self%%.*}
+  sh "$(dirname "$0")/host-backup.sh" install "$to" "$self" >>"$LOG" 2>&1 || say "this Mac's own backup wasn't set"
   dest=$(conf backups)
   case $dest in "~/"*) dest=$HOME/${dest#\~/} ;; esac
   [ -n "$dest" ] || { say "no backups folder in deploy.json: the core's backups aren't pulled here"; return 0; }
@@ -322,21 +322,11 @@ backups_here() {
   rm -f "$HOME/Library/LaunchAgents/ax.switch.backup-pull.plist"
   cp "$(dirname "$0")/backup-pull.sh" "$S/backup-pull.sh"
   remote=$(there 'cd && python3 -c "import json, os; print(os.path.expanduser(json.load(open(\".switch/deploy.json\")).get(\"backups\", \"~/backups\")))"')
-  self=$(tailnet_self)
-  self=${self%%.*}
   set_script backup-pull "$self" "# The core's backups, pulled hourly onto this Mac's backup disk (move-core.sh).
 while true; do
   /bin/sh \"\$HOME/.switch/backup-pull.sh\" '$to' '$pulls' '$remote' >>\"\$HOME/Library/Logs/switch/backup-pull.log\" 2>&1 || switch event backup.pull_failed
   sleep 3600
 done" || say "the pull of the core's backups wasn't set"
-  set_script backup-host "$self" "# This Mac's own stores into its image nightly at 3:45 (move-core.sh).
-while true; do
-  now=\$(date +%s); next=\$(date -j -f %H:%M:%S 03:45:00 +%s); [ \"\$next\" -gt \"\$now\" ] || next=\$((next + 86400))
-  sleep \$((next - now))
-  /usr/bin/lockf -t 3600 \"\$HOME/.switch/backup.lock\" /usr/sbin/taskpolicy -b /bin/sh \"\$HOME/.switch/current/backup.sh\" host '$1' >>\"\$HOME/Library/Logs/switch/backup-host.log\" 2>&1 || switch event backup.host_failed
-done" || say "this Mac's own backup wasn't set"
-  launchctl bootout "$DOMAIN/ax.switch.backup-host" 2>/dev/null || true
-  rm -f "$HOME/Library/LaunchAgents/ax.switch.backup-host.plist"
 }
 
 # A script of the core's on a machine (POST /scripts, on the core's own machine): what it runs no
@@ -352,10 +342,8 @@ back() {
   # The backup scripts here go with the core there: the core here runs its own backups again.
   self=$(tailnet_self)
   self=${self%%.*}
-  for name in backup-pull backup-host; do
-    set_script "$name" "$self" "exit 0" || true
-  done
-  for job in ax.switch.forward ax.switch.host ax.switch.backup-host ax.switch.backup-pull; do
+  set_script backup-pull "$self" "exit 0" || true
+  for job in ax.switch.forward ax.switch.host ax.switch.host-backup ax.switch.backup-pull; do
     launchctl bootout "$DOMAIN/$job" 2>/dev/null || true
     rm -f "$HOME/Library/LaunchAgents/$job.plist"
   done
