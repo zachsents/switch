@@ -681,6 +681,9 @@ POLL_S = 1
 JOBS = os.path.join(HOME, "uploads.json")
 ACTIVE = ("queued", "receiving", "zipping", "uploading", "verifying", "sharing")
 RESTARTS = 3
+ACCOUNTS_WAIT_S = 300
+"""How long uploads a restart cut off wait for their accounts to be readable again before carrying on."""
+ACCOUNTS_RETRY_S = 2
 app.event("upload", "An upload to a Drive: how it stands, and the file once it's there", stream="drive/uploads", kind="observation")
 
 jobs = {}
@@ -959,11 +962,21 @@ def upload_cancel(ctx=None, upload=None):
 
 def resume_uploads():
     """Takes up the uploads a restart cut off: each carries on where Drive has it, or starts again from its file; one
-    cut off too often ends failed, said in its record."""
-    load_accounts()
+    cut off too often ends failed, said in its record. The connections can't be read until the server's handshake is
+    done (and the core may take a moment more to answer them), so it waits for the accounts its jobs need first:
+    taking a job up before then failed it with "no Drive connected" (Dec 19)."""
     with lock:
         cut = [j for j in jobs.values() if j["state"] in ACTIVE]
         keep = {j["id"] for j in cut}
+    if cut:
+        app._ready.wait(ACCOUNTS_WAIT_S)
+    end = time.time() + ACCOUNTS_WAIT_S
+    # gap-filler: the core says nothing when a restarted extension's connections become readable; read again every ACCOUNTS_RETRY_S, at most ACCOUNTS_WAIT_S
+    while True:
+        load_accounts()
+        if all(known(j["account"]) for j in cut) or time.time() >= end:
+            break
+        time.sleep(ACCOUNTS_RETRY_S)
     incoming = os.path.join(HOME, "incoming")
     for d in os.listdir(incoming) if os.path.isdir(incoming) else ():
         if d not in keep:  # staged by a run no job carries on
