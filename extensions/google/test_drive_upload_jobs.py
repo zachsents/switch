@@ -62,7 +62,7 @@ class Uploads(unittest.TestCase):
                 raise RuntimeError("test never released the upload")
             if ctx.cancelled.is_set():
                 raise RuntimeError("cancelled before the upload finished")
-            return {"id": "FILEID1234567", "name": meta["name"], "size": "1000", "md5Checksum": self.md5}
+            return {"id": "FILEID1234567", "name": meta["name"], "size": "1000", "md5Checksum": drive.md5_of(local)}
 
         def emit(name, data, **k):
             self.emitted.append((name, data))
@@ -186,6 +186,63 @@ class Uploads(unittest.TestCase):
             done = drive.upload_status(Ctx(), upload=out["upload"], wait_seconds=5)
         self.assertEqual(done["state"], "done")
         self.assertEqual(self.sends[-1]["session"], "https://upload.example/session-1")
+
+
+    def test_a_restart_after_the_file_arrived_doesnt_fetch_it_again_and_progress_resets_the_count(self):
+        folder = os.path.join(self.dir, "weights")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "model.bin"), "wb") as f:
+            f.write(b"w" * 500)
+        zipping = threading.Event()
+        cut = threading.Event()
+        real_zipped = drive.zipped
+
+        def slow_zip(*a, **k):
+            zipping.set()
+            cut.wait(10)
+            raise SystemExit  # the process is killed while zipping
+
+        fetched = []
+
+        def receive(args, work, ctx):
+            fetched.append(1)
+            return folder, f"mac:{folder}"
+
+        with mock.patch.object(drive, "receive", side_effect=receive), mock.patch.object(drive, "zipped", side_effect=slow_zip):
+            out = drive.upload(Ctx(), path="/remote/weights", mac="some-mac", name="w.zip", link=False, wait_seconds=0)
+            self.assertTrue(zipping.wait(5))
+            job = drive.jobs[out["upload"]]
+            self.assertEqual(job["state"], "zipping")
+            self.assertEqual(job["received"]["local"], folder)
+            job["restarts"], job["mark"] = 3, None  # cut off thrice before, but it got further since
+            drive.jobs.clear()
+            drive.jobs.update(drive.load_jobs())
+            cut.set()
+        self.release.set()
+        with mock.patch.object(drive, "receive", side_effect=AssertionError("fetched again")), \
+                mock.patch.object(drive, "zipped", side_effect=real_zipped), \
+                mock.patch.object(drive.app, "_ready", threading.Event()) as ready, \
+                mock.patch.object(drive, "known", return_value=True):
+            ready.set()
+            drive.resume_uploads()
+            done = drive.upload_status(Ctx(), upload=out["upload"], wait_seconds=5)
+        self.assertEqual(done["state"], "done")
+        self.assertEqual(len(fetched), 1)
+        self.assertEqual(drive.jobs[out["upload"]]["restarts"], 1)
+
+    def test_restarts_that_get_no_further_end_it(self):
+        out = drive.upload(Ctx(), path=self.file, link=False, wait_seconds=0)
+        job = drive.jobs[out["upload"]]
+        time.sleep(0.2)
+        with drive.lock:
+            job["mark"] = [drive.ACTIVE.index(job["state"]), job.get("sent") or 0, bool(job.get("received")), bool(job.get("uploaded"))]
+            job["restarts"] = drive.RESTARTS
+        with mock.patch.object(drive, "start_job"), mock.patch.object(drive.app, "_ready", threading.Event()) as ready, \
+                mock.patch.object(drive, "known", return_value=True):
+            ready.set()
+            drive.resume_uploads()
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("without getting further", job["error"])
 
 
 class Resume(unittest.TestCase):
