@@ -794,7 +794,8 @@ const threads = (db: Database, mark: Mark) => {
   const rows = db
     .query<ThreadRow & { woken: number | null; sensed: number }, []>(
       `SELECT t.thread, t.parent, t.title, t.status, t.turn, t.result, t.ended_at, s.opened, s.home,
-         g.stage, b.reason AS blocked, u.updates, json_extract(t.permissions, '$.effort') AS effort,
+         g.stage, iif(json_valid(t.permissions), t.permissions ->> '$.effort') AS effort,
+         b.reason AS blocked, u.updates,
          start.blank = 1 AND NOT EXISTS (
            SELECT 1 FROM turn_words steer WHERE steer.turn = span.turn AND steer.thread = span.thread
              AND steer.seq BETWEEN span.first AND span.last AND steer.kind = 'steer') AS woken,
