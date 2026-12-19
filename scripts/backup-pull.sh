@@ -98,13 +98,12 @@ if [ -n "$remote" ]; then
   rssh="ssh -o BatchMode=yes"
   backup='sh ~/.switch/current/backup.sh'
   view=$($rssh "$from" "$backup view")
-  case $view in
-    /*/.pull-*) ;;
-    *) echo "No view of the repository to pull: $view" >&2; exit 1 ;;
-  esac
+  # Its exact shape, which the guard on a machine that only serves passes (packages/core/src/service.ts).
+  printf %s "$view" | grep -qE '^(/[A-Za-z0-9._-]+)+/\.pull-[0-9]+-[0-9]+$' ||
+    { echo "No view of the repository to pull: $view" >&2; exit 1; }
   code=0
   rsync -rt "$pace" --delete -e "$rssh" "$from:$view/switch.restic/" "$to/switch.restic/" || code=$?
-  $rssh "$from" "$backup unview '$view'" || true
+  $rssh "$from" "$backup unview $view" || true
   [ "$code" = 0 ] || exit "$code"
   $rssh "$from" 'date +%s > ~/.switch/backup-pulled'
   exit 0

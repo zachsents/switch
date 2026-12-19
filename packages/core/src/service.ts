@@ -5,8 +5,9 @@
 // make a missing backup look fresh. A machine is known by its name and the other names ssh reaches
 // it by (`aliases` in its config: a tailnet address, a domain). The hook reads a turn's command
 // line; the ssh stand-in (guard.ts), a script's ssh call as it was made. Only the off-machine
-// backup's pull, run by the host script of that name (BACKUP_PULL), passes with its own two
-// commands, as scripts/backup-pull.sh makes them: rsync's read of the backups and the timestamp.
+// backup's pull, run by the host script of that name (BACKUP_PULL), passes with its own
+// commands, as scripts/backup-pull.sh makes them: the repository's view asked for and dropped,
+// rsync's read of the backups, and the timestamp.
 // On Dec 13 a guard made by hand outside the repository refused the timestamp, two hourly pulls
 // failed, and in two days the backup check would have failed too.
 import { hostOf, sshCall, sshCalls, sshHeavy, sshRefusal } from "switch-ext-kit/laptop"
@@ -99,9 +100,16 @@ const LOCK = /^(?:~|\/(?:home|Users)\/[\w.-]+)\/\.switch\/backup\.lock$/u
 const ROOT = /^(?:\/[\w.-]+)+\/switch\.(?:restic|sparsebundle)\/$/u
 const READ = ["rsync", "--server", "--sender", "--delete-before", "-r", "-t", "--dirs", "."]
 
+// The repository's view the pull reads (scripts/backup.sh view): asked for, then dropped by its path.
+const VIEW = "sh ~/.switch/current/backup.sh view"
+const UNVIEW = /^sh ~\/\.switch\/current\/backup\.sh unview (?:\/[\w.-]+)+\/\.pull-\d+-\d+$/u
+
 const pullShape = (command: string) => {
-  if (command === "date +%s > ~/.switch/backup-pulled") {
+  if (command === "date +%s > ~/.switch/backup-pulled" || command === VIEW) {
     return true
+  }
+  if (UNVIEW.test(command)) {
+    return !command.split("/").includes("..")
   }
   const words = command.split(" ")
   const lock = words[0] === "flock" && words[1] === "-w" && /^\d{1,5}$/u.test(words[2] ?? "")

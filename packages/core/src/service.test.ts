@@ -64,6 +64,13 @@ const pull = [
   "/home/me/backups/switch.restic/",
 ]
 const receipt = ["-o", "BatchMode=yes", "me@core-box", "date +%s > ~/.switch/backup-pulled"]
+const view = ["-o", "BatchMode=yes", "me@core-box", "sh ~/.switch/current/backup.sh view"]
+const unview = [
+  "-o",
+  "BatchMode=yes",
+  "me@core-box",
+  "sh ~/.switch/current/backup.sh unview /home/me/backups/.pull-20261219131702-4242",
+]
 const pulling = { SWITCH_SCRIPT: "backup-pull", SWITCH_RUN: "s-1:42" }
 const other = { SWITCH_SCRIPT: "sync-notes", SWITCH_RUN: "s-2:43" }
 
@@ -85,7 +92,23 @@ test("the backup pull's read and timestamp pass from its own host script, in the
     ),
   ).toBeNull()
   expect(sshArgvRefusal(receipt, services, pulling)).toBeNull()
+  expect(sshArgvRefusal(view, services, pulling)).toBeNull()
+  expect(sshArgvRefusal(unview, services, pulling)).toBeNull()
+  expect(
+    sshArgvRefusal(
+      [
+        ...pull.toSpliced(3, 4).slice(0, -1),
+        "/home/me/backups/.pull-20261219131702-4242/switch.restic/",
+      ],
+      services,
+      pulling,
+    ),
+  ).toBeNull()
   for (const args of [
+    ["me@core-box", "sh ~/.switch/current/backup.sh view; rm -rf ~/backups"],
+    ["me@core-box", "sh ~/.switch/current/backup.sh unview /home/me/backups"],
+    ["me@core-box", "sh ~/.switch/current/backup.sh unview /home/me/../../.pull-1-2"],
+    ["me@core-box", "sh ~/.switch/current/backup.sh nightly"],
     pull.with(pull.length - 1, "/"),
     pull.with(pull.length - 1, "/home/me/../../etc/switch.restic/"),
     pull.with(pull.length - 1, "/home/me/.ssh/"),
@@ -101,6 +124,7 @@ test("the backup pull's read and timestamp pass from its own host script, in the
   }
   // Any other script, or one without a run, gets neither.
   for (const env of [other, { SWITCH_SCRIPT: "backup-pull" }, {}]) {
+    expect(sshArgvRefusal(view, services, env)).not.toBeNull()
     expect(sshArgvRefusal(pull, services, env)).not.toBeNull()
     expect(sshArgvRefusal(receipt, services, env)).not.toBeNull()
   }
