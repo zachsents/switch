@@ -27,6 +27,8 @@ export const mcpApp = (
     readonly allowedTools?: readonly string[]
     /** JSON Pointer to the widget input the host sends as MCP App tool-input. */
     readonly toolInput?: string
+    /** JSON Pointer to the data the host sends as MCP App tool-result, again whenever it changes. */
+    readonly toolResult?: string
   },
 ): readonly unknown[] =>
   surface(id, MCP_CATALOG, [
@@ -35,9 +37,16 @@ export const mcpApp = (
       component: "McpApp",
       title: options.title,
       htmlContent: options.html,
-      ...(options.toolInput === undefined
+      ...(options.toolInput === undefined && options.toolResult === undefined
         ? {}
-        : { data: { paths: { toolInput: options.toolInput } } }),
+        : {
+            data: {
+              paths: {
+                ...(options.toolInput === undefined ? {} : { toolInput: options.toolInput }),
+                ...(options.toolResult === undefined ? {} : { toolResult: options.toolResult }),
+              },
+            },
+          }),
       ...(options.allowedTools === undefined ? {} : { allowedTools: [...options.allowedTools] }),
     },
   ])

@@ -26,7 +26,7 @@ import * as chrome from "./chrome.ts"
 import type { Json } from "./chrome.ts"
 import { redact, redactUrl } from "./guard.ts"
 import * as secrets from "./secrets.ts"
-import { newestHeld } from "./session.ts"
+import { newestHeld, onHeld } from "./session.ts"
 import { parseKey, withTab } from "./tab.ts"
 import { tabHtml } from "./view/build.ts"
 import { act, OPS } from "./ops.ts"
@@ -150,6 +150,13 @@ export const PreviewEvent = defineEvent(
   }),
 )
 
+/** The tab held for the user changed: a hold, a release, or a hold running out. None when nothing is. */
+export const HeldEvent = defineEvent(
+  "browser.held",
+  1,
+  Schema.Struct({ session: Schema.NullOr(Schema.String) }),
+)
+
 const LOOK_MS = 60_000
 const BEAT_MS = 5 * 60_000
 /** An error the Chrome extension reported keeps its heartbeat failing this long. */
@@ -267,6 +274,19 @@ export const pictures = Effect.gen(function* picturing() {
   for (;;) {
     const shot = yield* Queue.take(shots)
     yield* Effect.ignore(events.emit(PreviewEvent.make({ ...shot, url: redactUrl(shot.url) })))
+  }
+})
+
+/** Emits each change of the tab held for the user (session.ts), which the tab widget updates on. */
+export const holds = Effect.gen(function* holding() {
+  const events = yield* AppEvents
+  const changes = yield* Queue.unbounded<string | null>()
+  onHeld((session) => {
+    Queue.offerUnsafe(changes, session)
+  })
+  for (;;) {
+    const session = yield* Queue.take(changes)
+    yield* Effect.ignore(events.emit(HeldEvent.make({ session })))
   }
 })
 
@@ -464,6 +484,26 @@ export const shown = (session: string | undefined) => {
   return name
 }
 
+const heldTool = tool(
+  "held",
+  {
+    description:
+      "The tab held for the user now, if any ({ session }, null when none): what the tab widget shows, refreshed when a tab is held or released.",
+    readOnly: true,
+    appOnly: true,
+    input: Schema.Struct({ session: optionalString }),
+  },
+  (input) => {
+    const session =
+      input.session !== undefined && input.session !== "" ? input.session : newestHeld()
+    return Effect.succeed(
+      answer({ session }, [
+        { type: "text", text: session === null ? "Nothing is held." : `Held: ${session}` },
+      ]),
+    )
+  },
+)
+
 const viewTool = tool(
   "view",
   {
@@ -586,6 +626,9 @@ const tabWidget: WidgetDef = {
   title: "Tab",
   surfaces: ["chat", "space"],
   resource: `ui://${APP}/tab`,
+  // What's held, and when it changes: the widget calls and shows nothing until a tab is held.
+  tool: "held",
+  refresh: [HeldEvent.type],
   size: {
     aspect: "wide",
     ratio: 16 / 10,
@@ -597,7 +640,7 @@ const tabWidget: WidgetDef = {
     mcpApp("tab", {
       title: "Tab",
       html,
-      toolInput: "/input",
+      toolResult: "/",
       allowedTools: [`${APP}_view`, `${APP}_input`],
     }),
 }
@@ -657,12 +700,13 @@ export const browserApp = defineApp<ModelsService | AsksService>({
     runTool,
     actTool,
     secretTool,
+    heldTool,
     viewTool,
     inputTool,
     portalTool,
     previewTool,
     ...challengeTools,
   ],
-  events: [PageEvent, Heartbeat, ChromeHeartbeat, ExtensionErrorEvent, PreviewEvent],
+  events: [PageEvent, Heartbeat, ChromeHeartbeat, ExtensionErrorEvent, PreviewEvent, HeldEvent],
   widgets: [tabWidget, previewWidget],
 })
