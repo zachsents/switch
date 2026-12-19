@@ -388,11 +388,17 @@ prune_dirs -o -name node_modules \) -prune -o -type f -name CACHEDIR.TAG -print 
   done >>"$work/exclude"
 link=''
 [ -z "$prev" ] || link=--link-dest=$SNAP/$prev/files
+# The files' copy at the brain copy's pace (SWITCH_BACKUP_MIB), when it's given one. ionice holds
+# nothing back under mq-deadline: Dec 19 10:34 to 10:44 a deploy's snapshot copied 5.8 GB of new
+# blobs (no earlier snapshot to link them to) as fast as the disk took them, the core's brain writes
+# waited on it 1 to 7.8 s each, and its thread stalled with them.
+pace=''
+[ -z "${SWITCH_BACKUP_MIB:-}" ] || pace=--bwlimit=$((SWITCH_BACKUP_MIB * 1024))
 rc=0
 # shellcheck disable=SC2086
 # Sockets and devices only mean something while their process runs: -a without -D.
 # --delete-excluded: a run carried on from (.resume) drops what it copied that's left out now.
-rsync -rlptgoH --delete --delete-excluded --exclude-from="$work/exclude" $link "$S/" "$new/files/" 2>"$work/rsync.err" || rc=$?
+rsync -rlptgoH $pace --delete --delete-excluded --exclude-from="$work/exclude" $link "$S/" "$new/files/" 2>"$work/rsync.err" || rc=$?
 # Files that went while they were copied (a log rotated, a build replaced) are fine: 24, or 23
 # when every error is a file not found (openrsync says no more).
 gone=''

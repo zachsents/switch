@@ -29,6 +29,7 @@ import { HttpRouter, HttpServerResponse } from "effect/http"
 
 import { CoreConfig } from "./config.ts"
 import type { ToHost } from "./link.ts"
+import { passed } from "./web.ts"
 
 declare const SWITCH_RELEASE: string | undefined
 /** This build's commit, set by scripts/build-core.ts; null in dev. */
@@ -98,7 +99,7 @@ export const buildRoute = HttpRouter.add("GET", "/hosts/build", (request) =>
       target.startsWith("darwin-") ? `host-${target}.zip` : `host-${target}.tar.gz`,
     )
     return existsSync(archive)
-      ? HttpServerResponse.fromWeb(new Response(Bun.file(archive)))
+      ? passed(new Response(Bun.file(archive)))
       : HttpServerResponse.text("No such build", { status: 404 })
   }),
 )

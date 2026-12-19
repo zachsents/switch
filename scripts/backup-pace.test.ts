@@ -85,3 +85,30 @@ test("the pull of the backups is paced", () => {
     expect(c).toContain("--bwlimit=2048")
   }
 })
+
+// A snapshot's copy of ~/.switch on the core's machine shares the disk the core's brain writes wait
+// on, and ionice holds nothing back under mq-deadline: Dec 19 10:34 to 10:44 a deploy's snapshot
+// copied 5.8 GB of new blobs flat out and the core's thread stalled 1 to 7.7 s, over and over.
+// The copy's rsync line, and the pace it's given, run as backup.sh has them.
+test("a snapshot's copy of the files takes the backup's pace when it has one", () => {
+  const text = readFileSync(path.join(import.meta.dir, "backup.sh"), "utf-8")
+  const start = text.indexOf("pace=''")
+  const copy = text.slice(start, text.indexOf("\n", text.indexOf('"$new/files/"', start)))
+  expect(start).toBeGreaterThan(0)
+  expect(copy).toContain("rsync -rlptgoH $pace ")
+  const h = home()
+  const asked = (env: Record<string, string>) => {
+    rmSync(path.join(h.dir, "calls"), { force: true })
+    const script = `set -eu
+PATH=${h.bin}:$PATH
+S=${h.dir}/switch new=${h.dir}/new work=${h.dir} link=''
+${copy}`
+    const r = Bun.spawnSync(["sh", "-c", script], { env: { PATH: process.env.PATH ?? "", ...env } })
+    expect(r.stderr.toString()).toBe("")
+    return h.calls().filter((c) => c.startsWith("rsync"))
+  }
+  const paced = asked({ SWITCH_BACKUP_MIB: "16" })
+  expect(paced).toHaveLength(1)
+  expect(paced[0]).toContain("--bwlimit=16384")
+  expect(asked({})[0]).not.toContain("--bwlimit")
+})
