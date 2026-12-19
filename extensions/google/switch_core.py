@@ -50,13 +50,15 @@ def _core():
     return (os.environ.get("SWITCH_URL") or os.environ.get("SWITCH_CORE") or "http://127.0.0.1:4871").rstrip("/")
 
 
-def _open(method, path, body=None, content_type="text/plain", timeout=600):
+def _open(method, path, body=None, content_type="text/plain", timeout=600, length=None):
     req = urllib.request.Request(_core() + path, data=body, method=method)
     token = os.environ.get("SWITCH_TOKEN")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     if body is not None:
         req.add_header("Content-Type", content_type)
+    if length is not None:  # a file streamed as the body: its size, so it goes as is rather than chunked
+        req.add_header("Content-Length", str(length))
     try:
         return urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:
@@ -71,23 +73,31 @@ def _open(method, path, body=None, content_type="text/plain", timeout=600):
 
 
 def blob_put(source, type=None, timeout=600):
-    """A file (its path) or bytes into the core's blobs: its ref, sha256:<hash>."""
+    """A file (its path) or bytes into the core's blobs: its ref, sha256:<hash>. A file is streamed from disk, never
+    held whole in memory (a multi-GB one would be)."""
     if isinstance(source, (bytes, bytearray)):
-        body = bytes(source)
+        said = _put(bytes(source), None, type, timeout)
     else:
         with open(source, "rb") as f:
-            body = f.read()
-    with _open("PUT", "/blobs", body, type or "application/octet-stream", timeout) as r:
-        said = json.loads(r.read() or b"{}")
+            said = _put(f, os.fstat(f.fileno()).st_size, type, timeout)
     if not isinstance(said, dict) or not isinstance(said.get("hash"), str):
         raise CoreError(f"PUT /blobs: no hash in {str(said)[:200]}")
     return f"sha256:{said['hash']}"
 
 
+def _put(body, length, type, timeout):
+    with _open("PUT", "/blobs", body, type or "application/octet-stream", timeout, length) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def _blob(ref, timeout):
+    """A blob's response, to read as it comes."""
+    return _open("GET", "/blobs/" + urllib.parse.quote(str(ref).removeprefix("sha256:")), timeout=timeout)
+
+
 def blob_get(ref, dest=None, timeout=600):
     """A blob (sha256:<hash> or the hash) as bytes, or written to dest (answers dest)."""
-    path = "/blobs/" + urllib.parse.quote(str(ref).removeprefix("sha256:"))
-    with _open("GET", path, timeout=timeout) as r:
+    with _blob(ref, timeout) as r:
         if dest is None:
             return r.read()
         os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
@@ -206,10 +216,23 @@ def fetch_file(mac, path, dest, timeout=900):
         raise CoreError(f"{mac} didn't store {path}") from None
     kind = kind.strip() or "file"
     if kind == "folder":
+        import shutil
         import subprocess
         os.makedirs(dest, exist_ok=True)
-        untar = subprocess.run(["tar", "xzf", "-", "-C", dest, "--strip-components", "1"], input=blob_get(ref, timeout=timeout))
-        if untar.returncode != 0:
+        # Streamed into tar as it comes: a folder can be gigabytes (a model's weights), more than this machine has.
+        with _blob(ref, timeout) as r:
+            untar = subprocess.Popen(["tar", "xzf", "-", "-C", dest, "--strip-components", "1"], stdin=subprocess.PIPE)
+            try:
+                shutil.copyfileobj(r, untar.stdin, 1 << 20)
+            except BrokenPipeError:  # tar stopped early: its exit code says why
+                pass
+            finally:
+                try:
+                    untar.stdin.close()
+                except BrokenPipeError:
+                    pass
+                code = untar.wait()
+        if code != 0:
             raise CoreError(f"couldn't unpack {path} at {dest}")
     else:
         blob_get(ref, dest, timeout)
