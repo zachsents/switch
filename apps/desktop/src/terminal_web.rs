@@ -35,7 +35,7 @@ pub mod session {
 
 pub mod view {
     use gpui::{Context, IntoElement, Pixels, Render, Window, div, px};
-    use switch_ui::look::{Look, u};
+    use switch_ui::look::Look;
 
     pub struct TerminalView;
 
@@ -47,7 +47,7 @@ pub mod view {
 
     /// How tall a pinned terminal of `rows` rows would be: its lines at the mono size.
     pub fn height(rows: usize, _l: &Look, _window: &Window) -> Pixels {
-        (u(13.) * 1.35).round() * rows as f32 + px(16.)
+        px((13. * 1.35f32).round()) * rows as f32 + px(16.)
     }
 }
 

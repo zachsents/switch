@@ -26,7 +26,7 @@ extern "C" fn done(status: i32, context: *mut c_void) {
 
 /// A JPEG of a window of Switch's (the main one's when none's given), base64: gpui's frame alone,
 /// where there's no native snapshot to draw the rest over it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 pub fn window_shot(of: Option<gpui::AnyWindowHandle>, cx: &mut App) -> Task<Result<String, String>> {
     let Some(main) = of.or_else(|| super::lifecycle::main_window(cx)) else { return Task::ready(Err("No Switch window".into())) };
     let image = match main.update(cx, |_, window, _| window.render_to_image().map_err(|_| "Can't draw the window".to_string())) {
@@ -73,4 +73,10 @@ pub fn window_shot(of: Option<gpui::AnyWindowHandle>, cx: &mut App) -> Task<Resu
             _ => Err("Can't draw the window".into()),
         }
     })
+}
+
+/// A page can't picture its own canvas yet (gpui's web renderer has no `render_to_image`).
+#[cfg(target_family = "wasm")]
+pub fn window_shot(_of: Option<gpui::AnyWindowHandle>, _cx: &mut App) -> Task<Result<String, String>> {
+    Task::ready(Err("No window pictures on the web".into()))
 }

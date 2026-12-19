@@ -195,8 +195,10 @@ pub fn app_menu(at: Option<gpui::Point<gpui::Pixels>>, window: &mut Window, cx: 
 pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &About, _| crate::native_menu::about());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     cx.on_action(|_: &About, cx| crate::native_menu::about(cx));
+    #[cfg(target_family = "wasm")]
+    cx.on_action(|_: &About, _| crate::native_menu::about());
     // An action item's link, or one a connection returned: its window.
     cx.on_action(|a: &crate::commands::OpenItem, cx| crate::asks::window::open(&a.0, cx));
     cx.on_action(|_: &Hide, cx| cx.hide());

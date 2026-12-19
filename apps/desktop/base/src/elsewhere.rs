@@ -16,6 +16,9 @@ pub mod native_menu {
     /// No native popup menu yet: nothing opens.
     pub fn popup(_items: Vec<MenuItem>, _window: &mut Window, _cx: &mut App) {}
 
+    /// Nor one at a point.
+    pub fn popup_at(_items: Vec<MenuItem>, _at: gpui::Point<gpui::Pixels>, _keyed: bool, _window: &mut Window, _cx: &mut App) {}
+
     pub fn about() {}
 }
 

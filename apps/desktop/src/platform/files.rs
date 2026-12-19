@@ -242,6 +242,12 @@ fn fetch_to(net: &Net, url: &str, name: &str, dir: PathBuf) -> Fetch {
         return coming;
     }
     let (net, url, name, k) = (net.clone(), url.to_string(), name.to_string(), key.clone());
+    #[cfg(target_family = "wasm")]
+    let job = {
+        let _ = (url, name, dir);
+        net.rt.clone().spawn(async move { Err::<PathBuf, String>("No files to keep on the web".into()) })
+    };
+    #[cfg(not(target_family = "wasm"))]
     let job = net.rt.clone().spawn(async move {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let mut res = get(&net, &url).await.ok_or_else(|| format!("Can't fetch {name}"))?;
@@ -322,6 +328,14 @@ fn open_path(at: &Path, url: &str) {
 #[cfg(windows)]
 fn open_path(at: &Path, _url: &str) {
     super::helpers::open_external(at.as_os_str());
+}
+
+/// A page has no files of its own: the file's address opens in a tab of its own.
+#[cfg(target_family = "wasm")]
+fn open_path(_at: &Path, url: &str) {
+    if let Some(w) = web_sys::window() {
+        let _ = w.open_with_url_and_target(url, "_blank");
+    }
 }
 
 /// Runs a file's ask; true once it's done (an Open, once the file is fetched and opened), false when
