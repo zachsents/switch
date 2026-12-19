@@ -27,13 +27,16 @@ import os
 import re
 import shlex
 
+import sbmcp
+
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
 KNOWN = {"np", "copy", "build", "set", "run", "potential", "post", "converge", "extend", "extend_cmd", "env", "vars", "name"}
 PLACEHOLDER = re.compile(r"(?<!\$)\{([a-z_][a-z0-9_]*)\}")
 
 
-class SpecError(ValueError):
-    pass
+class SpecError(sbmcp.Refused):
+    """What the caller asked doesn't hold (a part with several bodies, a file that isn't here, a load that takes nothing):
+    a refusal, theirs to fix, never the extension failing."""
 
 
 def load(matrix, study_dir):

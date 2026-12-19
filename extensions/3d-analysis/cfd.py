@@ -815,6 +815,10 @@ def start(study, ctx, cases=None, name=None, server_type="cpx51", location="hil"
                 "slots": slots, "delete_by": pt(st["delete_by"]), "results": st["results"],
                 "warnings": warnings + ([st["fell_back"]] if st.get("fell_back") else []),
                 "next": "The box installs OpenFOAM (about 10 min), then the runner starts; status shows each case."}
+    except sbmcp.Refused:
+        # the caller's to fix (a part with several bodies, a file that isn't here, an argument out of range): it goes
+        # back to them as a refusal, and the heartbeat's last error stays for faults of its own
+        raise
     except Exception as e:
         state["failed"] += 1
         state["last_error"] = f"start: {e}"

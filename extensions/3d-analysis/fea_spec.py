@@ -8,6 +8,8 @@ import os
 import re
 import struct
 
+import sbmcp
+
 # Every value from the maker's technical data sheet (ISO 527 tensile tests on printed bars, 100% infill), the
 # in-plane (X-Y) modulus as the default; Z (across layers) is lower and the strength across layers is what fails
 # first. Poisson's ratio isn't on these sheets: the usual figure for each polymer.
@@ -42,8 +44,9 @@ PART_EXT = (".stl", ".step", ".stp")
 NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
-class SpecError(ValueError):
-    pass
+class SpecError(sbmcp.Refused):
+    """What the caller asked doesn't hold (a part with several bodies, a file that isn't here, a load that takes nothing):
+    a refusal, theirs to fix, never the extension failing."""
 
 
 def material(spec):
