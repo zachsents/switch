@@ -16,6 +16,7 @@ import type { Decide, Done } from "./common.ts"
 import { attachFiles, realFile } from "./ops.ts"
 import { describe, line, loosely, parseKey } from "./tab.ts"
 import type { Element, Snapshot, Tab } from "./tab.ts"
+import { CallerError } from "./caller-error.ts"
 
 const ACTIONS: Record<string, string> = {
   click:
@@ -523,13 +524,13 @@ const pairs = (v: unknown) =>
 export const run = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
   const goal = str(args.goal).trim()
   if (goal === "") {
-    throw new Error("run needs a goal")
+    throw new CallerError("run needs a goal")
   }
   let facts = pairs(args.facts)
   for (const [name, value] of Object.entries(facts)) {
     const why = secretText(value)
     if (why !== null) {
-      throw new Error(`The fact "${name}" reads as ${why}, and you never type those`)
+      throw new CallerError(`The fact "${name}" reads as ${why}, and you never type those`)
     }
   }
   if (Object.keys(facts).length === 0) {

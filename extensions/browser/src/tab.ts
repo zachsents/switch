@@ -14,6 +14,7 @@ import { frameAt } from "./frame-at.ts"
 import { redact } from "./guard.ts"
 import { session } from "./session.ts"
 import type { Session } from "./session.ts"
+import { CallerError } from "./caller-error.ts"
 
 const str = (v: unknown) => (typeof v === "string" ? v : "")
 const num = (v: unknown) => (typeof v === "number" ? v : null)
@@ -147,7 +148,7 @@ export const modifierBits = (text: string) => {
     } else if (part === "shift") {
       bits |= 8
     } else {
-      throw new Error(`No modifier "${part}"; use cmd, ctrl, alt or shift`)
+      throw new CallerError(`No modifier "${part}"; use cmd, ctrl, alt or shift`)
     }
   }
   return bits
@@ -201,7 +202,7 @@ export const parseKey = (combo: string): Press => {
     }
     press = { key: name, code, vk: upper.codePointAt(0) ?? 0, text: name }
   } else {
-    throw new Error(
+    throw new CallerError(
       `No key "${name}"; use names like Escape, Enter, Tab, ArrowDown, PageDown, F5, or one character`,
     )
   }
@@ -248,7 +249,7 @@ const SCRIPT_GROUP = "switch-script"
  */
 const settled = (reply: Json, theirs = false): Json => {
   if (reply.dialog === true) {
-    throw new Error(
+    throw new CallerError(
       "The page opened a dialog, which holds its scripts until it's answered (op dialog)",
     )
   }
@@ -377,7 +378,7 @@ export class Tab {
   noDialog() {
     const d = this.log.dialog
     if (d !== null) {
-      throw new Error(
+      throw new CallerError(
         `A ${str(d.type) || "JavaScript"} dialog is open in the tab: "${str(d.message)}". Answer it first with op dialog {accept: true or false}`,
       )
     }
@@ -573,14 +574,14 @@ export class Tab {
   async point(n: number) {
     const p = await this.pageJson(`point(${n}, ${this.known(n)})`)
     if (typeof p.covered === "string") {
-      throw new TypeError(
+      throw new CallerError(
         `Element ${n} is covered by ${p.covered} right now; close that first (Escape often does), or act on it if it's what you want`,
       )
     }
     const x = num(p.x)
     const y = num(p.y)
     if (x === null || y === null) {
-      throw new Error(`No point for element ${n}`)
+      throw new CallerError(`No point for element ${n}`)
     }
     return { x, y }
   }
@@ -873,7 +874,7 @@ export class Tab {
     const x1 = clamp(c, width)
     const y1 = clamp(d, height)
     if (x1 - x0 < 1 || y1 - y0 < 1) {
-      throw new Error(`That region is outside the viewport (${width}×${height})`)
+      throw new CallerError(`That region is outside the viewport (${width}×${height})`)
     }
     const clip = {
       x: x0 * pageZoom,
@@ -938,7 +939,7 @@ export class Tab {
     const entries = Array.isArray(h.entries) ? h.entries : []
     const entry: unknown = current === null ? undefined : entries[current + step]
     if (!isJson(entry)) {
-      throw new Error(
+      throw new CallerError(
         `There's no page ${step < 0 ? "before this one" : "after this one"} in this tab's history`,
       )
     }

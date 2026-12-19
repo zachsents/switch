@@ -21,6 +21,7 @@ import { headlessProgram, isJson } from "./chrome.ts"
 import type { Json } from "./chrome.ts"
 import { dropSession } from "./session.ts"
 import { withTab } from "./tab.ts"
+import { CallerError } from "./caller-error.ts"
 
 /** How often a page is taken again, by the widget setting's value. */
 export const EVERY = { "5m": 5 * 60_000, "30m": 30 * 60_000, "60m": 60 * 60_000 } as const
@@ -480,10 +481,10 @@ export const preview = async (input: {
   try {
     page = new URL(input.url)
   } catch {
-    throw new Error(`Not a web address: ${input.url}`)
+    throw new CallerError(`Not a web address: ${input.url}`)
   }
   if (page.protocol !== "https:" && page.protocol !== "http:") {
-    throw new Error("Only http and https pages")
+    throw new CallerError("Only http and https pages")
   }
   const url = page.href
   const ms = EVERY[isEvery(input.every) ? input.every : DEFAULT_EVERY]

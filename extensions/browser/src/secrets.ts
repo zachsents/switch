@@ -15,6 +15,7 @@ import * as keeper from "./keeper.ts"
 import { dropSession, session } from "./session.ts"
 import { FRAME_FIELD, parseKey, Tab } from "./tab.ts"
 import type { Target } from "./ops.ts"
+import { CallerError } from "./caller-error.ts"
 
 /** The vault's secrets that aren't logins, as the secret tool lists them. */
 export const list = async () => {
@@ -38,7 +39,7 @@ const shaped = (secret: string, args: Json) => {
   if (Array.isArray(args.slice)) {
     const [from, to] = args.slice.map((x) => num(x) ?? -1)
     if (from === undefined || to === undefined || from < 0 || from >= to || to > chars.length) {
-      throw new Error(`slice doesn't fit in its ${chars.length} characters`)
+      throw new CallerError(`slice doesn't fit in its ${chars.length} characters`)
     }
     part = chars.slice(from, to)
   }
@@ -53,7 +54,7 @@ const shaped = (secret: string, args: Json) => {
     if (f === "#") {
       const c = next[at]
       if (c === undefined) {
-        throw new Error("format has more # than it has letters and digits")
+        throw new CallerError("format has more # than it has letters and digits")
       }
       out += c
       at += 1
@@ -62,7 +63,7 @@ const shaped = (secret: string, args: Json) => {
     }
   }
   if (at < next.length) {
-    throw new Error("format has fewer # than it has letters and digits")
+    throw new CallerError("format has fewer # than it has letters and digits")
   }
   return out
 }
@@ -111,14 +112,14 @@ const fillInFrame = async (
 export const fillSecret = async (tab: Tab, args: Json, t: Target): Promise<Done> => {
   const name = str(args.secret).trim()
   if (name === "") {
-    throw new Error(
+    throw new CallerError(
       "fill_secret needs secret: a reference to one of the vault's secrets, like card/main.number (the secret tool lists them)",
     )
   }
   if (!("element" in t)) {
     const inFrame = await fillInFrame(tab, args, t, await whatAt(tab, t))
     if (inFrame === null) {
-      throw new Error(
+      throw new CallerError(
         "fill_secret at a point fills a text box inside another site's frame; name a page's own field by element or match",
       )
     }
@@ -137,7 +138,7 @@ export const fillSecret = async (tab: Tab, args: Json, t: Target): Promise<Done>
     }
   }
   if (!dropdown && field.editable !== true) {
-    throw new Error(
+    throw new CallerError(
       `${fieldLine} isn't a field that can be filled: name the text box or dropdown itself`,
     )
   }
@@ -184,7 +185,7 @@ const filledCard = async (tab: Tab, pick: string) => {
   const snapshot = await tab.snapshot(50, false, false)
   const numberField = snapshot.elements.find((e) => e.label.includes("Card number"))
   if (!numberField) {
-    throw new Error("The card form has no number field")
+    throw new CallerError("The card form has no number field")
   }
   const offered = await browserFills(tab, await tab.point(numberField.n), pick)
   if (offered.chose === null) {

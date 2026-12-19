@@ -22,6 +22,7 @@ import {
 import type { WidgetDef, ModelsService, AsksService } from "switch-ext-kit"
 
 import { challengeTools } from "./challenge.ts"
+import { CallerError } from "./caller-error.ts"
 import * as chrome from "./chrome.ts"
 import type { Json } from "./chrome.ts"
 import { redact, redactUrl } from "./guard.ts"
@@ -290,8 +291,23 @@ export const holds = Effect.gen(function* holding() {
   }
 })
 
-const task = <A>(f: () => Promise<A>) =>
-  Effect.tryPromise({ try: f, catch: (e) => (e instanceof Error ? e : new Error(String(e))) })
+/**
+ * A tool's work, whose failure is told apart in this one place: what the caller asked wrong (a
+ * missing or invalid argument, an element that can't take the op, a page it isn't on) is a refusal
+ * (`check`) saying how to fix it, never an error filed against the extension; anything else the work
+ * threw (the page script crashing, Chrome failing) stays an error.
+ */
+export const failureOf = (e: unknown) => {
+  if (e instanceof Rejected) {
+    return e
+  }
+  if (e instanceof CallerError) {
+    return new Rejected({ reason: e.message, check: true })
+  }
+  return e instanceof Error ? e : new Error(String(e))
+}
+
+const task = <A>(f: () => Promise<A>) => Effect.tryPromise({ try: f, catch: failureOf })
 
 const output = (d: Done) =>
   answer({ text: redact(d.text) }, [
@@ -445,7 +461,7 @@ const secretTool = tool(
       if (input.op === "import") {
         guard(input)
         if (input.card === undefined || input.name === undefined) {
-          throw new Error(
+          throw new CallerError(
             "import needs card (words from the card's line in the browser's suggestions) and name (like card/main)",
           )
         }

@@ -3,8 +3,11 @@
 import { expect, test } from "bun:test"
 import { Rejected } from "switch-ext-kit"
 
-import { shown } from "../src/app.ts"
 import { noteHeld } from "../src/session.ts"
+
+// app.ts reads the machine name as it loads: the same one chrome-errors.test.ts expects.
+process.env.SWITCH_MACHINE = "mac-a"
+const { shown } = await import("../src/app.ts")
 
 test("view with nothing held is a refusal that says what shows here", () => {
   try {
