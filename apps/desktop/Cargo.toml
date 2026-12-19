@@ -15,22 +15,15 @@ path = "src/keeper.rs"
 
 [dependencies]
 anyhow = "1"
-# The terminal (src/terminal): Alacritty's emulator and PTY, as Zed's terminal uses them.
-alacritty_terminal = "0.26"
-libc = "0.2"
 bytemuck = { version = "1", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 csscolorparser = "0.7"
 dirs = "6"
-env_logger = "0.11"
 futures.workspace = true
 hpke = { version = "0.13", default-features = false, features = ["alloc", "x25519"] }
 gpui.workspace = true
 image = { version = "0.25.1", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 indexmap = "2"
-# test-support: the window's picture drawn by the app (`Window::render_to_image`), which the desktop
-# extension's screenshot tool and `--features shot` take.
-gpui_platform = { version = "0.3", features = ["font-kit", "test-support"] }
 glam = "0.34"
 gltf = { version = "1.4", default-features = false, features = ["import", "utils"] }
 log.workspace = true
@@ -38,9 +31,7 @@ lru = "0.16"
 rand = "0.9"
 percent-encoding = "2"
 qrcode = { version = "0.14", default-features = false }
-rmcp = { version = "3", default-features = false, features = ["server"] }
 sha2 = "0.10"
-tiny_http = "0.12"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 raw-window-handle.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
@@ -64,17 +55,11 @@ fixed_decimal = "0.7"
 base64 = "0.22"
 ed25519-dalek = "2"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "stream", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 quick-xml = "0.41"
 stl_io = "0.11"
 tobj = "4"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs"] }
-tokio-util = { version = "0.7", features = ["io"] }
-# wss cores: rustls, with this Mac's trusted roots.
-tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 base = { path = "base", package = "switch-gpui-base" }
 ui-sdk.workspace = true
 # Switch's design system (ui/): the look, the theme, the kit, the marks.
@@ -83,14 +68,52 @@ url.workspace = true
 uuid = { version = "1", features = ["v4"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
+# Instant and SystemTime: std's on a Mac or a PC, the browser's clock on the web.
+web-time = "1"
 linkify = "0.10"
 psl = "2"
 ammonia = "4"
 scraper = "0.24"
 ego-tree = "0.10"
 wgpu = { version = "30", default-features = false, features = ["wgsl", "std", "parking_lot"] }
-global-hotkey = "0.10"
 nucleo-matcher = "0.3.1"
+
+# What a Mac or a PC has and a browser doesn't: the terminal's PTY, sockets and a Tokio runtime of
+# threads, rustls, the desktop extension's MCP server, the sign-in's local server, the global hotkey.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# The terminal (src/terminal): Alacritty's emulator and PTY, as Zed's terminal uses them.
+alacritty_terminal = "0.26"
+libc = "0.2"
+env_logger = "0.11"
+# test-support: the window's picture drawn by the app (`Window::render_to_image`), which the desktop
+# extension's screenshot tool and `--features shot` take.
+gpui_platform = { version = "0.3", features = ["font-kit", "test-support"] }
+rmcp = { version = "3", default-features = false, features = ["server"] }
+tiny_http = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "stream", "gzip"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs"] }
+tokio-util = { version = "0.7", features = ["io"] }
+# wss cores: rustls, with this Mac's trusted roots.
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+global-hotkey = "0.10"
+
+# The web build (web/README.md): gpui's web platform, one thread, on stable Rust; the browser's
+# fetch, WebSocket, storage and clock.
+[target.'cfg(target_family = "wasm")'.dependencies]
+gpui_platform = { version = "0.3", default-features = false }
+tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["console", "Window", "Document", "Location", "Storage", "WebSocket", "MessageEvent", "CloseEvent", "ErrorEvent", "BinaryType", "Blob", "Navigator"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+uuid = { version = "1", features = ["v4", "js"] }
+sys-locale = { version = "0.3", features = ["js"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
+console_log = "1"
 
 # macOS: AppKit, WebKit, AVFoundation, the Keychain, and wgpu on Metal.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -1,0 +1,38 @@
+# Temporary: the desktop app built for the web (wasm32), on a branch of its own.
+name: Probe web
+on:
+  push:
+    branches: [gpui-web]
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+          key: wasm
+          cache-on-failure: true
+      - name: check
+        run: |
+          set +e
+          cargo check --target wasm32-unknown-unknown --bin switch-gpui > wasm.log 2>&1; echo "exit $?" >> wasm.log
+          tail -3 wasm.log
+          grep -c '^error' wasm.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wasm
+          path: |
+            apps/desktop/wasm.log
+            apps/desktop/Cargo.lock
