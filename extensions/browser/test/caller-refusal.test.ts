@@ -5,6 +5,7 @@ import { expect, test } from "bun:test"
 import { Rejected } from "switch-ext-kit"
 
 import { helperFailure } from "../src/autofill.ts"
+import { source } from "../src/autofill-source.ts"
 import { act } from "../src/ops.ts"
 import { CallerError } from "../src/caller-error.ts"
 import { Session } from "../src/session.ts"
@@ -98,4 +99,34 @@ test("a page script failing under set stays an error", async () => {
   tab.pageJson = async () => await Promise.reject(new Error("the page script failed"))
   const error = await failing(tab, { op: "set", element: 330, value: "x" })
   expect(error).not.toBeInstanceOf(Rejected)
+})
+
+const NOTHING_OFFERED =
+  "The browser offered nothing for that field: click into the field itself first"
+
+test("the browser offering nothing for a field is flagged the caller's in the helper, and says what to do", () => {
+  const at = source.indexOf("The browser offered nothing for that field")
+  expect(at).toBeGreaterThan(0)
+  expect(source.slice(Math.max(0, at - 40), at)).toContain("refuse(")
+  expect(source.slice(at, at + 400)).toContain("fill_secret")
+  // Its answer comes back flagged, so it's a caller's error; the helper's own failures aren't.
+  expect(helperFailure({ error: NOTHING_OFFERED, caller: true }, 1)).toBeInstanceOf(CallerError)
+  expect(
+    helperFailure({ error: "Accessibility is off for the app this runs under" }, 1),
+  ).not.toBeInstanceOf(CallerError)
+})
+
+test("nothing offered for a field in a step is a refusal that keeps what was done before it", async () => {
+  const tab = failingWith(new Error("unused"))
+  tab.cdp = async (method: string) =>
+    method === "Runtime.evaluate" || method === "Page.getNavigationHistory"
+      ? await Promise.reject(new CallerError(NOTHING_OFFERED))
+      : await Promise.resolve({})
+  const error = await failing(tab, { steps: [{ op: "console" }, { op: "js", code: "1" }] })
+  expect(error).toBeInstanceOf(Rejected)
+  if (error instanceof Rejected) {
+    expect(error.check).toBe(true)
+    expect(error.reason).toContain("Step 2 (js) failed: The browser offered nothing for that field")
+    expect(error.reason).toContain("Done before it:\n1. No console messages")
+  }
 })

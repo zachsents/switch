@@ -18,7 +18,7 @@ func fail(_ message: String) -> Never {
   exit(1)
 }
 
-/** Fails with what the caller asked wrong (a pick that names no one suggestion): theirs to resolve. */
+/** Fails with what the caller asked wrong (a pick that names no one suggestion, a field with nothing to offer): theirs to resolve. */
 func refuse(_ message: String) -> Never {
   out(["error": message, "caller": true])
   exit(1)
@@ -216,7 +216,11 @@ func fill(_ pid: pid_t, _ pick: String?) {
   }
   let found = suggestions(app)
   let shown = Date()
-  if found.isEmpty { fail("The browser offered nothing for that field") }
+  // Nothing saved for this field, or the click didn't land in a field the browser fills: the caller's to
+  // change, so a refusal saying how, never the helper failing.
+  if found.isEmpty {
+    refuse("The browser offered nothing for that field: click into the field itself first (a card or address field inside another site's frame, like a Stripe or Modal checkout, takes a click into the frame's own box), and the browser must have something saved for that kind of field; for a card, fill_secret with the vault's card fills it without the browser's suggestions")
+  }
   let labels = found.map { $0.1 }
   guard let pick = pick else {
     press(app, ESCAPE)
