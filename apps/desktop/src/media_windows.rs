@@ -619,7 +619,7 @@ impl LookAt {
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
             |_, cx| cx.new(|_| LookAt { srcs }),
         )
-        .ok();
+        .detach();
     }
 }
 

@@ -80,22 +80,21 @@ pub fn open(section: &str, cx: &mut App) {
     let bounds = crate::platform::windows::safe(bounds, cx);
     // Timed from the ask to its first frame, in the desktop log.
     let opened_at = std::time::Instant::now();
-    let handle = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some("Settings".into()), appears_transparent: true, traffic_light_position: Some(point(px(10.), px(8.))) }),
-                ..Default::default()
-            },
-            |window, cx| {
-                crate::platform::timing::opened("settings", opened_at, window);
-                crate::platform::appkit::still(window);
-                window.set_rem_size(px(16. * Look::get(cx).zoom));
-                cx.new(|cx| SettingsWindow::new(section, window, cx))
-            },
-        )
-        .ok();
-    cx.set_global(Open(handle));
+    crate::platform::windows::open_then(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions { title: Some("Settings".into()), appears_transparent: true, traffic_light_position: Some(point(px(10.), px(8.))) }),
+            ..Default::default()
+        },
+        move |window, cx| {
+            crate::platform::timing::opened("settings", opened_at, window);
+            crate::platform::appkit::still(window);
+            window.set_rem_size(px(16. * Look::get(cx).zoom));
+            cx.new(|cx| SettingsWindow::new(section, window, cx))
+        },
+        |handle, cx| cx.set_global(Open(Some(handle))),
+        cx,
+    );
 }
 
 /// The Settings window, while it's open.

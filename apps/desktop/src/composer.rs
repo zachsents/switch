@@ -116,21 +116,26 @@ fn open(aim: Option<String>, cx: &mut App) {
         focus: false,
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
-        appkit::still(window);
-        appkit::hide_buttons(window);
-        cx.new(|cx| ComposerView::new(aim, front, window, cx))
-    });
-    let Ok(handle) = opened else { return };
-    let view = handle.update(cx, |_, window, _| {
-        // Shown once it's drawn, with no animation: key, without the app taking the front.
-        appkit::show(window);
-    });
-    if view.is_ok()
-        && let Ok(v) = handle.entity(cx)
-    {
-        cx.global_mut::<Composer>().open = Some((handle.into(), v.downgrade()));
-    }
+    crate::platform::windows::open_then(
+        options,
+        move |window, cx| {
+            appkit::still(window);
+            appkit::hide_buttons(window);
+            cx.new(|cx| ComposerView::new(aim, front, window, cx))
+        },
+        |handle, cx| {
+            let view = handle.update(cx, |_, window, _| {
+                // Shown once it's drawn, with no animation: key, without the app taking the front.
+                appkit::show(window);
+            });
+            if view.is_ok()
+                && let Ok(v) = handle.entity(cx)
+            {
+                cx.global_mut::<Composer>().open = Some((handle.into(), v.downgrade()));
+            }
+        },
+        cx,
+    );
 }
 
 /// A row of the `#` list.

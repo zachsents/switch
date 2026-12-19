@@ -444,7 +444,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                     .map(|(w, q)| (w.to_string(), Some(serde_json::Value::Object(q.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string()))).collect()))))
                     .unwrap_or((rest.to_string(), None));
                 let (app, name) = which.split_once('/').map(|(a, n)| (a.to_string(), n.to_string())).unwrap_or_default();
-                let opened = cx.update(|cx| crate::widgets::window::open(crate::widgets::window::View { app, name, input }, cx));
+                let opened = cx.update(|cx| crate::widgets::window::open(crate::widgets::window::View { app, name, input }, cx)).await;
                 cx.background_executor().timer(Duration::from_millis(2500)).await;
                 if let Some(w) = opened {
                     shoot = w;

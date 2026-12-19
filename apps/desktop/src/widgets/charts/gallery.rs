@@ -325,13 +325,12 @@ pub fn shot(cx: &mut App) {
     }
     let drive = std::env::var("SWITCH_GPUI_DRIVE").is_ok();
     let bounds = Bounds::centered(None, size(px(1200.), px(900.)), cx);
-    let Ok(window) = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| {
+    let opening = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| {
         cx.new(|_| Gallery { sections: fixtures(), at: 0 })
-    }) else {
-        return;
-    };
+    });
     let _ = std::fs::create_dir_all(&dir);
     cx.spawn(async move |cx| {
+        let Ok(window) = opening.await else { return };
         let count = fixtures().len();
         let save = |cx: &mut gpui::AsyncApp, name: String| {
             let shot = cx.update_window(window.into(), |_, window, _| window.render_to_image());

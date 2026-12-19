@@ -13,9 +13,9 @@ A git dependency on this repository at a tag, with gpui and the UI SDK at the de
 ```toml
 [dependencies]
 switch-ui = { git = "https://github.com/zachsents/switch", tag = "switch-ui-v1" }
-gpui = { git = "https://github.com/zed-industries/zed.git", rev = "2f808b3c2de049ecfdbad0fdb26763cebfcaa3b4" }
-gpui_platform = { git = "https://github.com/zed-industries/zed.git", rev = "2f808b3c2de049ecfdbad0fdb26763cebfcaa3b4", features = ["font-kit"] }
-ui-sdk = { git = "https://github.com/zachsents/ui-sdk-gpui", tag = "v0.5.0" }
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit"] }
+ui-sdk = { git = "https://github.com/zachsents/ui-sdk-gpui", tag = "v0.6.0" }
 ```
 
 Take the desktop's `[profile.dev]` too (`apps/desktop/Cargo.toml`): gpui is too slow unoptimized.
@@ -37,7 +37,7 @@ fn main() {
             follow::window(window, cx);
             cx.new(|_| MyView)
         })
-        .unwrap();
+        .detach_and_log_err(cx);
     });
 }
 ```
