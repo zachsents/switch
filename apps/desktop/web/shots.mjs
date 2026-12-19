@@ -7,7 +7,12 @@ const out = process.argv[2] ?? "web-shots"
 mkdirSync(out, { recursive: true })
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
-const modes = {
+// On a Mac, Chrome's own GPU path (Metal under ANGLE and Dawn), not SwiftShader.
+const mac = {
+  "mac-webgpu": ["--enable-unsafe-webgpu"],
+  "mac-webgl2": ["--disable-features=WebGPU"],
+}
+const linux = {
   // WebGPU on SwiftShader's Vulkan; gpui falls back to WebGL2 by itself where there's no adapter.
   webgpu: [
     "--enable-unsafe-webgpu",
@@ -26,14 +31,22 @@ const pages = [
   { name: "fixture", url: "http://127.0.0.1:8081/?fixture&socket=ws://127.0.0.1:9" },
 ]
 
+const modes = process.platform === "darwin" ? mac : linux
 for (const [mode, args] of Object.entries(modes)) {
   const browser = await chromium.launch({
-    executablePath: process.env.CHROME ?? "/usr/bin/google-chrome",
+    executablePath:
+      process.env.CHROME ??
+      (process.platform === "darwin"
+        ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        : "/usr/bin/google-chrome"),
     headless: true,
     args,
   })
   for (const p of pages) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      deviceScaleFactor: process.platform === "darwin" ? 2 : 1,
+    })
     const page = await context.newPage()
     const log = []
     page.on("console", (m) => log.push(`[${m.type()}] ${m.text()}`))

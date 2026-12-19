@@ -42,6 +42,10 @@ jobs:
           bin=$(find "$RUNNER_TEMP" -type f -name wasm-bindgen | head -1)
           "$bin" --keep-debug --target web --no-typescript --out-name switch --out-dir web/pkg target/wasm32-unknown-unknown/release/switch-gpui.wasm
           ls -la web/pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg
+          path: apps/desktop/web/pkg
       - uses: oven-sh/setup-bun@v2
       - name: core
         working-directory: .
@@ -79,3 +83,48 @@ jobs:
             apps/desktop/serve-*.log
             core.log
             apps/desktop/Cargo.lock
+  mac:
+    needs: wasm
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg
+          path: apps/desktop/web/pkg
+      - uses: oven-sh/setup-bun@v2
+      - name: core
+        working-directory: .
+        run: |
+          bun install --frozen-lockfile > bun-install.log 2>&1 || bun install > bun-install.log 2>&1
+          mkdir -p "$RUNNER_TEMP/core"
+          SWITCH_DIR="$RUNNER_TEMP/core" SWITCH_PORT=4871 SWITCH_CWD="$RUNNER_TEMP" SWITCH_MACHINE=runner \
+            nohup bun packages/core/src/main.ts > core.log 2>&1 &
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4871/auth/self || true)
+            if [ "$code" != "000" ]; then echo "core up ($code) after ${i}s"; break; fi
+            sleep 1
+          done
+      - name: serve
+        run: |
+          nohup bun web/serve.ts 8080 http://127.0.0.1:4871 > serve-8080.log 2>&1 &
+          nohup bun web/serve.ts 8081 http://127.0.0.1:9 > serve-8081.log 2>&1 &
+          sleep 2
+      - name: shots
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          cp web/shots.mjs "$RUNNER_TEMP/pw/"
+          cd "$RUNNER_TEMP/pw" && npm init -y > /dev/null && npm i playwright-core@1 > /dev/null
+          node shots.mjs "$GITHUB_WORKSPACE/apps/desktop/web-shots" || true
+          ls -la "$GITHUB_WORKSPACE/apps/desktop/web-shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-mac
+          path: |
+            apps/desktop/web-shots
+            core.log
