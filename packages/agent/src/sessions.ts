@@ -74,7 +74,7 @@ import type { Permissions, Thread, ThreadStatus, TurnEnd as Ended, Waiting } fro
 import { Hosts, NO_TURNS_AFTER_MS, providerOf, workOn, NoHost } from "./hosts.ts"
 import { sameWork } from "./overlap.ts"
 import type { Host, Machine, Window } from "./hosts.ts"
-import { adapters, inShare, overflowRoute, route } from "./route.ts"
+import { adapters, effortRefusal, inShare, overflowRoute, route } from "./route.ts"
 import type { Share } from "./route.ts"
 import type { Image, Runner } from "./provider.ts"
 import { build } from "./transcript.ts"
@@ -709,12 +709,14 @@ const TASK_STATUS: Readonly<Record<ThreadStatus, TaskStatus>> = {
   failed: "failed",
 }
 
-const info = (t: Thread): TaskInfo => ({
+/** A task as task_status and delegate_task answer it. */
+export const info = (t: Thread): TaskInfo => ({
   taskId: t.thread,
   title: t.title,
   status: TASK_STATUS[t.status],
   summary: t.result,
   costUsd: t.costUsd,
+  ...(t.permissions.effort === undefined ? {} : { effort: t.permissions.effort }),
   link: `switchboard://thread/${t.thread}`,
 })
 
@@ -1621,7 +1623,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       launch(
         t,
         host,
-        effort ?? (yield* timed(steps, "effort", defaultEffort)),
+        effort ?? t.permissions.effort ?? (yield* timed(steps, "effort", defaultEffort)),
         selected,
         folders,
         steps,
@@ -1693,10 +1695,13 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     const rows = once.has(thread)
       ? []
       : yield* timed(steps, "waiting", brain.read(waitingRowsRead, thread))
-    const { text, wakeText, images, effort, from, owes } = merged(
+    const m = merged(
       rows.map((r) => r.w),
       own,
     )
+    const { text, wakeText, images, from, owes } = m
+    // A task's own effort holds for each turn of it, whatever the turn was given.
+    const effort = t.permissions.effort ?? m.effort
     yield* timed(steps, "timer", cancelTimer(thread))
     const live = yield* Effect.catchTag(ready(t, effort, steps), "NoHost", (e) =>
       Effect.andThen(wait(thread, own, e), Effect.fail(e)),
@@ -2279,6 +2284,11 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       const shared =
         share !== null && inShare(id, share, Date.now()) && (yield* roomFor(share.model))
       const model = a.model ?? (shared ? share.model : "heavy")
+      // Its effort must mean something where it runs, never dropped quietly.
+      const refused = effortRefusal((yield* selection(model)).provider, a.effort)
+      if (refused !== null) {
+        return yield* Effect.fail(refused)
+      }
       // Its receipt's seq is its opening, the one event a delegation writes, a retry's as well.
       const opened = yield* brain.dispatch({
         // The brain keeps command ids: a retry with the same clientRequestId is a no-op.
@@ -2296,6 +2306,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           tools: a.tools,
           mode: a.mode,
           delegate: a.delegate,
+          effort: a.effort,
         },
       })
       // Filed in the space its work is about: a tag on its opening, as a space's chat has.

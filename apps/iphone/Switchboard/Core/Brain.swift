@@ -53,6 +53,8 @@ nonisolated struct ThreadRow: Identifiable, Hashable {
   var result: String
   /// Where a task's work stands, as it says ("building"); empty when it hasn't said.
   var stage = ""
+  /// The effort a task runs at, as its delegator chose; empty for one that named none.
+  var effort = ""
   var blocked = ""
   /// It keeps a feed of updates on its page.
   var updates = false
@@ -778,7 +780,7 @@ nonisolated struct Snapshot: Sendable {
       threads[id] = ThreadRow(
         id: id, parent: t["parent"].string, title: t["title"].str, status: t["status"].string ?? "idle",
         turn: t["turn"].string, opened: Int(t["opened"].number ?? 0), home: t["home"].string,
-        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str, blocked: t["blocked"].str.trimmingCharacters(in: .whitespacesAndNewlines),
+        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str, effort: t["effort"].str, blocked: t["blocked"].str.trimmingCharacters(in: .whitespacesAndNewlines),
         updates: t["updates"].bool == true, woken: t["woken"].bool == true, sensed: t["sensed"].bool == true,
         suggestion: t["suggestion"].str, items: t["items"].array.compactMap(Brain.item))
     }
@@ -1450,7 +1452,7 @@ final class Brain {
       openedAt[e.seq] = t
       threads[t] = ThreadRow(
         id: t, parent: p["parent"].string, title: p["title"].str, status: "idle", turn: nil, opened: e.seq,
-        home: t.hasPrefix("space:") ? String(t.dropFirst("space:".count)) : nil, since: e.time, result: "", loaded: true, more: false)
+        home: t.hasPrefix("space:") ? String(t.dropFirst("space:".count)) : nil, since: e.time, result: "", effort: p["permissions"]["effort"].str, loaded: true, more: false)
     case "turn.started":
       threads[t]?.status = "running"
       threads[t]?.turn = p["turn"].str

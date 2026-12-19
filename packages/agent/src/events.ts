@@ -23,6 +23,10 @@ import { builtIns } from "./built-ins.ts"
 export const MODES = ["plan", "dontAsk", "acceptEdits", "bypassPermissions"] as const
 export type Mode = (typeof MODES)[number]
 
+/** How hard a task's sessions think, least first: what its delegator chose, kept for each turn. */
+export const TASK_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const
+export type TaskEffort = (typeof TASK_EFFORTS)[number]
+
 const permissions = Schema.Struct({
   /** Claude Code's built-in tools, by name. */
   tools: Schema.Array(Schema.String),
@@ -34,6 +38,12 @@ const permissions = Schema.Struct({
    * check's fix turn gets these. Unset: every app tool, when it has built-in tools.
    */
   apps: Schema.optionalKey(Schema.Literal("look")),
+  /**
+   * A task's effort, as its delegator chose (`delegate_task`): every session of it launches at it,
+   * a restart's and a steer's as well. Not a permission, kept with them as how it runs. Unset: the
+   * effort a turn is given, else the default.
+   */
+  effort: Schema.optionalKey(Schema.Literals(TASK_EFFORTS)),
 })
 export type Permissions = typeof permissions.Type
 
@@ -1095,6 +1105,7 @@ export const Delegate = defineCommand({
     tools: Schema.NullOr(Schema.Array(Schema.String)),
     mode: Schema.NullOr(Schema.Literals(MODES)),
     delegate: Schema.NullOr(Schema.Boolean),
+    effort: Schema.optionalKey(Schema.Literals(TASK_EFFORTS)),
   }),
   load: (db, p) => ({ parent: getThread(db, p.parent), existing: getThread(db, p.thread) }),
   decide: ({ parent, existing }, p) => {
@@ -1130,7 +1141,12 @@ export const Delegate = defineCommand({
           title: p.title,
           cwd,
           model: p.model ?? parent.model,
-          permissions: { tools, mode, delegate },
+          permissions: {
+            tools,
+            mode,
+            delegate,
+            ...(p.effort === undefined ? {} : { effort: p.effort }),
+          },
         }),
       ],
     }

@@ -444,7 +444,7 @@ impl Rail {
         let row_focus = self.keyed(&format!("work-{}", w.thread), cx);
         let stop_focus = self.focus.entry(w.thread.clone()).or_insert_with(|| cx.focus_handle()).clone();
         let focused = row_focus.is_focused(window) || stop_focus.is_focused(window);
-        let under = w.stage.clone();
+        let under = [w.effort.as_str(), w.stage.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let (thread, space) = (w.thread.clone(), here.to_string());
         let hovered = self.hovered.as_deref() == Some(w.thread.as_str()) || focused;
         let (hover_id, stop_id) = (w.thread.clone(), w.thread.clone());

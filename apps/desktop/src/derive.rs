@@ -27,6 +27,8 @@ pub struct Work {
     pub thread: String,
     pub title: String,
     pub stage: String,
+    /// The effort a task runs at, when its delegator chose one.
+    pub effort: String,
     pub since: f64,
     /// Its live step ("Deploying"), while it runs.
     pub step: String,
@@ -176,11 +178,11 @@ impl Derived {
             if !t.blocked.is_empty() && (t.status != Status::Running || t.sensed) {
                 d.blocked.entry(space_of(b, t).to_string()).or_default().push(t.id.clone());
             } else if t.status == Status::Running && !t.sensed {
-                let work = Work { background: false, thread: t.id.clone(), title: t.title.clone(), stage: t.stage.clone(), since: t.since, step: live_step(t, &apps) };
+                let work = Work { background: false, thread: t.id.clone(), title: t.title.clone(), stage: t.stage.clone(), effort: t.effort.clone(), since: t.since, step: live_step(t, &apps) };
                 d.running.entry(space_of(b, t).to_string()).or_default().push(work);
             } else if !t.sensed && let Some(jobs) = b.background_jobs.get(&t.id) && let Some(first) = jobs.first() {
                 let stage = format!("Background · {}", jobs.iter().map(|j| j.name.as_str()).collect::<Vec<_>>().join(", "));
-                let work = Work { background: true, thread: t.id.clone(), title: t.title.clone(), stage, since: first.since, step: String::new() };
+                let work = Work { background: true, thread: t.id.clone(), title: t.title.clone(), stage, effort: String::new(), since: first.since, step: String::new() };
                 d.running.entry(space_of(b, t).to_string()).or_default().push(work);
             }
         }

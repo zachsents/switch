@@ -117,3 +117,12 @@ export const inShare = (id: string, share: Share, now: number) => {
   const digest = new Bun.CryptoHasher("sha256").update(id).digest()
   return digest.readUInt32BE(0) / 2 ** 32 < share.fraction
 }
+
+/** Subscriptions whose sessions take a max effort: Claude's as is, Codex's and Pi's at their top. */
+const MAX_EFFORT: ReadonlySet<Subscription> = new Set<Subscription>(["claude", "codex", "pi"])
+
+/** Why a task can't run at `effort` on `provider`, or null when it can. */
+export const effortRefusal = (provider: Subscription, effort: string) =>
+  effort === "max" && !MAX_EFFORT.has(provider)
+    ? `${provider} has no max effort: give xhigh or less, or a Claude or Codex model`
+    : null

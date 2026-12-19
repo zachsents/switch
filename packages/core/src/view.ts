@@ -484,7 +484,9 @@ const snapshotClock = () => {
   }
   return {
     mark,
-    finish: () => console.warn("snapshot us " + JSON.stringify(Object.fromEntries(us))),
+    finish: () => {
+      console.warn(`snapshot us ${JSON.stringify(Object.fromEntries(us))}`)
+    },
   }
 }
 
@@ -515,12 +517,12 @@ const chatRows = (db: Database, space: SpaceId, before: number, limit: number) =
        ORDER BY l.seq DESC`,
     )
     .all(space, before, limit + 1)
-  return {space, before, more: rows.length > limit, page: rows.slice(0, limit).toReversed()}
+  return { space, before, more: rows.length > limit, page: rows.slice(0, limit).toReversed() }
 }
 
 const chat = (
   db: Database,
-  {space, before, more, page}: ReturnType<typeof chatRows>,
+  { space, before, more, page }: ReturnType<typeof chatRows>,
   edits?: Map<number, string[]>,
   mark?: Mark,
 ) => {
@@ -580,10 +582,12 @@ const chat = (
     page.map((r) => r.seq),
   )
   mark?.("chatReplies")
-  const versions = edits ?? versionsOf(
-    db,
-    page.map((r) => r.seq),
-  )
+  const versions =
+    edits ??
+    versionsOf(
+      db,
+      page.map((r) => r.seq),
+    )
   mark?.("versions")
   const learned = learnedLines(db, space, from, before)
   mark?.("learned")
@@ -671,6 +675,7 @@ interface ThreadRow {
   readonly blocked: string | null
   readonly stage: string | null
   readonly updates: number | null
+  readonly effort: string | null
 }
 
 interface ItemRow {
@@ -789,7 +794,7 @@ const threads = (db: Database, mark: Mark) => {
   const rows = db
     .query<ThreadRow & { woken: number | null; sensed: number }, []>(
       `SELECT t.thread, t.parent, t.title, t.status, t.turn, t.result, t.ended_at, s.opened, s.home,
-         g.stage, b.reason AS blocked, u.updates,
+         g.stage, b.reason AS blocked, u.updates, json_extract(t.permissions, '$.effort') AS effort,
          start.blank = 1 AND NOT EXISTS (
            SELECT 1 FROM turn_words steer WHERE steer.turn = span.turn AND steer.thread = span.thread
              AND steer.seq BETWEEN span.first AND span.last AND steer.kind = 'steer') AS woken,
@@ -852,6 +857,8 @@ const threads = (db: Database, mark: Mark) => {
       /** Where a task's work stands, as it says. */
       blocked: r.blocked ?? "",
       stage: r.stage ?? "",
+      /** The effort a task runs at, as its delegator chose; empty for one that named none. */
+      effort: r.effort ?? "",
       /** Whether it keeps a feed of updates on its page. */
       updates: r.updates === 1,
       /** Its latest turn has none of the user's words in it. */
@@ -952,10 +959,14 @@ const measured = <T>(mark: Mark, phase: string, value: T) => {
 }
 
 const chats = (db: Database, tree: ReturnType<typeof spaces>, mark: Mark) => {
-  const pages = tree.filter((s) => !s.archived)
+  const pages = tree
+    .filter((s) => !s.archived)
     .map((s) => chatRows(db, s.id, Number.MAX_SAFE_INTEGER, CHAT_PAGE))
   mark("chatRows")
-  const edits = versionsForPages(db, pages.map(({page}) => page.map((r) => r.seq)))
+  const edits = versionsForPages(
+    db,
+    pages.map(({ page }) => page.map((r) => r.seq)),
+  )
   mark("versions")
   return pages.map((p, i) => chat(db, p, edits[i], mark))
 }
@@ -1123,7 +1134,8 @@ export const clientView: View = {
     chat: defineRead("core/view/chat", (db, args: unknown) =>
       Option.match(chatArgs(args), {
         onNone: () => [],
-        onSome: (a) => chat(db, chatRows(db, a.space, a.before ?? Number.MAX_SAFE_INTEGER, CHAT_PAGE)),
+        onSome: (a) =>
+          chat(db, chatRows(db, a.space, a.before ?? Number.MAX_SAFE_INTEGER, CHAT_PAGE)),
       }),
     ),
     thread: defineRead("core/view/thread", (db, args: unknown) =>

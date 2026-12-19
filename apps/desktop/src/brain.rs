@@ -116,6 +116,8 @@ pub struct ThreadRow {
     /// Where a task's work stands, as it says ("building"); empty when it hasn't said.
     pub blocked: String,
     pub stage: String,
+    /// The effort a task runs at, as its delegator chose; empty for one that named none.
+    pub effort: String,
     /// It keeps a feed of updates on its page.
     pub updates: bool,
     /// Its latest turn has none of the user's words in it.
@@ -899,6 +901,7 @@ fn thread_of(t: &Value) -> ThreadRow {
         rejected: HashSet::new(),
         blocked: gs(t, "blocked").trim().to_string(),
         stage: gs(t, "stage"),
+        effort: gs(t, "effort"),
         updates: gb(t, "updates"),
         woken: gb(t, "woken"),
         sensed: gb(t, "sensed"),
@@ -1496,6 +1499,7 @@ impl Brain {
                     rejected: HashSet::new(),
                     blocked: String::new(),
                     stage: String::new(),
+                    effort: gs(get(p, "permissions"), "effort"),
                     updates: false,
                     woken: false,
                     sensed: false,

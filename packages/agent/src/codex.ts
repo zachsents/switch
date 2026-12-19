@@ -347,6 +347,9 @@ export const codexRpc = (proc: Pick<Proc, "write" | "kill">, ackMs = 60_000) => 
   return { send, request, beginRequest, answer, close }
 }
 
+/** Codex's reasoning effort for ours: it tops out at xhigh, so a task at max thinks at that. */
+export const codexEffort = (effort: string) => (effort === "max" ? "xhigh" : effort)
+
 const connect = (s: Start, proc: Proc) =>
   Effect.gen(function* connecting() {
     const out = channel()
@@ -685,7 +688,7 @@ const connect = (s: Start, proc: Proc) =>
       const reply = await beginRequest({
         threadId: thread,
         input: inputOf(input, images),
-        effort,
+        effort: codexEffort(effort),
         clientUserMessageId: uuid,
       })
       const id = str(obj(obj(reply.result).turn).id)

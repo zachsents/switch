@@ -4,8 +4,11 @@
 import { BYPASS, emDashRefusal, ThreadId } from "@switch/brain"
 import { Effect, FiberSet } from "effect"
 
-import { MODES } from "./events.ts"
-import type { Mode } from "./events.ts"
+import { MODES, TASK_EFFORTS } from "./events.ts"
+import type { Mode, TaskEffort } from "./events.ts"
+
+/** A task's effort when its delegator names none: a chat turn's, never more. */
+export const TASK_EFFORT_DEFAULT: TaskEffort = "high"
 
 export interface DelegateArgs {
   readonly task: string
@@ -25,6 +28,8 @@ export interface DelegateArgs {
   readonly updates: boolean
   /** What it runs on (route.ts): a tier, a short name like `astra`, or a model id; null: heavy. */
   readonly model: string | null
+  /** How hard its sessions think; `high` when its delegator named none. */
+  readonly effort: TaskEffort
 }
 
 export type TaskStatus =
@@ -44,6 +49,8 @@ export interface TaskInfo {
   /** The child's last reply, or what went wrong. */
   readonly summary: string
   readonly costUsd: number
+  /** The effort its sessions run at, when it was delegated with one. */
+  readonly effort?: string
   /** Its page in the apps. */
   readonly link: string
 }
@@ -122,6 +129,12 @@ const TOOLS = [
           ...str,
           description:
             "What it runs on: heavy (the default), mid or light on the current profile; astra (GPT-6.3 Astra on the Codex subscription); or a model id, which picks its own subscription (gpt-6.3-astra, codex:gpt-6.2-sol, opus).",
+        },
+        effort: {
+          type: "string",
+          enum: TASK_EFFORTS,
+          description:
+            "How hard it thinks, chosen for this task by how hard its work is; high when omitted. max for engineering and design (CAD, mechanisms, FEA, parts that must fit or bear load, hard debugging, architecture); high for ordinary builds and fixes; medium or low for lookups, relays and simple sends. Its steers and restarts keep it.",
         },
         bypass: str,
       },
@@ -207,12 +220,15 @@ export const toArgs = (a: Readonly<Record<string, unknown>>): DelegateArgs | str
   if (task === null) {
     return "task is required"
   }
-  const { tools, mode, delegate } = a
+  const { tools, mode, delegate, effort } = a
   if (tools !== undefined && !(Array.isArray(tools) && tools.every((t) => typeof t === "string"))) {
     return "tools must be a list of names"
   }
   if (mode !== undefined && !MODES.some((m) => m === mode)) {
     return `mode must be one of ${MODES.join(", ")}`
+  }
+  if (effort !== undefined && effort !== null && !TASK_EFFORTS.some((e) => e === effort)) {
+    return `effort must be one of ${TASK_EFFORTS.join(", ")}`
   }
   // Its title is on its row: no em dash in it (brain's dashes.ts).
   const title = text(a.title)
@@ -234,6 +250,7 @@ export const toArgs = (a: Readonly<Record<string, unknown>>): DelegateArgs | str
     bypassed: dashed === null ? null : bypass,
     updates: a.updates === true,
     model: text(a.model),
+    effort: TASK_EFFORTS.find((e) => e === effort) ?? TASK_EFFORT_DEFAULT,
   }
 }
 

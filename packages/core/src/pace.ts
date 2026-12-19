@@ -244,6 +244,7 @@ export const makePace = (deps: PaceDeps): Pace => {
         bypassed: null,
         updates: false,
         model: null,
+        effort: "high",
       })
       return text(
         `${after} it moved to task [${task.title}](${task.link}) (${task.taskId}), which carries it to its end and reports back here. Don't call it again; answer the user meanwhile.`,

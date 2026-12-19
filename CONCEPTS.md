@@ -66,6 +66,8 @@ Switch is the agent. **Switchboard** is its client: the desktop and iPhone apps.
 
 Each message also gets a cheap pre-read: fix misheard names, title it, split a brain dump into its spaces, set the effort.
 
+A task's effort is its delegator's choice, by how hard its work is (max for engineering and design, high by default, lower for lookups and relays): kept on the task, every session of it (a steer's, a restart's) launches at it, and its row and status show it.
+
 ## Gates (small model, before anything leaves)
 - **Outbound.** Is it concise? Could I take it further first? An action item must be the furthest I can get without the user.
 - **Memory.** Is it general enough? If not, generalize it or drop it. Recall is pushed, never left to the agent:

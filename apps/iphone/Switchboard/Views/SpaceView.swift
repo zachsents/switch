@@ -295,7 +295,8 @@ struct BoardView: View {
               // Where the task stands, as it says, else its live step, under its name.
               TaskLines(
                 title: w.thread.title.isEmpty ? brain.spaces[w.space]?.name ?? "" : w.thread.title,
-                under: w.background || w.thread.stage.isEmpty ? w.step : w.thread.stage)
+                under: [w.background ? "" : w.thread.effort, w.background || w.thread.stage.isEmpty ? w.step : w.thread.stage]
+                  .filter { !$0.isEmpty }.joined(separator: " · "))
             }
             .contextMenu {
               if !w.background {
