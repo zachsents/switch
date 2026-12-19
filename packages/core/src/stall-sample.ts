@@ -17,7 +17,7 @@ export const stallSampler = () => {
       clearTimeout(timer)
       resolve(null)
     }
-    const result = await profile(async () => promise, 50_000)
+    const result = await profile(async () => await promise, 50_000)
     finish = undefined
     const elapsed = Math.round(performance.now() - started)
     const { traces } = result.stackTraces
