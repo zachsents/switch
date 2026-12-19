@@ -244,12 +244,44 @@ const tooHigh = (folder: string) => {
   )
 }
 
-const remove = async (folder: string) => {
-  if (tooHigh(folder)) {
+/** Whether an error is something having gone meanwhile: another process deleted it mid-walk. */
+export const isGone = (e: unknown) =>
+  typeof e === "object" &&
+  e !== null &&
+  "code" in e &&
+  (e.code === "ENOENT" || e.code === "ENOTDIR")
+
+/**
+ * Removes `folder`, what it freed. What another process deletes meanwhile (the folder or anything
+ * in it, between listing and removing) is simply gone, not a failure; any other error still is.
+ */
+export const remove = async (
+  folder: string,
+  rm: (p: string) => void = (p) => rmSync(p, { recursive: true, force: true }),
+) => {
+  let high = false
+  try {
+    high = tooHigh(folder)
+  } catch (e) {
+    // Gone before its turn (realpath's lstat): nothing to remove.
+    if (isGone(e)) {
+      return 0
+    }
+    throw e
+  }
+  if (high) {
     throw new Error(`Refused to sweep ${folder}: it's too high to be a build folder`)
   }
   const before = (await sizes([folder]))(folder)
-  rmSync(folder, { recursive: true, force: true })
+  for (let tries = 0; tries < 3 && existsSync(folder); tries += 1) {
+    try {
+      rm(folder)
+    } catch (e) {
+      if (!isGone(e)) {
+        throw e
+      }
+    }
+  }
   const after = existsSync(folder) ? (await sizes([folder]))(folder) : 0
   return Math.max(0, before - after)
 }
