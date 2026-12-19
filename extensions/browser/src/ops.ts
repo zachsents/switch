@@ -78,7 +78,7 @@ const textArg = (args: Json, name: string) => (typeof args[name] === "string" ? 
 export const need = (args: Json, name: string, op: string) => {
   const v = textArg(args, name)
   if (v === null) {
-    throw new Error(`${op} needs ${name}`)
+    throw new CallerError(`${op} needs ${name}`)
   }
   return v
 }
@@ -97,7 +97,7 @@ const matcher = (pattern: string) => {
   try {
     return inner ? new RegExp(pattern.slice(1, -1), "u") : new RegExp(RegExp.escape(pattern), "iu")
   } catch {
-    throw new Error(`${pattern} isn't a regex that parses`)
+    throw new CallerError(`${pattern} isn't a regex that parses`)
   }
 }
 
@@ -121,7 +121,7 @@ const matching = async (tab: Tab, pattern: string, index: number, ms: number) =>
       return found
     }
     if (Date.now() >= deadline) {
-      throw new Error(
+      throw new CallerError(
         `No element's line matches ${JSON.stringify(pattern)}${index > 0 ? ` ${index + 1} times` : ""} (look shows what's there)`,
       )
     }
@@ -146,7 +146,7 @@ export const target = async (tab: Tab, args: Json): Promise<Target> => {
   if (x !== null && y !== null) {
     return { x, y }
   }
-  throw new Error(
+  throw new CallerError(
     "Which element? Give element (a number from look or find), match (text in its line), or x and y",
   )
 }
@@ -154,7 +154,7 @@ export const target = async (tab: Tab, args: Json): Promise<Target> => {
 const elementOf = async (tab: Tab, args: Json, what: string) => {
   const t = await target(tab, args)
   if (!("element" in t)) {
-    throw new Error(`${what} works on an element (a number or match), not a point`)
+    throw new CallerError(`${what} works on an element (a number or match), not a point`)
   }
   return t.element
 }
@@ -216,7 +216,7 @@ const look = async (tab: Tab, args: Json) => {
 const find = async (tab: Tab, args: Json, decide: Decide) => {
   const wanted = textArg(args, "text") ?? textArg(args, "match")
   if (wanted === null) {
-    throw new Error("find needs text")
+    throw new CallerError("find needs text")
   }
   const re = matcher(wanted)
   const s = await tab.snapshot(2000, false, false)
@@ -265,7 +265,7 @@ const click = async (tab: Tab, args: Json) => {
   const what = await whatAt(tab, at)
   const button = textArg(args, "button") ?? "left"
   if (!["left", "right", "middle"].includes(button)) {
-    throw new Error("button is left, right or middle")
+    throw new CallerError("button is left, right or middle")
   }
   const count = Math.min(Math.max(num(args.count) ?? 1, 1), 3)
   const held = modifierBits(textArg(args, "modifiers") ?? "")
@@ -284,7 +284,7 @@ const click = async (tab: Tab, args: Json) => {
 const typeAtFocus = async (tab: Tab, text: string, keystrokes: boolean) => {
   const field = await tab.pageJson("field(null)")
   if (typeof field.sensitive === "string") {
-    throw new TypeError(refusal(field.sensitive))
+    throw new CallerError(refusal(field.sensitive))
   }
   await (keystrokes ? tab.keystrokes(text) : tab.insert(text))
   return `Typed ${text.length} characters where the focus is (${str(field.line) || "nothing focused"})`
@@ -294,7 +294,7 @@ const typeText = async (tab: Tab, args: Json) => {
   const text = need(args, "text", "type")
   const why = secretText(text)
   if (why !== null) {
-    throw new Error(`That text reads as ${why}, and you never type those`)
+    throw new CallerError(`That text reads as ${why}, and you never type those`)
   }
   const append = args.append === true
   const keystrokes = args.keystrokes === true
@@ -307,7 +307,7 @@ const typeText = async (tab: Tab, args: Json) => {
       const n = t.element
       const field = await tab.pageJson(`field(${n}, ${tab.known(n)})`)
       if (typeof field.sensitive === "string") {
-        throw new TypeError(refusal(field.sensitive))
+        throw new CallerError(refusal(field.sensitive))
       }
       if (field.editable !== true) {
         throw new CallerError(
@@ -334,12 +334,12 @@ const set = async (tab: Tab, args: Json) => {
   const n = await elementOf(tab, args, "set")
   const { value } = args
   if (value === undefined) {
-    throw new Error("set needs value")
+    throw new CallerError("set needs value")
   }
   if (typeof value === "string") {
     const why = secretText(value)
     if (why !== null) {
-      throw new Error(`That value reads as ${why}, and you never type those`)
+      throw new CallerError(`That value reads as ${why}, and you never type those`)
     }
   }
   const since = Date.now()
@@ -385,7 +385,7 @@ const scroll = async (tab: Tab, args: Json) => {
   }
   const move = moves[direction ?? "down"]
   if (!move) {
-    throw new Error(`No direction "${direction}"; it's down, up, left or right`)
+    throw new CallerError(`No direction "${direction}"; it's down, up, left or right`)
   }
   let at: { x: number; y: number }
   if (t === null) {
@@ -413,7 +413,7 @@ const screenshot = async (tab: Tab, args: Json) => {
   if (Array.isArray(args.region)) {
     const v = args.region.filter((x) => typeof x === "number")
     if (v.length !== 4) {
-      throw new Error("region is [x0, y0, x1, y1]")
+      throw new CallerError("region is [x0, y0, x1, y1]")
     }
     region = [v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, v[3] ?? 0]
   } else if (targeted(args)) {
@@ -472,7 +472,7 @@ const wait = async (tab: Tab, args: Json) => {
       return done(`It's gone.\n${await nowOn(tab)}`)
     }
     if (Date.now() >= deadline) {
-      throw new Error(`Waited ${seconds}s: ${gone ? "it's still there" : "nothing matched"}`)
+      throw new CallerError(`Waited ${seconds}s: ${gone ? "it's still there" : "nothing matched"}`)
     }
     await Bun.sleep(400)
   }
@@ -503,7 +503,7 @@ export const attachFiles = async (tab: Tab, n: number, paths: readonly string[])
     if (opened !== null) {
       tab.log.chooser = null
       if (opened.mode === "selectSingle" && paths.length > 1) {
-        throw new Error("This picker takes one file")
+        throw new CallerError("This picker takes one file")
       }
       await tab.cdp("DOM.setFileInputFiles", { files: paths, backendNodeId: opened.backendNodeId })
       return `attached ${names.join(", ")} through the picker [${n}] opens.`
@@ -512,7 +512,9 @@ export const attachFiles = async (tab: Tab, n: number, paths: readonly string[])
   }
   const loose = await tab.fileInput(n, true)
   if (loose === null) {
-    throw new Error(`There's no file input behind [${n}], and pressing it opened no file picker`)
+    throw new CallerError(
+      `There's no file input behind [${n}], and pressing it opened no file picker`,
+    )
   }
   await tab.cdp("DOM.setFileInputFiles", { files: paths, objectId: loose })
   return `attached ${names.join(", ")} to the page's file input.`
@@ -522,7 +524,7 @@ export const attachFiles = async (tab: Tab, n: number, paths: readonly string[])
 export const realFile = async (p: string) => {
   const full = path.resolve(expand(p))
   if (!(await Bun.file(full).exists())) {
-    throw new Error(`No file at ${p}`)
+    throw new CallerError(`No file at ${p}`)
   }
   return full
 }
@@ -531,7 +533,7 @@ const upload = async (tab: Tab, args: Json) => {
   const n = await elementOf(tab, args, "upload")
   const given = Array.isArray(args.paths) ? args.paths.filter((p) => typeof p === "string") : []
   if (given.length === 0) {
-    throw new Error("upload needs paths: absolute paths of files on this Mac")
+    throw new CallerError("upload needs paths: absolute paths of files on this Mac")
   }
   const paths = await Promise.all(given.map(realFile))
   const since = Date.now()
@@ -545,7 +547,7 @@ const network = async (tab: Tab, args: Json) => {
   if (body !== null) {
     await tab.ensure()
     const r = await tab.cdp("Network.getResponseBody", { requestId: body }).catch(() => {
-      throw new Error("Chrome no longer has that response (only recent ones are kept)")
+      throw new CallerError("Chrome no longer has that response (only recent ones are kept)")
     })
     const text = str(r.body)
     return done(r.base64Encoded === true ? `(binary, ${text.length} bytes of base64)` : cut(text))
@@ -590,7 +592,7 @@ const consoleOp = (tab: Tab, args: Json) => {
 const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
   const op = textArg(args, "op")
   if (op === null) {
-    throw new Error(`Which op? One of ${OPS.join(", ")}`)
+    throw new CallerError(`Which op? One of ${OPS.join(", ")}`)
   }
   if (!SESSION_OPS.has(op)) {
     await tab.ensure()
@@ -669,7 +671,7 @@ const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
         const found = await matching(tab, to, 0, 5000)
         dest = await tab.point(found.n)
       } else {
-        throw new Error("drag needs to: an element number, a match, or [x, y]")
+        throw new CallerError("drag needs to: an element number, a match, or [x, y]")
       }
       const what = await whatAt(tab, from)
       const since = Date.now()
@@ -738,17 +740,17 @@ const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
     case "dialog": {
       const { dialog } = tab.log
       if (dialog === null) {
-        throw new Error("No dialog is open")
+        throw new CallerError("No dialog is open")
       }
       if (typeof args.accept !== "boolean") {
-        throw new TypeError("dialog needs accept: true or false")
+        throw new CallerError("dialog needs accept: true or false")
       }
       const params: Json = { accept: args.accept }
       const text = textArg(args, "text")
       if (text !== null) {
         const why = secretText(text)
         if (why !== null) {
-          throw new Error(`That text reads as ${why}, and you never type those`)
+          throw new CallerError(`That text reads as ${why}, and you never type those`)
         }
         params.promptText = text
       }
@@ -783,7 +785,7 @@ const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
         tabId = typeof given === "number" ? given : Math.trunc(Number(str(given)))
       }
       if (tabId !== "front" && Number.isNaN(tabId)) {
-        throw new TypeError('attach needs tab: an id from tabs, or "front" for the tab in front')
+        throw new CallerError('attach needs tab: an id from tabs, or "front" for the tab in front')
       }
       const adopted = await chrome.call("adopt", { session: tab.name, tabId }, 15_000)
       tab.s.forget()
@@ -816,7 +818,7 @@ const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
       )
     }
     default: {
-      throw new Error(`No op "${op}"; ops are ${OPS.join(", ")}`)
+      throw new CallerError(`No op "${op}"; ops are ${OPS.join(", ")}`)
     }
   }
 }
@@ -836,7 +838,8 @@ export const act = async (tab: Tab, args: Json, decide: Decide): Promise<Done> =
   const { steps } = args
   if (!Array.isArray(steps)) {
     if (args.op === "steps") {
-      throw new Error("op steps needs steps: a list of ops")
+      const message = "op steps needs steps: a list of ops"
+      throw failure(new CallerError(message), message)
     }
     try {
       return await one(tab, args, decide)

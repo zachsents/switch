@@ -590,7 +590,7 @@
         return same[0]
       }
     }
-    throw new Error(`element ${n} isn't on the page anymore; look again for fresh numbers`)
+    throw refusal(`element ${n} isn't on the page anymore; look again for fresh numbers`)
   }
 
   /** The page as an outline: landmarks as sections, headings as #, text with elements inline as [n] role "label". */
@@ -817,7 +817,7 @@
     const good = centers.find((c) => reachable(el, c.x, c.y))
     if (good) return { x: good.x, y: good.y, scrolled: !shown }
     const last = centers.at(-1)
-    if (!last) throw new Error(`element ${n} has no size on the page right now`)
+    if (!last) throw refusal(`element ${n} has no size on the page right now`)
     const cover = topmost(document, last.x, last.y)
     return { x: last.x, y: last.y, scrolled: !shown, covered: cover ? brief(cover) : "something" }
   }
@@ -897,7 +897,7 @@
     const fieldish = (el) =>
       el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)
     const el = fieldish(focused) ? focused : resolve(n, fp)
-    if (sensitive(el)) throw new Error("that's a password or payment field, which you never read")
+    if (sensitive(el)) throw refusal("that's a password or payment field, which you never read")
     const value =
       el.tagName === "INPUT" || el.tagName === "TEXTAREA" ? el.value : (el.innerText ?? "")
     if (el.tagName !== "INPUT" && isHtml(el)) el.blur()
@@ -911,7 +911,7 @@
       ? el
       : (el.querySelector("input, textarea, select, [contenteditable]") ?? el)
     if (sensitive(inner) || sensitive(el))
-      throw new Error("that's a password or payment field, which you never read")
+      throw refusal("that's a password or payment field, which you never read")
     if (inner.tagName === "INPUT" || inner.tagName === "TEXTAREA") return inner.value
     if (inner.tagName === "SELECT") return inner.selectedOptions[0]?.text ?? ""
     return inner.innerText ?? inner.textContent ?? ""
@@ -980,7 +980,7 @@
    */
   function chooseSecret(n, fp, wanted) {
     const el = resolve(n, fp)
-    if (el.tagName !== "SELECT") throw new Error(`element ${n} isn't a dropdown`)
+    if (el.tagName !== "SELECT") throw refusal(`element ${n} isn't a dropdown`)
     const want = String(wanted)
     const lead = (text) => {
       const m = /^\s*(\d+)/.exec(text)
@@ -997,7 +997,7 @@
               (short !== null && /^\s*\d{2}\s*$/.test(t) && lead(t) === short))),
       )
     const option = [...el.options].find(fits)
-    if (!option) throw new Error(`none of element ${n}'s ${el.options.length} options fits it`)
+    if (!option) throw refusal(`none of element ${n}'s ${el.options.length} options fits it`)
     setNative(el, option.value)
     return true
   }
@@ -1060,7 +1060,7 @@
   /** A dropdown's options, by their text. */
   function options(n, fp) {
     const el = resolve(n, fp)
-    if (el.tagName !== "SELECT") throw new Error(`element ${n} is not a dropdown`)
+    if (el.tagName !== "SELECT") throw refusal(`element ${n} is not a dropdown`)
     return [...el.options].map((o) => clean(o.textContent)).filter(Boolean)
   }
 
@@ -1082,7 +1082,7 @@
    */
   function set(n, fp, wanted) {
     const el = resolve(n, fp)
-    if (sensitive(el)) throw new Error("that's a password or payment field, which you never fill")
+    if (sensitive(el)) throw refusal("that's a password or payment field, which you never fill")
     if (el.tagName === "SELECT") {
       const text = String(wanted)
       const option =
@@ -1090,7 +1090,7 @@
         [...el.options].find((o) => o.value === text) ??
         [...el.options].find((o) => clean(o.textContent).toLowerCase().includes(text.toLowerCase()))
       if (!option)
-        throw new Error(
+        throw refusal(
           `no option "${text}"; it has ${[...el.options].map((o) => `"${clean(o.textContent)}"`).join(", ")}`,
         )
       setNative(el, option.value)
@@ -1115,6 +1115,17 @@
   }
 
   /** Why a set can't fill this element, as the caller reads it. */
+  /**
+   * An error for what the caller got wrong, or the page's state it can act on (an element gone, a
+   * field it may not read, a dropdown without that option): named Refusal, which the extension answers
+   * as a refusal saying how to fix it, never as itself failing.
+   */
+  function refusal(message) {
+    const e = new Error(message)
+    e.name = "Refusal"
+    return e
+  }
+
   function notFillable(el, n) {
     const what = `element ${n} (${implicitRole(el)})`
     if (el.matches(":disabled, [aria-disabled=true]"))

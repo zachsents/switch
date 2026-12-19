@@ -2,6 +2,8 @@
 // unless the call carries `person_asked`: the user's words asking for exactly that on this Mac. Only
 // letting tabs go and listing them stay open, so a turn can tidy up. Ported from Switchboard's
 // macOS appendage (personal.rs).
+import { CallerError } from "./caller-error.ts"
+
 import { Schema } from "effect"
 import { asked, PERSON_ASKED, personal, refusal } from "switch-ext-kit"
 
@@ -32,7 +34,7 @@ const tidying = (args: Readonly<Record<string, unknown>>) => {
 /** Fails, saying where to do it instead, when this call may not drive the browser here. */
 export const guard = (args: Readonly<Record<string, unknown>>): void => {
   if (here && !asked(args[PERSON_ASKED]) && !tidying(args)) {
-    throw new Error(refusal("drive its browser"))
+    throw new CallerError(refusal("drive its browser"))
   }
 }
 

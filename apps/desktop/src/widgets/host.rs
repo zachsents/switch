@@ -23,6 +23,29 @@ use crate::net::Net;
 /// long as the brain is, offered or not, and a page among them takes this window's theme.
 pub const MADE: &str = "brain";
 
+/// Why a view can't be opened, given what the core's `/widgets` lists: it names no such widget
+/// (and says which of that app's, or which apps, there are). None when it's there; the views the
+/// agent made are the core's to say, so they pass.
+pub fn missing(list: &Value, app: &str, name: &str) -> Option<String> {
+    if app == MADE {
+        return None;
+    }
+    let all = list.as_array()?;
+    let of = |w: &Value, k: &str| w.get(k).and_then(Value::as_str).map(str::to_string);
+    if all.iter().any(|w| of(w, "app").as_deref() == Some(app) && of(w, "name").as_deref() == Some(name)) {
+        return None;
+    }
+    let mut mine: Vec<String> = all.iter().filter(|w| of(w, "app").as_deref() == Some(app)).filter_map(|w| of(w, "name")).collect();
+    mine.sort();
+    if !mine.is_empty() {
+        return Some(format!("No widget {app}/{name}; {app} offers {}", mine.join(", ")));
+    }
+    let mut apps: Vec<String> = all.iter().filter_map(|w| of(w, "app")).collect();
+    apps.sort();
+    apps.dedup();
+    Some(format!("No widget {app}/{name}; no app {app}, those offering widgets are {}", apps.join(", ")))
+}
+
 /// A widget an extension offers, as `/widgets` lists it.
 #[derive(Clone, Debug)]
 pub struct Offered {
@@ -515,4 +538,48 @@ pub fn urlencode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::missing;
+
+    fn listed() -> serde_json::Value {
+        json!([
+            { "app": "macos-studio", "name": "vitals" },
+            { "app": "macos-studio", "name": "alerts" },
+            { "app": "printers", "name": "printer-p1p" },
+        ])
+    }
+
+    #[test]
+    fn an_offered_widget_opens() {
+        assert_eq!(missing(&listed(), "macos-studio", "vitals"), None);
+        assert_eq!(missing(&listed(), "printers", "printer-p1p"), None);
+    }
+
+    #[test]
+    fn a_view_the_agent_made_is_the_cores_to_say() {
+        assert_eq!(missing(&listed(), "brain", "anything"), None);
+    }
+
+    #[test]
+    fn an_app_that_isnt_there_is_refused_naming_those_that_are() {
+        let why = missing(&listed(), "macos-desk", "vitals").expect("refused");
+        assert!(why.starts_with("No widget macos-desk/vitals"), "{why}");
+        assert!(why.contains("macos-studio") && why.contains("printers"), "{why}");
+    }
+
+    #[test]
+    fn a_widget_its_app_lacks_is_refused_naming_its_others() {
+        let why = missing(&listed(), "macos-studio", "vital").expect("refused");
+        assert!(why.contains("alerts, vitals"), "{why}");
+    }
+
+    #[test]
+    fn a_list_that_isnt_one_decides_nothing() {
+        assert_eq!(missing(&json!({ "error": "x" }), "macos-desk", "vitals"), None);
+    }
 }
