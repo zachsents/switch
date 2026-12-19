@@ -812,7 +812,7 @@ pub fn diff_shot(cx: &mut App) {
     ];
     let dark = std::env::var("SWITCH_GPUI_APPEARANCE").is_ok_and(|a| a == "dark");
     let bounds = Bounds::centered(None, size(px(1440.), px(1000.)), cx);
-    let opening = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| DiffShot { messages, dark }));
+    let opening = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, move |_, cx| cx.new(|_| DiffShot { messages, dark }));
     let _ = std::fs::create_dir_all(&dir);
     cx.spawn(async move |cx| {
         let Ok(window) = opening.await else { return };

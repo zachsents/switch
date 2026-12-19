@@ -1385,7 +1385,7 @@ impl Reader {
                 if let Some(t) = thread {
                     input["thread"] = json!(t);
                 }
-                crate::widgets::window::open(crate::widgets::window::View { app: self.app.clone(), name: self.data.widget.clone(), input: Some(input) }, cx);
+                crate::widgets::window::open(crate::widgets::window::View { app: self.app.clone(), name: self.data.widget.clone(), input: Some(input) }, cx).detach();
             }
             (None, Some(t), _) => self.open_thread(t, cx),
             (None, None, Some(url)) => cx.open_url(url),
