@@ -767,9 +767,27 @@ class JobCtx:
 
 
 def same_key(args, address):
-    """What makes two asks the same upload: where it comes from, its name, Drive, folder and sharing."""
+    """What makes two asks the same upload: where it comes from, its name, Drive, folder, sharing and conversion."""
     return json.dumps([args.get("path"), args.get("mac"), args.get("blob"), args.get("name"), address,
-                       args.get("folder_name"), bool(args.get("link", True))])
+                       args.get("folder_name"), bool(args.get("link", True))] + ([True] if args.get("convert") else []))
+
+
+GOOGLE_TYPES = {
+    "application/vnd.google-apps.spreadsheet": (".xlsx", ".xls", ".ods", ".csv", ".tsv"),
+    "application/vnd.google-apps.document": (".docx", ".doc", ".odt", ".rtf", ".txt", ".md", ".html", ".htm"),
+    "application/vnd.google-apps.presentation": (".pptx", ".ppt", ".odp"),
+}
+"""What a file becomes when it's converted: a Google Sheet, Doc or Slides, by its extension."""
+
+
+def google_type(title):
+    """The Google type a file of this name converts to, or a refusal naming what converts."""
+    ext = os.path.splitext(title)[1].lower()
+    for kind, exts in GOOGLE_TYPES.items():
+        if ext in exts:
+            return kind
+    raise sbmcp.Refused(f"{title} can't become a Google Sheet, Doc or Slides: convert takes "
+                        + ", ".join(e for exts in GOOGLE_TYPES.values() for e in exts))
 
 
 def start_job(job):
@@ -820,6 +838,9 @@ def do_upload(job, ctx, work):
     mime = mimetypes.guess_type(title)[0] or "application/octet-stream"
     parent, where = folder(acct, args.get("folder_name"))
     meta = {"name": title, "parents": [parent], **({"description": args["description"]} if args.get("description") else {})}
+    if args.get("convert"):
+        # Drive converts it on the way in: the file is a Google Sheet, Doc or Slides, named without the extension.
+        meta.update(mimeType=google_type(title), name=os.path.splitext(title)[0])
     set_state(job, "uploading", f"Uploading {title} ({human(size)}) to {acct.address}'s Drive")
 
     def keep(session):
@@ -833,6 +854,7 @@ def do_upload(job, ctx, work):
         save_jobs()
     set_state(job, "verifying", "Checking every byte arrived (MD5)")
     local_md5 = md5_of(local)
+    verified = bool(f.get("md5Checksum"))  # a converted file has no MD5 of its own to check against
     if f.get("md5Checksum") and f["md5Checksum"] != local_md5:
         acct.call("PATCH", f"files/{f['id']}", {"trashed": True}, supportsAllDrives="true")
         raise RuntimeError(f"Drive's copy of {title} doesn't match what I sent (MD5 {f['md5Checksum']} vs {local_md5}); I trashed it")
@@ -843,12 +865,14 @@ def do_upload(job, ctx, work):
         f = get_file(acct, f["id"])
         ctx.progress("Opening the link signed out")
         signed_out = opens_signed_out(f["id"], title)
-    facts = describe(acct, f, {"folder": where, "source": job.get("source"), "md5_verified": True, "opens_signed_out": signed_out,
+    facts = describe(acct, f, {"folder": where, "source": job.get("source"), "md5_verified": verified, "opens_signed_out": signed_out,
                                "uploaded_at": int(time.time() * 1000), "for_work": job.get("work"), "upload": job["id"]})
     about = args.get("about")
     observe(acct, facts, [about] if isinstance(about, str) else about or ())
     out = {k: facts[k] for k in ("link", "download", "name", "size", "account", "folder", "shared", "opens_signed_out",
                                  "md5_verified", "md5", "file_id", "entity")}
+    if args.get("convert"):
+        out["converted_to"] = f.get("mimeType")
     if args.get("link", True) and not signed_out:
         out["warning"] = "Sharing is on, but the link didn't open signed out when I tried: check it before sending it"
     return out
@@ -876,12 +900,14 @@ def follow(job, wait_s, ctx):
 
 
 def upload(ctx=None, path=None, mac=None, blob=None, name=None, account=None, folder_name=None, link=True, about=None,
-           description=None, wait_seconds=None, again=False):
+           description=None, wait_seconds=None, again=False, convert=False):
     acct = find_account(account)
     args = {"path": path, "mac": mac, "blob": blob, "name": name, "folder_name": folder_name, "link": link,
-            "about": [about] if isinstance(about, str) else about, "description": description}
+            "about": [about] if isinstance(about, str) else about, "description": description, "convert": bool(convert)}
     if not (path or blob):
         raise ValueError("give path (on the server, or on the Mac named in mac) or blob")
+    if convert:
+        google_type(name or os.path.basename((path or "").rstrip("/")))
     if path and not blob and (not mac or mac_instance(mac) == RECEIVER) and not os.path.exists(os.path.expanduser(path)):
         raise sbmcp.Refused(f"no such file on {MACHINE}: {path}" + ("" if mac else " (for a file on another Mac, say which in mac)"))
     key = same_key(args, acct.address)
@@ -959,21 +985,70 @@ def resume_uploads():
 jobs.update(load_jobs())
 
 
-def share(ctx=None, file=None, link=True, account=None):
+ROLES = ("reader", "commenter", "writer")
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def people_on(acct, file_id):
+    """The people a file is shared with, as Drive has them: [{email, role}]."""
+    perms = acct.call("GET", f"files/{file_id}/permissions", fields="permissions(id,type,emailAddress,role)",
+                      supportsAllDrives="true").get("permissions") or []
+    return [{"email": p.get("emailAddress"), "role": p.get("role")} for p in perms if p.get("type") == "user"]
+
+
+def share_with(acct, file_id, email, role, notify, message=None):
+    try:
+        acct.call("POST", f"files/{file_id}/permissions", {"type": "user", "role": role, "emailAddress": email},
+                  supportsAllDrives="true", sendNotificationEmail="true" if notify else "false", fields="id",
+                  **({"emailMessage": message} if notify and message else {}))
+    except HttpError as e:
+        if e.status in (400, 403):
+            raise RuntimeError(f"{acct.address}'s Drive won't share it with {email} ({e.reason}: {e.message})") from None
+        raise
+
+
+def unshare_with(acct, file_id, email):
+    perms = acct.call("GET", f"files/{file_id}/permissions", fields="permissions(id,type,emailAddress)",
+                      supportsAllDrives="true").get("permissions") or []
+    for p in perms:
+        if p.get("type") == "user" and (p.get("emailAddress") or "").lower() == email.lower():
+            acct.call("DELETE", f"files/{file_id}/permissions/{p['id']}", supportsAllDrives="true")
+
+
+def share(ctx=None, file=None, link=None, account=None, people=None, role="reader", notify=False, message=None, remove=False):
     acct = find_account(account)
     fid = file_id_of(file)
+    people = [people] if isinstance(people, str) else list(people or [])
+    for email in people:
+        if not EMAIL.fullmatch(email.strip()):
+            raise ValueError(f"not an email address: {email}")
+    if role not in ROLES:
+        raise ValueError(f"role is one of {', '.join(ROLES)}")
+    if link is None:
+        link = None if people else True  # with people alone, the link stays as it was
     f = get_file(acct, fid)
-    if link:
+    for email in people:
+        (unshare_with(acct, fid, email.strip()) if remove else
+         share_with(acct, fid, email.strip(), role, notify, message))
+    if link is True:
         link_on(acct, fid)
-    else:
+    elif link is False:
         link_off(acct, fid)
     f = get_file(acct, fid)
-    checked = ({"opens_signed_out": opens_signed_out(fid, f["name"])} if link else
-               {"link_closed": closes_signed_out(fid, f["name"])})
+    checked = ({"opens_signed_out": opens_signed_out(fid, f["name"])} if link is True else
+               {"link_closed": closes_signed_out(fid, f["name"])} if link is False else {})
     facts = describe(acct, f, checked)
     observe(acct, facts)
     out = {k: facts[k] for k in ("link", "download", "name", "account", "shared", "file_id")} | checked
-    if True not in checked.values():
+    if people:
+        now = people_on(acct, fid)
+        out["people"] = now
+        has = {(p["email"] or "").lower(): p["role"] for p in now}
+        wrong = [e for e in people if (e.strip().lower() in has) == bool(remove)
+                 or (not remove and has.get(e.strip().lower()) not in (role, "owner"))]
+        if wrong:
+            out["warning"] = f"Drive doesn't show {', '.join(wrong)} as asked: check it by hand"
+    if checked and True not in checked.values():
         out["warning"] = ("Sharing is on, but the link didn't open signed out when I tried" if link else
                           "The link is off, but I couldn't confirm signed out that it stopped opening") + ": check it by hand"
     return out
@@ -1090,6 +1165,7 @@ app.tool(upload, name="upload", description=(
         "description": {"type": "string", "description": "A note on the file in Drive."},
         "wait_seconds": {"type": "number", "description": "How long to wait for it before answering with the job as it stands (default and at most 540); it carries on after."},
         "again": {"type": "boolean", "description": "Upload it again even if the same upload was done in the last 30 minutes."},
+        "convert": {"type": "boolean", "description": "Make it a Google Sheet, Doc or Slides on the way in (xlsx, csv, docx, md, pptx and the like), named without its extension; default false keeps the file as it is."},
     }}, open_world=True)
 app.tool(upload_status, name="upload_status", description=(
     "An upload as it stands (state, how far, and once done the file: file_id, link, md5); with wait_seconds, waits for "
@@ -1101,8 +1177,16 @@ app.tool(upload_cancel, name="upload_cancel", description="Stop an upload under 
                  "required": ["upload"]})
 app.tool(share, name="share", description=(
     "Turn a file's link on (anyone with it can view) or off (link: false: only the user again), checked signed out either "
-    "way. Only for files this tool uploaded."), schema={"type": "object", "properties": {
-        "file": FILE, "link": {"type": "boolean", "description": "true to share by link (default), false to take the link down."},
+    "way; or share it with people by their Google address (people, as role: reader, commenter or writer), or take them "
+    "off it (remove), then read back who Drive shows it shared with (people). Drive tells them only with notify (its "
+    "email, with message); sharing with someone is in the user's name: only with the user's say. Only for files this "
+    "tool uploaded."), schema={"type": "object", "properties": {
+        "file": FILE, "link": {"type": "boolean", "description": "true to share by link (the default without people), false to take the link down; with people alone the link stays as it is."},
+        "people": {"type": "array", "items": {"type": "string"}, "description": "Email addresses to share it with (or, with remove, take off it)."},
+        "role": {"type": "string", "enum": list(ROLES), "description": "What people may do: reader (view, the default), commenter or writer."},
+        "notify": {"type": "boolean", "description": "Drive emails them that it's shared (default false: nobody is told)."},
+        "message": {"type": "string", "description": "With notify, words in Drive's email."},
+        "remove": {"type": "boolean", "description": "Take people off it instead."},
         "account": ACCOUNT}, "required": ["file"]}, open_world=True)
 app.tool(trash, name="trash", description=(
     "Take a file this tool uploaded off its link and put it in the Drive's trash (which Drive empties after 30 days), "
