@@ -11,7 +11,7 @@ import type { BlobsShape } from "@switch/brain"
 import { Effect } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 
-import { passed, web } from "./web.ts"
+import { paced, passed, web } from "./web.ts"
 
 const dirs: string[] = []
 afterEach(() => {
@@ -95,6 +95,38 @@ test("a big file served this way comes whole, and a range as asked", async () =>
     // Read by another process, as a host or an extension reads one.
     expect(await curl(`${server.url.href}blobs/x`)).toBe(`200 ${8 * MiB}`)
     expect(await curl("-H", "Range: bytes=10-19", `${server.url.href}blobs/x`)).toBe("206 10")
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// Bun sends a file body with sendfile on the thread while the socket takes more; on Linux a reader
+// as fast as the disk held the loop the whole send (1.7 to 4.9 s for 2 to 3 GB on the NUC).
+test("a big file read as fast as the disk gives the thread its turns, every byte sent", async () => {
+  const dir = folder()
+  const file = path.join(dir, "big")
+  writeFileSync(file, new Uint8Array(512 * MiB).fill(3))
+  const blob = Bun.file(file)
+  const server = Bun.serve({
+    port: 0,
+    fetch: (request) =>
+      request.headers.has("range")
+        ? new Response(paced(blob.slice(5, 5 + 300 * MiB)), {
+            status: 206,
+            headers: { "Content-Length": String(300 * MiB) },
+          })
+        : new Response(paced(blob), { headers: { "Content-Length": String(blob.size) } }),
+  })
+  try {
+    let whole = ""
+    let range = ""
+    const gap = await longestGap(async () => {
+      whole = await curl(`${server.url.href}blobs/x`)
+      range = await curl("-H", "Range: bytes=5-", `${server.url.href}blobs/x`)
+    })
+    expect(whole).toBe(`200 ${512 * MiB}`)
+    expect(range).toBe(`206 ${300 * MiB}`)
+    expect(gap).toBeLessThan(250)
   } finally {
     await server.stop(true)
   }

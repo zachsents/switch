@@ -17,7 +17,7 @@ import { Effect, Layer } from "effect"
 import { HttpRouter } from "effect/http"
 
 import { isUsdz, LIGHT, LIGHT_GZ, stlTriangles } from "./light-size.ts"
-import { web } from "./web.ts"
+import { paced, web } from "./web.ts"
 import { self } from "./self.ts"
 
 const CORS = {
@@ -137,7 +137,9 @@ const get = (blobs: BlobsShape) => async (request: Request) => {
   }
   const range = RANGE.exec(request.headers.get("range") ?? "")
   if (range === null) {
-    return new Response(file, { headers: { ...headers, "Content-Length": String(file.size) } })
+    return new Response(paced(file), {
+      headers: { ...headers, "Content-Length": String(file.size) },
+    })
   }
   const { size } = file
   const from = range.groups?.from ?? ""
@@ -150,7 +152,7 @@ const get = (blobs: BlobsShape) => async (request: Request) => {
       headers: { ...headers, "Content-Range": `bytes */${size}` },
     })
   }
-  return new Response(file.slice(start, end + 1), {
+  return new Response(paced(file.slice(start, end + 1)), {
     status: 206,
     headers: {
       ...headers,
@@ -233,7 +235,7 @@ const light = (blobs: BlobsShape) => async (request: Request) => {
   }
   const gz = Bun.file(kept)
   if ((request.headers.get("accept-encoding") ?? "").includes("gzip")) {
-    return new Response(gz, {
+    return new Response(paced(gz), {
       headers: { ...headers, "Content-Encoding": "gzip", "Content-Length": String(gz.size) },
     })
   }
