@@ -292,22 +292,112 @@ const historyAnswer = (value: unknown): unknown => {
   return value
 }
 
-// An incomplete answer isn't permission to ignore missing records. Check before
-// any effects so a smaller retry cannot duplicate a wake or close.
-export const checkedReply = (words: string, size: number) => {
+/** What a reply was, when it answered none of a batch: said in the error, never its words. */
+const shapeOf = (words: string, raw: unknown) => {
+  if (words.trim() === "") {
+    return "an empty reply"
+  }
+  return isRecord(raw) && Object.keys(raw).length > 0
+    ? `a reply keyed ${Object.keys(raw).slice(0, 5).join(", ")}`
+    : `a reply that wasn't a JSON object (${String(words.length)} characters)`
+}
+
+/** A reply's verdicts by event, and the events it left without one (a cut-off reply, wrong ids, prose). */
+export const replyOf = (words: string, size: number) => {
   const raw = jsonOf(words)
   const reply: Record<string, unknown> = {}
+  const missing: number[] = []
   for (let i = 0; i < size; i += 1) {
     const key = `e${String(i)}`
     const value = field(raw, key)
     reply[key] = size > BATCH ? historyAnswer(value) : value
-    const verdict = field(reply[key], "v")
-    if (!VERDICTS.some((v) => v === verdict)) {
-      return Effect.fail(new Error(`Missing triage verdict for e${String(i)}`))
+    if (!VERDICTS.some((v) => v === field(reply[key], "v"))) {
+      missing.push(i)
     }
   }
-  return Effect.succeed(reply)
+  return { reply, missing, shape: shapeOf(words, raw) }
 }
+
+// An incomplete answer isn't permission to ignore missing records. Check before
+// any effects so a smaller retry cannot duplicate a wake or close.
+export const checkedReply = (
+  words: string,
+  size: number,
+): Effect.Effect<Record<string, unknown>, Error> => {
+  const { reply, missing, shape } = replyOf(words, size)
+  return missing.length === 0
+    ? Effect.succeed(reply)
+    : Effect.fail(
+        new Error(
+          `Missing triage verdict for ${missing.map((i) => `e${String(i)}`).join(", ")} of ${String(size)}, in ${shape}`,
+        ),
+      )
+}
+
+/**
+ * A reply that left some events unanswered, with those asked once more on their own (`again`, its
+ * ids e0.. in `missing`'s order): every verdict by its own event, and an earlier event `same` names
+ * by its own id. Still missing after that: the batch fails as a whole, before any effect.
+ */
+export const mergedReply = (
+  first: Record<string, unknown>,
+  missing: readonly number[],
+  again: Record<string, unknown>,
+) => {
+  const out: Record<string, unknown> = { ...first }
+  for (const [j, i] of missing.entries()) {
+    const answer = again[`e${String(j)}`]
+    const same = field(answer, "same")
+    const local = typeof same === "string" && /^e\d+$/u.test(same)
+    const named = local ? missing[Number(same.slice(1))] : undefined
+    out[`e${String(i)}`] =
+      isRecord(answer) && local
+        ? { ...answer, same: named === undefined ? "" : `e${String(named)}` }
+        : answer
+  }
+  return out
+}
+
+/** Said last, after the events, so a reply answers the batch rather than an event's words. */
+const askedOf = (item: string, size: number) =>
+  `${item}\n\nAnswer with the JSON object only, one key per event, e0 to e${String(size - 1)}: no other words.`
+
+/** Core's errors.ts COUNTED: a handled miss, reported by the batch's own failure if it repeats. */
+const COUNTED = "(counted, not an error)"
+
+interface Asked {
+  readonly text: string
+  readonly ms: number
+  readonly cost: number
+}
+
+/**
+ * A batch's verdicts: asked once (`ask()`), then the events its reply left without one asked once
+ * more on their own (`ask(missing)`), logged. A second miss fails the batch before any effect, to
+ * be deferred and read again later; never a loop.
+ */
+export const answerAll = <E, R>(
+  size: number,
+  ask: (events?: readonly number[]) => Effect.Effect<Asked, E, R>,
+): Effect.Effect<{ done: Asked; reply: Record<string, unknown> }, E | Error, R> =>
+  Effect.gen(function* answering() {
+    const first = yield* ask()
+    const answered = replyOf(first.text, size)
+    if (answered.missing.length === 0) {
+      return { done: first, reply: answered.reply }
+    }
+    yield* Effect.logWarning(
+      `Triage asked ${String(answered.missing.length)} of ${String(size)} events again: its reply left them without a verdict, in ${answered.shape} ${COUNTED}`,
+    )
+    const second = yield* ask(answered.missing)
+    const again = yield* checkedReply(second.text, answered.missing.length).pipe(
+      Effect.mapError((e) => new Error(`${e.message}, asked again`)),
+    )
+    return {
+      done: { ...second, ms: first.ms + second.ms, cost: first.cost + second.cost },
+      reply: mergedReply(answered.reply, answered.missing, again),
+    }
+  })
 
 /** Hand labels a batch reads: the user's latest removals of a mention. */
 const LABELS = 12
@@ -1553,10 +1643,25 @@ export const makeTriage = (config: TriageConfig) =>
           ...sortedIn,
           lines: (space: SpaceId): ReadonlySet<number> => sortedIn.shown.get(space) ?? new Set(),
         }
-        const done = yield* model === undefined
-          ? models.complete("triage", stable, c.item, [], catchUpEffort(batch.length, late))
-          : models.completeOn(model, stable, c.item)
-        const reply = yield* checkedReply(done.text, batch.length)
+        const ask = (system: string, item: string, size: number) =>
+          model === undefined
+            ? models.complete("triage", system, askedOf(item, size), [], catchUpEffort(size, late))
+            : models.completeOn(model, system, askedOf(item, size))
+        const { done, reply } = yield* answerAll(batch.length, (events) =>
+          Effect.gen(function* asking() {
+            if (events === undefined) {
+              return yield* ask(stable, c.item, batch.length)
+            }
+            const rest = events.map((i) => batch[i]).filter((t) => t !== undefined)
+            const restIn = yield* brain.read(contextRead, registeredAs, rest, handled)
+            const system = instructionsFor(rest.length)
+            return yield* ask(
+              read === "" ? system : `${system}\n\n${read}`,
+              restIn.item,
+              rest.length,
+            )
+          }),
+        )
         // What the fast path woke already: noted here, not woken twice.
         const woke = yield* brain.read(fastWokeRead, batch)
         // The work that started each job a record reports on: its record wakes that work, never
