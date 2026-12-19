@@ -87,7 +87,7 @@ class DigitalOcean(unittest.TestCase):
     def test_finds_the_code_in_dos_html_mail_in_trash(self):
         answer, acct = ask(message("do1"))
         self.assertEqual(answer, {"found": True, "code": CODE})
-        self.assertTrue(acct.queries[0]["q"].startswith("from:digitalocean.com after:"))
+        self.assertTrue(acct.queries[0]["q"].startswith('{from:digitalocean.com "digitalocean.com"} after:'))
         self.assertEqual(acct.queries[0]["includeSpamTrash"], "true")
 
     def test_the_old_reader_missed_it(self):
@@ -104,7 +104,7 @@ class DigitalOcean(unittest.TestCase):
     def test_a_site_given_as_its_address(self):
         answer, acct = ask(message("do2"), site="https://cloud.digitalocean.com/login")
         self.assertEqual(answer, {"found": True, "code": CODE})
-        self.assertTrue(acct.queries[0]["q"].startswith("from:digitalocean.com "))
+        self.assertTrue(acct.queries[0]["q"].startswith("{from:digitalocean.com "))
 
     def test_plain_text_variant(self):
         plain = f"Verify it's you\n\nHi Alex,\nEnter this code to verify it's you:\n\n{CODE}\n\nThis code expires in 15 " \
@@ -138,6 +138,53 @@ class DigitalOcean(unittest.TestCase):
     def test_no_code_is_said_without_any_number(self):
         answer, _ = ask(message("f", html=DO_HTML.replace(CODE, "")))
         self.assertEqual(answer, {"found": False, "checked": {"listed": 1, "no_code": 1}})
+
+
+SNAPPT_HTML = f"""<html><body><table><tr><td>Hi Alex,</td></tr>
+<tr><td>Use this verification code to sign in to your applicant portal:</td></tr>
+<tr><td style="font-size:28px">{CODE}</td></tr><tr><td>It expires in 10 minutes.</td></tr>
+<tr><td>&copy; 2026 Snappt Inc.</td></tr></table></body></html>"""
+SNAPPT_AUTH = "mx.google.com; dkim=pass header.i=@snappt.com; spf=pass; dmarc=pass header.from=snappt.com"
+
+
+class OtherSenders(unittest.TestCase):
+    """A portal mailing its codes from another domain (Dec 19: documentportal.info's from no-reply@snappt.com, so every
+    sign-in there waited 90 s and opened a code card)."""
+
+    def setUp(self):
+        authentication._used.clear()
+
+    def test_a_known_sender_domain(self):
+        m = message("s1", html=SNAPPT_HTML, sender="Snappt <no-reply@snappt.com>", auth=SNAPPT_AUTH)
+        answer, acct = ask(m, site="documentportal.info")
+        self.assertEqual(answer, {"found": True, "code": CODE})
+        self.assertIn("from:snappt.com", acct.queries[0]["q"])
+        self.assertIn("from:documentportal.info", acct.queries[0]["q"])
+
+    def test_a_sender_elsewhere_that_names_the_site(self):
+        html = SNAPPT_HTML.replace("applicant portal", "applicant portal at https://apply.example-portal.com")
+        m = message("s2", html=html, sender="Portal Co <codes@portal-co.example>", auth=SNAPPT_AUTH)
+        answer, acct = ask(m, site="apply.example-portal.com")
+        self.assertEqual(answer, {"found": True, "code": CODE})
+        self.assertIn('"example-portal.com"', acct.queries[0]["q"])
+
+    def test_a_sender_elsewhere_that_doesnt_name_it(self):
+        m = message("s3", html=SNAPPT_HTML, sender="Portal Co <codes@portal-co.example>", auth=SNAPPT_AUTH)
+        answer, _ = ask(m, site="apply.example-portal.com")
+        self.assertEqual(answer, {"found": False, "checked": {"listed": 1, "sender": 1}})
+
+    def test_a_lookalike_name_is_not_the_site(self):
+        html = SNAPPT_HTML.replace("applicant portal", "portal at example-portal.com.evil.example")
+        m = message("s4", html=html, sender="Evil <codes@evil.example>", auth=SNAPPT_AUTH)
+        answer, _ = ask(m, site="example-portal.com")
+        self.assertEqual(answer["found"], False)
+
+    def test_the_sites_own_mail_first(self):
+        own = message("s5", html=SNAPPT_HTML, sender="Snappt <no-reply@snappt.com>", auth=SNAPPT_AUTH)
+        other = message("s6", html=SNAPPT_HTML.replace(CODE, "771100") + " documentportal.info",
+                        sender="Else <x@else.example>", auth=SNAPPT_AUTH, at=int(time.time() * 1000) - 5_000)
+        answer, _ = ask(own, other, site="documentportal.info")
+        self.assertEqual(answer, {"found": True, "code": CODE})
 
 
 class Codes(unittest.TestCase):

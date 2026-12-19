@@ -6,6 +6,7 @@ import { Effect, Layer } from "effect"
 import { AppEvents, Models, OUTBOX_FILE, serve } from "switch-ext-kit"
 
 import { browserApp, holds, pictures, watch } from "./app.ts"
+import { closeLeftCards } from "./challenge.ts"
 import { install, serve as listen } from "./chrome.ts"
 import { register } from "./keeper.ts"
 import { prepare } from "./portal.ts"
@@ -23,6 +24,8 @@ await Effect.runPromise(
       yield* Effect.forkScoped(watch)
       yield* Effect.forkScoped(pictures)
       yield* Effect.forkScoped(holds)
+      // Code cards a run before this one left open can no longer be answered.
+      yield* Effect.forkScoped(closeLeftCards)
       yield* done
     }),
   ).pipe(

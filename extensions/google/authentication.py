@@ -89,6 +89,25 @@ def from_site(address, domain):
     return host == domain or host.endswith("." + domain)
 
 
+# Sites whose codes come from another domain they belong to, by the site's domain: a portal one company runs under a
+# name of its own. Public facts about services, never anyone's accounts.
+SENDERS = {
+    "documentportal.info": ("snappt.com",),  # Snappt's applicant document portal
+}
+
+
+def senders_of(domain):
+    """The domains a site's codes may come from: its own, then those it's known to mail from."""
+    return (domain, *SENDERS.get(domain, ()))
+
+
+def names_site(texts, domain):
+    """Whether a message names the site (its domain or a host under it) as a whole word: a code mailed for a portal from
+    a domain not in SENDERS still says where it's for."""
+    pattern = r"(?<![a-z0-9.-])(?:[a-z0-9-]+\.)*" + re.escape(domain) + r"(?!\.?[a-z0-9-])"
+    return any(re.search(pattern, t, re.IGNORECASE) for t in texts)
+
+
 @app.tool(name="authentication_code", read_only=True,
           description="Private authentication transport: a fresh code for a browser sign-in. Never call from a model or publish its result.",
           schema={"type": "object", "required": ["since"], "properties": {
@@ -107,7 +126,10 @@ def authentication_code(account=None, sender=None, service=None, since=None, sit
             or not re.fullmatch(r"[A-Za-z][A-Za-z0-9 .-]{1,79}", service):
         raise ValueError("A site, or a sender and service, are required")
     chosen = [mail.find_account(account)] if account else list(mail.accounts.values())
-    query = f"from:{domain if domain else sender} after:{int(since / 1000)}"
+    # A site's mail by its domain, the domains it's known to mail from, or any mail naming it; a declared sender's alone.
+    senders = senders_of(domain) if domain else ()
+    wanted = "{" + " ".join([*(f"from:{d}" for d in senders), f'"{domain}"']) + "}" if domain else f"from:{sender}"
+    query = f"{wanted} after:{int(since / 1000)}"
     matches = []
     # Why nothing came, in counts only (never a message's words or code), so a miss can be told apart from mail not yet here.
     checked = {"listed": 0, "used": 0, "time": 0, "sender": 0, "recipient": 0, "unauthenticated": 0, "service": 0,
@@ -133,7 +155,10 @@ def authentication_code(account=None, sender=None, service=None, since=None, sit
             headers = m.get("payload", {}).get("headers", [])
             header = lambda name, headers=headers: mail.header(headers, name)
             frm = email.utils.parseaddr(header("From"))[1].lower()
-            if (domain and not from_site(frm, domain)) or (not domain and frm != sender.lower()):
+            texts = [header("Subject") + "\n" + t for t in code_texts(m.get("payload", {}))]
+            # Its own or a known sender's first; one from elsewhere only when it names the site.
+            rank = 0 if domain and any(from_site(frm, d) for d in senders) else 1
+            if (domain and rank and not names_site(texts, domain)) or (not domain and frm != sender.lower()):
                 checked["sender"] += 1
                 continue
             recipients = [a.lower() for _, a in email.utils.getaddresses([header("To"), header("Delivered-To")])]
@@ -143,20 +168,19 @@ def authentication_code(account=None, sender=None, service=None, since=None, sit
             if not authenticated(headers):
                 checked["unauthenticated"] += 1
                 continue
-            texts = [header("Subject") + "\n" + t for t in code_texts(m.get("payload", {}))]
             if service and not any(service.lower() in t.lower() for t in texts):
                 checked["service"] += 1
                 continue
             code = next((c for c in map(verification_code, texts) if c), None)
             if code:
-                matches.append((at, address, mid, code))
+                matches.append((-rank, at, address, mid, code))
             else:
                 checked["no_code"] += 1
     with _lock:
-        fresh = sorted((m for m in matches if (m[1], m[2]) not in _used), reverse=True)
+        fresh = sorted((m for m in matches if (m[2], m[3]) not in _used), reverse=True)
         if not fresh:
             return {"found": False, "checked": {k: v for k, v in checked.items() if v}}
-        _, address, mid, code = fresh[0]
+        _, _, address, mid, code = fresh[0]
         _used.add((address, mid))
     return {"found": True, "code": code}
 

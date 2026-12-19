@@ -1,9 +1,11 @@
 // A fresh authentication challenge stays bound to one tab and field. Inbox/text adapters return
 // codes only over authenticated internal HTTP; the public tool returns status, never their bodies.
 import { Asks, openSealed, sealedKey, tool } from "switch-ext-kit"
+import type { AsksShape } from "switch-ext-kit"
 import { Effect, Schema } from "effect"
 
 import { CallerError, failureOf } from "./caller-error.ts"
+import { cardKey, forgetCard, readCards, rememberCard } from "./cards.ts"
 import { isJson, reach } from "./chrome.ts"
 import { findCode, macApps, siteSources } from "./codes.ts"
 import { signIn } from "./signin.ts"
@@ -28,10 +30,61 @@ interface Pending {
   readonly since: number
   readonly field: number
   readonly fingerprint: string
+  /** The card's sealed key pair, kept so a repeat challenge answers through the same card. */
+  readonly key: string
   readonly secretKey: string
   readonly use: string
 }
 const pending = new Map<string, Pending>()
+const expiries = new Map<string, ReturnType<typeof setTimeout>>()
+/** How long a code card stays open for its answer (ms). */
+const CARD_LIFE = 10 * 60_000
+
+/** A card closed or moot: nothing of it is held any more. */
+const drop = (item: string): void => {
+  pending.delete(item)
+  clearTimeout(expiries.get(item))
+  expiries.delete(item)
+  forgetCard(item)
+}
+
+/** Closes a sign-in's open cards: answered by a code that came, or moot. */
+const settle = async (
+  asks: AsksShape,
+  key: string,
+  status: "done" | "dismissed",
+): Promise<void> => {
+  for (const card of readCards().filter((c) => c.key === key)) {
+    drop(card.item)
+    await Effect.runPromise(asks.close(card.item, status)).catch(() => null)
+  }
+}
+
+/** Closes a card once its time is up, unless a repeat challenge took it over meanwhile. */
+const expire = (asks: AsksShape, item: string): void => {
+  clearTimeout(expiries.get(item))
+  const timer = setTimeout(() => {
+    drop(item)
+    void Effect.runPromise(asks.close(item, "dismissed")).catch(() => null)
+  }, CARD_LIFE)
+  timer.unref()
+  expiries.set(item, timer)
+}
+
+/** On start: closes the cards a run before this one left open; their keys went with it. */
+export const closeLeftCards = Effect.gen(function* closing() {
+  const asks = yield* Asks
+  for (const card of readCards().filter((c) => !pending.has(c.item))) {
+    yield* asks.close(card.item, "dismissed").pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          forgetCard(card.item)
+        }),
+      ),
+      Effect.ignore,
+    )
+  }
+})
 
 /** A site as its host, given as one (cloud.example.com) or as its address (https://cloud.example.com/login). */
 export const siteHost = (site: string): string => {
@@ -113,7 +166,7 @@ const challenge = tool(
   "challenge",
   {
     description:
-      "Complete an authorized current sign-in code privately. Bind the exact HTTPS site/account and an authenticated-page URL+selector. It reads the code the site texted or emailed from every Mac's Messages and every connected Gmail account (by the site's domain; sources may add adapters with exact sender/service/account input), waiting up to 90 s for it, and opens a sealed input for the user only when none came. Never read or paste an OTP in chat. No documents, orders or messages are sent.",
+      "Complete an authorized current sign-in code privately. Bind the exact HTTPS site/account and an authenticated-page URL+selector. It reads the code the site texted or emailed from every Mac's Messages and every connected Gmail account (by the site's domain, the domains it's known to mail codes from, or mail naming it; sources may add adapters with exact sender/service/account input), waiting up to 90 s for it, and opens a sealed input for the user only when none came; a repeat for the same site and account updates that card. Never read or paste an OTP in chat. No documents, orders or messages are sent.",
     input,
   },
   (given) =>
@@ -126,7 +179,9 @@ const challenge = tool(
           return await withTab(args.session, null, async (tab) => {
             await reach()
             await tab.ensure()
+            const card = cardKey(args.site, args.account)
             if (await verified(tab, args.verified)) {
+              await settle(asks, card, "done")
               return { connected: true }
             }
             const info = await tab.info()
@@ -151,12 +206,16 @@ const challenge = tool(
             if (!isJson(field) || typeof field.n !== "number" || typeof field.fp !== "string") {
               throw new CallerError("The page shows no verification code field to answer")
             }
-            const pair = await sealedKey()
+            // A repeat challenge answers through this sign-in's card, when this run still holds its key.
+            const prior = readCards().find((c) => c.key === card)
+            const before = prior === undefined ? undefined : pending.get(prior.item)
+            const pair = before ?? (await sealedKey())
             const held: Pending = {
               input: args,
               since: Date.now() - 30_000,
               field: field.n,
               fingerprint: field.fp,
+              key: pair.key,
               secretKey: pair.secretKey,
               use: `${args.site} sign-in`,
             }
@@ -168,6 +227,7 @@ const challenge = tool(
             })
             if (code !== null) {
               if (await apply(tab, held, code)) {
+                await settle(asks, card, "done")
                 return { connected: true }
               }
               throw new Error(
@@ -183,13 +243,18 @@ const challenge = tool(
               sealed: { key: pair.key, use: held.use },
               action: { label: "Retry", app: "browser", tool: "challenge", args },
             }
-            const opened = await Effect.runPromise(asks.open(ask))
+            // The card this sign-in opened before, revised in place; else a new one, its old ones closed.
+            const revised =
+              prior !== undefined && before !== undefined
+                ? await Effect.runPromise(asks.open(ask, prior.item)).catch(() => null)
+                : null
+            if (revised === null) {
+              await settle(asks, card, "dismissed")
+            }
+            const opened = revised ?? (await Effect.runPromise(asks.open(ask)))
             pending.set(opened.id, held)
-            const expiry = setTimeout(() => {
-              pending.delete(opened.id)
-              void Effect.runPromise(asks.close(opened.id, "dismissed"))
-            }, 10 * 60_000)
-            expiry.unref()
+            rememberCard({ key: card, item: opened.id, at: Date.now() })
+            expire(asks, opened.id)
             return {
               connected: false,
               item: opened.id,
@@ -218,13 +283,13 @@ const answer = tool(
       const asks = yield* Asks
       const held = pending.get(args.item)
       if (args.status !== undefined) {
-        pending.delete(args.item)
+        drop(args.item)
         return { connected: false }
       }
       if (held === undefined || args.enc === undefined || args.ct === undefined) {
         return yield* Effect.fail(new Error("Code expired. Retry sign-in."))
       }
-      pending.delete(args.item)
+      drop(args.item)
       const code = yield* Effect.tryPromise({
         catch: failureOf,
         try: async () =>
