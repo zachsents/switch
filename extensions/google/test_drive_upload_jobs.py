@@ -163,7 +163,25 @@ class Uploads(unittest.TestCase):
         drive.jobs.clear()
         drive.jobs.update(drive.load_jobs())
         self.release.set()
-        with mock.patch.object(drive, "receive", side_effect=AssertionError("staged file should be reused")):
+        # Right after a restart its connections aren't readable yet (Dec 19: the job was taken up then and failed
+        # "no Drive connected"); they are after a few reads.
+        reads = []
+
+        def load():
+            reads.append(1)
+
+        def find(address=None):
+            if len(reads) < 3:
+                raise ValueError(f"no Drive connected for {address} (connected: none)")
+            return Acct()
+
+        with mock.patch.object(drive, "receive", side_effect=AssertionError("staged file should be reused")), \
+                mock.patch.object(drive, "load_accounts", side_effect=load), \
+                mock.patch.object(drive, "find_account", side_effect=find), \
+                mock.patch.object(drive, "known", side_effect=lambda a: len(reads) >= 3), \
+                mock.patch.object(drive, "ACCOUNTS_RETRY_S", 0.01), \
+                mock.patch.object(drive.app, "_ready", threading.Event()) as ready:
+            ready.set()
             drive.resume_uploads()
             done = drive.upload_status(Ctx(), upload=out["upload"], wait_seconds=5)
         self.assertEqual(done["state"], "done")
