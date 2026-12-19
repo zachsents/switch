@@ -15,6 +15,7 @@ import {
   defineEvent,
   mcpApp,
   Models,
+  Rejected,
   surface,
   tool,
 } from "switch-ext-kit"
@@ -450,10 +451,15 @@ const secretTool = tool(
 )
 
 /** The session a view shows: the one asked for, else the newest held for the user. */
-const shown = (session: string | undefined) => {
+export const shown = (session: string | undefined) => {
   const name = session ?? newestHeld()
   if (name === null || name === "") {
-    throw new Error("Nothing held")
+    // The tab widget asks every couple of seconds, held or not: nothing held is its answer, a refusal
+    // the widget shows as words, never the extension failing.
+    throw new Rejected({
+      reason: "Nothing is held for you right now: a tab shows here when it waits on you",
+      check: true,
+    })
   }
   return name
 }
