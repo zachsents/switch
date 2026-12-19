@@ -26,6 +26,11 @@ const windowsBackup = (args: readonly string[]) => {
     ? ["cmd.exe", "/d", "/c", "echo No POSIX shell: Git for Windows isn't installed 1>&2 & exit 1"]
     : [path.join(bin, "nice.exe"), "-n", "19", shell, ...args]
 }
+/**
+ * How a run that waited out backup.lock's hour ends: lockf's EX_TEMPFAIL, and flock's with -E. flock's own
+ * is a bare 1, which said nothing (Dec 19: "A backup failed: exit 1", a pull holding the lock).
+ */
+const LOCK_WAITED = 75
 /** When the nightly one runs, by this machine's clock. */
 const NIGHTLY = Temporal.PlainTime.from("03:30")
 
@@ -54,7 +59,20 @@ const run = (label: string, brain: string | null) =>
                 : []),
               ...(process.platform === "darwin"
                 ? ["/usr/sbin/taskpolicy", "-b", "/usr/bin/lockf", "-t", "3600", lock]
-                : ["nice", "-n", "19", "ionice", "-c", "3", "flock", "-w", "3600", lock]),
+                : [
+                    "nice",
+                    "-n",
+                    "19",
+                    "ionice",
+                    "-c",
+                    "3",
+                    "flock",
+                    "-w",
+                    "3600",
+                    "-E",
+                    `${LOCK_WAITED}`,
+                    lock,
+                  ]),
               "/bin/sh",
               ...args,
             ],
@@ -79,7 +97,11 @@ const run = (label: string, brain: string | null) =>
       }
       return
     }
-    const why = result.said === "" ? `exit ${result.code}` : result.said
+    let why = result.said === "" ? `exit ${result.code}` : result.said
+    if (result.said === "" && result.code === LOCK_WAITED) {
+      why =
+        "backup.lock stayed held for an hour (another backup, a deploy or a pull), so this one didn't run"
+    }
     yield* troubled({ id: `${SURPRISE}${why}`, space: HOME, text: `A backup failed: ${why}` })
   }).pipe(Effect.ignore({ log: "Warn", message: "A backup couldn't run" }))
 

@@ -91,11 +91,22 @@ pace=--bwlimit=${SWITCH_BACKUP_KBPS:-2048}
 cd "$to"
 # By its name in the folder (cd above): a folder with a space in its path would split the command.
 ssh="ssh -i ./id -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
-# Unrestricted: the folder by its path, and the pull said by writing its time there.
+# Unrestricted: the repository pulled from a view of it the core's machine makes (backup.sh view),
+# so no backup waits on the pull, and the pull said by writing its time there.
 if [ -n "$remote" ]; then
   mkdir -p "$to/switch.restic"
-  rsync -rt "$pace" --delete -e "ssh -o BatchMode=yes" "$from:$remote/switch.restic/" "$to/switch.restic/"
-  ssh -o BatchMode=yes "$from" 'date +%s > ~/.switch/backup-pulled'
+  rssh="ssh -o BatchMode=yes"
+  backup='sh ~/.switch/current/backup.sh'
+  view=$($rssh "$from" "$backup view")
+  case $view in
+    /*/.pull-*) ;;
+    *) echo "No view of the repository to pull: $view" >&2; exit 1 ;;
+  esac
+  code=0
+  rsync -rt "$pace" --delete -e "$rssh" "$from:$view/switch.restic/" "$to/switch.restic/" || code=$?
+  $rssh "$from" "$backup unview '$view'" || true
+  [ "$code" = 0 ] || exit "$code"
+  $rssh "$from" 'date +%s > ~/.switch/backup-pulled'
   exit 0
 fi
 # A folder on a disk that isn't mounted would land on the system disk instead.

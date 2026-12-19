@@ -65,8 +65,22 @@ esac
 mkdir -p "$DEST" 2>/dev/null || fail "Can't write to $DEST"
 # macOS's own rsync (openrsync) breaks on --link-dest.
 rsync --version | grep -q '^rsync  *version 3' || fail "rsync 3 is needed (brew install rsync)"
-# A pull by the second copy (scripts/backup-pull.sh), the only thing its key may do: the image read
-# while no backup writes it, or its word that it pulled.
+# A pull of the repository reads a view of it: hard links in <backups>/.pull-<time>-<pid>, made
+# under backup.lock in a moment. Its files are only ever added or removed, never changed, so the
+# view is the repository as it was then, while backups carry on beside the pull. Read under the
+# lock instead, a paced pull of a deploy's 8 GB snapshot held it past an hour, and the next
+# deploy's backup, waiting on it, gave up (Dec 19). A view a killed pull left goes after a day.
+view() {
+  find "$DEST" -maxdepth 1 -name '.pull-*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
+  [ -f "$DEST/switch.restic/config" ] || fail "No repository in $DEST to pull"
+  v=$DEST/.pull-$(date +%Y%m%d%H%M%S)-$$
+  mkdir -m 700 "$v"
+  lk 3600 "$S/backup.lock" cp -al "$DEST/switch.restic" "$v/" ||
+    { rm -rf "$v"; fail "Can't make a view of $DEST/switch.restic to pull (a backup held its lock an hour?)"; }
+  echo "$v"
+}
+# A pull by the second copy (scripts/backup-pull.sh), the only thing its key may do: the repository
+# read from a view, the image read while no backup writes it, or its word that it pulled.
 if [ "$label" = serve ]; then
   cmd=${SSH_ORIGINAL_COMMAND:-}
   if [ "$cmd" = pulled ]; then
@@ -77,12 +91,37 @@ if [ "$label" = serve ]; then
     fail "A pull asked for something else"
   fi
   case $cmd in
-    "rsync --server --sender "*" . switch.sparsebundle/" | "rsync --server --sender "*" . switch.restic/") ;;
+    "rsync --server --sender "*" . switch.restic/")
+      # From a view (below), the lock held only while it's made.
+      v=$(view) || exit 1
+      cd "$v"
+      code=0
+      # shellcheck disable=SC2086
+      background "$(command -v rsync)" ${cmd#rsync } || code=$?
+      rm -rf "$v"
+      exit "$code"
+      ;;
+    "rsync --server --sender "*" . switch.sparsebundle/") ;;
     *) fail "A pull asked for something else" ;;
   esac
+  # The image's bands change in place: it's read under the lock.
   cd "$DEST"
   # shellcheck disable=SC2086
-  exec sh -c '. "$1"; shift; background lk 3600 "$@"' sh "$(cd "$(dirname "$0")" && pwd)/os.sh" "$S/backup.lock" "$(command -v rsync)" ${cmd#rsync }
+  lk 3600 "$S/backup.lock" nice -n 19 "$(command -v rsync)" ${cmd#rsync }
+  exit
+fi
+# A pull through an ssh that takes any command (scripts/backup-pull.sh's remote folder): `view`
+# makes the repository's view and says where, `unview <it>` drops it once pulled.
+if [ "$label" = view ]; then
+  view
+  exit 0
+fi
+if [ "$label" = unview ]; then
+  case ${2:-} in
+    "$DEST"/.pull-*) rm -rf "$2" ;;
+    *) fail "Not a pull's view: ${2:-}" ;;
+  esac
+  exit 0
 fi
 [ -f "$brain" ] || [ -f "$brain.zst" ] || fail "No brain at $brain"
 # Deploys come minutes apart: one an hour reaches the image.
