@@ -15,7 +15,11 @@ account is `connect`, a consent URL that works in any browser, the person's phon
 the core's callback, which calls `finish`. Secrets never touch the log (google_oauth.py): the OAuth client and each
 account's refresh token live in `secrets.json` in its own `SB_HOME`.
 
-What it records: each file as `drive-file:<id>` in drive/files (`gone` once trashed), each account as
+An upload is a job that outlasts the call asking for it (a big one takes longer than the ten minutes a call may): the
+call answers the job as it stands before then, and `upload_status` or the brain follow it to its end.
+
+What it records: each upload as `drive-upload:<id>` in drive/uploads (its state, and the file's id, link and MD5 once
+done), each file as `drive-file:<id>` in drive/files (`gone` once trashed), each account as
 `drive-account:<account>` in drive/accounts, an ask in asks when an account's access dies, and a heartbeat of itself
 in vitals/google-drive every 15 minutes.
 """
@@ -485,45 +489,51 @@ def upto(rng):
     return int(rng.rsplit("-", 1)[1]) + 1 if rng else 0
 
 
-def send_bytes(acct, local, meta, mime, ctx):
+def send_bytes(acct, local, meta, mime, ctx, session=None, on_session=None):
+    """Sends a file to Drive resumably and answers Drive's file. `session`, an upload session opened before (by a run
+    cut off by a restart), is asked where it got to and carried on; `on_session` hears each session opened, to keep."""
     size = os.path.getsize(local)
     for _ in range(3):
-        session = start_session(acct, meta, mime, size)
-        offset, failures = 0, 0
+        offset = None  # unknown: ask the session where it stands before sending
+        if not session:
+            session, offset = start_session(acct, meta, mime, size), 0
+            if on_session:
+                on_session(session)
+        failures = 0
         with open(local, "rb") as f:
             # gap-filler: the sleep inside is the backoff after a failed upload chunk; Drive's resumable upload has no event for when it is ready again
             while True:
                 if ctx.cancelled.is_set():
                     raise RuntimeError("cancelled before the upload finished")
-                f.seek(offset)
-                data = f.read(CHUNK) if offset < size else b""
-                try:
-                    status, rng, body = put(session, data, offset, size)
-                except (OSError, httpclient.HTTPException) as e:
-                    status, rng, body = None, None, str(e).encode()
+                if offset is None:
+                    try:
+                        status, rng, body = put(session, b"", None, size)
+                    except (OSError, httpclient.HTTPException) as e:
+                        status, rng, body = None, None, str(e).encode()
+                else:
+                    f.seek(offset)
+                    data = f.read(CHUNK) if offset < size else b""
+                    try:
+                        status, rng, body = put(session, data, offset, size)
+                    except (OSError, httpclient.HTTPException) as e:
+                        status, rng, body = None, None, str(e).encode()
                 if status in (200, 201):
                     return json.loads(body)
                 if status == 308:
                     offset, failures = upto(rng), 0
-                    ctx.progress(f"Uploaded {human(offset)} of {human(size)}")
+                    ctx.progress(f"Uploaded {human(offset)} of {human(size)}", offset, size)
                     continue
                 if status in (404, 410):
-                    log(f"upload session for {meta['name']} expired at {human(offset)}; starting a new one")
+                    log(f"upload session for {meta['name']} expired at {human(offset or 0)}; starting a new one")
+                    session = None
                     break
                 if status is not None and status not in RETRY:
                     raise HttpError(status, body.decode(errors="replace"))
                 failures += 1
                 if failures > 6:
-                    raise RuntimeError(f"Drive kept failing at {human(offset)} of {human(size)}: {body[:200].decode(errors='replace')}")
+                    raise RuntimeError(f"Drive kept failing at {human(offset or 0)} of {human(size)}: {body[:200].decode(errors='replace')}")
                 time.sleep(min(2 ** failures, 30))
-                try:  # ask where it got to before sending more
-                    status, rng, body = put(session, b"", None, size)
-                    if status in (200, 201):
-                        return json.loads(body)
-                    if status == 308:
-                        offset = upto(rng)
-                except (OSError, httpclient.HTTPException):
-                    pass
+                offset = None  # ask where it got to before sending more
     raise RuntimeError("Drive's upload session kept expiring")
 
 
@@ -652,46 +662,301 @@ def get_file(acct, file_id):
 # Actions
 
 
-def upload(ctx=None, path=None, mac=None, blob=None, name=None, account=None, folder_name=None, link=True, about=None,
-           description=None):
-    acct = find_account(account)
-    work = os.path.join(HOME, "incoming", uuid.uuid4().hex)
-    os.makedirs(work, mode=0o700)
+# Uploads: each one a job that outlasts the call asking for it. A big one takes longer than a tool call may (ten
+# minutes): the call waits for it up to WAIT_S, then answers with the job as it stands, and the job carries on. Each
+# job is drive-upload:<id> in drive/uploads, emitted as its state changes (receiving, zipping, uploading, sharing,
+# done, failed), so a caller can wait on its end in the brain; upload_status waits on it too. Jobs are kept in
+# uploads.json with their upload session, so one cut off by a restart carries on where Drive has it.
+
+MAX_WAIT_S = 540
+"""The longest a call waits for its upload before answering with the job: before the ten minutes a tool call may take."""
+WAIT_S = MAX_WAIT_S
+"""How long upload waits when not told."""
+KEEP_S = 3 * 86400
+"""An ended job is kept this long, for upload_status and for the same upload asked again."""
+SAME_S = 30 * 60
+"""The same upload asked again this soon after it was done answers the one done, unless asked `again`."""
+EMIT_EVERY_S = 300
+POLL_S = 1
+JOBS = os.path.join(HOME, "uploads.json")
+ACTIVE = ("queued", "receiving", "zipping", "uploading", "verifying", "sharing")
+RESTARTS = 3
+app.event("upload", "An upload to a Drive: how it stands, and the file once it's there", stream="drive/uploads", kind="observation")
+
+jobs = {}
+"""Upload jobs by id."""
+controls = {}
+"""A running job's cancel event, by id."""
+
+
+def load_jobs():
     try:
-        local, source = receive({"path": path, "mac": mac, "blob": blob, "name": name}, work, ctx)
+        with open(JOBS) as f:
+            got = json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {}
+    cutoff = time.time() - KEEP_S
+    return {k: j for k, j in got.items() if j.get("state") in ACTIVE or (j.get("ended") or 0) / 1000 > cutoff}
+
+
+def save_jobs():
+    with lock:
+        cutoff = time.time() - KEEP_S
+        for k in [k for k, j in jobs.items() if j["state"] not in ACTIVE and (j.get("ended") or 0) / 1000 < cutoff]:
+            del jobs[k]
+        with open(JOBS + ".new", "w") as f:
+            json.dump(jobs, f)
+        os.replace(JOBS + ".new", JOBS)
+
+
+def job_view(job):
+    """A job as a caller sees it: its state, how far, and the file's facts once it's done."""
+    out = {"upload": job["id"], "upload_entity": job["entity"], "state": job["state"], "progress": job.get("said")}
+    if job.get("size"):
+        out["size"] = job["size"]
+    if job.get("sent") is not None and job["state"] == "uploading":
+        out["sent"] = job["sent"]
+    if job["state"] == "done":
+        out.update(job.get("result") or {})
+    if job["state"] == "failed":
+        out["error"] = job.get("error")
+    return out
+
+
+def emit_job(job, force=False):
+    if not force and time.time() - job.get("_emitted", 0) < EMIT_EVERY_S:
+        return
+    job["_emitted"] = time.time()
+    view = job_view(job)
+    facts = {k: v for k, v in view.items() if k not in ("upload_entity", "entity")}
+    if view.get("entity"):
+        facts["file_entity"] = view["entity"]
+    facts.update({"name": job.get("title"), "source": job.get("source"), "account": job.get("account"),
+                  "started": job["started"], "ended": job.get("ended"), "for_work": job.get("work")})
+    title = job.get("title") or os.path.basename((job["args"].get("path") or "").rstrip("/")) or job["args"].get("blob") or "a file"
+    word = {"done": "uploaded", "failed": f"failed: {job.get('error')}"}.get(job["state"], job.get("said") or job["state"])
+    about = [job["entity"], *([f"drive-file:{job['result']['file_id']}"] if job.get("result") else []),
+             *(job["args"].get("about") or [])]
+    app.emit("upload", {"entity": job["entity"], "summary": f"Upload of {title} to {job.get('account')}'s Drive: {word}",
+                        "facts": facts}, about=list(dict.fromkeys(about)))
+
+
+def set_state(job, state, said=None):
+    with lock:
+        job["state"] = state
+        if said:
+            job["said"] = said
+        if state not in ACTIVE:
+            job["ended"] = int(time.time() * 1000)
+        save_jobs()
+    emit_job(job, force=True)
+
+
+class JobCtx:
+    """What an upload's steps report to: the job, not the call that started it (which may have answered by then)."""
+
+    def __init__(self, job, cancelled):
+        self.job, self.cancelled, self.work = job, cancelled, job.get("work")
+
+    def progress(self, message, done=None, total=None):
+        with lock:
+            self.job["said"] = str(message)
+            if done is not None:
+                self.job["sent"] = done
+        emit_job(self.job)
+
+
+def same_key(args, address):
+    """What makes two asks the same upload: where it comes from, its name, Drive, folder and sharing."""
+    return json.dumps([args.get("path"), args.get("mac"), args.get("blob"), args.get("name"), address,
+                       args.get("folder_name"), bool(args.get("link", True))])
+
+
+def start_job(job):
+    cancelled = threading.Event()
+    controls[job["id"]] = cancelled
+    threading.Thread(target=run_job, args=(job, cancelled), daemon=True, name=f"drive-upload-{job['id']}").start()
+
+
+def run_job(job, cancelled):
+    work = os.path.join(HOME, "incoming", job["id"])
+    try:
+        out = do_upload(job, JobCtx(job, cancelled), work)
+        with lock:
+            job["result"] = out
+        set_state(job, "done", "Done")
+    except Exception as e:  # noqa: BLE001  (every failure is the job's end, said in its record)
+        log(f"upload {job['id']} failed: {e}")
+        with lock:
+            job["error"] = str(e) or e.__class__.__name__
+            job["kind"] = "refused" if isinstance(e, sbmcp.Refused) else "invalid" if isinstance(e, ValueError) else "error"
+        set_state(job, "failed")
+    finally:
+        controls.pop(job["id"], None)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def do_upload(job, ctx, work):
+    args = job["args"]
+    acct = find_account(job["account"])
+    local = job.get("local")
+    if not (local and os.path.isfile(local) and os.path.getsize(local) == job.get("size")):
+        # Nothing staged to carry on from: start from the file itself.
+        with lock:
+            job.pop("session", None)
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work, mode=0o700)
+        set_state(job, "receiving", "Getting the file")
+        local, source = receive({k: args.get(k) for k in ("path", "mac", "blob", "name")}, work, ctx)
         if os.path.isdir(local):
-            ctx.progress(f"Zipping {os.path.basename(local.rstrip('/'))}")
-            local = zipped(local, work, name)
+            set_state(job, "zipping", f"Zipping {os.path.basename(local.rstrip('/'))}")
+            local = zipped(local, work, args.get("name"))
             title = os.path.basename(local)
         else:
-            title = safe_name(name or os.path.basename(local))
-        size = os.path.getsize(local)
-        mime = mimetypes.guess_type(title)[0] or "application/octet-stream"
-        parent, where = folder(acct, folder_name)
-        meta = {"name": title, "parents": [parent], **({"description": description} if description else {})}
-        ctx.progress(f"Uploading {title} ({human(size)}) to {acct.address}'s Drive")
-        f = send_bytes(acct, local, meta, mime, ctx)
-        local_md5 = md5_of(local)
-        if f.get("md5Checksum") and f["md5Checksum"] != local_md5:
-            acct.call("PATCH", f"files/{f['id']}", {"trashed": True}, supportsAllDrives="true")
-            raise RuntimeError(f"Drive's copy of {title} doesn't match what I sent (MD5 {f['md5Checksum']} vs {local_md5}); I trashed it")
-        signed_out = None
-        if link:
-            ctx.progress("Sharing it by link")
-            link_on(acct, f["id"])
-            f = get_file(acct, f["id"])
-            ctx.progress("Opening the link signed out")
-            signed_out = opens_signed_out(f["id"], title)
-        facts = describe(acct, f, {"folder": where, "source": source, "md5_verified": True, "opens_signed_out": signed_out,
-                                   "uploaded_at": int(time.time() * 1000), "for_work": ctx.work})
-        observe(acct, facts, [about] if isinstance(about, str) else about or ())
-        out = {k: facts[k] for k in ("link", "download", "name", "size", "account", "folder", "shared", "opens_signed_out",
-                                     "md5_verified", "file_id", "entity")}
-        if link and not signed_out:
-            out["warning"] = "Sharing is on, but the link didn't open signed out when I tried: check it before sending it"
-        return out
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+            title = safe_name(args.get("name") or os.path.basename(local))
+        with lock:
+            job.update({"local": local, "source": source, "title": title, "size": os.path.getsize(local)})
+    title, size = job["title"], job["size"]
+    mime = mimetypes.guess_type(title)[0] or "application/octet-stream"
+    parent, where = folder(acct, args.get("folder_name"))
+    meta = {"name": title, "parents": [parent], **({"description": args["description"]} if args.get("description") else {})}
+    set_state(job, "uploading", f"Uploading {title} ({human(size)}) to {acct.address}'s Drive")
+
+    def keep(session):
+        with lock:
+            job["session"] = session
+            save_jobs()
+
+    f = job.get("uploaded") or send_bytes(acct, local, meta, mime, ctx, session=job.get("session"), on_session=keep)
+    with lock:  # on Drive now: a restart from here on checks and shares it, never sends it again
+        job["uploaded"] = f
+        save_jobs()
+    set_state(job, "verifying", "Checking every byte arrived (MD5)")
+    local_md5 = md5_of(local)
+    if f.get("md5Checksum") and f["md5Checksum"] != local_md5:
+        acct.call("PATCH", f"files/{f['id']}", {"trashed": True}, supportsAllDrives="true")
+        raise RuntimeError(f"Drive's copy of {title} doesn't match what I sent (MD5 {f['md5Checksum']} vs {local_md5}); I trashed it")
+    signed_out = None
+    if args.get("link", True):
+        set_state(job, "sharing", "Sharing it by link")
+        link_on(acct, f["id"])
+        f = get_file(acct, f["id"])
+        ctx.progress("Opening the link signed out")
+        signed_out = opens_signed_out(f["id"], title)
+    facts = describe(acct, f, {"folder": where, "source": job.get("source"), "md5_verified": True, "opens_signed_out": signed_out,
+                               "uploaded_at": int(time.time() * 1000), "for_work": job.get("work"), "upload": job["id"]})
+    about = args.get("about")
+    observe(acct, facts, [about] if isinstance(about, str) else about or ())
+    out = {k: facts[k] for k in ("link", "download", "name", "size", "account", "folder", "shared", "opens_signed_out",
+                                 "md5_verified", "md5", "file_id", "entity")}
+    if args.get("link", True) and not signed_out:
+        out["warning"] = "Sharing is on, but the link didn't open signed out when I tried: check it before sending it"
+    return out
+
+
+def follow(job, wait_s, ctx):
+    """Waits on a job up to `wait_s` for the asker (saying how it goes), then answers how it stands. An upload that
+    failed fails the call, as it always has; one still going answers its handle."""
+    deadline = time.time() + max(0, min(float(wait_s), MAX_WAIT_S))
+    said = None
+    # gap-filler: the upload runs in its own thread with no completion callback to the call; looked at each second, at most MAX_WAIT_S
+    while job["state"] in ACTIVE and time.time() < deadline and not (ctx and ctx.cancelled.is_set()):
+        if ctx and job.get("said") and job["said"] != said:
+            said = job["said"]
+            ctx.progress(said)
+        time.sleep(POLL_S)
+    if job["state"] == "failed":
+        raise {"refused": sbmcp.Refused, "invalid": ValueError}.get(job.get("kind"), RuntimeError)(job["error"])
+    out = job_view(job)
+    if job["state"] in ACTIVE:
+        out["note"] = (f"Still going, and it carries on by itself: upload_status with upload {job['id']} waits on it, or "
+                       f"expect when a google.drive.upload event for {job['entity']} (payload.data.entity) has payload.data.facts.state "
+                       "done or failed. Done carries file_id, link and md5. Don't upload it again.")
+    return out
+
+
+def upload(ctx=None, path=None, mac=None, blob=None, name=None, account=None, folder_name=None, link=True, about=None,
+           description=None, wait_seconds=None, again=False):
+    acct = find_account(account)
+    args = {"path": path, "mac": mac, "blob": blob, "name": name, "folder_name": folder_name, "link": link,
+            "about": [about] if isinstance(about, str) else about, "description": description}
+    if not (path or blob):
+        raise ValueError("give path (on the server, or on the Mac named in mac) or blob")
+    if path and not blob and (not mac or mac_instance(mac) == RECEIVER) and not os.path.exists(os.path.expanduser(path)):
+        raise sbmcp.Refused(f"no such file on {MACHINE}: {path}" + ("" if mac else " (for a file on another Mac, say which in mac)"))
+    key = same_key(args, acct.address)
+    with lock:
+        same = sorted((j for j in jobs.values() if j.get("key") == key), key=lambda j: j["started"])
+        running = next((j for j in same if j["state"] in ACTIVE), None)
+        recent = next((j for j in reversed(same) if j["state"] == "done" and time.time() - j["ended"] / 1000 < SAME_S), None)
+        if running:
+            job = running
+        elif recent and not again:
+            return {**job_view(recent), "note": "Already uploaded a moment ago by the same ask: this is that file "
+                                                "(again: true uploads it once more)."}
+        else:
+            jid = uuid.uuid4().hex[:12]
+            job = {"id": jid, "entity": f"drive-upload:{jid}", "state": "queued", "args": args, "key": key,
+                   "account": acct.address, "work": ctx.work if ctx else None, "started": int(time.time() * 1000),
+                   "said": "Starting", "restarts": 0}
+            jobs[jid] = job
+            save_jobs()
+    if job is not running:
+        emit_job(job, force=True)
+        start_job(job)
+    out = follow(job, WAIT_S if wait_seconds is None else wait_seconds, ctx)
+    if job is running:
+        out["note"] = "This upload was already under way from the same ask: this is it, not a second one. " + out.get("note", "")
+    return out
+
+
+def upload_status(ctx=None, upload=None, wait_seconds=0):
+    with lock:
+        job = jobs.get((upload or "").removeprefix("drive-upload:")) if upload else (
+            max(jobs.values(), key=lambda j: j["started"]) if jobs else None)
+    if not job:
+        raise ValueError(f"no upload {upload} (kept {KEEP_S // 86400} days after it ends)" if upload else "no uploads yet")
+    return follow(job, wait_seconds or 0, ctx)
+
+
+def upload_cancel(ctx=None, upload=None):
+    jid = (upload or "").removeprefix("drive-upload:")
+    with lock:
+        job, cancel = jobs.get(jid), controls.get(jid)
+    if not job:
+        raise ValueError(f"no upload {upload}")
+    if job["state"] not in ACTIVE or not cancel:
+        return job_view(job)
+    cancel.set()
+    return {**job_view(job), "note": "Stopping it: it ends failed (cancelled) at its next chunk; nothing is left on the Drive."}
+
+
+def resume_uploads():
+    """Takes up the uploads a restart cut off: each carries on where Drive has it, or starts again from its file; one
+    cut off too often ends failed, said in its record."""
+    load_accounts()
+    with lock:
+        cut = [j for j in jobs.values() if j["state"] in ACTIVE]
+        keep = {j["id"] for j in cut}
+    incoming = os.path.join(HOME, "incoming")
+    for d in os.listdir(incoming) if os.path.isdir(incoming) else ():
+        if d not in keep:  # staged by a run no job carries on
+            shutil.rmtree(os.path.join(incoming, d), ignore_errors=True)
+    for job in cut:
+        with lock:
+            job["restarts"] = job.get("restarts", 0) + 1
+            job["said"] = f"Carrying on after a restart (it was {job['state']})"
+        if job["restarts"] > RESTARTS:
+            with lock:
+                job["error"] = f"cut off by a restart {RESTARTS} times; ask for it again"
+            set_state(job, "failed")
+            continue
+        log(f"upload {job['id']} cut off while {job['state']}: carrying on")
+        emit_job(job, force=True)
+        start_job(job)
+
+
+jobs.update(load_jobs())
 
 
 def share(ctx=None, file=None, link=True, account=None):
@@ -808,7 +1073,11 @@ app.tool(upload, name="upload", description=(
     "A folder goes up as one zip. It lands in the Drive's Switchboard folder (or folder within it), resumably, and is "
     "checked byte for byte (MD5). With link (the default) it's shared view-only with anyone who has the link (not "
     "findable), and the link is opened signed out to prove it works before it's returned: opens_signed_out says so. "
-    "Nobody is told: the link goes only where you send it, with the user's approval when it goes to someone in the user's name."),
+    "Nobody is told: the link goes only where you send it, with the user's approval when it goes to someone in the user's name. "
+    "It's a job that outlasts the call: the call waits for it up to wait_seconds (default and at most 540), then answers "
+    "the job as it stands (state, upload id, upload_entity drive-upload:<id>) while it carries on; upload_status waits "
+    "on it again, and a google.drive.upload event for that entity says when it's done (with file_id, link, md5) or "
+    "failed. The same upload asked while it's running is that job, never a second one."),
     schema={"type": "object", "properties": {
         "path": {"type": "string", "description": "The file or folder: a path on the Mac named in mac, or on the server without it."},
         "mac": {"type": "string", "description": "The Mac it's on, by its machine name (or macos@<name>). Leave out for a path on the server."},
@@ -819,7 +1088,17 @@ app.tool(upload, name="upload", description=(
         "link": {"type": "boolean", "description": "Share it with anyone who has the link (default true); false keeps it private."},
         "about": {"type": "array", "items": {"type": "string"}, "description": "Entities it's for, like ws:shop, put on its drive-file record."},
         "description": {"type": "string", "description": "A note on the file in Drive."},
+        "wait_seconds": {"type": "number", "description": "How long to wait for it before answering with the job as it stands (default and at most 540); it carries on after."},
+        "again": {"type": "boolean", "description": "Upload it again even if the same upload was done in the last 30 minutes."},
     }}, open_world=True)
+app.tool(upload_status, name="upload_status", description=(
+    "An upload as it stands (state, how far, and once done the file: file_id, link, md5); with wait_seconds, waits for "
+    "it to end first. Without upload, the latest."), schema={"type": "object", "properties": {
+        "upload": {"type": "string", "description": "Its id, or its drive-upload:<id> entity, as upload answered."},
+        "wait_seconds": {"type": "number", "description": "Wait this long for it to end (default 0, at most 540)."}}}, read_only=True)
+app.tool(upload_cancel, name="upload_cancel", description="Stop an upload under way: it ends failed (cancelled), with nothing left on the Drive.",
+         schema={"type": "object", "properties": {"upload": {"type": "string", "description": "Its id or drive-upload:<id> entity."}},
+                 "required": ["upload"]})
 app.tool(share, name="share", description=(
     "Turn a file's link on (anyone with it can view) or off (link: false: only the user again), checked signed out either "
     "way. Only for files this tool uploaded."), schema={"type": "object", "properties": {
@@ -847,4 +1126,5 @@ app.tool(finish, name="finish", description="Finish a consent with the code Goog
          schema={"type": "object", "properties": {"code": {"type": "string"}, "state": {"type": "string"},
                                                   "redirect_uri": {"type": "string"}}, "required": ["code", "state"]})
 app.background(loop)
+app.background(resume_uploads)
 
