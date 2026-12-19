@@ -240,6 +240,17 @@ const pageError = (details: Json) => {
   return first.startsWith("Error: ") ? first.slice(7) : first
 }
 
+/** What the page script threw: its own `Refusal` (the caller's to fix) a refusal, else the page failing. */
+const pageFailure = (details: Json, theirs = false) => {
+  const exception = isJson(details.exception) ? details.exception : {}
+  const first = (str(exception.description) || str(details.text)).split("\n")[0] ?? ""
+  if (first.startsWith("Refusal: ")) {
+    return new CallerError(first.slice(9))
+  }
+  const message = pageError(details)
+  return theirs ? new ScriptError(message) : new Error(message)
+}
+
 /** The handles an agent's script leaves, let go once its value is copied out. */
 const SCRIPT_GROUP = "switch-script"
 
@@ -254,8 +265,7 @@ const settled = (reply: Json, theirs = false): Json => {
     )
   }
   if (isJson(reply.exceptionDetails)) {
-    const message = pageError(reply.exceptionDetails)
-    throw theirs ? new ScriptError(message) : new Error(message)
+    throw pageFailure(reply.exceptionDetails, theirs)
   }
   return isJson(reply.result) ? reply.result : {}
 }
@@ -792,7 +802,7 @@ export class Tab {
     return async (expression: string) => {
       const reply = await send("Runtime.evaluate", { expression, contextId, returnByValue: true })
       if (isJson(reply.exceptionDetails)) {
-        throw new Error(pageError(reply.exceptionDetails))
+        throw pageFailure(reply.exceptionDetails)
       }
       const result = isJson(reply.result) ? reply.result : {}
       return isJson(result.value) ? result.value : {}
@@ -901,7 +911,7 @@ export class Tab {
       returnByValue: false,
     })
     if (isJson(reply.exceptionDetails)) {
-      throw new Error(pageError(reply.exceptionDetails))
+      throw pageFailure(reply.exceptionDetails)
     }
     const result = isJson(reply.result) ? reply.result : {}
     return typeof result.objectId === "string" ? result.objectId : null

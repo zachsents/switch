@@ -136,3 +136,48 @@ test("the page failing under an op stays an error", async () => {
     expect(error).not.toBeInstanceOf(Rejected)
   }
 })
+
+/** A tab whose page script answers every call by throwing `description`, as Chrome reports it. */
+const throwing = (description: string) => {
+  const s = new Session("t")
+  s.opened = true
+  const tab = new Tab(s)
+  s.world = { id: 1, generation: tab.log.generation }
+  tab.settle = async () => {
+    /* settled */
+  }
+  tab.cdp = async () =>
+    await Promise.resolve({ exceptionDetails: { text: "Uncaught", exception: { description } } })
+  return tab
+}
+
+test("an element the page no longer has, or a field it may not touch, is a refusal; the page script crashing isn't", async () => {
+  for (const description of [
+    "Refusal: element 3 isn't on the page anymore; look again for fresh numbers\n    at find",
+    "Refusal: that's a password or payment field, which you never read\n    at value",
+  ]) {
+    const error = await failing(throwing(description), { op: "click", element: 3 })
+    expect(error).toBeInstanceOf(Rejected)
+  }
+  const crashed = await failing(throwing("TypeError: el is null\n    at point"), {
+    op: "click",
+    element: 3,
+  })
+  expect(crashed).toBeInstanceOf(Error)
+  expect(crashed).not.toBeInstanceOf(Rejected)
+})
+
+test("a match that finds nothing is a refusal that keeps what the steps did before it", async () => {
+  const tab = quiet()
+  tab.snapshot = async () =>
+    await Promise.resolve({ elements: [], outline: "", url: "", title: "" })
+  const error = await failing(tab, {
+    steps: [{ op: "console" }, { op: "click", match: 'button "Spring"', timeout: 0 }],
+  })
+  expect(error).toBeInstanceOf(Rejected)
+  if (error instanceof Rejected) {
+    expect(error.check).toBe(true)
+    expect(error.reason).toContain("Step 2 (click) failed: No element's line matches")
+    expect(error.reason).toContain("Done before it:\n1. No console messages")
+  }
+})
