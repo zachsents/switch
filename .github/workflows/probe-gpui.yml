@@ -1,0 +1,40 @@
+# Temporary: builds the desktop app on gpui 0.3 (removed before landing).
+name: Probe gpui
+on:
+  push:
+    branches: [gpui-0.3]
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+          cache-on-failure: true
+      - name: check
+        run: |
+          set +e
+          cargo fmt --all; git diff > fmt.patch
+          cargo check --all-targets > check.log 2>&1; echo "check exit $?" >> check.log
+          cargo check --all-targets --features shot > check-shot.log 2>&1; echo "exit $?" >> check-shot.log
+          cargo clippy --all-targets > clippy.log 2>&1; echo "exit $?" >> clippy.log
+          tail -3 check.log check-shot.log clippy.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac
+          path: |
+            apps/desktop/*.log
+            apps/desktop/fmt.patch
+            apps/desktop/Cargo.lock
