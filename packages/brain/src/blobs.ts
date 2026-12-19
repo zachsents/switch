@@ -14,6 +14,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
+import { open } from "node:fs/promises"
+import type { FileHandle } from "node:fs/promises"
 import path from "node:path"
 import { Context, Effect, Layer } from "effect"
 import { removeWithin } from "switch-ext-kit"
@@ -68,6 +70,16 @@ export interface BlobsShape {
   readonly drop: (hash: BlobHash) => Effect.Effect<boolean>
 }
 
+/** All of a piece, at the file's end, by the runtime's file threads. */
+const writeAll = async (file: FileHandle, chunk: Uint8Array) => {
+  let at = 0
+  while (at < chunk.byteLength) {
+    // oxlint-disable-next-line no-await-in-loop -- the rest of a short write, after it
+    const { bytesWritten } = await file.write(chunk, at)
+    at += bytesWritten
+  }
+}
+
 const make = (config: BlobsConfig): BlobsShape => {
   const { dir } = config
   const tmp = path.join(dir, "tmp")
@@ -114,11 +126,14 @@ const make = (config: BlobsConfig): BlobsShape => {
 
   // Up to PICTURE_MAX is held whole before any of it is written: a picture is kept only with its
   // secrets filled (redact.ts), so what it showed is never on the disk.
+  // Each piece is written off the core's thread, and the next read only once it's down. A file's
+  // writer writes on the thread, where a busy disk holds each write (a 2 GB upload while a backup
+  // copied, Dec 19 10:28), and a body that comes faster than the disk takes it never gives way.
   const put = (body: ReadableStream<Uint8Array>, options?: PutOptions) =>
     keep(async (out, hasher) => {
-      const sink = Bun.file(out).writer()
+      const file = await open(out, "w")
       let size = 0
-      const write = (chunk: Uint8Array) => {
+      const write = async (chunk: Uint8Array) => {
         size += chunk.byteLength
         if (size > BLOB_MAX) {
           throw new Error("Too big")
@@ -127,7 +142,7 @@ const make = (config: BlobsConfig): BlobsShape => {
           throw new Error("Disk full")
         }
         hasher.update(chunk)
-        void sink.write(chunk)
+        await writeAll(file, chunk)
       }
       const held: Uint8Array[] = []
       let holding = 0
@@ -138,17 +153,18 @@ const make = (config: BlobsConfig): BlobsShape => {
             holding += chunk.byteLength
           } else {
             for (const h of held.splice(0)) {
-              write(h)
+              // oxlint-disable-next-line no-await-in-loop -- in order, each down before the next
+              await write(h)
             }
             holding = -1
-            write(chunk)
+            await write(chunk)
           }
         }
         if (holding >= 0) {
-          write(await redactPicture(Buffer.concat(held)))
+          await write(await redactPicture(Buffer.concat(held)))
         }
       } finally {
-        await sink.end()
+        await file.close()
       }
       return size
     }, options?.replaceable === true)
