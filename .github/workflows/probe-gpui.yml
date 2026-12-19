@@ -8,6 +8,7 @@ env:
   CARGO_INCREMENTAL: "0"
 jobs:
   mac:
+    if: ${{ !contains(github.event.head_commit.message, '[shots only]') }}
     runs-on: macos-26
     timeout-minutes: 120
     defaults:
@@ -53,7 +54,11 @@ jobs:
           key: shots
           cache-on-failure: true
       - name: build
-        run: cargo build --features shot > build.log 2>&1 || { tail -60 build.log; exit 1; }
+        run: |
+          # Probe only: each picture's viewport and the window's bounds, as gpui gives them.
+          perl -0pi -e 's/\|_, window, _\| window\.render_to_image\(\)/|_, window, _| { eprintln!("viewport: {:?} bounds: {:?}", window.viewport_size(), window.bounds()); window.render_to_image() }/g' src/widgets/basic/controls_shot.rs src/widgets/basic/gallery.rs src/widgets/charts/gallery.rs
+          git diff --stat
+          cargo build --features shot > build.log 2>&1 || { tail -60 build.log; exit 1; }
       - name: shoot
         run: |
           mkdir -p shots
@@ -70,6 +75,17 @@ jobs:
           screencapture -x shots/screen.png
           kill $pid || true
           echo "$last shots"
+      - name: the app on screen
+        run: |
+          # The main window as a person sees it (no core to reach), off the screen itself.
+          export SWITCH_GPUI_QUIET=1 SWITCH_CORE=http://127.0.0.1:9
+          ./target/debug/switch-gpui > app.log 2>&1 &
+          pid=$!
+          sleep 25
+          screencapture -x shots/app-1.png
+          sleep 5
+          screencapture -x shots/app-2.png
+          kill $pid || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -77,8 +93,10 @@ jobs:
           path: |
             apps/desktop/shots
             apps/desktop/shots.log
+            apps/desktop/app.log
             apps/desktop/build.log
   windows:
+    if: ${{ !contains(github.event.head_commit.message, '[shots only]') }}
     runs-on: windows-2025
     timeout-minutes: 120
     defaults:
