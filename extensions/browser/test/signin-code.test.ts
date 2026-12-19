@@ -14,13 +14,17 @@ beforeAll(() => {
 })
 
 /** A code page: one field, gone once a code is put in and sent. */
-const codePage = () => {
-  const state = { filled: null as string | null, sent: false }
+const codePage = (trust: string | null = null) => {
+  const state = { filled: null as string | null, sent: false, trusted: false }
   const field = { n: 3, fp: "otp", kind: "code", boxes: 1, length: 0, line: '[3] textbox "Code"' }
   const tab = {
     log: { dialog: null, chooser: null, moved: false },
     info: async () => ({ url: "https://accounts.example.com/login/verify", title: "Verify" }),
     page: async (call: string) => {
+      if (call === "trustDevice()") {
+        state.trusted = trust !== null && !state.sent
+        return state.trusted ? trust : null
+      }
       if (call !== "signin()") {
         return null
       }
@@ -57,6 +61,14 @@ describe("sign_in and texted codes", () => {
     expect(state.sent).toBe(true)
     expect(result.text).not.toContain("482913")
     expect(result.text).not.toContain("verification code is required")
+  }, 20_000)
+
+  test("ticks the page's trust-this-device box with the code", async () => {
+    const { tab, state } = codePage('the "Trust this device for 60 days?" box')
+    const result = await signIn(tab, {}, async () => "482913")
+    expect(state.trusted).toBe(true)
+    expect(state.sent).toBe(true)
+    expect(result.text).toContain("Trust this device for 60 days")
   }, 20_000)
 
   test("says a code is still needed only when none came", async () => {

@@ -12,22 +12,73 @@ _used = set()
 _lock = threading.Lock()
 
 
-LABEL = r"(?:verification|security|sign[ -]?in|log[ -]?in|one[ -]?time|authentication|confirmation|access|passcode)"
+LABEL = r"(?:verification|verify|security|sign[ -]?in|log[ -]?in|one[ -]?time|authentication|confirmation|access|passcode)"
+DIGITS = r"(\d{4,8})"
 
 
 def verification_code(text):
-    """One unambiguous code near an authentication label; never a general number search."""
-    found = set()
-    for pattern in (LABEL + r"\s+(?:code|password|pin)[^\d\n]{0,40}\s*(\d{4,8})\b",
-                    r"\b(\d{4,8})\b[^\n]{0,40}" + LABEL + r"\s+(?:code|password|pin)",
-                    r"\b(?:code|passcode|pin)\b[^\d\n]{0,20}(\d{4,8})\b"):
-        found.update(re.findall(pattern, text, re.IGNORECASE))
-    return next(iter(found)) if len(found) == 1 else None
+    """One unambiguous code near an authentication label, or alone on its own line of a message about one; never a
+    general number search. The gap between a label and its code may cross lines (an HTML mail puts the code in a
+    block of its own under "your code:") but never another number."""
+    near = set()
+    # After its label on the same line, or alone on a line of its own a few lines under it.
+    after = r"(?:[^\d\n]{0,60}?" + DIGITS + r"\b|[^\d]{0,100}?\n[ \t\u00a0]*" + DIGITS + r"[ \t\u00a0]*$)"
+    for pattern in (LABEL + r"\s+(?:code|password|pin)" + after,
+                    r"\b" + DIGITS + r"\b[^\n]{0,40}" + LABEL + r"\s+(?:code|password|pin)",
+                    r"\b(?:code|passcode|pin|otp)\b" + after,
+                    r"\b" + DIGITS + r"\b\s+is your\b"):
+        for found in re.findall(pattern, text, re.IGNORECASE | re.MULTILINE):
+            near.update(c for c in (found if isinstance(found, tuple) else (found,)) if c)
+    alone = set(re.findall(r"^[ \t\u00a0]*" + DIGITS + r"[ \t\u00a0]*$", text, re.MULTILINE))
+    if not re.search(LABEL + r"\s+(?:code|password|pin)|\b(?:code|passcode|otp)\b", text, re.IGNORECASE):
+        alone = set()
+    for found in (near & alone, near, alone):
+        if len(found) == 1:
+            return next(iter(found))
+    return None
+
+
+BLOCK = re.compile(r"(?i)<br\s*/?>|</?(?:p|div|tr|td|th|table|tbody|h[1-6]|li|ul|ol|center|blockquote|section|header|footer)\b[^>]*>")
+
+
+def code_texts(payload):
+    """The texts a code may be found in, in order: the plain part, then the HTML with every block on its own line
+    (mail.text_of keeps a table's cells on one line, gluing a code to the words around it)."""
+    import base64
+    import html as markup
+
+    def walk(p):
+        yield p
+        for c in p.get("parts", []):
+            yield from walk(c)
+
+    def decode(p):
+        data = p.get("body", {}).get("data")
+        return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode(errors="replace") if data else ""
+
+    parts = list(walk(payload))
+    plain = "\n".join(decode(p).replace("\r\n", "\n") for p in parts if p.get("mimeType") == "text/plain")
+    rich = "\n".join(decode(p) for p in parts if p.get("mimeType") == "text/html")
+    rich = re.sub(r"(?is)<(script|style|head|title)\b.*?</\1>", "", rich)
+    rich = re.sub(r"(?s)<!--.*?-->", "", rich)
+    rich = markup.unescape(re.sub(r"<[^>]+>", "", BLOCK.sub("\n", rich)))
+    rich = re.sub(r"[ \t\u00a0\u200b\u200c\u034f\ufeff]+", " ", rich)
+    rich = re.sub(r"\n\s*\n+", "\n", rich).strip()
+    return [t for t in (plain, rich) if t.strip()]
+
+
+def authenticated(headers):
+    """Whether Gmail's own Authentication-Results (mx.google.com's, the first a message carries) passed DKIM or DMARC."""
+    results = [h.get("value", "") for h in headers if h.get("name", "").lower() == "authentication-results"]
+    ours = [r for r in results if r.strip().lower().startswith("mx.google.com")] or results[:1]
+    return any(re.search(r"(?:dkim|dmarc)=pass\b", r, re.IGNORECASE) for r in ours)
 
 
 def domain_of(site):
-    """The domain a site's mail comes from: accounts.hetzner.com -> hetzner.com, a.foo.co.uk -> foo.co.uk."""
-    labels = [label for label in site.lower().removeprefix("www.").split(".") if label]
+    """The domain a site's mail comes from: accounts.hetzner.com -> hetzner.com, a.foo.co.uk -> foo.co.uk, and a site given
+    as its address (https://cloud.digitalocean.com/login) -> digitalocean.com."""
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", site.strip().lower()).split("/")[0].split(":")[0]
+    labels = [label for label in host.removeprefix("www.").split(".") if label]
     generic = len(labels) > 2 and len(labels[-1]) == 2 and labels[-2] in ("co", "com", "net", "org", "ac", "gov", "edu")
     return ".".join(labels[-3:] if generic else labels[-2:])
 
@@ -58,40 +109,53 @@ def authentication_code(account=None, sender=None, service=None, since=None, sit
     chosen = [mail.find_account(account)] if account else list(mail.accounts.values())
     query = f"from:{domain if domain else sender} after:{int(since / 1000)}"
     matches = []
+    # Why nothing came, in counts only (never a message's words or code), so a miss can be told apart from mail not yet here.
+    checked = {"listed": 0, "used": 0, "time": 0, "sender": 0, "recipient": 0, "unauthenticated": 0, "service": 0,
+               "no_code": 0, "failed": 0}
     for acct in chosen:
         address = acct.address.lower()
         # A filter may file codes straight into Trash or Spam; the sender, recipient and DKIM checks below still hold.
         try:
             listed = acct.get("messages", q=query, maxResults=5, includeSpamTrash="true").get("messages", [])
         except Exception:
+            checked["failed"] += 1
             continue
+        checked["listed"] += len(listed)
         for mid in [m["id"] for m in listed]:
             if (address, mid) in _used:
+                checked["used"] += 1
                 continue
             m = acct.get(f"messages/{mid}", format="full")
             at = int(m.get("internalDate", 0))
             if not since <= at <= time.time() * 1000:
+                checked["time"] += 1
                 continue
             headers = m.get("payload", {}).get("headers", [])
             header = lambda name, headers=headers: mail.header(headers, name)
             frm = email.utils.parseaddr(header("From"))[1].lower()
             if (domain and not from_site(frm, domain)) or (not domain and frm != sender.lower()):
+                checked["sender"] += 1
                 continue
             recipients = [a.lower() for _, a in email.utils.getaddresses([header("To"), header("Delivered-To")])]
             if address not in recipients and not (account and account.lower() in recipients):
+                checked["recipient"] += 1
                 continue
-            if not re.search(r"(?:dkim|dmarc)=pass\b", header("Authentication-Results"), re.IGNORECASE):
+            if not authenticated(headers):
+                checked["unauthenticated"] += 1
                 continue
-            text = header("Subject") + "\n" + mail.text_of(m.get("payload", {}))
-            if service and service.lower() not in text.lower():
+            texts = [header("Subject") + "\n" + t for t in code_texts(m.get("payload", {}))]
+            if service and not any(service.lower() in t.lower() for t in texts):
+                checked["service"] += 1
                 continue
-            code = verification_code(text)
+            code = next((c for c in map(verification_code, texts) if c), None)
             if code:
                 matches.append((at, address, mid, code))
+            else:
+                checked["no_code"] += 1
     with _lock:
         fresh = sorted((m for m in matches if (m[1], m[2]) not in _used), reverse=True)
         if not fresh:
-            return {"found": False}
+            return {"found": False, "checked": {k: v for k, v in checked.items() if v}}
         _, address, mid, code = fresh[0]
         _used.add((address, mid))
     return {"found": True, "code": code}

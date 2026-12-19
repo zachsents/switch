@@ -1394,6 +1394,38 @@
     return button ? number(button, fingerprint(button)) : null
   }
 
+  /**
+   * A code page's "Trust this device" (remember this browser, don't ask again) box, ticked:
+   * what it says, or null when there's none or it already was. Never any other box.
+   */
+  function trustDevice() {
+    const TRUST =
+      /\b(trust|remember|don'?t ask|do not ask|skip)\b.{0,40}\b(device|browser|computer)\b|\b(device|browser|computer)\b.{0,30}\b(trust(ed)?|remember(ed)?)\b/i
+    const boxes = everything().filter(
+      (el) =>
+        isHtml(el) &&
+        ((el.tagName === "INPUT" && el.type === "checkbox") ||
+          el.getAttribute("role") === "checkbox"),
+    )
+    for (const el of boxes) {
+      const words = clean(
+        [
+          el.tagName === "INPUT" ? fieldWords(el) : el.getAttribute("aria-label"),
+          el.closest("label")?.innerText,
+          parentOf(el)?.innerText,
+        ].join(" "),
+      ).slice(0, 200)
+      if (!TRUST.test(words)) continue
+      const checked =
+        el.tagName === "INPUT" ? el.checked : el.getAttribute("aria-checked") === "true"
+      if (checked || el.matches(":disabled, [aria-disabled=true]")) return null
+      el.click()
+      const now = el.tagName === "INPUT" ? el.checked : el.getAttribute("aria-checked") === "true"
+      return now ? `the "${words.slice(0, 60)}" box` : null
+    }
+    return null
+  }
+
   /** On an account picker, the one tile for this username: its number, or null. */
   function chooser(username) {
     const wanted = username.toLowerCase()
@@ -1466,6 +1498,7 @@
     signin,
     submitter,
     chooser,
+    trustDevice,
     reveal,
     held,
     seal,

@@ -2,6 +2,7 @@
 // count as much as ones in it, and acting on one scrolls it into view first.
 import { expect, test } from "bun:test"
 
+import { isJson } from "../src/chrome.ts"
 import { probe } from "./browser.ts"
 
 /** The numbered element whose line has these words, as `collect` lists it. */
@@ -63,4 +64,21 @@ test("set says why it can't fill a textbox, as a refusal the caller can act on",
     { refused: expect.stringContaining("read-only") },
     { refused: expect.stringContaining("disabled") },
   ])
+})
+
+test("a code page's trust-this-device box is ticked once, and no other box", async () => {
+  const got = await probe(
+    "verify-code.html",
+    `const kinds = __switch.signin().map((f) => f.kind)
+    const first = __switch.trustDevice()
+    const again = __switch.trustDevice()
+    return { kinds, first, again, trust: document.querySelector("#trust").checked, news: document.querySelector("#news").checked }`,
+  )
+  expect(got).toMatchObject({
+    kinds: ["code"],
+    again: null,
+    trust: true,
+    news: false,
+  })
+  expect(isJson(got) ? String(got.first) : "").toContain("Trust this device for 60 days")
 })

@@ -13,7 +13,7 @@ import { modifierBits, parseKey, Tab } from "../src/tab.ts"
 
 // app.ts reads the machine name as it loads: the same one chrome-errors.test.ts expects.
 process.env.SWITCH_MACHINE = "mac-a"
-const { failureOf } = await import("../src/app.ts")
+const { failureOf } = await import("../src/caller-error.ts")
 
 /** A tab whose page answers with a point, nothing else. */
 const quiet = () => {

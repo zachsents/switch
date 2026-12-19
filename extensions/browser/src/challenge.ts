@@ -3,6 +3,7 @@
 import { Asks, openSealed, sealedKey, tool } from "switch-ext-kit"
 import { Effect, Schema } from "effect"
 
+import { CallerError, failureOf } from "./caller-error.ts"
 import { isJson, reach } from "./chrome.ts"
 import { findCode, macApps, siteSources } from "./codes.ts"
 import { signIn } from "./signin.ts"
@@ -32,6 +33,19 @@ interface Pending {
 }
 const pending = new Map<string, Pending>()
 
+/** A site as its host, given as one (cloud.example.com) or as its address (https://cloud.example.com/login). */
+export const siteHost = (site: string): string => {
+  const given = site.trim().toLowerCase()
+  if (!given.includes("://")) {
+    return given.replace(/[/:].*$/u, "")
+  }
+  const url = URL.parse(given)
+  if (url === null || url.protocol !== "https:") {
+    throw new CallerError("site is the sign-in's HTTPS host, like cloud.example.com")
+  }
+  return url.hostname
+}
+
 /** Actual authenticated page evidence, independent of whether a code field disappeared. */
 const verified = async (tab: Tab, expected: Input["verified"]): Promise<boolean> => {
   const prefix = new URL(expected.urlPrefix)
@@ -43,7 +57,9 @@ const verified = async (tab: Tab, expected: Input["verified"]): Promise<boolean>
     prefix.password ||
     !expected.selector
   ) {
-    throw new Error("An authenticated page check is required")
+    throw new CallerError(
+      "verified needs an https urlPrefix (no query, hash or credentials) and a selector",
+    )
   }
   return (
     (await tab.script(
@@ -100,12 +116,14 @@ const challenge = tool(
       "Complete an authorized current sign-in code privately. Bind the exact HTTPS site/account and an authenticated-page URL+selector. It reads the code the site texted or emailed from every Mac's Messages and every connected Gmail account (by the site's domain; sources may add adapters with exact sender/service/account input), waiting up to 90 s for it, and opens a sealed input for the user only when none came. Never read or paste an OTP in chat. No documents, orders or messages are sent.",
     input,
   },
-  (args) =>
+  (given) =>
     Effect.gen(function* challenging() {
       const asks = yield* Asks
-      return yield* Effect.tryPromise(
-        async () =>
-          await withTab(args.session, null, async (tab) => {
+      return yield* Effect.tryPromise({
+        catch: failureOf,
+        try: async () => {
+          const args: Input = { ...given, site: siteHost(given.site) }
+          return await withTab(args.session, null, async (tab) => {
             await reach()
             await tab.ensure()
             if (await verified(tab, args.verified)) {
@@ -114,7 +132,9 @@ const challenge = tool(
             const info = await tab.info()
             const page = new URL(info.url)
             if (page.protocol !== "https:" || page.hostname !== args.site || !args.account) {
-              throw new Error("Sign-in account and HTTPS site are required")
+              throw new CallerError(
+                `The tab is on ${page.protocol}//${page.hostname}, not https://${args.site}: open its sign-in there, and give account`,
+              )
             }
             if (
               (args.sources ?? []).some(
@@ -122,14 +142,14 @@ const challenge = tool(
                   adapter.input.account !== undefined && adapter.input.account !== args.account,
               )
             ) {
-              throw new Error("Authentication source account does not match")
+              throw new CallerError("A source's account is not the sign-in's account")
             }
             const fields = await tab.page("signin()")
             const field: unknown = Array.isArray(fields)
               ? fields.find((value) => isJson(value) && value.kind === "code")
               : undefined
             if (!isJson(field) || typeof field.n !== "number" || typeof field.fp !== "string") {
-              throw new Error("No current verification code challenge")
+              throw new CallerError("The page shows no verification code field to answer")
             }
             const pair = await sealedKey()
             const held: Pending = {
@@ -175,8 +195,9 @@ const challenge = tool(
               item: opened.id,
               view: { app: "browser", name: "tab", input: { session: args.session } },
             }
-          }),
-      )
+          })
+        },
+      })
     }),
 )
 
@@ -204,21 +225,23 @@ const answer = tool(
         return yield* Effect.fail(new Error("Code expired. Retry sign-in."))
       }
       pending.delete(args.item)
-      const code = yield* Effect.tryPromise(
-        async () =>
+      const code = yield* Effect.tryPromise({
+        catch: failureOf,
+        try: async () =>
           await openSealed(held.secretKey, args.item, held.use, {
             enc: args.enc ?? "",
             ct: args.ct ?? "",
           }),
-      )
-      const connected = yield* Effect.tryPromise(
-        async () =>
+      })
+      const connected = yield* Effect.tryPromise({
+        catch: failureOf,
+        try: async () =>
           await withTab(held.input.session, null, async (tab) => {
             await reach()
             await tab.ensure()
             return await apply(tab, held, code.trim())
           }),
-      )
+      })
       if (!connected) {
         return yield* Effect.fail(new Error("Sign-in is not verified. Retry sign-in."))
       }

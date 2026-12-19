@@ -359,6 +359,13 @@ export const signIn = async (
       filled.add("code")
       said.push(`the one-time code into ${code.line}`)
     }
+    if (submit && left.some((f) => f.kind === "code")) {
+      // So the site doesn't ask for a code again on this browser: its "Trust this device" box.
+      const trusted = await tab.page("trustDevice()").catch(() => null)
+      if (typeof trusted === "string") {
+        said.push(`ticked ${trusted}`)
+      }
+    }
     const last = left.at(-1)
     if (!last) {
       break
