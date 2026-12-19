@@ -272,8 +272,11 @@ fn flush(cx: &mut App) {
 /// mid-update.
 pub fn hook() {
     let _ = &*PENDING;
-    // The device's name now, not while panicking.
+    // The device's name now, not while panicking: a page has no threads, and its name is at hand.
+    #[cfg(not(target_family = "wasm"))]
     std::thread::spawn(|| LazyLock::force(&DEVICE));
+    #[cfg(target_family = "wasm")]
+    LazyLock::force(&DEVICE);
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let summary = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into());
@@ -304,6 +307,8 @@ pub fn start(cx: &mut App) {
     LAST_BEAT.store(now_ms() as u64, Ordering::Relaxed);
     // Only a window on screen can hang: a hidden or occluded one has nothing to answer. And when
     // this check itself runs late, the whole Mac stalled (asleep, busy), so the silence says nothing.
+    // A page has no thread to watch from.
+    #[cfg(not(target_family = "wasm"))]
     std::thread::spawn(|| {
         let mut ticked = now_ms() as u64;
         loop {

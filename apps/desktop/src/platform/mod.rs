@@ -107,6 +107,20 @@ pub fn start(cx: &mut App) {
     #[cfg(not(target_os = "macos"))]
     {
         let fonts: Vec<std::borrow::Cow<'static, [u8]>> = vec![include_bytes!("../../fonts/SwitchSign-Regular.otf").as_slice().into(), include_bytes!("../../fonts/SwitchSign-Bold.otf").as_slice().into()];
+        // A page's canvas has no system fonts: the sans and mono the web build carries.
+        #[cfg(target_family = "wasm")]
+        let fonts: Vec<std::borrow::Cow<'static, [u8]>> = fonts
+            .into_iter()
+            .chain(
+                [
+                    include_bytes!("../../fonts/web/IBMPlexSans-Regular.ttf").as_slice(),
+                    include_bytes!("../../fonts/web/IBMPlexSans-SemiBold.ttf").as_slice(),
+                    include_bytes!("../../fonts/web/Lilex-Regular.ttf").as_slice(),
+                    include_bytes!("../../fonts/web/Lilex-Bold.ttf").as_slice(),
+                ]
+                .map(Into::into),
+            )
+            .collect();
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             log::warn!("fonts: {e}");
         }

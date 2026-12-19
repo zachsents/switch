@@ -83,11 +83,17 @@ pub const SIGN: &str = "DIN Condensed";
 /// isn't found for that), and renamed as the OFL asks of a changed copy.
 #[cfg(not(target_os = "macos"))]
 pub const SIGN: &str = "Switch Sign";
+#[cfg(not(target_family = "wasm"))]
 pub const SANS: &str = ".SystemUIFont";
+/// A page's canvas has no system fonts: the ones the web build carries (fonts/web).
+#[cfg(target_family = "wasm")]
+pub const SANS: &str = "IBM Plex Sans";
 #[cfg(target_os = "macos")]
 pub const MONO: &str = "Menlo";
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 pub const MONO: &str = "Consolas";
+#[cfg(target_family = "wasm")]
+pub const MONO: &str = "Lilex";
 
 /// A length on the 16 px rem, so the theme's text size scales everything.
 pub fn u(px: f32) -> Rems {

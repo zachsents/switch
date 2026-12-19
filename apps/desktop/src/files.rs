@@ -121,7 +121,7 @@ fn keep_later(id: &str, write: impl FnOnce(&std::path::Path) -> std::io::Result<
     let (tx, rx) = tokio::sync::watch::channel(false);
     keeping().lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), rx);
     let (id, to) = (id.to_string(), outbox::file_path(id));
-    std::thread::spawn(move || {
+    let work = move || {
         if let Some(d) = to.parent() {
             let _ = std::fs::create_dir_all(d);
         }
@@ -133,7 +133,12 @@ fn keep_later(id: &str, write: impl FnOnce(&std::path::Path) -> std::io::Result<
         }
         keeping().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         let _ = tx.send(true);
-    });
+    };
+    // A page has no threads (nor a disk: it fails at once, and nothing waits on it).
+    #[cfg(not(target_family = "wasm"))]
+    std::thread::spawn(work);
+    #[cfg(target_family = "wasm")]
+    work();
 }
 
 /// A browser keeps no files: nothing waits on one.

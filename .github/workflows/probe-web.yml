@@ -1,4 +1,5 @@
-# Temporary: the desktop app built for the web (wasm32), on a branch of its own.
+# Temporary: the desktop app built for the web (wasm32), on a branch of its own, drawn in headless
+# Chrome against a fresh core of its own (an empty brain on the runner) and a made-up snapshot.
 name: Probe web
 on:
   push:
@@ -9,7 +10,7 @@ env:
 jobs:
   wasm:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: apps/desktop
@@ -21,18 +22,56 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop
-          key: wasm
+          key: wasm-release
           cache-on-failure: true
-      - name: check
+      - name: build
         run: |
-          set +e
-          cargo check --target wasm32-unknown-unknown --bin switch-gpui > wasm.log 2>&1; echo "exit $?" >> wasm.log
-          tail -3 wasm.log
-          grep -c '^error' wasm.log
+          cargo build --release --target wasm32-unknown-unknown --bin switch-gpui > build.log 2>&1 || true
+          grep -E '^error' -A8 build.log | head -80 || true
+          tail -3 build.log
+          test -f target/wasm32-unknown-unknown/release/switch-gpui.wasm
+      - name: bindgen
+        run: |
+          v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/wasm-bindgen-$v-x86_64-unknown-linux-musl.tar.gz" | tar xz -C "$RUNNER_TEMP" \
+            || cargo install wasm-bindgen-cli --version "$v" --locked --root "$RUNNER_TEMP/wb"
+          bin=$(find "$RUNNER_TEMP" -type f -name wasm-bindgen | head -1)
+          "$bin" --target web --no-typescript --out-name switch --out-dir web/pkg target/wasm32-unknown-unknown/release/switch-gpui.wasm
+          ls -la web/pkg
+      - uses: oven-sh/setup-bun@v2
+      - name: core
+        working-directory: .
+        run: |
+          bun install --frozen-lockfile > bun-install.log 2>&1 || bun install > bun-install.log 2>&1
+          mkdir -p "$RUNNER_TEMP/core"
+          SWITCH_DIR="$RUNNER_TEMP/core" SWITCH_PORT=4871 SWITCH_CWD="$RUNNER_TEMP" SWITCH_MACHINE=runner \
+            nohup bun packages/core/src/main.ts > core.log 2>&1 &
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4871/auth/self || true)
+            if [ "$code" != "000" ]; then echo "core up ($code) after ${i}s"; break; fi
+            sleep 1
+          done
+          tail -20 core.log
+      - name: serve
+        run: |
+          nohup bun web/serve.ts 8080 http://127.0.0.1:4871 > serve-8080.log 2>&1 &
+          nohup bun web/serve.ts 8081 http://127.0.0.1:9 > serve-8081.log 2>&1 &
+          sleep 2
+          curl -fsS http://127.0.0.1:8080/ | head -5
+      - name: shots
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          cp web/shots.mjs "$RUNNER_TEMP/pw/"
+          cd "$RUNNER_TEMP/pw" && npm init -y > /dev/null && npm i playwright-core@1 > /dev/null
+          node shots.mjs "$GITHUB_WORKSPACE/apps/desktop/web-shots" || true
+          ls -la "$GITHUB_WORKSPACE/apps/desktop/web-shots"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: wasm
+          name: web
           path: |
-            apps/desktop/wasm.log
+            apps/desktop/build.log
+            apps/desktop/web-shots
+            apps/desktop/serve-*.log
+            core.log
             apps/desktop/Cargo.lock

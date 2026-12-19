@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Switch (web probe)</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #111;
+      }
+    </style>
+    <script>
+      // What the build reads before it starts (auth.rs, page_says): the sync socket straight to the
+      // core (a socket needs no CORS), and, with ?fixture, a snapshot to draw without one.
+      const asked = new URLSearchParams(location.search)
+      if (asked.get("socket")) window.SWITCH_SOCKET = asked.get("socket")
+      if (asked.get("core")) window.SWITCH_CORE = asked.get("core")
+    </script>
+    <script src="fixture.js"></script>
+  </head>
+  <body>
+    <script type="module">
+      import init from "./pkg/switch.js"
+      init().catch((e) => console.error("start:", e))
+    </script>
+  </body>
+</html>
