@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui::{
-    AnyView, AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point, px, size,
+    AnyView, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, point, px, size,
 };
 
 use super::appkit;
@@ -126,36 +126,50 @@ pub fn safe(b: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
     Bounds { origin: point(x, y), size: size(w, h) }
 }
 
-fn open(shows: Shows, bounds: Bounds<Pixels>, cx: &mut App) -> Option<AnyWindowHandle> {
+/// Opens a window, then runs `then` with it once it's open: gpui opens a window on a task, a turn
+/// after it's asked for, so what needs its handle (keeping it, bringing it forward) waits for it.
+pub fn open_then<V: Render>(
+    options: WindowOptions,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    then: impl FnOnce(WindowHandle<V>, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let opening = cx.open_window(options, build);
+    cx.spawn(async move |cx| match opening.await {
+        Ok(handle) => cx.update(|cx| then(handle, cx)),
+        Err(e) => log::warn!("window: {e}"),
+    })
+    .detach();
+}
+
+fn open(shows: Shows, bounds: Bounds<Pixels>, cx: &mut App) {
     let start = Instant::now();
     let title = title_of(&shows);
     let kind = shows.kind();
     let bounds = safe(bounds, cx);
-    let handle = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some(title.into()), appears_transparent: true, traffic_light_position: Some(point(px(10.), px(8.))) }),
-                window_min_size: Some(size(px(200.), px(200.))),
-                ..Default::default()
-            },
-            move |window, cx| {
-                appkit::still(window);
-                timing::opened(kind, start, window);
-                let build = cx.try_global::<Windows>().and_then(|w| w.builders.get(kind)).cloned();
-                let view = build.map(|b| b(&shows, window, cx));
-                let one = cx.new(|cx| OneThing { shows, view, focus: cx.focus_handle() });
-                // A view that took the focus as it was made (a reading window's words, for ⌘A, ⌘C
-                // and the scroll keys) keeps it.
-                if window.focused(cx).is_none() {
-                    let focus = one.read(cx).focus.clone();
-                    window.focus(&focus, cx);
-                }
-                one
-            },
-        )
-        .ok()?;
-    Some(handle.into())
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions { title: Some(title.into()), appears_transparent: true, traffic_light_position: Some(point(px(10.), px(8.))) }),
+            window_min_size: Some(size(px(200.), px(200.))),
+            ..Default::default()
+        },
+        move |window, cx| {
+            appkit::still(window);
+            timing::opened(kind, start, window);
+            let build = cx.try_global::<Windows>().and_then(|w| w.builders.get(kind)).cloned();
+            let view = build.map(|b| b(&shows, window, cx));
+            let one = cx.new(|cx| OneThing { shows, view, focus: cx.focus_handle() });
+            // A view that took the focus as it was made (a reading window's words, for ⌘A, ⌘C
+            // and the scroll keys) keeps it.
+            if window.focused(cx).is_none() {
+                let focus = one.read(cx).focus.clone();
+                window.focus(&focus, cx);
+            }
+            one
+        },
+    )
+    .detach();
 }
 
 fn step(by: u32, cx: &mut App) {

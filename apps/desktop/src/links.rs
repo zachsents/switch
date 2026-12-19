@@ -224,7 +224,7 @@ pub fn open_page(url: String, cx: &mut App) {
         cx.update(|cx| match opened {
             Some(doc) => {
                 let view = crate::widgets::window::View { app: "reader".into(), name: "document".into(), input: Some(serde_json::json!({ "doc": doc })) };
-                crate::widgets::window::open(view, cx);
+                crate::widgets::window::open(view, cx).detach();
             }
             None => cx.open_url(&url),
         });

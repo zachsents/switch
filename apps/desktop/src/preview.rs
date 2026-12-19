@@ -81,7 +81,7 @@ pub fn open(files: Vec<PathBuf>, at: usize, cx: &mut App) {
     }
     let bounds = Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx);
     let title = name_of(&files[at]);
-    let made = cx.open_window(
+    crate::platform::windows::open_then(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some(title.into()), appears_transparent: true, traffic_light_position: Some(point(px(10.), px(8.))) }),
@@ -89,10 +89,9 @@ pub fn open(files: Vec<PathBuf>, at: usize, cx: &mut App) {
             ..Default::default()
         },
         move |window, cx| cx.new(|cx| Preview::new(files, at, window, cx)),
+        |h, cx| cx.set_global(Showing(h)),
+        cx,
     );
-    if let Ok(h) = made {
-        cx.set_global(Showing(h));
-    }
 }
 
 fn name_of(path: &Path) -> String {

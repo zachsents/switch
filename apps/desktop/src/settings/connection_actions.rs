@@ -27,7 +27,7 @@ fn open_returned(answer: &Value, item: bool, cx: &mut App) {
     if let (Some(app), Some(name)) = (get(view, "app").as_str(), get(view, "name").as_str())
         && view.get("input").is_none_or(Value::is_object)
     {
-        window::open(View { app: app.into(), name: name.into(), input: view.get("input").cloned() }, cx);
+        window::open(View { app: app.into(), name: name.into(), input: view.get("input").cloned() }, cx).detach();
     }
     if item && let Some(id) = get(s, "item").as_str() {
         cx.dispatch_action(&OpenItem(id.to_string()));

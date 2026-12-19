@@ -66,7 +66,7 @@ pub fn open(items: Vec<Item>, at: usize, window: &mut Window, cx: &mut App) {
     }
     let display = window.display(cx);
     let bounds = display.as_ref().map(|d| d.bounds()).unwrap_or_else(|| window.bounds());
-    let made = cx.open_window(
+    crate::platform::windows::open_then(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -86,10 +86,9 @@ pub fn open(items: Vec<Item>, at: usize, window: &mut Window, cx: &mut App) {
             window.toggle_fullscreen();
             cx.new(|cx| Viewer::new(items, at, window, cx))
         },
+        |h, cx| cx.set_global(Showing(h)),
+        cx,
     );
-    if let Ok(h) = made {
-        cx.set_global(Showing(h));
-    }
 }
 
 /// The viewer's window, while it's open.

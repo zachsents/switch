@@ -95,13 +95,13 @@ mod mac {
         })</script>"#);
         gpui_platform::application().run(move |cx| {
             let bounds = Bounds::centered(None, size(px(440.), px(410.)), cx);
-            let handle = cx
+            let opening = cx
                 .open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
                         ..Default::default()
                     },
-                    |window, cx| {
+                    move |window, cx| {
                         let view = WebView::new(
                             window,
                             Source::Sandboxed {
@@ -143,10 +143,10 @@ mod mac {
                         f.focus(window, cx);
                         cx.new(|_| Probe(view, f))
                     },
-                )
-                .unwrap();
+                );
             cx.activate(true);
             cx.spawn(async move |cx| {
+                let handle = opening.await.unwrap();
                 for (after, at) in [
                     (1800, Some(95.)),
                     (450, None),

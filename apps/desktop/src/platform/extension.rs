@@ -364,8 +364,12 @@ fn heard(ask: Ask, cx: &mut App) {
             if let Some(view) = view {
                 let had = crate::widgets::window::find(&view, cx);
                 let fresh = had.is_none();
-                let shown = had.or_else(|| crate::outbox::quiet().then(|| crate::widgets::window::open(view.clone(), cx)).flatten());
+                let opening = (fresh && crate::outbox::quiet()).then(|| crate::widgets::window::open(view.clone(), cx));
                 cx.spawn(async move |cx| {
+                    let shown = match opening {
+                        Some(opening) => opening.await,
+                        None => had,
+                    };
                     let Some(w) = shown else {
                         let _ = tx.send(Err("That view's window isn't open".into()));
                         return;
@@ -405,7 +409,7 @@ fn heard(ask: Ask, cx: &mut App) {
             let _ = tx.send(true);
         }
         Ask::OpenView(view, tx) => {
-            crate::widgets::window::open(view, cx);
+            crate::widgets::window::open(view, cx).detach();
             cx.activate(true);
             let _ = tx.send(true);
         }

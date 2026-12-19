@@ -37,7 +37,7 @@ pub fn open(id: String, cx: &mut App) {
     let Some(session) = super::session(&id, cx) else { return };
     let bounds = crate::platform::windows::safe(Bounds::centered(None, size(px(760.), px(480.)), cx), cx);
     let title: SharedString = session.read(cx).name().into();
-    let opened = cx.open_window(
+    crate::platform::windows::open_then(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some(title), appears_transparent: true, traffic_light_position: Some(point(px(10.), px(8.))) }),
@@ -68,10 +68,11 @@ pub fn open(id: String, cx: &mut App) {
                 TerminalWindow { id, view }
             })
         },
+        |w, cx| {
+            let _ = w.update(cx, |_, window, _| window.activate_window());
+        },
+        cx,
     );
-    if let Ok(w) = opened {
-        let _ = w.update(cx, |_, window, _| window.activate_window());
-    }
 }
 
 /// Its window gone: a pinned one back in its column, a window's own shell ended.

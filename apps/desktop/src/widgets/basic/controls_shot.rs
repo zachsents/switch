@@ -104,11 +104,10 @@ pub fn shot(cx: &mut App) {
         return;
     }
     let bounds = Bounds::centered(None, size(px(2. * COLUMN), px(470.)), cx);
-    let Ok(window) = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| Controls)) else {
-        return;
-    };
+    let opening = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| Controls));
     let _ = std::fs::create_dir_all(&dir);
     cx.spawn(async move |cx| {
+        let Ok(window) = opening.await else { return };
         let _ = cx.update_window(window.into(), |_, window, cx| {
             cx.activate(true);
             window.activate_window();

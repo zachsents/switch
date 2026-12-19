@@ -42,7 +42,7 @@ pub fn document(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyE
             .cursor_pointer()
             .hover(switch_ui::kit::lit(&l))
             .on_click(move |_, _, cx| {
-                window::open(View { app: app.clone(), name: widget.clone(), input: Some(input.clone()) }, cx);
+                window::open(View { app: app.clone(), name: widget.clone(), input: Some(input.clone()) }, cx).detach();
             })
             .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink).child(SharedString::from(title)))
             .when(comments > 0, |d| d.child(div().flex_none().text_size(u(12.)).text_color(l.ink3).child(SharedString::from(format!("{comments} {}", if comments == 1 { "comment" } else { "comments" })))))

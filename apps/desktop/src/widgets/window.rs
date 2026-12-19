@@ -31,13 +31,13 @@ pub struct WidgetWindow {
     grown: bool,
 }
 
-/// Opens a widget's window.
-pub fn open(view: View, cx: &mut App) -> Option<gpui::AnyWindowHandle> {
+/// Opens a widget's window: its handle once it's open (gpui opens a window a turn later).
+pub fn open(view: View, cx: &mut App) -> gpui::Task<Option<gpui::AnyWindowHandle>> {
     let bounds = crate::platform::windows::safe(Bounds::centered(None, size(px(1000.), px(740.)), cx), cx);
     let title: SharedString = view.name.clone().into();
     // Timed from the ask to its first frame, in the desktop log.
     let opened_at = std::time::Instant::now();
-    cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some(title), appears_transparent: true, traffic_light_position: Some(point(px(10.), px(8.))) }),
@@ -51,9 +51,8 @@ pub fn open(view: View, cx: &mut App) -> Option<gpui::AnyWindowHandle> {
             window.focus(&focus, cx);
             w
         },
-    )
-    .ok()
-    .map(Into::into)
+    );
+    cx.spawn(async move |_| opening.await.ok().map(Into::into))
 }
 
 /// The open window showing a view: its app's widget, with its input when the view gives one.
