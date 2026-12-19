@@ -25,6 +25,10 @@ jobs:
           key: wasm-release
           cache-on-failure: true
       - name: build
+        env:
+          # Function names in a panic's stack.
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: "false"
         run: |
           cargo build --release --target wasm32-unknown-unknown --bin switch-gpui > build.log 2>&1 || true
           grep -E '^error' -A8 build.log | head -80 || true
@@ -36,7 +40,7 @@ jobs:
           curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/wasm-bindgen-$v-x86_64-unknown-linux-musl.tar.gz" | tar xz -C "$RUNNER_TEMP" \
             || cargo install wasm-bindgen-cli --version "$v" --locked --root "$RUNNER_TEMP/wb"
           bin=$(find "$RUNNER_TEMP" -type f -name wasm-bindgen | head -1)
-          "$bin" --target web --no-typescript --out-name switch --out-dir web/pkg target/wasm32-unknown-unknown/release/switch-gpui.wasm
+          "$bin" --keep-debug --target web --no-typescript --out-name switch --out-dir web/pkg target/wasm32-unknown-unknown/release/switch-gpui.wasm
           ls -la web/pkg
       - uses: oven-sh/setup-bun@v2
       - name: core

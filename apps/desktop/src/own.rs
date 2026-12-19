@@ -65,7 +65,12 @@ pub fn holds(path: &str) -> bool {
     std::path::Path::new(path).starts_with(dir())
 }
 
+/// A page keeps no links: nothing to sweep.
+#[cfg(target_family = "wasm")]
+pub fn sweep() {}
+
 /// At launch, off the main thread: links older than a day go.
+#[cfg(not(target_family = "wasm"))]
 pub fn sweep() {
     std::thread::spawn(|| {
         let Ok(all) = std::fs::read_dir(dir()) else { return };
