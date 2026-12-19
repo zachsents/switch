@@ -4,7 +4,8 @@
 //!
 //! - `screenshot`: a picture of Switch's window as it is now, even behind other windows, drawn by
 //!   the app (snapshot.rs), so it asks for no Screen Recording; or an ask's own window's.
-//! - `open_view`: an extension's widget in a window of its own (a document in the reader).
+//! - `open_view`: an extension's widget in a window of its own (a document in the reader); refused,
+//!   naming what is offered, for a widget the core doesn't list.
 //! - `notify`: a macOS notification about a space, held back while that space is in front, and
 //!   shown here only if the user sends them to this Mac and, while the app is in front, only if they
 //!   aren't quiet then (the brain's `pref notifications`).
@@ -46,7 +47,7 @@ enum Ask {
     Drive(Option<crate::widgets::window::View>, Vec<Value>, oneshot::Sender<Result<(), String>>),
     Notify(Notice, oneshot::Sender<bool>),
     /// An extension's widget, in a window of its own.
-    OpenView(crate::widgets::window::View, oneshot::Sender<bool>),
+    OpenView(crate::widgets::window::View, oneshot::Sender<Result<(), String>>),
     /// A terminal tool's call, by its name.
     Terminal(String, Map<String, Value>, oneshot::Sender<Result<Value, String>>),
 }
@@ -140,7 +141,7 @@ fn tools() -> Vec<Tool> {
         .with_annotations(ToolAnnotations::new().read_only(false)),
         Tool::new(
             "open_view",
-            "Opens an extension's widget in a window of its own on this Mac, in front: `app` and `name` as a tool's `view` gives them, with its `input`.",
+            "Opens an extension's widget in a window of its own on this Mac, in front: `app` and `name` as a tool's `view` gives them, with its `input`. Refused, naming what is offered, when the core has no such widget.",
             object(json!({
                 "type": "object",
                 "properties": {
@@ -279,8 +280,14 @@ impl ServerHandler for Desktop {
                 let view = crate::widgets::window::View { app, name, input: input.get("input").filter(|i| i.is_object()).cloned() };
                 let (tx, rx) = oneshot::channel();
                 let _ = self.ui.unbounded_send(Ask::OpenView(view, tx));
-                let v = json!({ "opened": rx.await.unwrap_or(false) });
-                answer(v.clone(), vec![ContentBlock::text(v.to_string())])
+                match rx.await {
+                    Ok(Ok(())) => {
+                        let v = json!({ "opened": true });
+                        answer(v.clone(), vec![ContentBlock::text(v.to_string())])
+                    }
+                    Ok(Err(e)) => failed(&e),
+                    Err(_) => failed("No Switch window"),
+                }
             }
             "drive" if super::helpers::quiet() => {
                 let steps = input.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -405,9 +412,23 @@ fn heard(ask: Ask, cx: &mut App) {
             let _ = tx.send(true);
         }
         Ask::OpenView(view, tx) => {
-            crate::widgets::window::open(view, cx);
-            cx.activate(true);
-            let _ = tx.send(true);
+            // The core says what's offered: a widget it doesn't have isn't opened (its window would
+            // only fail "No widget" on every look), and the caller is told. A core that can't be
+            // asked decides nothing: the window opens and shows what it finds.
+            let job = cx.global::<Net>().http("GET", "/widgets".into(), None);
+            cx.spawn(async move |cx| {
+                let listed = job.await.ok().and_then(Result::ok).filter(|a| a.status < 300).and_then(|a| serde_json::from_slice::<Value>(&a.body).ok());
+                let _ = cx.update(|cx| {
+                    if let Some(why) = listed.as_ref().and_then(|l| crate::widgets::host::missing(l, &view.app, &view.name)) {
+                        let _ = tx.send(Err(why));
+                        return;
+                    }
+                    crate::widgets::window::open(view, cx);
+                    cx.activate(true);
+                    let _ = tx.send(Ok(()));
+                });
+            })
+            .detach();
         }
         Ask::Terminal(name, input, tx) => terminal_tool(&name, &input, tx, cx),
         Ask::Drive(view, steps, tx) => drive(view, steps, tx, cx),
