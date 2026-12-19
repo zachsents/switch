@@ -1,10 +1,19 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { execFileSync, spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
   compressTranscripts,
+  dropCompressedTranscripts,
   tidyDeviceSupport,
   tidyLeftovers,
   tidySimulatorSnapshots,
@@ -99,6 +108,49 @@ describe("compressTranscripts", () => {
     expect(existsSync(idle)).toBe(false)
     expect(existsSync(recent)).toBe(true)
     expect(existsSync(running)).toBe(true)
+  })
+})
+
+describe("dropCompressedTranscripts", () => {
+  test("deletes old compressed session files, never a running session's or an open one", async () => {
+    const root = path.join(dir, "claude-gz")
+    const p = (name: string) => path.join(root, "a/projects/p", name)
+    const old = p("0b1e0174-cd5a-3555-c474-000000000011.jsonl.gz")
+    const oldSide = p("0b1e0174-cd5a-3555-c474-000000000012/subagents/agent-x.jsonl.gz")
+    const recent = p("0b1e0174-cd5a-3555-c474-000000000013.jsonl.gz")
+    const running = p("0b1e0174-cd5a-3555-c474-000000000014.jsonl.gz")
+    const runningSide = p("0b1e0174-cd5a-3555-c474-000000000014/tool-results/t.txt.gz")
+    const held = p("0b1e0174-cd5a-3555-c474-000000000015.jsonl.gz")
+    const plain = p("0b1e0174-cd5a-3555-c474-000000000016.jsonl")
+    const outside = path.join(root, "a/other/0b1e0174-cd5a-3555-c474-000000000017.jsonl.gz")
+    const all = [old, oldSide, recent, running, runningSide, held, plain, outside]
+    const at = new Date(Date.now() - 20 * 86_400_000)
+    for (const f of all) {
+      mkdirSync(path.dirname(f), { recursive: true })
+      writeFileSync(f, "x".repeat(10_000))
+      if (f !== recent) {
+        utimesSync(f, at, at)
+      }
+    }
+    const runs = spawn(process.execPath, [
+      "-e",
+      "setTimeout(() => {}, 30000)",
+      "--resume",
+      "0b1e0174-cd5a-3555-c474-000000000014",
+    ])
+    // Held open on its stdin, so its path is on no command line: only lsof sees it.
+    const holds = spawn("sleep", ["30"], { stdio: [openSync(held, "r"), "ignore", "ignore"] })
+    await Bun.sleep(300)
+    const freed = await dropCompressedTranscripts(root, 14).finally(() => {
+      runs.kill()
+      holds.kill()
+    })
+    expect(freed).toBe(20_000)
+    expect(existsSync(old)).toBe(false)
+    expect(existsSync(oldSide)).toBe(false)
+    for (const f of [recent, running, runningSide, held, plain, outside]) {
+      expect(existsSync(f)).toBe(true)
+    }
   })
 })
 
