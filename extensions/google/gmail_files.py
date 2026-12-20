@@ -24,6 +24,7 @@ import time
 import zoneinfo
 
 import mail
+import refusals
 import sbmcp
 import switch_core
 
@@ -94,8 +95,8 @@ def fetch(args):
         if ident and thread:
             messages = [m for m in messages if m.get("id") == ident] or messages
         return acct, messages
-    raise ValueError(f"no connected account has {'thread' if thread else 'message'} {thread or ident} "
-                     f"(looked in {', '.join(missed)})")
+    raise refusals.NotFound(f"no connected account has {'thread' if thread else 'message'} {thread or ident} (looked in "
+                            f"{', '.join(missed)}): check the id (a wrong or deleted one)")
 
 
 # Its files

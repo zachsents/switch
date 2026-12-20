@@ -353,12 +353,16 @@ class Account:
         since a token kept here from before a new consent carries only the scopes granted then."""
         held = self.access_token
         try:
-            return http(method, url, token=self.token(), **k)
+            try:
+                return http(method, url, token=self.token(), **k)
+            except HttpError as e:
+                if not (held and e.status == 403 and ("insufficient authentication scopes" in e.body or "SCOPE_INSUFFICIENT" in e.body)):
+                    raise
+                self.access_token = None
+                return http(method, url, token=self.token(), **k)
         except HttpError as e:
-            if not (held and e.status == 403 and ("insufficient authentication scopes" in e.body or "SCOPE_INSUFFICIENT" in e.body)):
-                raise
-            self.access_token = None
-            return http(method, url, token=self.token(), **k)
+            e.account = self.address  # the account Google said no to, which a refusal names (refusals.py)
+            raise
 
     def get(self, path, **params):
         query = urllib.parse.urlencode([(k, v) for k, vs in params.items() for v in (vs if isinstance(vs, list) else [vs]) if v is not None])

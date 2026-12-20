@@ -41,6 +41,7 @@ import urllib.request
 import uuid
 import zipfile
 
+import refusals
 import sbmcp
 import reconnect
 import switch_core
@@ -204,7 +205,11 @@ class Account:
         return self.access_token
 
     def call(self, method, path, body=None, **params):
-        return http(method, f"{API}/{path}", self.token(), body, params)
+        try:
+            return http(method, f"{API}/{path}", self.token(), body, params)
+        except HttpError as e:
+            e.account = self.address  # the account Google said no to, which a refusal names (refusals.py)
+            raise
 
 
 accounts = {}
@@ -654,8 +659,8 @@ def get_file(acct, file_id):
         return acct.call("GET", f"files/{file_id}", fields=FILE_FIELDS, supportsAllDrives="true")
     except HttpError as e:
         if e.status == 404:
-            raise ValueError(f"no file {file_id} that I can reach on {acct.address}'s Drive: I only see files I uploaded "
-                             "myself (scope drive.file)") from None
+            raise refusals.NotFound(f"no file {file_id} that I can reach on {acct.address}'s Drive: I only see files I "
+                                    "uploaded myself (scope drive.file)") from None
         raise
 
 
@@ -809,6 +814,7 @@ def run_job(job, cancelled):
     except Exception as e:  # noqa: BLE001  (every failure is the job's end, said in its record)
         log(f"upload {job['id']} failed: {e}")
         with lock:
+            e = refusals.of(e) or e  # Google's no to an id or account the caller gave is the caller's (refusals.py)
             job["error"] = str(e) or e.__class__.__name__
             job["kind"] = "refused" if isinstance(e, sbmcp.Refused) else "invalid" if isinstance(e, ValueError) else "error"
         set_state(job, "failed")

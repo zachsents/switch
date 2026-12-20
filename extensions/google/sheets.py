@@ -39,6 +39,7 @@ import urllib.parse
 import urllib.request
 from http import client as httpclient
 
+import refusals
 import sbmcp
 import switch_core
 from server import part, home as home_of
@@ -827,7 +828,11 @@ class Account:
         return self.access_token
 
     def call(self, method, path, body=None, **params):
-        return api(method, f"{API}/{path}", self.token(), body, params)
+        try:
+            return api(method, f"{API}/{path}", self.token(), body, params)
+        except ApiError as e:
+            e.account = self.address  # the account Google said no to, which a refusal names (refusals.py)
+            raise
 
 
 accounts = {}
@@ -899,15 +904,16 @@ def open_sheet(sheet_id, account=None, skip=()):
             last = state.get("writers", {}).get(sheet_id)
             order = sorted((a for a in accounts.values() if a.address not in skip), key=lambda x: (x.address != last, x.address))
         if not order:
-            raise PermissionError(f"{' and '.join(skip)} can open spreadsheet {sheet_id} but not edit it: share it with "
-                                  "edit access, or connect an account that can edit it (connect)")
+            raise refusals.NotShared(f"{' and '.join(skip)} can open spreadsheet {sheet_id} but not edit it: share it "
+                                     "with edit access, or connect an account that can edit it (connect)")
     tried = []
     for acct in order:
         try:
             meta = acct.call("GET", sheet_id, fields="properties.title,sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))")
         except ApiError as e:
             if e.status == 404 and not tried and len(order) == 1:
-                raise LookupError(f"no spreadsheet has the id {sheet_id}") from None
+                raise refusals.NotFound(f"no spreadsheet has the id {sheet_id} that {acct.address} can see: check the id, "
+                                        "or that it's shared with that account") from None
             if e.status in (403, 404):
                 tried.append((acct.address, e.status))
                 continue
@@ -917,12 +923,13 @@ def open_sheet(sheet_id, account=None, skip=()):
                  "columns": t["properties"].get("gridProperties", {}).get("columnCount", 26)} for t in meta.get("sheets", [])]
         return acct, {"title": meta.get("properties", {}).get("title"), "tabs": tabs}
     if skip and not tried:
-        raise PermissionError(f"{' and '.join(skip)} can open spreadsheet {sheet_id} but not edit it: share it with edit "
-                              "access, or connect an account that can edit it (connect)")
+        raise refusals.NotShared(f"{' and '.join(skip)} can open spreadsheet {sheet_id} but not edit it: share it with "
+                                 "edit access, or connect an account that can edit it (connect)")
     if all(s == 404 for _, s in tried):
-        raise LookupError(f"no spreadsheet has the id {sheet_id}, or none of {', '.join(a for a, _ in tried)} can see it")
-    raise LookupError(f"{' and '.join(a for a, _ in tried)} can't open spreadsheet {sheet_id}: connect the account that owns "
-                      "it (connect), or share it with one that's connected")
+        raise refusals.NotFound(f"no spreadsheet has the id {sheet_id}, or none of {', '.join(a for a, _ in tried)} can "
+                                "see it: check the id, or share it with one of them")
+    raise refusals.NotShared(f"{' and '.join(a for a, _ in tried)} can't open spreadsheet {sheet_id}: connect the account "
+                             "that owns it (connect), or share it with one that's connected")
 
 
 def with_editor(sheet_id, account, do):
@@ -1274,9 +1281,12 @@ def write_tool(sheet, range, values=None, tab=None, input="user", expect=None, o
         return write(sheet, range, values, tab, input, expect, over_formulas, account, dry_run, ctx)
     except ApiError as e:
         failed(e, "write")
-        if e.status == 403:
-            raise RuntimeError(f"Google refused the write ({e.message}): the account can open the sheet but not edit it, "
-                               "or the sheet's range is protected") from None
+        r = refusals.of(e, {"sheet": sheet, "account": account})
+        if isinstance(r, refusals.NotShared):
+            raise refusals.NotShared(f"Google refused the write ({e.message}): {getattr(e, 'account', None) or 'the account'} "
+                                     "can open the sheet but not edit it, or the sheet's range is protected") from None
+        if r:
+            raise r from None
         raise RuntimeError(f"Sheets answered {e.status}: {e.message}") from None
     except Exception as e:
         failed(e, "write")
@@ -1302,9 +1312,12 @@ def append_tool(sheet, rows=None, tab=None, header=1, input="user", dry_run=Fals
         return append(sheet, rows, tab, header, input, account, dry_run, ctx)
     except ApiError as e:
         failed(e, "append")
-        if e.status == 403:
-            raise RuntimeError(f"Google refused the write ({e.message}): the account can open the sheet but not edit it, "
-                               "or the tab is protected") from None
+        r = refusals.of(e, {"sheet": sheet, "account": account})
+        if isinstance(r, refusals.NotShared):
+            raise refusals.NotShared(f"Google refused the write ({e.message}): {getattr(e, 'account', None) or 'the account'} "
+                                     "can open the sheet but not edit it, or the tab is protected") from None
+        if r:
+            raise r from None
         raise RuntimeError(f"Sheets answered {e.status}: {e.message}") from None
     except Exception as e:
         failed(e, "append")

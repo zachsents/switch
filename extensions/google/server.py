@@ -7,6 +7,7 @@ that started it, and `accounts` shows them all.
 """
 import os
 
+import refusals
 import sbmcp
 
 HOME = os.environ.get("SB_HOME") or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".home")
@@ -59,6 +60,20 @@ app = sbmcp.Server(NAME, version="2", instructions=(
     ]}],
     # A Google account connected or gone: Sheets learns its accounts again (main.take_in).
     reaches={"follows": ["connection.added", "connection.removed", "connection.scopes_changed"]})
+
+_declare = app.tool
+
+
+def _tool(fn=None, **k):
+    """app.tool, each tool made refusing: a Google answer that's its caller's to fix (no such id for that account, or
+    not shared with it) comes back as a refusal naming the id and the account, not as the extension failing."""
+    if fn is None:
+        return lambda f: _tool(f, **k)
+    _declare(refusals.refusing(fn), **k)
+    return fn  # what the module holds stays the function itself, for its own calls to catch Google's errors as before
+
+
+app.tool = _tool
 
 local = {}
 """Every tool's function by its name here, so one product can call another's in this process (oauth's connect calls
