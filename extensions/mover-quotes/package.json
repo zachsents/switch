@@ -1,0 +1,27 @@
+{
+  "name": "switch-ext-mover-quotes",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Live GoShare and Lugg mover prices for a pickup and drop-off, side by side.",
+  "license": "UNLICENSED",
+  "scripts": {
+    "check": "uvx ruff check --no-cache --select E9,F63,F7,F82 --exclude home . && python3 check.py && python3 -m unittest -q test_mover"
+  },
+  "extension": {
+    "name": "mover-quotes",
+    "command": [
+      "python3",
+      "./main.py"
+    ],
+    "shim": "switchboard",
+    "needs": [
+      "always-on"
+    ],
+    "heartbeat": 2400000,
+    "reaches": {
+      "calls": [
+        "browser_act"
+      ]
+    }
+  }
+}
