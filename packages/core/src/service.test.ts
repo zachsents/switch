@@ -26,7 +26,14 @@ import {
   standIn,
   withStandalone,
 } from "./guard.ts"
-import { keptOf, serviceRefusal, servicesOf, sshArgvRefusal } from "./service.ts"
+import {
+  keptOf,
+  RECEIPT_REFUSAL,
+  STDIN_REFUSAL,
+  serviceRefusal,
+  servicesOf,
+  sshArgvRefusal,
+} from "./service.ts"
 
 const dir = mkdtempSync(path.join(tmpdir(), "service-guard-"))
 afterAll(() => {
@@ -195,6 +202,23 @@ test("reads and light probes there, and heavy work on other machines, run", () =
   ]) {
     expect({ args, why: sshArgvRefusal(args, services, other) }).toEqual({ args, why: null })
   }
+})
+
+test("the user's asking in the stand-in's environment passes heavy work there, not the rest", () => {
+  const write = ["core-box", 'sqlite3 ~/.switch/brain.db "update cards set n = 1 where id = 2"']
+  const said = { ...other, PERSON_ASKED: "Scrub it (Dec 19, 18:30)" }
+  expect(sshArgvRefusal(write, services, other)).not.toBeNull()
+  expect(sshArgvRefusal(write, services, said)).toBeNull()
+  expect(
+    sshArgvRefusal(["core-box", "restic restore latest --target /tmp/x"], services, said),
+  ).toBeNull()
+  // Too short to be the user's words, it's no asking.
+  for (const PERSON_ASKED of ["", "ok", "   yes   "]) {
+    expect(sshArgvRefusal(write, services, { ...other, PERSON_ASKED })).not.toBeNull()
+  }
+  // A fed shell and the pull's timestamp stay refused, as the hook keeps them.
+  expect(sshArgvRefusal(receipt, services, said)).toBe(RECEIPT_REFUSAL)
+  expect(sshArgvRefusal(["-T", "core-box", "bash", "-s"], services, said)).toBe(STDIN_REFUSAL)
 })
 
 test("the hook and the stand-in are told them, in place of a guard made by hand", () => {

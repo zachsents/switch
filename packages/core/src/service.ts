@@ -10,7 +10,7 @@
 // rsync's read of the backups, and the timestamp.
 // On Dec 13 a guard made by hand outside the repository refused the timestamp, two hourly pulls
 // failed, and in two days the backup check would have failed too.
-import { hostOf, sshCall, sshCalls, sshHeavy, sshRefusal } from "switch-ext-kit/laptop"
+import { asked, hostOf, sshCall, sshCalls, sshHeavy, sshRefusal } from "switch-ext-kit/laptop"
 
 /** What a machine provides that keeps the core alone, as the services the guard keeps light. */
 export const SERVICE_ONLY = "service-only"
@@ -143,7 +143,11 @@ const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 /**
  * Why a script's ssh call, by its arguments, is refused on a machine that only serves (by any of
  * `services`' names): heavy work there as sshHeavy finds it, a shell fed its script, or a write of
- * the pull's timestamp; but the backup pull's own commands. Null when it isn't.
+ * the pull's timestamp; but the backup pull's own commands. Null when it isn't. The user's asking
+ * comes in `env` (`PERSON_ASKED='…' ssh …` sets it there, never in the arguments): with it, heavy
+ * work passes, as the hook passes a command led by it; a fed shell and the timestamp still don't.
+ * On Dec 19 the stand-in refused a write the user had asked for, twice, though its refusal said to
+ * lead the command with PERSON_ASKED, and the task went around it to the real ssh.
  */
 export const sshArgvRefusal = (
   args: readonly string[],
@@ -154,6 +158,8 @@ export const sshArgvRefusal = (
   if (call === null || !services.map(hostOf).includes(call.host) || pullsBackup(args, env)) {
     return null
   }
-  const heavy = sshHeavy(["ssh", ...args].map(quote).join(" "), services)
+  const heavy = asked(env.PERSON_ASKED)
+    ? null
+    : sshHeavy(["ssh", ...args].map(quote).join(" "), services)
   return heavy === null ? beyondHeavy(call.command, false) : sshRefusal(`run ${heavy}`)
 }
