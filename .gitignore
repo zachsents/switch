@@ -7,3 +7,4 @@ artifacts/
 *.tsbuildinfo
 .DS_Store
 .experiments/
+__pycache__/
