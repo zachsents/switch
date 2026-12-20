@@ -431,24 +431,50 @@ def status():
             "last_reap": state["last_reap"]}
 
 
-def delete_now(b, wait_s=120):
+CLEAN_WAIT_S = 180  # how long a delete waits for Hetzner to drop the server and its IPs before it says what's left
+CLEAN_POLL_S = 5
+RECHECK_MS = 2 * 86_400_000  # a box deleted with something left is checked again each reap for this long
+
+
+def holdings(b):
+    """What Hetzner still holds of a deleted box: [] when nothing, None while the server is still going. A primary IP
+    of its own left unassigned (auto_delete off, or kept apart) would bill on: it's deleted here."""
+    left = cfd.leftovers(b["id"])
+    if left is None or not b.get("ip"):
+        return left
+    for ip in hetzner.api("GET", "/primary_ips?per_page=50").get("primary_ips") or []:
+        if ip.get("ip") != b["ip"] or ip.get("assignee_id") == b["id"]:
+            continue  # someone else's, or counted by leftovers already
+        if ip.get("assignee_id") is None:
+            try:
+                hetzner.api("DELETE", f"/primary_ips/{ip['id']}")
+                continue
+            except hetzner.HetznerError as e:
+                if e.status == 404:
+                    continue
+        left.append(f"primary IP {ip['ip']}")
+    return left
+
+
+def settle(b, wait_s=CLEAN_WAIT_S):
+    """Asks Hetzner each CLEAN_POLL_S, for at most wait_s, until it holds nothing of the box; what's left then."""
+    end = time.time() + wait_s
+    # gap-filler: Hetzner says nothing as it finishes deleting a server and its auto_delete IPs
+    while True:
+        left = holdings(b)
+        if left == [] or time.time() >= end:
+            return left
+        time.sleep(CLEAN_POLL_S)
+
+
+def delete_now(b, wait_s=CLEAN_WAIT_S):
     """Deletes a box and checks Hetzner holds nothing of it (the server, its primary IPs, volumes, images)."""
     try:
         hetzner.api("DELETE", f"/servers/{b['id']}")
     except hetzner.HetznerError as e:
         if e.status != 404:
             raise
-    end = time.time() + wait_s
-    left = None
-    # gap-filler: Hetzner says nothing as it finishes deleting; asked each 5 s, for at most wait_s
-    while True:
-        left = cfd.leftovers(b["id"])
-        if left is not None and b.get("ip"):  # its IPv4 kept apart from the server would still bill
-            ips = hetzner.api("GET", "/primary_ips?per_page=50").get("primary_ips") or []
-            left += [f"primary IP {ip['ip']}" for ip in ips if ip.get("ip") == b["ip"] and ip.get("assignee_id") != b["id"]]
-        if left == [] or time.time() >= end:
-            break
-        time.sleep(5)
+    left = settle(b, wait_s)
     b["deleted_at"] = now_ms()
     b["status"] = "deleted"
     b["verified_clean"] = left == []
@@ -456,6 +482,16 @@ def delete_now(b, wait_s=120):
     keep(b)
     state["deleted"] += 1
     return b
+
+
+def recheck():
+    """Checks again each box deleted lately with something left, so its record says what Hetzner holds now."""
+    for r in list(records().values()):
+        if r.get("deleted_at") and r.get("verified_clean") is False and now_ms() - r["deleted_at"] < RECHECK_MS:
+            left = holdings(r)
+            if left is not None and left != r.get("left"):
+                r["verified_clean"], r["left"] = left == [], left
+                keep(r)
 
 
 @app.tool(name="box_delete", schema={
@@ -491,10 +527,14 @@ def reap():
         due = b.get("delete_by") or ((b.get("created") or now_ms()) + MAX_HOURS * 3_600_000)
         if now_ms() > due:
             try:
-                delete_now(b, wait_s=0)
+                delete_now(b)
                 gone.append(b["name"])
             except hetzner.HetznerError as e:
                 state["last_error"] = f"reaping {b['name']}: {e}"
+    try:
+        recheck()
+    except hetzner.HetznerError as e:
+        state["last_error"] = f"rechecking deleted boxes: {e}"
     state["last_reap"] = {"at": cfd.pt(now_ms()), "deleted": gone}
     return gone
 
