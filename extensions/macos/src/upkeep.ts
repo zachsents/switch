@@ -3,7 +3,7 @@
 // low and what grew. Each is an event, so triage can wake a turn on a disk about to fill. It also
 // keeps the disk by itself (`keep`): every six hours it trims tool caches over 2 GB, clears what
 // finished work left in the temp folders and ~/scratch, removes finished tasks' worktrees (or just
-// their node_modules and build folders), deletes shut-down simulators' wallpaper snapshot caches, and compresses old Claude sessions' files (a 3-day-idle session's own transcript too), deleting those compressed copies once 14 days old; under 30 GB free it does so every half hour
+// their node_modules and build folders), deletes shut-down simulators' wallpaper snapshot caches, and compresses old Claude sessions' files (a 3-day-idle session's own transcript too), deleting those compressed copies once 14 days old, and moves outputs 14 days quiet to another machine when `offload.json` says where (offload.ts); under 30 GB free it does so every half hour
 // and runs `make_room` toward 35 GB, long before a build's guard (19 GB) would refuse.
 import path from "node:path"
 import { Effect, Schema } from "effect"
@@ -11,6 +11,7 @@ import { Effect, Schema } from "effect"
 import { AppEvents, defineEvent, Switch, tool } from "switch-ext-kit"
 import { census, free, GB, outlook, trimCaches } from "./disk.ts"
 import { said, watch } from "./health.ts"
+import { offload, offloadConfig } from "./offload.ts"
 import {
   byHolder,
   byWork,
@@ -178,6 +179,10 @@ const keep = async () => {
   ]
   const compressed = await compressTranscripts().catch(() => 0)
   const dropped = await dropCompressedTranscripts().catch(() => 0)
+  const off = await (async () => {
+    const config = offloadConfig()
+    return config === null ? { moved: [], failed: [] } : await offload(config, { machine })
+  })().catch((error: unknown) => ({ moved: [], failed: [said(error)] }))
   const room = tight && free() < TIGHT ? await makeRoom(ROOM) : null
   if (room !== null) {
     trimmed.push(...room.cleared.trimmed)
@@ -191,6 +196,7 @@ const keep = async () => {
     ...(dropped > 0
       ? [{ folder: "Claude session files compressed 14+ days ago, deleted", gb: gb(dropped) }]
       : []),
+    ...off.moved.map((m) => ({ folder: `${m.folder}, moved to ${m.to}`, gb: gb(m.bytes) })),
     ...(room?.cleared.swept.map((s) => ({ folder: s.folder, gb: gb(s.freed) })) ?? []),
   ]
   look.cleared(Date.now(), {
@@ -207,6 +213,7 @@ const keep = async () => {
     tight,
     folders,
     trimmed: trimmed.map((t) => ({ name: t.name, freedGb: gb(t.freed) })),
+    offloadFailed: off.failed,
   }
 }
 
@@ -318,12 +325,18 @@ export const watchDisk = Effect.gen(function* watching() {
     if (now - kept >= (free() < TIGHT ? 30 * MINUTE : 6 * HOUR)) {
       kept = now
       const done = yield* Effect.result(task(async () => await exclusive(keep)))
-      keepFailed = done._tag === "Failure" ? `keep: ${said(done.failure)}` : null
+      keepFailed =
+        done._tag === "Failure"
+          ? `keep: ${said(done.failure)}`
+          : done.success.offloadFailed.length > 0
+            ? `offload: ${done.success.offloadFailed.slice(0, 3).join("; ")}`
+            : null
       if (
         done._tag === "Success" &&
         (done.success.freedGb > 0 || done.success.folders.length > 0)
       ) {
-        yield* emit(DiskKept.make(done.success))
+        const { offloadFailed: _, ...kept } = done.success
+        yield* emit(DiskKept.make(kept))
       }
     }
     const failed = [censusFailed, worksFailed, keepFailed].filter((f) => f !== null)
