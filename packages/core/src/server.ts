@@ -213,6 +213,11 @@ export const brainParts: readonly {
  */
 const startReader = () => new Worker(new URL("reader.js", import.meta.url))
 const READERS = Number(process.env.SWITCH_READERS ?? 3)
+/**
+ * The brain's writer thread (writer.ts), where its writes run off the event loop, so one waiting on
+ * the disk never holds it. Named `.js` as the reader is; scripts/build-core.ts compiles it as an entry.
+ */
+const startWriter = () => new Worker(new URL("writer.js", import.meta.url))
 
 const layerBrain = Layer.unwrap(
   CoreConfig.pipe(
@@ -223,6 +228,7 @@ const layerBrain = Layer.unwrap(
         path: c.brain,
         ...(c.brain === ":memory:" ? {} : { checkpoint: checkpointer(c.brain) }),
         readers: { start: startReader, size: READERS, kept: 2 },
+        writer: { start: startWriter },
         events: brainParts.flatMap((p) => p.events),
         projections: brainParts.flatMap((p) => p.projections),
         commands: brainParts.flatMap((p) => p.commands),

@@ -21,6 +21,8 @@ const compiler = Bun.spawn(
     path.join(root, "packages/core/src/main.ts"),
     // Its brain reader threads' entry, started as a Worker from inside the binary.
     path.join(root, "packages/core/src/reader.ts"),
+    // Its brain writer thread's entry, as the readers'.
+    path.join(root, "packages/core/src/writer.ts"),
     // The thread that keeps what the core's thread waited on in the kernel, for its stalls.
     path.join(root, "packages/core/src/stall-kernel.ts"),
     "--outfile",

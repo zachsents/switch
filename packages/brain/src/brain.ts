@@ -3,7 +3,6 @@
 // event after commit is a reactor with a cursor in the brain (reactors.ts). It's the one way in, so
 // every event's secrets are redacted on it (redact.ts).
 import { Database } from "bun:sqlite"
-import { statSync } from "node:fs"
 import {
   Context,
   Deferred,
@@ -28,8 +27,10 @@ import type { Readers } from "./readers.ts"
 import { defineRead } from "./reads.ts"
 import type { Read } from "./reads.ts"
 import { redactValue } from "./redact.ts"
+import { makeWriter, writingOn } from "./writer.ts"
+import type { Prepared, Writer, Written } from "./writer.ts"
 import type { Found, Query, QuerySource } from "./query.ts"
-import type { Check, CommandDef, EventDef, On, Projection, StoredEvent, Upcast } from "./defs.ts"
+import type { Check, CommandDef, EventDef, Projection, StoredEvent, Upcast } from "./defs.ts"
 
 export interface BrainConfig {
   /** A file path, or ":memory:". */
@@ -55,6 +56,11 @@ export interface BrainConfig {
     /** More readers kept for urgent reads (readers.ts). */
     readonly kept?: number
   }
+  /**
+   * The thread its writes run in (writer.ts): `start` makes it, from a module that loads every
+   * projection and command and serves them. Without it (a brain in memory, a tool's), writes run here.
+   */
+  readonly writer?: { readonly start: () => Worker }
 }
 
 /** `id` is the client's: a retry with the same id is a no-op. */
@@ -156,16 +162,6 @@ interface Row {
   readonly payload: string
 }
 
-interface Prepared {
-  readonly id: EventId
-  readonly time: number
-  readonly type: string
-  readonly v: number
-  readonly source: string
-  readonly encoded: unknown
-  readonly json: string
-}
-
 const parseJson: (json: string) => unknown = JSON.parse
 
 const toStored = (row: Row): StoredEvent => ({ ...row, payload: parseJson(row.payload) })
@@ -199,39 +195,6 @@ const slowWrite = (t0: number, what: string) => {
   if (ms >= SLOW_READ_MS) {
     console.warn(`slow brain write: ${Math.round(ms)} ms: ${what}`)
   }
-}
-
-/** The WAL's size now; 0 when it has none. */
-const sizeOf = (path: string) => {
-  try {
-    return statSync(path).size
-  } catch {
-    return 0
-  }
-}
-
-/** A slow write's parts: its statements, then its commit (the WAL's write, and the sync of its
- * header when the WAL starts over), with what the process waited on meanwhile. */
-const slowWriteParts = (
-  at: {
-    readonly t0: number
-    readonly statementsDone: number
-    readonly r0: NodeJS.ResourceUsage
-    readonly wal: string
-  },
-  what: string,
-) => {
-  const ms = performance.now() - at.t0
-  const statements = Math.max(0, at.statementsDone - at.t0)
-  cost("writer/statements", 0, statements, statements)
-  cost("writer/commit", 0, ms - statements, ms - statements)
-  if (ms < SLOW_READ_MS) {
-    return
-  }
-  const r = process.resourceUsage()
-  console.warn(
-    `slow brain write: ${Math.round(ms)} ms: ${what}: statements ${Math.round(statements)} ms, commit ${Math.round(ms - statements)} ms, ${r.majorPageFault - at.r0.majorPageFault} page faults, ${r.fsRead - at.r0.fsRead} reads, ${r.fsWrite - at.r0.fsWrite} writes, ${r.voluntaryContextSwitches - at.r0.voluntaryContextSwitches} waits, WAL ${sizeOf(at.wal)} bytes`,
-  )
 }
 
 /** Projections by name, as every thread that reads them knows them (`knowProjections`). */
@@ -298,7 +261,6 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
   )
 
   const eventDefs = new Map(config.events.map((e) => [e.type, e]))
-  const commandDefs = new Map(config.commands.map((c) => [c.type, c]))
   const upcasts = new Map((config.upcasts ?? []).map((u) => [`${u.type}@${u.from}`, u.up]))
   /** Whether a type's events stored at `v` read as its current version. A type no build defines
    * (an app's, before it registers) is read as stored. */
@@ -340,18 +302,8 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
     }
     return lifted(row)
   }
-  const handlers = new Map<string, On[]>()
-  for (const o of config.projections.flatMap((p) => p.on)) {
-    handlers.set(o.type, [...(handlers.get(o.type) ?? []), o])
-  }
-
-  const insertEvent = db.query<{ seq: number }, [string, number, string, number, string, string]>(
-    "INSERT INTO events (id, time, type, v, source, payload) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING RETURNING seq",
-  )
   const headQuery = db.query<{ seq: number | null }, []>("SELECT max(seq) AS seq FROM events")
   const head = () => headQuery.get()?.seq ?? 0
-  const findCommand = db.query<{ seq: number }, [string]>("SELECT seq FROM commands WHERE id = ?")
-  const insertCommand = db.query("INSERT INTO commands (id, seq) VALUES (?, ?)")
   knowProjections(config.projections)
   // Reads go to the reader threads once they've opened the brain and know every read; a brain in
   // memory has no file for them to open, so its reads run here.
@@ -394,43 +346,35 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
     return out
   }
 
-  // The one write: events (skipping ids already in the log), projections, receipt.
   const committed = () => config.checkpoint?.()
-  /** When the last write's statements were done, before its commit. */
-  let statementsDone = 0
-  const writing = db.transaction((events: readonly Prepared[], commandId: string | null) => {
-    const stored: StoredEvent[] = []
-    for (const e of events) {
-      const row = insertEvent.get(e.id, e.time, e.type, e.v, e.source, e.json)
-      if (row !== null) {
-        const { id, time, type, v, source } = e
-        const event: StoredEvent = { seq: row.seq, id, time, type, v, source, payload: e.encoded }
-        for (const h of handlers.get(e.type) ?? []) {
-          h.apply(db, event)
-        }
-        stored.push(event)
-      }
-    }
-    const seq = stored.at(-1)?.seq ?? head()
-    if (commandId !== null) {
-      insertCommand.run(commandId, seq)
-    }
-    statementsDone = performance.now()
-    return { stored, seq }
-  })
-  // Writes stay on this thread, the one writer: one that holds it this long is logged, as a slow
-  // read is, so a stall no read explains is still named, with where its time went.
-  const write = (events: readonly Prepared[], commandId: string | null) => {
-    const r0 = process.resourceUsage()
-    const t0 = performance.now()
-    const out = writing(events, commandId)
-    slowWriteParts(
-      { t0, statementsDone, r0, wal: `${config.path}-wal` },
-      `${events.length} events (${[...new Set(events.map((e) => e.type))].slice(0, 6).join(", ")})`,
-    )
-    committed()
-    return out
+  // Writes run on the writer's thread when the brain has one, so one that waits on the disk never
+  // holds this one (writer.ts); a brain in memory has no file for it to open, so they run here.
+  const local = writingOn(db, config.path, config.projections, config.commands)
+  const startWriter = config.path === ":memory:" ? undefined : config.writer?.start
+  const writer: Writer | null =
+    startWriter === undefined
+      ? null
+      : yield* Effect.acquireRelease(
+          Effect.sync(() => makeWriter(config.path, config.checkpoint !== undefined, startWriter)),
+          (w) =>
+            Effect.sync(() => {
+              w.close()
+            }),
+        )
+  if (writer !== null) {
+    yield* Effect.promise(async () => await writer.ready)
   }
+  const write = (events: readonly Prepared[], commandId: string | null) =>
+    Effect.tap(
+      writer === null
+        ? Effect.sync(() => local.write(events, commandId))
+        : Effect.promise(async (): Promise<Written> => await writer.write(events, commandId)),
+      () => Effect.sync(committed),
+    )
+  const decide = (command: Command) =>
+    writer === null
+      ? Effect.sync(() => local.decide(command))
+      : Effect.promise(async () => await writer.decide(command))
 
   const live = yield* PubSub.unbounded<StoredEvent>()
   // Commit and publish under one permit, so subscribers see events in seq order. Load, decide
@@ -440,54 +384,48 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
   const publish = (stored: readonly StoredEvent[]) =>
     stored.length > 0 ? Effect.asVoid(PubSub.publishAll(live, stored)) : Effect.void
 
-  const decideAndWrite = (command: Command) => {
-    const t0 = performance.now()
-    try {
-      return decidingAndWriting(command)
-    } finally {
+  // Decided in the writer's turn, checked and redacted here with the secrets this thread knows,
+  // then written there, all under the lane's one permit: nothing lands between.
+  const decideAndWrite = (command: Command) =>
+    Effect.gen(function* deciding() {
+      const t0 = performance.now()
+      const decided = yield* decide(command)
+      if ("reject" in decided) {
+        return new Rejected({ reason: decided.reject })
+      }
+      if ("duplicate" in decided) {
+        return { seq: decided.duplicate, duplicate: true, stored: [] }
+      }
+      const events = prepare(
+        decided.events.map((d, i) => ({
+          type: d.type,
+          payload: d.payload,
+          id: EventId.make(`${command.id}:${i}`),
+          source: command.source,
+        })),
+      )
+      if (events instanceof Rejected) {
+        return events
+      }
+      const { stored, seq } = yield* write(events, command.id)
       slowWrite(t0, `command ${command.type}`)
-    }
-  }
-  const decidingAndWriting = (command: Command) => {
-    const def = commandDefs.get(command.type)
-    if (!def) {
-      return new Rejected({ reason: `Unknown command ${command.type}` })
-    }
-    const done = findCommand.get(command.id)
-    if (done) {
-      return { seq: done.seq, duplicate: true, stored: [] }
-    }
-    const decision = def.handle(db, command.payload)
-    if ("reject" in decision) {
-      return new Rejected({ reason: decision.reject })
-    }
-    const events = prepare(
-      decision.events.map((d, i) => ({
-        type: d.type,
-        payload: d.payload,
-        id: EventId.make(`${command.id}:${i}`),
-        source: command.source,
-      })),
-    )
-    if (events instanceof Rejected) {
-      return events
-    }
-    const { stored, seq } = write(events, command.id)
-    return { seq, duplicate: false, stored }
-  }
+      return { seq, duplicate: false, stored }
+    })
 
   const dispatch = (command: Command) =>
     Effect.suspend(() => {
       const queued = performance.now()
       return lane.withPermit(
-        Effect.suspend(() => {
+        Effect.gen(function* dispatching() {
           const started = performance.now()
-          const r = decideAndWrite(command)
+          const r = yield* decideAndWrite(command)
           const end = performance.now()
           cost("writer/command", started - queued, end - started, end - queued)
-          return r instanceof Rejected
-            ? Effect.fail(r)
-            : Effect.as(publish(r.stored), { seq: r.seq, duplicate: r.duplicate })
+          if (r instanceof Rejected) {
+            return yield* Effect.fail(r)
+          }
+          yield* publish(r.stored)
+          return { seq: r.seq, duplicate: r.duplicate }
         }),
       )
     })
@@ -500,12 +438,12 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
   }>()
   const commitBatch = (events: readonly Prepared[], queued: number) =>
     lane.withPermit(
-      Effect.suspend(() => {
+      Effect.gen(function* committing() {
         const started = performance.now()
-        const { stored } = write(events, null)
+        const { stored } = yield* write(events, null)
         const end = performance.now()
         cost("writer/batch", started - queued, end - started, end - queued)
-        return publish(stored)
+        yield* publish(stored)
       }),
     )
   yield* Effect.forkScoped(
