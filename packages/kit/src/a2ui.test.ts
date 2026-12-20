@@ -10,7 +10,5 @@ test("an MCP App binds its tool input and its tool result to the widget's data, 
   expect(pathsOf(mcpApp("x", { title: "X", html: "", toolInput: "/input" }))).toBe(
     '{"toolInput":"/input"}',
   )
-  expect(pathsOf(mcpApp("x", { title: "X", html: "", toolResult: "/" }))).toBe(
-    '{"toolResult":"/"}',
-  )
+  expect(pathsOf(mcpApp("x", { title: "X", html: "", toolResult: "/" }))).toBe('{"toolResult":"/"}')
 })

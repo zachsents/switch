@@ -17,7 +17,9 @@
 # (in use plus the boot's within physical memory): on Dec 15 a caller retrying `up` in a loop booted
 # a Mac mini 8 times in 6 hours, each boot admitted at 10 of 16 GB in use, each tripped on swap
 # 70 s in, each a storm (load 65-116, the simulator's daemons killed mid-boot). A boot that settles
-# clears it.
+# clears it. Those trips are the simulator's own: a desktop build's check (scripts/desktop-ready.sh,
+# SWITCH_GATE_BUILD=1) skips them, since a memory trip a week old held every desktop release on a
+# Mac mini for two days (Dec 18-20, at 12-13 of 16 GB in use with swap under 3 GB).
 #
 # scripts/simulator.sh waits on it before booting; on a Mac, the core puts it under every agent
 # turn's `xcrun` and `xcodebuild` (packages/core/src/sim-gate.ts), so no other way boots one.
@@ -60,7 +62,8 @@ while :; do
   # last one was memory's.
   backoff=
   reclaim_mb=2048
-  if read -r trips tripped_at trip_kind < "${SWITCH_DIR:-$HOME/.switch}/simulator/trips" 2> /dev/null &&
+  if [ -z "${SWITCH_GATE_BUILD:-}" ] &&
+    read -r trips tripped_at trip_kind < "${SWITCH_DIR:-$HOME/.switch}/simulator/trips" 2> /dev/null &&
     [ "${trips:-0}" -gt 0 ] 2> /dev/null && [ "${tripped_at:-0}" -gt 0 ] 2> /dev/null; then
     hold=3600
     n=1

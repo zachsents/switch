@@ -10,7 +10,7 @@ while :; do
     echo "desktop: waiting for over 19 GiB free" >&2
   elif pgrep -x launchd_sim >/dev/null; then
     echo "desktop: waiting for the simulator to shut down" >&2
-  elif SWITCH_SIM_GB=4 sh "$here/sim-gate.sh" 0; then
+  elif SWITCH_GATE_BUILD=1 SWITCH_SIM_GB=4 sh "$here/sim-gate.sh" 0; then
     echo "desktop: build Mac ready" >&2
     exit 0
   else

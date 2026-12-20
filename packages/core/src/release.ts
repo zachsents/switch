@@ -100,9 +100,7 @@ export const buildRoute = HttpRouter.add("GET", "/hosts/build", (request) =>
     )
     const file = Bun.file(archive)
     return existsSync(archive)
-      ? passed(
-          new Response(paced(file), { headers: { "Content-Length": String(file.size) } }),
-        )
+      ? passed(new Response(paced(file), { headers: { "Content-Length": String(file.size) } }))
       : HttpServerResponse.text("No such build", { status: 404 })
   }),
 )
