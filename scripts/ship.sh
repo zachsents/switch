@@ -869,8 +869,11 @@ app_build() {
   work=$S/app-work
   rm -rf "$work" && mkdir -p "$work" || return 1
   # The detached lane can outlive the release that launched it while waiting on
-  # the Mac. Keep its signer with the build before that release can be pruned.
-  cp "$(dirname "$SELF")/sign.sh" "$work/sign.sh" || return 1
+  # the Mac. Keep its signer with the build before that release can be pruned, taken from the
+  # release it builds: by a later loop the launching one may be gone (Dec 20, "cannot stat").
+  signer=$S/releases/$sha/sign.sh
+  [ -f "$signer" ] || signer=$(dirname "$SELF")/sign.sh
+  cp "$signer" "$work/sign.sh" || return 1
   built='' broke=''
   # The next build Mac is tried only when one can't be reached (ssh's 255): a source that doesn't
   # compile fails the same on each, and was once said as none answering.
