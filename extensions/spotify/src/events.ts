@@ -74,6 +74,8 @@ export const Heartbeat = defineEvent(
         Schema.Struct({
           account: Schema.String,
           failing: Schema.NullOr(Schema.String),
+          /** The last read that failed for a moment (a 5xx, a reset), not yet failing. */
+          missed: Schema.optionalKey(Schema.String),
           playing: Schema.Boolean,
           device: Schema.NullOr(Schema.String),
         }),

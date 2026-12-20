@@ -4,12 +4,14 @@
 // it (not connected, offline), and as long as Spotify asks after a 429. A call that changes the player (from the agent or the widget) has it
 // read again half a second and two seconds later, once Spotify has caught up. The first reading
 // only sets where things stand. A heartbeat every 5 minutes from this loop, and at once when what's
-// failing changes: one for all the accounts, saying each's own. Accounts connected or gone are
+// failing changes: one for all the accounts, saying each's own. A single read that fails for a moment
+// (a 5xx, a reset) is logged and kept on the beat, not failing, until it repeats (blip.ts). Accounts connected or gone are
 // found within a minute.
 import { Cause, Effect, Exit, Fiber, Layer, Option, Queue, Scope } from "effect"
 import { AppEvents, Host } from "switch-ext-kit"
 
 import { CurrentAccount, Spotify } from "./api.ts"
+import { afterFailure } from "./blip.ts"
 import { SpotifyError } from "./error.ts"
 import { DeviceChanged, Heartbeat, Paused, Playing, Seeked, Started } from "./events.ts"
 import { playback } from "./player.ts"
@@ -75,6 +77,10 @@ export const changes = (account: string, last: Playback, now: Playback, ms: numb
 interface Standing {
   last: Playback | null
   failing: string | null
+  /** The last read that failed as a blip (see blip.ts), until a read works. */
+  missed: string | null
+  /** Blips in a row. */
+  blips: number
 }
 
 export const watching = Layer.effectDiscard(
@@ -89,6 +95,7 @@ export const watching = Layer.effectDiscard(
       /** Why no account can be read at all (none connected, the host not answering). */
       let unlisted: string | null = null
       let failing: string | null = null
+      let missed: string | null = null
       let beatAt = 0
       /** What's failing across the accounts, in one line, or null. */
       const problem = () => {
@@ -103,19 +110,29 @@ export const watching = Layer.effectDiscard(
         )
         return bad.length === 0 ? null : bad.join("; ")
       }
-      /** A heartbeat when what's failing changed or the last is 5 minutes old. */
+      /** The reads that failed for a moment, not yet failing, in one line, or null. */
+      const blip = () => {
+        const all = [...standing].flatMap(([account, s]) =>
+          s.missed === null ? [] : [standing.size === 1 ? s.missed : `${account}: ${s.missed}`],
+        )
+        return all.length === 0 ? null : all.join("; ")
+      }
+      /** A heartbeat when what's failing or missed changed, or the last is 5 minutes old. */
       const beat = () =>
         Effect.gen(function* beating() {
           const now = problem()
+          const miss = blip()
           const at = Date.now()
-          if (now === failing && at - beatAt < BEAT_MS) {
+          if (now === failing && miss === missed && at - beatAt < BEAT_MS) {
             return
           }
           failing = now
+          missed = miss
           beatAt = at
           const each = [...standing].map(([account, s]) => ({
             account,
             failing: s.failing,
+            ...(s.missed === null ? {} : { missed: s.missed }),
             playing: s.last?.playing === true,
             device: s.last?.device?.name ?? null,
           }))
@@ -123,7 +140,9 @@ export const watching = Layer.effectDiscard(
           yield* emit(
             Heartbeat.make({
               entity: "sense:spotify",
-              summary: now ?? (playing === undefined ? "Not playing" : "Playing"),
+              summary:
+                now ??
+                `${playing === undefined ? "Not playing" : "Playing"}${miss === null ? "" : ` (missed one read: ${miss})`}`,
               facts: {
                 failing: now,
                 playing: playing !== undefined,
@@ -148,7 +167,15 @@ export const watching = Layer.effectDiscard(
             )
             if (Exit.isFailure(read)) {
               const error = Cause.squash(read.cause)
-              own.failing = problemOf(error)
+              const after = afterFailure(error, problemOf(error), own.blips)
+              own.failing = after.failing
+              own.missed = after.missed
+              own.blips = after.blips
+              if (after.missed !== null) {
+                yield* Effect.logWarning(
+                  `${account}: ${after.missed} (once; failing if it repeats)`,
+                )
+              }
               yield* beat()
               const asked = error instanceof SpotifyError ? error.retryAfter : undefined
               // A long wait Spotify asks for still beats every 5 minutes.
@@ -170,6 +197,8 @@ export const watching = Layer.effectDiscard(
             }
             own.last = now
             own.failing = null
+            own.missed = null
+            own.blips = 0
             lastAt = at
             yield* beat()
             const [next, ...rest] = soon
@@ -215,7 +244,7 @@ export const watching = Layer.effectDiscard(
           unlisted = null
           for (const account of listed.value) {
             if (!loops.has(account)) {
-              const own: Standing = { last: null, failing: null }
+              const own: Standing = { last: null, failing: null, missed: null, blips: 0 }
               standing.set(account, own)
               loops.set(account, yield* Effect.forkIn(follow(account, own), scope))
             }
