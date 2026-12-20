@@ -207,6 +207,39 @@ const dueIn = (kind: Kind, firstSeenS: number, ageS: number, inUse: boolean, ove
   return null
 }
 
+/** The app bundle a command runs from (`/Applications/X.app`), or null. */
+export const bundleOf = (args: string) =>
+  /^(?<bundle>\/.*?\.app)\/Contents\//u.exec(args)?.groups?.bundle ?? null
+
+/** Each running app (a launchd job) that carries a work's mark: its bundle, and the work. */
+const openedApps = async (jobs: readonly Proc[]) => {
+  const apps = jobs.flatMap((p) => {
+    const bundle = bundleOf(p.args)
+    return bundle === null ? [] : [{ bundle, pid: p.pid }]
+  })
+  const marked = await Promise.all(
+    apps.map(
+      async ({ bundle, pid }) => [bundle, WORK.exec(await envOf(pid))?.groups?.work] as const,
+    ),
+  )
+  return new Map(
+    marked.flatMap(([bundle, work]) => (work === undefined ? [] : [[bundle, work] as const])),
+  )
+}
+
+/**
+ * Whether an orphan may be a stray: one carrying a work's mark, unless it's a helper of an app that
+ * work opened and that still runs; one without, only when it isn't macOS's or an app's.
+ */
+export const isCandidate = (p: Proc, work: string | null, opened: ReadonlyMap<string, string>) => {
+  if (work !== null) {
+    const bundle = bundleOf(p.args)
+    return bundle === null || opened.get(bundle) !== work
+  }
+  const exe = p.args.split(" ")[0] ?? ""
+  return !SYSTEM.test(exe) && !APP.test(p.args) && !NOT_OURS.test(p.args)
+}
+
 /** Every stray now, and the rules file updated with when each was first seen. */
 export const look = async (file: string, live: Live): Promise<readonly Stray[]> => {
   const rules = loadRules(file)
@@ -229,13 +262,14 @@ export const look = async (file: string, live: Live): Promise<readonly Stray[]> 
   const works = new Map(
     await Promise.all(orphans.map(async (p) => [p.pid, await workOf(tree(p))] as const)),
   )
-  const candidates = orphans.filter((p) => {
-    const exe = p.args.split(" ")[0] ?? ""
-    return (
-      (works.get(p.pid) ?? null) !== null ||
-      (!SYSTEM.test(exe) && !APP.test(p.args) && !NOT_OURS.test(p.args))
-    )
-  })
+  // An app a work opened runs as a launchd job carrying the work's mark, and is never stopped; its
+  // helpers left to launchd (a crashpad handler) carry the mark too, and are the app's, not strays.
+  const opened = orphans.some(
+    (p) => (works.get(p.pid) ?? null) !== null && bundleOf(p.args) !== null,
+  )
+    ? await openedApps(all.filter((p) => jobs.has(p.pid)))
+    : new Map<string, string>()
+  const candidates = orphans.filter((p) => isCandidate(p, works.get(p.pid) ?? null, opened))
   const marked = [...new Set([...works.values()].filter((w) => w !== null))]
   const going = marked.length === 0 ? new Set<string>() : await live(marked)
   const found = await Promise.all(
