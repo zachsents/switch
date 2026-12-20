@@ -10,7 +10,7 @@ import type { Projection } from "@switch/brain"
 import { ModelError, Models } from "@switch/models"
 import type { Input, ModelsShape, Question } from "@switch/models"
 
-import { gate, gateConfig, LAST, takenUp } from "./gate.ts"
+import { gate, gateConfig, LAST, reading, takenUp } from "./gate.ts"
 
 // Nov 27: `once` read the refusal's names through jsonOf, which finds only an object, so a cut
 // redraft was asked again (a 309-character reply cut to 272, sent back as long twice).
@@ -170,6 +170,75 @@ test("a status objection or a status line goes past its bounces", async () => {
       await send("reply:b", "It's done."),
     ]
     expect(bare.map((v) => v.pass)).toEqual([false, false, true])
+  } finally {
+    await runtime.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Dec 19: a reply that sent the user to look up a store's aisle in its app, after one web search,
+// went (further 0.82, bar 0.93), and so did the narrow rule it then announced. A reply is asked
+// whether it hands them a lookup my tools could do (legwork) and whether a rule it announces is
+// narrower than its mistake (patch); a lesson, whether a rule already held covers it (covered),
+// read with the user's rules.
+test("a reply is asked legwork and patch; a lesson, covered, with the user's rules", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "gate-"))
+  const asked: { item: string; names: string[] }[] = []
+  const models: ModelsShape = {
+    routed: () => Effect.die("not asked here"),
+    keyed: Effect.succeed(false),
+    complete: none,
+    completeOn: none,
+    image: none,
+    embed: none,
+    decide: (input: Input, questions: Readonly<Record<string, Question>>) => {
+      asked.push({ item: input.item, names: Object.keys(questions) })
+      return Effect.succeed({
+        answers: Object.fromEntries(
+          Object.keys(questions).map((n) => {
+            const yes = n === "legwork" || n === "covered" ? 0.99 : 0
+            return [n, { choice: yes >= 0.5 ? "yes" : "no", probabilities: { yes, no: 1 - yes } }]
+          }),
+        ),
+        ms: 0,
+        cost: 0,
+      })
+    },
+  }
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(
+      Brain.layer({
+        path: path.join(dir, "brain.db"),
+        events: [...gateConfig.events],
+        projections: [settings, ...gateConfig.projections],
+        commands: [],
+      }),
+      Layer.succeed(Models, models),
+    ),
+  )
+  const rules = "The user's rules and preferences:\n- Do the legwork myself."
+  try {
+    const reply = await runtime.runPromise(
+      reading("reply", {
+        text: "Couldn't find the aisle: set your store in its app and search there.",
+        context: "What this turn looked up:\n· WebSearch",
+        preferences: rules,
+      }),
+    )
+    for (const name of ["legwork", "patch", "further"]) {
+      expect(asked[0]?.names).toContain(name)
+    }
+    expect(reply.acted.map((c) => c.name)).toEqual(["legwork"])
+    const lesson = await runtime.runPromise(
+      reading("memory", {
+        text: "Any store's aisle gets looked up in the browser before I answer.",
+        context: "Memories already held:\n(none)",
+        preferences: rules,
+      }),
+    )
+    expect(asked[1]?.names).toContain("covered")
+    expect(asked[1]?.item).toContain("Do the legwork myself.")
+    expect(lesson.acted.map((c) => c.name)).toEqual(["covered"])
   } finally {
     await runtime.dispose()
     rmSync(dir, { recursive: true, force: true })

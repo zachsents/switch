@@ -24,8 +24,9 @@ import {
 } from "@switch/brain"
 import type { Projection, Space, ThreadId } from "@switch/brain"
 import { Models } from "@switch/models"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 
+import { RulesAbout } from "./bypass.ts"
 import { gate } from "./gate.ts"
 import type { Verdict } from "./gate.ts"
 import { changeOpen } from "./dial-values.ts"
@@ -790,9 +791,17 @@ const targetRead = defineRead("autonomy/memory/target", (db, id: string, space: 
 /**
  * The gate's read of a proposal; a carried one isn't read. It reads it against the memories held and,
  * apart from them, the rules and preferences kept lately, newest first, so a lesson that's one more
- * case of what they share shows as such (memory.rs:236-253 `held_context`, the lesson gate's `symptom`).
+ * case of what they share shows as such (memory.rs:236-253 `held_context`, the lesson gate's `symptom`),
+ * and the user's rules as a turn holds them, so one a rule already states shows as a narrower copy
+ * (`covered`).
  */
-const gated = (p: Proposal, proposed: string, held: readonly Memory[], lately: readonly Memory[]) =>
+const gated = (
+  p: Proposal,
+  proposed: string,
+  held: readonly Memory[],
+  lately: readonly Memory[],
+  preferences: string,
+) =>
   p.carried === true
     ? Effect.succeed({
         pass: true,
@@ -810,6 +819,7 @@ const gated = (p: Proposal, proposed: string, held: readonly Memory[], lately: r
         own: [],
         bypass: p.bypass,
         work: p.thread ?? p.space,
+        preferences,
         context: [
           `Memories already held:\n${
             held.length === 0
@@ -912,6 +922,20 @@ const triggerOf = (a: unknown, target: Memory | null) => {
     : (target?.trigger ?? null)
 }
 
+/**
+ * The user's rules as a turn in `space` holds them, so a lesson they already state reads as a
+ * narrower copy of one (the gate's "covered"); "" before rules.ts fills them in.
+ */
+const rulesHeld = (space: SpaceId, proposed: string) =>
+  Effect.gen(function* holding() {
+    const rules = yield* Effect.serviceOption(RulesAbout)
+    if (Option.isNone(rules)) {
+      return ""
+    }
+    const brain = yield* Brain
+    return yield* brain.read(rules.value.held, space, proposed)
+  })
+
 /** The one write path: gate, merge with what's held, generalize, keep. A carried one skips the gate. */
 export const remember = (p: Proposal) =>
   Effect.gen(function* remembering() {
@@ -934,7 +958,7 @@ export const remember = (p: Proposal) =>
     }
     const held = yield* heldFor(proposed, target)
     const lately = yield* brain.read(keptLatelyRead, p.space)
-    const verdict = yield* gated(p, proposed, held, lately)
+    const verdict = yield* gated(p, proposed, held, lately, yield* rulesHeld(p.space, proposed))
     if (verdict.withheld) {
       return { kept: false, why: "It holds a secret" } satisfies Remembered
     }

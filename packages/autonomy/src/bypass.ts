@@ -143,12 +143,17 @@ export const peopleNamed = (db: Database, text: string, now: number) => {
 }
 
 /**
- * The user's rules that bear on some words in a space, the memories' rules alone, as a read of a
- * space and the words (rules.ts fills it: the rules import the memories, which import the gate).
+ * The user's rules that bear on some words in a space, as reads of a space and the words (rules.ts
+ * fills it: the rules import the memories, which import the gate): `about`, the memories' rules
+ * alone, a line each; `held`, every rule as a turn there holds them, its spaces' core fields and the
+ * memories' rules that match (rules.ts `rulesAt`), for the lesson gate.
  */
 export class RulesAbout extends Context.Service<
   RulesAbout,
-  { readonly about: Read<[space: string, text: string], string> }
+  {
+    readonly about: Read<[space: string, text: string], string>
+    readonly held: Read<[space: string, text: string], string>
+  }
 >()("switch/RulesAbout") {}
 
 /** What a bypass's judge sees of the record: the user's latest words, and the people it names. */

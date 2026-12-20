@@ -34,12 +34,18 @@ export const rulesAt = (db: Database, spaces: readonly Scope[], about: string, k
   return text === "" ? "" : `The user's rules and preferences:\n${text}`
 }
 
-/** The rules among the memories that bear on a bypass's reason, a line each, for its judge. */
+/**
+ * The rules among the memories that bear on a bypass's reason, a line each, for its judge; and the
+ * rules a turn holds, for the lesson gate.
+ */
 export const rulesAboutLayer = Layer.succeed(RulesAbout, {
   about: defineRead("autonomy/rules/about", (db, space: string, text: string) =>
     rulesFor(db, SpaceId.make(space), text, 6)
       .map((r) => `- ${r.text}`)
       .join("\n"),
+  ),
+  held: defineRead("autonomy/rules/held", (db, space: string, text: string) =>
+    rulesAt(db, [SpaceId.make(space)], text),
   ),
 })
 

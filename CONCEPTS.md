@@ -69,8 +69,8 @@ Each message also gets a cheap pre-read: fix misheard names, title it, split a b
 A task's effort is its delegator's choice, by how hard its work is (max for engineering and design, high by default, lower for lookups and relays): kept on the task, every session of it (a steer's, a restart's) launches at it, and its row and status show it.
 
 ## Gates (small model, before anything leaves)
-- **Outbound.** Is it concise? Could I take it further first? An action item must be the furthest I can get without the user.
-- **Memory.** Is it general enough? If not, generalize it or drop it. Recall is pushed, never left to the agent:
+- **Outbound.** Is it concise? Could I take it further first, or does it send the user to look up what my tools could get? Does a rule it announces cover the whole class of its mistake? An action item must be the furthest I can get without the user.
+- **Memory.** Is it general enough, and not a narrower copy of a rule already held? If not, generalize it, fold it into that rule, or drop it. Recall is pushed, never left to the agent:
   1. **Core:** a 2k-token global field plus a 1k field per space, inherited down the tree, always loaded. The agent compresses them to fit. (Measured: .experiments/recall; 4k global did no better.)
   2. **Situational:** before each message, full-text and vector search, then a decision model keeps what applies, loosely: tightening it trades recall for noise one for one. These are fast and cheap enough to use inline anywhere.
   3. **Triggered:** memories tied to an action ("before deploying") are injected right before that tool call.

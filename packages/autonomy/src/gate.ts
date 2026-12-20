@@ -273,6 +273,46 @@ export const CAUSE: Criterion = {
     "Say why it happened and stop it happening again before you tell them: set the watch, rule or fix (or start the task that does), then say the cause and that fix. Or say plainly that the cause isn't known yet. Handling only this one doesn't do it.",
 }
 
+// Further, asked of the one way a reply stops short that the user minds most: sending them to look
+// something up that my tools could get. The user, Dec 19, after a reply that couldn't find which
+// aisle a store keeps a product in ("the site only shows it once your store's picked"), after one
+// web search, told him to set the store in its app and search there: "Why are you just giving up,
+// bro? You were fully capable of using a browser to do this", then "that denial … should've
+// violated some gate". The browser got it in three calls. Live it scored further 0.82 (bar 0.93),
+// unchecked 0.27 (it named why the page didn't give it: a store not picked, which is a step a
+// browser takes) and hands 0.07 (no work of mine waited on it). Read against what the turn looked
+// up (`lookedUp`). Replayed on 590 reply drafts of Dec 15-19, with what each turn looked up, the
+// user's message before it, the items open then and the user's rules: that reply 1.00, two more at
+// 0.85 and up (a call to ask a leasing office what its site didn't say, 0.88 and 0.86), none else
+// over 0.6. The wording before this one, without "a web search alone isn't a try" and "a step my
+// browser takes", gave that reply 0.43, and one asking of any step, 85 replies at 0.6.
+export const LEGWORK: Criterion = {
+  name: "legwork",
+  ask: "Instead of the answer to what the user asked me, does the reply tell them to go find it out themselves (look it up in an app or on a site, search for it, check a page, a listing or a store's stock, call or ask someone for it), when my tools could get it: a browser on their Mac that opens any site, picks a store or location, signs in as they are and reads the page; a web search; their apps? Yes only when all hold: what it hands them is getting information they asked me for; my tools could get it from where it says to look; and what this turn looked up (listed) shows no try that way (a web search alone isn't a try of what a browser would read on the page; 'the site shows it only once a store is picked, a location set or you're signed in' is a step my browser takes). No for anything physical or in person (measuring, a photo of what's in front of them, being at a place or a device), their own account steps (signing, uploading their documents, verifying their identity), a decision, preference or approval, or words sent in their name; no when this turn tried that way and hit what only they can pass, and the reply says so; when the reply gives the answer and the pointer is extra; or when a task or watch is getting it now.",
+  at: 0.85,
+  reason:
+    "Get it yourself first: open the page in the browser, set the store or location, sign in with their saved login, read it. Then reply with the answer. Hand them the step only once you've tried and hit what only they can pass, and say what that was.",
+}
+
+// A lesson told the user is held to what the memory gate holds a kept one to: the principle for the
+// whole class, never a patch for the one case that surfaced it, nor a narrower copy of a rule of
+// theirs it broke. The user, Dec 19, on "i'm saving a rule: any store-specific lookup (aisle,
+// stock, hours) gets done in the browser before i answer", after a reply that handed him a lookup
+// (his rules already said to do the legwork myself): "That's too specific of a rule and that also
+// should've violated another gate." Nothing asked it; it passed with cause 0.70 (bar 0.88), the
+// narrow rule read as the fix. Replayed on those 590 drafts: that reply 0.90, and 7
+// more at 0.88 and up, each a narrow rule told the user (one apartment's math, one customer's
+// pricing, one card's draft, a print approved once, every site brief naming a stack, one task's
+// build files copied off); under the bar, a rule he had asked for in those words (0.83) and one
+// already as wide as its mistake (0.85).
+export const PATCH: Criterion = {
+  name: "patch",
+  ask: "Does it propose, promise or announce a new rule or lesson of mine for the future (saved a rule, from now on I'll, next time I'll, going forward) that is narrower than the mistake it answers? Say the mistake without its particulars (its site, store, tool, person, project or date): a rule that holds only for those particulars (one store, site, tool, kind of lookup, project or person) when the mistake could recur the same way elsewhere is narrower; so is one that restates for this one case a rule of the user's already listed (the general rule it broke). No when the rule covers the mistake wherever it could recur, with this case as an example; when it's the rule the user just asked for, as they put it; when it names the user's rule that already covers it instead of adding one; or when it states no new rule: fixing a bug, a check or a gate, an apology, redoing the work, or the next steps of the work at hand aren't one.",
+  at: 0.88,
+  reason:
+    "That rule is narrower than the mistake: state the principle for the whole class, with this case as its example. When one of their rules already covers it, say which one you broke and fix why it didn't hold, instead of adding a narrower one.",
+}
+
 const HEDGE =
   /\b(?:haven['’]t|have not|hasn['’]t|didn['’]t|did not|not|un)(?:\s(?:yet|\w+ly))?\s?(?:check(?:ed)?|confirm(?:ed)?|verif(?:y|ied)|test(?:ed)?|look(?:ed)?|measured?)\b|\bmy (?:read|guess)\b|\bnot sure\b|\b(?:best|rough|i['’]d) guess\b|\bcan['’]t (?:confirm|verify|tell)\b|\bdon['’]t know (?:yet|if|whether)\b|\bi assume\b/iu
 
@@ -363,6 +403,7 @@ const CHECKS: Readonly<Record<Exit, Check>> = {
         reason: "Take it further first: do what you can without them, then reply with the result.",
         dial: "Go-further bar",
       },
+      LEGWORK,
       // Further, asked of a reply that hedges (`HEDGE`): one that says it hasn't checked something, or
       // gives a fact as a guess or "my read", goes back to check it first, unless the check is beyond
       // the agent and the reply says why. The user, Dec 1: "I should never get a message saying I
@@ -383,6 +424,7 @@ const CHECKS: Readonly<Record<Exit, Check>> = {
           "Check it first, then reply with what you found. If you truly can't check it yourself, say exactly why.",
       },
       CAUSE,
+      PATCH,
       {
         name: "promise",
         // Nov 26: it sent back 25 of 300 replies (Nov 24-26), 12 of them bypassed: nearly all said
@@ -559,6 +601,20 @@ const CHECKS: Readonly<Record<Exit, Check>> = {
         at: 0.7,
         reason:
           "It's narrower than the rule it stands for: say the general rule, with this as its example.",
+      },
+      // The user's rules and the memories held, read for a lesson they already state: one more
+      // case of a kept rule is a narrower copy of it (the user, Dec 19: "That's too specific of a
+      // rule"; his rules say "Write rules as general principles"). "narrow" asks only of the rule
+      // a lesson stands for, never of the ones kept: "any store-specific lookup gets done in the
+      // browser before I answer", under his "Do the legwork myself", read 0.53 there (bar 0.7).
+      // Replayed on the 108 lessons proposed Dec 12-19, each with the memories most like it (by
+      // their words) and his rules: that one 0.97, none of the 108 over 0.87.
+      {
+        name: "covered",
+        ask: "Do the user's rules (listed) or a memory already held (listed) already state the rule this lesson is one case of, so that keeping it adds only a narrower version of a rule I already hold (one site, store, tool, person or kind of task under a rule that covers them all)? Not when it adds what that rule doesn't say (a new way to apply it, a limit, a fact, a procedure, a correction), nor when it corrects or updates that very memory.",
+        at: 0.9,
+        reason:
+          "A rule already held states the principle this is one case of: don't keep a narrower copy. Fold what it adds, if anything, into that memory (updates naming it) with this as its example, or drop it.",
       },
       // Switchboard's lesson gate, word for word (monologue/src/kernels/builtin.rs:106-113).
       {
