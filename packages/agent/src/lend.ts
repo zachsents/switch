@@ -434,10 +434,49 @@ const REFRESH_RETRY = 5 * MINUTE
 /** The longest it waits, and how close to the token's end it stops waiting. */
 const REFRESH_RETRY_MAX = 30 * MINUTE
 
+/**
+ * Refresh tokens the provider said are over (`invalid_grant`: expired or revoked), by
+ * CLAUDE_CONFIG_DIR, as a fingerprint: never sent again, so the failure is said once, not at every
+ * retry until the access token lapses. A sign-in again brings a new token, which refreshes.
+ */
+const deadRefresh = new Map<string, string>()
+
+/**
+ * How long before its sign-in ends a login says so. A Claude refresh token lasts about a month from
+ * signing in, and refreshing doesn't extend it (`refresh_token_expires_in` only counts down): Dec 20,
+ * a login in daily use found its sign-in over only when a refresh was turned down, hours before its
+ * access token lapsed.
+ */
+const SIGN_IN_ENDING = 3 * 24 * HOUR
+/** Sign-ins already said to be ending, by CLAUDE_CONFIG_DIR, as their refresh token's fingerprint. */
+const saidEnding = new Map<string, string>()
+
+/** Its sign-in ends soon: said once a token, so it's signed in again before turns lose it. */
+const ending = (configDir: string, inner: typeof Json.Type, oauth: typeof ClaudeOauth.Type) =>
+  Effect.gen(function* warning() {
+    const until = inner.refreshTokenExpiresAt
+    const token = fingerprint(oauth.refreshToken)
+    if (
+      typeof until !== "number" ||
+      until - Date.now() > SIGN_IN_ENDING ||
+      saidEnding.get(configDir) === token
+    ) {
+      return
+    }
+    saidEnding.set(configDir, token)
+    yield* Effect.logWarning(
+      `Claude login: ${path.basename(configDir)}: its sign-in ends ${new Date(until).toISOString().slice(0, 10)}, and refreshing doesn't extend it: sign it in again before then (Add account with its email)`,
+    )
+  })
+
 const refreshed = (configDir: string, oauth: typeof ClaudeOauth.Type) =>
   Effect.gen(function* refreshing() {
     const now = Date.now()
-    if (readOnlyLogins() || now < (refreshAfter.get(configDir) ?? 0)) {
+    if (
+      readOnlyLogins() ||
+      now < (refreshAfter.get(configDir) ?? 0) ||
+      deadRefresh.get(configDir) === fingerprint(oauth.refreshToken)
+    ) {
       return null
     }
     markRefreshing(configDir, oauth)
@@ -449,6 +488,13 @@ const refreshed = (configDir: string, oauth: typeof ClaudeOauth.Type) =>
     // Turned down by the provider, nothing was rotated; one that never got an answer may have been.
     if (fresh.failure.status !== 0) {
       unmarkRefreshing(configDir)
+    }
+    if (fresh.failure.status === 400 && fresh.failure.message.includes("invalid_grant")) {
+      deadRefresh.set(configDir, fingerprint(oauth.refreshToken))
+      yield* Effect.logError(
+        `Claude login: ${path.basename(configDir)}: its sign-in is over (${fresh.failure.message}); it takes turns until its access token lapses at ${new Date(oauth.expiresAt).toISOString()}, then none until it's signed in again (Add account with its email)`,
+      )
+      return null
     }
     const wait = Math.min(Math.max(REFRESH_RETRY, fresh.failure.retryAfter), REFRESH_RETRY_MAX)
     refreshAfter.set(configDir, Math.min(now + wait, oauth.expiresAt - 10 * MINUTE))
@@ -484,6 +530,7 @@ const claudeLogin = (configDir: string) =>
           return null
         }
         yield* cutOff(configDir, stored.oauth)
+        yield* ending(configDir, stored.inner, stored.oauth)
         const now = Date.now()
         const kept: Lendable = { credential: credentialOf(stored.oauth), inner: stored.inner }
         if (stored.oauth.expiresAt - now > CLAUDE_REFRESH_BEFORE) {

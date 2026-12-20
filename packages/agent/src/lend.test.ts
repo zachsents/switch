@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { Effect, Redacted } from "effect"
+import { Effect, Logger, Redacted } from "effect"
 import type { Machine } from "./hosts.ts"
 import { claudeCredential, lentHost } from "./lend.ts"
 
@@ -97,4 +97,60 @@ test("a turn's token never waits on its home's lend", async () => {
   const lent = lentHost({ id: "acct", provider: "claude", configDir: dir, machine }, machine)
   const credential = await Effect.runPromise(lent?.token ?? Effect.succeed(null))
   expect(credential === null ? null : Redacted.value(credential.secret)).toBe("access-old")
+})
+
+/** What a run logs, by level and words. */
+const logs = () => {
+  const said: string[] = []
+  const layer = Logger.layer([
+    Logger.make(({ logLevel, message }) => {
+      said.push(`${logLevel} ${(Array.isArray(message) ? message : [message]).join(" ")}`)
+    }),
+  ])
+  return { said, layer }
+}
+
+test("a sign-in that's over is said once and never refreshed again, its token used while it lasts", async () => {
+  const dir = dueLogin()
+  const seen: string[] = []
+  globalThis.fetch = Object.assign(
+    async (url: string | URL | Request) => {
+      seen.push(url instanceof Request ? url.url : url.toString())
+      return await Promise.resolve(
+        Response.json(
+          { error: "invalid_grant", error_description: "Refresh token expired" },
+          { status: 400 },
+        ),
+      )
+    },
+    { preconnect: realFetch.preconnect },
+  )
+  const { said, layer } = logs()
+  const first = await Effect.runPromise(claudeCredential(dir).pipe(Effect.provide(layer)))
+  const again = await Effect.runPromise(claudeCredential(dir).pipe(Effect.provide(layer)))
+  expect(seen).toHaveLength(1)
+  for (const credential of [first, again]) {
+    expect(credential === null ? null : Redacted.value(credential.secret)).toBe("access-old")
+  }
+  expect(said.filter((s) => s.includes("sign-in is over"))).toHaveLength(1)
+  expect(said.some((s) => s.includes("refresh failed"))).toBe(false)
+})
+
+test("a sign-in ending within days says so once, before a refresh is turned down", async () => {
+  const dir = dueLogin()
+  writeFileSync(
+    path.join(dir, ".credentials.json"),
+    JSON.stringify({
+      claudeAiOauth: {
+        accessToken: "access-old",
+        refreshToken: "refresh-ending",
+        expiresAt: Date.now() + 8 * 60 * 60 * 1000,
+        refreshTokenExpiresAt: Date.now() + 2 * 24 * 60 * 60 * 1000,
+      },
+    }),
+  )
+  const { said, layer } = logs()
+  await Effect.runPromise(claudeCredential(dir).pipe(Effect.provide(layer)))
+  await Effect.runPromise(claudeCredential(dir).pipe(Effect.provide(layer)))
+  expect(said.filter((s) => s.includes("its sign-in ends"))).toHaveLength(1)
 })
