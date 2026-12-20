@@ -31,6 +31,10 @@
       "types": "./src/wipe.ts",
       "default": "./src/wipe.ts"
     },
+    "./poll": {
+      "types": "./src/poll.ts",
+      "default": "./src/poll.ts"
+    },
     "./sealed": {
       "types": "./src/sealed.ts",
       "default": "./src/sealed.ts"
