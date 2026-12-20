@@ -17,6 +17,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
   realpathSync,
@@ -624,6 +625,31 @@ export const addPackage = (dir: string, source: string) =>
 export const runsAbove = (dir: string) => {
   const read = readManifest(dir)
   return !("error" in read) && read.manifest.heavy !== true
+}
+
+/**
+ * An unpack a host stopped in (a restart mid-copy) leaves its `.incoming-` carries, a whole
+ * extension's folder each; none outlives a day, so one older is nobody's and goes. Its ctime, not
+ * its mtime: tar sets a folder's mtime to the one it came from.
+ */
+const clearCarries = (extensionsDir: string) => {
+  let names: string[] = []
+  try {
+    names = readdirSync(extensionsDir)
+  } catch {
+    return
+  }
+  for (const name of names.filter((n) => n.startsWith(".incoming-"))) {
+    const stray = path.join(extensionsDir, name)
+    try {
+      const s = statSync(stray)
+      if (Date.now() - Math.max(s.mtimeMs, s.ctimeMs) > 86_400_000) {
+        removeWithin(extensionsDir, stray)
+      }
+    } catch {
+      // Gone meanwhile, or not ours to remove: the next start looks again.
+    }
+  }
 }
 
 export const makeHost = Effect.fnUntraced(function* making(options: HostOptions) {
@@ -1409,6 +1435,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   // adds its own). Packed here once it's stopped, unpacked there before it starts; what was there
   // before is set aside in `.replaced`, never deleted.
   const extensionsDir = path.join(options.dir, "extensions")
+  clearCarries(extensionsDir)
   const pack = async (m: Extract<ToHost, { t: "pack" }>) => {
     const folder = path.join(extensionsDir, m.extension)
     if (!existsSync(folder)) {
