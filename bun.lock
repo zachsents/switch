@@ -271,6 +271,10 @@
       "name": "switch-ext-marketplace",
       "version": "0.1.0",
     },
+    "extensions/mover-quotes": {
+      "name": "switch-ext-mover-quotes",
+      "version": "0.1.0",
+    },
     "extensions/npm": {
       "name": "switch-ext-npm",
       "version": "0.1.0",
@@ -1556,6 +1560,8 @@
     "switch-ext-macos": ["switch-ext-macos@workspace:extensions/macos"],
 
     "switch-ext-marketplace": ["switch-ext-marketplace@workspace:extensions/marketplace"],
+
+    "switch-ext-mover-quotes": ["switch-ext-mover-quotes@workspace:extensions/mover-quotes"],
 
     "switch-ext-npm": ["switch-ext-npm@workspace:extensions/npm"],
 
