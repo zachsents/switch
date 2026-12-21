@@ -1,7 +1,8 @@
 // The grid's parts, as Switch's desktop has them: a section under a heavy rule, its heading, its
 // lines on hairlines; keys.
-import { Tooltip } from "@base-ui/react/tooltip"
-import type { ButtonHTMLAttributes, ReactElement, ReactNode } from "react"
+import { Button } from "@ui-sdk/react/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip"
+import type { ComponentProps, ReactElement, ReactNode } from "react"
 
 /** A section of the board: a heavy rule, its heading, then its lines. */
 export const Section = ({
@@ -50,14 +51,13 @@ export const Row = ({
   title?: string
 }) => (
   <li className="hairline-b last:after:hidden">
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      className="flex h-line w-full items-center gap-2.5 bg-transparent px-inset text-left text-ui text-ink outline-none hover:bg-wash focus-visible:bg-selection active:bg-selection"
+    <Button
+      {...(onClick !== undefined && { onClick })}
+      {...(title !== undefined && { title })}
+      className="flex h-line w-full items-center gap-2.5 bg-transparent px-inset text-left text-ui text-ink outline-none hover:bg-wash focus-visible:bg-selection focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ink active:bg-selection"
     >
       {children}
-    </button>
+    </Button>
   </li>
 )
 
@@ -72,22 +72,22 @@ export const Key = ({
   children,
   className = "",
   ...props
-}: { go?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) => (
-  <button type="button" {...props} className={`${go ? "go-key" : "key"} ${className}`}>
+}: { go?: boolean; className?: string } & Omit<ComponentProps<typeof Button>, "className">) => (
+  <Button {...props} className={`${go ? "go-key" : "key"} ${className}`}>
     {children}
-  </button>
+  </Button>
 )
 
 /** A tooltip the moment the pointer is over it, centered under it. */
 export const Tip = ({ label, children }: { label: string; children: ReactElement }) => (
-  <Tooltip.Root>
-    <Tooltip.Trigger delay={0} closeDelay={0} render={children} />
-    <Tooltip.Portal>
-      <Tooltip.Positioner side="bottom" sideOffset={6}>
-        <Tooltip.Popup className="rounded-chip bg-overlay px-2 py-1 text-small text-ink shadow-float">
-          {label}
-        </Tooltip.Popup>
-      </Tooltip.Positioner>
-    </Tooltip.Portal>
-  </Tooltip.Root>
+  <Tooltip delay={0} closeDelay={0}>
+    <TooltipTrigger render={children} />
+    <TooltipContent
+      side="bottom"
+      sideOffset={6}
+      className="rounded-chip bg-overlay px-2 py-1 text-small text-ink shadow-float"
+    >
+      {label}
+    </TooltipContent>
+  </Tooltip>
 )

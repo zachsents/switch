@@ -12,7 +12,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip"
 import { useState } from "react"
 
 import type { PageBrand, PageConfig, PageField, SendReply } from "../../src/request-config.ts"
-import { ArrowUpRight, CircleCheck, Clock, Eye, EyeSlash, Lock, Warning } from "./icons.tsx"
+import { ArrowUpRight, CircleCheck, Clock, Eye, EyeSlash, Lock, TriangleWarning } from "./icons.tsx"
 import { seal } from "./seal.ts"
 
 const BOX =
@@ -30,6 +30,12 @@ const Header = ({ brand }: { brand: PageBrand }) =>
     </header>
   )
 
+/** A link's words: its host, or a mailto's address. */
+const siteName = (site: string) => {
+  const url = URL.parse(site)
+  return url === null || url.host === "" ? site.replace(/^mailto:/u, "") : url.host
+}
+
 const Footer = ({ brand }: { brand: PageBrand }) =>
   brand.footer === "" && brand.site === "" ? null : (
     <footer className="mt-6 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-small text-ink2">
@@ -41,7 +47,7 @@ const Footer = ({ brand }: { brand: PageBrand }) =>
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1 text-ink2 underline underline-offset-2 hover:text-ink"
         >
-          {brand.name === "" ? new URL(brand.site).host : brand.name}
+          {brand.name === "" ? siteName(brand.site) : brand.name}
           <ArrowUpRight size={12} />
         </a>
       )}
@@ -231,7 +237,7 @@ const Form = ({ cfg }: { cfg: PageConfig }) => {
     } catch {
       setSaid({
         ok: false,
-        text: "This browser can't encrypt: use a current Chrome, Safari, Edge or Firefox",
+        text: "This browser can't encrypt. Use a current Chrome, Safari, Edge or Firefox",
       })
     }
   }
@@ -243,7 +249,15 @@ const Form = ({ cfg }: { cfg: PageConfig }) => {
           <span className="text-go">
             <CircleCheck size={40} />
           </span>
-          <h1 className="text-title font-semibold text-ink">All received</h1>
+          <h1
+            tabIndex={-1}
+            ref={(el) => {
+              el?.focus()
+            }}
+            className="text-title font-semibold text-ink outline-none"
+          >
+            All received
+          </h1>
           <p className="m-0 text-read text-ink2">{cfg.title}</p>
         </div>
       </Card>
@@ -288,7 +302,7 @@ const Form = ({ cfg }: { cfg: PageConfig }) => {
           <span
             className={`inline-flex items-center gap-1.5 text-ui ${said.ok ? "text-go" : "text-red"}`}
           >
-            {said.ok ? <CircleCheck /> : <Warning />}
+            {said.ok ? <CircleCheck /> : <TriangleWarning />}
             {said.text}
           </span>
         )}

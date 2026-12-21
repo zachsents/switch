@@ -5,12 +5,11 @@ import { useMutation, useSuspenseQuery } from "@tanstack/react-query"
 import { Button } from "@ui-sdk/react/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip"
 
-import { CircleCheck, CircleDashed, Copy } from "../../request/icons.tsx"
+import { CircleCheck, CircleDashed, Copy, TriangleWarning } from "../../request/icons.tsx"
 import type { RequestRow } from "../../shared/rpc.ts"
 import { when } from "../format.ts"
 import { closeRequestMutation, copyTextMutation } from "../mutations.ts"
 import { requestsQuery } from "../queries.ts"
-import { Stop } from "./marks.tsx"
 import { Section } from "./parts.tsx"
 
 const STATE: Record<string, string> = {
@@ -78,7 +77,7 @@ const Request = ({ r }: { r: RequestRow }) => {
       </div>
       {close.error && (
         <div className="flex items-center gap-2 px-inset pb-1.5 text-small text-ink">
-          <Stop size={12} />
+          <TriangleWarning />
           <span className="min-w-0 flex-1 truncate">{close.error.message}</span>
         </div>
       )}
@@ -111,7 +110,7 @@ export const RequestsPage = () => {
     <article className="min-h-full bg-paper">
       {all.length === 0 && (
         <Section label="Requests">
-          <li className="flex h-line items-center px-inset text-ui text-ink3">Nothing</li>
+          <li className="flex h-line items-center px-inset text-ui text-ink3">No requests</li>
         </Section>
       )}
       {open.length > 0 && (

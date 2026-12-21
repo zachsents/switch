@@ -14,7 +14,7 @@ export const PurgeKey = ({ id, title }: { id: string; title: string }) => {
     <AlertDialog.Root>
       <AlertDialog.Trigger render={<Key />}>Delete</AlertDialog.Trigger>
       <AlertDialog.Portal>
-        <AlertDialog.Backdrop className="fixed inset-0 bg-scrim transition-opacity duration-100 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        <AlertDialog.Backdrop className="fixed inset-0 bg-scrim" />
         <AlertDialog.Popup className="fixed top-[22%] left-1/2 w-[420px] -translate-x-1/2 overflow-hidden rounded-card bg-overlay shadow-float outline-none">
           <AlertDialog.Title className="m-0 flex h-head items-center px-inset text-small font-semibold tracking-[0.06em] text-ink uppercase hairline-b">
             Delete {title}

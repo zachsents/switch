@@ -165,7 +165,7 @@ const GeneratePop = ({ onUse }: { onUse: (v: string) => void }) => {
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="bottom" align="end" sideOffset={4}>
-          <Popover.Popup className="w-[420px] overflow-hidden rounded-card bg-overlay shadow-float outline-none transition-opacity duration-100 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0">
+          <Popover.Popup className="w-[420px] overflow-hidden rounded-card bg-overlay shadow-float outline-none">
             <Generator
               onUse={(v) => {
                 onUse(v)

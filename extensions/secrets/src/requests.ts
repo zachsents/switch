@@ -595,6 +595,12 @@ const brandFor = (v: Vault, r: Kept): Brand => {
   return brandNamed(v.at, from) ?? { ...NEUTRAL, name: from, site: r.site ?? "" }
 }
 
+/** A footer link only when it's https: or mailto: (one kept by an older request is unchecked). */
+const safeSite = (site: string) => {
+  const url = URL.parse(site)
+  return url?.protocol === "https:" || url?.protocol === "mailto:" ? url.href : ""
+}
+
 const configOf = (v: Vault, r: Kept): PageConfig => {
   const b = brandFor(v, r)
   const fields: PageField[] = r.fields.map((f) => ({
@@ -611,7 +617,13 @@ const configOf = (v: Vault, r: Kept): PageConfig => {
       : [{ id: NOTES, label: "Notes", help: "", input: "text", optional: true, received: false }]
   return {
     state: r.closed > 0 ? "closed" : "open",
-    brand: { name: b.name, logo: b.logo, accent: b.accent, footer: b.footer, site: b.site },
+    brand: {
+      name: b.name,
+      logo: b.logo,
+      accent: b.accent,
+      footer: b.footer,
+      site: safeSite(b.site),
+    },
     title: r.title,
     message: r.message,
     fields: r.closed > 0 ? [] : [...fields, ...notes],

@@ -114,7 +114,7 @@ export const ArrowUpRight = ({ size = 18 }: { size?: number }) => (
 const TRIANGLE =
   "M7.63796 3.48996L2.21295 12.89C1.60795 13.9399 2.36395 15.25 3.57495 15.25H14.425C15.636 15.25 16.392 13.9399 15.787 12.89L10.362 3.48996C9.75696 2.44996 8.24296 2.44996 7.63796 3.48996Z"
 
-export const Warning = () => (
+export const TriangleWarning = () => (
   <Duo>
     <path d={TRIANGLE} fill="currentColor" fillOpacity="0.3" />
     <path d={TRIANGLE} {...line} />
