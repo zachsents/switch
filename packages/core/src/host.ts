@@ -29,7 +29,7 @@ import { appendFile } from "node:fs/promises"
 import { connect as dialTcp } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
-import { caffeinate, keepAwake, localMachine, startedBy } from "@switch/agent"
+import { caffeinate, keepAwake, keepClaudeCurrent, localMachine, startedBy } from "@switch/agent"
 import { posixBin } from "@switch/agent/windows"
 import { reportError } from "@switch/brain"
 import type { ErrorReport } from "@switch/brain"
@@ -815,6 +815,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       ),
     ),
   )
+
+  // The Claude Code this machine's turns start (claude-current.ts).
+  yield* Effect.forkScoped(keepClaudeCurrent(options.dir))
 
   const write = (r: Running, m: Json) => {
     r.proc?.write(`${JSON.stringify(m)}\n`)

@@ -115,5 +115,6 @@ export {
   canInstallClaude,
   installClaude,
 } from "./managed-cli.ts"
+export { keepClaudeCurrent } from "./claude-current.ts"
 export { absorb, newTurn, steerPriority } from "./turn.ts"
 export { liveWork } from "./live.ts"

@@ -20,8 +20,8 @@ const Receipt = Schema.Struct({
   platform: Schema.String,
 })
 export const cliDirectory = (state: string) => path.join(state, "providers", "cli", "bin")
-export const cliCommand = (state: string, provider: string) =>
-  Bun.which(provider, { PATH: `${process.env.PATH ?? ""}${path.delimiter}${cliDirectory(state)}` })
+export const cliCommand = (state: string, provider: string, searched = process.env.PATH) =>
+  Bun.which(provider, { PATH: `${searched ?? ""}${path.delimiter}${cliDirectory(state)}` })
 
 const run = async (argv: readonly string[], env: Readonly<Record<string, string>> = {}) => {
   const child = Bun.spawn([...argv], {
