@@ -161,7 +161,7 @@ def entries(what):
         if going:
             out.append(rec)
         else:
-            for p in (path, path[:-5] + ".docker", path[:-5] + ".peak"):
+            for p in (path, path[:-5] + ".docker", path[:-5] + ".lately"):
                 with contextlib.suppress(OSError):
                     os.remove(p)
     return sorted(out, key=lambda r: r["at"])
@@ -175,7 +175,7 @@ def share(rec):
 
 def lately(run):
     """The most a run held in the last minutes, by its meter; 0 when nothing has measured it since."""
-    path = f"{DIR}/runs/{run}.peak"
+    path = f"{DIR}/runs/{run}.lately"
     try:
         fresh = time.time() - os.path.getmtime(path) < LATELY_S * 1.5
     except OSError:
@@ -184,7 +184,7 @@ def lately(run):
 
 
 class Meter:
-    """Samples what a run holds: its peak, and in its .peak file the most in this stretch of LATELY_S and the last."""
+    """Samples what a run holds: its peak, and in its .lately file the most in this stretch of LATELY_S and the last."""
 
     def __init__(self, run):
         self.run, self.peak, self.now, self.before, self.turned = run, 0, -1, 0, time.time()
@@ -197,7 +197,7 @@ class Meter:
             self.before, self.now, self.turned = self.now, -1, time.time()
         if held > self.now:
             self.now = held
-            with contextlib.suppress(OSError), open(f"{DIR}/runs/{self.run}.peak", "w") as f:
+            with contextlib.suppress(OSError), open(f"{DIR}/runs/{self.run}.lately", "w") as f:
                 f.write(f"{self.now} {self.before}")
 
 
