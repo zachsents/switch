@@ -6,7 +6,7 @@
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/zachsents/switch", "directory": "extensions/3d-analysis" },
   "scripts": {
-    "check": "uvx ruff check --no-cache --select E9,F63,F7,F82 --exclude home . && python3 check.py && python3 test_part_cache.py && python3 test_refusals.py && python3 test_workers.py && python3 test_box_route.py && python3 test_box_gate.py && python3 test_yup_export.py",
+    "check": "uvx ruff check --no-cache --select E9,F63,F7,F82 --exclude home . && python3 check.py && python3 test_part_cache.py && python3 test_refusals.py && python3 test_workers.py && python3 test_box_route.py && python3 test_box_gate.py && python3 test_yup_export.py && python3 test_cfd_follow.py",
     "test:render": "python3 test_render_memory.py",
     "test:support": "python3 test_support_memory.py",
     "test:verify": "python3 test_verify_pairs.py",

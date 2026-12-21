@@ -51,6 +51,8 @@ app.event("cfd_case", "One case of a study: its state, iteration, convergence", 
 
 state = {"started_at": int(time.time() * 1000), "calls": 0, "failed": 0, "last_error": None, "polls": 0,
          "boxes_rented": 0, "boxes_deleted": 0, "last_reap": None}
+wrong = {}  # what's wrong now, by what it's about: the newest is state's last_error
+wrong_guard = threading.Lock()
 locks = {}
 locks_guard = threading.Lock()
 
@@ -61,6 +63,15 @@ def now_ms():
 
 def pt(ms):
     return time.strftime("%a %b %-d %-I:%M %p", time.localtime(ms / 1000)) if ms else None
+
+
+def failing(what, words=None):
+    """Records what's wrong with one thing it does (None: nothing any more); last_error is the newest still wrong."""
+    with wrong_guard:
+        wrong.pop(what, None)
+        if words:
+            wrong[what] = words
+        state["last_error"] = list(wrong.values())[-1] if wrong else None
 
 
 def lock(sid):
@@ -183,6 +194,44 @@ def remote(st, command, stdin=None, timeout=60):
     return done.returncode, done.stdout, done.stderr
 
 
+waits = {}  # a study's follower's ssh, while it waits on the box
+waits_guard = threading.Lock()
+
+
+def has_box(sid):
+    """Whether a study's box should be up, by the study as kept."""
+    return (load(sid) or {}).get("state") in ("booting", "installing", "running", "done")
+
+
+def wait_remote(st, command, timeout):
+    """remote for a follower's long wait, which end_wait ends when the box is deleted."""
+    sid = st["id"]
+    with waits_guard:
+        if not has_box(sid):
+            raise RuntimeError("its box is being deleted")
+        p = subprocess.Popen(ssh_argv(st) + ["bash", "-lc", shlex.quote(command)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        waits[sid] = p
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.communicate()
+        return 124, b"", f"timed out after {timeout} s".encode()
+    finally:
+        with waits_guard:
+            waits.pop(sid, None)
+    return p.returncode, out, err
+
+
+def end_wait(sid):
+    """Ends the follower's wait on a box about to go (its study kept as deleting first, so no new one starts)."""
+    with waits_guard:
+        p = waits.get(sid)
+        if p:
+            p.kill()
+
+
 def text(b):
     return b.decode("utf-8", "replace") if isinstance(b, bytes) else (b or "")
 
@@ -295,7 +344,7 @@ def read_status(st, wait=0):
         after = (st.get("status") or {}).get("updated") or 0
         cmd = (f"python3 {BOX_CFD}/bin/runner.py wait --home {BOX_CFD} --after {after} --timeout {int(wait)} 2>/dev/null || "
                f"{{ sleep {min(int(wait), 20)}; {cmd}; }}")  # a box set up before its runner could wait
-    code, out, err = remote(st, cmd, timeout=int(wait) + 30)
+    code, out, err = (wait_remote if wait else remote)(st, cmd, timeout=int(wait) + 30)
     if code != 0:
         raise RuntimeError(text(err).strip() or f"exit {code}")
     return json.loads(text(out))
@@ -623,7 +672,10 @@ def fail(st, why):
 
 
 def delete_box(st):
-    """Deletes the box and checks Hetzner holds nothing of it any more: the server, its IPs, volumes, snapshots."""
+    """Deletes the box, its follower's wait on it ended first, and checks Hetzner holds nothing of it any more: the
+    server, its IPs, volumes, snapshots."""
+    save(st)
+    end_wait(st["id"])
     box = st.get("box") or {}
     sid = box.get("id")
     if sid:
@@ -678,9 +730,10 @@ def step(sid):
         before = st["state"]
         try:
             advance(st)
+            failing(f"step {sid}")
         except Exception as e:
             st["error"] = f"{type(e).__name__}: {e}"
-            state["last_error"] = f"{st['id']}: {st['error']}"
+            failing(f"step {sid}", f"{st['id']}: {st['error']}")
         emit_study(st, force=st["state"] != before)
         save(st)
 
@@ -690,10 +743,10 @@ def reap():
     try:
         servers = api("GET", "/servers?label_selector=made_by%3Dcfd").get("servers") or []
     except hetzner.HetznerError as e:
-        state["last_error"] = f"reaping: {e}"
+        failing("reaping", f"reaping: {e}")
         return []
     mine = {(s.get("box") or {}).get("id"): s for s in all_studies() if s["state"] in ACTIVE}
-    gone = []
+    gone, kept = [], None
     for srv in servers:
         due = hetzner.parse_label_time((srv.get("labels") or {}).get("delete_by", ""))
         overdue = bool(due and now_ms() > due)
@@ -708,7 +761,8 @@ def reap():
             api("DELETE", f"/servers/{srv['id']}")
             gone.append(srv["name"])
         except hetzner.HetznerError as e:
-            state["last_error"] = f"reaping {srv['name']}: {e}"
+            kept = f"reaping {srv['name']}: {e}"
+    failing("reaping", kept)
     state["last_reap"] = {"at": now_ms(), "deleted": gone}
     return gone
 
@@ -824,7 +878,7 @@ def start(study, ctx, cases=None, name=None, server_type="cpx51", location="hil"
         raise
     except Exception as e:
         state["failed"] += 1
-        state["last_error"] = f"start: {e}"
+        failing("call", f"start: {e}")
         raise
 
 
@@ -1073,7 +1127,7 @@ def keep(study, ctx=None, keep_minutes=None, delete_by=None):
                 "box_state": st.get("box_state")}
     except Exception as e:
         state["failed"] += 1
-        state["last_error"] = f"keep: {e}"
+        failing("call", f"keep: {e}")
         raise
 
 
@@ -1193,6 +1247,7 @@ def heartbeat():
     facts = dict(state, token=bool(hetzner.token()), active=[s["id"] for s in active])
     word = (f"{len(active)} {'study' if len(active) == 1 else 'studies'} running") if active else "Ready"
     app.emit("heartbeat", {"entity": f"sense:{NAME}", "summary": f"{word}; last failed: {error}" if error else word, "facts": facts})
+    failing("call")  # a call that failed is over, its error back with its caller: one beat says so
 
 
 followers = {}
@@ -1229,7 +1284,7 @@ def next_move(st):
     if s in ("running", "done"):
         fresh[st["id"]] = read_status(st, wait=until(st))
     elif s == "installing":
-        remote(st, f"timeout {int(until(st))} cloud-init status --wait > /dev/null 2>&1; true", timeout=int(until(st)) + 30)
+        wait_remote(st, f"timeout {int(until(st))} cloud-init status --wait > /dev/null 2>&1; true", timeout=int(until(st)) + 30)
     elif s == "waiting":
         left = hetzner.QUEUE_RETRY_S - (now_ms() - (st.get("tried_at") or 0)) / 1000
         # gap-filler: Hetzner says nothing when capacity frees up; its rent is asked again each QUEUE_RETRY_S
@@ -1249,12 +1304,16 @@ def following(sid):
             st = load(sid)
             if st is None or st["state"] not in ACTIVE:
                 followers.pop(sid, None)
+                failing(f"step {sid}")
+                failing(f"following {sid}")
                 return
         try:
             next_move(st)
+            failing(f"following {sid}")
         except Exception as e:  # noqa: BLE001
-            state["last_error"] = f"{sid}: following: {type(e).__name__}: {e}"
-            time.sleep(SSH_RETRY_S)
+            if has_box(sid):  # else its box was deleted meanwhile: the wait ending is what was asked for
+                failing(f"following {sid}", f"{sid}: following: {type(e).__name__}: {e}")
+                time.sleep(SSH_RETRY_S)
         step(sid)
         state["polls"] += 1
 
