@@ -181,6 +181,9 @@ export const tail = (file: string, lines: number): string[] => {
 
 const expand = (p: string) => (p.startsWith("~/") ? path.join(homedir(), p.slice(2)) : p)
 
+/** The folder a job runs in: the one given, else the home folder. */
+export const folderOf = (cwd: string | null) => expand(cwd ?? homedir())
+
 const free = (name: string) => {
   if (!NAME.test(name)) {
     throw new Error(`a job's name is letters, digits, . _ or -, at most 64: ${name}`)
@@ -213,7 +216,7 @@ echo $!`
 /** Starts `command` in `cwd` as the job `name`. */
 export const start = (name: string, command: string, cwd: string | null, asked: Asked): Job => {
   free(name)
-  const dir = expand(cwd ?? homedir())
+  const dir = folderOf(cwd)
   if (!existsSync(dir)) {
     throw new Error(`no such folder: ${dir}`)
   }

@@ -81,7 +81,7 @@ const toHost = Schema.Union([
     script: Schema.String,
     lines: Schema.Number,
   }),
-  /** What a script with this run would fail on at once there, answered by `vetted` (script-vet.ts). */
+  /** What's wrong with a script with this run there, answered by `vetted` (script-vet.ts). */
   Schema.Struct({ t: Schema.Literal("vet"), id: Schema.String, run: Schema.String }),
   Schema.Struct({ t: Schema.Literal("rpc"), ...at, message }),
   /** An extension moving away: its folder, stopped already, sent back in `packed` pieces. */
@@ -256,6 +256,8 @@ const toCore = Schema.Union([
     t: Schema.Literal("vetted"),
     id: Schema.String,
     problems: Schema.Array(Schema.String),
+    /** What in it kills by name; a host before it says nothing of that. */
+    kills: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
   Schema.Struct({
     t: Schema.Literal("tailed"),

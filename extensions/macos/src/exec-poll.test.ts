@@ -23,7 +23,7 @@ test("an exec that polls with a sleep loop is refused with the hook's message", 
 })
 
 test("an exec that kills by name is refused with the hook's message, whoever asked", () => {
-  const pkill = killRefusal("`pkill`")
+  const pkill = killRefusal("a `pkill` by name")
   expect(refusalOf(`pkill -x cat`)).toBe(pkill)
   expect(refusalOf(`ssh host 'pkill -f server'`)).toBe(pkill)
   expect(refusalOf(`pkill -x cat`, { person_asked: "stop that server, please" })).toBe(pkill)
@@ -37,6 +37,7 @@ test("an ordinary exec runs as written", () => {
     `sleep 1 && echo ok`,
     `grep -n sleep scripts/ship.sh`,
     `kill 1234; pgrep -fl server`,
+    `pkill -P 1234; kill 1234`,
     `grep -n "pkill -f" scripts/ship.sh`,
   ]) {
     expect(guardExec(c, "/tmp", {}, false)).toBe(c)

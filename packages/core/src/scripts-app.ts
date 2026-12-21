@@ -11,6 +11,7 @@ import {
   sshHeavy,
   tool,
 } from "switch-ext-kit"
+import { killRefusal, scriptKillsByName } from "switch-ext-kit/kills"
 import { Effect, Schema } from "effect"
 
 import { CoreConfig } from "./config.ts"
@@ -64,6 +65,24 @@ const spaceOf = (given: string | undefined) =>
     return yield* brain.read(spaceRead, given, caller.space)
   })
 
+/**
+ * Why a script with this run isn't set on `machine`, or null: it kills by name, refused as in a
+ * turn's Bash command (in its own words, or in a script it runs, which its machine reads), or it
+ * would fail there at once (script-vet.ts), so it's fixed before it runs and files an error. A host
+ * that's offline or doesn't answer vets nothing.
+ */
+const unfit = (machine: string, run: string) =>
+  Effect.gen(function* vetting() {
+    const vetted = yield* (yield* Runtime).vet(machine, run)
+    const named = scriptKillsByName(run, () => null) ?? vetted?.kills ?? null
+    if (named !== null) {
+      return killRefusal(named)
+    }
+    return vetted === null || vetted.problems.length === 0
+      ? null
+      : `Not set: it would fail on ${machine} at once. ${vetted.problems.join(". ")}. Fix it and set it again.`
+  })
+
 const shown = (s: Script) => ({
   name: s.name,
   space: s.space,
@@ -86,7 +105,7 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
       {
         description: `Run a script outside any turn, on a machine (machine; by default the one this turn runs on, where its files are), for what nothing records: a port opening, a file appearing, a page changing, a command's result. It never holds a turn or a deploy.
 - purpose: job for active one-shot work (a check, build or render), watch for a passive wait, timer or monitor, service for a persistent process. Only jobs show in Running.
-- run: the script, sh unless it starts with #!. It's refused when the machine finds it would fail at once: a file it runs that's missing or not executable, or a shell script (its own or one it runs) that doesn't parse.
+- run: the script, sh unless it starts with #!. It's refused when the machine finds it would fail at once: a file it runs that's missing or not executable, or a shell script (its own or one it runs) that doesn't parse. So is one that kills by name (pkill, killall, a kill of what pgrep lists): keep each pid as it starts (\`cmd & P=$!\`) and kill that, or \`pkill -P $P\` for what it started.
 - It fires an event with \`switch event <event> [json]\` (there even when the script sets its own PATH): recorded in this space as type <event>, source script, payload {stream: "scripts/<name>", script: <name>, space, data: <json>}. Watch it with expect's when: {"from": "events", "where": [{"field": "type", "op": "==", "value": "<event>"}, {"field": "payload.script", "op": "==", "value": "<name>"}]}.
 - Ending on its own is the event script.ended, data {code, tail} (its exit code and last lines; a failure that printed nothing has a note saying so), the same way: watch that for a command's end. While your work is live its failure comes to you alone, so make it print why it fails. Exit 75 (EX_TEMPFAIL) when it should come back later (a guard refused for now): it ends without counting as a failure.
 - A deploy or a host's restart leaves it running. After a reboot or a kill it's started again from the top (list shows restarts), so write it safe to rerun.
@@ -143,14 +162,9 @@ export const scriptsApp = defineApp<Brain | Runtime | CoreConfig>({
           if (found !== null) {
             return yield* new Rejected({ reason: refusal(`run ${found}`), check: true })
           }
-          // What it would fail on at once there (script-vet.ts): refused, so it's fixed before it
-          // runs and files an error. A host that's offline or doesn't answer vets nothing.
-          const problems = yield* (yield* Runtime).vet(machine, input.run)
-          if (problems !== null && problems.length > 0) {
-            return yield* new Rejected({
-              reason: `Not set: it would fail on ${machine} at once. ${problems.join(". ")}. Fix it and set it again.`,
-              check: true,
-            })
+          const wrong = yield* unfit(machine, input.run)
+          if (wrong !== null) {
+            return yield* new Rejected({ reason: wrong, check: true })
           }
           const space = yield* spaceOf(input.space)
           const id = scriptId(space, name)

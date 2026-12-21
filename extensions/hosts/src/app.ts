@@ -25,6 +25,7 @@ import {
   all,
   alive,
   check,
+  folderOf,
   forget,
   matching,
   named,
@@ -36,6 +37,7 @@ import {
 } from "./jobs.ts"
 import type { Job } from "./jobs.ts"
 import { unfollowedWhy } from "./failing.ts"
+import { killRefusal, killsByName } from "./kills.ts"
 import { about, machineName, vitals } from "./probe.ts"
 
 const machine = machineName
@@ -353,6 +355,11 @@ const runTool = tool(
         return yield* new Rejected({
           reason: "Reserved for live services. Start jobs on a worker.",
         })
+      }
+      // On every machine, one that kills by name is refused, as in a turn's Bash command (kills.ts).
+      const byName = killsByName(input.command, folderOf(input.cwd ?? null))
+      if (byName !== null) {
+        return yield* new Rejected({ reason: killRefusal(byName), check: true })
       }
       let { command } = input
       if (personal()) {

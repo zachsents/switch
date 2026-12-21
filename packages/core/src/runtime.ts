@@ -80,6 +80,7 @@ import {
   releaseOf,
 } from "./release.ts"
 import { remoteMachine } from "./remote.ts"
+import type { Vetted } from "./script-vet.ts"
 import { SpawnDelayed } from "./stalls.ts"
 import type { SpawnDelay } from "./stalls.ts"
 import { loopsEvents } from "./loops.ts"
@@ -166,10 +167,10 @@ export class Runtime extends Context.Service<
     /** A script's last lines of output, from the host on `machine`: null when it's offline. */
     readonly tail: (machine: string, script: string, lines: number) => Effect.Effect<string | null>
     /**
-     * What a script with this run would fail on at once on `machine`, from its host (script-vet.ts):
-     * null when it's offline or doesn't answer.
+     * What's wrong with a script with this run on `machine`, from its host (script-vet.ts): null
+     * when it's offline or doesn't answer.
      */
-    readonly vet: (machine: string, run: string) => Effect.Effect<readonly string[] | null>
+    readonly vet: (machine: string, run: string) => Effect.Effect<Vetted | null>
     /** Said to every host linked: how many. */
     readonly tell: (m: ToHost) => Effect.Effect<number>
     /** When each host linked now linked. */
@@ -700,7 +701,7 @@ export const runtimeLayer = (options: {
       // Tails asked of hosts, by request id.
       const tails = new Map<string, (text: string | null) => void>()
       // Vets asked of hosts, by request id.
-      const vets = new Map<string, (problems: readonly string[]) => void>()
+      const vets = new Map<string, (found: Vetted) => void>()
 
       /** Extensions never placed go to the first machine with what they need. */
       const suggest = (machine: string, provides: readonly string[]) =>
@@ -764,7 +765,7 @@ export const runtimeLayer = (options: {
         } else if (m.t === "beat") {
           host.link.send({ t: "beat" })
         } else if (m.t === "vetted") {
-          vets.get(m.id)?.(m.problems)
+          vets.get(m.id)?.({ problems: m.problems, kills: m.kills ?? null })
           vets.delete(m.id)
         } else if (m.t === "tailed") {
           tails.get(m.id)?.(m.text)
@@ -1145,15 +1146,15 @@ export const runtimeLayer = (options: {
             Effect.map((found) => Option.getOrNull(found)),
           ),
         vet: (machine, run) =>
-          Effect.callback<readonly string[] | null>((resume) => {
+          Effect.callback<Vetted | null>((resume) => {
             const host = hosts.get(machine)
             if (host === undefined) {
               resume(Effect.succeed(null))
               return Effect.void
             }
             const id = crypto.randomUUID()
-            vets.set(id, (problems) => {
-              resume(Effect.succeed(problems))
+            vets.set(id, (found) => {
+              resume(Effect.succeed(found))
             })
             host.link.send({ t: "vet", id, run })
             return Effect.sync(() => {

@@ -1546,9 +1546,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         void scripts
           .vet(m.run)
           // A vet that broke finds nothing: the script runs as it would have.
-          .catch(() => [])
-          .then((problems) => {
-            emit({ t: "vetted", id: m.id, problems })
+          .catch(() => ({ problems: [], kills: null }))
+          .then((found) => {
+            emit({ t: "vetted", id: m.id, ...found })
             return null
           })
       } else if (m.t === "pack") {

@@ -44,6 +44,7 @@ import { removeWithin } from "switch-ext-kit"
 import { scriptSpec } from "./link.ts"
 import { shellSyntax, vet } from "./script-vet.ts"
 import type { ScriptSpec, ToCore } from "./link.ts"
+import type { Vetted } from "./script-vet.ts"
 
 const MAX_LOG = 5 * 1024 * 1024
 const STOP_GRACE_MS = 10_000
@@ -580,10 +581,10 @@ export const makeScripts = (options: {
     }
   }
 
-  /** What a script with this run would fail on at once here (script-vet.ts); none on Windows. */
-  const vetRun = async (run: string): Promise<string[]> => {
+  /** What's wrong with a script with this run, here (script-vet.ts); nothing on Windows. */
+  const vetRun = async (run: string): Promise<Vetted> => {
     if (WINDOWS) {
-      return []
+      return { problems: [], kills: null }
     }
     const env = options.env()
     return await vet(run, {

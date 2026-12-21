@@ -7,6 +7,8 @@
 // The run is read as a shell reads it, roughly: only what's certain is checked. A word with a
 // variable (other than $HOME) or a glob, a relative path (a run starts in a folder of its own), and
 // a path the run names before it runs it (it may write or chmod it first) are left alone.
+// With that comes what in it kills by name, or in a script it runs there, which is refused as in a
+// turn's Bash command (switch-ext-kit's kills.ts); a script already set runs on as it was.
 import {
   accessSync,
   closeSync,
@@ -20,6 +22,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { killsByName, scriptKillsByName } from "switch-ext-kit/kills"
 
 /** A word of a run: its text with quotes taken off and $HOME put in; `dynamic` when that's unknown. */
 export interface Word {
@@ -629,18 +632,39 @@ const checkOwn = async (run: string, options: VetOptions) => {
   }
 }
 
-/** What would fail at once in a script with this run, on this machine: none when it's fine. */
-export const vet = async (run: string, options: VetOptions): Promise<string[]> => {
+/** The script a command runs, by its path or by a shell, unless the run may have written it first. */
+const scriptOf = (c: Command) => {
+  const name = path.basename(c.word.value)
+  const script = SHELLS.has(name) ? scriptArg(c.args, true) : c.word
+  const file = READERS.has(name) ? null : certain(script ?? undefined)
+  return file === null || c.before.has(file) ? null : file
+}
+
+/** What's wrong with a script as it's set, on this machine. */
+export interface Vetted {
+  /** What would fail at once: none when it's fine. */
+  readonly problems: readonly string[]
+  /** What kills by name in it, or in a script it runs, as its refusal's subject; null for nothing. */
+  readonly kills: string | null
+}
+
+/** What would fail at once in a script with this run, or kills by name in it, on this machine. */
+export const vet = async (run: string, options: VetOptions): Promise<Vetted> => {
   const own = await checkOwn(run, options)
   const done = new Set<string>()
   // Another language's run isn't read as a shell's.
-  const checks = own.shell
-    ? commands(run, options.home)
-        .map((c) => checkOf(c, options, done))
-        .filter((c) => c !== null)
-    : []
+  const all = own.shell ? commands(run, options.home) : []
+  const checks = all.map((c) => checkOf(c, options, done)).filter((c) => c !== null)
   const found = await Promise.all(checks.map(async (check) => await check()))
-  return [own.problem, ...found].filter((p) => p !== null)
+  const kills = [
+    scriptKillsByName(run.replaceAll(/\$\{HOME\}|\$HOME\b/gu, options.home)),
+    // Each script it runs, as a command that runs it is read.
+    ...all.map(scriptOf).map((file) => (file === null ? null : killsByName(`sh '${file}'`))),
+  ]
+  return {
+    problems: [own.problem, ...found].filter((p) => p !== null),
+    kills: kills.find((k) => k !== null) ?? null,
+  }
 }
 
 /** A shell's `-n` over a script file, by a process: its complaint, or null when it reads. */

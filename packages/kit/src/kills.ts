@@ -3,9 +3,11 @@
 // reads the extensions through among them; on Dec 11 one with -f had ended every extension, Claude
 // session and app there. So a pkill or killall is refused, and a kill given what pgrep, pidof or ps
 // lists in the same command, whatever they'd match: a pid is recorded when its process starts, or
-// read off a list first. One reading of a command for it, shared by the core's hook on a turn's Bash
-// command and the macOS extension's exec; a script it runs is read as the sleep rule's are (poll.ts).
-import { inLines } from "./poll.ts"
+// read off a list first. What one process started, by its exact pid alone (`pkill -P <pid>`), isn't
+// by name. One reading of a command for it, shared by the core's hook on a turn's Bash command, the
+// macOS extension's exec, the hosts extension's run and a script as it's set (scripts-app.ts); a
+// script a command runs is read as the sleep rule's are (poll.ts).
+import { foreign, inLines } from "./poll.ts"
 import {
   assignment,
   commandsOf,
@@ -26,6 +28,8 @@ const CLOSES = new Set(["done", "fi", "esac", "}"])
 const VALUED = /^-[IJadgsu]$/u
 /** What `timeout` and `nice -n` are given. */
 const AMOUNT = /^[\d.]+[smhd]?$/u
+/** A signal, as pkill is given one (`-9`, `-TERM`). */
+const SIGNAL = /^-(?:\d+|[A-Z]{2}[A-Z\d]*)$/u
 const DEPTH = 3
 
 /** Where a command's own program stands in its words. */
@@ -44,12 +48,26 @@ const programAt = (words: readonly string[]) => {
   return at
 }
 
+/**
+ * Whether a pkill or pgrep is given a parent's pid and nothing else but a signal (`-P <pid>`): what
+ * that process started, with no name to match others' by. What launchd or init (1) did is everyone's.
+ */
+const byParent = (name: string, args: readonly string[]) => {
+  const asked = args.filter((a) => !SIGNAL.test(a)).join(" ")
+  const pids = /^-P ?(?<pids>\S*)$/u.exec(asked)?.groups?.pids
+  return /^p(?:kill|grep)$/u.test(name) && pids !== undefined && !pids.split(",").includes("1")
+}
+
 /** The text a command has a shell run: `sh -c`'s, `eval`'s and `trap`'s words, or `ssh`'s. */
 const handed = (words: readonly string[]) => {
   const [program = "", ...rest] = words
   const name = nameOf(program)
-  if (name === "eval" || name === "trap") {
+  if (name === "eval") {
     return rest.join(" ")
+  }
+  // The signals it's trapped on, after it, aren't its words.
+  if (name === "trap") {
+    return rest.find((w) => w !== "--") ?? null
   }
   return SHELLS.has(name) ? dashC(rest) : (sshCall(words)?.command ?? null)
 }
@@ -86,8 +104,9 @@ const holds = (words: readonly string[], listed: ReadonlySet<string>) =>
 const one = ({ words, inner }: SimpleCommand, s: Scope, fed: boolean): Found => {
   const at = programAt(words)
   const name = nameOf(words[at] ?? "")
-  if (BY_NAME.has(name)) {
-    return { kill: `\`${name}\``, lists: false }
+  const children = byParent(name, words.slice(at + 1))
+  if (BY_NAME.has(name) && !children) {
+    return { kill: `a \`${name}\` by name`, lists: false }
   }
   const within = walk(inner, s)
   const text = s.depth < DEPTH ? handed(words.slice(at)) : null
@@ -101,8 +120,8 @@ const one = ({ words, inner }: SimpleCommand, s: Scope, fed: boolean): Found => 
   }
   const given = fed || within.lists || holds(words, s.listed)
   // `kill -0` only asks whether it's there.
-  if (name === "kill" && given && words[at + 1] !== "-0") {
-    return { kill: "a `kill` given what `pgrep` or `ps` lists", lists: false }
+  if ((name === "kill" || BY_NAME.has(name)) && given && words[at + 1] !== "-0") {
+    return { kill: `a \`${name}\` given what \`pgrep\` or \`ps\` lists`, lists: false }
   }
   for (const v of sets(words, at)) {
     if (given) {
@@ -111,7 +130,7 @@ const one = ({ words, inner }: SimpleCommand, s: Scope, fed: boolean): Found => 
       s.listed.delete(v)
     }
   }
-  return { lists: given || run.lists || LISTS.has(name) }
+  return { lists: given || run.lists || (LISTS.has(name) && !children) }
 }
 
 const walk = (commands: readonly SimpleCommand[], s: Scope): Found => {
@@ -131,15 +150,27 @@ const walk = (commands: readonly SimpleCommand[], s: Scope): Found => {
 /**
  * What in a shell command kills by name, as a refusal's subject, or null: a pkill or killall, or a
  * kill given what pgrep, pidof or ps lists in the same command (by a pipe, a substitution or a
- * variable), read into `sh -c`, ssh, and the scripts it runs that git doesn't track.
+ * variable), read into `sh -c`, ssh, and the scripts it runs that git doesn't track (`read` gives
+ * one's text: null for a script that isn't on this machine).
  */
-export const killsByName = (command: string, cwd?: string): string | null =>
+export const killsByName = (
+  command: string,
+  cwd?: string,
+  read?: (file: string) => string | null,
+): string | null =>
   inLines(
     command,
     (text) => walk(commandsOf(text), { listed: new Set(), fed: false, depth: 0 }).kill ?? null,
     cwd,
+    read,
   )
+
+/** `killsByName` for the text of a script of its own: one of another language has none. */
+export const scriptKillsByName = (
+  text: string,
+  read?: (file: string) => string | null,
+): string | null => (foreign(text) ? null : killsByName(text, "/", read))
 
 /** Why a kill by name (`found`, as `killsByName` gives it) is refused, and what to do instead. */
 export const killRefusal = (found: string): string =>
-  `Refused: ${found}: it stops whatever matches, not only what's yours. Kill by exact pid: record it when you start something (\`cmd & echo $! > cmd.pid\`), or list the matches in a command of their own first (\`pgrep -fl cmd\`), then \`kill\` the pids that are yours.`
+  `Refused: ${found}: it stops whatever matches, not only what's yours. Kill by exact pid: record it when you start something (\`cmd & echo $! > cmd.pid\`), or list the matches in a command of their own first (\`pgrep -fl cmd\`), then \`kill\` the pids that are yours. \`pkill -P <pid>\`, with no name, stops what one of yours started.`

@@ -75,8 +75,9 @@ export const textOf = (file: string): string | null => {
   }
 }
 
-// A script of another language, by its first line.
-const FOREIGN = /^#!(?!.*(?:\/|\s)(?:sh|bash|zsh|dash|ksh)\b)/u
+/** Whether a script's text is another language's, by its first line. */
+export const foreign = (text: string): boolean =>
+  /^#!(?!.*(?:\/|\s)(?:sh|bash|zsh|dash|ksh)\b)/u.test(text)
 
 // Whether git tracks the file: a repository's own script, not one an agent just wrote.
 const tracked = (file: string) =>
@@ -87,12 +88,14 @@ const tracked = (file: string) =>
 
 /**
  * What `find` finds in the lines a shell command runs: its own, or those of a script file it runs
- * (which it then names), unless git tracks that. `cwd` resolves relative paths.
+ * (which it then names), unless git tracks that. `cwd` resolves relative paths; `read` gives a
+ * script file's text, null for one that isn't here.
  */
 export const inLines = (
   command: string,
   find: (text: string) => string | null,
   cwd: string = process.cwd(),
+  read: (file: string) => string | null = textOf,
   depth = 0,
 ): string | null => {
   const written = new Map<string, string>()
@@ -115,11 +118,11 @@ export const inLines = (
   const dirs = [cwd, ...[...own.matchAll(CD)].map((m) => resolve(m.groups?.path ?? "", cwd))]
   const scripts = [...own.matchAll(READ), ...own.matchAll(RUN)].map((m) => m.groups?.path ?? "")
   for (const file of scripts.flatMap((p) => dirs.map((dir) => resolve(p, dir)))) {
-    const body = written.get(file) ?? textOf(file)
+    const body = written.get(file) ?? read(file)
     const inner =
-      body === null || FOREIGN.test(body)
+      body === null || foreign(body)
         ? null
-        : inLines(body, find, path.dirname(file), depth + 1)
+        : inLines(body, find, path.dirname(file), read, depth + 1)
     if (inner !== null && !tracked(file)) {
       return `${inner}, in ${path.basename(file)}`
     }

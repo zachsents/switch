@@ -33,9 +33,10 @@
 // carrying no mark, has the same hook too (`--standalone`, in ~/.claude/settings.json), as on Dec 13
 // one stopped what it shouldn't have over ssh; their own terminal's ssh stays as it is. Until then
 // a guard made by hand outside the repository did this, and refused the backup pull's timestamp.
-// On every machine, an agent's kill by name is refused (switch-ext-kit's kills.ts): a pkill, a
-// killall, or a kill given what pgrep or ps lists in the same command. On Dec 11 and Dec 21 one
-// meant for a task's own process ended every extension on a Mac, or cut its host off from them.
+// On every machine, an agent's kill by name is refused (switch-ext-kit's kills.ts): a pkill or
+// killall given a name, or a kill given what pgrep or ps lists in the same command. On Dec 11 and
+// Dec 21 one meant for a task's own process ended every extension on a Mac, or cut its host off from
+// them.
 import { existsSync, lstatSync, mkdirSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"

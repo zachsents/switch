@@ -1,11 +1,12 @@
 // An agent's kill by name is refused, whatever it would match: a pkill or killall, or a kill given
 // what pgrep or ps lists in the same command. On Dec 21 a task's `pkill -x cat` cut a Mac off from
 // its 21 extensions; on Dec 11 one with -f had ended every extension, Claude session and app there.
+// What one process started, by its exact pid with no name (`pkill -P <pid>`), isn't by name.
 import { afterAll, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { killsByName } from "switch-ext-kit/kills"
+import { killsByName, scriptKillsByName } from "switch-ext-kit/kills"
 
 const dir = mkdtempSync(path.join(tmpdir(), "kills-guard-"))
 afterAll(() => {
@@ -19,7 +20,6 @@ const refused = [
   `pkill -f "cat" -U someone -x 2>/dev/null; rm -f /tmp/x; cat ~/notes.md`,
   // Whatever the pattern or options, and whatever runs it.
   `cd app && pkill -f "vite --port 5173"; sleep 1; npm run dev`,
-  `pkill -P 4242`,
   `killall -9 node || true`,
   `/usr/bin/pkill node`,
   `sudo -u someone killall node`,
@@ -27,6 +27,18 @@ const refused = [
   `nohup pkill -f server > /dev/null 2>&1 &`,
   `if curl -sf localhost:3000; then pkill -f server; fi`,
   `stop() { pkill -f server; }; stop`,
+  `trap 'pkill -f server' EXIT`,
+  // A parent's pid with a name too, one given by a listing, all but its own, or launchd's.
+  `pkill -P $$ -x tail`,
+  `pkill -P 4242 node`,
+  `pkill -P $A $B`,
+  `pkill -P $(pgrep -f server)`,
+  `pgrep -f server | xargs -n1 pkill -P`,
+  `P=$(pgrep server); pkill -P $P`,
+  `pkill -v -P 4242`,
+  `pkill -P 1`,
+  `kill $(pgrep -P 1)`,
+  `kill $(pgrep -P $$ tail)`,
   // A kill of what a listing gives: substituted, piped, or by a variable or a loop.
   `kill $(pgrep -f server.ts)`,
   `kill -9 \`pidof server\` 2>/dev/null`,
@@ -61,6 +73,16 @@ const allowed = [
   `node server.ts & P=$!; sleep 1; kill $P; wait $P`,
   `node server.ts & echo $! > server.pid; curl -s localhost:3000; kill $(cat server.pid)`,
   `kill -- -$PGID`,
+  // What one of its own started, by that one's pid alone.
+  `pkill -P 4242`,
+  `pkill -TERM -P "$server" 2>/dev/null; kill "$server"`,
+  `[ -n "$P" ] && { pkill -9 -P$P; kill $P; } || true`,
+  `pkill -P "$(cat server.pid)"; kill "$(cat server.pid)"`,
+  `trap 'pkill -P $$' EXIT INT TERM; node a.ts & node b.ts & wait`,
+  `ssh mini 'pkill -P 4242; kill 4242'`,
+  `kill $(pgrep -P $$)`,
+  `pgrep -P $P | xargs kill`,
+  `tree() { for c in $(pgrep -P $1); do tree $c; done; kill $1; }; tree $P`,
   `kill %1; kill $(jobs -p)`,
   `for p in 1234 5678; do ps -p $p > /dev/null && kill $p; done`,
   `ssh mini 'kill 1234; sleep 1; pgrep -fl node'`,
@@ -109,9 +131,16 @@ test("a kill by pid, a listing, and the words in quotes or a search run", () => 
 test("a script it runs is read, unless it's a repository's own or another language's", () => {
   writeFileSync(path.join(dir, "stop.sh"), "#!/bin/sh\ncd /tmp\npkill -f server\n")
   writeFileSync(path.join(dir, "stop.py"), "#!/usr/bin/env python3\npkill = 1\n")
-  expect(killsByName("cd /tmp; sh stop.sh", dir)).toBe("`pkill`, in stop.sh")
-  expect(killsByName(`nohup ${dir}/stop.sh &`)).toBe("`pkill`, in stop.sh")
+  expect(killsByName("cd /tmp; sh stop.sh", dir)).toBe("a `pkill` by name, in stop.sh")
+  expect(killsByName(`nohup ${dir}/stop.sh &`)).toBe("a `pkill` by name, in stop.sh")
   expect(killsByName("./stop.py", dir)).toBe(null)
+  // Nor is a script on another machine.
+  expect(killsByName("sh stop.sh", dir, () => null)).toBe(null)
+  // A script's own first line says its language; a command's is a comment to the shell it's given.
+  const python = "#!/usr/bin/env python3\npkill -f server\n"
+  expect(scriptKillsByName(python)).toBe(null)
+  expect(scriptKillsByName("#!/bin/zsh -e\npkill -f server\n")).toBe("a `pkill` by name")
+  expect(killsByName(python)).toBe("a `pkill` by name")
   // The deploy's own script ends its job by name.
   expect(killsByName("sh scripts/ship.sh", repo)).toBe(null)
 })
@@ -133,4 +162,5 @@ test("the hook says what to do instead", () => {
   expect(said).toContain("echo $! > cmd.pid")
   expect(said).toContain("pgrep -fl cmd")
   expect(hook("kill 1234; pgrep -fl cat")).toBe("")
+  expect(hook("pkill -P 1234; kill 1234")).toBe("")
 }, 60_000)

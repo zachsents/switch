@@ -9,6 +9,7 @@ tools, `hosts-<machine>_…`:
   pid. `job` adds a job's log's last lines; `match` lists the processes whose command line holds
   some words.
 - `run`: starts a shell command as a named job, detached, at a lower priority, its output in a log.
+  One that kills by name (`pkill`, `killall`, a kill of what `pgrep` lists) is refused.
 - `watch`: watches a process already running as a named job, by pid or by words in its command.
 - `forget`: forgets an ended job, or stops a running one.
 
