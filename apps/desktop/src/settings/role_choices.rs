@@ -60,7 +60,7 @@ fn serves(role: &str, a: &Capability) -> bool {
     role != "image" && a.available && (role == "turn" || a.completion == Some(true))
 }
 
-const COMPLETION_MODELS: [&str; 3] = ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"];
+const COMPLETION_MODELS: [&str; 3] = ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.6", "anthropic/claude-opus-5.6"];
 const IMAGE_MODELS: [&str; 16] = [
     "openai/gpt-image-2.6-sunburst",
     "openai/gpt-image-2.6-flare",

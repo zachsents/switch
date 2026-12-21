@@ -115,8 +115,8 @@ const projection: Projection = {
 }
 export const completionModels = [
   "anthropic/claude-haiku-5.5",
-  "anthropic/claude-sonnet-5.5",
-  "anthropic/claude-opus-5.5",
+  "anthropic/claude-sonnet-5.6",
+  "anthropic/claude-opus-5.6",
 ]
 /** The Gateway's image models, newest of each maker; the agent can name any other. */
 export const imageModels = [

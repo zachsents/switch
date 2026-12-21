@@ -49,7 +49,7 @@ export const claude: Profile = {
 // The gateway's small models, for the other defaults' background roles.
 const gatewayRoles = {
   triage: { provider: "gateway", id: "anthropic/claude-haiku-5.5" },
-  gate: { provider: "gateway", id: "anthropic/claude-sonnet-5.5" },
+  gate: { provider: "gateway", id: "anthropic/claude-sonnet-5.6" },
   decision: luna,
   browse: jev,
   image,

@@ -3,8 +3,9 @@
 // subscriptions don't bill per token, so these only weigh what a turn used.
 //
 // Looked up 2026-11-19:
-// - Claude: platform.claude.com/docs/en/about-claude/pricing, code.claude.com/docs/en/model-config.
-//   The CLI aliases resolve to claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5.
+// - Claude, 2026-12-21: platform.claude.com/docs/en/about-claude/pricing and models/overview.
+//   Claude Code 2.1.354's aliases resolve to claude-opus-5-6, claude-sonnet-5-6 and
+//   claude-haiku-5-5 (no Haiku 5.6); 5.6 is priced as 5.5 was.
 // - Codex: `model/list` from `codex app-server` 0.164.0 on a ChatGPT login (gpt-6.1-terra
 //   default, gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna, gpt-5.6-*); prices from
 //   developers.openai.com/api/docs/pricing. The docs also name gpt-6.2-astra and gpt-6.2-sol,
@@ -194,7 +195,7 @@ const DIGITS = /^\d+$/u
 const SUFFIX = /(?:-(?:\d{8}|minimal|low|medium|high|xhigh|max))?(?:\[\w+\])?$/u
 
 /**
- * A model's display name from its id: "claude-opus-5-5" is "Opus 5.5", "gpt-6-astra" "GPT-6 Astra",
+ * A model's display name from its id: "claude-opus-5-6" is "Opus 5.6", "gpt-6-astra" "GPT-6 Astra",
  * "gemini-4-neon-xhigh" "Gemini 4 Neon".
  */
 export const modelName = (id: string) => {
