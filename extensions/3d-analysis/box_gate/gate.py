@@ -27,6 +27,7 @@ import time
 
 DIR = "/run/boxgate"
 PEAKS = "/var/lib/boxgate/peaks.json"
+KILLS = "/var/lib/boxgate/kills.json"
 CGROUP = "/sys/fs/cgroup"
 GB = 1024 ** 3
 RESERVE = 1 * GB  # kept free for the box itself: sshd, the databases, the page cache
@@ -136,6 +137,10 @@ def scope(run):
     return f"{CGROUP}/boxgate.slice/boxgate-{run}.scope"
 
 
+def populated(run):
+    return "populated 1" in read(f"{scope(run)}/cgroup.events")
+
+
 def born(pid):
     return read(f"/proc/{pid}/stat").rpartition(")")[2].split()[19:20]
 
@@ -151,7 +156,7 @@ def entries(what):
         rec = load(path)
         if not rec:
             continue
-        going = alive(rec) or (what == "runs" and "populated 1" in read(f"{scope(rec['id'])}/cgroup.events"))
+        going = alive(rec) or (what == "runs" and populated(rec["id"]))
         if going:
             out.append(rec)
         else:
@@ -260,6 +265,9 @@ def killed(rec, code):
 
 
 def verdict(how, rec, peak):
+    with locked():  # box_status shows the last ones, for a run nobody was waiting on
+        save(KILLS, [*(load(KILLS) or []), {"id": rec["id"], "what": rec["key"], "at": time.strftime("%H:%M:%SZ", time.gmtime()),
+                                            "limit_gb": gb(rec["limit"]), "by": how}][-10:])
     if how == "limit":
         said = "the memory_gb it was given" if rec["said"] else "all it could be given: nobody said what it needs"
         return (f"KILLED FOR MEMORY: the run reached its limit of {gb(rec['limit'])} GB ({said}). Nothing else on the box was "
@@ -382,8 +390,37 @@ def carry(rec, argv, cwd, report):
     # one that failed may have stopped early: it counts only when it took more than was known
     if not rec["light"] and (how == "limit" or not code or peak[0] > max(GB, (remembered(rec["key"]) or 0) / 1.25)):
         remember(rec["key"], rec["limit"] if how == "limit" else peak[0])
-    report.note(state="ended", limit_gb=gb(rec["limit"]), peak_gb=round(peak[0] / GB, 2))
+    going = not how and populated(ident)
+    report.note(state="ended", limit_gb=gb(rec["limit"]), peak_gb=round(peak[0] / GB, 2), left_running=going)
+    if going:  # it left work in the background: that's watched to its end by a process of its own
+        with open(report.path and os.path.join(os.path.dirname(report.path), "left.lock") or os.devnull, "w") as lock:
+            if report.path:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "left", json.dumps(rec), json.dumps(report.facts), report.path or ""],
+                             stdin=subprocess.DEVNULL, stdout=lock, stderr=subprocess.DEVNULL, start_new_session=True)
     return code
+
+
+def left(rec, facts, path):
+    """Watches what a finished run left in the background until it's over, and says if it was killed for memory. Its
+    stdout is the job's left.lock, held until then."""
+    peak = int(facts["peak_gb"] * GB)
+    # periodic: samples what it holds, as carry does
+    while populated(rec["id"]):
+        peak = max(peak, used(scope(rec["id"])))
+        time.sleep(1)
+    how = killed(rec, 137)
+    if not rec["light"] and peak > (remembered(rec["key"]) or 0) / 1.25:
+        remember(rec["key"], rec["limit"] if how == "limit" else peak)
+    report = Report(path or None)
+    report.facts = facts
+    if how:
+        words = "What it left running in the background was " + verdict(how, rec, peak)
+        report.note(killed_for_memory=words)
+        if path:
+            with open(os.path.join(os.path.dirname(path), "out"), "a") as f:
+                f.write(f"\n[box] {words}\n")
+    report.note(left_running=False, peak_gb=round(peak / GB, 2))
 
 
 def over_ssh():
@@ -406,7 +443,8 @@ def status():
     return {"total_gb": gb(meminfo("MemTotal")), "available_gb": gb(meminfo("MemAvailable")), "free_to_give_gb": gb(max(0, free)),
             "running": [{"id": r["id"], "what": r["key"], "for_s": round(now - r["started"]), "uses_gb": gb(used(scope(r["id"]))),
                          "needs_gb": gb(r["need"]), "limit_gb": gb(r["limit"])} for r in runs if not r["light"]],
-            "queued": [{"id": r["id"], "what": r["key"], "for_s": round(now - r["since"]), "needs_gb": gb(r["need"])} for r in line]}
+            "queued": [{"id": r["id"], "what": r["key"], "for_s": round(now - r["since"]), "needs_gb": gb(r["need"])} for r in line],
+            "killed_for_memory": load(KILLS) or []}
 
 
 def stop(ident):
@@ -437,12 +475,17 @@ def main():
     sub.add_parser("ssh")
     sub.add_parser("status")
     sub.add_parser("stop").add_argument("id")
+    after = sub.add_parser("left")
+    for word in ("rec", "facts", "path"):
+        after.add_argument(word)
     a = ap.parse_args()
     if a.do == "run":
         report = Report(a.state)
         rec = admit(a.id, read(a.command), a.cwd, report, a.need)
         argv = ["timeout", "-k", "10", str(a.timeout), "bash", "-l", a.script]
         sys.exit(carry(rec, argv, None, report) if rec else 75)
+    if a.do == "left":
+        return left(json.loads(a.rec), json.loads(a.facts), a.path)
     if a.do == "ssh":
         sys.exit(over_ssh())
     print(json.dumps(status() if a.do == "status" else stop(a.id)))

@@ -396,6 +396,11 @@ def job_result(b, job, wait_until):
     if facts.get("killed_for_memory"):
         res["killed_for_memory"] = facts["killed_for_memory"]
     res.update(exit=code, timed_out=code == 124)
+    if facts.get("left_running"):
+        tell_end(job)
+        res.update(left_running=True, next="what it left in the background still counts toward its memory and is stopped past it; "
+                                           f"an analysis.box_run event with payload.data.facts.job {job!r} says when it's over. Run it in the foreground "
+                                           "instead: a long run answers its job id and ends the same way")
     brought = bring(b, job)
     if brought:
         res["fetched"] = brought
@@ -481,6 +486,9 @@ def watch(job):
             except Exception as e:  # noqa: BLE001 - Hetzner or ssh didn't answer: the run goes on, so does this
                 state["last_error"] = f"watching {job}: {type(e).__name__}: {e}"
                 time.sleep(30)
+                continue
+            if res.get("left_running"):
+                remote(b, f"timeout {WAIT_S} flock -s /root/jobs/{job}/left.lock true", timeout=WAIT_S + 30)
                 continue
             if "exit" in res:
                 facts.update(state="ended", exit=res["exit"], timed_out=res["timed_out"], tail=res["output"][-1500:],
