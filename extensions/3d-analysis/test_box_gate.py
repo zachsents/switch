@@ -69,6 +69,9 @@ assert gate.share(f) == 10 * GB
 # a server left up counts for what it has held, not for its guess
 holds = {gate.scope("g"): GB}
 g = rec("g", 6, said=False)
-assert gate.may_take(g) == 5 * GB and gate.may_take({**g, "started": time.time() - 400}) == GB // 2
+assert gate.may_take(g) == 5 * GB and gate.may_take({**g, "started": time.time() - 400}) == GB * 3 // 4
+gate.alive = lambda rec: rec.get("going", True)
+said = {**rec("g", 6), "started": time.time() - 400}  # a said need counts in full while the run goes, not for what it left
+assert gate.may_take(said) == 5 * GB and gate.may_take({**said, "going": False}) == GB * 3 // 4
 assert gate.guess(["bun install", "bun run check"]) == gate.GUESS_TESTS and gate.guess(["bun run build", "bunx playwright test"]) == gate.GUESS
 print("box gate: heavy work told from looks, and a run let in only when its memory is there")

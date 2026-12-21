@@ -33,7 +33,8 @@ GB = 1024 ** 3
 RESERVE = 1 * GB  # kept free for the box itself: sshd, the databases, the page cache
 GUESS = 3 * GB  # a heavy run nobody has measured: a build, a browser
 GUESS_TESTS = 6 * GB  # a test suite or a container, which take a worker per core or all they're let
-SETTLED_S = 300  # a guess counts in full this long, then by what the run has really held
+SETTLED_S = 300  # a need nobody said counts in full this long, then by what the run held lately
+LATELY_S = 120
 LEAST = 2 * GB  # with no other heavy run going, one not measured starts in this much
 LIGHT_MAX = 2 * GB  # a look (cat, free, git) starts at once, up to this much
 OVERTAKE_S = 600  # a run that fits may pass one that doesn't, until that one has waited this long
@@ -160,7 +161,7 @@ def entries(what):
         if going:
             out.append(rec)
         else:
-            for p in (path, path[:-5] + ".docker", path[:-5] + ".peak"):
+            for p in (path, path[:-5] + ".docker", path[:-5] + ".lately"):
                 with contextlib.suppress(OSError):
                     os.remove(p)
     return sorted(out, key=lambda r: r["at"])
@@ -172,14 +173,43 @@ def share(rec):
     return min(rec["limit"], max(rec["need"], int(used(scope(rec["id"])) * 1.25)))
 
 
+def lately(run):
+    """The most a run held in the last minutes, by its meter; 0 when nothing has measured it since."""
+    path = f"{DIR}/runs/{run}.lately"
+    try:
+        fresh = time.time() - os.path.getmtime(path) < LATELY_S * 1.5
+    except OSError:
+        return 0
+    return max([int(n) for n in read(path).split()], default=0) if fresh else 0
+
+
+class Meter:
+    """Samples what a run holds: its peak, and in its .lately file the most in this stretch of LATELY_S and the last."""
+
+    def __init__(self, run):
+        self.run, self.peak, self.now, self.before, self.turned = run, 0, -1, 0, time.time()
+
+    def look(self):
+        held = used(scope(self.run))
+        self.peak = max(self.peak, held)
+        turned = time.time() - self.turned > LATELY_S
+        if turned:
+            self.before, self.now, self.turned = self.now, -1, time.time()
+        if held > self.now:
+            self.now = held
+            with contextlib.suppress(OSError), open(f"{DIR}/runs/{self.run}.lately", "w") as f:
+                f.write(f"{self.now} {self.before}")
+
+
 def may_take(rec):
     """What a run may still take beyond what it holds. Its limited containers are counted on their own."""
     if rec["light"]:
         return 0
     contained = sum(int(n) for n in read(f"{DIR}/runs/{rec['id']}.docker").split()) * 1024 ** 2
     held, may = used(scope(rec["id"])), share(rec)
-    if not rec["said"] and time.time() - rec["started"] > SETTLED_S:  # a server left up doesn't keep a whole guess to itself
-        may = min(may, max(GB, int(1.5 * max(held, int(read(f"{DIR}/runs/{rec['id']}.peak") or 0)))))
+    if time.time() - rec["started"] > SETTLED_S and (not rec["said"] or not alive(rec)):
+        # past its start, or only what it left behind (a server): what it held lately and half again, not its highest
+        may = min(may, int(1.5 * max(held, lately(rec["id"]))) + GB // 4)
     return max(0, may - contained - held)
 
 
@@ -365,16 +395,12 @@ def carry(rec, argv, cwd, report):
                           "choom", "-n", "300", "--", *argv], cwd=cwd, env=env)
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, lambda n, _: p.send_signal(n))
-    peak, over = [0], threading.Event()
+    meter, over = Meter(ident), threading.Event()
 
     def measure():
         # periodic: the kernel's own peak counts page cache, so what the run really holds is sampled
         while not over.wait(0.5):
-            held = used(scope(ident))
-            if held > peak[0]:
-                peak[0] = held
-                with open(f"{DIR}/runs/{ident}.peak", "w") as f:
-                    f.write(str(held))
+            meter.look()
 
     threading.Thread(target=measure, daemon=True).start()
     code = p.wait()
@@ -384,14 +410,14 @@ def carry(rec, argv, cwd, report):
     how = killed(rec, code)
     if how:
         code = 137
-        words = verdict(how, rec, peak[0])
+        words = verdict(how, rec, meter.peak)
         report.note(killed_for_memory=words)
         report.say(words)
     # one that failed may have stopped early: it counts only when it took more than was known
-    if not rec["light"] and (how == "limit" or not code or peak[0] > max(GB, (remembered(rec["key"]) or 0) / 1.25)):
-        remember(rec["key"], rec["limit"] if how == "limit" else peak[0])
+    if not rec["light"] and (how == "limit" or not code or meter.peak > max(GB, (remembered(rec["key"]) or 0) / 1.25)):
+        remember(rec["key"], rec["limit"] if how == "limit" else meter.peak)
     going = not how and populated(ident)
-    report.note(state="ended", limit_gb=gb(rec["limit"]), peak_gb=round(peak[0] / GB, 2), left_running=going)
+    report.note(state="ended", limit_gb=gb(rec["limit"]), peak_gb=round(meter.peak / GB, 2), left_running=going)
     if going:  # it left work in the background: that's watched to its end by a process of its own
         with open(report.path and os.path.join(os.path.dirname(report.path), "left.lock") or os.devnull, "w") as lock:
             if report.path:
@@ -404,11 +430,12 @@ def carry(rec, argv, cwd, report):
 def left(rec, facts, path):
     """Watches what a finished run left in the background until it's over, and says if it was killed for memory. Its
     stdout is the job's left.lock, held until then."""
-    peak = int(facts["peak_gb"] * GB)
+    meter = Meter(rec["id"])
     # periodic: samples what it holds, as carry does
     while populated(rec["id"]):
-        peak = max(peak, used(scope(rec["id"])))
+        meter.look()
         time.sleep(1)
+    peak = max(meter.peak, int(facts["peak_gb"] * GB))
     how = killed(rec, 137)
     if not rec["light"] and peak > (remembered(rec["key"]) or 0) / 1.25:
         remember(rec["key"], rec["limit"] if how == "limit" else peak)
