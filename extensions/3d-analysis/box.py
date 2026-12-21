@@ -4,9 +4,15 @@ It rents through hetzner.py with cfd's ssh key (cfd.keypair, cfd.hetzner_key, cf
 made_by=box and delete_by=<YYYYMMDDTHHMMZ>, and its own loop deletes any box of its past that delete-by. box_start
 reuses a live box of its own rather than renting a second; box_delete takes it down and checks Hetzner holds nothing
 of it. Renting a short-lived box is the agent's call (the user, Nov 17): its delete-by holds the spend.
+
+The box is shared by every task, so each command on it, box_run's or one over plain ssh, goes through box_gate/gate.py
+there (install_gate puts it in): a heavy one starts once the memory it needs is there and waits in line until then, and
+one killed for memory says so. A box_run can also send the folder first, install its packages and bring files back; one
+that outlives its call ends as a box_run event.
 """
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -34,6 +40,17 @@ EXCLUDE = [".git", "node_modules", ".DS_Store"]
 # what setup steps and jobs start with: cloud-init runs the setup with no HOME, and an installer's bin (bun's, pip's) is found
 ENV = ("export HOME=/root USER=root LANG=C.UTF-8 PATH=/root/.bun/bin:/root/.local/bin:/root/.cargo/bin:"
        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+
+GATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "box_gate")
+GATE_FILES = {"gate.py": "/opt/boxgate/gate.py", "ssh.sh": "/opt/boxgate/ssh", "docker.sh": "/usr/local/bin/docker"}
+# what a checkout's build leaves there, kept when the folder is sent again
+BUILT = ["node_modules", ".next", ".turbo", "dist", "build", "out", "target", "test-results", "playwright-report", ".venv",
+         "*.tsbuildinfo"]
+LOCKFILES = (("bun.lock", "bun install --frozen-lockfile"), ("bun.lockb", "bun install --frozen-lockfile"),
+             ("pnpm-lock.yaml", "pnpm install --frozen-lockfile"), ("yarn.lock", "yarn install --frozen-lockfile"),
+             ("package-lock.json", "npm ci"))
+
+app.event("box_run", "A box run that outlived the call that started it: how it ended", stream="box/runs", kind="observation")
 
 state = {"calls": 0, "failed": 0, "last_error": None, "rented": 0, "reused": 0, "deleted": 0, "last_reap": None}
 renting = threading.Lock()
@@ -122,7 +139,8 @@ def ssh(b):
 def remote(b, command, stdin=None, timeout=60):
     """(exit code, stdout, stderr) of a command on the box."""
     try:
-        done = subprocess.run(ssh(b) + ["bash", "-lc", shlex.quote(command)], input=stdin, capture_output=True,
+        # BOXGATE=off: this part's own small calls don't go through the gate (box_gate/ssh.sh); runs do, by gate.py run
+        done = subprocess.run(ssh(b) + ["BOXGATE=off", "bash", "-lc", shlex.quote(command)], input=stdin, capture_output=True,
                               timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124, b"", f"timed out after {timeout} s".encode()
@@ -149,6 +167,44 @@ def wait_ready(b, until):
             return got
         time.sleep(5)
     return got
+
+
+gated = {}  # server id: the gate's version there, as this process put it
+
+
+def install_gate(b):
+    """Puts the gate on a box that hasn't this version of it: its files, and the key's command= in authorized_keys, so
+    what comes over plain ssh goes through it too. Sessions already open go on as they are."""
+    files = {}
+    for name in GATE_FILES:
+        with open(os.path.join(GATE, name)) as f:
+            files[name] = f.read()
+    version = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:16]
+    if gated.get(b["id"]) == version:
+        return
+    key = cfd.keypair()[1].split()[1]
+    lines = ["set -e", f"[ \"$(cat /opt/boxgate/version 2>/dev/null)\" != {version} ] || exit 0", "mkdir -p /opt/boxgate"]
+    for name, there in GATE_FILES.items():
+        lines += [f"cat > {there}.new <<'BOXGATE_END'", files[name].rstrip("\n"), "BOXGATE_END",
+                  f"chmod 755 {there}.new", f"mv -f {there}.new {there}"]
+    lines += ["got=0; SSH_ORIGINAL_COMMAND='exit 7' /opt/boxgate/ssh < /dev/null || got=$?",
+              "[ $got = 7 ] || { echo 'a command through it answered' $got; exit 1; }",  # before anything goes through it
+              "k=/root/.ssh/authorized_keys",
+              f"awk -v key={shlex.quote(key)} 'index($0, key) && $1 == \"ssh-ed25519\" "
+              "{ print \"command=\\\"/opt/boxgate/ssh\\\" \" $0; next } { print }' $k > $k.new",
+              "chmod 600 $k.new", "mv -f $k.new $k", f"echo {version} > /opt/boxgate/version"]
+    code, out, err = remote(b, "bash -s", stdin="\n".join(lines).encode() + b"\n", timeout=60)
+    if code != 0:
+        raise RuntimeError(f"{b['name']} didn't take the memory gate (exit {code}): {(text(err) or text(out)).strip()[-500:]}")
+    gated[b["id"]] = version
+
+
+def gate(b, *words, timeout=30):
+    """What the box's gate answers (status, stop): its JSON."""
+    code, out, err = remote(b, "python3 -I /opt/boxgate/gate.py " + " ".join(shlex.quote(w) for w in words), timeout=timeout)
+    if code != 0:
+        raise RuntimeError(f"{b['name']}'s gate said (exit {code}): {text(err).strip()[-300:]}")
+    return json.loads(text(out))
 
 
 def cloud_init(pubkey, setup=()):
@@ -270,6 +326,8 @@ def start(hours=DEFAULT_HOURS, setup=None, server_type=None, location="hil", pur
         if reused and got == "ready" and setup:
             failed = run_setup(b, setup, until)
             got = f"failed: {failed}" if failed else got
+        if got == "ready":
+            install_gate(b)
         out = dict(view(b), reused=reused, setup_state=got)
         if not reused:
             out["project_cores_before"] = b.get("cores_before")
@@ -301,65 +359,258 @@ def job_result(b, job, wait_until):
             break
         if c not in (0, 1):
             time.sleep(5)  # ssh didn't get through: try again while there's time
-    c, out, err = remote(b, f"test -d {d} || exit 3; n=$(wc -c < {d}/out); echo $n; "
+    c, out, err = remote(b, f"test -d {d} || exit 3; cat {d}/state.json 2>/dev/null; echo; n=$(wc -c < {d}/out); echo $n; "
                             f"if [ $n -le {OUT_HEAD + OUT_TAIL} ]; then cat {d}/out; else head -c {OUT_HEAD} {d}/out; "
                             f"printf '\\n<<1>>\\n'; tail -c {OUT_TAIL} {d}/out; fi", timeout=60)
     if c == 3:
         raise sbmcp.Refused(f"no job {job} on {b['name']}")
-    body = text(out)
+    told, _, body = text(out).partition("\n")
     size, _, body = body.partition("\n")
+    try:
+        facts = json.loads(told)
+    except ValueError:
+        facts = {}  # a job from before the gate
     size = int(size.strip() or 0)
     cut = size > OUT_HEAD + OUT_TAIL
     if cut:
         body = body.replace("\n<<1>>\n", f"\n... [{size - OUT_HEAD - OUT_TAIL} bytes cut] ...\n", 1)
     res = {"box": b["name"], "job": job, "output": body, "bytes": size, "cut": cut}
+    if facts:
+        res["memory"] = {k: facts.get(k) for k in ("needs_gb", "guessed", "limit_gb", "peak_gb", "queued_s") if facts.get(k) is not None}
+    if facts.get("refused"):
+        raise sbmcp.Refused(facts["refused"])
     if code is None:
-        res.update(running=True, next=f"box_run with job {job!r} waits for it again")
-    else:
-        res.update(exit=code, timed_out=code == 124)
+        tell_end(job)
+        waits = facts.get("state") == "queued"
+        res.update({"queued": facts.get("waiting") or "for memory"} if waits else {"running": True},
+                   next=f"it {'starts by itself, then ' if waits else ''}ends as an analysis.box_run event with payload.data.facts.job "
+                        f"{job!r}: expect that and end your turn, or box_run with job {job!r} waits again")
+        return res
+    if facts.get("killed_for_memory"):
+        res["killed_for_memory"] = facts["killed_for_memory"]
+    res.update(exit=code, timed_out=code == 124)
+    brought = bring(b, job)
+    if brought:
+        res["fetched"] = brought
     return res
+
+
+# ---------------------------------------------------------------------------------------------
+# Runs that outlive their call: jobs.json has what's left to do for each once it ends (files to bring back, an event)
+
+jobs_lock = threading.RLock()
+bringing = threading.Lock()
+
+
+def jobs():
+    try:
+        with open(os.path.join(HOME, "jobs.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def keep_job(job, **facts):
+    """Changes what's kept of a run, or drops it (gone=True)."""
+    with jobs_lock:
+        kept = jobs()
+        if facts.get("gone"):
+            kept.pop(job, None)
+        else:
+            kept[job] = {**kept.get(job, {}), **facts}
+        tmp = os.path.join(HOME, "jobs.json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(kept, f, indent=1)
+        os.replace(tmp, os.path.join(HOME, "jobs.json"))
+
+
+def bring(b, job):
+    """Brings back what a finished run's caller asked for, once: {there: here, or what went wrong}."""
+    with bringing:
+        rec = jobs().get(job) or {}
+        if "fetched" in rec or not rec.get("fetch"):
+            return rec.get("fetched")
+        got = {}
+        for there, here in rec["fetch"].items():
+            try:
+                code, out, _ = remote(b, f"if [ -d {shlex.quote(there)} ]; then echo dir; elif [ -e {shlex.quote(there)} ]; then echo file; fi")
+                sort = text(out).strip()
+                if code != 0 or not sort:
+                    got[there] = "not on the box"
+                    continue
+                os.makedirs(here if sort == "dir" else os.path.dirname(here), exist_ok=True)
+                fetch(b, there, here, folder=sort == "dir")
+                got[there] = here
+            except (OSError, RuntimeError) as e:
+                got[there] = f"not fetched: {e}"
+        keep_job(job, fetched=got)
+        return got
+
+
+watching = set()
+
+
+def tell_end(job):
+    """Watches a run a call left going, for its box_run event."""
+    with jobs_lock:
+        if job in watching or job not in jobs():
+            return
+        watching.add(job)
+        keep_job(job, tell=True)
+    threading.Thread(target=watch, args=(job,), daemon=True).start()
+
+
+def watch(job):
+    rec = jobs()[job]
+    facts = {"job": job, "box": rec["box"], "command": rec["command"][:200]}
+    try:
+        while True:
+            try:
+                b = find(rec["box"])
+                res = job_result(b, job, time.time() + WAIT_S)
+            except sbmcp.Refused as e:
+                facts.update(state="lost", error=str(e))
+                break
+            except Exception as e:  # noqa: BLE001 - Hetzner or ssh didn't answer: the run goes on, so does this
+                state["last_error"] = f"watching {job}: {type(e).__name__}: {e}"
+                time.sleep(30)
+                continue
+            if "exit" in res:
+                facts.update(state="ended", exit=res["exit"], timed_out=res["timed_out"], tail=res["output"][-1500:],
+                             **{k: res[k] for k in ("killed_for_memory", "fetched", "memory") if k in res})
+                break
+        how = ("killed for memory" if facts.get("killed_for_memory") else "lost" if facts["state"] == "lost" else f"exit {facts['exit']}")
+        app.emit("box_run", {"entity": f"box-run:{job}", "summary": f"Box run {job}: {how}", "facts": facts})
+        keep_job(job, tell=False)
+    finally:
+        watching.discard(job)
+
+
+def resume():
+    """After a restart: the runs still to be told about, and what's a day old forgotten."""
+    for job, rec in jobs().items():
+        if rec.get("tell"):
+            with jobs_lock:
+                if job in watching:
+                    continue
+                watching.add(job)
+            threading.Thread(target=watch, args=(job,), daemon=True).start()
+        elif now_ms() - rec["at"] > 86_400_000:
+            keep_job(job, gone=True)
 
 
 @app.tool(name="box_run", schema={
     "type": "object",
     "properties": {
         "command": {"type": "string", "description": "A shell command, run as root in a login bash on the box (stdout and stderr together)."},
-        "cwd": {"type": "string", "description": "Where it runs (default /root; a folder box_send sent is under /root/work)."},
-        "timeout_s": {"type": "integer", "description": "How long it may run before it's killed (default 600, at most 1200)."},
-        "job": {"type": "string", "description": "A job a call answered still running: waits for it again (no command)."},
+        "folder": {"type": "string", "description": "A folder here (a worktree) to send first, and run in: less .git and what git ignores, node_modules and build output there kept. A path here gets its own folder on the box, so no two tasks share one."},
+        "install": {"type": "boolean", "description": "Install the folder's packages first, by its lockfile (default true with folder, when it has one)."},
+        "fetch": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Files or folders to bring back once it ends, whatever its exit: {path on the box (from where it runs): path here}."},
+        "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Environment for it (no secrets)."},
+        "memory_gb": {"type": "number", "description": "What it needs at its most, all its processes together: it starts once that's free and is killed past it. Leave it out when you don't know: what the same kind of run took in that folder before is used, else a guess (6 for a test suite or a container, 3 for the rest). 0 for a look that should never wait."},
+        "cwd": {"type": "string", "description": "Where it runs (default the folder sent, else /root; a folder box_send sent is under /root/work)."},
+        "timeout_s": {"type": "integer", "description": "How long it may run before it's killed, its wait for memory not counted (default 600, at most 1200)."},
+        "job": {"type": "string", "description": "A job a call answered queued or still running: waits for it again (no command)."},
+        "stop": {"type": "boolean", "description": "With job: stop it, or take it out of the line."},
         "box": {"type": "string", "description": "The box's id or name (default the live one)."},
     },
 })
-def run(command=None, cwd="/root", timeout_s=600, job=None, box=None):
-    "Runs a shell command on the box and answers its exit code and output (its head and tail when long). A command still running at about nine minutes answers its job id, and box_run with that job waits again."
+def run(command=None, cwd=None, timeout_s=600, job=None, box=None, folder=None, install=None, fetch=None, env=None,
+        memory_gb=None, stop=False):
+    "Runs a shell command on the box, shared by every task, and answers its exit code and output (its head and tail when long). With folder it does the whole of send, install, build or test, and fetch in one call: no wrapper script needed. A heavy command (a build, a test run, a browser, a container) starts once the box has the memory for it, else it waits in line and starts by itself: never check free memory, sleep or retry for room. killed_for_memory says when that's what ended it. A command queued or running at about nine minutes answers its job id and ends as an analysis.box_run event; box_run with that job waits again."
     state["calls"] += 1
     b = find(box)
     if job:
         if not re.fullmatch(r"[0-9a-z-]+", job):
             raise sbmcp.Refused(f"job: {job!r} isn't one box_run answered")
+        if stop:
+            return dict(gate(b, "stop", job, timeout=120), box=b["name"], job=job)
         return job_result(b, job, time.time() + WAIT_S)
     if not command or not command.strip():
         raise sbmcp.Refused("command: what to run, or job: one to wait for")
+    if memory_gb is not None and not 0 <= float(memory_gb) < 1000:
+        raise sbmcp.Refused("memory_gb: gigabytes it needs, or 0")
+    for name in env or {}:
+        if not re.fullmatch(r"[A-Za-z_]\w*", name):
+            raise sbmcp.Refused(f"env: {name!r} isn't a variable's name")
+    until = time.time() + WAIT_S
     timeout_s = max(5, min(int(timeout_s), RUN_MAX_S))
+    install_gate(b)
+    sent = None
+    if folder:
+        src = os.path.realpath(os.path.expanduser(folder))
+        sent = send_checkout(b, src)
+        cwd = os.path.join(sent["to"], cwd) if cwd else sent["to"]
+        step = next((how for name, how in LOCKFILES if os.path.exists(os.path.join(src, name))), None)
+        if install and not step:
+            raise sbmcp.Refused(f"install: {src} has no lockfile ({', '.join(n for n, _ in LOCKFILES)})")
+        if step and install is not False:
+            # quiet when it works: its output would bury the command's
+            command = (f"( cd {shlex.quote(sent['to'])} && {step} ) > /tmp/install-$$.log 2>&1 || {{ code=$?; echo 'install failed:'; tail -60 /tmp/install-$$.log; "
+                       f"rm -f /tmp/install-$$.log; exit $code; }}\nrm -f /tmp/install-$$.log\n{command}")
+    cwd = cwd or "/root"
     job = time.strftime("%m%d-%H%M%S-") + os.urandom(2).hex()
     d = f"/root/jobs/{job}"
-    script = f"{ENV}\ncd {shlex.quote(cwd or '/root')} || exit 97\n{command}\n".encode()
+    keep_job(job, at=now_ms(), box=str(b["id"]), command=command,
+             fetch={os.path.join(cwd, there): os.path.abspath(os.path.expanduser(here)) for there, here in (fetch or {}).items()})
+    sets = "".join(f"export {k}={shlex.quote(str(v))}\n" for k, v in (env or {}).items())
+    script = f"{ENV}\n{sets}cd {shlex.quote(cwd)} || exit 97\n{command}\n"
+    need = "" if memory_gb is None else f"--need {float(memory_gb)} "
     # one call writes the job and starts it apart from this ssh session (setsid -f, every fd off it), so the call
     # returns at once whatever the job does and however loaded the box is
     # the lock is taken before the job forks and held by it (fd 9, not passed on to the command) until its exit is written
-    launch = (f"mkdir -p {d} && cat > {d}/cmd.sh && exec 9> {d}/lock && flock 9 && setsid -f bash -c "
-              f"'timeout -k 10 {timeout_s} bash -l {d}/cmd.sh 9>&- > {d}/out 2>&1; echo $? > {d}/exit' "
-              f"< /dev/null > /dev/null 2>&1")
-    code, out, err = remote(b, launch, stdin=script, timeout=60)
+    gated_run = (f"python3 -I /opt/boxgate/gate.py run --id {job} --command {d}/cmd.sh --state {d}/state.json "
+                 f"--cwd {shlex.quote(cwd)} --timeout {timeout_s} {need}{d}/cmd.sh 9>&- > {d}/out 2>&1; echo $? > {d}/exit")
+    launch = (f"mkdir -p {d} && cat > {d}/cmd.sh && : > {d}/out && exec 9> {d}/lock && flock 9 && "
+              f"setsid -f bash -c {shlex.quote(gated_run)} < /dev/null > /dev/null 2>&1")
+    code, out, err = remote(b, launch, stdin=script.encode(), timeout=60)
     if code != 0:
         why = (text(err) or text(out)).strip()[-500:]
-        seen, _, _ = remote(b, f"test -e {d}/out", timeout=60)
+        seen, _, _ = remote(b, f"test -e {d}/lock", timeout=60)
         if seen == 1:
+            keep_job(job, gone=True)
             raise RuntimeError(f"{b['name']} didn't start the job (exit {code}): {why}")
         if seen != 0:  # can't tell: the job may be running, so its id comes back to wait on
             return {"box": b["name"], "job": job, "running": None, "start_error": f"exit {code}: {why}",
                     "next": f"box_run with job {job!r} waits for it (or says it's not there)"}
-    return job_result(b, job, time.time() + min(timeout_s + 15, WAIT_S))
+    res = job_result(b, job, until)
+    if sent:
+        res["sent"] = {k: sent[k] for k in ("to", "seconds")}
+    return res
+
+
+def rsync_to(b, src, to, options):
+    """Sends a folder's contents with rsync: how long it took."""
+    rsync = shutil.which("rsync") or "/usr/bin/rsync"
+    code, out, err = remote(b, f"command -v rsync >/dev/null && mkdir -p {shlex.quote(to)}", timeout=30)
+    if code != 0:
+        raise RuntimeError(f"{b['name']} isn't ready for rsync (exit {code}): {(text(err) or text(out)).strip()[-300:]}")
+    argv = [rsync, "-az", "-e", " ".join(shlex.quote(a) for a in ssh(b)[:-1]), *options, src + "/", f"{ssh(b)[-1]}:{to}/"]
+    t = time.time()
+    try:
+        done = subprocess.run(argv, capture_output=True, timeout=WAIT_S, env=dict(os.environ, COPYFILE_DISABLE="1"))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"rsync took over {WAIT_S} s: send a smaller folder, or exclude more")
+    if done.returncode != 0:
+        raise RuntimeError(f"rsync said (exit {done.returncode}): {(text(done.stderr) or text(done.stdout)).strip()[-800:]}")
+    return round(time.time() - t, 1)
+
+
+def send_checkout(b, src):
+    """Sends a worktree as git sees it: tracked and new files, less what it ignores; what was built or installed there
+    stays. Its folder there is the path's own (two worktrees of one name don't write over each other)."""
+    if not os.path.isdir(src):
+        raise sbmcp.Refused(f"folder: {src} isn't a folder here")
+    to = f"/root/work/{os.path.basename(src)}-{hashlib.sha256(src.encode()).hexdigest()[:6]}"
+    ignored = subprocess.run(["git", "-C", src, "ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"],
+                             capture_output=True)
+    names = [n for n in text(ignored.stdout).split("\0") if n] if ignored.returncode == 0 else []
+    options = ["--delete", "--exclude", "/.git", "--exclude", ".DS_Store", "--exclude", "node_modules"]
+    for name in names:
+        options += ["--exclude", "/" + re.sub(r"([*?\[\\])", r"\\\1", name)]
+    for name in BUILT:
+        options += ["--filter", f"P {name}"]
+    return {"to": to, "seconds": rsync_to(b, src, to, options)}
 
 
 @app.tool(name="box_send", schema={
@@ -374,41 +625,28 @@ def run(command=None, cwd="/root", timeout_s=600, job=None, box=None):
     "required": ["folder"],
 })
 def send(folder, to=None, exclude=None, delete=True, box=None):
-    "Sends a folder here to the box with rsync (only what changed after the first time), and answers where it is there and its size. rsync keeps the files' times: fine for bun and tsc, but a build cache judged by mtime (cargo) wants the sources touched there first."
+    "Sends a folder here to the box with rsync (box_run's folder sends a worktree and runs in it, in one call) (only what changed after the first time), and answers where it is there and its size. rsync keeps the files' times: fine for bun and tsc, but a build cache judged by mtime (cargo) wants the sources touched there first."
     state["calls"] += 1
     b = find(box)
     src = os.path.abspath(os.path.expanduser(folder))
     if not os.path.isdir(src):
         raise sbmcp.Refused(f"folder: {src} isn't a folder here")
     to = (to or f"/root/work/{os.path.basename(src.rstrip('/'))}").rstrip("/")
-    rsync = shutil.which("rsync") or "/usr/bin/rsync"
-    code, out, err = remote(b, f"command -v rsync >/dev/null && mkdir -p {shlex.quote(to)}", timeout=30)
-    if code != 0:
-        raise RuntimeError(f"{b['name']} isn't ready for rsync (exit {code}): {(text(err) or text(out)).strip()[-300:]}")
-    argv = [rsync, "-az", "-e", " ".join(shlex.quote(a) for a in ssh(b)[:-1])]
-    if delete:
-        argv.append("--delete")
+    options = ["--delete"] if delete else []
     for pat in EXCLUDE if exclude is None else exclude:
-        argv += ["--exclude", pat]
-    argv += [src + "/", f"{ssh(b)[-1]}:{to}/"]
-    t = time.time()
-    try:
-        done = subprocess.run(argv, capture_output=True, timeout=WAIT_S, env=dict(os.environ, COPYFILE_DISABLE="1"))
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"rsync took over {WAIT_S} s: send a smaller folder, or exclude more")
-    if done.returncode != 0:
-        raise RuntimeError(f"rsync said (exit {done.returncode}): {(text(done.stderr) or text(done.stdout)).strip()[-800:]}")
+        options += ["--exclude", pat]
+    seconds = rsync_to(b, src, to, options)
     code, out, _ = remote(b, f"du -sh {shlex.quote(to)} | cut -f1; find {shlex.quote(to)} -type f | wc -l", timeout=60)
     size, _, files = text(out).strip().partition("\n")
     return {"box": b["name"], "to": to, "size": size or None, "files": int(files) if files.strip().isdigit() else None,
-            "seconds": round(time.time() - t, 1)}
+            "seconds": seconds}
 
 
-def fetch(b, there, here, timeout=WAIT_S):
-    """Brings a folder on the box back here with rsync (what changed only): there's files into here."""
+def fetch(b, there, here, timeout=WAIT_S, folder=True):
+    """Brings a folder on the box back here with rsync (what changed only), there's files into here; or one file."""
     rsync = shutil.which("rsync") or "/usr/bin/rsync"
-    argv = [rsync, "-az", "-e", " ".join(shlex.quote(a) for a in ssh(b)[:-1]), f"{ssh(b)[-1]}:{there.rstrip('/')}/",
-            here.rstrip("/") + "/"]
+    argv = [rsync, "-az", "-e", " ".join(shlex.quote(a) for a in ssh(b)[:-1]), 
+            f"{ssh(b)[-1]}:{there.rstrip('/')}" + ("/" if folder else ""), here.rstrip("/") + ("/" if folder else "")]
     try:
         done = subprocess.run(argv, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -420,13 +658,21 @@ def fetch(b, there, here, timeout=WAIT_S):
 
 @app.tool(name="box_status", read_only=True)
 def status():
-    "Its boxes Hetzner holds now (id, IP, type, delete-by, cost so far), the project's cores in use, and boxes deleted in the last day with what they cost."
+    "Its boxes Hetzner holds now (id, IP, type, delete-by, cost so far), each one's memory with the runs going and waiting in line, the project's cores in use, and boxes deleted in the last day with what they cost."
     boxes = mine()
     used, count = cores_in_use()
     held = {str(b["id"]) for b in boxes}
     gone = [dict(view(r), deleted=cfd.pt(r["deleted_at"]), verified_clean=r.get("verified_clean"), left=r.get("left"))
             for k, r in records().items() if k not in held and r.get("deleted_at") and now_ms() - r["deleted_at"] < 86_400_000]
-    return {"boxes": [view(b) for b in boxes], "project": {"servers": count, "cores_in_use": used},
+    shown = []
+    for b in boxes:
+        shown.append(view(b))
+        if live([b]) and b.get("ip"):
+            try:
+                shown[-1]["memory"] = gate(b, "status", timeout=15)
+            except (RuntimeError, ValueError) as e:
+                shown[-1]["memory"] = {"error": str(e)}
+    return {"boxes": shown, "project": {"servers": count, "cores_in_use": used},
             "deleted": [{k: v for k, v in g.items() if k not in ("ssh", "status")} for g in gone],
             "last_reap": state["last_reap"]}
 
@@ -549,6 +795,7 @@ def loop():
     # periodic: a TTL sweep, deleting boxes past their delete-by
     while True:
         try:
+            resume()
             if hetzner.token():
                 reap()
         except Exception as e:  # noqa: BLE001
