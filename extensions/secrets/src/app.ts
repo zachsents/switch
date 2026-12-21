@@ -34,11 +34,30 @@ export const Received = defineEvent(
   Schema.Struct({
     title: Schema.String,
     received: Schema.Array(Schema.String),
+    /** Those of them that replaced an earlier send's (absent before links took sends again). */
+    replaced: Schema.optionalKey(Schema.Array(Schema.String)),
     items: Schema.Array(Schema.String),
     waiting: Schema.Array(Schema.String),
     closed: Schema.Boolean,
   }),
 )
+
+/**
+ * The user told that a request's link saved something, in the shape the core pushes at once (an
+ * app's own notification): the request's title and which fields, by label, never a value.
+ */
+export const Alert = defineEvent(
+  "secrets.alert",
+  1,
+  Schema.Struct({
+    kind: Schema.Literal("notification"),
+    stream: Schema.Literal("notifications"),
+    data: Schema.Struct({ title: Schema.String, text: Schema.String }),
+  }),
+)
+
+const alertOf = (r: requests.Received) =>
+  Alert.make({ kind: "notification", stream: "notifications", data: requests.alertOf(r) })
 
 /** Every this often, as its manifest's `heartbeat` promises. */
 const BEAT = 5 * 60_000
@@ -117,7 +136,7 @@ const received = (r: requests.Received) => {
   arrived?.()
 }
 
-/** Says `secrets.received` for each send a request's link takes, as it lands. */
+/** Says `secrets.received` for each send a request's link takes, as it lands, and tells the user. */
 export const announceReceived = Effect.gen(function* announcing() {
   const events = yield* AppEvents
   const landed = yield* Queue.unbounded<requests.Received>()
@@ -128,7 +147,9 @@ export const announceReceived = Effect.gen(function* announcing() {
   }
   arrived()
   yield* Stream.fromQueue(landed).pipe(
-    Stream.runForEach((r) => Effect.ignore(events.emit(Received.make(r)))),
+    Stream.runForEach((r) =>
+      Effect.ignore(Effect.andThen(events.emit(Received.make(r)), events.emit(alertOf(r)))),
+    ),
   )
 })
 
@@ -237,7 +258,7 @@ export const secretsApp = (v: Vault) => {
   const requestTool = tool(
     "request",
     {
-      description: `A link someone outside Switch (a client, a vendor) opens in any browser, with no sign-in, to send the user one secret or several: their browser encrypts each value to a key only the vault holds, and it goes straight into the vault item its field names (made when missing), never through you, a chat, an email or the brain. title is the page's heading, message a short paragraph under it; brand the look it's drawn in, by id (brands lists them; neutral when left out); fields (1 to ${requests.MOST_FIELDS}) [{label, item (the vault item's name, like acme/api-key-prod), help? (a line under it), kind? (the item's kind when made: api-key unless given; note takes several lines), title?, field? (the item's field; its main secret when left out), optional?}], each taken once. It closes once every required field has come (every field when none is), at its end (${requests.DEFAULT_DAYS} days unless days or an ISO until says, at most 120) or by request_close. tags, folder and spaces go on the items it makes. Returns its id and the link to send; the vault says secrets.received (labels and item names, no values) as each send lands.`,
+      description: `A link someone outside Switch (a client, a vendor) opens in any browser, with no sign-in, to send the user one secret or several: their browser encrypts each value to a key only the vault holds, and it goes straight into the vault item its field names (made when missing), never through you, a chat, an email or the brain. title is the page's heading, message a short paragraph under it; brand the look it's drawn in, by id (brands lists them; neutral when left out); fields (1 to ${requests.MOST_FIELDS}) [{label, item (the vault item's name, like acme/api-key-prod), help? (a line under it), kind? (the item's kind when made: api-key unless given; note takes several lines), title?, field? (the item's field; its main secret when left out), optional?}]. The link stays open until its end (${requests.DEFAULT_DAYS} days unless days or an ISO until says, at most 120) or request_close, whatever has come: the page shows each field as saved (and when) or not yet, never a value, and each row saves on its own, so a field sent again replaces what its item holds (audited, and the user is told which fields). tags, folder and spaces go on the items it makes. Returns its id and the link to send; the vault says secrets.received (labels and item names, no values) as each send lands.`,
       input: requests.RequestInput,
     },
     (input) => task(async () => await requests.open(v, input, linkBase())),
@@ -247,7 +268,7 @@ export const secretsApp = (v: Vault) => {
     "requests",
     {
       description:
-        "The secret requests made with request, newest first: each one's id, brand, link while open, state (open, complete, expired or closed), end, and which fields have come, by label (never a value). request picks one by its id, link or title; open leaves out the closed ones.",
+        "The secret requests made with request, newest first: each one's id, brand, link while open, state (open, expired or closed; complete on older ones that closed once filled), end, and which fields have come, by label (never a value). request picks one by its id, link or title; open leaves out the closed ones.",
       readOnly: true,
       input: Schema.Struct({
         request: Schema.optionalKey(Schema.String),
@@ -772,6 +793,6 @@ export const secretsApp = (v: Vault) => {
       answerTool,
       webhookTool,
     ],
-    events: [Changed, Heartbeat, Received],
+    events: [Changed, Heartbeat, Received, Alert],
   })
 }

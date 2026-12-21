@@ -164,7 +164,10 @@ The link is this extension's webhook address (`SWITCH_HOOK_URL`, the core's publ
   on it, whichever reads; site opens in a new tab), `brands` lists them, `brand_delete { id }`
   forgets one. They're kept in `brands.json` in the vault's folder, plain: nothing in one is
   secret. A request made before brands is drawn in the brand named as its asker, when there is one.
-- **The page.** `app/request`, React on UI SDK's controls (Preact's React in the build), built by
+- **The page.** A row per field: its label and hint, whether it's saved (and when) or not yet,
+  a box to type it in (dots when it's saved; never the value) and its own Save, which seals and
+  sends just that one. Any row can be saved again: it replaces what the item holds. `app/request`,
+  React on UI SDK's controls (Preact's React in the build), built by
   `bun run page` into `src/request-page.json` and inlined into each page with its config: one
   response, no other address. A test fails when the build is older than its sources.
 - **Sealing.** The page carries a one-time X25519 key made for the request; the browser seals each
@@ -174,12 +177,13 @@ The link is this extension's webhook address (`SWITCH_HOOK_URL`, the core's publ
 - **Kept.** The request is sealed under the vault key in the asks table as `request:<hash>`, the
   first 32 hex digits of SHA-256 of its token: the token isn't in the file in the clear. Its key is
   forgotten once it closes.
-- **Limits.** Each field takes one answer: once it has one, the link won't change it. A request
-  closes once every required field has come (every field when none is required), at its end (14
-  days unless given, at most 120) or by `request_close`. It takes 10 posts an hour and 40 in all;
-  more than 30 wrong links a minute turn every unknown one away (429).
-- **Said.** Nothing opened is logged, recorded or answered: the audit says `save` by `request`, and
-  `secrets.received` names the fields (by label) and the items they went into. The page sends no
+- **Limits.** A link lasts until its end (14 days unless given, at most 120) or `request_close`,
+  whatever has come. It takes 30 posts an hour and 300 in all; more than 30 wrong links a minute
+  turn every unknown one away (429).
+- **Said.** Nothing opened is logged, recorded or answered: the audit says `save` by `request`
+  (`replace` when it replaced an earlier send), `secrets.received` names the fields (by label), the
+  items they went into and which replaced one, and `secrets.alert` tells the user which fields
+  were saved or replaced, as a notification. The page sends no
   referrer, isn't indexed or cached, and runs only its own script (a hash in its CSP), reaching
   only its own address.
 

@@ -19,11 +19,12 @@ export interface PageField {
   /** `text`: several lines (a note); `secret`: one line, hidden as it's typed. */
   readonly input: "secret" | "text"
   readonly optional: boolean
-  readonly received: boolean
+  /** When it was last saved, ms; 0 while it hasn't been. */
+  readonly saved: number
 }
 
 export interface PageConfig {
-  /** `open`: the form; `closed`: it ended or has everything; `missing`: no such link. */
+  /** `open`: the fields; `closed`: it ended or was closed; `missing`: no such link. */
   readonly state: "open" | "closed" | "missing"
   readonly brand: PageBrand
   readonly title: string
@@ -39,7 +40,7 @@ export interface PageConfig {
 /** What a send answers. */
 export interface SendReply {
   readonly received?: readonly string[]
-  readonly waiting?: readonly string[]
-  readonly closed?: boolean
+  /** When each field sent was saved, ms, by its id. */
+  readonly saved?: Readonly<Record<string, number>>
   readonly error?: string
 }

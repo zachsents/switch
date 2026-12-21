@@ -13,7 +13,17 @@ import * as brands from "./brands.ts"
 import { keysOf, newKeyPair, newVaultKey } from "./crypto.ts"
 import type { PageConfig } from "./request-config.ts"
 import { pageSource } from "./request-source.ts"
-import { baseOf, handle, list, open, pageBuild, publicBase, resetMisses, shut } from "./requests.ts"
+import {
+  alertOf,
+  baseOf,
+  handle,
+  list,
+  open,
+  pageBuild,
+  publicBase,
+  resetMisses,
+  shut,
+} from "./requests.ts"
 import type { Post } from "./requests.ts"
 import { audit, keepAsk, openDb, seedGrants } from "./store.ts"
 import type { Vault } from "./store.ts"
@@ -24,6 +34,7 @@ const DEV_KEY = "dummy-dev-key-bravo"
 const TOKEN = "dummy-bearer-token-charlie"
 const NOTE = "dummy note: the dev box is back Feb 2"
 const VALUES = [PROD_KEY, DEV_KEY, TOKEN, NOTE]
+const NEW_KEY = "dummy-prod-key-delta"
 
 let folder = ""
 let v: Vault
@@ -238,17 +249,56 @@ describe("a secret request", () => {
     }
     expect(files).not.toContain(token)
 
-    // A field that has its answer isn't changed by the link again.
-    const again = await handle(v, post(token, { f1: await sealIt("f1", "dummy-replacement") }))
-    expect(again.reply.status).toBe(400)
-    expect(valueOf("acme/api-key-prod", "credential")).toBe(PROD_KEY)
-
-    // The last one closes it, and its link with it.
+    // Every field in doesn't close it: the link stays open.
     const last = await handle(v, post(token, { f2: await sealIt("f2", DEV_KEY) }))
-    expect(last.received?.closed).toBe(true)
+    expect(last.received?.closed).toBe(false)
+    expect(last.received?.waiting).toEqual([])
     expect(valueOf("acme/api-key-dev", "credential")).toBe(DEV_KEY)
-    const gone = await handle(v, { method: "GET", query: { r: token }, body: "" })
-    expect(gone.reply.status).toBe(410)
+
+    // Opened again, it shows which fields are saved and when, and no value anywhere in the page.
+    const reopened = await pageOf(token)
+    expect(reopened.reply.status).toBe(200)
+    expect(reopened.cfg.fields.map((f) => f.saved > 0)).toEqual([true, true, true, true])
+    for (const value of VALUES) {
+      expect(reopened.reply.body).not.toContain(value)
+    }
+
+    // A field sent again replaces what its item holds, audited as a replace, and says so.
+    const { result: again, lines: againLines } = await printed(
+      async () => await handle(v, post(token, { f1: await sealIt("f1", NEW_KEY) })),
+    )
+    expect(again.reply.status).toBe(200)
+    expect(again.received?.replaced).toEqual(["Production API key"])
+    expect(valueOf("acme/api-key-prod", "credential")).toBe(NEW_KEY)
+    const replaces = audit(v, null, 500).filter(
+      (a) => a.use === "replace" && a.name === "acme/api-key-prod",
+    )
+    expect(replaces).toHaveLength(1)
+    if (again.received === undefined) {
+      throw new Error("Nothing was received")
+    }
+    const alert = alertOf(again.received)
+    expect(alert).toEqual({
+      title: "Send us the API credentials",
+      text: "Replaced: Production API key",
+    })
+    const after = await pageOf(token)
+    const saidAgain = [
+      ...againLines,
+      JSON.stringify(again.reply),
+      JSON.stringify(again.received),
+      JSON.stringify(alert),
+      JSON.stringify(audit(v, null, 500)),
+      JSON.stringify(await list(v, BASE)),
+      after.reply.body,
+    ].join("\n")
+    const filesAgain = readdirSync(folder)
+      .map((f) => readFileSync(path.join(folder, f)).toString("latin1"))
+      .join("\n")
+    for (const value of [...VALUES, NEW_KEY]) {
+      expect(saidAgain).not.toContain(value)
+      expect(filesAgain).not.toContain(value)
+    }
   })
 
   test("a value sealed for another field or request doesn't open", async () => {
@@ -275,7 +325,7 @@ describe("a secret request", () => {
 
     const busyOne = await request()
     const token = tokenOf(busyOne.link)
-    for (let i = 0; i < 10; i += 1) {
+    for (let i = 0; i < 30; i += 1) {
       await handle(v, post(token, {}))
     }
     const busy = await handle(v, post(token, {}))
@@ -299,7 +349,7 @@ describe("a secret request", () => {
     expect(closed.reply.status).toBe(410)
   })
 
-  test("it closes once the required fields come, without the optional ones", async () => {
+  test("required and optional fields: it stays open once the required ones come", async () => {
     const made = await open(
       v,
       {
@@ -315,12 +365,20 @@ describe("a secret request", () => {
     expect(made.brand).toBe("")
     const { cfg, seal: sealIt } = await pageOf(token)
     expect(cfg.brand).toEqual({ name: "", logo: "", accent: "", footer: "", site: "" })
+    expect(cfg.fields.map((f) => [f.optional, f.saved])).toEqual([
+      [false, 0],
+      [true, 0],
+    ])
     const done = await handle(v, post(token, { f1: await sealIt("f1", "dummy-solo") }))
-    expect(done.received?.closed).toBe(true)
+    expect(done.received?.closed).toBe(false)
+    const answered: unknown = JSON.parse(done.reply.body)
+    expect(Object.keys(answered ?? {})).toEqual(["received", "saved"])
+    expect(done.reply.body).toMatch(/^\{"received":\["Key"\],"saved":\{"f1":\d+\}\}$/u)
     expect(valueOf("solo/key", "credential")).toBe("dummy-solo")
     const listed = await list(v, BASE, { which: made.id })
     const [shown] = listed.requests
-    expect(shown?.state).toBe("complete")
+    expect(shown?.state).toBe("open")
+    expect(shown?.link).toBe(made.link)
     expect(shown?.fields.map((f) => f.received !== false)).toEqual([true, false])
   })
 
@@ -360,7 +418,16 @@ describe("a secret request", () => {
     const first = await handle(v, post(token, { f1: await sealIt("f1", "dummy-old-key") }))
     expect(first.received?.closed).toBe(false)
     const last = await handle(v, post(token, { f2: await sealIt("f2", "dummy-old-token") }))
-    expect(last.received?.closed).toBe(true)
+    expect(last.received?.closed).toBe(false)
     expect(valueOf("old/token", "credential")).toBe("dummy-old-token")
+    // It takes them again: the old link is as lasting as a new one.
+    const notes = await handle(v, post(token, { notes: await sealIt("notes", "dummy-old-notes") }))
+    expect(notes.received?.replaced).toEqual([])
+    const again = await handle(v, post(token, { f2: await sealIt("f2", "dummy-old-token-2") }))
+    expect(again.received?.replaced).toEqual(["Old token"])
+    expect(valueOf("old/token", "credential")).toBe("dummy-old-token-2")
+    const page = await pageOf(token)
+    expect(page.cfg.fields.map((f) => f.saved > 0)).toEqual([true, true, true])
+    expect(page.reply.body).not.toContain("dummy-old")
   })
 })

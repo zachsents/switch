@@ -9,10 +9,10 @@
 // The link is the extension's webhook address (`SWITCH_HOOK_URL`, the core's `/in/secrets/<token>`)
 // on the standard https port (or `SECRETS_LINK_ORIGIN`'s, when set), with `?r=<request token>`. A request is kept sealed under the vault
 // key in the asks table as `request:<hash of its token>`, so the token isn't in the file in the
-// clear. Each field takes one answer: once it has one the link won't change it. A request closes
-// once every required field has its answer (every field, when none is required), when it expires
-// (14 days unless asked otherwise), or when it's closed; its key is forgotten then. Posts to one are
-// limited, and so are wrong links. Its page is drawn in the brand it picks (brands.ts), neutral
+// clear. A link lasts until it expires (14 days unless asked otherwise) or it's closed, whatever has
+// come: each field can be sent again, which replaces what its item holds (audited, and the user is
+// told which fields, never what). The page shows each field as saved (and when) or not yet, never a
+// value. Its key is forgotten once it closes. Posts to one are limited, and so are wrong links. Its page is drawn in the brand it picks (brands.ts), neutral
 // when none.
 import { createHash, randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -34,8 +34,8 @@ const DAY = 86_400_000
 export const DEFAULT_DAYS = 14
 const MOST_DAYS = 120
 /** Posts one request takes: in an hour, and ever. */
-const POSTS_PER_HOUR = 10
-const POSTS_EVER = 40
+const POSTS_PER_HOUR = 30
+const POSTS_EVER = 300
 /** Wrong links any one minute, past which every unknown one is turned away for a while. */
 const MISSES_PER_MINUTE = 30
 /** The longest value a field takes, in characters. */
@@ -56,7 +56,7 @@ const Field = Schema.Struct({
   kind: Schema.optionalKey(Schema.Literals(KINDS)),
   /** The item's field it fills; the kind's main secret when left out (a note's text). */
   field: Schema.optionalKey(Schema.String),
-  /** They may leave it out; the request closes without it once the required ones have come. */
+  /** The page marks it optional. */
   optional: Schema.optionalKey(Schema.Boolean),
 })
 
@@ -88,7 +88,7 @@ const KeptField = Schema.Struct({
   field: Schema.String,
   /** Absent on requests made before fields could be required: each was optional then. */
   optional: Schema.optionalKey(Schema.Boolean),
-  /** When it came; 0 while it hasn't. */
+  /** When it last came; 0 while it hasn't. */
   got: Schema.Finite,
 })
 type KeptField = typeof KeptField.Type
@@ -108,6 +108,8 @@ const Kept = Schema.Struct({
   fields: Schema.Array(KeptField),
   /** A notes box (requests made before note fields), kept in a note item of this name. */
   notesItem: Schema.optionalKey(Schema.String),
+  /** When its notes last came. */
+  notesGot: Schema.optionalKey(Schema.Finite),
   tags: Schema.Array(Schema.String),
   folder: Schema.String,
   spaces: Schema.Array(Schema.String),
@@ -181,12 +183,6 @@ export const baseOf = (hook: string | null, origin = process.env.SECRETS_LINK_OR
 
 const fieldOf = (kind: Kind, given: string | undefined) =>
   given ?? (kind === "note" ? NOTES : (TEMPLATES[kind][0]?.[0] ?? "credential"))
-
-/** Whether it has everything it needs: every required field, or every field when none is. */
-const complete = (fields: readonly KeptField[]) => {
-  const required = fields.filter((f) => f.optional === false)
-  return (required.length > 0 ? required : fields).every((f) => f.got > 0)
-}
 
 /** Opens a request: its link, when it ends, and what it asks for. */
 export const open = async (
@@ -278,7 +274,14 @@ const summary = (r: Kept, base: string | null) => ({
     })),
     ...((r.notesItem ?? "") === ""
       ? []
-      : [{ label: "Notes", item: r.notesItem ?? "", optional: true, received: false as const }]),
+      : [
+          {
+            label: "Notes",
+            item: r.notesItem ?? "",
+            optional: true,
+            received: (r.notesGot ?? 0) > 0 ? new Date(r.notesGot ?? 0).toISOString() : false,
+          },
+        ]),
   ],
 })
 export type Summary = ReturnType<typeof summary>
@@ -358,6 +361,8 @@ export interface Reply {
 export interface Received {
   readonly title: string
   readonly received: readonly string[]
+  /** Those of them that replaced what an earlier send had put there. */
+  readonly replaced: readonly string[]
   readonly items: readonly string[]
   readonly waiting: readonly string[]
   readonly closed: boolean
@@ -406,6 +411,7 @@ const fill = async (
   r: Kept,
   make: { name: string; title: string; kind: Kind; field: string; label: string },
   value: string,
+  again: boolean,
 ) => {
   const existing = [...v.items.values()].find((i) => i.name === make.name && i.trashed === 0)
   let item: Item
@@ -446,7 +452,7 @@ const fill = async (
     item: item.id,
     name: item.name,
     field: make.field,
-    use: "save",
+    use: again ? "replace" : "save",
     who: "request",
     space: r.spaces[0] ?? "",
     why: r.title,
@@ -507,7 +513,7 @@ export const handle = async (
   for (const [id, sealed] of Object.entries(sent.value.fields)) {
     const f = counted.fields.find((x) => x.id === id)
     const isNotes = id === NOTES && notesItem !== ""
-    if (!isNotes && (f === undefined || f.got > 0)) {
+    if (!isNotes && f === undefined) {
       continue
     }
     let value: string | null = null
@@ -527,20 +533,23 @@ export const handle = async (
     opened.push({ id, value })
   }
   if (opened.length === 0) {
-    return { reply: json(400, { error: "Nothing new to send" }) }
+    return { reply: json(400, { error: "Nothing to save" }) }
   }
   const items: string[] = []
   const labels: string[] = []
+  const replaced: string[] = []
   const got = new Map<string, number>()
   await ops.serial(async () => {
     for (const o of opened) {
       const f = counted.fields.find((x) => x.id === o.id)
+      const again = f ? f.got > 0 : (counted.notesGot ?? 0) > 0
       const name = f
         ? await fill(
             v,
             counted,
             { name: f.item, title: f.title, kind: f.kind, field: f.field, label: f.label },
             o.value,
+            again,
           )
         : await fill(
             v,
@@ -553,30 +562,36 @@ export const handle = async (
               label: "Notes",
             },
             o.value,
+            again,
           )
       items.push(name)
       labels.push(f?.label ?? "Notes")
-      if (f) {
-        got.set(f.id, now)
+      if (again) {
+        replaced.push(f?.label ?? "Notes")
       }
+      got.set(f?.id ?? NOTES, now)
     }
     ops.touched(v)
   })
   const fields = counted.fields.map((f) => ({ ...f, got: got.get(f.id) ?? f.got }))
   const waiting = fields.filter((f) => f.got === 0).map((f) => f.label)
-  const after: Kept = { ...counted, fields }
-  const done = complete(fields)
-  await (done ? close(v, after, "complete", now) : keep(v, after))
+  const notesGot = got.get(NOTES) ?? counted.notesGot
+  await keep(v, { ...counted, fields, ...(notesGot !== undefined && { notesGot }) })
+  const saved = Object.fromEntries(got)
   return {
-    reply: json(200, { received: labels, waiting: done ? [] : waiting, closed: done }),
-    received: {
-      title: r.title,
-      received: labels,
-      items,
-      waiting: done ? [] : waiting,
-      closed: done,
-    },
+    reply: json(200, { received: labels, saved }),
+    received: { title: r.title, received: labels, replaced, items, waiting, closed: false },
   }
+}
+
+/** What the user is told of a send: which fields were saved, and which replaced an earlier one. */
+export const alertOf = (r: Received) => {
+  const fresh = r.received.filter((l) => !r.replaced.includes(l))
+  const said = [
+    ...(fresh.length > 0 ? [`Saved: ${fresh.join(", ")}`] : []),
+    ...(r.replaced.length > 0 ? [`Replaced: ${r.replaced.join(", ")}`] : []),
+  ]
+  return { title: r.title, text: said.join(". ") }
 }
 
 /** Forgets wrong links counted (tests). */
@@ -609,12 +624,21 @@ const configOf = (v: Vault, r: Kept): PageConfig => {
     help: f.hint,
     input: f.kind === "note" ? "text" : "secret",
     optional: f.optional !== false,
-    received: f.got > 0,
+    saved: f.got,
   }))
   const notes: PageField[] =
     (r.notesItem ?? "") === ""
       ? []
-      : [{ id: NOTES, label: "Notes", help: "", input: "text", optional: true, received: false }]
+      : [
+          {
+            id: NOTES,
+            label: "Notes",
+            help: "",
+            input: "text",
+            optional: true,
+            saved: r.notesGot ?? 0,
+          },
+        ]
   return {
     state: r.closed > 0 ? "closed" : "open",
     brand: {
