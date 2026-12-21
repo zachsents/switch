@@ -4,7 +4,7 @@
 //! scripts/bundle.sh puts it in the app; and the window's picture (`native/snapshot.m`), compiled
 //! into the app.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
@@ -47,8 +47,9 @@ fn swift(source: &str, name: &str, library: bool) {
         .status()
         .expect("xcrun runs (install the Command Line Tools: xcode-select --install)");
     assert!(built.success(), "swiftc couldn't build native/{source}.swift");
-    // OUT_DIR is <target>/<profile>/build/<crate>-<hash>/out.
-    if let Some(profile) = out.ancestors().nth(3) {
+    // Beside the app, in <target>/<profile>: OUT_DIR is <target>/<profile>/build/<crate>-<hash>/out,
+    // or <target>/<profile>/build/<crate>/<hash>/out in Cargo's newer layout.
+    if let Some(profile) = out.ancestors().find(|d| d.file_name().is_some_and(|n| n == "build")).and_then(Path::parent) {
         let beside = profile.join(name);
         let partial = profile.join(format!("{name}.partial"));
         fs::copy(&helper, &partial).and_then(|_| fs::rename(&partial, &beside)).expect("the helper copies beside the app");

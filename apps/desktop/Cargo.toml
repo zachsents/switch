@@ -2,6 +2,8 @@
 name = "switch-gpui"
 version = "0.1.0"
 edition = "2024"
+# gpui 0.3 uses std's mem::DropGuard (rust-toolchain.toml pins the build's Rust).
+rust-version = "1.100"
 publish = false
 
 [[bin]]
