@@ -34,7 +34,12 @@ const task = (over: Partial<Watched>): Watched => ({
   subagents: [],
   outcomeTimes: [25, 20, 15, 10, 5, 1].map((m) => now - m * MIN),
   waits: [],
+  busy: [],
+  fanned: [],
+  changedAt: null,
   pacedAt: null,
+  serialSeen: false,
+  batchings: 0,
   ...over,
 })
 
@@ -49,7 +54,8 @@ const kinds = (t: Watched) =>
 test("waiting on its own watch is no walking, and no holding of results", () => {
   const waiting = task({ waits: [[now - 12 * MIN, now]], outcomeAt: now - 13 * MIN })
   expect(kinds(waiting)).toEqual([])
-  expect(kinds(task({ outcomeAt: now - 13 * MIN }))).toContain("batching")
+  const holding = task({ outcomeAt: now - 13 * MIN, changedAt: now - 12 * MIN })
+  expect(kinds(holding)).toContain("batching")
 })
 
 test("results its subagents' work lands as aren't its walking", () => {
@@ -65,4 +71,27 @@ test("results its subagents' work lands as aren't its walking", () => {
 test("a task raised for its pace lately isn't raised again", () => {
   expect(kinds(task({ pacedAt: now - 2 * MIN }))).toEqual([])
   expect(kinds(task({ pacedAt: now - 20 * MIN }))).toEqual(["serial"])
+})
+
+test("results are held only once there are some: from the first change, not while reading", () => {
+  const quiet = { outcomeAt: null, outcomeTimes: [], runAt: now - 15 * MIN }
+  expect(kinds(task(quiet))).toEqual([])
+  expect(kinds(task({ ...quiet, changedAt: now - 11 * MIN }))).toEqual(["batching"])
+  // Nothing in a file (a list walked in a browser), for twice as long.
+  expect(kinds(task({ ...quiet, runAt: now - 21 * MIN }))).toEqual(["batching"])
+})
+
+test("a long call, a job on a box and subagents at work aren't holding results", () => {
+  const held = { outcomeAt: null, outcomeTimes: [], changedAt: now - 14 * MIN }
+  expect(kinds(task(held))).toEqual(["batching"])
+  expect(kinds(task({ ...held, busy: [[now - 9 * MIN, now]] }))).toEqual([])
+  expect(kinds(task({ ...held, fanned: [[now - 12 * MIN, now]] }))).toEqual([])
+})
+
+test("a pace its space has seen isn't raised again as serial, nor as batching until twice as long", () => {
+  const seen = { pacedAt: now - 20 * MIN }
+  expect(kinds(task({ ...seen, serialSeen: true }))).toEqual([])
+  const held = { ...seen, outcomeTimes: [], batchings: 1 }
+  expect(kinds(task({ ...held, changedAt: now - 12 * MIN }))).toEqual([])
+  expect(kinds(task({ ...held, changedAt: now - 21 * MIN }))).toEqual(["batching"])
 })

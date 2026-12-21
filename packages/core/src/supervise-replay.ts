@@ -4,7 +4,7 @@
 // on a whole brain and by supervise-fixture.test.ts on the saved tasks it once flagged wrongly.
 import { Database } from "bun:sqlite"
 
-import { factsOf, findingsOf } from "./supervise.ts"
+import { factsOf, findingsOf, liftedOf, pairKey } from "./supervise.ts"
 
 const MIN = 60_000
 
@@ -66,10 +66,18 @@ export interface Raise {
   readonly at: number
   readonly id: string
   readonly task: string
+  /** When it closed by itself; null while it's open. */
+  readonly closed: number | null
 }
 
-/** Each finding raised from `from` to `to`, a minute apart, on `db` (its surprises are replaced). */
-export const replay = (db: Database, from: number, to: number, only: readonly string[] = []) => {
+/** Each finding raised from `from` to `to`, a minute apart, on `db`, every pair the same work when `overlaps` (its surprises are replaced). */
+export const replay = (
+  db: Database,
+  from: number,
+  to: number,
+  only: readonly string[] = [],
+  overlaps = false,
+) => {
   db.run("DELETE FROM surprises WHERE id LIKE 'task:%'")
   const uptoAt = db.query<{ s: number | null }, [number]>(
     "SELECT max(seq) AS s FROM events WHERE time <= ?",
@@ -95,17 +103,24 @@ export const replay = (db: Database, from: number, to: number, only: readonly st
   for (let now = from; now <= to; now += MIN) {
     const running = [...new Set(spans.filter((s) => s.a <= now && now <= s.b).map((s) => s.thread))]
     const f = factsOf(db, now, uptoAt.get(now)?.s ?? 0, running)
-    for (const id of [...f.over, ...f.gone]) {
-      settle.run(id)
-    }
     const open = new Set(f.open)
     const shows = new Map(f.running.map((t) => [t.thread, 1]))
-    for (const x of findingsOf({ ...f, pairs: [] }, now, new Map(), shows)) {
+    const same = new Map(f.pairs.map(([a, b]) => [pairKey(a, b), overlaps ? 1 : 0]))
+    const found = findingsOf(f, now, same, shows)
+    for (const id of [...f.over, ...f.gone, ...liftedOf(f, found)]) {
+      settle.run(id)
+      const i = out.findLastIndex((r) => r.id === id)
+      const was = out[i]
+      if (was) {
+        out[i] = { ...was, closed: now }
+      }
+    }
+    for (const x of found) {
       if (open.has(x.id) || (only.length > 0 && !only.includes(x.task))) {
         continue
       }
       raise.run(x.id, x.task, now)
-      out.push({ at: now, id: x.id, task: x.task })
+      out.push({ at: now, id: x.id, task: x.task, closed: null })
     }
   }
   return out

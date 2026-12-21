@@ -1,13 +1,14 @@
 // The supervisor: what goes wrong with tasks that nothing else flags, read from the work and the
 // log each minute, with no store of its own. A task idle 10 min (past a call known to take long),
-// waiting 2 min for a host, working 10 min with nothing to show when its goal shows as it goes, the
-// same work as another task (by meaning, across spaces), or a loop that sleeps and polls in its
-// shell, or a list of independent items walked one at a time with no subagent, or a task waiting or
-// blocked 10 min on what can't fire or on what holds already (held.ts). Each finding is a surprise, raised once, that wakes the space the task is in with the
-// evidence; that space steers, merges or cancels. The user hears none of it. The user, Dec 8:
-// "theres a bunch of tasks running and shit like this keeps happening. its your job to manage all
-// of them, not mine" (a queue cleanup that held its results, two tasks in two spaces on one
-// iMessage sign-in, a task polling a deploy log every 30 s).
+// waiting 2 min for a host, working 10 min on changes it hasn't shown when its goal shows as it
+// goes, the same work as another task (by meaning, across spaces), or a loop that sleeps and polls
+// in its shell, or a list of independent items walked one at a time with no subagent, or a task
+// waiting or blocked 10 min on what can't fire or on what holds already (held.ts). Each finding is a
+// surprise, raised once, that wakes the space the task is in with the evidence; that space steers,
+// merges or cancels. It closes itself once its task shows a result, moves or ends. The user hears
+// none of it. The user, Dec 8: "theres a bunch of tasks running and shit like this keeps happening.
+// its your job to manage all of them, not mine" (a queue cleanup that held its results, two tasks in
+// two spaces on one iMessage sign-in, a task polling a deploy log every 30 s).
 import type { Database } from "bun:sqlite"
 import { Sessions } from "@switch/agent"
 import { openSurprises, resolveSurprise, spaceOfWork, troubledWith } from "@switch/autonomy"
@@ -28,8 +29,16 @@ const MIN = 60_000
 const IDLE_MS = 10 * MIN
 /** Waiting for a host this long is stuck. */
 const QUEUED_MS = 2 * MIN
-/** Working this long with nothing to show, when its goal shows as it goes, is batching. */
+/** Working this long on changes it hasn't shown, when its goal shows as it goes, is batching. */
 const QUIET_MS = 10 * MIN
+/** Working this long with nothing shown nor changed is batching too: what it holds is in no file. */
+const UNCHANGED_MS = 20 * MIN
+/** A call that takes this long is work of its own (a suite, a job on a box), not holding results. */
+const LONG_CALL_MS = MIN
+/** A command in the background counts as work this long at most: the log never sees its end. */
+const BACKGROUND_MS = 10 * MIN
+/** A subagent's call answered this fast only started it: it works on in the background. */
+const STARTED_MS = 10_000
 /** Walking a list of independent items alone this long, still at it, is serial. */
 const SERIAL_MS = 5 * MIN
 /** Results shown one after another that say a task is walking a list. */
@@ -37,6 +46,9 @@ const WALKED = 3
 /** A task raised for its pace (serial, batching) isn't raised for it again this soon: its space
  * steered it, and the steer needs time to take. */
 const PACE_COOLDOWN_MS = 15 * MIN
+/** A task's pace is raised as serial once in this long, and as batching each time after twice the
+ * quiet of the last: its space has seen it and answered. */
+const SEEN_MS = 24 * 3_600_000
 /** A subagent's call runs this long at most before it's idle. */
 const SUBAGENT_MS = 60 * MIN
 /** A loop left in a task's shell is looked for this far back. */
@@ -48,6 +60,8 @@ const SHOWS_AT = 0.6
 export const PREFIX = "task:"
 /** A held wait's surprises (held.ts): each resolves once its task moves (no longer found held). */
 export const HELD = `${PREFIX}held:`
+/** Surprises that stand only while they're found: each resolves the look that no longer finds it. */
+const WHILE = [HELD, `${PREFIX}stalled:`, `${PREFIX}unclaimed:`, `${PREFIX}queued:`]
 
 type Json = Readonly<Record<string, unknown>>
 const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -128,14 +142,25 @@ const inputOf = (b: Json): Json => {
 /** What shows outside a task as it's done: an item closed or put up, a message, a send, a commit. */
 const OUTCOME_TOOL =
   /close_item|action_item|autonomy_say|(?:^|_)(?:send|post|reply|publish|react)(?:_|$)|edit_message/u
-const OUTCOME_SHELL = /\bgit\s+(?:commit|merge|push)\b|\bgh\s+pr\s+(?:create|merge)\b/u
+export const OUTCOME_SHELL =
+  /\bgit\s+(?:-[Cc]\s+\S+\s+)*(?:commit|merge|push)\b|\bgh\s+pr\s+(?:create|merge)\b/u
+/** One that stands on its own: an item, a message, a send (a folder sent to a machine is no send). */
+const isResult = (b: Json) =>
+  b.kind === "tool" && OUTCOME_TOOL.test(toolName(b)) && typeof inputOf(b).folder !== "string"
 const isOutcome = (b: Json) => {
-  const name = toolName(b)
-  if (OUTCOME_TOOL.test(name)) {
+  if (isResult(b)) {
     return true
   }
+  const name = toolName(b)
   return name === "Bash" && OUTCOME_SHELL.test(str(inputOf(b).command))
 }
+
+/** What changes a file: an edit, or a shell command that writes one. */
+const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"])
+export const WRITES =
+  /\bcat\s*>|<<-?\s*['"]?\w+['"]?\s*>|\bsed\s+-i|\bperl\s+-pi|\btee\s|\.write(?:_text)?\(/u
+const isChange = (b: Json) =>
+  EDITS.has(str(b.name)) || (toolName(b) === "Bash" && WRITES.test(str(inputOf(b).command)))
 
 /**
  * A loop that sleeps between looks: polling, where an event or a watch belongs. Read as the guard
@@ -170,8 +195,7 @@ const allowance = (b: Json) => {
   return 0
 }
 
-const ITEM = /\bi-[0-9a-f]{10}\b/gu
-const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"])
+export const ITEM = /\bi-[0-9a-f]{10}\b/gu
 /** Files most changes touch, which say nothing about the work. */
 const SHARED_FILES = /(?:^|\/)(?:package\.json|bun\.lock|Cargo\.(?:toml|lock)|[A-Z]+\.md)$/u
 /** A file from its repository's root: worktrees and checkouts of one repository name it the same. */
@@ -225,12 +249,21 @@ export interface Watched {
   readonly fannedAt: number | null
   /** When it started each subagent. */
   readonly subagents: readonly number[]
-  /** When it showed each result. */
+  /** When it showed each result that stands on its own (an item, a message, a send), not a commit. */
   readonly outcomeTimes: readonly number[]
   /** Its expectations, from set to closed (or now): waiting on a watch, not working. */
   readonly waits: readonly (readonly [number, number])[]
+  /** Its long calls (a suite, a job on a box), from start to answer (or now). */
+  readonly busy: readonly (readonly [number, number])[]
+  /** Its subagents at work, from start to answer (or as long as one may take). */
+  readonly fanned: readonly (readonly [number, number])[]
+  /** When it first changed a file since its last result: what it holds. */
+  readonly changedAt: number | null
   /** When it was last raised for its pace. */
   readonly pacedAt: number | null
+  /** Raised as serial lately, and how many times as batching (`SEEN_MS`). */
+  readonly serialSeen: boolean
+  readonly batchings: number
 }
 
 export interface Queued {
@@ -273,6 +306,32 @@ const whatOf = (b: Json) => {
   return kind
 }
 
+type Span = readonly [number, number]
+
+/** What a run spent on long calls, and its subagents' work, by its calls and their answers. */
+const spansOf = (run: readonly Entry[], now: number) => {
+  const answers = new Map(
+    run.filter((e) => e.body.kind === "result").map((e) => [str(e.body.id), e.time]),
+  )
+  const busy: Span[] = []
+  const fanned: Span[] = []
+  for (const e of run) {
+    if (e.body.kind !== "tool") {
+      continue
+    }
+    const end = answers.get(str(e.body.id)) ?? now
+    if (e.body.name === "Agent" || e.body.name === "Task") {
+      const started = end - e.time < STARTED_MS
+      fanned.push([e.time, started ? Math.min(e.time + SUBAGENT_MS, now) : end])
+    } else if (inputOf(e.body).run_in_background === true) {
+      busy.push([e.time, Math.min(e.time + BACKGROUND_MS, now)])
+    } else if (end - e.time >= LONG_CALL_MS) {
+      busy.push([e.time, end])
+    }
+  }
+  return { busy, fanned }
+}
+
 const watchedOf = (db: Database, t: TaskRow, upto: number, now: number): Watched | null => {
   const all = entriesOf(db, t.thread, upto)
   const [first] = all
@@ -295,9 +354,17 @@ const watchedOf = (db: Database, t: TaskRow, upto: number, now: number): Watched
     (e) => e.body.kind === "tool" && (e.body.name === "Agent" || e.body.name === "Task"),
   )
   const fanned = fans.at(-1)
-  const outcomeTimes = mine
-    .filter((e) => e.body.kind === "tool" && isOutcome(e.body))
-    .map((e) => e.time)
+  const outcomeTimes = mine.filter((e) => isResult(e.body)).map((e) => e.time)
+  const changed = mine.find(
+    (e) => e.body.kind === "tool" && isChange(e.body) && e.time > (outcome?.time ?? 0),
+  )
+  const raised = db
+    .query<{ id: string; at: number }, [string, number]>(
+      `SELECT id, raised_at AS at FROM surprises WHERE thread = ? AND raised_at <= ?
+         AND (id LIKE 'task:serial:%' OR id LIKE 'task:batching:%')`,
+    )
+    .all(t.thread, now)
+  const lately = raised.filter((x) => now - x.at < SEEN_MS)
   const named = new Set<string>()
   for (const e of all) {
     if (e.body.kind === "tool" || e.body.kind === "user") {
@@ -338,7 +405,7 @@ const watchedOf = (db: Database, t: TaskRow, upto: number, now: number): Watched
       ? { name: toolName(open.body), at: open.time, allow: allowance(open.body) }
       : null,
     outcomeAt: outcome ? outcome.time : null,
-    outcomes: outcomeTimes.length,
+    outcomes: mine.filter((e) => e.body.kind === "tool" && isOutcome(e.body)).length,
     fannedAt: fanned ? fanned.time : null,
     subagents: fans.map((e) => e.time),
     outcomeTimes,
@@ -348,13 +415,11 @@ const watchedOf = (db: Database, t: TaskRow, upto: number, now: number): Watched
       )
       .all(t.thread, now)
       .map((w) => [w.set_at, Math.min(w.closed_at ?? now, now)] as const),
-    pacedAt:
-      db
-        .query<{ at: number | null }, [string, number]>(
-          `SELECT max(raised_at) AS at FROM surprises WHERE thread = ? AND raised_at <= ?
-             AND (id LIKE 'task:serial:%' OR id LIKE 'task:batching:%')`,
-        )
-        .get(t.thread, now)?.at ?? null,
+    ...spansOf(mine, now),
+    changedAt: changed?.time ?? null,
+    pacedAt: raised.length === 0 ? null : Math.max(...raised.map((x) => x.at)),
+    serialSeen: lately.some((x) => x.id.startsWith(`${PREFIX}serial:`)),
+    batchings: lately.filter((x) => x.id.startsWith(`${PREFIX}batching:`)).length,
   }
 }
 
@@ -565,11 +630,24 @@ const lineageOf = (rows: readonly TaskRow[], from: ThreadId) => {
   return out
 }
 
+const OVERLAP = `${PREFIX}overlap:`
+const isPace = (id: string) =>
+  id.startsWith(`${PREFIX}serial:`) || id.startsWith(`${PREFIX}batching:`)
+
+/** Whether a task has shown a result, or started a subagent, since `at`. */
+const movedSince = (db: Database, thread: ThreadId, at: number, upto: number) =>
+  entriesOf(db, thread, upto).some(
+    (e) =>
+      e.time > at &&
+      e.body.kind === "tool" &&
+      (isOutcome(e.body) || e.body.name === "Agent" || e.body.name === "Task"),
+  )
+
 export interface Facts {
   readonly running: readonly Watched[]
   readonly queued: readonly Queued[]
   readonly polls: readonly Poll[]
-  /** Pairs of running tasks where neither is above the other. */
+  /** Pairs of running tasks where neither is above the other, not raised as the same work before. */
   readonly pairs: readonly (readonly [ThreadId, ThreadId])[]
   /** Open supervisor surprises, and the tasks they're about that no longer go on. */
   readonly open: readonly string[]
@@ -595,6 +673,7 @@ export const factsOf = (
     running === undefined ? r.status === "running" : running.includes(r.thread),
   )
   const watched = live.flatMap((r) => watchedOf(db, r, upto, now) ?? [])
+  const settled = db.query("SELECT 1 FROM surprises WHERE id = ? AND status != 'open'")
   const pairs: (readonly [ThreadId, ThreadId])[] = []
   for (const [i, a] of watched.entries()) {
     const above = lineageOf(rows, a.thread)
@@ -603,33 +682,43 @@ export const factsOf = (
       if (
         !above.has(b.thread) &&
         !lineageOf(rows, b.thread).has(a.thread) &&
-        anchored(anchorsOf(a, b))
+        anchored(anchorsOf(a, b)) &&
+        // One raised and closed since was seen and answered (Dec 21: a pair with its split agreed was
+        // raised again each time one of the two resumed).
+        settled.get(`${PREFIX}overlap:${pairKey(a.thread, b.thread)}`) === null
       ) {
         pairs.push([a.thread, b.thread])
       }
     }
   }
-  const going = new Set(
-    rows.filter((r) => r.status === "running" || r.status === "limited").map((r) => r.thread),
+  const going = new Set<string>(
+    running ??
+      rows.filter((r) => r.status === "running" || r.status === "limited").map((r) => r.thread),
   )
   const open = openSurprises(db)
     .filter((s) => s.id.startsWith(PREFIX))
-    .map((s) => ({ id: s.id, thread: s.thread }))
+    .map((s) => ({ id: s.id, thread: s.thread, raisedAt: s.raisedAt }))
   return {
     running: watched,
     queued: queuedOf(db, rows),
     polls: pollsOf(db, rows, now, upto),
     pairs,
     open: open.map((s) => s.id),
-    // A finding about a task that's over: resolved, so the same later is news again. A poll stays
-    // its while the loop may still run past the task's end.
+    // A finding about a task that's over, or (its pace) one that has shown a result or fanned out
+    // since: resolved. A poll stays its while the loop may still run past the task's end.
     over: open
       .filter(
         (s) =>
           s.thread !== null &&
-          !going.has(s.thread) &&
           !s.id.startsWith(`${PREFIX}poll:`) &&
-          !s.id.startsWith(HELD),
+          !s.id.startsWith(HELD) &&
+          (!going.has(s.thread) ||
+            (s.id.startsWith(OVERLAP) &&
+              s.id
+                .slice(OVERLAP.length)
+                .split("|")
+                .some((t) => !going.has(t))) ||
+            (isPace(s.id) && movedSince(db, s.thread, s.raisedAt, upto))),
       )
       .map((s) => s.id),
     gone: goneOf(db, open, now, upto),
@@ -713,30 +802,41 @@ const ofTask = (t: Watched, now: number, shows: number): Finding[] => {
   return shows < SHOWS_AT ? out : [...out, ...ofPace(t, now)]
 }
 
-/** A task's pace: a list walked alone, or results held for a batch. */
-const ofPace = (t: Watched, now: number): Finding[] => {
-  // Its pace was raised lately: its space steered it, and the steer takes time (Dec 8: a task raised
-  // as batching at 14:31 was raised as serial at 14:33).
-  if (t.pacedAt !== null && now - t.pacedAt < PACE_COOLDOWN_MS) {
-    return []
+/** Its pace was raised lately: its space steered it, and the steer takes time (Dec 8: a task raised as
+ * batching at 14:31 was raised as serial at 14:33). */
+const cooling = (t: Watched, now: number) =>
+  t.pacedAt !== null && now - t.pacedAt < PACE_COOLDOWN_MS
+
+/**
+ * How long a task has shown results one after another alone, or null when it isn't walking.
+ */
+const walking = (t: Watched, now: number) => {
+  if (cooling(t, now) || t.serialSeen || now - t.lastAt >= 2 * MIN) {
+    return null
   }
-  const out: Finding[] = []
-  const idle = now - t.lastAt
-  // Waiting on a watch of its own (its deploy landing) is no walking.
-  const waiting = t.waits.some(([, until]) => until >= now)
-  // Time waiting on a watch of its own (a deploy landing) is no walking, nor holding results (Dec
-  // 8: a task that had fanned out ten subagents, then waited on its deploy, was raised as serial and
-  // as batching).
+  // Waiting on a watch of its own (a deploy landing) or in a long call is no walking (Dec 8: a task
+  // that had fanned out ten subagents, then waited on its deploy, was raised as serial).
+  if (t.waits.some(([, until]) => until >= now)) {
+    return null
+  }
   const alone = Math.max(t.fannedAt ?? 0, t.runAt)
-  const solo = working(alone, now, t.waits)
+  const solo = working(alone, now, [...t.waits, ...t.busy])
   // Walking a list shows as results one after another; a chain of dependent steps (a change, its
   // deploy, its check) shows none until its end, and isn't serial (Dec 8: it fired on a code task
-  // waiting on its deploy).
+  // waiting on its deploy). Only results that stand on their own count: commits, merges and pushes
+  // are one change's steps (Dec 21: builds that merged main three times in 5 min were raised).
   // Each subagent still at work lands as about one result of its own (its branch merged, its item
   // closed): those are its, not the task's walking. A background one's end the log never sees.
   const theirs = t.subagents.filter((at) => now - at < SUBAGENT_MS).length
   const walked = t.outcomeTimes.filter((at) => at >= alone).length - theirs
-  if (!waiting && solo >= SERIAL_MS && idle < 2 * MIN && walked >= WALKED) {
+  return solo >= SERIAL_MS && walked >= WALKED ? solo : null
+}
+
+/** A task's pace: a list walked alone, or results held for a batch. */
+const ofPace = (t: Watched, now: number): Finding[] => {
+  const out: Finding[] = []
+  const solo = walking(t, now)
+  if (solo !== null) {
     out.push(
       finding(
         t,
@@ -745,14 +845,24 @@ const ofPace = (t: Watched, now: number): Finding[] => {
       ),
     )
   }
-  const quiet = working(t.outcomeAt ?? t.runAt, now, t.waits)
-  const worked = working(t.runAt, now, t.waits)
-  if (worked >= QUIET_MS && quiet >= QUIET_MS) {
+  if (cooling(t, now)) {
+    return out
+  }
+  // Time in a long call, waiting on a watch of its own, or with subagents at work is no holding of
+  // results; and before its first change it has none to hold (Dec 21: tasks still reading their
+  // code, in an 8 min suite on a box, or with eight subagents out were raised).
+  const off = [...t.waits, ...t.busy, ...t.fanned]
+  const since = t.outcomeAt ?? t.runAt
+  const again = 2 ** t.batchings
+  const quiet = working(since, now, off)
+  const held = t.changedAt === null ? 0 : working(t.changedAt, now, off)
+  const batching = t.changedAt === null ? quiet >= UNCHANGED_MS * again : held >= QUIET_MS * again
+  if (batching) {
     out.push(
       finding(
         t,
-        `batching:${t.thread}:${t.outcomeAt ?? t.runAt}`,
-        `${link(t)} has worked ${mins(worked)} and shown nothing for ${mins(quiet)} (no item closed or put up, no message, no commit), though its goal shows one result at a time: it's holding results for a batch. Steer it to finish and show each as it's done (task_steer); the user waits on each.`,
+        `batching:${t.thread}:${since}`,
+        `${link(t)} has worked ${mins(quiet)} since it last showed anything (no item closed or put up, no message, no commit)${held > 0 ? `, ${mins(held)} of it on changes not committed` : ""}, though its goal shows one result at a time: it's holding results for a batch. Steer it to finish and show each as it's done (task_steer); the user waits on each.`,
       ),
     )
   }
@@ -825,6 +935,12 @@ export const findingsOf = (
   ...pollings(f.polls),
   ...(f.held ?? []).map((h) => finding(h, `held:${h.thread}:${h.since}`, heldText(h, now))),
 ]
+
+/** Open ones whose finding is gone: a held wait that fires, a stalled task that moved, one begun. */
+export const liftedOf = (f: Facts, found: readonly Finding[]) => {
+  const still = new Set(found.map((x) => x.id))
+  return f.open.filter((id) => WHILE.some((p) => id.startsWith(p)) && !still.has(id))
+}
 
 export const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`)
 
@@ -899,9 +1015,7 @@ export const superviseWorker = Layer.effectDiscard(
       }
       const open = new Set(f.open)
       const found = findingsOf(f, now, same, shows)
-      // A held wait no longer found held (its task moved, or its wait now fires): resolved.
-      const held = new Set(found.map((x) => x.id).filter((id) => id.startsWith(HELD)))
-      for (const id of f.open.filter((o) => o.startsWith(HELD) && !held.has(o))) {
+      for (const id of liftedOf(f, found)) {
         yield* resolveSurprise(id)
       }
       for (const x of found) {

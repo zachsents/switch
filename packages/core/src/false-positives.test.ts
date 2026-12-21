@@ -56,7 +56,12 @@ const extensions: Watched = {
     at(14, 27),
   ],
   waits: [[at(14, 21, 50), at(14, 40)]],
+  busy: [],
+  fanned: [],
+  changedAt: null,
   pacedAt: null,
+  serialSeen: false,
+  batchings: 0,
 }
 
 test("the supervisor: a task waiting on its deploy, its subagents' work merged, isn't serial or batching", () => {
@@ -215,7 +220,7 @@ test("the supervisor: a finished task resumed on one new item fires nothing (Dec
         [
           start + m * MIN,
           "a",
-          { kind: "tool", id: `c${i}`, name: "Bash", input: { command: `git commit -m part${i}` } },
+          { kind: "tool", id: `c${i}`, name: "autonomy_close_item", input: { id: `i-${i}` } },
         ],
         [start + m * MIN + 500, "a", { kind: "result", id: `c${i}`, output: "ok" }],
       ]),

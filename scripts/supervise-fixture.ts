@@ -3,14 +3,22 @@
 // past in minutes. Keeps only what the supervisor reads: each task's rows, its entries with their
 // small fields (a result's output and a long input clipped), its expectations, and the machines'
 // lists of loops.
-//   bun scripts/supervise-fixture.ts <brain.db> <out.json.gz> task-… …
+// With --bare, nothing said, run or named stays: only what the pace and overlap findings match (each
+// command's commit or write, a file as its hash, the items named). For tasks about private work.
+//   bun scripts/supervise-fixture.ts <brain.db> <out.json.gz> [--bare] task-… …
 import { Database } from "bun:sqlite"
 import { writeFileSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 
-const [source, out, ...tasks] = process.argv.slice(2)
+import { ITEM, OUTCOME_SHELL, WRITES } from "../packages/core/src/supervise.ts"
+
+const [source, out, ...rest] = process.argv.slice(2)
+const bare = rest.includes("--bare")
+const tasks = rest.filter((a) => a !== "--bare")
 if (source === undefined || out === undefined || tasks.length === 0) {
-  throw new Error("usage: bun scripts/supervise-fixture.ts <brain.db> <out.json.gz> task-… …")
+  throw new Error(
+    "usage: bun scripts/supervise-fixture.ts <brain.db> <out.json.gz> [--bare] task-… …",
+  )
 }
 const db = new Database(source, { readonly: true })
 const ids = tasks.map(() => "?").join(", ")
@@ -33,6 +41,40 @@ const clip = (v: unknown, n: number): unknown => {
   return v
 }
 
+const itemsIn = (v: unknown) => [...new Set(JSON.stringify(v ?? "").match(ITEM))].join(" ")
+
+const bareInput = (v: unknown): unknown => {
+  if (!isRecord(v)) {
+    return {}
+  }
+  const command = typeof v.command === "string" ? v.command : ""
+  const file = v.file_path ?? v.notebook_path
+  return {
+    ...(isRecord(v.arguments) && { name: v.name, arguments: bareInput(v.arguments) }),
+    ...(command !== "" && {
+      command: [
+        OUTCOME_SHELL.test(command) ? "git commit" : "",
+        WRITES.test(command) ? "sed -i" : "",
+      ]
+        .filter((w) => w !== "")
+        .join("; "),
+    }),
+    ...(typeof file === "string" && { file_path: Bun.hash(file).toString(36) }),
+    ...(v.run_in_background === true && { run_in_background: true }),
+    ...(typeof v.timeout === "number" && { timeout: v.timeout }),
+    ...(typeof v.folder === "string" && { folder: "f" }),
+    items: itemsIn(v),
+  }
+}
+
+/** An entry without its words: its kind, its call's name, and what the findings match in it. */
+const bareBody = (body: Record<string, unknown>) => ({
+  kind: body.kind,
+  id: body.id,
+  ...(body.kind === "tool" && { name: body.name, input: bareInput(body.input) }),
+  ...(body.kind === "user" && { text: itemsIn(body.text) }),
+})
+
 const items = db
   .query<{ seq: number; thread: string; turn: string; body: string }, string[]>(
     `SELECT seq, thread, turn, body FROM thread_items WHERE thread IN (${ids}) ORDER BY seq`,
@@ -40,6 +82,9 @@ const items = db
   .all(...tasks)
   .map((r) => {
     const body: unknown = JSON.parse(r.body)
+    if (bare && isRecord(body)) {
+      return { ...r, body: JSON.stringify(bareBody(body)) }
+    }
     const kept =
       isRecord(body) && body.kind === "result"
         ? {
@@ -61,7 +106,7 @@ const events = db
        AND (type = 'host.loops' OR seq IN (SELECT seq FROM thread_items))`,
   )
   .all(lo, hi + 100_000)
-  .filter((e) => e.type === "host.loops" || seqs.has(e.seq))
+  .filter((e) => (e.type === "host.loops" && !bare) || seqs.has(e.seq))
   .map((e) => ({
     ...e,
     v: 1,
@@ -69,24 +114,31 @@ const events = db
     payload: e.type === "host.loops" ? e.payload : "{}",
   }))
 
+/** A row's parent, a space's name left out. */
+const hidden = (t: Record<string, unknown>) =>
+  String(t.parent).startsWith("space:") ? { parent: "space:home" } : {}
+
 const fixture = {
   threads: db
     .query<Record<string, unknown>, string[]>(
       `SELECT thread, parent, title, '' AS cwd, '' AS model, '{}' AS permissions, host, status,
          ended_at FROM threads WHERE thread IN (${ids})`,
     )
-    .all(...tasks),
+    .all(...tasks)
+    .map((t, i) => (bare ? { ...t, ...hidden(t), title: `Task ${i + 1}`, host: "mini:a" } : t)),
   thread_spaces: db
     .query<Record<string, unknown>, string[]>(
       `SELECT * FROM thread_spaces WHERE thread IN (${ids})`,
     )
-    .all(...tasks),
+    .all(...tasks)
+    .map((t) => (bare ? { ...t, ...hidden(t), home: null } : t)),
   expectations: db
     .query<Record<string, unknown>, string[]>(
       `SELECT id, space, thread, '' AS what, '' AS otherwise, status, set_at, set_seq, closed_at
          FROM expectations WHERE thread IN (${ids})`,
     )
-    .all(...tasks),
+    .all(...tasks)
+    .map((t) => (bare ? { ...t, space: "home" } : t)),
   thread_items: items,
   events,
 }
