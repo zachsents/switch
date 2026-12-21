@@ -740,6 +740,7 @@ const Requests = Schema.Struct({
     Schema.Struct({
       id: Schema.String,
       title: Schema.String,
+      brand: Schema.String,
       link: Schema.optionalKey(Schema.String),
       state: Schema.String,
       created: Schema.String,

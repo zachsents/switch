@@ -12,12 +12,15 @@
 // clear. Each field takes one answer: once it has one the link won't change it. A request closes
 // once every required field has its answer (every field, when none is required), when it expires
 // (14 days unless asked otherwise), or when it's closed; its key is forgotten then. Posts to one are
-// limited, and so are wrong links. Its page is neutral.
+// limited, and so are wrong links. Its page is drawn in the brand it picks (brands.ts), neutral
+// when none.
 import { createHash, randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
 
 import { Schema } from "effect"
 
+import { brandNamed, brandOf, NEUTRAL } from "./brands.ts"
+import type { Brand } from "./brands.ts"
 import { newKeyPair, openFrom } from "./crypto.ts"
 import type { Item, Kind } from "./model.ts"
 import { isName, ItemId, KINDS, TEMPLATES } from "./model.ts"
@@ -62,6 +65,8 @@ export const RequestInput = Schema.Struct({
   title: Schema.String,
   /** A short paragraph under the heading. */
   message: Schema.optionalKey(Schema.String),
+  /** The brand the page is drawn in, by id; neutral when left out. */
+  brand: Schema.optionalKey(Schema.String),
   fields: Schema.Array(Field),
   /** Days it stays open; an ISO date for an end of its own. */
   days: Schema.optionalKey(Schema.Finite),
@@ -96,7 +101,8 @@ const Kept = Schema.Struct({
   secretKey: Schema.String,
   title: Schema.String,
   message: Schema.String,
-  /** Who asked, and their site: kept on requests made before pages were neutral. */
+  /** The brand's id; absent on a request made before brands, drawn from `from` and `site`. */
+  brand: Schema.optionalKey(Schema.String),
   from: Schema.optionalKey(Schema.String),
   site: Schema.optionalKey(Schema.String),
   fields: Schema.Array(KeptField),
@@ -198,6 +204,10 @@ export const open = async (
   if (input.title.trim() === "") {
     throw new Error("A request has a title")
   }
+  const brand = input.brand?.trim().toLowerCase() ?? ""
+  if (brand !== "" && brandOf(v.at, brand) === NEUTRAL) {
+    throw new Error(`No brand is ${brand}: brands lists them, brand_save makes one`)
+  }
   const fields = input.fields.map((f, i): KeptField => {
     const name = f.item.trim().toLowerCase()
     if (!isName(name)) {
@@ -235,6 +245,7 @@ export const open = async (
     secretKey: pair.secretKey,
     title: input.title.trim(),
     message: input.message?.trim() ?? "",
+    brand,
     fields,
     tags: [...(input.tags ?? [])],
     folder: input.folder ?? "",
@@ -252,6 +263,7 @@ export const open = async (
 const summary = (r: Kept, base: string | null) => ({
   id: shortOf(r),
   title: r.title,
+  brand: r.brand ?? r.from ?? "",
   ...(base !== null && r.closed === 0 && { link: linkOf(base, r.token) }),
   state: r.closed === 0 ? "open" : r.why,
   created: new Date(r.created).toISOString(),
@@ -470,12 +482,12 @@ export const handle = async (
     return {
       reply:
         post.method === "GET"
-          ? html(410, configOf(r))
+          ? html(410, configOf(v, r))
           : json(410, { error: "This link is closed" }),
     }
   }
   if (post.method === "GET") {
-    return { reply: html(200, configOf(r)) }
+    return { reply: html(200, configOf(v, r)) }
   }
   if (post.method !== "POST") {
     return { reply: json(405, { error: "Not allowed" }) }
@@ -574,7 +586,17 @@ export const resetMisses = () => {
 
 // ——— What the page is ———
 
-const configOf = (r: Kept): PageConfig => {
+/** The page's brand: the one it picked, or for one made before brands, the one named as asking. */
+const brandFor = (v: Vault, r: Kept): Brand => {
+  if (r.brand !== undefined) {
+    return brandOf(v.at, r.brand)
+  }
+  const from = r.from ?? ""
+  return brandNamed(v.at, from) ?? { ...NEUTRAL, name: from, site: r.site ?? "" }
+}
+
+const configOf = (v: Vault, r: Kept): PageConfig => {
+  const b = brandFor(v, r)
   const fields: PageField[] = r.fields.map((f) => ({
     id: f.id,
     label: f.label,
@@ -589,7 +611,7 @@ const configOf = (r: Kept): PageConfig => {
       : [{ id: NOTES, label: "Notes", help: "", input: "text", optional: true, received: false }]
   return {
     state: r.closed > 0 ? "closed" : "open",
-    brand: { name: r.from ?? "", logo: "", accent: "", footer: "", site: r.site ?? "" },
+    brand: { name: b.name, logo: b.logo, accent: b.accent, footer: b.footer, site: b.site },
     title: r.title,
     message: r.message,
     fields: r.closed > 0 ? [] : [...fields, ...notes],

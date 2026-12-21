@@ -6,6 +6,7 @@ import { Effect, Queue, Schema, Stream } from "effect"
 import { AppEvents, Asks, defineApp, defineEvent, tool } from "switch-ext-kit"
 
 import * as approvals from "./approvals.ts"
+import * as brands from "./brands.ts"
 import type { Gate } from "./approvals.ts"
 import { answer, AnswerInput, approval, ask, AskInput } from "./asks.ts"
 import { readEscrow } from "./escrow.ts"
@@ -236,7 +237,7 @@ export const secretsApp = (v: Vault) => {
   const requestTool = tool(
     "request",
     {
-      description: `A link someone outside Switch (a client, a vendor) opens in any browser, with no sign-in, to send the user one secret or several: their browser encrypts each value to a key only the vault holds, and it goes straight into the vault item its field names (made when missing), never through you, a chat, an email or the brain. title is the page's heading, message a short paragraph under it; fields (1 to ${requests.MOST_FIELDS}) [{label, item (the vault item's name, like acme/api-key-prod), help? (a line under it), kind? (the item's kind when made: api-key unless given; note takes several lines), title?, field? (the item's field; its main secret when left out), optional?}], each taken once. It closes once every required field has come (every field when none is), at its end (${requests.DEFAULT_DAYS} days unless days or an ISO until says, at most 120) or by request_close. tags, folder and spaces go on the items it makes. Returns its id and the link to send; the vault says secrets.received (labels and item names, no values) as each send lands.`,
+      description: `A link someone outside Switch (a client, a vendor) opens in any browser, with no sign-in, to send the user one secret or several: their browser encrypts each value to a key only the vault holds, and it goes straight into the vault item its field names (made when missing), never through you, a chat, an email or the brain. title is the page's heading, message a short paragraph under it; brand the look it's drawn in, by id (brands lists them; neutral when left out); fields (1 to ${requests.MOST_FIELDS}) [{label, item (the vault item's name, like acme/api-key-prod), help? (a line under it), kind? (the item's kind when made: api-key unless given; note takes several lines), title?, field? (the item's field; its main secret when left out), optional?}], each taken once. It closes once every required field has come (every field when none is), at its end (${requests.DEFAULT_DAYS} days unless days or an ISO until says, at most 120) or by request_close. tags, folder and spaces go on the items it makes. Returns its id and the link to send; the vault says secrets.received (labels and item names, no values) as each send lands.`,
       input: requests.RequestInput,
     },
     (input) => task(async () => await requests.open(v, input, linkBase())),
@@ -246,7 +247,7 @@ export const secretsApp = (v: Vault) => {
     "requests",
     {
       description:
-        "The secret requests made with request, newest first: each one's id, link while open, state (open, complete, expired or closed), end, and which fields have come, by label (never a value). request picks one by its id, link or title; open leaves out the closed ones.",
+        "The secret requests made with request, newest first: each one's id, brand, link while open, state (open, complete, expired or closed), end, and which fields have come, by label (never a value). request picks one by its id, link or title; open leaves out the closed ones.",
       readOnly: true,
       input: Schema.Struct({
         request: Schema.optionalKey(Schema.String),
@@ -271,6 +272,35 @@ export const secretsApp = (v: Vault) => {
       input: Schema.Struct({ request: Schema.String }),
     },
     (input) => task(async () => await requests.shut(v, input.request, linkBase())),
+  )
+
+  const brandsTool = tool(
+    "brands",
+    {
+      description:
+        "The brands a request's page can be drawn in (request's brand): each one's id, name, whether it has a logo, its accent, footer and site. A request with no brand is neutral.",
+      readOnly: true,
+    },
+    () => task(async () => await Promise.resolve({ brands: brands.all(v.at).map(brands.shown) })),
+  )
+
+  const brandSaveTool = tool(
+    "brand_save",
+    {
+      description:
+        'Makes a brand for request pages, or changes the parts given of one: id (lowercase letters, digits and dashes), name (shown beside the logo), logo (SVG markup or a data: URI of an SVG, PNG, JPEG or WebP image, at most 96 KB; "" removes it), accent (#hex: the send key), footer (a line at the page\'s foot, like a contact), site (an https: or mailto: link on the footer, opened in a new tab). Open requests that picked it show the change at once.',
+      input: brands.BrandInput,
+    },
+    (input) => task(async () => await Promise.resolve(brands.shown(brands.save(v.at, input)))),
+  )
+
+  const brandDeleteTool = tool(
+    "brand_delete",
+    {
+      description: "Deletes a brand by id: requests that picked it are drawn neutral from then on.",
+      input: Schema.Struct({ id: Schema.String }),
+    },
+    (input) => task(async () => await Promise.resolve(brands.remove(v.at, input.id))),
   )
 
   const webhookTool = webhook((post) =>
@@ -704,7 +734,7 @@ export const secretsApp = (v: Vault) => {
     name: APP,
     version: "1",
     instructions:
-      "The user's vault of passwords, keys, cards and notes. You never see a secret's value: list and get show what's kept; run, http and write_file put secrets into a command, a request or a file by reference (an item's name, or name.field); the browser's sign_in and fill_secret fill them into pages; ask asks the user for one through a sealed card; request makes a link someone else opens to send one secret or several into the vault; save makes items and generates passwords. Every use is checked against the user's grants and kept in the audit. An item marked requires_approval is used only once the user approves that use with their passkey, from an approval in their queue.",
+      "The user's vault of passwords, keys, cards and notes. You never see a secret's value: list and get show what's kept; run, http and write_file put secrets into a command, a request or a file by reference (an item's name, or name.field); the browser's sign_in and fill_secret fill them into pages; ask asks the user for one through a sealed card; request makes a link someone else opens to send one secret or several into the vault, drawn in a brand (brands, brand_save); save makes items and generates passwords. Every use is checked against the user's grants and kept in the audit. An item marked requires_approval is used only once the user approves that use with their passkey, from an approval in their queue.",
     tools: [
       listTool,
       getTool,
@@ -714,6 +744,9 @@ export const secretsApp = (v: Vault) => {
       requestTool,
       requestsTool,
       requestCloseTool,
+      brandsTool,
+      brandSaveTool,
+      brandDeleteTool,
       runTool,
       httpTool,
       writeFileTool,

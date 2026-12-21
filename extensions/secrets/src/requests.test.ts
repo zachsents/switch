@@ -9,6 +9,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 import { seal } from "../app/request/seal.ts"
+import * as brands from "./brands.ts"
 import { keysOf, newKeyPair, newVaultKey } from "./crypto.ts"
 import type { PageConfig } from "./request-config.ts"
 import { pageSource } from "./request-source.ts"
@@ -39,6 +40,13 @@ beforeAll(async () => {
     items: new Map(),
   }
   seedGrants(v)
+  brands.save(folder, {
+    id: "example",
+    name: "Example Co",
+    logo: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8"/></svg>',
+    accent: "#1F4E79",
+    site: "https://example.com",
+  })
 })
 
 afterAll(() => {
@@ -55,6 +63,7 @@ const request = async (now = Date.now()) =>
     v,
     {
       title: "Send us the API credentials",
+      brand: "example",
       fields: [
         { label: "Production API key", item: "acme/api-key-prod", help: "Header X-Api-Key" },
         { label: "Development API key", item: "acme/api-key-dev" },
@@ -128,7 +137,7 @@ const valueOf = (name: string, field: string) => {
   return field === "notes" ? item?.notes : item?.fields.find((f) => f.id === field)?.value
 }
 
-/** A field as requests made before optional fields kept it. */
+/** A field as requests made before brands kept it. */
 const oldField = (id: string, label: string, item: string) => ({
   id,
   label,
@@ -146,7 +155,8 @@ describe("a secret request", () => {
     expect(made.link.startsWith(`${BASE}?r=`)).toBe(true)
     const { reply, cfg } = await pageOf(tokenOf(made.link))
     expect(reply.status).toBe(200)
-    expect(cfg.brand).toEqual({ name: "", logo: "", accent: "", footer: "", site: "" })
+    expect(cfg.brand.name).toBe("Example Co")
+    expect(cfg.brand.accent).toBe("#1f4e79")
     expect(cfg.fields.map((f) => [f.label, f.input, f.optional])).toEqual([
       ["Production API key", "secret", false],
       ["Development API key", "secret", false],
@@ -302,6 +312,7 @@ describe("a secret request", () => {
       BASE,
     )
     const token = tokenOf(made.link)
+    expect(made.brand).toBe("")
     const { cfg, seal: sealIt } = await pageOf(token)
     expect(cfg.brand).toEqual({ name: "", logo: "", accent: "", footer: "", site: "" })
     const done = await handle(v, post(token, { f1: await sealIt("f1", "dummy-solo") }))
@@ -313,7 +324,7 @@ describe("a secret request", () => {
     expect(shown?.fields.map((f) => f.received !== false)).toEqual([true, false])
   })
 
-  test("a request made before this shape is still served at its link", async () => {
+  test("a request made before brands is still served at its link", async () => {
     const pair = await newKeyPair()
     const token = "L".repeat(32)
     const binding = `request:${createHash("sha256").update(token).digest("hex").slice(0, 32)}`
@@ -340,7 +351,7 @@ describe("a secret request", () => {
     const { reply, cfg, seal: sealIt } = await pageOf(token)
     expect(reply.status).toBe(200)
     expect(cfg.brand.name).toBe("Example Co")
-    expect(cfg.brand.site).toBe("https://example.com")
+    expect(cfg.brand.logo.startsWith("data:image/svg+xml;base64,")).toBe(true)
     expect(cfg.fields.map((f) => [f.id, f.optional])).toEqual([
       ["f1", true],
       ["f2", true],

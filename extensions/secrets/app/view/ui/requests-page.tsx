@@ -1,4 +1,4 @@
-// The secret requests: each one's title, state and end, its link to copy while open, and
+// The secret requests: each one's title, brand, state and end, its link to copy while open, and
 // which fields have come (by label, never a value). Closing one is the extension's request_close,
 // the same call the agent makes.
 import { useMutation, useSuspenseQuery } from "@tanstack/react-query"
@@ -32,6 +32,9 @@ const Request = ({ r }: { r: RequestRow }) => {
         <span className="selectable min-w-0 flex-1 truncate text-ui font-semibold text-ink">
           {r.title}
         </span>
+        {r.brand !== "" && (
+          <span className="flex-none truncate text-small text-ink2">{r.brand}</span>
+        )}
         <span className="flex-none font-mono text-data text-ink3">
           {got}/{r.fields.length}
         </span>

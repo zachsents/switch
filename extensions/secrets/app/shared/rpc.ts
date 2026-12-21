@@ -178,6 +178,7 @@ export interface RequestField {
 export interface RequestRow {
   readonly id: string
   readonly title: string
+  readonly brand: string
   /** While it's open. */
   readonly link?: string
   /** open, complete, expired or closed. */

@@ -145,7 +145,7 @@ copy, autofill, export) so the audit is whole.
 
 ## Requests from someone else
 
-`request { title, message?, fields, days? | until?, tags?, folder?, spaces? }` makes a link for
+`request { title, message?, brand?, fields, days? | until?, tags?, folder?, spaces? }` makes a link for
 someone outside Switch (a client, a vendor) to send the user one secret or several, without an
 account or a sign-in: it opens in any current browser, a phone's too. Each field is
 `{ label, item, help?, kind?, title?, field?, optional? }`: the vault item it fills (made when
@@ -158,6 +158,12 @@ The link is this extension's webhook address (`SWITCH_HOOK_URL`, the core's publ
 `/in/secrets/<token>`) on the standard https port, or on `SECRETS_LINK_ORIGIN` when set, with
 `?r=<request token>`; the core hands its GETs and POSTs to the `webhook` tool as they came.
 
+- **Brands.** A page is neutral (ink, no name, no logo) unless the request picks a brand by id.
+  `brand_save { id, name?, logo?, accent?, footer?, site? }` makes or changes one (a logo is SVG
+  markup or a data: URI, at most 96 KB; the accent a #hex, the send key's colour, with ink or white
+  on it, whichever reads; site opens in a new tab), `brands` lists them, `brand_delete { id }`
+  forgets one. They're kept in `brands.json` in the vault's folder, plain: nothing in one is
+  secret. A request made before brands is drawn in the brand named as its asker, when there is one.
 - **The page.** `app/request`, React on UI SDK's controls (Preact's React in the build), built by
   `bun run page` into `src/request-page.json` and inlined into each page with its config: one
   response, no other address. A test fails when the build is older than its sources.
