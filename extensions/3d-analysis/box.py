@@ -341,6 +341,10 @@ def start(hours=DEFAULT_HOURS, setup=None, server_type=None, location="hil", pur
         raise
 
 
+class Died(RuntimeError):
+    """A job gone without an exit."""
+
+
 def job_result(b, job, wait_until):
     """Waits for a job on the box until `wait_until` (epoch s): its exit and output (head and tail), or how far it got."""
     d = f"/root/jobs/{job}"
@@ -351,7 +355,10 @@ def job_result(b, job, wait_until):
         # the lock, with no lock file, is looked at every 5 s instead)
         left = max(1, int(wait_until - time.time()))
         c, out, _ = remote(b, f"if [ -e {d}/lock ]; then timeout {left} flock -s {d}/lock true; else sleep 5; fi; "
-                              f"cat {d}/exit 2>/dev/null", timeout=left + 30)
+                              f"cat {d}/exit 2>/dev/null || {{ [ -e {d}/lock ] && flock -n -s {d}/lock true && "
+                              f"{{ sleep 1; cat {d}/exit 2>/dev/null || echo died; }}; }}", timeout=left + 30)
+        if text(out).strip() == "died":  # nothing holds it and it wrote no exit: killed from outside, or the box restarted
+            raise Died(f"job {job} on {b['name']} was killed from outside before it could say how it ended")
         if text(out).strip().lstrip("-").isdigit():
             code = int(text(out).strip())
             break
@@ -468,7 +475,7 @@ def watch(job):
             try:
                 b = find(rec["box"])
                 res = job_result(b, job, time.time() + WAIT_S)
-            except sbmcp.Refused as e:
+            except (sbmcp.Refused, Died) as e:
                 facts.update(state="lost", error=str(e))
                 break
             except Exception as e:  # noqa: BLE001 - Hetzner or ssh didn't answer: the run goes on, so does this
