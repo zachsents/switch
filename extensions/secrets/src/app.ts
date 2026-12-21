@@ -9,9 +9,11 @@ import * as approvals from "./approvals.ts"
 import type { Gate } from "./approvals.ts"
 import { answer, AnswerInput, approval, ask, AskInput } from "./asks.ts"
 import { readEscrow } from "./escrow.ts"
+import { hookUrl, webhook } from "./hooks/hooks.ts"
 import { ALL_SOURCES, preview, taken } from "./legacy.ts"
 import { KINDS } from "./model.ts"
 import * as ops from "./ops.ts"
+import * as requests from "./requests.ts"
 import * as store from "./store.ts"
 import type { Vault } from "./store.ts"
 import { USES } from "./use.ts"
@@ -20,6 +22,22 @@ const APP = "secrets"
 
 /** The vault changed: its new seq. Devices sync from the one they have. */
 export const Changed = defineEvent("secrets.changed", 1, Schema.Struct({ seq: Schema.Finite }))
+
+/**
+ * Secrets came in through a request's link: which fields (by label) and the items they went into,
+ * never a value.
+ */
+export const Received = defineEvent(
+  "secrets.received",
+  1,
+  Schema.Struct({
+    title: Schema.String,
+    received: Schema.Array(Schema.String),
+    items: Schema.Array(Schema.String),
+    waiting: Schema.Array(Schema.String),
+    closed: Schema.Boolean,
+  }),
+)
 
 /** Every this often, as its manifest's `heartbeat` promises. */
 const BEAT = 5 * 60_000
@@ -88,6 +106,28 @@ export const announce = Effect.gen(function* announcing() {
     Stream.runForEach((seq) =>
       Effect.ignore(events.emit({ type: Changed.type, payload: { seq } })),
     ),
+  )
+})
+
+const arrivals: requests.Received[] = []
+let arrived: (() => void) | null = null
+const received = (r: requests.Received) => {
+  arrivals.push(r)
+  arrived?.()
+}
+
+/** Says `secrets.received` for each send a request's link takes, as it lands. */
+export const announceReceived = Effect.gen(function* announcing() {
+  const events = yield* AppEvents
+  const landed = yield* Queue.unbounded<requests.Received>()
+  arrived = () => {
+    for (const r of arrivals.splice(0)) {
+      Queue.offerUnsafe(landed, r)
+    }
+  }
+  arrived()
+  yield* Stream.fromQueue(landed).pipe(
+    Stream.runForEach((r) => Effect.ignore(events.emit(Received.make(r)))),
   )
 })
 
@@ -188,6 +228,45 @@ export const secretsApp = (v: Vault) => {
       input: AskInput,
     },
     (input) => ask(v, input),
+  )
+
+  const requestTool = tool(
+    "request",
+    {
+      description: `A link someone outside Switch (a client, a vendor) opens in any browser, with no sign-in, to send the user secrets such as API keys and tokens: their browser encrypts each value to a key only the vault holds, and it goes straight into the vault item each field names (made when missing), never through you, a chat, an email or the brain. title is the page's heading, from who's asking ("Alpine Intelligence"), message a short line under it; fields [{label, item (the vault item's name, like acme/api-key-prod), title?, kind? (api-key when left out), field? (its main secret), hint?}], each optional for them and taken once; notes_item keeps a notes box in a note item. It lasts days (${requests.DEFAULT_DAYS} unless given, at most 120) or until an ISO date, and closes once every field has come. tags, folder and spaces go on the items it makes; site is a link in its footer. Returns the link to send them; the vault says secrets.received (labels and item names, no values) as each send lands.`,
+      input: requests.RequestInput,
+    },
+    (input) => task(async () => await requests.open(v, input, hookUrl())),
+  )
+
+  const requestsTool = tool(
+    "requests",
+    {
+      description:
+        "The secret requests made with request: each one's link while open, when it ends, and which fields have come (never a value).",
+      readOnly: true,
+    },
+    () => task(async () => await requests.list(v, hookUrl())),
+  )
+
+  const requestCloseTool = tool(
+    "request_close",
+    {
+      description:
+        "Closes an open secret request early, by its title or link: its link stops working.",
+      input: Schema.Struct({ request: Schema.String }),
+    },
+    (input) => task(async () => await requests.shut(v, input.request, hookUrl())),
+  )
+
+  const webhookTool = webhook((post) =>
+    task(async () => {
+      const done = await requests.handle(v, post)
+      if (done.received !== undefined) {
+        received(done.received)
+      }
+      return done.reply
+    }),
   )
 
   const runTool = tool(
@@ -611,13 +690,16 @@ export const secretsApp = (v: Vault) => {
     name: APP,
     version: "1",
     instructions:
-      "The user's vault of passwords, keys, cards and notes. You never see a secret's value: list and get show what's kept; run, http and write_file put secrets into a command, a request or a file by reference (an item's name, or name.field); the browser's sign_in and fill_secret fill them into pages; ask asks the user for one through a sealed card; save makes items and generates passwords. Every use is checked against the user's grants and kept in the audit. An item marked requires_approval is used only once the user approves that use with their passkey, from an approval in their queue.",
+      "The user's vault of passwords, keys, cards and notes. You never see a secret's value: list and get show what's kept; run, http and write_file put secrets into a command, a request or a file by reference (an item's name, or name.field); the browser's sign_in and fill_secret fill them into pages; ask asks the user for one through a sealed card; request makes a link someone else opens to send secrets into the vault; save makes items and generates passwords. Every use is checked against the user's grants and kept in the audit. An item marked requires_approval is used only once the user approves that use with their passkey, from an approval in their queue.",
     tools: [
       listTool,
       getTool,
       saveTool,
       deleteTool,
       askTool,
+      requestTool,
+      requestsTool,
+      requestCloseTool,
       runTool,
       httpTool,
       writeFileTool,
@@ -641,7 +723,8 @@ export const secretsApp = (v: Vault) => {
       passkeyTool,
       depositTool,
       answerTool,
+      webhookTool,
     ],
-    events: [Changed, Heartbeat],
+    events: [Changed, Heartbeat, Received],
   })
 }

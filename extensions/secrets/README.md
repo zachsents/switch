@@ -143,6 +143,31 @@ copy, autofill, export) so the audit is whole.
 - `write_file { path, content, mode?, why }`: a file kept on the vault Mac from a template.
 - `delete { item }`, `import { source, path?, confirm? }`, `audit { item?, limit? }`, `grants`.
 
+## Requests from someone else
+
+`request` makes a link for someone outside Switch (a client, a vendor) to send the user secrets,
+such as an API key and a token, without an account or a sign-in: it opens in any current browser.
+Each field names the vault item it fills (made when missing, `api-key` unless said). The link is
+this extension's webhook address (`SWITCH_HOOK_URL`, the core's public `/in/secrets/<token>`) with
+`?r=<request token>`; the core hands its GETs and POSTs to the `webhook` tool as they came.
+
+- **Sealing.** The page carries a one-time X25519 key made for the request; the browser seals each
+  value with WebCrypto exactly as switch-ext-kit's sealed asks do (HPKE base mode, `info`
+  `switch-sealed-v1\0request:<hash>\0<field>`), so a value opens only for its own field of its own
+  request, and only here. The public proxy, the core and its relay carry ciphertext.
+- **Kept.** The request is sealed under the vault key in the asks table as `request:<hash>`, the
+  first 32 hex digits of SHA-256 of its token: the token isn't in the file in the clear. Its key is
+  forgotten once it closes.
+- **Limits.** Each field takes one answer: once it has one, the link won't change it. A request
+  closes once every field has come, at its end (14 days unless given, at most 120) or by
+  `request_close`. It takes 10 posts an hour and 40 in all; more than 30 wrong links a minute turn
+  every unknown one away (429).
+- **Said.** Nothing opened is logged, recorded or answered: the audit says `save` by `request`, and
+  `secrets.received` names the fields (by label) and the items they went into. `requests` lists
+  each request's link while open, its end and which fields have come. The page sends no referrer,
+  isn't indexed or cached, and runs only its own script (a hash in its CSP), reaching only its own
+  address.
+
 ## For other extensions
 
 An extension that fills or sends secrets (the browser) registers a key: `extension_register { extension, key }`,

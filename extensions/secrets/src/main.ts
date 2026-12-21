@@ -20,7 +20,7 @@ import path from "node:path"
 import { Effect, Layer, Queue } from "effect"
 import { Models, serveStdio } from "switch-ext-kit"
 
-import { announce, heartbeat, secretsApp } from "./app.ts"
+import { announce, announceReceived, heartbeat, secretsApp } from "./app.ts"
 import { openEscrow, readEscrow, setEscrow } from "./escrow.ts"
 import { keychainRead, keychainWrite } from "./keychain.ts"
 import { approveCode, serial, touched } from "./ops.ts"
@@ -183,6 +183,7 @@ const approving = (v: Vault) =>
 const background = Layer.effectDiscard(
   Effect.gen(function* starting() {
     yield* Effect.forkScoped(announce)
+    yield* Effect.forkScoped(announceReceived)
     yield* Effect.forkScoped(heartbeat(vault))
     yield* Effect.forkScoped(redactions(vault))
     yield* Effect.forkScoped(approving(vault))
