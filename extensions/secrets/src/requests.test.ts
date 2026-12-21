@@ -8,7 +8,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 import { keysOf, newKeyPair, newVaultKey } from "./crypto.ts"
-import { handle, list, open, resetMisses, SEAL_JS, shut } from "./requests.ts"
+import { baseOf, handle, list, open, resetMisses, SEAL_JS, shut } from "./requests.ts"
 import type { Post } from "./requests.ts"
 import { audit, openDb, seedGrants } from "./store.ts"
 import type { Vault } from "./store.ts"
@@ -136,6 +136,18 @@ describe("a secret request", () => {
     expect(reply.headers["Cache-Control"]).toBe("no-store")
     expect(reply.body).toContain("Production API key")
     expect(reply.body).toContain("Secure send")
+  })
+
+  test("its link is on the public origin given, else the hooks address", () => {
+    const hook = "https://hooks.example.ts.net:10000/in/secrets/0123456789abcdef"
+    expect(baseOf(hook, "")).toBe(hook)
+    expect(baseOf(hook, "https://hooks.example.ts.net")).toBe(
+      "https://hooks.example.ts.net/in/secrets/0123456789abcdef",
+    )
+    expect(baseOf(hook, "https://send.example.com/")).toBe(
+      "https://send.example.com/in/secrets/0123456789abcdef",
+    )
+    expect(baseOf(null, "https://send.example.com")).toBe(null)
   })
 
   test("values land in their items and nowhere else", async () => {

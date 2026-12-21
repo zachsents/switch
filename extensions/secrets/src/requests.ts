@@ -6,7 +6,8 @@
 // the event and the audit name only which fields came.
 //
 // The link is the extension's webhook address (`SWITCH_HOOK_URL`, the core's `/in/secrets/<token>`)
-// with `?r=<request token>`. A request is kept sealed under the vault key in the asks table as
+// with `?r=<request token>`, on `SECRETS_LINK_ORIGIN` when it's set (the address the public sees the
+// core's `/in/secrets` at, when that isn't the hooks address, such as the standard https port). A request is kept sealed under the vault key in the asks table as
 // `request:<hash of its token>`, so the token isn't in the file in the clear. Each field takes one
 // answer: once it has one the link won't change it. A request closes once every field has its
 // answer, when it expires (14 days unless asked otherwise), or when it's closed; its key is
@@ -137,6 +138,18 @@ const all = async (v: Vault) => {
 
 /** A request's link, from the extension's webhook address. */
 export const linkOf = (base: string, token: string) => `${base}?r=${token}`
+
+/**
+ * Where links point: the webhook address, its scheme, host and port swapped for `origin` when one is
+ * given (`SECRETS_LINK_ORIGIN`); null when there's no webhook address.
+ */
+export const baseOf = (hook: string | null, origin = process.env.SECRETS_LINK_ORIGIN ?? "") => {
+  if (hook === null || origin.trim() === "") {
+    return hook
+  }
+  const at = new URL(hook)
+  return `${new URL(origin.trim()).origin}${at.pathname}`
+}
 
 const fieldOf = (kind: Kind, given: string | undefined) => {
   const id = given ?? TEMPLATES[kind][0]?.[0] ?? "credential"

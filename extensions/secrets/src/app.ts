@@ -236,7 +236,7 @@ export const secretsApp = (v: Vault) => {
       description: `A link someone outside Switch (a client, a vendor) opens in any browser, with no sign-in, to send the user secrets such as API keys and tokens: their browser encrypts each value to a key only the vault holds, and it goes straight into the vault item each field names (made when missing), never through you, a chat, an email or the brain. title is the page's heading, from who's asking ("Alpine Intelligence"), message a short line under it; fields [{label, item (the vault item's name, like acme/api-key-prod), title?, kind? (api-key when left out), field? (its main secret), hint?}], each optional for them and taken once; notes_item keeps a notes box in a note item. It lasts days (${requests.DEFAULT_DAYS} unless given, at most 120) or until an ISO date, and closes once every field has come. tags, folder and spaces go on the items it makes; site is a link in its footer. Returns the link to send them; the vault says secrets.received (labels and item names, no values) as each send lands.`,
       input: requests.RequestInput,
     },
-    (input) => task(async () => await requests.open(v, input, hookUrl())),
+    (input) => task(async () => await requests.open(v, input, requests.baseOf(hookUrl()))),
   )
 
   const requestsTool = tool(
@@ -246,7 +246,7 @@ export const secretsApp = (v: Vault) => {
         "The secret requests made with request: each one's link while open, when it ends, and which fields have come (never a value).",
       readOnly: true,
     },
-    () => task(async () => await requests.list(v, hookUrl())),
+    () => task(async () => await requests.list(v, requests.baseOf(hookUrl()))),
   )
 
   const requestCloseTool = tool(
@@ -256,7 +256,7 @@ export const secretsApp = (v: Vault) => {
         "Closes an open secret request early, by its title or link: its link stops working.",
       input: Schema.Struct({ request: Schema.String }),
     },
-    (input) => task(async () => await requests.shut(v, input.request, hookUrl())),
+    (input) => task(async () => await requests.shut(v, input.request, requests.baseOf(hookUrl()))),
   )
 
   const webhookTool = webhook((post) =>
