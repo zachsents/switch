@@ -18,6 +18,7 @@ import authentication
 import authorize
 
 import drive
+import docs  # noqa: F401  (Docs edited in place: doc_read, doc_edit, restore)
 import mail
 import gmail_files  # noqa: F401  (Gmail's attachments tool)
 import gmail_manage  # noqa: F401  (Gmail's labels, archive, read, stars, trash, filters and push tools)
