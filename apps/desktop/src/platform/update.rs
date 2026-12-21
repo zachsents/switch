@@ -24,7 +24,7 @@
 //! Authenticode signer must be the running one's, and the folder is swapped in by a small script
 //! once the app has quit, the old one put back if the new one doesn't start.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -260,8 +260,14 @@ struct Pending {
     info: Info,
 }
 
+const PENDING: &str = "pending.json";
+
+fn updates_dir() -> PathBuf {
+    support().join("updates")
+}
+
 fn pending_file() -> PathBuf {
-    support().join("updates").join("pending.json")
+    updates_dir().join(PENDING)
 }
 
 fn remember(info: &Info) -> Result<(), String> {
@@ -289,6 +295,25 @@ fn restore() -> Result<Option<Ready>, String> {
     let app = sys::staged(&version_dir(&info.hash))?;
     sys::same_signer(&app)?;
     Ok(Some(Ready { info, app }))
+}
+
+/// Everything in the updates folder goes but the update waiting (`keep`, its folder's name) and its
+/// record. Putting one in moves its app out and leaves its folder, and one replaced or refused over a
+/// relaunch was never removed: 76 folders by Dec 21. The app running is where it's installed, and a
+/// swap keeps the old one beside it until the new one is in, so neither is ever here.
+fn sweep(updates: &Path, keep: Option<&str>) {
+    let Ok(all) = std::fs::read_dir(updates) else { return };
+    for e in all.flatten() {
+        let name = e.file_name();
+        if keep.is_some_and(|k| name == k || name == PENDING) {
+            continue;
+        }
+        // A link is removed itself, never what it points at.
+        let gone = if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+        if let Err(error) = gone {
+            log::warn!("An old update stays, {}: {error}", e.path().display());
+        }
+    }
 }
 
 pub struct Updates {
@@ -355,7 +380,13 @@ pub fn start(cx: &mut App) {
     sys::sweep_later();
     // Finish validating the previous session's download before a focus or
     // timer check can replace it. Only this launch pass may restart the app.
-    let pending = cx.background_executor().spawn(async { restore() });
+    let pending = cx.background_executor().spawn(async {
+        let restored = restore();
+        let waiting = restored.as_ref().ok().and_then(|r| r.as_ref()).map(|r| folder(&r.info.hash));
+        // No check has begun, so nothing is being downloaded there.
+        sweep(&updates_dir(), waiting);
+        restored
+    });
     cx.spawn(async move |cx| {
         let restored = pending.await;
         let restarting = cx.update(|cx| {
@@ -450,7 +481,11 @@ fn check(cx: &mut App) {
 /// The feed's newest, downloaded, checked and unpacked; None when there's none to have.
 /// Where a version's download is unpacked (its app, on a Mac).
 fn version_dir(hash: &str) -> PathBuf {
-    support().join("updates").join(hash.get(..12).unwrap_or(hash))
+    updates_dir().join(folder(hash))
+}
+
+fn folder(hash: &str) -> &str {
+    hash.get(..12).unwrap_or(hash)
 }
 
 /// `waiting`: the hash of the one downloaded and waiting, never fetched again.
@@ -467,8 +502,6 @@ async fn fetch(feed: &str, waiting: Option<&str>) -> Result<Option<Ready>, Strin
     }
     // Each version in its own folder, so the one waiting stays whole until this one replaces it.
     let dir = version_dir(&info.hash);
-    // What an older build left there, all in one folder.
-    let _ = std::fs::remove_dir_all(support().join("updates").join("app"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let url = if info.url.contains("://") { info.url.clone() } else { format!("{feed}/{}", info.url) };
@@ -584,4 +617,66 @@ pub fn headless() -> Result<String, String> {
     let core = Command::new(live.join("Contents/MacOS/switch-gpui")).arg("--install-core").status().map_err(|e| e.to_string())?;
     let put = label(&ready.info.version, &ready.info.hash);
     if core.success() { Ok(format!("{put} put in; core serving")) } else { Err(format!("{put} put in; its core didn't start")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PENDING, folder, sweep};
+    use std::path::{Path, PathBuf};
+
+    fn updates(test: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("switch-update-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("updates");
+        for app in ["aa9d3e062cdc/app/Switchboard.app", "9540f314ceb4/app/Switchboard.app"] {
+            std::fs::create_dir_all(dir.join(app)).unwrap();
+            std::fs::write(dir.join(app).join("program"), "x").unwrap();
+        }
+        // One put in, its app moved out; a download cut off; what older builds left.
+        std::fs::create_dir_all(dir.join("878ed0c7316f/app")).unwrap();
+        std::fs::create_dir_all(dir.join("dce877fb5dbc")).unwrap();
+        std::fs::write(dir.join("dce877fb5dbc/update.zip"), "x").unwrap();
+        std::fs::create_dir_all(dir.join("app/Switchboard.app")).unwrap();
+        std::fs::write(dir.join(PENDING), "{}").unwrap();
+        dir
+    }
+
+    fn left(dir: &Path) -> Vec<String> {
+        let mut all: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn a_launch_keeps_only_the_update_that_waits() {
+        let dir = updates("waiting");
+        sweep(&dir, Some(folder("aa9d3e062cdcbafd2df8694cb69237ec5e7b216f")));
+        assert_eq!(left(&dir), ["aa9d3e062cdc", PENDING]);
+        assert!(dir.join("aa9d3e062cdc/app/Switchboard.app/program").is_file());
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn with_none_waiting_nothing_stays() {
+        let dir = updates("none");
+        sweep(&dir, None);
+        assert!(left(&dir).is_empty());
+        // Nothing there yet: a first launch.
+        sweep(&dir.join("missing"), None);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_goes_and_what_it_points_at_stays() {
+        let dir = updates("link");
+        let app = dir.parent().unwrap().join("Installed.app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("program"), "x").unwrap();
+        std::os::unix::fs::symlink(&app, dir.join("linked")).unwrap();
+        sweep(&dir, None);
+        assert!(app.join("program").is_file());
+        assert!(left(&dir).is_empty());
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
 }
