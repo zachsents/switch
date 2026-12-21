@@ -42,8 +42,8 @@ PROGRAMS = (r"bun|bunx|npm|npx|pnpm|pnpx|yarn|node|deno|tsx|tsc|tsgo|next|vite|v
             r"cmake|ninja|go|gcc|g\+\+|clang|python3?|uv|uvx|pip3?|pytest|docker|docker-compose|supabase|pgbench|pg_restore|"
             r"initdb|java|gradle|mvn|ruby|bash|sh|zsh|source|google-chrome|chromium|blender|ffmpeg|apt|apt-get")
 START = re.compile(
-    r"(?:^|[;&|(\n`]|[{)]\s|\$\(|\b(?:then|do|else|if|while|until|time|exec|nohup|setsid|xargs|command|sudo|env)\s)\s*"
-    r"(?:(?:\w+=\S*|nohup|setsid|time|exec|env|sudo|timeout(?:\s+-\S+(?:\s+\d+)?)*\s+[\d.]+[smh]?|nice(?:\s+-n\s*-?\d+|\s+-\d+)?|-\w+)\s+)*"
+    r"(?:^|[;&|(\n`]|\{\s|\$\(|\b(?:then|do|else|if|while|until|time|exec|nohup|setsid|xargs|command|sudo|env)\s)\s*"
+    r"(?:(?:\w+=(?!\$\()\S*|nohup|setsid|time|exec|env|sudo|timeout(?:\s+-\S+(?:\s+\d+)?)*\s+[\d.]+[smh]?|nice(?:\s+-n\s*-?\d+|\s+-\d+)?|-\w+)\s+)*"
     r"(?:(?P<path>(?:[\w.$~{}-]*/)+)(?P<own>[\w.-]+)|(?P<prog>" + PROGRAMS + r"))(?=$|[\s;&|)}`])(?P<rest>[^\n;&|)]*)")
 
 
@@ -67,6 +67,8 @@ def verbs(command):
         name = m["prog"] or m["own"]
         if m["own"] and not re.fullmatch(PROGRAMS, name) and re.match(r"/(usr/)?s?bin/", m["path"]):
             continue  # /usr/bin/grep
+        if m["own"] and re.search(r"\.(log|txt|json|tsx?|jsx?|md|sql|css|html|png)$", name):
+            continue  # a file, not a program
         if words and re.fullmatch(r"-v|-V|--version|version|--help|-h", words[0]):
             continue
         if name in ("bash", "sh", "zsh") and words and re.fullmatch(r"-\w*c", words[0]):

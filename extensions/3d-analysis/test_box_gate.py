@@ -24,7 +24,8 @@ HEAVY = {
 LOOKS = [
     "free -m; uptime", "ps -eo pid | grep -E 'bun|node' | head", "pgrep -af 'chrome|bun'", "docker ps -a",
     "bash -lc 'cat x'", "cat > a.ts <<'EOF'\nbun test\nEOF\nls", "psql $DATABASE_URL -c 'select 1'",
-    "cat e2e/{a.ts,e2e/b.ts}", "which bun node; ls ~/.bun/bin/bun", "awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo", "/usr/bin/grep x y",
+    "cat e2e/{a.ts,e2e/b.ts}", "for p in $(ls /proc); do c=$(readlink /proc/$p/cwd 2>/dev/null); done",
+    "diff $(ls a/b.ts) /dev/null", "which bun node; ls ~/.bun/bin/bun", "awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo", "/usr/bin/grep x y",
 ]
 for command, want in HEAVY.items():
     assert gate.verbs(command) == want, (command, gate.verbs(command))
