@@ -145,12 +145,22 @@ copy, autofill, export) so the audit is whole.
 
 ## Requests from someone else
 
-`request` makes a link for someone outside Switch (a client, a vendor) to send the user secrets,
-such as an API key and a token, without an account or a sign-in: it opens in any current browser.
-Each field names the vault item it fills (made when missing, `api-key` unless said). The link is
-this extension's webhook address (`SWITCH_HOOK_URL`, the core's public `/in/secrets/<token>`) with
+`request { title, message?, fields, days? | until?, tags?, folder?, spaces? }` makes a link for
+someone outside Switch (a client, a vendor) to send the user one secret or several, without an
+account or a sign-in: it opens in any current browser, a phone's too. Each field is
+`{ label, item, help?, kind?, title?, field?, optional? }`: the vault item it fills (made when
+missing, `api-key` unless `kind` says; a `note` takes several lines), the line under it, and whether
+they may leave it out. `requests { request?, open? }` lists them (one by its id, link or title)
+with which fields have come, by label; `request_close { request }` closes one. The vault app's
+Requests page shows and closes the same, through the same tools.
+
+The link is this extension's webhook address (`SWITCH_HOOK_URL`, the core's public
+`/in/secrets/<token>`) on the standard https port, or on `SECRETS_LINK_ORIGIN` when set, with
 `?r=<request token>`; the core hands its GETs and POSTs to the `webhook` tool as they came.
 
+- **The page.** `app/request`, React on UI SDK's controls (Preact's React in the build), built by
+  `bun run page` into `src/request-page.json` and inlined into each page with its config: one
+  response, no other address. A test fails when the build is older than its sources.
 - **Sealing.** The page carries a one-time X25519 key made for the request; the browser seals each
   value with WebCrypto exactly as switch-ext-kit's sealed asks do (HPKE base mode, `info`
   `switch-sealed-v1\0request:<hash>\0<field>`), so a value opens only for its own field of its own
@@ -159,14 +169,13 @@ this extension's webhook address (`SWITCH_HOOK_URL`, the core's public `/in/secr
   first 32 hex digits of SHA-256 of its token: the token isn't in the file in the clear. Its key is
   forgotten once it closes.
 - **Limits.** Each field takes one answer: once it has one, the link won't change it. A request
-  closes once every field has come, at its end (14 days unless given, at most 120) or by
-  `request_close`. It takes 10 posts an hour and 40 in all; more than 30 wrong links a minute turn
-  every unknown one away (429).
+  closes once every required field has come (every field when none is required), at its end (14
+  days unless given, at most 120) or by `request_close`. It takes 10 posts an hour and 40 in all;
+  more than 30 wrong links a minute turn every unknown one away (429).
 - **Said.** Nothing opened is logged, recorded or answered: the audit says `save` by `request`, and
-  `secrets.received` names the fields (by label) and the items they went into. `requests` lists
-  each request's link while open, its end and which fields have come. The page sends no referrer,
-  isn't indexed or cached, and runs only its own script (a hash in its CSP), reaching only its own
-  address.
+  `secrets.received` names the fields (by label) and the items they went into. The page sends no
+  referrer, isn't indexed or cached, and runs only its own script (a hash in its CSP), reaching
+  only its own address.
 
 ## For other extensions
 

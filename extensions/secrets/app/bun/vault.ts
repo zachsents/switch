@@ -27,6 +27,7 @@ import type {
   Code,
   Entry,
   GrantRow,
+  RequestRow,
   ItemDraft,
   Members,
   ShownField,
@@ -732,6 +733,41 @@ export const audit = async (item: string | undefined): Promise<readonly Entry[]>
   need()
   const got = await call("audit", { ...(item !== undefined && { item }), limit: 200 }, Audit)
   return got.uses
+}
+
+const Requests = Schema.Struct({
+  requests: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      link: Schema.optionalKey(Schema.String),
+      state: Schema.String,
+      created: Schema.String,
+      expires: Schema.String,
+      closed: Schema.optionalKey(Schema.String),
+      fields: Schema.Array(
+        Schema.Struct({
+          label: Schema.String,
+          item: Schema.String,
+          optional: Schema.Boolean,
+          received: Schema.Union([Schema.String, Schema.Literal(false)]),
+        }),
+      ),
+    }),
+  ),
+})
+
+/** The secret requests, through the same `requests` tool the agent calls. */
+export const requests = async (): Promise<readonly RequestRow[]> => {
+  need()
+  const got = await call("requests", {}, Requests)
+  return got.requests
+}
+
+/** Closes one, through `request_close`. */
+export const closeRequest = async (id: string) => {
+  need()
+  await call("request_close", { request: id }, Any)
 }
 
 /** Every item opened, after the check; each reported as exported. */

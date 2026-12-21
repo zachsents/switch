@@ -13,6 +13,7 @@ export const PAGES = [
   "devices",
   "grants",
   "audit",
+  "requests",
   "import",
   "export",
 ] as const
@@ -164,6 +165,29 @@ export interface Entry {
   readonly reason: string
 }
 
+/** A field of a secret request: by label, never a value. */
+export interface RequestField {
+  readonly label: string
+  readonly item: string
+  readonly optional: boolean
+  /** When it came; false while it hasn't. */
+  readonly received: string | false
+}
+
+/** A secret request (the extension's `requests`). */
+export interface RequestRow {
+  readonly id: string
+  readonly title: string
+  /** While it's open. */
+  readonly link?: string
+  /** open, complete, expired or closed. */
+  readonly state: string
+  readonly created: string
+  readonly expires: string
+  readonly closed?: string
+  readonly fields: readonly RequestField[]
+}
+
 /** What an import would add, before it does. */
 export interface Preview {
   readonly file: string
@@ -201,6 +225,8 @@ export interface AppRPC {
       trash: Req<{ id: string; restore: boolean }, null>
       purge: Req<{ id: string }, null>
       audit: Req<{ item?: string }, readonly Entry[]>
+      requests: Req<None, readonly RequestRow[]>
+      requestClose: Req<{ id: string }, null>
       members: Req<None, Members>
       approveDevice: Req<{ id: string }, null>
       revokeDevice: Req<{ id: string }, null>

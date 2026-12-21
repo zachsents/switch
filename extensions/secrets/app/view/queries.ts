@@ -50,6 +50,13 @@ export const auditQuery = (item?: string) =>
     queryFn: async () => await ask.audit(item === undefined ? {} : { item }),
   })
 
+/** The secret requests and which fields have come. */
+export const requestsQuery = queryOptions({
+  queryKey: [...SECRETS, "requests"],
+  queryFn: async () => await ask.requests({}),
+  staleTime: 0,
+})
+
 export const membersQuery = queryOptions({
   queryKey: [...SECRETS, "members"],
   queryFn: async () => await ask.members({}),

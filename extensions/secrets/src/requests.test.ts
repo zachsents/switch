@@ -3,14 +3,18 @@
 // value shows up anywhere but those items: not in the reply, the event, the audit, a log line or
 // the vault's file.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
+import { seal } from "../app/request/seal.ts"
 import { keysOf, newKeyPair, newVaultKey } from "./crypto.ts"
-import { baseOf, handle, list, open, resetMisses, SEAL_JS, shut } from "./requests.ts"
+import type { PageConfig } from "./request-config.ts"
+import { pageSource } from "./request-source.ts"
+import { baseOf, handle, list, open, pageBuild, publicBase, resetMisses, shut } from "./requests.ts"
 import type { Post } from "./requests.ts"
-import { audit, openDb, seedGrants } from "./store.ts"
+import { audit, keepAsk, openDb, seedGrants } from "./store.ts"
 import type { Vault } from "./store.ts"
 
 const BASE = "https://hooks.example.ts.net/in/secrets/0123456789abcdef"
@@ -51,13 +55,12 @@ const request = async (now = Date.now()) =>
     v,
     {
       title: "Send us the API credentials",
-      from: "Example Co",
       fields: [
-        { label: "Production API key", item: "acme/api-key-prod", hint: "Header X-Api-Key" },
+        { label: "Production API key", item: "acme/api-key-prod", help: "Header X-Api-Key" },
         { label: "Development API key", item: "acme/api-key-dev" },
         { label: "Production token", item: "acme/token-prod" },
+        { label: "Notes", item: "acme/request-notes", kind: "note", optional: true },
       ],
-      notes_item: "acme/request-notes",
       tags: ["acme"],
       spaces: ["acme-space"],
     },
@@ -67,18 +70,19 @@ const request = async (now = Date.now()) =>
 
 const tokenOf = (link: string) => new URL(link).searchParams.get("r") ?? ""
 
-/** The page, and its seal(), run as the browser runs it. */
+/** The page's own config, and its seal() bound to it, run as the browser runs it. */
 const pageOf = async (token: string) => {
   const got = await handle(v, { method: "GET", query: { r: token }, body: "" })
   const cfgText = /<script type="application\/json" id="cfg">(?<cfg>.*?)<\/script>/u.exec(
     got.reply.body,
   )?.groups?.cfg
-  const cfg: unknown = JSON.parse(cfgText ?? "null")
-  // oxlint-disable-next-line no-new-func, typescript/no-implied-eval, typescript/no-unsafe-type-assertion -- the page's own code, as a browser runs it
-  const make = new Function("cfg", `${SEAL_JS}\nreturn seal`) as (
-    c: unknown,
-  ) => (field: string, text: string) => Promise<{ enc: string; ct: string }>
-  return { reply: got.reply, seal: make(cfg) }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- what the page reads, as it reads it
+  const cfg = JSON.parse(cfgText ?? "null") as PageConfig
+  return {
+    reply: got.reply,
+    cfg,
+    seal: async (field: string, text: string) => await seal(cfg.key, cfg.binding, field, text),
+  }
 }
 
 /** Everything printed while `run` runs. */
@@ -124,18 +128,53 @@ const valueOf = (name: string, field: string) => {
   return field === "notes" ? item?.notes : item?.fields.find((f) => f.id === field)?.value
 }
 
+/** A field as requests made before optional fields kept it. */
+const oldField = (id: string, label: string, item: string) => ({
+  id,
+  label,
+  hint: "",
+  item,
+  title: label,
+  kind: "api-key",
+  field: "credential",
+  got: 0,
+})
+
 describe("a secret request", () => {
   test("its page is locked down and seals in the browser", async () => {
     const made = await request()
     expect(made.link.startsWith(`${BASE}?r=`)).toBe(true)
-    const { reply } = await pageOf(tokenOf(made.link))
+    const { reply, cfg } = await pageOf(tokenOf(made.link))
     expect(reply.status).toBe(200)
+    expect(cfg.brand).toEqual({ name: "", logo: "", accent: "", footer: "", site: "" })
+    expect(cfg.fields.map((f) => [f.label, f.input, f.optional])).toEqual([
+      ["Production API key", "secret", false],
+      ["Development API key", "secret", false],
+      ["Production token", "secret", false],
+      ["Notes", "text", true],
+    ])
+    const script = /<script>(?<js>.*)<\/script><\/body>/su.exec(reply.body)?.groups?.js ?? ""
+    expect(script).toBe(pageBuild().js)
+    expect(reply.headers["Content-Security-Policy"]).toContain(
+      `script-src 'sha256-${createHash("sha256").update(script).digest("base64")}'`,
+    )
     expect(reply.headers["Content-Security-Policy"]).toContain("default-src 'none'")
     expect(reply.headers["Content-Security-Policy"]).toContain("connect-src 'self'")
     expect(reply.headers["Referrer-Policy"]).toBe("no-referrer")
     expect(reply.headers["Cache-Control"]).toBe("no-store")
-    expect(reply.body).toContain("Production API key")
-    expect(reply.body).toContain("Secure send")
+  })
+
+  test("its page is built from the sources as they are", () => {
+    expect(pageBuild().source).toBe(pageSource(path.resolve(import.meta.dir, "..")))
+  })
+
+  test("its link is the standard https address", () => {
+    expect(publicBase("https://host.example.ts.net:10000/in/secrets/abc")).toBe(
+      "https://host.example.ts.net/in/secrets/abc",
+    )
+    expect(publicBase("http://127.0.0.1:4872/in/secrets/abc")).toBe(
+      "http://127.0.0.1:4872/in/secrets/abc",
+    )
   })
 
   test("its link is on the public origin given, else the hooks address", () => {
@@ -153,11 +192,11 @@ describe("a secret request", () => {
   test("values land in their items and nowhere else", async () => {
     const made = await request()
     const token = tokenOf(made.link)
-    const { seal } = await pageOf(token)
+    const { seal: sealIt } = await pageOf(token)
     const sent = post(token, {
-      f1: await seal("f1", PROD_KEY),
-      f3: await seal("f3", ` ${TOKEN}\n`),
-      notes: await seal("notes", NOTE),
+      f1: await sealIt("f1", PROD_KEY),
+      f3: await sealIt("f3", ` ${TOKEN}\n`),
+      f4: await sealIt("f4", NOTE),
     })
     const { result, lines } = await printed(async () => await handle(v, sent))
     expect(result.reply.status).toBe(200)
@@ -190,12 +229,12 @@ describe("a secret request", () => {
     expect(files).not.toContain(token)
 
     // A field that has its answer isn't changed by the link again.
-    const again = await handle(v, post(token, { f1: await seal("f1", "dummy-replacement") }))
+    const again = await handle(v, post(token, { f1: await sealIt("f1", "dummy-replacement") }))
     expect(again.reply.status).toBe(400)
     expect(valueOf("acme/api-key-prod", "credential")).toBe(PROD_KEY)
 
     // The last one closes it, and its link with it.
-    const last = await handle(v, post(token, { f2: await seal("f2", DEV_KEY) }))
+    const last = await handle(v, post(token, { f2: await sealIt("f2", DEV_KEY) }))
     expect(last.received?.closed).toBe(true)
     expect(valueOf("acme/api-key-dev", "credential")).toBe(DEV_KEY)
     const gone = await handle(v, { method: "GET", query: { r: token }, body: "" })
@@ -248,5 +287,69 @@ describe("a secret request", () => {
       body: "",
     })
     expect(closed.reply.status).toBe(410)
+  })
+
+  test("it closes once the required fields come, without the optional ones", async () => {
+    const made = await open(
+      v,
+      {
+        title: "One key",
+        fields: [
+          { label: "Key", item: "solo/key" },
+          { label: "Spare key", item: "solo/spare", optional: true },
+        ],
+      },
+      BASE,
+    )
+    const token = tokenOf(made.link)
+    const { cfg, seal: sealIt } = await pageOf(token)
+    expect(cfg.brand).toEqual({ name: "", logo: "", accent: "", footer: "", site: "" })
+    const done = await handle(v, post(token, { f1: await sealIt("f1", "dummy-solo") }))
+    expect(done.received?.closed).toBe(true)
+    expect(valueOf("solo/key", "credential")).toBe("dummy-solo")
+    const listed = await list(v, BASE, { which: made.id })
+    const [shown] = listed.requests
+    expect(shown?.state).toBe("complete")
+    expect(shown?.fields.map((f) => f.received !== false)).toEqual([true, false])
+  })
+
+  test("a request made before this shape is still served at its link", async () => {
+    const pair = await newKeyPair()
+    const token = "L".repeat(32)
+    const binding = `request:${createHash("sha256").update(token).digest("hex").slice(0, 32)}`
+    await keepAsk(v, binding, {
+      kind: "request",
+      token,
+      key: pair.key,
+      secretKey: pair.secretKey,
+      title: "Send the old credentials",
+      from: "Example Co",
+      message: "",
+      site: "https://example.com",
+      fields: [oldField("f1", "Old key", "old/key"), oldField("f2", "Old token", "old/token")],
+      notesItem: "old/notes",
+      tags: [],
+      folder: "",
+      spaces: [],
+      created: Date.now(),
+      expires: Date.now() + 86_400_000,
+      closed: 0,
+      why: "",
+      posts: [],
+    })
+    const { reply, cfg, seal: sealIt } = await pageOf(token)
+    expect(reply.status).toBe(200)
+    expect(cfg.brand.name).toBe("Example Co")
+    expect(cfg.brand.site).toBe("https://example.com")
+    expect(cfg.fields.map((f) => [f.id, f.optional])).toEqual([
+      ["f1", true],
+      ["f2", true],
+      ["notes", true],
+    ])
+    const first = await handle(v, post(token, { f1: await sealIt("f1", "dummy-old-key") }))
+    expect(first.received?.closed).toBe(false)
+    const last = await handle(v, post(token, { f2: await sealIt("f2", "dummy-old-token") }))
+    expect(last.received?.closed).toBe(true)
+    expect(valueOf("old/token", "credential")).toBe("dummy-old-token")
   })
 })

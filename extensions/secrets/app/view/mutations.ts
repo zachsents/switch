@@ -109,6 +109,11 @@ export const openUrlMutation = mutationOptions({
   mutationFn: async (url: string) => await ask.openUrl({ url }),
 })
 
+export const closeRequestMutation = mutationOptions({
+  mutationFn: async (id: string) => await ask.requestClose({ id }),
+  onSettled: settle,
+})
+
 export const revokeExtensionMutation = mutationOptions({
   mutationFn: async (name: string) => await ask.revokeExtension({ name }),
   onSettled: settle,

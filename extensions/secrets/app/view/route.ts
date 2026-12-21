@@ -1,7 +1,7 @@
 // Where the window is: the location's hash, so Back and Forward are the history's.
 //   #/items/<filter>/<item>   the list under a filter, an item open
 //   #/edit/<item>  #/new/<kind>   the editor
-//   #/<page>                  generator, devices, grants, audit, import, export
+//   #/<page>                  generator, devices, grants, audit, requests, import, export
 import { useSyncExternalStore } from "react"
 
 import { KINDS } from "../../src/model.ts"

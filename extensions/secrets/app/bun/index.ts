@@ -124,6 +124,11 @@ const requests: Answers = {
     return null
   },
   audit: async ({ item }) => await vault.audit(item),
+  requests: async () => await vault.requests(),
+  requestClose: async ({ id }) => {
+    await vault.closeRequest(id)
+    return null
+  },
   members: vault.members,
   approveDevice: async ({ id }) => {
     await vault.approveDevice(id)

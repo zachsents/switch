@@ -26,7 +26,8 @@ export const rpc = Electroview.defineRPC<AppRPC>({
   },
 })
 
-new Electroview({ rpc })
+/** The view's side of Electrobun's RPC. */
+export const view = new Electroview({ rpc })
 
 /** The bun process's answers to the view's asks. */
 export const ask = rpc.request

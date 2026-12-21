@@ -84,7 +84,7 @@ export const Tip = ({ label, children }: { label: string; children: ReactElement
     <Tooltip.Trigger delay={0} closeDelay={0} render={children} />
     <Tooltip.Portal>
       <Tooltip.Positioner side="bottom" sideOffset={6}>
-        <Tooltip.Popup className="rounded-chip bg-overlay px-2 py-1 text-small text-ink shadow-float transition-opacity duration-100 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0">
+        <Tooltip.Popup className="rounded-chip bg-overlay px-2 py-1 text-small text-ink shadow-float">
           {label}
         </Tooltip.Popup>
       </Tooltip.Positioner>

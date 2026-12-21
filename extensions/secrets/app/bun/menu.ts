@@ -70,6 +70,7 @@ const MENU: ApplicationMenuItemConfig[] = [
       page("Devices", "devices", "CommandOrControl+3"),
       page("Grants", "grants", "CommandOrControl+4"),
       page("Audit", "audit", "CommandOrControl+5"),
+      page("Requests", "requests", "CommandOrControl+6"),
       divider,
       item("Back", { kind: "back" }, "CommandOrControl+["),
       item("Forward", { kind: "forward" }, "CommandOrControl+]"),

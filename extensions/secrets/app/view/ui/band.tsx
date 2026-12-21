@@ -13,6 +13,7 @@ const LABELS: Record<Page, string> = {
   devices: "Devices",
   grants: "Grants",
   audit: "Audit",
+  requests: "Requests",
   import: "Import",
   export: "Export",
 }

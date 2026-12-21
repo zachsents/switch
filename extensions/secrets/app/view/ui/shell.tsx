@@ -1,5 +1,5 @@
 // The vault, open: the band, then the filters, the list with its search and the item beside it, or
-// a page of its own (the generator, devices, grants, audit, import, export). Commands come from
+// a page of its own (the generator, devices, grants, audit, requests, import, export). Commands come from
 // the menu bar and the keys alike.
 import { useForm, useSelector } from "@tanstack/react-form"
 import { useMutation, useQuery } from "@tanstack/react-query"
@@ -15,6 +15,7 @@ import { itemsQuery } from "../queries.ts"
 import { editItem, newItem, openFilter, openItem, openPage, useRoute } from "../route.ts"
 import type { Route } from "../route.ts"
 import { AuditPage } from "./audit-page.tsx"
+import { RequestsPage } from "./requests-page.tsx"
 import { Band } from "./band.tsx"
 import { Boundary } from "./boundary.tsx"
 import { DevicesPage } from "./devices-page.tsx"
@@ -152,6 +153,9 @@ export const Shell = ({ status }: { status: Status }) => {
       }
       case "audit": {
         return <AuditPage />
+      }
+      case "requests": {
+        return <RequestsPage />
       }
       case "import": {
         return <ImportPage />

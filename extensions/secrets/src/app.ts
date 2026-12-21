@@ -131,6 +131,9 @@ export const announceReceived = Effect.gen(function* announcing() {
   )
 })
 
+/** Where a request's link points: the public origin given, else the webhook address on the standard https port. */
+const linkBase = () => requests.publicBase(requests.baseOf(hookUrl()))
+
 /** Asking for approvals from the tool call running now. */
 const gateOf = Effect.gen(function* gating() {
   const asks = yield* Asks
@@ -233,30 +236,41 @@ export const secretsApp = (v: Vault) => {
   const requestTool = tool(
     "request",
     {
-      description: `A link someone outside Switch (a client, a vendor) opens in any browser, with no sign-in, to send the user secrets such as API keys and tokens: their browser encrypts each value to a key only the vault holds, and it goes straight into the vault item each field names (made when missing), never through you, a chat, an email or the brain. title is the page's heading, from who's asking ("Alpine Intelligence"), message a short line under it; fields [{label, item (the vault item's name, like acme/api-key-prod), title?, kind? (api-key when left out), field? (its main secret), hint?}], each optional for them and taken once; notes_item keeps a notes box in a note item. It lasts days (${requests.DEFAULT_DAYS} unless given, at most 120) or until an ISO date, and closes once every field has come. tags, folder and spaces go on the items it makes; site is a link in its footer. Returns the link to send them; the vault says secrets.received (labels and item names, no values) as each send lands.`,
+      description: `A link someone outside Switch (a client, a vendor) opens in any browser, with no sign-in, to send the user one secret or several: their browser encrypts each value to a key only the vault holds, and it goes straight into the vault item its field names (made when missing), never through you, a chat, an email or the brain. title is the page's heading, message a short paragraph under it; fields (1 to ${requests.MOST_FIELDS}) [{label, item (the vault item's name, like acme/api-key-prod), help? (a line under it), kind? (the item's kind when made: api-key unless given; note takes several lines), title?, field? (the item's field; its main secret when left out), optional?}], each taken once. It closes once every required field has come (every field when none is), at its end (${requests.DEFAULT_DAYS} days unless days or an ISO until says, at most 120) or by request_close. tags, folder and spaces go on the items it makes. Returns its id and the link to send; the vault says secrets.received (labels and item names, no values) as each send lands.`,
       input: requests.RequestInput,
     },
-    (input) => task(async () => await requests.open(v, input, requests.baseOf(hookUrl()))),
+    (input) => task(async () => await requests.open(v, input, linkBase())),
   )
 
   const requestsTool = tool(
     "requests",
     {
       description:
-        "The secret requests made with request: each one's link while open, when it ends, and which fields have come (never a value).",
+        "The secret requests made with request, newest first: each one's id, link while open, state (open, complete, expired or closed), end, and which fields have come, by label (never a value). request picks one by its id, link or title; open leaves out the closed ones.",
       readOnly: true,
+      input: Schema.Struct({
+        request: Schema.optionalKey(Schema.String),
+        open: Schema.optionalKey(Schema.Boolean),
+      }),
     },
-    () => task(async () => await requests.list(v, requests.baseOf(hookUrl()))),
+    (input) =>
+      task(
+        async () =>
+          await requests.list(v, linkBase(), {
+            ...(input.request !== undefined && { which: input.request }),
+            ...(input.open !== undefined && { open: input.open }),
+          }),
+      ),
   )
 
   const requestCloseTool = tool(
     "request_close",
     {
       description:
-        "Closes an open secret request early, by its title or link: its link stops working.",
+        "Closes an open secret request early, by its id, link or title: its link stops taking sends and says it's closed.",
       input: Schema.Struct({ request: Schema.String }),
     },
-    (input) => task(async () => await requests.shut(v, input.request, requests.baseOf(hookUrl()))),
+    (input) => task(async () => await requests.shut(v, input.request, linkBase())),
   )
 
   const webhookTool = webhook((post) =>
@@ -690,7 +704,7 @@ export const secretsApp = (v: Vault) => {
     name: APP,
     version: "1",
     instructions:
-      "The user's vault of passwords, keys, cards and notes. You never see a secret's value: list and get show what's kept; run, http and write_file put secrets into a command, a request or a file by reference (an item's name, or name.field); the browser's sign_in and fill_secret fill them into pages; ask asks the user for one through a sealed card; request makes a link someone else opens to send secrets into the vault; save makes items and generates passwords. Every use is checked against the user's grants and kept in the audit. An item marked requires_approval is used only once the user approves that use with their passkey, from an approval in their queue.",
+      "The user's vault of passwords, keys, cards and notes. You never see a secret's value: list and get show what's kept; run, http and write_file put secrets into a command, a request or a file by reference (an item's name, or name.field); the browser's sign_in and fill_secret fill them into pages; ask asks the user for one through a sealed card; request makes a link someone else opens to send one secret or several into the vault; save makes items and generates passwords. Every use is checked against the user's grants and kept in the audit. An item marked requires_approval is used only once the user approves that use with their passkey, from an approval in their queue.",
     tools: [
       listTool,
       getTool,
