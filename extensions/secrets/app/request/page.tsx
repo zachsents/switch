@@ -18,7 +18,7 @@ import { ArrowUpRight, CircleCheck, Clock, Eye, EyeSlash, Lock, TriangleWarning 
 import { seal } from "./seal.ts"
 
 const BOX =
-  "w-full rounded-row border border-hair bg-paper px-3 text-read text-ink outline-none focus-visible:border-accent focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
+  "w-full rounded-row border border-hair bg-paper px-3 text-read text-ink outline-none focus-visible:border-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
 
 const Header = ({ brand }: { brand: PageBrand }) =>
   brand.name === "" && brand.logo === "" ? null : (
@@ -82,6 +82,10 @@ const Secret = ({
 }) => {
   const [visible, setVisible] = useState(false)
   const typing = value !== ""
+  // Shown only while it's being typed: an emptied box starts hidden again.
+  if (!typing && visible) {
+    setVisible(false)
+  }
   const name = `${visible ? "Hide" : "Show"} what you typed for ${field.label}`
   return (
     <PasswordInput
@@ -97,13 +101,13 @@ const Secret = ({
         autoCorrect="off"
         spellCheck={false}
         placeholder={field.saved > 0 ? DOTS : ""}
-        className={`${BOX} h-[44px] ${typing ? "pr-[44px]" : ""}`}
+        className={`${BOX} h-[44px] ${typing ? "pr-[48px]" : ""}`}
       />
       {typing && (
         <Tooltip>
           <TooltipTrigger
             render={<PasswordInputToggle aria-label={name} />}
-            className="absolute right-[4px] flex size-[36px] items-center justify-center rounded-row text-ink2 outline-none hover:bg-wash hover:text-ink focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
+            className="absolute right-px flex h-[42px] w-[44px] items-center justify-center rounded-r-[5px] text-ink2 outline-none hover:bg-wash hover:text-ink focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
           >
             {visible ? <EyeSlash /> : <Eye />}
           </TooltipTrigger>
@@ -156,7 +160,7 @@ type RowSaid =
 const Status = ({ saved, said }: { saved: number; said: RowSaid | null }) => {
   if (said !== null && !said.ok) {
     return (
-      <span className="inline-flex items-center gap-1.5 text-small text-red">
+      <span role="alert" className="inline-flex items-center gap-1.5 text-small text-red">
         <TriangleWarning />
         {said.text}
       </span>
@@ -184,7 +188,8 @@ const Status = ({ saved, said }: { saved: number; said: RowSaid | null }) => {
 
 const isReply = (x: unknown): x is SendReply => typeof x === "object" && x !== null
 
-const NO_CRYPTO = "This browser can't encrypt. Try a current Chrome, Safari, Edge or Firefox"
+const NO_CRYPTO =
+  "This browser can't save this safely. Please try a newer Chrome, Safari, Edge or Firefox"
 
 /** Seals one value in this browser and sends it; answers when it was saved, or why not. */
 const send = async (cfg: PageConfig, id: string, value: string): Promise<RowSaid> => {
@@ -225,10 +230,11 @@ const Row = ({ cfg, field }: { cfg: PageConfig; field: PageField }) => {
       setSaid({ ok: false, text: "Type a value first" })
       return
     }
-    const done = await send(cfg, field.id, value)
+    const sent = value
+    const done = await send(cfg, field.id, sent)
     setSaid(done)
     if (done.ok) {
-      setValue("")
+      setValue((now) => (now === sent ? "" : now))
       setSaved(done.at)
     }
   }
@@ -256,27 +262,30 @@ const Row = ({ cfg, field }: { cfg: PageConfig; field: PageField }) => {
             value={value}
             onValue={(v) => {
               setValue(v)
-              if (said !== null && !said.ok) {
-                setSaid(null)
-              }
+              setSaid(null)
             }}
           />
           <output aria-live="polite" className="block min-h-4">
-            <Status saved={saved} said={said} />
+            <FieldDescription className="m-0">
+              <Status saved={saved} said={said} />
+            </FieldDescription>
           </output>
         </div>
         <Button
           onClick={save}
           pendingAnnouncement={`Saving ${field.label}`}
-          aria-label={`Save ${field.label}`}
           className={`flex h-[44px] min-w-[76px] items-center justify-center rounded-row border px-4 text-ui font-semibold outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent data-pending:opacity-70 ${
             typed
               ? "border-accent bg-accent text-on-accent hover:opacity-90"
               : "border-hair bg-paper text-ink hover:bg-wash"
           }`}
         >
-          <span className="in-data-pending:hidden">Save</span>
-          <span className="hidden in-data-pending:inline">Saving</span>
+          <span className="in-data-pending:hidden">
+            Save<span className="sr-only"> {field.label}</span>
+          </span>
+          <span className="hidden in-data-pending:inline">
+            Saving<span className="sr-only"> {field.label}</span>
+          </span>
         </Button>
       </Field>
     </li>
