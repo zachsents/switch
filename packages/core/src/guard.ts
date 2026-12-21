@@ -33,9 +33,9 @@
 // carrying no mark, has the same hook too (`--standalone`, in ~/.claude/settings.json), as on Dec 13
 // one stopped what it shouldn't have over ssh; their own terminal's ssh stays as it is. Until then
 // a guard made by hand outside the repository did this, and refused the backup pull's timestamp.
-// On every machine, a pkill or pgrep with an option after its pattern is refused, and a pkill -f
-// matching the user's name or home folder (pkill.ts): macOS reads late options as more patterns,
-// and on Dec 11 one killed every extension, Claude session and app of the user's on a Mac.
+// On every machine, an agent's kill by name is refused (switch-ext-kit's kills.ts): a pkill, a
+// killall, or a kill given what pgrep or ps lists in the same command. On Dec 11 and Dec 21 one
+// meant for a task's own process ended every extension on a Mac, or cut its host off from them.
 import { existsSync, lstatSync, mkdirSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -53,6 +53,7 @@ import {
   sshRefusal,
   standIns,
 } from "switch-ext-kit/laptop"
+import { killRefusal, killsByName } from "switch-ext-kit/kills"
 import { allowed, wipeRefusal, wipes, wipeStandIns } from "switch-ext-kit/wipe"
 import { SLEEP_LOOP, sleepLoop, textOf } from "switch-ext-kit/poll"
 import * as Option from "effect/Option"
@@ -60,7 +61,6 @@ import * as Schema from "effect/Schema"
 
 import { BUDGET_MS } from "./budget.ts"
 import { maintenance } from "./maintenance.ts"
-import { pkillMisordered, pkillRefusal } from "./pkill.ts"
 import { simGate } from "./sim-gate.ts"
 import { compiled } from "./self.ts"
 import { serviceRefusal, sshArgvRefusal } from "./service.ts"
@@ -269,9 +269,9 @@ export const guard = async () => {
     deny(SLEEP_LOOP)
     return
   }
-  const misordered = pkillMisordered(command)
-  if (misordered !== null) {
-    deny(pkillRefusal(misordered))
+  const named = killsByName(command, input.value.cwd)
+  if (named !== null) {
+    deny(killRefusal(named))
     return
   }
   const why = heavyRefusal(command, args, cwd)

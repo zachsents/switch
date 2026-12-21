@@ -35,6 +35,10 @@
       "types": "./src/poll.ts",
       "default": "./src/poll.ts"
     },
+    "./kills": {
+      "types": "./src/kills.ts",
+      "default": "./src/kills.ts"
+    },
     "./sealed": {
       "types": "./src/sealed.ts",
       "default": "./src/sealed.ts"

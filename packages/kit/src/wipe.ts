@@ -19,7 +19,7 @@ import {
 import { homedir } from "node:os"
 import path from "node:path"
 
-import { simpleCommands } from "./shell.ts"
+import { LEADING, SHELLS, simpleCommands } from "./shell.ts"
 
 /** The programs whose targets are checked: each deletes or moves away what it's given. */
 export const WIPERS = ["rm", "mv", "find", "rsync", "trash"] as const
@@ -274,31 +274,6 @@ exec "$name" "$@"
   }
   return dir
 }
-
-const SHELLS = new Set(["sh", "bash", "zsh", "dash"])
-/** Words that lead a command without being it. */
-const LEADING = new Set([
-  "if",
-  "then",
-  "else",
-  "elif",
-  "while",
-  "until",
-  "do",
-  "!",
-  "{",
-  "(",
-  "time",
-  "sudo",
-  "nice",
-  "nohup",
-  "exec",
-  "command",
-  "builtin",
-  "noglob",
-  "env",
-  "xargs",
-])
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u
 

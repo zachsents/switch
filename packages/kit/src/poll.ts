@@ -7,10 +7,10 @@ import os from "node:os"
 import path from "node:path"
 
 // A heredoc's lines, unless a shell (sh, bash, zsh, ssh) runs them: what `cat` or `tee` writes to a
-// file, or `python` reads, is data, not this command's loop.
+// file, over ssh too, or `python` reads, is data, not this command's own lines.
 const HEREDOC =
-  /^(?<head>[^\n]*?)<<-?\s*(?<q>['"]?)(?<tag>\w+)\k<q>[^\n]*\n[\s\S]*?\n\s*\k<tag>\s*(?=\n|$)/gmu
-const RUNS = /(?:^|[\s|;&(/])(?:sh|bash|zsh|ssh)(?=\s|$)/u
+  /^(?<head>[^\n]*?)<<-?\s*(?<q>['"]?)(?<tag>\w+)\k<q>(?<tail>[^\n]*)\n(?<body>[\s\S]*?)\n\s*\k<tag>\s*(?=\n|$)/gmu
+const RUNS = /(?:^|[\s|;&(/])(?:sh|bash|zsh|ssh)(?=\s|$)(?!.*\b(?:cat|tee)\b)/u
 /**
  * The words of a shell loop that sleeps, loosely: for a process's command line (loops.ts), whose
  * quoting is gone. A command's own text is read by `sleeps`.
@@ -75,6 +75,9 @@ export const textOf = (file: string): string | null => {
   }
 }
 
+// A script of another language, by its first line.
+const FOREIGN = /^#!(?!.*(?:\/|\s)(?:sh|bash|zsh|dash|ksh)\b)/u
+
 // Whether git tracks the file: a repository's own script, not one an agent just wrote.
 const tracked = (file: string) =>
   Bun.spawnSync(["git", "-C", path.dirname(file), "ls-files", "--error-unmatch", file], {
@@ -83,40 +86,51 @@ const tracked = (file: string) =>
   }).exitCode === 0
 
 /**
- * Whether a shell command loops with sleep: polling, which a watch does without a turn. A script
- * file it runs counts as its own lines, unless git tracks it; `cwd` resolves relative paths.
+ * What `find` finds in the lines a shell command runs: its own, or those of a script file it runs
+ * (which it then names), unless git tracks that. `cwd` resolves relative paths.
  */
-export const sleepLoop = (command: string, cwd: string = process.cwd(), depth = 0): boolean => {
-  if (/^\s*PERSON_ASKED=/u.test(command)) {
-    return false
-  }
+export const inLines = (
+  command: string,
+  find: (text: string) => string | null,
+  cwd: string = process.cwd(),
+  depth = 0,
+): string | null => {
   const written = new Map<string, string>()
-  const own = command.replaceAll(HEREDOC, (all: string, head: string, _q: string, tag: string) => {
-    if (RUNS.test(head)) {
-      return all
-    }
-    const body = all.slice(all.indexOf("\n") + 1, all.lastIndexOf(tag))
-    for (const m of head.matchAll(WRITTEN)) {
-      written.set(resolve(m.groups?.path ?? "", cwd), body)
-    }
-    return head
-  })
-  if (sleeps(own)) {
-    return true
-  }
-  if (depth > 1) {
-    return false
+  const own = command.replaceAll(
+    HEREDOC,
+    (_all, head: string, _q, _tag, tail: string, body: string) => {
+      if (RUNS.test(head.split(/[;&|(]/u).at(-1) ?? "")) {
+        return `${head}${tail}\n${body}`
+      }
+      for (const m of `${head}${tail}`.matchAll(WRITTEN)) {
+        written.set(resolve(m.groups?.path ?? "", cwd), body)
+      }
+      return `${head}${tail}`
+    },
+  )
+  const found = find(own)
+  if (found !== null || depth > 1) {
+    return found
   }
   const dirs = [cwd, ...[...own.matchAll(CD)].map((m) => resolve(m.groups?.path ?? "", cwd))]
   const scripts = [...own.matchAll(READ), ...own.matchAll(RUN)].map((m) => m.groups?.path ?? "")
-  return scripts.some((p) =>
-    dirs.some((dir) => {
-      const file = resolve(p, dir)
-      const body = written.get(file) ?? textOf(file)
-      return body !== null && sleepLoop(body, path.dirname(file), depth + 1) && !tracked(file)
-    }),
-  )
+  for (const file of scripts.flatMap((p) => dirs.map((dir) => resolve(p, dir)))) {
+    const body = written.get(file) ?? textOf(file)
+    const inner =
+      body === null || FOREIGN.test(body)
+        ? null
+        : inLines(body, find, path.dirname(file), depth + 1)
+    if (inner !== null && !tracked(file)) {
+      return `${inner}, in ${path.basename(file)}`
+    }
+  }
+  return null
 }
+
+/** Whether a shell command, or a script it runs, loops with sleep: polling, which a watch does without a turn. */
+export const sleepLoop = (command: string, cwd?: string): boolean =>
+  !/^\s*PERSON_ASKED=/u.test(command) &&
+  inLines(command, (text) => (sleeps(text) ? "a loop that sleeps" : null), cwd) !== null
 
 export const SLEEP_LOOP: string =
   "A loop that sleeps is polling: wait for a deploy with autonomy expect `when` on the `deploy.landed` event (payload.release is the live sha), or for anything else, a script (scripts_set) that fires an event when it happens, and expect on that."

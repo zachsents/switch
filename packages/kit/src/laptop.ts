@@ -18,9 +18,20 @@ import {
 import { homedir } from "node:os"
 import path from "node:path"
 
-import { simpleCommands } from "./shell.ts"
+import {
+  assignment,
+  dashC,
+  hostOf,
+  isNumber,
+  isOption,
+  nameOf,
+  SHELLS,
+  simpleCommands,
+  sshCall,
+  WRAPPERS,
+} from "./shell.ts"
 
-export { simpleCommands } from "./shell.ts"
+export { hostOf, simpleCommands, sshCall } from "./shell.ts"
 
 /** What a machine provides when it's the user's own laptop. */
 export const PERSONAL = "personal"
@@ -54,23 +65,7 @@ const HEAVY = new Set([
 ])
 /** What `cargo` or `swift` does when it builds. */
 const BUILDS = new Set(["build", "test", "clippy", "check", "run", "bench", "nextest", "install"])
-const WRAPPERS = new Set([
-  "sudo",
-  "nice",
-  "env",
-  "time",
-  "nohup",
-  "exec",
-  "caffeinate",
-  "xcrun",
-  "taskpolicy",
-  "timeout",
-  "command",
-  "arch",
-  "noglob",
-])
 const INTO = new Set(["sh", "zsh", "bash", "dash", "open"])
-const SHELLS = new Set(["sh", "bash", "zsh", "dash"])
 /** Flags that only ask a program what it is or can do. */
 const LIGHT = new Set([
   "--version",
@@ -97,21 +92,6 @@ const INTERPRETERS = new Set([
 ])
 const DEPTH = 3
 const SCRIPT_BYTES = 512 * 1024
-
-const nameOf = (word: string) => word.split("/").at(-1) ?? word
-
-const isOption = (w: string) => w.startsWith("-") || w.startsWith("+")
-const isNumber = (w: string) => w !== "" && !Number.isNaN(Number(w))
-
-/** A shell assignment's name and value (`B=/Applications/…`). */
-const assignment = (word: string): readonly [string, string] | null => {
-  const at = word.indexOf("=")
-  if (at <= 0) {
-    return null
-  }
-  const name = word.slice(0, at)
-  return /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) ? [name, word.slice(at + 1)] : null
-}
 
 const substitute = (word: string, vars: ReadonlyMap<string, string>) =>
   word.includes("$")
@@ -338,67 +318,6 @@ const assign = (all: readonly string[], vars: Map<string, string>) => {
   return all.slice(at).map((x) => substitute(x, vars))
 }
 
-/** What a shell's `-c` runs, among its own options before what it's given. */
-const dashC = (rest: readonly string[]) => {
-  const options = rest.findIndex((x) => !isOption(x))
-  const own = options === -1 ? rest : rest.slice(0, options)
-  const at = own.findIndex(
-    (x) => x === "-c" || (!x.startsWith("--") && x.startsWith("-") && x.endsWith("c")),
-  )
-  return at === -1 ? null : (rest[at + 1] ?? "")
-}
-
-/** ssh's options that take a value (`-p 22`, `-o X`). */
-const SSH_VALUED = new Set("BbcDEeFIiJLlmOoPpQRSWw")
-
-/**
- * A machine's short name as ssh is given it: no user, port or domain (`u@box.lan:22` is `box`). An
- * IPv4 address stays whole: cut at its first dot, every address on a network was one machine.
- */
-export const hostOf = (destination: string): string => {
-  const bare = destination.replace(/^ssh:\/\//u, "")
-  const host = bare.slice(bare.lastIndexOf("@") + 1)
-  const ip = /^\d{1,3}(?:\.\d{1,3}){3}(?=$|:)/u.exec(host)
-  return ip === null ? (host.split(/[:.]/u)[0] ?? "").toLowerCase() : ip[0]
-}
-
-/** The machine an `ssh` command reaches and the command it runs there, past wrappers and options. */
-const sshOf = (words: readonly string[]) => {
-  let at = 0
-  while (at < words.length) {
-    const word = words[at] ?? ""
-    const skipped =
-      isOption(word) || isNumber(word) || assignment(word) !== null || WRAPPERS.has(nameOf(word))
-    if (!skipped) {
-      break
-    }
-    at += 1
-  }
-  if (nameOf(words[at] ?? "") !== "ssh") {
-    return null
-  }
-  at += 1
-  while (at < words.length) {
-    const word = words[at] ?? ""
-    if (word === "--") {
-      at += 1
-      break
-    }
-    if (!word.startsWith("-") || word === "-") {
-      break
-    }
-    // A flag taking a value ends its word (`-p`, `-qp`) with the value next, else holds it (`-oX=y`).
-    const flags = word.slice(1)
-    const valued = [...flags].findIndex((c) => SSH_VALUED.has(c))
-    at += valued === flags.length - 1 ? 2 : 1
-  }
-  const destination = words[at]
-  if (destination === undefined) {
-    return null
-  }
-  return { host: hostOf(destination), command: words.slice(at + 1).join(" ") }
-}
-
 // Check executables, not names mentioned by a log filter. Inline probes are
 // inspectable; an arbitrary script on another machine is not.
 const remoteWork = (name: string, args: readonly string[], words: readonly string[]) => {
@@ -473,7 +392,7 @@ const runOne = (words: readonly string[], h: Here): string | null => {
     }
     return null
   }
-  const remote = h.w.kept === undefined ? null : sshOf(words)
+  const remote = h.w.kept === undefined ? null : sshCall(words)
   if (remote !== null) {
     return h.w.kept?.has(remote.host) === true ? overSsh(remote, h) : null
   }
@@ -512,19 +431,11 @@ const runs = (
   return null
 }
 
-/**
- * The machine an `ssh` call reaches (as `hostOf` gives it) and the command it runs there, from its
- * words, past wrappers and options: an empty command is a shell reading what it's fed. Null for
- * what isn't an ssh call, or one with no machine.
- */
-export const sshCall = (words: readonly string[]): { host: string; command: string } | null =>
-  sshOf(words)
-
 /** Each `ssh` call a command line makes, at its top or in an `sh -c`, as `sshCall` reads it. */
 export const sshCalls = (line: string, depth = 0): { host: string; command: string }[] =>
   simpleCommands(line).flatMap((all) => {
     const words = assign(all, new Map())
-    const call = sshOf(words)
+    const call = sshCall(words)
     if (call !== null) {
       return [call]
     }
