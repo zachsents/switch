@@ -671,6 +671,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     session: loginSession(),
     ...(hostCode !== null && { code: hostCode }),
     bun: BUN,
+    note: (name, line) => {
+      noteIn(path.join(options.dir, "extensions", name, "log"), line)
+    },
   })
   const reaped = yield* machine.reap
   if (reaped > 0) {

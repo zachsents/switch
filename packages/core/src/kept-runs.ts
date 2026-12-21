@@ -50,6 +50,8 @@ import { Option, Schema } from "effect"
 const LOOK_MS = 2000
 /** Every this many looks, its start is read too. */
 const CHECK_EVERY = 30
+/** How long after a reader of a run's output that ended by itself, or as it began, the next starts. */
+const AGAIN_MS = 1000
 
 /** Whether a process of this pid runs (or waits to be reaped). */
 const exists = (pid: number) => {
@@ -205,6 +207,82 @@ const signal = (pid: number, sig: NodeJS.Signals) => {
   }
 }
 
+/** What a run writes, read off its output pipe until it's stopped. */
+export interface Output {
+  readonly stdout: ReadableStream<Uint8Array>
+  /** Nothing here reads the pipe from now on: what the run writes waits in it. */
+  readonly stop: () => void
+}
+
+/** A `cat` of a pipe, or none when there's no process to spare for it. */
+const catOf = (pipe: string) => {
+  try {
+    return Bun.spawn(["/bin/cat", pipe], { stdin: "ignore", stdout: "pipe", stderr: "ignore" })
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Reads a run's output pipe until it's stopped, whatever becomes of what reads it: a `cat` of the
+ * host's own, as Bun's stream of a named pipe stalls once a write fills the pipe (an extension's
+ * tool list does), and node's ReadStream holds a thread of a pool of four per pipe, so a fifth
+ * run's output never comes. A child's stdout pipe has neither.
+ *
+ * A `cat` can end while its run goes on. On Dec 21 an agent's `pkill -x cat` ended all 21 on a Mac,
+ * and the host never looked: with nothing reading them, its extensions stood blocked on full pipes,
+ * unheard, until three missed pings restarted each, four minutes on. So when one ends the next takes
+ * its place, and what the run wrote in between, waiting in the pipe, comes through it. `cut` hears
+ * the signal that ended one.
+ */
+export const reading = (pipe: string, cut: (by: string) => void): Output => {
+  let cat = catOf(pipe)
+  let stopped = false
+  const chunks = async function* chunks(): AsyncGenerator<Uint8Array, void> {
+    const began = Date.now()
+    if (cat !== null) {
+      yield* cat.stdout
+      await cat.exited
+    }
+    const by = cat?.signalCode ?? null
+    if (by !== null && !stopped) {
+      cut(String(by))
+    }
+    // One that ended by itself found no pipe, or no one holding it: its run isn't up yet, or is over.
+    if (!stopped && (by === null || Date.now() - began < AGAIN_MS)) {
+      // gap-filler: not a clock: only after a reader that couldn't go on, so none spins.
+      await Bun.sleep(AGAIN_MS)
+    }
+    if (!stopped) {
+      cat = catOf(pipe)
+      yield* chunks()
+    }
+  }
+  const read = chunks()
+  const stop = () => {
+    stopped = true
+    cat?.kill()
+  }
+  return {
+    stdout: new ReadableStream<Uint8Array>(
+      {
+        pull: async (to) => {
+          const { done, value } = await read.next()
+          if (done === true) {
+            to.close()
+          } else {
+            to.enqueue(value)
+          }
+        },
+        cancel: stop,
+      },
+      // Read as it's asked for: nothing is taken off the pipe only to wait here.
+      { highWaterMark: 0 },
+    ),
+    stop,
+  }
+}
+
 export interface KeptRun {
   readonly proc: Proc
   readonly record: Kept
@@ -257,6 +335,8 @@ export const keptRuns = (
       readonly argv: readonly string[]
       readonly env: Record<string, string>
     }
+    /** What befell a run's pipes here, for its log. */
+    readonly note?: (name: string, line: string) => void
   },
 ): KeptRuns => {
   const dir = path.join(root, "kept")
@@ -279,8 +359,8 @@ export const keptRuns = (
   const labels = `switch.kept.${Bun.hash(dir).toString(36)}.`
   const labelOf = (name: string, run: number) => `${labels}${name}.${run}`
   let leaving = false
-  /** Each attached run's relay off its output pipe, stopped as the host leaves. */
-  const relays = new Set<ReturnType<typeof Bun.spawn>>()
+  /** Each attached run's output, read no more as the host leaves. */
+  const outputs = new Set<Output>()
 
   const clear = (name: string, run: number) => {
     const p = pipesOf(name, run)
@@ -306,16 +386,10 @@ export const keptRuns = (
     // which a run not yet reading it (its supervisor just started) would refuse.
     const hold = openSync(pipes.input, constants.O_RDWR)
     const sink = Bun.file(pipes.input).writer()
-    // Its output pipe is read by a `cat` of the host's own: Bun's stream of a named pipe stalls once
-    // a write fills the pipe (an extension's tool list does), and node's ReadStream holds a thread
-    // of a pool of four per pipe, so a fifth run's output never comes. A child's stdout pipe has neither.
-    const relay = Bun.spawn(["/bin/cat", pipes.output], {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "ignore",
+    const output = reading(pipes.output, (by) => {
+      options.note?.(name, `what read its output was ended (${by}); another reads on`)
     })
-    relays.add(relay)
-    void relay.exited.then(() => relays.delete(relay))
+    outputs.add(output)
     let open = true
     return {
       pid: record.pid,
@@ -332,7 +406,7 @@ export const keptRuns = (
           signal(record.pid, "SIGTERM")
         }
       },
-      stdout: relay.stdout,
+      stdout: output.stdout,
       stderr: new ReadableStream<Uint8Array>({
         start: (c) => {
           c.close()
@@ -340,7 +414,8 @@ export const keptRuns = (
       }),
       exited: exited.then((code) => {
         open = false
-        relay.kill()
+        output.stop()
+        outputs.delete(output)
         void toPipe((): number | Promise<number> => sink.end())
         closeSync(hold)
         return code
@@ -374,7 +449,7 @@ export const keptRuns = (
   const kept = new Map<string, Kept>()
   if (supported) {
     mkdirSync(dir, { recursive: true })
-    // A host that ended without leaving left its relays blocked on a run's pipe, orphaned: each would
+    // A host that ended without leaving left its readers blocked on a run's pipe, orphaned: each would
     // take a chunk of what the run writes next and lose it.
     const ps = Bun.spawnSync(["/bin/ps", "-axo", "pid=,ppid=,command="]).stdout.toString()
     for (const line of ps.split("\n")) {
@@ -570,10 +645,10 @@ export const keptRuns = (
     },
     leave: () => {
       leaving = true
-      // Stopped while blocked reading, a relay takes nothing more off a pipe: what a run writes after
+      // Stopped while blocked reading, a reader takes nothing more off a pipe: what a run writes after
       // waits there for the next host's.
-      for (const relay of relays) {
-        relay.kill()
+      for (const output of outputs) {
+        output.stop()
       }
     },
     release: async (name, run, stop) => {
