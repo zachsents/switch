@@ -224,6 +224,10 @@ one handled (`follow.json` in its folder) on every new client.
 - `read(query)` reads the brain as `brain_query` does, within its reach: the log's events of its own
   and the types it follows, and its own side threads (`from: "work"`).
 
+A reaction to a message (a tapback) is an event with a `sender` whose `data.reaction` is a `Reaction`
+(`reactionOf`): the inbox shows it on the message, and nothing sorts, notes or wakes for it. Its
+stream isn't under `comms/`, whose every record is a message.
+
 An event of its own named `<name>.wake` (or `<name>.<part>.wake`), with `{ text, space? }`, always
 wakes a turn in that space (else Home) with `text`, as the senses wake one: not left to triage.
 

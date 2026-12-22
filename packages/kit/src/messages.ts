@@ -33,6 +33,20 @@ export interface Message {
   readonly channel?: string
 }
 
+/** Someone's reaction to a message (a tapback), or its removal. */
+export interface Reaction {
+  /** The message it's on: its `message.id`. */
+  readonly message: string
+  /** That message's conversation. */
+  readonly conversation: string
+  readonly emoji: string
+  /** When they put it on or took it off, ms. */
+  readonly at: number
+  /** The part of the message it's on (one of several photos), when it has parts. */
+  readonly part?: string
+  readonly removed?: boolean
+}
+
 export const SENDER_SCHEMA: Readonly<Record<string, unknown>> = {
   type: "object",
   properties: {
@@ -70,6 +84,27 @@ const isMessage = (v: unknown): v is Message =>
   typeof v.id === "string" &&
   typeof v.conversation === "string" &&
   typeof v.text === "string"
+
+const isReaction = (v: unknown): v is Reaction =>
+  isJson(v) &&
+  typeof v.message === "string" &&
+  typeof v.conversation === "string" &&
+  typeof v.emoji === "string" &&
+  typeof v.at === "number"
+
+/**
+ * A stored event as a reaction, if it is one: a record with a `sender` whose `data.reaction` says
+ * which message it's on. It's never a message: it shows on the one it's on, and nothing sorts it,
+ * notes it or wakes for it but an expectation that asks. One reaction per person and part of a
+ * message holds, their latest. Its stream isn't under `comms/`, whose every record is a message.
+ */
+export const reactionOf = (payload: unknown): (Reaction & { readonly sender: Sender }) | null => {
+  if (!isJson(payload) || !isSender(payload.sender) || !isJson(payload.data)) {
+    return null
+  }
+  const { reaction } = payload.data
+  return isReaction(reaction) ? { ...reaction, sender: payload.sender } : null
+}
 
 /** A message as the inbox reads it: what it is, who sent it, and its extension. */
 export interface Received extends Message {

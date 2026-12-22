@@ -25,7 +25,7 @@ import { Models } from "@switch/models"
 import type { Question } from "@switch/models"
 import { Triage as TriageSlot, waitingEvent } from "@switch/agent"
 import type { Wake } from "@switch/agent"
-import { messageOf } from "switch-ext-kit"
+import { messageOf, reactionOf } from "switch-ext-kit"
 import { Effect, Layer, Option, Schema } from "effect"
 
 import { ANSWER, BEARING, asRecord, bore } from "./bearing.ts"
@@ -1145,7 +1145,8 @@ const switchboardRecord = (db: Database, e: StoredEvent): StoredEvent | null => 
 /**
  * A record a rule may read: any committed event that carries a stream, tagged or not, as
  * Switchboard's ponderer read the kernels' streams themselves (ponder.rs:226-229 `feed`), the user's
- * own words too (ponder.rs:78-81 leaves out only the kernel's own work), its own bookkeeping aside.
+ * own words too (ponder.rs:78-81 leaves out only the kernel's own work), its own bookkeeping and
+ * reactions to messages aside.
  * Its space is settled when its burst is read.
  */
 const recordOf = (
@@ -1158,7 +1159,11 @@ const recordOf = (
     return null
   }
   const stream = text(field(e.payload, "stream"))
-  if (stream === "" || (e === event && OWN.some((p) => e.type.startsWith(p)))) {
+  if (
+    stream === "" ||
+    reactionOf(e.payload) !== null ||
+    (e === event && OWN.some((p) => e.type.startsWith(p)))
+  ) {
     return null
   }
   const body = bodyOf(e.payload)
