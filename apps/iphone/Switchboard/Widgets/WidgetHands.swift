@@ -28,12 +28,30 @@
     static let tree = ProcessInfo.processInfo.environment["WIDGET_HANDS"]
     private static let old = tree?.hasPrefix("[") == true && tree?.contains("jotui.") == false
     private static let whole = ProcessInfo.processInfo.environment["WIDGET_WHOLE"] != nil
+    /// A core that answers: what `WIDGET_CORE` has under the longest start of the path asked for.
+    private static let core = ProcessInfo.processInfo.environment["WIDGET_CORE"].flatMap { JSON.parse($0) }
     @State private var widget: DrawnWidget?
     @State private var heard: [String] = []
     private static let began = Date()
     private static var now: String { String(format: "@%.2f", Date().timeIntervalSince(began)) }
     /// A field that's none of the widget's: a chat's box.
     @State private var outside = ""
+
+    /// The app's own widgets, asked of that core.
+    private func answer(_ core: JSON) async {
+      let widgets = Phone.shared.widgets
+      widgets.attach(
+        brain: Brain(),
+        get: { path in
+          heard.append("asked \(path) \(Self.now)")
+          return core.object.filter { path.hasPrefix($0.key) }.max { $0.key.count < $1.key.count }?.value.data
+        },
+        post: { path, body in
+          heard.append("told \(path) \(String(decoding: body, as: UTF8.self)) \(Self.now)")
+          return Data(#"{"content":[]}"#.utf8)
+        }, watch: { _ in })
+      await widgets.list()
+    }
 
     /// Who has the keys, and which popups are open: what a picture of a failure can't say.
     private var state: String {
@@ -89,7 +107,14 @@
           let made = DrawnWidget(key: "hands/widget", env: Jot.Env(me: "hands"))
           made.heard = { view, event in heard.append("\(view) \(event.json.text) \(Self.now)") }
           made.load(Data(tree.utf8))
-          widget = made
+          if let core = Self.core {
+            Task {
+              await answer(core)
+              widget = made
+            }
+          } else {
+            widget = made
+          }
           return
         }
         do {

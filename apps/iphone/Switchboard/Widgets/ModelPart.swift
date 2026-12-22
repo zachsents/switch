@@ -25,7 +25,7 @@ struct ModelPart: View {
   var body: some View {
     let src = node.string(for: "src") ?? ""
     ModelStudio(
-      src: src, name: node.string(for: "name") ?? "", look: look, busy: builds.calling, wrong: !(node.string(for: "error") ?? "").isEmpty
+      src: src, name: node.string(for: "name") ?? "", look: look, busy: builds.calling, wrong: node.string(for: "error") ?? ""
     )
     // The data itself is watched: an action's values are only where they are, not what they are, till it's sent.
     .onReceive(data?.dataPublisher ?? Empty(completeImmediately: false).eraseToAnyPublisher()) { _ in heard() }
@@ -124,7 +124,8 @@ struct ModelStudio: View {
   let name: String
   let look: ModelLook
   let busy: Bool
-  let wrong: Bool
+  /// What's wrong with it, in words.
+  let wrong: String
   /// It turns slowly by itself till a finger's on it.
   var spin = false
   @Environment(\.accessibilityReduceMotion) private var still
@@ -144,20 +145,20 @@ struct ModelStudio: View {
       SIS.wash
       if let made {
         ModelCanvas(scene: made.scene, framing: made.framing, inline: true) { whole = true }
-      } else if !wrong && (busy || !failed && !src.isEmpty) {
+      } else if wrong.isEmpty && (busy || !failed && !src.isEmpty) {
         // None to show yet: in the middle of its room.
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if failed {
         Image(systemName: "cube").foregroundStyle(SIS.ink3).frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-      if made != nil && !wrong && (loading || busy) {
+      if made != nil && wrong.isEmpty && (loading || busy) {
         ProgressView().controlSize(.mini).tint(SIS.ink3).padding(10)
       }
     }
     .aspectRatio(aspect, contentMode: .fit)
     .frame(maxWidth: .infinity)
     .overlay(alignment: .topLeading) {
-      if wrong { Stop(size: 12).padding(10) }
+      if !wrong.isEmpty { WrongMark(words: wrong) }
     }
     .accessibilityLabel(name.isEmpty ? "Model" : name)
     .task(id: Showing(src: src, look: look)) { await show(src) }
@@ -222,6 +223,24 @@ struct ModelStudio: View {
     } catch {
       // One left for another isn't a failure of the one it's left for.
       if made == nil, !Task.isCancelled { failed = true }
+    }
+  }
+}
+
+/// The mark of what went wrong; a press on it says it.
+private struct WrongMark: View {
+  let words: String
+  @State private var said = false
+
+  var body: some View {
+    Button { said = true } label: {
+      Stop(size: 12).padding(10).frame(minWidth: 44, minHeight: 44, alignment: .topLeading).contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(words)
+    .popover(isPresented: $said) {
+      Text(words).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink).fixedSize(horizontal: false, vertical: true)
+        .padding(12).frame(maxWidth: 280).float()
     }
   }
 }

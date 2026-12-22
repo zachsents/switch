@@ -24,12 +24,11 @@ struct Offered: Hashable {
 /// catalog in the house's drawing, Switch's catalog and the MCP catalog, whose `McpApp` runs in a WKWebView.
 @MainActor @Observable
 final class WidgetHost {
-  /// Whether the core is asked for Jot. Off in every build people get until the switch-over: only a
-  /// test turns it on (`-jotWidgets YES`, a debug build's).
+  /// Whether the core is asked for Jot: always, but in a debug build a test may turn it off (`-jotWidgets NO`).
   #if DEBUG
-    static var asksForJot = UserDefaults.standard.bool(forKey: "jotWidgets")
+    static var asksForJot = UserDefaults.standard.object(forKey: "jotWidgets") == nil || UserDefaults.standard.bool(forKey: "jotWidgets")
   #else
-    static let asksForJot = false
+    static let asksForJot = true
   #endif
 
   /// A widget as it's held: today's messages, or Jot in its engine.

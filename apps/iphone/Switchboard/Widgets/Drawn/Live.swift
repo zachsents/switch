@@ -460,9 +460,11 @@ struct JotModel: View {
       src: model.src, name: model.name,
       look: ModelLook(
         material: model.material.isEmpty ? nil : model.material, color: model.color, layer: model.layer, up: model.up.isEmpty ? nil : model.up),
-      busy: model.busy, wrong: !model.error.isEmpty, spin: model.spin
+      busy: model.busy, wrong: model.error, spin: model.spin
     )
-    .when(!model.error.isEmpty) { $0.accessibilityValue(model.error) }
+    // To the foot of its box, a hair taller than its shape.
+    .frame(maxHeight: .infinity)
+    .background(SIS.wash)
   }
 }
 

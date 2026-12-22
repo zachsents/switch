@@ -177,6 +177,7 @@
         exit(0)
       }
       drawn += 1
+      FlowLayout.pixel = 0.5
       let root = VStack(spacing: 0) { view }.frame(width: width, alignment: .topLeading).background(SIS.paper).ignoresSafeArea()
       let host = UIHostingController(rootView: root)
       host.safeAreaRegions = []
@@ -190,7 +191,7 @@
       try? await Task.sleep(for: .seconds(settle))
       await pages(in: host.view, of: name)
       await models(of: name)
-      let tall = min(8000, max(1, ceil(host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)))
+      let tall = min(8000, max(1, ceil(host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height * 2) / 2))
       window.frame.size.height = tall
       host.view.frame = window.bounds
       host.view.layoutIfNeeded()

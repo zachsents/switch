@@ -16,7 +16,7 @@ import XCTest
   private var slow: Duration?
 
   override func tearDown() async throws {
-    WidgetHost.asksForJot = false
+    WidgetHost.asksForJot = true
     for id in kept { Outbox.shared.drop(id) }
   }
 
@@ -274,11 +274,25 @@ import XCTest
     guard case .messages = try await open(host, "both") else { return XCTFail("today's weren't taken after Jot") }
   }
 
-  func testAnAppPeopleGetDoesntAskForJot() async throws {
+  func testAnAppPeopleGetAsksForJot() async throws {
+    XCTAssertTrue(WidgetHost.asksForJot, "unless a test says otherwise")
+    WidgetHost.asksForJot = false
     answers["brain/both"] = today
     _ = try await open(host(), "both")
     XCTAssertFalse(asked.isEmpty)
     XCTAssertFalse(asked.contains { $0.contains("jot") }, "\(asked)")
+  }
+
+  /// A shape's height ends on a pixel of the screen, never short of it.
+  func testAHeightEndsOnAPixel() {
+    let pixel = FlowLayout.pixel
+    defer { FlowLayout.pixel = pixel }
+    XCTAssertEqual(pixel, 1 / UIScreen.main.scale, accuracy: 0.0001)
+    FlowLayout.pixel = 1 / 3
+    XCTAssertEqual(FlowLayout.whole(393 * 9 / 16), 221 + 1 / 3, accuracy: 0.0001)
+    XCTAssertEqual(FlowLayout.whole(44), 44, accuracy: 0.0001)
+    XCTAssertEqual(FlowLayout.whole(20 + 2 / 3), 20 + 2 / 3, accuracy: 0.0001)
+    XCTAssertEqual(FlowLayout.whole(.infinity), .infinity)
   }
 
   func testAPrivateWidgetIsKnown() {

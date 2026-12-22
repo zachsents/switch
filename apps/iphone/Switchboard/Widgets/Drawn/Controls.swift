@@ -239,7 +239,7 @@ private struct JotSelect: View {
         if chosen.count == 1, let swatch = chosen[0].swatch { Swatch(color: String(swatch.dropFirst().prefix(6))) }
         if chosen.count == 1, let icon = chosen[0].icon { JotIcon(glyph: icon, size: 14) }
         Text(chosen.isEmpty ? (select.placeholder.isEmpty ? " " : select.placeholder) : chosen.map(\.label).joined(separator: ", "))
-          .foregroundStyle(chosen.isEmpty ? SIS.ink3 : SIS.ink).lineLimit(1)
+          .foregroundStyle(SIS.ink).lineLimit(1)
         Spacer(minLength: 4)
         Image(systemName: "chevron.up.chevron.down").font(.system(size: 10 * SIS.scale, weight: .semibold)).foregroundStyle(SIS.ink3)
       }
@@ -565,11 +565,9 @@ private struct JotWhen: View {
       if when.value.isEmpty {
         // Never a day nobody chose.
         let words = when.placeholder.isEmpty ? blank : when.placeholder
-        Button { turn(parts) } label: {
-          Text(words).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize().frame(minHeight: SIS.key).contentShape(.rect)
-        }
-        .accessibilityLabel(words)
-        .accessibilityValue("Not set")
+        Button { turn(parts) } label: { capsule(words, SIS.ink3) }
+          .accessibilityLabel(words)
+          .accessibilityValue("Not set")
       } else {
         let chosen = Stamp.read(when.value)?.date ?? Date()
         if when.date { key("Date", day.string(from: chosen), .date) }
@@ -621,14 +619,16 @@ private struct JotWhen: View {
   }
 
   private func key(_ name: String, _ words: String, _ parts: DatePickerComponents) -> some View {
-    Button { turn(parts) } label: {
-      Text(words).font(.body).monospacedDigit().foregroundStyle(SIS.ink).fixedSize()
-        .padding(.horizontal, 11).padding(.vertical, 6)
-        .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
-        .contentShape(.rect)
-    }
-    .accessibilityLabel(name)
-    .accessibilityValue(words)
+    Button { turn(parts) } label: { capsule(words, SIS.ink) }
+      .accessibilityLabel(name)
+      .accessibilityValue(words)
+  }
+
+  private func capsule(_ words: String, _ ink: Color) -> some View {
+    Text(words).font(.body).monospacedDigit().foregroundStyle(ink).fixedSize()
+      .padding(.horizontal, 11).padding(.vertical, 6)
+      .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
+      .contentShape(.rect)
   }
 
   private func picker(_ turning: Turning) -> some View {
