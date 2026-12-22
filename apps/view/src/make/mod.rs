@@ -18,7 +18,7 @@ mod words;
 
 pub(crate) use traits::recall;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use jot_blocks::shader::Shader;
@@ -129,6 +129,8 @@ pub(crate) struct In {
     pub set: bool,
     /// In a `field`, which says its label and what's wrong with it.
     pub fielded: bool,
+    /// In a row whose `swipe` keys it slides aside to, so they aren't drawn in it.
+    pub slides: bool,
 }
 
 impl In {
@@ -161,6 +163,11 @@ impl In {
 
 /// States data turns on: a prop of the same name that holds.
 const STATES: [&str; 8] = ["running", "ringing", "paused", "alert", "needs", "conflict", "pending", "failed"];
+
+/// What a style says of these states.
+fn in_states<'s>(s: &'s Tokened, on: &'s [&str]) -> impl Iterator<Item = &'s BTreeMap<String, Expr>> {
+    s.states.iter().filter(|(name, _)| on.contains(&name.as_str())).map(|(_, m)| m)
+}
 
 /// Whether what's done in it stays where it's done (`meta private`): the core isn't told, so another copy has its own.
 pub(crate) fn private(ui: &Ui) -> bool {
@@ -373,14 +380,22 @@ impl<'u> Cx<'u> {
         self.styled(&n.style, i, &if n.style.states.is_empty() { vec![] } else { self.states(n, i) })
     }
 
+    /// What its style says of one of its choices: only what it says of the state that one is in.
+    pub fn chosen_look(&self, n: &Node, i: &In, on: bool) -> Tokens {
+        self.evaled(in_states(&n.style, if on { &["checked", "selected"] } else { &["unchecked"] }), i)
+    }
+
     /// A part's tokens (`> popup w:80`), in the states it's in.
     pub fn part(&self, n: &Node, name: &str, i: &In, on: &[&'static str]) -> Tokens {
         n.part(name).map(|p| self.styled(&p.style, i, on)).unwrap_or_default()
     }
 
-    fn styled(&self, s: &Tokened, i: &In, on: &[&'static str]) -> Tokens {
-        let held = s.states.iter().filter(|(name, _)| on.contains(&name.as_str())).map(|(_, m)| m);
-        Tokens(std::iter::once(&s.base).chain(held).flatten().map(|(k, e)| (k.clone(), self.ui.store.eval(e, &i.at).into_owned())).collect())
+    fn styled(&self, s: &Tokened, i: &In, on: &[&str]) -> Tokens {
+        self.evaled(std::iter::once(&s.base).chain(in_states(s, on)), i)
+    }
+
+    fn evaled<'s>(&self, said: impl Iterator<Item = &'s BTreeMap<String, Expr>>, i: &In) -> Tokens {
+        Tokens(said.flatten().map(|(k, e)| (k.clone(), self.ui.store.eval(e, &i.at).into_owned())).collect())
     }
 
     /// What the pointer, a press and the keyboard's focus paint over it.
@@ -401,7 +416,7 @@ impl<'u> Cx<'u> {
 
     /// A node as it is now; none while it isn't to be drawn, or has nothing to draw.
     pub fn node(&mut self, n: &Rc<Node>, i: &In) -> Option<View> {
-        if self.floats(n) || !self.there(n, i) {
+        if self.floats(n) || !self.there(n, i) || i.slides && groups::slides(n) {
             return None;
         }
         let t = self.tokens(n, i);
@@ -535,17 +550,29 @@ impl<'u> Cx<'u> {
                 v.style.align = Some(Align::Start);
             }
             match n.kind.as_str() {
-                // A cropper's `aspect:` is its cut's.
-                "cropper" => v.style.aspect = None,
+                // A cropper's `aspect:` is its cut's, a gallery's its frame's.
+                "cropper" | "gallery" => v.style.aspect = None,
                 // A chart is as tall as it says without what's over it and the room round it.
                 "bars" | "lines" | "area" | "scatter" | "donut" | "histogram" | "heatmap" | "chart" => v.style.h = None,
                 // A drawing with a shape keeps it: as tall as it says at most, across the middle.
                 "canvas" | "shader" => {
                     if let (Some(shape), Some(Len::Pt(h))) = (v.style.aspect, v.style.h) {
                         (v.style.h, v.style.max_w, v.style.align) = (None, Some(Len::Pt(h * shape)), Some(Align::Center));
+                        v.style.w = v.style.w.or(Some(Len::Of { of: 1. }));
                     }
                 }
+                // What a box says of its words holds for all in it that don't say otherwise.
+                "col" | "row" | "wrap" | "grid" | "stack" | "card" | "section" | "list" | "scroll" => {
+                    if t.has("mono") {
+                        v.kids.iter_mut().for_each(coded);
+                    }
+                    v.style.paint.fg = v.style.paint.fg.take().or_else(|| self.toned(t));
+                }
                 _ => {}
+            }
+            // One as wide as it says is never wider than its room.
+            if matches!(v.style.w, Some(Len::Pt(_))) {
+                v.style.max_w = v.style.max_w.or(Some(Len::Of { of: 1. }));
             }
         }
         if !n.style.states.is_empty() {
@@ -842,6 +869,16 @@ pub(crate) fn own<'v>(v: &'v mut View, id: &str) -> &'v mut View {
     }
     let path = way(v, id, 3).unwrap_or_default();
     path.into_iter().fold(v, |v, k| &mut v.kids[k])
+}
+
+/// Its words, and those of what it holds, in the face for code; a key's and a plate's stay their own.
+fn coded(v: &mut View) {
+    match &mut v.part {
+        Part::Text(t) if t.face == Face::Sans => t.face = Face::Mono,
+        Part::Key { .. } => return,
+        _ => {}
+    }
+    v.kids.iter_mut().for_each(coded);
 }
 
 /// A glyph's name and its strokes; one Jot doesn't have is its sparkle, as everywhere.

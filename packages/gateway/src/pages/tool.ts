@@ -2,7 +2,7 @@
 // `link: true` (crates/core/src/docs.md, Objects). What the agent makes to show (a surface, an HTML
 // page) or a markdown document goes up at a link of its own, checked there as a stranger sees it
 // before the tool answers.
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import {
@@ -15,6 +15,7 @@ import {
   emDashRefusal,
   EventId,
   foldersOf,
+  refused,
   SpaceId,
   spaceNamed,
   unlessBypassed,
@@ -43,7 +44,19 @@ import { imageAt, markdownHtml } from "./render.ts"
 const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(PageBody))
 const decodeEvents = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(PageEvent)))
 
-const reject = (reason: string) => Effect.fail(new Rejected({ reason }))
+const reject = (reason: string) => Effect.fail(refused(reason))
+
+/** Whether a file is there to read: a folder isn't one. */
+const isFile = (p: string) => statSync(p, { throwIfNoEntry: false })?.isFile() === true
+
+/** A link's path as it's written on disk; a stray % in it stays as it is. */
+const decoded = (src: string) => {
+  try {
+    return decodeURIComponent(src)
+  } catch {
+    return src
+  }
+}
 
 const expand = (p: string) => (p.startsWith("~/") ? path.join(homedir(), p.slice(2)) : p)
 
@@ -143,18 +156,20 @@ const imagesToBlobs = (text: string, folders: readonly string[]) =>
     const blobs = yield* Blobs
     const preview = yield* Preview
     const wrong: string[] = []
+    /** Whether one failed here (its drawing, its storing), not by what was given: that counts. */
+    let failedHere = false
     const named = new Map<string, string>()
     for (const m of text.matchAll(/!\[[^\]]*\]\((?<src>[^)\s]+)(?:\s+"[^"]*")?\)/gu)) {
       const src = m.groups?.src ?? ""
       if (/^(?:https?:|sha256:|blob:|data:|\/blobs\/)/u.test(src) || named.has(src)) {
         continue
       }
-      const given = expand(decodeURIComponent(src.replace(/^file:\/\//u, "")))
+      const given = expand(decoded(src.replace(/^file:\/\//u, "")))
       const at = path.isAbsolute(given)
         ? given
-        : folders.map((f) => path.join(f, given)).find((p) => existsSync(p))
+        : folders.map((f) => path.join(f, given)).find(isFile)
       const kind = IMAGE_TYPES[path.extname(given).toLowerCase()]
-      if (at === undefined || !existsSync(at)) {
+      if (at === undefined || !isFile(at)) {
         wrong.push(`${src}: not there`)
         continue
       }
@@ -171,6 +186,7 @@ const imagesToBlobs = (text: string, folders: readonly string[]) =>
           : { _tag: "Success" as const, success: new Uint8Array(readFileSync(at)) }
       if (bytes._tag === "Failure") {
         wrong.push(bytes.failure)
+        failedHere = true
         continue
       }
       const stored = yield* blobs
@@ -178,14 +194,14 @@ const imagesToBlobs = (text: string, folders: readonly string[]) =>
         .pipe(Effect.result)
       if (stored._tag === "Failure") {
         wrong.push(`${src}: ${stored.failure}`)
+        failedHere = true
         continue
       }
       named.set(src, `sha256:${stored.success.hash}`)
     }
     if (wrong.length > 0) {
-      return yield* reject(
-        `Nothing changed. These images can't go on the page:\n${wrong.join("\n")}`,
-      )
+      const why = `Nothing changed. These images can't go on the page:\n${wrong.join("\n")}`
+      return yield* failedHere ? new Rejected({ reason: why }) : refused(why)
     }
     return text.replaceAll(
       /(?<open>!\[[^\]]*\]\()(?<src>[^)\s]+)/gu,
@@ -299,7 +315,7 @@ const documentText = (input: Input, before: string | null) => {
   let text = before ?? ""
   if (input.file !== undefined) {
     const at = expand(input.file)
-    if (!existsSync(at)) {
+    if (!isFile(at)) {
       return { wrong: `No file ${input.file} on the core's machine` } as const
     }
     text = readFileSync(at, "utf-8")

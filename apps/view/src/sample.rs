@@ -445,15 +445,15 @@ fn charts() -> Vec<View> {
         chart("donut", Chart::Donut { slices: [("Rent", 1200.), ("Food", 430.), ("Travel", 260.), ("Fun", 140.)].iter().map(|(l, v)| Slice { label: l.to_string(), value: *v }).collect(), shown: Shown { prefix: "$".into(), ..Shown::default() } }),
         chart("points", Chart::Points { series: vec![Points { name: "Cars".into(), points: (0..24).map(|i| (60. + f64::from(i) * 7., 48. - f64::from(i) * 1.3 + f64::from(i % 5), 1.)).collect() }], x_label: "Power".into(), y_label: "Range".into(), shown: Shown::default() }),
         chart("histogram", Chart::Histogram { values: (0..200).map(|i| f64::from((i * 37) % 101) + f64::from((i * 13) % 47)).collect(), bins: Some(12), shown: Shown::default() }),
-        chart("days", Chart::Days { days: (1..=28).map(|d| Day { date: format!("2026-11-{d:02}"), value: f64::from((d * 7) % 11) }).collect(), shown: Shown { suffix: " km".into(), ..Shown::default() } }),
+        chart("days", Chart::Days { days: (1..=28).map(|d| Day { date: format!("2026-11-{d:02}"), value: f64::from((d * 7) % 11) }).collect(), steps: vec![], shown: Shown { suffix: " km".into(), ..Shown::default() } }),
     ]
 }
 
 fn media() -> Vec<View> {
     let picture = |id: &str, ink: &str| View::new(id, Part::Image { src: format!("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='200'%3E%3Crect width='320' height='200' fill='%23{ink}'/%3E%3C/svg%3E"), fit: Fit::Cover, alt: "A plain picture".into(), turn: Turn::default() });
-    let mut strip = View::new("gallery", Part::Gallery { slider: false, index: 0 });
+    let mut strip = View::new("gallery", Part::Gallery { slider: false, index: 0, ratio: None });
     strip.kids = vec![picture("gallery.1", "1e5ac8"), picture("gallery.2", "d42a1f"), picture("gallery.3", "00744a")];
-    let mut slider = View::new("gallery.slider", Part::Gallery { slider: true, index: 1 });
+    let mut slider = View::new("gallery.slider", Part::Gallery { slider: true, index: 1, ratio: None });
     slider.kids = vec![picture("slider.1", "1e5ac8"), picture("slider.2", "d42a1f"), picture("slider.3", "00744a")];
     let mut feed = View::new("feed", Part::Feed(Feed { tool: "camera".into(), args: json!({ "printer": "one" }), every: 1000, ratio: 16. / 9., label: "Camera".into(), ..Feed::default() }));
     feed.kids = vec![

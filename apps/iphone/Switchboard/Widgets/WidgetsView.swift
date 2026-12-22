@@ -16,8 +16,13 @@ struct WidgetsView: View {
       VStack(spacing: 0) {
         if !first { Rectangle().fill(SIS.heavy).frame(height: SIS.heavyWidth) }
         ForEach(Array(shown.enumerated()), id: \.element.0.key) { i, item in
-          WidgetCell(surface: item.1, catalogs: host.catalogs, ratio: host.offered[item.0.widget]?.ratio, ruled: i > 0)
-            .modifier(Seen(phone: phone, surface: "widget", item: item.0.key))
+          Group {
+            switch item.1 {
+            case .messages(let surface): WidgetCell(surface: surface, catalogs: host.catalogs, ratio: host.offered[item.0.widget]?.ratio, ruled: i > 0)
+            case .drawn(let widget): DrawnCell(widget: widget, ruled: i > 0)
+            }
+          }
+          .modifier(Seen(phone: phone, surface: "widget", item: item.0.key))
         }
       }
     }
@@ -46,6 +51,19 @@ private struct WidgetCell: View {
         .onPreferenceChange(ShowsSomething.self) { shows = $0 }
         .frame(height: shows ? nil : 0, alignment: .top)
         .clipped()
+    }
+  }
+}
+
+/// A widget in Jot in the column: it says itself when there's nothing in it to show.
+private struct DrawnCell: View {
+  let widget: DrawnWidget
+  let ruled: Bool
+
+  var body: some View {
+    VStack(spacing: 0) {
+      if ruled && !widget.empty { Rule() }
+      JotSurface(widget: widget, spot: .column)
     }
   }
 }

@@ -29,6 +29,19 @@ jobs:
           ref: ${{ inputs.sha }}
           persist-credentials: false
 
+      # What the app links from Rust (apps/iphone/view.sh): its crates built once, kept by its lock.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/view/target
+          key: iphone-view-${{ hashFiles('apps/view/Cargo.lock', 'apps/iphone/view.sh') }}-${{ inputs.sha }}
+          restore-keys: iphone-view-${{ hashFiles('apps/view/Cargo.lock', 'apps/iphone/view.sh') }}-
+
+      - name: Rust for iPhone
+        run: rustup target add aarch64-apple-ios
+
       - name: Archive
         timeout-minutes: 45
         working-directory: apps/iphone

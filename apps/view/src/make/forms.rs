@@ -1435,7 +1435,8 @@ impl Cx<'_> {
         let ways = Rc::new(ways);
         let mut kids: Vec<View> = choices.iter().enumerate().map(|(k, c)| {
             let off = still || c.off;
-            let v = self.pickable(&ways[k].0, c, is_on(&names[k]), one, off, i, across);
+            let on = is_on(&names[k]);
+            let v = self.pickable(&ways[k].0, c, on, one, off, i, across, &self.chosen_look(n, i, on));
             if off {
                 return v;
             }
@@ -1493,13 +1494,13 @@ impl Cx<'_> {
         self.hand(&format!("{own}.box"), box_);
     }
 
-    /// One choice: its box, its words and what's under them, the whole line pressed.
+    /// One choice: its box, its words as its state's `look` has them and what's under them, the whole line pressed.
     #[allow(clippy::too_many_arguments)]
-    fn pickable(&self, id: &str, c: &Choice, on: bool, round: bool, off: bool, i: &In, across: bool) -> View {
+    fn pickable(&self, id: &str, c: &Choice, on: bool, round: bool, off: bool, i: &In, across: bool, look: &Tokens) -> View {
         let s = self.sizes();
         let mut mark = View::new(format!("{id}.box"), Part::Check { value: on, mixed: false, round }).style(|s| s.keep = true).said(|s| (s.off, s.hidden) = (off, true));
         mark.on.focus = Some(Focus::Quiet);
-        let mut words = vec![self.words(format!("{id}.t"), &c.label, s.body, off.then_some(&self.look.ink3))];
+        let mut words = vec![self.lettered(format!("{id}.t"), vec![Run { t: c.label.clone(), ..Run::default() }], look, s.body, off.then(|| self.look.ink3.clone()))];
         if !c.sub.is_empty() {
             words.push(self.words(format!("{id}.s"), &c.sub, s.small, Some(if off { &self.look.ink3 } else { &self.look.ink2 })));
         }
@@ -1510,6 +1511,8 @@ impl Cx<'_> {
         kids.push(View::down(format!("{id}.w"), 1., words).style(|s| s.grow = if across { 0. } else { 1. }).said(|s| s.hidden = true));
         View::across(id, if across { 6. } else { s.gap }, kids)
             .style(|st| {
+                // Its ink is its words' own.
+                st.paint = Paint { fg: None, ..look.paint(&self.look, Paint::default()) };
                 st.min_h = Some(Len::Pt(s.row));
                 if i.alone() && !across {
                     st.pad = [0., s.inset, 0., s.inset];
@@ -2633,6 +2636,18 @@ mod tests {
         assert_eq!((m.get("days"), sent(&m)), (json!(["Mon", "Wed"]), vec!["n2.Tue".to_string()]));
         m.press("n2.Mon");
         assert_eq!(m.get("days"), json!(["Wed"]));
+    }
+
+    #[test]
+    fn a_choice_looks_as_its_state_says() {
+        let mut m = Made::of("checks #packed Passport | Charger =Passport :checked strike tone:muted :unchecked weight:bold\n");
+        let look = |m: &mut Made, id: &str| match m.at(id).part {
+            Part::Text(t) => (t.runs[0].strike, t.ink.is_some(), t.weight),
+            p => panic!("{p:?}"),
+        };
+        assert_eq!((look(&mut m, "n1.Passport.t"), look(&mut m, "n1.Charger.t")), ((true, true, 400), (false, false, 700)));
+        m.press("n1.Charger");
+        assert_eq!(look(&mut m, "n1.Charger.t"), (true, true, 400));
     }
 
     #[test]

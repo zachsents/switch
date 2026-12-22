@@ -4,6 +4,7 @@ use jot_runtime::value::num;
 
 use super::controls::{flip, key_look, key_size};
 use super::layout::boxed;
+use super::traits::spelled;
 use super::*;
 use crate::event::Effect;
 
@@ -66,32 +67,6 @@ fn side(n: &Node, or: Side) -> Side {
         Some(jot_runtime::Place::Right) => Side::Right,
         None => or,
     }
-}
-
-/// Keys as a menu says them: "mod+shift+n" is ⇧⌘N.
-pub(super) fn said_keys(keys: &str) -> String {
-    if !keys.contains('+') || keys.chars().count() == 1 {
-        return keys.into();
-    }
-    let (mut mods, mut key) = (vec![], String::new());
-    for k in keys.split('+').map(str::trim) {
-        match k.to_lowercase().as_str() {
-            "ctrl" | "control" => mods.push('⌃'),
-            "alt" | "option" => mods.push('⌥'),
-            "shift" => mods.push('⇧'),
-            "mod" | "cmd" | "meta" => mods.push('⌘'),
-            "enter" => key = "⏎".into(),
-            "backspace" | "delete" => key = "⌫".into(),
-            "escape" | "esc" => key = "⎋".into(),
-            "arrowup" => key = "↑".into(),
-            "arrowdown" => key = "↓".into(),
-            "arrowleft" => key = "←".into(),
-            "arrowright" => key = "→".into(),
-            one => key = one.to_uppercase(),
-        }
-    }
-    mods.sort_by_key(|m| "⌃⌥⇧⌘".find(*m));
-    mods.into_iter().chain(key.chars()).collect()
 }
 
 /// Every item of a menu, and of the menus in it.
@@ -519,7 +494,7 @@ impl Cx<'_> {
         let armed = c.prop("confirm").is_some() && self.ui.held(&id).open;
         Some(MenuItem {
             icon: (!glyph.is_empty()).then(|| icon(&glyph)),
-            keys: said_keys(&self.said(c, "shortcut", i)),
+            keys: spelled(&self.said(c, "shortcut", i), self.ui.env.keys),
             on: ticks(c).then(|| truthy(&self.value(c, i))),
             danger: armed || self.tokens(c, i).tone() == Some(Tone::Danger),
             label: if armed { Some(self.said(c, "confirm", i)).filter(|w| !w.is_empty() && w != "true").unwrap_or_else(|| format!("Confirm: {label}")) } else { label },

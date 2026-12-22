@@ -32,10 +32,14 @@ export interface Written {
   readonly seq: number
 }
 
-/** What a command decided, before its events are checked: a repeat's seq, why not, or its drafts. */
+/**
+ * What a command decided, before its events are checked: a repeat's seq, why not, its drafts, or
+ * `invalid`: a command there isn't, or a payload it can't read, which is Switch's code's to fix.
+ */
 export type Decided =
   | { readonly duplicate: number }
   | { readonly reject: string }
+  | { readonly invalid: string }
   | { readonly events: readonly Draft[] }
 
 /** The WAL's size now; 0 when it has none. */
@@ -133,14 +137,13 @@ export const writingOn = (
   }): Decided => {
     const def = commandDefs.get(command.type)
     if (!def) {
-      return { reject: `Unknown command ${command.type}` }
+      return { invalid: `Unknown command ${command.type}` }
     }
     const done = findCommand.get(command.id)
     if (done) {
       return { duplicate: done.seq }
     }
-    const decision = def.handle(db, command.payload)
-    return "reject" in decision ? { reject: decision.reject } : { events: decision.events }
+    return def.handle(db, command.payload)
   }
   return { write, decide }
 }
@@ -175,7 +178,9 @@ const isWritten = (v: unknown): v is Written =>
 
 /** Whether a writer's answer is a decision's (`Decided`). */
 const isDecided = (v: unknown): v is Decided =>
-  typeof v === "object" && v !== null && ("duplicate" in v || "reject" in v || "events" in v)
+  typeof v === "object" &&
+  v !== null &&
+  ("duplicate" in v || "reject" in v || "invalid" in v || "events" in v)
 
 /**
  * The writer thread's loop (its entry calls it with every part of the brain, as the core has them):

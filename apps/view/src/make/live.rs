@@ -266,7 +266,7 @@ impl Cx<'_> {
     // ---------------------------------------------------------------- colors and picks
 
     /// A color, as the dot the house shows one as.
-    pub fn swatch(&mut self, n: &Rc<Node>, i: &In, _: &Tokens) -> Option<View> {
+    pub fn swatch(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let (own, written) = match (&n.value, n.options.first()) {
             // Written bare, its digits come first: `1E5AC8` is 1 and "E5AC8", `000000` is 0.
             (Some(Expr::Lit(v @ Value::Number(_))), more) => (format!("{:0>6}", format!("{}{}", text(v), more.map_or("", |m| m.as_str()))), true),
@@ -280,7 +280,8 @@ impl Cx<'_> {
             self.fault(n, format!("\"{own}\" isn't a color: use hex, like \"#1E5AC8\", a CSS name or a tone"));
         }
         let label = [self.said(n, "label", i), if hexed(&digits(&own)) { format!("#{}", digits(&own)) } else { own }].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
-        let mut v = View::new(self.id(n, i), Part::Swatch { color, size: self.sizes().glyph - 2., chosen: false, square: false }).style(|s| s.keep = true).said(|s| {
+        let size = t.size(self.sizes()).map_or(self.sizes().glyph - 2., |z| z.size - 1.);
+        let mut v = View::new(self.id(n, i), Part::Swatch { color, size, chosen: false, square: false }).style(|s| s.keep = true).said(|s| {
             s.role = Some(Role::Image);
             s.label = if label.is_empty() { "No color".into() } else { label.clone() };
         });
@@ -401,7 +402,7 @@ impl Cx<'_> {
             }
             return None;
         }
-        let shape = t.get("aspect").and_then(|v| crate::look::ratio(&text(v))).or_else(|| self.num(n, "ratio", i).map(|r| r as f32)).filter(|r| *r > 0.).unwrap_or(16. / 9.);
+        let shape = self.shaped(n, i, t).unwrap_or(16. / 9.);
         let inputs = self.on(n, "interactive", i) && self.acts(n, i) && !self.off(n, i);
         let part = Part::Feed(Feed {
             tool,
@@ -489,7 +490,7 @@ impl Cx<'_> {
     }
 
     /// Pictures (or anything) side by side, edge to edge; with `slider`, one at a time and a track.
-    pub fn gallery(&mut self, n: &Rc<Node>, i: &In, _: &Tokens) -> Option<View> {
+    pub fn gallery(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let kids = self.kids(n, &In { flush: true, ..i.boxed() });
         if kids.is_empty() {
             return None;
@@ -507,9 +508,9 @@ impl Cx<'_> {
             None => self.ui.held(&id).value.clone(),
         };
         let index = number(&at).map_or(0, |v| (v as usize).saturating_sub(1)).min(kids.len() - 1);
-        let mut v = View::new(id.clone(), Part::Gallery { slider: self.on(n, "slider", i), index });
+        let ratio = self.shaped(n, i, t);
+        let mut v = View::new(id.clone(), Part::Gallery { slider: self.on(n, "slider", i), index, ratio });
         v.kids = kids;
-        v.style.aspect = self.num(n, "ratio", i).map(|r| r as f32).filter(|r| *r > 0.);
         v.said = Said { role: Some(Role::Group), label: self.name(n, i), ..Said::default() };
         let (n, at, view) = (n.clone(), i.at.clone(), id.clone());
         self.hand(&id, move |ui, e| {
@@ -587,6 +588,11 @@ impl Cx<'_> {
     }
 
     // ---------------------------------------------------------------- what they share
+
+    /// The shape it's framed in: `aspect:`, or `ratio:`.
+    fn shaped(&self, n: &Node, i: &In, t: &Tokens) -> Option<f32> {
+        t.get("aspect").and_then(|v| crate::look::ratio(&text(v))).or_else(|| self.num(n, "ratio", i).map(|r| r as f32)).filter(|r| *r > 0.)
+    }
 
     /// Where something lives: its `src:` (`url:`), else its value.
     fn address(&self, n: &Node, i: &In) -> String {
@@ -938,8 +944,26 @@ mod tests {
         let id = m.view().kids[0].id.clone();
         m.change(&id, json!(2));
         assert_eq!((m.words().as_str(), m.get("at")), ("3 of 3", json!(3)));
-        assert!(matches!(m.at(&id).part, Part::Gallery { slider: true, index: 2 }));
+        assert!(matches!(m.at(&id).part, Part::Gallery { slider: true, index: 2, .. }));
         assert!(Made::with("gallery @ps\n  image src:^url\n", json!({ "ps": [] })).ui.empty());
+    }
+
+    #[test]
+    fn a_gallery_keeps_the_shape_it_says() {
+        let ps = json!({ "ps": [{ "url": "https://x/1" }] });
+        for said in ["aspect:4/3", "ratio:1.3333334"] {
+            let mut m = Made::with(&format!("gallery @ps slider {said}\n  image src:^url\n"), ps.clone());
+            let v = m.at("n1");
+            assert!(matches!(v.part, Part::Gallery { ratio: Some(r), .. } if (r - 4. / 3.).abs() < 0.001), "{:?}", v.part);
+            assert_eq!(v.style.aspect, None, "the frame's, not the whole with what's under it");
+        }
+        assert!(matches!(Made::with("gallery @ps slider\n  image src:^url\n", ps).at("n1").part, Part::Gallery { ratio: None, .. }));
+    }
+
+    #[test]
+    fn a_swatch_is_as_big_as_the_words_it_goes_with() {
+        let size = |source: &str| if let Part::Swatch { size, .. } = Made::of(source).at("n1").part { size } else { panic!() };
+        assert!(size("swatch teal size:lg\n") > size("swatch teal\n"));
     }
 
     #[test]

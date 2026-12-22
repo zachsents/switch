@@ -532,7 +532,7 @@ pub fn house(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement
             }
             div().size_full().child(diff::opened(&what, rows, &at, window, cx)).into_any_element()
         }
-        Part::Gallery { slider, index } => {
+        Part::Gallery { slider, index, ratio } => {
             let parts = v
                 .kids
                 .iter()
@@ -556,7 +556,7 @@ pub fn house(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement
             });
             let pen = p.clone();
             let place = gallery::At { index: *index, moved: Rc::new(move |i, cx| pen.send(&id, Event::Change { value: json!(i) }, cx)) };
-            house::gallery::shown(parts, if *slider { gallery::Mode::Slider } else { gallery::Mode::Strip }, Some(place), other, &at, window, cx)
+            house::gallery::shown(parts, if *slider { gallery::Mode::Slider } else { gallery::Mode::Strip }, *ratio, Some(place), other, &at, window, cx)
         }
         Part::Meter { label, fill, figure, unit, cells, alert, ink, waiting } => {
             let of = meter::Level { label: label.clone(), fill: *fill, figure: figure.clone(), unit: unit.clone(), cells: *cells, alert: *alert, ink: p.ink_of(ink), waiting: *waiting };
@@ -707,6 +707,7 @@ fn shown_of(s: &Shown) -> charts::Shown {
         height: s.height.unwrap_or(own.height),
         max: s.max,
         limit: s.limit,
+        marks: s.marks.clone(),
         lit: s.lit,
         said: s.figures,
     }
@@ -742,9 +743,9 @@ fn chart(v: &View, c: &Chart, p: &Pen, window: &mut Window, cx: &mut App) -> Opt
             cartesian::points(series, x_label.clone(), y_label.clone(), shown_of(shown), at, window, cx)
         }
         Chart::Histogram { values, bins, shown } => cartesian::spread(values, bins.map(f64::from), shown_of(shown), at, window, cx),
-        Chart::Days { days, shown } => {
+        Chart::Days { days, steps, shown } => {
             let days = days.iter().filter_map(|d| Some((chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok()?, d.value))).collect();
-            calendar::days_of(days, shown_of(shown), p.width, at, window, cx)
+            calendar::days_of(days, steps.iter().filter_map(|c| color(c)).collect(), shown_of(shown), p.width, at, window, cx)
         }
         Chart::Svg { svg, w, h } => {
             // Drawn once for each drawing: gpui keeps what an image's bytes decode to.

@@ -96,9 +96,10 @@ pub fn head(line: Line, plate: bool, here: &At, window: &mut Window, cx: &mut Ap
         return div().into_any_element();
     }
     let named = line.label.clone();
+    // The name takes its room before the detail does, and is cut only where the line itself ends.
     let label = div()
         .min_w_0()
-        .flex_none()
+        .map(|d| if plate { d.flex_none() } else { d.flex_initial() })
         .truncate()
         .map(|d| if plate { d.font_family(SIGN).text_size(u(15.)).line_height(u(15.)).font_weight(FontWeight::BOLD).child(line.label.to_uppercase()) } else { d.font_weight(FontWeight::MEDIUM).child(line.label) });
     let detail = div()
