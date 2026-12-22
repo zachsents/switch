@@ -597,7 +597,8 @@ impl Cx<'_> {
             _ => Value::Null,
         };
         let rows = jot_runtime::store::clean(&rows);
-        let title = Some(self.label(n, i)).filter(|t| !t.is_empty()).unwrap_or_else(|| self.said(n, "title", i));
+        // "–" is a title that isn't there.
+        let title = Some(self.label(n, i)).filter(|t| !t.is_empty() && t != "–").unwrap_or_else(|| self.said(n, "title", i));
         // What it's of is said before its lines come.
         if rows.as_array().is_none_or(Vec::is_empty) && title.is_empty() {
             return None;

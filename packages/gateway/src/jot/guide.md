@@ -26,7 +26,7 @@ What's pressed: `!action` comes to you as a message with its row and the state. 
 A block is a fence under its element, for what the parts can't say:
 - `chart @rows h:[200px]` with ```vega-lite: strict JSON, no `data`, `width` or `height`.
 - `canvas h:[200px]` (or `ratio:1`) with ```js: only `frame(t => …)`, `still(() => …)`, `pointer`, `on`, `state`, `set`, `w`, `h`, `mouse`, `clear rect circle line path shape text dots grid linear radial conic save restore translate rotate scale alpha hsl`. Colors by name (`"accent"`, `"fg"`, `"line"`) or CSS. There's no `ctx`, `document`, `fill()` or `arc`.
-- ```js alone: `state`, `set(id, v)`, `push`, `on("action", e => …)`, `derive(id, s => …)`, `every(ms, fn)`, `after(ms, fn)`. No network, DOM, timers of its own or `Intl` (use `fmt:`).
+- ```js alone: `state`, `set(id, v)`, `push`, `on("action", e => …)`, `derive(id, s => …)`, `every(ms, fn)`, `after(ms, fn)`. No network, DOM, timers of its own or `Intl` (use `fmt:`). It runs again each time the widget's opened, `state` as it was left: `set("n", state.n ?? 1)`.
 - `shader h:[200px]` with ```wgsl: `fn frag(uv: vec2f) -> vec4f`, `u.time u.mouse u.res`, each numeric #id as `u.id`, helpers `centered(uv)` and `palette(t: f32)` alone. Types are strict: `f32(i)`, `2.0`; no ternary, no `mod()`; never name a value `active filter target type set get pass move`.
 - `image`, ```html (no scripts) and ```css (this widget's) as needed. A block that fails comes back to you with its line: fix only it, with fix_widget.
 
