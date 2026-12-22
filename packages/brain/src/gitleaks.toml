@@ -2075,7 +2075,12 @@ stopwords = [
 ]
 [[rules.allowlists]]
 regexTarget = "line"
-regexes = ['''--mount=type=secret,''', '''import[ \t]+{[ \t\w,]+}[ \t]+from[ \t]+['"][^'"]+['"]''']
+# Switch: a module's name holds no space (gitleaks: [^'"]+), so an import cut before its closing
+# quote isn't read on into what follows it.
+regexes = [
+  '''--mount=type=secret,''',
+  '''import[ \t]+{[ \t\w,]+}[ \t]+from[ \t]+['"][^'"\s]+['"]''',
+]
 [[rules.allowlists]]
 condition = "AND"
 paths = ['''\.bb$''', '''\.bbappend$''', '''\.bbclass$''', '''\.inc$''']
