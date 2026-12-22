@@ -5,7 +5,9 @@
 #                          as long as it takes (-); the lock file stays
 #   behind …               at a priority below the core's (utility QoS; nice), every core still
 #   background …           at background priority (CPU and disk)
-#   uncached in|out <file> a whole file streamed past the file cache (stdout, or from stdin)
+#   uncached in|out <file> a whole file streamed past the file cache (stdout, or from stdin). A read
+#                          with $SWITCH_GIVE_WAY, a lock file, stops with 75 once another has held it
+#                          a second (longer than a watch's look at it takes)
 #   scratch                a folder for a build's outputs before they're placed: in memory on Linux
 #   place <path> <dir>     a file or folder moved from scratch into <dir>, written past the cache
 #   size <file>            bytes, 0 when it isn't there
@@ -76,17 +78,34 @@ background() {
 # reader cut short fails the step, not a short backup.
 uncached() {
   if [ "$OS" = Darwin ]; then
-    perl -e 'my ($d, $p) = @ARGV; open(my $f, $d eq "in" ? "<" : ">", $p) or die "$p: $!\n";
+    perl -MFcntl=:flock -e 'my ($d, $p) = @ARGV; open(my $f, $d eq "in" ? "<" : ">", $p) or die "$p: $!\n";
       fcntl($f, 48, 1) or die "F_NOCACHE $p: $!\n"; binmode $f; binmode STDIN; binmode STDOUT;
       my ($i, $o) = $d eq "in" ? ($f, \*STDOUT) : (\*STDIN, $f);
-      while (1) { my $n = sysread($i, my $b, 1 << 20); defined $n or die "read $p: $!\n"; last if !$n;
+      my $way = $d eq "in" && $ENV{SWITCH_GIVE_WAY};
+      sub taken { open(my $w, ">>", $_[0]) or die "$_[0]: $!\n";
+        for (1 .. 10) { flock($w, LOCK_SH | LOCK_NB) and return 0; select(undef, undef, undef, 0.1) } 1 }
+      while (1) { exit 75 if $way && taken($way);
+        my $n = sysread($i, my $b, 1 << 20); defined $n or die "read $p: $!\n"; last if !$n;
         for (my $at = 0; $at < $n;) { my $w = syswrite($o, $b, $n - $at, $at); defined $w or die "write $p: $!\n"; $at += $w } }
       close($f) or die "close $p: $!\n";' "$@"
   elif [ "$1" = in ]; then
     # A filesystem without O_DIRECT (tmpfs) keeps no cache of its own to spare: read as it is.
-    python3 -c 'import mmap, os, sys, time
+    python3 -c 'import fcntl, mmap, os, sys, time
 rate = int(os.environ.get("SWITCH_BACKUP_MIB", "0")) << 20
 due = time.monotonic()
+way = os.environ.get("SWITCH_GIVE_WAY")
+def taken():
+    w = os.open(way, os.O_RDONLY | os.O_CREAT, 0o644)
+    try:
+        for _ in range(10):
+            try:
+                fcntl.flock(w, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return False
+            except BlockingIOError:
+                time.sleep(0.1)
+        return True
+    finally:
+        os.close(w)
 try:
     f = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECT)
 except OSError:
@@ -97,6 +116,8 @@ while True:
     if rate:
         time.sleep(max(0, due - time.monotonic()))
         due = time.monotonic()
+    if way and taken():
+        sys.exit(75)
     n = os.readv(f, [b])
     if rate:
         due += n / rate

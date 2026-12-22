@@ -21,7 +21,11 @@
 # deploy's tidy, <brain>.zst, which is taken as it is once the copy is). Nothing of the brain's size
 # lands on this disk: its consistent copy is made in the image, beside the snapshot.
 # The core runs it (POST /backup, and nightly) at background priority under ~/.switch/backup.lock:
-# it has the disk access.
+# it has the disk access. That lock keeps two of these apart and is no deploy's to wait for: a swap
+# needs only that nothing holds the brain's WAL, so the live brain's copy (copy-brain) gives way to
+# one, and the rest runs beside it. The core's restart leaves one with a scope of its own running
+# (backup.ts), and cuts any other off, for the next to carry on from what it copied.
+# $SWITCH_BACKUP_SINCE (epoch s): skipped when a snapshot finished since, while this one waited.
 # The last line of a failure says what's wrong; the core raises it to the agent.
 #   backup.sh serve             a pull by the second copy (scripts/backup-pull.sh), over ssh
 # scripts/restore.sh puts a snapshot back.
@@ -123,15 +127,18 @@ if [ "$label" = unview ]; then
   esac
   exit 0
 fi
-[ -f "$brain" ] || [ -f "$brain.zst" ] || fail "No brain at $brain"
-# Deploys come minutes apart: one an hour reaches the image.
-if printf %s "$label" | grep -qE '^[0-9a-f]{40}$' && [ -f "$S/backup-last" ]; then
-  ago=$(($(date +%s) - $(cat "$S/backup-last" 2>/dev/null || echo 0)))
-  if [ "$ago" -lt "${SWITCH_BACKUP_EVERY:-3600}" ]; then
-    say "$label: skipped, the last snapshot is $((ago / 60)) min old"
-    exit 0
-  fi
+# Deploys come minutes apart: one an hour reaches the image. Asked first: the brain of one that
+# waited out a nightly may be gone, two deploys later.
+since=${SWITCH_BACKUP_SINCE:-}
+if printf %s "$label" | grep -qE '^[0-9a-f]{40}$'; then
+  since=$(($(date +%s) - ${SWITCH_BACKUP_EVERY:-3600}))
 fi
+last=$(cat "$S/backup-last" 2>/dev/null || echo 0)
+if [ -n "$since" ] && [ "$last" -gt "$since" ]; then
+  say "$label: skipped, the last snapshot is $((($(date +%s) - last) / 60)) min old"
+  exit 0
+fi
+[ -f "$brain" ] || [ -f "$brain.zst" ] || fail "No brain at $brain"
 # A run killed outright leaves its work folder, a deploy's brain held by a link beside it and the
 # brain's copy in the image; backup.lock means none other is running.
 rm -rf "${TMPDIR:-/tmp}"/switch-backup.*
@@ -542,26 +549,53 @@ else
   # and its WAL beside it, inside one read transaction (no checkpoint backfills past what the WAL
   # holds, nor restarts it, meanwhile: the two open as one brain, as the canary's clone does), then
   # the WAL folded into the copy.
-  rm -f "$copy" "$copy-wal" "$copy.ok"
+  # A swap can't hold the brain at rest beside that transaction (Dec 14 03:45, one failed), and
+  # waiting it out held deploys up to an hour (Dec 22). So it's open under brain-copy.lock, which a
+  # swap waits for before it pauses a turn, and it ends within a block of a swap taking brain.lock.
+  # That swap's own backup, the brain at rest and newer than this copy, is then taken as a deploy's
+  # is: this script again, carrying on from the files it has copied.
   cat >"$work/copy.sh" <<'COPY'
 . "$1"
+export SWITCH_GIVE_WAY="$4"
 set -o pipefail
-uncached in "$2" | uncached out "$3" || exit 1
+uncached in "$2" | uncached out "$3" || { [ $? != 75 ] || touch "$3.gave-way"; exit 1; }
 if [ -f "$2-wal" ]; then cp "$2-wal" "$3-wal" || exit 1; fi
 touch "$3.ok"
 COPY
-  sqlite3 -readonly -bail -cmd ".timeout 10000" "$brain" >/dev/null 2>"$work/db.err" <<SQL
+  # A copy that isn't the live one is no swap's to wait for.
+  pin=$work/copy.lock way=''
+  [ "$brain" != "$S/brain.db" ] || pin=$S/brain-copy.lock way=$S/brain.lock
+  while :; do
+    rm -f "$copy" "$copy"-* "$copy".*
+    lk - "$S/brain.lock" true
+    began=$(date +%Y%m%d-%H%M%S)
+    lk - "$pin" sqlite3 -readonly -bail -cmd ".timeout 10000" "$brain" >/dev/null 2>"$work/db.err" <<SQL || true
 BEGIN;
 SELECT count(*) FROM sqlite_schema;
-.system sh '$(sq "$work/copy.sh")' '$(sq "$OSSH")' '$(sq "$brain")' '$(sq "$copy")' 2>>'$(sq "$work/db.err")'
+.system sh '$(sq "$work/copy.sh")' '$(sq "$OSSH")' '$(sq "$brain")' '$(sq "$copy")' '$(sq "$way")' 2>>'$(sq "$work/db.err")'
 COMMIT;
 SQL
+    [ -f "$copy.gave-way" ] || break
+    say "$label: the brain's copy gave way to a swap"
+    lk - "$S/brain.lock" true
+    lk - "$S/swap-backup.lock" true
+    swapped=$(ls -1 "$S/backups" | grep -E -- '-(rollback-from-)?[0-9a-f]{40}\.db\.zst$' | awk -v t="$began" '$0 >= t' | sort | tail -1)
+    # None from a swap that failed before its backup: copied again.
+    [ -n "$swapped" ] || continue
+    rm -f "$copy" "$copy"-* "$copy".*
+    sh "$0" "$label" "$S/backups/${swapped%.zst}"
+    exit
+  done
   [ -f "$copy.ok" ] || fail "Can't copy the brain: $(why "$work/db.err")"
   sqlite3 -bail "$copy" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>"$work/db.err" ||
     fail "Can't fold the WAL into the brain's copy: $(why "$work/db.err")"
   rm -f "$copy-wal" "$copy-shm" "$copy.ok"
   read=$copy
-  (set -o pipefail; uncached in "$copy" | zstd -q -T0 -10 -c | uncached out "$new/files/brain.db.zst") 2>"$work/zstd.err" ||
+  # Paced, at the level that keeps up on its share of a CPU, as the swap's backup is (ship.sh): at
+  # -10 an 8 GB brain took 35 min of it, and the snapshot nearly the hour the next one waits.
+  level=-10
+  [ -z "${SWITCH_BACKUP_MIB:-}" ] || level=-1
+  (set -o pipefail; uncached in "$copy" | zstd -q -T0 "$level" -c | uncached out "$new/files/brain.db.zst") 2>"$work/zstd.err" ||
     fail "Can't compress the brain: $(why "$work/zstd.err")"
 fi
 # Read as immutable: nothing (no -shm, no WAL) is written beside it.
