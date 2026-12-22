@@ -59,6 +59,13 @@ import XCTest
     XCTAssertEqual(missed.sorted(), [])
   }
 
+  /// Compared as text (a model's values since its last build), one value can't look like another.
+  func testAValueIsAlwaysTheSameText() {
+    let value: JSON = ["width": 40, "hole": 5, "fillet": true, "finish": "matte"]
+    XCTAssertEqual(value.text, #"{"fillet":true,"finish":"matte","hole":5,"width":40}"#)
+    for _ in 0..<50 { XCTAssertEqual(JSON.parse(value.data)?.text, value.text) }
+  }
+
   func testCaptions() {
     let cues = Captions.parse("WEBVTT\n\n1\n00:01.000 --> 00:02.500 line:0\n<v Ann>Hello &amp; hi\nthere\n\n01:00:00.000 --> 01:00:01.000\nLate")
     XCTAssertEqual(cues, [.init(from: 1, to: 2.5, words: "Hello & hi\nthere"), .init(from: 3600, to: 3601, words: "Late")])

@@ -94,8 +94,10 @@ struct JotControl: View {
         .buttonStyle(.plain)
         .accessibilityRepresentation { Toggle(own.said.label, isOn: Binding(get: { check.value }, set: { change(.bool($0)) })) }
       }
-    case .slider(let slider): leaf(pad, least: 120) { JotSlider(slider: slider, label: own.said.label, change: change, commit: commit) }
-    case .segmented(let few): leaf(pad) { JotSegments(few: few, change: change) }
+    // A slider and a strip of tabs keep their own room from the widget's edges, as the desktop's do.
+    case .slider(let slider):
+      leaf(roomed(pad, SIS.gap), least: 120) { JotSlider(slider: slider, label: own.said.label, change: change, commit: commit) }
+    case .segmented(let few): leaf(few.strip ? roomed(pad, HouseBasic.keyRoom) : pad, least: 60) { JotSegments(few: few, change: change) }
     case .select(let select): leaf(pad, least: 60) { JotSelect(select: select, label: own.said.label, change: change) }
     case .field(let field): leaf(pad, least: 60) { JotField(node: node, field: field, fault: own.style.paint.lines.contains { $0?.ink != nil }) }
     case .when(let when): FlowLayout(.leaf(.init()), pad: pad) { JotWhen(when: when, change: change) }
@@ -114,6 +116,8 @@ struct JotControl: View {
     default: EmptyView()
     }
   }
+
+  private func roomed(_ pad: [CGFloat], _ over: CGFloat) -> [CGFloat] { pad == [0, 0, 0, 0] ? [over, SIS.inset, over, SIS.inset] : pad }
 
   private func leaf(_ pad: [CGFloat], least: CGFloat? = nil, @ViewBuilder _ drawing: () -> some View) -> some View {
     FlowLayout(.leaf(.init(least: least)), pad: pad) { drawing() }
@@ -184,10 +188,15 @@ private struct JotSegments: View {
         icons[i] = AnyView(JotIcon(glyph: icon, size: 14).environment(\.jotInk, i == chosen ? SIS.ink : SIS.ink2))
       }
     }
-    return Segments(
+    let segments = Segments(
       titles: options.map { $0.swatch == nil ? $0.label : "" },
       chosen: Binding(get: { chosen }, set: { if options.indices.contains($0), $0 != chosen { change(.string(options[$0].value)) } }), icons: icons,
-      off: Set(options.indices.filter { options[$0].off }))
+      off: Set(options.indices.filter { options[$0].off }), whole: true)
+    // More than fit scroll sideways, never cut.
+    return ViewThatFits(in: .horizontal) {
+      segments
+      ScrollView(.horizontal, showsIndicators: false) { segments.padding(.bottom, 2) }
+    }
   }
 }
 

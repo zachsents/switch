@@ -194,10 +194,13 @@ struct Segments: View {
   /// What goes before each one's words, and which take no press.
   var icons: [Int: AnyView] = [:]
   var off: Set<Int> = []
+  /// Each is at least as wide as its words, whatever the others are.
+  var whole = false
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous)
-    HStack(spacing: 0) {
+    let line = whole ? AnyLayout(FlowLayout(.flow(Jot.Flow(dir: .across)))) : AnyLayout(HStackLayout(spacing: 0))
+    line {
       ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
         if index > 0 { Rectangle().fill(SIS.Key.border).frame(width: SIS.line) }
         Button {
@@ -210,6 +213,7 @@ struct Segments: View {
                 .font(SIS.text(13, weight: .medium))
                 .foregroundStyle(index == chosen ? SIS.ink : SIS.ink2)
                 .lineLimit(1)
+                .fixedSize(horizontal: whole, vertical: false)
             }
           }
             .padding(.horizontal, SIS.gap)
@@ -221,6 +225,7 @@ struct Segments: View {
         .disabled(off.contains(index))
         .opacity(off.contains(index) ? 0.4 : 1)
         .accessibilityAddTraits(index == chosen ? .isSelected : [])
+        .layoutValue(key: JotBox.self, value: Self.share)
       }
     }
     .frame(height: SIS.key)
@@ -231,6 +236,13 @@ struct Segments: View {
     .accessibilityElement(children: .contain)
     .accessibilityAddTraits(.isTabBar)
   }
+
+  /// A share of the line like the others'.
+  private static let share: Jot.Style = {
+    var style = Jot.Style()
+    style.grow = 1
+    return style
+  }()
 }
 
 /// A trigger that opens its content in a sheet: a Button trigger opens it as well as running its
