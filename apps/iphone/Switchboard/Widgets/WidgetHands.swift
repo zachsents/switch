@@ -9,6 +9,8 @@
     private static let whole = ProcessInfo.processInfo.environment["WIDGET_WHOLE"] != nil
     @State private var widget: DrawnWidget?
     @State private var heard: [String] = []
+    private static let began = Date()
+    private static var now: String { String(format: "@%.2f", Date().timeIntervalSince(began)) }
     /// A field that's none of the widget's: a chat's box.
     @State private var outside = ""
 
@@ -31,6 +33,16 @@
       }
       .background(SIS.paper)
       .preferredColorScheme(.dark)
+      .task {
+        // Says when nothing ran for a while: a slow machine, not a finger that wasn't felt.
+        var last = Date()
+        while !Task.isCancelled {
+          try? await Task.sleep(for: .milliseconds(100))
+          let gap = Date().timeIntervalSince(last)
+          if gap > 0.6 { heard.append(String(format: "(stalled %.2f) ", gap) + Self.now) }
+          last = Date()
+        }
+      }
       .onAppear {
         guard widget == nil else { return }
         if let tree = Self.tree, tree.hasPrefix("[") {
@@ -42,7 +54,7 @@
         do {
           let tree = Self.tree == "sample" ? try JotEngine.sample(opened: false) : try JSONDecoder().decode(Jot.View.self, from: Data((Self.tree ?? "").utf8))
           let made = DrawnWidget(sample: tree)
-          made.heard = { view, event in heard.append("\(view) \(event.json.text)") }
+          made.heard = { view, event in heard.append("\(view) \(event.json.text) \(Self.now)") }
           widget = made
         } catch { heard.append("unreadable: \(error)") }
       }

@@ -101,17 +101,17 @@ struct JotImage: View {
 
   var body: some View {
     let shown = loaded?.0 == asked ? loaded?.image : image.turn == Jot.Turn() ? JotPictures.cached(image.src) : nil
-    let failed = self.failed == image.src
+    let missing = failed == image.src
     Group {
       if boxed {
-        ground(shown, failed).overlay { if let shown { fitted(shown) } }.clipped()
+        ground(shown, missing).overlay { if let shown { fitted(shown) } }.clipped()
       } else if let shown {
         Image(uiImage: shown).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: .infinity)
-      } else if failed, image.alt.isEmpty {
+      } else if missing, image.alt.isEmpty {
         // One that can't come, with no words for it and no shape to keep, takes no room.
         Color.clear.frame(height: 0)
       } else {
-        ground(nil, failed).aspectRatio(16 / 9, contentMode: .fit).frame(maxWidth: .infinity)
+        ground(nil, missing).aspectRatio(16 / 9, contentMode: .fit).frame(maxWidth: .infinity)
       }
     }
     .accessibilityElement()

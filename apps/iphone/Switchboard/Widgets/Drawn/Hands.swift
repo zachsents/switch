@@ -344,13 +344,43 @@ enum JotKeys {
 
   static func name(_ key: KeyEquivalent) -> String { named[key] ?? String(key.character) }
 
+  /// A key as UIKit tells it.
+  static func name(_ key: UIKey) -> String {
+    switch key.keyCode {
+    case .keyboardUpArrow: "ArrowUp"
+    case .keyboardDownArrow: "ArrowDown"
+    case .keyboardLeftArrow: "ArrowLeft"
+    case .keyboardRightArrow: "ArrowRight"
+    case .keyboardHome: "Home"
+    case .keyboardEnd: "End"
+    case .keyboardPageUp: "PageUp"
+    case .keyboardPageDown: "PageDown"
+    case .keyboardReturnOrEnter, .keypadEnter: "Enter"
+    case .keyboardTab: "Tab"
+    case .keyboardEscape: "Escape"
+    case .keyboardDeleteOrBackspace: "Backspace"
+    case .keyboardDeleteForward: "Delete"
+    default: key.charactersIgnoringModifiers
+    }
+  }
+
+  static func mods(_ flags: UIKeyModifierFlags) -> EventModifiers {
+    var mods: EventModifiers = []
+    if flags.contains(.command) { mods.insert(.command) }
+    if flags.contains(.control) { mods.insert(.control) }
+    if flags.contains(.alternate) { mods.insert(.option) }
+    if flags.contains(.shift) { mods.insert(.shift) }
+    return mods
+  }
+
   /// Whether a press is one `keys` names ("mod+a", "shift+Tab"), as it's written there.
-  static func match(_ press: KeyPress, in keys: [String]) -> String? {
-    let name = name(press.key)
-    return keys.first { written in
+  static func match(_ press: KeyPress, in keys: [String]) -> String? { match(name(press.key), press.modifiers, in: keys) }
+
+  static func match(_ name: String, _ pressed: EventModifiers, in keys: [String]) -> String? {
+    keys.first { written in
       let (mods, key) = read(written)
       guard key.lowercased() == name.lowercased() || (key == "Space" && name == " ") else { return false }
-      var held = press.modifiers.intersection([.command, .control, .option, .shift])
+      var held = pressed.intersection([.command, .control, .option, .shift])
       // A letter typed with Shift is that letter.
       if key.count == 1, key != key.lowercased() || !key.first!.isLetter { held.remove(.shift) }
       return held == mods
@@ -425,23 +455,60 @@ private struct JotKeyboard: ViewModifier {
 struct JotShortcuts: ViewModifier {
   let widget: DrawnWidget?
   let whole: Bool
-  @FocusState private var here: Bool
 
   func body(content: Content) -> some View {
     content
-      .when(whole) { view in
-        view.focusable().focusEffectDisabled().focused($here)
-          .onAppear { here = true }
-          .onChange(of: here) { _, now in
-            guard !now else { return }
-            // Let go to nothing (a field's keyboard put away): it's the screen's again.
-            Task {
-              try? await Task.sleep(for: .milliseconds(150))
-              if widget?.focused.isEmpty == true { here = true }
-            }
-          }
+      .onKeyPress(phases: .down) { press in widget?.shortcut(JotKeys.name(press.key), press.modifiers) == true ? .handled : .ignored }
+      .when(whole) { $0.background { Ears(widget: widget).accessibilityHidden(true) } }
+  }
+}
+
+/// Hears an attached keyboard for a widget that has the whole screen, with the focus nowhere in it:
+/// the first responder whenever nothing else is. SwiftUI's own focus waits for a keyboard to move it.
+private struct Ears: UIViewRepresentable {
+  weak var widget: DrawnWidget?
+
+  func makeUIView(context: Context) -> Ear { Ear() }
+  func updateUIView(_ view: Ear, context: Context) { view.widget = widget }
+
+  final class Ear: UIView {
+    weak var widget: DrawnWidget?
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      if window != nil { listen(after: 0) }
+    }
+
+    override func resignFirstResponder() -> Bool {
+      let gone = super.resignFirstResponder()
+      if gone { listen(after: 150) }
+      return gone
+    }
+
+    /// Takes the keys once nothing has them, asked again while something does (a field being typed in).
+    private func listen(after ms: Int) {
+      Task { [weak self] in
+        var wait = ms
+        while true {
+          try? await Task.sleep(for: .milliseconds(wait))
+          guard let self, let window = self.window, !self.isFirstResponder else { return }
+          if self.widget?.focused.isEmpty != false, !Self.taken(in: window) { _ = self.becomeFirstResponder() }
+          wait = 300
+        }
       }
-      .onKeyPress(phases: .down) { press in widget?.shortcut(press) == true ? .handled : .ignored }
+    }
+
+    private static func taken(in view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains { taken(in: $0) } }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+      let left = presses.filter { press in
+        guard let key = press.key else { return true }
+        return widget?.shortcut(JotKeys.name(key), JotKeys.mods(key.modifierFlags)) != true
+      }
+      if !left.isEmpty { super.pressesBegan(left, with: event) }
+    }
   }
 }
 

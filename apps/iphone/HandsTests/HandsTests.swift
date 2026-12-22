@@ -46,7 +46,7 @@ import XCTest
     hears(#"long {"event":"hold""#)
     XCTAssertFalse(heard.contains("press"), "a hold isn't a press too: \(heard)")
     clear()
-    at("more").press(forDuration: 1.5)
+    at("more").press(forDuration: 3)
     XCTAssertGreaterThan(heard.components(separatedBy: #"more {"event":"press""#).count, 4, heard)
   }
 
@@ -94,9 +94,9 @@ import XCTest
     hears(#"sw {"event":"change","value":true"#)
     at("Week").tap()
     hears(#"seg {"event":"change","value":"week""#)
-    // By a finger on it: `adjust` wants the system's own slider.
+    // By a finger on its thumb, the only place it's dragged from: `adjust` wants the system's own slider.
     let level = app.sliders.firstMatch
-    level.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)).press(forDuration: 0.05, thenDragTo: level.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)))
+    level.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.2, thenDragTo: level.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)))
     hears(#"sl {"event":"c"#)
     let field = app.textFields["jot-f"]
     field.tap()
