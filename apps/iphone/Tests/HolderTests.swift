@@ -1,3 +1,4 @@
+import SceneKit
 import SwiftUI
 import XCTest
 
@@ -11,9 +12,11 @@ import XCTest
   private var asked: [String] = []
   private var unreachable = false
   private var kept: [String] = []
+  /// How long an answer takes.
+  private var slow: Duration?
 
   override func tearDown() async throws {
-    WidgetHost.asksForJot = false
+    WidgetHost.asksForJot = true
     for id in kept { Outbox.shared.drop(id) }
   }
 
@@ -23,6 +26,7 @@ import XCTest
       brain: Brain(),
       get: { path in
         self.asked.append(path)
+        if let slow = self.slow { try? await Task.sleep(for: slow) }
         return self.answers.first { path.hasPrefix("widgets/\($0.key)?") }.map { Data($0.value.utf8) }
       },
       post: { path, body in
@@ -138,6 +142,123 @@ import XCTest
     XCTAssertEqual(sent.last?.body["args"]["x"].number, 4, "the next one goes")
   }
 
+  /// A slider moved here stays where it is when an answer made before the core heard of it comes in.
+  func testAnOlderAnswerPutsNothingBack() async throws {
+    WidgetHost.asksForJot = true
+    func level(_ at: Int) -> String {
+      jot(#"{"id":"root","component":"Slider","label":"Level","value":{"@path":"/level"},"min":0,"max":10}"#)
+        .replacing(#""dataModel":{}"#, with: #""dataModel":{"level":\#(at)}"#)
+    }
+    func shown(_ widget: DrawnWidget) -> Double? {
+      var value: Double?
+      widget.root?.walk { if case .slider(let slider) = $0.own.part { value = Double(slider.value) } }
+      return value
+    }
+    answers["brain/level"] = level(3)
+    let host = host()
+    let widget = try await drawn(host, "level")
+    widget.appeared()
+    XCTAssertEqual(shown(widget), 3)
+    var slider: JotNode?
+    widget.root?.walk { if case .slider = $0.own.part { slider = $0 } }
+    widget.send(try XCTUnwrap(slider).id, .change(7))
+    widget.send(try XCTUnwrap(slider).id, .commit(7))
+    XCTAssertEqual(shown(widget), 7)
+    func waiting() -> (id: String, payload: JSON)? { Outbox.shared.latest("brain/widget_state") { $0["by"].str == widget.me } }
+    try await until { waiting() != nil }
+    let call = try XCTUnwrap(waiting())
+    kept = [call.id]
+    XCTAssertEqual(call.payload["values"]["level"].number, 7)
+    await host.load("brain/level@{}")
+    XCTAssertEqual(shown(widget), 7, "the core hasn't heard of it yet")
+    // Taken: what the core says from here is what it is.
+    Outbox.shared.drop(call.id)
+    answers["brain/level"] = level(5)
+    await host.load("brain/level@{}")
+    XCTAssertEqual(shown(widget), 5)
+  }
+
+  func testWhatWasToldIsLetGoOnceAnAnswerHoldsIt() {
+    let start = Date(timeIntervalSince1970: 1000)
+    var told = Told()
+    told.tell(["a": 1, "b": 2], in: "one")
+    told.tell(["b": 3], in: "two")
+    told.taken("one", at: start + 5)
+    XCTAssertEqual(told.since(start + 4), ["a": 1, "b": 3], "asked for before the core took it")
+    XCTAssertEqual(told.since(start + 6), ["b": 3], "the older call's end isn't the newer one's")
+    told.forget(["b"])
+    XCTAssertEqual(told.since(start), [:])
+    let into = Told.into(.array([["createSurface": ["dataModel": ["a": 0, "rows": 2], "kept": ["x"]]]]), ["a": 1, "seen": "new"]).array[0]["createSurface"]
+    XCTAssertEqual(into["dataModel"], ["a": 1, "rows": 2, "seen": "new"])
+    XCTAssertEqual(into["kept"], ["x", "a", "seen"])
+  }
+
+  /// A bar that turns by itself is in its frame from every side, and a still one in a frame narrower than it is.
+  func testAModelStaysInItsFrame() throws {
+    let bar: [SIMD3<Float>] = (0..<8).map { k in SIMD3(k & 1 == 0 ? -100 : 100, k & 2 == 0 ? -10 : 10, k & 4 == 0 ? -10 : 10) }
+    /// How far towards its frame's edge it comes, turned this far.
+    func reach(_ home: Framing.Home, _ angle: Float) -> Float {
+      let ahead = -Framing.toward
+      let right = simd_normalize(simd_cross(ahead, SIMD3(0, 1, 0)))
+      let up = simd_cross(right, ahead)
+      let tall = tan(Framing.angle * .pi / 360)
+      let turn = simd_quatf(angle: angle, axis: SIMD3(0, 1, 0))
+      return bar.map { p in
+        let v = turn.act(p) - (home.mid + Framing.toward * home.distance)
+        let z = simd_dot(v, ahead)
+        return z <= 0 ? .infinity : max(abs(simd_dot(v, right)) / z / (tall * home.shape), abs(simd_dot(v, up)) / z / tall)
+      }.max() ?? 0
+    }
+    let turns = (0..<64).map { Float($0) * .pi / 32 }
+    for shape: Float in [0.5, 1, 4 / 3, 2, 3] {
+      let round = try XCTUnwrap(Framing.home(Framing.allRound(bar), shape: shape))
+      let most = turns.map { reach(round, $0) }.max() ?? 0
+      XCTAssertLessThan(most, 1, "at \(shape)")
+      XCTAssertGreaterThan(most, 0.8, "at \(shape)")
+      let start = try XCTUnwrap(Framing.home(bar, shape: shape))
+      XCTAssertLessThan(reach(start, 0), 1, "still, at \(shape)")
+      // Seen from its side as it starts, it comes nearer as it turns: more than a wide frame holds.
+      if shape >= 2 { XCTAssertGreaterThan(turns.map { reach(start, $0) }.max() ?? 0, 1, "fitted as it starts, it leaves it: \(shape)") }
+    }
+    XCTAssertEqual(try XCTUnwrap(Framing.home(bar)).shape, 4, "its outline's own is at most 4:1")
+  }
+
+  /// The camera follows its frame's shape till a finger zooms it, and stays for a rebuilt part that still fits.
+  func testTheCameraFollowsItsFrame() {
+    func box(_ x: Float) -> [SIMD3<Float>] { (0..<8).map { k in SIMD3(k & 1 == 0 ? -x : x, k & 2 == 0 ? -10 : 10, k & 4 == 0 ? -10 : 10) } }
+    let framing = Framing(points: box(50), close: true)
+    let eye = SCNNode()
+    framing.fit(eye, shape: 2)
+    let wide = eye.simdPosition
+    framing.fit(eye, shape: 1)
+    XCTAssertGreaterThan(simd_length(eye.simdPosition), simd_length(wide), "a narrower frame is seen from further")
+    framing.fit(eye, shape: 2)
+    XCTAssertEqual(eye.simdPosition, wide)
+    framing.take(box(45), eye)
+    XCTAssertEqual(eye.simdPosition, wide, "it still fits")
+    framing.take(box(90), eye)
+    let far = eye.simdPosition
+    XCTAssertGreaterThan(simd_length(far), simd_length(wide), "it would have been cut")
+    framing.byHand = true
+    framing.fit(eye, shape: 1)
+    XCTAssertEqual(eye.simdPosition, far)
+  }
+
+  /// A load asked for while an older one's answer is on its way is another, once that one's in.
+  func testALoadAskedForMeanwhileIsMadeAfter() async throws {
+    answers["brain/both"] = today
+    let host = host()
+    _ = try await open(host, "both")
+    slow = .milliseconds(200)
+    asked = []
+    async let first: Void = host.load("brain/both@{}")
+    try await until { !asked.isEmpty }
+    async let second: Void = host.load("brain/both@{}")
+    async let third: Void = host.load("brain/both@{}")
+    _ = await (first, second, third)
+    XCTAssertEqual(asked.count, 2, "one more for both: \(asked)")
+  }
+
   /// Asked for Jot, answered in today's format: drawn as today, whichever it was before.
   func testEitherFormatIsDrawnWhicheverIsAnswered() async throws {
     WidgetHost.asksForJot = true
@@ -153,11 +274,37 @@ import XCTest
     guard case .messages = try await open(host, "both") else { return XCTFail("today's weren't taken after Jot") }
   }
 
-  func testAnAppPeopleGetDoesntAskForJot() async throws {
+  func testAnAppPeopleGetAsksForJot() async throws {
+    XCTAssertTrue(WidgetHost.asksForJot, "unless a test says otherwise")
+    WidgetHost.asksForJot = false
     answers["brain/both"] = today
     _ = try await open(host(), "both")
     XCTAssertFalse(asked.isEmpty)
     XCTAssertFalse(asked.contains { $0.contains("jot") }, "\(asked)")
+  }
+
+  /// A gauge's cells that aren't lit are never as dark as those that are.
+  func testAnUnlitCellIsPale() {
+    for dark in [false, true] {
+      let look = Jot.Look(dark: dark)
+      func light(_ hex: String) -> Double {
+        let (r, g, b, _) = JotInk.parts(hex)
+        return (r + g + b) / 3
+      }
+      XCTAssertLessThan(abs(light(look.strong) - light(look.bg)), abs(light(look.strong) - light(look.ink)), "\(look.strong) in \(dark ? "dark" : "light")")
+    }
+  }
+
+  /// A shape's height ends on a pixel of the screen, never short of it.
+  func testAHeightEndsOnAPixel() {
+    let pixel = FlowLayout.pixel
+    defer { FlowLayout.pixel = pixel }
+    XCTAssertEqual(pixel, 1 / UIScreen.main.scale, accuracy: 0.0001)
+    FlowLayout.pixel = 1 / 3
+    XCTAssertEqual(FlowLayout.whole(393 * 9 / 16), 221 + 1 / 3, accuracy: 0.0001)
+    XCTAssertEqual(FlowLayout.whole(44), 44, accuracy: 0.0001)
+    XCTAssertEqual(FlowLayout.whole(20 + 2 / 3), 20 + 2 / 3, accuracy: 0.0001)
+    XCTAssertEqual(FlowLayout.whole(.infinity), .infinity)
   }
 
   func testAPrivateWidgetIsKnown() {
@@ -240,7 +387,23 @@ import XCTest
   /// An SVG is drawn, in its own colors at its own size.
   func testAnSvgIsDrawn() async throws {
     let src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='20'%3E%3Crect width='32' height='20' fill='%23ff0000'/%3E%3C/svg%3E"
-    let image = try await JotPictures.load(src)
+    try isRed(try await JotPictures.load(src))
+  }
+
+  /// One that wasn't drawn is drawn again in a web view of its own, and so is the next.
+  func testAnSvgThatFailedIsDrawnAgain() async throws {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='20'><rect width='32' height='20' fill='#ff0000'/></svg>"
+    let drawer = SvgDrawer(patience: [.zero, .seconds(60)])
+    try isRed(try await drawer.draw(svg, size: nil))
+    try isRed(try await drawer.draw(svg, size: nil))
+    let never = SvgDrawer(patience: [.zero, .zero])
+    do {
+      _ = try await never.draw(svg, size: nil)
+      XCTFail("drawn in no time")
+    } catch { XCTAssert(error is SvgDrawer.Undrawn, "\(error)") }
+  }
+
+  private func isRed(_ image: UIImage) throws {
     XCTAssertEqual(image.size, CGSize(width: 32, height: 20))
     var pixel: [UInt8] = [0, 0, 0, 0]
     let context = CGContext(

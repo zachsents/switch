@@ -1066,15 +1066,25 @@ export const sealedRoute = HttpRouter.add(
     ) {
       return refuse(i ? "It isn't waiting on a sealed answer" : "No such item", 404)
     }
-    const result = yield* Effect.tryPromise(
+    const tool = `${i.app}_${i.answerTo}`
+    const reached = yield* Effect.interruptible(
+      Effect.promise(async () => await gateway.linked(tool)),
+    )
+    if (!reached) {
+      return refuse(`Can't reach ${i.app}`, 422)
+    }
+    const handing = Effect.tryPromise(
       async () =>
-        await gateway.call(`${i.app}_${i.answerTo}`, {
+        await gateway.call(tool, {
           item: i.id,
           use: i.sealed?.use,
           enc: body.value.enc,
           ct: body.value.ct,
         }),
-    ).pipe(Effect.orElseSucceed(() => said(`Can't reach ${i.app ?? "its extension"}`, true)))
+    )
+    const result = yield* (i.completion === "owner" ? Effect.interruptible(handing) : handing).pipe(
+      Effect.orElseSucceed(() => said(`Can't reach ${i.app ?? "its extension"}`, true)),
+    )
     if (result.isError === true) {
       return refuse(outputText(result), 422)
     }
@@ -1096,7 +1106,9 @@ export const sealedRoute = HttpRouter.add(
       }),
     )
     return HttpServerResponse.text("Sent", { headers: CORS })
-  }),
+    // Whole, though the core is stopping: an answer its extension took and no record says is asked
+    // for again. Not while it waits for that extension, nor when the extension closes its own item.
+  }).pipe(Effect.uninterruptible),
 )
 
 /** POST /items/:id/drafts: its card opened, so each draft's copy and the card come to one version. */

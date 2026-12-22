@@ -83,6 +83,7 @@ import { remoteMachine } from "./remote.ts"
 import type { Vetted } from "./script-vet.ts"
 import { SpawnDelayed } from "./stalls.ts"
 import type { SpawnDelay } from "./stalls.ts"
+import { Stopping } from "./stopping.ts"
 import { loopsEvents } from "./loops.ts"
 import { stoppedRunaway } from "./runaway.ts"
 import type { Remote } from "./remote.ts"
@@ -453,6 +454,7 @@ export const runtimeLayer = (options: {
       const gateway = yield* Gateway
       const turnHosts = yield* Hosts
       const sessions = yield* Sessions
+      const stopping = yield* Stopping
       const hosts = new Map<string, Connected>()
       const links = yield* PubSub.unbounded<true>()
       const waiters = new Set<Waiter>()
@@ -1004,14 +1006,13 @@ export const runtimeLayer = (options: {
             Effect.ensuring(
               Effect.suspend(() => {
                 const r: Remote | null = away
-                return r === null
-                  ? Effect.void
-                  : Effect.andThen(
-                      Effect.sync(() => {
-                        r.close()
-                      }),
-                      turnHosts.detach(r.machine),
-                    )
+                if (r === null) {
+                  return Effect.void
+                }
+                r.close()
+                // A core stopping dropped the link itself. Taking the machine as gone would begin
+                // work for it (its turns started elsewhere, the logins read and refreshed again).
+                return stopping.isOpen() ? Effect.void : turnHosts.detach(r.machine)
               }),
             ),
             // Its sessions end now and their extensions wait for it, still placed; it's gone once it's

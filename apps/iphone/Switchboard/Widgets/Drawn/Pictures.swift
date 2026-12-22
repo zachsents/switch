@@ -121,11 +121,18 @@ struct JotImage: View {
     .task(id: asked) {
       let asked = asked
       guard !asked.src.isEmpty else { return failed = "" }
-      do {
-        let got = try await JotPictures.load(asked.src)
-        if node.own.on.size { widget?.send(node.id, .loaded(got.size)) }
-        loaded = (asked, JotPictures.turned(got, asked.turn))
-      } catch { if !Task.isCancelled { failed = asked.src } }
+      for go in 0... {
+        do {
+          let got = try await JotPictures.load(asked.src)
+          if node.own.on.size { widget?.send(node.id, .loaded(got.size)) }
+          loaded = (asked, JotPictures.turned(got, asked.turn))
+          return
+        } catch {
+          if Task.isCancelled { return }
+          failed = asked.src
+          guard await SvgDrawer.again(go, after: error) else { return }
+        }
+      }
     }
   }
 
@@ -164,7 +171,14 @@ struct SvgPicture: View {
         .frame(maxWidth: size.width * SIS.scale)
         .overlay { if let drawn { Image(uiImage: drawn.image).resizable().scaledToFit() } }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: svg) { if let image = try? await SvgDrawer.shared.draw(svg, size: size) { drawn = (svg, image) } }
+        .task(id: svg) {
+          for go in 0... {
+            do {
+              drawn = (svg, try await SvgDrawer.shared.draw(svg, size: size))
+              return
+            } catch { guard await SvgDrawer.again(go, after: error) else { return } }
+          }
+        }
     }
   }
 }
@@ -174,61 +188,88 @@ struct SvgPicture: View {
   static let shared = SvgDrawer()
   private var view: WKWebView?
   private var last: Task<UIImage, Error>?
-  private var loaded: CheckedContinuation<Void, Error>?
+  private var made: CheckedContinuation<Data, Error>?
+  private var paper = WKPDFConfiguration()
   private var late: Task<Void, Never>?
+  /// How long each try may take: the second, in a web view of its own, longer.
+  private let patience: [Duration]
+
+  /// WebKit didn't draw one, and may the next time: whatever is in an SVG, a page with it is drawn.
+  struct Undrawn: LocalizedError {
+    let why: String
+    var errorDescription: String? { "Didn't draw" }
+  }
+
+  init(patience: [Duration] = [.seconds(15), .seconds(30)]) { self.patience = patience }
 
   func draw(_ svg: String, size: CGSize?) async throws -> UIImage {
     let before = last
     let mine = Task { [weak self] () throws -> UIImage in
       _ = try? await before?.value
-      guard let self else { throw CancellationError() }
-      return try await self.drawn(svg, size: size ?? Self.size(svg))
+      var why = "never tried"
+      for wait in self?.patience ?? [] {
+        do {
+          guard let self else { break }
+          return try await self.drawn(svg, size: size ?? Self.size(svg), within: wait)
+        } catch {
+          why = "\(error)"
+          self?.drop()
+        }
+      }
+      throw Undrawn(why: why)
     }
     last = mine
     return try await mine.value
   }
 
-  private func drawn(_ svg: String, size: CGSize) async throws -> UIImage {
+  /// Drawn again after one that failed: soon, then each minute, for as long as it's shown. Whether to.
+  static func again(_ go: Int, after error: Error) async -> Bool {
+    guard error is Undrawn, !Task.isCancelled else { return false }
+    return (try? await Task.sleep(for: .seconds(go == 0 ? 2 : go == 1 ? 15 : 60))) != nil
+  }
+
+  private func drawn(_ svg: String, size: CGSize, within: Duration) async throws -> UIImage {
     // Big enough to be sharp at the phone's width.
     let k = max(1, min(4, 430 / max(size.width, 1)))
     let box = CGSize(width: ceil(size.width * k), height: ceil(size.height * k))
-    let view = self.view ?? made()
+    let page = await Self.page(svg, box)
+    let view = self.view ?? fresh()
     self.view = view
     view.frame = CGRect(origin: .zero, size: box)
     // WebKit draws nothing for a view in no window: it's behind everything in the app's own meanwhile.
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     guard let window = scenes.flatMap(\.windows).first(where: { !$0.isHidden && $0.windowLevel == .normal }) ?? scenes.first?.windows.first else {
-      throw Blobs.Failed(reason: "Didn't draw")
+      throw Undrawn(why: "no window")
     }
     window.insertSubview(view, at: 0)
     defer { view.removeFromSuperview() }
-    // As an image, so nothing in it runs or fetches.
-    let page = """
-      <!doctype html><meta name="viewport" content="width=\(Int(box.width)), initial-scale=1"><style>html,body{margin:0;background:transparent}\
-      img{display:block;width:\(Int(box.width))px;height:\(Int(box.height))px}</style>\
-      <img src="data:image/svg+xml;base64,\(Data(svg.utf8).base64EncodedString())">
-      """
-    try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-      loaded = done
+    paper = WKPDFConfiguration()
+    paper.rect = CGRect(origin: .zero, size: box)
+    paper.allowTransparentBackground = true
+    let pdf = try await withCheckedThrowingContinuation { (done: CheckedContinuation<Data, Error>) in
+      made = done
       view.loadHTMLString(page, baseURL: nil)
       // One that never ends would hold up every one after it.
       late = Task { [weak self] in
-        try? await Task.sleep(for: .seconds(15))
-        guard !Task.isCancelled else { return }
-        self?.view = nil
-        self?.settle(.failure(Blobs.Failed(reason: "Didn't draw")))
+        guard (try? await Task.sleep(for: within)) != nil else { return }
+        self?.settle(.failure(Undrawn(why: "not in \(within)")))
       }
     }
-    // As a page to print, not a picture of the screen, which is blank until WebKit next draws there.
-    let paper = WKPDFConfiguration()
-    paper.rect = CGRect(origin: .zero, size: box)
-    paper.allowTransparentBackground = true
-    return try Self.printed(try await view.pdf(configuration: paper), size: size, sharp: k * 2)
+    return try await Self.printed(pdf, size: size, sharp: k * 2)
   }
 
-  /// A PDF's first page as a picture of `size`, `sharp` pixels a point.
-  static func printed(_ pdf: Data, size: CGSize, sharp: CGFloat) throws -> UIImage {
-    guard let from = CGDataProvider(data: pdf as CFData), let page = CGPDFDocument(from)?.page(at: 1) else { throw Blobs.Failed(reason: "Didn't draw") }
+  /// The page it's drawn on, as an image, so nothing in it runs or fetches.
+  @concurrent nonisolated private static func page(_ svg: String, _ box: CGSize) async -> String {
+    """
+    <!doctype html><meta name="viewport" content="width=\(Int(box.width)), initial-scale=1"><style>html,body{margin:0;background:transparent}\
+    img{display:block;width:\(Int(box.width))px;height:\(Int(box.height))px}</style>\
+    <img src="data:image/svg+xml;base64,\(Data(svg.utf8).base64EncodedString())">
+    """
+  }
+
+  /// A PDF's first page as a picture of `size`, `sharp` pixels a point, made away from the main thread.
+  @concurrent nonisolated static func printed(_ pdf: Data, size: CGSize, sharp: CGFloat) async throws -> UIImage {
+    guard let from = CGDataProvider(data: pdf as CFData), let page = CGPDFDocument(from)?.page(at: 1) else { throw Undrawn(why: "no page") }
     let whole = page.getBoxRect(.mediaBox)
     let format = UIGraphicsImageRendererFormat()
     format.scale = sharp
@@ -242,7 +283,7 @@ struct SvgPicture: View {
     }
   }
 
-  private func made() -> WKWebView {
+  private func fresh() -> WKWebView {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
     config.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -256,19 +297,27 @@ struct SvgPicture: View {
     return view
   }
 
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { settle(.success(())) }
-  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { settle(.failure(error)) }
-  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { settle(.failure(error)) }
-
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+  /// The next is drawn in a web view of its own, and this one is heard no more.
+  private func drop() {
+    view?.navigationDelegate = nil
     view = nil
-    settle(.failure(Blobs.Failed(reason: "Didn't draw")))
   }
 
-  private func settle(_ how: Result<Void, Error>) {
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard webView === view else { return }
+    // As a page to print, not a picture of the screen, which is blank until WebKit next draws there.
+    webView.createPDF(configuration: paper) { [weak self] pdf in
+      if webView === self?.view { self?.settle(pdf) }
+    }
+  }
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { settle(.failure(error)) }
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { settle(.failure(error)) }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { settle(.failure(Undrawn(why: "WebKit's process ended"))) }
+
+  private func settle(_ how: Result<Data, Error>) {
     late?.cancel()
-    loaded?.resume(with: how)
-    loaded = nil
+    made?.resume(with: how)
+    made = nil
   }
 
   /// The size an SVG says it is, by its `width` and `height`, else its `viewBox`.
@@ -297,6 +346,14 @@ struct DrawnPicture: View {
     Color.clear
       .overlay { if let shown = shown ?? JotPictures.cached(src) { Image(uiImage: shown).resizable().scaledToFill() } }
       .clipped()
-      .task(id: src) { shown = try? await JotPictures.load(src) }
+      .task(id: src) {
+        shown = nil
+        for go in 0... {
+          do {
+            shown = try await JotPictures.load(src)
+            return
+          } catch { guard await SvgDrawer.again(go, after: error) else { return } }
+        }
+      }
   }
 }

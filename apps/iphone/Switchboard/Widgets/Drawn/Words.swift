@@ -180,7 +180,12 @@ struct JotIcon: View {
     let side = size * SIS.scale
     Group {
       if let symbol = Self.symbol(name, solid: solid) {
-        Image(systemName: symbol).resizable().scaledToFit().fontWeight(.medium).padding(side * 0.06)
+        // At the size of type its box is for (15 in 16), so those of a set are of one weight; one that's
+        // bigger than the box so is fitted to it.
+        ViewThatFits {
+          Image(systemName: symbol).font(.system(size: side * 15 / 16, weight: .medium))
+          Image(systemName: symbol).resizable().scaledToFit().fontWeight(.medium).padding(side * 0.06)
+        }
       } else if solid {
         GlyphShape(path: path).fill(.foreground, style: FillStyle(eoFill: false))
       } else {
