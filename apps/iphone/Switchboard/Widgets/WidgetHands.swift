@@ -1,5 +1,6 @@
 #if DEBUG
   import SwiftUI
+  import os
 
   /// The system's slider bare, under a clear mask and faint: which of them a finger still moves.
   private struct SliderProbe: View {
@@ -18,6 +19,34 @@
     private func slider(_ i: Int, _ name: String) -> some View {
       Slider(value: $at[i]) { now in if !now { moved("\(name) moved") } }.accessibilityIdentifier(name)
     }
+  }
+
+  /// Leaves word for the Mac this simulator is on, in a file it watches for, once the main thread has done nothing
+  /// for a second and a half, so the Mac samples it while it's at that. Says too whether tasks still ran.
+  nonisolated private enum Stalls {
+    private static let beats = OSAllocatedUnfairLock(initialState: (main: Date(), task: Date()))
+    private static let began: Void = {
+      let main = Timer(timeInterval: 0.1, repeats: true) { _ in beats.withLock { $0.main = Date() } }
+      RunLoop.main.add(main, forMode: .common)
+      Task.detached {
+        while true {
+          beats.withLock { $0.task = Date() }
+          try? await Task.sleep(for: .milliseconds(100))
+        }
+      }
+      Thread.detachNewThread {
+        var told = false
+        while true {
+          Thread.sleep(forTimeInterval: 0.1)
+          let (main, task) = beats.withLock { (-$0.main.timeIntervalSinceNow, -$0.task.timeIntervalSinceNow) }
+          if max(main, task) > 1.5, !told {
+            try? String(format: "main thread stopped %.2f s, tasks %.2f s", main, task).write(toFile: "/tmp/switch-stalled", atomically: true, encoding: .utf8)
+          }
+          told = max(main, task) > 1.5
+        }
+      }
+    }()
+    static func watch() { began }
   }
 
   /// A tree of the engine's on screen with no engine behind it, and every event its hands send listed
@@ -101,6 +130,7 @@
         }
       }
       .onAppear {
+        Stalls.watch()
         Ears.Ear.pressed = { heard.append("(ear: \($0)) \(Self.now)") }
         guard widget == nil, Self.tree != "probe", !Self.old else { return }
         if let tree = Self.tree, tree.hasPrefix("[") {

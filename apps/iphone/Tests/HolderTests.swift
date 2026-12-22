@@ -375,7 +375,23 @@ import XCTest
   /// An SVG is drawn, in its own colors at its own size.
   func testAnSvgIsDrawn() async throws {
     let src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='20'%3E%3Crect width='32' height='20' fill='%23ff0000'/%3E%3C/svg%3E"
-    let image = try await JotPictures.load(src)
+    try isRed(try await JotPictures.load(src))
+  }
+
+  /// One that wasn't drawn is drawn again in a web view of its own, and so is the next.
+  func testAnSvgThatFailedIsDrawnAgain() async throws {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='20'><rect width='32' height='20' fill='#ff0000'/></svg>"
+    let drawer = SvgDrawer(patience: [.zero, .seconds(60)])
+    try isRed(try await drawer.draw(svg, size: nil))
+    try isRed(try await drawer.draw(svg, size: nil))
+    let never = SvgDrawer(patience: [.zero, .zero])
+    do {
+      _ = try await never.draw(svg, size: nil)
+      XCTFail("drawn in no time")
+    } catch { XCTAssert(error is SvgDrawer.Undrawn, "\(error)") }
+  }
+
+  private func isRed(_ image: UIImage) throws {
     XCTAssertEqual(image.size, CGSize(width: 32, height: 20))
     var pixel: [UInt8] = [0, 0, 0, 0]
     let context = CGContext(
