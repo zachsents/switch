@@ -5,16 +5,17 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { Brain, defineRead } from "@switch/brain"
+import { Brain, defineRead, EventId } from "@switch/brain"
 import { Gateway } from "@switch/gateway"
 import { Models } from "@switch/models"
 import { Effect, Fiber, Layer, Option } from "effect"
 
 import { CoreConfig } from "./config.ts"
 import type { CoreConfigShape } from "./config.ts"
+import { line } from "./context.ts"
 import { hookToken } from "./credentials.ts"
 import { inboundRoute } from "./inbound.ts"
-import { CORE_HOOK, runEnd, runsConfig } from "./runs.ts"
+import { CORE_HOOK, RunEnded, runEnd, runsConfig } from "./runs.ts"
 
 const configIn = (dir: string): CoreConfigShape => ({
   host: "127.0.0.1",
@@ -111,6 +112,11 @@ test("a run that ended just before the asking is heard at once", async () => {
     }),
   )
   expect(Option.getOrNull(heard)?.conclusion).toBe("success")
+})
+
+test("a run's end is no news of its own", () => {
+  const e = { seq: 1, id: EventId.make("run-ended:7:1"), time: 0, v: 1, source: "core" }
+  expect(line({ ...e, type: RunEnded.type, payload: ended(7, "success") })).toBeNull()
 })
 
 test("a run nobody says ended isn't waited on for ever", async () => {

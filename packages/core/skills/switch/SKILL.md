@@ -48,7 +48,8 @@ sends on an isolated copy. Only the deploy swaps releases; recovery is an operat
   (`/usr/bin/lockf -k ~/.switch/heavy.lock <command>`) and the load gate (`scripts/sim-gate.sh`),
   which wait and retry by themselves. Never hold work for a clearance, a slot or a go-ahead from an
   orchestrator or another task, and never tell a task to: queue on the heavy lock and let it decide.
-  Native UI proof can run on hosted GitHub macOS runners instead.
+  Native UI proof can run on hosted GitHub macOS runners instead; a run's end is the event
+  `run.ended` (`payload.run`, `payload.conclusion`): expect on it, never watch it.
 - `bun run check` (denylist, UI copy, lint, format) and `bun run typecheck` after edits.
 - UI copy is labels, data and a one- or two-word placeholder; `ui-captions` fails on the rest.
   Its allowlist (`scripts/ui-captions.allow`) is for real information only, such as a permission

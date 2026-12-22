@@ -123,6 +123,8 @@ const SILENT = [
   "spur.",
   // A script's set, start and retirement: its own records say themselves.
   "script.",
+  // A GitHub run's end (runs.ts): what waits on it hears it.
+  "run.ended",
   // Files shared into a draft on a Mac: they say themselves once the message is sent.
   "draft.",
 ]
