@@ -125,6 +125,7 @@ fn samples() -> Vec<Case> {
     let case = |name: String, v: View, whole: bool| Case { name, side: "new", of: Of::View(Rc::new(v), whole) };
     let mut out: Vec<Case> = switch_view::sample::groups().into_iter().map(|(n, kids)| case(format!("sample.{}", n.to_lowercase()), View::down("sample", 0., kids), false)).collect();
     out.push(case("sample.acts".into(), acts(), false));
+    out.push(case("sample.more".into(), more(), false));
     super::keys::each(&switch_view::sample::opened(), &mut |v| {
         if matches!(v.part, Part::Popup { .. } | Part::Modal { .. } | Part::Toast { .. }) {
             out.push(case(format!("opened.{}", v.id), View::down("sample", 0., vec![View::words("above", "Something under it", 13., 16.).inset(8.), v.clone()]), true));
@@ -194,6 +195,45 @@ fn acts() -> View {
             list("two", Axis::Down, &["d", "e"]),
             list("three", Axis::Across, &["f", "g", "h"]),
             lasso,
+        ],
+    )
+}
+
+/// What a hand does that's longer than a press, and what's in a page of its own.
+fn more() -> View {
+    use switch_view::view::*;
+    let cell = |id: &str, f: &dyn Fn(&mut On)| {
+        let mut v = View::down(id, 0., vec![View::words(format!("{id}.t"), id, 13., 16.)]).inset(8.).edge(2, Weight::Hair);
+        f(&mut v.on);
+        v
+    };
+    let items = (1..=20)
+        .map(|i| {
+            let mut v = View::down(format!("long.{i}"), 0., vec![View::words(format!("long.{i}.t"), &format!("Line {i}"), 13., 16.)]).inset(4.);
+            v.on.item = i.to_string();
+            v
+        })
+        .collect();
+    let mut long = View::down("long", 0., items);
+    long.on.sort = Some(Sort { axis: Axis::Down, group: String::new() });
+    let mut scroll = View::new("scroll", Part::Scroll { axis: Axis::Down, stick: false }).style(|s| s.h = Some(Len::Pt(120.)));
+    scroll.kids = vec![long];
+    scroll.on.scroll = true;
+    let mut page = View::new("page", Part::Html { html: "<h1 style='margin:0;font-size:20px'>A page</h1><p style='height:90px;margin:0'>Its words</p>".into() });
+    page.on.size = true;
+    let mut dismiss = cell("dismiss", &|o| (o.dismiss, o.trap, o.focus) = (true, true, Some(Focus::Tab)));
+    dismiss.kids.extend([pressed("first", "First"), pressed("second", "Second")]);
+    View::down(
+        "more",
+        0.,
+        vec![
+            cell("again", &|o| o.again = true),
+            cell("fill", &|o| o.hold = Some(600)),
+            cell("files", &|o| o.files = Some(Files { accept: ".txt,image/*".into(), many: true })),
+            scroll.edge(2, Weight::Hair),
+            dismiss,
+            page,
+            View::new("widget", Part::Widget { app: "hello".into(), name: "notes".into(), input: json!({}) }),
         ],
     )
 }
@@ -332,7 +372,7 @@ pub fn run(cx: &mut App) -> bool {
 
 /// Steps done to a widget by its views' ids: `move ID`, `press ID`, `double ID`, `right ID`, `hold ID MS`,
 /// `drag ID DX DY [MS]` (`grab` and `drop` its two ends), `wheel ID DX DY [mod]`, `pinch ID BY`, `key
-/// STROKE`, `type WORDS`, `wait MS`, `picture NAME`, `screen NAME`,
+/// STROKE`, `type WORDS`, `files ID PATH ..`, `wait MS`, `picture NAME`, `screen NAME`,
 /// `tree NAME`. A place in a view is its middle, or `ID@X,Y` of its
 /// width and height.
 async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps: &str, out: &str, cx: &mut gpui::AsyncApp) {
@@ -375,7 +415,7 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
             }
             found.map(|b| b.origin + gpui::point(b.size.width * sx, b.size.height * sy))
         };
-        if matches!(what, "move" | "press" | "double" | "right" | "hold" | "drag" | "grab" | "wheel" | "pinch") {
+        if matches!(what, "move" | "press" | "double" | "right" | "hold" | "drag" | "grab" | "wheel" | "pinch" | "files") {
             let Some(to) = find(cx, args.first().copied().unwrap_or_default()) else { continue };
             at = to;
             send(cx, moved(at, false));
@@ -407,6 +447,15 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
                 if what == "drag" {
                     send(cx, up(at, MouseButton::Left, 1));
                 }
+            }
+            // A file let go of over it, from outside the window.
+            "files" => {
+                let paths = gpui::ExternalPaths(args[1..].iter().map(PathBuf::from).collect());
+                send(cx, PlatformInput::FileDrop(gpui::FileDropEvent::Entered { position: at, paths }));
+                rest(cx, 60).await;
+                send(cx, PlatformInput::FileDrop(gpui::FileDropEvent::Pending { position: at }));
+                rest(cx, 200).await;
+                send(cx, PlatformInput::FileDrop(gpui::FileDropEvent::Submit { position: at }));
             }
             "drop" => send(cx, up(at, MouseButton::Left, 1)),
             "wheel" => {

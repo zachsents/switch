@@ -664,7 +664,7 @@ fn scroll(v: &View, axis: Axis, stick: bool, p: &Pen, inner: &Pen, window: &mut 
             }
             let (o, b, m) = (handle.offset(), handle.bounds(), handle.max_offset());
             let f = |x: gpui::Pixels| f32::from(x) / zoom;
-            let now = [f(-o.x), f(-o.y), f(b.size.width), f(b.size.height), f(b.size.width + m.x), f(b.size.height + m.y)];
+            let now = [0. - f(o.x), 0. - f(o.y), f(b.size.width), f(b.size.height), f(b.size.width + m.x), f(b.size.height + m.y)];
             if told.told.borrow_mut().insert(format!("{id}:scroll"), now) == Some(now) {
                 return;
             }
