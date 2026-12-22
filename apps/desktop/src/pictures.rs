@@ -219,6 +219,16 @@ fn thumbnail(bytes: &[u8], max: u32) -> Option<RgbaImage> {
     RgbaImage::from_raw(w as u32, h as u32, buf)
 }
 
+/// How big a picture is itself, upright, in pixels: read from its head, not decoded.
+pub fn own_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    use image::ImageDecoder as _;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
+    use image::metadata::Orientation::*;
+    let sideways = matches!(decoder.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
+    Some(if sideways { (h, w) } else { (w, h) })
+}
+
 /// BGRA already, scaled to fit in `max` pixels.
 fn fit_bgra(img: RgbaImage, max: u32) -> RgbaImage {
     let (w, h) = img.dimensions();
