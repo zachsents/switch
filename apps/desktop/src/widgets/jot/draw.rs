@@ -578,7 +578,7 @@ fn image(d: Stateful<Div>, v: &View, src: &str, fit: Fit, alt: &str, p: &Pen, cx
             };
             d.child(img(i).absolute().top_0().left_0().size_full().rounded(radius).object_fit(fit))
         }
-        None if failed => d.bg(l.hover).flex().items_center().justify_center().child(div().px(u(8.)).truncate().text_size(u(11.)).line_height(u(14.)).text_color(l.ink3).child(if alt.is_empty() { "No picture".to_string() } else { alt.to_string() })),
+        None if failed && !alt.is_empty() => d.bg(l.hover).flex().items_center().justify_center().child(div().px(u(8.)).truncate().text_size(u(11.)).line_height(u(14.)).text_color(l.ink3).child(alt.to_string())),
         None => d.bg(l.hover),
     }
 }

@@ -6,6 +6,8 @@
 //! `$SWITCH_GPUI_TEXT` how much larger the text is ("1.3"), and `$SWITCH_GPUI_SPOT` where it's as if it
 //! were shown (`chat`, `column`, `window`, `tile`).
 //!
+//! A Jot one's view goes beside its pictures, as `<name>.<width>.json`.
+//!
 //! `$SWITCH_GPUI_SAMPLES` draws the contract's own samples the same way: `sample.<group>` each, and
 //! `opened.<view>` with one thing that opens open. `$SWITCH_GPUI_DRIVE_JOT` is a file of steps, a line
 //! each, done to the first of them instead (`drive`, below), what its views were told printed.
@@ -292,6 +294,11 @@ pub fn run(cx: &mut App) -> bool {
                         });
                     }
                     rest(cx, 50).await;
+                    // What the engine made of it at this width, beside its first picture.
+                    if case.side == "new" && !dark && matches!(case.of, Of::File(_)) {
+                        let tree = window.update(cx, |b: &mut Board, _, cx| b.held.as_ref().and_then(|(_, h)| h.update(cx, |h, _| serde_json::to_string(&*h.view())).ok())).ok().flatten();
+                        let _ = std::fs::write(format!("{out}/{}.{w}.json", case.name), tree.unwrap_or_default());
+                    }
                     let img = cx.update_window(window.into(), |_, window, _| (window.scale_factor(), window.viewport_size(), window.render_to_image()));
                     if let Ok((s, room, Ok(img))) = img {
                         let whole = matches!(case.of, Of::View(_, true));
