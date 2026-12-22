@@ -5,7 +5,7 @@
 import type { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
 
-import { Rejected } from "./defs.ts"
+import { refused, Rejected } from "./defs.ts"
 
 /** Something to query: a SELECT and what its rows hold. */
 export interface QuerySource {
@@ -98,10 +98,11 @@ interface Sql {
   readonly args: readonly Arg[]
 }
 
-const fail = (reason: string) => new Rejected({ reason })
-
+/** A path's segment as SQLite's JSON paths take it, inside a string of SQL: its quotes escaped. */
 const quote = (segment: string) =>
-  /^[A-Za-z_][A-Za-z0-9_]*$/u.test(segment) ? segment : `"${segment.replaceAll('"', '\\"')}"`
+  /^[A-Za-z_][A-Za-z0-9_]*$/u.test(segment)
+    ? segment
+    : `"${segment.replaceAll('"', '\\"').replaceAll("'", "''")}"`
 
 const isJson = (source: QuerySource, column: string) => source.json?.includes(column) === true
 
@@ -109,13 +110,13 @@ const isJson = (source: QuerySource, column: string) => source.json?.includes(co
 const fieldSql = (source: QuerySource, field: string): string | Rejected => {
   const [head = "", ...rest] = field.split(".")
   if (!source.columns.includes(head)) {
-    return fail(`${source.name} has no column ${head}; it has ${source.columns.join(", ")}`)
+    return refused(`${source.name} has no column ${head}; it has ${source.columns.join(", ")}`)
   }
   if (rest.length === 0) {
     return `r.${head}`
   }
   if (!isJson(source, head)) {
-    return fail(`${source.name}.${head} isn't JSON, so ${field} can't read into it`)
+    return refused(`${source.name}.${head} isn't JSON, so ${field} can't read into it`)
   }
   return `json_extract(r.${head}, '$.${rest.map(quote).join(".")}')`
 }
@@ -127,14 +128,14 @@ const bind = (v: unknown): Arg | Rejected => {
   if (typeof v === "boolean") {
     return v ? 1 : 0
   }
-  return fail(`Can't compare with ${JSON.stringify(v)}`)
+  return refused(`Can't compare with ${JSON.stringify(v)}`)
 }
 
 const textOf = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v ?? ""))
 
 const inSql = (f: string, c: Condition): Sql | Rejected => {
   if (!Array.isArray(c.value) || c.value.length === 0) {
-    return fail(`${c.field} in: give a list`)
+    return refused(`${c.field} in: give a list`)
   }
   const args: Arg[] = []
   for (const v of c.value) {
@@ -226,7 +227,7 @@ export const sourceOf = (sources: readonly QuerySource[], q: Query) => {
   const name = q.from ?? "events"
   return (
     sources.find((s) => s.name === name) ??
-    fail(`No source ${name}; there are ${sources.map((s) => s.name).join(", ")}`)
+    refused(`No source ${name}; there are ${sources.map((s) => s.name).join(", ")}`)
   )
 }
 
@@ -253,17 +254,14 @@ const filteredSql = (source: QuerySource, q: Query, now: number): Sql | Rejected
   }
   if (q.since !== undefined) {
     if (source.time === undefined) {
-      return fail(`${source.name} has no time to go back on`)
+      return refused(`${source.name} has no time to go back on`)
     }
     where.sql.push(`r.${source.time} >= ?`)
     where.args.push(now - q.since * 60_000)
   }
   const narrowed = (q.where ?? []).some((c) => NARROW.has(c.field) && !WIDE.has(c.op))
   if (source === EVENTS && q.since === undefined && !narrowed) {
-    return new Rejected({
-      reason: "The log is big: narrow it with type, seq, id, time or since",
-      check: true,
-    })
+    return refused("The log is big: narrow it with type, seq, id, time or since")
   }
   // A time on the log bounds its seqs too, through the time index: newest first, SQLite otherwise
   // walks the log back from its head and past the time, to its first event when too few match.
@@ -281,7 +279,7 @@ const filteredSql = (source: QuerySource, q: Query, now: number): Sql | Rejected
 /** The newest row per key, then `having` on those. */
 const latestSql = (source: QuerySource, q: Query, filtered: Sql): Sql | Rejected => {
   if (q.latest === undefined) {
-    return (q.having ?? []).length > 0 ? fail("having goes with latest") : filtered
+    return (q.having ?? []).length > 0 ? refused("having goes with latest") : filtered
   }
   const key = fieldSql(source, q.latest)
   if (key instanceof Rejected) {
@@ -436,7 +434,9 @@ export const runQuery = (
     }
     return { rows: result }
   } catch (error) {
-    return fail(`The query failed: ${error instanceof Error ? error.message : String(error)}`)
+    // The database's own failure, never the caller's: it counts.
+    const why = error instanceof Error ? error.message : String(error)
+    return new Rejected({ reason: `The query failed: ${why}` })
   }
 }
 

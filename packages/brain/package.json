@@ -5,7 +5,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./commands": "./src/commands.ts",
-    "./files": "./src/files.ts"
+    "./files": "./src/files.ts",
+    "./redactor": "./src/redactor.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
