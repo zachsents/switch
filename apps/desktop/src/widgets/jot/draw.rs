@@ -340,7 +340,11 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
         Part::Scroll { axis, stick } => scroll(v, *axis, *stick, p, &inner, window, cx),
         Part::Rule { weight: w, down } => {
             let (n, c) = weight(*w, &p.look);
-            let d = lay(new(), v, p).flex_none().self_stretch().bg(c);
+            // Never less than the screen can show.
+            let n = n.max(1. / window.scale_factor());
+            let d = lay(new(), v, p).bg(c);
+            // Between two things it's as long as they are; along the line it's on, it takes the room left there.
+            let d = if *down == (p.dir == Dir::Down) { d.self_center() } else { d.flex_none().self_stretch() };
             if *down { d.w(px(n)) } else { d.h(px(n)) }
         }
         Part::Text(t) => {
@@ -563,6 +567,10 @@ fn image(d: Stateful<Div>, v: &View, src: &str, fit: Fit, alt: &str, turn: Turn,
     });
     let (picture, failed) = got.unwrap_or((None, true));
     let mut d = d.overflow_hidden();
+    // One that can't come, with no words for it and no shape of its own to keep, takes no room.
+    if failed && picture.is_none() && alt.is_empty() && !sized {
+        return d;
+    }
     if !p.hushed && !alt.is_empty() {
         d = d.role(gpui::Role::Image).aria_label(alt.to_string());
     }

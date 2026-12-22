@@ -9,6 +9,9 @@ struct ScatterChartView: View {
   let xLabel: String
   let yLabel: String
   let height: CGFloat
+  var fig = Figures.bare
+  /// The first series' point that's lit till another is pressed.
+  var lit: Int?
 
   @State private var chosen: (series: Int, point: Int)?
 
@@ -26,11 +29,11 @@ struct ScatterChartView: View {
       Chart {
         ForEach(series) { s in
           ForEach(s.points) { p in
-            PointMark(x: .value("X", p.x), y: .value("Y", p.y)).foregroundStyle(SIS.paper).symbolSize(144)
-            PointMark(x: .value("X", p.x), y: .value("Y", p.y)).foregroundStyle(s.color).symbolSize(64)
+            PointMark(x: .value("X", p.x), y: .value("Y", p.y)).foregroundStyle(SIS.paper).symbolSize(144 * p.size * p.size)
+            PointMark(x: .value("X", p.x), y: .value("Y", p.y)).foregroundStyle(s.color).symbolSize(64 * p.size * p.size)
           }
         }
-        if let chosen, chosen.series < series.count, chosen.point < series[chosen.series].points.count {
+        if let chosen = chosen ?? lit.map({ (series: 0, point: $0) }), chosen.series < series.count, chosen.point < series[chosen.series].points.count {
           let s = series[chosen.series]
           let p = s.points[chosen.point]
           PointMark(x: .value("X", p.x), y: .value("Y", p.y))
@@ -41,16 +44,16 @@ struct ScatterChartView: View {
               ChartCallout(
                 title: series.count > 1 ? s.name : "",
                 rows: [
-                  .init(value: Figures.bare.figure(p.x), name: xLabel.isEmpty ? "x" : xLabel, color: s.color),
-                  .init(value: Figures.bare.figure(p.y), name: yLabel.isEmpty ? "y" : yLabel, color: s.color),
+                  .init(value: fig.figure(p.x), name: xLabel.isEmpty ? "x" : xLabel, color: s.color),
+                  .init(value: fig.figure(p.y), name: yLabel.isEmpty ? "y" : yLabel, color: s.color),
                 ])
             }
         }
       }
       .chartXScale(domain: xs.lo...xs.hi)
       .chartYScale(domain: ys.lo...ys.hi)
-      .chartXAxis { ChartAxes.values(xs, .bare, position: .bottom, across: true) }
-      .chartYAxis { ChartAxes.values(ys, .bare) }
+      .chartXAxis { ChartAxes.values(xs, fig, position: .bottom, across: true) }
+      .chartYAxis { ChartAxes.values(ys, fig) }
       .chartLegend(.hidden)
       .chartOverlay { proxy in
         GeometryReader { geo in

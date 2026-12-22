@@ -123,7 +123,10 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     let (data, response) = try await URLSession.shared.data(for: request)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     if status == 401 { unauthorized() }
-    guard status == 200 else { throw Rejected(reason: "Core said \(status)") }
+    guard status == 200 else {
+      // A refusal of a widget's call says why (`{isError, content}`).
+      throw Rejected(reason: JSON.parse(data)?["content"].array.first?["text"].string ?? "Core said \(status)")
+    }
     return data
   }
 

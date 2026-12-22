@@ -1,9 +1,9 @@
 // The agent's side of a widget in Jot: its answer to a `?action`, a look at what a widget holds now, and
 // one it made changed wherever it's shown: a block that failed replaced in place (`fix <line>`, as Jot's
 // live mode does), or all of it.
-import { Brain, defineRead, EventId } from "@switch/brain"
+import { Brain, defineRead, EventId, refused } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
-import { Rejected, tool } from "switch-ext-kit"
+import { tool } from "switch-ext-kit"
 
 import { Gateway } from "../gateway.ts"
 import { brainName, keepView, readView, viewMessages } from "../views.ts"
@@ -93,7 +93,7 @@ export const readWidget = tool(
       )
       const drawn = yield* drawnIn(app, name, input, { input, values: held.values })
       if (drawn === null) {
-        return yield* new Rejected({ reason: `No widget ${app}/${name}` })
+        return yield* refused(`No widget ${app}/${name}`)
       }
       const [surface] = Option.getOrElse(decodeSurface(drawn.messages), () => [])
       return {
@@ -140,22 +140,20 @@ const Fix = Schema.Struct({ line: Schema.Int, code: Schema.String })
 const fixedIn = (view: View | null, name: string, fixes: readonly (typeof Fix.Type)[]) =>
   Effect.gen(function* fixing() {
     if (view === null) {
-      return yield* new Rejected({ reason: `No widget ${name} of yours` })
+      return yield* refused(`No widget ${name} of yours`)
     }
     const at = fixes.map((f) => ({ ...f, nth: fenceAt(view.jot, f.line)?.nth ?? null }))
     const none = at.filter((f) => f.nth === null)
     if (none.length > 0) {
-      return yield* new Rejected({
-        reason: `No block at line ${none.map((f) => String(f.line)).join(", ")}: give the line of the element that owns it`,
-      })
+      return yield* refused(
+        `No block at line ${none.map((f) => String(f.line)).join(", ")}: give the line of the element that owns it`,
+      )
     }
     let { jot } = view
     for (const f of at) {
       jot = mended(jot, f.nth ?? 0, f.code) ?? jot
     }
-    return jot === view.jot
-      ? yield* new Rejected({ reason: "That's the block as it was" })
-      : { ...view, jot }
+    return jot === view.jot ? yield* refused("That's the block as it was") : { ...view, jot }
   })
 
 export const fixWidget = tool(
@@ -175,11 +173,11 @@ export const fixWidget = tool(
   ({ name, fixes, title, jot, data }) =>
     Effect.gen(function* fixing() {
       if ((fixes === undefined) === (jot === undefined)) {
-        return yield* new Rejected({ reason: "Give one: fixes, or the whole jot" })
+        return yield* refused("Give one: fixes, or the whole jot")
       }
       const was = Option.getOrNull(yield* readView(name))
       if (was === null) {
-        return yield* new Rejected({ reason: `No widget ${name} of yours` })
+        return yield* refused(`No widget ${name} of yours`)
       }
       if (jot !== undefined) {
         const rows = data ?? was.data

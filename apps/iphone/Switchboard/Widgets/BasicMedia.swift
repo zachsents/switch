@@ -137,35 +137,91 @@ struct BasicIcon: View {
 /// system's player. Nothing without a link.
 struct BasicVideo: View {
   let node: Node
-  @State private var player: AVPlayer?
 
   var body: some View {
     if let url = HouseBasic.media(node.string(for: "url")) {
-      ZStack {
-        if let player {
+      VideoBox(url: url, poster: HouseBasic.media(node.string(for: "posterUrl")))
+        .frame(height: SIS.video)
+        .clipped()
+        .accessibilityIdentifier("a2ui-\(node.id)")
+    }
+  }
+}
+
+/// A video in the box it's given: its poster with a Play key, then the system's player.
+struct VideoBox: View {
+  let url: URL
+  let poster: URL?
+  /// Plays as it's shown, without its sound, or over again when it ends.
+  var autoplay = false
+  var muted = false
+  var again = false
+  /// Its words in time (WebVTT), along its foot.
+  var captions: URL?
+  /// Told as it starts and ends, or what kept it from playing.
+  var played: ((Bool) -> Void)?
+  var failed: ((String) -> Void)?
+  @State private var player: AVPlayer?
+  @State private var cues: [Captions.Cue] = []
+
+  var body: some View {
+    ZStack {
+      if let player {
+        if cues.isEmpty {
           VideoPlayer(player: player)
         } else {
-          SIS.desk
-          if let poster = HouseBasic.media(node.string(for: "posterUrl")) {
-            AsyncImage(url: poster) { $0.resizable().scaledToFill() } placeholder: { SIS.desk }
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-          }
-          Button {
-            let playing = AVPlayer(url: url)
-            player = playing
-            playing.play()
-          } label: {
-            Label("Play", systemImage: "play.fill")
-          }
-          .buttonStyle(KeyStyle())
+          VideoPlayer(player: player) { Captioned(player: player, cues: cues) }
         }
+      } else {
+        SIS.desk
+        if let poster {
+          SwiftUI.Group {
+            if JotPictures.drawn(poster.absoluteString) {
+              DrawnPicture(src: poster.absoluteString)
+            } else {
+              AsyncImage(url: poster) { $0.resizable().scaledToFill() } placeholder: { SIS.desk }
+            }
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        Button {
+          play()
+        } label: {
+          Label("Play", systemImage: "play.fill")
+        }
+        .buttonStyle(KeyStyle())
       }
-      .frame(maxWidth: .infinity)
-      .frame(height: SIS.video)
-      .clipped()
-      .onChange(of: url) { player = nil }
-      .onDisappear { player?.pause() }
-      .accessibilityIdentifier("a2ui-\(node.id)")
+    }
+    .frame(maxWidth: .infinity)
+    .onAppear { if autoplay, player == nil { play() } }
+    .onChange(of: url) { player = nil }
+    .task(id: captions) { cues = await Captions.read(captions) }
+    .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
+      guard let player, note.object as? AVPlayerItem === player.currentItem else { return }
+      if again {
+        player.seek(to: .zero)
+        player.play()
+      } else {
+        played?(false)
+      }
+    }
+    .onDisappear { player?.pause() }
+  }
+
+  private func play() {
+    let playing = AVPlayer(url: url)
+    playing.isMuted = muted
+    player = playing
+    playing.play()
+    guard played != nil || failed != nil else { return }
+    played?(true)
+    Task {
+      // Its first word on whether it loads.
+      while player === playing, playing.currentItem?.status == .unknown { try? await Task.sleep(for: .milliseconds(250)) }
+      if player === playing, playing.currentItem?.status == .failed {
+        failed?(playing.currentItem?.error?.localizedDescription ?? "The video didn't load")
+        player = nil
+      }
     }
   }
 }
@@ -173,8 +229,6 @@ struct BasicVideo: View {
 /// A sound: its description, then a play key, how far it's got along a track, and the time.
 struct BasicAudio: View {
   let node: Node
-  @State private var model = AudioModel()
-  @State private var seeking = false
   @Environment(\.laid) private var laid
   @Environment(\.lineUp) private var lineUp
 
@@ -183,22 +237,9 @@ struct BasicAudio: View {
       if let about = node.string(for: "description"), !about.isEmpty {
         Text(about).font(SIS.text(SIS.Size.caption)).foregroundStyle(SIS.ink2)
       }
-      HStack(spacing: 10) {
-        Button {
-          model.toggle(HouseBasic.media(node.string(for: "url")))
-        } label: {
-          Image(systemName: model.playing ? "pause.fill" : "play.fill").frame(width: SIS.icon)
-        }
-        .buttonStyle(KeyStyle())
-        .accessibilityLabel(model.playing ? "Pause" : "Play")
-        Slider(value: Binding(get: { model.at }, set: { model.seek($0) }), in: 0...max(model.length, 0.1), onEditingChanged: { seeking = $0 })
-          .mask(Color.clear)
-          .overlay { MachinedTrack(fraction: CGFloat(model.at / max(model.length, 0.1)), pressed: seeking) }
-        Figure("\(Self.clock(model.at)) / \(Self.clock(model.length))")
-      }
+      AudioLine(url: HouseBasic.media(node.string(for: "url")))
     }
     .placed(laid, lineUp, room: SIS.gap)
-    .onDisappear { model.stop() }
     .a2uiAccessibilityElement(for: node, children: .contain)
     .accessibilityIdentifier("a2ui-\(node.id)")
   }
@@ -206,6 +247,33 @@ struct BasicAudio: View {
   static func clock(_ seconds: Double) -> String {
     let whole = Int(seconds.isFinite ? seconds : 0)
     return String(format: "%d:%02d", whole / 60, whole % 60)
+  }
+}
+
+/// A sound's play key, how far it's got along a track, and the time.
+struct AudioLine: View {
+  let url: URL?
+  /// Told as it starts and stops.
+  var played: ((Bool) -> Void)?
+  @State private var model = AudioModel()
+  @State private var seeking = false
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Button {
+        model.toggle(url)
+      } label: {
+        Image(systemName: model.playing ? "pause.fill" : "play.fill").frame(width: SIS.icon)
+      }
+      .buttonStyle(KeyStyle())
+      .accessibilityLabel(model.playing ? "Pause" : "Play")
+      Slider(value: Binding(get: { model.at }, set: { model.seek($0) }), in: 0...max(model.length, 0.1), onEditingChanged: { seeking = $0 })
+        .mask(Color.clear)
+        .overlay { MachinedTrack(fraction: CGFloat(model.at / max(model.length, 0.1)), pressed: seeking) }
+      Figure("\(BasicAudio.clock(model.at)) / \(BasicAudio.clock(model.length))")
+    }
+    .onChange(of: model.playing) { _, now in played?(now) }
+    .onDisappear { model.stop() }
   }
 }
 

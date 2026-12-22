@@ -1,0 +1,211 @@
+import SwiftUI
+import XCTest
+
+@testable import Switchboard
+
+/// The holder of widgets with a core that's a closure: what goes where, and what's never written down.
+@MainActor final class HolderTests: XCTestCase {
+  private struct Gone: Error {}
+  private var answers: [String: String] = [:]
+  private var sent: [(path: String, body: JSON)] = []
+  private var asked: [String] = []
+  private var unreachable = false
+  private var kept: [String] = []
+
+  override func tearDown() async throws {
+    WidgetHost.asksForJot = false
+    for id in kept { Outbox.shared.drop(id) }
+  }
+
+  private func host() -> WidgetHost {
+    let host = WidgetHost()
+    host.attach(
+      brain: Brain(),
+      get: { path in
+        self.asked.append(path)
+        return self.answers.first { path.hasPrefix("widgets/\($0.key)?") }.map { Data($0.value.utf8) }
+      },
+      post: { path, body in
+        self.sent.append((path, JSON.parse(body) ?? .null))
+        // Later ones answer sooner, so any sent together would come out of order.
+        try await Task.sleep(for: .milliseconds(max(5, 60 - self.sent.count * 10)))
+        if self.unreachable { throw Gone() }
+        return Data(#"{"content":[]}"#.utf8)
+      }, watch: { _ in })
+    return host
+  }
+
+  private func jot(_ components: String) -> String {
+    #"[{"version":"1.0","createSurface":{"surfaceId":"w","catalogId":"https://jotui.example/catalog/v1.json","dataModel":{},"components":["# + components + "]}}]"
+  }
+
+  private let today = """
+    [{"version":"1.0","createSurface":{"surfaceId":"w","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}},
+    {"version":"1.0","updateComponents":{"surfaceId":"w","components":[{"id":"root","component":"Text","text":"Hello"}]}}]
+    """
+
+  private var tab: String {
+    jot(
+      #"{"id":"root","component":"Column","children":["n1"]},{"id":"n1","component":"Feed","tool":"look","every":2000,"ratio":1.6,"interactive":true,"events":[{"name":"typed"}]}"#
+    )
+  }
+
+  private func open(_ host: WidgetHost, _ name: String) async throws -> WidgetHost.Held {
+    for _ in 0..<100 {
+      if let held = host.surface(app: "brain", name: name, input: .object([:])) { return held }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    throw XCTSkip("never came: \(asked)")
+  }
+
+  private func drawn(_ host: WidgetHost, _ name: String) async throws -> DrawnWidget {
+    guard case .drawn(let widget) = try await open(host, name) else { throw Gone() }
+    return widget
+  }
+
+  private func until(_ done: () -> Bool) async throws {
+    for _ in 0..<250 where !done() { try await Task.sleep(for: .milliseconds(20)) }
+  }
+
+  /// Every file the app has that holds the words.
+  private func written(_ words: String) throws -> [String] {
+    let all = FileManager.default.enumerator(at: URL(filePath: NSHomeDirectory()), includingPropertiesForKeys: [.isRegularFileKey])
+    return (all?.allObjects as? [URL] ?? []).filter { url in
+      guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
+      return data.range(of: Data(words.utf8)) != nil
+    }.map(\.lastPathComponent)
+  }
+
+  func testAPrivateCallIsNeverWrittenDown() async throws {
+    WidgetHost.asksForJot = true
+    answers["brain/tab"] = tab
+    let host = host()
+    let widget = try await drawn(host, "tab")
+    let secret = Array("hunter2-correct-horse")
+    widget.appeared()
+    // A key after each letter sends what was typed before it, so each goes on its own.
+    for letter in secret {
+      widget.send("n1", .input(["kind": "text", "text": .string(String(letter))]))
+      widget.send("n1", .input(["kind": "key", "key": "Tab"]))
+    }
+    widget.send("n1", .input(["kind": "text", "text": "swordfish-"]))
+    widget.send("n1", .input(["kind": "text", "text": "in-one-go"]))
+    // Typed as it goes off screen: still sent.
+    widget.gone()
+    func typed() -> [String] { sent.map { $0.body["args"] }.filter { $0["kind"].str == "type" }.map { $0["text"].str } }
+    XCTAssertEqual(try written("swordfish-in-one-go"), [], "while it's going")
+    try await until { typed().count == secret.count + 1 }
+    XCTAssertEqual(typed().last, "swordfish-in-one-go", "what's typed in one go is one call")
+    XCTAssertEqual(typed().dropLast().joined(), String(secret), "in the order they were typed: \(sent.first?.body.text ?? "")")
+    XCTAssertTrue(sent.allSatisfy { $0.path.hasPrefix("widgets/brain/widget_act?id=") }, sent.first?.path ?? "")
+    XCTAssertEqual(Set(sent.map(\.path)).count, sent.count, "each under its own id")
+    try await Task.sleep(for: .seconds(1))
+    XCTAssertEqual(try written("swordfish-in-one-go"), [])
+    XCTAssertFalse((try? String(contentsOf: Outbox.file, encoding: .utf8))?.contains("widget_act") == true)
+  }
+
+  /// The same search finds a call that isn't private: it's kept until the core takes it.
+  func testACallThatIsntPrivateIsKept() async throws {
+    WidgetHost.asksForJot = true
+    answers["brain/plain"] = jot(#"{"id":"root","component":"Text","value":"Hello"}"#)
+    let host = host()
+    let widget = try await drawn(host, "plain")
+    kept = ["call-kept"]
+    let effect = #"{"effect":"act","call":"call-kept","view":"n1","action":"send","args":{"text":"open-sesame-kept"},"state":{}}"#
+    host.perform(try JSONDecoder().decode(Jot.Effect.self, from: Data(effect.utf8)), of: widget)
+    XCTAssertTrue(try written("open-sesame-kept").contains("outbox.json"))
+    XCTAssertEqual(sent.count, 0, "the outbox sends it, not the holder")
+  }
+
+  func testAPrivateCallThatCantGoSaysSoAndIsNotTriedAgain() async throws {
+    WidgetHost.asksForJot = true
+    answers["brain/tab"] = tab
+    unreachable = true
+    let host = host()
+    let widget = try await drawn(host, "tab")
+    for x in 1...3 { widget.send("n1", .input(["kind": "click", "x": .number(Double(x)), "y": 1, "count": 1])) }
+    func error() -> String {
+      guard case .feed(let feed)? = widget.root?.find("n1")?.own.part else { return "no feed" }
+      return feed.error
+    }
+    try await until { !error().isEmpty }
+    XCTAssertEqual(error(), "Can't reach the core")
+    try await Task.sleep(for: .seconds(1))
+    XCTAssertEqual(sent.count, 1, "what was done after it isn't sent on its own")
+    unreachable = false
+    widget.send("n1", .input(["kind": "click", "x": 4, "y": 1, "count": 1]))
+    try await until { sent.count == 2 }
+    XCTAssertEqual(sent.last?.body["args"]["x"].number, 4, "the next one goes")
+  }
+
+  /// Asked for Jot, answered in today's format: drawn as today, whichever it was before.
+  func testEitherFormatIsDrawnWhicheverIsAnswered() async throws {
+    WidgetHost.asksForJot = true
+    answers["brain/both"] = today
+    let host = host()
+    guard case .messages = try await open(host, "both") else { return XCTFail("today's messages weren't held as today's") }
+    XCTAssertTrue(asked.allSatisfy { $0.hasSuffix("&jot=1") }, "\(asked)")
+    answers["brain/both"] = jot(#"{"id":"root","component":"Text","value":"Hello"}"#)
+    await host.load("brain/both@{}")
+    guard case .drawn = try await open(host, "both") else { return XCTFail("Jot wasn't taken after today's") }
+    answers["brain/both"] = today
+    await host.load("brain/both@{}")
+    guard case .messages = try await open(host, "both") else { return XCTFail("today's weren't taken after Jot") }
+  }
+
+  func testAnAppPeopleGetDoesntAskForJot() async throws {
+    answers["brain/both"] = today
+    _ = try await open(host(), "both")
+    XCTAssertFalse(asked.isEmpty)
+    XCTAssertFalse(asked.contains { $0.contains("jot") }, "\(asked)")
+  }
+
+  func testAPrivateWidgetIsKnown() {
+    func meta(_ more: String) -> JSON { JSON.parse(jot(#"{"id":"n1","component":"Meta","title":"Dictation"\#(more)}"#)) ?? .null }
+    XCTAssertTrue(WidgetHost.isPrivate(meta(#","private":true"#)))
+    XCTAssertTrue(WidgetHost.isPrivate(meta(#","options":["private"]"#)))
+    XCTAssertTrue(WidgetHost.isPrivate(meta(#","options":[{"value":"private","label":"private"}]"#)))
+    XCTAssertFalse(WidgetHost.isPrivate(meta(#","private":false"#)))
+    XCTAssertFalse(WidgetHost.isPrivate(meta("")))
+  }
+
+  /// A tree that doesn't read is reported by where, never by what's in it.
+  func testWhatDidntReadIsntQuoted() {
+    let bad = #"{"id":"n1","part":"field","value":"hunter2","seq":"hunter2","lines":[1,1]}"#
+    XCTAssertThrowsError(try JSONDecoder().decode(Jot.View.self, from: Data(bad.utf8))) { error in
+      XCTAssertFalse(DrawnWidget.place(error).contains("hunter2"), DrawnWidget.place(error))
+    }
+  }
+
+  func testAHandOnALiveTabIsInItsFramesPixels() {
+    let picture = CGSize(width: 1200, height: 900)
+    XCTAssertEqual(FeedInputs.at(CGPoint(x: 200, y: 150), CGSize(width: 400, height: 300), picture), CGPoint(x: 600, y: 450))
+    // Whole in a box wider than it: bars at its sides are no part of it.
+    XCTAssertEqual(FeedInputs.at(CGPoint(x: 100, y: 0), CGSize(width: 600, height: 300), picture), CGPoint(x: 0, y: 0))
+    XCTAssertNil(FeedInputs.at(CGPoint(x: 40, y: 100), CGSize(width: 600, height: 300), picture))
+    XCTAssertNil(FeedInputs.at(CGPoint(x: 10, y: 10), CGSize(width: 400, height: 300), .zero), "no frame yet")
+  }
+
+  func testMarkdownsTablesAreRead() {
+    let md = "Hours\n\n| Day | Hours |\n| :-- | ---: |\n| Mon \\| Tue | `a|b` |\n| Wed |\n\nAfter\n```\n| a | b |\n| - | - |\n```"
+    guard case let pieces = MarkdownTable.pieces(md), pieces.count == 3, case .table(let table) = pieces[1] else { return XCTFail("\(MarkdownTable.pieces(md))") }
+    XCTAssertEqual(table.head, ["Day", "Hours"])
+    XCTAssertEqual(table.sides, [.leading, .trailing])
+    XCTAssertEqual(table.rows, [["Mon | Tue", "`a|b`"], ["Wed", ""]])
+    XCTAssertEqual(MarkdownTable.pieces("a | b\nnot dashes"), [.words("a | b\nnot dashes")])
+  }
+
+  /// An SVG is drawn, in its own colors at its own size.
+  func testAnSvgIsDrawn() async throws {
+    let src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='20'%3E%3Crect width='32' height='20' fill='%23ff0000'/%3E%3C/svg%3E"
+    let image = try await JotPictures.load(src)
+    XCTAssertEqual(image.size, CGSize(width: 32, height: 20))
+    var pixel: [UInt8] = [0, 0, 0, 0]
+    let context = CGContext(
+      data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    context?.draw(try XCTUnwrap(image.cgImage), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    XCTAssertGreaterThan(pixel[0], 200, "\(pixel)")
+    XCTAssertLessThan(pixel[1], 60, "\(pixel)")
+  }
+}

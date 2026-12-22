@@ -59,7 +59,7 @@ export {
   TurnId,
 } from "./ids.ts"
 export type { BrainConfig, BrainShape, Command, Incoming, Receipt, Snapshot } from "./brain.ts"
-export { defineCommand, defineEvent, eventFromJsonSchema, on, Rejected } from "./defs.ts"
+export { defineCommand, defineEvent, eventFromJsonSchema, on, refused, Rejected } from "./defs.ts"
 export type {
   CommandDef,
   Decision,

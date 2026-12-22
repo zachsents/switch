@@ -20,6 +20,19 @@ pub(crate) fn typed(choices: &[Choice], name: &str) -> Value {
     choices.iter().find(|c| c.name() == name).map_or_else(|| Value::String(name.into()), |c| c.value.clone())
 }
 
+/// The glyph an option's word names: one of the set's, or a side words sit at.
+fn glyph_said(word: &str) -> Option<&str> {
+    let name = match word {
+        "left" => "align-left",
+        "center" => "align-center",
+        "right" => "align-right",
+        "justify" => "align-justify",
+        "strike" => "strikethrough",
+        word => word,
+    };
+    jot_runtime::icons::icon(name).map(|_| name)
+}
+
 /// Whether its label already says its value ("Nights: {#n}").
 fn says_itself(n: &Node) -> bool {
     fn own(e: &Expr, n: &Node) -> bool {
@@ -133,8 +146,8 @@ impl Cx<'_> {
                 let name = c.name();
                 let kid = format!("{id}.{name}");
                 // An option that names a glyph is drawn as it, its name its tip.
-                let glyph = if !c.icon.is_empty() { c.icon.clone() } else if jot_runtime::icons::icon(&name).is_some() { name.clone() } else { String::new() };
-                let mut v = if !glyph.is_empty() && (c.icon.is_empty() || c.label == name) { self.only(&kid, &glyph, &capital(&c.label)) } else { self.key(&kid, KeyLook::Key, &c.label, &glyph) };
+                let glyph = if c.icon.is_empty() { glyph_said(&name).unwrap_or_default() } else { &c.icon };
+                let mut v = if !glyph.is_empty() && (c.icon.is_empty() || c.label == name) { self.only(&kid, glyph, &capital(&c.label)) } else { self.key(&kid, KeyLook::Key, &c.label, glyph) };
                 let on = self.ui.store.holds(n, &i.at, &c.value);
                 if let Part::Key { size, latched, .. } = &mut v.part {
                     (*size, *latched) = (key_size(t), on);
@@ -552,7 +565,9 @@ impl Cx<'_> {
             self.gauge(&id, &label, &r, cells, alert)
         } else {
             let ink = t.tone().filter(|t| *t != Tone::Neutral).map(|t| t.lamp(&self.look));
-            let v = View::new(&id, Part::Meter { label, fill: r.fill, figure: r.figure, unit: r.unit, cells, alert, ink, waiting });
+            // "62%" is one figure; "15.1 GB" a figure and its unit.
+            let (figure, unit) = if r.unit.starts_with(' ') { (r.figure, r.unit) } else { (r.figure + &r.unit, String::new()) };
+            let v = View::new(&id, Part::Meter { label, fill: r.fill, figure, unit, cells, alert, ink, waiting });
             self.housed(i, v)
         };
         v.said = Said { role: Some(Role::Progress), label: self.name(n, i), value: if waiting { String::new() } else { said }, busy: waiting, ..Said::default() };
@@ -945,7 +960,9 @@ mod tests {
             "col\n  meter @cpu max:100 \"CPU\" fmt:int suffix:%\n  grid cols:2 gap:4\n    meter @cpu max:100 \"CPU\" segments:10 fmt:int suffix:% alert:true\n    meter @load normal | warn | critical \"Load\" segments:3\n  progress at:@at of:200000 asof:1797645590000 running:@on\n  progress\n",
             json!({ "cpu": 41.6, "load": "Warn", "at": 40000, "on": true }),
         );
-        assert!(matches!(&m.at("n2").part, Part::Meter { label, figure, unit, cells: 0, .. } if label == "CPU" && figure == "42" && unit == "%"));
+        assert!(matches!(&m.at("n2").part, Part::Meter { label, figure, unit, cells: 0, .. } if label == "CPU" && figure == "42%" && unit.is_empty()));
+        let mut memory = Made::with("meter @used max:16 \"Memory\" fmt:short suffix:GB\n", json!({ "used": 15.1 }));
+        assert!(matches!(&memory.at("n1").part, Part::Meter { figure, unit, .. } if figure == "15" && unit == " GB"));
         let bar = |m: &mut Made, id: &str, ink: &str| m.at(id).kids.iter().filter(|c| c.style.paint.bg.as_deref() == Some(ink)).count();
         assert_eq!(bar(&mut m, "n4.bar", "#d42a1f"), 4);
         assert_eq!(bar(&mut m, "n5.bar", "#0a0a0a"), 2, "warn is the second of three");
@@ -982,5 +999,17 @@ mod tests {
         assert_eq!(m.get("side"), json!("right"));
         m.press("n4.right");
         assert_eq!(m.get("side"), json!(""));
+    }
+
+    #[test]
+    fn sides_and_struck_words_are_glyphs() {
+        let mut m = Made::of("col\n  toggles #side left | center | right | justify\n  toggles #fmt bold | strike | plain multiple\n");
+        let mut glyph = |id: &str| {
+            let v = m.at(id);
+            crate::made::find(&v, &|v| matches!(v.part, Part::Icon { .. })).map(|v| if let Part::Icon { name, .. } = &v.part { name.clone() } else { String::new() })
+        };
+        assert_eq!(glyph("n2.center").as_deref(), Some("align-center"));
+        assert_eq!(glyph("n3.strike").as_deref(), Some("strikethrough"));
+        assert_eq!(glyph("n3.plain"), None);
     }
 }

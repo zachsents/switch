@@ -6,6 +6,9 @@
 #
 # Widgets are A2UI 1.0, drawn by Google's A2UISwiftUI, pinned to a commit of main. Its package runs
 # a build plugin, so xcodebuild runs with -skipPackagePluginValidation.
+#
+# Widgets in Jot are drawn from the tree apps/view (Rust, shared with the desktop app) makes: view.sh
+# builds it as a static library first, linked over its C header (the module SwitchViewC).
 name: Switchboard
 options:
   deploymentTarget:
@@ -41,6 +44,12 @@ targets:
         type: syncedFolder
       - path: Shared
         type: syncedFolder
+    preBuildScripts:
+      - name: Widgets' engine
+        script: sh "$SRCROOT/view.sh"
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/libswitch_view.a
     dependencies:
       - target: NotificationService
       - target: Activities
@@ -54,6 +63,10 @@ targets:
       base:
         PRODUCT_NAME: Switchboard
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../view/include
+        OTHER_LDFLAGS: $(inherited) $(BUILT_PRODUCTS_DIR)/libswitch_view.a
+        # Built for Apple silicon alone, as every Mac that builds it is.
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         CODE_SIGN_ENTITLEMENTS: Switchboard.entitlements
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Switchboard
@@ -69,6 +82,34 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_FILE: Info.plist
+    # Its tests run with it (hosted Macs only); an archive is the app alone.
+    scheme:
+      testTargets: [SwitchboardTests, HandsTests]
+  SwitchboardTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        type: syncedFolder
+    dependencies:
+      - target: Switchboard
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../view/include
+  HandsTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: HandsTests
+        type: syncedFolder
+    dependencies:
+      - target: Switchboard
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
   NotificationService:
     type: app-extension
     platform: iOS

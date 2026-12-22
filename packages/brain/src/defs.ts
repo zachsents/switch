@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { JsonSchema, Result, Schema, SchemaRepresentation } from "effect"
 
-import { checker } from "switch-ext-kit"
+import { checker, Rejected } from "switch-ext-kit"
 import type { Draft, EventDef, Payload } from "switch-ext-kit"
 
 import { EventId } from "./ids.ts"
@@ -9,6 +9,13 @@ import type { QuerySource } from "./query.ts"
 
 export { checker, defineEvent, Rejected } from "switch-ext-kit"
 export type { Check, Draft, EventDef, Payload } from "switch-ext-kit"
+
+/**
+ * A no to what the caller sent (a column a source lacks, an id that isn't there), which is the
+ * caller's to fix: never counted as its app failing. What Switch itself couldn't do (a database
+ * error, a full disk, a browser that quit) is a plain `Rejected`, which counts.
+ */
+export const refused = (reason: string) => new Rejected({ reason, check: true })
 
 export const storedEvent = Schema.Struct({
   seq: Schema.Number,
@@ -43,7 +50,11 @@ export interface Upcast {
   readonly up: (payload: unknown) => unknown
 }
 
-export type Decision = { readonly events: readonly Draft[] } | { readonly reject: string }
+/** Events to write, `reject` (the caller's to fix), or `invalid`: a payload its own code made wrong. */
+export type Decision =
+  | { readonly events: readonly Draft[] }
+  | { readonly reject: string }
+  | { readonly invalid: string }
 
 export interface CommandDef {
   readonly type: string
@@ -64,7 +75,7 @@ export const defineCommand = <const T extends string, P, S>(def: {
       const p = decode(raw)
       return Result.isSuccess(p)
         ? def.decide(def.load(db, p.success), p.success)
-        : { reject: `${def.type}: ${p.failure.message}` }
+        : { invalid: `${def.type}: ${p.failure.message}` }
     },
   }
 }

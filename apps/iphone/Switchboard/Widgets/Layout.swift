@@ -32,14 +32,16 @@ struct GridView: View {
 
 /// The grid's own layout: its subviews are its `count` cells, then a rule for each cell's right,
 /// then one for each cell's top. Every cell in a row is that row's tallest cell's height.
-private struct GridFlow: Layout {
+struct GridFlow: Layout {
   let most: Int
   let least: CGFloat
   let count: Int
   let line: CGFloat
+  /// Between cells, both ways.
+  var gap: CGFloat = 0
 
   private func columns(_ width: CGFloat) -> Int {
-    max(1, min(most, max(count, 1), Int(width / least)))
+    max(1, min(most, max(count, 1), Int((width + gap) / max(1, least + gap))))
   }
 
   /// How many cells row `r` holds: `columns`, fewer in a short last row.
@@ -51,16 +53,16 @@ private struct GridFlow: Layout {
   private func heights(_ cells: Subviews, columns: Int, width: CGFloat) -> [CGFloat] {
     stride(from: 0, to: cells.count, by: columns).map { start in
       let row = cells.dropFirst(start).prefix(columns)
-      let w = width / CGFloat(row.count)
+      let w = (width - gap * CGFloat(row.count - 1)) / CGFloat(row.count)
       return row.map { $0.sizeThatFits(ProposedViewSize(width: w, height: nil)).height }.max() ?? 0
     }
   }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? least * CGFloat(min(most, max(count, 1)))
+    let width = proposal.width ?? least * CGFloat(min(most, max(count, 1))) + gap * CGFloat(min(most, max(count, 1)) - 1)
     let k = columns(width)
     let rows = heights(subviews.prefix(count), columns: k, width: width)
-    return CGSize(width: width, height: rows.reduce(0, +))
+    return CGSize(width: width, height: rows.reduce(gap * CGFloat(max(0, rows.count - 1)), +))
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -69,12 +71,13 @@ private struct GridFlow: Layout {
     var y = bounds.minY
     for (r, h) in rows.enumerated() {
       let n = cells(in: r, columns: k)
-      let w = bounds.width / CGFloat(n)
+      let w = (bounds.width - gap * CGFloat(n - 1)) / CGFloat(n)
       for c in 0..<n {
         let i = r * k + c
         guard i < count else { break }
-        let x = bounds.minX + CGFloat(c) * w
+        let x = bounds.minX + CGFloat(c) * (w + gap)
         subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w, height: h))
+        guard line > 0 else { continue }
         let right = subviews[count + i]
         if c < n - 1 {
           right.place(at: CGPoint(x: x + w - line, y: y), proposal: ProposedViewSize(width: line, height: h))
@@ -88,7 +91,7 @@ private struct GridFlow: Layout {
           top.place(at: bounds.origin, proposal: .zero)
         }
       }
-      y += h
+      y += h + gap
     }
   }
 }
@@ -125,14 +128,24 @@ struct EmbeddedWidget: View {
   let node: Node
 
   var body: some View {
+    NestedWidget(app: node.string(for: "app") ?? "", name: node.string(for: "name") ?? "", input: partJSON(node, "input"))
+  }
+}
+
+/// A widget in another, whichever way either is written.
+struct NestedWidget: View {
+  let app: String
+  let name: String
+  let input: JSON
+  var spot = Jot.Spot.chat
+
+  var body: some View {
     let host = Phone.shared.widgets
-    let app = node.string(for: "app") ?? ""
-    let name = node.string(for: "name") ?? ""
-    let input = partJSON(node, "input")
-    if !app.isEmpty, !name.isEmpty,
-      let surface = host.surface(app: app, name: name, input: input.object.isEmpty ? .object([:]) : input)
-    {
-      EmbeddedSurface(surface: surface, catalogs: host.catalogs)
+    if !app.isEmpty, !name.isEmpty, let held = host.surface(app: app, name: name, input: input.object.isEmpty ? .object([:]) : input) {
+      switch held {
+      case .messages(let surface): EmbeddedSurface(surface: surface, catalogs: host.catalogs)
+      case .drawn(let widget): JotSurface(widget: widget, spot: spot)
+      }
     }
   }
 }

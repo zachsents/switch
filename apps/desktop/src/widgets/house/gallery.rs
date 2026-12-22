@@ -71,11 +71,13 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
             here.build(child, window, cx)
         })
     };
-    shown(parts, Mode::of(&ctx.scope.text(c, "mode")), None, other, &ctx.at(c), window, cx)
+    shown(parts, Mode::of(&ctx.scope.text(c, "mode")), None, None, other, &ctx.at(c), window, cx)
 }
 
-/// Pictures and any other parts in the one gallery.
-pub fn shown(parts: Vec<Part>, mode: Mode, at: Option<crate::gallery::At>, other: Other, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
+/// Pictures and any other parts in the one gallery; a slider's frame has the shape of `ratio`, else of its
+/// first picture.
+#[allow(clippy::too_many_arguments)]
+pub fn shown(parts: Vec<Part>, mode: Mode, ratio: Option<f32>, at: Option<crate::gallery::At>, other: Other, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
     let l = here.look;
     let parts = Rc::new(parts);
     let scroll = here.state("scroll", window, cx, |_, _| ScrollHandle::new()).read(cx).clone();
@@ -110,9 +112,8 @@ pub fn shown(parts: Vec<Part>, mode: Mode, at: Option<crate::gallery::At>, other
             }
         })
     };
-    // The slider's frame takes its first picture's shape.
     let ratio = match mode {
-        Mode::Slider => parts.first().and_then(|p| p.picture.as_ref()).and_then(|(url, _)| WebPictures::get(url, cx)).and_then(|p| crate::widgets::basic::ratio_of(&p)),
+        Mode::Slider => ratio.or_else(|| parts.first().and_then(|p| p.picture.as_ref()).and_then(|(url, _)| WebPictures::get(url, cx)).and_then(|p| crate::widgets::basic::ratio_of(&p))),
         Mode::Strip => None,
     };
     let draw: Draw = {

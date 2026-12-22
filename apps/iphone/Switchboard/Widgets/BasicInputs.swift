@@ -272,7 +272,6 @@ struct BasicSlider: View {
   let node: Node
   @Environment(\.laid) private var laid
   @Environment(\.lineUp) private var lineUp
-  @State private var adjusting = false
 
   var body: some View {
     let low = node.double(for: "min") ?? 0
@@ -282,24 +281,47 @@ struct BasicSlider: View {
     let unit = node.string(for: "unit") ?? ""
     let shown = Self.figure(value.wrappedValue, step: step, unit: unit)
     Labeled(node: node) {
-      HStack(spacing: 10) {
-        // The system slider keeps its touch, sizing and VoiceOver's actions; only its paint is ours.
-        Group {
-          if let step {
-            Slider(value: value, in: low...high, step: step, onEditingChanged: { adjusting = $0 })
-          } else {
-            Slider(value: value, in: low...high, onEditingChanged: { adjusting = $0 })
-          }
-        }
-        .mask(Color.clear)
-        .overlay { MachinedTrack(fraction: CGFloat((value.wrappedValue - low) / (high - low)), pressed: adjusting) }
-        .accessibilityValue(shown)
-        Drum(shown: shown, widest: Self.figure(high, step: step, unit: unit))
-      }
+      SliderTrack(value: value, low: low, high: high, step: step, shown: shown, widest: Self.figure(high, step: step, unit: unit))
       .accessibilityIdentifier("a2ui-\(node.id)")
       .a2uiAccessibilityControl(for: node, defaultLabel: node.string(for: "label"))
     }
     .placed(laid, lineUp, room: SIS.gap)
+  }
+}
+
+/// A slider's track and its slide, the value on a drum counter beside it.
+struct SliderTrack: View {
+  @Binding var value: Double
+  let low: Double
+  let high: Double
+  let step: Double?
+  /// The value in words, and the longest it gets; none, no drum.
+  let shown: String
+  let widest: String
+  /// Told once it's let go.
+  var settled: () -> Void = {}
+  @State private var adjusting = false
+
+  var body: some View {
+    HStack(spacing: 10) {
+      // The system slider keeps its touch, sizing and VoiceOver's actions; only its paint is ours.
+      Group {
+        if let step {
+          Slider(value: $value, in: low...high, step: step, onEditingChanged: moving)
+        } else {
+          Slider(value: $value, in: low...high, onEditingChanged: moving)
+        }
+      }
+      .mask(Color.clear)
+      .overlay { MachinedTrack(fraction: CGFloat((value - low) / (high - low)), pressed: adjusting) }
+      .accessibilityValue(shown)
+      if !shown.isEmpty { Drum(shown: shown, widest: widest) }
+    }
+  }
+
+  private func moving(_ now: Bool) {
+    adjusting = now
+    if !now { settled() }
   }
 }
 
@@ -340,20 +362,32 @@ struct BasicDateTimeInput: View {
           .set(Stamp.write(picked, date: date, time: time, like: node.string(for: "value")))
       })
     Labeled(node: node) {
-      Group {
-        switch (low, high) {
-        case (let low?, let high?) where low <= high: DatePicker("", selection: selection, in: low...high, displayedComponents: parts)
-        case (let low?, _): DatePicker("", selection: selection, in: low..., displayedComponents: parts)
-        case (_, let high?): DatePicker("", selection: selection, in: ...high, displayedComponents: parts)
-        default: DatePicker("", selection: selection, displayedComponents: parts)
-        }
-      }
-      .labelsHidden()
-      .tint(SIS.ink)
+      DateLine(selection: selection, parts: parts, low: low, high: high)
       .accessibilityIdentifier("a2ui-\(node.id)")
       .a2uiAccessibilityControl(for: node, defaultLabel: node.string(for: "label"))
     }
     .placed(laid, lineUp, room: SIS.gap)
+  }
+}
+
+/// The system's picker of a day, a time or both, in ink.
+struct DateLine: View {
+  @Binding var selection: Date
+  let parts: DatePickerComponents
+  let low: Date?
+  let high: Date?
+
+  var body: some View {
+    Group {
+      switch (low, high) {
+      case (let low?, let high?) where low <= high: DatePicker("", selection: $selection, in: low...high, displayedComponents: parts)
+      case (let low?, _): DatePicker("", selection: $selection, in: low..., displayedComponents: parts)
+      case (_, let high?): DatePicker("", selection: $selection, in: ...high, displayedComponents: parts)
+      default: DatePicker("", selection: $selection, displayedComponents: parts)
+      }
+    }
+    .labelsHidden()
+    .tint(SIS.ink)
   }
 }
 
@@ -468,11 +502,15 @@ struct CheckNote: View {
 struct CheckSquare: View {
   let on: Bool
   var error = false
+  /// Some of what it stands for is on: a bar in it, not a tick.
+  var mixed = false
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: SIS.boxRadius, style: .continuous)
     Group {
-      if on {
+      if mixed {
+        InkSeat(shape: shape).overlay(Capsule().fill(SIS.paper).frame(width: SIS.checkbox * 0.5, height: SIS.glyph))
+      } else if on {
         InkSeat(shape: shape)
           .overlay(CheckTick().stroke(SIS.paper, style: StrokeStyle(lineWidth: SIS.glyph * SIS.checkbox / 16, lineCap: .round, lineJoin: .round)))
       } else {

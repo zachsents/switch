@@ -179,7 +179,7 @@ private struct SlotView: View {
 
 /// A line of label and value (desktop's Field), the value a figure at its end, whole: on the same
 /// line when it fits, else on its own under the label. A red triangle when it's worth a look.
-private struct FieldView: View {
+struct FieldView: View {
   let label: String
   let value: String
   let alert: Bool
@@ -300,7 +300,7 @@ extension EnvironmentValues {
 /// desktop's grid sizes it; any other sits square, at most 280 wide. A page the agent made (the
 /// core's gateway/src/page.ts, its theme style marking it) is the full width, opening at the height
 /// it was made at, then as tall as it draws.
-private struct McpAppCell: View {
+struct McpAppCell: View {
   let html: String
   let title: String
   let result: String?

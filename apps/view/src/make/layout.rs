@@ -104,7 +104,7 @@ impl Cx<'_> {
         let more: Vec<f32> = kids
             .windows(2)
             .map(|two| {
-                if two[0].style.paint.lines[2].is_some() || two[1].style.paint.lines[0].is_some() {
+                if edged(&two[0], 2) || edged(&two[1], 0) {
                     return 0.;
                 }
                 let kept = self.keeps(&two[0], 2, flush) + self.keeps(&two[1], 0, flush);
@@ -186,7 +186,9 @@ impl Cx<'_> {
             return None;
         }
         self.regions(&mut kids, true);
-        let mut v = View::new(self.id(n, i), Part::Flow { dir: Dir::Across, gap: 0., line_gap: 0., align: across(t), justify: along(t), wrap: t.has("wrap") });
+        // Controls with their labels are each whole: one there's no room for goes under the one before it.
+        let wrap = t.has("wrap") || kids.iter().filter(|k| is_labelled(k)).count() > 1;
+        let mut v = View::new(self.id(n, i), Part::Flow { dir: Dir::Across, gap: 0., line_gap: 0., align: across(t), justify: along(t), wrap });
         v.kids = kids;
         self.lined(i, t, &mut v);
         self.pressable(n, i, &mut v);
@@ -442,10 +444,10 @@ impl Cx<'_> {
         let sizes = self.split_sizes(n, i, &panes);
         let least: Vec<f64> = panes.iter().map(|p| self.num(p, "min", i).unwrap_or(10.)).collect();
         let folds: Vec<bool> = panes.iter().map(|p| self.on(p, "collapse", i)).collect();
+        let tall = down || ["h", "maxh"].iter().any(|k| t.has(k));
         let mut kids = vec![];
         for (k, p) in panes.iter().enumerate() {
-            let inner = i.boxed();
-            let mut pane = self.node(p, &inner).unwrap_or_else(|| View::down(self.id(p, i), 0., vec![]));
+            let mut pane = self.pane(p, i, tall);
             pane.style.grow = sizes[k].max(0.) as f32 + 0.001;
             pane.style.clip = true;
             kids.push(pane);
@@ -470,6 +472,10 @@ impl Cx<'_> {
         if !t.has("h") && down {
             v.style.h = Some(Len::Pt(280.));
         }
+        // The handles run from line to line.
+        for side in [0, 2] {
+            v.style.paint.lines[side] = Some(Edge { weight: Weight::Section, ink: None });
+        }
         v.on.size = true;
         self.hand(&id.clone(), move |ui, e| {
             if let Event::Size { x, y, w, h } = e {
@@ -479,12 +485,30 @@ impl Cx<'_> {
         Some(v)
     }
 
+    /// One pane: its name on a line over what's in it, which scrolls where the split is only so `tall`.
+    fn pane(&mut self, p: &Rc<Node>, i: &In, tall: bool) -> View {
+        let s = self.sizes();
+        let id = self.id(p, i);
+        // A line on either side of it, so what's in it keeps its own room.
+        let inside = self.node(p, &In { lay: Lay::Down, flush: true, set: false, ..i.clone() });
+        let label = if p.kind == "pane" { self.label(p, i) } else { String::new() };
+        let mut kids = vec![];
+        if !label.is_empty() {
+            let y = self.room(s.heading.line);
+            kids.push(self.words(format!("{id}.label"), label, s.heading, None).style(|st| (st.pad, st.keep) = ([y, s.inset, y, s.inset], true)).edge(2, Weight::Hair));
+        }
+        kids.extend(inside.map(|v| if tall { self.scrolled(&format!("{id}.scroll"), v, Axis::Down, false).style(|st| st.grow = 1.) } else { v }));
+        View::down(format!("{id}.pane"), 0., kids)
+    }
+
     fn split_sizes(&self, n: &Node, i: &In, panes: &[Rc<Node>]) -> Vec<f64> {
         let held: Vec<f64> = self.value(n, i).as_array().into_iter().flatten().filter_map(number).collect();
         if held.len() == panes.len() {
             return held;
         }
-        let said: Vec<Option<f64>> = panes.iter().map(|p| self.num(p, "size", i)).collect();
+        // `size:30` is written as a style is.
+        let size = |p: &Node| text(self.tokens(p, i).get("size")?).trim_matches(['[', ']']).trim_end_matches('%').parse().ok();
+        let said: Vec<Option<f64>> = panes.iter().map(|p| size(p)).collect();
         let left = (100. - said.iter().flatten().sum::<f64>()).max(0.);
         let rest = said.iter().filter(|s| s.is_none()).count().max(1) as f64;
         said.into_iter().map(|s| s.unwrap_or(left / rest)).collect()
@@ -545,6 +569,21 @@ fn shown(v: &View) -> &View {
     }
 }
 
+/// Whether there's a line along its top (`side` 0) or its foot (2): its own, or that of what it holds there.
+fn edged(v: &View, side: usize) -> bool {
+    let kid = if side == 0 { v.kids.first() } else { v.kids.last() };
+    v.style.paint.lines[side].is_some() || matches!(v.part, Part::Flow { dir: Dir::Down, .. }) && v.style.pad[side] == 0. && kid.is_some_and(|k| edged(k, side))
+}
+
+/// A control after its label (`Cx::labelled`), whatever is said under both.
+fn is_labelled(v: &View) -> bool {
+    match v.kids.as_slice() {
+        [label, _] if v.id.ends_with(".line") => label.id.ends_with(".label"),
+        [line, ..] if v.id.ends_with(".told") => is_labelled(line),
+        _ => false,
+    }
+}
+
 /// A key of a glyph alone, flat: it's its own room.
 fn flat(v: &View) -> bool {
     let v = shown(v);
@@ -596,6 +635,9 @@ mod tests {
         assert_eq!(gap(&mut m, "n1"), 0.);
         let mut m = Made::of("col gap:3\n  image src:\"https://example.com/a.png\"\n  text \"b\"\n");
         assert_eq!(gap(&mut m, "n1"), 0.);
+        // So it is when the line is of what a column holds.
+        let mut m = Made::of("col gap:3\n  col\n    checkbox #a \"A\"\n  col\n    checkbox #b \"B\"\n");
+        assert_eq!((gap(&mut m, "n1"), m.at("n4").style.margin[0]), (0., 0.));
     }
 
     #[test]
@@ -619,5 +661,49 @@ mod tests {
         assert_eq!(m.at("n1").style.min_h, Some(Len::Pt(44.)));
         let mut m = Made::of("row minh:8\n  text \"a\"\n");
         assert_eq!(m.at("n1").style.min_h, Some(Len::Pt(32.)));
+    }
+
+    #[test]
+    fn a_width_is_never_wider_than_its_room() {
+        let mut m = Made::of("col\n  col w:[420px]\n    text \"a\"\n  col w:[420px] maxw:[300px]\n    text \"b\"\n  col w:half\n    text \"c\"\n");
+        let most = |m: &mut Made, id: &str| m.at(id).style.max_w;
+        assert_eq!((m.at("n2").style.w, most(&mut m, "n2")), (Some(Len::Pt(420.)), Some(Len::Of { of: 1. })));
+        assert_eq!(most(&mut m, "n4"), Some(Len::Pt(300.)));
+        assert_eq!(most(&mut m, "n6"), None);
+    }
+
+    #[test]
+    fn what_a_box_says_of_its_words_holds_in_it() {
+        let mut m = Made::of("col mono tone:muted\n  text \"a\"\n  row\n    text \"b\"\n    button \"c\"\n");
+        let v = m.at("n1");
+        assert_eq!(v.style.paint.fg.as_deref(), Some(crate::env::Look::default().ink2.as_str()));
+        let mut faces = vec![];
+        crate::made::each(&v, &mut |v| {
+            if let Part::Text(t) = &v.part {
+                faces.push(t.face);
+            }
+        });
+        assert_eq!(faces, [Face::Mono, Face::Mono, Face::Sans], "a key's words stay its own");
+    }
+
+    #[test]
+    fn controls_with_labels_go_under_one_another_when_theres_no_room() {
+        let wraps = |m: &mut Made| matches!(m.at("n1").part, Part::Flow { wrap: true, .. });
+        assert!(wraps(&mut Made::of("row\n  select #a \"From\" x | y\n  select #b \"To\" x | y\n")));
+        assert!(!wraps(&mut Made::of("row\n  select #a \"From\" x | y\n  button \"Go\"\n")));
+        assert!(!wraps(&mut Made::of("row\n  text \"a\"\n  text \"b\"\n")));
+    }
+
+    #[test]
+    fn a_split_names_its_panes_and_scrolls_them() {
+        let mut m = Made::of("split h:[200px]\n  pane \"Files\" size:30\n    text \"a\"\n  pane\n    text \"b\"\n");
+        let v = m.at("n1");
+        assert!(v.style.paint.lines[0].is_some() && v.style.paint.lines[2].is_some());
+        let shares: Vec<f32> = v.kids.iter().map(|k| k.style.grow).filter(|g| *g > 0.).collect();
+        assert_eq!(shares.iter().map(|g| g.round()).collect::<Vec<_>>(), [30., 70.]);
+        assert_eq!(crate::made::says(&m.at("n2.label")), "Files");
+        assert!(m.there("n2.scroll") && m.there("n4.scroll") && !m.there("n4.label"));
+        // As tall as what's in it, there's nothing to scroll.
+        assert!(!Made::of("split\n  pane \"Files\"\n    text \"a\"\n  pane\n    text \"b\"\n").there("n2.scroll"));
     }
 }
