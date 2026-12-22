@@ -1731,12 +1731,13 @@ impl Cx<'_> {
     fn axis(&self, n: &Node, i: &In, scale: &Scale) -> View {
         let (s, l, id) = (self.sizes(), &self.look, format!("{}.axis", self.id(n, i)));
         let name = [self.said(n, "name", i), self.label(n, i), "Span".into()].into_iter().find(|w| !w.is_empty()).unwrap_or_default();
-        // No more figures than there's room for, side by side.
-        let room = f64::from(self.ui.env.width.unwrap_or(400.)) * 0.5 / 56.;
+        // No more figures than there's room for, side by side; the last runs on over the bars' own figures.
+        let room = f64::from(((self.ui.env.width.unwrap_or(400.) - 2. * s.inset) * 0.64 - 68.) / 56.);
         let most = self.num(n, "ticks", i).unwrap_or(8.).min(room).max(1.);
         let ticks = scale.ticks(most as usize).into_iter().map(|at| {
             let mut v = self.words(format!("{id}.{at}"), self.took(at), s.figure, Some(&l.ink2));
             v.style.place = Some(Place { top: Some(Len::Pt(0.)), left: Some(Len::Of { of: scale.share(at) }), ..Place::default() });
+            v.style.w = Some(Len::Pt(72.));
             v
         });
         let track = View::down(format!("{id}.track"), 0., ticks.collect()).style(|st| st.h = Some(Len::Pt(s.figure.line)));
@@ -1817,7 +1818,7 @@ impl Scale {
         if self.to > self.from { ((at - self.from) / (self.to - self.from)).clamp(0., 1.) as f32 } else { 0. }
     }
 
-    /// Round moments along it, at most so many, none at its very end.
+    /// Round moments along it, at most so many.
     fn ticks(&self, most: usize) -> Vec<f64> {
         let long = self.to - self.from;
         if long <= 0. {
@@ -1827,7 +1828,7 @@ impl Scale {
         let ten = 10f64.powf(rough.log10().floor());
         let step = [1., 2., 5., 10.].into_iter().map(|f| f * ten).find(|s| *s >= rough).unwrap_or(ten * 10.);
         let first = (self.from / step).ceil();
-        (0..most).map(|k| (first + k as f64) * step).take_while(|t| *t <= self.to - step + step * 1e-9).map(|t| (t * 1e6).round() / 1e6).collect()
+        (0..most).map(|k| (first + k as f64) * step).take_while(|t| *t <= self.to + step * 1e-9).map(|t| (t * 1e6).round() / 1e6).collect()
     }
 }
 
@@ -2807,9 +2808,9 @@ mod tests {
     #[test]
     fn a_scale_is_marked_at_round_moments() {
         let mut m = Made::on(Env { width: Some(1000.), ..Env::default() }, "waterfall @spans\n", spans());
-        assert_eq!(words(&m.at("n1.axis.track")), "200 ms 400 ms 600 ms 800 ms");
+        assert_eq!(words(&m.at("n1.axis.track")), "200 ms 400 ms 600 ms 800 ms 1,000 ms");
         let mut m = Made::on(Env { width: Some(1000.), ..Env::default() }, "waterfall @spans ticks:2\n", spans());
-        assert_eq!(words(&m.at("n1.axis.track")), "500 ms");
+        assert_eq!(words(&m.at("n1.axis.track")), "500 ms 1,000 ms");
         let mut m = Made::on(Env { width: Some(240.), ..Env::default() }, "waterfall @spans\n", spans());
         assert_eq!(words(&m.at("n1.axis.track")), "500 ms", "no more than there's room for");
     }

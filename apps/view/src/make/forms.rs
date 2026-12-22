@@ -1938,7 +1938,8 @@ impl Cx<'_> {
         if !label.is_empty() {
             let (kind, ink) = self.named_over();
             let mut head = self.words(format!("{id}.label"), label.clone(), kind, Some(ink));
-            if required && let Part::Text(t) = &mut head.part {
+            let needed = required || controls.iter().any(|(k, at)| flagged(self.ui, k, at, "required"));
+            if needed && let Part::Text(t) = &mut head.part {
                 t.runs.push(Run { t: " *".into(), ink: Some(Tone::Danger.ink(&self.look)), ..Run::default() });
                 head.said.label = format!("{label}, required");
             }
@@ -2367,7 +2368,8 @@ impl Cx<'_> {
         let thirds = moves(self.ui, &id);
         let small = place.map(|v| v as f32);
         let seq = small.iter().fold(u32::from(thirds), |s, v| s.wrapping_mul(8191).wrapping_add(v.to_bits()));
-        let shade = self.painted(&format!("{id}.shade"), seq, move |_, f| shade_of(f, small, circle, thirds)).said(|s| s.hidden = true);
+        let zero = Some(Len::Pt(0.));
+        let shade = self.painted(&format!("{id}.shade"), seq, move |_, f| shade_of(f, small, circle, thirds)).style(|s| s.place = Some(Place { top: zero, right: zero, bottom: zero, left: zero })).said(|s| s.hidden = true);
         let over = |name: String| {
             View::new(name, Part::Over).style(|s| s.place = Some(Place { left: share(place[0]), top: share(place[1]), right: share(1. - place[0] - place[2]), bottom: share(1. - place[1] - place[3]) }))
         };
@@ -2576,6 +2578,9 @@ mod tests {
         assert_eq!(ink(&mut m, "n3"), red);
         let mut m = Made::of(jot);
         assert_eq!(ink(&mut m, "n5.tags"), None, "a desk's has no box");
+        // Its control may be the one that says so.
+        let mut m = Made::of("col\n  field \"Password\"\n    password #pw new required\n  field \"Nickname\"\n    input #nick\n");
+        assert_eq!((says(&m.at("n2.label")), says(&m.at("n4.label"))), ("Password *".into(), "Nickname".into()));
     }
 
     // ---------------------------------------------------------------- words
@@ -2878,7 +2883,7 @@ mod tests {
     #[test]
     fn a_field_says_whats_wrong_once_its_left() {
         let mut m = Made::of("col\n  field \"Email\" \"We never share it\"\n    input #email kind:email required\n");
-        assert_eq!(m.words(), "Email\nWe never share it");
+        assert_eq!(m.words(), "Email *\nWe never share it");
         let v = m.at("n3");
         assert_eq!((v.said.label.as_str(), v.said.hint.as_str()), ("Email", "We never share it"));
         // An empty one waits to be sent; one being typed isn't wrong yet.
@@ -3126,6 +3131,7 @@ mod tests {
         assert_eq!(m.get("crop"), json!({ "x": 100, "y": 50, "width": 800, "height": 400, "rotation": 0, "flipX": false, "flipY": false }));
         assert_eq!((m.at("n2.box").style.aspect, m.at("n2").style.aspect), (Some(2.), None));
         assert_eq!(m.at("n2.crop").style.place.unwrap().left, share(0.1));
+        assert_eq!(m.at("n2.shade").style.place, Some(Place { top: Some(Len::Pt(0.)), right: Some(Len::Pt(0.)), bottom: Some(Len::Pt(0.)), left: Some(Len::Pt(0.)) }), "all of it is under the shade");
         assert_eq!(crop(&cropper("aspect:1", 1000., 500.)), [300, 50, 400, 400, 0]);
         assert_eq!(crop(&cropper("circle", 1000., 500.)), [300, 50, 400, 400, 0]);
         assert_eq!(cropper("aspect:1", 1000., 500.).at("n2").style.aspect, None);
