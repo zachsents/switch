@@ -2480,6 +2480,13 @@ mod tests {
         v.said.checked == Some(true)
     }
 
+    #[test]
+    fn a_field_to_fill_in_is_something_to_show() {
+        assert!(!Made::of("card\n  fieldset \"Address\"\n    field \"Street\"\n      input #street\n").ui.empty());
+        assert!(!Made::of("input #name \"Name\"\n").ui.empty());
+        assert!(Made::of("col\n  heading \"Steps\"\n  input placeholder:\"Add a step\" args:list=a field:label !add\n").ui.empty(), "a list's own box, with no lines over it");
+    }
+
     // ---------------------------------------------------------------- words
 
     #[test]

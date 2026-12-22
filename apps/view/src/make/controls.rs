@@ -206,11 +206,15 @@ impl Cx<'_> {
     }
 
     /// The control, and under it what its last call said went wrong.
-    pub(super) fn told(&self, n: &Node, i: &In, v: View) -> View {
+    pub(super) fn told(&self, n: &Node, i: &In, mut v: View) -> View {
         let id = self.id(n, i);
         match self.ui.error(&id) {
             "" => v,
-            wrong => View::down(format!("{id}.told"), 0., vec![v, self.wrong(&id, wrong, i)]),
+            wrong => {
+                // Its line goes under both.
+                let line = v.style.paint.lines[2].take();
+                View::down(format!("{id}.told"), 0., vec![v, self.wrong(&id, wrong, i)]).style(|s| s.paint.lines[2] = line)
+            }
         }
     }
 
@@ -260,7 +264,8 @@ impl Cx<'_> {
                 _ => {}
             });
         }
-        Some(self.told(n, i, self.housed(i, v)))
+        let v = self.housed(i, v);
+        Some(self.told(n, i, if i.alone() { v.edge(2, Weight::Hair) } else { v }))
     }
 
     /// A slider's figure: in its `fmt:`, else to its step's places so it holds still as it moves.
@@ -748,6 +753,18 @@ mod tests {
         crate::made::each(v, &mut |v| out.push(says(v)));
         out.retain(|w| !w.is_empty());
         out.join(" ")
+    }
+
+    #[test]
+    fn a_slider_down_a_widget_has_the_houses_line_under_it() {
+        let line = |v: &View| v.style.paint.lines[2].is_some();
+        let mut m = Made::of("col\n  slider #w =40 max:100 \"Width\"\n  row\n    slider #h =4 max:10 \"Hole\"\n");
+        assert!(line(&m.at("n2")) && !line(&m.at("n4")));
+        // What went wrong is over the line.
+        let mut m = Made::of("slider #w =40 max:100 \"Width\" !save\n");
+        m.send("n1", Event::Commit { value: json!(60) });
+        m.answer(Err("Too wide"));
+        assert!(line(&m.at("n1.told")) && !line(&m.at("n1")));
     }
 
     #[test]
