@@ -11,12 +11,12 @@
 //! waits, longer each time, before trying any.
 //!
 //! The feed is the one `scripts/ship.sh` publishes for this app: `<feed>/update.json` names the
-//! version, its commit, its zip (the app, as `ditto` packs it) and the zip's SHA-256. The feed's
-//! address, the version and the commit are the build's (`SWITCH_GPUI_UPDATES`, `SWITCH_APP_VERSION`,
-//! `SWITCH_BUILD_HASH`); a build without a feed is the dev channel, which never updates.
+//! version, its commit, its zip (the app, as `ditto` packs it) and the zip's SHA-256. The commit is
+//! compiled in (`SWITCH_BUILD_HASH`); the feed's address and the version are the bundle's
+//! (`helpers::named`). A build without a feed is the dev channel, which never updates.
 //!
 //! A build for a public feed (GitHub Releases, scripts/release.sh) also carries the feed's public key
-//! (`SWITCH_UPDATE_KEY`, Ed25519): its update.json is then taken only with a good `sig` over what it
+//! (`SwitchUpdateKey`, Ed25519): its update.json is then taken only with a good `sig` over what it
 //! names. Either way, an update goes in only when it's signed by the same team as the app running.
 //!
 //! On Windows (update_windows.rs) the same, from the same release: `update-windows.json` beside the
@@ -27,6 +27,7 @@
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::process::Command;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -36,7 +37,7 @@ use crate::settings::{UpdateNow, Updates as Told};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::helpers::{now_ms, support, write_atomic};
+use super::helpers::{named, now_ms, support, write_atomic};
 use crate::local::local;
 use crate::net::Net;
 
@@ -46,14 +47,11 @@ const TYPING_MS: f64 = 60_000.;
 const BACKOFF_MS: f64 = 10. * 60_000.;
 const BACKOFF_MAX_MS: f64 = 6. * 60. * 60_000.;
 
-pub const FEED: Option<&str> = option_env!("SWITCH_GPUI_UPDATES");
+pub static FEED: LazyLock<Option<String>> = LazyLock::new(|| named("SwitchUpdates", option_env!("SWITCH_GPUI_UPDATES")));
 /// The feed's Ed25519 public key, base64; none for a feed that isn't signed (the tailnet's).
-const KEY: Option<&str> = option_env!("SWITCH_UPDATE_KEY");
+static KEY: LazyLock<Option<String>> = LazyLock::new(|| named("SwitchUpdateKey", option_env!("SWITCH_UPDATE_KEY")));
 /// The build's version; a build that names none is "0.0.1", as the desktop's.
-pub const VERSION: &str = match option_env!("SWITCH_APP_VERSION") {
-    Some(v) if !v.is_empty() => v,
-    _ => "0.0.1",
-};
+pub static VERSION: LazyLock<String> = LazyLock::new(|| named("CFBundleShortVersionString", option_env!("SWITCH_APP_VERSION")).unwrap_or_else(|| "0.0.1".into()));
 pub const HASH: &str = match option_env!("SWITCH_BUILD_HASH") {
     Some(h) => h,
     None => "",
@@ -84,7 +82,7 @@ fn signed_part(i: &Info) -> String {
 
 /// The update.json is the feed's own, when the build names a key.
 fn verified(i: &Info) -> Result<(), String> {
-    let Some(key) = KEY.filter(|k| !k.is_empty()) else { return Ok(()) };
+    let Some(key) = KEY.as_deref() else { return Ok(()) };
     use base64::Engine;
     let b64 = base64::engine::general_purpose::STANDARD;
     let key: [u8; 32] = b64.decode(key).ok().and_then(|k| k.try_into().ok()).ok_or("the build's update key is bad")?;
@@ -271,7 +269,7 @@ fn pending_file() -> PathBuf {
 }
 
 fn remember(info: &Info) -> Result<(), String> {
-    let record = Pending { from: HASH.into(), version: VERSION.into(), feed: FEED.unwrap_or_default().into(), info: info.clone() };
+    let record = Pending { from: HASH.into(), version: VERSION.clone(), feed: FEED.clone().unwrap_or_default(), info: info.clone() };
     let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
     write_atomic(&pending_file(), &bytes, None).map_err(|e| e.to_string())
 }
@@ -284,8 +282,8 @@ fn restore() -> Result<Option<Ready>, String> {
     };
     let pending: Pending = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let info = pending.info;
-    if pending.from != HASH || pending.version != VERSION || Some(pending.feed.as_str()) != FEED
-        || info.hash.is_empty() || info.hash == HASH || info.version == VERSION || tried().is_some_and(|t| t.hash == info.hash) {
+    if pending.from != HASH || pending.version != *VERSION || Some(&pending.feed) != FEED.as_ref()
+        || info.hash.is_empty() || info.hash == HASH || info.version == *VERSION || tried().is_some_and(|t| t.hash == info.hash) {
         return Ok(None);
     }
     verified(&info)?;
@@ -331,7 +329,7 @@ pub fn entity(cx: &App) -> Entity<Updates> {
 }
 
 fn state(ready: &Option<Ready>) -> Update {
-    Update { current: label(VERSION, HASH), waiting: ready.as_ref().map(|r| label(&r.info.version, &r.info.hash)).unwrap_or_default() }
+    Update { current: label(&VERSION, HASH), waiting: ready.as_ref().map(|r| label(&r.info.version, &r.info.hash)).unwrap_or_default() }
 }
 
 /// Settings hears what's running and what waits.
@@ -437,7 +435,7 @@ fn check_quietly(cx: &mut AsyncApp) {
 
 fn check(cx: &mut App) {
     let e = entity(cx);
-    let Some(feed) = FEED else { return };
+    let Some(feed) = FEED.as_deref() else { return };
     if e.read(cx).checking {
         return;
     }
@@ -492,7 +490,7 @@ fn folder(hash: &str) -> &str {
 async fn fetch(feed: &str, waiting: Option<&str>) -> Result<Option<Ready>, String> {
     let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
     let info: Info = http.get(format!("{feed}/{}", sys::MANIFEST)).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
-    if info.hash.is_empty() || info.hash == HASH || info.version == VERSION || waiting == Some(info.hash.as_str()) {
+    if info.hash.is_empty() || info.hash == HASH || info.version == *VERSION || waiting == Some(info.hash.as_str()) {
         return Ok(None);
     }
     verified(&info)?;
@@ -546,7 +544,7 @@ fn put_in(mode: Apply, cx: &mut App) {
             cx.notify();
         })
     };
-    if want.hash.is_empty() || want.hash == HASH || want.version == VERSION {
+    if want.hash.is_empty() || want.hash == HASH || want.version == *VERSION {
         drop_ready(cx);
         return;
     }
@@ -601,9 +599,9 @@ pub use sys::headless;
 /// `--update`, without a window: the feed's newest fetched, checked and put in where this app is,
 /// then the core it carries (platform::standalone). Answers what it did.
 pub fn headless() -> Result<String, String> {
-    let feed = FEED.ok_or("this build has no feed")?.trim_end_matches('/').to_string();
+    let feed = FEED.as_deref().ok_or("this build has no feed")?.trim_end_matches('/').to_string();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let Some(ready) = rt.block_on(fetch(&feed, None))? else { return Ok(format!("{} is the newest", label(VERSION, HASH))) };
+    let Some(ready) = rt.block_on(fetch(&feed, None))? else { return Ok(format!("{} is the newest", label(&VERSION, HASH))) };
     let live = sys::live().ok_or("not in an app")?;
     let aside = live.with_extension(format!("old-{}", std::process::id()));
     std::fs::rename(&live, &aside).map_err(|e| e.to_string())?;

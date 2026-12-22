@@ -71,7 +71,7 @@ fn keep(all: &[Report]) {
 }
 
 fn build() -> String {
-    super::update::VERSION.to_string()
+    super::update::VERSION.clone()
 }
 
 fn add(kind: &str, at: f64, summary: String, screen: String, trail: Vec<String>, report: Option<String>) -> String {

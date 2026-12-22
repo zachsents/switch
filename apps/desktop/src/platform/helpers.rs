@@ -57,22 +57,31 @@ pub fn is_live() -> bool {
     !crate::outbox::quiet() && bundle().and_then(|b| canon(&b)).is_some_and(|b| Some(b) == canon(std::path::Path::new("/Applications/Switchboard.app")))
 }
 
-/// The app's id on Windows, as its build names it (`SWITCH_APP_ID`, bundle.sh's); `switch.local.dev`
-/// for a build that names none.
-#[cfg(windows)]
-pub static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| option_env!("SWITCH_APP_ID").filter(|s| !s.is_empty()).unwrap_or("switch.local.dev").to_string());
-
-/// The app's id, as its bundle says; `switch.local.dev` outside one.
+/// The app bundle's Info.plist: empty outside one.
 #[cfg(not(windows))]
-pub static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+static INFO: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
     bundle()
-        .and_then(|app| {
-            let out = std::process::Command::new("/usr/bin/plutil").args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"]).arg(app.join("Contents/Info.plist")).output().ok()?;
-            out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "switch.local.dev".into())
+        .and_then(|app| std::process::Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(app.join("Contents/Info.plist")).output().ok())
+        .and_then(|out| serde_json::from_slice(&out.stdout).ok())
+        .unwrap_or_default()
 });
+
+/// Who this build is, by a key of its bundle's Info.plist (scripts/info.sh): its id, version, feed.
+/// The app is compiled in public, for no one (.github/workflows/desktop.yml), and named only as
+/// it's signed, which seals the file.
+#[cfg(not(windows))]
+pub fn named(key: &str, _built: Option<&str>) -> Option<String> {
+    INFO.get(key)?.as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// Who this build is, as it was compiled (`built`): Windows has no Info.plist.
+#[cfg(windows)]
+pub fn named(_key: &str, built: Option<&str>) -> Option<String> {
+    built.filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// The app's id; `switch.local.dev` for a build that names none.
+pub static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| named("CFBundleIdentifier", option_env!("SWITCH_APP_ID")).unwrap_or_else(|| "switch.local.dev".into()));
 
 /// The app's own state folder: ~/Library/Application Support/<id>.
 #[cfg(target_os = "macos")]

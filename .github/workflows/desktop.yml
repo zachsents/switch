@@ -1,0 +1,64 @@
+# The desktop app for Mac, one commit's: compiled and bundled on a hosted Mac for the deploy's app lane
+# (scripts/hosted-app.sh starts it and takes what it made), which names, signs and publishes it where
+# the keys are. This is public, its log and artifact too: it's given a commit of this repository and
+# nothing else, and the app it makes is no one's (apps/desktop/scripts/info.sh).
+#
+# One build runs at a time and the newest waits: GitHub drops a waiting one when a newer comes.
+name: Desktop build
+run-name: Desktop ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "The commit to build, in full"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build
+
+jobs:
+  build:
+    # A standard runner (free for a public repository), never a larger one (-large, -xlarge: billed).
+    runs-on: xcode-27
+    env:
+      # The Xcode it builds with, whichever the runner has by default.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      SWITCH_APP_NAME: Switch
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      # The crates it's built on, kept by lockfile and toolchain: with them a build takes minutes.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/desktop/target
+          key: desktop-${{ hashFiles('.github/workflows/desktop.yml', 'apps/desktop/rust-toolchain.toml') }}-${{ hashFiles('apps/desktop/Cargo.lock') }}
+          restore-keys: desktop-${{ hashFiles('.github/workflows/desktop.yml', 'apps/desktop/rust-toolchain.toml') }}-
+
+      - name: Bundle
+        timeout-minutes: 45
+        working-directory: apps/desktop
+        run: |
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          sh scripts/bundle.sh --locked
+          git rev-parse HEAD > build/revision
+          COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C build -cf "$RUNNER_TEMP/app.tar" Switch.app app.entitlements revision
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: ${{ runner.temp }}/app.tar
+          if-no-files-found: error
+          retention-days: 1

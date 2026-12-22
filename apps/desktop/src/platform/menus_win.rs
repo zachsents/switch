@@ -445,7 +445,7 @@ pub mod about {
     impl Render for About {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let l = cx.global::<Look>().clone();
-            let version = crate::platform::update::VERSION;
+            let version = crate::platform::update::VERSION.as_str();
             div()
                 .size_full()
                 .bg(l.bg)
