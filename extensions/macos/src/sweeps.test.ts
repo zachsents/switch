@@ -326,6 +326,8 @@ describe("tidyAppClones, a running app's own", () => {
     const earlier = at("code_sign_clone.cccccc", "Example.app.bundle")
     const before = new Date(Date.now() - 5 * 3_600_000)
     utimesSync(earlier, before, before)
+    // A folder's time is finer than the clock's: made this millisecond, it's newer than now.
+    await Bun.sleep(50)
     await tidyAppClones(path.join(base, "X"), 0).finally(() => {
       app.kill()
     })
