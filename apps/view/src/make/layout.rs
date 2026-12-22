@@ -759,7 +759,11 @@ mod tests {
         assert_eq!(lined(&mut Made::with(row, people.clone())), [false, false]);
         let mut m = Made::phone("col @people\n  text ^name\n", people.clone());
         assert_eq!((lined(&mut m), m.at("n1/a/n2").style.pad[0]), ([true, false], 12.), "words alone are as tall as a line");
-        assert_eq!(lined(&mut Made::phone("col @people gap:2\n  text ^name\n", people.clone())), [false, false], "a gap says they're no lines");
+        let mut m = Made::phone("col @people gap:1\n  text ^name\n", people.clone());
+        assert_eq!((lined(&mut m), gap(&mut m, "n1")), ([true, false], 0.), "close is what lines are");
+        for set in ["gap:0", "gap:2"] {
+            assert_eq!(lined(&mut Made::phone(&format!("col @people {set}\n  text ^name\n"), people.clone())), [false, false], "{set} says they're no lines");
+        }
         // What has a line of its own, or stands as a region, gets none.
         assert_eq!(lined(&mut Made::phone("col @people\n  status ^name\n", people.clone())), [false, false]);
         assert_eq!(Made::phone("col @people\n  card ^name\n    text \"a\"\n", people).at("n1/a/n2").style.paint.lines[2].as_ref().map(|e| e.weight), Some(Weight::Strong));
