@@ -84,7 +84,7 @@ targets:
         INFOPLIST_FILE: Info.plist
     # Its tests run with it (hosted Macs only); an archive is the app alone.
     scheme:
-      testTargets: [SwitchboardTests]
+      testTargets: [SwitchboardTests, HandsTests]
   SwitchboardTests:
     type: bundle.unit-test
     platform: iOS
@@ -98,6 +98,18 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/../view/include
+  HandsTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: HandsTests
+        type: syncedFolder
+    dependencies:
+      - target: Switchboard
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
   NotificationService:
     type: app-extension
     platform: iOS

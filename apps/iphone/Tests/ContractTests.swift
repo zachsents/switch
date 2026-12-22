@@ -3,7 +3,7 @@ import XCTest
 @testable import Switchboard
 
 /// The shared tree as the app reads it: every part of the engine's sample, no field passed over.
-final class ContractTests: XCTestCase {
+@MainActor final class ContractTests: XCTestCase {
   private func names(_ data: Data) -> Set<String> {
     var found: Set<String> = []
     func walk(_ v: JSON) {
@@ -22,11 +22,21 @@ final class ContractTests: XCTestCase {
     let parts = names(JotEngine.sampleData(opened: true))
     let known = [
       "flow", "grid", "over", "scroll", "rule", "text", "icon", "mark", "image", "swatch", "markdown", "code", "key", "switch", "check", "slider",
-      "segmented", "select", "field", "when", "wheel", "popup", "menu", "modal", "toast", "swipe", "pager", "feed", "model", "video", "audio",
-      "canvas", "shader", "html", "widget", "pair", "row", "pick", "tick", "entry", "diff", "gallery", "meter", "chart",
+      "segmented", "select", "field", "when", "wheel", "popup", "menu", "modal", "toast", "swipe", "pager", "feed", "audio",
+      "canvas", "shader", "html", "pair", "row", "pick", "tick", "entry", "diff", "gallery", "meter", "chart",
     ]
     XCTAssertEqual(known.filter { !parts.contains($0) }, [], "the sample shows every part")
     XCTAssertEqual(parts.subtracting(known), [], "the app knows every part")
+  }
+
+  /// The parts the shared sample leaves out, as view.rs writes them.
+  func testPartsTheSampleLeavesOut() throws {
+    let all = [
+      #"{"id":"v","part":"video","src":"https://a.test/v.mp4","poster":"","controls":true}"#,
+      #"{"id":"m","part":"model","src":"https://a.test/m.stl"}"#,
+      #"{"id":"w","part":"widget","app":"clock","name":"timers","input":{"a":1}}"#,
+    ]
+    for json in all { XCTAssertNoThrow(try JSONDecoder().decode(Jot.View.self, from: Data(json.utf8)), json) }
   }
 
   /// Each view as its JSON has it, against the names the decoder asked for by the path they're at.

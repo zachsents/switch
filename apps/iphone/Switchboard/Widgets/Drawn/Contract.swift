@@ -65,7 +65,8 @@ nonisolated enum Jot {
       part = try Part(from: decoder)
       style = try f("style", Style())
       on = try f("on", On())
-      said = try f("said", Said())
+      // A chart of an older engine has a `said` of its own here, a yes or no.
+      said = (try? f.maybe("said") as Bool?) == nil ? try f("said", Said()) : Said()
       tip = try f.maybe("tip")
     }
 
@@ -927,7 +928,7 @@ nonisolated enum Jot {
       max = try f.maybe("max")
       limit = try f.maybe("limit")
       lit = try f.maybe("lit")
-      said = try f("said", false)
+      said = try f("figures", (try? f.maybe("said") as Bool?) ?? false)
       height = try f.maybe("height")
     }
   }

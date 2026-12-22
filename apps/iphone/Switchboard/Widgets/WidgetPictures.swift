@@ -10,11 +10,14 @@
   /// `-widgetPicturesOut <folder>` as `<name>.<old|new>.<width>.<light|dark>.png`, then says
   /// `widgetPictures: done <n>` on stderr. The folder `sample` is the shared tree of every part, and
   /// each thing it opens on its own. `-widgetPicturesOnly <words>` draws only the names that hold
-  /// them; `-widgetPicturesWidths 393` and `-widgetPicturesText 1.6` set the widths and the text's size.
+  /// them; ones already in the folder are left, and after `-widgetPicturesMost` of them it ends, saying
+  /// `widgetPictures: more`, to be started again with its memory back. `-widgetPicturesWidths 393` and `-widgetPicturesText 1.6` set the widths and the text's size.
   struct WidgetPictures: View {
     let folder: String
 
     static func say(_ words: String) { FileHandle.standardError.write(Data("widgetPictures: \(words)\n".utf8)) }
+
+    private static var drawn = 0
 
     private static func setting(_ key: String) -> String? { UserDefaults.standard.string(forKey: key) }
 
@@ -102,6 +105,13 @@
     /// kept as a PNG at two pixels a point.
     static func picture(_ view: some View, name: String, width: CGFloat, scheme: UIUserInterfaceStyle, settle: Double = 0.5) async {
       guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+      let to = out.appending(path: "\(name).png")
+      if FileManager.default.fileExists(atPath: to.path()) { return }
+      if drawn >= Int(setting("widgetPicturesMost") ?? "") ?? .max {
+        say("more")
+        exit(0)
+      }
+      drawn += 1
       let root = VStack(spacing: 0) { view }.frame(width: width, alignment: .topLeading).background(SIS.paper).ignoresSafeArea()
       let host = UIHostingController(rootView: root)
       host.safeAreaRegions = []
@@ -120,12 +130,15 @@
       try? await Task.sleep(for: .seconds(settle / 2))
       let format = UIGraphicsImageRendererFormat()
       format.scale = 2
-      let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: tall), format: format).image { _ in
-        host.view.drawHierarchy(in: CGRect(x: 0, y: 0, width: width, height: tall), afterScreenUpdates: true)
+      autoreleasepool {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: tall), format: format).image { _ in
+          host.view.drawHierarchy(in: CGRect(x: 0, y: 0, width: width, height: tall), afterScreenUpdates: true)
+        }
+        try? image.pngData()?.write(to: to)
       }
-      try? image.pngData()?.write(to: out.appending(path: "\(name).png"))
       window.isHidden = true
       window.rootViewController = nil
+      window.windowScene = nil
     }
   }
 

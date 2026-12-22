@@ -23,6 +23,8 @@ struct SwitchboardApp: App {
           WidgetFixture(path: path)
         } else if let folder = UserDefaults.standard.string(forKey: "widgetPictures") {
           WidgetPictures(folder: folder)
+        } else if WidgetHands.tree != nil {
+          WidgetHands()
         } else {
           root
         }

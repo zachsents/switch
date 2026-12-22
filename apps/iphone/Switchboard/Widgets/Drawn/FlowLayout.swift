@@ -136,12 +136,13 @@ nonisolated struct FlowLayout: Layout {
 
     func held(_ v: CGFloat, _ least: CGFloat?, _ most: CGFloat?) -> CGFloat { max(0, max(least ?? 0, min(most ?? .infinity, v))) }
 
+    /// Never narrower or shorter than its padding.
     func heldWidth(_ i: Int, _ v: CGFloat, _ room: CGFloat?) -> CGFloat {
-      held(v, len(styles[i].minW, room), len(styles[i].maxW, room))
+      max((styles[i].pad[1] + styles[i].pad[3]) * k, held(v, len(styles[i].minW, room), len(styles[i].maxW, room)))
     }
 
     func heldHeight(_ i: Int, _ v: CGFloat, _ room: CGFloat?) -> CGFloat {
-      held(v, len(styles[i].minH, room), len(styles[i].maxH, room))
+      max((styles[i].pad[0] + styles[i].pad[2]) * k, held(v, len(styles[i].minH, room), len(styles[i].maxH, room)))
     }
 
     /// The width its style gives it: its own, or its height's by its shape.
@@ -299,9 +300,21 @@ nonisolated struct FlowLayout: Layout {
       var tall = flow.gap * k * CGFloat(kids.count - 1)
       for i in kids {
         let kid = columnWidth(i, flow, w, height: inner.h)
-        tall += height(i, at: kid, inner.h) + marginDown(i)
+        tall += sideDown(i, at: kid, inner.h).hypothetical + marginDown(i)
       }
       return CGSize(width: w, height: tall)
+    }
+
+    /// A kid of a column as flexbox shares its length: one that grows starts from nothing, whatever
+    /// height it says, and never goes under what it holds.
+    mutating func sideDown(_ i: Int, at w: CGFloat, _ room: CGFloat?) -> Flex.Side {
+      let own = height(i, at: w, room)
+      let scrolls = styles[i].clip || views[i][Scrolls.self]
+      let floor = len(styles[i].minH, room) ?? (scrolls && room != nil ? 0 : min(own, styles[i].h == nil ? own : ask(i, w, nil).height))
+      let pad = (styles[i].pad[0] + styles[i].pad[2]) * k
+      return Flex.Side(
+        base: styles[i].grow > 0 ? 0 : own, least: max(pad, floor), most: max(pad, len(styles[i].maxH, room) ?? .infinity), grow: styles[i].grow,
+        keep: styles[i].keep, margin: marginDown(i))
     }
 
     mutating func downward(_ flow: Jot.Flow, _ inner: CGSize) -> [Frame] {
@@ -314,13 +327,7 @@ nonisolated struct FlowLayout: Layout {
       for i in kids {
         let w = columnWidth(i, flow, inner.width, height: inner.height)
         widths.append(w)
-        let own = height(i, at: w, inner.height)
-        let scrolls = styles[i].clip || views[i][Scrolls.self]
-        let floor = len(styles[i].minH, inner.height) ?? (scrolls ? 0 : min(own, styles[i].h == nil ? own : ask(i, w, nil).height))
-        sides.append(
-          Flex.Side(
-            base: styles[i].grow > 0 ? 0 : own, least: floor, most: len(styles[i].maxH, inner.height) ?? .infinity, grow: styles[i].grow,
-            keep: styles[i].keep, margin: marginDown(i)))
+        sides.append(sideDown(i, at: w, inner.height))
       }
       let heights = Flex.shared(sides, in: inner.height, gap: gap)
       let used = zip(heights, sides).reduce(0) { $0 + $1.0 + $1.1.margin } + gap * CGFloat(kids.count - 1)
