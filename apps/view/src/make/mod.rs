@@ -162,6 +162,15 @@ impl In {
 /// States data turns on: a prop of the same name that holds.
 const STATES: [&str; 8] = ["running", "ringing", "paused", "alert", "needs", "conflict", "pending", "failed"];
 
+/// Whether what's done in it stays where it's done (`meta private`): the core isn't told, so another copy has its own.
+pub(crate) fn private(ui: &Ui) -> bool {
+    let mut any = false;
+    if let Some(root) = &ui.tree.root {
+        root.each(&mut |n| any |= n.kind == "meta" && (n.options.iter().any(|o| o == "private") || truthy(&ui.store.prop(n, "private", &At::default()))));
+    }
+    any
+}
+
 /// What the widget says of itself (`meta`).
 pub(crate) fn meta(ui: &Ui) -> Meta {
     let mut out = Meta::default();

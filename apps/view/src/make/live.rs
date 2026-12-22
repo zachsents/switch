@@ -907,6 +907,20 @@ mod tests {
             json!({ "session": "a", "kind": "key", "key": "Enter", "mods": ["shift"], "keys": "shift+Enter" }),
             json!({ "session": "a", "kind": "scroll", "x": 1, "y": 2, "dx": 0, "dy": 42.5 }),
         ]);
+        // What's typed in it can be a password: no client writes these down.
+        assert!(m.asked.iter().all(|e| matches!(e, crate::Effect::Act { private: true, .. })), "{:?}", m.asked);
+    }
+
+    #[test]
+    fn a_hand_on_a_feed_that_failed_is_said_though_the_next_is_out() {
+        let mut m = Made::with("feed tool:view args:@input ratio:1.6 interactive !input\n", json!({ "input": { "session": "a" } }));
+        let click = |m: &mut Made| m.send("n1", Event::Input { value: json!({ "kind": "click", "x": 1, "y": 1 }) });
+        let error = |m: &mut Made| { let Part::Feed(f) = &m.view().part else { panic!() }; f.error.clone() };
+        let call = |e: Vec<crate::Effect>| match e.into_iter().next() { Some(crate::Effect::Act { call, .. }) => call, e => panic!("{e:?}") };
+        let first = call(click(&mut m));
+        click(&mut m);
+        m.ui.settled(&first, Err("The tab closed".into()));
+        assert_eq!(error(&mut m), "The tab closed");
     }
 
     #[test]
