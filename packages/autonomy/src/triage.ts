@@ -230,6 +230,7 @@ export const triageConfig = {
 interface Note {
   readonly seq: number
   readonly home: number
+  readonly verdict: string
   readonly note: string
   readonly time: number
 }
@@ -238,7 +239,7 @@ interface Note {
 export const notesSince = (db: Database, space: SpaceId, since: number): Note[] =>
   db
     .query<EventRow & Note & { received: number }, [string, number, number]>(
-      `SELECT e.*, n.home, n.note, coalesce(g.time, e.time) AS received
+      `SELECT e.*, n.home, n.verdict, n.note, coalesce(g.time, e.time) AS received
          FROM triage_notes n CROSS JOIN events e ON e.seq = n.seq
          LEFT JOIN events g ON g.id = 'tag:' || e.id
          WHERE n.space = ?1 AND n.seq > ?2 AND n.time >= coalesce(g.time, e.time) - ?3 AND NOT ${removedFrom("n.seq", "?1")} ORDER BY n.seq`,
@@ -246,7 +247,9 @@ export const notesSince = (db: Database, space: SpaceId, since: number): Note[] 
     .all(space, since, LATE_MS)
     .flatMap((row) => {
       const { time, historical } = activityOf(stored(row), row.received)
-      return historical ? [] : [{ seq: row.seq, home: row.home, note: row.note, time }]
+      return historical
+        ? []
+        : [{ seq: row.seq, home: row.home, verdict: row.verdict, note: row.note, time }]
     })
 
 const SYSTEM = `You triage events for Switch, the user's personal agent. Switch keeps a tree of spaces (projects and sub-projects), each with one master thread and an agent working in it. Every event below already lives in one space (given). For each event decide:
@@ -2214,7 +2217,6 @@ export const makeTriage = (config: TriageConfig) =>
     const note = (space: SpaceId, seq: number) =>
       delta(space, seq).pipe(
         Effect.provideService(Brain, brain),
-        Effect.provideService(Models, models),
         Effect.orElseSucceed(() => ""),
       )
 
@@ -2224,37 +2226,53 @@ export const makeTriage = (config: TriageConfig) =>
 /** The Triage slot the core leaves open. */
 export const triageLayer = (config: TriageConfig) => Layer.effect(TriageSlot, makeTriage(config))
 
-const DELTA_CHARS = 500
+/** What a space's notes take before a turn: nine in ten runs of them past 600 characters fit whole. */
+const DELTA_CHARS = 3000
+
+const noteTime = (time: number) =>
+  new Date(time).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
 
 /**
- * What changed in a space since `since` (a seq), about 500 characters: its notes, newest kept
- * when they're too many, compressed by the triage model when they run long.
+ * Notes as a turn reads them, oldest first, whole: the same words again are one line, at its
+ * latest. Too long for `max`, what woke the space stays before what didn't, newest first in each,
+ * and a line says how many were left out.
  */
+export const notesText = (
+  notes: readonly Pick<Note, "home" | "verdict" | "note" | "time">[],
+  max = DELTA_CHARS,
+) => {
+  const last = new Map<string, { note: (typeof notes)[number]; times: number }>()
+  for (const note of notes) {
+    const key = `${String(note.home)} ${note.note}`
+    const times = (last.get(key)?.times ?? 0) + 1
+    last.delete(key)
+    last.set(key, { note, times })
+  }
+  const lines = [...last.values()].map(({ note, times }) => ({
+    wake: note.verdict === "wake",
+    times,
+    text: `- ${noteTime(note.time)} ${note.note}${times > 1 ? ` (${String(times)} times)` : ""}${note.home === 1 ? "" : " (mentioned)"}`,
+  }))
+  const newest = lines.toReversed()
+  const kept = new Set<(typeof lines)[number]>()
+  let size = 0
+  for (const line of [...newest.filter((l) => l.wake), ...newest.filter((l) => !l.wake)]) {
+    size += line.text.length + 1
+    if (size > max) {
+      break
+    }
+    kept.add(line)
+  }
+  const out = lines.filter((l) => !kept.has(l)).reduce((n, l) => n + l.times, 0)
+  return [
+    ...(out > 0 ? [`- (${String(out)} more not shown: brain_query has their events)`] : []),
+    ...lines.filter((l) => kept.has(l)).map((l) => l.text),
+  ].join("\n")
+}
+
+/** What changed in a space since `since` (a seq): its notes, as triage wrote them. No model: a turn waits on it. */
 export const delta = (space: SpaceId, since: number) =>
   Effect.gen(function* delting() {
     const brain = yield* Brain
-    const models = yield* Models
-    const notes = yield* brain.read(notesSinceRead, space, since)
-    if (notes.length === 0) {
-      return ""
-    }
-    const lines = notes.map(
-      (n) =>
-        `- ${new Date(n.time).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })} ${n.note}${n.home === 1 ? "" : " (mentioned)"}`,
-    )
-    const all = lines.join("\n")
-    if (all.length <= DELTA_CHARS * 1.2) {
-      return all
-    }
-    const done = yield* Effect.option(
-      models.complete(
-        "triage",
-        `Compress these notes on what changed in one space into at most ${DELTA_CHARS} characters, newest and most consequential first. Keep names, numbers and times. Plain lines starting with "- ", nothing else.`,
-        lines.slice(-60).join("\n"),
-      ),
-    )
-    const short = done._tag === "Some" ? done.value.text.trim() : ""
-    return short === ""
-      ? lines.slice(-6).join("\n").slice(-DELTA_CHARS)
-      : short.slice(0, DELTA_CHARS * 1.2)
+    return notesText(yield* brain.read(notesSinceRead, space, since))
   })

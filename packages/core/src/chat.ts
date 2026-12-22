@@ -434,9 +434,16 @@ const chat = Effect.gen(function* chatting() {
     replies: readonly string[],
   ) {
     const name = (yield* brain.read(spacesRead)).find((s) => s.id === space)?.name ?? space
-    // The process starts while the effort is decided.
+    // The process starts, and what its delta recalls, while the effort is decided. Files' lines
+    // aren't known yet, so a message with some recalls as its turn starts.
     yield* Effect.forkDetach(
-      Effect.ignore(sessions.warm(threadOf(space), { title: name }), { log: "Warn" }),
+      Effect.ignore(
+        sessions.warm(threadOf(space), {
+          title: name,
+          ...(attachments.length === 0 && { ahead: turnText(text, replying, replies) }),
+        }),
+        { log: "Warn" },
+      ),
     )
     // Their words: each reply to what it replies to, then what they said in general.
     const words = [...replies, text].filter((s) => s.trim() !== "").join("\n\n")

@@ -4,7 +4,15 @@ import { Effect } from "effect"
 import { EventId } from "@switch/brain"
 import type { StoredEvent } from "@switch/brain"
 
-import { answerAll, checkedReply, clip, importOf, mergedReply, replyOf } from "./triage.ts"
+import {
+  answerAll,
+  checkedReply,
+  clip,
+  importOf,
+  mergedReply,
+  notesText,
+  replyOf,
+} from "./triage.ts"
 
 const wake = { v: "wake", acts: true, person: true, mentions: ["team"], meets: ["job"] }
 const history = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`e${String(i)}`, "i"]))
@@ -105,4 +113,41 @@ test("only the known import's old messages pass unsorted", () => {
   expect(importOf(text(3_900_000, old, { time: 1_797_211_804_994 }))).toBeUndefined()
   expect(importOf(text(3_900_000, old, { source: "mail" }))).toBeUndefined()
   expect(importOf(text(3_900_000, old, { type: "texts.chat" }))).toBeUndefined()
+})
+
+// Dec 21: a wake's turn started 5.8 s late, all of it a model session compressing 20 notes to 500
+// characters. What a turn waits on is only ever the notes themselves.
+const at = (minute: number, words: string, verdict = "note", home = 1) => ({
+  home,
+  verdict,
+  note: words,
+  time: new Date(2026, 11, 21, 19, minute).getTime(),
+})
+
+test("a space's notes reach a turn whole, the same words once", () => {
+  const notes = [
+    at(1, "Inbox: 3480 unread"),
+    at(2, "PR 71 passed"),
+    at(3, "Inbox: 3480 unread"),
+    at(4, "Rod order shipped", "wake", 0),
+  ]
+  const lines = notesText(notes).split("\n")
+  expect(lines).toHaveLength(3)
+  expect(lines[0]).toEndWith("PR 71 passed")
+  expect(lines[1]).toEndWith("Inbox: 3480 unread (2 times)")
+  expect(lines[2]).toEndWith("Rod order shipped (mentioned)")
+  expect(notesText([])).toBe("")
+})
+
+test("too many notes keep what woke the space, then the newest, and count the rest", () => {
+  const notes = [
+    at(0, "Payment failed", "wake"),
+    ...Array.from({ length: 50 }, (_, i) => at(i + 1, `Build ${String(i)} passed`)),
+  ]
+  const kept = notesText(notes, 300)
+  const lines = kept.split("\n")
+  expect(kept.length).toBeLessThan(380)
+  expect(lines[0]).toStartWith(`- (${String(51 - (lines.length - 1))} more not shown`)
+  expect(lines[1]).toEndWith("Payment failed")
+  expect(lines.at(-1)).toEndWith("Build 49 passed")
 })

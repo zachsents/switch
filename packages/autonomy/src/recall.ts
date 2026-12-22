@@ -7,7 +7,8 @@
 // - triggered: memories tied to an action, filtered the same way right before a matching tool call.
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { Memory as MemorySlot } from "@switch/agent"
+import { Memory as MemorySlot, stepped } from "@switch/agent"
+import type { Step } from "@switch/agent"
 import { allSpaces, Brain, defineRead, EventId, whoOf, saidSql } from "@switch/brain"
 import { Models } from "@switch/models"
 import type { Question } from "@switch/models"
@@ -360,12 +361,22 @@ const candidatesRead = defineRead(
   { urgent: "heavy" },
 )
 
+/**
+ * How long recall waits for the message's vector (over 200 messages: 0.39 s at the median, 0.79 s
+ * at most) before it judges what the words alone find, which holds 59% of what both do.
+ */
+const EMBED_WAIT = "1500 millis" as const
+
 /** Candidates for `query`: vector top 20 and full-text top 20, minus what `skip` holds. */
-export const candidates = (query: string, skip: ReadonlySet<string>, k = K) =>
+export const candidates = (query: string, skip: ReadonlySet<string>, k = K, step?: Step) =>
   Effect.gen(function* finding() {
     const brain = yield* Brain
     const models = yield* Models
-    const q = yield* Effect.option(models.embed([query]))
+    const q = yield* stepped(
+      step,
+      "embed",
+      Effect.option(Effect.timeout(models.embed([query]), EMBED_WAIT)),
+    )
     const vector = q._tag === "Some" && q.value.vectors[0] ? q.value.vectors[0] : null
     return yield* brain.read(candidatesRead, query, vector, skip, k)
   })
@@ -408,6 +419,8 @@ export interface RecallOptions {
   readonly skip?: ReadonlySet<string>
   /** Record what's kept as used (default true). */
   readonly record?: boolean
+  /** Hears how long its model calls took. */
+  readonly step?: Step
 }
 
 /** What applies to this message: searched, then filtered loosely. */
@@ -422,13 +435,14 @@ export const situational = (space: SpaceId, message: string, options: RecallOpti
     )
     const where = options.title === undefined ? name : `${name} / ${options.title}`
     const query = `${message}\nSpace: ${where}${before === "" ? "" : `\nBefore: ${before}`}`
-    const found = yield* candidates(query, skip)
+    const found = yield* candidates(query, skip, K, options.step)
     const context = `The user's message: ${message.slice(0, 1500)}\nSpace: ${where}${before === "" ? "" : `\nThe exchange before it: ${before}`}`
-    const kept = yield* filter(
-      context,
-      "Which of my memories apply to answering this message?",
-      SITUATIONAL,
-      found,
+    // Never skipped for a close match: over 200 messages, the nearest five by words and vector
+    // were ones it keeps 19% of the time.
+    const kept = yield* stepped(
+      options.step,
+      "judge",
+      filter(context, "Which of my memories apply to answering this message?", SITUATIONAL, found),
     )
     if (options.record !== false) {
       yield* used(space, kept)
@@ -536,8 +550,8 @@ export const memoryLayer = Layer.effect(
       e.pipe(Effect.provideService(Brain, brain), Effect.provideService(Models, models))
     return {
       core: (space: SpaceId) => brain.read(coreRead, space),
-      recall: (space: SpaceId, text: string) =>
-        provide(situational(space, text)).pipe(
+      recall: (space: SpaceId, text: string, step?: Step) =>
+        provide(situational(space, text, step === undefined ? {} : { step })).pipe(
           Effect.map(render),
           Effect.orElseSucceed(() => ""),
         ),

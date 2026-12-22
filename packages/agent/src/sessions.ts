@@ -80,7 +80,7 @@ import type { Image, Runner } from "./provider.ts"
 import { build } from "./transcript.ts"
 import { absorb, endOf, event, newTurn, owe, steerPriority } from "./turn.ts"
 import type { Running } from "./turn.ts"
-import type { ReportsShape } from "./slots.ts"
+import type { ReportsShape, Step } from "./slots.ts"
 
 export interface SessionsConfig {
   /** Identity. A process keeps the system prompt it started with. */
@@ -115,7 +115,13 @@ export interface SessionsConfig {
   readonly share?: Effect.Effect<Share | null>
   readonly permissions?: Permissions
   /** What goes before each message: what changed since the thread last looked, and now. */
-  readonly delta?: (thread: Thread, text: string, steering?: boolean) => Effect.Effect<string>
+  readonly delta?: (
+    thread: Thread,
+    text: string,
+    options?: { readonly steering?: boolean; readonly step?: Step },
+  ) => Effect.Effect<string>
+  /** Starts what the delta before `text` asks models for, as the message arrives: `delta` takes it up. */
+  readonly ahead?: (thread: ThreadId, text: string) => Effect.Effect<void>
   /** How long a process stays open after a turn. */
   readonly liveMs?: number
   readonly cacheTtlMs?: number
@@ -177,6 +183,8 @@ export interface SendOptions {
    * can't lose it, and sending it again does nothing.
    */
   readonly id?: string
+  /** `warm`'s: the words the message will be sent with. */
+  readonly ahead?: string
 }
 
 export interface SessionsShape {
@@ -186,7 +194,10 @@ export interface SessionsShape {
     text: string,
     options?: SendOptions,
   ) => Effect.Effect<TurnId, NoHost | Rejected>
-  /** Opens the thread and starts its process ahead of a message, so the message doesn't wait for it. */
+  /**
+   * Opens the thread and starts its process ahead of a message, so the message doesn't wait for it;
+   * with the message's words (`ahead`), what its delta asks models for too, unless it joins a turn.
+   */
   readonly warm: (thread: ThreadId, options?: SendOptions) => Effect.Effect<void, NoHost | Rejected>
   /**
    * A "wake" item: after the step under way of a running turn, or a turn of its own. Its text
@@ -1483,7 +1494,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     const said = kind === "wake" ? deltaBlock(text) : text
     // A steer's note goes to the agent; the record keeps the user's words.
     const refresh =
-      kind === "steer" && config.delta ? yield* config.delta(t.thread, text, true) : ""
+      kind === "steer" && config.delta
+        ? yield* config.delta(t.thread, text, { steering: true })
+        : ""
     const context = [refresh, note].filter(Boolean).join("\n")
     const body = context === "" ? said : `${deltaBlock(context)}\n\n${said}`
     yield* ingest([
@@ -1711,7 +1724,17 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       live.effort = effort
       yield* timed(steps, "effort", live.runner.effort(effort))
     }
-    const note = config.delta ? yield* timed(steps, "delta", config.delta(t, text)) : ""
+    const note = config.delta
+      ? yield* timed(
+          steps,
+          "delta",
+          config.delta(t, text, {
+            step: (name, ms) => {
+              steps.set(name, ms)
+            },
+          }),
+        )
+      : ""
     const delta = [note.trim(), wakeText.trim()].filter((s) => s !== "").join("\n")
     const since = t.endedAt > 0 ? ` since="${new Date(t.endedAt).toISOString()}"` : ""
     const block = delta === "" ? "" : `<brain-delta${since}>\n${delta}\n</brain-delta>`
@@ -1878,7 +1901,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
 
   const warm = (thread: ThreadId, options: SendOptions = {}) =>
     Effect.andThen(
-      open(thread, options),
+      Effect.andThen(
+        open(thread, options),
+        Effect.suspend(() =>
+          options.ahead !== undefined && config.ahead && !lives.get(thread)?.turn
+            ? config.ahead(thread, options.ahead)
+            : Effect.void,
+        ),
+      ),
       lock(thread).withPermit(
         Effect.gen(function* warming() {
           const t0 = performance.now()

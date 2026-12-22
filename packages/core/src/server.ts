@@ -389,6 +389,7 @@ const layerSessions = Layer.unwrap(
       worksOnly: [historyApp.name],
       stable: context.stable,
       delta: context.delta,
+      ahead: context.ahead,
       settings: (m) =>
         Effect.map(query(m), (q) =>
           hookSettings(

@@ -105,8 +105,8 @@ export { info as taskInfo, Sessions } from "./sessions.ts"
 export type { SendOptions, SessionsConfig, SessionsShape } from "./sessions.ts"
 export { toArgs } from "./delegate.ts"
 export type { DelegateArgs, TaskInfo, TaskStatus } from "./delegate.ts"
-export { Memory, Reports, Triage } from "./slots.ts"
-export type { MemoryShape, Report, ReportsShape, TriageShape, Wake } from "./slots.ts"
+export { Memory, Reports, stepped, Triage } from "./slots.ts"
+export type { MemoryShape, Report, ReportsShape, Step, TriageShape, Wake } from "./slots.ts"
 
 export {
   cliDirectory,

@@ -4,8 +4,8 @@
 // space, other spaces compressed, what's in flight, recall, and now.
 import type { Database } from "bun:sqlite"
 import { hostname } from "node:os"
-import { Memory, liveWork, route, ThreadOpened, Triage, updatesOn } from "@switch/agent"
-import type { Thread } from "@switch/agent"
+import { Memory, liveWork, route, stepped, ThreadOpened, Triage, updatesOn } from "@switch/agent"
+import type { Step, Thread } from "@switch/agent"
 import {
   allSpaces,
   Brain,
@@ -27,7 +27,7 @@ import { messagesIn, mine, peopleFor, saidWith } from "@switch/gateway"
 import type { Person } from "@switch/gateway"
 import type { Profile } from "@switch/models"
 import { isJson, messageOf } from "switch-ext-kit"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Fiber, Option, Schema } from "effect"
 import type { Duration } from "effect"
 
 import { elsewhere } from "./elsewhere.ts"
@@ -635,8 +635,10 @@ const spacesRead = defineRead("core/context/spaces", allSpaces, { urgent: true }
 /** Who the user is. */
 const userRead = defineRead("core/context/user", userOf, { urgent: true })
 
-/** How long a turn waits on a model call in its delta before it starts without it (preread.ts: 6 s). */
+/** How long a turn waits on recall's model calls before it starts without them (preread.ts: 6 s). */
 const MODEL_WAIT = "6 seconds" as const
+/** What was recalled ahead of a message is its turn's only this long: the same words later ask again. */
+const AHEAD_MS = 60_000
 
 /** What `effect` gives within `wait`, else `fallback`: a turn's start never waits longer on a model. */
 export const soon = <A, B, E, R>(
@@ -648,6 +650,69 @@ export const soon = <A, B, E, R>(
     Effect.timeoutOption(wait),
     Effect.map((r): A | B => (Option.isSome(r) ? r.value : fallback)),
   )
+
+type Recall = (space: SpaceId, text: string, step?: Step) => Effect.Effect<string>
+
+/** Whether a message has words enough to recall by. */
+const recalls = (text: string) => text.trim().length >= 12
+
+/**
+ * Recall asks two models one after the other (about 0.8 s, longer when the gateway is slow): it
+ * starts as a message arrives, beside the effort's pick and the process's launch, and the turn
+ * those words start takes it up. Any other words are recalled on their own.
+ */
+export const earlyRecall = (recall: Recall) => {
+  const started = new Map<
+    ThreadId,
+    {
+      readonly text: string
+      readonly at: number
+      readonly fiber: Fiber.Fiber<string>
+      readonly steps: ReadonlyMap<string, number>
+    }
+  >()
+  const start = (thread: ThreadId, space: SpaceId, text: string) =>
+    Effect.gen(function* starting() {
+      const before = started.get(thread)
+      const steps = new Map<string, number>()
+      const fiber = yield* Effect.forkDetach(
+        recall(space, text.trim(), (name, ms) => {
+          steps.set(name, ms)
+        }),
+      )
+      started.set(thread, { text: text.trim(), at: Date.now(), fiber, steps })
+      if (before) {
+        yield* Fiber.interrupt(before.fiber)
+      }
+    })
+  const take: (thread: ThreadId, ...asked: Parameters<Recall>) => Effect.Effect<string> = (
+    thread,
+    space,
+    text,
+    step,
+  ) =>
+    Effect.suspend(() => {
+      const one = started.get(thread)
+      started.delete(thread)
+      if (one === undefined) {
+        return recall(space, text, step)
+      }
+      if (one.text !== text.trim() || Date.now() - one.at >= AHEAD_MS) {
+        return Effect.andThen(Fiber.interrupt(one.fiber), recall(space, text, step))
+      }
+      return Fiber.join(one.fiber).pipe(
+        Effect.onInterrupt(() => Fiber.interrupt(one.fiber)),
+        Effect.ensuring(
+          Effect.sync(() => {
+            for (const [name, ms] of one.steps) {
+              step?.(name, ms)
+            }
+          }),
+        ),
+      )
+    })
+  return { start, take }
+}
 
 /** `profile` is the one in use now. */
 export const makeContext = (
@@ -687,9 +752,24 @@ export const makeContext = (
           .join("\n\n")
       })
 
+    const early = earlyRecall((space, text, step) =>
+      memory.recall(space, text, step).pipe(Effect.map((r) => r.trim())),
+    )
+    /** Starts recall for a message as it arrives, for the turn its words start. */
+    const ahead = (thread: ThreadId, text: string) =>
+      Effect.suspend(() => {
+        const space = homeOf(thread)
+        return space === null || !recalls(text) ? Effect.void : early.start(thread, space, text)
+      })
+
     /** Before a message in a space's thread or a side thread. Tasks see their references and children. */
-    const delta = (t: Thread, text: string, steering = false) =>
+    const delta = (
+      t: Thread,
+      text: string,
+      options: { readonly steering?: boolean; readonly step?: Step } = {},
+    ) =>
       Effect.gen(function* delting() {
+        const { steering = false, step } = options
         const space = homeOf(t.thread)
         if (space === null) {
           return yield* brain.read(childRead, t.thread, text)
@@ -697,35 +777,39 @@ export const makeContext = (
         const now = Date.now()
         // A first look covers the last six hours.
         const after = t.seen > 0 ? t.seen : yield* brain.read(firstLookRead, now)
-        // Both go to the gateway's models (recall embeds the message and has the memories judged;
-        // triage compresses a long run of notes), and each used to hold the turn for the gateway's
-        // 30 s: a turn started 33.6 s late on Dec 16, its brain reads all through in under 0.1 s
-        // each. They run together, and each is given what the pre-read is (it's no slower to
-        // matter): past it, the turn starts without recall, and with the space's own lines.
+        // Only recall asks models, and it's cut at `modelWait`: past it, the turn starts without it.
+        // Triage's notes are read as they are. Compressing a long run of them started a whole agent
+        // session on another machine: 2.3 s of a wake's start at the median, 5.8 s on a busy one.
         const [recall, noted] = yield* Effect.all(
           [
-            steering || text.trim().length < 12
+            steering || !recalls(text)
               ? Effect.succeed("")
-              : soon(memory.recall(space, text), modelWait, "").pipe(Effect.map((r) => r.trim())),
+              : stepped(
+                  step,
+                  "recall",
+                  soon(early.take(t.thread, space, text, step), modelWait, ""),
+                ),
             !steering && triage.delta
-              ? soon(triage.delta(space, after), modelWait, null).pipe(
-                  Effect.map((r) => (r === null ? r : r.trim())),
-                )
+              ? stepped(step, "notes", triage.delta(space, after)).pipe(Effect.map((r) => r.trim()))
               : Effect.succeed(null),
           ],
           { concurrency: 2 },
         )
-        return yield* brain.read(deltaRead, {
-          space,
-          thread: t.thread,
-          seen: t.seen,
-          after,
-          noted,
-          recall,
-          now,
-          text,
-        })
+        return yield* stepped(
+          step,
+          "changes",
+          brain.read(deltaRead, {
+            space,
+            thread: t.thread,
+            seen: t.seen,
+            after,
+            noted,
+            recall,
+            now,
+            text,
+          }),
+        )
       })
 
-    return { stable, delta }
+    return { stable, delta, ahead }
   })

@@ -2,11 +2,28 @@
 import type { SpaceId, StoredEvent, ThreadId, TurnId } from "@switch/brain"
 import { Context, Effect, Layer } from "effect"
 
+/** Takes how long a step of a turn's start took, in ms, for its line when it's slow. */
+export type Step = (name: string, ms: number) => void
+
+/** `effect`, its time given to `step` however it ends: cut off partway too. */
+export const stepped = <A, E, R>(
+  step: Step | undefined,
+  name: string,
+  effect: Effect.Effect<A, E, R>,
+) =>
+  Effect.suspend(() => {
+    const t0 = performance.now()
+    return Effect.ensuring(
+      effect,
+      Effect.sync(() => step?.(name, performance.now() - t0)),
+    )
+  })
+
 export interface MemoryShape {
   /** The user's rules for a space (global, then the space's, inherited down the tree), whole, in its system prompt. */
   readonly core: (space: SpaceId) => Effect.Effect<string>
   /** What applies to this message, before it. */
-  readonly recall: (space: SpaceId, text: string) => Effect.Effect<string>
+  readonly recall: (space: SpaceId, text: string, step?: Step) => Effect.Effect<string>
 }
 
 export class Memory extends Context.Service<Memory, MemoryShape>()("switch/Memory") {
@@ -31,7 +48,7 @@ export interface TriageShape {
    * null: asked after each batch and again at that time.
    */
   readonly due?: Effect.Effect<{ readonly wakes: readonly Wake[]; readonly next: number | null }>
-  /** What changed in a space after `seq`, triaged: about 500 characters. The raw events when unset. */
+  /** What changed in a space after `seq`, as triage noted it: a read, never a model. The raw events when unset. */
   readonly delta?: (space: SpaceId, seq: number) => Effect.Effect<string>
   /** Where it reads on from after a restart (the last event it read), or null to start at the head. */
   readonly from?: Effect.Effect<number | null>
