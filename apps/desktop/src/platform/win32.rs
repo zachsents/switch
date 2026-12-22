@@ -18,6 +18,62 @@ pub fn hwnd(window: &Window) -> Option<HWND> {
     Some(handle.hwnd.get() as HWND)
 }
 
+thread_local! {
+    static AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the key being handled is one held down, coming again. gpui's interceptors aren't told.
+pub fn repeating() -> bool {
+    AGAIN.get()
+}
+
+/// Notes of each key taken off this thread's queue whether it was down already, before gpui has it.
+pub fn hear_repeats() {
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSG, PM_REMOVE, SetWindowsHookExW, WH_GETMESSAGE, WM_KEYDOWN, WM_SYSKEYDOWN};
+    unsafe extern "system" fn hook(code: i32, taken: WPARAM, message: LPARAM) -> LRESULT {
+        if code >= 0 && taken == PM_REMOVE as usize {
+            // SAFETY: a WH_GETMESSAGE hook is given the message being taken.
+            let m = unsafe { &*(message as *const MSG) };
+            if matches!(m.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                AGAIN.set(m.lParam & (1 << 30) != 0);
+            }
+        }
+        // SAFETY: as it was given.
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, taken, message) }
+    }
+    // SAFETY: a hook of this thread's own, for as long as it runs.
+    unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(hook), std::ptr::null_mut(), GetCurrentThreadId()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN};
+
+    #[test]
+    fn a_key_held_down_is_heard_as_one() {
+        super::hear_repeats();
+        // SAFETY: this thread's own queue, made by the first look at it.
+        let take = |message: u32, held: bool| unsafe {
+            let mut m: MSG = std::mem::zeroed();
+            PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+            assert_ne!(PostThreadMessageW(GetCurrentThreadId(), message, 0x4B, if held { 1 << 30 } else { 1 }), 0);
+            assert_ne!(PeekMessageW(&mut m, std::ptr::null_mut(), message, message, PM_REMOVE), 0);
+        };
+        take(WM_KEYDOWN, false);
+        assert!(!super::repeating());
+        take(WM_KEYDOWN, true);
+        assert!(super::repeating());
+        take(WM_KEYUP, true);
+        take(WM_KEYDOWN, false);
+        assert!(!super::repeating());
+        take(WM_SYSKEYDOWN, true);
+        assert!(super::repeating());
+    }
+}
+
 /// Windows shows and hides a window at once already.
 pub fn still(_window: &Window) {}
 

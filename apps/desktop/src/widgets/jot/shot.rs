@@ -10,7 +10,9 @@
 //!
 //! `$SWITCH_GPUI_SAMPLES` draws the contract's own samples the same way: `sample.<group>` each, and
 //! `opened.<view>` with one thing that opens open. `$SWITCH_GPUI_DRIVE_JOT` is a file of steps, a line
-//! each, done to the first of them instead (`drive`, below), what its views were told printed.
+//! each, done to the first of them instead (`drive`, below), what its views were told printed; with
+//! `$SWITCH_GPUI_BESIDE`, a second copy of it is under it, its views `beside:ID`; `inside:ID` is one in a widget it holds. Its tools' answers
+//! come from `$SWITCH_CORE`, which may be made up.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -50,6 +52,7 @@ struct Board {
     /// What it took, as last laid out.
     high: Rc<Cell<f32>>,
     held: Held,
+    beside: Held,
 }
 
 
@@ -59,12 +62,14 @@ impl Render for Board {
         window.set_rem_size(px(16. * text_size()));
         let l = Look::get(cx);
         let drawn = self.case.clone().map(|c| draw(&c, &mut self.held, l, window, cx));
+        let beside = self.case.clone().filter(|_| std::env::var_os("SWITCH_GPUI_BESIDE").is_some()).map(|c| draw(&Case { side: "beside", ..c }, &mut self.beside, l, window, cx));
         let high = self.high.clone();
         div().size_full().bg(l.bg).text_color(l.ink).font_family(SANS).flex().flex_col().items_start().when_some(drawn, |d, drawn| {
             d.child(
                 div().relative().flex_none().w(px(self.width)).child(drawn).child(canvas(move |b, _, _| high.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().top_0().left_0().size_full()),
             )
         })
+        .children(beside.map(|b| div().flex_none().w(px(self.width)).child(b)))
     }
 }
 
@@ -114,7 +119,11 @@ fn draw(c: &Case, slot: &mut Held, l: Look, window: &mut Window, cx: &mut App) -
     if let Some((_, h)) = slot
         && std::env::var_os("SWITCH_GPUI_DRIVE_JOT").is_some()
     {
-        *h.read(cx).shared.seek.borrow_mut() = Some("*".into());
+        let shared = &h.read(cx).shared;
+        *shared.seek.borrow_mut() = Some("*".into());
+        for (_, h) in shared.nested.borrow().values().flatten() {
+            *h.read(cx).shared.seek.borrow_mut() = Some("*".into());
+        }
     }
     slot.as_ref().map(|(_, h)| h.clone().into_any_element()).unwrap_or_else(|| div().into_any_element())
 }
@@ -358,7 +367,7 @@ pub fn run(cx: &mut App) -> bool {
     let high = Rc::new(Cell::new(0.));
     let seen = high.clone();
     let bounds = Bounds { origin: gpui::point(px(0.), px(30.)), size: size(px(760.), px(700.)) };
-    let opening = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: None, ..Default::default() }, move |_, cx| cx.new(|_| Board { case: None, width: 0., high: seen, held: None }));
+    let opening = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: None, ..Default::default() }, move |_, cx| cx.new(|_| Board { case: None, width: 0., high: seen, held: None, beside: None }));
     cx.spawn(async move |cx| {
         let Ok(window) = opening.await else { return };
         let _ = cx.update_window(window.into(), |_, window, cx| {
@@ -445,7 +454,7 @@ pub fn run(cx: &mut App) -> bool {
 
 /// Steps done to a widget by its views' ids: `move ID`, `press ID`, `double ID`, `right ID`, `hold ID MS`,
 /// `drag ID DX DY [MS]` (`grab` and `drop` its two ends), `wheel ID DX DY [mod]`, `pinch ID BY`, `key
-/// STROKE`, `type WORDS`, `files ID PATH ..`, `wait MS`, `picture NAME`, `screen NAME`,
+/// STROKE`, `held STROKE N` (the keyboard's own events, `N` of them), `aside STROKE` (in another window), `copy WORDS`, `type WORDS`, `files ID PATH ..`, `wait MS`, `picture NAME`, `screen NAME`,
 /// `tree NAME`. A place in a view is its middle, or `ID@X,Y` of its
 /// width and height.
 async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps: &str, out: &str, cx: &mut gpui::AsyncApp) {
@@ -458,7 +467,7 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
     });
     let rest = async |cx: &mut gpui::AsyncApp, ms: u64| cx.background_executor().timer(Duration::from_millis(ms)).await;
     let _ = window.update(cx, |b, _, cx| {
-        if let Some((_, h)) = &b.held {
+        for (_, h) in b.held.iter().chain(&b.beside) {
             *h.read(cx).shared.seek.borrow_mut() = Some("*".into());
         }
         cx.notify();
@@ -482,9 +491,21 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
         let find = |cx: &mut gpui::AsyncApp, name: &str| {
             let (id, share) = name.split_once('@').unwrap_or((name, "0.5,0.5"));
             let (sx, sy) = share.split_once(',').and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?))).unwrap_or((0.5, 0.5));
-            let found = window.update(cx, |b, _, cx| b.held.as_ref().and_then(|(_, h)| h.read(cx).shared.box_of(id))).ok().flatten();
+            let (beside, id) = id.strip_prefix("beside:").map_or((false, id), |id| (true, id));
+            let (inside, id) = id.strip_prefix("inside:").map_or((false, id), |id| (true, id));
+            let found = window
+                .update(cx, |b, _, cx| {
+                    let shared = &if beside { &b.beside } else { &b.held }.as_ref()?.1.read(cx).shared;
+                    if !inside {
+                        return shared.box_of(id);
+                    }
+                    shared.nested.borrow().values().flatten().find_map(|(_, h)| h.read(cx).shared.box_of(id))
+                })
+                .ok()
+                .flatten();
             if found.is_none() {
-                eprintln!("no view {id}");
+                let ids = window.update(cx, |b, _, cx| b.held.as_ref().map(|(_, h)| h.read(cx).shared.boxes.borrow().keys().cloned().collect::<Vec<_>>().join(" "))).ok().flatten();
+                eprintln!("no view {id}, of {}", ids.unwrap_or_default());
             }
             found.map(|b| b.origin + gpui::point(b.size.width * sx, b.size.height * sy))
         };
@@ -550,6 +571,29 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
                     rest(cx, 40).await;
                 }
             }
+            #[cfg(target_os = "macos")]
+            "held" => {
+                held_down(args.first().copied().unwrap_or_default(), n(1) as u32);
+                rest(cx, 300).await;
+            }
+            "copy" => cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(rest_of.replace("\\n", "\n")))),
+            "aside" => {
+                struct Empty;
+                impl Render for Empty {
+                    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                        div()
+                    }
+                }
+                let stroke = gpui::Keystroke::parse_with_os(rest_of, if cfg!(windows) { gpui::OperatingSystem::Windows } else { gpui::OperatingSystem::Mac }).ok();
+                let opening = cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty)));
+                if let (Ok(other), Some(k)) = (opening.await, stroke) {
+                    rest(cx, 200).await;
+                    let _ = cx.update_window(other.into(), |_, window, cx| {
+                        window.dispatch_keystroke(k, cx);
+                        window.remove_window();
+                    });
+                }
+            }
             "wait" => rest(cx, n(0) as u64).await,
             // What a screen reader is told, as JSON; the first asks for it.
             "tree" => {
@@ -579,5 +623,35 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
             _ => {}
         }
         rest(cx, 60).await;
+    }
+}
+
+/// A key held down as the keyboard sends it: down, down again and again, and up.
+#[cfg(target_os = "macos")]
+fn held_down(stroke: &str, times: u32) {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app.keyWindow() else { return eprintln!("no window has the keyboard") };
+    const CODES: &str = "asdfhgzxcv bqweryt123465=97-80]ou[ip lj'k;\\,/nm.";
+    let Some(key) = stroke.chars().last() else { return };
+    let mut flags = NSEventModifierFlags::empty();
+    for (name, flag) in [("cmd-", NSEventModifierFlags::Command), ("shift-", NSEventModifierFlags::Shift), ("ctrl-", NSEventModifierFlags::Control)] {
+        if stroke.contains(name) {
+            flags |= flag;
+        }
+    }
+    let c = NSString::from_str(&key.to_string());
+    let code = CODES.find(key).unwrap_or_default() as u16;
+    for i in 0..=times {
+        let kind = if i == times { NSEventType::KeyUp } else { NSEventType::KeyDown };
+        // SAFETY: NSEvent's own maker of a key event, given each of its parts.
+        let e: Option<objc2::rc::Retained<NSEvent>> = unsafe {
+            objc2::msg_send![objc2::class!(NSEvent), keyEventWithType: kind, location: NSPoint::new(0., 0.), modifierFlags: flags, timestamp: 0f64, windowNumber: window.windowNumber(), context: std::ptr::null::<objc2::runtime::AnyObject>(), characters: &*c, charactersIgnoringModifiers: &*c, isARepeat: i > 0 && i < times, keyCode: code]
+        };
+        if let Some(e) = e {
+            app.postEvent_atStart(&e, false);
+        }
     }
 }

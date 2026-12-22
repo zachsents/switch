@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use gpui::{App, Bounds, Context, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle, Styled, Subscription, Task, Window, canvas, deferred, div, point, px};
+use gpui::{App, Bounds, Context, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyContext, ParentElement, Pixels, Point, Render, ScrollHandle, Styled, Subscription, Task, Window, canvas, deferred, div, point, px};
 use serde_json::{Value, json};
 use switch_ui::look::{Look, SANS, u};
 use switch_view::env::{self, Env, Form, Keys, Spot};
@@ -15,6 +15,7 @@ use switch_view::view::{Axis, Field, Part, View};
 use switch_view::Ui;
 
 use super::draw::{self, Pen};
+use super::hands::{self, Pressed};
 use super::{keys, on};
 use crate::net::Net;
 use crate::widgets::host::{Host, MADE, Source, urlencode};
@@ -110,6 +111,10 @@ pub struct Shared {
     pub nested: RefCell<HashMap<String, Held>>,
     /// The widget's own box in the window.
     pub at: Cell<Bounds<Pixels>>,
+    /// It's in another's drawing, which hears the keyboard first and passes it in.
+    pub inside: Cell<bool>,
+    /// The window it's drawn in.
+    pub window: Cell<Option<gpui::AnyWindowHandle>>,
     /// Held by the frame that draws it: once it's gone, so is the widget from its window.
     pub alive: RefCell<Weak<()>>,
 }
@@ -137,6 +142,9 @@ impl Shared {
         self.drag.borrow().is_some() || self.sorting.borrow().is_some() || self.lasso.borrow().is_some()
     }
 }
+
+/// The key context each widget's drawing has, its own name the value: what has the focus says which it's in.
+const WIDGET: &str = "JotWidget";
 
 /// A copy of a widget, by its key, kept by the place that draws it.
 pub type Held = Option<(String, gpui::Entity<Holder>)>;
@@ -211,7 +219,7 @@ impl Holder {
         let me = cx.weak_entity();
         // Before any action or view in the window has a key, so what a widget names is its own.
         let keys = cx.intercept_keystrokes(move |e, window, cx| {
-            let took = me.update(cx, |h, cx| h.keystroke(&e.keystroke, window, cx)).unwrap_or(false);
+            let took = me.update(cx, |h, cx| !h.shared.inside.get() && h.keystroke(e, window, cx)).unwrap_or(false);
             if took {
                 cx.stop_propagation();
             }
@@ -285,7 +293,7 @@ impl Holder {
 
     pub fn event(&mut self, view: &str, event: Event, cx: &mut Context<Self>) {
         #[cfg(feature = "shot")]
-        eprintln!("jot {view}: {event:?}");
+        eprintln!("jot {}{view}: {event:?}", if self.key.ends_with("#beside") { "beside " } else { "" });
         self.change(cx, |ui| ui.event(view, event));
     }
 
@@ -476,13 +484,28 @@ impl Holder {
         });
     }
 
-    /// A key pressed anywhere: whether it's this widget's.
-    fn keystroke(&mut self, k: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// What names it among what has the focus.
+    fn named(&self, cx: &Context<Self>) -> String {
+        cx.entity_id().to_string()
+    }
+
+    /// A key pressed in its window: whether it's this widget's, or one's in it. gpui tells every one
+    /// that listens, whichever window it's in and whoever took it, so the innermost is asked first and
+    /// only one takes it.
+    fn keystroke(&mut self, e: &gpui::KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let k = &e.keystroke;
+        if self.shared.window.get() != Some(window.window_handle()) {
+            return false;
+        }
         if !self.shared.drawn() || self.shared.at.get().size.width <= px(0.) || ui_sdk::kernel::events::is_composing(window, cx) {
             return false;
         }
         if self.shared.menu.borrow().is_some() {
             return false;
+        }
+        let within: Vec<_> = self.shared.nested.borrow().values().flatten().map(|(_, h)| h.clone()).collect();
+        if within.into_iter().any(|h| h.update(cx, |h, cx| h.keystroke(e, window, cx))) {
+            return true;
         }
         let escape = k.key == "escape" && !k.modifiers.modified();
         // A drag let go of: it's as it was.
@@ -493,7 +516,7 @@ impl Holder {
         let mac = cfg!(target_os = "macos");
         let focused = self.shared.focus.borrow().iter().find(|(_, f)| f.is_focused(window)).map(|(id, _)| id.clone());
         let path = focused.as_deref().map(|id| keys::path(&root, id)).unwrap_or_default();
-        let typing = path.last().is_some_and(|v| matches!(v.part, Part::Field(Field { .. }) | Part::Entry { .. }));
+        let typing = path.last().is_some_and(|v| matches!(v.part, Part::Field(Field { .. }) | Part::Entry { .. })) || crate::follow::in_field(window);
         for v in path.iter().rev().filter(|v| !v.said.off) {
             if let Some(name) = v.on.keys.iter().find(|n| keys::hits(n, k, mac)) {
                 self.event(&v.id, Event::Key { key: name.clone() }, cx);
@@ -503,6 +526,29 @@ impl Holder {
                 && let Some(c) = keys::letter(k)
             {
                 self.event(&v.id, Event::Key { key: c }, cx);
+                return true;
+            }
+        }
+        // A live picture with the keyboard has the keys that aren't typed; Escape gives it back.
+        if let Some(v) = path.last()
+            && matches!(&v.part, Part::Feed(f) if f.inputs)
+        {
+            let value = match hands::pressed(k, mac) {
+                Pressed::Not => None,
+                Pressed::Key(value) => Some(value),
+                Pressed::Leave(value) => {
+                    window.blur(cx);
+                    Some(value)
+                }
+                Pressed::Paste => {
+                    if let Some(value) = hands::pasted(cx) {
+                        self.event(&v.id, Event::Input { value }, cx);
+                    }
+                    return true;
+                }
+            };
+            if let Some(value) = value {
+                self.event(&v.id, Event::Input { value }, cx);
                 return true;
             }
         }
@@ -536,17 +582,25 @@ impl Holder {
             }
             return true;
         }
+        // Its shortcuts are heard with the focus somewhere in it, or anywhere in a window of its own:
+        // two widgets side by side may each name the same one.
+        let named = self.named(cx);
+        let here = (self.spot == Spot::Window && self.depth == 0) || e.context_stack.iter().any(|c| c.get(WIDGET).is_some_and(|w| *w == named));
+        if !here {
+            return false;
+        }
         let mut pressed = None;
         keys::each(&root, &mut |v| {
             if !v.said.off && v.on.shortcut.split_whitespace().any(|s| keys::hits(s, k, mac)) && !(typing && k.modifiers.number_of_modifiers() == 0) {
                 pressed = Some(v.id.clone());
             }
         });
-        if let Some(id) = pressed {
+        let Some(id) = pressed else { return false };
+        // Held down it's still the one press.
+        if !crate::platform::appkit::repeating() {
             self.event(&id, Event::Press { mods: vec![] }, cx);
-            return true;
         }
-        false
+        true
     }
 
     /// Whatever is being dragged put back: whether anything was.
@@ -748,6 +802,7 @@ impl Render for Holder {
         let root = self.view();
         let alive = window.use_keyed_state("jot-alive", cx, |_, _| Rc::new(())).read(cx).clone();
         *self.shared.alive.borrow_mut() = Rc::downgrade(&alive);
+        self.shared.window.set(Some(window.window_handle()));
         self.focus_moved(&root, window, cx);
         self.attend(window);
         // A document in a window of its own is read there: its tree isn't drawn, and has no keys.
@@ -836,7 +891,10 @@ impl Render for Holder {
         // Over everything but the item in hand, which is seen through.
         let shared3 = self.shared.clone();
         let marks = self.shared.holds().then(|| deferred(canvas(|_, _, _| {}, move |_, _, window, _| on::paint_held(&shared3, &l, window)).absolute().top_0().left_0().size_full()).with_priority(2));
+        let mut named = KeyContext::default();
+        named.set(WIDGET, self.named(cx));
         div()
+            .key_context(named)
             .relative()
             .flex()
             .flex_col()
