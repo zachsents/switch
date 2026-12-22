@@ -147,6 +147,7 @@ import {
   runtimeLayer,
   extensionsRoute,
 } from "./runtime.ts"
+import { runsConfig, runsRoute } from "./runs.ts"
 import { extensionRunsConfig } from "./extension-runs.ts"
 import { steerConfig } from "./steer.ts"
 import { skillsApp, skillsLine } from "./skills.ts"
@@ -194,6 +195,7 @@ export const brainParts: readonly {
   extensionRunsConfig,
   stallsConfig,
   releaseConfig,
+  runsConfig,
   extensionFailingConfig,
   findConfig,
   profilesConfig,
@@ -742,6 +744,7 @@ const layerRoutes = HttpRouter.serve(
     nextRoute,
     deployedRoute,
     appPublishedRoute,
+    runsRoute,
     passesRoute,
     publishedRoute,
     tokenRoute,

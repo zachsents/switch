@@ -185,9 +185,5 @@ test("after the shared simulator's boots trip, the gate holds the next one back"
   const memory = gateRun()
   expect(memory.code).toBe(75)
   expect(memory.stderr).toContain("none to reclaim after a memory trip")
-  // A desktop build's check isn't a boot: the simulator's trips don't hold it.
-  expect(
-    run(fakes, ["sh", gateScript, "0"], { SWITCH_DIR: switchDir, SWITCH_GATE_BUILD: "1" }).code,
-  ).toBe(0)
   rmSync(path.join(dir, "used"))
 })

@@ -71,8 +71,9 @@ Land on main → checks → deploy → canary → automatic rollback. No pull re
    `deploy.landed` event names your commit (or main past it), or on the core machine
    `readlink ~/.switch/current` ends in it and its `deploy.log` says `<sha> live`. If the canary
    failed, fix forward. Every machine's host takes the live release itself as it links to the new
-   core. The desktop app ships in its own lane after the core: built, signed, notarized and
-   published to its feed, and each Mac's app updates itself when it won't interrupt.
+   core. The desktop app ships in its own lane after the core: built on GitHub's Macs
+   (`.github/workflows/desktop.yml`), signed, notarized and published to its feed
+   (`deploy.app_published`), and each Mac's app updates itself when it won't interrupt.
 4. Remove your worktree (`git worktree remove <path>`) and its branch. Its
    `node_modules` and build output (several GB once the desktop is built) stay on the disk
    otherwise; on a laptop, dozens of finished worktrees fill it within days.

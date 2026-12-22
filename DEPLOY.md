@@ -20,7 +20,7 @@ The core can run on a Linux machine instead (an always-on box that does nothing 
 | core machine | the deploy's watch on main, every 20 s (`deploy.sh poll`) | `switch-deploy-watch.timer` (`ax.switch.deploy-watch` on a Mac) | — |
 | core machine | providers' webhooks: `/in` alone, public on port 10000 (Tailscale Funnel, `tailscale funnel --bg --https=10000 --set-path=/in http://127.0.0.1:<pages port>/in`), its address as config.json's `hooks.url` | tailscaled | — |
 | core machine | the deploys: checks, every host's build, signing and notarizing, the desktop app's lane | — | `~/.switch/src` (its clone of the repository), `~/.switch/releases` |
-| build Macs | the desktop app compiled for its lane (`scripts/build-mac.sh`) | — | `~/.switch/gpui-build`, `~/.switch/gpui-target` |
+| GitHub | the desktop app compiled for its lane, on a hosted Mac (`.github/workflows/desktop.yml`) | — | the run's artifact, for a day |
 | server (Mac) | the old address, forwarded to the core machine (scripts/forward.ts), a host | `ax.switch.forward` | — |
 
 The repository is GitHub's, the only one (deploy.json's `repo`): changes land on its main, and
@@ -28,10 +28,12 @@ deploys run where the core runs and need no other machine: its watch reads main 
 deploys it as it moves (scripts/deploy.sh, in `~/.switch/src`, the deploy's own clone), and `ship.sh` checks, builds every host's target there
 (a Mac's too: Bun compiles it), signs and notarizes the Macs' bundle with rcodesign, runs the canary,
 the swap and the watch. Only the desktop app needs a Mac to compile it (Rust and Swift on Xcode's
-tools): its lane, after the core's, sends the source to the first of deploy.json's `builders` that
-answers (ssh names, in order; this machine when none is named and it's a Mac), and signs, notarizes
-and publishes what comes back. With no build Mac reachable the core still ships; the desktop app's
-feed waits for the next landing. Logs: `~/.local/state/switch/logs` on Linux, `~/Library/Logs/switch`
+tools), and that's GitHub's: a standard hosted runner, free for a public repository. The ship begins
+the build as it begins (`scripts/hosted-app.sh`: a run of the commit, given nothing else), and the
+app's lane, after the core's, takes what it made, checks its SHA-256 and its commit, and names,
+signs, notarizes and publishes it. The core hears the run's end from GitHub (a webhook the lane gives
+the repository, to `/in/_core`; without `hooks.url` the lane looks every 10 min). A build that fails
+is an error naming its run; the feed waits for the next landing. Logs: `~/.local/state/switch/logs` on Linux, `~/Library/Logs/switch`
 on a Mac. On Linux, connections' secrets are files in `~/.switch/keychain` (0600, 0700) instead of the
 Keychain, and the core's gateway key is `~/.switch/core.env` (0600). The core machine provides
 `no-turns` in its config.json, so turns stay on the Macs, its logins lent to them. Its backups are
@@ -39,7 +41,8 @@ plain snapshots in `<backups>/snapshots` beside an encrypted restic repository,
 `<backups>/switch.restic` (passphrase `~/.config/switch/backup.pass`; keep a copy off the box), which
 the server pulls onto its backup disk (`backup-pull.sh install <user@core>`, a launchd job on a
 Mac), and `restore.sh` reads either. It needs sqlite3, zstd, rsync, restic, ImageMagick, bun,
-rcodesign, and `sudo tailscale set --operator=$USER`.
+rcodesign, gh (signed in as one who can run the repository's workflows and set its webhooks), and
+`sudo tailscale set --operator=$USER`.
 
 Signing (scripts/sign.sh): rcodesign ([apple-codesign](https://github.com/indygreg/apple-platform-rs),
 its Linux or Mac binary in `~/.local/bin`) and, in `~/.switch/keychain/signing` (0600, carried by
@@ -49,13 +52,10 @@ the core's backups), `developer-id.p12` (the Developer ID Application identity a
 check a Mac bundle against its team, so it's always the same Developer ID. To put the identity on a
 new machine, from a Mac that has it: `security export -k <keychain> -t identities -f pkcs12` to a p12,
 then keep only the Developer ID's certificate and key in it (openssl, `-certpbe PBE-SHA1-3DES
--keypbe PBE-SHA1-3DES -macalg sha1`, which rcodesign reads). A build Mac: Rust and Xcode's tools,
-then once, on it, `sh scripts/build-mac.sh install <user@core>` (the core's build key let in to that
-alone).
+-keypbe PBE-SHA1-3DES -macalg sha1`, which rcodesign reads).
 
 `~/.switch/deploy.json` on the core's machine holds the instance: `repo` (the repository's https
-URL, which deploys fetch), `hostId`, `appId`, `builders`,
-`backups` (a folder on the backup disk) and `backupsSize` (the backup image's cap, default `40g`).
+URL, which deploys fetch), `hostId`, `appId`, `backups` (a folder on the backup disk) and `backupsSize` (the backup image's cap, default `40g`).
 On a workstation it holds `server`, and `core`
 when the core runs on another machine.
 
@@ -122,9 +122,7 @@ The core's machine lost: restore its backup (scripts/restore.sh, from the second
 `switch.restic`, its passphrase from `~/.config/switch/backup.pass`, kept on the server too);
 the vault comes back with it. A store back without its key: pipe the recovery password to
 `bun src/main.ts recover` in the secrets extension's folder, with `SWITCH_SECRETS_DIR` its store.
-A vault on a Mac keeps its key in that Mac's login Keychain, which no backup carries: escrow it. A build Mac needs only Rust,
-Xcode's tools and `build-mac.sh install` again: no Developer ID, which lives on the core's machine
-(Signing).
+A vault on a Mac keeps its key in that Mac's login Keychain, which no backup carries: escrow it.
 
 ## Rollback
 

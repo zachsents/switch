@@ -2,13 +2,16 @@
 // public proxy such as Tailscale Funnel serves at config's `hooks.url`), handed to that extension's
 // `webhook` tool as they came. The token is the extension's own (credentials.ts hookToken), so only
 // a provider the extension gave its address to reaches it; the extension checks the provider's own
-// signature too. What the tool answers (`{ status, body, headers }`) goes back to the provider.
+// signature too. What the tool answers (`{ status, body, headers }`) goes back to the provider. The
+// core has an address of its own there, where GitHub says a run ended (runs.ts).
+import { Brain } from "@switch/brain"
 import { Effect } from "effect"
 import { Gateway } from "@switch/gateway"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { CoreConfig } from "./config.ts"
 import { isHookToken } from "./credentials.ts"
+import { CORE_HOOK, heardRun } from "./runs.ts"
 
 /** The most a provider's post may carry. */
 const MOST_BYTES = 1_000_000
@@ -37,6 +40,7 @@ const answerOf = (result: CallToolResult): Response => {
 }
 
 export const inboundRoute = Effect.gen(function* inbound() {
+  const brain = yield* Brain
   const gateway = yield* Gateway
   const { dir } = yield* CoreConfig
   return {
@@ -53,6 +57,10 @@ export const inboundRoute = Effect.gen(function* inbound() {
       const body = await request.text()
       if (body.length > MOST_BYTES) {
         return new Response("Too large", { status: 413 })
+      }
+      if (name === CORE_HOOK) {
+        await Effect.runPromise(heardRun(body).pipe(Effect.provideService(Brain, brain)))
+        return new Response("OK")
       }
       const args = {
         method: request.method,

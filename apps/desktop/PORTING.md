@@ -492,13 +492,14 @@ Packaging:
 
 - `build.rs` builds the Swift helpers beside the binary and compiles `snapshot.m` in.
 - `scripts/bundle.sh` makes the app: icon, helpers in `Contents/MacOS`, the microphone's
-  entitlement and prompt, its name, id, version and update feed from the environment, signed ad hoc.
-  It registers the `switchboard` scheme only when told (`SWITCH_APP_SCHEME`): a test copy beside
-  the live app would take its links.
-- The deploy's app lane (`ship.sh app`, where the core runs) has a build Mac compile it
-  (`scripts/build-mac.sh`, the first of deploy.json's `builders` that answers), then signs it with
-  the Developer ID (`scripts/sign.sh`, rcodesign), notarizes and staples it, and publishes it to
-  `~/.switch/updates-gpui` (`update.json` and the zip), served on loopback and Tailscale Serve on
+  entitlement and prompt, signed ad hoc. Its name, id, version and update feed are its Info.plist's
+  (`scripts/info.sh`, from the environment), which the app reads (`helpers::named`): on a Mac only its
+  commit is compiled in. It registers the `switchboard` scheme only when told (`SWITCH_APP_SCHEME`):
+  a test copy beside the live app would take its links.
+- GitHub compiles it on a hosted Mac (`.github/workflows/desktop.yml`), given only the commit. The
+  deploy's app lane (`ship.sh app`, where the core runs) takes the bundle (`scripts/hosted-app.sh`),
+  names it, signs it with the Developer ID (`scripts/sign.sh`, rcodesign), notarizes and staples it,
+  and publishes it to `~/.switch/updates-gpui` (`update.json` and the zip), served on loopback and Tailscale Serve on
   port 8446, as the live app (its name, `appId`, the scheme). Each Mac's app updates itself from it.
 
 ## Web content (`base/src/webview.rs`)

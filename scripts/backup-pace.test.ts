@@ -49,7 +49,7 @@ test("a host's push leaves out the bundles and builds a deploy makes again, and 
   const s = path.join(h.dir, "switch")
   for (const d of [
     "host/bundles/retired/abc",
-    "gpui-build/apps",
+    "release-src/apps",
     "extensions/contacts",
     "host/kept",
   ]) {
@@ -60,7 +60,7 @@ test("a host's push leaves out the bundles and builds a deploy makes again, and 
   expect(r.exitCode).toBe(0)
   const exclude = readFileSync(path.join(h.dir, "exclude"), "utf-8").split("\n")
   expect(exclude).toContain("/host/bundles/")
-  expect(exclude).toContain("/gpui-build/")
+  expect(exclude).toContain("/release-src/")
   // What an extension keeps still goes.
   expect(exclude.some((e) => e.startsWith("/extensions/contacts") || e === "/host/")).toBe(false)
   const rsyncs = h.calls().filter((c) => c.startsWith("rsync"))

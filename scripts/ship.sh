@@ -7,8 +7,8 @@
 # It runs where the core runs, a Mac or Linux, and needs no other machine: every host's build is
 # compiled here (a Mac's too, by Bun), and a Mac's bundle signed and notarized here by rcodesign
 # (scripts/sign.sh), with the Developer ID kept in ~/.switch/keychain/signing. Only the desktop app
-# needs a Mac to compile it: its lane sends the source to the first build Mac that answers
-# (deploy.json's `builders`, scripts/build-mac.sh), and signs and publishes what comes back here.
+# needs a Mac to compile it: GitHub's hosted ones do (scripts/hosted-app.sh), and its lane signs and
+# publishes what comes back here.
 #   ship.sh <sha>                    the loop; the release's own copy keeps watching after it
 #   ship.sh watch <sha> <prev>       N minutes of health after a swap, then it's proven
 #   ship.sh rollback <sha> <prev>    puts <prev> back if <sha> is still live
@@ -50,8 +50,10 @@ CANARY_SLOW=${SWITCH_CANARY_SLOW:-15}
 BUNDLE_ID=${SWITCH_HOST_ID:-$(conf hostId)}
 APP_ID=$(conf appId)
 TAILSCALE=$(tailscale_cli)
-# The Macs that compile the desktop app, by ssh name, the first that answers (scripts/build-mac.sh).
-BUILDERS=${SWITCH_BUILDERS-$(conf builders)}
+# The repository on GitHub, as gh takes it: owner/repo.
+GH_REPO=$(conf repo)
+GH_REPO=${GH_REPO#https://github.com/}
+export GH_REPO=${GH_REPO%.git}
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$S/releases" "$S/backups" "$LOGS"
 
@@ -828,13 +830,109 @@ notarize() {
   return $ok
 }
 
-# Its own lane: the desktop app (apps/desktop, in Rust), compiled on a build Mac (the first of
-# `builders` that answers, scripts/build-mac.sh; this one, when it's a Mac and none is named), then
-# signed, notarized and published here to its update feed, ~/.switch/updates-gpui, served on the
-# tailnet's port 8446 (units), as the live app (appId, the switchboard scheme). Builds the newest
-# live release when it's done, so pushes coalesce. Each Mac's app updates itself from the feed.
+# Its own lane: the desktop app (apps/desktop, in Rust), compiled by GitHub on a hosted Mac
+# (scripts/hosted-app.sh; begun as its release's ship is, so it's done about when that's live), then
+# named, signed, notarized and published here to its update feed, ~/.switch/updates-gpui, served on
+# the tailnet's port 8446 (units), as the live app (appId, the switchboard scheme). Once it's done it
+# goes on with the release live by then, so landings meanwhile are one build: the newest. Each Mac's
+# app updates itself from the feed.
 #   ~/.switch/updates-gpui/update.json         {"version","hash","url","sha256"}
 #   ~/.switch/updates-gpui/Switch-<sha>.zip    the app, as ditto packs it
+app() {
+  sha=$1
+  while :; do
+    t=$(now) rc=0
+    app_build "$sha" >"$LOGS/app-build.log" 2>&1 || rc=$?
+    last=$(tail -1 "$LOGS/app-build.log")
+    case $rc in
+      0)
+        say "app $sha published in $(since "$t") s ($last)"
+        app_published "$sha"
+        ;;
+      75) say "app $sha: $last" ;;
+      *)
+        tail -20 "$LOGS/app-build.log"
+        say "app $sha FAILED: $last"
+        ;;
+    esac
+    # Never back to an older one, after a rollback.
+    newest=$(live)
+    git -C "$S/src" merge-base --is-ancestor "$sha" "$newest" 2>/dev/null || break
+    # Its own again only if the newer landing whose build took its place never went live: a ship under
+    # way has this lane when it does.
+    [ "$newest" != "$sha" ] || { [ "$rc" = 75 ] && lk 0 "$S/ship.lock" true 2>/dev/null; } || break
+    sha=$newest
+  done
+}
+
+# <sha>'s app on the feed. Called where sh ignores errexit, so each step says when it fails; 75 when
+# a newer landing's build took its place.
+app_build() {
+  sha=$1
+  work=$S/app-work
+  rm -rf "$work" && mkdir -p "$work/app" || return 1
+  # The commit's own copies of what takes, names and signs it: this lane can outlive the release that
+  # started it (Dec 20, "cannot stat").
+  git -C "$S/src" archive "$sha" scripts apps/desktop/scripts | tar -x -C "$work" || return 1
+  run=$(sh "$work/scripts/hosted-app.sh" start "$sha") && [ -n "$run" ] || { echo "GitHub didn't start its build"; return 1; }
+  page=https://github.com/$GH_REPO/actions/runs/$run
+  echo "building: $page"
+  runs_hook
+  how=$(run_ended "$run") || { echo "not built in 2 hours: $page"; return 1; }
+  case $how in
+    success) ;;
+    cancelled) echo "a newer landing's build took its place: $page"; return 75 ;;
+    *)
+      gh run view "$run" --log-failed | tail -40
+      echo "its build ended in $how: $page"
+      return 1
+      ;;
+  esac
+  sh "$work/scripts/hosted-app.sh" take "$run" "$sha" "$work/app" || { echo "its build wasn't taken: $page"; return 1; }
+  version="0.1.$(date +%s)"
+  app=$work/Switchboard.app
+  mv "$work/app/Switch.app" "$app" || return 1
+  SWITCH_APP_NAME=Switchboard SWITCH_APP_ID=$APP_ID SWITCH_APP_VERSION=$version SWITCH_APP_SCHEME=switchboard \
+    SWITCH_GPUI_UPDATES="https://$(tailnet_self):8446" sh "$work/apps/desktop/scripts/info.sh" "$app" || return 1
+  # Never an unsigned build on the feed, even when the old one there is still usable.
+  sh "$work/scripts/sign.sh" app "$app" "$work/app/app.entitlements" || return 1
+  sh "$work/scripts/sign.sh" notarize "$app" 15 || echo "not notarized (signed)"
+  feed=$S/updates-gpui
+  zip=Switch-$sha.zip
+  rm -rf "$feed.new" && mkdir -p "$feed.new" && zip_app "$app" "$feed.new/$zip" || return 1
+  if [ "$OS" = Darwin ]; then sum=$(shasum -a 256 "$feed.new/$zip"); else sum=$(sha256sum "$feed.new/$zip"); fi
+  printf '{"version":"%s","hash":"%s","url":"%s","sha256":"%s"}\n' "$version" "$sha" "$zip" "${sum%% *}" >"$feed.new/update.json"
+  rm -rf "$feed.old" && { [ ! -d "$feed" ] || mv "$feed" "$feed.old"; } && mv "$feed.new" "$feed" || return 1
+  rm -rf "$work"
+  echo "$version, $page"
+}
+
+# How a run on GitHub came out, once it has ended. The core hears that from GitHub's webhook and holds
+# each ask until then (packages/core/src/runs.ts), so nothing here looks on a clock; how it went is
+# read from GitHub itself, so a post lost, or a core swapped as it was asked, only means asking again.
+run_ended() {
+  asked=$(date +%s)
+  while [ $(($(date +%s) - asked)) -lt 7200 ]; do
+    if how=$(gh api "repos/$GH_REPO/actions/runs/$1" --jq '.status + " " + (.conclusion // "")'); then
+      case $how in "completed "*) echo "${how#completed }"; return 0 ;; esac
+      curl -sf -m 900 "http://127.0.0.1:$PORT/runs/ended?run=$1" >/dev/null && sleep 1 && continue
+    fi
+    sleep 10
+  done
+  return 1
+}
+
+# The repository's webhook to the core's own address, which says each run's end: made once, moved when
+# the address does. A core without a public address has none, and is asked every 10 min.
+runs_hook() {
+  to=$(curl -sf -m 10 "http://127.0.0.1:$PORT/runs/hook") && [ -n "$to" ] || return 0
+  had=$(gh api "repos/$GH_REPO/hooks" --jq '[.[] | select(.config.url | contains("/in/_core/"))][0] // empty | "\(.id) \(.config.url)"') || return 0
+  [ "${had#* }" != "$to" ] || return 0
+  id=${had%% *}
+  gh api -X "$([ -z "$id" ] && echo POST || echo PATCH)" "repos/$GH_REPO/hooks${id:+/$id}" -f name=web -F active=true \
+    -f 'events[]=workflow_run' -f "config[url]=$to" -f 'config[content_type]=json' >/dev/null || echo "no webhook for its runs"
+}
+
 # The app's publish, recorded in the brain (deploy.app_published {release, version}) so a wait on
 # an app update expects on it, never watches the feed.
 app_published() {
@@ -843,78 +941,6 @@ app_published() {
   curl -sf -m 15 --retry 4 --retry-all-errors --retry-delay 3 -X POST -H 'content-type: application/json' \
     --data "{\"release\": \"$1\", \"version\": \"$version\"}" "http://127.0.0.1:$PORT/app-published" >/dev/null ||
     say "app $1: the core didn't record its publish"
-}
-
-app() {
-  sha=$1
-  while :; do
-    t=$(now)
-    if app_build "$sha" >"$LOGS/app-build.log" 2>&1; then
-      say "app $sha published in $(since "$t") s ($(tail -1 "$LOGS/app-build.log"))"
-      app_published "$sha"
-    else
-      tail -5 "$LOGS/app-build.log"
-      say "app $sha FAILED"
-    fi
-    newest=$(git -C "$S/src" rev-parse origin/main)
-    [ "$newest" != "$sha" ] && [ -f "$S/releases/$newest/landed.json" ] || break
-    sha=$newest
-  done
-}
-
-app_build() {
-  sha=$1
-  version="0.1.$(date +%s)"
-  url="https://$(tailnet_self):8446"
-  work=$S/app-work
-  rm -rf "$work" && mkdir -p "$work" || return 1
-  # The detached lane can outlive the release that launched it while waiting on
-  # the Mac. Keep its signer with the build before that release can be pruned, taken from the
-  # release it builds: by a later loop the launching one may be gone (Dec 20, "cannot stat").
-  signer=$S/releases/$sha/sign.sh
-  [ -f "$signer" ] || signer=$(dirname "$SELF")/sign.sh
-  cp "$signer" "$work/sign.sh" || return 1
-  built='' broke=''
-  # The next build Mac is tried only when one can't be reached (ssh's 255): a source that doesn't
-  # compile fails the same on each, and was once said as none answering.
-  for b in ${BUILDERS:-$( [ "$OS" = Darwin ] && echo local)}; do
-    echo "building $sha on $b"
-    git -C "$S/src" archive "$sha" | builder "$b" "build $sha $APP_ID $version $url" >"$work.tar"
-    rc=$?
-    if [ "$rc" = 0 ] && tar -x -C "$work" -f "$work.tar" && [ -d "$work/Switchboard.app" ]; then
-      built=$b
-      break
-    fi
-    rm -rf "$work" && mkdir -p "$work"
-    [ "$rc" = 255 ] || { broke="$b (exit $rc)"; break; }
-    echo "$b didn't answer"
-  done
-  rm -f "$work.tar"
-  [ -z "$broke" ] || { echo "the app didn't build on $broke: its log is above"; return 1; }
-  [ -n "$built" ] || { echo "no build Mac answered (${BUILDERS:-none named})"; return 1; }
-  # app_build is called in an if, where sh ignores errexit. Never publish an
-  # ad hoc build if signing fails, even when the old feed is still usable.
-  sh "$work/sign.sh" app "$work/Switchboard.app" "$work/app.entitlements" || return 1
-  sh "$work/sign.sh" notarize "$work/Switchboard.app" 15 || echo "not notarized (signed)"
-  feed=$S/updates-gpui
-  rm -rf "$feed.new" && mkdir -p "$feed.new"
-  zip=Switch-$sha.zip
-  zip_app "$work/Switchboard.app" "$feed.new/$zip"
-  if [ "$OS" = Darwin ]; then sum=$(shasum -a 256 "$feed.new/$zip"); else sum=$(sha256sum "$feed.new/$zip"); fi
-  printf '{"version":"%s","hash":"%s","url":"%s","sha256":"%s"}\n' "$version" "$sha" "$zip" "${sum%% *}" >"$feed.new/update.json"
-  rm -rf "$feed.old" && { [ ! -d "$feed" ] || mv "$feed" "$feed.old"; } && mv "$feed.new" "$feed"
-  rm -rf "$work"
-  echo "built on $built, $version"
-}
-
-# A build Mac's build: the source on stdin, the app back on stdout. Its key opens only this there
-# (build-mac.sh install).
-builder() {
-  if [ "$1" = local ]; then
-    SSH_ORIGINAL_COMMAND=$2 sh "$(dirname "$SELF")/build-mac.sh"
-  else
-    ssh -i "$HOME/.ssh/switch-build" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 "$1" "$2"
-  fi
 }
 
 units() {
@@ -1082,27 +1108,14 @@ canary_base() {
 # The canary: the new core beside the live one, on a copy of the brain, with nothing heavy beside
 # it: it starts and serves its snapshot and widgets (a real turn is tested in dev). As a canary
 # (SWITCH_CANARY) it runs no extensions, pushes or autonomy and catches up on nothing. The last
-# deploy's tidy (compressing backups) and app publish (a build and upload) finish first,
-# and this one's notarization waits until after it. Run where the core runs; fails (exit 1) with
-# the live core untouched, the release marked bad.
-# Whether the desktop app compiles on this machine (a builder named local, or no builders on a Mac).
-app_builds_here() {
-  for b in ${BUILDERS:-$( [ "$OS" = Darwin ] && echo local)}; do
-    [ "$b" != local ] || return 0
-  done
-  return 1
-}
-
+# deploy's tidy (compressing backups) finishes first, and this one's notarization waits until after
+# it. Run where the core runs; fails (exit 1) with the live core untouched, the release marked bad.
 canary() {
   rel=$1 t0=${2:-$(now)}
   tq=$(now)
   lk 900 "$S/tidy.lock" true 2>/dev/null || true
-  # The app's lane only when it builds on this machine: a core machine whose app builds on a
-  # remote Mac (BUILDERS) takes no CPU or disk from the canary, and the last release's build
-  # (20+ min with notarization) held a newer release's canary and its swap for 15 min, Dec 18.
-  ! app_builds_here || lk 900 "$S/app.lock" true 2>/dev/null || true
   waited=$(since "$tq")
-  [ "${waited%.*}" -lt 1 ] || say "waited $waited s for the last deploy's lanes"
+  [ "${waited%.*}" -lt 1 ] || say "waited $waited s for the last deploy's tidy"
   canary=$S/canary
   # A free port, never a fixed one: other cores run on this machine too.
   CANARY_PORT=$(free_port)
@@ -1362,6 +1375,9 @@ ship() {
     exit 0
   fi
   preflight
+  # The desktop app's build, begun now: it's done about when this is live, for its lane (app), which
+  # begins it again should this not have.
+  [ -n "${SWITCH_SHIP_DIR:-}" ] || sh scripts/hosted-app.sh start "$sha" >/dev/null 2>&1 &
   build
   ready
   prev=$(live)
@@ -1413,9 +1429,6 @@ build() {
     say "service-only: remote preparation required"; exit 1
   fi
   if [ "$prepared" = actions ]; then
-    export GH_REPO="$(conf repo)"
-    GH_REPO=${GH_REPO#https://github.com/}
-    GH_REPO=${GH_REPO%.git}
     [ "$native" = linux-x64 ] || { say "unsupported prepared target: $native"; exit 1; }
     run=$(gh run list --branch main --workflow check.yml --event push --commit "$sha" --json databaseId --jq '.[0].databaseId // empty')
     [ -n "$run" ] || { say "no main checks yet"; exit 75; }
@@ -1456,7 +1469,7 @@ build() {
     behind bun build --compile packages/migrate/src/main.ts --outfile "$work/switch-migrate" >/dev/null
   fi
   place "$work/switch-migrate" "$rel"
-  cp scripts/connection-pair.py scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/build-mac.sh scripts/deploy.sh "$rel/"
+  cp scripts/connection-pair.py scripts/ship.sh scripts/os.sh scripts/health.ts scripts/backup.sh scripts/sign.sh scripts/deploy.sh "$rel/"
   # Each target's binary and provider runtime, as the hosts take them: a Mac's as "Switch Host.app",
   # signed and zipped (kept unpacked until it's notarized), any other's as scripts/install-host.sh
   # lays it out. A Mac's that won't build or sign fails the deploy, since its hosts couldn't follow
@@ -1543,14 +1556,13 @@ lanes() {
   after "$sha" "$prev" "$(ms "$t0")"
   # Detached like the other lanes: on Linux the deploy runs in a transient unit, whose end kills
   # whatever it left in its cgroup, a nohup'd lane too (no app published from 553cb0c9 to f5a4d231).
-  # The build Mac waits for capacity under its heavy lock, independent of the core.
   # A standalone connection maintenance deploy changes no app inputs.
   if [ -f "$rel/seal-complete" ] && git -C "$S/src" diff --quiet "$prev" "$sha" -- \
     . ':!scripts/ship.sh' ':!scripts/seal-swap.sh' ':!DEPLOY.md'; then return 0; fi
   detach "$rel/ship.sh" app-bg "$sha"
 }
 
-# Sourced with SWITCH_SHIP_LIB set (scripts/ship.test.ts), it only defines its functions.
+# Sourced with SWITCH_SHIP_LIB set (scripts/app-lane.test.ts), it only defines its functions.
 [ -z "${SWITCH_SHIP_LIB:-}" ] || return 0
 
 case ${1:-} in

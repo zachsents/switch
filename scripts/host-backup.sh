@@ -97,8 +97,7 @@ trap 'rm -rf "$work"' EXIT
 # Folders never walked: what's rebuilt, the core's own, and session files.
 prune() {
   find "$S" \( -path "$S/releases" -o -path "$S/current" -o -path "$S/previous" -o -path "$S/src" \
-    -o -path "$S/release-src" -o -path "$S/release-out" -o -path "$S/gpui-src" -o -path "$S/clone" \
-    -o -path "$S/gpui-target" -o -path "$S/gpui-target.local" -o -path "$S/gpui-build" \
+    -o -path "$S/release-src" -o -path "$S/release-out" -o -path "$S/clone" \
     -o -path "$S/extension-src" -o -path "$S/host/bundles" \
     -o -path "$S/backups" -o -path "$S/canary" -o -path "$S/canary-brain" \
     -o -path "$S/updates-gpui" \
@@ -115,10 +114,6 @@ cat >"$work/exclude" <<'EOF'
 /release-src/
 /clone/
 /release-out/
-/gpui-src/
-/gpui-target/
-/gpui-target.local/
-/gpui-build/
 /extension-src/
 /host/bundles/
 /backups/
