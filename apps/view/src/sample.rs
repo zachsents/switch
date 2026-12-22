@@ -256,6 +256,11 @@ fn layout() -> Vec<View> {
         s.place = Some(Place { bottom: Some(Len::Pt(8.)), left: Some(Len::Pt(8.)), ..Place::default() });
         s.paint.fg = Some("#ffffff".into());
     })];
+    let mut pile = View::new("pile", Part::Over);
+    pile.kids = vec![View::words("pile.low", "Behind, a line high", 13., 16.).inset(6.), View::down("pile.high", 0., vec![]).style(|s| {
+        s.h = Some(Len::Pt(48.));
+        s.paint.bg = Some("#8a8a8a22".into());
+    })];
     let share = |id: &str, w: &str, grow: f32| View::words(id, w, 13., 16.).style(|s| {
         s.grow = grow;
         s.pad = [6., 8., 6., 8.];
@@ -269,6 +274,7 @@ fn layout() -> Vec<View> {
         grid,
         wrap,
         over,
+        pile,
         View::new("rule", Part::Rule { weight: Weight::Section, down: false }),
         scroll,
     ]

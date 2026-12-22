@@ -80,7 +80,11 @@ impl Cx<'_> {
             let head = self.words(format!("{}.label", self.id(n, i)), label, self.sizes().heading, None);
             kids.insert(0, self.inset(&inner, head, self.room(self.sizes().heading.line)));
         }
-        // Words stacked on a line sit close; down the widget they're lines, and need no more room.
+        // Words stacked on a line sit close; down the widget they're lines, and need no more room. Less than a step between
+        // them (`gap:0`) says they're one thing's, and they're as close as a paragraph's.
+        if let Some(gap) = t.space("gap").filter(|g| *g < 4.) {
+            self.close(&mut kids, gap + 4., inner.flush);
+        }
         let gap = t.space("gap").unwrap_or(if i.lay == Lay::Line { 4. } else { 0. });
         let gap = self.apart(&mut kids, gap, inner.flush);
         let align = t.align().or(t.has("center").then_some(Align::Center)).unwrap_or_default();
@@ -95,6 +99,24 @@ impl Cx<'_> {
             self.pressable(n, i, &mut v);
         }
         Some(v)
+    }
+
+    /// Brings words as close to what's over and under them as `gap`: the room their own line keeps on that side gives way.
+    fn close(&self, kids: &mut [View], gap: f32, flush: bool) {
+        for k in 1..kids.len() {
+            let (over, under) = kids.split_at_mut(k);
+            let (a, b) = (&mut over[k - 1], &mut under[0]);
+            if edged(a, 2) || edged(b, 0) {
+                continue;
+            }
+            let gives = |v: &View, side: usize| if matches!(v.part, Part::Text(_)) { v.style.pad[side] } else { 0. };
+            let (kept, up, down) = (self.keeps(a, 2, flush) + self.keeps(b, 0, flush), gives(a, 2), gives(b, 0));
+            let much = (kept - gap).clamp(0., up + down);
+            if much > 0. {
+                a.style.pad[2] -= much * up / (up + down);
+                b.style.pad[0] -= much * down / (up + down);
+            }
+        }
     }
 
     /// Sets what's down a column `gap` apart, counting the room each part keeps of its own: the words on two
@@ -620,8 +642,12 @@ mod tests {
     #[test]
     fn a_gap_counts_the_room_lines_have() {
         // Two lines' words are 8 apart already.
+        let pads = |m: &mut Made| [m.at("n2"), m.at("n3")].map(|v| (v.style.pad[0], v.style.pad[2]));
         let mut m = Made::of("col gap:1\n  text \"a\"\n  text \"b\"\n");
-        assert_eq!(gap(&mut m, "n1"), 0.);
+        assert_eq!((gap(&mut m, "n1"), pads(&mut m)), (0., [(4., 4.), (4., 4.)]));
+        // Under a step they're one thing's words: both give up as much, and only between them.
+        let mut m = Made::of("col gap:0\n  text \"a\"\n  text \"b\"\n");
+        assert_eq!((gap(&mut m, "n1"), pads(&mut m)), (0., [(4., 2.), (2., 4.)]));
         let mut m = Made::of("col gap:4\n  text \"a\"\n  text \"b\"\n");
         assert_eq!(gap(&mut m, "n1"), 8.);
         // A title over names and values: all there but a hair.
