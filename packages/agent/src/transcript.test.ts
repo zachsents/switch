@@ -6,7 +6,7 @@ import { expect, test } from "bun:test"
 import { TurnId } from "@switch/brain"
 
 import type { Item } from "./events.ts"
-import { build, exchangeText, recent, UNSAID } from "./transcript.ts"
+import { build, exchangeText, paysToRebuild, recent, UNSAID } from "./transcript.ts"
 
 const rods = TurnId.make("eac93531")
 const wake = TurnId.make("a8156b49")
@@ -109,12 +109,16 @@ test("a rebuild reads only the end of a long record, whole turns that fit", () =
 
 test("a short record is read whole, and one turn over the budget is still kept", () => {
   const short = record(3)
-  expect(recent(paged(short).page, { full: 3, budget: 80_000 })).toEqual({
+  expect(recent(paged(short).page, { full: 3, budget: 80_000 })).toMatchObject({
     rows: short,
     more: false,
   })
   expect(recent(paged(short).page, { full: 3, budget: 1 }).rows).toEqual(short.slice(-4))
-  expect(recent(paged([]).page, { full: 3, budget: 1 })).toEqual({ rows: [], more: false })
+  expect(recent(paged([]).page, { full: 3, budget: 1 })).toEqual({
+    rows: [],
+    more: false,
+    chars: 0,
+  })
 })
 
 test("a result that came after the next turn began stays with its own turn", () => {
@@ -127,4 +131,22 @@ test("a result that came after the next turn began stays with its own turn", () 
   // Its turn isn't kept: neither is the result.
   const kept = recent(paged(late).page, { full: 3, budget: 1 }).rows
   expect(new Set(kept.map((r) => r.turn))).toEqual(new Set([TurnId.make("t1")]))
+})
+
+/** The characters a rebuild of `items` keeps. */
+const chars = (items: readonly Item[]) =>
+  recent(paged(items.map((r, i) => ({ ...r, seq: i + 1 }))).page, { full: 3, budget: 80_000 }).chars
+
+// Dec 21: a deploy paused turns of 250k tokens and more, each session was rebuilt right after, and a
+// turn long enough came back whole: written to the cache again for nothing.
+test("a session one long turn fills isn't rebuilt while its cache is warm; one of many turns is", () => {
+  const context = 300_000
+  const turn = TurnId.make("long")
+  const long = Array.from({ length: 700 }, (_, i): Item[] => [
+    { turn, kind: "tool", id: `l${String(i)}`, name: "Read", input: {} },
+    { turn, kind: "result", id: `l${String(i)}`, output: "x".repeat(1000), error: false },
+  ]).flat()
+  const one: Item[] = [{ turn, kind: "user", text: "build it", delta: "" }, ...long]
+  expect(paysToRebuild(chars(one), context)).toBe(false)
+  expect(paysToRebuild(chars(record(800)), context)).toBe(true)
 })
