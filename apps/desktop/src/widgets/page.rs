@@ -212,6 +212,10 @@ const THROTTLE: Duration = Duration::from_millis(100);
 /// One app's page and the host's side of its bridge.
 pub struct PageHost {
     view: Option<Rc<WebView>>,
+    /// Its page can't be shown (webview_health.rs), till Retry or another document.
+    lost: bool,
+    /// How many times its page has started: the answer to a call an earlier one made isn't this one's.
+    starts: u32,
     sig: u64,
     /// The height and width it asked for and was given; none until it asks.
     asked: (Option<f32>, Option<f32>),
@@ -251,6 +255,8 @@ impl PageHost {
     fn new(key: &str) -> Self {
         PageHost {
             view: None,
+            lost: false,
+            starts: 0,
             sig: 0,
             asked: (None, None),
             pending: None,
@@ -275,6 +281,7 @@ impl PageHost {
     /// No page: what it showed goes, and its bridge with it.
     fn clear(&mut self) {
         self.view = None;
+        self.lost = false;
         self.sig = 0;
         self.ready = false;
         self.sent_context = None;
@@ -283,9 +290,10 @@ impl PageHost {
     /// The page made again when its HTML changed (a new theme), else kept.
     fn show(&mut self, html: &str, window: &mut Window, cx: &mut Context<Self>) {
         let sig = sig_of(html);
-        if self.view.is_some() && sig == self.sig {
+        if (self.view.is_some() || self.lost) && sig == self.sig {
             return;
         }
+        self.lost = false;
         self.sig = sig;
         self.ready = false;
         self.asked = (None, None);
@@ -302,16 +310,31 @@ impl PageHost {
         let sandboxed = with_csp(html, &self.csp);
         // What WebKit lets it load, whatever the page does: the domains its CSP names.
         let allowed: Vec<String> = ["connectDomains", "resourceDomains", "frameDomains"].iter().flat_map(|k| domains(&self.csp[*k])).collect();
-        let Some(view) = WebView::new(window, Source::Sandboxed { html: &sandboxed, sandbox: self.sandbox, allowed: &allowed }, &[], cx) else { return };
+        let Some(view) = WebView::new(window, Source::Sandboxed { html: &sandboxed, sandbox: self.sandbox, allowed: &allowed }, &[], cx) else {
+            self.view = None;
+            self.lost = true;
+            return;
+        };
+        view.named(&self.key);
         view.forward_wheel(!self.in_window);
         if let Some(mut inbox) = view.messages() {
+            let page = Rc::downgrade(&view);
             cx.spawn(async move |this, cx| {
                 while let Some(text) = inbox.next().await {
                     let Ok(m) = serde_json::from_str::<Value>(&text) else { continue };
                     if this.update(cx, |h, cx| h.heard(m, cx)).is_err() {
-                        break;
+                        return;
                     }
                 }
+                // They end with the page still here only when it's gone for good.
+                this.update(cx, |h, cx| {
+                    if h.view.as_ref().is_some_and(|v| Rc::as_ptr(v) == page.as_ptr()) {
+                        h.view = None;
+                        h.lost = true;
+                        cx.notify();
+                    }
+                })
+                .ok();
             })
             .detach();
         }
@@ -530,6 +553,11 @@ impl PageHost {
         }
         match m.get("method").and_then(Value::as_str).unwrap_or_default() {
             "ui/initialize" => {
+                // It starts, or starts over (a page that went blank is loaded again): it has nothing yet.
+                self.starts += 1;
+                self.ready = false;
+                self.sent_input = None;
+                self.sent_result = None;
                 let context = self.context();
                 self.sent_context = Some(context.clone());
                 // The version it asks for when the host speaks it, else the host's latest.
@@ -601,12 +629,14 @@ impl PageHost {
                 // An extension's app calls its own tools by their gateway names: `printers_camera`.
                 let (app, tool) = name.split_once('_').map(|(a, t)| (a.to_string(), t.to_string())).unwrap_or((name.clone(), String::new()));
                 let job = host::call_tool(&app, &tool, &args, cx);
+                let starts = self.starts;
                 cx.spawn(async move |this, cx| {
                     // Its answer as the extension gave it, whatever its status (call.ts's
                     // `res.json()`); a body that isn't JSON, or no answer, as the tool's failure,
                     // in WebKit's words.
                     let got = job.await.map_err(|_| "Load failed".to_string()).and_then(|r| r.map_err(|_| "Load failed".to_string()));
                     this.update(cx, |h, _| match got.map(|a| serde_json::from_slice::<Value>(&a.body)) {
+                        _ if h.starts != starts => {}
                         Ok(Ok(answer)) => h.answer(&id, answer),
                         Ok(Err(_)) => h.answer(&id, json!({ "content": [{ "type": "text", "text": "The string did not match the expected pattern." }], "isError": true })),
                         Err(e) => h.answer(&id, json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
@@ -804,6 +834,18 @@ pub fn draw(name: &str, c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App)
         }
         (h.asked.0.unwrap_or(h.opens_at), h.asked.1)
     });
+    if host.read(cx).lost {
+        return Some(crate::boundary::cant_show(
+            &key,
+            move |cx| {
+                host.update(cx, |h, cx| {
+                    h.clear();
+                    cx.notify();
+                })
+            },
+            cx,
+        ));
+    }
     // In a widget's own window it keeps the cell's height; elsewhere what it asked for.
     let height = if in_window { DEFAULT_HEIGHT } else { height };
     let frame = div().w_full().when_some(width, |d, w| d.w(px(w)));

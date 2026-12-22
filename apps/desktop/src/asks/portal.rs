@@ -152,6 +152,7 @@ impl Portal {
             && let Some(u) = url(&self.item, true, cx)
             && let Some(v) = WebView::new(window, Source::Framed(&u), &[], cx)
         {
+            v.named("live view");
             v.passthrough(true);
             v.forward_wheel(true);
             self.watch = Some(v);
@@ -177,6 +178,7 @@ impl Portal {
         // Esc in the live screen is the remote Mac's, as a key in the desktop's frame is; the
         // controller's own Esc closes it when the window has the keys.
         let Some(v) = WebView::new(window, Source::Framed(&u), &[], cx) else { return };
+        v.named("live view");
         v.forward_wheel(false);
         self.watch = None;
         let item = self.item.clone();

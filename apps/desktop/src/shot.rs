@@ -993,7 +993,7 @@ fn ns_composer(what: &str, cx: &mut gpui::App) {
     if what == "away" {
         // A click on the main window: it takes the keyboard, as a click there would.
         if let Some(main) = crate::platform::lifecycle::main_window(cx) {
-            let _ = main.update(cx, |_, window, _| crate::platform::appkit::show(window));
+            let _ = main.update(cx, |_, window, cx| crate::platform::appkit::show(window, cx));
         }
         return;
     }

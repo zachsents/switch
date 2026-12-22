@@ -11,11 +11,16 @@
 //! up and down go on to the window (the list under it), across stays the page's.
 //!
 //! The page talks to its host as a frame talks to its parent: `window.parent.postMessage` reaches
-//! the host (`WebView::take`), and the host's answers arrive as `message` events from that parent.
+//! the host (`WebView::messages`), and the host's answers arrive as `message` events from that parent.
+//!
+//! A page that went blank is loaded again (webview_health.rs), which WebKit can't do by itself for one
+//! made from a string.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
+use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{AnyElement, App, Bounds, Global, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::*, px};
 use objc2::rc::Retained;
@@ -29,6 +34,9 @@ use objc2_web_kit::{
     WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+pub use crate::webview_health::on_trouble;
+use crate::webview_health::{Health, WATCH, trouble};
 
 /// The name the page's messages come under.
 const BRIDGE: &str = "switchHost";
@@ -118,6 +126,7 @@ define_class!(
 pub struct BridgeIvars {
     tx: UnboundedSender<String>,
     inner: Rc<Cell<bool>>,
+    guard: Retained<Guard>,
 }
 
 define_class!(
@@ -141,6 +150,13 @@ define_class!(
                     self.ivars().inner.set(rest.starts_with("true"));
                     return;
                 }
+                let guard = &self.ivars().guard;
+                if let Some(again) = guard.ivars().health.heard(&text) {
+                    if again && let Some(web) = unsafe { message.webView() } {
+                        guard.load(&web);
+                    }
+                    return;
+                }
                 let _ = self.ivars().tx.unbounded_send(text);
             }
         }
@@ -153,7 +169,9 @@ define_class!(
 fn parent_shim() -> String {
     format!(
         r#"(() => {{
-const post = (m) => {{ try {{ window.webkit.messageHandlers.{BRIDGE}.postMessage(JSON.stringify(m)); }} catch (e) {{}} }};
+const send = (m) => {{ try {{ window.webkit.messageHandlers.{BRIDGE}.postMessage(JSON.stringify(m)); }} catch (e) {{}} }};{WATCH}
+const watch = watching(send);
+const post = (m) => {{ watch.says(m); send(m); }};
 let host = null;
 try {{
   const f = document.createElement("iframe");
@@ -175,7 +193,7 @@ const scroller = (el) => {{
   return null;
 }};
 const tell = (now) => {{
-  if (now !== over) {{ over = now; try {{ window.webkit.messageHandlers.{BRIDGE}.postMessage(JSON.stringify({{ __switchScroll: now }})); }} catch (x) {{}} }}
+  if (now !== over) {{ over = now; send({{ __switchScroll: now }}); }}
 }};
 let pointer = "";
 window.addEventListener("mousemove", (e) => {{
@@ -195,6 +213,7 @@ window.__switchHost = (m) => {{
   let ev;
   try {{ ev = new MessageEvent("message", {{ data: m, origin: "*", source: host.window === host ? host : null }}); }} catch (e) {{ ev = new MessageEvent("message", {{ data: m, origin: "*" }}); }}
   window.dispatchEvent(ev);
+  watch.hears(m);
 }};
 }})();"#
     )
@@ -211,11 +230,15 @@ struct Place {
     order: u64,
     /// The clip's top in the window's coordinates.
     top: f64,
+    /// The window's render that laid it out: a later one that didn't leaves it hidden.
+    render: u64,
 }
 
 thread_local! {
     /// The order pages and overlays are laid out in, which is the order they're drawn in.
     static ORDER: Cell<u64> = const { Cell::new(0) };
+    /// How many times each window with pages has rendered.
+    static RENDERS: RefCell<HashMap<gpui::WindowId, u64>> = RefCell::default();
 }
 
 fn next_order() -> u64 {
@@ -225,18 +248,23 @@ fn next_order() -> u64 {
     })
 }
 
+/// The window's render now.
+fn render_of(id: gpui::WindowId) -> u64 {
+    RENDERS.with(|r| r.borrow().get(&id).copied().unwrap_or(0))
+}
+
 /// A page in a web view over a window.
 pub struct WebView {
     clip: Retained<NSView>,
     web: Retained<Web>,
     controller: Retained<WKUserContentController>,
     window: gpui::WindowId,
-    /// Where this frame's prepaint put it; put on the view as the next frame starts.
+    /// Where the last render that drew it put it; put on the view as the next frame starts.
     want: Cell<Option<Place>>,
     shown: Cell<Option<(f64, f64, f64, f64, f64, f64, f64, f64)>>,
     inbox: RefCell<Option<UnboundedReceiver<String>>>,
-    /// A sandboxed page's guard (WebKit holds its delegates weakly).
-    _guard: Option<Retained<Guard>>,
+    /// WebKit holds its delegates weakly.
+    guard: Retained<Guard>,
 }
 
 impl Drop for WebView {
@@ -328,16 +356,28 @@ pub struct Sandbox {
 }
 
 pub struct GuardIvars {
-    sandbox: Sandbox,
+    /// None for a page of the app's own, held to nothing.
+    sandbox: Option<Sandbox>,
     /// The one address it may load besides blank frames (a framed page's own).
     frame: Option<String>,
     /// The sources its frames may load from (its CSP's `frame-src` holds them to its frameDomains).
     frames: Vec<String>,
+    /// Its document and the address that's at, to load it again.
+    html: Retained<NSString>,
+    base: Option<Retained<NSURL>>,
+    health: Health,
+}
+
+impl Guard {
+    fn load(&self, web: &WKWebView) {
+        unsafe { web.loadHTMLString_baseURL(&self.ivars().html, self.ivars().base.as_deref()) };
+    }
 }
 
 define_class!(
-    // A sandboxed page's guard: it stays on the document it was given (no navigation, a link goes
-    // through its host), and gets the camera or microphone only as its permissions say.
+    // A page's guard: it knows when the page goes blank; and a sandboxed page stays on the document
+    // it was given (no navigation, a link goes through its host), and gets the camera or microphone
+    // only as its permissions say.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "SwitchGpuiWebGuard"]
@@ -353,13 +393,20 @@ define_class!(
             // address, and a frame of its own from a source it may frame.
             let url = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
             let in_frame = unsafe { action.targetFrame() }.is_some_and(|f| unsafe { !f.isMainFrame() });
-            let ok = url.starts_with("about:") || self.ivars().frame.as_deref().is_some_and(|f| url == f) || (in_frame && self.ivars().frames.iter().any(|d| source_matches(d, &url)));
+            let ok = self.ivars().sandbox.is_none() || url.starts_with("about:") || self.ivars().frame.as_deref().is_some_and(|f| url == f) || (in_frame && self.ivars().frames.iter().any(|d| source_matches(d, &url)));
             if !ok {
                 // Where it tried to go, its scheme and host only (an address may hold a credential).
                 let at = url::Url::parse(&url).map(|u| format!("{}:{}", u.scheme(), u.host_str().unwrap_or(""))).unwrap_or_default();
                 log::info!("page navigation refused: {at}");
             }
             decide.call((if ok { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn ended(&self, web: &WKWebView) {
+            if self.ivars().health.blank("its process ended", true) {
+                self.load(web);
+            }
         }
     }
 
@@ -386,7 +433,7 @@ define_class!(
 
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
         fn media(&self, _web: &WKWebView, _origin: &WKSecurityOrigin, _frame: &WKFrameInfo, kind: WKMediaCaptureType, decide: &block2::DynBlock<dyn Fn(WKPermissionDecision)>) {
-            let s = self.ivars().sandbox;
+            let s = self.ivars().sandbox.unwrap_or_default();
             let ok = match kind {
                 WKMediaCaptureType::Camera => s.camera,
                 WKMediaCaptureType::Microphone => s.microphone,
@@ -510,10 +557,10 @@ f.addEventListener("load", () => f.focus());
     )
 }
 
-/// Every page over each window: hidden as a frame starts, shown again where its element is drawn.
-/// The pages made, and this frame's overlays: their window, when each was laid out, where, and
-/// whether it cuts the pages under it (else they hide).
-struct Pages(RefCell<Vec<std::rc::Weak<WebView>>>, RefCell<Vec<(gpui::WindowId, u64, Bounds<Pixels>, bool)>>);
+/// Every page over each window: hidden once a render doesn't draw it, shown again where one does.
+/// The pages made, and the last render's overlays: their window, when each was laid out, where, and
+/// whether it cuts the pages under it (else they hide); and the windows whose next frame was lost.
+struct Pages(RefCell<Vec<std::rc::Weak<WebView>>>, RefCell<Vec<(gpui::WindowId, u64, Bounds<Pixels>, bool)>>, UnboundedSender<gpui::WindowId>);
 impl Global for Pages {}
 
 /// What a page is made from.
@@ -583,31 +630,31 @@ impl WebView {
             for js in sandbox.map(sandbox_script).into_iter().chain(scripts.iter().cloned()) {
                 add(&js, false);
             }
-            let inner = Rc::new(Cell::new(false));
-            let bridge = mtm.alloc::<Bridge>().set_ivars(BridgeIvars { tx, inner: inner.clone() });
-            let bridge: Retained<Bridge> = msg_send![super(bridge), init];
-            controller.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(BRIDGE));
-            let web = mtm.alloc::<Web>().set_ivars(WebIvars { forward_wheel: Cell::new(true), inner, passthrough: Cell::new(false), holes: RefCell::default(), granted: Cell::new(false) });
-            let web: Retained<Web> = msg_send![super(web), initWithFrame: zero, configuration: &*config];
-            web.setValue_forKey(Some(&NSNumber::new_bool(false)), ns_string!("drawsBackground"));
             // The frame's address as WebKit will write it, to know it when it loads.
             let frame = match &source {
                 Source::Framed(u) => Some(NSURL::URLWithString(&NSString::from_str(u)).and_then(|n| n.absoluteString()).map(|a| a.to_string()).unwrap_or_else(|| u.to_string())),
                 _ => None,
             };
-            let frames: Vec<String> = match &source {
-                Source::Sandboxed { allowed, .. } => allowed.to_vec(),
-                _ => vec![],
+            let (html, base, frames) = match &source {
+                Source::Html { html, base } => (NSString::from_str(html), base.and_then(|b| NSURL::URLWithString(&NSString::from_str(b))), vec![]),
+                Source::Sandboxed { html, allowed, .. } => (NSString::from_str(html), None, allowed.to_vec()),
+                Source::Framed(url) => (NSString::from_str(&framed_page(url)), None, vec![]),
             };
-            let guard = sandbox.map(|sandbox| {
-                let g = mtm.alloc::<Guard>().set_ivars(GuardIvars { sandbox, frame, frames: frames.clone() });
-                let g: Retained<Guard> = msg_send![super(g), init];
-                web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*g)));
-                web.setUIDelegate(Some(ProtocolObject::from_ref(&*g)));
-                g
-            });
+            let guard = mtm.alloc::<Guard>().set_ivars(GuardIvars { sandbox, frame, frames, html, base, health: Health::new(tx.clone()) });
+            let guard: Retained<Guard> = msg_send![super(guard), init];
+            let inner = Rc::new(Cell::new(false));
+            let bridge = mtm.alloc::<Bridge>().set_ivars(BridgeIvars { tx, inner: inner.clone(), guard: guard.clone() });
+            let bridge: Retained<Bridge> = msg_send![super(bridge), init];
+            controller.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(BRIDGE));
+            let web = mtm.alloc::<Web>().set_ivars(WebIvars { forward_wheel: Cell::new(true), inner, passthrough: Cell::new(false), holes: RefCell::default(), granted: Cell::new(false) });
+            let web: Retained<Web> = msg_send![super(web), initWithFrame: zero, configuration: &*config];
+            web.setValue_forKey(Some(&NSNumber::new_bool(false)), ns_string!("drawsBackground"));
+            web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*guard)));
+            if sandbox.is_some() {
+                web.setUIDelegate(Some(ProtocolObject::from_ref(&*guard)));
+            }
             match source {
-                Source::Sandboxed { html, allowed, .. } => {
+                Source::Sandboxed { allowed, .. } => {
                     // Loaded once WebKit holds its rules: nothing loads before they're in force.
                     let rules = rules_of(allowed);
                     let id = format!("switch-page-{:x}", {
@@ -616,26 +663,21 @@ impl WebView {
                         rules.hash(&mut h);
                         h.finish()
                     });
-                    let (w, c, html) = (web.clone(), controller.clone(), html.to_string());
-                    let done = block2::RcBlock::new(move |list: *mut WKContentRuleList, _err: *mut objc2_foundation::NSError| {
-                        // A list that didn't compile leaves the page unloaded: blank, not unguarded.
-                        if let Some(list) = list.as_ref() {
+                    let (w, c, g) = (web.clone(), controller.clone(), guard.clone());
+                    let done = block2::RcBlock::new(move |list: *mut WKContentRuleList, err: *mut objc2_foundation::NSError| match list.as_ref() {
+                        Some(list) => {
                             c.addContentRuleList(list);
-                            w.loadHTMLString_baseURL(&NSString::from_str(&html), None);
+                            g.load(&w);
                         }
+                        // A list that didn't compile leaves the page unloaded: gone, not unguarded.
+                        None => g.ivars().health.gone(&format!("its rules didn't compile: {}", err.as_ref().map(|e| e.localizedDescription().to_string()).unwrap_or_default())),
                     });
-                    if let Some(store) = WKContentRuleListStore::defaultStore(mtm) {
-                        store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str(&id)), Some(&NSString::from_str(&rules)), Some(&done));
+                    match WKContentRuleListStore::defaultStore(mtm) {
+                        Some(store) => store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str(&id)), Some(&NSString::from_str(&rules)), Some(&done)),
+                        None => guard.ivars().health.gone("WebKit has no rule store"),
                     }
                 }
-                Source::Framed(url) => {
-                    let page = framed_page(url);
-                    web.loadHTMLString_baseURL(&NSString::from_str(&page), None);
-                }
-                Source::Html { html, base } => {
-                    let base = base.and_then(|b| NSURL::URLWithString(&NSString::from_str(b)));
-                    web.loadHTMLString_baseURL(&NSString::from_str(html), base.as_deref());
-                }
+                Source::Framed(_) | Source::Html { .. } => guard.load(&web),
             }
             clip.addSubview(&web);
             parent.addSubview(&clip);
@@ -647,19 +689,34 @@ impl WebView {
                 want: Cell::new(None),
                 shown: Cell::new(None),
                 inbox: RefCell::new(Some(rx)),
-                _guard: guard,
+                guard,
             }
         };
         let view = Rc::new(view);
         watch_input();
         if !cx.has_global::<Pages>() {
-            cx.set_global(Pages(RefCell::default(), RefCell::default()));
+            let (tx, mut lost) = unbounded();
+            cx.set_global(Pages(RefCell::default(), RefCell::default(), tx));
+            cx.spawn(async move |cx| {
+                while let Some(id) = lost.next().await {
+                    cx.update(|cx| {
+                        // A window that closed drops what waited too: nothing's left to put.
+                        if cx.windows().iter().any(|w| w.window_id() == id) && put(id, cx) {
+                            trouble("A window's frame was lost, and its pages were put in place without it");
+                        }
+                    });
+                }
+            })
+            .detach();
         }
         cx.global::<Pages>().0.borrow_mut().push(Rc::downgrade(&view));
+        // Made as its window renders, it was too late for that render's own.
+        put_next(window, cx);
         Some(view)
     }
 
-    /// What the page posts to its parent, as JSON text, once (the host's to read).
+    /// What the page posts to its parent, as JSON text, once (the host's to read). They end while the
+    /// page is still held only when it's gone for good.
     pub fn messages(&self) -> Option<UnboundedReceiver<String>> {
         self.inbox.borrow_mut().take()
     }
@@ -684,6 +741,11 @@ impl WebView {
     pub fn set_title(&self, title: &str) {
         let view: &NSView = &self.web;
         objc2_app_kit::NSAccessibility::setAccessibilityLabel(view, Some(&NSString::from_str(title)));
+    }
+
+    /// What a report calls it.
+    pub fn named(&self, name: &str) {
+        self.guard.ivars().health.named(name);
     }
 
     /// Whether clicks go through to the window under it.
@@ -730,6 +792,7 @@ impl WebView {
             seen: at.intersect(&within),
             order: next_order(),
             top: vy,
+            render: render_of(self.window),
         }));
     }
 
@@ -739,9 +802,10 @@ impl WebView {
     }
 
     fn apply(&self, covers: &[(u64, Bounds<Pixels>, bool)]) {
-        // Under something drawn over the window (⌘K, a menu, a popup, a tooltip), it hides: a view
-        // over the window would otherwise draw over what's meant to be over it.
-        let want = self.want.take().filter(|p| !covers.iter().any(|(o, c, cut)| !cut && *o > p.order && c.intersects(&p.seen)));
+        // Not drawn by the window's last render, it hides. Under something drawn over the window (⌘K,
+        // a menu, a popup, a tooltip), too: a view over the window would otherwise draw over what's
+        // meant to be over it.
+        let want = self.want.get().filter(|p| p.render == render_of(self.window) && !covers.iter().any(|(o, c, cut)| !cut && *o > p.order && c.intersects(&p.seen)));
         match want {
             Some(p) => {
                 // Something small over it (Latest, a scroll thumb) cuts it away there instead.
@@ -842,9 +906,8 @@ fn rest(size: NSSize, holes: &[NSRect]) -> Vec<NSRect> {
     out
 }
 
-/// As a window's frame starts drawing: what the last frame placed is put on the views (a page the
-/// last frame didn't draw is hidden) once this frame is up, and each page waits to be placed again.
-/// Called from each window's root render.
+/// As a window starts rendering: its overlays and pages say where they are as they're laid out, and
+/// the pages are put there as its next frame starts. Called from each window's root render.
 pub fn start_frame(window: &mut Window, cx: &mut App) {
     let Some(pages) = cx.try_global::<Pages>() else { return };
     let id = gpui::Window::window_handle(window).window_id();
@@ -852,31 +915,55 @@ pub fn start_frame(window: &mut Window, cx: &mut App) {
     held.retain(|p| p.strong_count() > 0);
     let mine = held.iter().filter_map(std::rc::Weak::upgrade).any(|p| p.window == id);
     drop(held);
-    // This frame's overlays say where they are as they're laid out.
+    // This render's overlays say where they are as they're laid out.
     pages.1.borrow_mut().retain(|(w, ..)| *w != id);
     if !mine {
+        RENDERS.with(|r| r.borrow_mut().remove(&id));
         return;
     }
-    // What this frame's prepaint wants is put on as the next frame starts, clear of its overlays:
-    // once, from the window's last render before then. A second render before the vsync (typing
-    // draws more often than the screen shows) would find what the first took and hide every page
-    // for a frame: the widgets flickered as keys came fast.
-    if !PLACING.with(|p| p.borrow_mut().insert(id)) {
-        return;
-    }
-    window.on_next_frame(move |_, cx| {
-        PLACING.with(|p| p.borrow_mut().remove(&id));
-        let covers: Vec<(u64, Bounds<Pixels>, bool)> = cx.try_global::<Pages>().map(|p| p.1.borrow().iter().filter(|(w, ..)| *w == id).map(|(_, o, b, cut)| (*o, *b, *cut)).collect()).unwrap_or_default();
-        let held = cx.try_global::<Pages>().map(|p| p.0.borrow().iter().filter_map(std::rc::Weak::upgrade).filter(|p| p.window == id).collect::<Vec<_>>()).unwrap_or_default();
-        for p in &held {
-            p.apply(&covers);
-        }
-    });
+    RENDERS.with(|r| *r.borrow_mut().entry(id).or_insert(0) += 1);
+    put_next(window, cx);
 }
 
-thread_local! {
-    /// The windows whose pages are to be placed as the next frame starts.
-    static PLACING: RefCell<std::collections::HashSet<gpui::WindowId>> = RefCell::default();
+/// Puts a window's pages where its last render laid them, as its next frame starts: the vsync that
+/// render shows on. Each render asks, and any number of them before a vsync come to the same: what's
+/// put is always the last one's.
+fn put_next(window: &Window, cx: &App) {
+    let Some(pages) = cx.try_global::<Pages>() else { return };
+    let next = Next(gpui::Window::window_handle(window).window_id(), Some(pages.2.clone()));
+    window.on_next_frame(move |_, cx| next.now(cx));
+}
+
+/// A window's pages waiting for its next frame. gpui drops what waits when a frame is asked for
+/// while the app is updating (AppKit made the window key in the middle of it), so one dropped unrun
+/// says it was lost, and its pages are put in place without it. Nothing else would: a render that
+/// draws a page once leaves it hidden till the next.
+struct Next(gpui::WindowId, Option<UnboundedSender<gpui::WindowId>>);
+
+impl Next {
+    fn now(mut self, cx: &App) {
+        self.1 = None;
+        put(self.0, cx);
+    }
+}
+
+impl Drop for Next {
+    fn drop(&mut self) {
+        if let Some(lost) = self.1.take() {
+            let _ = lost.unbounded_send(self.0);
+        }
+    }
+}
+
+/// Whether the window had pages to put in place.
+fn put(id: gpui::WindowId, cx: &App) -> bool {
+    let Some(pages) = cx.try_global::<Pages>() else { return false };
+    let covers: Vec<(u64, Bounds<Pixels>, bool)> = pages.1.borrow().iter().filter(|(w, ..)| *w == id).map(|(_, o, b, cut)| (*o, *b, *cut)).collect();
+    let held: Vec<Rc<WebView>> = pages.0.borrow().iter().filter_map(std::rc::Weak::upgrade).filter(|p| p.window == id).collect();
+    for p in &held {
+        p.apply(&covers);
+    }
+    !held.is_empty()
 }
 
 /// The app's own view takes the keyboard back: gpui's focus moved to one of its own fields while a

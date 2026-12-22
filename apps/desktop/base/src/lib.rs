@@ -15,6 +15,8 @@ pub mod native_menu;
 pub mod notify;
 #[cfg(target_os = "macos")]
 pub mod webview;
+#[cfg(any(target_os = "macos", windows))]
+mod webview_health;
 
 // Elsewhere (Windows): the same calls, without AppKit's panels; pages in WebView2 on Windows.
 #[cfg(not(target_os = "macos"))]

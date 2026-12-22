@@ -61,6 +61,7 @@ fn player(c: &Value, ctx: &Ctx, video: bool, url: &str, poster: Option<&str>, wi
     ctx.state(c, &format!("media:{url}"), window, cx, move |window, cx: &mut Context<Media>| {
         let view = WebView::new(window, Source::Html { html: &html, base: None }, &[], cx);
         if let Some(v) = &view {
+            v.named("player");
             PLAYERS.with(|p| {
                 let mut p = p.borrow_mut();
                 p.retain(|w| w.strong_count() > 0);
