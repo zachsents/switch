@@ -38,6 +38,7 @@ import * as secrets from "./secrets.ts"
 import { newestHeld, onHeld } from "./session.ts"
 import { parseKey, withTab } from "./tab.ts"
 import { tabHtml } from "./view/build.ts"
+import { NOTHING } from "./view/held.ts"
 import { act, OPS } from "./ops.ts"
 import { askedField, consented, guard, marked } from "./personal.ts"
 import type { Decide, Done } from "./common.ts"
@@ -752,6 +753,22 @@ const tabWidget: WidgetDef = {
     preferred: { cols: 6, rows: 4 },
     grows: true,
   },
+  // As the page does (view/tab.ts): no picture is asked for until a tab is held, and they come
+  // faster for 5 s after what the user does in it.
+  jot: `
+meta private
+feed when:@session tool:view args:session every:#every ratio:1.6 interactive !input
+text "${NOTHING}" unless:@session tone:muted center
+\`\`\`js
+let last = 0
+set("every", 2000)
+on("input", () => {
+  const mine = (last += 1)
+  set("every", 500)
+  after(5000, () => mine === last && set("every", 2000))
+})
+\`\`\`
+`,
   a2ui: () =>
     mcpApp("tab", {
       title: "Tab",
@@ -788,6 +805,10 @@ const previewWidget: WidgetDef = {
       initial: previews.DEFAULT_EVERY,
     },
   ],
+  jot: `
+link href:@url
+  image src:@image alt:@title fit:cover aspect:[1.6]
+`,
   a2ui: () =>
     surface("preview", BASIC_CATALOG, [
       {

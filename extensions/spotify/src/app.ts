@@ -722,6 +722,21 @@ export const spotifyApp = defineApp<Spotify>({
       tool: "playing",
       refresh: [Playing.type, Started.type, Paused.type, Seeked.type],
       size: { aspect: "wide", empty: "hide" },
+      jot: `
+col @now
+  row unless:^playing
+    text ^title tone:muted grow truncate
+    button icon:play label:Play args:"" !toggle
+  row when:^playing
+    image ^art w:12 aspect:1 when:^art
+    col grow
+      text ^title weight:medium truncate
+      caption ^by truncate
+    button icon:skip-back label:Back args:"" !previous
+    button icon:pause label:Pause args:"" !toggle
+    button icon:skip label:Next args:"" !next
+  progress at:^at of:^length asof:^asOf running:^playing when:^playing
+`,
       // Nothing when nothing's playing: the list is empty, so the widget is out of its place.
       a2ui: () => [
         { version: "1.0", createSurface: { surfaceId: "playing", catalogId: SWITCH_CATALOG } },

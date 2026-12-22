@@ -3,7 +3,8 @@
 // waiting 2 min for a host, working 10 min on changes it hasn't shown when its goal shows as it
 // goes, the same work as another task (by meaning, across spaces), or a loop that sleeps and polls
 // in its shell, or a list of independent items walked one at a time with no subagent, or a task
-// waiting or blocked 10 min on what can't fire or on what holds already (held.ts). Each finding is a
+// waiting or blocked 10 min on what can't fire or on what holds already (held.ts), or a task cut off
+// 10 min ago that nothing carried on (cut.ts). Each finding is a
 // surprise, raised once, that wakes the space the task is in with the evidence; that space steers,
 // merges or cancels. It closes itself once its task shows a result, moves or ends. The user hears
 // none of it. The user, Dec 8: "theres a bunch of tasks running and shit like this keeps happening.
@@ -19,6 +20,8 @@ import type { Question } from "@switch/models"
 import { Effect, Layer, Schedule } from "effect"
 
 import { threadOf } from "./context.ts"
+import { cutsOf, cutText } from "./cut.ts"
+import type { Cut } from "./cut.ts"
 import { sleeps } from "./guard.ts"
 import { heldOf, heldText } from "./held.ts"
 import type { Held } from "./held.ts"
@@ -61,7 +64,11 @@ export const PREFIX = "task:"
 /** A held wait's surprises (held.ts): each resolves once its task moves (no longer found held). */
 export const HELD = `${PREFIX}held:`
 /** Surprises that stand only while they're found: each resolves the look that no longer finds it. */
-const WHILE = [HELD, `${PREFIX}stalled:`, `${PREFIX}unclaimed:`, `${PREFIX}queued:`]
+const QUEUED = `${PREFIX}queued:`
+const CUT = `${PREFIX}cut:`
+const WHILE = [HELD, `${PREFIX}stalled:`, `${PREFIX}unclaimed:`, QUEUED, CUT]
+/** Of those, the ones about a task that isn't running: that it isn't is no sign they're over. */
+const RESTING = [HELD, QUEUED, CUT]
 
 type Json = Readonly<Record<string, unknown>>
 const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -678,6 +685,8 @@ export interface Facts {
   readonly gone: readonly string[]
   /** Tasks waiting or blocked on what can't fire, or on what holds already (held.ts). */
   readonly held?: readonly Held[]
+  /** Tasks cut off partway that nothing carried on (cut.ts). */
+  readonly cut?: readonly Cut[]
 }
 
 /**
@@ -733,7 +742,7 @@ export const factsOf = (
         (s) =>
           s.thread !== null &&
           !s.id.startsWith(`${PREFIX}poll:`) &&
-          !s.id.startsWith(HELD) &&
+          !RESTING.some((p) => s.id.startsWith(p)) &&
           (!going.has(s.thread) ||
             (s.id.startsWith(OVERLAP) &&
               s.id
@@ -750,6 +759,7 @@ export const factsOf = (
 const factsRead = defineRead("core/supervise/facts", (db, now: number) => ({
   ...factsOf(db, now),
   held: heldOf(db, now),
+  cut: cutsOf(db, now),
 }))
 
 export interface Finding {
@@ -956,6 +966,7 @@ export const findingsOf = (
     ),
   ...pollings(f.polls),
   ...(f.held ?? []).map((h) => finding(h, `held:${h.thread}:${h.since}`, heldText(h, now))),
+  ...(f.cut ?? []).map((c) => finding(c, `cut:${c.thread}:${c.since}`, cutText(c, now))),
 ]
 
 /** Open ones whose finding is gone: a held wait that fires, a stalled task that moved, one begun. */

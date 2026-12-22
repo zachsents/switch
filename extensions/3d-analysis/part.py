@@ -726,4 +726,13 @@ app.widget("part", "Part", lambda: sbmcp.surface("part", [
     {"id": "choice", "component": "ChoicePicker", "catalogId": BASIC, "label": {"@path": "label"},
      "value": {"@path": "value"}, "options": {"@path": "options"}, "variant": "mutuallyExclusive",
      "displayStyle": "chips"},
-]), tool="part", refresh=["analysis.part"])
+]), tool="part", refresh=["analysis.part"], jot="""
+col gap:3
+  model src:@src name:@name error:@error material:@material color:@color layer:@layer live !part_build args:script,params,sliders,toggles,choices
+  col @sliders gap:2
+    slider ^value min:^min max:^max steps:^steps unit:^unit "{^label}"
+  col @toggles
+    checkbox ^value "{^label}"
+  col @choices
+    segmented ^value options:^options "{^label}"
+""")

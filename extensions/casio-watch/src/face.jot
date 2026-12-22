@@ -1,0 +1,94 @@
+canvas ratio:1 label:"Casio Wave Ceptor watch face"
+  ```js
+  const P = Math.PI / 180, F = "Helvetica Neue, Arial, sans-serif", LUME = { fill: "#eff0ec", stroke: "#9b9e9c", width: .35 }
+  const at = (r, d) => [r * Math.sin(d * P), -r * Math.cos(d * P)]
+  const G = (r, ...s) => linear(-r, -r, r, r, s)
+  const mir = (h) => [...h, ...h.map(([x, y]) => [-x, y]).reverse()]
+  const shade = (p, x, y, a) => { save(); translate(x, y); shape(p, { fill: "#000", alpha: a }); restore() }
+  const KANJI = "3e22223e22223e 3e223e223e2246 082a4908142241 08096a2c2a4918 087f081c2a4908 08143e083e2a7f 08083e0808087f".split(" ")
+  const DIG = "1f1111111f 040c04040e 1f011f101f 1f010f011f 11111f0101 1f101f011f 1f101f111f 1f01020404 1f111f111f 1f111f011f".split(" ")
+  const view = () => { translate(w / 2, h / 2); scale(Math.min(w, h) / 400) }
+  const matrix = (hex, x, n) => hex.match(/../g).forEach((v, r) => { for (let c = 0; c < n; c++) if (parseInt(v, 16) >> c & 1) rect(x + (n - 1 - c) * 4.8, 98.9 - (n - 1 - r) * 4.8, 3.8, 4, "#1d2a42") })
+  const print = (s, x, y, size, width, o) => text(s, x, y, { size, width, align: "left", baseline: "alphabetic", color: "#eceef1", family: F, ...o })
+  const baton = (d, a, b, wd, sh = 0) => {
+    const x = sh - wd / 2
+    save(); rotate(d * P)
+    rect(x + .7, 1 - b, wd, b - a, { fill: "#111216", alpha: .7 })
+    rect(x, -b, wd, b - a, { fill: linear(x, 0, x + wd, 0, [[0, "#f6f6f3"], [.5, "#d4d5d1"], [.5, "#a9aaa6"], [1, "#cfd0cc"]]), stroke: "#3a3c41", width: .6 })
+    rect(x + 1.6, 1.6 - b, wd - 3.2, b - a - 3.2, "#f4f5f2")
+    restore()
+  }
+  // Its engraving, worked out once: every size draws it anew.
+  const RINGS = []
+  for (let r = 3; r < 95; r += 1.15) RINGS.push(Array.from({ length: 61 }, (_, i) => at(r + 1.3 * Math.sin(i * 54 * P + r * .17) + .8 * Math.sin(i * 24 * P - r * .09), i * 6)))
+  let day
+  const dial = () => {
+    const now = new Date(), date = String(now.getDate())
+    day = now.toDateString()
+    view()
+    circle(0, 0, 200, G(200, [0, "#f2f2f0"], [.3, "#a3a4a2"], [.55, "#ececea"], [.8, "#858684"], [1, "#cfcfcc"]))
+    circle(0, 0, 193, "#6d6e6c")
+    circle(0, 0, 192.2, G(-192.2, [0, "#f4f4f2"], [.4, "#9c9d9b"], [.7, "#dededb"], [1, "#8a8b89"]))
+    circle(0, 0, 185.8, "#161719")
+    circle(0, 0, 184.6, G(184.6, "#9a9da1", "#7d8085", "#a9acaf"))
+    circle(0, 0, 145.5, radial(-23.3, -34.9, 203.7, [[0, "#53565e"], [.75, "#484b53"], [1, "#3c3f46"]]))
+    circle(0, 0, 97, radial(-19.4, -29.1, 145.5, ["#3f4148", "#34363c"]))
+    shape(RINGS, { stroke: "#6a6d75", width: .3, alpha: .45 })
+    circle(0, 0, 97.6, { stroke: "#2b2d33", width: .9 })
+    circle(0, 0, 96.6, { stroke: "#70747e", width: .5, alpha: .6 })
+    shape([[-8, -100], [8, -100], [5.5, -90.5], [-5.5, -90.5]], "#2a2d33")
+    circle(0, 0, 159.75, { stroke: "#18191d", width: 28.5 })
+    shape("M-21.5 144.5H21.5V172.7A174 174 0 0 1 -21.5 172.7Z", "#34363c")
+    for (let m = 0; m < 60; m++) {
+      const d = m * 6, s = m % 5 ? { 47: "W", 43: "R" }[m] : m ? String(m).padStart(2, "0") : "60"
+      if (s) text(s, ...at(166.5, d), { size: 10.5, color: "#dcdee1", family: F, rotate: (d > 100 && d < 250 ? d + 180 : d) * P })
+      if (!s || m % 5 === 0) line(...at(m % 5 ? 161.5 : 148, d), ...at(m % 5 ? 170 : 157.5, d), { color: "#e2e4e7", width: m % 5 ? 1.2 : 2.9, cap: "butt" })
+    }
+    print("CASIO", -30.5, -65.4, 13.6, 61, { weight: 700 })
+    print("wave ceptor", -42.5, -55, 10.8, 85, { family: "rounded" })
+    print("MULTI BAND 6", -46, 40.3, 8, 92)
+    print("TOUGH SOLAR", -35.5, 49.7, 7.4, 71)
+    print("WT", 15.5, 62.8, 8.8, 14)
+    print("RCVD", 40.2, 62.8, 8.8, 30.2)
+    const C = [[-74, 62.5, 7], [0, 62.5, 2], [7, 66.5, 2], [75, 66.5, 6], [83, 74, 4], [83, 99, 6], [69, 113.5, 6], [-69, 113.5, 6], [-82, 99, 6], [-82, 71, 6]]
+    const lcd = C.map(([x, y, r], i) => {
+      const to = ([u, v]) => { const k = Math.min(r / Math.hypot(u - x, v - y), .5); return `${x + (u - x) * k} ${y + (v - y) * k}` }
+      return `${i ? "L" : "M"}${to(C.at(i - 1))}Q${x} ${y} ${to(C[(i + 1) % 10])}`
+    }).join("") + "Z"
+    shape(lcd, { fill: "#2a2c31", stroke: "#2a2c31", width: 4.5, join: "round" })
+    shape(lcd, { fill: linear(0, 62.5, 0, 113.5, [[0, "#9aa3ab"], [.12, "#c4cdd4"], [1, "#bcc5cc"]]), stroke: "#a4adb4", width: 1 })
+    matrix(KANJI[now.getDay()], -65.7, 7)
+    ;[...date].reverse().forEach((c, i) => matrix(DIG[c], 37 - i * 28.8, 5))
+    for (let i = 1; i < 12; i++) i === 6 ? baton(180, 121, 140, 9) : i === 5 || i === 7 ? baton(i * 30, 132, 140.5, 13) : baton(i * 30, 105.5, 140, 11.5)
+    baton(0, 105.5, 140, 12.5, -7.8)
+    baton(0, 105.5, 140, 12.5, 7.8)
+  }
+  const hand = (d, len, base, tip, tail, tw) => {
+    const t = tw / 2, half = [[t, tail], [t, 9], [base * .36, 6], [base * .36, -9], [base / 2, -13]], body = mir([...half, [tip / 2, 9 - len], [0, -len]])
+    save(); rotate(d * P)
+    shade(body, 1.4, 2, .4)
+    shape(body, { fill: "#b7b9b8", stroke: "#1f2125", width: 1, join: "round" })
+    shape([[0, -13], [-base / 2, -13], [-tip / 2, 9 - len], [0, -len]], "#e4e5e2")
+    shape(mir([[base / 2 - 1.3, -15], [tip / 2 - 1.2, 9.5 - len], [0, 3.2 - len]]), LUME)
+    shape(mir([...half, [base / 2 - .1, -15]]), "#2a2c30")
+    shape(mir([[t - 2, tail - 2.2], [t - 2, 13]]), LUME)
+    restore()
+  }
+  const SEC = mir([[.45, -136], [.9, 0], [1.2, 17], [1.2, 41]])
+  still(dial)
+  frame(() => {
+    const now = new Date(), s = now.getSeconds(), m = now.getMinutes() + s / 60 + now.getMilliseconds() / 6e4
+    if (now.toDateString() !== day) still(dial)
+    view()
+    hand((now.getHours() % 12 + m / 60) * 30, 92, 10.5, 9, 35, 10)
+    hand(m * 6, 131, 9, 7.5, 40, 11)
+    save(); rotate(s * 6 * P)
+    shade(SEC, 1.2, 1.8, .3)
+    shape(SEC, "#eceeed")
+    rect(-3, 17, 6, 24, { fill: "#e9ebe8", stroke: "#26282c", width: 1.1, radius: 3 })
+    restore()
+    circle(0, 0, 7.5, "#222428")
+    circle(0, 0, 3.8, { fill: "#c4c6c5", stroke: "#6e706f", width: .5 })
+    circle(0, 0, 1.6, "#3a3c3e")
+  }, { fps: 4 })
+  ```
