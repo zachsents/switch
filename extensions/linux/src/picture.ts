@@ -1,7 +1,7 @@
-// This machine drawn isometric, as SVG, with the vitals widget's drawing
+// This machine drawn isometric with the vitals widget's drawing
 // (vitals-widget/drawing.ts): an Intel NUC or a plain box, to its look's size in millimetres.
 import type { Look } from "./look.ts"
-import { Drawing, FLAT, FRONT, UNDERSIDE, shadow } from "./vitals-widget/drawing.ts"
+import { Drawing, FLAT, FRONT, UNDERSIDE } from "./vitals-widget/drawing.ts"
 import type { Finish } from "./vitals-widget/drawing.ts"
 
 /** Its shell: the NUC's graphite sides, and a plain dark box's. */
@@ -36,13 +36,13 @@ const FORMS = {
   box: { corner: 0.04, foot: 3, inset: 12, lid: 0 },
 } as const
 
-/** This machine's picture, as SVG markup. */
+/** This machine's picture. */
 export const picture = (look: Look) => {
   const [w, d, h] = look.mm
   const drawing = new Drawing()
   const { corner, foot, inset, lid } = FORMS[look.form]
   const r = w * corner
-  shadow(drawing, w, d, r)
+  drawing.shadow(w, d, r)
   drawing.slab({ at: [0, 0, 0], ...FLAT }, w - 2 * inset, d - 2 * inset, r, foot + 0.5, UNDERSIDE)
   drawing.slab({ at: [0, 0, foot], ...FLAT }, w, d, r, h - foot - lid, GRAPHITE, 0.6)
   if (look.form === "nuc") {
@@ -58,5 +58,5 @@ export const picture = (look: Look) => {
     port(drawing, d, w * 0.2, z, 4.3, 4.3)
     drawing.face({ at: [w * 0.36, d / 2 + 0.06, z], ...FRONT }, 9, 4, 1.2, "#3b1015")
   }
-  return drawing.svg(Math.max(w, d) * 0.06)
+  return drawing.done(Math.max(w, d) * 0.06)
 }

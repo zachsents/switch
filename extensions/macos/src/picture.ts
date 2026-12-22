@@ -1,8 +1,7 @@
-// This Mac drawn isometric, as SVG, with the vitals widget's drawing (vitals-widget/drawing.ts): a
+// This Mac drawn isometric with the vitals widget's drawing (vitals-widget/drawing.ts): a
 // MacBook open, a Mac mini or a Mac Studio, to its look's size in millimetres, in its finish.
 import type { Look } from "./look.ts"
 import {
-  C,
   Drawing,
   FLAT,
   FRONT,
@@ -10,14 +9,12 @@ import {
   add,
   iso,
   outline,
-  path,
   point,
   scale,
   shade,
-  shadow,
   tint,
 } from "./vitals-widget/drawing.ts"
-import type { Finish, Plane, V3 } from "./vitals-widget/drawing.ts"
+import type { Cell, Finish, Gradient, Plane, V3 } from "./vitals-widget/drawing.ts"
 
 const ALUMINIUM: Finish = { dark: "#585b60", lit: "#eef0f2" }
 /** Apple's enclosure colours, by the names CoreTypes gives them (look.ts); any other is silver. */
@@ -56,7 +53,7 @@ const laptop = (look: Look) => {
   const lid = h - base
   const r = w * 0.032
   const metal = finishOf(look)
-  shadow(drawing, w, d, r)
+  drawing.shadow(w, d, r)
 
   // The lid first, behind: its face rises from the hinge at the back, its shell behind it.
   const angle = (OPEN_DEG * Math.PI) / 180
@@ -71,10 +68,16 @@ const laptop = (look: Look) => {
   const top = d * 0.034
   const bottom = d * 0.07
   const screen = { ...face, at: add(face.at, add(scale(up, (bottom - top) / 2), scale(out, 0.05))) }
-  drawing.defs.push(
-    `<linearGradient id="screen" gradientUnits="userSpaceOnUse" x1="0" y1="${iso(point(screen, 0, (tall - top - bottom) / 2))[1].toFixed(1)}" x2="0" y2="${iso(point(screen, 0, -(tall - top - bottom) / 2))[1].toFixed(1)}"><stop offset="0" stop-color="#262c38"/><stop offset="0.6" stop-color="#12151b"/><stop offset="1" stop-color="#0a0b0e"/></linearGradient>`,
-  )
-  drawing.face(screen, w - 2 * side, tall - top - bottom, 2.5, "url(#screen)")
+  const height = tall - top - bottom
+  drawing.face(screen, w - 2 * side, height, 2.5, {
+    from: [0, iso(point(screen, 0, height / 2))[1]],
+    to: [0, iso(point(screen, 0, -height / 2))[1]],
+    stops: [
+      [0, "#262c38"],
+      [0.6, "#12151b"],
+      [1, "#0a0b0e"],
+    ],
+  })
   if (look.notch === true) {
     const notchH = d * 0.026
     const notch = {
@@ -98,7 +101,7 @@ const laptop = (look: Look) => {
       GLASS,
     )
   }
-  const keys: string[] = []
+  const keys: Cell[] = []
   for (const [row, widths] of ROWS.entries()) {
     let x = -kbWidth / 2
     const y = kbBack + (row + 0.5) * PITCH
@@ -114,18 +117,12 @@ const laptop = (look: Look) => {
           ]
         : [[y, PITCH - KEY_GAP]]
       for (const [ky, kd] of cells) {
-        const corners: V3[] = [
-          [cx - kw / 2, ky - kd / 2, deck + 0.1],
-          [cx + kw / 2, ky - kd / 2, deck + 0.1],
-          [cx + kw / 2, ky + kd / 2, deck + 0.1],
-          [cx - kw / 2, ky + kd / 2, deck + 0.1],
-        ]
-        keys.push(path(corners.map((c) => drawing.project(c))))
+        keys.push({ x: cx - kw / 2, y: ky - kd / 2, w: kw, d: kd })
       }
       x += u * PITCH
     }
   }
-  drawing.parts.push(`<path d="${keys.join("")}" fill="${KEYS}"/>`)
+  drawing.cells(deck + 0.1, keys, KEYS)
   const padBack = kbBack + ROWS.length * PITCH + d * 0.04
   const padFront = d / 2 - d * 0.045
   const padD = Math.min(padFront - padBack, d * 0.37)
@@ -135,9 +132,9 @@ const laptop = (look: Look) => {
     padD,
     6,
     shade(metal, [0, 0.12, 1]),
-    ` stroke="${shade(metal, [0, 1, 0.4])}" stroke-width="1" vector-effect="non-scaling-stroke"`,
+    shade(metal, [0, 1, 0.4]),
   )
-  return drawing.svg(Math.max(w, d) * 0.05)
+  return drawing.done(Math.max(w, d) * 0.05)
 }
 
 /** A port on a box's front: a slot, or a round jack, a shade lighter at its lip. */
@@ -159,31 +156,23 @@ const frontRun = (drawing: Drawing, w: number, d: number, r: number, z: number) 
     .toSorted((p, q) => p.na - p.nb - (q.na - q.nb))
     .map((o) => drawing.project([o.a, o.b, z]))
 
-const polyline = (points: readonly (readonly [number, number])[]) =>
-  points.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ")
-
 // The Apple mark as a plain shape (not Apple's artwork): a body, a leaf and a bite, in units of its
 // height, x right and y toward the front.
 const APPLE_BODY =
   "M0 -.2C-.1 -.3 -.42 -.32 -.42 .05C-.42 .3 -.22 .55 -.1 .52C-.04 .5 .04 .5 .1 .52C.22 .55 .42 .3 .42 .05C.42 -.32 .1 -.3 0 -.2Z"
 const APPLE_LEAF = "M.02 -.26C.02 -.4 .12 -.48 .2 -.48C.2 -.36 .12 -.27 .02 -.26Z"
 
-/** The mark moved `dy` along it, in `fill`. */
-const markCopy = (dy: number, fill: string) =>
-  `<g transform="translate(0 ${dy.toFixed(4)})"><path d="${APPLE_BODY}" fill="${fill}"/><path d="${APPLE_LEAF}" fill="${fill}"/></g>`
-
 /** The mark debossed in a box's top at height `z`, `size` mm tall: near black, as Apple's photos
  * of the Mac mini show it, its front edge catching the light. */
-const mark = (drawing: Drawing, z: number, size: number, top: string) => {
-  const id = `m${drawing.defs.length}`
-  drawing.defs.push(
-    `<mask id="${id}" maskUnits="userSpaceOnUse" x="-1" y="-1" width="2" height="2"><rect x="-1" y="-1" width="2" height="2" fill="#fff"/><circle cx=".49" cy="-.03" r=".15" fill="#000"/></mask>`,
-  )
-  const t = `matrix(${(C * size).toFixed(3)} ${(size / 2).toFixed(3)} ${(-C * size).toFixed(3)} ${(size / 2).toFixed(3)} 0 ${(-z).toFixed(3)})`
-  const shift = 0.45 / size
-  drawing.parts.push(
-    `<g transform="${t}"><g mask="url(#${id})">${markCopy(shift, tint(top, 0.5))}${markCopy(0, tint(top, -0.86))}</g></g>`,
-  )
+const mark = (drawing: Drawing, z: number, size: number, top: string, under: Gradient | string) => {
+  drawing.mark(z, size, {
+    shapes: [APPLE_BODY, APPLE_LEAF],
+    bite: { x: 0.49, y: -0.03, r: 0.15 },
+    dark: tint(top, -0.86),
+    lit: tint(top, 0.5),
+    shift: 0.45 / size,
+    under,
+  })
 }
 
 /** Each box's corners (of its width), the foot it stands on, how far its underside is set in, and
@@ -202,7 +191,7 @@ const box = (look: Look & { readonly form: keyof typeof BOXES }) => {
   const { corner, foot, inset, round } = BOXES[look.form]
   const r = w * corner
   const metal = finishOf(look)
-  shadow(drawing, w, d, r)
+  drawing.shadow(w, d, r)
   const under = look.form === "mini-2010" ? (w - 2 * inset) / 2 : r - inset
   drawing.slab(
     { at: [0, 0, 0], ...FLAT },
@@ -218,21 +207,16 @@ const box = (look: Look & { readonly form: keyof typeof BOXES }) => {
     const top = frontRun(drawing, w - 2 * inset + 0.1, d - 2 * inset + 0.1, under, foot)
     const slots = run.flatMap(([x, y], i) => {
       const [tx, ty] = top[i] ?? [x, y]
-      return i % 2 === 0
-        ? [`M${x.toFixed(2)} ${(y - 0.8).toFixed(2)}L${tx.toFixed(2)} ${(ty + 0.8).toFixed(2)}`]
-        : []
+      return i % 2 === 0 ? [[[x, y - 0.8] as const, [tx, ty + 0.8] as const]] : []
     })
-    drawing.parts.push(
-      `<path d="${slots.join("")}" stroke="#000" stroke-width="1.1" stroke-linecap="round" opacity=".8"/>`,
-    )
+    drawing.lines(slots, { width: 1.1, opacity: 0.8 })
   }
-  drawing.slab({ at: [0, 0, foot], ...FLAT }, w, d, r, h - foot, metal, round)
+  const surface = drawing.slab({ at: [0, 0, foot], ...FLAT }, w, d, r, h - foot, metal, round)
   if (look.form === "mini") {
     // The shell's lower edge in its own shadow, darker toward the foot.
-    drawing.parts.push(
-      `<polyline points="${polyline(frontRun(drawing, w, d, r, foot + 0.3))}" fill="none" stroke="#000" stroke-width=".9" opacity=".22" stroke-linecap="round"/>`,
-    )
-    mark(drawing, h, w * 0.29, shade(metal, [0, 0, 1]))
+    drawing.lines([frontRun(drawing, w, d, r, foot + 0.3)], { width: 0.9, opacity: 0.22 })
+    const metalTop = shade(metal, [0, 0, 1])
+    mark(drawing, h, w * 0.29, metalTop, surface ?? metalTop)
     // As Apple's front picture places them: the two USB-C ports upright toward the left, the
     // status light right of centre and the headphone jack beyond it, all a little below halfway.
     const z = foot + (h - foot) * 0.37
@@ -247,9 +231,9 @@ const box = (look: Look & { readonly form: keyof typeof BOXES }) => {
     port(drawing, d, -w * 0.2, z, 8.4, 2.7)
     port(drawing, d, w * 0.22, z, 24, 1.6)
   }
-  return drawing.svg(Math.max(w, d) * 0.06)
+  return drawing.done(Math.max(w, d) * 0.06)
 }
 
-/** This Mac's picture, as SVG markup. */
+/** This Mac's picture. */
 export const picture = (look: Look) =>
   look.form === "laptop" ? laptop(look) : box({ ...look, form: look.form })

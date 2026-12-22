@@ -1503,7 +1503,12 @@ app.widget("drive", "Archive", lambda: sbmcp.surface("drive", [
     {"id": "empty", "component": "Text", "catalogId": BASIC_CATALOG, "text": {"@path": "/empty"}, "variant": "caption"},
     {"id": "line", "component": "Row", "label": {"@path": "label"}, "mark": {"@path": "mark"}, "detail": {"@path": "detail"},
      "alert": {"@path": "alert"}, "values": {"@path": "values"}, "progress": {"@path": "progress"}, "endsAt": {"@path": "endsAt"}},
-]), tool="status", refresh=["archive.job", "archive.ended", "archive.drive", "archive.backup", "archive.backup_stale"])
+]), tool="status", refresh=["archive.job", "archive.ended", "archive.drive", "archive.backup", "archive.backup_stale"], jot="""
+col
+  col @rows
+    status ^label mark:^mark detail:^detail alert:^alert values:^values progress:^progress max:100 ends:^endsAt
+  caption @empty
+""")
 
 
 # Its senses: the drive, itself.

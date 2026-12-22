@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { cellsFor, lineOf, swapOf } from "./board.ts"
+import { cellsFor, lineOf, swapJot, swapOf } from "./board.ts"
 import { shortOf } from "./short.ts"
 import { track } from "./track.ts"
 import { mergePush, parseMessage, slotsOf, viewOf } from "./state.ts"
@@ -145,6 +145,12 @@ describe("the widget", () => {
     expect(type?.choices.slice(0, 2)).toEqual(["PVA", "PLA"])
     expect(color?.choices[0]).toBe("F0E6D2")
     expect(color).toMatchObject({ swatches: true, custom: true })
+  })
+
+  test("the swap in Jot says each choice as a string, whatever's in it", () => {
+    const [type, color] = swapJot([{ type: 'pla "silk" | 2', color: "009696" }])
+    expect(type).toStartWith(String.raw`segmented #type "PLA \"SILK\" | 2" | "PLA" | "PETG"`)
+    expect(color).toStartWith('color #color swatches custom "009696" | "000000"')
   })
 })
 

@@ -1189,7 +1189,12 @@ app.widget("watches", "Marketplace", lambda: sbmcp.surface("watches", [
     {"id": "watch", "component": "Row", "label": {"@path": "label"}, "mark": {"@path": "mark"},
      "detail": {"@path": "detail"}, "alert": {"@path": "alert"}, "values": {"@path": "values"}},
     {"id": "empty", "component": "Text", "catalogId": BASIC_CATALOG, "text": {"@path": "/empty"}, "variant": "caption"},
-]), tool="watches_view", refresh=["marketplace.scan", "marketplace.watch_gone"])
+]), tool="watches_view", refresh=["marketplace.scan", "marketplace.watch_gone"], jot="""
+col
+  col @rows
+    status ^label mark:^mark detail:^detail alert:^alert values:^values
+  caption @empty
+""")
 
 
 @app.tool(read_only=True)

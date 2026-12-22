@@ -13,6 +13,7 @@ import {
 import type { AppEventsService, HostService, SwitchService } from "switch-ext-kit"
 
 const html = readFileSync(new URL("compose.html", import.meta.url), "utf-8")
+const jot = readFileSync(new URL("compose.jot", import.meta.url), "utf-8")
 const file = "draft.json"
 const origin = Schema.Literals(["Flow", "Selection"])
 const destination = Schema.Literals(["Draft", "Notes", "Switch"])
@@ -206,6 +207,7 @@ export const app = defineApp<AppEventsService | HostService | SwitchService>({
         preferred: { cols: 5, rows: 3 },
         grows: true,
       },
+      jot,
       a2ui: () =>
         mcpApp("compose", {
           title: "Wispr Flow",

@@ -6,6 +6,8 @@ on:
   push:
     paths:
       - apps/view/**
+      # Its tests use this widget as its extension gives it.
+      - extensions/wispr/src/compose.jot
       - .github/workflows/view.yml
 
 permissions:
