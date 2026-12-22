@@ -95,7 +95,7 @@ pub enum Part {
     Mark { mark: Mark, size: f32 },
     /// A picture: its address (http(s), a blob's or a file's route, `data:`), how it fits its box.
     /// With no height or aspect in its style it takes the picture's own shape at its width.
-    Image { src: String, fit: Fit, #[serde(skip_serializing_if = "String::is_empty")] alt: String },
+    Image { src: String, fit: Fit, #[serde(skip_serializing_if = "String::is_empty")] alt: String, #[serde(skip_serializing_if = "plain")] turn: Turn },
     /// A color, as a dot hairlined so black and white both show; `chosen` rings it. None: an empty one.
     Swatch { color: Option<String>, size: f32, #[serde(skip_serializing_if = "no")] chosen: bool, #[serde(skip_serializing_if = "no")] square: bool },
     /// A document's Markdown, drawn as the app draws Markdown (its chat's), selectable.
@@ -149,29 +149,32 @@ pub enum Part {
         find: bool,
     },
     Field(Field),
-    /// A day, a time, or both. Its `Change` is ISO: "2026-12-24", "09:30", "2026-12-24T09:30".
-    When { value: String, date: bool, time: bool, #[serde(skip_serializing_if = "String::is_empty")] min: String, #[serde(skip_serializing_if = "String::is_empty")] max: String },
+    /// A day, a time, or both; `placeholder` is what it says while it holds none. Its `Change` is ISO:
+    /// "2026-12-24", "09:30", "2026-12-24T09:30".
+    When { value: String, date: bool, time: bool, #[serde(skip_serializing_if = "String::is_empty")] min: String, #[serde(skip_serializing_if = "String::is_empty")] max: String, #[serde(skip_serializing_if = "String::is_empty")] placeholder: String },
     /// Rows on a wheel, the middle one chosen (a phone's own wheel). Its `Change` is the value.
     Wheel { options: Vec<Opt>, value: String },
 
     // ---------------------------------------------------------------- what opens
     /// Its first kid, and while `open` its second, floating by it. `Dismiss` when the person presses
-    /// away or Escape. `hover`: it opens under a resting pointer (the client sends `Open`).
-    Popup { open: bool, side: Side, align: Align, #[serde(skip_serializing_if = "no")] hover: bool, #[serde(skip_serializing_if = "no")] match_width: bool },
+    /// away or Escape. `hover`: it opens under a resting pointer (the client sends `Open`), after `delay`
+    /// ms (0: the app's own time).
+    Popup { open: bool, side: Side, align: Align, #[serde(skip_serializing_if = "no")] hover: bool, #[serde(skip_serializing_if = "no")] match_width: bool, #[serde(skip_serializing_if = "plain")] delay: u32 },
     /// Its first kid; pressed (or, when `context`, right-pressed or held), a menu of `items`. The
     /// chosen one is `Choose` with its id.
     Menu { items: Vec<MenuItem>, #[serde(skip_serializing_if = "no")] context: bool },
-    /// While `open`, its one kid over the window. An `alert` stays until answered.
-    Modal { open: bool, kind: ModalKind, #[serde(skip_serializing_if = "String::is_empty")] title: String, #[serde(skip_serializing_if = "String::is_empty")] detail: String, #[serde(skip_serializing_if = "Vec::is_empty")] snap: Vec<f32> },
+    /// While `open`, its one kid over the window. An `alert` stays until answered. `free`: the window
+    /// behind it isn't dimmed and still answers, so only Escape or its own keys dismiss it.
+    Modal { open: bool, kind: ModalKind, #[serde(skip_serializing_if = "String::is_empty")] title: String, #[serde(skip_serializing_if = "String::is_empty")] detail: String, #[serde(skip_serializing_if = "Vec::is_empty")] snap: Vec<f32>, #[serde(skip_serializing_if = "no")] free: bool },
     /// While `open`, its one kid along the window's (the screen's) foot for `ms` (0: until dismissed),
     /// then `Dismiss`.
     Toast { open: bool, ms: u32 },
     /// A row (its first kid) that slides aside to show what it does: keys at its end (and its start).
     /// Pressed, one is `Choose` with its id; a full slide is the first.
     Swipe { end: Vec<MenuItem>, #[serde(skip_serializing_if = "Vec::is_empty")] start: Vec<MenuItem> },
-    /// Kids side by side, one page (`per` of them) in sight, slid with a finger or a trackpad. Its
-    /// `Change` is the page's index.
-    Pager { index: usize, per: u32 },
+    /// Kids side by side (`down`: one under another), one page (`per` of them) in sight, slid with a
+    /// finger or a trackpad. Its `Change` is the page's index.
+    Pager { index: usize, per: u32, #[serde(skip_serializing_if = "no")] down: bool },
 
     // ---------------------------------------------------------------- live
     Feed(Feed),
@@ -185,7 +188,8 @@ pub enum Part {
     /// and the same as `msl` for Metal, its entries `sh_vs` (three vertices, no buffers) and `sh_fs`,
     /// one uniform buffer at 0 holding what `Ui::shader` answers. It's sent `Pointer`.
     Shader { wgsl: String, #[serde(skip_serializing_if = "String::is_empty")] msl: String },
-    /// HTML an agent wrote, sanitized, in a page of its own that's as tall as it says it is.
+    /// HTML an agent wrote, in a page of its own that's as tall as what's in it: its scripts never run, and
+    /// a link in it is opened by the app.
     Html { html: String },
     /// Another widget in its place: an app's (`app`, `name`, `input`) or one the agent made (`brain`).
     Widget { app: String, name: String, input: Value },
@@ -257,6 +261,18 @@ pub enum Side {
     Bottom,
     Left,
     Right,
+}
+
+/// How a picture is turned from how its file has it: clockwise by a quarter or more (0, 90, 180, 270), then
+/// mirrored across, then down. It fits its box as it is once turned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    pub by: u16,
+    #[serde(skip_serializing_if = "no")]
+    pub across: bool,
+    #[serde(skip_serializing_if = "no")]
+    pub down: bool,
 }
 
 /// The house's three lines (DESIGN.md 2): `Hair` between rows, `Section` between sections and
@@ -372,14 +388,7 @@ pub enum Face {
     Sign,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TextAlign {
-    #[default]
-    Start,
-    Center,
-    End,
-}
+pub use jot_blocks::canvas::TextAlign;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -461,6 +470,15 @@ pub struct Field {
     /// What the system may fill in: "email", "url", "tel", "username", "new-password", "one-time-code"…
     #[serde(skip_serializing_if = "String::is_empty")]
     pub fills: String,
+    /// Its words can be selected and copied, not changed.
+    #[serde(skip_serializing_if = "no")]
+    pub fixed: bool,
+    /// It says where its caret is (`Caret`): before each Change, and whenever it moves.
+    #[serde(skip_serializing_if = "no")]
+    pub tells: bool,
+    /// Where its caret goes as `seq` moves, in characters from the start; none: after its last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caret: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -494,6 +512,9 @@ pub struct MenuItem {
     pub danger: bool,
     #[serde(skip_serializing_if = "no")]
     pub off: bool,
+    /// It names the items after it, and is never chosen.
+    #[serde(skip_serializing_if = "no")]
+    pub heading: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<MenuItem>,
 }
@@ -590,6 +611,9 @@ pub struct Feed {
     pub inputs: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// What the last press on it said went wrong.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
 }
 
 /// A 3D model turned with a drag, edge to edge at the shape it takes (or the style's). While `busy`
@@ -617,89 +641,9 @@ pub struct Model {
     pub error: String,
 }
 
-/// A chart, its data ready to draw in the house's palette, in order, never cycled. Its figures are in
-/// words already where they're shown (`ticks`, `Mark.said`), so both apps read the same.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "chart", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum Chart {
-    /// Bars for each label: a series each, side by side or stacked; columns, or rows when horizontal.
-    Bars { labels: Vec<String>, series: Vec<Series>, #[serde(skip_serializing_if = "no")] stacked: bool, #[serde(skip_serializing_if = "no")] horizontal: bool, #[serde(flatten)] shown: Shown },
-    /// A line per series over labels evenly spaced, or over `at` (a number for each label) to scale.
-    /// `filled` washes under each line, `stacked` sets them on one another.
-    Lines { labels: Vec<String>, #[serde(skip_serializing_if = "Vec::is_empty")] at: Vec<f64>, #[serde(skip_serializing_if = "Option::is_none")] ticks: Option<Vec<String>>, series: Vec<Series>, #[serde(skip_serializing_if = "no")] filled: bool, #[serde(skip_serializing_if = "no")] stacked: bool, #[serde(flatten)] shown: Shown },
-    /// One small line, its latest point marked.
-    Spark { values: Vec<Option<f64>>, #[serde(skip_serializing_if = "Option::is_none")] ink: Option<String>, #[serde(skip_serializing_if = "no")] filled: bool },
-    /// Parts of a whole round a ring, the total in it.
-    Donut { slices: Vec<Slice>, #[serde(flatten)] shown: Shown },
-    /// Points by two measures.
-    Points { series: Vec<Points>, #[serde(skip_serializing_if = "String::is_empty")] x_label: String, #[serde(skip_serializing_if = "String::is_empty")] y_label: String, #[serde(flatten)] shown: Shown },
-    /// How raw values spread, counted into bars.
-    Histogram { values: Vec<f64>, #[serde(skip_serializing_if = "Option::is_none")] bins: Option<u32>, #[serde(flatten)] shown: Shown },
-    /// A value per day, as weeks of squares, darker for more.
-    Days { days: Vec<Day>, #[serde(flatten)] shown: Shown },
-    /// What the chart parts can't draw, drawn already: an SVG at its own size.
-    Svg { svg: String, w: f32, h: f32 },
-}
-
-/// What every chart may take: how its figures read, how high its scale goes, a red line across, the
-/// label its highlighted mark is at, and whether each mark says its value.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Shown {
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub prefix: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub suffix: String,
-    /// Jot's `fmt:` for its figures ("usd", "pct", "mmss", "2"…).
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub fmt: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<f64>,
-    /// The index of the label (or the point of the first series) that's lit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lit: Option<usize>,
-    #[serde(skip_serializing_if = "no")]
-    pub said: bool,
-    /// Its height, axes in it; none, its own.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub height: Option<f32>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Series {
-    pub name: String,
-    /// A value for each label, or none.
-    pub values: Vec<Option<f64>>,
-    /// Its own color, when it's given one; none, by its place.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ink: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Slice {
-    pub label: String,
-    pub value: f64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Points {
-    pub name: String,
-    /// `x`, `y` and a size (1: the standard dot).
-    pub points: Vec<(f64, f64, f32)>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Day {
-    /// `YYYY-MM-DD`.
-    pub date: String,
-    pub value: f64,
-}
+/// A chart, its data ready to draw in the house's palette, in order, never cycled. Its figures are in words
+/// already where they're shown, so both apps read the same.
+pub use jot_blocks::chart::{Chart, Day, Points, Series, Shown, Slice};
 
 /// How a view is sized, placed and painted.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -829,6 +773,9 @@ pub struct On {
     /// `Zoom`: a pinch, or ⌘ (Ctrl) and the wheel.
     #[serde(skip_serializing_if = "no")]
     pub zoom: bool,
+    /// `Wheel`: the wheel or two fingers on a trackpad move what's in it, and nothing round it.
+    #[serde(skip_serializing_if = "no")]
+    pub wheel: bool,
     /// Keys it hears while it, or something in it, is focused, as the web names them, with any
     /// modifiers before ("ArrowDown", "mod+a", "shift+Tab"); a key named here goes no further.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -836,7 +783,7 @@ pub struct On {
     /// Every key that types a letter too (a list's typeahead).
     #[serde(skip_serializing_if = "no")]
     pub letters: bool,
-    /// Keys that press it from anywhere in the window ("mod+k").
+    /// Keys that press it from anywhere in the window ("mod+k"); several, parted by spaces, each do.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub shortcut: String,
     /// It takes the keyboard: `Tab` is a stop, `Quiet` only when it's told to (`Effect::Focus`).
@@ -893,6 +840,9 @@ pub struct Sort {
     pub axis: Axis,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub group: String,
+    /// One dropped on another, rather than between two, goes in it: `Into`.
+    #[serde(skip_serializing_if = "no")]
+    pub nest: bool,
 }
 
 /// What a screen reader says of it. A part that says itself (a Key with words, a Slider) needs none.
@@ -923,6 +873,9 @@ pub struct Said {
     pub live: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<u8>,
+    /// Its column is what the table is sorted by: from the least up, or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rising: Option<bool>,
     /// Not said at all.
     #[serde(skip_serializing_if = "no")]
     pub hidden: bool,
@@ -960,4 +913,5 @@ pub enum Role {
     Status,
     Alert,
     Dialog,
+    Navigation,
 }
