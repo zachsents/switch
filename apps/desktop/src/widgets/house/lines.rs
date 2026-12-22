@@ -106,8 +106,8 @@ pub fn slot(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
         .into_any_element()
 }
 
-/// A line of label and value: its value whole, on the same line when it fits, else on its own under
-/// the label.
+/// A line of label and value: its value whole, on the same line when it fits, else under the label, on as
+/// many as it takes.
 pub fn field(c: &Value, ctx: &Ctx) -> AnyElement {
     pair(drawn(&ctx.scope.prop(c, "label")), drawn(&ctx.scope.prop(c, "value")), ctx.scope.flag(c, "alert"), &ctx.look)
 }
@@ -126,7 +126,7 @@ pub fn pair(label: String, value: String, alert: bool, l: &Look) -> AnyElement {
         .text_color(l.ink)
         .when(alert, |d| d.child(warn(px(14.), l)))
         .child(div().min_w_0().truncate().child(label))
-        .when(!value.is_empty(), |d| d.child(div().ml_auto().text_size(u(11.)).line_height(u(14.)).whitespace_nowrap().text_color(l.ink3).child(value)))
+        .when(!value.is_empty(), |d| d.child(div().ml_auto().max_w_full().text_size(u(11.)).line_height(u(14.)).text_color(l.ink3).child(value)))
         .into_any_element()
 }
 

@@ -104,7 +104,7 @@ impl Cx<'_> {
         let more: Vec<f32> = kids
             .windows(2)
             .map(|two| {
-                if two[0].style.paint.lines[2].is_some() || two[1].style.paint.lines[0].is_some() {
+                if edged(&two[0], 2) || edged(&two[1], 0) {
                     return 0.;
                 }
                 let kept = self.keeps(&two[0], 2, flush) + self.keeps(&two[1], 0, flush);
@@ -569,6 +569,12 @@ fn shown(v: &View) -> &View {
     }
 }
 
+/// Whether there's a line along its top (`side` 0) or its foot (2): its own, or that of what it holds there.
+fn edged(v: &View, side: usize) -> bool {
+    let kid = if side == 0 { v.kids.first() } else { v.kids.last() };
+    v.style.paint.lines[side].is_some() || matches!(v.part, Part::Flow { dir: Dir::Down, .. }) && v.style.pad[side] == 0. && kid.is_some_and(|k| edged(k, side))
+}
+
 /// A control after its label (`Cx::labelled`), whatever is said under both.
 fn is_labelled(v: &View) -> bool {
     match v.kids.as_slice() {
@@ -629,6 +635,9 @@ mod tests {
         assert_eq!(gap(&mut m, "n1"), 0.);
         let mut m = Made::of("col gap:3\n  image src:\"https://example.com/a.png\"\n  text \"b\"\n");
         assert_eq!(gap(&mut m, "n1"), 0.);
+        // So it is when the line is of what a column holds.
+        let mut m = Made::of("col gap:3\n  col\n    checkbox #a \"A\"\n  col\n    checkbox #b \"B\"\n");
+        assert_eq!((gap(&mut m, "n1"), m.at("n4").style.margin[0]), (0., 0.));
     }
 
     #[test]

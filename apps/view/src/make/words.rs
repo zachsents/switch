@@ -257,7 +257,7 @@ impl Cx<'_> {
         let tone = t.tone().filter(|t| *t != Tone::Neutral);
         let ground = tone.map_or_else(|| "#000000".to_string(), |t| t.lamp(&l));
         let ink = color::on(&ground);
-        let k = self.panel_scale();
+        let k = self.panel_scale().max(0.85);
         let kind = Type { size: 12. * k, line: 12. * k, weight: 700 };
         let id = self.id(n, i);
         let mut kids = vec![];
@@ -282,7 +282,7 @@ impl Cx<'_> {
 
     /// How large a panel's plates and gauges are drawn: with the room it has, as a machine's face is.
     pub fn panel_scale(&self) -> f32 {
-        self.ui.env.width.map_or(1., |w| (w / 400.).clamp(0.85, 1.6))
+        self.ui.env.width.map_or(1., |w| (w / 400.).clamp(0.65, 1.6))
     }
 
     pub fn icon(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
