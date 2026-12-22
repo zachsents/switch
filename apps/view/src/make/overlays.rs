@@ -102,6 +102,14 @@ fn each_item<'m>(items: &'m [MenuItem], f: &mut impl FnMut(&'m MenuItem)) {
     }
 }
 
+/// What an item of a menu does: its element, or the menu's own for a row no element says, where that reads from, and
+/// what the menu's actions hear.
+struct Act {
+    node: Rc<Node>,
+    at: At,
+    value: Value,
+}
+
 /// What the item with an id says.
 fn item_said(items: &[MenuItem], id: &str) -> Option<String> {
     let mut said = None;
@@ -411,7 +419,8 @@ impl Cx<'_> {
 
     fn menued(&mut self, n: &Rc<Node>, i: &In, mut key: View) -> View {
         let view = format!("{}.menu", key.id);
-        let items = self.menu_items(&view, n, i);
+        let mut acts = vec![];
+        let items = self.items(n, i, &mut acts);
         // It's shut by the time a call of its is out: its key says how that goes.
         each_item(&items, &mut |m| {
             if let Part::Key { busy, .. } = &mut key.part {
@@ -422,14 +431,19 @@ impl Cx<'_> {
                 key.tip = Some(wrong.into());
             }
         });
-        if !n.events.is_empty() {
-            let (n, at, items) = (n.clone(), i.at.clone(), items.clone());
-            self.hand(&view, move |ui, e| {
-                if let Event::Choose { id } = e && let Some(label) = item_said(&items, id) {
-                    ui.fire(&n, &at, Press { value: Value::String(label), ..Press::default() });
-                }
-            });
-        }
+        let menu = n.clone();
+        self.hand(&view, move |ui, e| {
+            let Event::Choose { id } = e else { return };
+            let Some(a) = acts.iter().find(|a| a.at.name(&a.node.key) == *id) else { return };
+            // One that asks to be chosen again has done nothing yet.
+            let asks = a.node.prop("confirm").is_some() && !ui.held(id).open;
+            if !Rc::ptr_eq(&a.node, &menu) {
+                if ticks(&a.node) { flip(ui, &a.node, &a.at) } else { follow(ui, &a.node, &a.at) }
+            }
+            if !asks {
+                ui.fire(&menu, &a.at, Press { value: a.value.clone(), ..Press::default() });
+            }
+        });
         let off = self.off(n, i) || items.is_empty();
         key.said.off |= off;
         let mut v = View::new(view, Part::Menu { items, context: false }).said(|s| s.off = off);
@@ -438,19 +452,21 @@ impl Cx<'_> {
     }
 
     /// The items of a menu, from what a node holds: `item`s (one with items of its own opens them), `checkbox`es, a
-    /// `section`'s after its name, a line for a `divider`. `view`, the Menu they're for, does what the chosen one does.
-    pub fn menu_items(&mut self, view: &str, n: &Rc<Node>, i: &In) -> Vec<MenuItem> {
-        let mut acts = vec![];
-        let items = self.items(n, i, &mut acts);
-        self.hand(view, move |ui, e| {
-            let Event::Choose { id } = e else { return };
-            let Some((n, at)) = acts.iter().find(|(n, at)| at.name(&n.key) == *id) else { return };
-            if ticks(n) { flip(ui, n, at) } else { follow(ui, n, at) }
-        });
-        items
-    }
-
-    fn items(&self, n: &Rc<Node>, i: &In, acts: &mut Vec<(Rc<Node>, At)>) -> Vec<MenuItem> {
+    /// `section`'s after its name, a line for a `divider`. Rows no element says are as their own fields have it.
+    fn items(&self, n: &Rc<Node>, i: &In, acts: &mut Vec<Act>) -> Vec<MenuItem> {
+        if n.bind.is_some() && !n.kids.iter().any(|c| self.drawn(c)) {
+            let all = self.ui.store.offers(n, &i.at).into_iter().filter(|o| !o.opt.label.trim().is_empty());
+            return all
+                .map(|o| {
+                    let id = o.at.name(&n.key);
+                    let off = i.off || o.opt.off || self.ui.pending(&id);
+                    if !off {
+                        acts.push(Act { node: n.clone(), at: o.at, value: o.opt.value });
+                    }
+                    MenuItem { id, label: o.opt.label, icon: (!o.opt.icon.is_empty()).then(|| icon(&o.opt.icon)), off, ..MenuItem::default() }
+                })
+                .collect();
+        }
         let places: Vec<In> = match self.rows(n, i) {
             Some(rows) => rows.iter().map(|it| i.at(&it.at)).collect(),
             None => vec![i.clone()],
@@ -485,7 +501,7 @@ impl Cx<'_> {
         out
     }
 
-    fn menu_item(&self, c: &Rc<Node>, i: &In, acts: &mut Vec<(Rc<Node>, At)>) -> Option<MenuItem> {
+    fn menu_item(&self, c: &Rc<Node>, i: &In, acts: &mut Vec<Act>) -> Option<MenuItem> {
         let id = self.id(c, i);
         let label = Some(self.label(c, i)).filter(|l| !l.is_empty()).unwrap_or_else(|| if ticks(c) { self.name(c, i) } else { self.plain(c, i) });
         // One with no name is nothing to choose.
@@ -496,7 +512,8 @@ impl Cx<'_> {
         let off = self.off(c, i) || self.ui.pending(&id) || stuck(self.ui, c, &i.at);
         let items = if c.kids.is_empty() { vec![] } else { self.items(c, i, acts) };
         if items.is_empty() && !off {
-            acts.push((c.clone(), i.at.clone()));
+            let value = Some(self.prop(c, "value", i)).filter(|v| !v.is_null()).unwrap_or_else(|| Value::String(label.clone()));
+            acts.push(Act { node: c.clone(), at: i.at.clone(), value });
         }
         // Chosen once already, it asks to be again.
         let armed = c.prop("confirm").is_some() && self.ui.held(&id).open;
@@ -517,7 +534,7 @@ impl Cx<'_> {
     pub fn toolbar(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let down = self.on(n, "vertical", i);
         let inner = if down { i.boxed() } else { i.line() };
-        let kids = if n.kind == "menubar" { self.bar(n, &inner) } else { self.held_kids(n, &inner) };
+        let kids = if n.kind == "menubar" { self.bar(n, &inner) } else { self.spread(n, &inner) };
         let none = if n.kind == "menubar" { "Menu bar" } else { "Toolbar" };
         self.keyed(n, i, t, kids, (down, Role::Toolbar, none))
     }
@@ -544,24 +561,23 @@ impl Cx<'_> {
 
     /// A menubar's menus: the bar hears which one it was and what in it ("File › New").
     fn bar(&mut self, n: &Rc<Node>, i: &In) -> Vec<View> {
-        let menus: Vec<Rc<Node>> = n.kids.iter().filter(|m| matches!(m.kind.as_str(), "menu" | "item") && self.there(m, i)).cloned().collect();
         let mut out = vec![];
-        for m in menus {
-            let t = self.tokens(&m, i);
-            let mut key = self.trigger(&m, i, &t, "Menu");
+        for (m, i) in &self.listed(n, i, |m| matches!(m.kind.as_str(), "menu" | "item")) {
+            let t = self.tokens(m, i);
+            let mut key = self.trigger(m, i, &t, "Menu");
             if let Part::Key { look, .. } = &mut key.part {
                 *look = KeyLook::Flat;
             }
-            let mut v = self.menued(&m, i, key);
+            let mut v = self.menued(m, i, key);
             if !n.events.is_empty() && let Part::Menu { items, .. } = &v.part {
-                let (n, at, items, name) = (n.clone(), i.at.clone(), items.clone(), self.label(&m, i));
+                let (n, at, items, name) = (n.clone(), i.at.clone(), items.clone(), self.worded(m, i));
                 self.hand(&v.id, move |ui, e| {
                     if let Event::Choose { id } = e && let Some(label) = item_said(&items, id) {
                         ui.fire(&n, &at, Press { value: Value::String(format!("{name} › {label}")), ..Press::default() });
                     }
                 });
             }
-            self.finish(&m, i, &t, &mut v);
+            self.finish(m, i, &t, &mut v);
             out.push(v);
         }
         out
@@ -571,14 +587,14 @@ impl Cx<'_> {
     pub fn nav(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let down = self.on(n, "vertical", i);
         let inner = if down { i.boxed() } else { i.line() };
+        let bar = format!("{}.out", self.id(n, i));
         let mut kids = vec![];
-        for c in n.kids.iter().filter(|c| self.drawn(c)).cloned().collect::<Vec<_>>() {
+        for (c, i) in &self.listed(n, &inner, |_| true) {
             let under = c.kids.iter().any(|k| self.drawn(k));
             match c.kind.as_str() {
-                "link" | "item" if !self.there(&c, &inner) => {}
-                "item" if under => kids.push(self.flyout(n, &c, &inner, down)),
-                "link" | "item" => kids.extend(self.way(&c, &inner)),
-                _ => kids.extend(self.node(&c, &inner)),
+                "item" if under => kids.push(self.flyout(n, &bar, (c, i), down)),
+                "link" | "item" => kids.extend(self.way(c, i)),
+                _ => kids.extend(self.node(c, i)),
             }
         }
         self.keyed(n, i, t, kids, (down, Role::Navigation, "Main"))
@@ -587,7 +603,7 @@ impl Cx<'_> {
     /// Where a link goes, as a key: held down when it's here.
     fn way(&mut self, c: &Rc<Node>, i: &In) -> Option<View> {
         let id = self.id(c, i);
-        let words = Some(self.plain(c, i)).filter(|l| !l.is_empty() && c.text.is_some()).unwrap_or_else(|| self.said(c, "href", i));
+        let words = Some(self.worded(c, i)).filter(|l| !l.is_empty()).unwrap_or_else(|| self.said(c, "href", i));
         if words.is_empty() {
             return None;
         }
@@ -611,11 +627,11 @@ impl Cx<'_> {
     }
 
     /// A name in a nav, and the links under it: one is open at a time, under a pointer or pressed.
-    fn flyout(&mut self, nav: &Rc<Node>, c: &Rc<Node>, i: &In, down: bool) -> View {
-        let (id, bar) = (self.id(c, i), format!("{}.out", self.id(nav, i)));
+    fn flyout(&mut self, nav: &Rc<Node>, bar: &str, (c, i): (&Rc<Node>, &In), down: bool) -> View {
+        let (id, bar) = (self.id(c, i), bar.to_string());
         let open = self.ui.held(&bar).at.as_ref() == Some(&id);
         let t = self.tokens(c, i);
-        let mut key = self.key(&id, KeyLook::Flat, &self.label(c, i), &self.said(c, "icon", i)).said(|s| s.open = Some(open));
+        let mut key = self.key(&id, KeyLook::Flat, &self.worded(c, i), &self.said(c, "icon", i)).said(|s| s.open = Some(open));
         key.kids.push(self.glyph(format!("{id}.e"), if down { "chevron-right" } else { "chevron" }, Some(&self.look.ink3)));
         let framed = i.framed();
         let mut lines = self.hushed(open, |cx| c.kids.iter().filter_map(|k| if matches!(k.kind.as_str(), "link" | "item") { cx.way_line(&bar, k, &framed) } else { cx.node(k, &framed) }).collect::<Vec<_>>());
@@ -629,7 +645,9 @@ impl Cx<'_> {
         part.frame(&mut inside.style, &self.look);
         if !self.off(c, i) {
             let (id, bar) = (id.clone(), bar.clone());
+            let (k, at) = (c.clone(), i.at.clone());
             self.on_press(&id.clone(), move |ui| {
+                ui.fire(&k, &at, Press::default());
                 let shut = ui.held(&bar).at.as_ref() == Some(&id);
                 if !shut {
                     ui.hold(&bar).at = Some(id.clone());
@@ -660,8 +678,8 @@ impl Cx<'_> {
         }
         let (s, l) = (self.sizes(), self.look());
         let id = self.id(c, i);
-        let label = Some(self.label(c, i)).filter(|l| !l.is_empty()).unwrap_or_else(|| self.said(c, "href", i));
-        let (glyph, sub, t) = (self.said(c, "icon", i), self.said(c, "sub", i), self.tokens(c, i));
+        let label = Some(self.worded(c, i)).filter(|l| !l.is_empty()).unwrap_or_else(|| self.said(c, "href", i));
+        let (glyph, sub, t) = (self.said(c, "icon", i), self.second(c, i), self.tokens(c, i));
         let mut words = vec![self.lettered(format!("{id}.t"), vec![Run { t: label, ..Run::default() }], &t, s.body, None)];
         if !sub.is_empty() {
             words.push(self.words(format!("{id}.s"), sub, s.small, Some(&l.ink2)));
@@ -835,7 +853,7 @@ impl Cx<'_> {
         let snap = if n.kind == "drawer" { snaps(&self.said(n, "snap", i)) } else { vec![] };
         let title = self.label(n, i);
         let free = !alert && n.prop("modal").is_some() && !self.on(n, "modal", i);
-        let mut v = View::new(format!("{id}.modal"), Part::Modal { open, kind: if stays && kind == ModalKind::Dialog { ModalKind::Alert } else { kind }, title, detail: self.said(n, "sub", i), snap, free });
+        let mut v = View::new(format!("{id}.modal"), Part::Modal { open, kind: if stays && kind == ModalKind::Dialog { ModalKind::Alert } else { kind }, title, detail: self.second(n, i), snap, free });
         v.said.label = self.name(n, i);
         // It takes no room where it's written.
         v.style.place = Some(Place { top: Some(Len::Pt(0.)), left: Some(Len::Pt(0.)), ..Place::default() });
@@ -915,7 +933,7 @@ impl Cx<'_> {
         if !wrong.is_empty() {
             words.push(self.wrong(&id, &wrong, &i.line()));
         } else if n.prop("sub").is_some() {
-            words.push(self.words(format!("{id}.s"), self.said(n, "sub", i), s.small, Some(&l.ink2)));
+            words.push(self.words(format!("{id}.s"), self.second(n, i), s.small, Some(&l.ink2)));
         }
         let mut kids = vec![];
         let mark = match t.tone() {
@@ -965,7 +983,7 @@ impl Cx<'_> {
     /// A line that opens what's under it: its glyph, its words, and a chevron at its end that turns.
     fn opener(&self, id: &str, n: &Node, i: &In, words: String, open: bool) -> View {
         let (s, l) = (self.sizes(), self.look());
-        let (glyph, sub, off) = (self.said(n, "icon", i), self.said(n, "sub", i), self.off(n, i));
+        let (glyph, sub, off) = (self.said(n, "icon", i), self.second(n, i), self.off(n, i));
         let mut kids = vec![];
         if !glyph.is_empty() {
             kids.push(self.glyph(format!("{id}.i"), &glyph, Some(&l.ink2)));
@@ -1010,46 +1028,42 @@ impl Cx<'_> {
         if !many {
             now.truncate(1);
         }
-        let rows: Vec<In> = match n.bind.as_ref().and_then(|_| self.repeats(n, i)) {
-            Some(rows) => rows.iter().map(|it| i.at(&it.at)).collect(),
-            None => vec![i.clone()],
-        };
+        let repeats = self.repeats(n, i).is_some();
         let part = self.part(n, "panel", i, &[]);
         let mut kids = vec![];
-        for i in &rows {
-            for c in n.kids.iter().filter(|c| self.drawn(c)).cloned().collect::<Vec<_>>() {
-                if !self.there(&c, i) {
-                    continue;
-                }
-                let head = self.id(&c, i);
-                let label = Some(self.label(&c, i)).filter(|l| !l.is_empty()).unwrap_or_else(|| self.plain(&c, i));
-                let given = self.said(&c, "value", i);
-                let name = if !given.is_empty() { given } else { c.id.clone().unwrap_or_else(|| if label.is_empty() { c.key.clone() } else { label.clone() }) };
-                let open = now.contains(&name);
-                let mut both = vec![self.opener(&head, &c, i, label, open)];
-                if open {
-                    both.extend(self.under(&c, i, &part));
-                }
-                if !self.off(&c, i) && !self.off(n, i) {
-                    let (n, at) = (n.clone(), i.at.clone());
-                    self.on_press(&head, move |ui| {
-                        let mut next = listed(&ui.value(&n, &at));
-                        if next.contains(&name) {
-                            next.retain(|v| *v != name);
-                        } else {
-                            if !many {
-                                next.clear();
-                            }
-                            next.push(name.clone());
-                        }
-                        choose(ui, &n, &at, Value::Array(next.into_iter().map(Value::String).collect()));
-                    });
-                }
-                let t = self.tokens(&c, i);
-                let mut v = View::down(format!("{head}.all"), 0., both);
-                self.finish(&c, i, &t, &mut v);
-                kids.push(v);
+        for (c, it) in &self.listed(n, i, |_| true) {
+            let head = self.id(c, it);
+            let label = Some(self.worded(c, it)).filter(|l| !l.is_empty()).unwrap_or_else(|| self.plain(c, it));
+            let name = self.known(c, it, repeats);
+            let open = now.contains(&name);
+            let mut both = vec![self.opener(&head, c, it, label, open)];
+            if open {
+                both.extend(self.under(c, it, &part));
             }
+            if !self.off(c, it) && !self.off(n, i) {
+                let (n, at, k, place) = (n.clone(), i.at.clone(), c.clone(), it.at.clone());
+                self.on_press(&head, move |ui| {
+                    let mut next = listed(&ui.value(&n, &at));
+                    if next.contains(&name) {
+                        next.retain(|v| *v != name);
+                    } else {
+                        if !many {
+                            next.clear();
+                        }
+                        next.push(name.clone());
+                    }
+                    let next = Value::Array(next.into_iter().map(Value::String).collect());
+                    if !does(ui, &k, &place) {
+                        return choose(ui, &n, &at, next);
+                    }
+                    let (n, at) = (n.clone(), at.clone());
+                    own_first(ui, &k, &place, Value::String(name.clone()), move |ui| choose(ui, &n, &at, next.clone()));
+                });
+            }
+            let t = self.tokens(c, it);
+            let mut v = View::down(format!("{head}.all"), 0., both);
+            self.finish(c, it, &t, &mut v);
+            kids.push(v);
         }
         if kids.is_empty() {
             return None;

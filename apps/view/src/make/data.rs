@@ -707,7 +707,7 @@ impl Cx<'_> {
         let v = self.cell_value(c, i);
         match (&v, &c.node) {
             (Value::Bool(b), n) if n.as_ref().is_none_or(|n| n.prop("fmt").is_none()) => yes(*b),
-            (v, Some(n)) => self.figured(n, v, i),
+            (v, Some(n)) => c.read.as_ref().map_or_else(|| self.figured(n, v, i), |e| self.figure_of(n, e, i)),
             (v, None) if blank(v) => String::new(),
             (v, None) => self.ui.store.shown(v, ""),
         }

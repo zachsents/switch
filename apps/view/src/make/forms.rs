@@ -206,7 +206,7 @@ fn picked(ui: &mut Ui, n: &Rc<Node>, at: &At, all: &[(String, Value, bool)], k: 
     let this = text(&all[k].1).into_owned();
     if one {
         if one_of(&ui.value(n, at)) != this {
-            choose(ui, n, at, all[k].1.clone());
+            elect(ui, n, at, all[k].1.clone());
         }
         return;
     }
@@ -216,7 +216,7 @@ fn picked(ui: &mut Ui, n: &Rc<Node>, at: &At, all: &[(String, Value, bool)], k: 
         if *name == this { !now.contains(&this) } else { now.iter().any(|w| *w == *name) }
     };
     let next = all.iter().map(|(_, v, _)| v).filter(|v| stays(v)).cloned().collect();
-    choose(ui, n, at, Value::Array(next));
+    elect(ui, n, at, Value::Array(next));
 }
 
 /// The next choice that isn't off, round from the last to the first.
@@ -1129,7 +1129,7 @@ impl Cx<'_> {
         let id = self.id(n, i);
         let s = self.sizes();
         let mut under = vec![];
-        let sub = self.said(n, "sub", i);
+        let sub = self.second(n, i);
         if !sub.is_empty() {
             let v = self.words(format!("{id}.sub"), sub, s.small, Some(&self.look.ink2));
             under.push(if i.alone() { v.style(|st| st.pad = [0., s.inset, 4., s.inset]) } else { v });
@@ -1881,7 +1881,7 @@ impl Cx<'_> {
     pub fn field(&mut self, n: &Rc<Node>, i: &In, _: &Tokens) -> Option<View> {
         let id = self.id(n, i);
         let s = self.sizes();
-        let (label, sub, required) = (self.label(n, i), self.said(n, "sub", i), self.on(n, "required", i));
+        let (label, sub, required) = (self.label(n, i), self.second(n, i), self.on(n, "required", i));
         let mut kids = self.kids(n, &In { fielded: true, off: self.off(n, i), ..i.boxed() });
         if kids.is_empty() && label.is_empty() {
             return None;
@@ -1931,7 +1931,7 @@ impl Cx<'_> {
             self.kids(n, &In { lay: Lay::Down, ..inner })
         };
         self.regions(&mut kids, false);
-        let (label, sub) = (self.label(n, i), self.said(n, "sub", i));
+        let (label, sub) = (self.label(n, i), self.second(n, i));
         if kids.is_empty() && label.is_empty() {
             return None;
         }
@@ -2478,6 +2478,13 @@ mod tests {
 
     fn on(v: &View) -> bool {
         v.said.checked == Some(true)
+    }
+
+    #[test]
+    fn a_field_to_fill_in_is_something_to_show() {
+        assert!(!Made::of("card\n  fieldset \"Address\"\n    field \"Street\"\n      input #street\n").ui.empty());
+        assert!(!Made::of("input #name \"Name\"\n").ui.empty());
+        assert!(Made::of("col\n  heading \"Steps\"\n  input placeholder:\"Add a step\" args:list=a field:label !add\n").ui.empty(), "a list's own box, with no lines over it");
     }
 
     // ---------------------------------------------------------------- words

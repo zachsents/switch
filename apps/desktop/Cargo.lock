@@ -4222,7 +4222,7 @@ dependencies = [
 [[package]]
 name = "jot-blocks"
 version = "0.1.0"
-source = "git+https://github.com/zachsents/jot#c9f36d11880dcd2cc83ce7b13235c94f30bdd4f6"
+source = "git+https://github.com/zachsents/jot#edbf20dd07e95ae340d525f413918c3256d29adf"
 dependencies = [
  "csscolorparser 0.9.2",
  "jiff 0.2.46",
@@ -4237,7 +4237,7 @@ dependencies = [
 [[package]]
 name = "jot-runtime"
 version = "0.1.0"
-source = "git+https://github.com/zachsents/jot#c9f36d11880dcd2cc83ce7b13235c94f30bdd4f6"
+source = "git+https://github.com/zachsents/jot#edbf20dd07e95ae340d525f413918c3256d29adf"
 dependencies = [
  "jiff 0.2.46",
  "serde_json",

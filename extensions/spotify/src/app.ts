@@ -729,7 +729,7 @@ col @now
     text ^title tone:muted grow truncate
     button icon:play label:Play args:"" !toggle
   row when:^playing
-    image ^art w:12 aspect:1 when:^art
+    image ^art w:[46px] aspect:1 when:^art
     col grow
       text ^title weight:medium truncate
       caption ^by truncate
