@@ -1175,7 +1175,7 @@ impl Cx<'_> {
     fn pickers(&self, i: &In, label: &str, control: View) -> View {
         let (s, phone) = (self.sizes(), self.phone());
         let day = |v: &View| match v.part {
-            Part::When { date, time, .. } => f32::from(u8::from(date)) * if phone { 122. } else { 90. } + f32::from(u8::from(time)) * if phone { 90. } else { 84. },
+            Part::When { date, time, seconds, .. } => f32::from(u8::from(date)) * if phone { 122. } else { 90. } + f32::from(u8::from(time)) * if phone { 90. } else { 84. } + f32::from(u8::from(seconds)) * 22.,
             Part::Key { .. } => s.row,
             _ => s.gap,
         };
@@ -2017,19 +2017,34 @@ impl Cx<'_> {
 
     /// The app's picker, on what it holds as far as the picker reads one.
     fn picker(&self, id: &str, now: &str, (date, time): (bool, bool), n: &Node, i: &In) -> View {
+        let seconds = time && (self.on(n, "seconds", i) || self.said(n, "granularity", i) == "second");
         let long = match (date, time) {
             (true, false) => 10,
             (false, _) => 5,
             _ => 16,
         };
-        let cut = |s: String, end: &str| match s.get(..long) {
-            Some(s) => s.to_string(),
+        let cut = |s: String, end: &str| {
             // A day alone bounds a day and time from its first minute to its last.
-            None if s.len() == 10 => s + end,
-            None => s,
+            let s = if date && time && s.len() == 10 { s + end } else { s };
+            match s.get(..if seconds { long + 3 } else { long }) {
+                Some(s) => s.to_string(),
+                None if seconds && s.len() == long => s + if end == "T23:59" { ":59" } else { ":00" },
+                None => s,
+            }
         };
         let (min, max) = (bound(self.ui, n, &i.at, "min"), bound(self.ui, n, &i.at, "max"));
-        View::new(id, Part::When { value: cut(now.into(), "T00:00"), date, time, min: cut(min, "T00:00"), max: cut(max, "T23:59"), placeholder: self.said(n, "placeholder", i) }).style(|s| s.keep = true)
+        let cycle = self.num(n, "cycle", i).map_or(0, |c| c as u32);
+        View::new(id, Part::When {
+            value: cut(now.into(), "T00:00"),
+            date,
+            time,
+            min: cut(min, "T00:00"),
+            max: cut(max, "T23:59"),
+            placeholder: self.said(n, "placeholder", i),
+            cycle: if time && matches!(cycle, 12 | 24) { cycle } else { 0 },
+            seconds,
+        })
+        .style(|s| s.keep = true)
     }
 
     /// A key that empties what a picker can't.
@@ -2888,9 +2903,10 @@ mod tests {
     #[test]
     fn days_and_times_are_iso() {
         let mut m = Made::of("col\n  date #due \"Due\" =2026-12-24 min:today !set\n  time #at \"Starts\" =09:30\n  dateinput #when time max:2026-12-31\n  date #must required =2026-12-24\n");
-        assert_eq!(m.at("n2").part, Part::When { value: "2026-12-24".into(), date: true, time: false, min: "2026-12-19".into(), max: String::new(), placeholder: String::new() });
-        assert_eq!(m.at("n3").part, Part::When { value: "09:30".into(), date: false, time: true, min: String::new(), max: String::new(), placeholder: String::new() });
-        assert_eq!(m.at("n4").part, Part::When { value: String::new(), date: true, time: true, min: String::new(), max: "2026-12-31T23:59".into(), placeholder: String::new() });
+        let when = |value: &str, date: bool, time: bool, min: &str, max: &str| Part::When { value: value.into(), date, time, min: min.into(), max: max.into(), placeholder: String::new(), cycle: 0, seconds: false };
+        assert_eq!(m.at("n2").part, when("2026-12-24", true, false, "2026-12-19", ""));
+        assert_eq!(m.at("n3").part, when("09:30", false, true, "", ""));
+        assert_eq!(m.at("n4").part, when("", true, true, "", "2026-12-31T23:59"));
         m.change("n2", json!("2026-12-24"));
         assert!(m.calls().is_empty());
         m.change("n2", json!("2026-12-25"));
@@ -2900,6 +2916,22 @@ mod tests {
         assert_eq!((m.get("due"), m.there("n2.clear"), m.there("n4.clear"), m.there("n5.clear")), (json!(""), false, false, false));
         m.change("n4", json!("2026-12-24T09:30"));
         assert_eq!(m.get("when"), json!("2026-12-24T09:30"));
+    }
+
+    #[test]
+    fn a_clock_of_24_hours_and_to_the_second() {
+        let mut m = Made::of("col\n  time #at cycle:24 =17:00\n  time #lap seconds =\"00:01\" max:01:00\n  dateinput #when granularity:second max:2026-12-31\n  date #day cycle:24 seconds\n");
+        let when = |m: &mut Made, id: &str| match m.at(id).part {
+            Part::When { value, max, cycle, seconds, .. } => (value, max, cycle, seconds),
+            p => panic!("{p:?}"),
+        };
+        assert_eq!(when(&mut m, "n2"), ("17:00".into(), String::new(), 24, false));
+        assert_eq!(when(&mut m, "n3"), ("00:01:00".into(), "01:00:59".into(), 0, true));
+        assert_eq!(when(&mut m, "n4"), (String::new(), "2026-12-31T23:59:59".into(), 0, true));
+        assert_eq!(when(&mut m, "n5"), (String::new(), String::new(), 0, false), "a day has no clock");
+        m.change("n3", json!("00:01:30"));
+        assert_eq!(m.get("lap"), json!("00:01:30"));
+        assert_eq!(when(&mut m, "n3").0, "00:01:30");
     }
 
     #[test]

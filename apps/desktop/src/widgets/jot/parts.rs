@@ -248,17 +248,19 @@ pub fn control(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEleme
             }
             opens::choices(v, Choice { options, value, placeholder, many: *many, find: *find }, p, window, cx)
         }
-        Part::When { value, date, time, min, max, placeholder } => {
+        Part::When { value, date, time, min, max, placeholder, cycle, seconds } => {
             let (pen, id, now) = (p.clone(), v.id.clone(), value.clone());
+            let long = if *seconds { 19 } else { 16 };
             let set: Told<Value> = Rc::new(move |to, cx| {
-                // To the minute, as Jot writes one.
-                let to = to.as_str().map(|s| if s.contains('T') { s.chars().take(16).collect() } else { s.to_string() }).unwrap_or_default();
+                // To the minute, as Jot writes one, or to the second.
+                let to = to.as_str().map(|s| if s.contains('T') { s.chars().take(long).collect() } else { s.to_string() }).unwrap_or_default();
                 // It says its own as it's first given it.
                 if to != now {
                     pen.send(&id, Event::Change { value: json!(to) }, cx);
                 }
             });
-            controls::when(&at, String::new(), value.clone(), *date, *time, (min.clone(), max.clone()), placeholder, set, window, cx)
+            let of = controls::Halves { date: *date, time: *time, day: *cycle == 24, seconds: *seconds };
+            controls::when(&at, String::new(), value.clone(), of, (min.clone(), max.clone()), placeholder, set, window, cx)
         }
         Part::Wheel { options, value } => wheel(v, options, value, p, window, cx),
         _ => div().into_any_element(),
