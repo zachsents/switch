@@ -1,6 +1,7 @@
 //! Where a widget is drawn, and what it's drawn with: what a client tells `Ui` as it makes it, and
 //! again whenever any of it changes.
 
+use jot_runtime::TimeZone;
 use serde::{Deserialize, Serialize};
 
 /// The app's colors, as "#rrggbb", in the appearance shown.
@@ -101,4 +102,13 @@ pub struct Env {
     pub agent: bool,
     /// Motion is reduced.
     pub still: bool,
+    /// The person's time zone by name ("America/Los_Angeles"); empty, the system's (a phone's app can't
+    /// read that itself).
+    pub zone: String,
+}
+
+impl Env {
+    pub(crate) fn time_zone(&self) -> TimeZone {
+        TimeZone::get(&self.zone).unwrap_or_else(|_| TimeZone::system())
+    }
 }

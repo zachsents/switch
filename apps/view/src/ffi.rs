@@ -169,12 +169,14 @@ pub unsafe extern "C" fn switch_view_settled(ui: *mut c_void, call: *const u8, c
     give(&unsafe { on(ui, |ui| ui.settled(call, got)) })
 }
 
+/// `why`: a few words beside a no; empty when there are none.
+///
 /// # Safety
 /// As the module says.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn switch_view_answered(ui: *mut c_void, call: *const u8, call_len: usize, yes: bool) -> Text {
-    let call = unsafe { words(call, call_len) };
-    give(&unsafe { on(ui, |ui| ui.answered(call, yes)) })
+pub unsafe extern "C" fn switch_view_answered(ui: *mut c_void, call: *const u8, call_len: usize, yes: bool, why: *const u8, why_len: usize) -> Text {
+    let (call, why) = unsafe { (words(call, call_len), words(why, why_len)) };
+    give(&unsafe { on(ui, |ui| ui.answered(call, yes, why)) })
 }
 
 /// # Safety
