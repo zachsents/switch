@@ -244,12 +244,11 @@ import XCTest
     show(kids)
     app.typeKey("j", modifierFlags: [])
     hears(#"plain {"event":"press""#)
-    // A test's ⌘K comes to a view that isn't a field as a bare k: HolderTests has that one, and this
-    // says what came.
+    // The first key a test types after a launch comes without its ⌘: this one is the second.
     app.typeKey("k", modifierFlags: .command)
-    app.typeKey("k", modifierFlags: .command)
+    hears(#"saves {"event":"press""#)
     app.typeKey("k", modifierFlags: .control)
-    print("probe heard: \(heard.suffix(500).replacing("\n", with: " | "))")
+    XCTAssertEqual(heard.components(separatedBy: #"saves {"event":"press""#).count, 2, "⌘K is one press, ⌃K isn't its: \(heard)")
     app.launchEnvironment["WIDGET_WHOLE"] = nil
   }
 
