@@ -2632,6 +2632,30 @@ mod tests {
         assert!(!m.there("n1.list"), "an address is no name");
     }
 
+    /// As a phone tells it: names from data beside a section, its caret before a change, after it, or late.
+    #[test]
+    fn a_name_is_found_wherever_the_caret_is_told() {
+        let people = json!({ "people": [{ "id": "ines", "name": "Inès Moreau" }, { "id": "kofi", "name": "Kofi Mensah" }] });
+        let source = "mention #msg \"Reply\" trigger:@ @people !mention\n  section \"/\"\n    item \"remind\"\n";
+        let caret = |at| Event::Caret { at };
+        let mut m = Made::phone(source, people.clone());
+        m.change("n1", json!("Hi @ko"));
+        assert_eq!(lines(&mut m, Role::Option), ["Kofi Mensah"], "never told");
+        let mut m = Made::phone(source, people.clone());
+        m.send("n1", caret(1));
+        m.change("n1", json!("H"));
+        m.send("n1", caret(6));
+        m.change("n1", json!("Hi @ko"));
+        assert_eq!(lines(&mut m, Role::Option), ["Kofi Mensah"], "told before");
+        let mut m = Made::phone(source, people);
+        m.send("n1", caret(0));
+        m.change("n1", json!("H"));
+        m.send("n1", caret(1));
+        m.change("n1", json!("Hi @ko"));
+        m.send("n1", caret(6));
+        assert_eq!(lines(&mut m, Role::Option), ["Kofi Mensah"], "told late");
+    }
+
     #[test]
     fn a_slash_only_starts_a_message() {
         let mut m = Made::of(MESSAGE);

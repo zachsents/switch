@@ -94,9 +94,10 @@ import XCTest
     hears(#"sw {"event":"change","value":true"#)
     at("Week").tap()
     hears(#"seg {"event":"change","value":"week""#)
-    // By a finger on its thumb, the only place it's dragged from: `adjust` wants the system's own slider.
+    // By a finger on its thumb, the only place it's dragged from: `adjust` wants the system's own
+    // slider. Its middle isn't its frame's, which has the figure at its end too.
     let level = app.sliders.firstMatch
-    level.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.2, thenDragTo: level.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)))
+    level.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).press(forDuration: 0.2, thenDragTo: level.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)))
     hears(#"sl {"event":"c"#)
     let field = app.textFields["jot-f"]
     field.tap()
@@ -127,11 +128,22 @@ import XCTest
     field.tap()
     field.typeText("Hi @ko")
     let kofi = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Kofi Mensah'")).firstMatch
-    XCTAssert(kofi.waitForExistence(timeout: 10), app.debugDescription)
+    XCTAssert(kofi.waitForExistence(timeout: 10), heard)
+    guard kofi.exists else { return }
     kofi.tap()
     app.typeText("thanks")
     let written = expectation(for: NSPredicate(format: "value CONTAINS %@", "Hi @Kofi Mensah thanks"), evaluatedWith: field)
     XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 8), .completed, "\(field.value ?? "")")
+  }
+
+  /// What a popup holds shows by its key, and a tap outside it says so.
+  func testAPopupOpens() {
+    show([
+      #"{"id":"pop","part":"popup","open":true,"side":"bottom","align":"start","kids":[{"id":"pk","part":"key","look":"key","size":"regular","kids":[\#(words("pk.t", "Filter"))]},\#(words("pop.t", "Only the open ones"))]}"#,
+    ])
+    XCTAssert(app.staticTexts["Only the open ones"].waitForExistence(timeout: 10), heard)
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+    hears(#"pop {"event":"dismiss""#)
   }
 
   /// A time nobody chose, and one to the second under words of its own: a tap on either opens the

@@ -14,6 +14,18 @@
     /// A field that's none of the widget's: a chat's box.
     @State private var outside = ""
 
+    /// Who has the keys, and which popups are open: what a picture of a failure can't say.
+    private var state: String {
+      let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+      let keys = window.flatMap { Ears.Ear.first(in: $0) }.map { String("\(type(of: $0))".prefix(40)) } ?? "nobody"
+      func open(_ node: JotNode) -> [String] {
+        var ids = node.kids.flatMap(open)
+        if case .popup(let popup) = node.own.part, popup.open { ids.append("\(node.id) of \(node.kids.count)") }
+        return ids
+      }
+      return "keys: \(keys); open: \(widget?.root.map(open)?.joined(separator: ", ") ?? "")"
+    }
+
     var body: some View {
       VStack(alignment: .leading, spacing: 0) {
         Text(heard.suffix(400).joined(separator: "\n"))
@@ -36,7 +48,11 @@
       .task {
         // Says when nothing ran for a while: a slow machine, not a finger that wasn't felt.
         var last = Date()
+        var was = ""
         while !Task.isCancelled {
+          let now = state
+          if now != was { heard.append("(\(now)) \(Self.now)") }
+          was = now
           try? await Task.sleep(for: .milliseconds(100))
           let gap = Date().timeIntervalSince(last)
           if gap > 0.6 { heard.append(String(format: "(stalled %.2f) ", gap) + Self.now) }
@@ -47,6 +63,7 @@
         guard widget == nil else { return }
         if let tree = Self.tree, tree.hasPrefix("[") {
           let made = DrawnWidget(key: "hands/widget", env: Jot.Env(me: "hands"))
+          made.heard = { view, event in heard.append("\(view) \(event.json.text) \(Self.now)") }
           made.load(Data(tree.utf8))
           widget = made
           return

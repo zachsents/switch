@@ -465,7 +465,7 @@ struct JotShortcuts: ViewModifier {
 
 /// Hears an attached keyboard for a widget that has the whole screen, with the focus nowhere in it:
 /// the first responder whenever nothing else is. SwiftUI's own focus waits for a keyboard to move it.
-private struct Ears: UIViewRepresentable {
+struct Ears: UIViewRepresentable {
   weak var widget: DrawnWidget?
 
   func makeUIView(context: Context) -> Ear { Ear() }
@@ -494,13 +494,20 @@ private struct Ears: UIViewRepresentable {
         while true {
           try? await Task.sleep(for: .milliseconds(wait))
           guard let self, let window = self.window, !self.isFirstResponder else { return }
-          if self.widget?.focused.isEmpty != false, !Self.taken(in: window) { _ = self.becomeFirstResponder() }
+          // What holds it all, the hosting view, has them for nobody.
+          let theirs = Self.first(in: window).map { !self.isDescendant(of: $0) } ?? false
+          if self.widget?.focused.isEmpty != false, !theirs { _ = self.becomeFirstResponder() }
           wait = 300
         }
       }
     }
 
-    private static func taken(in view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains { taken(in: $0) } }
+    /// What has the keys in a view.
+    static func first(in view: UIView) -> UIView? {
+      if view.isFirstResponder { return view }
+      for kid in view.subviews { if let found = first(in: kid) { return found } }
+      return nil
+    }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       let left = presses.filter { press in
