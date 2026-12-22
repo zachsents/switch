@@ -35,6 +35,7 @@ import {
   defineRead,
   describeSources,
   emDashRefusal,
+  refused,
   stringsIn,
   unheardTask,
   unlessBypassed,
@@ -212,7 +213,7 @@ const named = (given: string) =>
   Effect.gen(function* resolving() {
     const brain = yield* Brain
     const found = yield* brain.read(spaceNamedRead, given)
-    return found ?? (yield* new Rejected({ reason: `No space ${given}` }))
+    return found ?? (yield* refused(`No space ${given}`))
   })
 
 /** Why `check`'s words can't go (an em dash, brain's dashes.ts), or null: none, or bypassed. */
@@ -253,7 +254,7 @@ const create = tool(
     Effect.gen(function* creating() {
       const dashed = yield* dashesIn("create_space", [input.name, input.about ?? ""], input.bypass)
       if (dashed !== null) {
-        return yield* new Rejected({ reason: dashed })
+        return yield* refused(dashed)
       }
       const brain = yield* Brain
       const parent = input.parent === null ? null : yield* named(input.parent)
@@ -294,7 +295,7 @@ const rename = tool(
     Effect.gen(function* renaming() {
       const dashed = yield* dashesIn("rename_space", [input.name], input.bypass)
       if (dashed !== null) {
-        return yield* new Rejected({ reason: dashed })
+        return yield* refused(dashed)
       }
       const id = yield* named(input.space)
       return yield* command(RenameSpace.type, { id, name: input.name })
@@ -362,14 +363,14 @@ const react = tool(
       const space = yield* placed(input.space)
       const said = yield* brain.read(reactedRead, space, input.seq)
       if (!said) {
-        return yield* new Rejected({ reason: "No such message" })
+        return yield* refused("No such message")
       }
       if (said.source === "agent") {
-        return yield* new Rejected({ reason: "Only the user's messages take a reaction" })
+        return yield* refused("Only the user's messages take a reaction")
       }
       const reaction = input.emoji ?? input.reaction
       if (reaction === undefined) {
-        return yield* new Rejected({ reason: "Give a reaction or an emoji" })
+        return yield* refused("Give a reaction or an emoji")
       }
       // A clock is tied to the work of the turn placing it, which settles it (agent's clocks.ts).
       const caller = yield* Caller
@@ -422,12 +423,10 @@ const own = (space: string | undefined, seq: number | undefined) =>
     const at = yield* placed(space)
     const said = yield* brain.read(ownRead, at, seq)
     if (!said) {
-      return yield* new Rejected({ reason: "No such message" })
+      return yield* refused("No such message")
     }
     if (said.source !== "agent") {
-      return yield* new Rejected({
-        reason: "Only your own messages: the user's are theirs to change",
-      })
+      return yield* refused("Only your own messages: the user's are theirs to change")
     }
     return said.seq
   })
@@ -551,7 +550,7 @@ const madeView = (input: {
   Effect.gen(function* making() {
     const title = input.title?.trim() ?? ""
     if (title === "") {
-      return yield* new Rejected({ reason: "Give what you make a title" })
+      return yield* refused("Give what you make a title")
     }
     // Its words, not its data: no em dash (brain's dashes.ts).
     const dashed = yield* dashesIn(
@@ -560,7 +559,7 @@ const madeView = (input: {
       input.bypass,
     )
     if (dashed !== null) {
-      return yield* new Rejected({ reason: `Not shown. ${dashed}` })
+      return yield* refused(`Not shown. ${dashed}`)
     }
     if (input.jot !== undefined) {
       return yield* jotView(title, input.jot, input.data)
@@ -568,21 +567,19 @@ const madeView = (input: {
     if (input.page === undefined) {
       const made = surfaceOf(input.components ?? [], input.data)
       if ("wrong" in made) {
-        return yield* new Rejected({ reason: made.wrong })
+        return yield* refused(made.wrong)
       }
       const missing = yield* missingWidgets(input.components ?? [])
       return missing.length > 0
-        ? yield* new Rejected({ reason: `No widget ${missing.join(", ")}` })
+        ? yield* refused(`No widget ${missing.join(", ")}`)
         : ({ title, surface: made.surface } satisfies View)
     }
     if (input.height === undefined) {
-      return yield* new Rejected({
-        reason: "Give the page its height: preview_html's contentHeight",
-      })
+      return yield* refused("Give the page its height: preview_html's contentHeight")
     }
     const prepared = preparePage(input.page)
     if ("wrong" in prepared) {
-      return yield* new Rejected({ reason: prepared.wrong })
+      return yield* refused(prepared.wrong)
     }
     const height = Math.min(PAGE_MAX_HEIGHT, Math.max(PAGE_MIN_HEIGHT, input.height))
     return { title, page: withHeight(prepared.page, height) } satisfies View
@@ -614,9 +611,7 @@ export const widgetOf = (
     const { app, name } = given
     const made = [given.jot, given.components, given.page].filter((x) => x !== undefined).length
     if (made + (app === undefined && name === undefined ? 0 : 1) !== 1) {
-      return yield* new Rejected({
-        reason: "Give one: an app's widget (app and name), components, or a page",
-      })
+      return yield* refused("Give one: an app's widget (app and name), components, or a page")
     }
     if (app !== undefined || name !== undefined) {
       const gateway = yield* Gateway
@@ -626,9 +621,7 @@ export const widgetOf = (
       // A view made before is the brain app's, there for as long as the brain is.
       const kept = app === brainName && name !== undefined && Option.isSome(yield* readView(name))
       if ((!offered && !kept) || app === undefined || name === undefined) {
-        return yield* new Rejected({
-          reason: `No${chat ? " chat" : ""} widget ${app ?? ""}/${name ?? ""}`,
-        })
+        return yield* refused(`No${chat ? " chat" : ""} widget ${app ?? ""}/${name ?? ""}`)
       }
       return {
         title: offered?.title ?? given.title ?? name,
@@ -656,10 +649,9 @@ const show = tool(
       const brain = yield* Brain
       const caller = yield* Caller
       if (caller.thread !== null && (yield* brain.read(unheardRead, caller.thread ?? ""))) {
-        return yield* new Rejected({
-          reason:
-            "In a task, what you show answers the user's words to it, and none have reached it: what's for them goes in your report, or an item when it needs their hands.",
-        })
+        return yield* refused(
+          "In a task, what you show answers the user's words to it, and none have reached it: what's for them goes in your report, or an item when it needs their hands.",
+        )
       }
       const space = yield* placed(input.space)
       const { title, widget } = yield* widgetOf(input)
@@ -685,7 +677,7 @@ const previewHtml = tool(
     Effect.gen(function* previewing() {
       const prepared = preparePage(input.page)
       if ("wrong" in prepared) {
-        return yield* new Rejected({ reason: prepared.wrong })
+        return yield* refused(prepared.wrong)
       }
       const width = Math.round(Math.min(1600, Math.max(240, input.width ?? 400)))
       const appearance = input.appearance ?? "dark"
