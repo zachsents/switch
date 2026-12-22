@@ -116,17 +116,21 @@ struct RowLine: View {
     TimelineView(.periodic(from: .now, by: ends == nil ? 3600 : 30)) { t in
       HStack(spacing: 8) {
         if let mark { HouseMark(mark: mark) }
-        Text(label).font(SIS.text(15, weight: .medium)).foregroundStyle(SIS.ink).lineLimit(1)
-          .fixedSize()
-        Noted(note: note) {
-          Text(detail).font(SIS.text(SIS.Size.caption)).foregroundStyle(alert ? SIS.ink : SIS.ink2)
-            .lineLimit(1)
+        // What's under it gives way first, then the name; figures and the time stay whole.
+        Text(label).font(SIS.text(15, weight: .medium)).foregroundStyle(SIS.ink).lineLimit(1).layoutPriority(1)
+        // With no room for a few letters of it, none of it.
+        ViewThatFits(in: .horizontal) {
+          Noted(note: note) {
+            Text(detail).font(SIS.text(SIS.Size.caption)).foregroundStyle(alert ? SIS.ink : SIS.ink2)
+              .lineLimit(1)
+          }
+          .frame(idealWidth: 28, maxWidth: .infinity, alignment: .leading)
+          Color.clear.frame(height: 1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        ForEach(values, id: \.self) { Text($0).font(SIS.text(12)).foregroundStyle(SIS.ink2).lineLimit(1).padding(.leading, 4) }
+        ForEach(values, id: \.self) { Text($0).font(SIS.text(12)).foregroundStyle(SIS.ink2).lineLimit(1).padding(.leading, 4).layoutPriority(2) }
         if let ends {
           let left = max(0, ends - t.date.timeIntervalSince1970 * 1000)
-          Text(span(left)).font(SIS.text(12)).foregroundStyle(SIS.ink2).lineLimit(1).padding(.leading, 4)
+          Text(span(left)).font(SIS.text(12)).foregroundStyle(SIS.ink2).lineLimit(1).padding(.leading, 4).layoutPriority(2)
         }
       }
       .padding(.horizontal, SIS.inset)
@@ -325,6 +329,8 @@ struct PickKey: View {
   let groups: [PickChoices]
   let pending: Bool
   let error: String?
+  /// A key to press has its words in its middle and stands clear of its line's edges.
+  var centered = false
   @Binding var open: Bool
   /// Set was pressed, with what's chosen in each group.
   let set: ([String: String]) -> Void
@@ -347,7 +353,9 @@ struct PickKey: View {
 
   private var key: some View {
     let compact = plate == .under
+    let clear: CGFloat = compact ? (press ? 4 : 0) : centered && press ? 4 : 0
     return HStack(spacing: 6) {
+      if centered && press { Spacer(minLength: 0) }
       if !swatch.isEmpty { Swatch(color: swatch) }
       if !title.isEmpty {
         Text(title).font(SIS.text(12, weight: .semibold)).foregroundStyle(SIS.ink3).lineLimit(1).fixedSize()
@@ -359,7 +367,7 @@ struct PickKey: View {
       Spacer(minLength: 0)
     }
     .padding(.horizontal, compact ? 6 : SIS.inset)
-    .frame(maxWidth: .infinity, minHeight: compact ? (press ? 24 : 32) : SIS.row)
+    .frame(maxWidth: .infinity, minHeight: compact ? (press ? 24 : 32) : SIS.row - 2 * clear)
     // An action is a key to press, outlined; a reading is bare.
     .background {
       if press {
@@ -369,7 +377,7 @@ struct PickKey: View {
         SIS.selected
       }
     }
-    .padding(.vertical, compact && press ? 4 : 0)
+    .padding(.vertical, clear)
     .contentShape(.rect)
   }
 }

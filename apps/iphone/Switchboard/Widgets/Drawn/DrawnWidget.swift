@@ -242,14 +242,21 @@ import SwiftUI
     return at.map { $0.codingPath.map(\.stringValue).joined(separator: ".") } ?? "\(type(of: error))"
   }
 
+  /// Every shortcut in it, as it's written.
+  var shortcuts: [String] {
+    var all: [String] = []
+    root?.walk { all += $0.own.on.shortcut.split(separator: " ").map(String.init) }
+    return all
+  }
+
   /// Presses what a key on an attached keyboard is a `shortcut` of; false when it's none's.
-  func shortcut(_ press: KeyPress) -> Bool {
+  func shortcut(_ name: String, _ mods: EventModifiers) -> Bool {
     // While a field has the keyboard, what writes is the field's.
-    if typing != nil, press.modifiers.isDisjoint(with: [.command, .control, .option]), press.key != .escape { return false }
+    if typing != nil, mods.isDisjoint(with: [.command, .control, .option]), name != "Escape" { return false }
     func find(_ node: JotNode) -> JotNode? {
       let own = node.own
       if own.said.off || own.busy { return nil }
-      if !own.on.shortcut.isEmpty, JotKeys.match(press, in: own.on.shortcut.split(separator: " ").map(String.init)) != nil { return node }
+      if !own.on.shortcut.isEmpty, JotKeys.match(name, mods, in: own.on.shortcut.split(separator: " ").map(String.init)) != nil { return node }
       let kids: [JotNode] =
         switch own.part {
         case .popup(let popup) where !popup.open: Array(node.kids.prefix(1))

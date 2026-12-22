@@ -37,17 +37,17 @@ const indented = (text: string, by: string) =>
 /** The widget's Jot for a machine named `name`, drawn as `picture`, with or without a fourth meter on
  * the right. Its picture's canvas is a little higher beside four meters than beside three. */
 export const vitalsJot = (name: string, picture: Picture, fourth: boolean) => `
-grid cols:[28fr_44fr_28fr] gap:4
-  col gap:3
+grid cols:[28fr_44fr_28fr] gap:0
+  col gap:2.4
     badge ${worded(name)} w:[fit-content]
     meter @cpu max:100 "CPU" segments:20 fmt:int suffix:% alert:@alerting.cpu
     meter @load max:@cores "Load" segments:20 fmt:short alert:@alerting.load
     meter 100 - @diskUsedPct max:100 "Disk free" segments:20 figure:@diskFreeGb fmt:short suffix:GB alert:@alerting.disk
-  canvas ratio:${fourth ? 1.25 : 1.3} label:${quoted(name)}
+  canvas ratio:${fourth ? 1.326 : 1.397} label:${quoted(name)}
     \`\`\`js
 ${indented(picture.script, "    ")}
     \`\`\`
-  col gap:3
+  col gap:2.4
     meter @memoryPct max:100 "Memory" segments:20 fmt:int suffix:% alert:@alerting.memory
     meter @pressure normal | warn | critical "Pressure" segments:3 alert:@alerting.pressure
     meter @swapGb max:${SWAP_HIGH_GB} "Swap" segments:20 fmt:short suffix:GB alert:@alerting.swap

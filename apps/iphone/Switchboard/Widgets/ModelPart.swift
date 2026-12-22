@@ -1,5 +1,7 @@
 import A2UICore
 import A2UISwiftUI
+import Combine
+import OrderedJSON
 import SceneKit
 import SwiftUI
 
@@ -17,16 +19,26 @@ import SwiftUI
 struct ModelPart: View {
   let node: Node
   @Environment(\.widgetSurface) private var surface
+  @Environment(\.mcpData) private var data
   @State private var builds = Builds()
 
   var body: some View {
     let src = node.string(for: "src") ?? ""
-    let asked = action
     ModelStudio(
       src: src, name: node.string(for: "name") ?? "", look: look, busy: builds.calling, wrong: !(node.string(for: "error") ?? "").isEmpty
     )
-    .onChange(of: asked?.key) { _, _ in changed(asked) }
-    .onAppear { builds.first(asked?.key, src: src, name: node.string(for: "name") ?? "") }
+    // The data itself is watched: an action's values are only where they are, not what they are, till it's sent.
+    .onReceive(data?.dataPublisher ?? Empty(completeImmediately: false).eraseToAnyPublisher()) { _ in heard() }
+  }
+
+  /// The data changed: the first values it has are the ones it's drawn with, any after are asked for.
+  private func heard() {
+    guard let asked = action, asked.args.object.values.contains(where: { $0 != .null }) else { return }
+    if builds.seen == nil {
+      builds.first(asked.key, src: node.string(for: "src") ?? "", name: node.string(for: "name") ?? "")
+    } else {
+      changed(asked)
+    }
   }
 
   private var look: ModelLook {
@@ -36,9 +48,27 @@ struct ModelPart: View {
   /// The action's tool and what it's called with now, as text (its key among the builds).
   private var action: (key: String, tool: String, args: JSON)? {
     guard case .event(let name, let context, _)? = node.action(for: "action")?.identity,
-      let data = try? JSONEncoder().encode(context ?? [:]), let args = JSON.parse(data)
+      let written = try? JSONEncoder().encode(context ?? [:]), let places = JSON.parse(written)
     else { return nil }
+    let args = Self.filled(places, at: node.dataContextPath) { path in
+      guard let value = data?.get(path), let found = try? JSONEncoder().encode(value) else { return .null }
+      return JSON.parse(found) ?? .null
+    }
     return (args.text, name, args)
+  }
+
+  /// An action's values with each `{"@path": …}` in them read, one that doesn't start with `/` from `base`.
+  static func filled(_ value: JSON, at base: String, read: (String) -> JSON) -> JSON {
+    switch value {
+    case .object(let object):
+      if let path = object["@path"]?.string {
+        if path.hasPrefix("/") { return read(path) }
+        return read((base.hasSuffix("/") ? String(base.dropLast()) : base) + "/" + path)
+      }
+      return .object(object.mapValues { filled($0, at: base, read: read) })
+    case .array(let all): return .array(all.map { filled($0, at: base, read: read) })
+    default: return value
+    }
   }
 
   /// New values: a model built for them before shows now, and the tool hears them a moment later.
@@ -114,10 +144,13 @@ struct ModelStudio: View {
       SIS.wash
       if let scene {
         ModelCanvas(scene: scene, inline: true) { whole = true }
-      } else if !failed && !src.isEmpty {
-        ProgressView()
+      } else if !wrong && (busy || !failed && !src.isEmpty) {
+        // None to show yet: in the middle of its room.
+        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if failed {
+        Image(systemName: "cube").foregroundStyle(SIS.ink3).frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-      if scene != nil && (loading || busy) {
+      if scene != nil && !wrong && (loading || busy) {
         ProgressView().controlSize(.mini).tint(SIS.ink3).padding(10)
       }
     }
@@ -143,9 +176,23 @@ struct ModelStudio: View {
     return to
   }
 
+  /// What its address says its file is, when that's a model's.
+  private static func kind(_ src: String) -> String? {
+    let ext = (URLComponents(string: src)?.path as NSString?)?.pathExtension.lowercased() ?? ""
+    return ["stl", "3mf", "glb", "gltf", "obj", "usdz"].contains(ext) ? ext : nil
+  }
+
+  /// One at any other address, the core's or a site's, kept once it's here.
+  private static func fetched(_ src: String, name: String) async throws -> URL {
+    guard let url = HouseBasic.media(src) else { throw Blobs.Failed(reason: "Bad link") }
+    let key = String(src.utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }, radix: 16)
+    return try await Blobs.file(url, folder: "model-\(key)", name: "\((name as NSString).deletingPathExtension).\(kind(src) ?? "stl")")
+  }
+
   /// The model at `src`: the first framed as it starts, each after it swapped in for the one shown.
   private func show(_ src: String) async {
-    guard src.hasPrefix("/blobs/") || src.hasPrefix("data:") else { return }
+    failed = false
+    guard !src.isEmpty else { return }
     let name = name.isEmpty ? "model.stl" : name
     let blob = String(src.dropFirst("/blobs/".count))
     let attachment = Attachment(blob: blob, name: name, type: "model/stl", size: 0)
@@ -154,8 +201,8 @@ struct ModelStudio: View {
     do {
       let written = try Self.written(src)
       defer { if let written { try? FileManager.default.removeItem(at: written) } }
-      let ext = written?.pathExtension ?? attachment.ext
-      let file = if let written { written } else { try await Blobs.model(attachment) }
+      let ext = written?.pathExtension ?? (src.hasPrefix("/blobs/") ? attachment.ext : Self.kind(src) ?? attachment.ext)
+      let file = if let written { written } else if src.hasPrefix("/blobs/") { try await Blobs.model(attachment) } else { try await Self.fetched(src, name: name) }
       if let scene {
         let made = try await ModelScene.part(file, ext: ext, look: look, tight: false)
         ModelScene.swap(scene, with: made)
@@ -169,7 +216,8 @@ struct ModelStudio: View {
         scene = made.scene
       }
     } catch {
-      if scene == nil { failed = true }
+      // One left for another isn't a failure of the one it's left for.
+      if scene == nil, !Task.isCancelled { failed = true }
     }
   }
 }

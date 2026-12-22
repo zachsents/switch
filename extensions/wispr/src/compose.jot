@@ -7,7 +7,7 @@ row
   button "Delete" when:#ui.delete disabled:#ui.busy grow !arm
   button "Confirm" when:#ui.confirm args:#ui.draft disabled:#ui.busy grow !forget
   button "{#ui.clear}" disabled:#ui.noClear grow !clear
-textarea #text placeholder:"Dictate or paste" label:"Review text" rows:6 readonly:#ui.locked focus:#ui.writing
+textarea #text placeholder:"Dictate or paste" label:"Review text" rows:16 readonly:#ui.locked focus:#ui.writing
 text "{#ui.notice}" size:sm +announce when:#ui.notice
 row
   select #destination placeholder:"To" label:"Destination" Draft | Notes | Switch disabled:#ui.locked grow !edit

@@ -13,6 +13,7 @@ mod make;
 #[cfg(test)]
 mod rows;
 pub mod sample;
+pub mod sent;
 pub mod ui;
 pub mod view;
 #[cfg(test)]

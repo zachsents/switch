@@ -1058,16 +1058,31 @@ fn trigger_of(ui: &Ui, n: &Node, at: &At) -> String {
     Some(ui.store.said(n, "trigger", at)).filter(|t| !t.is_empty()).unwrap_or_else(|| "@".into())
 }
 
+/// Everyone a message may name: its rows, said as its item says them, and what each section holds beside them.
+/// A section never says a row.
+fn nameable(ui: &Ui, n: &Node, at: &At) -> Vec<Entry> {
+    if n.bind.is_none() {
+        return entries(ui, n, at);
+    }
+    let (mut rows, mut said) = (n.clone(), n.clone());
+    rows.kids.retain(|k| k.kind != "section");
+    said.kids.retain(|k| k.kind == "section");
+    said.bind = None;
+    said.options.clear();
+    said.props.retain(|k, _| k.as_str() != "options");
+    let mut all = entries(ui, &rows, at);
+    all.iter_mut().for_each(|e| e.choice.group.clear());
+    all.extend(entries(ui, &said, at));
+    all
+}
+
 /// Who the last of these words may name. A section's name is a trigger of its own; "/" only starts one.
 fn called(ui: &Ui, n: &Node, at: &At, words: &str) -> Option<Called> {
     let mut from = words.rfind(char::is_whitespace).map_or(0, |k| k + words[k..].chars().next().map_or(1, char::len_utf8));
     from += words[from..].len() - words[from..].trim_start_matches(['(', '[', '{', '"', '\'']).len();
     let word = &words[from..];
     let own = trigger_of(ui, n, at);
-    let mut all = entries(ui, n, at);
-    if n.bind.is_some() {
-        all.iter_mut().for_each(|e| e.choice.group.clear());
-    }
+    let all = nameable(ui, n, at);
     let mut triggers = vec![own.clone()];
     triggers.extend(all.iter().map(|e| e.choice.group.trim().to_string()).filter(|g| !g.is_empty()));
     let trigger = triggers.into_iter().find(|t| word.starts_with(t.as_str()) && (t != "/" || from == 0))?;
@@ -2620,6 +2635,37 @@ mod tests {
         assert_eq!(heard(&m).last().unwrap(), &("mention".to_string(), json!({ "value": "u1", "label": "Ada", "trigger": "@" })));
         m.change("n1", json!("mail me a@b"));
         assert!(!m.there("n1.list"), "an address is no name");
+    }
+
+    /// As a phone tells it: names from data beside a section, its caret before a change, after it, or late.
+    #[test]
+    fn a_name_is_found_wherever_the_caret_is_told() {
+        let people = json!({ "people": [{ "id": "ines", "name": "Inès Moreau" }, { "id": "kofi", "name": "Kofi Mensah" }] });
+        let source = "mention #msg \"Reply\" trigger:@ @people !mention\n  section \"/\"\n    item \"remind\"\n";
+        let caret = |at| Event::Caret { at };
+        let mut m = Made::phone(source, people.clone());
+        m.change("n1", json!("Hi @ko"));
+        assert_eq!(lines(&mut m, Role::Option), ["Kofi Mensah"], "never told");
+        let mut m = Made::phone(source, people.clone());
+        m.send("n1", caret(1));
+        m.change("n1", json!("H"));
+        m.send("n1", caret(6));
+        m.change("n1", json!("Hi @ko"));
+        assert_eq!(lines(&mut m, Role::Option), ["Kofi Mensah"], "told before");
+        let mut m = Made::phone(source, people);
+        m.send("n1", caret(0));
+        m.change("n1", json!("H"));
+        m.send("n1", caret(1));
+        m.change("n1", json!("Hi @ko"));
+        m.send("n1", caret(6));
+        assert_eq!(lines(&mut m, Role::Option), ["Kofi Mensah"], "told late");
+        m.key("n1", "Enter");
+        assert_eq!(m.get("msg"), json!("Hi @Kofi Mensah "));
+        m.send("n1", caret(1));
+        m.change("n1", json!("/"));
+        assert_eq!(lines(&mut m, Role::Option), ["remind"], "the section's own, beside the names");
+        m.change("n1", json!("@"));
+        assert_eq!(lines(&mut m, Role::Option), ["Inès Moreau", "Kofi Mensah"]);
     }
 
     #[test]

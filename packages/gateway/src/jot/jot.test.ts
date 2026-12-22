@@ -33,6 +33,8 @@ col
   button "Run" !run
 `
 const jobs = { surfaces: ["space"], tool: "jobs" } as const
+/** What happens while the widget's tool runs. */
+let meanwhile: (() => Promise<void>) | null = null
 const app = defineApp({
   name: "shop",
   version: "1",
@@ -45,7 +47,11 @@ const app = defineApp({
         readOnly: true,
         input: Schema.Struct({ every: Schema.optionalKey(Schema.String) }),
       },
-      () => Effect.succeed({ jobs: [{ name: "Nightly" }] }),
+      () =>
+        Effect.promise(async () => {
+          await meanwhile?.()
+          return { jobs: [{ name: "Nightly" }] }
+        }),
     ),
   ],
   widgets: [
@@ -246,6 +252,14 @@ test("a dragged slider is one write, seen by the next client", async () => {
   expect(await logged("widget.state")).toHaveLength(1)
   const other = `shop/jobs?input=${encodeURIComponent('{"every":"5m"}')}`
   expect(await drawn(other)).toMatchObject({ dataModel: { level: 3 } })
+})
+
+test("what's set while its tool runs is in the answer", async () => {
+  meanwhile = async () => {
+    await post("widget_state", "s10", { widget: shop, values: { level: 9 }, by: "mac" })
+  }
+  expect(await drawn("shop/jobs")).toMatchObject({ dataModel: { level: 9 } })
+  meanwhile = null
 })
 
 test("an ask waits on the widget until the agent answers it, once", async () => {

@@ -33,7 +33,8 @@ struct JotKey: View {
       FlowLayout(.leaf(.init()), pad: pad) {
         words(glyph, busy: key.busy, tint: SIS.ink2)
           .underline(worded)
-          .frame(minWidth: height, minHeight: height)
+          // A glyph alone is as wide to press as a finger needs, its padding counted.
+          .frame(minWidth: worded || key.size == .small ? height : max(height, SIS.row - (pad[1] + pad[3]) * SIS.scale), minHeight: height)
           .background { if key.latched { RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous).fill(SIS.selected) } }
           .opacity(!enabled && !key.busy ? 0.4 : down ? 0.6 : 1)
           .environment(\.jotInk, worded ? SIS.ink : SIS.ink2)
@@ -46,7 +47,7 @@ struct JotKey: View {
           if key.busy, kid === glyph { spinner(SIS.ink3) } else { JotView(node: kid) }
         }
       }
-      .background { if down || key.latched { SIS.selected } }
+      .background { if down || key.latched { RoundedRectangle(cornerRadius: node.own.style.radius * SIS.scale, style: .continuous).fill(SIS.selected) } }
       .opacity(!enabled && !key.busy ? 0.4 : 1)
     }
   }
@@ -94,8 +95,10 @@ struct JotControl: View {
         .buttonStyle(.plain)
         .accessibilityRepresentation { Toggle(own.said.label, isOn: Binding(get: { check.value }, set: { change(.bool($0)) })) }
       }
-    case .slider(let slider): leaf(pad, least: 120) { JotSlider(slider: slider, label: own.said.label, change: change, commit: commit) }
-    case .segmented(let few): leaf(pad) { JotSegments(few: few, change: change) }
+    // A slider and a strip of tabs keep their own room from the widget's edges, as the desktop's do.
+    case .slider(let slider):
+      leaf(roomed(pad, SIS.gap), least: 120) { JotSlider(slider: slider, label: own.said.label, change: change, commit: commit) }
+    case .segmented(let few): leaf(few.strip ? roomed(pad, HouseBasic.keyRoom) : pad, least: 60) { JotSegments(few: few, change: change) }
     case .select(let select): leaf(pad, least: 60) { JotSelect(select: select, label: own.said.label, change: change) }
     case .field(let field): leaf(pad, least: 60) { JotField(node: node, field: field, fault: own.style.paint.lines.contains { $0?.ink != nil }) }
     case .when(let when): FlowLayout(.leaf(.init()), pad: pad) { JotWhen(when: when, change: change) }
@@ -114,6 +117,8 @@ struct JotControl: View {
     default: EmptyView()
     }
   }
+
+  private func roomed(_ pad: [CGFloat], _ over: CGFloat) -> [CGFloat] { pad == [0, 0, 0, 0] ? [over, SIS.inset, over, SIS.inset] : pad }
 
   private func leaf(_ pad: [CGFloat], least: CGFloat? = nil, @ViewBuilder _ drawing: () -> some View) -> some View {
     FlowLayout(.leaf(.init(least: least)), pad: pad) { drawing() }
@@ -146,8 +151,10 @@ private struct JotSlider: View {
 
   /// Its figure at its most: as many digits as the drum keeps room for.
   private var widest: String {
-    let unit = slider.figure.drop { $0.isASCII && $0.isNumber || ".,-\u{2212}".contains($0) }
-    return BasicSlider.figure(slider.max, step: slider.step, unit: String(unit))
+    let (lead, number, unit) = Drum.dialed(slider.figure)
+    guard !number.isEmpty else { return slider.figure }
+    let places = number.firstIndex(of: ".").map { number.distance(from: $0, to: number.endIndex) - 1 } ?? 0
+    return lead + String(format: "%.\(places)f", slider.max) + unit
   }
 
   /// Words under the track, each at its value, where the slide's middle would be.
@@ -184,10 +191,15 @@ private struct JotSegments: View {
         icons[i] = AnyView(JotIcon(glyph: icon, size: 14).environment(\.jotInk, i == chosen ? SIS.ink : SIS.ink2))
       }
     }
-    return Segments(
+    let segments = Segments(
       titles: options.map { $0.swatch == nil ? $0.label : "" },
       chosen: Binding(get: { chosen }, set: { if options.indices.contains($0), $0 != chosen { change(.string(options[$0].value)) } }), icons: icons,
-      off: Set(options.indices.filter { options[$0].off }))
+      off: Set(options.indices.filter { options[$0].off }), whole: true)
+    // More than fit scroll sideways, never cut.
+    return ViewThatFits(in: .horizontal) {
+      segments
+      ScrollView(.horizontal, showsIndicators: false) { segments.padding(.bottom, 2) }
+    }
   }
 }
 
@@ -360,7 +372,8 @@ private struct JotField: View {
   private var many: Bool { field.long || field.lines.count > 1 && field.lines[1] != 1 }
 
   var body: some View {
-    let prompt = field.placeholder.isEmpty ? nil : Text(field.placeholder).foregroundStyle(SIS.ink3)
+    // Always one, if of nothing: without it the system shows the label in its place, said twice.
+    let prompt = Text(field.placeholder).foregroundStyle(SIS.ink3)
     let label = node.own.said.label.isEmpty ? field.placeholder : node.own.said.label
     Group {
       if field.fixed {
@@ -388,7 +401,9 @@ private struct JotField: View {
     .multilineTextAlignment(field.align == .center ? .center : field.align == .end ? .trailing : .leading)
     .modifier(Typed(field: field))
     .submitLabel(field.kind == .search ? .search : many ? .return : .done)
-    .when(!field.bare) { $0.field(error: fault) }
+    // A count between its keys on a line is as tall as they are.
+    // Asked how wide it likes to be, one with a box says a box's width, not its words'.
+    .when(!field.bare) { $0.frame(minWidth: 0, idealWidth: 137 * SIS.scale, maxWidth: .infinity, alignment: .leading).field(error: fault, least: field.kind == .number && node.own.style.keep ? SIS.key : SIS.fieldHeight) }
     .when(field.bare) { $0.frame(minHeight: SIS.row) }
     .accessibilityLabel(label)
     .accessibilityIdentifier("jot-\(node.id)")
@@ -402,7 +417,7 @@ private struct JotField: View {
     }
     .onChange(of: text) { was, now in typed(was, now) }
     .onChange(of: field.seq) {
-      text = field.value
+      put(field.value)
       guard field.tells else { return }
       let all = field.value.unicodeScalars
       told = min(field.caret ?? all.count, all.count)
@@ -410,12 +425,12 @@ private struct JotField: View {
       Task { caret = TextSelection(insertionPoint: text.unicodeScalars.index(text.startIndex, offsetBy: min(told ?? 0, text.unicodeScalars.count))) }
     }
     .onChange(of: caret) { tell() }
-    .onChange(of: field.value) { if !here { text = field.value } }
+    .onChange(of: field.value) { if !here { put(field.value) } }
     .onChange(of: here) { _, now in
       if now { widget?.focused.insert(node.id) } else { widget?.focused.remove(node.id) }
       if now { widget?.typing = node.id } else if widget?.typing == node.id { widget?.typing = nil }
       widget?.send(node.id, .focus(now))
-      if !now, text != field.value { text = field.value }
+      if !now { put(field.value) }
     }
     .onChange(of: node.asked, initial: true) { _, asked in
       if asked?.what == .focus, widget?.take(asked) == true { here = true }
@@ -423,16 +438,24 @@ private struct JotField: View {
     .onAppear { if field.first { here = true } }
   }
 
+  /// Its words from elsewhere than its keys. A caret kept from the old ones may lie past the end of
+  /// these, which the system's field can't take.
+  private func put(_ words: String) {
+    guard text != words else { return }
+    caret = nil
+    text = words
+  }
+
   private func typed(_ was: String, _ now: String) {
     var now = now
     // A field that grows but isn't long: Enter sends it.
     if many, !field.long, now.contains("\n"), !was.contains("\n") {
-      text = now.replacing("\n", with: "")
+      put(now.replacing("\n", with: ""))
       return commit()
     }
     if let most = field.most, now.count > most {
       now = String(now.prefix(most))
-      text = now
+      put(now)
     }
     guard now != field.value else { return }
     tell()
@@ -457,8 +480,9 @@ private struct JotField: View {
     case .multiSelection(let ranges): end = ranges.ranges.last?.upperBound ?? text.endIndex
     @unknown default: return
     }
-    let units = min(max(0, end.utf16Offset(in: text)), text.utf16.count)
-    let at = String(decoding: text.utf16.prefix(units), as: UTF16.self).unicodeScalars.count
+    // The field may tell it before its words, or after they've gone: then it's no place in these.
+    guard let end = String.Index(end, within: text) else { return }
+    let at = text.unicodeScalars.distance(from: text.startIndex, to: end)
     guard at != told else { return }
     told = at
     widget?.send(node.id, .caret(at))
@@ -522,28 +546,132 @@ private struct JotField: View {
 private struct JotWhen: View {
   let when: Jot.When
   let change: (JSON) -> Void
-  @State private var opened = Date()
+  /// What's open in the popover, and the moment it was opened: the popover's own, so it never draws
+  /// what was open before.
+  @State private var turning: Turning?
 
-  var body: some View {
-    let parts: DatePickerComponents = when.date && when.time ? [.date, .hourAndMinute] : when.time ? .hourAndMinute : .date
-    let named = when.value.isEmpty && !when.placeholder.isEmpty
-    DateLine(
-      selection: Binding(get: { Stamp.read(when.value)?.date ?? opened }, set: { change(.string(write($0))) }), parts: parts,
-      low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date
-    )
-    .fixedSize()
-    // Nothing chosen yet: its words over the picker, which still takes the press; none, the day it opens at, quiet.
-    .opacity(named ? 0.02 : when.value.isEmpty ? 0.55 : 1)
-    .overlay(alignment: .leading) {
-      if named {
-        Text(when.placeholder).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize().allowsHitTesting(false).accessibilityHidden(true)
-      }
-    }
-    .when(named) { $0.accessibilityValue(when.placeholder) }
+  private struct Turning: Identifiable {
+    let parts: DatePickerComponents
+    let from: Date
+    var id: UInt { parts.rawValue }
   }
 
+  private var parts: DatePickerComponents { when.date && when.time ? [.date, .hourAndMinute] : when.time ? .hourAndMinute : .date }
+
+  var body: some View {
+    // Keys in our own words, the system's calendar or wheels in a popover: its own compact picker has no
+    // seconds, always says some day, and hidden under other words it takes no touch.
+    HStack(spacing: 6) {
+      if when.value.isEmpty {
+        // Never a day nobody chose.
+        let words = when.placeholder.isEmpty ? blank : when.placeholder
+        Button { turn(parts) } label: {
+          Text(words).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize().frame(minHeight: SIS.key).contentShape(.rect)
+        }
+        .accessibilityLabel(words)
+        .accessibilityValue("Not set")
+      } else {
+        let chosen = Stamp.read(when.value)?.date ?? Date()
+        if when.date { key("Date", day.string(from: chosen), .date) }
+        if when.time { key("Time", clock.string(from: chosen), .hourAndMinute) }
+      }
+    }
+    .buttonStyle(.plain)
+    .popover(item: $turning) { picker($0).environment(\.locale, locale).float() }
+  }
+
+  private func turn(_ parts: DatePickerComponents) { turning = Turning(parts: parts, from: Stamp.read(when.value)?.date ?? Date()) }
+
+  /// The system's picker, at the moment it's turned to and never back at the widget's own, which follows
+  /// a while after: a wheel would be pulled back under the finger.
+  private struct Turned: View {
+    @State var at: Date
+    let parts: DatePickerComponents
+    let low: Date?
+    let high: Date?
+    let unset: Bool
+    let change: (Date) -> Void
+    let done: () -> Void
+
+    var body: some View {
+      VStack(alignment: .trailing, spacing: 8) {
+        let line = DateLine(
+          selection: Binding(
+            get: { at },
+            set: {
+              at = $0
+              change($0)
+            }), parts: parts, low: low, high: high)
+        if parts == .hourAndMinute {
+          line.datePickerStyle(.wheel).fixedSize()
+        } else {
+          line.datePickerStyle(.graphical).frame(width: 320)
+        }
+        // The one it opens on is chosen here: a tap on what's already picked says nothing.
+        if unset {
+          Button("Set") {
+            change(at)
+            done()
+          }
+          .buttonStyle(KeyStyle(go: true))
+        }
+      }
+      .padding(12)
+    }
+  }
+
+  private func key(_ name: String, _ words: String, _ parts: DatePickerComponents) -> some View {
+    Button { turn(parts) } label: {
+      Text(words).font(.body).monospacedDigit().foregroundStyle(SIS.ink).fixedSize()
+        .padding(.horizontal, 11).padding(.vertical, 6)
+        .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
+        .contentShape(.rect)
+    }
+    .accessibilityLabel(name)
+    .accessibilityValue(words)
+  }
+
+  private func picker(_ turning: Turning) -> some View {
+    Turned(
+      at: turning.from, parts: turning.parts, low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date, unset: when.value.isEmpty,
+      change: { change(.string(write($0))) }, done: { self.turning = nil })
+  }
+
+  /// The person's own, on the clock it asks for.
+  private var locale: Locale {
+    guard when.cycle == 12 || when.cycle == 24 else { return .current }
+    var parts = Locale.Components(locale: .current)
+    parts.hourCycle = when.cycle == 24 ? .zeroToTwentyThree : .oneToTwelve
+    return Locale(components: parts)
+  }
+
+  /// A day in words, as the system's picker says it.
+  private var day: DateFormatter {
+    let day = DateFormatter()
+    day.locale = locale
+    day.dateStyle = .medium
+    return day
+  }
+
+  /// A time in words, to the second when it asks.
+  private var clock: DateFormatter {
+    let clock = DateFormatter()
+    clock.locale = locale
+    clock.setLocalizedDateFormatFromTemplate(when.seconds ? "jms" : "jm")
+    return clock
+  }
+
+  /// How one is written here, for one with no words of its own.
+  private var blank: String {
+    let day = (DateFormatter.dateFormat(fromTemplate: "yyyyMMdd", options: 0, locale: .current) ?? "MM/dd/yyyy").lowercased()
+    return [when.date ? day : "", when.time ? when.seconds ? "--:--:--" : "--:--" : ""].filter { !$0.isEmpty }.joined(separator: " ")
+  }
+
+  /// As the value is written, or to the minute (the second, when it asks) for its first; the seconds
+  /// it has are kept, the picker turning only its hour and minute.
   private func write(_ date: Date) -> String {
-    let like = when.value.isEmpty ? (when.date && when.time ? "2000-01-01T00:00" : when.time ? "00:00" : "2000-01-01") : when.value
-    return Stamp.write(date, date: when.date, time: when.time, like: like)
+    let zero = when.seconds ? "00:00:00" : "00:00"
+    let like = when.value.isEmpty ? (when.date && when.time ? "2000-01-01T" + zero : when.time ? zero : "2000-01-01") : when.value
+    return Stamp.write(Stamp.keeping(date, secondsOf: Stamp.read(when.value)?.date), date: when.date, time: when.time, like: like)
   }
 }

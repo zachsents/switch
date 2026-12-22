@@ -37,8 +37,8 @@ struct JotFeed: View {
         }
       }
       .when(!feed.label.isEmpty) { $0.accessibilityElement(children: .ignore).accessibilityLabel(feed.label).accessibilityAddTraits(.isImage) }
-      if let plate = node.kids.first {
-        JotKids([plate]).fixedSize(horizontal: false, vertical: true).environment(\.plate, .tab).environment(\.jotInk, .white).environment(\.colorScheme, .dark)
+      if let first = node.kids.first {
+        plate(first).fixedSize(horizontal: false, vertical: true).environment(\.plate, .tab).environment(\.jotInk, .white).environment(\.colorScheme, .dark)
           .padding(.top, 8)
           .padding(.trailing, 8)
       }
@@ -54,6 +54,18 @@ struct JotFeed: View {
       }
     }
     .onChange(of: feed.inputs) { _, now in if !now { node.shape = nil } }
+  }
+
+  /// What's near its top: a Row's own plate from its edge, anything else on one like it.
+  @ViewBuilder private func plate(_ first: JotNode) -> some View {
+    switch first.own.part {
+    case .row: JotView(node: first)
+    case .flow where first.kids.isEmpty: EmptyView()
+    default:
+      JotKids([first])
+        .padding(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 10))
+        .background(Color.black, in: UnevenRoundedRectangle(bottomTrailingRadius: 6, topTrailingRadius: 6))
+    }
   }
 
   private func came(_ size: CGSize, _ facts: JSON) {

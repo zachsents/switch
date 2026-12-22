@@ -67,7 +67,9 @@ const drawnIn = (app: string, name: string, input: Record<string, unknown>, held
     if (its === null) {
       return null
     }
-    const messages = yield* Effect.promise(async () => await gateway.view(app, name, input, held))
+    const messages = yield* Effect.promise(
+      async () => await gateway.view(app, name, input, async () => await Promise.resolve(held)),
+    )
     return { title: its.title, jot: its.jot, messages }
   })
 
