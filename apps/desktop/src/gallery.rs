@@ -18,7 +18,7 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px};
 
 use switch_ui::look::{Look, u};
-use crate::widgets::basic::controls::{Drag, gallery_track};
+use crate::widgets::house::controls::{Drag, gallery_track};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -129,7 +129,7 @@ pub fn ratio_of(source: &gpui::ImageSource) -> Option<f32> {
             let s = r.size(0);
             (s.width.0 > 0 && s.height.0 > 0).then(|| s.width.0 as f32 / s.height.0 as f32)
         }
-        gpui::ImageSource::Image(i) => crate::widgets::basic::ratio_of(i),
+        gpui::ImageSource::Image(i) => crate::widgets::house::ratio_of(i),
         _ => None,
     }
 }

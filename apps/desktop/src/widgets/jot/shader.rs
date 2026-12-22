@@ -13,7 +13,7 @@ use switch_view::view::View;
 
 use super::draw::Pen;
 use super::paint::whole;
-use crate::widgets::page::sig_of;
+use super::html::sig_of;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 /// More pixels a side than this is only slower.

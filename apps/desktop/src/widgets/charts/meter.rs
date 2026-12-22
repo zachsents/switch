@@ -1,17 +1,14 @@
-//! How full something is (`meter.tsx`): a line with its label, a track filled to `value` of `max`
-//! (100), and the figure (with a prefix or suffix, else the share). The fill is the first series'
-//! color, square where it starts and rounded at its end; the track the lightest step of its hue. A Jot
-//! widget's may be in cells, in a color of its own, worth a look (its triangle, its fill red) or
-//! waiting (a piece of it crossing the track), and with no label and no figure it's the track alone.
+//! How full something is: a line with its label, a track filled to `value` of `max` (100), and the
+//! figure (with a prefix or suffix, else the share). The fill is the first series' color, square
+//! where it starts and rounded at its end; the track the lightest step of its hue. It may be in
+//! cells, in a color of its own, worth a look (its triangle, its fill red) or waiting (a piece of
+//! it crossing the track), and with no label and no figure it's the track alone.
 
 use gpui::{AnyElement, App, Hsla, IntoElement, ParentElement, Styled, Window, div, px, relative};
-use serde_json::Value;
 
 use super::data;
-use super::figures::{figure, percent};
 use crate::widgets::at::At;
 use crate::widgets::palette;
-use crate::widgets::render::Ctx;
 
 /// The track's height, and its end's radius.
 const TRACK: f32 = 6.;
@@ -30,15 +27,6 @@ pub struct Level {
     pub alert: bool,
     pub ink: Option<Hsla>,
     pub waiting: bool,
-}
-
-pub fn meter(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let value = data::number_of(&ctx.scope.prop(c, "value"))?;
-    // `max` as the original takes it: as written (`?? 100`), divided as JavaScript divides.
-    let max = c.get("max").filter(|m| !m.is_null()).map(super::figures::number_of).unwrap_or(100.);
-    let fig = super::figures::figures_of(c);
-    let words = if fig.prefix.is_empty() && fig.suffix.is_empty() { percent(value / max) } else { figure(value, &fig) };
-    Some(level(Level { label: ctx.scope.text(c, "label"), fill: (value / max).clamp(0., 1.) as f32, figure: words, ..Level::default() }, &ctx.at(c), window, cx))
 }
 
 pub fn level(m: Level, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {

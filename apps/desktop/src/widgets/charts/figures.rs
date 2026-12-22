@@ -1,6 +1,5 @@
-//! How a chart's figures read (`figures.ts`): a prefix and a suffix round each ("$", "%", " kg"), the
-//! sign before them; ticks compact from 1,000 up ("1K", "2.5M"), as a figure standing alone is from
-//! 10,000.
+//! How a chart's figures read: a prefix and a suffix round each ("$", "%", " kg"), the sign before
+//! them; ticks compact from 1,000 up ("1K", "2.5M"), as a figure standing alone is from 10,000.
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Figures {
@@ -26,7 +25,7 @@ fn compact(v: f64) -> String {
     super::locale::compact(v)
 }
 
-/// The sign before the prefix, as `read` in figures.ts: any value under zero, its digits its size.
+/// The sign before the prefix: any value under zero, its digits its size.
 fn read(v: f64, f: &Figures, digits: String) -> String {
     format!("{}{}{digits}{}", if v < 0. { "-" } else { "" }, f.prefix, f.suffix)
 }
@@ -70,9 +69,28 @@ fn is_money(fmt: &str) -> bool {
     !matches!(fmt, "int" | "pct") && fmt.len() == 3 && fmt.bytes().all(|b| b.is_ascii_lowercase())
 }
 
-/// To just so many places, grouped: "1,284.50".
-fn placed(v: f64, places: usize) -> String {
-    crate::a2ui::expr::format_number(v, Some(places), true)
+/// Digits with en-US grouping, to `places` places.
+pub fn placed(v: f64, places: usize) -> String {
+    if v.is_nan() {
+        return String::new();
+    }
+    let digits = format!("{:.*}", places, v.abs());
+    let (int, frac) = digits.split_once('.').unwrap_or((&digits, ""));
+    let mut out = String::new();
+    if v < 0. && digits.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+        out.push('-');
+    }
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if !frac.is_empty() {
+        out.push('.');
+        out.push_str(frac);
+    }
+    out
 }
 
 /// A figure in one of Jot's formats (its runtime's `format.rs`, those a number takes); none when it's
@@ -82,7 +100,7 @@ fn formatted(v: f64, fmt: &str) -> Option<String> {
     Some(match f.as_str() {
         "" => return None,
         "int" | "count" => placed(v, 0),
-        "pct" => format!("{}%", crate::a2ui::expr::format_number(v * 100., Some(usize::from(v.abs() < 0.1 && v != 0.)), true)),
+        "pct" => format!("{}%", placed(v * 100., usize::from(v.abs() < 0.1 && v != 0.))),
         "compact" => if v.abs() >= 1000. { format!("{}{}", if v < 0. { "-" } else { "" }, compact(v.abs())) } else { grouped(v, 1) },
         "short" => placed(v, usize::from(v.abs() < 10.)),
         "mmss" => {
@@ -140,55 +158,3 @@ pub fn number_text(v: f64) -> String {
     format!("{v}")
 }
 
-/// A value as JavaScript writes it into words (`${v}`): a string as it is, a number as `String(n)`,
-/// a list its parts joined by commas, an object "[object Object]"; none as nothing (`?? ""`).
-pub fn words_of(v: Option<&Value>) -> String {
-    fn of(v: &Value) -> String {
-        match v {
-            Value::Null => String::new(),
-            Value::String(s) => s.clone(),
-            Value::Bool(b) => b.to_string(),
-            Value::Number(n) => number_text(n.as_f64().unwrap_or(0.)),
-            Value::Array(a) => a.iter().map(|x| of(x)).collect::<Vec<_>>().join(","),
-            Value::Object(_) => "[object Object]".into(),
-        }
-    }
-    v.map(of).unwrap_or_default()
-}
-
-/// A value as JavaScript's arithmetic reads it (`ToNumber`): a string's figure (blank is zero, else
-/// none that isn't one), a flag 0 or 1, a list as its words, anything else none (NaN).
-pub fn number_of(v: &Value) -> f64 {
-    fn text(s: &str) -> f64 {
-        let t = s.trim();
-        if t.is_empty() {
-            return 0.;
-        }
-        match t {
-            "Infinity" | "+Infinity" => return f64::INFINITY,
-            "-Infinity" => return f64::NEG_INFINITY,
-            _ => {}
-        }
-        for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
-            if let Some(d) = t.strip_prefix(prefix) {
-                return u128::from_str_radix(d, radix).map(|n| n as f64).unwrap_or(f64::NAN);
-            }
-        }
-        if t.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-')) { t.parse().unwrap_or(f64::NAN) } else { f64::NAN }
-    }
-    match v {
-        Value::Null => 0.,
-        Value::Bool(b) => f64::from(u8::from(*b)),
-        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
-        Value::String(s) => text(s),
-        Value::Array(_) => text(&words_of(Some(v))),
-        Value::Object(_) => f64::NAN,
-    }
-}
-
-/// A chart's prefix and suffix as written (`figuresOf`: the props as they are, not bound).
-pub fn figures_of(c: &Value) -> Figures {
-    Figures { prefix: words_of(c.get("prefix")), suffix: words_of(c.get("suffix")), fmt: String::new() }
-}
-
-use serde_json::Value;

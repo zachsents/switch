@@ -2,11 +2,12 @@
 //! in it; and a live picture at an address (`Feed`'s `src`), in one that shows only that. A
 //! page that's gone for good says so where it was, with Retry.
 
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use futures::StreamExt;
 use gpui::{AnyElement, App, Context, Entity, IntoElement, ParentElement, Styled, Window, div, px};
-use serde_json::{Value, json};
+use serde_json::Value;
 use switch_ui::look::u;
 use switch_view::env::Spot;
 use switch_view::view::{Feed, View};
@@ -15,8 +16,36 @@ use super::draw::Pen;
 use super::on;
 use crate::webview::{self, Sandbox, Source, WebView};
 use crate::widgets::media::safe_url;
-use crate::widgets::page::{sig_of, with_csp};
 use crate::widgets::palette;
+
+/// What tells one page's words from another's.
+pub fn sig_of(html: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    html.hash(&mut h);
+    h.finish()
+}
+
+/// The page with what it may load first in its head: nothing but its own words, and pictures, fonts,
+/// styles and sounds from the hosts `allowed`. It's parsed as a browser parses it (so a `<head>` in a
+/// comment, a title or an attribute is only words) and written out again.
+fn with_csp(html: &str, allowed: &[String]) -> String {
+    use html5ever::{LocalName, QualName, ns};
+    use scraper::{Html, Node, Selector};
+    let from: String = allowed.iter().map(|d| d.trim()).filter(|d| !d.is_empty() && !d.contains([';', '"', '\'']) && !d.contains(char::is_whitespace)).map(|d| format!(" {d}")).collect();
+    let csp = format!(
+        "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:{from}; style-src 'self' 'unsafe-inline' blob: data:{from}; img-src 'self' data: blob:{from}; font-src 'self' data: blob:{from}; media-src 'self' data: blob:{from}; connect-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';"
+    );
+    let mut doc = Html::parse_document(html);
+    let head = Selector::parse("head").ok().and_then(|s| doc.select(&s).next().map(|h| h.id()));
+    let attr = |name: &str, value: &str| html5ever::Attribute { name: QualName::new(None, ns!(), LocalName::from(name)), value: value.into() };
+    let meta = scraper::node::Element::new(QualName::new(None, ns!(html), LocalName::from("meta")), vec![attr("http-equiv", "Content-Security-Policy"), attr("content", &csp)]);
+    if let Some(id) = head
+        && let Some(mut h) = doc.tree.get_mut(id)
+    {
+        h.prepend(Node::Element(meta));
+    }
+    doc.html()
+}
 
 #[derive(Default)]
 struct Page {
@@ -34,7 +63,7 @@ impl Page {
         }
         self.sig = sig;
         self.lost = false;
-        let page = with_csp(html, &json!({ "resourceDomains": allowed }));
+        let page = with_csp(html, allowed);
         let Some(view) = WebView::new(window, Source::Sandboxed { html: &page, sandbox: Sandbox::default(), allowed }, &[], cx) else {
             (self.view, self.lost) = (None, true);
             return;

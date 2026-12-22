@@ -21,7 +21,7 @@ use ui_sdk::components::slider::{Slider, SliderOptions};
 use ui_sdk::kernel::ActionOutcome;
 
 use crate::chat::key_look;
-use crate::widgets::basic::controls::{SLIDE, SLOT, slide, slot_shadows};
+use crate::widgets::house::controls::{SLIDE, SLOT, slide, slot_shadows};
 use switch_ui::look::{Look, u};
 use crate::net::Net;
 use crate::platform::media_engine::{Ask, Engine};
@@ -234,7 +234,7 @@ impl Player {
             other.update(cx, |p, cx| p.pause(cx));
         }
         // A widget's video or sound too: one plays at a time.
-        crate::widgets::basic::playback::pause_all();
+        crate::widgets::house::playback::pause_all();
         if self.failed {
             return;
         }
@@ -586,7 +586,7 @@ fn transport(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut Ap
     let p = player.read(cx);
     let known = p.known();
     let thumb = slide_thumb(Slider::thumb(&track, 0, cx).aria_label("Position"));
-    // The machined slot and slide every track takes (`widgets::basic::controls`), no fill.
+    // The machined slot and slide every track takes (`widgets::house::controls`), no fill.
     let line = Slider::track(&track, cx).h(px(5.)).w_full().rounded_full().bg(SLOT).shadow(slot_shadows(l.dark)).child(thumb);
     let scrubber = Slider::root(&track, cx)
         .flex_1()

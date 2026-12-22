@@ -289,93 +289,13 @@ detail.
 | `mainview/ui/use-timeline-follow.ts` | 1 | `chat.rs` | done |
 | `mainview/ui/use-track.ts` | 3 | `track.rs` | done |
 | `mainview/ui/video-tile.tsx` | 1 | `media.rs` | done natively: AVPlayer's frames drawn with gpui's surface; one plays at a time; a click opens it full screen, playing, in `viewer.rs` |
-| `mainview/ui/widget-cell.tsx` | 2 | `widgets/column.rs`, `widgets/render.rs` (`nothing`) | done: a cell with nothing to show (no words but headings' and captions', no picture, frame or glyph: an empty Row, an Entry, a Divider, an Image with no address it would show, a Feed with no frame yet) is drawn out of view, so a feed in it keeps asking for frames |
+| `mainview/ui/widget-cell.tsx` | 2 | `widgets/column.rs`, `widgets/jot/holder.rs` (`is_empty`) | done: a cell with nothing to show (no words but headings' and captions') is drawn out of view, so what it waits for still comes |
 | `mainview/ui/widget-column.tsx` | 2 | `widgets/column.rs` | done |
 | `mainview/ui/widget-window.tsx` | 2 | `widgets/window.rs` | done: a failed load is the boundary's fallback (`boundary::failed_read`), reported once, Retry asking again |
 | `mainview/ui/window-page.tsx` | 2 | `asks/window.rs`, `widgets/window.rs`, `settings/mod.rs`, `platform/windows.rs` | done: each window of one thing is a native window |
 | `mainview/ui/words-bar.tsx` | 1 | `tapback.rs`, `chat.rs`, `select.rs` | done |
 | `mainview/ui/work-row.tsx` | 3 | `rail.rs` | done |
-| `mainview/widgets/along.ts` | 2 | `widgets/house/playing.rs` | done |
-| `mainview/widgets/basic/audio-player.tsx` | 2 | `widgets/basic/playback.rs` (a WebKit `<audio>` driven by the gpui transport) | done |
-| `mainview/widgets/basic/button.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/card.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/catalog.ts` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/check-box.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/choice-picker.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/column.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/date-time-input.tsx` | 2 | `widgets/basic/controls.rs` | done: UI SDK's DatePicker (its words mm/dd/yyyy, typed or picked from Calendar floating under them, opened by a press or ⌥↓, Calendar's keys, `min` and `max`) and TimeInput (hours, minutes, AM/PM, typed or stepped); writes ISO 8601 keeping the other half as A2UI's own does, a cleared half as `date-time-input.tsx` writes it; `min` and `max` as the model says now; a press on its label focuses its first field |
-| `mainview/widgets/basic/divider.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/each.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/flex.ts` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/gallery.tsx` | 2 | `widgets/basic/gallery.rs` (`--features shot`, `SWITCH_GPUI_PAGES=parts`) | partial: fixtures for what a cell hides, createSurface's own components and data, Pick, Check, a Row with a url and a note, Gallery, the controls, Modal, actions and checks, and the dates; driven by `SWITCH_GPUI_STEPS` (`click:x,y`, `hover:x,y`, `key:tab`, `type:words`, `wait:ms`, `shot:name`, `log` each fixture's data, `a11y` then `ax:name` the accessibility tree as JSON); `SWITCH_GPUI_PAGES=plates` a live picture and its lines (`SWITCH_GPUI_FEED`, a picture's file, in the frame's place); the gallery's own fixtures aren't all ported |
-| `mainview/widgets/basic/glyph.tsx` | 2 | `widgets/basic/icons.rs`, `marks.rs` (`icon/`, `path24/`) | done |
-| `mainview/widgets/basic/held.ts` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/icon.tsx` | 2 | `widgets/basic/layout.rs`, `icons.rs` | done |
-| `mainview/widgets/basic/icons.ts` | 2 | `widgets/basic/icons.rs` | done |
-| `mainview/widgets/basic/image.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/in-key.ts` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/list.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/modal.tsx` | 2 | `widgets/basic/layout.rs` (UI SDK's Dialog) | done: the trigger a button named by its words, Tab kept inside while open, focus back on the trigger, Esc, a press outside or ✕ |
-| `mainview/widgets/basic/problems.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/row.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/slider.tsx` | 2 | `widgets/basic/controls.rs` | done: a whole value written as one (2, not 2.0) |
-| `mainview/widgets/basic/tabs.tsx` | 2 | `widgets/basic/layout.rs` | done: the Segmented drawn here as Base UI's ToggleGroup: a group named Tabs, each title a toggle pressed while chosen, one Tab stop, the arrows along |
-| `mainview/widgets/basic/text-field.tsx` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/basic/text.tsx` | 2 | `widgets/basic/text.rs`, `markdown.rs` (the chat's Markdown, `cell`) | done: the chat's renderer as Streamdown with the house's components is, in the cell's layout text.tsx gives it (headings a line, semibold; paragraphs, lists, quotes and code inset; rules a line-2); a caption a line in ink3 |
-| `mainview/widgets/basic/track.tsx` | 2 | `widgets/basic/controls.rs` (`track`) | done: its knob a slider named for screen readers, taking Tab with the ring; a press on the track focuses it; the arrows a step, Shift and Page Up and Down the large step (10), from the value on its step |
-| `mainview/widgets/basic/transport.tsx` | 2 | `widgets/basic/playback.rs` | done: Play or Pause a named key (Space and Return press it once), the track named Position |
-| `mainview/widgets/basic/use-media.ts` | 2 | `widgets/basic/playback.rs` | done |
-| `mainview/widgets/basic/video.tsx` | 2 | `widgets/basic/playback.rs` (a WebKit `<video>` at its ratio, the gpui transport under it) | done |
-| `mainview/widgets/basic/words.ts` | 2 | `widgets/basic/` | done |
-| `mainview/widgets/call.ts` | 2 | `widgets/host.rs` (`call_tool`, an action's call), `mutations.rs` (`call_tool`, `call_checked`) | done |
-| `mainview/widgets/catalog.tsx` | 2 | `widgets/house/` | done |
-| `mainview/widgets/charts/area-chart.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/bar-chart.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/bins.ts` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/calendar-heatmap.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/calendar.tsx` | 2 | `widgets/charts/calendar.rs` (holds the day it came onto, as the original holds the cell) | done |
-| `mainview/widgets/charts/charts.ts` | 2 | `widgets/charts/` (each surface an application to VoiceOver, its drawn words labels, `parts::Drawn`) | done |
-| `mainview/widgets/charts/data.ts` | 2 | `widgets/charts/data.rs` (a number label as `String(n)`; static props as written, not bound) | done |
-| `mainview/widgets/charts/donut-chart.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/ends.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/figures.ts` | 2 | `widgets/charts/figures.rs`, `locale.rs` (Foundation's formatters; compact figures ICU4X's, in the locale, rounded as Intl's) | done |
-| `mainview/widgets/charts/fixtures.ts` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/gallery.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/held.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/histogram.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/key.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/legend.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/line-chart.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/lone.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/look.ts` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/meter.tsx` | 2 | `widgets/charts/meter.rs` (`max` as written, divided as JavaScript divides) | done |
-| `mainview/widgets/charts/peak.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/point.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/rows.ts` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/scatter-chart.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/segment.tsx` | 2 | `widgets/charts/cartesian.rs` (Recharts' stack, offset none) | done |
-| `mainview/widgets/charts/slice.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/sparkline.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/ticks.ts` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/tip-box.tsx` | 2 | `widgets/charts/` | done |
-| `mainview/widgets/charts/tip.tsx` | 2 | `widgets/charts/parts.rs` (placed as Recharts' `getTooltipTranslate` in the plot; the keys as its accessibility layer) | done |
-| `mainview/widgets/charts/trend.tsx` | 2 | `widgets/charts/cartesian.rs` (axes' words as Recharts' `getTicks`, marks in its layers) | done |
-| `mainview/widgets/chat-widget.tsx` | 2 | `widgets/chat_widget.rs` | done |
-| `mainview/widgets/check.tsx` | 2 | `widgets/house/` | done |
-| `mainview/widgets/choices.tsx` | 2 | `widgets/house/` | done |
-| `mainview/widgets/entry.tsx` | 2 | `widgets/house/lines.rs` | done: its placeholder the model's as it changes; Enter sends unless with Control or ⌘ or while an input method composes |
-| `mainview/widgets/feed.tsx` | 2 | `widgets/house/` | done |
-| `mainview/widgets/host.ts` | 2 | `widgets/host.rs`, `a2ui/`, `widgets/page.rs` | done: createSurface's own components and data model; actions as `{event}`, `{name, context}`, `{functionCall}` or `{call}`, one with no name calling nothing; checks as A2UI's binder reads them (only errors block, the check's message, the function's, "Validation failed"); a refresh during a load fetches again after it; McpApp's `allowedTools` and `allowedFunctions` read through bindings, a function the MCP catalog hasn't run from the surface's own catalog, its frame at most 2000 tall in a part as tall as it asked |
-| `mainview/widgets/old-parts.ts` | 2 | `a2ui/mod.rs` | done |
-| `mainview/widgets/page-theme.ts` | 2 | `widgets/page.rs` | done |
-| `mainview/widgets/pick.tsx` | 2 | `widgets/house/` | done |
-| `mainview/widgets/pictures.tsx` | 2 | `widgets/house/gallery.rs`, `gallery.rs` | done, and past it: a layout of any parts, a strip or a slider (one at a time, a track to scrub); a picture's click opens the pictures full screen (`viewer.rs`), from the one clicked |
-| `mainview/widgets/playing.tsx` | 2 | `widgets/house/` | done |
-| `mainview/widgets/row.tsx` | 2 | `widgets/house/` | done |
-| `mainview/widgets/set-mutation.ts` | 2 | `mutations.rs` (`widget_set`), called by `widgets/house/lines.rs` (`run`: Pick's Set, Check's ring, Entry's Enter, Playing's keys) | done |
-| `mainview/widgets/swatch.tsx` | 2 | `widgets/house/` | done |
-| `mainview/widgets/use-prefetch.ts` | 2 | `widgets/host.rs` | done |
-| `mainview/widgets/use-watch.ts` | 2 | `widgets/host.rs`, `net.rs` (`watch`) | done |
+| `mainview/widgets/` (its catalogs, charts, pages and host) | 2 | `widgets/host.rs`, `widgets/jot/`, `widgets/house/`, `widgets/charts/`, `apps/view` | replaced: every widget is written in Jot, which the core compiles; `apps/view` works out the parts both apps draw, `widgets/jot/` draws them here with the house's own (`widgets/house/`, `widgets/charts/`) |
 | `native/build.sh` | 4 | `build.rs` | done |
 | `native/dictation.swift` | 4 | `native/dictation.swift` | done (the same helper) |
 | `native/post-build.ts` | 4 | `scripts/bundle.sh` | done: the microphone's prompt |
@@ -459,8 +379,7 @@ file became; what differs on purpose:
   once it's gone) and sends no reports. The app's reports are its own file. With `SWITCH_GPUI_CALLS=1` it calls extensions' tools for
   their widgets (`POST /widgets/<app>/<tool>`), to try a widget that acts.
 - The house's Document (`widgets/house/document.rs`, `reader.rs`, new here): an extension's
-  document (the reader extension's), in a chat or a column a line that opens it, in its own window
-  the reader, filling it under its title. Its words come from the extension's `content` tool a
+  document (the reader extension's), its window filled by the reader under its title. Its words come from the extension's `content` tool a
   section at a time (a list, so a book scrolls), drawn as Markdown read as a document
   (`markdown::Doc::reading`: pictures' own bytes let in; headings sized by level, room between
   blocks) with the house's math; every word selectable. A selection's popover: `define`'s senses
@@ -476,16 +395,14 @@ file became; what differs on purpose:
   then the thread, then the window; ⌘D looks up, ⇧⌘H highlights, Return asks. Comments (`comment`, `editComment`, `deleteComment`, `resolve`) in the same margin, each a thread with who wrote it: the user's on a bar in their space's ink, Switch's on the agent's bubble (as in a chat; a note keeps its grey bar), folded to its first comment and its latest reply's line: the popover's Comment (⌥⌘M) writes one on the selection or a highlight (a highlight stays yellow under it); a click (on it or its words) opens it to read every reply, reply and Resolve, the user's own offering Edit and Delete under the pointer; Esc closes it. Resolved threads leave the words and the margin, their count at the margin's top showing them again (Reopen); a thread whose words are gone shows them struck at its section's top. Its contents down the left, as a published page's outline: the document's own (a PDF's bookmarks, an EPUB's contents, `content`'s `outline`) or its headings' top two levels, the section being read marked as it scrolls, a click going to one; shown where the words keep a measure beside them, ⌃⌘S (the shared list's Contents) shows or hides it, none without headings. `SWITCH_GPUI_PAGES=view:<app>/<name>?<key>=<value>`
   opens a widget's window for a look; the desktop's `open_view` tool opens one for the agent.
 - The house's Diff (`widgets/house/diff.rs`, new here): what changed between two versions of a
-  document (the reader's `diff`). In a chat or a column a line, its title and the words added and
-  cut, that opens it; in its own window, filling it under its title, the versions' labels and the
+  document (the reader's `diff`), filling its window under its title, the versions' labels and the
   counts on a hairline, then its rows: prose at the reader's measure, headings, lists, quotes,
   tables and code at their kinds' sizes; code in mono with its line numbers. Added rows green,
   cut red, each with a bar at its left; a line changed in place as one line (cuts struck beside
   additions) or as its two versions, the changed words washed stronger. Kept stretches fold to a
   row of how many lines (a click opens one), the nearest row (code's three) and, in prose, the
   heading over each change kept. From 1200 wide the versions sit side by side, a hunk's cut rows
-  beside its added ones. `SWITCH_GPUI_PAGES=diff=<data model>` saves it wide, inline and with a
-  fold open (`--features shot`).
+  beside its added ones.
 - A window comes out of full screen where it went in (AppKit leaves its top under the menu bar).
 
 Packaging:
@@ -504,13 +421,14 @@ Packaging:
 
 ## Web content (`base/src/webview.rs`)
 
-A page (an extension's MCP App, an agent's page, an ask's live view, a video or a sound) is a
+A page (HTML an agent wrote in a widget, a live picture at an address, an ask's live view, a video or
+a sound) is a
 WKWebView laid over the window where its element is: a clip view the size of what clips the element
 (a chat's list, the widget column) holds it, so it's cut at their edges; each frame the element's
 prepaint says where it goes, and a frame it isn't drawn hides it. `webview::slot(view, height)` is
 the element; `WebView::new(window, Source::Html | Source::Sandboxed | Source::Framed, scripts, cx)` the page, which talks
 to its host as a frame talks to its parent (`messages()` in, `post()` out; a hidden frame stands in
-for the parent). `widgets/page.rs` answers the MCP Apps bridge.
+for the parent).
 
 - The frame lead is gone: where each page goes is worked out in a frame's prepaint and put on the
   view as the next frame starts (`window.on_next_frame`), the vsync gpui's Metal frame shows on.
@@ -551,30 +469,14 @@ for the parent). `widgets/page.rs` answers the MCP Apps bridge.
   main window, like an ask's, also takes them when no view has them
   (`scripts/check-relay-typing.sh` focuses Home's box, adds an ask with a stand-in live view, and
   types).
-- An app's page: frames from its `frameDomains` load (its CSP's `frame-src`, WebKit's rules, and
-  the guard letting a frame of its own go there); a link to a new window or the top is stopped as
-  it's clicked, before WebKit reaches for it; a CSP host matches whole, not as the start of a
-  longer one; it runs as a secure context, so what its permissions grant works; `alert`,
-  `confirm` and `prompt` show as AppKit's alert (A2UI's frame allows modals); VoiceOver calls it
-  by its accessibility label, else its title, else "MCP App". Checked on the mini
-  (`SWITCH_GPUI_PAGES=web`, with a listener): the allowed frame's request came, the other frame's
-  and the clicked link's never did; `isSecureContext` true, `crypto.subtle`, `getUserMedia` and
-  the clipboard there. The modals and the title weren't driven.
+- A page runs as a secure context; a link to a new window or the top is stopped as it's clicked,
+  before WebKit reaches for it; a host it may load from matches whole, not as the start of a longer
+  one; VoiceOver calls it by its label.
 - Clicks through a picture that's a key (the portal's live screen on an ask card): `passthrough`.
-- An app's or the agent's page is sandboxed as A2UI's frame is (`Source::Sandboxed`): an opaque
-  origin, the catalog's CSP first in its head (no network, frames or forms beyond its `csp`), held
-  to its document (a link goes through `ui/open-link`), camera, microphone, location and clipboard
-  only as its `permissions` say. It calls only the tools its `allowedTools` lists (an agent's page
-  none), and its bridge is the catalog's whole (`widgets/page.rs`): the protocol version it asks
-  for when spoken, else the latest; its host context's changes alone (the appearance the app shows, as its media query says
-  too; the locale this Mac's first language); its bound data whole when it's
-  ready, then what changes of it field by field, never its own writes back; the catalog's own
-  functions (`widgets/functions.rs`: `updateDataModel`, `transformData` by JMESPath, `split`,
-  `regexCapture` in the portable, safe subset, `callMcpTool` unconfigured as on the desktop), any
-  other not found; a tool's answer as the extension gives it, a body that isn't JSON as a failure;
-  its height at least 100 at once with no cap, its width as asked (200 to 3000); an empty
-  `htmlContent` keeps its frame, empty; a `csp` or `permissions` key the schema hasn't refuses the
-  part. Checked on the mini with `SWITCH_GPUI_PAGES=bridge`.
+- An agent's HTML (`widgets/jot/html.rs`) is sandboxed (`Source::Sandboxed`): an opaque origin, a CSP
+  first in its head (no network, frames or forms; pictures, fonts, styles and sounds over https), held
+  to its document. Only the app's own script runs in it, marked with a word made each time the app
+  opens: it says how high the page is and which link was pressed, which opens as any link does.
 - Anything gpui draws over the window (⌘K, a menu, a popup, a sheet, a tooltip) puts
   `webview::covering()` in itself: a page laid out under it hides while it's there. Something
   small that lies over pages as the list's own (Latest ↓, the overlay scroll thumbs) puts
@@ -809,7 +711,7 @@ at 1600x1000, driven by real pointer and keys):
     gpui's window had them and the page heard nothing; clicked, the page's (Chrome_WidgetWin_1) and
     it heard "b"; after a click on the app, gpui's and it heard nothing. The ask's controller takes
     them as it opens.
-  - Sandboxed as A2UI's frame: each page is served from its own address on a host that isn't on the
+  - Sandboxed: each page is served from its own address on a host that isn't on the
     network (`http://page.switch.invalid/<n>`) by the controller's resource handler, a sandboxed one
     with a CSP `sandbox` header (an opaque origin: no storage, no same origin) and the catalog's CSP
     first in its head; every other load is refused unless its CSP's domains name it; any navigation

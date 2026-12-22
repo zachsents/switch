@@ -1,7 +1,6 @@
-//! A widget in a window of its own (the desktop's `widget-window.tsx`, bun's `openWidget`): an
-//! extension's view a connection action returned, 1000 by 740 centred. The band to drag it by with
-//! the widget's name, then its surface filling the window and scrolling in it ("Loading…" until it
-//! comes; "Can't show this" and Retry if it fails); a page in it is the window's size. Esc closes it.
+//! A widget in a window of its own: an extension's view a connection action returned, 1000 by 740
+//! centred. The band to drag it by with the widget's name, then the widget filling the window and
+//! scrolling in it ("Loading…" until it comes; "Can't show this" and Retry if it fails). Esc closes it.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -12,8 +11,8 @@ use serde_json::Value;
 
 use switch_ui::look::{Look, SANS, SIGN, u};
 use crate::widgets::host::{Host, Source};
+use crate::widgets::jot::holder::Held;
 use crate::widgets::media::WebPictures;
-use crate::widgets::render::{self, Ctx};
 
 /// The view a window shows: an app's widget and the input its tool is called with.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,7 +28,7 @@ pub struct WidgetWindow {
     focus: FocusHandle,
     /// Made roomier for a document, once.
     grown: bool,
-    held: crate::widgets::jot::holder::Held,
+    held: Held,
 }
 
 /// Opens a widget's window: its handle once it's open (gpui opens a window a turn later).
@@ -96,32 +95,20 @@ impl WidgetWindow {
         let source = Source { app: self.view.app.clone(), name: self.view.name.clone(), input: Some(self.view.input.clone().unwrap_or_else(|| serde_json::json!({}))), placement: None };
         // A window's view isn't placed: it's shown whether its extension is listed or not.
         host.update(cx, |h, cx| h.want_any(&key, source, cx));
-        let surface = host.read(cx).surface(&self.key);
         let failure = host.read(cx).failure(&self.key).map(str::to_string);
         // A document fills the window, under its own title, and scrolls itself; it's given room to
         // read beside its threads once, as it first shows.
         let mut fills: Option<String> = None;
-        // What a widget in Jot says of its window: its title, whether it fills it, the shape it asks for.
+        // What a widget says of its window: its title, whether it fills it, the shape it asks for.
         let mut meta = None;
-        let held = Host::held(&mut self.held, &self.key, switch_view::env::Spot::Window, 0, cx);
-        let content = match surface {
-            _ if held.is_some() => {
-                let held = held.expect("just seen");
+        let content = match Host::held(&mut self.held, &self.key, switch_view::env::Spot::Window, 0, cx) {
+            Some(held) => {
                 let m = held.read(cx).meta();
                 fills = m.fills.then(|| m.title.clone());
                 meta = Some(m);
                 held.into_any_element()
             }
-            Some(s) => {
-                let mut ctx = Ctx::new(&self.key, s, l);
-                ctx.in_window = true;
-                fills = render::fills(&ctx);
-                match fills {
-                    Some(_) => render::build(&crate::a2ui::Child { id: "root".into(), base: String::new() }, &ctx, window, cx),
-                    None => render::surface(&ctx, window, cx),
-                }
-            }
-            // A failed load throws into the window's boundary (widget-window.tsx): its fallback,
+            // A failed load throws into the window's boundary: its fallback,
             // the failure reported, and Retry asks again.
             None if failure.is_some() => {
                 let (key, reason) = (self.key.clone(), failure.clone().unwrap_or_default());

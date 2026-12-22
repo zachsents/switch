@@ -1,7 +1,7 @@
-//! Pictures a widget shows by address (A2UI's Image, the Gallery, what's playing's art): `https:`
-//! and `http:` fetched once and kept by address, `data:` read in place; the core's own addresses go
-//! with the credential. Views that draw them observe this entity, so a picture shows as it comes.
-//! Only an address A2UI's own would show is one (`sanitizeMediaUrl`: http, https or data).
+//! Pictures a widget shows by address (its own, a gallery's, what's playing's art): `https:` and
+//! `http:` fetched once and kept by address, `data:` read in place; the core's own addresses go with
+//! the credential. Views that draw them observe this entity, so a picture shows as it comes. Any other
+//! address shows nothing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ pub struct WebPictures {
 struct Handle(Entity<WebPictures>);
 impl Global for Handle {}
 
-/// An address A2UI's own would show: http, https or data; a path is on the core.
+/// An address a picture may be at: http, https or data; a path is on the core.
 pub fn safe_url(url: &str, cx: &App) -> Option<String> {
     let u = url.trim();
     if u.starts_with("https://") || u.starts_with("http://") || u.starts_with("data:") {

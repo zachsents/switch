@@ -1,12 +1,10 @@
-//! A2UI's Video and AudioPlayer as old Switchboard drew them (the desktop's `video.tsx`,
-//! `audio-player.tsx`, `transport.tsx`, `use-media.ts`): a video's picture edge to edge at its own
-//! ratio, black until a frame or its poster is in, and its transport under it; a sound's words on a
-//! line of their own when it says, then its transport. The transport is the house's: Play or Pause on
-//! a key, where it's at on a track to press or drag, its time and length as figures ("0:12 / 3:04").
-//! One plays at a time: one starting pauses every other. Nothing without an address A2UI's own would
-//! play. gpui plays no media, so WebKit does: the picture (or, for a sound, nothing to see) is a web
-//! view holding the `<video>` or `<audio>` element (webview.rs), driven from the transport and telling
-//! it where it's at.
+//! A video and a sound: a video's picture edge to edge at its own ratio, black until a frame or its
+//! poster is in, and its transport under it; a sound's words on a line of their own when it says, then
+//! its transport. The transport is the house's: Play or Pause on a key, where it's at on a track to
+//! press or drag, its time and length as figures ("0:12 / 3:04"). One plays at a time: one starting
+//! pauses every other. gpui plays no media, so WebKit does: the picture (or, for a sound, nothing to
+//! see) is a web view holding the `<video>` or `<audio>` element (webview.rs), driven from the transport
+//! and telling it where it's at.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -19,9 +17,8 @@ use switch_ui::kit::{self, Btn};
 use switch_ui::look::u;
 use crate::webview::{self, Source, WebView};
 use crate::widgets::at::At;
-use crate::widgets::basic::controls::{Drag, track};
-use crate::widgets::basic::{data, glyph, nothing, share, span_of};
-use crate::widgets::render::Ctx;
+use crate::widgets::house::controls::{Drag, track};
+use crate::widgets::house::{data, span_of};
 
 base::kept_local! {
     /// Every player made, so one starting pauses the rest.
@@ -158,7 +155,7 @@ fn transport(here: &At, media: &gpui::Entity<Media>, window: &mut Window, cx: &m
                 .role(gpui::Role::Button)
                 .aria_label(if playing { "Pause" } else { "Play" })
                 .px(u(6.))
-                .child(glyph(if playing { "pause" } else { "play" }, l.ink))
+                .child(gpui::svg().path(if playing { "media/pause.svg" } else { "media/play.svg" }).flex_none().size(px(14.)).text_color(l.ink))
                 .track_focus(&key_focus.clone().tab_index(0).tab_stop(true))
                 .on_click(move |_, _, _| {
                     #[cfg(feature = "shot")]
@@ -184,18 +181,9 @@ fn transport(here: &At, media: &gpui::Entity<Media>, window: &mut Window, cx: &m
         .into_any_element()
 }
 
-/// An address A2UI's own would play: http, https or data.
+/// An address that may be played: http, https or data.
 pub fn playable(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://") || url.starts_with("data:")
-}
-
-pub fn video(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let url = ctx.scope.text(c, "url");
-    if !playable(&url) {
-        return nothing();
-    }
-    let poster = Some(ctx.scope.text(c, "posterUrl")).filter(|p| playable(p));
-    share(div(), c, ctx).child(watched(&url, poster.as_deref(), &Plays::default(), &ctx.at(c), window, cx).0).into_any_element()
 }
 
 /// What a player is doing: whether it plays, and whether it failed.
@@ -224,14 +212,6 @@ pub fn watched(url: &str, poster: Option<&str>, plays: &Plays, here: &At, window
     };
     let now = doing(&media, cx);
     (div().child(picture).child(transport(here, &media, window, cx)).into_any_element(), now)
-}
-
-pub fn audio(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let url = ctx.scope.text(c, "url");
-    if !playable(&url) {
-        return nothing();
-    }
-    share(div(), c, ctx).child(heard(&url, ctx.scope.words(c, "description"), &ctx.at(c), window, cx).0).into_any_element()
 }
 
 /// A sound: what it's called, then its transport.

@@ -373,7 +373,7 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
             lay(new(), v, p).flex_none().child(crate::widgets::house::pick::dot(p.ink_of(c), c.as_deref().is_some_and(|c| crate::widgets::house::pick::dark(&rrggbb(c))), size * l.zoom, *chosen, *square, &l))
         }
         Part::Markdown { md } => {
-            let drawn = crate::widgets::basic::text::prose(p.at(&v.id).tag("md").to_string(), md, &inner.at(&v.id).look, window, cx);
+            let drawn = crate::widgets::house::prose::prose(p.at(&v.id).tag("md").to_string(), md, &inner.at(&v.id).look, window, cx);
             // The view gives its own room round it: its blocks' own (8 and 4) are taken back.
             lay(new(), v, p).child(div().mx(u(-8.)).my(u(-4.)).child(drawn))
         }
@@ -632,7 +632,7 @@ fn image(d: Stateful<Div>, v: &View, src: &str, fit: Fit, alt: &str, turn: Turn,
     }
     if !sized {
         // Its own shape, once it's known: a moment's plain room before.
-        let ratio = picture.as_ref().and_then(|i| crate::widgets::basic::ratio_of(i)).unwrap_or(16. / 9.);
+        let ratio = picture.as_ref().and_then(|i| crate::widgets::house::ratio_of(i)).unwrap_or(16. / 9.);
         d.style().aspect_ratio = Some(ratio);
         if v.style.w.is_none() && p.dir == Dir::Down {
             d = d.w_full();
@@ -660,7 +660,7 @@ fn loaded(v: &View, url: &str, p: &Pen, cx: &mut App) {
     if p.shared.told.borrow().get(&key) == Some(&is) {
         return;
     }
-    let Some((w, h)) = WebPictures::get(url, cx).and_then(|i| crate::widgets::basic::size_of(&i)) else { return };
+    let Some((w, h)) = WebPictures::get(url, cx).and_then(|i| crate::widgets::house::size_of(&i)) else { return };
     p.shared.told.borrow_mut().insert(key, is);
     let (pen, id) = (p.clone(), v.id.clone());
     cx.defer(move |cx| pen.send(&id, Event::Loaded { w: w as f32, h: h as f32 }, cx));

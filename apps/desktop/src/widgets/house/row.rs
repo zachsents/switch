@@ -1,22 +1,18 @@
-//! The house's Row (the desktop's `widgets/row.tsx`): a line with its live mark, name and what's
-//! under it, data at the end, a progress rule along the bottom and a countdown to `endsAt`; its
-//! children below, one equal column each, tucked under it. With a `url`, the whole line opens it in
-//! the browser. A detail said short shows its `note`, the whole of it, while the pointer is over it.
-//! In a column with a live picture (a camera and its printer), the line is the picture's name plate
-//! (black, flush left near the top, rounded at the right, the name in the sign face and where it's
-//! at after it; none with nothing to say) and what it holds a black band along the picture's foot,
-//! its cells packed at their own width (at least its `min`), wrapping; the column stacks each Row's plate and
-//! band.
+//! The house's Row: a line with its live mark, name and what's under it, data at the end, a progress
+//! rule along the bottom and a countdown to `ends`; its children below, one equal column each, tucked
+//! under it. With a `url`, the whole line opens it in the browser. A detail said short shows its `note`,
+//! the whole of it, while the pointer is over it. In a column with a live picture (a camera and its
+//! printer), the line is the picture's name plate (black, flush left near the top, rounded at the right,
+//! the name in the sign face and where it's at after it; none with nothing to say) and what it holds a
+//! black band along the picture's foot, its cells packed at their own width (never under the least),
+//! wrapping.
 
 use gpui::{AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative};
-use serde_json::Value;
 
 use switch_ui::look::{Look, SIGN, u};
-use switch_ui::marks;
 use crate::time::now_ms;
 use crate::widgets::at::At;
-use crate::widgets::basic::{data, span_of, warn};
-use crate::widgets::render::{Ctx, Plate};
+use crate::widgets::house::{data, span_of};
 
 /// The look on a picture: black, the inks white.
 pub fn on_picture(l: &Look) -> Look {
@@ -42,47 +38,6 @@ impl Line {
     fn says(&self) -> bool {
         self.mark.is_some() || self.ends.is_some() || !self.label.is_empty() || !self.detail.is_empty() || self.values.iter().any(|v| !v.is_empty())
     }
-}
-
-/// A line's mark, by its name.
-pub fn marked(name: &str, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let l = here.look;
-    Some(match name {
-        "running" => here.runner(window, cx),
-        "needsYou" => marks::hand(px(14.), &l).into_any_element(),
-        "stop" => marks::stop(px(14.), &l).into_any_element(),
-        "warn" => warn(px(14.), &l).into_any_element(),
-        _ => return None,
-    })
-}
-
-pub fn row(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    if ctx.plate == Plate::Under {
-        return band(c, ctx, window, cx);
-    }
-    let plate = ctx.plate == Plate::Tab;
-    let mut here = ctx.at(c);
-    if plate {
-        here.look = on_picture(&ctx.look);
-    }
-    let line = Line {
-        label: ctx.scope.text(c, "label"),
-        mark: marked(&ctx.scope.text(c, "mark"), &here, window, cx),
-        detail: ctx.scope.text(c, "detail"),
-        note: ctx.scope.text(c, "note"),
-        alert: ctx.scope.flag(c, "alert"),
-        values: ctx.scope.prop(c, "values").as_array().map(|a| a.iter().map(crate::a2ui::words_of).collect()).unwrap_or_default(),
-        progress: ctx.scope.prop(c, "progress").as_f64(),
-        ends: ctx.scope.prop(c, "endsAt").as_f64(),
-        url: ctx.scope.text(c, "url"),
-    };
-    let kids = if plate { vec![] } else { ctx.scope.children(c, "children") };
-    let head = head(line, plate, &here, window, cx);
-    if plate {
-        return head;
-    }
-    let cells = ctx.build_all(&kids, true, window, cx);
-    under(head, cells)
 }
 
 /// The line itself: in a widget's cell, or (`plate`, `here`'s look the picture's) a live picture's
@@ -154,23 +109,6 @@ pub fn under(head: AnyElement, cells: Vec<AnyElement>) -> AnyElement {
     let any = !cells.is_empty();
     let under = any.then(|| div().flex().mt(u(-4.)).children(cells.into_iter().map(|b| div().flex_1().min_w_0().child(b))));
     div().flex().flex_col().when(any, |d| d.pb(u(6.))).child(head).children(under).into_any_element()
-}
-
-/// What a Row on a picture holds, along its foot: each cell at its own width (never under its
-/// `min`), as many to a line as fit, packed from the left a little apart.
-fn band(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let kids = ctx.scope.children(c, "children");
-    if kids.is_empty() {
-        return div().into_any_element();
-    }
-    let l = on_picture(&ctx.look);
-    let mut k = ctx.clone();
-    k.look = l;
-    k.plate = Plate::Off;
-    let least = c.get("min").and_then(Value::as_f64).map_or(0., |m| m.max(1.) as f32);
-    // Each drawn as a line's last: no rule after it, its own padding between them.
-    let cells = kids.iter().map(|ch| k.for_child(ch, true, true).build(ch, window, cx)).collect();
-    banded(cells, least, &l)
 }
 
 /// Cells along a picture's foot, each never under `least` wide.

@@ -1,7 +1,7 @@
-//! A value axis's scale (`ticks.ts`), raw values in bins (`bins.ts`), and what a chart works out of
-//! its series (`rows.ts`): from a multiple of a round step (1, 2, 2.5 or 5 times a power of ten)
-//! below the least to one above the most, about four steps apart, ticked at each. Bars, areas and
-//! counts keep zero in it; lines and points fit their values.
+//! A value axis's scale, raw values in bins, and what a chart works out of its series: from a
+//! multiple of a round step (1, 2, 2.5 or 5 times a power of ten) below the least to one above the
+//! most, about four steps apart, ticked at each. Bars, areas and counts keep zero in it; lines and
+//! points fit their values.
 
 use super::data::Series;
 

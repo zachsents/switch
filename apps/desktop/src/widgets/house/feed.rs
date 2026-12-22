@@ -1,4 +1,4 @@
-//! The house's Feed (the desktop's `widgets/feed.tsx`): a live picture, such as a camera's, a frame
+//! The house's Feed: a live picture, such as a camera's, a frame
 //! from the extension's `action` with `args` every `every` ms (at least 250), edge to edge at `ratio`
 //! (16 / 9 unless it says). The core answers the picture itself (`?as=picture`), and nothing (204)
 //! when it's the frame this one has (`have`, the core's name for it: when it was taken, `X-Picture-At`).
@@ -22,15 +22,13 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::{Either, select};
 
-use gpui::{AnyElement, App, Context, ImageSource, IntoElement, ObjectFit, ParentElement, RenderImage, Styled, StyledImage, Window, div, img};
+use gpui::{App, Context, ImageSource, ObjectFit, ParentElement, RenderImage, Styled, StyledImage, Window, div, img};
 use serde_json::{Map, Value};
 
 use switch_ui::look::{Look, u};
 use crate::net::Net;
 use crate::time::now_ms;
 use crate::widgets::at::At;
-use crate::widgets::house::record;
-use crate::widgets::render::Ctx;
 
 /// A frame older than this is no longer live: the picture shows nothing rather than it.
 const LIVE_MS: f64 = 10_000.;
@@ -154,15 +152,6 @@ pub struct From {
     pub every: f64,
 }
 
-fn from(c: &Value, ctx: &Ctx) -> From {
-    From {
-        app: ctx.app().to_string(),
-        tool: c.get("action").and_then(Value::as_str).unwrap_or_default().to_string(),
-        args: record(&ctx.scope.prop(c, "args")),
-        every: c.get("every").and_then(Value::as_f64).unwrap_or(1000.),
-    }
-}
-
 /// A feed's frames, asked for from when it's first drawn (or first looked at to see whether its cell
 /// has anything to show) for as long as it's there.
 fn feeding(from: &From, here: &At, window: &mut Window, cx: &mut App) -> gpui::Entity<Feeding> {
@@ -232,18 +221,6 @@ fn still() -> Option<Frame> {
         })
         .clone()
     })
-}
-
-/// Whether it has anything to show: a live frame, or what went wrong.
-pub fn shows(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> bool {
-    let Now { frame, error, .. } = now(&from(c, ctx), &ctx.at(c), window, cx);
-    frame.is_some() || error.is_some()
-}
-
-pub fn feed(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let ratio = c.get("ratio").and_then(Value::as_f64).unwrap_or(16. / 9.) as f32;
-    let Now { frame, error, .. } = now(&from(c, ctx), &ctx.at(c), window, cx);
-    framed(frame, error, ratio, ObjectFit::Cover, &ctx.look).into_any_element()
 }
 
 /// A frame edge to edge at `ratio` (`fit`: cut to it, or already its shape), or what went wrong in its place.

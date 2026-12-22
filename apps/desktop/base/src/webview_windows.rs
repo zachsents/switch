@@ -903,7 +903,7 @@ impl WebView {
                     if url == page {
                         let mut headers = String::from("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
                         if sandboxed && !framed {
-                            // An opaque origin, as A2UI's frame (scripts, forms and modals; no
+                            // An opaque origin (scripts, forms and modals; no
                             // popups, no top navigation, no same origin).
                             headers.push_str("\r\nContent-Security-Policy: sandbox allow-scripts allow-forms allow-modals");
                         }

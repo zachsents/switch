@@ -61,8 +61,6 @@ ratex-svg = { version = "=0.1.16", default-features = false, features = ["embed-
 regex-lite = "0.1"
 fancy-regex = "0.14"
 html5ever = "0.35"
-jsonschema = { version = "0.30", default-features = false }
-jmespath = "0.5"
 sys-locale = "0.3"
 # Compact figures in the locale, as Intl writes them (`notation: "compact"`): ICU4X, already under
 # ui-sdk-number.

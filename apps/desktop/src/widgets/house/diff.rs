@@ -10,12 +10,10 @@ use gpui::{
     AnyElement, App, Entity, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled,
     StyledText, Window, div, prelude::*, px,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use switch_ui::look::{Look, MONO, tabular, u};
 use crate::widgets::at::At;
-use crate::widgets::render::Ctx;
-use crate::widgets::window::{self, View};
 
 /// The prose's measure, and each version's side by side.
 const MEASURE: f32 = 680.;
@@ -447,25 +445,6 @@ fn counts(added: u64, removed: u64, l: &Look) -> gpui::Div {
         .font_features(tabular())
         .child(div().text_color(l.go).child(SharedString::from(format!("+{added}"))))
         .child(div().text_color(l.red).child(SharedString::from(format!("\u{2212}{removed}"))))
-}
-
-pub fn diff(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let s = &ctx.scope;
-    let what = Changes {
-        title: s.text(c, "title"),
-        added: s.number(c, "added").unwrap_or(0.) as u64,
-        removed: s.number(c, "removed").unwrap_or(0.) as u64,
-        before: s.text(c, "before"),
-        after: s.text(c, "after"),
-        prose: s.flag(c, "prose"),
-    };
-    if !ctx.in_window {
-        let widget = c.get("widget").and_then(Value::as_str).unwrap_or("diff").to_string();
-        let app = ctx.app().to_string();
-        let input = json!({ "diff": s.text(c, "diff") });
-        return closed(&what, move |_, cx| window::open(View { app: app.clone(), name: widget.clone(), input: Some(input.clone()) }, cx).detach(), &ctx.at(c));
-    }
-    opened(&what, &s.prop(c, "rows"), &ctx.at(c), window, cx)
 }
 
 /// What a Diff says of itself.
