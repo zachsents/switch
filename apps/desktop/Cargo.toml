@@ -197,6 +197,14 @@ syn = { opt-level = 3 }
 proc-macro2 = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
+# A widget's script has a few seconds to run, in a build to work on too.
+jot-runtime = { opt-level = 3 }
+jot-blocks = { opt-level = 3 }
+wasmi = { opt-level = 3 }
+wasmi_core = { opt-level = 3 }
+wasmi_collections = { opt-level = 3 }
+wasmi_ir = { opt-level = 3 }
+wasmparser = { opt-level = 3 }
 
 [profile.release]
 debug = false

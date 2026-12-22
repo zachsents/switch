@@ -2,7 +2,7 @@
 //! its own. It holds its words while the person types; the widget's come in when its `seq` moves, or
 //! while the keyboard is elsewhere.
 
-use gpui::{AnyElement, App, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px};
 use serde_json::json;
 use switch_ui::kit;
 use switch_ui::look::{MONO, tabular, u};
@@ -10,6 +10,7 @@ use switch_view::event::Event;
 use switch_view::view::*;
 use ui_sdk::components::date_input::TextFieldAlign;
 use ui_sdk::components::input::{Input, InputOptions, TextFieldKind, Textarea, TextareaOptions, TextareaSubmitShortcut};
+use ui_sdk::native::{SelectionDirection, TextField, TextFieldEvent};
 
 use super::draw::Pen;
 
@@ -26,10 +27,11 @@ impl Typed {
         }
     }
 
-    fn focus(&self, cx: &App) -> FocusHandle {
+    /// The words themselves, under what the kit makes of them.
+    fn field(&self, cx: &App) -> Entity<TextField> {
         match self {
-            Typed::One(i) => i.read(cx).field().read(cx).focus_handle(cx),
-            Typed::Many(t) => t.read(cx).field().read(cx).focus_handle(cx),
+            Typed::One(i) => i.read(cx).field().clone(),
+            Typed::Many(t) => t.read(cx).field().clone(),
         }
     }
 
@@ -49,6 +51,20 @@ struct Held {
     /// What it last held or was told: a change that's only this is no one's typing.
     said: String,
     made: Made,
+    field: Entity<TextField>,
+    /// Where its caret was last told to be.
+    caret: u32,
+    _moves: Subscription,
+}
+
+/// Where a field's caret is, in characters from its start.
+fn caret_of(f: &TextField) -> u32 {
+    f.value().get(..f.head()).map_or(0, |s| s.chars().count() as u32)
+}
+
+/// How many bytes in the first `at` characters are.
+fn bytes_to(words: &str, at: u32) -> usize {
+    words.char_indices().nth(at as usize).map_or(words.len(), |(i, _)| i)
 }
 
 #[derive(Clone, PartialEq)]
@@ -60,13 +76,15 @@ struct Made {
     align: TextAlign,
     most: Option<u32>,
     off: bool,
+    fixed: bool,
+    tells: bool,
     rows: u16,
 }
 
 impl Made {
     fn of(f: &Field, off: bool) -> Made {
         let many = f.long || f.lines.1 != 1 || f.lines.0 > 1;
-        Made { placeholder: f.placeholder.clone(), kind: f.kind, many: many && f.kind != FieldKind::Secret, long: f.long, align: f.align, most: f.most, off, rows: f.lines.0.max(1) }
+        Made { placeholder: f.placeholder.clone(), kind: f.kind, many: many && f.kind != FieldKind::Secret, long: f.long, align: f.align, most: f.most, off, fixed: f.fixed, tells: f.tells, rows: f.lines.0.max(1) }
     }
 
     fn style(&self) -> ui_sdk::components::input::TextFieldStyle {
@@ -89,8 +107,8 @@ impl Made {
             FieldKind::Number => TextFieldKind::Number,
             FieldKind::Secret => TextFieldKind::Password,
         };
-        let changed = changed(me.clone(), id.to_string(), p.clone());
-        let o = InputOptions::default().default_value(start.to_string()).placeholder(self.placeholder.clone()).kind(kind).disabled(self.off).field_style(self.style()).on_value_change(move |v, _, _, cx| changed(v, cx));
+        let changed = changed(me.clone(), id.to_string(), self.tells, p.clone());
+        let o = InputOptions::default().default_value(start.to_string()).placeholder(self.placeholder.clone()).kind(kind).disabled(self.off).read_only(self.fixed).field_style(self.style()).on_value_change(move |v, _, _, cx| changed(v, cx));
         match self.most {
             Some(n) => o.max_length(n as usize),
             None => o,
@@ -98,17 +116,22 @@ impl Made {
     }
 
     fn several(&self, start: &str, me: &gpui::WeakEntity<Held>, id: &str, p: &Pen) -> TextareaOptions {
-        let changed = changed(me.clone(), id.to_string(), p.clone());
-        let (pen, id) = (p.clone(), id.to_string());
+        let changed = changed(me.clone(), id.to_string(), self.tells, p.clone());
+        let (pen, id, fixed) = (p.clone(), id.to_string(), self.fixed);
         let o = TextareaOptions::default()
             .default_value(start.to_string())
             .placeholder(self.placeholder.clone())
             .rows(self.rows as usize)
             .auto_resize(true)
             .disabled(self.off)
+            .read_only(self.fixed)
             .field_style(self.style())
             .submit_shortcut(if self.long { TextareaSubmitShortcut::ModEnter } else { TextareaSubmitShortcut::Enter })
-            .on_submit(move |v, _, _, cx| pen.send(&id, Event::Commit { value: json!(v.as_ref()) }, cx))
+            .on_submit(move |v, _, _, cx| {
+                if !fixed {
+                    pen.send(&id, Event::Commit { value: json!(v.as_ref()) }, cx);
+                }
+            })
             .on_value_change(move |v, _, _, cx| changed(v, cx));
         match self.most {
             Some(n) => o.max_length(n as usize),
@@ -117,11 +140,15 @@ impl Made {
     }
 }
 
-/// Says what was typed, and nothing of what it was only told.
-fn changed(me: gpui::WeakEntity<Held>, id: String, p: Pen) -> impl Fn(&str, &mut App) {
+/// Says what was typed, and nothing of what it was only told; first, when it `tells`, where that left
+/// its caret.
+fn changed(me: gpui::WeakEntity<Held>, id: String, tells: bool, p: Pen) -> impl Fn(&str, &mut App) {
     move |v, cx| {
         let new = me.update(cx, |h, _| std::mem::replace(&mut h.said, v.to_string()) != v).unwrap_or(true);
         if new {
+            if tells && let Some(at) = me.update(cx, |h, cx| { h.caret = caret_of(h.field.read(cx)); h.caret }).ok() {
+                p.send(&id, Event::Caret { at }, cx);
+            }
             p.send(&id, Event::Change { value: json!(v) }, cx);
         }
     }
@@ -144,7 +171,16 @@ pub fn field(v: &View, f: &Field, p: &Pen, window: &mut Window, cx: &mut App) ->
             let o = first.one(&f.value, &me, &v.id, p);
             Typed::One(cx.new(|cx| Input::new(o, window, cx)))
         };
-        Held { typed, seq: f.seq, said: f.value.clone(), made: first }
+        let field = typed.field(cx);
+        let (pen, id) = (p.clone(), v.id.clone());
+        let moves = cx.subscribe(&field, move |h: &mut Held, field, e: &TextFieldEvent, cx| {
+            let at = caret_of(field.read(cx));
+            if h.made.tells && matches!(e, TextFieldEvent::SelectionChange { .. }) && std::mem::replace(&mut h.caret, at) != at {
+                let (pen, id) = (pen.clone(), id.clone());
+                cx.defer(move |cx| pen.send(&id, Event::Caret { at }, cx));
+            }
+        });
+        Held { typed, seq: f.seq, said: f.value.clone(), made: first, field, caret: 0, _moves: moves }
     });
     if held.read(cx).made != made {
         let me = held.downgrade();
@@ -161,15 +197,25 @@ pub fn field(v: &View, f: &Field, p: &Pen, window: &mut Window, cx: &mut App) ->
         }
         held.update(cx, |h, _| h.made = made.clone());
     }
-    let focus = held.read(cx).typed.focus(cx);
+    let focus = held.read(cx).field.read(cx).focus_handle(cx);
     p.shared.focus.borrow_mut().insert(v.id.clone(), focus.clone());
-    let moved = held.read(cx).seq != f.seq;
+    let moved = new || held.read(cx).seq != f.seq;
     if moved || !focus.is_focused(window) {
         held.update(cx, |h, cx| {
             h.seq = f.seq;
             if h.typed.words(cx) != f.value {
                 h.said = f.value.clone();
                 h.typed.set(&f.value, window, cx);
+            }
+            // The caret goes where it's told, or after the last of what's new.
+            if moved {
+                h.field.update(cx, |t, cx| {
+                    if let Some(at) = f.caret {
+                        let at = bytes_to(t.value(), at);
+                        t.set_selection_range(at, at, SelectionDirection::None, window, cx);
+                    }
+                });
+                h.caret = caret_of(h.field.read(cx));
             }
         });
     }
@@ -178,7 +224,7 @@ pub fn field(v: &View, f: &Field, p: &Pen, window: &mut Window, cx: &mut App) ->
         window.on_next_frame(move |window, cx| window.focus(&focus, cx));
     }
     let label = if v.said.label.is_empty() { f.placeholder.clone() } else { v.said.label.clone() };
-    let (many, off) = (made.many, made.off);
+    let (many, off, fixed) = (made.many, made.off, made.fixed);
     let el: AnyElement = match &held.read(cx).typed {
         Typed::One(i) => Input::root(i, cx).text_color(p.ink).aria_label(label).w_full().min_w_0().h(u(24.)).text_size(u(13.)).line_height(u(16.)).map(|d| if f.mono { d.font_family(MONO) } else { d.font_features(tabular()) }).into_any_element(),
         Typed::Many(t) => {
@@ -211,7 +257,7 @@ pub fn field(v: &View, f: &Field, p: &Pen, window: &mut Window, cx: &mut App) ->
                 window.focus(&focus, cx);
             }
         })
-        .when(!many, |d| {
+        .when(!many && !fixed, |d| {
             d.on_key_down(move |e: &KeyDownEvent, window, cx| {
                 let m = e.keystroke.modifiers;
                 if e.keystroke.key == "enter" && !m.control && !m.platform && !ui_sdk::kernel::events::is_composing(window, cx) {
@@ -223,4 +269,14 @@ pub fn field(v: &View, f: &Field, p: &Pen, window: &mut Window, cx: &mut App) ->
         })
         .child(el)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bytes_to;
+
+    #[test]
+    fn a_caret_is_counted_in_characters() {
+        assert_eq!((bytes_to("héllo", 2), bytes_to("👍 ok", 1), bytes_to("ab", 9)), (3, 4, 2));
+    }
 }

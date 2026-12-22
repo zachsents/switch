@@ -352,7 +352,7 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
             let drawn = self::mark(*mark, *size, &inner.at(&v.id), window, cx);
             lay(new(), v, p).flex_none().child(drawn)
         }
-        Part::Image { src, fit, alt } => image(lay(new(), v, p), v, src, *fit, alt, p, cx),
+        Part::Image { src, fit, alt, turn } => image(lay(new(), v, p), v, src, *fit, alt, *turn, p, cx),
         Part::Swatch { color: c, size, chosen, square } => {
             let l = p.look;
             lay(new(), v, p).flex_none().child(crate::widgets::house::pick::dot(p.ink_of(c), c.as_deref().is_some_and(|c| crate::widgets::house::pick::dark(&rrggbb(c))), size * l.zoom, *chosen, *square, &l))
@@ -551,10 +551,16 @@ pub fn mark(m: Mark, size: f32, at: &At, window: &mut Window, cx: &mut App) -> A
     }
 }
 
-fn image(d: Stateful<Div>, v: &View, src: &str, fit: Fit, alt: &str, p: &Pen, cx: &mut App) -> Stateful<Div> {
+#[allow(clippy::too_many_arguments)]
+fn image(d: Stateful<Div>, v: &View, src: &str, fit: Fit, alt: &str, turn: Turn, p: &Pen, cx: &mut App) -> Stateful<Div> {
     let l = p.look;
     let sized = v.style.h.is_some() || v.style.aspect.is_some();
-    let got = safe_url(src, cx).map(|url| (WebPictures::get(&url, cx), WebPictures::failed(&url, cx)));
+    let got = safe_url(src, cx).map(|url| {
+        if v.on.size {
+            loaded(v, &url, p, cx);
+        }
+        (WebPictures::turned(&url, turn.by, turn.across, turn.down, cx), WebPictures::failed(&url, cx))
+    });
     let (picture, failed) = got.unwrap_or((None, true));
     let mut d = d.overflow_hidden();
     if !p.hushed && !alt.is_empty() {
@@ -581,6 +587,19 @@ fn image(d: Stateful<Div>, v: &View, src: &str, fit: Fit, alt: &str, p: &Pen, cx
         None if failed && !alt.is_empty() => d.bg(l.hover).flex().items_center().justify_center().child(div().px(u(8.)).truncate().text_size(u(11.)).line_height(u(14.)).text_color(l.ink3).child(alt.to_string())),
         None => d.bg(l.hover),
     }
+}
+
+/// Its own size, told once it's in: again only if its address is another.
+fn loaded(v: &View, url: &str, p: &Pen, cx: &mut App) {
+    let key = format!("{}:loaded", v.id);
+    let is = [url.len() as f32, url.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) as f32, 0., 0., 0., 0.];
+    if p.shared.told.borrow().get(&key) == Some(&is) {
+        return;
+    }
+    let Some((w, h)) = WebPictures::get(url, cx).and_then(|i| crate::widgets::basic::size_of(&i)) else { return };
+    p.shared.told.borrow_mut().insert(key, is);
+    let (pen, id) = (p.clone(), v.id.clone());
+    cx.defer(move |cx| pen.send(&id, Event::Loaded { w: w as f32, h: h as f32 }, cx));
 }
 
 /// Code in its block, as the chat's: a press copies it.

@@ -26,12 +26,13 @@ const REST: Duration = Duration::from_millis(140);
 
 pub fn draw(d: Stateful<Div>, v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     match &v.part {
-        Part::Popup { open, side, align, hover, match_width } => popup(d, v, (*open, *side, *align, *hover, *match_width), p, window, cx),
+        Part::Popup { open, side, align, hover, match_width, delay } => popup(d, v, (*open, *side, *align, *hover, *match_width), *delay, p, window, cx),
         Part::Menu { items, context } => menu(d, v, items, *context, p, window, cx),
-        Part::Modal { open, kind, title, detail, .. } => modal(v, *open, *kind, title, detail, p, window, cx),
+        Part::Modal { open, kind, title, detail, free, .. } => modal(v, *open, *kind, title, detail, *free, p, window, cx),
         Part::Toast { open, ms } => toast(v, *open, *ms, p, window, cx),
         Part::Swipe { end, start } => swipe(d, v, end, start, p, window, cx),
-        Part::Pager { index, per } => pager(d, v, *index, (*per).max(1), p, window, cx),
+        Part::Pager { index, per, down: false } => pager(d, v, *index, (*per).max(1), p, window, cx),
+        Part::Pager { index, per, down: true } => stacked(d, v, *index, (*per).max(1), p, window, cx),
         _ => d,
     }
 }
@@ -99,11 +100,12 @@ struct Resting {
     wait: Option<Task<()>>,
 }
 
-fn popup(d: Stateful<Div>, v: &View, (open, side, align, hover, wide): (bool, Side, Align, bool, bool), p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+fn popup(d: Stateful<Div>, v: &View, (open, side, align, hover, wide): (bool, Side, Align, bool, bool), delay: u32, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let l = p.look;
     let key = format!("{}:by", v.id);
     let first = v.kids.first().map(|k| draw::view(k, p, window, cx));
-    let rest = at_rest(v, open, p, window, cx);
+    let opens = if delay == 0 { REST } else { Duration::from_millis(delay.into()) };
+    let rest = at_rest(v, open, opens, p, window, cx);
     let mut d = d.child(div().relative().flex().flex_col().children(first).child(placed(key.clone(), p)));
     if hover {
         let rest = rest.clone();
@@ -144,16 +146,18 @@ fn popup(d: Stateful<Div>, v: &View, (open, side, align, hover, wide): (bool, Si
     d.child(floating(by, side, align, &v.id, content, p, window))
 }
 
-/// Tells a popup that opens under the pointer that it came, or that it left both it and what opens it.
-fn at_rest(v: &View, open: bool, p: &Pen, window: &mut Window, cx: &mut App) -> impl Fn(usize, bool, &mut App) + Clone + 'static {
+/// Tells a popup that opens under the pointer that it came (and rested for `opens`), or that it left
+/// both it and what opens it.
+fn at_rest(v: &View, open: bool, opens: Duration, p: &Pen, window: &mut Window, cx: &mut App) -> impl Fn(usize, bool, &mut App) + Clone + 'static {
     let st = p.at(&v.id).state("rest", window, cx, |_, _| Resting::default());
     let (p, id) = (p.clone(), v.id.clone());
     move |which, on, cx| {
         let (p, id) = (p.clone(), id.clone());
         st.update(cx, |r, cx| {
             if which == 0 { r.on.0 = on } else { r.on.1 = on }
+            let wait = if r.on.0 || r.on.1 { opens } else { REST };
             r.wait = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(REST).await;
+                cx.background_executor().timer(wait).await;
                 this.update(cx, |r, cx| {
                     let over = r.on.0 || r.on.1;
                     if over != open {
@@ -182,12 +186,14 @@ struct Line {
     on: Option<bool>,
     danger: bool,
     off: bool,
+    /// It names those after it.
+    heading: bool,
     items: Vec<Line>,
 }
 
 impl Line {
     fn of(m: &MenuItem) -> Line {
-        Line { id: m.id.clone(), label: m.label.clone(), icon: m.icon.as_ref().map(|(_, p)| p.clone()), keys: m.keys.clone(), on: m.on, danger: m.danger, off: m.off, items: m.items.iter().map(Line::of).collect(), ..Line::default() }
+        Line { id: m.id.clone(), label: m.label.clone(), icon: m.icon.as_ref().map(|(_, p)| p.clone()), keys: m.keys.clone(), on: m.on, danger: m.danger, off: m.off, heading: m.heading, items: m.items.iter().map(Line::of).collect(), ..Line::default() }
     }
 
     /// A line between items is one with nothing to choose.
@@ -196,7 +202,7 @@ impl Line {
     }
 
     fn takes(&self) -> bool {
-        !self.off && !self.rule()
+        !self.off && !self.heading && !self.rule()
     }
 }
 
@@ -380,6 +386,10 @@ fn panel(key: &str, lines: &[Line], up: &[usize], least: Pixels, stays: bool, st
         }
         if line.rule() {
             rows.push(div().flex_none().my(u(4.)).h(px(l.w2)).bg(l.line2).into_any_element());
+            continue;
+        }
+        if line.heading {
+            rows.push(heading(&line.label, &l).into_any_element());
             continue;
         }
         let deep = !line.items.is_empty();
@@ -723,7 +733,7 @@ struct Sheet {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn modal(v: &View, on: bool, kind: ModalKind, title: &str, detail: &str, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+fn modal(v: &View, on: bool, kind: ModalKind, title: &str, detail: &str, free: bool, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let l = p.look;
     let base = div().id(p.id(&v.id, "box")).absolute().size_0();
     let st = p.at(&v.id).state("sheet", window, cx, |_, cx| Sheet { open: false, back: None, focus: cx.focus_handle() });
@@ -806,22 +816,22 @@ fn modal(v: &View, on: bool, kind: ModalKind, title: &str, detail: &str, p: &Pen
             .when(!detail.is_empty(), |d| d.child(div().text_size(u(12.)).line_height(u(16.)).text_color(l.ink2).child(detail.to_string())))
     });
     let (pen, id) = (p.clone(), v.id.clone());
-    let scrim = div()
-        .id(p.id(&v.id, "scrim"))
-        .relative()
-        .w(view.width)
-        .h(view.height)
-        .occlude()
-        .bg(gpui::black().opacity(if l.dark { 0.5 } else { 0.24 }))
-        .child(crate::webview::covering())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .when(kind != ModalKind::Alert, |d| d.on_mouse_down(MouseButton::Left, move |_, _, cx| pen.send(&id, Event::Dismiss, cx)))
-        .child(
-            sheet
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(head)
-                .child(div().id(p.id(&v.id, "sheet-room")).flex().flex_col().min_h_0().overflow_y_scroll().children(kids)),
-        );
+    let sheet = sheet
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .children(head)
+        .child(div().id(p.id(&v.id, "sheet-room")).flex().flex_col().min_h_0().overflow_y_scroll().children(kids));
+    let room = div().id(p.id(&v.id, "scrim")).relative().w(view.width).h(view.height);
+    let scrim = if free {
+        // The window behind is as it was, and answers: only the sheet is in its way.
+        room.child(sheet.child(crate::webview::covering()).on_scroll(|_, _, cx| cx.stop_propagation()))
+    } else {
+        room.occlude()
+            .bg(gpui::black().opacity(if l.dark { 0.5 } else { 0.24 }))
+            .child(crate::webview::covering())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .when(kind != ModalKind::Alert, |d| d.on_mouse_down(MouseButton::Left, move |_, _, cx| pen.send(&id, Event::Dismiss, cx)))
+            .child(sheet)
+    };
     base.child(deferred(anchored().position(point(px(0.), px(0.))).child(scrim)).with_priority(2))
 }
 
@@ -1040,10 +1050,9 @@ fn swipe(d: Stateful<Div>, v: &View, end: &[MenuItem], start: &[MenuItem], p: &P
     d
 }
 
-fn pager(d: Stateful<Div>, v: &View, index: usize, per: u32, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+/// What turns a pager's pages: a swipe or the wheel its way, a page a swipe, and the arrows.
+fn turning(d: Stateful<Div>, v: &View, now: usize, pages: usize, down: bool, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let l = p.look;
-    let pages = v.kids.len().div_ceil(per as usize).max(1);
-    let now = index.min(pages - 1);
     // How far a swipe has gone, and whether it has turned the page already.
     let gone = p.at(&v.id).state("gone", window, cx, |_, _| (0f32, false, Instant::now()));
     let go = {
@@ -1056,6 +1065,46 @@ fn pager(d: Stateful<Div>, v: &View, index: usize, per: u32, p: &Pen, window: &m
         }
     };
     let turn = go.clone();
+    let focus = p.shared.focus_of(&v.id, cx);
+    d.overflow_hidden()
+        .when(pages > 1, |d| {
+            d.track_focus(&focus.tab_index(0).tab_stop(true)).focus_visible(move |s| s.shadow(kit::ring(&l))).on_key_down(move |e, _, cx| {
+                let by = match e.keystroke.key.as_str() {
+                    "pagedown" => 1,
+                    "pageup" => -1,
+                    "right" if !down => 1,
+                    "left" if !down => -1,
+                    "down" if down => 1,
+                    "up" if down => -1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                go(by, cx);
+            })
+        })
+        .on_scroll(move |e, window, cx| {
+            let by = e.delta.pixel_delta(window.line_height());
+            let (along, aside) = if down { (f32::from(by.y), f32::from(by.x)) } else { (f32::from(by.x), f32::from(by.y)) };
+            if along.abs() <= aside.abs() {
+                return;
+            }
+            cx.stop_propagation();
+            let (mut all, mut turned, last) = *gone.read(cx);
+            if last.elapsed() > Duration::from_millis(160) || e.touch_phase == TouchPhase::Started {
+                (all, turned) = (0., false);
+            }
+            all += along;
+            let turns = !turned && all.abs() > 36.;
+            gone.update(cx, |g, _| *g = (all, turned || turns, Instant::now()));
+            if turns {
+                turn(if all < 0. { 1 } else { -1 }, cx);
+            }
+        })
+}
+
+fn pager(d: Stateful<Div>, v: &View, index: usize, per: u32, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let pages = v.kids.len().div_ceil(per as usize).max(1);
+    let now = index.min(pages - 1);
     let mut pen = p.clone();
     pen.dir = Dir::Down;
     pen.width = p.width.map(|w| w / per as f32);
@@ -1070,38 +1119,42 @@ fn pager(d: Stateful<Div>, v: &View, index: usize, per: u32, p: &Pen, window: &m
             div().flex_none().w(relative(1. / per as f32)).flex().flex_col().child(draw::view(k, &pen, window, cx)).into_any_element()
         })
         .collect();
-    let focus = p.shared.focus_of(&v.id, cx);
-    d.overflow_hidden()
-        .when(pages > 1, |d| {
-            d.track_focus(&focus.tab_index(0).tab_stop(true)).focus_visible(move |s| s.shadow(kit::ring(&l))).on_key_down(move |e, _, cx| {
-                let by = match e.keystroke.key.as_str() {
-                    "right" | "pagedown" => 1,
-                    "left" | "pageup" => -1,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                go(by, cx);
-            })
+    turning(d, v, now, pages, false, p, window, cx).child(div().relative().w_full().left(relative(-(now as f32))).flex().items_start().children(kids))
+}
+
+/// Pages one under another. They're laid side by side, so each is as tall as the tallest (or as the
+/// pager, given a height), and set under one another by the height that came to.
+fn stacked(d: Stateful<Div>, v: &View, index: usize, per: u32, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let per = per as usize;
+    let pages = v.kids.len().div_ceil(per).max(1);
+    let now = index.min(pages - 1);
+    let key = format!("{}:tall", v.id);
+    let tall = p.shared.box_of(&key).map(|b| b.size.height).unwrap_or_default();
+    let mut pen = p.clone();
+    pen.dir = Dir::Down;
+    let kids: Vec<AnyElement> = v
+        .kids
+        .chunks(per)
+        .enumerate()
+        .map(|(i, page)| {
+            let mut pen = pen.clone();
+            pen.hushed |= i != now;
+            let page: Vec<AnyElement> = page.iter().map(|k| div().flex_1().flex().flex_col().child(draw::view(k, &pen, window, cx)).into_any_element()).collect();
+            // Until its height is known, the others stay out of sight.
+            let away = i != now && tall <= px(0.);
+            div().relative().flex_none().w_full().left(relative(-(i as f32))).top(tall * (i as f32 - now as f32)).when(away, |d| d.opacity(0.)).flex().flex_col().children(page).into_any_element()
         })
-        .on_scroll(move |e, window, cx| {
-            let by = e.delta.pixel_delta(window.line_height());
-            let (dx, dy) = (f32::from(by.x), f32::from(by.y));
-            if dx.abs() <= dy.abs() {
-                return;
+        .collect();
+    let (shared, me) = (p.shared.clone(), p.me.clone());
+    let measured = canvas(
+        move |b, window, _| {
+            if shared.boxes.borrow_mut().insert(key, b).is_none_or(|was| was.size.height != b.size.height) {
+                window.on_next_frame(move |_, cx| drop(me.update(cx, |_, cx| cx.notify())));
             }
-            cx.stop_propagation();
-            let (mut all, mut turned, last) = *gone.read(cx);
-            if last.elapsed() > Duration::from_millis(160) || e.touch_phase == TouchPhase::Started {
-                (all, turned) = (0., false);
-            }
-            all += dx;
-            let turns = !turned && all.abs() > 36.;
-            gone.update(cx, |g, _| *g = (all, turned || turns, Instant::now()));
-            if turns {
-                turn(if all < 0. { 1 } else { -1 }, cx);
-            }
-        })
-        .child(div().relative().w_full().left(relative(-(now as f32))).flex().items_start().children(kids))
+        },
+        |_, _, _, _| {},
+    );
+    turning(d, v, now, pages, true, p, window, cx).child(div().relative().w_full().when(v.style.h.is_some(), |d| d.h_full()).flex().children(kids).child(measured.absolute().top_0().left_0().size_full()))
 }
 
 #[cfg(test)]
@@ -1120,6 +1173,8 @@ mod tests {
         assert_eq!(step(&all, Some(3), 1), Some(1));
         assert_eq!(step(&all, None, -1), Some(3));
         assert_eq!(step(&[Line::default()], None, 1), None);
+        let named = [Line { heading: true, ..line("Sort by") }, line("a")];
+        assert_eq!((step(&named, None, 1), step(&named, Some(1), -1)), (Some(1), Some(1)));
     }
 
     #[test]
