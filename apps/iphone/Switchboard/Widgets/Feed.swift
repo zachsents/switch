@@ -16,6 +16,10 @@ struct PartCall: Hashable {
     args = partJSON(node, "args").object
   }
 
+  init(app: String, tool: String, args: JSON) {
+    (self.app, self.tool, self.args) = (app, tool, args.object)
+  }
+
   /// Its tool's arguments: `args` and what the part adds.
   func with(_ values: [String: JSON]) -> JSON { .object(args.merging(values) { _, new in new }) }
 }
@@ -36,6 +40,20 @@ func partJSON(_ node: Node, _ key: String) -> JSON {
 struct FeedView: View {
   let node: Node
   @Environment(\.widgetSurface) private var surface
+
+  var body: some View {
+    FeedScreen(call: PartCall(node, surface: surface), asked: node.double(for: "every") ?? 1000, ratio: node.double(for: "ratio") ?? 16.0 / 9.0)
+  }
+}
+
+/// A Feed's picture: its tool's frames, one after another.
+struct FeedScreen: View {
+  let call: PartCall
+  /// How long between frames, in ms.
+  let asked: Double
+  let ratio: Double
+  /// Told of each frame as it's shown: its picture's size, and what it says of itself.
+  var framed: ((CGSize, JSON) -> Void)?
   @Environment(\.scenePhase) private var phase
   @State private var frame: UIImage?
   @State private var cleared = false
@@ -48,12 +66,11 @@ struct FeedView: View {
   }
 
   var body: some View {
-    let call = PartCall(node, surface: surface)
     let key = FeedFrames.key(call)
-    let every = max(250, node.double(for: "every") ?? 1000)
+    let every = max(250, asked)
     let shown = cleared || error != nil ? nil : frame ?? FeedFrames.last(key)
     Color.black
-      .aspectRatio(node.double(for: "ratio") ?? 16.0 / 9.0, contentMode: .fit)
+      .aspectRatio(ratio, contentMode: .fit)
       .frame(maxWidth: .infinity)
       .overlay {
         if let shown { Image(uiImage: shown).resizable().scaledToFill() }
@@ -90,6 +107,7 @@ struct FeedView: View {
         let data = FeedFrames.isLive(at: at) ? content["data"].str : ""
         if !data.isEmpty, let image = await Self.picture(data) {
           FeedFrames.keep(key, image, at: at)
+          framed?(CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale), content)
           frame = image
           cleared = false
         } else if data.isEmpty {

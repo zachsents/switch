@@ -58,15 +58,28 @@ struct DiffData {
 /// cut; a tap opens the diff whole.
 struct DiffPart: View {
   let node: Node
+
+  var body: some View {
+    DiffLink(
+      title: node.string(for: "title") ?? "", added: node.double(for: "added").map { Int($0) }, removed: node.double(for: "removed").map { Int($0) }
+    ) { DiffData(node) }
+  }
+}
+
+/// A Diff's line, and its diff whole once it's opened.
+struct DiffLink: View {
+  let title: String
+  let added: Int?
+  let removed: Int?
+  let diff: () -> DiffData
   @State private var open = false
 
   var body: some View {
-    let title = node.string(for: "title") ?? ""
     Button { open = true } label: {
       HStack(spacing: 10) {
         Text(title).font(SIS.text(15)).foregroundStyle(SIS.ink).lineLimit(1)
         Spacer(minLength: 8)
-        DiffCounts(added: node.double(for: "added").map { Int($0) }, removed: node.double(for: "removed").map { Int($0) })
+        DiffCounts(added: added, removed: removed)
       }
       .padding(.horizontal, SIS.inset)
       .frame(maxWidth: .infinity, minHeight: SIS.row)
@@ -74,7 +87,7 @@ struct DiffPart: View {
     }
     .buttonStyle(Lit())
     .accessibilityLabel(title)
-    .fullScreenCover(isPresented: $open) { DiffScreen(diff: DiffData(node)) }
+    .fullScreenCover(isPresented: $open) { DiffScreen(diff: diff()) }
   }
 }
 

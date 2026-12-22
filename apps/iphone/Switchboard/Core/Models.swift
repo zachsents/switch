@@ -50,9 +50,9 @@ nonisolated enum Models {
   /// STL and 3MF are Z up; the rest, as SceneKit, Y up.
   static func zUp(_ p: SIMD3<Float>) -> SIMD3<Float> { SIMD3(p.x, p.z, -p.y) }
 
-  @concurrent static func read(_ file: URL, ext: String) async throws -> Mesh {
+  @concurrent static func read(_ file: URL, ext: String, up: String? = nil) async throws -> Mesh {
     let data = try Data(contentsOf: file, options: .mappedIfSafe)
-    let corners: [SIMD3<Float>]
+    var corners: [SIMD3<Float>]
     switch ext {
     case "stl": corners = stl(data).map(zUp)
     case "obj": corners = obj(data)
@@ -60,6 +60,8 @@ nonisolated enum Models {
     case "3mf": corners = try ThreeMF.read(data).map(zUp)
     default: throw Unreadable()
     }
+    let own = ["stl", "3mf"].contains(ext) ? "z" : "y"
+    if let up, up != own { corners = up == "z" ? corners.map(zUp) : corners.map { SIMD3($0.x, -$0.z, $0.y) } }
     guard let mesh = Mesh(corners) else { throw Unreadable() }
     return mesh
   }

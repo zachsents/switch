@@ -17,39 +17,16 @@ import SwiftUI
 struct ModelPart: View {
   let node: Node
   @Environment(\.widgetSurface) private var surface
-  @State private var scene: SCNScene?
-  @State private var aspect: CGFloat = 16 / 10
-  @State private var failed = false
-  @State private var whole = false
-  @State private var loading = false
   @State private var builds = Builds()
 
   var body: some View {
     let src = node.string(for: "src") ?? ""
     let asked = action
-    ZStack(alignment: .topTrailing) {
-      SIS.wash
-      if let scene {
-        ModelCanvas(scene: scene, inline: true) { whole = true }
-      } else if !failed && !src.isEmpty {
-        ProgressView()
-      }
-      if scene != nil && (loading || builds.calling) {
-        ProgressView().controlSize(.mini).tint(SIS.ink3).padding(10)
-      }
-    }
-    .aspectRatio(aspect, contentMode: .fit)
-    .frame(maxWidth: .infinity)
-    .overlay(alignment: .topLeading) {
-      if !(node.string(for: "error") ?? "").isEmpty { Stop(size: 12).padding(10) }
-    }
-    .accessibilityLabel(node.string(for: "name") ?? "Model")
-    .task(id: src) { await show(src) }
+    ModelStudio(
+      src: src, name: node.string(for: "name") ?? "", look: look, busy: builds.calling, wrong: !(node.string(for: "error") ?? "").isEmpty
+    )
     .onChange(of: asked?.key) { _, _ in changed(asked) }
     .onAppear { builds.first(asked?.key, src: src, name: node.string(for: "name") ?? "") }
-    .fullScreenCover(isPresented: $whole) {
-      if let scene { ModelWhole(scene: scene, name: node.string(for: "name") ?? "") }
-    }
   }
 
   private var look: ModelLook {
@@ -62,29 +39,6 @@ struct ModelPart: View {
       let data = try? JSONEncoder().encode(context ?? [:]), let args = JSON.parse(data)
     else { return nil }
     return (args.text, name, args)
-  }
-
-  /// The model at `src`: the first framed as it starts, each after it swapped in for the one shown.
-  private func show(_ src: String) async {
-    guard src.hasPrefix("/blobs/") else { return }
-    let name = node.string(for: "name").flatMap { $0.isEmpty ? nil : $0 } ?? "model.stl"
-    let blob = String(src.dropFirst("/blobs/".count))
-    let attachment = Attachment(blob: blob, name: name, type: "model/stl", size: 0)
-    loading = true
-    defer { loading = false }
-    do {
-      let file = try await Blobs.model(attachment)
-      if let scene {
-        let made = try await ModelScene.part(file, ext: attachment.ext, look: look, tight: false)
-        ModelScene.swap(scene, with: made)
-      } else {
-        let made = try await ModelScene.make(file, ext: attachment.ext, tight: true, look: look)
-        aspect = min(max(made.aspect, 4 / 3), 2)
-        scene = made.scene
-      }
-    } catch {
-      if scene == nil { failed = true }
-    }
   }
 
   /// New values: a model built for them before shows now, and the tool hears them a moment later.
@@ -130,6 +84,80 @@ struct ModelPart: View {
   private func write(src: String, name: String) {
     (node.dataBinding(for: "src") as DataBinding<String>?)?.set(src)
     (node.dataBinding(for: "name") as DataBinding<String>?)?.set(name)
+  }
+}
+
+/// A model in the studio: framed as it first comes, each after it swapped in with the camera and its
+/// turn kept, a small spinner while another is `busy` being built.
+struct ModelStudio: View {
+  let src: String
+  let name: String
+  let look: ModelLook
+  let busy: Bool
+  let wrong: Bool
+  /// It turns slowly by itself till a finger's on it.
+  var spin = false
+  @Environment(\.accessibilityReduceMotion) private var still
+  @State private var scene: SCNScene?
+  @State private var aspect: CGFloat = 16 / 10
+  @State private var failed = false
+  @State private var whole = false
+  @State private var loading = false
+
+  private struct Showing: Equatable {
+    let src: String
+    let look: ModelLook
+  }
+
+  var body: some View {
+    ZStack(alignment: .topTrailing) {
+      SIS.wash
+      if let scene {
+        ModelCanvas(scene: scene, inline: true) { whole = true }
+      } else if !failed && !src.isEmpty {
+        ProgressView()
+      }
+      if scene != nil && (loading || busy) {
+        ProgressView().controlSize(.mini).tint(SIS.ink3).padding(10)
+      }
+    }
+    .aspectRatio(aspect, contentMode: .fit)
+    .frame(maxWidth: .infinity)
+    .overlay(alignment: .topLeading) {
+      if wrong { Stop(size: 12).padding(10) }
+    }
+    .accessibilityLabel(name.isEmpty ? "Model" : name)
+    .task(id: Showing(src: src, look: look)) { await show(src) }
+    .fullScreenCover(isPresented: $whole) {
+      if let scene { ModelWhole(scene: scene, name: name) }
+    }
+  }
+
+  /// The model at `src`: the first framed as it starts, each after it swapped in for the one shown.
+  private func show(_ src: String) async {
+    guard src.hasPrefix("/blobs/") else { return }
+    let name = name.isEmpty ? "model.stl" : name
+    let blob = String(src.dropFirst("/blobs/".count))
+    let attachment = Attachment(blob: blob, name: name, type: "model/stl", size: 0)
+    loading = true
+    defer { loading = false }
+    do {
+      let file = try await Blobs.model(attachment)
+      if let scene {
+        let made = try await ModelScene.part(file, ext: attachment.ext, look: look, tight: false)
+        ModelScene.swap(scene, with: made)
+      } else {
+        let made = try await ModelScene.make(file, ext: attachment.ext, tight: true, look: look)
+        aspect = min(max(made.aspect, 4 / 3), 2)
+        if spin, !still {
+          let turn = made.scene.rootNode.childNode(withName: "turn", recursively: false)
+          turn?.runAction(.repeatForever(.rotateBy(x: 0, y: 2 * .pi, z: 0, duration: 24)), completionHandler: nil)
+        }
+        scene = made.scene
+      }
+    } catch {
+      if scene == nil { failed = true }
+    }
   }
 }
 

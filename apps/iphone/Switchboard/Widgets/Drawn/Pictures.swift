@@ -1,0 +1,209 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+/// Pictures by address as a widget gives them: a link, one of the core's blobs, or bytes written in
+/// it (`data:`); an SVG drawn once by WebKit, which has the system's only drawing of them.
+@MainActor enum JotPictures {
+  private static let kept: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.countLimit = 120
+    return cache
+  }()
+
+  static func cached(_ src: String) -> UIImage? { kept.object(forKey: src as NSString) }
+
+  /// Written in the widget, or an SVG: drawn here rather than fetched by what shows it.
+  static func drawn(_ src: String) -> Bool { src.hasPrefix("data:") || src.split(separator: "?").first?.lowercased().hasSuffix(".svg") == true }
+
+  static func load(_ src: String) async throws -> UIImage {
+    if let image = cached(src) { return image }
+    let (data, type) = try await bytes(src)
+    let image: UIImage
+    if type.contains("svg") || data.prefix(400).range(of: Data("<svg".utf8)) != nil {
+      image = try await SvgDrawer.shared.draw(String(decoding: data, as: UTF8.self), size: nil)
+    } else {
+      guard let made = await decoded(data) else { throw Blobs.Failed(reason: "Not a picture") }
+      image = made
+    }
+    kept.setObject(image, forKey: src as NSString)
+    return image
+  }
+
+  @concurrent nonisolated private static func decoded(_ data: Data) async -> UIImage? { UIImage(data: data)?.preparingForDisplay() }
+
+  private static func bytes(_ src: String) async throws -> (Data, String) {
+    if src.hasPrefix("data:") {
+      guard let read = data(src) else { throw Blobs.Failed(reason: "Bad picture") }
+      return read
+    }
+    guard let url = HouseBasic.media(src) else { throw Blobs.Failed(reason: "Bad link") }
+    let (data, response) = try await URLSession.shared.data(from: url)
+    let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+    guard status == 200 else { throw Blobs.Failed(reason: "Didn't load (\(status))") }
+    return (data, response.mimeType ?? "")
+  }
+
+  /// A `data:` address's bytes and type.
+  nonisolated static func data(_ src: String) -> (Data, String)? {
+    guard src.hasPrefix("data:"), let comma = src.firstIndex(of: ",") else { return nil }
+    let head = src[src.index(src.startIndex, offsetBy: 5)..<comma].lowercased()
+    let body = String(src[src.index(after: comma)...])
+    let type = head.split(separator: ";").first.map(String.init) ?? "text/plain"
+    if head.hasSuffix(";base64") { return Data(base64Encoded: body.removingPercentEncoding ?? body, options: .ignoreUnknownCharacters).map { ($0, type) } }
+    return (Data((body.removingPercentEncoding ?? body).utf8), type)
+  }
+
+  /// One as a file, for the system to open.
+  static func file(_ src: String) async -> URL? {
+    guard let image = try? await load(src), let data = image.pngData() else { return nil }
+    let key = String(src.utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }, radix: 16)
+    let folder = URL.cachesDirectory.appending(path: "jot-pictures/\(key)", directoryHint: .isDirectory)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let to = folder.appending(path: "Image.png")
+    return (try? data.write(to: to)) == nil ? nil : to
+  }
+}
+
+/// A picture from a widget: in the box its style gives it by its `fit`, else as wide as its cell at
+/// its own shape.
+struct JotImage: View {
+  let image: Jot.Image
+  /// Both its sides come from its style.
+  let boxed: Bool
+  @State private var loaded: (src: String, image: UIImage)?
+  @State private var failed: String?
+
+  var body: some View {
+    let shown = loaded?.src == image.src ? loaded?.image : JotPictures.cached(image.src)
+    Group {
+      if boxed {
+        Color.clear
+          .overlay { if let shown { fitted(shown) } else if failed == image.src { Image(systemName: "photo").foregroundStyle(SIS.ink3) } }
+          .clipped()
+      } else if let shown {
+        Image(uiImage: shown).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: .infinity)
+      } else {
+        Color.clear.frame(height: 1)
+      }
+    }
+    .accessibilityElement()
+    .accessibilityAddTraits(.isImage)
+    .accessibilityLabel(image.alt)
+    .accessibilityHidden(image.alt.isEmpty)
+    .task(id: image.src) {
+      guard !image.src.isEmpty else { return }
+      do { loaded = (image.src, try await JotPictures.load(image.src)) } catch { if !Task.isCancelled { failed = image.src } }
+    }
+  }
+
+  @ViewBuilder private func fitted(_ shown: UIImage) -> some View {
+    switch image.fit {
+    case .cover: Image(uiImage: shown).resizable().scaledToFill()
+    case .contain: Image(uiImage: shown).resizable().scaledToFit()
+    case .fill: Image(uiImage: shown).resizable()
+    }
+  }
+}
+
+/// An SVG at its own size, shrunk to the width there is.
+struct SvgPicture: View {
+  let svg: String
+  let size: CGSize
+  @State private var drawn: (svg: String, image: UIImage)?
+
+  var body: some View {
+    Color.clear
+      .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
+      .frame(maxWidth: size.width * SIS.scale)
+      .overlay { if let drawn { Image(uiImage: drawn.image).resizable().scaledToFit() } }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .task(id: svg) { if let image = try? await SvgDrawer.shared.draw(svg, size: size) { drawn = (svg, image) } }
+  }
+}
+
+/// Draws SVGs one at a time in a web view of no network and no scripts, as pictures.
+@MainActor final class SvgDrawer: NSObject, WKNavigationDelegate {
+  static let shared = SvgDrawer()
+  private var view: WKWebView?
+  private var last: Task<UIImage, Error>?
+  private var loaded: CheckedContinuation<Void, Error>?
+
+  func draw(_ svg: String, size: CGSize?) async throws -> UIImage {
+    let before = last
+    let mine = Task { [weak self] () throws -> UIImage in
+      _ = try? await before?.value
+      guard let self else { throw CancellationError() }
+      return try await self.drawn(svg, size: size ?? Self.size(svg))
+    }
+    last = mine
+    return try await mine.value
+  }
+
+  private func drawn(_ svg: String, size: CGSize) async throws -> UIImage {
+    // Big enough to be sharp at the phone's width.
+    let k = max(1, min(4, 430 / max(size.width, 1)))
+    let box = CGSize(width: ceil(size.width * k), height: ceil(size.height * k))
+    let view = self.view ?? made()
+    self.view = view
+    view.frame = CGRect(origin: .zero, size: box)
+    // As an image, so nothing in it runs or fetches.
+    let page = """
+      <!doctype html><meta name="viewport" content="width=\(Int(box.width)), initial-scale=1"><style>html,body{margin:0;background:transparent}\
+      img{display:block;width:\(Int(box.width))px;height:\(Int(box.height))px}</style>\
+      <img src="data:image/svg+xml;base64,\(Data(svg.utf8).base64EncodedString())">
+      """
+    try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+      loaded = done
+      view.loadHTMLString(page, baseURL: nil)
+    }
+    let shot = WKSnapshotConfiguration()
+    shot.rect = CGRect(origin: .zero, size: box)
+    let image = try await view.takeSnapshot(configuration: shot)
+    // Its own size, whatever it was drawn at.
+    guard let bits = image.cgImage else { return image }
+    return UIImage(cgImage: bits, scale: CGFloat(bits.width) / max(size.width, 1), orientation: .up)
+  }
+
+  private func made() -> WKWebView {
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    config.defaultWebpagePreferences.allowsContentJavaScript = false
+    let view = WKWebView(frame: .zero, configuration: config)
+    view.isOpaque = false
+    view.backgroundColor = .clear
+    view.scrollView.backgroundColor = .clear
+    view.navigationDelegate = self
+    return view
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { settle(.success(())) }
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { settle(.failure(error)) }
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { settle(.failure(error)) }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    view = nil
+    settle(.failure(Blobs.Failed(reason: "Didn't draw")))
+  }
+
+  private func settle(_ how: Result<Void, Error>) {
+    loaded?.resume(with: how)
+    loaded = nil
+  }
+
+  /// The size an SVG says it is, by its `width` and `height`, else its `viewBox`.
+  nonisolated static func size(_ svg: String) -> CGSize {
+    let head = svg.range(of: "<svg").map { String(svg[$0.lowerBound...].prefix { $0 != ">" }) } ?? ""
+    func side(_ name: String) -> CGFloat? {
+      guard let regex = try? Regex("\\s\(name)=[\"']([0-9.]+)(?:px)?[\"']"), let found = head.firstMatch(of: regex), let n = found.output[1].substring
+      else { return nil }
+      return Double(n).map { CGFloat($0) }
+    }
+    if let w = side("width"), let h = side("height"), w > 0, h > 0 { return CGSize(width: w, height: h) }
+    if let box = head.firstMatch(of: /viewBox=["']([^"']+)["']/) {
+      let n = box.output.1.split { $0 == " " || $0 == "," }.compactMap { Double($0) }
+      if n.count == 4, n[2] > 0, n[3] > 0 { return CGSize(width: n[2], height: n[3]) }
+    }
+    return CGSize(width: 300, height: 150)
+  }
+}

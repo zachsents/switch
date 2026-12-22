@@ -7,6 +7,8 @@ import SwiftUI
 struct DonutChartView: View {
   let slices: [ChartData.Slice]
   let fig: Figures
+  /// The slice that's lit till another is pressed.
+  var lit: Int?
 
   @State private var chosen: Int?
 
@@ -30,7 +32,7 @@ struct DonutChartView: View {
   }
 
   var body: some View {
-    let chosen = chosen.flatMap { i in slices.first { $0.id == i } }
+    let chosen = (chosen ?? lit).flatMap { i in slices.first { $0.id == i } }
     HStack(alignment: .center, spacing: 20) {
       Chart(slices) { s in
         SectorMark(angle: .value("Value", s.value), innerRadius: .ratio(0.76), angularInset: slices.count > 1 ? 1 : 0)

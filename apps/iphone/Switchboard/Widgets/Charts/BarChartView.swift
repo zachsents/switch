@@ -12,6 +12,12 @@ struct BarChartView: View {
   let horizontal: Bool
   let fig: Figures
   let height: CGFloat
+  /// The value axis reaches at least this; a red line across at this value.
+  var top: Double?
+  var limit: Double?
+  /// The label whose bars are lit, the rest stepping back, and whether each bar says its value.
+  var lit: Int?
+  var said = false
 
   @State private var selected: String?
 
@@ -79,8 +85,22 @@ struct BarChartView: View {
     return end.map { (id: $0.id, value: most.value) }
   }
 
+  /// What a segment says at its end: its extreme's, or its own (a stack's whole) when each says it.
+  private func words(_ s: Segment, _ peak: (id: String, value: Double)?) -> Double? {
+    if said {
+      guard stacked else { return s.end }
+      guard let j = Int(s.key) else { return nil }
+      if s.top { return stacks[j].up }
+      return stacks[j].up == 0 && s.end == stacks[j].down ? s.end : nil
+    }
+    return peak?.id == s.id ? peak?.value : nil
+  }
+
+  private func strength(_ key: String) -> Double { lit == nil || lit == Int(key) ? 1 : 0.4 }
+
   private var scale: ChartScale {
-    stacked ? ChartScale(stacks.flatMap { [$0.up, $0.down] }, zero: true) : ChartScale(series.flatMap(\.values), zero: true)
+    let reach = [top, limit].compactMap { $0 }.map { Optional($0) }
+    return stacked ? ChartScale(stacks.flatMap { [$0.up, $0.down] } + reach, zero: true) : ChartScale(series.flatMap(\.values) + reach, zero: true)
   }
 
   /// A bar's thickness: what its band holds, at most 24 pt.
@@ -121,14 +141,14 @@ struct BarChartView: View {
           .annotation(position: .top, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) { callout }
       }
       ForEach(all) { s in
-        let color = series[s.series].color
+        let color = series[s.series].color.opacity(strength(s.key))
         BarMark(x: .value("Label", s.key), yStart: .value("Value", s.start), yEnd: .value("Value", s.end), width: .fixed(w))
           .foregroundStyle(color)
           .cornerRadius(s.top ? 4 : 0)
           .position(by: .value("Series", slot(s)), axis: .horizontal, span: span)
           .annotation(position: s.end < 0 ? .bottom : .top, spacing: 4) {
-            if let peak, peak.id == s.id {
-              Text(fig.figure(peak.value)).font(SIS.text(SIS.Size.label)).foregroundStyle(SIS.ink2)
+            if let value = words(s, peak) {
+              Text(fig.figure(value)).font(SIS.text(SIS.Size.label)).foregroundStyle(SIS.ink2)
             }
           }
         if s.top {
@@ -142,10 +162,13 @@ struct BarChartView: View {
         RectangleMark(x: .value("Label", e.key), y: .value("Value", e.value), width: .fixed(w), height: .fixed(2))
           .foregroundStyle(SIS.paper)
       }
+      if let limit {
+        RuleMark(y: .value("Value", limit)).foregroundStyle(SIS.stopped).lineStyle(StrokeStyle(lineWidth: SIS.line))
+      }
       RuleMark(y: .value("Value", 0)).foregroundStyle(SIS.rule).lineStyle(StrokeStyle(lineWidth: SIS.line))
     }
     .chartXScale(domain: labels.indices.map(String.init))
-    .chartYScale(domain: axis.lo...axis.hi, range: .plotDimension(startPadding: 0, endPadding: peak == nil ? 0 : 16))
+    .chartYScale(domain: axis.lo...axis.hi, range: .plotDimension(startPadding: 0, endPadding: peak == nil && !said ? 0 : 16))
     .chartXAxis { ChartAxes.categories(labels) }
     .chartYAxis { ChartAxes.values(axis, fig) }
     .chartLegend(.hidden)
@@ -167,14 +190,14 @@ struct BarChartView: View {
           .annotation(position: .overlay, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) { callout }
       }
       ForEach(all) { s in
-        let color = series[s.series].color
+        let color = series[s.series].color.opacity(strength(s.key))
         BarMark(xStart: .value("Value", s.start), xEnd: .value("Value", s.end), y: .value("Label", s.key), height: .fixed(w))
           .foregroundStyle(color)
           .cornerRadius(s.top ? 4 : 0)
           .position(by: .value("Series", slot(s)), axis: .vertical, span: span)
           .annotation(position: s.end < 0 ? .leading : .trailing, spacing: 6) {
-            if let peak, peak.id == s.id {
-              Text(fig.figure(peak.value)).font(SIS.text(SIS.Size.label)).foregroundStyle(SIS.ink2)
+            if let value = words(s, peak) {
+              Text(fig.figure(value)).font(SIS.text(SIS.Size.label)).foregroundStyle(SIS.ink2)
             }
           }
         if s.top {
@@ -187,10 +210,13 @@ struct BarChartView: View {
         RectangleMark(x: .value("Value", e.value), y: .value("Label", e.key), width: .fixed(2), height: .fixed(w))
           .foregroundStyle(SIS.paper)
       }
+      if let limit {
+        RuleMark(x: .value("Value", limit)).foregroundStyle(SIS.stopped).lineStyle(StrokeStyle(lineWidth: SIS.line))
+      }
       RuleMark(x: .value("Value", 0)).foregroundStyle(SIS.rule).lineStyle(StrokeStyle(lineWidth: SIS.line))
     }
     .chartYScale(domain: labels.indices.map(String.init))
-    .chartXScale(domain: axis.lo...axis.hi, range: .plotDimension(startPadding: 0, endPadding: peak.map { ChartText.width(fig.figure($0.value)) + 8 } ?? 0))
+    .chartXScale(domain: axis.lo...axis.hi, range: .plotDimension(startPadding: 0, endPadding: peak.map { ChartText.width(fig.figure($0.value)) + 8 } ?? (said ? 40 : 0)))
     .chartYAxis { ChartAxes.categories(labels, position: .leading, most: max(1, Int(height / 16))) }
     .chartXAxis { ChartAxes.values(axis, fig, position: .bottom, across: true) }
     .chartLegend(.hidden)

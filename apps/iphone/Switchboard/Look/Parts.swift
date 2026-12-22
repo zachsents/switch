@@ -76,23 +76,36 @@ struct Figure: View {
 /// one that sends, whose cap goes down into its well.
 struct KeyStyle: ButtonStyle {
   var go = false
-  @Environment(\.isEnabled) private var enabled
 
   func makeBody(configuration: Configuration) -> some View {
-    let pressed = configuration.isPressed && enabled
-    configuration.label
+    KeyBody(go: go, down: configuration.isPressed) { configuration.label }
+  }
+}
+
+/// A key, drawn: `latched` stays down.
+struct KeyBody<Label: View>: View {
+  var go = false
+  let down: Bool
+  var latched = false
+  var height = SIS.key
+  @ViewBuilder let label: Label
+  @Environment(\.isEnabled) private var enabled
+
+  var body: some View {
+    let pressed = latched || (down && enabled)
+    label
       .font(SIS.text(13, weight: go ? .semibold : .medium))
       .foregroundStyle(go ? Color.white : SIS.ink)
       .shadow(color: go ? SIS.Key.goShade : .clear, radius: 0.5, y: -0.5)
       .offset(y: go && enabled ? (pressed ? 1.5 : -1.5) : (pressed ? SIS.sink : 0))
       .padding(.horizontal, go ? 14 : 12)
-      .frame(height: SIS.key)
+      .frame(height: height)
       .background {
         // A go key that's off is a flat green plate, dimmed: nothing to press.
         if go && !enabled {
           RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous).fill(SIS.Key.goBottom)
         } else {
-          KeyFace(go: go, pressed: pressed)
+          KeyFace(go: go, pressed: pressed, latched: latched)
         }
       }
       .opacity(enabled ? 1 : 0.4)

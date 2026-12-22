@@ -289,6 +289,9 @@ struct Gallery: View {
   var cell = false
   /// Dimmed a step, as a task feed's pictures are on the dark page.
   var dims = false
+  /// A slider's place when what holds it keeps it, and where it's told of a new one.
+  var start: Int? = nil
+  var moved: ((Int) -> Void)? = nil
   @State private var preview: URL?
   @State private var files: [URL] = []
   @State private var opening: Int?
@@ -322,6 +325,8 @@ struct Gallery: View {
       if slider { scrubbed } else { strip }
     }
     .quickLookPreview($preview, in: files)
+    .onChange(of: start, initial: true) { _, now in if let now, now != index { index = now } }
+    .onChange(of: index) { _, now in moved?(now) }
   }
 
   private var strip: some View {
