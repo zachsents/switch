@@ -365,8 +365,8 @@ test("a view changed whole keeps its name and what the user set, but for data gi
   expect(await now()).toMatchObject({ dataModel: { n: 4, todo: [] } })
   const why = async (given: Record<string, unknown>) =>
     await runtime.runPromise(Effect.flip(fixWidget.run({ name, ...given })))
-  expect(String(JSON.stringify(await why({ jot: "zzgrommet\n" })))).toContain("zzgrommet")
-  expect(String(JSON.stringify(await why({})))).toContain("Give one")
+  expect(JSON.stringify(await why({ jot: "zzgrommet\n" }))).toContain("zzgrommet")
+  expect(JSON.stringify(await why({}))).toContain("Give one")
 })
 
 test("a view in Jot says what a client that doesn't draw it needs", async () => {
