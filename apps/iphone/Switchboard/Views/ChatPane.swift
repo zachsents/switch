@@ -43,12 +43,21 @@ struct ChatPane: View {
   /// Unscrolled, it takes the lines above in a few at a time, a frame of their own each: on the
   /// phone, the first open of a launch spent a 217 ms frame on 16 at once, 120 ms in.
   private static let few = 4
-  /// What the frame that opens it draws: the latest few, the newest at the bottom; the rest of a
-  /// screenful the next frame, while the page still slides in (on the phone, the first open of a
-  /// launch spent its one long frame, 191 ms, making and measuring 8 bubbles at once).
-  private static let opening = 4
-  /// A screenful: drawn by the second frame, the rest a beat later.
+  /// Scrolled, fewer: each frame's room is what a moving finger sees.
+  private static let scrolled = 2
+  /// What the frame that opens it draws: the page and its message box, no lines. The latest few come
+  /// in the next, the newest at the bottom, then the rest of a screenful, while the page still slides
+  /// in: each in a frame of its own (`Frames`).
+  private static let opening = 0
+  /// A screenful: the lines above it a beat later.
   private static let first = 8
+
+  /// What its growth waits on: how many it draws, and whether it holds more (a chat that came in
+  /// after the page opened stayed at its first few).
+  private struct Growth: Equatable {
+    let window: Int
+    let more: Bool
+  }
   /// The top of the drawn lines is in view (or about to be, as the lazy stack made it).
   @State private var topInView = false
 
@@ -117,7 +126,7 @@ struct ChatPane: View {
   /// Older lines above the drawn ones: the next held ones, or the core's.
   private func more(_ drawn: [Brain.ChatLine], _ lines: [Brain.ChatLine], by: Int = Self.few) {
     paging = drawn.first?.line.seq ?? 0
-    if drawn.count < lines.count { window += by } else { phone.olderChat(id) }
+    if drawn.count < lines.count { window += touched ? min(by, Self.scrolled) : by } else { phone.olderChat(id) }
   }
 
   var body: some View { Perf.timed("ChatPane") { timedBody } }
@@ -180,10 +189,12 @@ struct ChatPane: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, lead == .run ? 2 : lead == .apart ? 12 : 0)
           }
-          ForEach(asks.after) { a in AskInChat(phone: phone, item: a).padding(.top, 12) }
-          ForEach(passes) { p in PassRow(phone: phone, pass: p).padding(.top, 12) }
+          if window > Self.opening {
+            ForEach(asks.after) { a in AskInChat(phone: phone, item: a).padding(.top, 12) }
+            ForEach(passes) { p in PassRow(phone: phone, pass: p).padding(.top, 12) }
+          }
           // Typing until its reply lands.
-          if root == nil, let since = brain.typingSince(id), !lines.contains(where: { $0.line.agent && $0.line.from == nil && $0.line.time >= since }) {
+          if window > Self.opening, root == nil, let since = brain.typingSince(id), !lines.contains(where: { $0.line.agent && $0.line.from == nil && $0.line.time >= since }) {
             Typing().padding(.top, 12)
           }
         }
@@ -225,17 +236,24 @@ struct ChatPane: View {
           position.scrollTo(id: String(shown), anchor: Self.match)
         }
       }
-      .task(id: window) {
-        if window == Self.opening {
-          try? await Task.sleep(for: .milliseconds(16))
-          if !Task.isCancelled, window == Self.opening, lines.count > window { window = Self.first }
+      .task(id: Growth(window: window, more: window < lines.count)) {
+        if window < Self.first {
+          await Frames.pass()
+          if !Task.isCancelled, window < Self.first { window += Self.few }
           return
         }
         // Once the push has settled, then a few more each beat while the top's still in view.
         try? await Task.sleep(for: .milliseconds(window == Self.first ? 450 : touched ? 50 : 60))
         if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines, by: Self.few) }
       }
-      .onChange(of: lines.count) { settle(lines) }
+      .onChange(of: lines.count) {
+        Perf.shared.lines = lines.count
+        // Lines that came in after it opened (the chat itself, or a page of older ones), before
+        // they're scrolled up to: read only on opening, a chat not in yet had none read ahead, and
+        // its scroll parsed them all (on the phone, 150 to 259 ms at a time).
+        brain.readAhead(lines.map(\.line))
+        settle(lines)
+      }
       .onChange(of: phone.chatAt[id]) {
         shown = nil
         settle(lines)

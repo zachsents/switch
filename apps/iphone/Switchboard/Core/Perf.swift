@@ -260,6 +260,40 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
   nonisolated private static func ms(_ seconds: Double) -> Double { (seconds * 10_000).rounded() / 10 }
 }
 
+/// Waits for the screen's own frames, so work put off to a later frame is in a later frame: a timer
+/// of a frame's length ran out while the first was still being made, and its work joined it (on the
+/// phone, a page opening in one 160 ms frame that made its lines twice over).
+@MainActor
+final class Frames: NSObject {
+  private var left: Int
+  private var done: CheckedContinuation<Void, Never>?
+  private var link: CADisplayLink?
+
+  private init(_ count: Int) { left = count }
+
+  /// Returns once `count` frames have begun. Two is the least that's sure to be past the one being
+  /// made now.
+  static func pass(_ count: Int = 2) async {
+    let frames = Frames(count)
+    await withCheckedContinuation { done in
+      frames.done = done
+      let link = CADisplayLink(target: frames, selector: #selector(tick))
+      link.add(to: .main, forMode: .common)
+      frames.link = link
+    }
+  }
+
+  @objc private func tick() {
+    left -= 1
+    guard left <= 0 else { return }
+    // It holds this until it's invalidated.
+    link?.invalidate()
+    link = nil
+    done?.resume()
+    done = nil
+  }
+}
+
 /// Watches the main thread from a thread of its own: each pass of its run loop is timed (from waking
 /// to going to sleep, everything in between, layout and drawing too), and one that runs past 20 ms
 /// has its stack sampled every 5 ms, the main thread held still for each sample, until it ends. A

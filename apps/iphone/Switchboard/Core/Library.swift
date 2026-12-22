@@ -16,6 +16,8 @@ final class Library {
   private(set) var access: Access
   private(set) var shots: [Shot] = []
   @ObservationIgnored private var watching: Watcher?
+  /// The latest read asked for: one that ends after a newer began is dropped.
+  @ObservationIgnored private var reads = 0
 
   init() { access = Self.access(PHPhotoLibrary.authorizationStatus(for: .readWrite)) }
 
@@ -34,12 +36,14 @@ final class Library {
       access = Self.access(await PHPhotoLibrary.requestAuthorization(for: .readWrite))
     }
     guard access == .full || access == .limited else { return }
-    fetch()
+    // The sheet closed while it asked: nothing's left to stop following.
+    guard !Task.isCancelled else { return }
     if watching == nil {
-      let watcher = Watcher { [weak self] in Task { @MainActor in self?.fetch() } }
+      let watcher = Watcher { [weak self] in Task { @MainActor in await self?.fetch() } }
       PHPhotoLibrary.shared().register(watcher)
       watching = watcher
     }
+    await fetch()
   }
 
   func stop() {
@@ -47,8 +51,17 @@ final class Library {
     watching = nil
   }
 
-  private func fetch() {
+  private func fetch() async {
     access = Self.access(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+    reads += 1
+    let read = reads
+    let shots = await Self.latest()
+    if read == reads, shots != self.shots { self.shots = shots }
+  }
+
+  /// The latest photos and videos, read off the main thread: the library answers from another
+  /// process, and on the phone opening the attach sheet waited 390 to 615 ms for it.
+  @concurrent nonisolated private static func latest() async -> [Shot] {
     let options = PHFetchOptions()
     options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
     options.predicate = NSPredicate(
@@ -58,7 +71,7 @@ final class Library {
     PHAsset.fetchAssets(with: options).enumerateObjects { asset, _, _ in
       shots.append(Shot(id: asset.localIdentifier, video: asset.mediaType == .video, duration: asset.duration))
     }
-    if shots != self.shots { self.shots = shots }
+    return shots
   }
 
   nonisolated private final class Watcher: NSObject, PHPhotoLibraryChangeObserver, Sendable {

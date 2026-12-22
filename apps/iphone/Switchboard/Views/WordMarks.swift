@@ -39,6 +39,8 @@ struct WordMark: Hashable {
   /// spaces aside, across blocks. A block that's nil isn't words. Their formulas' stand-ins
   /// (`Math.tokened`) are drawn as the formulas.
   static func texts(_ blocks: [AttributedString?], _ marks: [WordMark], formulas: [Math.Formula] = []) -> [Text?] {
+    // Most bubbles have no marks: nothing to look for, so their characters aren't gone through.
+    if marks.isEmpty { return blocks.map { $0.map { Math.text($0, formulas) } } }
     // Every block's characters, and the run of all that aren't spaces, by block and offset.
     let chars = blocks.map { $0.map { Array($0.characters) } ?? [] }
     var solid: [(block: Int, at: Int)] = []

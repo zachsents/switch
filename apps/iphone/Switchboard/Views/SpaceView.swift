@@ -10,7 +10,8 @@ struct SpaceView: View {
   /// The tabs made so far: the rail and the widgets only once first chosen, so opening a space makes
   /// only its chat.
   @State private var made: Set<Tab> = [.chat]
-  /// The actions' menu, made a frame after the page: in its first frame, the same glyph alone.
+  /// The actions' menu, made after the page and its chat's first lines, in a frame of its own: until
+  /// then, the same glyph alone.
   @State private var menu = false
 
   enum Tab { case rail, chat, widgets }
@@ -65,7 +66,7 @@ struct SpaceView: View {
       }
     }
     .task {
-      try? await Task.sleep(for: .milliseconds(16))
+      await Frames.pass(8)
       menu = true
     }
     .modifier(Seen(phone: phone, surface: "space", item: id))
