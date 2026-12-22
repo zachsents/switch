@@ -122,9 +122,15 @@ impl Cx<'_> {
         {
             t.select = true;
         }
-        let mut v = self.inset(i, v, self.room(kind.line));
+        let mut v = self.inset(i, v, self.read_room(n, i, kind.line));
         self.pressable(n, i, &mut v);
         Some(v)
+    }
+
+    /// The room over and under words on a line of their own: what makes a line of them, or on a phone, when they're only
+    /// read, a paragraph's.
+    fn read_room(&self, n: &Node, i: &In, line: f32) -> f32 {
+        if self.phone() && !self.acts(n, i) { 8. } else { self.room(line) }
     }
 
     /// What a card, or the widget, is about.
@@ -191,7 +197,7 @@ impl Cx<'_> {
                 t.lines = 1;
             }
         }
-        let mut v = self.inset(i, v, self.room(kind.line));
+        let mut v = self.inset(i, v, self.read_room(n, i, kind.line));
         self.pressable(n, i, &mut v);
         Some(v)
     }
@@ -630,7 +636,7 @@ impl Cx<'_> {
             let s = self.sizes();
             let mut line = vec![];
             if alert {
-                line.push(View::new(format!("{id}.a"), Part::Mark { mark: Mark::Warn, size: s.glyph }));
+                line.push(View::new(format!("{id}.a"), Part::Mark { mark: Mark::Warn, size: s.mark }));
             }
             line.push(self.words(format!("{id}.l"), label, s.body, None).style(|s| s.grow = 1.));
             line.extend(value.filter(|v| !v.is_empty()).map(|v| self.words(format!("{id}.v"), v, s.figure, Some(&self.look.ink3))));

@@ -266,7 +266,7 @@ impl Cx<'_> {
             v.style.h = Some(Len::Pt(h));
         }
         self.pressable(n, i, &mut v);
-        let y = if n.kind == "sparkline" { 0. } else { 8. };
+        let y = if n.kind == "sparkline" { 0. } else if self.phone() { 12. } else { 8. };
         if title.is_empty() && sub.is_empty() {
             return self.inset(i, v, y);
         }

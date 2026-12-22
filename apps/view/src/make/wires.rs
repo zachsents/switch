@@ -320,6 +320,9 @@ impl Cx<'_> {
             let ink = (armed || aimed).then(|| l.go.clone());
             port.style.paint.lines = std::array::from_fn(|_| Some(Edge { weight: Weight::Section, ink: ink.clone() }));
             port.style.paint.bg.get_or_insert(if aimed { l.hover.clone() } else { l.bg.clone() });
+            if let Part::Text(t) = &mut port.part {
+                t.align = TextAlign::Center;
+            }
             port.said.label = p.key.clone();
             port.said.role = Some(Role::Button);
             port.said.hint = if to.is_empty() { "Not connected".into() } else { format!("Connected to {}", to.join(", ")) };
@@ -688,16 +691,18 @@ impl Cx<'_> {
         let ticks: Vec<(f32, String)> = (0..).map(|k| b.least.ceil() + f64::from(k) * every).take_while(|v| *v <= b.most).map(|v| (b.share(v), b.reads(self.ui, v))).collect();
         let ink = self.look.ink3.clone();
         self.painted(&format!("{}.scale", b.id), stamp(&(&ticks, &ink)), move |_, f| {
-            let mut ops = vec![];
-            let mut free = f32::NEG_INFINITY;
-            for (at, w) in &ticks {
+            // Where one's words start and end, and the side they're from.
+            let set = |(at, w): &(f32, String)| {
                 let (x, long) = (at * f.w, w.chars().count() as f32 * 6.2);
-                let (align, left) = if *at < 0.01 { (TextAlign::Start, 0.) } else if *at > 0.99 { (TextAlign::End, x - long) } else { (TextAlign::Center, x - long / 2.) };
-                if left >= free {
-                    ops.push(words(w, x, f.h / 2., align, Base::Middle, &ink));
-                    free = left + long + 6.;
-                }
-            }
+                if *at < 0.01 { (0., long, TextAlign::Start) } else if *at > 0.99 { (x - long, x, TextAlign::End) } else { (x - long / 2., x + long / 2., TextAlign::Center) }
+            };
+            // As many as there's room for, all as far apart.
+            let clear = |every: usize| {
+                let mut free = f32::NEG_INFINITY;
+                ticks.iter().step_by(every).map(set).all(|(from, to, _)| from >= std::mem::replace(&mut free, to + 6.))
+            };
+            let every = (1..=ticks.len()).find(|k| clear(*k)).unwrap_or(1);
+            let ops = ticks.iter().step_by(every).map(|t| words(&t.1, t.0 * f.w, f.h / 2., set(t).2, Base::Middle, &ink)).collect();
             Drawing { ops, again: None }
         })
         .style(|s| (s.grow, s.h) = (1., Some(Len::Pt(14.))))
@@ -794,12 +799,15 @@ impl Cx<'_> {
             kids.push(line("t", &s.title, &l.ink));
         }
         kids.push(line("w", &b.times(self.ui, s), &l.ink2));
-        let mut v = View::down(&name, 0., kids);
-        if let Part::Flow { justify, .. } = &mut v.part {
+        // Over it, so they never make it longer than it is.
+        let (none, room) = (Some(Len::Pt(0.)), Some(Len::Pt(8.)));
+        let mut said = View::down(format!("{name}.in"), 0., kids).style(|s| s.place = Some(Place { top: none, bottom: none, left: room, right: None }));
+        if let Part::Flow { justify, .. } = &mut said.part {
             *justify = Justify::Center;
         }
+        let mut v = View::down(&name, 0., vec![said]);
         let from = b.share(s.start);
-        v.style = Style { w: Some(Len::Of { of: b.share(s.end) - from }), pad: [0., 8., 0., 8.], clip: true, place: Some(Place { top: Some(Len::Pt(1.)), bottom: Some(Len::Pt(1.)), left: Some(Len::Of { of: from }), right: None }), ..v.style };
+        v.style = Style { w: Some(Len::Of { of: b.share(s.end) - from }), clip: true, place: Some(Place { top: Some(Len::Pt(1.)), bottom: Some(Len::Pt(1.)), left: Some(Len::Of { of: from }), right: None }), ..v.style };
         v.style.paint.bg = Some(ground);
         v.style.paint.lines[3] = Some(Edge { weight: Weight::Strong, ink: Some(lamp) });
         v.said = Said { role: Some(if still { Role::ListItem } else { Role::Button }), label: b.label(self.ui, s), ..Said::default() };

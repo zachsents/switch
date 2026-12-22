@@ -362,6 +362,8 @@ pub fn run(cx: &mut App) -> bool {
     if dir.is_none() && std::env::var_os("SWITCH_GPUI_SAMPLES").is_none() {
         return false;
     }
+    #[cfg(not(target_os = "macos"))]
+    crate::platform::fonts(cx);
     let widths: Vec<f32> = std::env::var("SWITCH_GPUI_WIDTHS").unwrap_or_else(|_| "260,400,700".into()).split(',').filter_map(|w| w.trim().parse().ok()).collect();
     let _ = std::fs::create_dir_all(&out);
     let high = Rc::new(Cell::new(0.));
