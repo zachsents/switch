@@ -175,8 +175,14 @@ struct VideoBox: View {
       } else {
         SIS.desk
         if let poster {
-          AsyncImage(url: poster) { $0.resizable().scaledToFill() } placeholder: { SIS.desk }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          SwiftUI.Group {
+            if JotPictures.drawn(poster.absoluteString) {
+              DrawnPicture(src: poster.absoluteString)
+            } else {
+              AsyncImage(url: poster) { $0.resizable().scaledToFill() } placeholder: { SIS.desk }
+            }
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         Button {
           play()

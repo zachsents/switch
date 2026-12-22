@@ -38,12 +38,14 @@ struct JotFeed: View {
       }
       .when(!feed.label.isEmpty) { $0.accessibilityElement(children: .ignore).accessibilityLabel(feed.label).accessibilityAddTraits(.isImage) }
       if let plate = node.kids.first {
-        JotKids([plate]).environment(\.plate, .tab).environment(\.jotInk, .white).environment(\.colorScheme, .dark)
+        JotKids([plate]).fixedSize(horizontal: false, vertical: true).environment(\.plate, .tab).environment(\.jotInk, .white).environment(\.colorScheme, .dark)
           .padding(.top, 8)
           .padding(.trailing, 8)
       }
       if node.kids.count > 1 {
         JotKids(node.kids.dropFirst())
+          // As tall as it is: the picture and its plate show over it.
+          .fixedSize(horizontal: false, vertical: true)
           .environment(\.plate, .under)
           .background(Color.black)
           .environment(\.colorScheme, .dark)

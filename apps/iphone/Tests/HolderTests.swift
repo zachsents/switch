@@ -176,4 +176,27 @@ import XCTest
     XCTAssertNil(FeedInputs.at(CGPoint(x: 40, y: 100), CGSize(width: 600, height: 300), picture))
     XCTAssertNil(FeedInputs.at(CGPoint(x: 10, y: 10), CGSize(width: 400, height: 300), .zero), "no frame yet")
   }
+
+  func testMarkdownsTablesAreRead() {
+    let md = "Hours\n\n| Day | Hours |\n| :-- | ---: |\n| Mon \\| Tue | `a|b` |\n| Wed |\n\nAfter\n```\n| a | b |\n| - | - |\n```"
+    guard case let pieces = MarkdownTable.pieces(md), pieces.count == 3, case .table(let table) = pieces[1] else { return XCTFail("\(MarkdownTable.pieces(md))") }
+    XCTAssertEqual(table.head, ["Day", "Hours"])
+    XCTAssertEqual(table.sides, [.leading, .trailing])
+    XCTAssertEqual(table.rows, [["Mon | Tue", "`a|b`"], ["Wed", ""]])
+    XCTAssertEqual(MarkdownTable.pieces("a | b\nnot dashes"), [.words("a | b\nnot dashes")])
+  }
+
+  /// An SVG is drawn, in its own colors at its own size.
+  func testAnSvgIsDrawn() async throws {
+    let src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='20'%3E%3Crect width='32' height='20' fill='%23ff0000'/%3E%3C/svg%3E"
+    let image = try await JotPictures.load(src)
+    XCTAssertEqual(image.size, CGSize(width: 32, height: 20))
+    var pixel: [UInt8] = [0, 0, 0, 0]
+    let context = CGContext(
+      data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    context?.draw(try XCTUnwrap(image.cgImage), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    XCTAssertGreaterThan(pixel[0], 200, "\(pixel)")
+    XCTAssertLessThan(pixel[1], 60, "\(pixel)")
+  }
 }

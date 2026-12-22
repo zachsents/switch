@@ -163,6 +163,7 @@ struct SvgPicture: View {
   private var view: WKWebView?
   private var last: Task<UIImage, Error>?
   private var loaded: CheckedContinuation<Void, Error>?
+  private var late: Task<Void, Never>?
 
   func draw(_ svg: String, size: CGSize?) async throws -> UIImage {
     let before = last
@@ -182,6 +183,13 @@ struct SvgPicture: View {
     let view = self.view ?? made()
     self.view = view
     view.frame = CGRect(origin: .zero, size: box)
+    // WebKit draws nothing for a view in no window: it's behind everything in the app's own meanwhile.
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    guard let window = scenes.flatMap(\.windows).first(where: { !$0.isHidden && $0.windowLevel == .normal }) ?? scenes.first?.windows.first else {
+      throw Blobs.Failed(reason: "Didn't draw")
+    }
+    window.insertSubview(view, at: 0)
+    defer { view.removeFromSuperview() }
     // As an image, so nothing in it runs or fetches.
     let page = """
       <!doctype html><meta name="viewport" content="width=\(Int(box.width)), initial-scale=1"><style>html,body{margin:0;background:transparent}\
@@ -191,6 +199,13 @@ struct SvgPicture: View {
     try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
       loaded = done
       view.loadHTMLString(page, baseURL: nil)
+      // One that never ends would hold up every one after it.
+      late = Task { [weak self] in
+        try? await Task.sleep(for: .seconds(15))
+        guard !Task.isCancelled else { return }
+        self?.view = nil
+        self?.settle(.failure(Blobs.Failed(reason: "Didn't draw")))
+      }
     }
     let shot = WKSnapshotConfiguration()
     shot.rect = CGRect(origin: .zero, size: box)
@@ -208,6 +223,8 @@ struct SvgPicture: View {
     view.isOpaque = false
     view.backgroundColor = .clear
     view.scrollView.backgroundColor = .clear
+    view.isUserInteractionEnabled = false
+    view.accessibilityElementsHidden = true
     view.navigationDelegate = self
     return view
   }
@@ -222,6 +239,7 @@ struct SvgPicture: View {
   }
 
   private func settle(_ how: Result<Void, Error>) {
+    late?.cancel()
     loaded?.resume(with: how)
     loaded = nil
   }
@@ -240,5 +258,18 @@ struct SvgPicture: View {
       if n.count == 4, n[2] > 0, n[3] > 0 { return CGSize(width: n[2], height: n[3]) }
     }
     return CGSize(width: 300, height: 150)
+  }
+}
+
+/// A picture drawn here (an SVG, one written in its address), filling the room it has.
+struct DrawnPicture: View {
+  let src: String
+  @State private var shown: UIImage?
+
+  var body: some View {
+    Color.clear
+      .overlay { if let shown = shown ?? JotPictures.cached(src) { Image(uiImage: shown).resizable().scaledToFill() } }
+      .clipped()
+      .task(id: src) { shown = try? await JotPictures.load(src) }
   }
 }

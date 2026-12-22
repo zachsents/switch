@@ -133,21 +133,34 @@ struct ModelStudio: View {
     }
   }
 
+  /// One written in its address, as a file to read, gone once it's read.
+  private static func written(_ src: String) throws -> URL? {
+    guard src.hasPrefix("data:") else { return nil }
+    guard let (data, type) = JotPictures.data(src) else { throw Blobs.Failed(reason: "Bad model") }
+    let kinds = ["stl", "3mf", "glb", "gltf", "obj", "usdz"]
+    let to = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).\(kinds.first { type.contains($0) } ?? "stl")")
+    try data.write(to: to)
+    return to
+  }
+
   /// The model at `src`: the first framed as it starts, each after it swapped in for the one shown.
   private func show(_ src: String) async {
-    guard src.hasPrefix("/blobs/") else { return }
+    guard src.hasPrefix("/blobs/") || src.hasPrefix("data:") else { return }
     let name = name.isEmpty ? "model.stl" : name
     let blob = String(src.dropFirst("/blobs/".count))
     let attachment = Attachment(blob: blob, name: name, type: "model/stl", size: 0)
     loading = true
     defer { loading = false }
     do {
-      let file = try await Blobs.model(attachment)
+      let written = try Self.written(src)
+      defer { if let written { try? FileManager.default.removeItem(at: written) } }
+      let ext = written?.pathExtension ?? attachment.ext
+      let file = if let written { written } else { try await Blobs.model(attachment) }
       if let scene {
-        let made = try await ModelScene.part(file, ext: attachment.ext, look: look, tight: false)
+        let made = try await ModelScene.part(file, ext: ext, look: look, tight: false)
         ModelScene.swap(scene, with: made)
       } else {
-        let made = try await ModelScene.make(file, ext: attachment.ext, tight: true, look: look)
+        let made = try await ModelScene.make(file, ext: ext, tight: true, look: look)
         aspect = min(max(made.aspect, 4 / 3), 2)
         if spin, !still {
           let turn = made.scene.rootNode.childNode(withName: "turn", recursively: false)

@@ -229,7 +229,7 @@ struct JotPart: View {
     case .mark(let mark): leaf { HouseMark(mark: mark.mark, size: mark.size * SIS.scale) }
     case .image(let image): leaf(least: 0, fills: true) { JotImage(node: node, image: image, boxed: own.style.h != nil || own.style.aspect != nil) }
     case .swatch(let swatch): leaf { JotSwatch(swatch: swatch) }
-    case .markdown(let md): leaf(least: 60) { Markdown(md).font(SIS.text(SIS.Size.body)).foregroundStyle(SIS.ink).tint(SIS.ink).textSelection(.enabled) }
+    case .markdown(let md): leaf(least: 60) { JotMarkdown(md: md) }
     case .code(let code): leaf(least: 0) { JotCode(code: code.code) }
 
     case .key(let key): JotKey(node: node, key: key, down: down, pad: pad)
