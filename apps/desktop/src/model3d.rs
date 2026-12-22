@@ -94,6 +94,10 @@ pub struct Show {
     pub material: Option<String>,
     pub color: Option<u32>,
     pub layer: Option<f32>,
+    /// Which way is up in its file, `y` or `z`; none, as its format has it.
+    pub up: Option<char>,
+    /// It turns by itself, until it's held.
+    pub spin: bool,
 }
 
 /// A surface: how rough, how metal, its print's layers (height in mm, 0 none, and their relief),
@@ -228,16 +232,19 @@ fn printed(vertices: Vec<Vertex>) -> Mesh {
 }
 
 /// The model's triangles, upright.
-fn parse(data: &[u8], name: &str) -> Option<Mesh> {
+fn parse(data: &[u8], name: &str, up: Option<char>) -> Option<Mesh> {
     let ext = extension(name);
     // A GLB by its bytes whatever it's named: the core's light copy of a USDZ is one.
-    if ext == "glb" || ext == "gltf" || data.starts_with(b"glTF") {
-        return gltf_mesh(data);
+    let (mut mesh, own) = if ext == "glb" || ext == "gltf" || data.starts_with(b"glTF") {
+        (gltf_mesh(data)?, 'y')
+    } else if ext == "obj" {
+        (obj_mesh(data)?, 'y')
+    } else {
+        (if ext == "3mf" { three_mf(data)? } else { stl(data)? }, 'z')
+    };
+    if up.unwrap_or(own) != 'z' {
+        return Some(mesh);
     }
-    if ext == "obj" {
-        return obj_mesh(data);
-    }
-    let mut mesh = if ext == "3mf" { three_mf(data)? } else { stl(data)? };
     // Printing files are Z-up: turned -90° about X.
     for part in &mut mesh.parts {
         for v in &mut part.vertices {
@@ -746,6 +753,11 @@ base::kept! {
 
 fn gpu() -> Option<&'static Gpu> {
     GPU.get_or_init(Gpu::new).as_ref()
+}
+
+/// The same device, for what else is drawn with wgpu off screen (a widget's shader).
+pub fn device() -> Option<(&'static wgpu::Device, &'static wgpu::Queue)> {
+    gpu().map(|g| (&g.device, &g.queue))
 }
 
 /// A model's buffers on the GPU, while it's drawn, and the floor under it seen from beneath.
@@ -1279,7 +1291,7 @@ impl Shot {
 fn build(data: Vec<u8>, name: &str, show: &Show, dark: bool, like: Option<(Vec3, f32, f32)>, shot: Shot) -> Option<Loaded> {
     // The device is made with the first model, so one the system refuses is that model's error.
     let gpu = gpu()?;
-    let mut mesh = parse(&data, name)?;
+    let mut mesh = parse(&data, name, show.up)?;
     dress(&mut mesh, show);
     let (middle, radius) = match like {
         Some((middle, radius, _)) => {
@@ -1412,6 +1424,9 @@ struct Live {
     /// Where the camera was when it last moved.
     last: Vec3,
     drag: Option<Point<Pixels>>,
+    /// Not held yet, so it may turn by itself, and when it last did.
+    framed_spin: bool,
+    spun: Option<Instant>,
     height: f32,
     /// Moved since its frame was drawn.
     dirty: bool,
@@ -1579,7 +1594,7 @@ impl ModelView {
                     Err(m) if matches!(v.load, Load::Ready(_)) => log::warn!("model {route}: {m}"),
                     Err(m) => v.load = Load::Failed(m),
                 }
-                if v.auto || v.full {
+                if v.auto || v.full || v.show.spin {
                     v.wake(None, cx);
                 }
                 cx.notify();
@@ -1667,6 +1682,8 @@ impl ModelView {
             delta: (0., 0.),
             last: eye,
             drag: None,
+            framed_spin: true,
+            spun: None,
             height: 1.,
             dirty: true,
             dark: Look::get(cx).dark,
@@ -1787,7 +1804,16 @@ impl ModelView {
         if self.auto {
             live.rotate(TAU / 300., 0.);
         }
-        let moving = live.update();
+        // Turning by itself: once round every 20 seconds, still in its frame, till it's turned by hand.
+        let spinning = self.show.spin && live.framed_spin && window.content_mask().bounds.intersects(&bounds);
+        if spinning && let Some(from) = live.spun.replace(Instant::now()) {
+            let by = TAU * from.elapsed().as_secs_f32().min(0.1) / 20.;
+            live.eye = Mat3::from_rotation_y(by) * live.eye;
+            live.last = live.eye;
+            live.framed = false;
+            live.dirty = true;
+        }
+        let moving = live.update() || spinning;
         let stale = live.targets.as_ref().is_none_or(|t| t.size != size);
         if moving || live.dirty || stale || live.frame.is_none() {
             live.dirty = false;
@@ -1906,6 +1932,7 @@ impl Render for ModelView {
                         cx.listener(|this, e: &MouseDownEvent, _, cx| {
                             if let Some(live) = &mut this.live {
                                 live.drag = Some(e.position);
+                                live.framed_spin = false;
                                 cx.notify();
                             }
                         }),
@@ -2001,6 +2028,7 @@ pub fn measure(path: String, cx: &mut App) {
         material: asked.next().filter(|m| !m.is_empty()).map(str::to_string),
         color: asked.next().and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok()),
         layer: None,
+        ..Show::default()
     };
     let view = cx.new(|cx| {
         let mut v = ModelView::new(&path, &name, show.clone(), Source::File(PathBuf::from(&path)), cx);
@@ -2028,7 +2056,7 @@ mod tests {
 
     #[test]
     fn a_usdz_reads_as_its_light_copy() {
-        let mesh = parse(USDZ_LIGHT, "duck-supports.usdz").expect("the light copy of a USDZ reads");
+        let mesh = parse(USDZ_LIGHT, "duck-supports.usdz", None).expect("the light copy of a USDZ reads");
         assert_eq!(mesh.parts.len(), 2);
         assert_eq!(mesh.triangles(), 12 + 4);
         assert!(!mesh.printed);

@@ -67,7 +67,7 @@ fn csp_of(csp: &Value) -> String {
 /// The page with its CSP first in its head, as the catalog's `injectCspMeta` does: the page parsed
 /// as a browser parses it (so a `<head>` in a comment, a script, a title or an attribute is only
 /// words), the meta the real head's first child, the document written out again.
-fn with_csp(html: &str, csp: &Value) -> String {
+pub fn with_csp(html: &str, csp: &Value) -> String {
     use html5ever::{LocalName, QualName, ns};
     use scraper::{Html, Node, Selector};
     let mut doc = Html::parse_document(html);
@@ -245,7 +245,7 @@ pub struct PageHost {
     dark: bool,
 }
 
-fn sig_of(html: &str) -> u64 {
+pub fn sig_of(html: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     html.hash(&mut h);
     h.finish()

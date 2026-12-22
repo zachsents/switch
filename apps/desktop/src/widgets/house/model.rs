@@ -18,7 +18,7 @@ use gpui::{AnyElement, App, Context, Entity, IntoElement, ParentElement, Styled,
 use serde_json::Value;
 
 use crate::a2ui::{self, Pressed};
-use switch_ui::look::u;
+use switch_ui::look::{Look, u};
 use crate::model3d::{self, ModelView, Show};
 use crate::widgets::render::Ctx;
 
@@ -48,7 +48,7 @@ fn asked(c: &Value, ctx: &Ctx) -> Option<(String, String, Value)> {
     }
 }
 
-fn hex(s: &str) -> Option<u32> {
+pub fn hex(s: &str) -> Option<u32> {
     let h = s.trim().trim_start_matches('#');
     (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
 }
@@ -62,6 +62,7 @@ pub fn model(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
         material: Some(s.text(c, "material")).filter(|m| !m.is_empty()),
         color: hex(&s.text(c, "color")),
         layer: s.number(c, "layer").map(|v| v as f32),
+        ..Show::default()
     };
     let view: Entity<ModelView> = ctx.state(c, "model", window, cx, move |_, cx| model3d::new_widget_view(show, cx));
     model3d::widget_view(&view, &src, &name, cx);
@@ -97,13 +98,17 @@ pub fn model(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
         let calling = building.read(cx).calling;
         view.update(cx, |v, _| v.set_asked(calling));
     }
+    studio(view, !s.text(c, "error").is_empty(), &l, cx)
+}
+
+/// The model in its frame, at the shape it takes, a mark in its corner when its build `failed`.
+pub fn studio(view: Entity<ModelView>, failed: bool, l: &Look, cx: &App) -> AnyElement {
     let shape = view.read(cx).shape().unwrap_or(1.6).clamp(4. / 3., 2.);
-    let failed = !s.text(c, "error").is_empty();
     let mut frame = div().relative().w_full().overflow_hidden();
     frame.style().aspect_ratio = Some(shape);
     frame
         .child(view)
-        .when(failed, |d| d.child(div().absolute().top(u(10.)).left(u(10.)).child(switch_ui::marks::stop(px(12.), &l))))
+        .when(failed, |d| d.child(div().absolute().top(u(10.)).left(u(10.)).child(switch_ui::marks::stop(px(12.), l))))
         .into_any_element()
 }
 

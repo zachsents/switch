@@ -169,12 +169,14 @@ pub unsafe extern "C" fn switch_view_settled(ui: *mut c_void, call: *const u8, c
     give(&unsafe { on(ui, |ui| ui.settled(call, got)) })
 }
 
+/// `why`: a few words beside a no; empty when there are none.
+///
 /// # Safety
 /// As the module says.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn switch_view_answered(ui: *mut c_void, call: *const u8, call_len: usize, yes: bool) -> Text {
-    let call = unsafe { words(call, call_len) };
-    give(&unsafe { on(ui, |ui| ui.answered(call, yes)) })
+pub unsafe extern "C" fn switch_view_answered(ui: *mut c_void, call: *const u8, call_len: usize, yes: bool, why: *const u8, why_len: usize) -> Text {
+    let (call, why) = unsafe { (words(call, call_len), words(why, why_len)) };
+    give(&unsafe { on(ui, |ui| ui.answered(call, yes, why)) })
 }
 
 /// # Safety
@@ -227,4 +229,30 @@ pub unsafe extern "C" fn switch_view_shader(ui: *mut c_void, view: *const u8, vi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn switch_view_sample(opened: bool) -> Text {
     give(&if opened { crate::sample::opened() } else { crate::sample::all() })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    /// Every function a source names after `lead`, and how many arguments it takes.
+    fn named(source: &str, lead: &str) -> BTreeMap<String, usize> {
+        let code: String = source.lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(|l| [l, "\n"]).collect();
+        code.split(lead)
+            .skip(1)
+            .filter_map(|rest| {
+                let (name, rest) = rest.split_once('(')?;
+                let takes = rest.split_once(')')?.0;
+                Some((name.to_string(), takes.split(',').filter(|a| !a.trim().is_empty()).count()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_header_declares_what_there_is() {
+        let c = named(include_str!("../include/switch_view.h"), "switch_view_");
+        let rust = named(include_str!("ffi.rs").split("mod tests").next().unwrap_or_default(), "fn switch_view_");
+        assert!(c.len() > 15);
+        assert_eq!(c, rust);
+    }
 }

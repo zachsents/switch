@@ -29,6 +29,7 @@ pub struct WidgetWindow {
     focus: FocusHandle,
     /// Made roomier for a document, once.
     grown: bool,
+    held: crate::widgets::jot::holder::Held,
 }
 
 /// Opens a widget's window: its handle once it's open (gpui opens a window a turn later).
@@ -62,6 +63,13 @@ pub fn find(view: &View, cx: &App) -> Option<gpui::AnyWindowHandle> {
     })
 }
 
+/// A window's size at a widget's own shape under its band: as wide as it is, or narrower when that's
+/// taller than the screen.
+fn shaped(ratio: f32, wide: f32, band: f32, most: (f32, f32)) -> gpui::Size<gpui::Pixels> {
+    let w = wide.min(most.0).min((most.1 - band) * ratio);
+    size(px(w.round()), px((w / ratio + band).round()))
+}
+
 impl WidgetWindow {
     fn new(view: View, cx: &mut Context<Self>) -> Self {
         let input = view.input.as_ref().map(|i| i.to_string()).unwrap_or_else(|| "{}".into());
@@ -69,7 +77,7 @@ impl WidgetWindow {
         cx.observe(&Host::entity(cx), |_, _, cx| cx.notify()).detach();
         let pictures = WebPictures::entity(cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
-        WidgetWindow { view, key, focus: cx.focus_handle(), grown: false }
+        WidgetWindow { view, key, focus: cx.focus_handle(), grown: false, held: None }
     }
 }
 
@@ -93,7 +101,17 @@ impl WidgetWindow {
         // A document fills the window, under its own title, and scrolls itself; it's given room to
         // read beside its threads once, as it first shows.
         let mut fills: Option<String> = None;
+        // What a widget in Jot says of its window: its title, whether it fills it, the shape it asks for.
+        let mut meta = None;
+        let held = Host::held(&mut self.held, &self.key, switch_view::env::Spot::Window, 0, cx);
         let content = match surface {
+            _ if held.is_some() => {
+                let held = held.expect("just seen");
+                let m = held.read(cx).meta();
+                fills = m.fills.then(|| m.title.clone());
+                meta = Some(m);
+                held.into_any_element()
+            }
             Some(s) => {
                 let mut ctx = Ctx::new(&self.key, s, l);
                 ctx.in_window = true;
@@ -120,6 +138,13 @@ impl WidgetWindow {
                 window.resize(to);
             }
         }
+        if let Some(ratio) = meta.as_ref().and_then(|m| m.ratio).filter(|r| *r > 0. && !self.grown) {
+            self.grown = true;
+            let band = f32::from(u(30.).to_pixels(window.rem_size()));
+            let screen = window.display(cx).map(|d| d.visible_bounds().size).unwrap_or(size(px(1440.), px(900.)));
+            window.resize(shaped(ratio, f32::from(window.bounds().size.width), band, (f32::from(screen.width) - 40., f32::from(screen.height) - 40.)));
+        }
+        let title = meta.map(|m| m.title).or_else(|| fills.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| self.view.name.clone());
         div()
             .track_focus(&self.focus)
             .on_key_down(|e: &KeyDownEvent, window, _| {
@@ -153,7 +178,7 @@ impl WidgetWindow {
                             crate::platform::appkit::start_move(window);
                         }
                     })
-                    .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(15.)).child(SharedString::from(fills.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| self.view.name.clone()).to_uppercase())))
+                    .child(div().min_w_0().truncate().font_family(SIGN).font_weight(FontWeight::BOLD).text_size(u(15.)).line_height(u(15.)).child(SharedString::from(title.to_uppercase())))
                     .when(cfg!(windows), |d| d.child(div().flex_1()).child(switch_ui::kit::caption_keys(window, &l))),
             )
             .child(match fills {

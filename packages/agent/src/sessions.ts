@@ -79,7 +79,7 @@ import type { Host, Machine, Window } from "./hosts.ts"
 import { adapters, effortRefusal, inShare, overflowRoute, route } from "./route.ts"
 import type { Share } from "./route.ts"
 import type { Image, Runner } from "./provider.ts"
-import { build, recent } from "./transcript.ts"
+import { build, paysToRebuild, recent } from "./transcript.ts"
 import { absorb, endOf, event, newTurn, owe, steerPriority, takesUp } from "./turn.ts"
 import type { Running } from "./turn.ts"
 import type { ReportsShape, Step } from "./slots.ts"
@@ -129,7 +129,7 @@ export interface SessionsConfig {
   readonly cacheTtlMs?: number
   /** Rebuilt just before the cache expires when at least this big. */
   readonly compactIdleTokens?: number
-  /** Rebuilt right after a turn when at least this big. */
+  /** Rebuilt right after a turn when at least this big, if that makes it enough smaller. */
   readonly compactTokens?: number
   /** Tokens of exchanges a rebuild keeps, newest first. */
   readonly keepTokens?: number
@@ -777,6 +777,12 @@ const historyRead = defineRead(
     ),
   { urgent: "heavy" },
 )
+/** How many characters of the record a rebuild would keep. */
+const rebuiltRead = defineRead(
+  "agent/sessions/rebuilt",
+  (db, thread: ThreadId, full: number, budget: number) =>
+    recent((before, limit) => itemsBefore(db, thread, before, limit), { full, budget }).chars,
+)
 const taskEndRead = defineRead(
   "agent/sessions/task-end",
   (db, task: ThreadId, status: string, turn: string) => taskEnd(db, task, status, turn),
@@ -1193,7 +1199,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       } else if (live.once) {
         yield* close(live)
       } else if (end.context >= compactTokens) {
-        yield* fork(compact(t.thread.thread))
+        yield* fork(compactIfSmaller(t.thread.thread, end.context))
       } else {
         yield* arm(t.thread.thread, Date.now(), end.context)
       }
@@ -1519,6 +1525,15 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         }
       }),
     )
+
+  // Right after a turn its cache is warm: a session that would come back about as big stays, and
+  // is rebuilt only if it's left idle until its cache expires (`arm`).
+  const compactIfSmaller = (thread: ThreadId, context: number) =>
+    Effect.gen(function* weighing() {
+      const endedAt = Date.now()
+      const chars = yield* brain.read(rebuiltRead, thread, full, keepTokens)
+      yield* paysToRebuild(chars, context) ? compact(thread) : arm(thread, endedAt, context)
+    })
 
   const inject = Effect.fnUntraced(function* injecting(
     live: Live,

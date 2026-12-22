@@ -5,9 +5,6 @@ interface Message {
   readonly t?: string
   readonly canvas?: OffscreenCanvas
   readonly bitmap?: ImageBitmap
-  readonly w?: number
-  readonly h?: number
-  readonly dpr?: number
 }
 
 /** The page's canvas for each one given to a sandbox. */
@@ -26,7 +23,6 @@ Object.assign(globalThis, { drawing })
 
 export default class PageWorker extends Worker {
   private shown: HTMLCanvasElement | null = null
-  private size = ""
 
   constructor() {
     const script = document.querySelector("#jot-sandbox")?.textContent ?? ""
@@ -59,16 +55,6 @@ export default class PageWorker extends Worker {
     if (message.t === "init" && message.canvas !== undefined) {
       this.shown = shownOn.get(message.canvas) ?? null
     }
-    // A new size wipes what's drawn, so one that's no news isn't sent; nor is none at all, a canvas out of
-    // sight in a tab not shown, which can't be drawn at it.
-    const { t, w = 0, h = 0, dpr = 1 } = message
-    const size = [w, h, dpr].join("x")
-    const news = w > 0 && h > 0 && size !== this.size
-    if (t === "init" || t === "resize") {
-      this.size = news ? size : this.size
-    }
-    if (t !== "resize" || news) {
-      super.postMessage(message, Array.isArray(given) ? { transfer: given } : given)
-    }
+    super.postMessage(message, Array.isArray(given) ? { transfer: given } : given)
   }
 }

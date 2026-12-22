@@ -78,6 +78,26 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A picture's file turned, as a PNG's.
+fn turn(bytes: &[u8], by: u16, across: bool, down: bool) -> Option<Vec<u8>> {
+    let mut i = image::load_from_memory(bytes).ok()?;
+    i = match by % 360 {
+        90 => i.rotate90(),
+        180 => i.rotate180(),
+        270 => i.rotate270(),
+        _ => i,
+    };
+    if across {
+        i = i.fliph();
+    }
+    if down {
+        i = i.flipv();
+    }
+    let mut out = std::io::Cursor::new(vec![]);
+    i.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
 impl WebPictures {
     pub fn entity(cx: &mut App) -> Entity<WebPictures> {
         if let Some(h) = cx.try_global::<Handle>() {
@@ -111,6 +131,38 @@ impl WebPictures {
         None
     }
 
+    /// The picture at `url` turned clockwise by quarters, then mirrored across, then down: made once,
+    /// off the main thread, and kept beside its own.
+    pub fn turned(url: &str, by: u16, across: bool, down: bool, cx: &mut App) -> Option<Arc<Image>> {
+        let own = Self::get(url, cx)?;
+        if by.is_multiple_of(360) && !across && !down {
+            return Some(own);
+        }
+        let key = format!("{url}#turned-{by}-{across}-{down}");
+        let this = Self::entity(cx);
+        match this.read(cx).held.get(&key) {
+            Some(Held::Ready(img)) => return Some(img.clone()),
+            Some(Held::Loading) => return None,
+            // What can't be turned (a drawing's file) shows as it is.
+            Some(Held::Failed) => return Some(own),
+            None => {}
+        }
+        this.update(cx, |p, cx| {
+            p.held.insert(key.clone(), Held::Loading);
+            let job = cx.background_executor().spawn(async move { turn(&own.bytes, by, across, down) });
+            cx.spawn(async move |this, cx| {
+                let made = job.await;
+                this.update(cx, |p, cx| {
+                    p.held.insert(key, made.map(|b| Held::Ready(Arc::new(Image::from_bytes(ImageFormat::Png, b)))).unwrap_or(Held::Failed));
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        });
+        None
+    }
+
     fn fetch(&mut self, url: String, cx: &mut Context<Self>) {
         self.held.insert(url.clone(), Held::Loading);
         let job = cx.global::<Net>().fetch_url(url.clone());
@@ -124,5 +176,25 @@ impl WebPictures {
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_turns_then_mirrors() {
+        // Two pixels side by side: red, then blue.
+        let two = image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        let mut file = std::io::Cursor::new(vec![]);
+        two.write_to(&mut file, image::ImageFormat::Png).unwrap();
+        let got = |by, across, down| image::load_from_memory(&turn(file.get_ref(), by, across, down).unwrap()).unwrap().to_rgba8();
+        let red = image::Rgba([255, 0, 0, 255]);
+        let (a, b, c) = (got(90, false, false), got(90, false, true), got(0, true, false));
+        assert_eq!((a.dimensions(), *a.get_pixel(0, 0)), ((1, 2), red));
+        assert_eq!(*b.get_pixel(0, 1), red);
+        assert_eq!(*c.get_pixel(1, 0), red);
+        assert!(turn(b"<svg/>", 90, false, false).is_none());
     }
 }

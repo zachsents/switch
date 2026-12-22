@@ -18,7 +18,7 @@ import { BASIC_CATALOG, defineApp, tool } from "switch-ext-kit"
 
 import { Gateway, inProcess, widgetRoute } from "../gateway.ts"
 import { keepView } from "../views.ts"
-import { compileJot } from "./compile.ts"
+import { compileJot, jotMessages } from "./compile.ts"
 import { mended } from "./fences.ts"
 import { drawPlot } from "./plot-draw.ts"
 import { asksIn, jotConfig, madeOf } from "./records.ts"
@@ -362,6 +362,21 @@ test("a chart comes back drawn in its room, or says why not", async () => {
   const far = { ...spec, data: { url: "file:///etc/hosts" } }
   const refused = await post("widget_plot", "p2", { spec: far, dark: true, w: 300, h: 160 })
   expect(refused).toMatchObject({ status: 400, said: { isError: true } })
+})
+
+test("what a script made is as it was left, and what the tool answers is the tool's", () => {
+  const values = { level: 5, count: 3, jobs: [] }
+  const data = { jobs: [{ name: "Nightly" }] }
+  const [shown] = jotMessages("both", RIGHT, data, { values })
+  expect(shown).toMatchObject({
+    createSurface: { dataModel: { level: 5, count: 3, ...data }, kept: ["count"] },
+  })
+  // In a view the agent made nothing else keeps its rows.
+  const todo = [{ id: "a", name: "Milk", done: true }]
+  const view = `col @todo\n  checkbox ^done "{^name}"\ndata @todo\n  \`\`\`json\n  [{"id": "a", "name": "Milk", "done": false}]\n  \`\`\`\n`
+  const [made] = jotMessages("view", view, {}, { values: { todo } })
+  expect(made).toMatchObject({ createSurface: { dataModel: { todo }, kept: ["todo"] } })
+  expect(JSON.stringify(jotMessages("both", RIGHT, data))).not.toContain("kept")
 })
 
 test("what isn't a widget's post is refused", async () => {

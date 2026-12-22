@@ -17,6 +17,9 @@ pub enum Event {
     /// A control's new value, as it changes: a switch's bool, a slider's number, a field's words, a
     /// choice's value.
     Change { value: Value },
+    /// Where the caret is in a field that `tells`, in characters from its start: before its Change, and
+    /// when it moves.
+    Caret { at: u32 },
     /// It's settled: a slider let go, a field's submit key, a Pick's Set, an Entry's Enter.
     Commit { value: Value },
     /// A menu's or a swipe's item.
@@ -37,13 +40,19 @@ pub enum Event {
     Pointer { kind: String, x: f32, y: f32 },
     /// A pinch: `by` times larger since the last, about a point in the view's box.
     Zoom { by: f32, x: f32, y: f32 },
+    /// The wheel, or two fingers on a trackpad: how far what's in it goes, in points.
+    Wheel { dx: f32, dy: f32 },
     /// How far a Scroll is scrolled, the size of what it shows, and of what it holds.
     Scroll { x: f32, y: f32, w: f32, h: f32, inner_w: f32, inner_h: f32 },
     /// Its box, from the widget's own top left.
     Size { x: f32, y: f32, w: f32, h: f32 },
+    /// A picture that's told its `size` has loaded: its own size, in pixels, before it's turned.
+    Loaded { w: f32, h: f32 },
     /// `item` dropped in the list this is sent to, before the one now at `index` (as the list is
     /// without it); `from` the view id of the list it came from.
     Moved { item: String, from: String, index: usize },
+    /// `item` dropped on `into`, another of the list this is sent to, which `nest`s.
+    Into { item: String, from: String, into: String },
     /// The items a rectangle touches; `add` keeps those picked already.
     Lasso { items: Vec<String>, #[serde(default)] add: bool },
     Files { files: Vec<Dropped> },

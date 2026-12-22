@@ -19,6 +19,7 @@ use ui_sdk::components::input::{Input, InputOptions, TextFieldKind, Textarea, Te
 
 use switch_ui::kit::{self, Btn};
 use switch_ui::look::{Look, u};
+use crate::widgets::at::At;
 use crate::widgets::basic::{check_mark, data, held, line2_b, problems, share};
 use crate::widgets::render::Ctx;
 
@@ -157,12 +158,16 @@ pub fn text_field(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> An
 /// A box to tick, a small raised key on its ledge; ticked, it's down and solid ink with a check;
 /// lit under the pointer while it isn't.
 pub fn tick_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
-    let l = *l;
-    box_face(kit::focusable(div().id(id), &l).rounded(u(4.)), on, &l).when(on, |d| d.child(check_mark(l.bg)))
+    box_of(id, on, l).when(on, |d| d.child(check_mark(l.bg)))
+}
+
+/// The tick box's face, whatever is in it.
+pub fn box_of(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
+    box_face(kit::focusable(div().id(id), l).rounded(u(4.)), on, l)
 }
 
 /// A round box to choose, the same key round; chosen, down and solid ink with a dot.
-fn ring_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
+pub fn ring_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
     let l = *l;
     box_face(div().id(id).focus_visible(move |s| s.shadow(kit::ring(&l))).rounded_full(), on, &l).when(on, |d| d.child(div().size(px(5.)).rounded_full().bg(l.bg)))
 }
@@ -652,7 +657,16 @@ pub fn slider(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEle
         let v = (v * 1e9).round() / 1e9;
         set(if v.fract() == 0. && v.abs() < 9e15 { json!(v as i64) } else { json!(v) }, cx)
     });
-    let line = div()
+    let unit = ctx.scope.words(c, "unit");
+    let places = divisions.map(|_| step);
+    let line = slid(&label, &figure(value, places, &unit), &figure(max, places, &unit), track(ctx.id(c, "thumb"), if label.is_empty() { "Value" } else { &label }, drag, focus, value, min, max, step, true, &l, change, cx), &l);
+    share(line2_b(div().flex().flex_col(), &l), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
+}
+
+/// A slider's line: its label, its track, and its figure on the drum (`widest` its largest, for the
+/// drum's wheels).
+pub fn slid(label: &str, figure: &str, widest: &str, track: AnyElement, l: &Look) -> gpui::Div {
+    div()
         .flex()
         .h(u(24.))
         .items_center()
@@ -660,15 +674,10 @@ pub fn slider(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEle
         .px(u(8.))
         .text_size(u(13.))
         // Its label in a column of its own, so sliders one under another line up.
-        .when(!label.is_empty(), |d| d.child(div().flex_none().min_w(u(64.)).text_color(l.ink2).child(label.clone())))
-        .child(track(ctx.id(c, "thumb"), if label.is_empty() { "Value" } else { &label }, drag, focus, value, min, max, step, true, &l, change, cx))
+        .when(!label.is_empty(), |d| d.child(div().flex_none().min_w(u(64.)).text_color(l.ink2).child(label.to_string())))
+        .child(track)
         // Its figure in a column of its own too, so the tracks end together.
-        .child({
-            let unit = ctx.scope.words(c, "unit");
-            let places = divisions.map(|_| step);
-            div().flex_none().min_w(u(56.)).flex().justify_end().child(drum(&figure(value, places, &unit), &figure(max, places, &unit), &l))
-        });
-    share(line2_b(div().flex().flex_col(), &l), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
+        .when(!figure.is_empty(), |d| d.child(div().flex_none().min_w(u(56.)).flex().justify_end().child(drum(figure, widest, l))))
 }
 
 /// A value's date or time as its field takes one: no zone, no seconds.
@@ -811,13 +820,22 @@ fn calendar(picker: &Entity<DatePicker>, l: &Look, cx: &App) -> Option<AnyElemen
 /// the data model in ISO 8601 as A2UI's own writes it: a date, a time, or both, keeping the other
 /// half of what was there (today's date, midnight).
 pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
     let time = ctx.scope.flag(c, "enableTime");
     let date = ctx.scope.prop(c, "enableDate").as_bool().unwrap_or(!time);
     let (value, set) = held(c, ctx, "value", Value::String(ctx.scope.text(c, "value")), window, cx);
     let value = value.as_str().unwrap_or_default().to_string();
     let (min, max) = (ctx.scope.text(c, "min"), ctx.scope.text(c, "max"));
     let label = ctx.scope.words(c, "label");
+    let line = when(&ctx.at(c), label, value, date, time, (min, max), "", Rc::new(set), window, cx);
+    share(line2_b(div().flex().flex_col(), &ctx.look), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
+}
+
+/// The line: `label`, then its date and its time, `set` hearing each change in ISO 8601 (a time with
+/// its date to the second, alone "09:30"). `says`: its words while it holds none, instead of how a
+/// date is written and an empty time.
+#[allow(clippy::too_many_arguments)]
+pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (min, max): (String, String), says: &str, set: Rc<dyn Fn(Value, &mut App)>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let l = here.look;
     let field = kit::field_style();
     let segment = move |kind: DateInputSegmentType| {
         let s = kit::field_style()
@@ -827,10 +845,10 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
         if kind == DateInputSegmentType::DayPeriod { s.width_ch(2.6) } else { s.width_ch(2.) }
     };
     let (dmin, dmax, tmin, tmax) = (part(&min, true), part(&max, true), part(&min, false), part(&max, false));
-    let fields_focus = ctx.state(c, "fields", window, cx, |_, cx| cx.focus_handle()).read(cx).clone();
+    let fields_focus = here.state("fields", window, cx, |_, cx| cx.focus_handle()).read(cx).clone();
     // Its halves are made for what it's given: a new `min` or `max`, or another half, makes them
     // again, so the bounds are always the model's.
-    let state = ctx.state(c, &format!("when:{date}:{time}:{min}:{max}"), window, cx, |window, cx| {
+    let state = here.state(&format!("when:{date}:{time}:{min}:{max}:{says}"), window, cx, |window, cx| {
         let sink: Rc<RefCell<(String, Option<Rc<dyn Fn(Value, &mut App)>>)>> = Rc::default();
         // Whether the calendar is open, and when a press opened it; the picker, to tell it.
         let opened: Rc<std::cell::Cell<(bool, Option<std::time::Instant>)>> = Rc::new(std::cell::Cell::new((false, None)));
@@ -838,7 +856,7 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
         let date_picker = date.then(|| {
             let sink = sink.clone();
             let mut o = DatePickerOptions::default()
-                .placeholder("mm/dd/yyyy")
+                .placeholder(if says.is_empty() { "mm/dd/yyyy".to_string() } else { says.to_string() })
                 .on_open_change({
                     let opened = opened.clone();
                     let held_picker = held_picker.clone();
@@ -906,7 +924,7 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
     });
     let (picker, clock, given) = {
         let w = state.read(cx);
-        *w.sink.borrow_mut() = (value.clone(), Some(Rc::new(set.clone())));
+        *w.sink.borrow_mut() = (value.clone(), Some(set.clone()));
         (w.date.clone(), w.time.clone(), w.given.clone())
     };
     // The model's value shows in both halves as it changes (one each half sent is already there).
@@ -928,7 +946,7 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
     }
     let mut fields: Vec<AnyElement> = vec![];
     if let Some(p) = &picker {
-        let input = DatePicker::input(p, false, cx).when(!label.is_empty(), |d| d.aria_label(label.clone())).w(px(92.));
+        let input = DatePicker::input(p, false, cx).when(!label.is_empty(), |d| d.aria_label(label.clone())).w(if value.is_empty() { px(92.).max(u(7.).to_pixels(window.rem_size()) * says.chars().count() as f32) } else { px(92.) });
         // A press on the date opens its calendar, as a Mac's date field does (⌥↓ too).
         let opener = p.clone();
         let opened = state.read(cx).opened.clone();
@@ -957,21 +975,25 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
         let root = TimeInput::root(t, cx);
         let segments = root.state().segments.clone();
         let t2 = t.clone();
-        fields.push(
-            root.flex()
-                .text_color(l.ink)
-                .items_center()
-                .h(u(24.))
-                .children(segments.iter().map(|seg| {
-                    TimeInput::segment(&t2, seg, cx)
-                        .with(move |el, st| if st.editable { el.h(u(20.)).px(px(1.)).rounded(u(3.)) } else { el.child(st.text.clone()).text_color(l.ink3) })
-                        .focus(move |s| s.bg(l.ink).text_color(l.bg))
-                        .into_any_element()
-                }))
-                .into_any_element(),
-        );
+        let segments = segments.iter().map(|seg| {
+            TimeInput::segment(&t2, seg, cx)
+                .with(move |el, st| if st.editable { el.h(u(20.)).px(px(1.)).rounded(u(3.)) } else { el.child(st.text.clone()).text_color(l.ink3) })
+                .focus(move |s| s.bg(l.ink).text_color(l.bg))
+                .into_any_element()
+        });
+        let root = root.flex().text_color(l.ink).items_center().h(u(24.));
+        // Empty and left alone, it says so in words (the date's, when it has one): its hours are there
+        // to press, unseen.
+        let quiet = value.is_empty() && !says.is_empty() && !fields_focus.contains_focused(window, cx);
+        fields.push(if quiet {
+            let unseen = div().flex().h_full().items_center().opacity(0.).children(segments);
+            let words = (!date).then(|| div().flex_none().whitespace_nowrap().text_color(l.ink3).child(says.to_string()));
+            root.relative().children(words).child(if date { unseen } else { unseen.absolute().top_0().left_0() }).into_any_element()
+        } else {
+            root.children(segments).into_any_element()
+        });
     }
-    let line = div()
+    div()
         .flex()
         .h(u(24.))
         .items_center()
@@ -983,7 +1005,7 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
             let to = fields_focus.clone();
             d.child(
                 div()
-                    .id(ctx.id(c, "label"))
+                    .id(here.id("label"))
                     .flex_none()
                     .text_color(l.ink2)
                     .on_click(move |_, window, cx| {
@@ -993,8 +1015,8 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
                     .child(SharedString::from(label)),
             )
         })
-        .child(div().flex().items_center().gap(u(10.)).track_focus(&fields_focus.clone().tab_stop(false)).children(fields));
-    share(line2_b(div().flex().flex_col(), &l), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
+        .child(div().flex().items_center().gap(u(10.)).track_focus(&fields_focus.clone().tab_stop(false)).children(fields))
+        .into_any_element()
 }
 
 trait FlagOf {

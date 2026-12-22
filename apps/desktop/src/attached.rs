@@ -444,6 +444,7 @@ fn gallery_of(media: &[Shown], at: &[usize], mode: Mode, size: Size, right: bool
     };
     crate::gallery::draw(
         Gallery {
+            at: None,
             key: SharedString::from(format!("{key}.gallery")),
             mode,
             place: if cell { Place::Cell } else { Place::Chat { right } },

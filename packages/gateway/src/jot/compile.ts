@@ -219,19 +219,19 @@ const compileNow = (source: string, names: readonly string[]): CompiledJot => {
 
 /** Sources kept compiled, the ones used last. */
 const KEPT = 256
-const kept = new Map<string, CompiledJot>()
+const compiled = new Map<string, CompiledJot>()
 
 /** A source compiled for data of these names: once, then kept. */
 export const compileJot = (source: string, names: readonly string[] = []): CompiledJot => {
   const sorted = names.toSorted()
   const key = Bun.hash(JSON.stringify([source, sorted])).toString(36)
-  const had = kept.get(key)
+  const had = compiled.get(key)
   const made = had ?? compileNow(source, sorted)
-  kept.delete(key)
-  kept.set(key, made)
-  const oldest = kept.keys().next()
-  if (kept.size > KEPT && oldest.done !== true) {
-    kept.delete(oldest.value)
+  compiled.delete(key)
+  compiled.set(key, made)
+  const oldest = compiled.keys().next()
+  if (compiled.size > KEPT && oldest.done !== true) {
+    compiled.delete(oldest.value)
   }
   return made
 }
@@ -251,7 +251,9 @@ export interface Asking {
 
 /**
  * A widget in Jot as a client that draws it gets it: one `createSurface`. A setting's #id is what the
- * placement's input says, any other what it was last set to, else its default.
+ * placement's input says, any other what it was last set to, else its default. What its script made (in an
+ * agent's view, what was done to its data too) is as it was left, named in `kept`: what the tool answers is
+ * the tool's.
  */
 export const jotMessages = (
   name: string,
@@ -265,8 +267,11 @@ export const jotMessages = (
     [...made.settings].flatMap((id) => (id in input ? [[id, input[id]]] : [])),
   )
   const values = Object.fromEntries(
-    Object.entries(held.values ?? {}).filter(([id]) => made.ids.has(id) && !made.settings.has(id)),
+    Object.entries(held.values ?? {}).filter(
+      ([id]) => (made.ids.has(id) || !(id in data)) && !made.settings.has(id),
+    ),
   )
+  const kept = Object.keys(values).filter((id) => !made.ids.has(id))
   return [
     {
       version: "1.0",
@@ -275,6 +280,7 @@ export const jotMessages = (
         catalogId: made.catalogId,
         dataModel: { ...data, ...made.defaults, ...values, ...settings },
         components: made.components,
+        ...(kept.length > 0 && { kept }),
         ...(held.asks !== undefined && held.asks.length > 0 && { asks: held.asks }),
       },
     },

@@ -355,8 +355,8 @@ fn controls() -> Vec<View> {
         View::new("select", Part::Select { options: opts(&["Single", "Double", "Suite"]), value: vec!["double".into()], placeholder: String::new(), many: false, find: false }).inset(4.),
         View::new("select.find", Part::Select { options: (1..=40).map(|i| Opt { value: format!("city-{i}"), label: format!("City {i}"), group: if i < 20 { "North".into() } else { "South".into() }, ..Opt::default() }).collect(), value: vec![], placeholder: "Pick a city".into(), many: false, find: true }).inset(4.),
         View::new("select.many", Part::Select { options: opts(&["Mon", "Tue", "Wed"]), value: vec!["mon".into(), "wed".into()], placeholder: "Days".into(), many: true, find: false }).inset(4.),
-        View::new("when", Part::When { value: "2026-12-24".into(), date: true, time: false, min: String::new(), max: String::new() }).inset(4.),
-        View::new("when.time", Part::When { value: "09:30".into(), date: false, time: true, min: String::new(), max: String::new() }).inset(4.),
+        View::new("when", Part::When { value: "2026-12-24".into(), date: true, time: false, min: String::new(), max: String::new(), placeholder: String::new() }).inset(4.),
+        View::new("when.time", Part::When { value: String::new(), date: false, time: true, min: String::new(), max: String::new(), placeholder: "Pick a time".into() }).inset(4.),
         View::new("wheel", Part::Wheel { options: (0..24).map(|h| Opt { value: h.to_string(), label: format!("{h:02}"), ..Opt::default() }).collect(), value: "9".into() }),
     ]
 }
@@ -383,15 +383,15 @@ fn opens() -> Vec<View> {
     ];
     let mut menu = View::new("menu", Part::Menu { items: items.clone(), context: false });
     menu.kids = vec![key("menu.key", KeyLook::Key, "Actions")];
-    let mut popup = View::new("popup", Part::Popup { open: false, side: Side::Bottom, align: Align::Start, hover: false, match_width: false });
+    let mut popup = View::new("popup", Part::Popup { open: false, side: Side::Bottom, align: Align::Start, hover: false, match_width: false, delay: 0 });
     popup.kids = vec![key("popup.key", KeyLook::Key, "Filters"), View::down("popup.in", 6., vec![text("popup.t", "What's in it"), key("popup.done", KeyLook::Go, "Done")]).inset(8.)];
-    let mut modal = View::new("modal", Part::Modal { open: false, kind: ModalKind::Dialog, title: "Edit profile".into(), detail: "Saved to your account".into(), snap: vec![] });
+    let mut modal = View::new("modal", Part::Modal { open: false, kind: ModalKind::Dialog, title: "Edit profile".into(), detail: "Saved to your account".into(), snap: vec![], free: false });
     modal.kids = vec![View::words("modal.t", "Its words and controls.", 13., 16.).inset(8.)];
     let mut swipe = View::new("swipe", Part::Swipe { end: vec![MenuItem { id: "archive".into(), label: "Archive".into(), ..MenuItem::default() }, MenuItem { id: "delete".into(), label: "Delete".into(), danger: true, ..MenuItem::default() }], start: vec![] });
     swipe.kids = vec![View::new("swipe.row", line("Slide me aside"))];
     let mut toast = View::new("toast", Part::Toast { open: false, ms: 5000 });
     toast.kids = vec![View::across("toast.in", 8., vec![text("toast.t", "Saved"), key("toast.undo", KeyLook::Flat, "Undo")])];
-    let mut pager = View::new("pager", Part::Pager { index: 1, per: 1 });
+    let mut pager = View::new("pager", Part::Pager { index: 1, per: 1, down: false });
     pager.kids = (1..=3).map(|i| cell(&format!("pager.{i}"), &format!("Page {i}"))).collect();
     vec![View::across("opens", 8., vec![menu, popup]).inset(6.), swipe, pager, modal, toast]
 }
@@ -411,7 +411,7 @@ fn lists() -> Vec<View> {
     let mut list = View::down("list", 0., (1..=4).map(|i| item(i, i == 2)).collect());
     list.on.keys = ["ArrowUp", "ArrowDown", "Home", "End"].iter().map(|k| k.to_string()).collect();
     list.on.letters = true;
-    list.on.sort = Some(Sort { axis: Axis::Down, group: String::new() });
+    list.on.sort = Some(Sort { axis: Axis::Down, group: String::new(), nest: false });
     list.said.role = Some(Role::ListBox);
     vec![list]
 }
@@ -438,7 +438,7 @@ fn charts() -> Vec<View> {
     vec![
         chart("bars", Chart::Bars { labels: days.clone(), series: two.clone(), stacked: false, horizontal: false, shown: km() }),
         chart("bars.stacked", Chart::Bars { labels: days.clone(), series: two.clone(), stacked: true, horizontal: false, shown: Shown { lit: Some(5), ..km() } }),
-        chart("bars.across", Chart::Bars { labels: days.clone(), series: two[..1].to_vec(), stacked: false, horizontal: true, shown: Shown { said: true, ..km() } }),
+        chart("bars.across", Chart::Bars { labels: days.clone(), series: two[..1].to_vec(), stacked: false, horizontal: true, shown: Shown { figures: true, ..km() } }),
         chart("lines", Chart::Lines { labels: days.clone(), at: vec![], ticks: None, series: gap, filled: false, stacked: false, shown: Shown { limit: Some(10.), max: Some(12.), ..km() } }),
         chart("area", Chart::Lines { labels: days, at: vec![], ticks: None, series: two, filled: true, stacked: true, shown: km() }),
         chart("spark", Chart::Spark { values: [4., 6., 5., 9., 7., 12., 10.].iter().map(|n| Some(*n)).collect(), ink: None, filled: true }),
@@ -450,7 +450,7 @@ fn charts() -> Vec<View> {
 }
 
 fn media() -> Vec<View> {
-    let picture = |id: &str, ink: &str| View::new(id, Part::Image { src: format!("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='200'%3E%3Crect width='320' height='200' fill='%23{ink}'/%3E%3C/svg%3E"), fit: Fit::Cover, alt: "A plain picture".into() });
+    let picture = |id: &str, ink: &str| View::new(id, Part::Image { src: format!("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='200'%3E%3Crect width='320' height='200' fill='%23{ink}'/%3E%3C/svg%3E"), fit: Fit::Cover, alt: "A plain picture".into(), turn: Turn::default() });
     let mut strip = View::new("gallery", Part::Gallery { slider: false, index: 0 });
     strip.kids = vec![picture("gallery.1", "1e5ac8"), picture("gallery.2", "d42a1f"), picture("gallery.3", "00744a")];
     let mut slider = View::new("gallery.slider", Part::Gallery { slider: true, index: 1 });
@@ -472,6 +472,11 @@ fn media() -> Vec<View> {
         View::new("shader", Part::Shader { wgsl: WGSL.into(), msl: MSL.into() }).style(|s| s.h = Some(Len::Pt(120.))),
         View::new("html", Part::Html { html: "<p>Words in <b>HTML</b>, <a href=\"https://example.com\">a link</a>.</p>".into() }),
         View::new("audio", Part::Audio { src: "https://example.com/a.mp3".into(), title: "Episode 12".into(), by: "Its show".into() }),
+        View::new("model", Part::Model(Model { src: wedge(), name: "Wedge".into(), material: "pla_matte".into(), color: Some("#1e5ac8".into()), layer: Some(0.2), up: "z".into(), ..Model::default() })),
+        View::new("model.building", Part::Model(Model { name: "Bracket".into(), busy: true, ..Model::default() })),
+        View::new("model.wrong", Part::Model(Model { name: "Bracket".into(), error: "The wall is thinner than the nozzle".into(), ..Model::default() })),
+        View::new("video", Part::Video { src: "https://example.com/tour.mp4".into(), poster: PLATE.into(), captions: String::new(), title: "A look round".into(), autoplay: false, muted: true, again: true }),
+        View::new("widget", Part::Widget { app: "clock".into(), name: "timers".into(), input: json!({ "which": "kitchen" }) }),
         View::new("diff", Part::Diff {
             title: "Lease".into(),
             before: "May".into(),
@@ -482,6 +487,21 @@ fn media() -> Vec<View> {
             rows: Value::Array(vec![json!({ "k": "=", "t": "Terms", "s": "h2" }), json!({ "k": "~", "p": [["The rent is ", 0], ["900", -1], ["950", 1], [" a month.", 0]] }), json!({ "k": "-", "t": "No pets." }), json!({ "k": "+", "t": "One cat is fine." })]),
         }),
     ]
+}
+
+/// A picture in its own address.
+const PLATE: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='180'%3E%3Crect width='320' height='180' fill='%2300744a'/%3E%3C/svg%3E";
+
+/// A solid in its own address: a ramp, as an STL in words.
+fn wedge() -> String {
+    let corners = [[0, 0, 0], [40, 0, 0], [40, 24, 0], [0, 24, 0], [0, 0, 18], [0, 24, 18]];
+    let faces = [[0, 2, 1], [0, 3, 2], [0, 1, 4], [3, 5, 2], [1, 2, 5], [1, 5, 4], [0, 4, 5], [0, 5, 3]];
+    let face = |f: &[usize; 3]| {
+        let corner = |k: &usize| format!("vertex {} {} {}\n", corners[*k][0], corners[*k][1], corners[*k][2]);
+        format!("facet normal 0 0 0\nouter loop\n{}endloop\nendfacet\n", f.iter().map(corner).collect::<String>())
+    };
+    let stl = format!("solid ramp\n{}endsolid ramp\n", faces.iter().map(face).collect::<String>());
+    format!("data:model/stl,{}", stl.replace(' ', "%20").replace('\n', "%0A"))
 }
 
 const WGSL: &str = "struct U { res: vec2f, mouse: vec2f, time: f32 }
@@ -510,8 +530,8 @@ pub fn drawing(frame: &Frame) -> Drawing {
         vec![0., cx + r, cy, 2., cx + r, cy + k, cx + k, cy + r, cx, cy + r, 2., cx - k, cy + r, cx - r, cy + k, cx - r, cy, 2., cx - r, cy - k, cx - k, cy - r, cx, cy - r, 2., cx + k, cy - r, cx + r, cy - k, cx + r, cy, 3.]
     };
     let same = [1., 0., 0., 1., 0., 0.];
-    let fill = |d: Vec<f32>, ink: Ink| Op::Fill { d, ink, alpha: None };
-    let stops = |a: &str, b: &str| vec![(0., a.to_string()), (0.5, "#e87ba4".into()), (1., b.to_string())];
+    let fill = |d: Vec<f32>, ink: Ink| Op::Fill { d: d.into(), ink, alpha: None };
+    let stops = |a: &str, b: &str| -> jot_blocks::canvas::Stops { [(0., a.into()), (0.5, "#e87ba4".into()), (1., b.into())].into() };
     let turn = |angle: f32| {
         let (s, c) = angle.sin_cos();
         [c, s, -s, c, cx, cy]
@@ -521,14 +541,14 @@ pub fn drawing(frame: &Frame) -> Drawing {
     let mut ops = vec![
         fill(vec![0., 0., 0., 1., frame.w, 0., 1., frame.w, frame.h, 1., 0., frame.h, 3.], Ink::Linear { linear: [0., 0., frame.w, 0.], stops: stops("#1e5ac833", "#d42a1f33"), m: same }),
         fill(round(r), Ink::Radial { radial: [cx, cy, r, cx - r * 0.3, cy - r * 0.3, 0.], stops: stops("#ffffff", "#2a78d6"), m: same }),
-        Op::Fill { d: round(r * 0.4), ink: Ink::Conic { conic: [cx, cy, 0.], stops: stops("#eda100", "#1baf7a"), m: same }, alpha: Some(0.6) },
+        Op::Fill { d: round(r * 0.4).into(), ink: Ink::Conic { conic: [cx, cy, 0.], stops: stops("#eda100", "#1baf7a"), m: same }, alpha: Some(0.6) },
         fill(vec![0., cx - 2., cy, 1., cx + dx, cy + dy, 1., cx + 2., cy, 3.], Ink::Flat("#0a0a0a".into())),
     ];
     ops.extend((1..=12).map(|hour| {
         let angle = hour as f32 * std::f32::consts::TAU / 12.;
         let mut m = turn(angle);
         (m[4], m[5]) = (cx + angle.sin() * r * 0.85, cy - angle.cos() * r * 0.85);
-        Op::Text { t: hour.to_string(), size: 12., weight: 600, family: Family::Sans, align: TextAlign::Center, base: Base::Middle, width: None, m, ink: Ink::Flat("#0a0a0a".into()), alpha: None }
+        Op::Text { t: hour.to_string().into(), size: 12., weight: 600, family: Family::Sans, align: TextAlign::Center, base: Base::Middle, width: None, m, ink: Ink::Flat("#0a0a0a".into()), alpha: None }
     }));
     Drawing { ops, again: Some(0.) }
 }

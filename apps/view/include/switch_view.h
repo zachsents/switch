@@ -29,7 +29,7 @@ SwitchViewText switch_view_meta(void *ui);
 
 SwitchViewText switch_view_event(void *ui, const uint8_t *view, size_t view_len, const uint8_t *event, size_t len);
 SwitchViewText switch_view_settled(void *ui, const uint8_t *call, size_t call_len, bool ok, const uint8_t *got, size_t len);
-SwitchViewText switch_view_answered(void *ui, const uint8_t *call, size_t call_len, bool yes);
+SwitchViewText switch_view_answered(void *ui, const uint8_t *call, size_t call_len, bool yes, const uint8_t *why, size_t why_len);
 void switch_view_fixing(void *ui, const uint8_t *node, size_t node_len, bool fixing);
 
 double switch_view_wake(void *ui);
