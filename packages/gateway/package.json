@@ -17,7 +17,7 @@
     "@switch/models": "workspace:*",
     "effect": "^4.1.4",
     "katex": "0.19.1",
-    "switch-ext-kit": "^0.2.0",
+    "switch-ext-kit": "^0.3.0",
     "vega": "^6.4.3",
     "vega-interpreter": "^2.3.3",
     "vega-lite": "^6.5.0"

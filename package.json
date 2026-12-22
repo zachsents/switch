@@ -27,7 +27,7 @@
     "oxfmt": "^0.79.0",
     "oxlint": "^1.94.0",
     "oxlint-tsgolint": "^7.0.2007",
-    "switch-ext-kit": "^0.2.0",
+    "switch-ext-kit": "^0.3.0",
     "typescript": "^7.0.2",
     "ultracite": "^8.3.0"
   }
