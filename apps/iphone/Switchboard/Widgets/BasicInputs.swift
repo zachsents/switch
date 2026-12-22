@@ -537,10 +537,10 @@ nonisolated private struct CheckTick: Shape {
 
 extension View {
   /// The box a person types in: flat, inside its hairline border (no shade).
-  func field(error: Bool = false) -> some View {
+  func field(error: Bool = false, least: CGFloat = SIS.fieldHeight) -> some View {
     let shape = RoundedRectangle(cornerRadius: SIS.fieldRadius, style: .continuous)
     return padding(.horizontal, SIS.cellInset + 2)
-      .frame(minHeight: SIS.fieldHeight)
+      .frame(minHeight: least)
       .background(shape.fill(SIS.Field.fill))
       .overlay(shape.strokeBorder(error ? SIS.stopped : SIS.Field.border, lineWidth: SIS.line))
   }

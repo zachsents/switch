@@ -399,7 +399,8 @@ private struct JotField: View {
     .multilineTextAlignment(field.align == .center ? .center : field.align == .end ? .trailing : .leading)
     .modifier(Typed(field: field))
     .submitLabel(field.kind == .search ? .search : many ? .return : .done)
-    .when(!field.bare) { $0.field(error: fault) }
+    // A count between its keys on a line is as tall as they are.
+    .when(!field.bare) { $0.field(error: fault, least: field.kind == .number && node.own.style.keep ? SIS.key : SIS.fieldHeight) }
     .when(field.bare) { $0.frame(minHeight: SIS.row) }
     .accessibilityLabel(label)
     .accessibilityIdentifier("jot-\(node.id)")
