@@ -194,9 +194,9 @@ pub fn swap(live: &Path, app: &Path, hash: &str) -> Result<(), String> {
 /// `--update`, without a window: the feed's newest fetched and checked here, and put in once this
 /// exits (a running exe can't be replaced), then the core it carries.
 pub fn headless() -> Result<String, String> {
-    let feed = FEED.ok_or("this build has no feed")?.trim_end_matches('/').to_string();
+    let feed = FEED.as_deref().ok_or("this build has no feed")?.trim_end_matches('/').to_string();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let Some(ready) = rt.block_on(fetch(&feed, None))? else { return Ok(format!("{} is the newest", label(VERSION, HASH))) };
+    let Some(ready) = rt.block_on(fetch(&feed, None))? else { return Ok(format!("{} is the newest", label(&VERSION, HASH))) };
     let live = live().ok_or("not in an app")?;
     spawn_swap(&live, &ready.app, &ready.info.hash, true)?;
     Ok(format!("{} goes in as this exits; then its core", label(&ready.info.version, &ready.info.hash)))

@@ -494,7 +494,7 @@ export const sshHeavy = (
   })
 }
 
-/** What a machine provides when an agent's cargo builds are kept off it (the deploy builds there). */
+/** What a machine provides when an agent's cargo builds are kept off it. */
 export const NO_BUILDS = "no-builds"
 
 /** What cargo does that compiles: an agent's run of it is refused where builds are kept off. */
@@ -536,7 +536,7 @@ export const cargoBuild = (
 
 /** Why an agent's cargo build was refused where builds are kept off (`NO_BUILDS`). */
 export const buildRefusal = (what: string): string =>
-  `Refused: an agent doesn't ${what} on this machine (it provides ${NO_BUILDS}: the deploy builds here, and an agent's builds fill its disk and memory). Land the change and let the deploy build it (~/Library/Logs/switch/ship.log; the desktop app's lane, app-build.log). Only when the user asked for exactly this here, run it led by ${ASKED_VAR}='<their words>'.`
+  `Refused: an agent doesn't ${what} on this machine (it provides ${NO_BUILDS}: an agent's builds fill its disk and memory). GitHub's Macs build: a workflow on a branch of your own, or land the change and the deploy has them build the app (.github/workflows/desktop.yml). Only when the user asked for exactly this here, run it led by ${ASKED_VAR}='<their words>'.`
 
 /**
  * Writes a `cargo` PATH stand-in into `dir` that refuses what compiles (`CARGO_BUILDS`) for an

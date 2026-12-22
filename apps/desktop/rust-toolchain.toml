@@ -1,4 +1,4 @@
-# The Rust this app builds on, wherever it builds (a build Mac, a PC, CI): gpui 0.3 needs 1.100 or
+# The Rust this app builds on, wherever it builds (a Mac, a PC, GitHub): gpui 0.3 needs 1.100 or
 # later (it uses std's mem::DropGuard). rustup installs it on first use.
 [toolchain]
 channel = "1.100.1"

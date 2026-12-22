@@ -364,7 +364,7 @@ mkdir -p "$new/files"
 step copy-files
 # Folders the walks below never go into: what's left out, and node_modules, packed on its own.
 prune_dirs() {
-  find "$S" \( -path "$S/releases" -o -path "$S/src" -o -path "$S/clone" -o -path "$S/release-src" -o -path "$S/gpui-src" -o -path "$S/gpui-target" -o -path "$S/gpui-target.local" -o -path "$S/backups" \
+  find "$S" \( -path "$S/releases" -o -path "$S/src" -o -path "$S/clone" -o -path "$S/release-src" -o -path "$S/backups" \
     -o -path "$S/canary" -o -path "$S/canary-brain" -o -path "$S/updates-gpui" -o -path "$S/updates-gpui.old" \
     -o -path "$S/iphone-builds" -o -path "$S/preview" -o -path "$S/procs" -o -path "$S/current" \
     -o -path "$S/land-check/node_modules" -o -path "$S/extensions/*/pkg" "$@"
@@ -383,9 +383,6 @@ cat >"$work/exclude" <<'EOF'
 /src/
 /clone/
 /release-src/
-/gpui-src/
-/gpui-target/
-/gpui-target.local/
 /backups/
 /keychain/connections.key
 /keychain/connections.key.*.tmp

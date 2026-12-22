@@ -173,6 +173,6 @@ pub fn register(cx: &mut gpui::App) {
     }
     // Installed (the installer's uninstall entry): it shows the version that runs now.
     if let Ok(key) = classes.options().read().write().open(format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{}_is1", ID.as_str())) {
-        let _ = key.set_string("DisplayVersion", super::update::VERSION);
+        let _ = key.set_string("DisplayVersion", super::update::VERSION.as_str());
     }
 }

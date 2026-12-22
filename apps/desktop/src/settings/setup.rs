@@ -2,13 +2,14 @@
 //! takes, on one page, each step a line with its state and the button that does it. Developer
 //! tools (the python3 and git extensions run on), Claude (Providers' sign-in), this Mac's name (the
 //! core's `machine`, the core restarted), extensions to add (the folders of `extensions/` in the
-//! build's public repo, `SWITCH_EXTENSIONS_REPO`, but those `SWITCH_EXTENSIONS_HIDE` names), accounts
+//! build's public repo, `SwitchExtensionsRepo`, but those `SwitchExtensionsHide` names), accounts
 //! (Connections' cards) and, once the browser extension is in, its Chrome Web Store listing, with
 //! Chrome's Load unpacked beside it until the listing is live. It opens by
 //! itself at launch until Done.
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::LazyLock;
 
 use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, prelude::*};
 use serde_json::Value;
@@ -17,12 +18,13 @@ use switch_ui::kit::{self, Btn};
 use switch_ui::look::{Look, u};
 use crate::model::model;
 use crate::nav::Beat;
+use crate::platform::helpers::named;
 use crate::settings::calls::{act, land, mounted};
 use crate::settings::parts::{data, line, notice, section};
 
 /// The public repo whose `extensions/` folders Setup offers, as owner/repo.
-const REPO: Option<&str> = option_env!("SWITCH_EXTENSIONS_REPO");
-const HIDE: Option<&str> = option_env!("SWITCH_EXTENSIONS_HIDE");
+static REPO: LazyLock<Option<String>> = LazyLock::new(|| named("SwitchExtensionsRepo", option_env!("SWITCH_EXTENSIONS_REPO")));
+static HIDE: LazyLock<Option<String>> = LazyLock::new(|| named("SwitchExtensionsHide", option_env!("SWITCH_EXTENSIONS_HIDE")));
 
 fn dir() -> PathBuf {
     crate::platform::helpers::home().join(".switch")
@@ -161,9 +163,9 @@ struct Page {
 /// The repo's extensions: its `extensions/` folders (GitHub's contents API), each with its
 /// package.json's manifest, but those hidden.
 fn offered(cx: &mut App) -> gpui::Task<Result<Vec<Offered>, String>> {
-    let Some(repo) = REPO.filter(|r| !r.is_empty()).map(str::to_string) else { return gpui::Task::ready(Ok(Vec::new())) };
+    let Some(repo) = REPO.clone() else { return gpui::Task::ready(Ok(Vec::new())) };
     let net = cx.global::<crate::net::Net>().clone();
-    let hide: Vec<String> = HIDE.unwrap_or("").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let hide: Vec<String> = HIDE.as_deref().unwrap_or("").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let job = net.rt.spawn(async move {
         let http = reqwest::Client::builder().user_agent("switchboard").build().map_err(|e| e.to_string())?;
         let list = format!("https://api.github.com/repos/{repo}/contents/extensions");
@@ -211,7 +213,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     let accounts = crate::queries::accounts(cx);
     let claude = accounts.data.as_ref().is_some_and(|a| a.accounts.iter().any(|x| x.provider == "claude" && matches!(x.status.as_str(), "connected" | "limited")));
     let installed: Vec<String> = model(cx).read(cx).brain.extension_info.values().map(|x| x.name.clone()).collect();
-    let source = format!("github:{}", REPO.unwrap_or(""));
+    let source = format!("github:{}", REPO.as_deref().unwrap_or(""));
 
     let mut rows: Vec<AnyElement> = Vec::new();
     // Developer tools: python3 and git, which extensions run on.

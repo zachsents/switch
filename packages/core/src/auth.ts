@@ -61,6 +61,8 @@ const DEPLOY = new Set([
   "/hosts/next",
   "/deployed",
   "/app-published",
+  "/runs/ended",
+  "/runs/hook",
   "/redactions/sweep",
 ])
 /** A host's link, its bulk socket, and its release's build (release.ts). */

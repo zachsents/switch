@@ -48,7 +48,8 @@ sends on an isolated copy. Only the deploy swaps releases; recovery is an operat
   (`/usr/bin/lockf -k ~/.switch/heavy.lock <command>`) and the load gate (`scripts/sim-gate.sh`),
   which wait and retry by themselves. Never hold work for a clearance, a slot or a go-ahead from an
   orchestrator or another task, and never tell a task to: queue on the heavy lock and let it decide.
-  Native UI proof can run on hosted GitHub macOS runners instead.
+  Native UI proof can run on hosted GitHub macOS runners instead; a run's end is the event
+  `run.ended` (`payload.run`, `payload.conclusion`): expect on it, never watch it.
 - `bun run check` (denylist, UI copy, lint, format) and `bun run typecheck` after edits.
 - UI copy is labels, data and a one- or two-word placeholder; `ui-captions` fails on the rest.
   Its allowlist (`scripts/ui-captions.allow`) is for real information only, such as a permission
@@ -71,8 +72,9 @@ Land on main → checks → deploy → canary → automatic rollback. No pull re
    `deploy.landed` event names your commit (or main past it), or on the core machine
    `readlink ~/.switch/current` ends in it and its `deploy.log` says `<sha> live`. If the canary
    failed, fix forward. Every machine's host takes the live release itself as it links to the new
-   core. The desktop app ships in its own lane after the core: built, signed, notarized and
-   published to its feed, and each Mac's app updates itself when it won't interrupt.
+   core. The desktop app ships in its own lane after the core: built on GitHub's Macs
+   (`.github/workflows/desktop.yml`), signed, notarized and published to its feed
+   (`deploy.app_published`), and each Mac's app updates itself when it won't interrupt.
 4. Remove your worktree (`git worktree remove <path>`) and its branch. Its
    `node_modules` and build output (several GB once the desktop is built) stay on the disk
    otherwise; on a laptop, dozens of finished worktrees fill it within days.

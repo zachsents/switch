@@ -15,7 +15,7 @@ Design: CONCEPTS.md. Read it first.
 - Never create, revoke or delete a certificate, key or profile in the user's Apple Developer account (Xcode, the App Store Connect API, anything): ask the user. A build signs only with an identity already on the Mac (`scripts/ios.sh` stops otherwise).
 
 ## Layout
-- `apps/desktop`: the desktop app. Rust, on gpui (Zed's) and UI SDK for gpui; the core it reads stays TypeScript. `sh scripts/bundle.sh` builds it; `PORTING.md` has what each part is and where, `DESIGN.md` its look. The ship's `app` lane builds, signs and publishes it, and every Mac's app updates itself.
+- `apps/desktop`: the desktop app. Rust, on gpui (Zed's) and UI SDK for gpui; the core it reads stays TypeScript. `sh scripts/bundle.sh` builds it; `PORTING.md` has what each part is and where, `DESIGN.md` its look. GitHub's Macs build each release's (`.github/workflows/desktop.yml`), the ship's `app` lane signs and publishes it, and every Mac's app updates itself.
 - `packages/brain`: Effect.
 - `packages/core/skills`: the agent's skills (Claude Code's SKILL.md), listed in every turn, read with `skills_read`.
 - `packages/kit`: switch-ext-kit, the extension kit, published to npm; an installed extension resolves it there.

@@ -1,8 +1,9 @@
 #!/bin/sh
 # A release for a Mac of its own, run on a Mac that can sign (scripts/sign.sh: rcodesign and the
-# Developer ID's folder, as the core's machine keeps them): Switch.app with the core inside it
-# (src/platform/standalone.rs), signed with the deploy's Developer ID, notarized and stapled, as a
-# disk image to hand someone, and as an update for the copies already out there:
+# Developer ID's folder, as the core's machine keeps them): Switch.app, built by GitHub
+# (scripts/hosted-app.sh), with the core inside it (src/platform/standalone.rs), signed with the
+# deploy's Developer ID, notarized and stapled, as a disk image to hand someone, and as an update for
+# the copies already out there:
 #
 #   <out>/Switch.dmg                    the installer
 #   <out>/Switch-<version>.zip          the app, as ditto packs it, which the updater takes
@@ -71,24 +72,27 @@ say "building the core at $sha"
 behind bun scripts/build-core.ts "$core" >"$LOGS/release-core.log" 2>&1
 SWITCH_HOST_ID=$HOST_ID behind sh scripts/ship.sh bundle "$core" >>"$LOGS/release-core.log" 2>&1 || { tail -5 "$LOGS/release-core.log"; say "FAILED to sign the core"; exit 1; }
 
-# The Ed25519 public key, raw, base64, baked into the app.
+# The Ed25519 public key, raw, base64, which the app checks its feed with.
 pub=$(bun -e '
 const k = require("node:crypto").createPublicKey(require("node:fs").readFileSync(process.argv[1]))
 process.stdout.write(Buffer.from(k.export({ format: "jwk" }).x, "base64url").toString("base64"))
 ' "$UPDATE_KEY")
 
-say "building the app $version"
-(
-  cd apps/desktop
-  CARGO_TARGET_DIR=$S/gpui-target SWITCH_APP_NAME=$NAME SWITCH_APP_ID=$APP_ID SWITCH_APP_VERSION=$version \
-    SWITCH_BUILD_HASH=$sha SWITCH_GPUI_UPDATES=$FEED SWITCH_APP_SCHEME=switchboard \
-    SWITCH_CORE_APP="$core/Switch Host.app" SWITCH_UPDATE_KEY=$pub \
-    SWITCH_EXTENSIONS_REPO=$(conf extensionsRepo) SWITCH_EXTENSIONS_HIDE=$(conf extensionsHide) \
-    behind sh scripts/bundle.sh >"$LOGS/release-app.log" 2>&1
-) || { tail -20 "$LOGS/release-app.log"; say "FAILED to build the app"; exit 1; }
-app=$src/apps/desktop/build/$NAME.app
+GH_REPO=${URL#https://github.com/}
+export GH_REPO=${GH_REPO%.git}
+run=$(sh scripts/hosted-app.sh start "$sha")
+say "building the app $version: https://github.com/$GH_REPO/actions/runs/$run"
+gh run watch "$run" --exit-status --interval 30 >/dev/null || { say "FAILED to build the app (gh run view $run --log-failed)"; exit 1; }
+built=$(mktemp -d)
+sh scripts/hosted-app.sh take "$run" "$sha" "$built"
+app=$built/$NAME.app
+SWITCH_APP_NAME=$NAME SWITCH_APP_ID=$APP_ID SWITCH_APP_VERSION=$version SWITCH_APP_SCHEME=switchboard \
+  SWITCH_GPUI_UPDATES=$FEED SWITCH_UPDATE_KEY=$pub \
+  SWITCH_EXTENSIONS_REPO=$(conf extensionsRepo) SWITCH_EXTENSIONS_HIDE=$(conf extensionsHide) \
+  sh apps/desktop/scripts/info.sh "$app"
+ditto "$core/Switch Host.app" "$app/Contents/Resources/Switch Host.app"
 rm -rf "$(dirname "$core")"
-sh scripts/sign.sh app "$app" apps/desktop/build/app.entitlements || { say "FAILED to sign the app"; exit 1; }
+sh scripts/sign.sh app "$app" "$built/app.entitlements" || { say "FAILED to sign the app"; exit 1; }
 
 rm -rf "$out" && mkdir -p "$out"
 sh scripts/sign.sh notarize "$app" 30 >>"$LOGS/release-notary.log" 2>&1 || { say "FAILED: the app wasn't notarized ($LOGS/release-notary.log)"; exit 1; }
@@ -117,6 +121,7 @@ const signed = `switch-update\n${version}\n${hash}\n${url}\n${sha256}`
 const sig = crypto.sign(null, Buffer.from(signed), crypto.createPrivateKey(require("node:fs").readFileSync(key))).toString("base64")
 require("node:fs").writeFileSync(to, JSON.stringify({ version, hash, url, sha256, sig }) + "\n")
 ' "$UPDATE_KEY" "$version" "$sha" "$url" "$sum" "$out/update.json"
+rm -rf "$built"
 say "$version built at $out"
 
 if [ -n "$REPO" ]; then
