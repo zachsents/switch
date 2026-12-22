@@ -167,8 +167,7 @@ mod tests {
 
     #[test]
     fn every_tones_words_read() {
-        let dark = Look { dark: true, bg: "#0d0d0d".into(), hover: "#1e1e1e".into(), ink: "#ededed".into(), ink2: "#a3a3a3".into(), ink3: "#7a7a7a".into(), ..Look::default() };
-        for l in [Look::default(), dark] {
+        for l in [Look::default(), Look::dark()] {
             for t in ["neutral", "accent", "positive", "warning", "danger", "info", "muted"] {
                 let ink = Rgb::of(&Tone::of(t).unwrap().ink(&l)).unwrap();
                 assert!(ink.contrast(Rgb::of(&l.bg).unwrap()) >= 4.5, "{t} on {}", l.bg);

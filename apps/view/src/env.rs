@@ -29,7 +29,29 @@ pub struct Look {
     pub steps: Vec<String>,
 }
 
+impl Look {
+    /// The default theme's dark side.
+    pub fn dark() -> Look {
+        let s = |v: &[&str]| v.iter().map(|c| c.to_string()).collect();
+        Look {
+            dark: true,
+            bg: "#0d0d0d".into(),
+            hover: "#1f1f1f".into(),
+            ink: "#ededed".into(),
+            ink2: "#9c9c9c".into(),
+            ink3: "#7d7d7d".into(),
+            hair: "#1c1c1c".into(),
+            section: "#242424".into(),
+            strong: "#2c2c2c".into(),
+            series: s(&["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#008300", "#9085e9", "#e66767"]),
+            steps: s(&["#184f95", "#256abf", "#3987e5", "#6da7ec", "#b7d3f6"]),
+            ..Look::default()
+        }
+    }
+}
+
 impl Default for Look {
+    /// The default theme's light side.
     fn default() -> Self {
         let s = |v: &[&str]| v.iter().map(|c| c.to_string()).collect();
         Look {
@@ -37,12 +59,12 @@ impl Default for Look {
             bg: "#ffffff".into(),
             hover: "#ebebeb".into(),
             ink: "#0a0a0a".into(),
-            ink2: "#555555".into(),
-            ink3: "#757575".into(),
-            hair: "#e0e0e0".into(),
-            section: "#a8a8a8".into(),
-            strong: "#0a0a0a".into(),
-            go: "#00744a".into(),
+            ink2: "#585858".into(),
+            ink3: "#767676".into(),
+            hair: "#e8e8e8".into(),
+            section: "#d8d8d8".into(),
+            strong: "#c8c8c8".into(),
+            go: "#1f8a5e".into(),
             needs: "#ffc000".into(),
             running: "#f26419".into(),
             danger: "#d42a1f".into(),
