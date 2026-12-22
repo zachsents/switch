@@ -27,6 +27,8 @@
       (setting("widgetPicturesWidths") ?? "393,320").split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
     }
 
+    private static var schemes: [UIUserInterfaceStyle] { setting("widgetPicturesLight") == nil ? [.dark, .light] : [.light] }
+
     var body: some View {
       Color.clear.task { await draw() }
     }
@@ -44,8 +46,13 @@
         let messages = json.array.isEmpty ? json["messages"].array : json.array
         // A widget that shows in chats is drawn as a chat draws it.
         let column = !json["_surfaces"].array.contains("chat")
+        if name.hasSuffix(".new") {
+          let widget = DrawnWidget(key: "sample/widget", env: Jot.Env(me: "picture"))
+          widget.load(JSON.array(messages).data)
+          await Self.fetched(widget.root)
+        }
         for width in Self.widths {
-          for scheme in [UIUserInterfaceStyle.dark, .light] {
+          for scheme in Self.schemes {
             let drawn = Group {
               if name.hasSuffix(".new") { NewPicture(messages: JSON.array(messages).data, column: column) } else { OldPicture(messages: messages, column: column) }
             }
@@ -55,6 +62,27 @@
         }
       }
       Self.say("done \(count)")
+    }
+
+    /// Its pictures drawn and kept, so none is still on its way when it's taken.
+    private static func fetched(_ root: JotNode?) async {
+      var all: [String] = []
+      root?.walk { node in
+        switch node.own.part {
+        case .image(let image): all.append(image.src)
+        case .video(let video): all.append(video.poster)
+        default: break
+        }
+      }
+      var left = Set(all.filter { !$0.isEmpty && JotPictures.cached($0) == nil })
+      for src in left {
+        Task {
+          do { _ = try await JotPictures.load(src) } catch { say("no picture at \(src.prefix(80)): \(error)") }
+          left.remove(src)
+        }
+      }
+      let until = Date(timeIntervalSinceNow: 20)
+      while !left.isEmpty, Date() < until { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     /// Every part, group by group, and what's opened by one.
@@ -68,15 +96,18 @@
       } catch { return Self.say("unreadable: \(error)") }
       let only = Self.setting("widgetPicturesOnly") ?? ""
       var count = 0
-      func draw(_ name: String, _ view: some View) async {
+      func draw(_ name: String, _ part: some View) async {
+        // A window of its own isn't told the app's in front.
+        let view = part.environment(\.scenePhase, .active)
         guard only.isEmpty || name.contains(only) else { return }
         for width in Self.widths {
-          for scheme in [UIUserInterfaceStyle.dark, .light] {
+          for scheme in Self.schemes {
             await Self.picture(view, name: "\(name).new.\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme, settle: 1.2)
             count += 1
           }
         }
       }
+      await Self.fetched(JotNode(tree))
       for group in tree.kids { await draw("sample-\(group.id.lowercased())", JotSurface(widget: DrawnWidget(sample: group))) }
       let widget = DrawnWidget(sample: opened)
       var opens: [JotNode] = []
@@ -154,7 +185,7 @@
       _widget = State(initialValue: widget)
     }
 
-    var body: some View { JotSurface(widget: widget, spot: column ? .column : .chat) }
+    var body: some View { JotSurface(widget: widget, spot: column ? .column : .chat).environment(\.scenePhase, .active) }
   }
 
   /// A widget from today's messages, on a surface of its own.

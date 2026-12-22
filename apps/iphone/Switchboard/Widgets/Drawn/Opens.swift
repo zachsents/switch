@@ -379,6 +379,8 @@ struct ToastBody: View {
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { sized($0) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        // A window of its own isn't told the app's in front, and a canvas or a feed waits for that.
+        .environment(\.scenePhase, .active)
     }
   }
 }
