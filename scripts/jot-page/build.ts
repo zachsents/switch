@@ -45,8 +45,8 @@ const plugin = (jot: string, styles: string[]): BunPlugin => ({
       contents: slim(await Bun.file(a.path).text()),
     }))
     build.onLoad({ filter: /\.css$/u }, async (a) => {
-      styles.push(await Bun.file(a.path).text())
-      return { loader: "js", contents: "" }
+      const nth = styles.push(await Bun.file(a.path).text()) - 1
+      return { loader: "js", contents: `globalThis.sheet(${String(nth)})` }
     })
   },
 })
@@ -75,12 +75,19 @@ const bundle = async (entry: string, plugins: BunPlugin[]) => {
 
 export const buildPage = async (jot: string) => {
   const styles: string[] = []
-  const script = await bundle(path.join(import.meta.dir, "entry.ts"), [plugin(jot, styles)])
+  const made = await bundle(path.join(import.meta.dir, "entry.ts"), [plugin(jot, styles)])
+  // Its sheets are found in no set order; the script has them in the one they're imported in, which says
+  // which rule wins.
+  const inOrder: string[] = []
+  const script = made.replaceAll(/globalThis\.sheet\((?<nth>\d+)\)/gu, (_all, nth: string) => {
+    inOrder.push(styles[Number(nth)] ?? "")
+    return "0"
+  })
   const sandbox = await bundle(path.join(import.meta.dir, "sandbox.ts"), [plugin(jot, [])])
   const chart = await bundle(path.join(import.meta.dir, "chart.ts"), [])
   const base = await Bun.file(path.join(jot, "src/render/web/styles/base.css")).text()
   // Its tokens are for the widget's own element, never the whole page's.
-  const css = [base, ...styles]
+  const css = [base, ...inOrder]
     .join("\n")
     .replaceAll(":root,\n.jot-host {", ".jot-host {")
     .replaceAll(/\/\*[\s\S]*?\*\//gu, "")
