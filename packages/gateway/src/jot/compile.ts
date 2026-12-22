@@ -68,6 +68,8 @@ export interface CompiledJot {
   readonly lines: ReadonlyMap<string, number>
   /** What the compiler didn't take, a line each, in its own words; empty when it's right. */
   readonly wrong: readonly string[]
+  /** The IR as the compiler gave it, for Jot's own web renderer (page.ts). */
+  readonly ir: Record
 }
 
 const text = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : "")
@@ -189,7 +191,8 @@ const compileNow = (source: string, names: readonly string[]): CompiledJot => {
   const said = callJot("jot_compile", source, JSON.stringify({ final: true, dataKeys: names }))
   const { ir, report, host } = decodeCompiled(said)
   // The IR goes back whole, as it came: what's decoded of it here is only what's read.
-  const surface = decodeSurface(callJot("jot_to_surface", JSON.stringify(record(said).ir), "{}"))
+  const whole = record(record(said).ir)
+  const surface = decodeSurface(callJot("jot_to_surface", JSON.stringify(whole), "{}"))
   const wrong = report.diagnostics
     .filter((d) => d.level === "warn")
     .map((d) => `line ${String(d.line)}: ${d.message}`)
@@ -210,6 +213,7 @@ const compileNow = (source: string, names: readonly string[]): CompiledJot => {
     settings: new Set(meta ? childrenOf(meta, all).flatMap((c) => idOf(c) ?? []) : []),
     meta: metaOf(surface.components, defaults),
     wrong: ir.nodes.length === 0 ? [...wrong, "nothing in it to draw"] : wrong,
+    ir: whole,
   }
 }
 

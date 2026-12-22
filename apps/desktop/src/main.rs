@@ -206,6 +206,11 @@ fn main() {
             cx.activate(true);
             return;
         }
+        // Widgets drawn from files into pictures, with no core.
+        #[cfg(feature = "shot")]
+        if widgets::jot::shot::run(cx) {
+            return;
+        }
         platform::start(cx);
         // The reading window registers with the platform's windows, so after them.
         reading::init(cx);

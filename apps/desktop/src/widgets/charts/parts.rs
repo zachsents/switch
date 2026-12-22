@@ -238,6 +238,14 @@ pub fn dot(window: &mut Window, x: f32, y: f32, r: f32, color: Hsla) {
     rect(window, bounds(x - r, y - r, 2. * r, 2. * r), color, Corners::all(px(r)));
 }
 
+/// A point that stands out: its dot in a ring of its color, the background between them.
+pub fn ringed(window: &mut Window, x: f32, y: f32, color: Hsla, l: &Look) {
+    let s = k(l);
+    dot(window, x, y, (DOT + 2. * RING + 1.) * s, color);
+    dot(window, x, y, (DOT + 1.5 * RING) * s, l.bg);
+    dot(window, x, y, DOT * s, color);
+}
+
 /// A line through points, round at its ends and joins (a Line's), else square-cut and mitred (an
 /// Area's, as SVG strokes by default).
 pub fn polyline(window: &mut Window, pts: &[(f32, f32)], width: f32, color: Hsla, round: bool) {
@@ -450,8 +458,8 @@ impl Pointer {
 }
 
 /// A chart's own pointer and keys, kept under it.
-pub fn pointer(ctx: &crate::widgets::render::Ctx, c: &serde_json::Value, window: &mut Window, cx: &mut App) -> Entity<Pointer> {
-    ctx.state(c, "pointer", window, cx, Pointer::new)
+pub fn pointer(at: &crate::widgets::at::At, window: &mut Window, cx: &mut App) -> Entity<Pointer> {
+    at.state("pointer", window, cx, Pointer::new)
 }
 
 /// The surface the keys reach (Recharts' `accessibilityLayer`): it takes Tab with the focus ring, and

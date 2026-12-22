@@ -17,6 +17,8 @@ use super::figures::{Figures, figure};
 use super::parts::{self, TipRead, TipRow, bounds, k};
 use switch_ui::look::Look;
 use crate::widgets::palette;
+use super::Shown;
+use crate::widgets::at::At;
 use crate::widgets::render::Ctx;
 
 /// A day's square at most, and the gap of the background between squares.
@@ -108,8 +110,16 @@ impl Cal {
 
 pub fn calendar_heatmap(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let l = ctx.look;
+    let days = data::days_of(&ctx.scope.prop(c, "days"));
+    let shown = Shown { fig: super::figures::figures_of(c), ..Shown::default() };
+    // The room it's told it has, less its cell's padding.
+    days_of(days, shown, ctx.width.map(|w| w - 16. * k(&l)), &ctx.at(c), window, cx).map(|d| div().px(l.z(8.)).py(l.z(8.)).child(d).into_any_element())
+}
+
+/// A value per day, as weeks of squares; `room` is how wide it is, when it's known before it's drawn.
+pub fn days_of(days: BTreeMap<NaiveDate, f64>, shown: Shown, room: Option<f32>, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let l = here.look;
     let s = k(&l);
-    let days: BTreeMap<NaiveDate, f64> = data::days_of(&ctx.scope.prop(c, "days"));
     let (first, last) = (*days.keys().next()?, *days.keys().next_back()?);
     let most = days.values().copied().fold(0., f64::max);
     let start = first - Duration::days(i64::from(first.weekday().num_days_from_sunday()));
@@ -133,14 +143,14 @@ pub fn calendar_heatmap(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App)
             months.push((c.col, super::locale::day(c.day, "MMM")));
         }
     }
-    let fig = super::figures::figures_of(c);
+    let fig = shown.fig;
     let m = Rc::new(Cal { cells, weeks, most, fig, months });
-    let pointer = parts::pointer(ctx, c, window, cx);
-    let w = pointer.read(cx).width().or(ctx.width.map(|w| w - 16. * s)).unwrap_or(600.);
+    let pointer = parts::pointer(here, window, cx);
+    let w = pointer.read(cx).width().or(room).unwrap_or(600.);
     let height = m.height(w, &l);
     // The day the pointer last came onto, kept across the gaps between days (and as it was, should the
     // days change under it) until the pointer leaves the calendar.
-    let held = ctx.state(c, "held", window, cx, |_, _| None::<Hover>);
+    let held = here.state("held", window, cx, |_, _| None::<Hover>);
     let now = match pointer.read(cx).local() {
         None => None,
         Some(at) => match m.hit(w, at, &l) {
@@ -167,7 +177,7 @@ pub fn calendar_heatmap(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App)
         let h2 = now.clone();
         held.update(cx, |h, _| *h = h2);
     }
-    let shown = now.as_ref().map(|h| h.cell.day);
+    let ringed = now.as_ref().map(|h| h.cell.day);
     let tip = now.map(|h| {
         let cell = &h.cell;
         let t = TipRead {
@@ -181,12 +191,12 @@ pub fn calendar_heatmap(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App)
             Align::End => h.x - tw + 6. * s,
         };
         let top = if cell.row < LOW { h.y } else { h.y - th };
-        div().absolute().left(px(left)).top(px(top)).child(gpui::deferred(parts::tip_box(ctx.id(c, "tip"), &t, &l)).with_priority(1)).into_any_element()
+        div().absolute().left(px(left)).top(px(top)).child(gpui::deferred(parts::tip_box(here.id("tip"), &t, &l)).with_priority(1)).into_any_element()
     });
     let (m2, ptr) = (m.clone(), pointer.clone());
     let m3 = m.clone();
     let drawn = parts::drawn(
-        ctx.id(c, "days"),
+        here.id("days"),
         move |b, window, _| {
             let w = f32::from(b.size.width);
             let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
@@ -227,7 +237,7 @@ pub fn calendar_heatmap(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App)
                 let (x, y, sq) = m2.cell_at(i, w, &l);
                 let b = bounds(ox + x, oy + y, sq, sq);
                 window.paint_quad(fill(b, m2.cells[i].color).corner_radii(Corners::all(px(sq * 0.2))));
-                if shown == Some(m2.cells[i].day) {
+                if ringed == Some(m2.cells[i].day) {
                     // Its square ringed (`focused`): a hairline in ink3 just inside its rounded box.
                     window.paint_quad(gpui::quad(b, Corners::all(px(2. * s)), gpui::transparent_black(), px(s), l.ink3, gpui::BorderStyle::Solid));
                 }
@@ -243,8 +253,6 @@ pub fn calendar_heatmap(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App)
     );
     Some(
         div()
-            .px(l.z(8.))
-            .py(l.z(8.))
             .font_features(parts::tnum())
             .child(div().relative().w_full().h(px(height)).child(drawn).children(tip))
             .into_any_element(),

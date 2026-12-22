@@ -23,6 +23,7 @@ import {
 import { Effect, Option, Schema } from "effect"
 import { Caller, Rejected, tool } from "switch-ext-kit"
 
+import { jotView } from "../jot/write.ts"
 import { PAGE_MAX } from "../page.ts"
 import { Preview } from "../preview.ts"
 import { surfaceOf } from "../views.ts"
@@ -377,7 +378,7 @@ const htmlFrom = (input: Input, was: PageBody | null, title: string) => {
 
 /** What the new version shows, and its title. */
 const bodyFrom = (
-  input: Input,
+  input: Input & { readonly jot?: string },
   before: Option.Option<PageBody>,
   title: string,
   folders: readonly string[],
@@ -385,13 +386,18 @@ const bodyFrom = (
   Effect.gen(function* making() {
     const was = Option.getOrNull(before)
     const document = [input.text, input.file, input.section].some((x) => x !== undefined)
-    const given = [input.components, input.html, document ? true : undefined].filter(
+    const given = [input.jot, input.components, input.html, document ? true : undefined].filter(
       (x) => x !== undefined,
     )
     if (given.length > 1) {
       return yield* reject(
         "Give one: a document (text, file, section or edits), components, or html",
       )
+    }
+    if (input.jot !== undefined) {
+      const { jot, data } = yield* jotView(title, input.jot, input.data)
+      const body = { kind: "surface", jot, ...(data !== undefined && { data }) } satisfies PageBody
+      return { title, body }
     }
     if (input.components !== undefined) {
       const made = surfaceOf(input.components, input.data)
