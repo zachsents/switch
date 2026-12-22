@@ -371,7 +371,8 @@ private struct JotField: View {
   private var many: Bool { field.long || field.lines.count > 1 && field.lines[1] != 1 }
 
   var body: some View {
-    let prompt = field.placeholder.isEmpty ? nil : Text(field.placeholder).foregroundStyle(SIS.ink3)
+    // Always one, if of nothing: without it the system shows the label in its place, said twice.
+    let prompt = Text(field.placeholder).foregroundStyle(SIS.ink3)
     let label = node.own.said.label.isEmpty ? field.placeholder : node.own.said.label
     Group {
       if field.fixed {
