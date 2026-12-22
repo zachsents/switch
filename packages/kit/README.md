@@ -36,6 +36,11 @@ const app = defineApp({
 await serveStdio(app, Layer.empty)
 ```
 
+`serveStdio` ends the process once its host has gone (its stdin closed) and its layer is closed, so
+nothing after it runs, and a loop or a request partway through is cut there. What must be done whole
+is `Effect.uninterruptible`, which the end waits for. On a Mac an extension goes on through its host's
+release swap, its stdin still open.
+
 Its `package.json` carries the manifest:
 
 ```json

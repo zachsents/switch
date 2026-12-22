@@ -13,5 +13,13 @@ BunRuntime.runMain(
       yield* Effect.forkScoped(watch)
       yield* done
     }),
-  ).pipe(Effect.provide(Layer.merge(AppEvents.layer(hostsApp, OUTBOX_FILE), Models.layer))),
+  ).pipe(
+    Effect.provide(Layer.merge(AppEvents.layer(hostsApp, OUTBOX_FILE), Models.layer)),
+    // Its host has gone, and waits for this process to end: what waits for a job it follows would hold it.
+    Effect.andThen(
+      Effect.sync(() => {
+        process.exit(0)
+      }),
+    ),
+  ),
 )
