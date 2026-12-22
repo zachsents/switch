@@ -5,6 +5,8 @@
 import { Blobs, Brain, defineRead, hashOf } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
 
+import { jotHashes, jotHtml } from "../jot/page.ts"
+import type { JotDrawn } from "../jot/page.ts"
 import { Preview } from "../preview.ts"
 import { datedOf, ics } from "./events.ts"
 import { Pages } from "./pages.ts"
@@ -20,7 +22,14 @@ const PRIVATE = {
   "Cache-Control": "no-cache",
 }
 /** A document or a surface runs nothing but its outline's and its sound players' own scripts. */
-const STATIC_POLICY = `default-src 'none'; script-src '${SPY_HASH}' '${PLAYER_HASH}'; img-src 'self' https: data:; media-src 'self' https:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+const policyOf = (scripts: string) =>
+  `default-src 'none'; script-src ${scripts}; img-src 'self' https: data:; media-src 'self' https:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+const STATIC_POLICY = policyOf(`'${SPY_HASH}' '${PLAYER_HASH}'`)
+/** A widget's page runs Jot's renderer, by its hash; its own script, if any, in a wasm sandbox in a worker. */
+export const jotPolicy = (drawn: JotDrawn) =>
+  drawn.scripted
+    ? `${policyOf(`${jotHashes(drawn)} 'wasm-unsafe-eval'`)}; worker-src blob:`
+    : policyOf(jotHashes(drawn))
 /** The agent's HTML, an article or a blank page, runs its own scripts, in an origin of its own, reaching nothing. */
 const PAGE_POLICY =
   "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' https: data: blob:; font-src data:; media-src 'self' https: data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -30,6 +39,12 @@ const decodeEvents = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Arr
 
 /** Every page, by name (reads.ts), so it's read in a reader thread. */
 const pagesRead = defineRead("gateway/pages-serve/pages", (db) => allPages(db))
+
+/** A page with its renderer in it is large: packed for a browser that takes it so. */
+const packed = (request: Request, html: string) =>
+  /\bgzip\b/u.test(request.headers.get("Accept-Encoding") ?? "")
+    ? { body: Bun.gzipSync(html), more: { "Content-Encoding": "gzip", Vary: "Accept-Encoding" } }
+    : { body: html, more: { Vary: "Accept-Encoding" } }
 
 const answer = (
   status: number,
@@ -147,8 +162,8 @@ export const pagesRoute = Effect.gen(function* routing() {
     return new Map(found.flatMap(([hash, at]) => (at === null ? [] : [[hash, at] as const])))
   }
 
-  /** The page's HTML; `files` reads its images from their files, as a print does. */
-  const pageHtml = async (row: PageRow, body: PageBody, token: string, files: boolean) => {
+  /** The page's HTML and its policy; `files` reads its images from their files, as a print does. */
+  const drawn = async (row: PageRow, body: PageBody, token: string, files: boolean) => {
     const link = `${pages.base}/p/${token}`
     const dated = Option.match(decodeEvents(row.events), {
       onNone: () => [],
@@ -159,7 +174,7 @@ export const pagesRoute = Effect.gen(function* routing() {
     })
     const shared = { title: row.title, dated, link, public: pages.public, pdf: !files }
     if (body.kind === "html" && body.shell === "blank") {
-      return blankPage(body.html, row.title)
+      return { html: blankPage(body.html, row.title), policy: PAGE_POLICY }
     }
     const kept = files ? await shownBlobs(body) : new Map<string, string>()
     const blobAt = (hash: string) => {
@@ -169,7 +184,16 @@ export const pagesRoute = Effect.gen(function* routing() {
       const at = kept.get(hash)
       return at === undefined ? null : Bun.pathToFileURL(at).href
     }
-    return render({ ...shared, body, image: imageAt(blobAt) })
+    const read = imageAt(blobAt)
+    if ("jot" in body) {
+      const jot = jotHtml(body, { image: read, paper: files })
+      const html = render({ ...shared, body: { kind: "jot", drawn: jot }, image: read })
+      return { html, policy: jotPolicy(jot) }
+    }
+    return {
+      html: render({ ...shared, body, image: read }),
+      policy: body.kind === "html" ? PAGE_POLICY : STATIC_POLICY,
+    }
   }
 
   const calendar = (row: PageRow, token: string) => {
@@ -211,7 +235,7 @@ export const pagesRoute = Effect.gen(function* routing() {
   }
 
   const pdfOf = async (row: PageRow, body: PageBody, token: string) => {
-    const html = await pageHtml(row, body, token, true)
+    const { html } = await drawn(row, body, token, true)
     const key = new Bun.CryptoHasher("sha256").update(html).digest("hex")
     let pdf = printed.get(key)
     if (pdf === undefined) {
@@ -249,13 +273,14 @@ export const pagesRoute = Effect.gen(function* routing() {
       return answer(500, "text/plain; charset=utf-8", "This page's body is missing")
     }
     if (what === "") {
-      const html = await pageHtml(row, body.value, token, false)
-      const policy = body.value.kind === "html" ? PAGE_POLICY : STATIC_POLICY
+      const { html, policy } = await drawn(row, body.value, token, false)
       // What it is, for a client choosing where to open it (a reader, or the browser).
       const kind = body.value.kind === "html" ? body.value.shell : body.value.kind
-      return answer(200, "text/html; charset=utf-8", html, {
+      const sent = "jot" in body.value ? packed(request, html) : { body: html, more: {} }
+      return answer(200, "text/html; charset=utf-8", sent.body, {
         "Content-Security-Policy": policy,
         "X-Switch-Page": kind,
+        ...sent.more,
       })
     }
     if (what === "calendar.ics") {

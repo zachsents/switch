@@ -59,6 +59,7 @@ import type { Pages } from "./pages/pages.ts"
 import { pagesTool, publish } from "./pages/tool.ts"
 import { Preview } from "./preview.ts"
 import { answerWidget, fixWidget, readWidget } from "./jot/tools.ts"
+import { jotView } from "./jot/write.ts"
 import { brainName, keepView, readView, surfaceOf } from "./views.ts"
 import type { View } from "./views.ts"
 
@@ -540,6 +541,7 @@ const missingWidgets = (components: readonly Record<string, unknown>[]) =>
 /** What the agent made to show, as it's kept, or why it can't be. */
 const madeView = (input: {
   readonly title?: string
+  readonly jot?: string
   readonly components?: readonly Record<string, unknown>[]
   readonly data?: Record<string, unknown>
   readonly page?: string
@@ -554,11 +556,14 @@ const madeView = (input: {
     // Its words, not its data: no em dash (brain's dashes.ts).
     const dashed = yield* dashesIn(
       "show_widget",
-      [title, ...stringsIn(input.components ?? []), input.page ?? ""],
+      [title, input.jot ?? "", ...stringsIn(input.components ?? []), input.page ?? ""],
       input.bypass,
     )
     if (dashed !== null) {
       return yield* new Rejected({ reason: `Not shown. ${dashed}` })
+    }
+    if (input.jot !== undefined) {
+      return yield* jotView(title, input.jot, input.data)
     }
     if (input.page === undefined) {
       const made = surfaceOf(input.components ?? [], input.data)
@@ -601,10 +606,13 @@ export type WidgetGiven = typeof WidgetGiven.Type
  * offered (in chats, for a chat's), or one made, kept as the brain app's (`brain/<hash>`); with
  * its title.
  */
-export const widgetOf = (given: WidgetGiven & { readonly bypass?: string }, chat = true) =>
+export const widgetOf = (
+  given: WidgetGiven & { readonly bypass?: string; readonly jot?: string },
+  chat = true,
+) =>
   Effect.gen(function* widgeting() {
     const { app, name } = given
-    const made = [given.components, given.page].filter((x) => x !== undefined).length
+    const made = [given.jot, given.components, given.page].filter((x) => x !== undefined).length
     if (made + (app === undefined && name === undefined ? 0 : 1) !== 1) {
       return yield* new Rejected({
         reason: "Give one: an app's widget (app and name), components, or a page",

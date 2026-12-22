@@ -67,6 +67,12 @@ jobs:
       - run: bun install --frozen-lockfile --filter '!./extensions/*'
       - run: python3 scripts/query-growth.py
       - run: bun scripts/snapshot-growth.ts
+      # A user systemd, as the core's machine has: script-host.test.ts stops a host under one.
+      - run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          for _ in $(seq 20); do [ -S "/run/user/$(id -u)/systemd/private" ] && break; sleep 0.5; done
+          XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user show -p Version
       - run: bun run check
 
   prepare:
