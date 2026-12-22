@@ -72,7 +72,7 @@ import { EVERY_MS, runaways } from "./runaway.ts"
 import { packFolder } from "./pack.ts"
 import { saved } from "./paired.ts"
 import { keptRuns } from "./kept-runs.ts"
-import type { KeptRun } from "./kept-runs.ts"
+import type { KeptAsk, KeptRun } from "./kept-runs.ts"
 import { loginSession, makeScripts } from "./script-host.ts"
 import type { Link, Spec, ToCore, ToHost } from "./link.ts"
 import { compiled } from "./self.ts"
@@ -525,11 +525,13 @@ const gone = (p: Proc, ms: number) =>
  * started and left behind goes too: a child that ignores its parent's end would otherwise run on
  * beside the next run's, till the host's own end.
  */
-const stop = (p: Proc) =>
+const stop = (name: string, p: Proc) =>
   Effect.gen(function* stopping() {
     const started = startedBy(p.pid)
     p.end()
     if (!(yield* gone(p, 2000))) {
+      // Named, as the core's own stop waits on this too.
+      yield* Effect.logInfo(`${name}: still running 2 s after its stdin closed, asked to end`)
       p.kill("SIGTERM")
       if (!(yield* gone(p, STOP_GRACE_MS))) {
         p.kill("SIGKILL")
@@ -1147,7 +1149,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       }
       const proc = yield* Effect.acquireRelease(
         machine.spawn(argv, { cwd: folder, env, urgent: above }),
-        stop,
+        (p) => stop(r.spec.name, p),
       )
       runs = run
       return yield* running1(r, proc, run, commit, log, [], logFrom)
@@ -1158,8 +1160,12 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     Effect.gen(function* attaching() {
       const proc = yield* Effect.acquireRelease(Effect.succeed(k.proc), (p) =>
         Effect.promise(async () => {
-          await kept.release(r.spec.name, k, async () => {
-            await Effect.runPromise(stop(p))
+          // The link is gone and the run read no more: what it asks still is what no core has.
+          const asks = [...r.asks.values()]
+            .filter((a) => !a.sent)
+            .map(({ message, at }) => ({ message, at }))
+          await kept.release(r.spec.name, k, asks, async () => {
+            await Effect.runPromise(stop(r.spec.name, p))
           })
         }),
       )
@@ -1174,6 +1180,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         log,
         k.record.follows,
         logFromOf(log, k.record),
+        k.record.asks,
       )
     })
 
@@ -1186,6 +1193,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     log: string,
     follows: readonly string[],
     logFrom: number,
+    asks: readonly KeptAsk[] = [],
   ) =>
     Effect.gen(function* runningOne() {
       r.run = run
@@ -1199,6 +1207,10 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       r.missed = 0
       r.open.clear()
       r.asks.clear()
+      // What it asked of a host before that left for a swap waits here for the core's next session.
+      for (const a of asks) {
+        r.asks.set(a.message.id, { ...a, sent: false })
+      }
       r.ready = false
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {

@@ -367,7 +367,7 @@ fn typed(e: &KeyDownEvent, st: &Entity<Listed>, lines: &[Line], stays: bool, cho
 /// One panel of a list, and those out of it.
 #[allow(clippy::too_many_arguments)]
 fn panel(key: &str, lines: &[Line], up: &[usize], least: Pixels, stays: bool, st: &Entity<Listed>, choose: &Choose, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = Look::get(cx);
+    let l = Look { zoom: p.look.zoom, ..Look::get(cx) };
     let level = up.len();
     let (lit, out) = {
         let s = st.read(cx);
