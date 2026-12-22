@@ -78,6 +78,7 @@ import {
   prefsConfig,
   reactorsConfig,
   bypassConfig,
+  redactElsewhere,
 } from "@switch/brain"
 import type { CommandDef, EventDef, Projection, SpaceId, StoredEvent, Upcast } from "@switch/brain"
 import { Models, SUBSCRIPTIONS } from "@switch/models"
@@ -225,6 +226,14 @@ const READERS = Number(process.env.SWITCH_READERS ?? 3)
  * the disk never holds it. Named `.js` as the reader is; scripts/build-core.ts compiles it as an entry.
  */
 const startWriter = () => new Worker(new URL("writer.js", import.meta.url))
+
+/** The thread long tool results are redacted on (redactor.ts), as the reader is. */
+const layerRedactor = Layer.effectDiscard(
+  Effect.acquireRelease(
+    Effect.sync(() => redactElsewhere(() => new Worker(new URL("redactor.js", import.meta.url)))),
+    (stop) => Effect.sync(stop),
+  ),
+)
 
 const layerBrain = Layer.unwrap(
   CoreConfig.pipe(
@@ -863,6 +872,7 @@ export const layerServer = (
     layerScriptsApp,
     layerWorkers,
     stallsWatch,
+    layerRedactor,
     errorsReporter,
     layerPagesListener,
     LateSessions.fill,

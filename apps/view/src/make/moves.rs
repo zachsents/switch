@@ -350,7 +350,9 @@ impl Cx<'_> {
                 go(ui, px - (px - x) * k, py - (py - y) * k, to);
             }
         };
-        let key = self.key(&format!("{id}.zoom"), KeyLook::Flat, &window.said.value, "").style(|s| s.place = Some(Place { right: Some(Len::Pt(4.)), bottom: Some(Len::Pt(4.)), ..Place::default() })).said(|s| s.label = "Back to 100%".into());
+        let (right, bottom) = if self.phone() { (12., 8.) } else { (4., 4.) };
+        let key = self.barred(self.key(&format!("{id}.zoom"), KeyLook::Flat, &window.said.value, ""));
+        let key = key.style(|s| s.place = Some(Place { right: Some(Len::Pt(right)), bottom: Some(Len::Pt(bottom)), ..Place::default() })).said(|s| s.label = "Back to 100%".into());
         let (whole, reset) = (name.clone(), zooms.clone());
         let center = move |ui: &Ui| ui.held(&whole).size.map_or((0., 0.), |[.., w, h]| (f64::from(w) / 2., f64::from(h) / 2.));
         let middle = center.clone();

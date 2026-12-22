@@ -131,6 +131,8 @@ pub(crate) struct In {
     pub fielded: bool,
     /// In a row whose `swipe` keys it slides aside to, so they aren't drawn in it.
     pub slides: bool,
+    /// In a frame that floats, which is as wide as what's in it says.
+    pub framed: bool,
 }
 
 impl In {
@@ -152,7 +154,7 @@ impl In {
     /// In a frame of its own that floats (a popup, a sheet): the frame has no room inside, so its lines run
     /// to its edges.
     pub fn framed(&self) -> In {
-        In { at: self.at.clone(), off: self.off, flush: true, ..In::default() }
+        In { at: self.at.clone(), off: self.off, flush: true, framed: true, ..In::default() }
     }
 
     /// On a line of its own, from edge to edge.
@@ -220,6 +222,8 @@ pub(crate) struct Cx<'u> {
     look: Rc<Look>,
     /// Views that are regions of their own: a line after each, or before it.
     regions: HashMap<String, Region>,
+    /// The one element that holds all the rest, by its key.
+    outer: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +244,7 @@ impl<'u> Cx<'u> {
                 }
             });
         }
-        let mut cx = Cx { ui, out: Out::default(), ids, floated: HashMap::new(), look: Rc::new(ui.env.look.clone()), regions: HashMap::new() };
+        let mut cx = Cx { ui, out: Out::default(), ids, floated: HashMap::new(), look: Rc::new(ui.env.look.clone()), regions: HashMap::new(), outer: None };
         cx.floated = cx.floating();
         cx
     }
@@ -248,6 +252,10 @@ impl<'u> Cx<'u> {
     /// The whole widget; none when nothing in it draws.
     pub fn root(&mut self, n: &Rc<Node>) -> Option<View> {
         let i = In { flush: self.ui.env.spot != Spot::Tile || n.kind != "text", ..In::default() };
+        // What's written at the top may be held by one that isn't.
+        let mut tops = n.kids.iter().filter(|k| self.drawn(k));
+        let top = if n.key == "root" { tops.next().filter(|_| tops.next().is_none()) } else { Some(n) };
+        self.outer = top.filter(|n| matches!(n.kind.as_str(), "col" | "list" | "row" | "wrap" | "grid" | "scroll" | "split" | "fieldset")).map(|n| n.key.clone());
         let mut v = self.node(n, &i)?;
         // What lies along a line at the root is a line of its own.
         if matches!(n.kind.as_str(), "stack") {
@@ -546,12 +554,15 @@ impl<'u> Cx<'u> {
     fn finish(&mut self, n: &Rc<Node>, i: &In, t: &Tokens, v: &mut View) {
         if !t.0.is_empty() {
             t.frame(&mut v.style, &self.look);
+            self.widths(n, i, v);
             if matches!(t.said("w").trim_matches(['[', ']']), "fit-content" | "max-content" | "fit" | "auto") && i.lay == Lay::Down {
                 v.style.align = Some(Align::Start);
             }
             match n.kind.as_str() {
                 // A cropper's `aspect:` is its cut's, a gallery's its frame's.
                 "cropper" | "gallery" => v.style.aspect = None,
+                // A film's shape is its own, not that of the words under it too.
+                "video" if !v.kids.is_empty() => (v.style.h, v.style.aspect) = (None, None),
                 // A chart is as tall as it says without what's over it and the room round it.
                 "bars" | "lines" | "area" | "scatter" | "donut" | "histogram" | "heatmap" | "chart" => v.style.h = None,
                 // A drawing with a shape keeps it: as tall as it says at most, across the middle.
@@ -603,16 +614,53 @@ impl<'u> Cx<'u> {
         };
     }
 
+    /// What a width said in points comes to where it's drawn.
+    fn widths(&self, n: &Node, i: &In, v: &mut View) {
+        let s = self.sizes();
+        let points = |w: Option<Len>| if let Some(Len::Pt(w)) = w { Some(w) } else { None };
+        // A column of words is wide enough for them: a phone's are larger.
+        if self.phone() && let Part::Text(t) = &v.part {
+            let more = s.larger(t.size);
+            for w in [&mut v.style.w, &mut v.style.min_w, &mut v.style.max_w] {
+                *w = points(*w).map(|w| Len::Pt((w * more).round())).or(*w);
+            }
+        }
+        if !i.alone() || i.framed {
+            return;
+        }
+        match n.kind.as_str() {
+            // Where Jot's own page puts a card on it, or one box round it all, here that's the cell: it's as wide.
+            kind if (matches!(kind, "card" | "section") || self.outer.as_ref() == Some(&n.key)) && !n.has("resizable") => {
+                v.style.w = v.style.w.filter(|w| matches!(w, Len::Of { .. }));
+                v.style.max_w = v.style.max_w.filter(|w| matches!(w, Len::Of { .. }));
+                v.style.keep = false;
+            }
+            // A picture that isn't as wide as its cell starts where words do.
+            "stack" | "image" | "canvas" | "shader" | "model" | "video" | "html" | "feed" | "gallery" if v.style.align.is_none() => {
+                let wide = points(v.style.w).or(points(v.style.max_w));
+                if wide.zip(self.ui.env.width).is_some_and(|(w, room)| w + 2. * s.inset <= room) {
+                    v.style.margin[3] += s.inset;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The kids a container draws, for each of its rows when it repeats: as items to pick, move and go
     /// through when its behaviors say so.
     pub fn kids(&mut self, n: &Rc<Node>, i: &In) -> Vec<View> {
-        if let Some(kids) = self.group(n, i) {
-            return kids;
+        let (mut kids, items) = match self.group(n, i) {
+            Some(kids) => (kids, !["pad", "spans", "preview", "grid", "spatial"].iter().any(|b| n.has(b))),
+            None => match self.repeats(n, i) {
+                Some(items) => (items.iter().filter_map(|it| self.repeated(n, it, i)).collect(), true),
+                None => (self.each(&n.kids, i), n.kind == "list"),
+            },
+        };
+        let down = matches!(n.kind.as_str(), "col" | "list" | "card" | "section" | "scroll" | "tab" | "pane" | "step");
+        if items && down && self.phone() && i.alone() && n.style.get("gap").is_none() {
+            self.lines_of(&mut kids);
         }
-        match self.repeats(n, i) {
-            Some(items) => items.iter().filter_map(|it| self.repeated(n, it, i)).collect(),
-            None => self.each(&n.kids, i),
-        }
+        kids
     }
 
     pub fn each(&mut self, kids: &[Rc<Node>], i: &In) -> Vec<View> {
@@ -767,6 +815,10 @@ impl<'u> Cx<'u> {
     /// widget it's one of the house's lines, a hairline under it. The control keeps the element's name, the line
     /// is `<name>.line`; with no label, and not on a line of its own, it's the control alone.
     pub fn labelled(&self, i: &In, label: &str, control: View, fills: bool) -> View {
+        // A phone has no room beside what fills its line.
+        if self.phone() && fills && i.alone() {
+            return self.beneath(i, label, control);
+        }
         let s = self.sizes();
         let id = control.id.clone();
         if label.is_empty() && !i.alone() {
@@ -791,8 +843,91 @@ impl<'u> Cx<'u> {
             return v;
         }
         let x = self.sizes().inset;
-        let y = if self.phone() { 0. } else { 2. };
-        v.style(|s| s.pad = [y, x, y, x]).edge(2, Weight::Hair)
+        let y = if self.phone() { 6. } else { 2. };
+        self.line_under(i, v.style(|s| s.pad = [y, x, y, x]))
+    }
+
+    /// The hairline under a control on a line of its own. A phone's has room round it, and no line.
+    pub fn line_under(&self, i: &In, v: View) -> View {
+        if i.alone() && !self.phone() { v.edge(2, Weight::Hair) } else { v }
+    }
+
+    /// Whether a field here is its whole line, with no box: on a phone it always has one.
+    pub fn bare(&self, i: &In) -> bool {
+        i.alone() && !self.phone()
+    }
+
+    /// The words that name a control from over it, and their ink.
+    pub fn named_over(&self) -> (Type, &str) {
+        if self.phone() { (self.sizes().xs, &self.look.ink3) } else { (self.sizes().body, &self.look.ink2) }
+    }
+
+    /// The box a phone draws round a field, round what's in it with the field: its glyph, its key, words already in.
+    pub fn in_a_box(&self, v: View) -> View {
+        let ink = if self.look.dark { "#333333" } else { "#9c9c9c" };
+        v.style(|st| {
+            (st.min_h, st.radius, st.pad) = (Some(Len::Pt(self.sizes().field)), 9., [0., 12., 0., 12.]);
+            st.paint.lines = round(ink);
+        })
+    }
+
+    /// A field with its glyph before it: on a phone, in its box.
+    pub fn glyphed(&self, id: &str, glyph: &str, mut field: View) -> View {
+        if glyph.is_empty() {
+            return field;
+        }
+        field.style.grow = 1.;
+        if self.phone() && let Part::Field(f) = &mut field.part {
+            f.bare = true;
+        }
+        let v = View::across(format!("{id}.glyphed"), if self.phone() { 10. } else { 6. }, vec![self.glyph(format!("{id}.i"), glyph, Some(&self.look.ink2)), field]);
+        if self.phone() { self.in_a_box(v) } else { v }
+    }
+
+    /// A key with words among others along a bar. A phone's flat one is underlined, as a link: there it's words alone,
+    /// with room to press them.
+    pub fn barred(&self, mut key: View) -> View {
+        if !self.phone() || !key.kids.iter().any(|k| matches!(k.part, Part::Text(_))) {
+            return key;
+        }
+        if let Part::Key { look, .. } = &mut key.part {
+            *look = KeyLook::Bare;
+        }
+        for kid in &mut key.kids {
+            if let Part::Text(t) = &mut kid.part {
+                t.weight = 500;
+            }
+        }
+        key.style(|st| (st.pad, st.min_h, st.radius) = ([0., 8., 0., 8.], Some(Len::Pt(self.sizes().key)), 6.))
+    }
+
+    /// Words that are kept with others, in a small box with a key that takes them out: `<id>.x`.
+    pub fn chip(&self, id: &str, words: &str, still: bool) -> View {
+        let mut line = self.words(format!("{id}.t"), words, self.sizes().small, None);
+        if let Part::Text(t) = &mut line.part {
+            t.lines = 1;
+        }
+        let mut kids = vec![line];
+        if !still {
+            let mut key = self.only(&format!("{id}.x"), "x", &format!("Remove {words}")).style(|s| s.keep = true);
+            if self.phone() {
+                // Among words, a glyph no larger than they are.
+                if let Part::Key { size, .. } = &mut key.part {
+                    *size = KeySize::Small;
+                }
+                if let Some(Part::Icon { size, .. }) = key.kids.first_mut().map(|k| &mut k.part) {
+                    *size -= 4.;
+                }
+            }
+            kids.push(key);
+        }
+        View::across(id, 2., kids)
+            .style(|st| {
+                st.pad = [1., if still { 6. } else { 0. }, 1., 6.];
+                (st.radius, st.keep, st.max_w) = (4., true, Some(Len::Of { of: 1. }));
+                st.paint.lines = std::array::from_fn(|_| Some(Edge { weight: Weight::Section, ink: None }));
+            })
+            .said(|a| a.role = Some(Role::ListItem))
     }
 
     /// What's wrong with a control, said under it as the house says it: small, in red.
@@ -850,6 +985,22 @@ impl<'u> Cx<'u> {
     pub fn toned(&self, t: &Tokens) -> Option<String> {
         t.get("fg").and_then(|v| t.paint(&self.look, Paint::default()).fg.filter(|_| !v.is_null())).or_else(|| t.tone().filter(|t| *t != Tone::Neutral).map(|t| t.ink(&self.look)))
     }
+}
+
+/// A line of `ink` all round.
+fn round(ink: &str) -> [Option<Edge>; 4] {
+    std::array::from_fn(|_| Some(Edge { weight: Weight::Section, ink: Some(ink.into()) }))
+}
+
+/// Draws a field's box in `ink`: its own, or the one it's in with something else. Answers whether it's in none yet.
+fn boxed_in(v: &mut View, field: &str, ink: &str) -> bool {
+    let own = matches!(&v.part, Part::Field(f) if !f.bare);
+    let bare = if v.id == field { !own } else { v.kids.iter_mut().any(|k| boxed_in(k, field, ink)) };
+    if v.id == field && own || bare && v.style.radius > 0. && v.style.paint.lines[0].is_some() {
+        v.style.paint.lines = round(ink);
+        return false;
+    }
+    bare
 }
 
 /// A component's own control in what it drew: the view with its name, else the whole.

@@ -176,6 +176,10 @@ pub fn lay<D: Styled + ParentElement + InteractiveElement>(mut d: D, v: &View, p
     }
     if let Some(a) = s.aspect {
         d.style().aspect_ratio = Some(a);
+        // Its height follows the width it's held to, not the one it asked for.
+        if let (Some(Len::Pt(w)), None) = (s.max_w, s.max_h) {
+            d.style().max_size.height = Some(len(Len::Pt(w / a)).into());
+        }
     }
     let [t, r, b, le] = s.pad;
     if t != 0. {
@@ -326,16 +330,18 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
         }
         Part::Over => {
             let sized = v.style.h.is_some() || v.style.aspect.is_some();
-            let mut d = lay(new(), v, p);
-            for (i, k) in v.kids.iter().enumerate() {
+            // Without a size of its own it's as big as the biggest that fills it: all of those in the one cell.
+            let one = v.kids.iter().filter(|k| k.style.place.is_none()).count() == 1;
+            let d = lay(new(), v, p).when(!sized && !one, |d| d.grid().grid_cols(1));
+            v.kids.iter().fold(d, |d, k| {
                 let drawn = view(k, &inner, window, cx);
-                d = if k.style.place.is_some() || i == 0 && !sized {
-                    d.child(drawn)
-                } else {
-                    d.child(div().absolute().top_0().left_0().size_full().flex().flex_col().child(drawn))
-                };
-            }
-            d
+                let fills = || div().flex().flex_col().min_w_0();
+                match (k.style.place.is_some(), sized, one) {
+                    (true, ..) | (_, false, true) => d.child(drawn),
+                    (_, true, _) => d.child(fills().absolute().top_0().left_0().size_full().child(drawn)),
+                    _ => d.child(fills().col_start(1).row_start(1).child(drawn)),
+                }
+            })
         }
         Part::Scroll { axis, stick } => scroll(v, *axis, *stick, p, &inner, window, cx),
         Part::Rule { weight: w, down } => {

@@ -122,9 +122,15 @@ impl Cx<'_> {
         {
             t.select = true;
         }
-        let mut v = self.inset(i, v, self.room(kind.line));
+        let mut v = self.inset(i, v, self.read_room(n, i, kind.line));
         self.pressable(n, i, &mut v);
         Some(v)
+    }
+
+    /// The room over and under words on a line of their own: what makes a line of them, or on a phone, when they're only
+    /// read, a paragraph's.
+    fn read_room(&self, n: &Node, i: &In, line: f32) -> f32 {
+        if self.phone() && !self.acts(n, i) { 8. } else { self.room(line) }
     }
 
     /// What a card, or the widget, is about.
@@ -191,7 +197,7 @@ impl Cx<'_> {
                 t.lines = 1;
             }
         }
-        let mut v = self.inset(i, v, self.room(kind.line));
+        let mut v = self.inset(i, v, self.read_room(n, i, kind.line));
         self.pressable(n, i, &mut v);
         Some(v)
     }
@@ -330,7 +336,11 @@ impl Cx<'_> {
             return None;
         }
         let alt = Some(self.said(n, "alt", i)).filter(|a| !a.is_empty()).unwrap_or_else(|| self.label(n, i));
-        let mut v = self.picture(self.id(n, i), src, &self.said(n, "fit", i), alt);
+        let fit = self.said(n, "fit", i);
+        let mut v = self.picture(self.id(n, i), src, &fit, alt);
+        if let Some(Len::Pt(h)) = t.len("h").filter(|_| matches!(fit.as_str(), "" | "contain" | "scale-down") && !["w", "aspect", "grow"].iter().any(|k| t.has(k))) {
+            return Some(self.as_wide_as_it_is(n, i, v, h));
+        }
         if i.lay == Lay::Line && !["w", "h", "grow"].iter().any(|k| t.has(k)) {
             v.style.w = Some(Len::Pt(if self.phone() { 64. } else { 48. }));
             v.style.aspect = Some(1.);
@@ -338,6 +348,34 @@ impl Cx<'_> {
         }
         self.pressable(n, i, &mut v);
         Some(v)
+    }
+
+    /// A picture only its height is said of: the whole of it, as wide as its own shape makes it, where words start.
+    fn as_wide_as_it_is(&mut self, n: &Rc<Node>, i: &In, mut pic: View, h: f32) -> View {
+        let id = std::mem::take(&mut pic.id);
+        pic.id = format!("{id}.pic");
+        // Square until it's here and its shape is known.
+        let shape = self.ui.held(&pic.id).size.map_or(1., |b| b[2] / b[3].max(1.));
+        if let Part::Image { fit, .. } = &mut pic.part {
+            *fit = Fit::Contain;
+        }
+        (pic.style.w, pic.style.h, pic.style.max_w) = (Some(Len::Pt((h * shape).round())), Some(Len::Pt(h)), Some(Len::Of { of: 1. }));
+        pic.on.size = true;
+        let held = pic.id.clone();
+        self.hand(&held.clone(), move |ui, e| {
+            if let Event::Loaded { w, h } = e
+                && ui.held(&held).size.is_none_or(|b| b[2] != *w || b[3] != *h)
+            {
+                ui.hold(&held).size = Some([0., 0., *w, *h]);
+            }
+        });
+        let mut v = View::across(id, 0., vec![pic]);
+        if i.alone() {
+            let (x, y) = (self.sizes().inset, self.room(self.sizes().body.line));
+            (v.style.pad, v.style.margin) = ([0., x, 0., x], [y, 0., y, 0.]);
+        }
+        self.pressable(n, i, &mut v);
+        v
     }
 
     /// Someone's picture in a round frame, or their initials.
@@ -598,7 +636,7 @@ impl Cx<'_> {
             let s = self.sizes();
             let mut line = vec![];
             if alert {
-                line.push(View::new(format!("{id}.a"), Part::Mark { mark: Mark::Warn, size: s.glyph }));
+                line.push(View::new(format!("{id}.a"), Part::Mark { mark: Mark::Warn, size: s.mark }));
             }
             line.push(self.words(format!("{id}.l"), label, s.body, None).style(|s| s.grow = 1.));
             line.extend(value.filter(|v| !v.is_empty()).map(|v| self.words(format!("{id}.v"), v, s.figure, Some(&self.look.ink3))));
@@ -703,6 +741,19 @@ impl Cx<'_> {
 mod tests {
     use super::*;
     use crate::made::Made;
+
+    #[test]
+    fn a_picture_told_its_height_is_as_wide_as_it_is() {
+        let mut m = Made::of("col\n  image src:\"https://example.com/a.png\" h:[80px] alt:\"A\"\n  image src:\"https://example.com/b.png\" h:[80px] fit:cover\n  row\n    image src:\"https://example.com/c.png\" h:[32px]\n");
+        let wide = |m: &mut Made, id: &str| m.at(id).style.w;
+        assert_eq!(wide(&mut m, "n2.pic"), Some(Len::Pt(80.)), "square until its shape is known");
+        m.send("n2.pic", Event::Loaded { w: 300., h: 200. });
+        assert_eq!(wide(&mut m, "n2.pic"), Some(Len::Pt(120.)));
+        assert!(matches!(m.at("n2.pic").part, Part::Image { fit: Fit::Contain, .. }), "all of it");
+        assert!(matches!(m.at("n3").part, Part::Image { fit: Fit::Cover, .. }) && wide(&mut m, "n3").is_none(), "cut to the widget's width when it's told to cover");
+        m.send("n5.pic", Event::Loaded { w: 64., h: 32. });
+        assert_eq!(wide(&mut m, "n5.pic"), Some(Len::Pt(64.)));
+    }
 
     #[test]
     fn units_and_faces() {

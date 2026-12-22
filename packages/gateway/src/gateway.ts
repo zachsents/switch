@@ -29,10 +29,10 @@ import {
   knowSecrets,
   placedInput,
   placements,
-  redact,
   redactPicture,
   Query,
-  redactRecord,
+  redactingRecord,
+  redactingText,
   reportError,
   SIDE,
   sideOfThread,
@@ -1768,10 +1768,10 @@ type Block = CallToolResult["content"][number]
 
 const redactedBlock = async (c: Block): Promise<Block> => {
   if (c.type === "text") {
-    return { ...c, text: redact(c.text) }
+    return { ...c, text: await redactingText(c.text) }
   }
   if (c.type === "resource" && "text" in c.resource) {
-    return { ...c, resource: { ...c.resource, text: redact(c.resource.text) } }
+    return { ...c, resource: { ...c.resource, text: await redactingText(c.resource.text) } }
   }
   if (c.type === "image") {
     const picture = Buffer.from(c.data, "base64")
@@ -1787,7 +1787,8 @@ const redacted = async (result: CallToolResult): Promise<CallToolResult> => {
   return {
     ...result,
     content: await Promise.all(result.content.map(redactedBlock)),
-    ...(typeof data === "object" && data !== null && { structuredContent: redactRecord(data) }),
+    ...(typeof data === "object" &&
+      data !== null && { structuredContent: await redactingRecord(data) }),
   }
 }
 

@@ -248,17 +248,19 @@ pub fn control(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEleme
             }
             opens::choices(v, Choice { options, value, placeholder, many: *many, find: *find }, p, window, cx)
         }
-        Part::When { value, date, time, min, max, placeholder } => {
+        Part::When { value, date, time, min, max, placeholder, cycle, seconds } => {
             let (pen, id, now) = (p.clone(), v.id.clone(), value.clone());
+            let long = if *seconds { 19 } else { 16 };
             let set: Told<Value> = Rc::new(move |to, cx| {
-                // To the minute, as Jot writes one.
-                let to = to.as_str().map(|s| if s.contains('T') { s.chars().take(16).collect() } else { s.to_string() }).unwrap_or_default();
+                // To the minute, as Jot writes one, or to the second.
+                let to = to.as_str().map(|s| if s.contains('T') { s.chars().take(long).collect() } else { s.to_string() }).unwrap_or_default();
                 // It says its own as it's first given it.
                 if to != now {
                     pen.send(&id, Event::Change { value: json!(to) }, cx);
                 }
             });
-            controls::when(&at, String::new(), value.clone(), *date, *time, (min.clone(), max.clone()), placeholder, set, window, cx)
+            let of = controls::Halves { date: *date, time: *time, day: *cycle == 24, seconds: *seconds };
+            controls::when(&at, String::new(), value.clone(), of, (min.clone(), max.clone()), placeholder, set, window, cx)
         }
         Part::Wheel { options, value } => wheel(v, options, value, p, window, cx),
         _ => div().into_any_element(),
@@ -565,24 +567,20 @@ pub fn house(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement
         Part::Chart(c) => chart(v, c, p, window, cx).unwrap_or_else(|| div().into_any_element()),
         Part::Feed(f) => fed(v, f, p, window, cx),
         Part::Model(m) => model(v, m, p, window, cx),
-        Part::Video { src, poster, captions, title, autoplay, muted, again } => {
+        Part::Video { src, poster, captions, autoplay, muted, again, .. } => {
             let Some(url) = played(src, cx) else { return div().into_any_element() };
             let plays = playback::Plays { autoplay: *autoplay && !p.still, muted: *muted, again: *again, captions: played(captions, cx).unwrap_or_default() };
             let (drawn, doing) = playback::watched(&url, played(poster, cx).as_deref(), &plays, &at, window, cx);
             tell(v, &doing, p, window, cx);
-            div()
-                .flex()
-                .flex_col()
-                .when(!title.is_empty(), |d| d.child(div().px(u(8.)).py(u(4.)).text_size(u(13.)).line_height(u(16.)).truncate().child(title.clone())))
-                .child(drawn)
-                .into_any_element()
+            drawn
         }
         Part::Audio { src, title, by } => {
             let Some(url) = played(src, cx) else { return div().into_any_element() };
             let about = [title, by].into_iter().filter(|w| !w.is_empty()).cloned().collect::<Vec<_>>().join(", ");
             let (drawn, doing) = playback::heard(&url, about, &at, window, cx);
             tell(v, &doing, p, window, cx);
-            drawn
+            // It has room at its sides of its own; the view says how much there is.
+            div().mx(u(-8.)).child(drawn).into_any_element()
         }
         _ => div().into_any_element(),
     }

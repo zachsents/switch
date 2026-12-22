@@ -33,6 +33,10 @@ pub struct Sizes {
     /// Between a mark, the words and the figures on a line.
     pub gap: f32,
     pub glyph: f32,
+    /// How something stands, as a mark of its own.
+    pub mark: f32,
+    /// How much larger than it says a picture that leads a line is.
+    pub picture: f32,
     /// A key on a line, and a field.
     pub key: f32,
     pub field: f32,
@@ -61,6 +65,8 @@ const DESK: Sizes = Sizes {
     inset: 8.,
     gap: 10.,
     glyph: 14.,
+    mark: 14.,
+    picture: 1.,
     key: 22.,
     field: 28.,
     figure: Type::new(11., 14., 400),
@@ -82,8 +88,10 @@ const PHONE: Sizes = Sizes {
     inset: 16.,
     gap: 10.,
     glyph: 16.,
+    mark: 14.,
+    picture: 7. / 6.,
     key: 32.,
-    field: 44.,
+    field: 46.,
     figure: Type::new(12., 16., 400),
     small: Type::new(12.5, 17., 400),
     body: Type::new(15., 20., 400),
@@ -97,6 +105,14 @@ const PHONE: Sizes = Sizes {
     xxxl: Type::new(34., 41., 400),
     xxxxl: Type::new(46., 54., 400),
 };
+
+impl Sizes {
+    /// How much larger these words are than the desk's they stand for: a width said in points for some is the desk's.
+    pub fn larger(&self, size: f32) -> f32 {
+        let all = |s: &Sizes| [s.figure, s.small, s.body, s.heading, s.title, s.readout, s.xs, s.lg, s.xl, s.xxl, s.xxxl, s.xxxxl];
+        all(self).iter().zip(all(&DESK)).find(|(own, _)| own.size == size).map_or(1., |(own, desk)| own.size / desk.size)
+    }
+}
 
 impl Env {
     pub fn sizes(&self) -> &'static Sizes {

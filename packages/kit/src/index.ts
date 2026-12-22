@@ -58,7 +58,7 @@ export type {
   Snapshot,
   StoredEvent,
 } from "./log.ts"
-export { manifest, need, readManifest } from "./manifest.ts"
+export { manifest, manifestIn, need, readManifest } from "./manifest.ts"
 export { AGENT, Asks, ASKS, Host, ModelError, Models, MODELS, Peer, Switch } from "./models.ts"
 export type {
   AskAttachment,
@@ -123,6 +123,7 @@ export {
   allowed,
   kept,
   removeWithin,
+  removingWithin,
   resolved,
   wipeRefusal,
   WIPERS,

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Linux forward swap only. ship.lock and brain.lock held by deploy, backup.lock
-# by the caller. The old pair is frozen, the single writer is inactive.
+# Linux forward swap only. ship.lock, backup.lock and brain.lock held by the deploy,
+# taken in that order. The old pair is frozen, the single writer is inactive.
 set -eu
 umask 077
 S=$1
