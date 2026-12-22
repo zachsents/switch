@@ -2,7 +2,8 @@ import QuickLook
 import SwiftUI
 
 /// Markdown in chat, as SwiftUI's Text shows it: inline styles and links, headings as bold lines,
-/// list items as bullets on rows of their own and code fences in mono. From Switchboard's iPhone app.
+/// list items as bullets on rows of their own, quotes on a rule and code fences in mono, its lines as
+/// they were written (Blocks.swift). From Switchboard's iPhone app.
 struct Markdown: View {
   let text: String
 
@@ -28,7 +29,7 @@ struct Markdown: View {
     let blocks = parsed.blocks
     let texts = WordMark.texts(parsed.attributed, marks, formulas: parsed.formulas)
     Group {
-      if blocks.count == 1, case .text = blocks[0].kind, let only = texts[0] {
+      if blocks.count == 1, !blocks[0].quoted, case .text = blocks[0].kind, let only = texts[0] {
         only
       } else {
         // A list's items each a row of their own, so a wrapped line hangs under its words, not its bullet.
@@ -52,7 +53,7 @@ struct Markdown: View {
                 MathBlock(tex: tex)
               }
             }
-            .padding(.top, block.gap ? 10 : 2)
+            .modifier(Lead(gap: block.gap ? 10 : 2, quoted: block.quoted, follows: n > 0 && blocks[n - 1].quoted))
           }
         }
         .padding(.top, -2)
@@ -81,7 +82,7 @@ struct Markdown: View {
 
   /// What a text parses to: its blocks, each one's styled words, and the formulas held out of them.
   nonisolated struct Parsed: Sendable {
-    let blocks: [Block]
+    let blocks: [Blocks.Block]
     let attributed: [AttributedString?]
     let formulas: [Math.Formula]
   }
@@ -110,7 +111,7 @@ struct Markdown: View {
   /// What `text` parses to, on any thread.
   nonisolated private static func reading(_ text: String) -> Parsed {
     let (words, formulas) = Math.tokened(text)
-    let blocks = Markdown.blocks(words, formulas)
+    let blocks = Blocks.read(words) { Math.alone($0, formulas)?.tex }
     let attributed = blocks.map { b -> AttributedString? in
       switch b.kind {
       case .text(let words), .item(_, let words): Markdown.attributed(words)
@@ -136,92 +137,10 @@ struct Markdown: View {
     }
   }
 
-  /// The patterns a text's lines are read with, each made once: a regex literal is parsed from its
-  /// words again every time it's evaluated, and a chat's bubbles are parsed line by line.
-  nonisolated enum Pattern {
-    nonisolated(unsafe) static let image = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/
-    nonisolated(unsafe) static let item = /^(\s*)[-*]\s+(.*)$/
-    nonisolated(unsafe) static let heading = /^#{1,6}\s+(.*)$/
-  }
-
-  /// Its blocks: runs of lines, and each list item on its own, with whether a blank line came before it.
-  nonisolated struct Block: Sendable {
-    nonisolated enum Kind { case text(String), item(depth: Int, String), code(String), image(alt: String, link: String), math(String) }
-    let kind: Kind
-    let gap: Bool
-  }
-
-  /// `formulas`: what `Math.tokened` held out; a `$$` one alone on its line is a block of its own.
-  nonisolated static func blocks(_ text: String, _ formulas: [Math.Formula] = []) -> [Block] {
-    var blocks: [Block] = []
-    var run: [String] = []
-    var gap = false
-    var runGap = false
-    func flush() {
-      if !run.isEmpty { blocks.append(Block(kind: .text(run.joined(separator: "\n")), gap: runGap)) }
-      run = []
-    }
-    var code: [String]?
-    for line in text.components(separatedBy: "\n") {
-      if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-        if let lines = code {
-          blocks.append(Block(kind: .code(lines.joined(separator: "\n")), gap: gap))
-          code = nil
-        } else {
-          flush()
-          code = []
-        }
-        continue
-      }
-      if code != nil {
-        code?.append(line)
-        continue
-      }
-      if line.trimmingCharacters(in: .whitespaces).isEmpty {
-        flush()
-        gap = !blocks.isEmpty
-        continue
-      }
-      if let formula = Math.alone(line, formulas) {
-        flush()
-        blocks.append(Block(kind: .math(formula.tex), gap: gap))
-        gap = false
-        continue
-      }
-      // An image (`![alt](/blobs/…)` or a web one) is a block of its own, the words round it on either side.
-      let images = line.matches(of: Pattern.image)
-      if !images.isEmpty {
-        flush()
-        var at = line.startIndex
-        for m in images {
-          let before = line[at..<m.range.lowerBound].trimmingCharacters(in: .whitespaces)
-          if !before.isEmpty { blocks.append(Block(kind: .text(before), gap: gap)) }
-          blocks.append(Block(kind: .image(alt: String(m.1), link: String(m.2)), gap: gap && before.isEmpty))
-          gap = false
-          at = m.range.upperBound
-        }
-        let after = line[at...].trimmingCharacters(in: .whitespaces)
-        if !after.isEmpty { blocks.append(Block(kind: .text(after), gap: false)) }
-        continue
-      }
-      if let item = line.firstMatch(of: Pattern.item) {
-        flush()
-        blocks.append(Block(kind: .item(depth: item.1.count / 2, String(item.2)), gap: gap))
-      } else {
-        if run.isEmpty { runGap = gap }
-        run.append(line)
-      }
-      gap = false
-    }
-    if let lines = code { blocks.append(Block(kind: .code(lines.joined(separator: "\n")), gap: gap)) }
-    flush()
-    return blocks.isEmpty ? [Block(kind: .text(""), gap: false)] : blocks
-  }
-
   nonisolated static func attributed(_ text: String) -> AttributedString {
     let lines = text.components(separatedBy: "\n").map { line -> String in
-      if let heading = line.firstMatch(of: Pattern.heading) { return "**\(heading.1)**" }
-      if let item = line.firstMatch(of: Pattern.item) { return "\(item.1)• \(item.2)" }
+      if let heading = line.firstMatch(of: Blocks.heading) { return "**\(heading.1)**" }
+      if let item = line.firstMatch(of: Blocks.item) { return "\(item.1)• \(item.2)" }
       return line
     }
     let joined = lines.joined(separator: "\n")
@@ -233,6 +152,27 @@ struct Markdown: View {
       string[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: SIS.ink3)
     }
     return string
+  }
+}
+
+/// The room above a block, and a quote's rule beside it, one line down all the quote's blocks.
+private struct Lead: ViewModifier {
+  let gap: CGFloat
+  let quoted: Bool
+  /// After another of its quote's: the rule runs on through the room between them.
+  let follows: Bool
+
+  func body(content: Content) -> some View {
+    if quoted {
+      content
+        .foregroundStyle(SIS.ink2)
+        .padding(.top, follows ? gap : 0)
+        .padding(.leading, SIS.rail + 10)
+        .overlay(alignment: .leading) { Rectangle().fill(SIS.rule).frame(width: SIS.rail) }
+        .padding(.top, follows ? 0 : gap)
+    } else {
+      content.padding(.top, gap)
+    }
   }
 }
 

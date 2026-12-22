@@ -81,9 +81,10 @@ private struct TextBlockView: View {
         Text(marker).font(SIS.text(SIS.Size.body, weight: marker == "•" ? .bold : .regular)).foregroundStyle(SIS.ink2)
         Math.text(TextBlocks.inline(words), formulas, size: SIS.Size.body).font(SIS.text(SIS.Size.body)).foregroundStyle(ink)
       }
-    case .quote(let words):
+    case .quote(let words, let bulleted):
       HStack(spacing: SIS.gap + 2) {
         Rectangle().fill(SIS.rule).frame(width: SIS.rail)
+        if bulleted { Text("•").font(SIS.text(SIS.Size.body, weight: .bold)).foregroundStyle(SIS.ink2).frame(maxHeight: .infinity, alignment: .top) }
         Math.text(TextBlocks.inline(words), formulas, size: SIS.Size.body).font(SIS.text(SIS.Size.body)).foregroundStyle(SIS.ink2)
       }
       .fixedSize(horizontal: false, vertical: true)
@@ -102,7 +103,8 @@ enum TextBlocks {
     case heading(String)
     case words(String)
     case item(String, String)
-    case quote(String)
+    /// A quoted line, and whether it's an item.
+    case quote(String, bulleted: Bool)
     case code(String)
     case rule
 
@@ -114,7 +116,7 @@ enum TextBlocks {
     /// Its words as written, Markdown and all; none for a rule.
     var written: String? {
       switch self {
-      case .heading(let words), .words(let words), .item(_, let words), .quote(let words), .code(let words): words
+      case .heading(let words), .words(let words), .item(_, let words), .quote(let words, _), .code(let words): words
       case .rule: nil
       }
     }
@@ -122,13 +124,14 @@ enum TextBlocks {
 
   /// Its line patterns, each made once (a regex literal is parsed again each time it's evaluated).
   nonisolated(unsafe) private static let heading = /^#{1,6}(?:\s+(.*))?$/
-  nonisolated(unsafe) private static let bullet = /^[-*•]\s+(.*)$/
   nonisolated(unsafe) private static let numbered = /^(\d+)[.)]\s+(.*)$/
 
   static func read(_ text: String) -> [Block] {
     var blocks: [Block] = []
     var run: [String] = []
     var code: [String]?
+    // Whether the line before was an item, or one of its lines.
+    var under = false
     func flush() {
       let words = run.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
       if !words.isEmpty { blocks.append(.words(words)) }
@@ -163,16 +166,23 @@ enum TextBlocks {
       } else if line == "---" || line == "***" || line == "___" {
         flush()
         blocks.append(.rule)
-      } else if let item = line.firstMatch(of: Self.bullet) {
-        add(.item("•", String(item.1)), String(item.1))
+      } else if let item = Blocks.itemed(line) {
+        add(.item("•", item.words), item.words)
       } else if let item = line.firstMatch(of: Self.numbered) {
         add(.item("\(item.1).", String(item.2)), String(item.2))
       } else if line.hasPrefix(">") {
-        let words = line.dropFirst().trimmingCharacters(in: .whitespaces)
-        add(.quote(words), words)
+        let quoted = line.dropFirst().trimmingCharacters(in: .whitespaces)
+        let item = Blocks.itemed(quoted)
+        let words = item?.words ?? quoted
+        add(.quote(words, bulleted: item != nil), words)
+      } else if under, raw.first?.isWhitespace == true, case .item(let marker, let words)? = blocks.last {
+        // Indented under an item: its words' next line.
+        blocks[blocks.count - 1] = .item(marker, "\(words)\n\(line)")
+        continue
       } else {
         run.append(line)
       }
+      under = Blocks.itemed(line) != nil || line.firstMatch(of: Self.numbered) != nil
     }
     if let lines = code {
       let shown = lines.joined(separator: "\n")
@@ -217,6 +227,7 @@ enum TextBlocks {
   static func plain(_ blocks: [Block]) -> String {
     blocks.compactMap { block -> String? in
       switch block {
+      case .quote(let words, true): "• \(String(inline(words).characters))"
       case .item(let marker, let words): "\(marker) \(String(inline(words).characters))"
       case .code(let code): code
       default: block.written.map { String(inline($0).characters) }

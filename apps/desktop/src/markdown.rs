@@ -11,6 +11,8 @@
 //! browser. Math (`$…$` in the words, `$$…$$` on its own) is drawn as it is on every surface
 //! (math.rs); mermaid stays its text. Every run of words selects as a page's (select.rs), a
 //! formula copied as its TeX. A message is read once (`Doc::of`) and drawn from that each frame.
+//! Its lines are as they were written: a line break shows as one, and typed bullets (`•`) are a list
+//! (lines.rs). A document's (`Doc::reading`), often hard-wrapped, join as Markdown's do.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -49,6 +51,8 @@ struct Span {
 pub struct Inline {
     text: String,
     spans: Vec<Span>,
+    /// A typed bullet's words (lines.rs): they copy with it.
+    bulleted: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -152,6 +156,9 @@ impl Inline {
     /// Words as HTML lays them out (runs of whitespace one space), their bare addresses made links
     /// (remark-gfm's autolink literals).
     fn push_text(&mut self, text: &str, st: &Style) {
+        if self.text.is_empty() && text.trim_start_matches('\n').starts_with(crate::lines::LEAD) {
+            self.bulleted = true;
+        }
         let text: String = if st.pre {
             text.to_string()
         } else {
@@ -299,7 +306,7 @@ fn text_of(n: &Node) -> String {
     n.descendants().filter_map(|d| d.value().as_text().map(|t| t.to_string())).collect()
 }
 
-fn is_block(t: &str) -> bool {
+pub fn is_block(t: &str) -> bool {
     matches!(t, "p" | "div" | "section" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "blockquote" | "pre" | "table" | "hr" | "details" | "dl" | "dt" | "dd" | "summary" | "li")
 }
 
@@ -595,20 +602,70 @@ impl Doc {
         out
     }
 
+    /// What shows, a line each, as `scripts/line-cases.json` has it: `> ` in a quote, a list's items
+    /// by their bullets, "` " in code.
+    #[cfg(test)]
+    pub fn outline(&self) -> Vec<String> {
+        /// `first`: what the next line starts with, once; then `rest`.
+        fn say(w: &Inline, first: &mut String, rest: &str, out: &mut Vec<String>) {
+            for l in w.text.split('\n') {
+                out.push(format!("{}{}", std::mem::replace(first, rest.to_string()), l.trim()));
+            }
+        }
+        fn walk(list: &[Block], first: &mut String, rest: &str, out: &mut Vec<String>) {
+            for b in list {
+                match b {
+                    Block::Para(w) | Block::Plain(w) => say(w, first, rest, out),
+                    Block::Heading(_, w, more) => {
+                        say(w, first, rest, out);
+                        walk(more, first, rest, out);
+                    }
+                    Block::Task(done, w, more) => {
+                        first.push_str(if *done { "[x] " } else { "[ ] " });
+                        say(w, first, rest, out);
+                        walk(more, first, rest, out);
+                    }
+                    Block::List { start, items } => {
+                        for (k, item) in items.iter().enumerate() {
+                            let marker = start.map_or("• ".to_string(), |s| format!("{}. ", s + k as u64));
+                            walk(item, &mut format!("{rest}{marker}"), &format!("{rest}  "), out);
+                        }
+                    }
+                    Block::Quote(more) => walk(more, &mut format!("{rest}> "), &format!("{rest}> "), out),
+                    Block::Group(more) => walk(more, first, rest, out),
+                    Block::Spaced(inner) => walk(std::slice::from_ref(inner.as_ref()), first, rest, out),
+                    Block::Details { summary, body, .. } => {
+                        say(&summary.0, first, rest, out);
+                        walk(body, first, rest, out);
+                    }
+                    Block::Code(c) => out.extend(c.split('\n').map(|l| format!("{rest}` {l}"))),
+                    Block::Rule => out.push(format!("{rest}---")),
+                    Block::Table { .. } | Block::Image { .. } => {}
+                }
+            }
+        }
+        let mut out = vec![];
+        walk(&self.blocks, &mut String::new(), "", &mut out);
+        out
+    }
+
+    /// A message's words, or a card's: its lines as they were written.
     pub fn of(text: &str) -> Self {
-        Self::read(text, &CLEAN)
+        Self::read(text, &CLEAN, true)
     }
 
-    /// A document's words: its pictures may be its own bytes.
+    /// A document's words: its pictures may be its own bytes, and its lines are joined, as Markdown
+    /// joins them.
     pub fn reading(text: &str) -> Self {
-        Self::read(text, &CLEAN_READING)
+        Self::read(text, &CLEAN_READING, false)
     }
 
-    fn read(text: &str, clean: &ammonia::Builder<'static>) -> Self {
+    fn read(text: &str, clean: &ammonia::Builder<'static>, written: bool) -> Self {
         // Its math held out first, so the Markdown leaves its TeX be; then unfinished Markdown
         // closed, in every message, as Streamdown's `parseIncompleteMarkdown` (its remend, over the
         // whole text).
         let (text, formulas) = crate::math::tokened(text);
+        let text = if written { crate::lines::typed_lists(&text) } else { text.as_str().into() };
         let text = &crate::remend::remend(&text);
         let mut options = pulldown_cmark::Options::empty();
         options.insert(pulldown_cmark::Options::ENABLE_TABLES);
@@ -619,9 +676,13 @@ impl Doc {
         // Ids are links before the sanitizer sees them, as the desktop's `recordLinks` comes first:
         // `[x](space:abc)` would lose its href to the sanitizer, its scheme being none it knows.
         // Raw HTML's own links aren't (`recordLinks` runs before the raw HTML is read).
+        let mut broken = false;
         let events = pulldown_cmark::Parser::new_ext(text, options).map(|e| {
             use pulldown_cmark::{CowStr, Event, Tag};
+            // A line ended with a `<br>` of its own has its break already.
+            let after = std::mem::replace(&mut broken, matches!(&e, Event::InlineHtml(t) if t.to_ascii_lowercase().starts_with("<br")));
             match e {
+                Event::SoftBreak if written && !after => Event::HardBreak,
                 Event::Start(Tag::Link { link_type, dest_url, title, id }) => Event::Start(Tag::Link { link_type, dest_url: CowStr::from(record_link(&dest_url)), title, id }),
                 e => e,
             }
@@ -927,6 +988,9 @@ fn words(w: &Inline, n: &mut u32, cx: &Ctx, l: &Look, bold_all: bool, color: gpu
     } else {
         SelText::new(id, key, &cx.sel, SharedString::from(w.text.clone()), Some(runs.clone())).math(math, Some(runs))
     };
+    if w.bulleted {
+        text = text.bulleted();
+    }
     if let Some(to) = cx.reading.as_ref().and_then(|r| r.spots.clone()) {
         // Its second character's place: where a line wraps, its first's can be the line above's end.
         let second = |r: &Range<usize>| w.text.get(r.clone()).and_then(|t| t.chars().next()).map_or(r.start, |c| (r.start + c.len_utf8()).min(r.end));
