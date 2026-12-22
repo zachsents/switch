@@ -1,7 +1,10 @@
 // Backups of every store, by the live release's backup.sh (scripts/backup.sh says what and where):
 // nightly, and after each deploy's swap with the brain as it was before the migration (POST
 // /backup, from ship.sh). The core runs them so they have its disk access. One that fails is a
-// surprise for the agent, never the user's chat; the next that works resolves it.
+// surprise for the agent, never the user's chat; the next that works resolves it. No deploy waits
+// for one: it may outlive the core that started it, and a nightly one lost with its core is asked
+// for again by the next.
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { Sessions } from "@switch/agent"
 import { openSurprises, resolveSurprise } from "@switch/autonomy"
@@ -39,7 +42,15 @@ const openRead = defineRead("core/backup/open", (db) =>
   openSurprises(db).filter((s) => s.id.startsWith(SURPRISE)),
 )
 
-const run = (label: string, brain: string | null) =>
+interface Asked {
+  readonly label: string
+  /** The deploy's copy of the brain, or the live one. */
+  readonly brain?: string | null
+  /** Not run once a snapshot has finished since (epoch s). */
+  readonly since?: number
+}
+
+const run = ({ label, brain = null, since }: Asked) =>
   Effect.gen(function* backingUp() {
     const c = yield* CoreConfig
     const script = path.join(c.dir, "current", "backup.sh")
@@ -49,6 +60,9 @@ const run = (label: string, brain: string | null) =>
       // A snapshot and its restic children get their own cgroup. Never
       // throttle the service that launched them, or change the lock lifetime.
       const limited = process.platform === "linux" && c.provides.includes("service-only")
+      // What it says goes to a file, never a pipe: past this core's end no one reads a pipe, and a
+      // tool's stray warning into it would kill the tool.
+      const words = Bun.file(path.join(tmpdir(), `switch-backup-said-${crypto.randomUUID()}`))
       const proc = Bun.spawn(
         // At background priority: it mustn't starve the machine's work.
         process.platform === "win32"
@@ -78,16 +92,19 @@ const run = (label: string, brain: string | null) =>
             ],
         {
           stdout: "ignore",
-          stderr: "pipe",
+          stderr: words,
           env: {
             ...process.env,
             SWITCH_DIR: c.dir,
+            ...(since !== undefined && { SWITCH_BACKUP_SINCE: `${since}` }),
             ...(limited && { SWITCH_BACKUP_MIB: "16", GOMAXPROCS: "1" }),
           },
         },
       )
-      const said = await new Response(proc.stderr).text()
-      return { code: await proc.exited, said: said.trim().split("\n").at(-1) ?? "" }
+      const code = await proc.exited
+      const said = await words.text()
+      await words.delete()
+      return { code, said: said.trim().split("\n").at(-1) ?? "" }
     })
     if (result.code === 0) {
       const brainService = yield* Brain
@@ -107,15 +124,30 @@ const run = (label: string, brain: string | null) =>
 
 /** One at a time in this core; backup.lock keeps others off too. */
 const lane = Semaphore.makeUnsafe(1)
-const queued = (label: string, brain: string | null) => lane.withPermits(1)(run(label, brain))
+const queued = (asked: Asked) => lane.withPermits(1)(run(asked))
 
-const untilNightly = () => {
+/** The nightly one's last time, by this machine's clock. */
+const lastNightly = () => {
   const now = Temporal.Now.zonedDateTimeISO()
-  let next = now.withPlainTime(NIGHTLY)
-  if (Temporal.ZonedDateTime.compare(next, now) <= 0) {
-    next = next.add({ days: 1 })
-  }
-  return next.epochMilliseconds - now.epochMilliseconds
+  const today = now.withPlainTime(NIGHTLY)
+  return Temporal.ZonedDateTime.compare(today, now) <= 0 ? today : today.subtract({ days: 1 })
+}
+
+const untilNightly = () =>
+  lastNightly().add({ days: 1 }).epochMilliseconds - Temporal.Now.instant().epochMilliseconds
+
+/**
+ * The nightly one whose time came before this core did, when no snapshot has finished since: a
+ * deploy may have restarted the core with it waiting its turn here, or cut it off. One still
+ * running past its core is waited for, and this one skipped once it's done (backup.sh, `since`).
+ */
+const owedNightly = async (dir: string): Promise<Asked | null> => {
+  const last = Bun.file(path.join(dir, "backup-last"))
+  const since = Math.floor(lastNightly().epochMilliseconds / 1000)
+  // None ever finished: a new install's first comes at its time.
+  return (await last.exists()) && Number(await last.text()) < since
+    ? { label: "nightly", since }
+    : null
 }
 
 /** The nightly backup: not in a canary. */
@@ -126,13 +158,19 @@ export const backupWorker = Layer.effectDiscard(
       return
     }
     yield* Effect.forkScoped(
-      // periodic: the nightly backup, on the clock by design.
-      Effect.forever(
-        Effect.gen(function* waiting() {
-          yield* Effect.sleep(untilNightly())
-          yield* queued("nightly", null)
-        }),
-      ),
+      Effect.gen(function* nights() {
+        const owed = yield* Effect.promise(async () => await owedNightly(c.dir))
+        if (owed !== null) {
+          yield* queued(owed)
+        }
+        // periodic: the nightly backup, on the clock by design.
+        yield* Effect.forever(
+          Effect.gen(function* waiting() {
+            yield* Effect.sleep(untilNightly())
+            yield* queued({ label: "nightly" })
+          }),
+        )
+      }),
     )
   }),
 )
@@ -155,7 +193,7 @@ export const backupRoute = Layer.unwrap(
           return HttpServerResponse.text("No label", { status: 400 })
         }
         yield* Effect.forkDetach(
-          queued(label, params.get("brain")).pipe(
+          queued({ label, brain: params.get("brain") }).pipe(
             Effect.provideService(CoreConfig, config),
             Effect.provideService(Brain, brain),
             Effect.provideService(Sessions, sessions),

@@ -62,7 +62,10 @@ when the core runs on another machine.
 Backups: every store (the brain, blobs, extensions' folders, every other database, `logins/`, the
 keys and the config) goes to an encrypted image, `<backups>/switch.sparsebundle`,
 after each deploy (with the brain from before its migration) and nightly at 3:30, as a snapshot in
-which an unchanged file is a hard link to the last one. The image's passphrase is in
+which an unchanged file is a hard link to the last one. No deploy waits for a snapshot: a swap needs
+only that nothing holds the brain, so it waits for the last swap's own backup, before it looks for a
+gap between turns, and a nightly copying the live brain gives way to it, then takes that swap's
+backup instead. A nightly lost with a core that restarted is run by the next. The image's passphrase is in
 the login keychain (`ax.switch.backup`); keep a copy off the server. A second machine keeps a copy of
 the image, still encrypted: `scripts/backup-pull.sh install <server>` there pulls it hourly with a
 key the server's `authorized_keys` limits to `backup.sh serve`. A failure is a surprise for the agent. To put
@@ -135,7 +138,8 @@ to: `~/.switch/backups/<time>-<sha>.db.zst`, one per deploy (the last 2 kept), r
 
 An opt-in offline change, only after the reader is live. Keep the existing encrypted
 backup passphrase separately, off the machine. Use a completed, tested snapshot with
-the same grants. Under ship.lock, brain.lock and backup.lock with the core stopped,
+the same grants. Under ship.lock, backup.lock and brain.lock, taken in that order (a
+running backup may wait for brain.lock), with the core stopped,
 run `bun scripts/connection-store.ts upgrade <absolute core dir> <absolute backup.pass path> <absolute snapshot dir>`
 and then `verify` with the same paths. The command takes paths only. It checks every
 source byte against the snapshot, imports only the connections service in one FULL
