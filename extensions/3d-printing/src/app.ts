@@ -112,7 +112,7 @@ import { GONE_MS, heldErrors, track } from "./track.ts"
 import { BEAT_MS, heartbeat } from "./vitals.ts"
 import { plateRoute, tunnelUpload } from "./tunnel.ts"
 import type { Seen } from "./track.ts"
-import { controlsFor, lineOf, readStock, swapOf, writeStock } from "./board.ts"
+import { controlsFor, lineOf, readStock, swapJot, swapOf, writeStock } from "./board.ts"
 
 const APP = "printers"
 
@@ -2884,6 +2884,16 @@ const printerWidget = (p: Printer): WidgetDef => ({
     SlotsChanged.type,
     Vitals.type,
   ],
+  jot: () => `
+feed tool:camera args:@camera every:1000
+  status @line.label mark:@line.mark detail:@line.detail note:@line.note alert:@line.alert
+  col
+    wrap @line.cells
+      pick ^label swatch:^swatch title:^title current:^current args:^args strong:^strong !set_filament
+        ${swapJot(readStock()).join("\n        ")}
+    wrap @heat.cells
+      pick ^label title:^title current:^current args:^args groups:^groups action:^action press:^press strong:^strong
+`,
   a2ui: () =>
     surface("printer", SWITCH_CATALOG, [
       { id: "root", component: "Column", catalogId: BASIC_CATALOG, children: ["camera", "lines"] },

@@ -54,7 +54,10 @@ app.widget("studies", "Studies", lambda: sbmcp.surface("studies", [
     {"id": "study", "component": "Row", "label": {"@path": "label"}, "mark": {"@path": "mark"},
      "detail": {"@path": "detail"}, "alert": {"@path": "alert"}, "values": {"@path": "values"},
      "progress": {"@path": "progress"}, "endsAt": {"@path": "endsAt"}},
-]), tool="studies", refresh=["analysis.fea_study", "analysis.cfd_study"])
+]), tool="studies", refresh=["analysis.fea_study", "analysis.cfd_study"], jot="""
+col @studies
+  status ^label mark:^mark detail:^detail alert:^alert values:^values progress:^progress max:100 ends:^endsAt
+""")
 
 
 @app.tool(name="health", read_only=True)

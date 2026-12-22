@@ -1086,7 +1086,12 @@ app.widget("chats", "Marketplace chats", lambda: sbmcp.surface("chats", [
     {"id": "list", "component": "List", "catalogId": BASIC_CATALOG, "children": {"componentId": "chat", "path": "/rows"}},
     {"id": "chat", "component": "Row", "label": {"@path": "label"}, "mark": {"@path": "mark"}, "detail": {"@path": "detail"}},
     {"id": "empty", "component": "Text", "catalogId": BASIC_CATALOG, "text": {"@path": "/empty"}, "variant": "caption"},
-]), tool="chats_view", refresh=["marketplace.chat"])
+]), tool="chats_view", refresh=["marketplace.chat"], jot="""
+col
+  col @rows
+    status ^label mark:^mark detail:^detail
+  caption @empty
+""")
 
 app.tool(lambda text, listing=None, chat=None, key=None, since=None, again=False, dry_run=False, account=None, ctx=None:
          send(text, listing, chat, key, since, again, dry_run, ctx, account), name="send",
