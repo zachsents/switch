@@ -580,7 +580,45 @@ private struct JotWhen: View {
     .popover(item: $turning) { picker($0).environment(\.locale, locale).float() }
   }
 
-  private func turn(_ parts: DatePickerComponents) { turning = Turning(parts: parts, from: Date()) }
+  private func turn(_ parts: DatePickerComponents) { turning = Turning(parts: parts, from: Stamp.read(when.value)?.date ?? Date()) }
+
+  /// The system's picker, at the moment it's turned to and never back at the widget's own, which follows
+  /// a while after: a wheel would be pulled back under the finger.
+  private struct Turned: View {
+    @State var at: Date
+    let parts: DatePickerComponents
+    let low: Date?
+    let high: Date?
+    let unset: Bool
+    let change: (Date) -> Void
+    let done: () -> Void
+
+    var body: some View {
+      VStack(alignment: .trailing, spacing: 8) {
+        let line = DateLine(
+          selection: Binding(
+            get: { at },
+            set: {
+              at = $0
+              change($0)
+            }), parts: parts, low: low, high: high)
+        if parts == .hourAndMinute {
+          line.datePickerStyle(.wheel).fixedSize()
+        } else {
+          line.datePickerStyle(.graphical).frame(width: 320)
+        }
+        // The one it opens on is chosen here: a tap on what's already picked says nothing.
+        if unset {
+          Button("Set") {
+            change(at)
+            done()
+          }
+          .buttonStyle(KeyStyle(go: true))
+        }
+      }
+      .padding(12)
+    }
+  }
 
   private func key(_ name: String, _ words: String, _ parts: DatePickerComponents) -> some View {
     Button { turn(parts) } label: {
@@ -594,26 +632,9 @@ private struct JotWhen: View {
   }
 
   private func picker(_ turning: Turning) -> some View {
-    let chosen = Stamp.read(when.value)?.date ?? turning.from
-    return VStack(alignment: .trailing, spacing: 8) {
-      let line = DateLine(
-        selection: Binding(get: { chosen }, set: { change(.string(write($0))) }), parts: turning.parts,
-        low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date)
-      if turning.parts == .hourAndMinute {
-        line.datePickerStyle(.wheel).fixedSize()
-      } else {
-        line.datePickerStyle(.graphical).frame(width: 320)
-      }
-      // The one it opens on is chosen here: a tap on what's already picked says nothing.
-      if when.value.isEmpty {
-        Button("Set") {
-          change(.string(write(chosen)))
-          self.turning = nil
-        }
-        .buttonStyle(KeyStyle(go: true))
-      }
-    }
-    .padding(12)
+    Turned(
+      at: turning.from, parts: turning.parts, low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date, unset: when.value.isEmpty,
+      change: { change(.string(write($0))) }, done: { self.turning = nil })
   }
 
   /// The person's own, on the clock it asks for.

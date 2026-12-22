@@ -212,6 +212,24 @@ import XCTest
     XCTAssertEqual(Stamp.write(Stamp.keeping(before, secondsOf: nil), date: false, time: true, like: "00:00:00"), "17:04:00")
   }
 
+  /// A whole screen's widget is given its ⌘ shortcuts as commands, which press what they name.
+  func testAWholeScreensShortcutIsACommand() throws {
+    let tree = #"{"id":"root","part":"flow","dir":"down","align":"stretch","justify":"start","kids":[{"id":"saves","part":"flow","dir":"down","align":"stretch","justify":"start","on":{"press":true,"shortcut":"mod+k j"},"kids":[]}]}"#
+    let widget = DrawnWidget(sample: try JSONDecoder().decode(Jot.View.self, from: Data(tree.utf8)))
+    var heard: [String] = []
+    widget.heard = { view, event in heard.append("\(view) \(event.json.text)") }
+    let ear = Ears.Ear()
+    ear.widget = widget
+    let commands = ear.keyCommands ?? []
+    XCTAssertEqual(commands.map(\.input), ["k"], "a plain letter isn't one")
+    XCTAssertEqual(commands.first?.modifierFlags, .command)
+    let command = try XCTUnwrap(commands.first)
+    XCTAssert(ear.canPerformAction(try XCTUnwrap(command.action), withSender: command))
+    ear.perform(command.action, with: command)
+    XCTAssertEqual(heard.count, 1, "\(heard)")
+    XCTAssert(heard.first?.hasPrefix("saves ") == true && heard.first?.contains("press") == true, "\(heard)")
+  }
+
   func testAPictureInItsAddressStaysWhole() throws {
     let src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32'%3E%3Crect fill='%2300744a'/%3E%3C/svg%3E"
     let (data, type) = try XCTUnwrap(JotPictures.data(try XCTUnwrap(HouseBasic.media(src)).absoluteString))
