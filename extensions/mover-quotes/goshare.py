@@ -10,6 +10,7 @@ import json
 import os
 
 from browser import BrowserError
+from sbmcp import Refused
 
 ORDER = "https://goshare.co/trucks/order"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -25,7 +26,8 @@ def page_code(request):
 
 
 def price(browser, request):
-    """GoShare's page's answer for one request (see goshare_page.js), from a fresh load of its order page."""
+    """GoShare's page's answer for one request (see goshare_page.js), from a fresh load of its order page.
+    Refused when it's the request GoShare won't price, GoShareError when the page or its answer is at fault."""
     try:
         browser.tool("act", wait=60, op="navigate", url=ORDER)
         browser.tool("act", wait=30, op="wait", seconds=3)
@@ -39,6 +41,8 @@ def price(browser, request):
             raise GoShareError(f"GoShare's page answered something else: {out[:200]}") from None
     if not isinstance(out, dict):
         raise GoShareError("GoShare's page answered nothing")
+    if out.get("refused"):
+        raise Refused(out["error"])
     if out.get("error"):
         raise GoShareError(out["error"])
     return out

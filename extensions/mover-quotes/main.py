@@ -12,7 +12,9 @@ sites price guests.
   browser (switch-ext-browser's tools), so the price is the one its checkout shows for that date and time, driver
   only and with a helper, for every vehicle it offers for the load (pickup truck to box truck).
 
-Once a day it prices a known route on both, so a change on either site shows as `failing` in its heartbeat.
+Once a day it prices a known route on both, so a change on either site shows as `failing` in its heartbeat. One failed
+check is only `missed`: that service alone is checked again minutes later, and is failing if that fails too. A failing
+one is checked every couple of hours until it prices again, and a real quote that prices it clears it at once.
 """
 import datetime
 import json
@@ -31,6 +33,10 @@ NAME = "mover-quotes"
 HEARTBEAT_S = 1800
 CHECK_S = 24 * 3600
 CHECK_DELAY_S = 300
+RECHECK_S = 300  # after one missed check
+FAILING_CHECK_S = 2 * 3600  # while it's failing
+MISSES_TO_FAIL = 2
+SERVICES = ("Lugg", "GoShare")
 # A route of public places for the daily check, unless config.json in its home names another ({"check": {...}}).
 CHECK = {"pickup": "200 N Spring St, Los Angeles, CA 90012", "dropoff": "200 Santa Monica Pier, Santa Monica, CA 90401",
          "items": [{"name": "Boxes", "quantity": 4}], "time": "16:00"}
@@ -49,7 +55,10 @@ app.event("error", "A service's prices failing the daily check: the site changed
 LUGG = lugg.Lugg()
 goshare_lock = threading.Lock()
 health = {"started_at": int(time.time() * 1000), "calls": 0, "failed": 0, "service_failures": {}, "last_error": None,
-          "last_quote": None, "check": {}}
+          "last_quote": None, "check": {"at": None, "failing": None, "missed": None, "cheapest": {}}}
+# Each service's daily check: its failures in a row, what the last one said, and when it's next checked.
+standing = {s: {"misses": 0, "why": None, "due": 0.0} for s in SERVICES}
+standing_lock = threading.Lock()
 
 PLACE = {
     "anyOf": [
@@ -183,15 +192,24 @@ def summary(rows, req, details):
 
 
 def run_quote(req, services):
-    results, errors = {}, {}
+    """The services' prices for a request: rows, details (its `errors` say why one has none), and the faults: the
+    errors that are the service's or its reader's, not a request it won't price."""
+    results, errors, faults = {}, {}, {}
+
+    def failed(service, e):
+        errors[service] = str(e) or type(e).__name__
+        if isinstance(e, sbmcp.Refused):
+            app.log(f"{service.lower()} refused: {errors[service]}")
+        else:
+            faults[service] = errors[service]
+            app.log(f"{service.lower()}: {traceback.format_exc()}")
 
     def do_lugg():
         try:
             answer = LUGG.quotes(req["pickup"], req["dropoff"])
             results["lugg"] = (answer, lugg.rows(answer, req["labor_minutes"], req["date"]))
         except Exception as e:  # noqa: BLE001 - one service failing still answers the other's prices
-            errors["Lugg"] = str(e) or type(e).__name__
-            app.log(f"lugg: {traceback.format_exc()}")
+            failed("Lugg", e)
 
     def do_goshare():
         try:
@@ -199,8 +217,7 @@ def run_quote(req, services):
                                   "time": req["time"], "items": req["items"], "helper": req["helper"]})
             results["goshare"] = (answer, *goshare.rows(answer))
         except Exception as e:  # noqa: BLE001 - one service failing still answers the other's prices
-            errors["GoShare"] = str(e) or type(e).__name__
-            app.log(f"goshare: {traceback.format_exc()}")
+            failed("GoShare", e)
 
     threads = [threading.Thread(target=f, daemon=True) for s, f in (("lugg", do_lugg), ("goshare", do_goshare)) if s in services]
     for t in threads:
@@ -223,7 +240,7 @@ def run_quote(req, services):
     if errors:
         details["errors"] = errors
     rows.sort(key=lambda r: r["price"])
-    return rows, details
+    return rows, details, faults
 
 
 @app.tool(schema=QUOTE_SCHEMA, read_only=True, open_world=True)
@@ -239,16 +256,20 @@ def quote(pickup, dropoff, date, time, items, helper="both", labor_minutes=None,
                "labor_minutes": float(labor_minutes) if labor_minutes else None}
         wanted = [s.lower() for s in (services or ["lugg", "goshare"])]
     except (ValueError, TypeError) as e:
-        health["failed"] += 1
-        raise ValueError(str(e)) from None
+        raise sbmcp.Refused(str(e)) from None
     if ctx:
         ctx.progress("asking " + " and ".join(s.capitalize() if s == "lugg" else "GoShare" for s in wanted))
-    rows, details = run_quote(req, wanted)
-    for service in details.get("errors", {}):
+    rows, details, faults = run_quote(req, wanted)
+    for service in {r["service"] for r in rows}:
+        if standing[service]["misses"]:
+            settle(service, None)
+    for service in faults:
         health["service_failures"][service] = health["service_failures"].get(service, 0) + 1
     if not rows:
+        if details.get("errors") and not faults:
+            raise sbmcp.Refused(summary(rows, req, details))
         health["failed"] += 1
-        health["last_error"] = details.get("errors")
+        health["last_error"] = faults or None
         raise RuntimeError(summary(rows, req, details))
     text = summary(rows, req, details)
     health["last_quote"] = {"at": int(time_ms()), "summary": text[:300]}
@@ -273,49 +294,74 @@ def check_route():
         return dict(CHECK)
 
 
-def self_check():
-    """Prices the check route on both, next Thursday: a failure says which site changed."""
-    c = check_route()
-    today = datetime.date.today()
-    thursday = today + datetime.timedelta(days=(3 - today.weekday()) % 7 or 7)
-    req = {"pickup": place(c["pickup"], "pickup"), "dropoff": place(c["dropoff"], "dropoff"), "date": thursday.isoformat(),
-           "time": clock(c["time"]), "items": items_of(c["items"]), "helper": "no", "labor_minutes": None}
-    rows, details = run_quote(req, ["lugg", "goshare"])
-    found = {r["service"] for r in rows}
-    failing = {}
-    for service in ("Lugg", "GoShare"):
-        if service not in found:
-            failing[service] = (details.get("errors") or {}).get(service) or "no prices"
-    health["check"] = {"at": int(time_ms()), "failing": failing or None,
-                       "cheapest": {s: min((r["price"] for r in rows if r["service"] == s), default=None) for s in ("Lugg", "GoShare")}}
-    for service, why in failing.items():
+def settle(service, why):
+    """A service's standing once it priced (`why` None) or its check failed: missed once, failing when that repeats."""
+    with standing_lock:
+        own = standing[service]
+        own["misses"] = own["misses"] + 1 if why else 0
+        own["why"] = why
+        failing = own["misses"] >= MISSES_TO_FAIL
+        own["due"] = time.time() + (FAILING_CHECK_S if failing else RECHECK_S if why else CHECK_S)
+        for key, held in (("missed", lambda n: 0 < n < MISSES_TO_FAIL), ("failing", lambda n: n >= MISSES_TO_FAIL)):
+            health["check"][key] = {s: v["why"] for s, v in standing.items() if held(v["misses"])} or None
+        newly = own["misses"] == MISSES_TO_FAIL
+    if why and not failing:
+        app.log(f"{service} check missed: {why} (once; failing if it repeats)")
+    if newly:
         app.emit("error", {"entity": f"sense:{NAME}", "summary": f"{service}: {why}",
                            "facts": {"message": f"{service} check failed: {why}", "surface": f"extension:{NAME}"}})
 
 
+def self_check(services=SERVICES):
+    """Prices the check route on these services, next Thursday: one that fails twice in a row has changed or is down."""
+    try:
+        c = check_route()
+        today = datetime.date.today()
+        thursday = today + datetime.timedelta(days=(3 - today.weekday()) % 7 or 7)
+        req = {"pickup": place(c["pickup"], "pickup"), "dropoff": place(c["dropoff"], "dropoff"), "date": thursday.isoformat(),
+               "time": clock(c["time"]), "items": items_of(c["items"]), "helper": "no", "labor_minutes": None}
+        rows, details, _ = run_quote(req, [s.lower() for s in services])
+        errors = details.get("errors") or {}
+    except Exception as e:  # noqa: BLE001 - the check failing is what it reports
+        rows, errors = [], dict.fromkeys(services, f"{type(e).__name__}: {e}")
+    health["check"]["at"] = int(time_ms())
+    cheapest = health["check"].setdefault("cheapest", {})
+    for service in services:
+        cheapest[service] = min((r["price"] for r in rows if r["service"] == service), default=None)
+        settle(service, None if cheapest[service] is not None else errors.get(service) or "no prices")
+
+
+def trouble(key):
+    held = health["check"].get(key)
+    return "; ".join(f"{k}: {v}" for k, v in held.items()) if held else None
+
+
 def heartbeat():
-    failing = (health.get("check") or {}).get("failing")
-    text = "; ".join(f"{k}: {v}" for k, v in failing.items()) if failing else None
+    failing, missed = trouble("failing"), trouble("missed")
     facts = json.loads(json.dumps({k: v for k, v in health.items() if k != "last_quote"}, default=str))
-    facts["failing"] = text
-    app.emit("heartbeat", {"entity": f"sense:{NAME}", "summary": f"Failing: {text}" if text else "Ready", "facts": facts})
+    facts["failing"] = failing
+    if missed:
+        facts["missed"] = missed
+    text = f"Failing: {failing}" if failing else "Ready"
+    app.emit("heartbeat", {"entity": f"sense:{NAME}", "summary": f"{text} (missed one check: {missed})" if missed else text,
+                           "facts": facts})
 
 
 @app.background
 def beat():
-    # periodic: the heartbeat is on a clock by design (the manifest's heartbeat promise), the check once a day.
+    # periodic: the heartbeat is on a clock by design (the manifest's heartbeat promise), each check when it's due.
     app._ready.wait()
-    next_beat, next_check = 0.0, time.time() + CHECK_DELAY_S
+    next_beat, beaten = 0.0, None
+    for own in standing.values():
+        own["due"] = time.time() + CHECK_DELAY_S
     while True:
-        if time.time() >= next_check:
-            try:
-                self_check()
-            except Exception as e:  # noqa: BLE001 - the check failing is what it reports
-                health["check"] = {"at": int(time_ms()), "failing": {"check": f"{type(e).__name__}: {e}"}}
-            next_check, next_beat = time.time() + CHECK_S, 0.0
-        if time.time() >= next_beat:
+        due = [s for s in SERVICES if time.time() >= standing[s]["due"]]
+        if due:
+            self_check(due)
+        now = trouble("failing"), trouble("missed")
+        if due or now != beaten or time.time() >= next_beat:
             heartbeat()
-            next_beat = time.time() + HEARTBEAT_S
+            next_beat, beaten = time.time() + HEARTBEAT_S, now
         time.sleep(30)
 
 

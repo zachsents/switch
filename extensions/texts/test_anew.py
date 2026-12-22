@@ -33,7 +33,7 @@ def make_db(rows):
 class Anew(unittest.TestCase):
     def setUp(self):
         main.seen.clear()
-        main.seen.update({"rowid": None, "unread": {}, "read_at": 0, "skipped": {}})
+        main.seen.update({"rowid": None, "unread": {}, "read_at": 0, "skipped": {}, "chats_again": True})
         main.retried["done"] = True
         self.read_from = []
 

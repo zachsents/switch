@@ -2,14 +2,21 @@
 // places and route, its endpoints), with no clicks: what its checkout would show for that date and time.
 // __ARGS__ is replaced with the request as JSON: {pickup, dropoff: {address, stairs, elevator}, date
 // "YYYY-MM-DD", time "HH:mm", items: [{name, quantity, weight_lb?, length_in?, width_in?, height_in?}],
-// helper: "both" | "yes" | "no"}. It answers JSON text: {error} or {route, when, ..., quotes}.
+// helper: "both" | "yes" | "no"}. It answers JSON text: {error} (with refused: true when it's the request GoShare
+// won't price, not the page failing) or {route, when, ..., quotes}.
 (async () => {
   const A = __ARGS__;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const root = document.querySelector("#bookingVue");
-  if (!root || !root.__vue__ || !window.google || !google.maps || !google.maps.places) {
-    return { error: "GoShare's booking page didn't load (no #bookingVue store or Google Maps)" };
+  const missing = [
+    !root ? "#bookingVue" : !root.__vue__ && "#bookingVue's store",
+    !(window.google && google.maps) ? "Google Maps" : !google.maps.places && "Google Maps places",
+  ].filter(Boolean);
+  if (missing.length) {
+    const at = `"${document.title}" at ${location.origin}${location.pathname}, ${document.readyState}`;
+    return { error: `GoShare's booking page didn't load (no ${missing.join(" or ")}; ${at})` };
   }
+  const refused = (error) => ({ error, refused: true });
   const st = root.__vue__.$store;
   const fail = (e) => (e && (e.message || e.statusText)) || String(e || "it failed");
 
@@ -20,7 +27,10 @@
   const place = (input) =>
     new Promise((resolve, reject) => {
       auto.getPlacePredictions({ input, sessionToken: token, componentRestrictions: { country: "us" } }, (preds, status) => {
-        if (status !== "OK" || !preds || !preds.length) return reject(new Error(`Google found no place for "${input}" (${status})`));
+        if (status !== "OK" || !preds || !preds.length) {
+          const none = new Error(`Google found no place for "${input}" (${status})`);
+          return reject(Object.assign(none, { refused: status === "ZERO_RESULTS" }));
+        }
         const p = preds[0];
         places.getDetails(
           { placeId: p.place_id, fields: ["formatted_address", "geometry", "name", "types", "address_components", "place_id"], sessionToken: token },
@@ -87,7 +97,7 @@
     }
     const zone = st.state.project.firstLocationTimeZone;
     if (st.getters.projectDateTime.isBefore(moment().tz(zone).add(30, "minutes"))) {
-      return { error: `GoShare books at least 30 minutes ahead: ${A.date} ${A.time} (${zone}) is too soon` };
+      return refused(`GoShare books at least 30 minutes ahead: ${A.date} ${A.time} (${zone}) is too soon`);
     }
 
     const items = [];
@@ -96,7 +106,7 @@
       const hit = c.weight_lb == null ? await catalogSearch(c.name) : null;
       if (hit) {
         const info = (await axios.get("/trucks/cargo-items/" + hit.item_id)).data.data || {};
-        if (info.allowedItem === false) return { error: `GoShare doesn't move "${hit.name}"${info.notice ? `: ${info.notice}` : ""}` };
+        if (info.allowedItem === false) return refused(`GoShare doesn't move "${hit.name}"${info.notice ? `: ${info.notice}` : ""}`);
         st.commit("addCargoItem", {
           item: { id: +hit.item_id, name: hit.name, requiredEquipmentList: info.requiredEquipmentList || [], allowedAssembly: info.allowedAssembly, requiresHelper: info.requiresHelper, allowedItem: info.allowedItem, notice: info.notice },
           quantity, estimatedWeight: null, weight: null, weightUnit: "LB", length: null, width: null, height: null, dimensionUnit: "IN", provideDimensions: false,
@@ -113,13 +123,13 @@
         });
         items.push({ name: c.name, quantity, catalog: false, weight_lb: Number(c.weight_lb) });
       } else {
-        return { error: `GoShare needs a weight for "${c.name}" (weight_lb), or one of its catalog items by its exact name` };
+        return refused(`GoShare needs a weight for "${c.name}" (weight_lb), or one of its catalog items by its exact name`);
       }
     }
 
     await st.dispatch("hasService");
     const svc = st.state.project.serviceAvailable || {};
-    if (!svc.status) return { error: `GoShare doesn't serve this route${svc.errorCode ? ` (${svc.errorCode})` : ""}` };
+    if (!svc.status) return refused(`GoShare doesn't serve this route${svc.errorCode ? ` (${svc.errorCode})` : ""}`);
     await st.dispatch("getPriceMultiplier");
     await st.dispatch("getAvailableVehicleTypes");
     const types = st.state.availableVehicleTypeList.map((t) => ({
@@ -153,6 +163,6 @@
       items, vehicle_types: types, quotes,
     };
   } catch (e) {
-    return { error: fail(e) };
+    return { error: fail(e), refused: !!(e && e.refused) };
   }
 })().then((r) => JSON.stringify(r))
