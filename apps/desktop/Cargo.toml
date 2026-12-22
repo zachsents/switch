@@ -16,6 +16,12 @@ name = "switch-keeper"
 path = "src/keeper.rs"
 
 [dependencies]
+# What a widget in Jot is drawn from, the same as the iPhone's app.
+switch-view = { path = "../view" }
+# A widget's own drawing where gpui has no fill for it: gradients of many stops, words turned.
+tiny-skia = "0.12"
+ttf-parser = "0.25"
+fontdb = "0.23"
 anyhow = "1"
 # The terminal (src/terminal): Alacritty's emulator and PTY, as Zed's terminal uses them.
 alacritty_terminal = "0.26"

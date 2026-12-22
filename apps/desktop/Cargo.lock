@@ -7622,6 +7622,7 @@ dependencies = [
  "env_logger",
  "fancy-regex",
  "fixed_decimal",
+ "fontdb 0.23.0",
  "futures",
  "glam",
  "global-hotkey",
@@ -7680,12 +7681,15 @@ dependencies = [
  "stl_io",
  "switch-gpui-base",
  "switch-ui",
+ "switch-view",
  "sys-locale",
+ "tiny-skia 0.12.0",
  "tiny_http",
  "tobj",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "ttf-parser",
  "ui-sdk",
  "unicode-normalization",
  "unicode-segmentation",
@@ -7739,6 +7743,14 @@ dependencies = [
  "serde_json",
  "ui-sdk",
  "unicode-normalization",
+]
+
+[[package]]
+name = "switch-view"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

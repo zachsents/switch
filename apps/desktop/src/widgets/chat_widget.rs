@@ -15,6 +15,7 @@ use crate::widgets::render::{self, Ctx};
 pub struct ChatWidget {
     shown: Shown,
     key: String,
+    held: crate::widgets::jot::holder::Held,
 }
 
 impl ChatWidget {
@@ -35,7 +36,7 @@ impl ChatWidget {
         cx.observe(&Host::entity(cx), |_, _, cx| cx.notify()).detach();
         let pictures = WebPictures::entity(cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
-        ChatWidget { shown, key }
+        ChatWidget { shown, key, held: None }
     }
 }
 
@@ -51,10 +52,14 @@ impl Render for ChatWidget {
         };
         let key = self.key.clone();
         host.update(cx, |h, cx| h.want(&key, source, cx));
-        let Some(surface) = host.read(cx).surface(&self.key) else { return div().into_any_element() };
         let l = Look::get(cx);
-        let ctx = Ctx::new(&self.key, surface, l);
-        let drawn: AnyElement = render::surface(&ctx, window, cx);
+        let drawn: AnyElement = if let Some(held) = Host::held(&mut self.held, &key, switch_view::env::Spot::Chat, 0, cx) {
+            held.into_any_element()
+        } else {
+            let Some(surface) = host.read(cx).surface(&self.key) else { return div().into_any_element() };
+            let ctx = Ctx::new(&self.key, surface, l);
+            render::surface(&ctx, window, cx)
+        };
         div()
             .w_full()
             .border_t(px(l.w_section))

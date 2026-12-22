@@ -138,12 +138,17 @@ pub fn load(path: &str) -> Option<String> {
         BLIPS.iter().find(|(n, _)| *n == mark).map(|(_, d)| {
             format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><path d="{d}" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"#)
         })
-    } else if let Some(hex) = path.strip_prefix("path24/") {
-        // A widget's own `svgPath`, on A2UI's 24 box, its path hex-coded in the asset's name.
+    } else if let Some((kind, hex)) = path.split_once('/').filter(|(k, _)| matches!(*k, "path24" | "stroke24" | "solid24")) {
+        // A widget's own path on a 24 box, hex-coded in the asset's name: filled, drawn as strokes
+        // (Jot's glyphs), or both.
         let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
-        bytes.and_then(|b| String::from_utf8(b).ok()).map(|d| {
-            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path d="{d}" fill="black"/></svg>"#)
-        })
+        let paint = match kind {
+            "path24" => r#"fill="black""#,
+            "solid24" => r#"fill="black" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round""#,
+            _ => r#"fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round""#,
+        };
+        // Only a path's own letters and figures: nothing that closes its attribute.
+        bytes.and_then(|b| String::from_utf8(b).ok()).filter(|d| !d.contains(['"', '<', '&'])).map(|d| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path d="{d}" {paint}/></svg>"#))
     } else if path == "tail/right" {
         Some(TAIL.into())
     } else if path == "tail/left" {
