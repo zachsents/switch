@@ -23,12 +23,17 @@ export const PageShell = Schema.Literals(["article", "blank"])
 export type PageShell = typeof PageShell.Type
 
 /**
- * What a page shows, kept as a blob: a markdown document, an A2UI surface, or HTML: an article's
- * inner HTML, or a blank page's whole document.
+ * What a page shows, kept as a blob: a markdown document, a surface (in Jot with its data, or A2UI
+ * messages), or HTML: an article's inner HTML, or a blank page's whole document.
  */
 export const PageBody = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("document"), text: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("surface"), surface: Schema.Array(Schema.Unknown) }),
+  Schema.Struct({
+    kind: Schema.Literal("surface"),
+    jot: Schema.String,
+    data: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
   Schema.Struct({ kind: Schema.Literal("html"), html: Schema.String, shell: PageShell }),
 ])
 export type PageBody = typeof PageBody.Type

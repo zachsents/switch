@@ -8,6 +8,8 @@
 import { googleEvent, said } from "./events.ts"
 import type { datedOf } from "./events.ts"
 import { blankNonMarkup } from "../page.ts"
+import { jotCss, jotScripts } from "../jot/page.ts"
+import type { JotDrawn } from "../jot/page.ts"
 import { mathCss, withMath } from "../math/html.ts"
 import { phoneLinked } from "./phones.ts"
 import type { PageBody } from "./records.ts"
@@ -100,10 +102,10 @@ const contents = (outline: string) =>
 
 /**
  * The frame every page is in, and a link that leads nowhere too. Its links open in a new tab.
- * `outline`, the page's sections, sits beside it on a wide screen.
+ * `outline`, the page's sections, sits beside it on a wide screen; `jot`, a widget in it, brings its renderer.
  */
-export const shell = (title: string, main: string, outline = "") =>
-  `<!doctype html>\n<html lang="en"><head>${HEAD}<base target="_blank"><title>${escape(title)}</title><style>${STYLE}${CALENDAR_STYLE}${SURFACE_CSS}${main.includes('class="katex') ? mathCss() : ""}</style></head><body>${outline === "" ? "" : outlineNav(outline)}<main>${inPage(main)}</main>${outline === "" ? "" : `<script>${SPY}</script>`}${main.includes('class="s-audio"') ? `<script>${PLAYER}</script>` : ""}</body></html>\n`
+export const shell = (title: string, main: string, outline = "", jot: JotDrawn | null = null) =>
+  `<!doctype html>\n<html lang="en"><head>${HEAD}<base target="_blank"><title>${escape(title)}</title><style>${STYLE}${CALENDAR_STYLE}${SURFACE_CSS}${main.includes('class="katex') ? mathCss() : ""}${jot === null ? "" : jotCss()}</style></head><body>${outline === "" ? "" : outlineNav(outline)}<main>${inPage(main)}</main>${outline === "" ? "" : `<script>${SPY}</script>`}${main.includes('class="s-audio"') ? `<script>${PLAYER}</script>` : ""}${jot === null ? "" : jotScripts(jot)}</body></html>\n`
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" }
 const HEADING =
@@ -209,9 +211,15 @@ export const imageAt =
     return src.startsWith("https://") ? src : null
   }
 
+/** A widget in Jot, made ready for the page (jot/page.ts). */
+export interface JotBody {
+  readonly kind: "jot"
+  readonly drawn: JotDrawn
+}
+
 export interface Rendering {
   readonly title: string
-  readonly body: Exclude<PageBody, { shell: "blank" }>
+  readonly body: Exclude<PageBody, { shell: "blank" } | { jot: string }> | JotBody
   readonly dated: Dated
   /** The page's own link. */
   readonly link: string
@@ -261,6 +269,9 @@ const articleHtml = (html: string, image: (src: string) => string | null) =>
 
 /** What a page shows, its sections given ids, and its outline. */
 const shownOf = (body: Rendering["body"], image: (src: string) => string | null) => {
+  if (body.kind === "jot") {
+    return { html: body.drawn.html, outline: "" }
+  }
   if (body.kind === "html") {
     const html = articleHtml(body.html, image)
     return outlined(html, blankNonMarkup(html))
@@ -283,6 +294,7 @@ export const render = (r: Rendering) => {
     r.title,
     `<header><h1>${escape(r.title)}</h1>${meta}</header>${shown.outline === "" ? "" : contents(shown.outline)}<article>${shown.html}</article>${calendar}`,
     shown.outline,
+    r.body.kind === "jot" ? r.body.drawn : null,
   )
 }
 

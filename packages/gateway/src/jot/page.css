@@ -1,0 +1,108 @@
+/* A widget in the page's own colors, Jot's tokens by the names a host gives them (Jot's docs/THEMING.md):
+   its words, lines and grounds are the page's, light, dark and on paper; its tones Switch's lamps. */
+article {
+  --color-background-primary: #fff;
+  --color-background-tertiary: #fff;
+  --color-background-secondary: var(--soft);
+  --color-background-inverse: var(--fg);
+  --color-text-primary: var(--fg);
+  --color-text-secondary: var(--muted);
+  --color-text-tertiary: var(--muted);
+  --color-text-inverse: #fff;
+  --color-border-primary: var(--line);
+  --color-border-secondary: var(--line);
+  --color-border-tertiary: var(--line);
+  --color-background-info: #e5effa;
+  --color-background-danger: #fae5e4;
+  --color-background-success: #e4f1ec;
+  --color-background-warning: #fff7e0;
+  --color-text-info: #266bbe;
+  --color-text-danger: #c8281e;
+  --color-text-success: #1c7b54;
+  --color-text-warning: #8e6c05;
+  --color-border-info: #2a78d6;
+  --color-border-danger: #d42a1f;
+  --color-border-success: #138a5b;
+  --color-border-warning: #ffc000;
+  --color-ring-primary: #138a5b;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --border-radius-xs: 2px;
+  --border-radius-sm: 4px;
+  --border-radius-md: 4px;
+  --border-radius-lg: 6px;
+  --border-radius-xl: 6px;
+  --border-radius-full: 9999px;
+  --border-width-regular: 1px;
+  --shadow-sm: none;
+  --shadow-md: none;
+  --shadow-lg: 0 8px 24px -8px rgb(0 0 0/0.18);
+}
+@media (prefers-color-scheme: dark) {
+  article {
+    --color-background-primary: #000;
+    --color-background-tertiary: #000;
+    --color-text-inverse: #0d0d0d;
+    --color-background-info: #152334;
+    --color-background-danger: #311210;
+    --color-background-success: #12241d;
+    --color-background-warning: #392d0b;
+    --color-text-info: #408be5;
+    --color-text-danger: #da5950;
+    --color-text-success: #3a9771;
+    --color-text-warning: #ffc000;
+    --color-border-info: #3987e5;
+    --color-border-success: #2a8f66;
+    --color-ring-primary: #2a8f66;
+    --shadow-lg: 0 8px 24px -8px rgb(0 0 0/0.7);
+  }
+}
+.jot-host {
+  overflow-wrap: break-word;
+}
+:root .jot-host.jot-host.jot-host.jot-host {
+  --c-accent: var(--accent);
+  --c-accent-ink: var(--accent);
+  --c-accent-fill: var(--accent);
+  --c-accent-fill-ink: var(--accent-fg);
+  --c-accent-soft: color-mix(in oklab, var(--accent) 12%, var(--surface));
+  --c-accent-line: color-mix(in oklab, var(--accent) 45%, var(--surface));
+}
+.jot-host .jot-root {
+  align-items: stretch;
+}
+.jot-host .jot-root > :is(button, .jot-btn, .jot-badge, .jot-mark, .jot-avatar, .jot-icon) {
+  align-self: flex-start;
+}
+.jot-host .jot-kv-row {
+  border-top: 0;
+  padding-block: 3px;
+}
+.jot-host .jot-kv-key {
+  font-size: 14px;
+  color: var(--fg);
+}
+.jot-host .jot-kv-value {
+  justify-content: flex-end;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.jot-host .jot-kv-value:not([data-alert]) {
+  color: var(--muted);
+}
+.page-note {
+  padding: 8px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.jot-host :is(input, button, select, textarea) {
+  font-family: inherit;
+}
+@media print {
+  .jot-host :is(tr, figure, img, .jot-chart) {
+    break-inside: avoid;
+  }
+}
+.jot-host .jot-progress {
+  --c-accent: var(--s1);
+}
