@@ -2,8 +2,13 @@
 //! (a widget's messages as they are today) and `<name>.new.json` (the same widget's in Jot), each drawn
 //! at every `$SWITCH_GPUI_WIDTHS` ("260,400,700"), light and dark, into `$SWITCH_GPUI_SHOT` as
 //! `<name>.<old|new>.<width>.<light|dark>.png`, cut to what the widget takes. `$SWITCH_GPUI_ONLY` is
-//! the names to draw (their beginnings, comma between), `$SWITCH_GPUI_SIDES` `old`, `new` or both, and
-//! `$SWITCH_GPUI_TEXT` how much larger the text is ("1.3").
+//! the names to draw (their beginnings, comma between), `$SWITCH_GPUI_SIDES` `old`, `new` or both,
+//! `$SWITCH_GPUI_TEXT` how much larger the text is ("1.3"), and `$SWITCH_GPUI_SPOT` where it's as if it
+//! were shown (`chat`, `column`, `window`, `tile`).
+//!
+//! `$SWITCH_GPUI_SAMPLES` draws the contract's own samples the same way: `sample.<group>` each, and
+//! `opened.<view>` with one thing that opens open. `$SWITCH_GPUI_DRIVE_JOT` is a file of steps, a line
+//! each, done to the first of them instead (`drive`, below), what its views were told printed.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -11,11 +16,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, IntoElement, ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, canvas, div, prelude::FluentBuilder, px, size,
+    AnyElement, App, AppContext, Bounds, Context, IntoElement, Modifiers, MouseButton, PlatformInput, Pixels, Point, ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, canvas, div, prelude::FluentBuilder, px, size,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
+use switch_view::env::Spot;
+use switch_view::view::View;
 
-use crate::widgets::host::Host;
+use super::holder::{Held, Holder};
+use crate::widgets::host::{Host, Source};
 use crate::widgets::render::{self, Ctx};
 use switch_ui::look::{Look, SANS};
 
@@ -24,7 +32,14 @@ use switch_ui::look::{Look, SANS};
 struct Case {
     name: String,
     side: &'static str,
-    file: PathBuf,
+    of: Of,
+}
+
+#[derive(Clone)]
+enum Of {
+    File(PathBuf),
+    /// A view as it is, and whether the whole window is its picture (something floats in it).
+    View(Rc<View>, bool),
 }
 
 struct Board {
@@ -32,14 +47,16 @@ struct Board {
     width: f32,
     /// What it took, as last laid out.
     high: Rc<Cell<f32>>,
+    held: Held,
 }
+
 
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::webview::start_frame(window, cx);
         window.set_rem_size(px(16. * text_size()));
         let l = Look::get(cx);
-        let drawn = self.case.clone().map(|c| draw(&c, l, window, cx));
+        let drawn = self.case.clone().map(|c| draw(&c, &mut self.held, l, window, cx));
         let high = self.high.clone();
         div().size_full().bg(l.bg).text_color(l.ink).font_family(SANS).flex().flex_col().items_start().when_some(drawn, |d, drawn| {
             d.child(
@@ -53,19 +70,132 @@ fn text_size() -> f32 {
     std::env::var("SWITCH_GPUI_TEXT").ok().and_then(|t| t.parse().ok()).unwrap_or(1.)
 }
 
-fn draw(c: &Case, l: Look, window: &mut Window, cx: &mut App) -> AnyElement {
-    let messages = std::fs::read(&c.file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+fn spot() -> Spot {
+    match std::env::var("SWITCH_GPUI_SPOT").as_deref() {
+        Ok("column") => Spot::Column,
+        Ok("window") => Spot::Window,
+        Ok("tile") => Spot::Tile,
+        _ => Spot::Chat,
+    }
+}
+
+fn draw(c: &Case, slot: &mut Held, l: Look, window: &mut Window, cx: &mut App) -> AnyElement {
     // Under its app's name, as the core's are.
     let key = format!("{}#{}", c.name.replacen("__", "/", 1), c.side);
     let host = Host::entity(cx);
-    let surface = host.update(cx, |h, _| h.surface(&key).unwrap_or_else(|| h.hold(&key, &messages)));
-    render::surface(&Ctx::new(&key, surface, l), window, cx)
+    let (app, name) = c.name.split_once("__").unwrap_or(("brain", &c.name));
+    let source = Source { app: app.into(), name: name.into(), input: Some(json!({})), placement: None };
+    match &c.of {
+        Of::View(v, _) => {
+            if slot.as_ref().is_none_or(|(k, _)| *k != key) {
+                let held = cx.new(|cx| Holder::new(&key, source, spot(), 0, cx));
+                held.update(cx, |h, _| h.fixed = Some(v.clone()));
+                *slot = Some((key, held));
+            }
+        }
+        Of::File(file) => {
+            if !host.read(cx).has(&key) {
+                let messages = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                host.update(cx, |h, _| if super::is(&messages) { h.hold_jot(&key, messages, source) } else { drop(h.hold(&key, &messages)) });
+            }
+            if Host::held(slot, &key, spot(), 0, cx).is_none() {
+                let Some(surface) = host.read(cx).surface(&key) else { return div().into_any_element() };
+                return render::surface(&Ctx::new(&key, surface, l), window, cx);
+            }
+        }
+    }
+    if let Some((_, h)) = slot
+        && std::env::var_os("SWITCH_GPUI_DRIVE_JOT").is_some()
+    {
+        *h.read(cx).shared.seek.borrow_mut() = Some("*".into());
+    }
+    slot.as_ref().map(|(_, h)| h.clone().into_any_element()).unwrap_or_else(|| div().into_any_element())
 }
 
-fn cases(dir: &str) -> Vec<Case> {
+/// The samples, a group each, and each thing that opens, open.
+fn samples() -> Vec<Case> {
+    use switch_view::view::Part;
+    let case = |name: String, v: View, whole: bool| Case { name, side: "new", of: Of::View(Rc::new(v), whole) };
+    let mut out: Vec<Case> = switch_view::sample::groups().into_iter().map(|(n, kids)| case(format!("sample.{}", n.to_lowercase()), View::down("sample", 0., kids), false)).collect();
+    out.push(case("sample.acts".into(), acts(), false));
+    super::keys::each(&switch_view::sample::opened(), &mut |v| {
+        if matches!(v.part, Part::Popup { .. } | Part::Modal { .. } | Part::Toast { .. }) {
+            out.push(case(format!("opened.{}", v.id), View::down("sample", 0., vec![View::words("above", "Something under it", 13., 16.).inset(8.), v.clone()]), true));
+        }
+    });
+    let modal = |kind, name: &str| {
+        let mut v = View::new(format!("modal.{name}"), Part::Modal { open: true, kind, title: "Delete the lease?".into(), detail: "It can't be brought back".into(), snap: vec![] });
+        v.kids = vec![View::across("keys", 8., vec![pressed("keep", "Keep"), pressed("delete", "Delete")]).inset(8.)];
+        View::down("sample", 0., vec![View::words("above", "Something under it", 13., 16.).inset(8.), v])
+    };
+    use switch_view::view::ModalKind::*;
+    out.extend([(Alert, "alert"), (Left, "left"), (Right, "right"), (Top, "top"), (Bottom, "bottom")].map(|(k, n)| case(format!("opened.modal.{n}"), modal(k, n), true)));
+    out
+}
+
+fn pressed(id: &str, words: &str) -> View {
+    use switch_view::view::{KeyLook, Part};
+    let mut v = View::new(id, Part::Key { look: KeyLook::Key, size: Default::default(), latched: false, busy: false });
+    v.kids = vec![View::words(format!("{id}.t"), words, 13., 16.)];
+    v.on.press = true;
+    v
+}
+
+/// One view for everything a view can answer to, to drive.
+fn acts() -> View {
+    use switch_view::view::*;
+    let words = |id: &str, t: &str| View::words(id, t, 13., 16.);
+    let cell = |id: &str, f: &dyn Fn(&mut On)| {
+        let mut v = View::down(id, 0., vec![words(&format!("{id}.t"), id)]).inset(8.).edge(2, Weight::Hair);
+        f(&mut v.on);
+        v
+    };
+    let list = |id: &str, axis: Axis, items: &[&str]| {
+        let kids = items
+            .iter()
+            .map(|i| {
+                let mut v = View::down(format!("{id}.{i}"), 0., vec![words(&format!("{id}.{i}.t"), i)]).inset(6.);
+                v.on.item = i.to_string();
+                v
+            })
+            .collect();
+        let mut v = if axis == Axis::Down { View::down(id, 0., kids) } else { View::across(id, 0., kids) };
+        v.on.sort = Some(Sort { axis, group: "all".into() });
+        v.edge(2, Weight::Hair)
+    };
+    let mut lasso = View::across("lasso", 8., (1..=4).map(|i| {
+        let mut v = words(&format!("lasso.{i}"), &format!("Item {i}"));
+        v.on.item = i.to_string();
+        v
+    }).collect()).inset(12.).edge(2, Weight::Hair);
+    lasso.on.lasso = true;
+    View::down(
+        "acts",
+        0.,
+        vec![
+            cell("press", &|o| o.press = true),
+            cell("double", &|o| o.double = true),
+            cell("hover", &|o| o.hover = true),
+            cell("hold", &|o| o.hold = Some(600)),
+            cell("drag", &|o| o.drag = Some(Axis::Both)),
+            cell("zoom", &|o| o.zoom = true),
+            cell("keys", &|o| (o.keys, o.focus) = (vec!["mod+k".into(), "ArrowDown".into()], Some(Focus::Tab))),
+            cell("letters", &|o| (o.letters, o.focus) = (true, Some(Focus::Tab))),
+            cell("shortcut", &|o| (o.press, o.shortcut) = (true, "mod+shift+y".into())),
+            cell("size", &|o| o.size = true),
+            list("one", Axis::Down, &["a", "b", "c"]),
+            list("two", Axis::Down, &["d", "e"]),
+            list("three", Axis::Across, &["f", "g", "h"]),
+            lasso,
+        ],
+    )
+}
+
+fn cases(dir: Option<&str>) -> Vec<Case> {
     let only: Vec<String> = std::env::var("SWITCH_GPUI_ONLY").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
     let sides = std::env::var("SWITCH_GPUI_SIDES").unwrap_or_else(|_| "old,new".into());
-    let mut out: Vec<Case> = std::fs::read_dir(dir)
+    let mut out: Vec<Case> = dir
+        .and_then(|d| std::fs::read_dir(d).ok())
         .into_iter()
         .flatten()
         .flatten()
@@ -77,9 +207,12 @@ fn cases(dir: &str) -> Vec<Case> {
                 (_, Some(n)) => (n, "new"),
                 _ => return None,
             };
-            (sides.split(',').any(|s| s == side) && (only.is_empty() || only.iter().any(|o| name.starts_with(o.as_str())))).then(|| Case { name: name.into(), side, file: file.clone() })
+            (sides.split(',').any(|s| s == side) && (only.is_empty() || only.iter().any(|o| name.starts_with(o.as_str())))).then(|| Case { name: name.into(), side, of: Of::File(file.clone()) })
         })
         .collect();
+    if dir.is_none() {
+        out = samples().into_iter().filter(|c| only.is_empty() || only.iter().any(|o| c.name.starts_with(o.as_str()))).collect();
+    }
     out.sort_by(|a, b| (&a.name, a.side).cmp(&(&b.name, b.side)));
     // `1/3`: every third of them from the second, so three of these share them.
     let part = std::env::var("SWITCH_GPUI_PART").ok().and_then(|p| p.split_once('/').and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?))));
@@ -95,13 +228,17 @@ fn cases(dir: &str) -> Vec<Case> {
 
 /// Draws them when it's asked to: whether it was.
 pub fn run(cx: &mut App) -> bool {
-    let (Ok(dir), Ok(out)) = (std::env::var("SWITCH_GPUI_PAIRS"), std::env::var("SWITCH_GPUI_SHOT")) else { return false };
+    let dir = std::env::var("SWITCH_GPUI_PAIRS").ok();
+    let Ok(out) = std::env::var("SWITCH_GPUI_SHOT") else { return false };
+    if dir.is_none() && std::env::var_os("SWITCH_GPUI_SAMPLES").is_none() {
+        return false;
+    }
     let widths: Vec<f32> = std::env::var("SWITCH_GPUI_WIDTHS").unwrap_or_else(|_| "260,400,700".into()).split(',').filter_map(|w| w.trim().parse().ok()).collect();
     let _ = std::fs::create_dir_all(&out);
     let high = Rc::new(Cell::new(0.));
     let seen = high.clone();
     let bounds = Bounds { origin: gpui::point(px(0.), px(30.)), size: size(px(760.), px(700.)) };
-    let opening = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: None, ..Default::default() }, move |_, cx| cx.new(|_| Board { case: None, width: 0., high: seen }));
+    let opening = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: None, ..Default::default() }, move |_, cx| cx.new(|_| Board { case: None, width: 0., high: seen, held: None }));
     cx.spawn(async move |cx| {
         let Ok(window) = opening.await else { return };
         let _ = cx.update_window(window.into(), |_, window, cx| {
@@ -112,11 +249,23 @@ pub fn run(cx: &mut App) -> bool {
         rest(cx, 500).await;
         let mut n = 0;
         let mut saving = Vec::new();
-        for case in cases(&dir) {
+        let cases = cases(dir.as_deref());
+        if let Some(steps) = std::env::var("SWITCH_GPUI_DRIVE_JOT").ok().and_then(|f| std::fs::read_to_string(f).ok()) {
+            if let Some(case) = cases.into_iter().next() {
+                drive(window, case, widths.first().copied().unwrap_or(400.), &steps, &out, cx).await;
+            }
+            cx.update(|cx| cx.quit());
+            return;
+        }
+        for case in cases {
             for w in &widths {
                 for dark in [false, true] {
                     let at = format!("{}.{}.{w}.{}", case.name, case.side, if dark { "dark" } else { "light" });
                     high.set(0.);
+                    // What floats is drawn over a window of the size asked for.
+                    if matches!(case.of, Of::View(_, true)) {
+                        let _ = cx.update_window(window.into(), |_, window, _| window.resize(size(px(*w), px(420.))));
+                    }
                     let _ = window.update(cx, |b: &mut Board, window, cx| {
                         let look = Look::of_side(&crate::theme::Held::theme(cx), dark);
                         cx.set_global(look);
@@ -140,7 +289,8 @@ pub fn run(cx: &mut App) -> bool {
                     rest(cx, 50).await;
                     let img = cx.update_window(window.into(), |_, window, _| (window.scale_factor(), window.viewport_size(), window.render_to_image()));
                     if let Ok((s, room, Ok(img))) = img {
-                        let (cw, ch) = (((w * s) as u32).min(img.width()), ((high.get().ceil() * s) as u32).min(img.height()));
+                        let whole = matches!(case.of, Of::View(_, true));
+                        let (cw, ch) = if whole { (img.width(), img.height()) } else { (((w * s) as u32).min(img.width()), ((high.get().ceil() * s) as u32).min(img.height())) };
                         if high.get() > f32::from(room.height) + 1. {
                             eprintln!("cut short: {at}, {} of {}", f32::from(room.height), high.get());
                         }
@@ -166,4 +316,111 @@ pub fn run(cx: &mut App) -> bool {
     .detach();
     cx.activate(true);
     true
+}
+
+/// Steps done to a widget by its views' ids: `move ID`, `press ID`, `double ID`, `right ID`, `hold ID MS`,
+/// `drag ID DX DY [MS]` (`grab` and `drop` its two ends), `wheel ID DX DY [mod]`, `pinch ID BY`, `key
+/// STROKE`, `type WORDS`, `wait MS`, `picture NAME`. A place in a view is its middle, or `ID@X,Y` of its
+/// width and height.
+async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps: &str, out: &str, cx: &mut gpui::AsyncApp) {
+    let _ = window.update(cx, |b, window, cx| {
+        (b.case, b.width) = (Some(case), width);
+        window.resize(size(px(width), px(700.)));
+        cx.notify();
+    });
+    let rest = async |cx: &mut gpui::AsyncApp, ms: u64| cx.background_executor().timer(Duration::from_millis(ms)).await;
+    let _ = window.update(cx, |b, _, cx| {
+        if let Some((_, h)) = &b.held {
+            *h.read(cx).shared.seek.borrow_mut() = Some("*".into());
+        }
+        cx.notify();
+    });
+    rest(cx, 500).await;
+    let mut at = Point::<Pixels>::default();
+    let send = |cx: &mut gpui::AsyncApp, e: PlatformInput| {
+        let _ = cx.update_window(window.into(), move |_, window, cx| {
+            window.dispatch_event(e, cx);
+            window.refresh();
+        });
+    };
+    let moved = |at, held: bool| PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, pressed_button: held.then_some(MouseButton::Left), modifiers: Modifiers::default() });
+    let down = |at, button, n| PlatformInput::MouseDown(gpui::MouseDownEvent { button, position: at, click_count: n, ..Default::default() });
+    let up = |at, button, n| PlatformInput::MouseUp(gpui::MouseUpEvent { button, position: at, click_count: n, ..Default::default() });
+    for line in steps.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        eprintln!("> {line}");
+        let (what, rest_of) = line.split_once(' ').unwrap_or((line, ""));
+        let args: Vec<&str> = rest_of.split_whitespace().collect();
+        let n = |i: usize| args.get(i).and_then(|a| a.parse::<f32>().ok()).unwrap_or(0.);
+        let find = |cx: &mut gpui::AsyncApp, name: &str| {
+            let (id, share) = name.split_once('@').unwrap_or((name, "0.5,0.5"));
+            let (sx, sy) = share.split_once(',').and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?))).unwrap_or((0.5, 0.5));
+            let found = window.update(cx, |b, _, cx| b.held.as_ref().and_then(|(_, h)| h.read(cx).shared.box_of(id))).ok().flatten();
+            if found.is_none() {
+                eprintln!("no view {id}");
+            }
+            found.map(|b| b.origin + gpui::point(b.size.width * sx, b.size.height * sy))
+        };
+        if matches!(what, "move" | "press" | "double" | "right" | "hold" | "drag" | "grab" | "wheel" | "pinch") {
+            let Some(to) = find(cx, args.first().copied().unwrap_or_default()) else { continue };
+            at = to;
+            send(cx, moved(at, false));
+            rest(cx, 60).await;
+        }
+        match what {
+            "press" | "right" | "double" => {
+                let button = if what == "right" { MouseButton::Right } else { MouseButton::Left };
+                for i in 1..=if what == "double" { 2 } else { 1 } {
+                    send(cx, down(at, button, i));
+                    rest(cx, 30).await;
+                    send(cx, up(at, button, i));
+                }
+            }
+            "hold" => {
+                send(cx, down(at, MouseButton::Left, 1));
+                rest(cx, n(1) as u64).await;
+                send(cx, up(at, MouseButton::Left, 1));
+            }
+            "grab" | "drag" => {
+                send(cx, down(at, MouseButton::Left, 1));
+                rest(cx, 30).await;
+                let (from, by, frames) = (at, gpui::point(px(n(1)), px(n(2))), (n(3) / 16.).max(12.) as u32);
+                for f in 1..=frames {
+                    at = from + by * (f as f32 / frames as f32);
+                    send(cx, moved(at, true));
+                    rest(cx, 16).await;
+                }
+                if what == "drag" {
+                    send(cx, up(at, MouseButton::Left, 1));
+                }
+            }
+            "drop" => send(cx, up(at, MouseButton::Left, 1)),
+            "wheel" => {
+                let modifiers = if args.get(3) == Some(&"mod") { if cfg!(target_os = "macos") { Modifiers::command() } else { Modifiers::control() } } else { Modifiers::default() };
+                send(cx, PlatformInput::Scroll(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Pixels(gpui::point(px(n(1)), px(n(2)))), modifiers, ..Default::default() }));
+            }
+            "pinch" => send(cx, PlatformInput::Pinch(gpui::PinchEvent { position: at, delta: n(1), phase: gpui::TouchPhase::Moved, modifiers: Modifiers::default() })),
+            "key" | "type" => {
+                let strokes: Vec<String> = if what == "key" { args.iter().map(|a| a.to_string()).collect() } else { rest_of.chars().map(|c| if c == ' ' { "space".into() } else { c.to_string() }).collect() };
+                for k in strokes {
+                    let _ = cx.update_window(window.into(), move |_, window, cx| {
+                        let stroke = gpui::Keystroke::parse_with_os(&k, if cfg!(windows) { gpui::OperatingSystem::Windows } else { gpui::OperatingSystem::Mac }).ok();
+                        if let Some(k) = stroke {
+                            window.dispatch_keystroke(k, cx);
+                        }
+                        window.refresh();
+                    });
+                    rest(cx, 40).await;
+                }
+            }
+            "wait" => rest(cx, n(0) as u64).await,
+            "picture" => {
+                rest(cx, 120).await;
+                if let Ok(Ok(img)) = cx.update_window(window.into(), |_, window, _| window.render_to_image()) {
+                    let _ = img.save(format!("{out}/{rest_of}.png"));
+                }
+            }
+            _ => {}
+        }
+        rest(cx, 60).await;
+    }
 }

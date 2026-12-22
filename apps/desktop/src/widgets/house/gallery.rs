@@ -71,11 +71,11 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
             here.build(child, window, cx)
         })
     };
-    shown(parts, Mode::of(&ctx.scope.text(c, "mode")), other, &ctx.at(c), window, cx)
+    shown(parts, Mode::of(&ctx.scope.text(c, "mode")), None, other, &ctx.at(c), window, cx)
 }
 
 /// Pictures and any other parts in the one gallery.
-pub fn shown(parts: Vec<Part>, mode: Mode, other: Other, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
+pub fn shown(parts: Vec<Part>, mode: Mode, at: Option<crate::gallery::At>, other: Other, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
     let l = here.look;
     let parts = Rc::new(parts);
     let scroll = here.state("scroll", window, cx, |_, _| ScrollHandle::new()).read(cx).clone();
@@ -165,5 +165,5 @@ pub fn shown(parts: Vec<Part>, mode: Mode, other: Other, here: &At, window: &mut
         })
     };
     let key = here.tag("gallery");
-    crate::gallery::draw(Gallery { key, mode, place: Place::Cell, kinds, high: l.z(160.), widest: None, ratio, draw, warm, open: Some(open), scroll }, &l, window, cx)
+    crate::gallery::draw(Gallery { key, mode, place: Place::Cell, kinds, high: l.z(160.), widest: None, ratio, draw, warm, open: Some(open), scroll, at }, &l, window, cx)
 }

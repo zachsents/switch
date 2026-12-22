@@ -198,16 +198,33 @@ pub fn press(d: Stateful<Div>, on: bool, f: impl Fn(&ClickEvent, &mut Window, &m
 /// between; the chosen one is pressed in. Choosing never moves anything. It's one tab stop, the
 /// chosen one; ← → move between them, Space and Enter choose.
 pub fn segmented(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &[(&str, &str)], value: &str, l: &Look, on_change: impl Fn(&str, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) -> AnyElement {
-    strip(id, label, options, value, false, l, on_change, window, cx)
+    strip(id, label, options.iter().map(|(v, w)| Seg::new(*v, *w)).collect(), value, false, l, on_change, window, cx)
 }
 
 /// The same strip as a widget's tabs: a tab list, each choice a tab, the open one selected.
 pub fn tabs(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &[(&str, &str)], value: &str, l: &Look, on_change: impl Fn(&str, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) -> AnyElement {
-    strip(id, label, options, value, true, l, on_change, window, cx)
+    strip(id, label, options.iter().map(|(v, w)| Seg::new(*v, *w)).collect(), value, true, l, on_change, window, cx)
+}
+
+/// A choice in a strip: its value, its words, a glyph or a color before them (or in their place),
+/// and whether it can't be chosen now.
+pub struct Seg {
+    pub value: String,
+    pub label: String,
+    pub dress: Option<AnyElement>,
+    /// Drawn by its dress alone, its words for a screen reader.
+    pub bare: bool,
+    pub off: bool,
+}
+
+impl Seg {
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Seg { value: value.into(), label: label.into(), dress: None, bare: false, off: false }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &[(&str, &str)], value: &str, tabs: bool, l: &Look, on_change: impl Fn(&str, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) -> AnyElement {
+pub fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: Vec<Seg>, value: &str, tabs: bool, l: &Look, on_change: impl Fn(&str, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) -> AnyElement {
     let id: SharedString = id.into();
     let f = Rc::new(on_change);
     let handles = window.use_keyed_state(ElementId::Name(format!("{id}-focus").into()), cx, |_, _| Vec::<gpui::FocusHandle>::new());
@@ -216,7 +233,7 @@ fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &
         handles.update(cx, |h, _| h.extend(more));
     }
     let hs = handles.read(cx).clone();
-    let stop = options.iter().position(|(v, _)| *v == value).unwrap_or(0);
+    let stop = options.iter().position(|o| o.value == value).unwrap_or(0);
     let n = options.len();
     let group_label: SharedString = label.into();
     div()
@@ -232,9 +249,9 @@ fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &
         .border_color(l.key_border)
         .bg(key_fill(l))
         .shadow(raised(l))
-        .children(options.iter().enumerate().map(|(i, (v, label))| {
-            let picked = *v == value;
-            let (f, v) = (f.clone(), v.to_string());
+        .children(options.into_iter().enumerate().map(|(i, Seg { value: v, label, dress, bare, off })| {
+            let picked = v == value;
+            let f = f.clone();
             let hs2 = hs.clone();
             let r = ring(l);
             let lit_face = gpui::linear_gradient(180., gpui::linear_color_stop(l.key_lit_top, 0.), gpui::linear_color_stop(l.key_lit_bottom, 1.));
@@ -243,7 +260,7 @@ fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &
                 // A tracked handle carries its own place in the tab order (gpui ignores the
                 // element's then).
                 .track_focus(&hs[i].clone().tab_index(0).tab_stop(i == stop))
-                .aria_label(label.to_string())
+                .aria_label(label.clone())
                 .map(|d| {
                     if tabs {
                         d.role(gpui::Role::Tab).aria_selected(picked)
@@ -260,7 +277,7 @@ fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if picked { l.ink } else { l.ink2 })
                 // The chosen one stays down in the strip; the others stand up, lit under the pointer.
-                .map(|d| if picked { d.bg(l.key_pressed).shadow(sunk(l)) } else { d.hover(move |s| s.bg(lit_face)).active(|s| s.shadow(sunk(l))) })
+                .map(|d| if picked { d.bg(l.key_pressed).shadow(sunk(l)) } else if off { d.opacity(0.4) } else { d.hover(move |s| s.bg(lit_face)).active(|s| s.shadow(sunk(l))) })
                 .when(i > 0, |d| d.border_l_1().border_color(l.key_border))
                 .focus_visible(move |s| s.shadow(r))
                 .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
@@ -273,11 +290,13 @@ fn strip(id: impl Into<SharedString>, label: impl Into<SharedString>, options: &
                     cx.stop_propagation();
                 })
                 .on_click(move |_, window, cx| {
-                    if !picked {
+                    if !picked && !off {
                         f(&v, window, cx)
                     }
                 })
-                .child(label.to_string())
+                .when(dress.is_some() && !bare, |d| d.gap(u(6.)))
+                .children(dress)
+                .when(!bare, |d| d.child(label))
         }))
         .into_any_element()
 }

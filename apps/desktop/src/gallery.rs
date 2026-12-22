@@ -78,6 +78,14 @@ pub struct Gallery {
     pub open: Option<Each>,
     /// The strip's.
     pub scroll: ScrollHandle,
+    /// Where the slider is told it is, and who hears it move; none, it keeps that itself.
+    pub at: Option<At>,
+}
+
+#[derive(Clone)]
+pub struct At {
+    pub index: usize,
+    pub moved: Rc<dyn Fn(usize, &mut App)>,
 }
 
 /// Where a slider is, the one it last drew, how far a swipe has gone toward the next, and the
@@ -88,6 +96,8 @@ struct Scrub {
     shown: Option<usize>,
     swipe: f32,
     tallest: f32,
+    /// The place it was last told.
+    told: Option<usize>,
 }
 
 /// How far a sideways swipe goes for each step, px.
@@ -181,6 +191,14 @@ fn slider(g: Gallery, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement
     let scrub: Entity<Scrub> = window.use_keyed_state(SharedString::from(format!("{}.scrub", g.key)), cx, |_, _| Scrub::default());
     let drag: Entity<Drag> = window.use_keyed_state(SharedString::from(format!("{}.drag", g.key)), cx, |_, cx| Drag(false, cx.focus_handle()));
     let focus = drag.read(cx).1.clone();
+    if let Some(a) = &g.at
+        && scrub.read(cx).told != Some(a.index)
+    {
+        scrub.update(cx, |s, _| {
+            s.told = Some(a.index);
+            s.at = a.index;
+        });
+    }
     let at = scrub.read(cx).at.min(n - 1);
     // The two each side, loaded ahead, so scrubbing finds them in.
     for i in at.saturating_sub(2)..(at + 3).min(n) {
@@ -199,15 +217,19 @@ fn slider(g: Gallery, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement
         scrub.update(cx, |s, _| s.shown = Some(i));
     }
     let step: Rc<dyn Fn(f64, &mut App)> = {
-        let scrub = scrub.clone();
+        let (scrub, moved) = (scrub.clone(), g.at.clone());
         Rc::new(move |v: f64, cx: &mut App| {
             let to = (v.round().max(0.) as usize).min(n - 1);
+            if scrub.read(cx).at == to {
+                return;
+            }
             scrub.update(cx, |s, cx| {
-                if s.at != to {
-                    s.at = to;
-                    cx.notify();
-                }
+                s.at = to;
+                cx.notify();
             });
+            if let Some(a) = &moved {
+                (a.moved)(to, cx);
+            }
         })
     };
     let radius = l.z(18.);

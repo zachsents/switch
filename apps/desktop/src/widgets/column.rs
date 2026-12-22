@@ -18,6 +18,8 @@ pub struct WidgetColumn {
     space: String,
     /// The column's own focus: ⇧⌘J goes from it to its first control.
     focus: FocusHandle,
+    /// Its widgets that came as Jot, by key.
+    held: std::collections::HashMap<String, crate::widgets::jot::holder::Held>,
 }
 
 impl WidgetColumn {
@@ -26,7 +28,7 @@ impl WidgetColumn {
         cx.observe(&model(cx), |_, _, cx| cx.notify()).detach();
         let pictures = WebPictures::entity(cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
-        WidgetColumn { space, focus: cx.focus_handle() }
+        WidgetColumn { space, focus: cx.focus_handle(), held: Default::default() }
     }
 
     /// ⇧⌘J: the keyboard to its first control; false with none to take it.
@@ -73,7 +75,9 @@ impl Render for WidgetColumn {
         let mut hidden: Vec<AnyElement> = vec![];
         let mut shown = 0;
         let mut feed_before = false;
-        for w in self.placed(cx) {
+        let placed = self.placed(cx);
+        self.held.retain(|k, _| placed.iter().any(|w| w.key() == *k));
+        for w in placed {
             let key = w.key();
             if crate::terminal::is_terminal(&w) {
                 let start = crate::terminal::start_of(&w);
@@ -85,6 +89,24 @@ impl Render for WidgetColumn {
                 continue;
             }
             host.update(cx, |h, cx| h.want(&key, Source::placed(&w), cx));
+            if let Some(held) = Host::held(self.held.entry(key.clone()).or_default(), &key, switch_view::env::Spot::Column, 0, cx) {
+                if held.read(cx).is_empty() {
+                    hidden.push(held.into_any_element());
+                    continue;
+                }
+                let feed = held.update(cx, |h, _| h.has_feed());
+                cells.push(
+                    div()
+                        .w_full()
+                        .when(shown > 0, |d| d.border_t(px(l.w_section)).border_color(l.line_section))
+                        .when(shown > 0 && feed_before, |d| d.pt(px(16.)))
+                        .child(held)
+                        .into_any_element(),
+                );
+                shown += 1;
+                feed_before = feed;
+                continue;
+            }
             let Some(surface) = host.read(cx).surface(&key) else {
                 // One still loading isn't an empty one: it holds the column's room, drawing nothing.
                 cells.push(div().w_full().when(shown > 0, |d| d.border_t(px(l.w_section)).border_color(l.line_section)).when(shown > 0 && feed_before, |d| d.pt(px(16.))).into_any_element());

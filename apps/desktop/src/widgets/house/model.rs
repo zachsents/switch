@@ -62,6 +62,7 @@ pub fn model(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
         material: Some(s.text(c, "material")).filter(|m| !m.is_empty()),
         color: hex(&s.text(c, "color")),
         layer: s.number(c, "layer").map(|v| v as f32),
+        ..Show::default()
     };
     let view: Entity<ModelView> = ctx.state(c, "model", window, cx, move |_, cx| model3d::new_widget_view(show, cx));
     model3d::widget_view(&view, &src, &name, cx);

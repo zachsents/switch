@@ -35,30 +35,50 @@ pub struct Media {
     length: f64,
     playing: bool,
     ratio: f32,
+    /// It couldn't be played.
+    pub failed: bool,
+}
+
+/// How a player starts: by itself, silent, over and over; its captions' address (WebVTT).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plays {
+    pub autoplay: bool,
+    pub muted: bool,
+    pub again: bool,
+    pub captions: String,
+}
+
+impl Plays {
+    fn attrs(&self) -> String {
+        [(self.autoplay, " autoplay"), (self.muted, " muted"), (self.again, " loop")].iter().filter(|(on, _)| *on).map(|(_, a)| *a).collect()
+    }
 }
 
 fn attr(s: &str) -> String {
     s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;")
 }
 
-fn page(video: bool, url: &str, poster: Option<&str>) -> String {
+fn page(video: bool, url: &str, poster: Option<&str>, plays: &Plays) -> String {
     let element = if video {
-        format!(r#"<video id="m" src="{}"{} preload="metadata" playsinline></video>"#, attr(url), poster.map(|p| format!(r#" poster="{}""#, attr(p))).unwrap_or_default())
+        let captions = if plays.captions.is_empty() { String::new() } else { format!(r#"<track kind="captions" src="{}" default>"#, attr(&plays.captions)) };
+        // Captions come from another place than the page: they're asked for as the web asks.
+        let cors = if captions.is_empty() { "" } else { r#" crossorigin="anonymous""# };
+        format!(r#"<video id="m" src="{}"{}{}{cors} preload="metadata" playsinline>{captions}</video>"#, attr(url), poster.map(|p| format!(r#" poster="{}""#, attr(p))).unwrap_or_default(), plays.attrs())
     } else {
         format!(r#"<audio id="m" src="{}" preload="metadata"></audio>"#, attr(url))
     };
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><style>html,body{{margin:0;height:100%;background:#000;overflow:hidden}}video{{display:block;width:100%;height:100%;object-fit:contain;background:#000}}</style></head><body>{element}<script>
 const m = document.getElementById("m");
-const say = () => window.parent.postMessage({{ media: 1, at: m.currentTime || 0, length: isFinite(m.duration) ? m.duration : 0, playing: !m.paused, w: m.videoWidth || 0, h: m.videoHeight || 0 }}, "*");
-["timeupdate", "durationchange", "play", "pause", "loadedmetadata", "ended"].forEach((e) => m.addEventListener(e, say));
+const say = () => window.parent.postMessage({{ media: 1, at: m.currentTime || 0, length: isFinite(m.duration) ? m.duration : 0, playing: !m.paused, failed: !!m.error, w: m.videoWidth || 0, h: m.videoHeight || 0 }}, "*");
+["timeupdate", "durationchange", "play", "pause", "loadedmetadata", "ended", "error"].forEach((e) => m.addEventListener(e, say));
 window.addEventListener("message", (e) => {{ const d = e.data || {{}}; if (d.cmd === "play") m.play(); else if (d.cmd === "pause") m.pause(); else if (d.cmd === "seek") m.currentTime = d.to; }});
 </script></body></html>"#
     )
 }
 
-fn player(here: &At, video: bool, url: &str, poster: Option<&str>, window: &mut Window, cx: &mut App) -> gpui::Entity<Media> {
-    let html = page(video, url, poster);
+pub fn player(here: &At, video: bool, url: &str, poster: Option<&str>, plays: &Plays, window: &mut Window, cx: &mut App) -> gpui::Entity<Media> {
+    let html = page(video, url, poster, plays);
     here.state(&format!("media:{url}"), window, cx, move |window, cx: &mut Context<Media>| {
         let view = WebView::new(window, Source::Html { html: &html, base: None }, &[], cx);
         if let Some(v) = &view {
@@ -76,6 +96,7 @@ fn player(here: &At, video: bool, url: &str, poster: Option<&str>, window: &mut 
                             let was = me.playing;
                             me.at = m.get("at").and_then(Value::as_f64).unwrap_or(0.);
                             me.length = m.get("length").and_then(Value::as_f64).unwrap_or(0.);
+                            me.failed = m.get("failed").and_then(Value::as_bool).unwrap_or(false);
                             me.playing = m.get("playing").and_then(Value::as_bool).unwrap_or(false);
                             let (w, h) = (m.get("w").and_then(Value::as_f64).unwrap_or(0.), m.get("h").and_then(Value::as_f64).unwrap_or(0.));
                             if w > 0. && h > 0. {
@@ -104,7 +125,7 @@ fn player(here: &At, video: bool, url: &str, poster: Option<&str>, window: &mut 
                 .detach();
             }
         }
-        Media { view, at: 0., length: 0., playing: false, ratio: 16. / 9. }
+        Media { view, at: 0., length: 0., playing: false, ratio: 16. / 9., failed: false }
     })
 }
 
@@ -163,12 +184,23 @@ pub fn video(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
         return nothing();
     }
     let poster = Some(ctx.scope.text(c, "posterUrl")).filter(|p| playable(p));
-    share(div(), c, ctx).child(watched(&url, poster.as_deref(), &ctx.at(c), window, cx)).into_any_element()
+    share(div(), c, ctx).child(watched(&url, poster.as_deref(), &Plays::default(), &ctx.at(c), window, cx).0).into_any_element()
+}
+
+/// What a player is doing: whether it plays, and whether it failed.
+pub struct Doing {
+    pub playing: bool,
+    pub failed: bool,
+}
+
+fn doing(media: &gpui::Entity<Media>, cx: &App) -> Doing {
+    let m = media.read(cx);
+    Doing { playing: m.playing, failed: m.failed }
 }
 
 /// A video and its transport.
-pub fn watched(url: &str, poster: Option<&str>, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
-    let media = player(here, true, url, poster, window, cx);
+pub fn watched(url: &str, poster: Option<&str>, plays: &Plays, here: &At, window: &mut Window, cx: &mut App) -> (AnyElement, Doing) {
+    let media = player(here, true, url, poster, plays, window, cx);
     let (view, ratio) = {
         let m = media.read(cx);
         (m.view.clone(), m.ratio)
@@ -179,7 +211,8 @@ pub fn watched(url: &str, poster: Option<&str>, here: &At, window: &mut Window, 
         Some(v) => picture.child(webview::slot(v, None)),
         None => picture,
     };
-    div().child(picture).child(transport(here, &media, window, cx)).into_any_element()
+    let now = doing(&media, cx);
+    (div().child(picture).child(transport(here, &media, window, cx)).into_any_element(), now)
 }
 
 pub fn audio(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -187,19 +220,21 @@ pub fn audio(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
     if !playable(&url) {
         return nothing();
     }
-    share(div(), c, ctx).child(heard(&url, ctx.scope.words(c, "description"), &ctx.at(c), window, cx)).into_any_element()
+    share(div(), c, ctx).child(heard(&url, ctx.scope.words(c, "description"), &ctx.at(c), window, cx).0).into_any_element()
 }
 
 /// A sound: what it's called, then its transport.
-pub fn heard(url: &str, about: String, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
+pub fn heard(url: &str, about: String, here: &At, window: &mut Window, cx: &mut App) -> (AnyElement, Doing) {
     let l = here.look;
-    let media = player(here, false, url, None, window, cx);
+    let media = player(here, false, url, None, &Plays::default(), window, cx);
+    let now = doing(&media, cx);
     let view = media.read(cx).view.clone();
-    div()
+    let drawn = div()
         .when(!about.is_empty(), |d| d.child(div().px(u(8.)).py(u(4.)).text_size(u(13.)).line_height(u(16.)).text_color(l.ink).child(about)))
         .children(view.map(|v| webview::slot(v, Some(px(0.)))))
         .child(transport(here, &media, window, cx))
-        .into_any_element()
+        .into_any_element();
+    (drawn, now)
 }
 
 /// Pauses every widget's video and sound (the chat's starting: one plays at a time).

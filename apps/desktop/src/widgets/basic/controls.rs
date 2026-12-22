@@ -158,8 +158,12 @@ pub fn text_field(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> An
 /// A box to tick, a small raised key on its ledge; ticked, it's down and solid ink with a check;
 /// lit under the pointer while it isn't.
 pub fn tick_box(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
-    let l = *l;
-    box_face(kit::focusable(div().id(id), &l).rounded(u(4.)), on, &l).when(on, |d| d.child(check_mark(l.bg)))
+    box_of(id, on, l).when(on, |d| d.child(check_mark(l.bg)))
+}
+
+/// The tick box's face, whatever is in it.
+pub fn box_of(id: gpui::ElementId, on: bool, l: &Look) -> gpui::Stateful<gpui::Div> {
+    box_face(kit::focusable(div().id(id), l).rounded(u(4.)), on, l)
 }
 
 /// A round box to choose, the same key round; chosen, down and solid ink with a dot.

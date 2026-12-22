@@ -11,10 +11,11 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, AppContext, Context, Entity, Global};
+use gpui::{App, AppContext, Context, Entity, Global, WeakEntity};
 use serde_json::{Map, Value, json};
 
 use crate::a2ui::{self, Pressed, Surface};
+use crate::widgets::jot::{self, holder::Holder};
 use switch_ui::look::Look;
 use crate::model::{Heard, model};
 use crate::net::Net;
@@ -86,6 +87,9 @@ impl Source {
         } else if let Some(input) = &self.input {
             route.push_str(&format!("?input={}", urlencode(&input.to_string())));
         }
+        if jot::asks() {
+            route.push_str(if route.contains('?') { "&jot=1" } else { "?jot=1" });
+        }
         route
     }
 }
@@ -96,6 +100,10 @@ pub struct Host {
     pub listed: bool,
     listing: bool,
     surfaces: HashMap<String, Rc<Surface>>,
+    /// The messages of those that came as Jot, and each place one is drawn: a copy of its own there,
+    /// kept by what draws it.
+    jots: HashMap<String, Rc<Value>>,
+    holders: HashMap<String, Vec<WeakEntity<Holder>>>,
     sources: HashMap<String, Source>,
     loading: HashSet<String>,
     /// Asked for again while loading: fetched once more when the load is in (TanStack's refetch
@@ -141,6 +149,8 @@ impl Host {
                 listed: false,
                 listing: false,
                 surfaces: HashMap::new(),
+                jots: HashMap::new(),
+                holders: HashMap::new(),
                 sources: HashMap::new(),
                 loading: HashSet::new(),
                 again: HashSet::new(),
@@ -163,6 +173,47 @@ impl Host {
         self.surfaces.get(key).cloned()
     }
 
+    /// Whether its messages are in, in either format.
+    pub fn has(&self, key: &str) -> bool {
+        self.surfaces.contains_key(key) || self.jots.contains_key(key)
+    }
+
+    /// The copy of a widget that came as Jot that one place draws: made the first time, kept in
+    /// `slot` by what draws it, gone with it. None while it isn't in, or when it came as it used to.
+    pub fn held(slot: &mut jot::holder::Held, key: &str, spot: switch_view::env::Spot, depth: u8, cx: &mut App) -> Option<Entity<Holder>> {
+        let host = Host::entity(cx);
+        let Some((messages, source)) = host.read(cx).jots.get(key).cloned().zip(host.read(cx).sources.get(key).cloned()) else {
+            *slot = None;
+            return None;
+        };
+        if let Some((k, held)) = slot
+            && k == key
+        {
+            return Some(held.clone());
+        }
+        let made = cx.new(|cx| {
+            let mut h = Holder::new(key, source.clone(), spot, depth, cx);
+            h.load(&messages, &source, cx);
+            h
+        });
+        host.update(cx, |h, _| h.holders.entry(key.into()).or_default().push(made.downgrade()));
+        *slot = Some((key.into(), made.clone()));
+        Some(made)
+    }
+
+    /// Whether one that came as Jot has nothing to show, once it's drawn anywhere; None for any other.
+    pub fn empty(&self, key: &str, cx: &App) -> Option<bool> {
+        self.jots.get(key)?;
+        Some(self.holders.get(key).into_iter().flatten().filter_map(WeakEntity::upgrade).next().is_some_and(|h| h.read(cx).is_empty()))
+    }
+
+    /// Every copy of the widgets `is` takes, those gone from their places forgotten.
+    fn copies(&mut self, is: impl Fn(&str, Option<&Source>) -> bool) -> Vec<Entity<Holder>> {
+        self.holders.values_mut().for_each(|all| all.retain(|h| h.upgrade().is_some()));
+        self.holders.retain(|_, all| !all.is_empty());
+        self.holders.iter().filter(|(k, _)| is(k, self.sources.get(*k))).flat_map(|(_, all)| all.iter().filter_map(WeakEntity::upgrade)).collect()
+    }
+
     /// What went wrong loading it, if it did.
     pub fn failure(&self, key: &str) -> Option<&str> {
         self.failed.get(key).map(String::as_str)
@@ -176,7 +227,7 @@ impl Host {
     /// A surface under `key`, from `source`: asked for the first time (or again from a new
     /// source), it's fetched.
     pub fn want(&mut self, key: &str, source: Source, cx: &mut Context<Self>) {
-        if self.sources.get(key) == Some(&source) && (self.surfaces.contains_key(key) || self.loading.contains(key) || self.failed.contains_key(key)) {
+        if self.sources.get(key) == Some(&source) && (self.has(key) || self.loading.contains(key) || self.failed.contains_key(key)) {
             return;
         }
         if !self.shows(&source.app, &source.name) {
@@ -190,7 +241,7 @@ impl Host {
 
     /// A surface under `key` from `source`, offered or not (a view a window was opened on).
     pub fn want_any(&mut self, key: &str, source: Source, cx: &mut Context<Self>) {
-        if self.sources.get(key) == Some(&source) && (self.surfaces.contains_key(key) || self.loading.contains(key) || self.failed.contains_key(key)) {
+        if self.sources.get(key) == Some(&source) && (self.has(key) || self.loading.contains(key) || self.failed.contains_key(key)) {
             return;
         }
         self.sources.insert(key.into(), source);
@@ -255,7 +306,7 @@ impl Host {
         let placed = model(cx).read(cx).brain.placed.clone();
         for w in placed {
             let key = w.key();
-            if self.offered.contains_key(&w.widget()) && !self.surfaces.contains_key(&key) && !self.loading.contains(&key) && !self.failed.contains_key(&key) {
+            if self.offered.contains_key(&w.widget()) && !self.has(&key) && !self.loading.contains(&key) && !self.failed.contains_key(&key) {
                 self.sources.insert(key.clone(), Source::placed(&w));
                 self.load(key, cx);
             }
@@ -329,6 +380,16 @@ impl Host {
     /// A widget's messages taken into its surface: every message the first time; after that only
     /// data, so the surface and its frames stay.
     fn take(&mut self, key: &str, raw: &[Value], source: &Source, cx: &mut Context<Self>) {
+        if jot::is(raw) {
+            let messages = Rc::new(Value::Array(raw.to_vec()));
+            self.jots.insert(key.into(), messages.clone());
+            self.surfaces.remove(key);
+            for h in self.copies(|k, _| k == key) {
+                h.update(cx, |h, cx| h.load(&messages, source, cx));
+            }
+            return;
+        }
+        self.jots.remove(key);
         let scoped = with_input(a2ui::scoped(key, raw), key, source.input.as_ref());
         let look = Look::get(cx);
         let messages: Vec<Value> = if source.app == MADE { scoped.into_iter().map(|m| with_theme(m, &look)).collect() } else { scoped };
@@ -359,6 +420,13 @@ impl Host {
         s
     }
 
+    /// A widget in Jot from messages at hand, under `key`.
+    #[cfg(feature = "shot")]
+    pub fn hold_jot(&mut self, key: &str, messages: Vec<Value>, source: Source) {
+        self.sources.insert(key.into(), source);
+        self.jots.insert(key.into(), Rc::new(Value::Array(messages)));
+    }
+
     /// A control's value written to its surface's data model.
     pub fn write(&mut self, key: &str, path: &str, value: Value, cx: &mut Context<Self>) {
         if let Some(s) = self.surfaces.get_mut(key) {
@@ -378,13 +446,17 @@ impl Host {
     fn heard(&mut self, events: &[crate::brain::Event], cx: &mut Context<Self>) {
         for e in events {
             let p = &e.payload;
+            if matches!(e.kind.as_str(), "widget.answered" | "widget.state" | "widget.changed") {
+                self.told(&e.kind, p, cx);
+                continue;
+            }
             let named = key_of(&crate::json::gs(p, "app"), &crate::json::gs(p, "name"));
             if e.kind.starts_with("widget.") && !self.offered.contains_key(&named) && !(named.starts_with("desktop-") && named.ends_with("/terminal")) {
                 self.list(cx);
             }
             // A placement's input may have changed: its data again, called with the new one.
             let placement = crate::items::placement_id(p);
-            if (e.kind == "widget.placed" || e.kind == "widget.moved") && self.surfaces.contains_key(&placement) {
+            if (e.kind == "widget.placed" || e.kind == "widget.moved") && self.has(&placement) {
                 if let Some(s) = self.sources.get_mut(&placement) {
                     s.input = p.get("input").filter(|i| i.is_object()).cloned();
                 }
@@ -394,12 +466,40 @@ impl Host {
             let keys: Vec<String> = self
                 .sources
                 .iter()
-                .filter(|(k, src)| self.surfaces.contains_key(*k) && self.offered.get(&src.key()).is_some_and(|o| refreshes(&o.refresh, &e.kind)))
+                .filter(|(k, src)| self.has(k) && self.offered.get(&src.key()).is_some_and(|o| refreshes(&o.refresh, &e.kind)))
                 .map(|(k, _)| k.clone())
                 .collect();
             for k in keys {
                 self.refresh(k, cx);
             }
+        }
+    }
+
+    /// What the core says of widgets that came as Jot: the agent's word on a press, what was done in
+    /// another copy, one written again.
+    fn told(&mut self, kind: &str, p: &Value, cx: &mut Context<Self>) {
+        use crate::json::{get, gs};
+        if kind == "widget.answered" {
+            let (call, yes, why) = (gs(p, "call"), get(p, "yes").as_bool().unwrap_or(false), gs(p, "why"));
+            for h in self.copies(|_, _| true) {
+                h.update(cx, |h, cx| h.answered(&call, yes, &why, cx));
+            }
+            return;
+        }
+        let w = get(p, "widget");
+        let (app, name) = (gs(w, "app"), gs(w, "name"));
+        let is = |s: &Source| s.app == app && s.name == name;
+        if kind == "widget.changed" {
+            let keys: Vec<String> = self.sources.iter().filter(|(k, s)| self.jots.contains_key(*k) && is(s)).map(|(k, _)| k.clone()).collect();
+            for k in keys {
+                self.refresh(k, cx);
+            }
+            return;
+        }
+        let (values, by) = (get(p, "values").clone(), gs(p, "by"));
+        let same = |s: &Source| s.app == MADE || (s.placement.is_some() && get(w, "placement").as_str() == s.placement.as_deref()) || s.input.as_ref().unwrap_or(&json!({})) == w.get("input").unwrap_or(&json!({}));
+        for h in self.copies(|_, s| s.is_some_and(|s| is(s) && same(s))) {
+            h.update(cx, |h, cx| h.stated(&values, &by, cx));
         }
     }
 
@@ -427,7 +527,7 @@ impl Host {
             return;
         }
         self.themed = now;
-        let made: Vec<String> = self.sources.iter().filter(|(_, s)| s.app == MADE).map(|(k, _)| k.clone()).collect();
+        let made: Vec<String> = self.sources.iter().filter(|(k, s)| s.app == MADE && !self.jots.contains_key(*k)).map(|(k, _)| k.clone()).collect();
         for k in made {
             // Its data comes again in the new theme; the page stays up until it does, then is made
             // again in it.

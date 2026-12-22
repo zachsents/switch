@@ -7,13 +7,15 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, canvas, div, prelude::*, px};
+use switch_view::env::Spot;
 use serde_json::{Value, json};
 
+use crate::widgets::at::At;
 use crate::widgets::host::{Host, Source};
 use crate::widgets::render::{self, Ctx};
 
 /// How deep widgets nest in widgets.
-const DEEPEST: u8 = 4;
+pub const DEEPEST: u8 = 4;
 
 /// The width a grid was last drawn at, px; 0 before its first frame.
 pub struct Width(pub f32);
@@ -24,43 +26,76 @@ fn columns(width: f32, min: f32, most: usize, n: usize) -> usize {
     fit.clamp(1, most.min(n.max(1)))
 }
 
+/// Cells in equal columns, as many as fit, row after row.
+pub struct Cells {
+    pub n: usize,
+    /// At most this many side by side, each at least `least` px wide, `gap` px between them.
+    pub most: usize,
+    pub least: f32,
+    pub gap: f32,
+    /// A line between two, never round them.
+    pub ruled: bool,
+    /// How wide it is, when that's known before it's drawn; not known, one column when `one`.
+    pub known: Option<f32>,
+    pub one: bool,
+}
+
 pub fn grid(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
     let kids = ctx.scope.children(c, "children");
-    let n = kids.len();
-    let most = ctx.scope.number(c, "columns").unwrap_or(2.).clamp(1., 6.) as usize;
-    let min = ctx.scope.number(c, "min").filter(|m| *m > 0.).unwrap_or(200.) as f32 * l.zoom;
-    let width = ctx.state(c, "width", window, cx, |_, _| Width(0.));
+    let of = Cells {
+        n: kids.len(),
+        most: ctx.scope.number(c, "columns").unwrap_or(2.).clamp(1., 6.) as usize,
+        least: ctx.scope.number(c, "min").filter(|m| *m > 0.).unwrap_or(200.) as f32 * ctx.look.zoom,
+        gap: 0.,
+        ruled: true,
+        known: ctx.width,
+        one: ctx.in_column,
+    };
+    cells(
+        of,
+        &ctx.at(c),
+        |i, room, window, cx| {
+            let mut child = ctx.for_child(&kids[i], true, false);
+            child.width = room;
+            child.build(&kids[i], window, cx)
+        },
+        window,
+        cx,
+    )
+}
+
+/// Cell `i` drawn by `build`, given the room it has when that's known.
+pub fn cells(of: Cells, here: &At, build: impl Fn(usize, Option<f32>, &mut Window, &mut App) -> AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
+    let l = here.look;
+    let Cells { n, most, least, gap, ruled, .. } = of;
+    let width = here.state("width", window, cx, |_, _| Width(0.));
     let drawn = width.read(cx).0;
     // Before its first frame: the width it's given, else one column in a space's widgets, else all.
-    let known = if drawn > 0. { Some(drawn) } else { ctx.width };
+    let known = if drawn > 0. { Some(drawn) } else { of.known };
     let cols = match known {
-        Some(w) => columns(w, min, most, n),
-        None if ctx.in_column => 1,
+        Some(w) => columns(w + gap, least + gap, most, n),
+        None if of.one => 1,
         None => most.min(n.max(1)),
     };
-    let rows: Vec<AnyElement> = kids
-        .chunks(cols)
-        .enumerate()
-        .map(|(r, row)| {
-            let last_row = (r + 1) * cols >= n;
-            let cells: Vec<AnyElement> = row
-                .iter()
-                .enumerate()
-                .map(|(i, k)| {
-                    let mut child = ctx.for_child(k, true, false);
-                    child.width = known.map(|w| w / row.len() as f32);
+    let rows: Vec<AnyElement> = (0..n)
+        .step_by(cols)
+        .map(|from| {
+            let to = (from + cols).min(n);
+            let count = to - from;
+            let cells: Vec<AnyElement> = (from..to)
+                .map(|i| {
+                    let room = known.map(|w| (w - gap * (count - 1) as f32) / count as f32);
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .when(i + 1 < row.len(), |d| d.border_r(px(l.w1)).border_color(l.line1))
-                        .child(child.build(k, window, cx))
+                        .when(ruled && i + 1 < to, |d| d.border_r(px(l.w1)).border_color(l.line1))
+                        .child(build(i, room, window, cx))
                         .into_any_element()
                 })
                 .collect();
-            div().flex().w_full().items_stretch().when(!last_row, |d| d.border_b(px(l.w1)).border_color(l.line1)).children(cells).into_any_element()
+            div().flex().w_full().items_stretch().when(gap > 0., |d| d.gap(px(gap))).when(ruled && to < n, |d| d.border_b(px(l.w1)).border_color(l.line1)).children(cells).into_any_element()
         })
         .collect();
     let measure = canvas(
@@ -82,7 +117,7 @@ pub fn grid(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
     .top_0()
     .left_0()
     .size_full();
-    div().relative().flex().flex_col().w_full().child(measure).children(rows).into_any_element()
+    div().relative().flex().flex_col().w_full().when(gap > 0., |d| d.gap(px(gap))).child(measure).children(rows).into_any_element()
 }
 
 /// Where a Widget's surface comes from, and the key it's held under: `<app>/<name>@<input's hash>`,
@@ -122,6 +157,14 @@ pub fn widget(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEle
     let Some((key, source)) = source_of(c, ctx) else { return div().into_any_element() };
     let host = Host::entity(cx);
     host.update(cx, |h, cx| h.want(&key, source, cx));
+    let slot = ctx.at(c).state("jot", window, cx, |_, _| None);
+    let mut held = slot.read(cx).clone();
+    let spot = if ctx.in_window { Spot::Window } else if ctx.in_column { Spot::Column } else { Spot::Chat };
+    let drawn = Host::held(&mut held, &key, spot, ctx.depth + 1, cx);
+    slot.update(cx, |s, _| *s = held);
+    if let Some(h) = drawn {
+        return div().w_full().child(h).into_any_element();
+    }
     let Some(surface) = host.read(cx).surface(&key) else { return div().into_any_element() };
     let inner = inner(&key, surface, ctx);
     render::surface(&inner, window, cx)
@@ -130,6 +173,9 @@ pub fn widget(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEle
 /// Whether a Widget has something to show: its surface is in and draws something.
 pub fn shows(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> bool {
     let Some((key, _)) = source_of(c, ctx) else { return false };
+    if let Some(empty) = Host::entity(cx).read(cx).empty(&key, cx) {
+        return !empty;
+    }
     let Some(surface) = Host::entity(cx).read(cx).surface(&key) else { return false };
     !render::nothing(&inner(&key, surface, ctx), window, cx)
 }

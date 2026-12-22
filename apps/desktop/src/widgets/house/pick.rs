@@ -82,7 +82,7 @@ fn takes(g: &Group, v: &str) -> bool {
     g.choice(v).is_some() || (g.custom && is_hex(v))
 }
 
-fn dark(color: &str) -> bool {
+pub fn dark(color: &str) -> bool {
     if color.len() != 6 || !color.bytes().all(|b| b.is_ascii_hexdigit()) {
         return false;
     }
@@ -94,6 +94,12 @@ fn dark(color: &str) -> bool {
 /// dark one carries a soft highlight, so on a black band it still reads as filled.
 pub fn swatch(color: &str, size: f32, chosen: bool, l: &Look) -> Div {
     let fill: Option<Hsla> = u32::from_str_radix(color, 16).ok().filter(|_| !color.is_empty()).map(|c| rgb(c).into());
+    dot(fill, dark(color), size, chosen, false, l)
+}
+
+/// The same from a color as it's drawn; `square`, its corners a little rounded.
+pub fn dot(fill: Option<Hsla>, dark: bool, size: f32, chosen: bool, square: bool, l: &Look) -> Div {
+    let corner = |d: Div, r: f32| if square { d.rounded(px(r)) } else { d.rounded_full() };
     div()
         .relative()
         .flex_none()
@@ -104,13 +110,13 @@ pub fn swatch(color: &str, size: f32, chosen: bool, l: &Look) -> Div {
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded_full()
+                .map(|d| corner(d, 3.))
                 .border_1()
                 .border_color(l.ink3)
                 .when_some(fill, |d, f| d.bg(f))
-                .when(dark(color), |d| d.child(div().absolute().top(relative(0.12)).left(relative(0.18)).size(relative(0.4)).rounded_full().bg(l.white.opacity(0.35)))),
+                .when(dark && !square, |d| d.child(div().absolute().top(relative(0.12)).left(relative(0.18)).size(relative(0.4)).rounded_full().bg(l.white.opacity(0.35)))),
         )
-        .when(chosen, |d| d.child(div().absolute().top(px(-3.)).left(px(-3.)).size(px(size + 6.)).rounded_full().border_2().border_color(l.ink)))
+        .when(chosen, |d| d.child(div().absolute().top(px(-3.)).left(px(-3.)).size(px(size + 6.)).map(|d| corner(d, 5.)).border_2().border_color(l.ink)))
 }
 
 /// The choices open, and what's chosen in them.
