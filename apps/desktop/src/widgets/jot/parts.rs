@@ -470,7 +470,6 @@ struct Writing {
 }
 
 pub fn house(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = p.look;
     let at = p.at(&v.id);
     let id = v.id.clone();
     match &v.part {
@@ -482,7 +481,7 @@ pub fn house(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement
                 return row::under(head, vec![]);
             }
             let ruled = v.kids.iter().any(|k| matches!(&k.part, Part::Pick(k) if !k.press));
-            let of = house::layout::Cells { n: v.kids.len(), most: v.kids.len(), least: r.least * l.zoom, gap: 0., ruled, known: p.width, one: false };
+            let of = house::layout::Cells { n: v.kids.len(), most: v.kids.len(), least: r.least * p.text, gap: 0., ruled, known: p.width, one: false };
             let kids = house::layout::cells(
                 of,
                 &at,
@@ -730,7 +729,7 @@ fn chart(v: &View, c: &Chart, p: &Pen, window: &mut Window, cx: &mut App) -> Opt
                 Some(Len::Pt(h)) => h,
                 _ => 24.,
             };
-            cartesian::spark(values.iter().flatten().copied().collect(), p.ink_of(ink).unwrap_or_else(|| data::first(&l)), *filled, tall * l.zoom, at, window, cx)
+            cartesian::spark(values.iter().flatten().copied().collect(), p.ink_of(ink).unwrap_or_else(|| data::first(&l)), *filled, tall * p.text, at, window, cx)
         }
         Chart::Donut { slices, shown } => {
             let slices = slices.iter().enumerate().map(|(i, s)| data::Slice { label: s.label.clone(), value: s.value, color: data::color_of(&l, i) }).collect();

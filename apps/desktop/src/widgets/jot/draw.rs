@@ -26,7 +26,10 @@ pub const DEEPEST: u8 = 4;
 pub struct Pen {
     pub me: WeakEntity<Holder>,
     pub shared: Rc<Shared>,
+    /// Its zoom is how many pixels a point of the widget's is.
     pub look: Look,
+    /// The text size chosen in the app, which its charts and galleries are drawn at.
+    pub text: f32,
     /// The ink of words that have none of their own.
     pub ink: Hsla,
     pub key: SharedString,
@@ -71,6 +74,7 @@ impl Pen {
             me: WeakEntity::new_invalid(),
             shared: Rc::default(),
             look: l,
+            text: l.zoom,
             ink: l.ink,
             key: key.to_string().into(),
             app: "".into(),
@@ -92,7 +96,7 @@ impl Pen {
 
     /// Where a view's own drawing keeps what it keeps between frames.
     pub fn at(&self, id: &str) -> At {
-        At::new(format!("jot:{}{}:{id}", self.key, if self.ghost { "~" } else { "" }), Look { ink: self.ink, ..self.look })
+        At::new(format!("jot:{}{}:{id}", self.key, if self.ghost { "~" } else { "" }), Look { ink: self.ink, zoom: self.text, ..self.look })
     }
 
     pub fn id(&self, id: &str, tag: &str) -> ElementId {
@@ -325,7 +329,7 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
         Part::Grid { most, least, gap, ruled } => {
             inner.dir = Dir::Down;
             let (views, pen) = (&v.kids, &inner);
-            let grid = crate::widgets::house::layout::Cells { n: views.len(), most: (*most).max(1) as usize, least: least * p.look.zoom, gap: gap * p.look.zoom, ruled: *ruled, known: p.width, one: p.spot == Spot::Column };
+            let grid = crate::widgets::house::layout::Cells { n: views.len(), most: (*most).max(1) as usize, least: least * p.text, gap: gap * p.look.zoom, ruled: *ruled, known: p.width, one: p.spot == Spot::Column };
             let drawn = crate::widgets::house::layout::cells(grid, &p.at(&v.id), |i, room, window, cx| {
                 let mut pen = pen.clone();
                 pen.width = room.or(pen.width);
@@ -593,9 +597,10 @@ pub fn icon(path: &str, size: f32, ink: Option<Hsla>, solid: bool, p: &Pen) -> A
 /// One of the house's marks.
 pub fn mark(m: Mark, size: f32, at: &At, window: &mut Window, cx: &mut App) -> AnyElement {
     let l = at.look;
-    let s = px(size * l.zoom);
+    let size = f32::from(u(size).to_pixels(window.rem_size()));
+    let s = px(size);
     match m {
-        Mark::Running => at.runner_sized(size * l.zoom, window, cx),
+        Mark::Running => at.runner_sized(size, window, cx),
         Mark::Needs => marks::hand(s, &l).into_any_element(),
         Mark::Stop => marks::stop(s, &l).into_any_element(),
         Mark::Warn => marks::warn(s, &l).into_any_element(),

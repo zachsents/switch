@@ -3,7 +3,8 @@
 //! at every `$SWITCH_GPUI_WIDTHS` ("260,400,700"), light and dark, into `$SWITCH_GPUI_SHOT` as
 //! `<name>.<old|new>.<width>.<light|dark>.png`, cut to what the widget takes. `$SWITCH_GPUI_ONLY` is
 //! the names to draw (their beginnings, comma between), `$SWITCH_GPUI_SIDES` `old`, `new` or both,
-//! `$SWITCH_GPUI_TEXT` how much larger the text is ("1.3"), and `$SWITCH_GPUI_SPOT` where it's as if it
+//! `$SWITCH_GPUI_TEXT` how much larger the text is ("1.3"), `$SWITCH_GPUI_REM` how much the window is when it wasn't
+//! given that ("1", the app's own after a launch), and `$SWITCH_GPUI_SPOT` where it's as if it
 //! were shown (`chat`, `column`, `window`, `tile`).
 //!
 //! A Jot one's view goes beside its pictures, as `<name>.<width>.json`.
@@ -59,7 +60,8 @@ struct Board {
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::webview::start_frame(window, cx);
-        window.set_rem_size(px(16. * text_size()));
+        let rem = std::env::var("SWITCH_GPUI_REM").ok().and_then(|t| t.parse().ok()).unwrap_or(text_size());
+        window.set_rem_size(px(16. * rem));
         let l = Look::get(cx);
         let drawn = self.case.clone().map(|c| draw(&c, &mut self.held, l, window, cx));
         let beside = self.case.clone().filter(|_| std::env::var_os("SWITCH_GPUI_BESIDE").is_some()).map(|c| draw(&Case { side: "beside", ..c }, &mut self.beside, l, window, cx));

@@ -158,6 +158,8 @@ pub struct Holder {
     spot: Spot,
     /// How many widgets it's inside.
     depth: u8,
+    /// How many pixels a point of it was when it was last drawn, for what's measured outside a drawing.
+    zoom: f32,
     pub shared: Rc<Shared>,
     /// What it asked for that waits until it's drawn: the keyboard, a view brought into sight, words said.
     waiting: Vec<Effect>,
@@ -246,6 +248,7 @@ impl Holder {
             key: key.into(),
             spot,
             depth,
+            zoom: 1.,
             shared: Rc::default(),
             waiting: vec![],
             wake: None,
@@ -669,7 +672,7 @@ impl Holder {
 
     fn dragged(&self, d: &Drag, phase: Phase) -> Event {
         let b = self.shared.box_of(&d.id).unwrap_or_default();
-        let z = self.zoom();
+        let z = self.zoom;
         let f = |p: Pixels| f32::from(p) / z;
         Event::Drag {
             phase,
@@ -683,10 +686,6 @@ impl Holder {
             h: f(b.size.height),
             mods: d.mods.clone(),
         }
-    }
-
-    fn zoom(&self) -> f32 {
-        ZOOM.with(Cell::get)
     }
 
     /// The pointer moved while something is held.
@@ -815,11 +814,6 @@ impl Holder {
     }
 }
 
-thread_local! {
-    /// The text size a widget is drawn at, for what's measured outside a drawing.
-    static ZOOM: Cell<f32> = const { Cell::new(1.) };
-}
-
 /// A box brought into sight in whatever scrolls it.
 fn reveal(shared: &Shared, at: Bounds<Pixels>) {
     for s in shared.scrolls.borrow().values() {
@@ -841,8 +835,11 @@ fn reveal(shared: &Shared, at: Bounds<Pixels>) {
 
 impl Render for Holder {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = Look::get(cx);
-        ZOOM.with(|z| z.set(l.zoom));
+        let own = Look::get(cx);
+        // Its points are the window's, as `u` draws them: one that was never given the text size chosen has
+        // the rem it opened with.
+        let l = Look { zoom: f32::from(window.rem_size()) / 16., ..own };
+        self.zoom = l.zoom;
         let env = Env { look: look_of(&l), still: crate::smooth::reduce_motion(), ..self.env.clone() };
         if env != self.env {
             self.env = env.clone();
@@ -876,6 +873,7 @@ impl Render for Holder {
             spot: self.spot,
             depth: self.depth,
             width: self.env.width.map(|w| w * l.zoom),
+            text: own.zoom,
             top: keys::top(&root).map(|v| v.id.clone().into()),
             still: self.env.still,
             ..Pen::bare(&self.key, l)
