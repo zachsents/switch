@@ -92,6 +92,7 @@ import {
   latestFailing,
 } from "./failing.ts"
 import type { Part } from "./failing.ts"
+import { commonLines, near, noTool, ownTool } from "./listing.ts"
 import { compileJot, jotMessages } from "./jot/compile.ts"
 import type { Held } from "./jot/compile.ts"
 import { jotLive } from "./jot/live.ts"
@@ -1762,7 +1763,7 @@ const exposed = ({ app, tool, speaks }: Listed): Tool => ({
 const searchTool: Tool = {
   name: "search_tools",
   description:
-    'Find tools to use with call_tool. "select:clock_new,autonomy_say" fetches those by name; other words are matched against names and descriptions.',
+    'Find tools to use with call_tool. "select:clock_new,autonomy_say" fetches those by name; other words are matched against names and descriptions. Not for one you\'ve read or used in this session, or that call_tool lists: call it.',
   inputSchema: {
     type: "object",
     properties: { query: { type: "string" } },
@@ -1772,7 +1773,7 @@ const searchTool: Tool = {
 }
 const callTool: Tool = {
   name: "call_tool",
-  description: "Call a tool search_tools found.",
+  description: "Call an app's tool by its name.",
   inputSchema: {
     type: "object",
     properties: { name: { type: "string" }, arguments: { type: "object" } },
@@ -1783,13 +1784,9 @@ const callTool: Tool = {
 // Claude Code's ToolSearch query forms: "select:a,b" or keywords, best matches first.
 const search = (tools: readonly Tool[], query: string) => {
   if (query.startsWith("select:")) {
-    const names = new Set(
-      query
-        .slice(7)
-        .split(",")
-        .map((n) => n.trim()),
-    )
-    return tools.filter((t) => names.has(t.name))
+    const names = query.slice(7).split(",")
+    const found = new Set(names.map((n) => near(tools, n.trim())))
+    return tools.filter((t) => found.has(t))
   }
   const words = query.toLowerCase().split(/\s+/u).filter(Boolean)
   return tools
@@ -1840,25 +1837,46 @@ const agentServer = (
   look: boolean,
   without: ReadonlySet<string>,
 ) => {
-  const all = gateway
-    .tools()
-    .filter(
-      (l) =>
-        !appOnly(l.tool) &&
-        !without.has(l.app) &&
-        (!look || l.tool.annotations?.readOnlyHint === true),
-    )
-    .map(exposed)
-  const callable = new Set(all.map((t) => t.name))
+  const offered = () =>
+    gateway
+      .tools()
+      .filter(
+        (l) =>
+          !appOnly(l.tool) &&
+          !without.has(l.app) &&
+          (!look || l.tool.annotations?.readOnlyHint === true),
+      )
+      .map(exposed)
+  const all = offered()
+  // Just after the core starts its apps are still linking, and none is listed: a call waits for its
+  // own (Dec 21: browser_act and others were "No tool" to turns carried across each deploy).
+  const callable = async (name: string) => {
+    if (all.some((t) => t.name === name)) {
+      return true
+    }
+    const bare = all.some((t) => t.name.endsWith(`_${name}`))
+    if (bare || ownTool(name) !== null || !(await gateway.linked(name))) {
+      return false
+    }
+    return offered().some((t) => t.name === name)
+  }
   // What would speak in the user's name is the guard's to let through, hold or send back. What a
   // tool answers reaches the model with its secrets redacted.
   const call = async (name: string, args: Record<string, unknown>) =>
-    callable.has(name)
+    (await callable(name))
       ? await redacted(await gateway.callAs(name, args, thread))
-      : failed(`No tool ${name}`)
+      : failed(noTool(offered(), name))
   const searching = all.length > LISTED_MAX
   // Only a lookup session filters the entire callable set to read-only tools.
-  const invoke = look ? { ...callTool, annotations: { readOnlyHint: true } } : callTool
+  const common = commonLines(all)
+  const invoke: Tool = {
+    ...callTool,
+    description:
+      common.length === 0
+        ? callTool.description
+        : `${callTool.description} These need no search (? marks what may be left out):\n${common.join("\n")}\nFind any other with search_tools first.`,
+    ...(look && { annotations: { readOnlyHint: true } }),
+  }
   const mcp = new McpServer({ name: "switch", version: "1" }, { capabilities: { tools: {} } })
   mcp.server.setRequestHandler("tools/list", () => ({
     tools: searching ? [searchTool, invoke] : all,
@@ -1867,8 +1885,12 @@ const agentServer = (
     const { name } = request.params
     const args = request.params.arguments ?? {}
     if (searching && name === searchTool.name) {
-      const found = search(all, typeof args.query === "string" ? args.query : "")
-      return { content: [{ type: "text", text: JSON.stringify(found) }] }
+      const query = typeof args.query === "string" ? args.query : ""
+      const found = search(all, query)
+      const own = new Set((query.match(/\w+/gu) ?? []).flatMap((w) => ownTool(w) ?? []))
+      return {
+        content: [...own, JSON.stringify(found)].map((text) => ({ type: "text" as const, text })),
+      }
     }
     if (searching && name === callTool.name) {
       const target = typeof args.name === "string" ? args.name : ""

@@ -57,9 +57,10 @@ const MAX_CONSOLE = 20
 const MAX_CONSOLE_CHARS = 500
 /** How much of the browser's stderr is kept, for why it quit. */
 const STDERR_KEPT = 2000
-// Fonts, then two frames, so late layout is in.
+// Fonts and what a widget on the page is still drawing (its charts and scripts, `drawing`: jot-page), up
+// to a few seconds, then two frames, so late layout is in.
 const SETTLE =
-  "document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))"
+  "Promise.race([Promise.all([document.fonts.ready, ...(globalThis.drawing ?? [])]), new Promise((resolve) => setTimeout(resolve, 5000))]).then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))"
 // scrollHeight is at least the viewport's; a shorter page is its root's box.
 const MEASURE =
   "(() => { const root = document.documentElement; return root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height; })()"

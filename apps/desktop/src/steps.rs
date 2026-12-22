@@ -411,6 +411,7 @@ fn own(tool: &str, i: &Value, output: &str) -> Option<Step> {
             step("squares-four", vec![words(format!("Showed {what}"))])
         }
         "brain_preview_html" => step("squares-four", vec![words("Previewed a page")]),
+        "brain_preview_widget" => step("squares-four", vec![words("Previewed a widget")]),
         "brain_publish" => step(
             "squares-four",
             vec![words(if yes(i, "retired") { "Took down a page".into() } else { format!("Published {}", quoted_or(i, "title", 40, "a page")) })],
