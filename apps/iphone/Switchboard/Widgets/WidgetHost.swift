@@ -50,6 +50,8 @@ final class WidgetHost {
   @ObservationIgnored private var send: (String, Data) async throws -> Data = { _, _ in throw Sync.Rejected(reason: "No core") }
   @ObservationIgnored private weak var brain: Brain?
   @ObservationIgnored private var loading: Set<String> = []
+  /// The ones something changed in while their answer was on its way: asked for again once it's here.
+  @ObservationIgnored private var again: Set<String> = []
   @ObservationIgnored private var due: Set<String> = []
   /// Where each surface's messages come from: a placement's by its id (the core calls its widget's
   /// tool with that placement's own input), a chat line's by its input.
@@ -65,6 +67,8 @@ final class WidgetHost {
   /// `#id`s changed and not sent yet, by widget, and when they go.
   @ObservationIgnored private var changed: [String: [String: JSON]] = [:]
   @ObservationIgnored private var resting: [String: Task<Void, Never>] = [:]
+  /// What was changed in each here that the core's next answer may not hold yet.
+  @ObservationIgnored private var told: [String: Told] = [:]
   /// Each widget's private calls still to go, in memory only, and the widgets whose are going.
   @ObservationIgnored private var quiet: [String: [Quiet]] = [:]
   @ObservationIgnored private var telling: Set<String> = []
@@ -109,7 +113,7 @@ final class WidgetHost {
     placed[p.key] = p.widget
     wheres[p.key] = Where(app: p.app, name: p.name, input: p.input, placement: p.id, space: p.space)
     if let s = held(p.key) {
-      if changed { Task { await load(p.key, from: path) } }
+      if changed { Task { await load(p.key) } }
       return s
     }
     if offered[p.widget] != nil || p.app == Self.made {
@@ -192,11 +196,25 @@ final class WidgetHost {
   /// surfaces never collide. After that, only data: the surface and its frames stay.
   func load(_ key: String, from path: String? = nil) async {
     if let path { paths[key] = path }
-    guard loading.insert(key).inserted else { return }
+    guard loading.insert(key).inserted else {
+      // A view that has nothing to draw yet asks at each drawing: that one's on its way.
+      if path == nil { again.insert(key) }
+      return
+    }
     defer { loading.remove(key) }
-    guard let path = paths[key], let data = await fetch(Self.asksForJot ? path + "&jot=1" : path), let raw = await Self.parsed(data) else { return }
+    repeat {
+      again.remove(key)
+      await answer(key)
+    } while again.contains(key)
+  }
+
+  /// One answer of the core's, asked for and taken.
+  private func answer(_ key: String) async {
+    let from = Date()
+    guard let path = paths[key], var data = await fetch(Self.asksForJot ? path + "&jot=1" : path), let raw = await Self.parsed(data) else { return }
     if Self.isJot(raw) {
       if processor.surfaceGroupModel.surfacesMap[key] != nil { drop(key) }
+      if let since = told[key]?.since(from), !since.isEmpty { data = Told.into(raw, since).data }
       guard take(data, into: key) != nil else { return }
       if Self.isPrivate(raw) { JotLast.forget(key) } else if inputs[key] != nil { JotLast.keep(data, for: key) }
       version += 1
@@ -358,12 +376,17 @@ final class WidgetHost {
       }
     case .state(let values):
       changed[widget.key, default: [:]].merge(values.object) { _, new in new }
+      told[widget.key, default: Told()].tell(values.object, in: nil)
       resting[widget.key]?.cancel()
       resting[widget.key] = Task { [weak self, me = widget.me, key = widget.key] in
         try? await Task.sleep(for: .milliseconds(300))
         guard !Task.isCancelled, let self, let values = self.changed.removeValue(forKey: key) else { return }
+        let id = UUID().uuidString
+        self.told[key, default: Told()].tell(values, in: id)
+        if self.inputs[key] != nil { JotLast.change(key, values) }
         Outbox.shared.call(
-          "\(Self.made)/widget_state", ["widget": place.json, "values": .object(values), "by": .string(me)], id: UUID().uuidString)
+          "\(Self.made)/widget_state", ["widget": place.json, "values": .object(values), "by": .string(me)], id: id
+        ) { [weak self] _ in self?.told[key]?.taken(id) }
       }
     case .plot(let call, let spec, let dark, let w, let h):
       Task { [weak self, weak widget] in
@@ -412,7 +435,10 @@ final class WidgetHost {
       for widget in drawn.values { widget.answered(e.payload["call"].str, yes: e.payload["yes"].bool == true, why: e.payload["why"].str) }
     case "widget.state":
       let by = e.payload["by"].str
-      for (key, widget) in drawn where widget.me != by && wheres[key]?.matches(e.payload["key"].str) == true { widget.state(e.payload["values"]) }
+      for (key, widget) in drawn where widget.me != by && wheres[key]?.matches(e.payload["key"].str) == true {
+        told[key]?.forget(e.payload["values"].object.keys)
+        widget.state(e.payload["values"])
+      }
     case "widget.changed":
       let at = e.payload["widget"]
       for key in drawn.keys where wheres[key]?.app == at["app"].str && wheres[key]?.name == at["name"].str { Task { await load(key) } }
@@ -518,6 +544,51 @@ final class WidgetHost {
   }
 }
 
+/// The `#id`s changed in a widget here, till an answer of the core's that was asked for after it took
+/// them: one made before would put back what they were.
+nonisolated struct Told {
+  private struct One {
+    let value: JSON
+    /// The call that tells the core, once it's made.
+    let call: String?
+    var taken: Date?
+  }
+  private var all: [String: One] = [:]
+
+  mutating func tell(_ values: [String: JSON], in call: String?) {
+    for (id, value) in values { all[id] = One(value: value, call: call) }
+  }
+
+  /// The core has what a call told it, or won't.
+  mutating func taken(_ call: String, at: Date = Date()) {
+    for (id, one) in all where one.call == call { all[id]?.taken = at }
+  }
+
+  /// Changed elsewhere since.
+  mutating func forget(_ ids: some Sequence<String>) { for id in ids { all[id] = nil } }
+
+  /// What an answer asked for at `from` may not hold; what it must is let go.
+  mutating func since(_ from: Date) -> [String: JSON] {
+    all = all.filter { $0.value.taken.map { $0 >= from } ?? true }
+    return all.mapValues(\.value)
+  }
+
+  /// A widget's messages with those in them, as the core would answer them: each named as kept, since one
+  /// no component declares is known for the widget's own only by that (apps/view's sent.rs).
+  static func into(_ messages: JSON, _ values: [String: JSON]) -> JSON {
+    .array(
+      messages.array.map { message in
+        guard case .object(var surface) = message["createSurface"] else { return message }
+        surface["dataModel"] = .object((surface["dataModel"]?.object ?? [:]).merging(values) { _, here in here })
+        let kept = surface["kept"]?.array.map(\.str) ?? []
+        surface["kept"] = .array((kept + values.keys.sorted().filter { !kept.contains($0) }).map(JSON.string))
+        var m = message.object
+        m["createSurface"] = .object(surface)
+        return .object(m)
+      })
+  }
+}
+
 /// A widget's action is one of its extension's tools by name, its resolved context the arguments;
 /// the surface id says whose (`printers/overview`), as desktop's host does.
 nonisolated private final class Actions: ActionHandling, @unchecked Sendable {
@@ -546,13 +617,28 @@ enum JotLast {
 
   static func read(_ key: String) -> Data? { try? Data(contentsOf: file(key)) }
 
+  /// One after another, so what's kept is the last of them.
+  private static let writes = DispatchQueue(label: "jot-last", qos: .utility)
+
   static func keep(_ messages: Data, for key: String) {
-    let to = file(key)
-    Task.detached(priority: .background) { [folder] in
+    let (to, folder) = (file(key), folder)
+    writes.async {
       try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       try? messages.write(to: to, options: .atomic)
     }
   }
 
-  static func forget(_ key: String) { try? FileManager.default.removeItem(at: file(key)) }
+  /// `#id`s changed in it since.
+  static func change(_ key: String, _ values: [String: JSON]) {
+    let to = file(key)
+    writes.async {
+      guard let last = try? Data(contentsOf: to), let messages = JSON.parse(last) else { return }
+      try? Told.into(messages, values).data.write(to: to, options: .atomic)
+    }
+  }
+
+  static func forget(_ key: String) {
+    let to = file(key)
+    writes.async { try? FileManager.default.removeItem(at: to) }
+  }
 }

@@ -11,6 +11,8 @@ import XCTest
   private var asked: [String] = []
   private var unreachable = false
   private var kept: [String] = []
+  /// How long an answer takes.
+  private var slow: Duration?
 
   override func tearDown() async throws {
     WidgetHost.asksForJot = false
@@ -23,6 +25,7 @@ import XCTest
       brain: Brain(),
       get: { path in
         self.asked.append(path)
+        if let slow = self.slow { try? await Task.sleep(for: slow) }
         return self.answers.first { path.hasPrefix("widgets/\($0.key)?") }.map { Data($0.value.utf8) }
       },
       post: { path, body in
@@ -136,6 +139,72 @@ import XCTest
     widget.send("n1", .input(["kind": "click", "x": 4, "y": 1, "count": 1]))
     try await until { sent.count == 2 }
     XCTAssertEqual(sent.last?.body["args"]["x"].number, 4, "the next one goes")
+  }
+
+  /// A slider moved here stays where it is when an answer made before the core heard of it comes in.
+  func testAnOlderAnswerPutsNothingBack() async throws {
+    WidgetHost.asksForJot = true
+    func level(_ at: Int) -> String {
+      jot(#"{"id":"root","component":"Slider","label":"Level","value":{"@path":"/level"},"min":0,"max":10}"#)
+        .replacing(#""dataModel":{}"#, with: #""dataModel":{"level":\#(at)}"#)
+    }
+    func shown(_ widget: DrawnWidget) -> Double? {
+      var value: Double?
+      widget.root?.walk { if case .slider(let slider) = $0.own.part { value = Double(slider.value) } }
+      return value
+    }
+    answers["brain/level"] = level(3)
+    let host = host()
+    let widget = try await drawn(host, "level")
+    widget.appeared()
+    XCTAssertEqual(shown(widget), 3)
+    var slider: JotNode?
+    widget.root?.walk { if case .slider = $0.own.part { slider = $0 } }
+    widget.send(try XCTUnwrap(slider).id, .change(7))
+    widget.send(try XCTUnwrap(slider).id, .commit(7))
+    XCTAssertEqual(shown(widget), 7)
+    func waiting() -> (id: String, payload: JSON)? { Outbox.shared.latest("brain/widget_state") { $0["by"].str == widget.me } }
+    try await until { waiting() != nil }
+    let call = try XCTUnwrap(waiting())
+    kept = [call.id]
+    XCTAssertEqual(call.payload["values"]["level"].number, 7)
+    await host.load("brain/level@{}")
+    XCTAssertEqual(shown(widget), 7, "the core hasn't heard of it yet")
+    // Taken: what the core says from here is what it is.
+    Outbox.shared.drop(call.id)
+    answers["brain/level"] = level(5)
+    await host.load("brain/level@{}")
+    XCTAssertEqual(shown(widget), 5)
+  }
+
+  func testWhatWasToldIsLetGoOnceAnAnswerHoldsIt() {
+    let start = Date(timeIntervalSince1970: 1000)
+    var told = Told()
+    told.tell(["a": 1, "b": 2], in: "one")
+    told.tell(["b": 3], in: "two")
+    told.taken("one", at: start + 5)
+    XCTAssertEqual(told.since(start + 4), ["a": 1, "b": 3], "asked for before the core took it")
+    XCTAssertEqual(told.since(start + 6), ["b": 3], "the older call's end isn't the newer one's")
+    told.forget(["b"])
+    XCTAssertEqual(told.since(start), [:])
+    let into = Told.into(.array([["createSurface": ["dataModel": ["a": 0, "rows": 2], "kept": ["x"]]]]), ["a": 1, "seen": "new"]).array[0]["createSurface"]
+    XCTAssertEqual(into["dataModel"], ["a": 1, "rows": 2, "seen": "new"])
+    XCTAssertEqual(into["kept"], ["x", "a", "seen"])
+  }
+
+  /// A load asked for while an older one's answer is on its way is another, once that one's in.
+  func testALoadAskedForMeanwhileIsMadeAfter() async throws {
+    answers["brain/both"] = today
+    let host = host()
+    _ = try await open(host, "both")
+    slow = .milliseconds(200)
+    asked = []
+    async let first: Void = host.load("brain/both@{}")
+    try await until { !asked.isEmpty }
+    async let second: Void = host.load("brain/both@{}")
+    async let third: Void = host.load("brain/both@{}")
+    _ = await (first, second, third)
+    XCTAssertEqual(asked.count, 2, "one more for both: \(asked)")
   }
 
   /// Asked for Jot, answered in today's format: drawn as today, whichever it was before.
