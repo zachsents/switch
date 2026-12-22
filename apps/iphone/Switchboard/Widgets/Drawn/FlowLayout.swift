@@ -412,8 +412,8 @@ nonisolated struct FlowLayout: Layout {
       guard !kids.isEmpty else { return .zero }
       let gaps = flow.gap * k * CGFloat(kids.count - 1)
       if inner.w == 0 {
-        let least = kids.map { least($0, nil) + marginAcross($0) }
-        return CGSize(width: flow.wrap ? least.max() ?? 0 : least.reduce(gaps, +), height: 0)
+        let widths = kids.map { least($0, nil) + marginAcross($0) }
+        return CGSize(width: flow.wrap ? widths.max() ?? 0 : widths.reduce(gaps, +), height: 0)
       }
       let w = inner.w ?? kids.map { natural($0, nil, height: len(styles[$0].h, inner.h)) + marginAcross($0) }.reduce(gaps, +)
       let rows = lines(flow, w, inner.h)
