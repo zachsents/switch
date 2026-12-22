@@ -74,8 +74,8 @@ pub enum Part {
         #[serde(skip_serializing_if = "no")]
         ruled: bool,
     },
-    /// Kids one over another, the last on top, all in the first one's box (or the style's size). A
-    /// kid with a `place` sits there; one without fills.
+    /// Kids one over another, the last on top, in one box as big as the biggest of them (or the style's
+    /// size). A kid with a `place` sits there, and doesn't count; one without fills.
     Over,
     /// Its one kid, scrolled. `stick` keeps the end in sight as it grows, until the person scrolls up.
     Scroll {

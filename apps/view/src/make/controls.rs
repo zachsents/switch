@@ -412,6 +412,9 @@ impl Cx<'_> {
             return Some(self.entry(n, i, &label));
         }
         let words = text(&self.first(n, i)).into_owned();
+        let asks = self.said(n, "placeholder", i);
+        // Along a line its label is what it asks for: beside it there, the two would leave no room to write in.
+        let (label, asks) = if asks.is_empty() && !i.alone() { (String::new(), label) } else { (label, asks) };
         let kind = Some(self.said(n, "kind", i)).filter(|k| !k.is_empty()).unwrap_or_else(|| self.said(n, "type", i));
         let (kind, fills) = match kind.as_str() {
             "email" => (FieldKind::Email, "email"),
@@ -423,7 +426,7 @@ impl Cx<'_> {
         let v = View::new(&id, Part::Field(Field {
             seq: self.seq(&id, &words),
             value: words,
-            placeholder: self.said(n, "placeholder", i),
+            placeholder: asks,
             kind,
             lines: (1, 1),
             bare: i.alone(),
@@ -940,6 +943,19 @@ mod tests {
         m.press("n3");
         assert_eq!(field(&mut m), (String::new(), seq + 1), "set by something else, the field takes it");
         assert_eq!(says(&m.at("n2.label")), "Name");
+    }
+
+    #[test]
+    fn along_a_line_an_inputs_words_are_what_it_asks_for() {
+        let mut m = Made::of("col\n  row\n    input #who \"Name\"\n    button \"Add\" !add\n  input #city \"City\"\n  row\n    input #zip \"Postal\" placeholder:\"00000\"\n");
+        let asks = |m: &mut Made, id: &str| match m.at(id).part {
+            Part::Field(f) => f.placeholder,
+            p => panic!("{p:?}"),
+        };
+        assert_eq!((asks(&mut m, "n3"), m.there("n3.label")), ("Name".into(), false));
+        assert_eq!((asks(&mut m, "n5"), says(&m.at("n5.label"))), (String::new(), "City".into()));
+        assert_eq!((asks(&mut m, "n7"), says(&m.at("n7.label"))), ("00000".into(), "Postal".into()));
+        assert_eq!(m.at("n3").said.label, "Name");
     }
 
     #[test]

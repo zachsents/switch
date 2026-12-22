@@ -27,6 +27,10 @@ const ARROWED: f32 = ARROW + 4.;
 const WORD: f32 = 80.;
 /// Over and under a phone's words, when they take more than a line.
 const ROUND: f32 = 8.;
+/// In a stacked row: between two of its columns, a column's name and what it holds, and two lines.
+const APART: f32 = 14.;
+const NAMED: f32 = 5.;
+const UNDER: f32 = 2.;
 
 struct Column {
     /// None for one made from the rows' own fields.
@@ -62,6 +66,8 @@ struct Shown {
     longest: Option<usize>,
     /// On a phone, some words take more than a line.
     wraps: bool,
+    /// On a phone, its columns can't all be read side by side: a row is its first words, and under them the rest by name.
+    stacks: bool,
     rows: Vec<Item>,
     /// It has a column of boxes.
     chooses: bool,
@@ -89,7 +95,7 @@ impl Cx<'_> {
         let opens = Rc::new(Node { events: vec![], props: without(n, &["confirm", "sort"]).props, ..Node::clone(n) });
         let opens = rows.first().is_some_and(|it| self.acts(&opens, &i.at(&it.at))).then_some(opens);
         let edge = if i.alone() { self.sizes().inset } else { 0. };
-        let mut shown = Shown { n: n.clone(), at: i.at.clone(), id: id.clone(), columns, widths: vec![], longest: None, wraps: false, rows, chooses, opens, off: self.off(n, i), edge, tall: None };
+        let mut shown = Shown { n: n.clone(), at: i.at.clone(), id: id.clone(), columns, widths: vec![], longest: None, wraps: false, stacks: false, rows, chooses, opens, off: self.off(n, i), edge, tall: None };
         let room = [self.ui.held(&id).size.map(|b| b[2]).or(self.ui.env.width), t.len("w").and_then(points)].into_iter().flatten().reduce(f32::min);
         let across = if self.phone() {
             self.table_fitted(&mut shown, &all, i, room);
@@ -100,7 +106,8 @@ impl Cx<'_> {
         if shown.rows.len() > MANY {
             let s = self.sizes();
             let line = if shown.wraps { 2. * s.body.line + 2. * ROUND } else { s.row };
-            shown.tall = Some(shown.columns.iter().flat_map(|c| &c.template).map(|k| self.cell_tall(k) + 8.).fold(line, f32::max));
+            let line = shown.columns.iter().flat_map(|c| &c.template).map(|k| self.cell_tall(k) + 8.).fold(line, f32::max);
+            shown.tall = Some(if shown.stacks { self.stacked_tall(&shown, room) } else { line });
         }
         let shown = Rc::new(shown);
 
@@ -253,7 +260,8 @@ impl Cx<'_> {
     }
 
     /// Gives a phone's columns their widths. They always fit: a sideways scroll there reads as words cut off. Each gives
-    /// up what it has over its longest word, the one holding the least first; what's to spare goes to the longest.
+    /// up what it has over its longest word, the one holding the least first and those whose width is said last; what's to
+    /// spare goes to the longest. When words can't be read even so, the columns are stacked.
     fn table_fitted(&self, t: &mut Shown, rows: &[Item], i: &In, room: Option<f32>) {
         let room = room.unwrap_or(320.) - self.table_lead(t);
         let all = 0..t.columns.len();
@@ -261,20 +269,25 @@ impl Cx<'_> {
         let holds: Vec<usize> = t.columns.iter().map(|c| some(rows).map(|it| self.column_says(c, &i.at(&it.at)).len()).sum()).collect();
         let own: Vec<f32> = all.clone().map(|c| self.column_needs(&t.columns[c], rows, i, false) + t.beside(c)).collect();
         let mut now: Vec<f32> = all.clone().map(|c| set[c].unwrap_or(own[c])).collect();
-        let mut order: Vec<usize> = all.clone().filter(|c| set[*c].is_none()).collect();
+        let (mut order, mut said): (Vec<usize>, Vec<usize>) = all.clone().partition(|c| set[*c].is_none());
         order.sort_by_key(|c| holds[*c]);
-        for c in &order {
+        said.sort_by_key(|c| holds[*c]);
+        for c in order.iter().chain(&said) {
             let over = now.iter().sum::<f32>() - room;
             if over > 0. {
                 let least = self.column_needs(&t.columns[*c], rows, i, true) + t.beside(*c);
                 now[*c] = (now[*c] - over).max(least.min(now[*c]));
             }
         }
-        // Too many even so: words break before figures are cut.
-        let firm = |c: usize| t.columns[c].figures || set[c].is_some();
-        let squeezed: Vec<_> = all.clone().map(|c| (now[c], if firm(c) { now[c] } else { 0. })).collect();
-        let bare: Vec<_> = now.iter().map(|w| (*w, 0.)).collect();
-        now = level(&squeezed, room).or_else(|| level(&bare, room)).unwrap_or(now);
+        // What words take is about: a little over, they give a little more.
+        let squeezed: Vec<_> = all.clone().map(|c| (now[c], if t.columns[c].figures { now[c] } else { now[c] * 0.9 })).collect();
+        let Some(fits) = level(&squeezed, room) else {
+            t.stacks = true;
+            t.longest = all.max_by_key(|c| holds[*c]);
+            t.widths = own.iter().map(|w| Width { w: w.min(room), least: None }).collect();
+            return;
+        };
+        now = fits;
         t.longest = order.iter().copied().rfind(|c| !t.columns[*c].figures);
         let spare = (room - now.iter().sum::<f32>()).max(0.);
         match t.longest {
@@ -283,6 +296,26 @@ impl Cx<'_> {
         }
         t.wraps = all.clone().any(|c| !t.columns[c].figures && now[c] < own[c] - 0.5);
         t.widths = all.map(|c| Width { w: now[c], least: (t.longest == Some(c)).then_some(0.) }).collect();
+    }
+
+    /// How tall every stacked row is when only some are drawn: its first words, and the lines the rest take at the most.
+    fn stacked_tall(&self, t: &Shown, room: Option<f32>) -> f32 {
+        let (s, first) = (self.sizes(), t.first());
+        let room = room.unwrap_or(320.) - self.table_lead(t) - BETWEEN - t.edge;
+        let tall = |c: usize, line: f32| t.columns[c].template.iter().map(|k| self.cell_tall(k)).fold(line, f32::max);
+        let (mut lines, mut x) = (vec![], f32::MAX);
+        for c in (0..t.columns.len()).filter(|c| *c != first) {
+            let takes = wide(&t.columns[c].label, s.small) + NAMED + t.widths[c].w - t.beside(c);
+            if x + APART + takes > room {
+                (x, _) = (takes, lines.push(0.));
+            } else {
+                x += APART + takes;
+            }
+            if let Some(line) = lines.last_mut() {
+                *line = tall(c, s.small.line).max(*line);
+            }
+        }
+        tall(first, s.body.line) + lines.iter().map(|l| l + UNDER).sum::<f32>() + 2. * ROUND
     }
 
     /// The width a column's line gives it.
@@ -422,6 +455,10 @@ impl Cx<'_> {
             }
             cells.push(v);
         }
+        if t.stacks {
+            let names = cells.split_off(usize::from(t.chooses));
+            cells.push(t.beside_box(0., wrapping(format!("{}.head.names", t.id), names)));
+        }
         let mut v = t.line(format!("{}.head", t.id), cells).style(|st| st.min_h = Some(Len::Pt(s.row))).edge(2, Weight::Hair);
         part(self).frame(&mut v.style, &l);
         v
@@ -490,13 +527,17 @@ impl Cx<'_> {
                     ui.effect(Effect::Focus { view: t.row(&t.rows[k]) });
                 }
             }));
-            if lines > 1 {
+            if lines > 1 || t.stacks {
                 topped(&mut cells[0], ROUND);
             }
         }
         let mut cut = vec![];
         for c in 0..t.columns.len() {
             cells.push(self.table_cell(t, c, &format!("{id}.{c}"), i, lines, &mut cut));
+        }
+        if t.stacks {
+            let of = cells.split_off(usize::from(t.chooses));
+            cells.push(self.table_stacked(t, &id, of, i));
         }
         let mut v = t.line(id.clone(), cells).said(|s| (s.role, s.busy) = (Some(Role::Row), self.ui.pending(&id)));
         match t.tall {
@@ -530,6 +571,25 @@ impl Cx<'_> {
         let t = t.clone();
         self.hand(&id, move |ui, e| t.on_row(ui, k, e));
         v
+    }
+
+    /// What a stacked row holds: its first words, and under them the rest, each after its column's name. One with nothing
+    /// in it is left out.
+    fn table_stacked(&self, t: &Shown, id: &str, mut cells: Vec<View>, i: &In) -> View {
+        let first = t.first();
+        let mut kids = vec![cells.remove(first)];
+        let rest = (0..t.columns.len()).filter(|c| *c != first).zip(cells);
+        let rest: Vec<_> = rest
+            .filter(|(c, _)| !t.columns[*c].template.is_empty() || !self.cell_words(&t.columns[*c], i).is_empty())
+            .map(|(c, cell)| {
+                let name = self.words(format!("{id}.{c}.name"), t.columns[c].label.clone(), self.sizes().small, Some(&self.look.ink3)).style(|s| s.keep = true);
+                if t.columns[c].label.is_empty() { cell } else { View::across(format!("{id}.{c}.named"), NAMED, vec![name, cell]) }
+            })
+            .collect();
+        if !rest.is_empty() {
+            kids.push(wrapping(format!("{id}.rest"), rest));
+        }
+        t.beside_box(ROUND, View::down(format!("{id}.in"), UNDER, kids))
     }
 
     /// How many lines of words a row has: one on a desk, on a phone as many as its cells wrap to, the longest column's
@@ -576,8 +636,10 @@ impl Cx<'_> {
                 cut.push(words.clone());
                 tip = (!phone).then(|| words.clone());
             }
-            let mut v = self.lettered(format!("{id}.t"), vec![Run { t: words, ..Run::default() }], &style, s.body, None);
-            sided(&mut v, col.side);
+            let mut v = self.lettered(format!("{id}.t"), vec![Run { t: words, ..Run::default() }], &style, if t.stacks && t.first() != c { s.small } else { s.body }, None);
+            if !t.stacks {
+                sided(&mut v, col.side);
+            }
             if let Some(most) = most {
                 at_most(&mut v, most);
             }
@@ -597,7 +659,7 @@ impl Cx<'_> {
             kids
         };
         let mut v = t.cell(c, id.into(), if col.template.len() > 1 { s.gap } else { 0. }, kids).said(|s| s.role = Some(Role::Cell));
-        if t.tall.is_none() {
+        if t.tall.is_none() && !t.stacks {
             (v.style.pad[0], v.style.pad[2]) = (room, room);
         }
         if lines > 1 {
@@ -776,8 +838,27 @@ impl Shown {
         v
     }
 
+    /// The column a stacked row starts with: the first that says something.
+    fn first(&self) -> usize {
+        fn says(n: &Node) -> bool {
+            matches!(n.kind.as_str(), "text" | "title" | "heading" | "link" | "status") || n.kids.iter().any(|k| says(k))
+        }
+        self.columns.iter().position(|c| !c.figures && (c.template.is_empty() || c.template.iter().any(|k| says(k)))).unwrap_or(0)
+    }
+
+    /// All a stacked line holds but its box, `y` from its top and bottom.
+    fn beside_box(&self, y: f32, v: View) -> View {
+        v.style(|s| {
+            (s.grow, s.min_w) = (1., Some(Len::Pt(0.)));
+            s.pad = [y, self.edge, y, if self.chooses { BETWEEN } else { self.edge }];
+        })
+    }
+
     fn cell(&self, c: usize, id: String, gap: f32, kids: Vec<View>) -> View {
         let w = self.widths[c];
+        if self.stacks {
+            return View::across(id, gap, kids);
+        }
         let mut v = View::across(id, gap, kids).style(|s| {
             s.pad = self.pads(c);
             match w.least {
@@ -1055,6 +1136,11 @@ fn at_most(v: &mut View, lines: u16) {
     v.kids.iter_mut().for_each(|k| at_most(k, lines));
 }
 
+/// A stacked line's parts, on as many lines as they take.
+fn wrapping(id: String, kids: Vec<View>) -> View {
+    View { kids, ..View::new(id, Part::Flow { dir: Dir::Across, gap: APART, line_gap: UNDER, align: Align::Center, justify: Justify::Start, wrap: true }) }
+}
+
 /// Words that wrap keep to their column's side.
 fn sided(v: &mut View, side: Justify) {
     if let Part::Text(t) = &mut v.part {
@@ -1200,7 +1286,7 @@ mod tests {
 
     use super::*;
     use crate::env::{Env, Form};
-    use crate::made::{Made, each, says};
+    use crate::made::{Made, each, find, says};
 
     const TEAM: &str = "col\n  input #q\n  table @people #picked select sort:#by filter:#q !sort !select !copy\n    column \"Name\" ^name\n    column \"Status\" ^status w:[110px]\n      badge ^status tone:^tone\n    column \"Seats\" ^seats mono\n    column \"Spend\" ^spend fmt:usd\n    column \"Done\" align:center\n      checkbox ^done\n";
 
@@ -1509,19 +1595,54 @@ mod tests {
     }
 
     #[test]
-    fn a_phones_table_fits_however_many_its_columns() {
+    fn a_phones_table_always_fits() {
         let data = json!({ "rows": [row_of(1, "Oak"), row_of(2, "Ash and willow by the river")] });
         let six = "table @rows\n  column \"Name\" ^name\n  column \"How it went\" ^how\n  column \"Qty\" ^qty\n  column \"Sum\" ^sum\n  column \"At\" ^at\n  column \"Set\" ^name w:[90px]\n";
-        for (jot, width) in [(WIDE, 393.), (six, 393.), (six, 200.)] {
+        for (jot, width) in [(WIDE, 393.), (WIDE, 200.), (six, 393.)] {
             let mut m = Made::on(room(width, Form::Phone), jot, data.clone());
-            assert!(!m.there("n1.across"), "never sideways");
+            assert!(!m.there("n1.across"), "not sideways");
             let head = fits(&mut m, "n1.head", width);
             assert_eq!(head, fits(&mut m, "n1/2/n1", width));
         }
         // Told it has less, it fits that.
-        let mut m = Made::on(room(393., Form::Phone), six, data);
-        m.send("n1", Event::Size { x: 0., y: 0., w: 320., h: 100. });
-        fits(&mut m, "n1/1/n1", 320.);
+        let mut m = Made::on(room(393., Form::Phone), WIDE, data.clone());
+        m.send("n1", Event::Size { x: 0., y: 0., w: 200., h: 100. });
+        fits(&mut m, "n1/1/n1", 200.);
+    }
+
+    #[test]
+    fn a_phones_columns_stack_where_they_cant_be_read_side_by_side() {
+        let words = |v: &View| {
+            let mut out = vec![];
+            each(v, &mut |v| out.push(says(v)));
+            out.retain(|w| !w.is_empty());
+            out.join(" ")
+        };
+        let team = |rows: usize| json!({ "rows": (1..=rows).map(|n| json!({ "id": n, "n": n, "name": "Ana Ortiz", "role": "Engineering", "note": if n == 1 { "" } else { "Away until the ninth" }, "seats": 12, "spend": 4820, "on": true })).collect::<Vec<_>>() });
+        let jot = "table @rows #picked select sort:#by !select\n  column \"No\" ^n\n  column \"Name\" ^name\n  column \"Role\" ^role w:[120px]\n  column \"Note\" ^note\n  column \"Seats\" ^seats mono w:[90px]\n  column \"Spend\" ^spend w:[110px]\n  column \"Onboarded\" w:[104px]\n    checkbox ^on\n";
+        let mut m = Made::on(room(393., Form::Phone), jot, team(3));
+        assert!(!m.there("n1.across"), "never sideways");
+        let row = m.at("n1/2/n1");
+        assert_eq!(row.kids.len(), 2, "its box, and all the rest");
+        let [first, rest] = row.kids[1].kids.as_slice() else { panic!("{:?}", row.kids[1].kids.len()) };
+        assert_eq!(words(first), "Ana Ortiz", "the first that says something, not its number");
+        assert!(matches!(rest.part, Part::Flow { dir: Dir::Across, wrap: true, .. }));
+        assert_eq!(rest.kids.iter().map(words).collect::<Vec<_>>(), ["No 2", "Role Engineering", "Note Away until the ninth", "Seats 12", "Spend 4,820", "Onboarded"]);
+        assert!(find(&row, &|v| v.style.w.is_some_and(|w| w == Len::Pt(120.))).is_none(), "no column's width");
+        // One with nothing to say isn't named.
+        assert!(!words(&m.at("n1/1/n1")).contains("Note"));
+        // It still sorts by its names, and is chosen by its row.
+        assert_eq!(words(&m.at("n1.head")), "No Name Role Note Seats Spend Onboarded");
+        m.press("n1.head.1");
+        assert_eq!(m.get("by"), json!("name"));
+        m.press("n1/2/n1");
+        assert_eq!(m.get("picked"), json!(["2"]));
+        // With many rows each is as tall as the tallest.
+        let mut m = Made::on(room(393., Form::Phone), jot, team(300));
+        let tall = |m: &mut Made, id: &str| match m.at(id).style.h { Some(Len::Pt(h)) => h, h => panic!("{h:?}") };
+        let (a, b) = (tall(&mut m, "n1/1/n1"), tall(&mut m, "n1/2/n1"));
+        assert_eq!(a, b);
+        assert!((60. ..120.).contains(&a), "{a}");
     }
 
     #[test]
