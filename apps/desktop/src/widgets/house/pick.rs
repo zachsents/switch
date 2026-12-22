@@ -7,6 +7,7 @@
 //! `action` may be bound as any property; with no groups, it's only its key, opening nothing.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
@@ -18,17 +19,58 @@ use ui_sdk::components::input::{Input, InputOptions};
 use switch_ui::kit::{self, Btn};
 use switch_ui::look::{Look, MONO, u};
 use switch_ui::marks;
+use crate::widgets::at::At;
 use crate::widgets::house::lines::{Calling, run};
 use crate::widgets::house::record;
 use crate::widgets::render::Ctx;
 
-/// A group of choices.
+/// A choice: its value, its words, and the color it's drawn as in a group of swatches (RRGGBB).
 #[derive(Clone)]
-struct Group {
-    key: String,
-    choices: Vec<String>,
-    swatches: bool,
-    custom: bool,
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+    pub color: String,
+}
+
+/// A group of choices.
+#[derive(Clone, Default)]
+pub struct Group {
+    pub key: String,
+    /// Its heading; none, its rows alone.
+    pub label: String,
+    pub choices: Vec<Choice>,
+    pub swatches: bool,
+    pub custom: bool,
+}
+
+impl Group {
+    /// The choice of this value, however its letters are cased.
+    fn choice(&self, v: &str) -> Option<&Choice> {
+        self.choices.iter().find(|c| c.value.eq_ignore_ascii_case(v))
+    }
+}
+
+/// What Set does with what's chosen, and how it puts the choices away once it's taken.
+pub type Set = Rc<dyn Fn(Map<String, Value>, Rc<dyn Fn(&mut App)>, &mut Window, &mut App)>;
+
+/// A Pick as it's drawn.
+pub struct Key {
+    pub groups: Vec<Group>,
+    /// What each group holds now.
+    pub current: BTreeMap<String, String>,
+    pub title: String,
+    pub label: String,
+    /// Its swatch (RRGGBB), when it has one.
+    pub swatch: String,
+    pub strong: bool,
+    pub press: bool,
+    /// The last of its line: no rule after it.
+    pub last: bool,
+    pub pending: bool,
+    pub error: Option<String>,
+    pub set: Set,
+    /// With no groups, what a press does.
+    pub act: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 fn is_hex(v: &str) -> bool {
@@ -37,7 +79,7 @@ fn is_hex(v: &str) -> bool {
 
 /// A value the group takes: one of its choices, or for a custom group any RRGGBB.
 fn takes(g: &Group, v: &str) -> bool {
-    g.choices.iter().any(|c| c == v) || (g.custom && is_hex(v))
+    g.choice(v).is_some() || (g.custom && is_hex(v))
 }
 
 fn dark(color: &str) -> bool {
@@ -82,53 +124,78 @@ pub struct Choosing {
     trigger: FocusHandle,
     values: BTreeMap<String, String>,
     hex: Option<Entity<Input>>,
-    calling: Entity<Calling>,
+    /// How many times it's opened: what went wrong before this time isn't shown.
+    opened: u32,
     /// What `current` said as the choices last took it: a new one starts them again (choices
     /// keyed by `current`, as pick.tsx keys them).
     current: String,
 }
 
 pub fn pick(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
+    let words = |g: &Value, k: &str| g.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     let groups: Vec<Group> = ctx
         .scope
         .prop(c, "groups")
         .as_array()
         .into_iter()
         .flatten()
-        .map(|g| Group {
-            key: g.get("key").and_then(Value::as_str).unwrap_or_default().to_string(),
-            choices: g.get("choices").and_then(Value::as_array).into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
-            swatches: g.get("swatches").and_then(Value::as_bool) == Some(true),
-            custom: g.get("custom").and_then(Value::as_bool) == Some(true),
+        .map(|g| {
+            let swatches = g.get("swatches").and_then(Value::as_bool) == Some(true);
+            Group {
+                key: words(g, "key"),
+                label: String::new(),
+                choices: g.get("choices").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|v| Choice { value: v.into(), label: if swatches { format!("#{v}") } else { v.into() }, color: v.into() }).collect(),
+                swatches,
+                custom: g.get("custom").and_then(Value::as_bool) == Some(true),
+            }
         })
         .collect();
+    let calling = ctx.state(c, "pick-call", window, cx, |_, _| Calling::default());
+    let (pending, error) = {
+        let s = calling.read(cx);
+        (s.pending, s.error.clone())
+    };
+    let (key, tool, args) = (ctx.surface_key(), ctx.scope.text(c, "action"), record(&ctx.scope.prop(c, "args")));
     let current = record(&ctx.scope.prop(c, "current"));
-    let current_sig = Value::Object(current.clone()).to_string();
-    let state = ctx.state(c, "pick", window, cx, |_, cx| Choosing { open: false, shut: None, focus: cx.focus_handle(), trigger: cx.focus_handle(), values: BTreeMap::new(), hex: None, calling: cx.new(|_| Calling::default()), current: String::new() });
-    let title = ctx.scope.text(c, "title");
-    let label = ctx.scope.text(c, "label");
-    let sw = ctx.scope.text(c, "swatch");
-    let strong = ctx.scope.flag(c, "strong");
-    // A key to press (an action, not a reading): outlined, its word in full ink.
-    let press = ctx.scope.flag(c, "press");
+    let k = Key {
+        groups,
+        current: current.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_uppercase()))).collect(),
+        title: ctx.scope.text(c, "title"),
+        label: ctx.scope.text(c, "label"),
+        swatch: ctx.scope.text(c, "swatch"),
+        strong: ctx.scope.flag(c, "strong"),
+        // A key to press (an action, not a reading): outlined, its word in full ink.
+        press: ctx.scope.flag(c, "press"),
+        last: ctx.last,
+        pending,
+        error,
+        set: Rc::new(move |v, close, _, cx| run(&key, &tool, args.clone(), v, calling.clone(), move |cx| close(cx), cx)),
+        act: None,
+    };
+    choosing(k, &ctx.at(c), window, cx)
+}
+
+pub fn choosing(k: Key, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
+    let l = here.look;
+    let current_sig = format!("{:?}", k.current);
+    let state = here.state("pick", window, cx, |_, cx| Choosing { open: false, shut: None, focus: cx.focus_handle(), trigger: cx.focus_handle(), values: BTreeMap::new(), hex: None, current: String::new(), opened: 0 });
     let open = state.read(cx).open;
     // Open while what it holds changes: the choices start again from the new.
     let stale = open && state.read(cx).current != current_sig;
-    let custom = groups.iter().find(|g| g.custom).cloned();
+    let custom = k.groups.iter().find(|g| g.custom).cloned();
     // What the choices start from: what each group holds now (its first choice otherwise), and
     // the custom color's field.
     let fresh = {
-        let (groups, current, custom, state) = (groups.clone(), current.clone(), custom.clone(), state.clone());
+        let (groups, current, custom, state) = (k.groups.clone(), k.current.clone(), custom.clone(), state.clone());
         move |window: &mut Window, cx: &mut App| -> (BTreeMap<String, String>, Option<Entity<Input>>) {
             let values: BTreeMap<String, String> = groups
                 .iter()
                 .map(|g| {
-                    let now = current.get(&g.key).and_then(Value::as_str).map(str::to_uppercase);
-                    (g.key.clone(), now.filter(|n| takes(g, n)).unwrap_or_else(|| g.choices.first().cloned().unwrap_or_default()))
+                    let now = current.get(&g.key).filter(|n| takes(g, n)).map(|n| g.choice(n).map_or_else(|| n.clone(), |c| c.value.clone()));
+                    (g.key.clone(), now.unwrap_or_else(|| g.choices.first().map(|c| c.value.clone()).unwrap_or_default()))
                 })
                 .collect();
-            let hex_start = custom.as_ref().and_then(|g| values.get(&g.key).filter(|v| !g.choices.contains(v)).cloned()).unwrap_or_default();
+            let hex_start = custom.as_ref().and_then(|g| values.get(&g.key).filter(|v| g.choice(v).is_none()).cloned()).unwrap_or_default();
             let hex = custom.as_ref().map(|g| {
                 // What's typed is the custom group's value, as RRGGBB: no "#", no spaces, capitals.
                 let (state, key) = (state.clone(), g.key.clone());
@@ -192,79 +259,79 @@ pub fn pick(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
                 s.values = values;
                 s.current = current_sig.clone();
                 s.hex = hex;
-                s.calling.update(cx, |c, _| c.error = None);
+                s.opened += 1;
                 cx.notify();
             });
             window.focus(&focus, cx);
         }
     };
-    let named = format!("{title} {label}").trim().to_string();
+    let named = format!("{} {}", k.title, k.label).trim().to_string();
     let trigger_focus = state.read(cx).trigger.clone();
     // Base UI's Popover.Trigger: a button, Tab, Space and Enter open it.
     let trigger = div()
-        .id(ctx.id(c, "trigger"))
+        .id(here.id("trigger"))
         .role(gpui::Role::Button)
         .aria_label(named)
         .aria_expanded(open)
         .track_focus(&trigger_focus.clone().tab_index(0).tab_stop(true))
         .flex()
-        .map(|d| if press { d.h(u(20.)).my(u(2.)).mx(u(4.)).rounded(u(4.)).border(px(l.w1)).border_color(l.line2) } else { d.h(u(24.)) })
+        .map(|d| if k.press { d.h(u(20.)).my(u(2.)).mx(u(4.)).rounded(u(4.)).border(px(l.w1)).border_color(l.line2) } else { d.h(u(24.)) })
         .min_w_0()
         .items_center()
         .gap(u(6.))
         .px(u(8.))
-        .when(!ctx.last && !press, |d| d.border_r(px(l.w1)).border_color(l.line1))
-        .when(!groups.is_empty(), |d| d.hover(switch_ui::kit::lit(&l)).on_click(move |_, window, cx| opener(window, cx)))
+        .when(!k.last && !k.press, |d| d.border_r(px(l.w1)).border_color(l.line1))
+        .when(!k.groups.is_empty(), |d| d.hover(switch_ui::kit::lit(&l)).on_click(move |_, window, cx| opener(window, cx)))
+        .when_some(k.act.clone().filter(|_| k.groups.is_empty() && !k.pending), |d, act| d.hover(switch_ui::kit::lit(&l)).on_click(move |_, window, cx| act(window, cx)))
         .when(open, |d| d.bg(l.hover))
-        .when(!sw.is_empty(), |d| d.child(swatch(&sw, 12., false, &l)))
-        .when(!title.is_empty(), |d| d.child(div().flex_none().text_size(u(11.)).line_height(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(l.ink3).child(title)))
+        .when(!k.swatch.is_empty(), |d| d.child(swatch(&k.swatch, 12., false, &l)))
+        .when(!k.title.is_empty(), |d| d.child(div().flex_none().text_size(u(11.)).line_height(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(l.ink3).child(k.title.clone())))
         .child(
             div()
                 .min_w_0()
                 .truncate()
                 .text_size(u(11.))
                 .line_height(u(14.))
-                .map(|d| if strong { d.font_weight(FontWeight::SEMIBOLD).text_color(l.ink) } else if press { d.text_color(l.ink) } else { d.text_color(l.ink2) })
-                .child(label),
+                .map(|d| if k.strong { d.font_weight(FontWeight::SEMIBOLD).text_color(l.ink) } else if k.press { d.text_color(l.ink) } else { d.text_color(l.ink2) })
+                .child(k.label.clone()),
         );
     let mut out = div().relative().min_w_0().child(trigger);
-    if open && !groups.is_empty() {
-        let call = (ctx.surface_key(), ctx.scope.text(c, "action"), record(&ctx.scope.prop(c, "args")));
-        let popup = choices(c, ctx, &groups, custom, call, state.clone(), window, cx);
+    if open && !k.groups.is_empty() {
+        let popup = choices(&k, here, custom, state.clone(), window, cx);
         out = out.child(div().absolute().top(relative(1.)).left_0().child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().mt(px(4.)).child(popup))).with_priority(1)));
     }
     out.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn choices(c: &Value, ctx: &Ctx, groups: &[Group], custom: Option<Group>, call: (String, String, Map<String, Value>), state: Entity<Choosing>, window: &mut Window, cx: &mut App) -> AnyElement {
+fn choices(k: &Key, here: &At, custom: Option<Group>, state: Entity<Choosing>, window: &mut Window, cx: &mut App) -> AnyElement {
     let l = Look::get(cx);
-    let (values, hex, calling, focus) = {
+    let (values, hex, focus, opened) = {
         let s = state.read(cx);
-        (s.values.clone(), s.hex.clone(), s.calling.clone(), s.focus.clone())
+        (s.values.clone(), s.hex.clone(), s.focus.clone(), s.opened)
     };
+    let groups = &k.groups;
     let ready = groups.iter().all(|g| takes(g, values.get(&g.key).map(String::as_str).unwrap_or("")));
-    let (pending, error) = {
-        let s = calling.read(cx);
-        (s.pending, s.error.clone())
-    };
+    // What went wrong is this opening's: Set was pressed in it.
+    let tried = here.state("tried", window, cx, |_, _| 0u32);
+    let (pending, error) = (k.pending, k.error.clone().filter(|_| *tried.read(cx) == opened));
     const WIDTH: f32 = 244.;
     let rows: Vec<AnyElement> = groups
         .iter()
         .map(|g| {
             let cols = if g.swatches { 8 } else { ((WIDTH / if g.choices.len() > 5 { 60. } else { 44. }).floor() as usize).max(1) };
             let w = WIDTH / cols as f32;
-            div()
+            let rows = div()
                 .flex()
                 .flex_wrap()
                 .border_b(px(l.w1))
                 .border_color(l.line1)
-                .children(g.choices.iter().map(|choice| {
+                .children(g.choices.iter().map(|c| {
+                    let choice = &c.value;
                     let on = values.get(&g.key) == Some(choice);
                     let (state, key, v) = (state.clone(), g.key.clone(), choice.clone());
                     // A choice of the custom group empties what was typed.
                     let hex = hex.clone().filter(|_| g.custom);
-                    let k = kit::focusable(div().id(ctx.id(c, &format!("choice:{}:{choice}", g.key))).role(gpui::Role::Button).aria_label(if g.swatches { format!("#{choice}") } else { choice.clone() }), &l)
+                    let k = kit::focusable(div().id(here.id(&format!("choice:{}:{choice}", g.key))).role(gpui::Role::Button).aria_label(c.label.clone()), &l)
                         .flex()
                         .w(px(w))
                         .items_center()
@@ -283,12 +350,20 @@ fn choices(c: &Value, ctx: &Ctx, groups: &[Group], custom: Option<Group>, call: 
                             });
                         });
                     if g.swatches {
-                        let tip_key = format!("{:?}", ctx.id(c, &format!("tip:{}:{choice}", g.key)));
-                        kit::tip_under(k.h(px(30.)), &tip_key, format!("#{choice}"), window, cx).child(swatch(choice, 16., on, &l)).into_any_element()
+                        let tip_key = format!("{:?}", here.id(&format!("tip:{}:{choice}", g.key)));
+                        kit::tip_under(k.h(px(30.)), &tip_key, c.label.clone(), window, cx).child(swatch(&c.color, 16., on, &l)).into_any_element()
                     } else {
-                        k.h(u(24.)).border_2().border_color(if on { l.ink } else { gpui::transparent_black() }).when(on, |d| d.bg(l.hover)).child(choice.clone()).into_any_element()
+                        k.h(u(24.)).border_2().border_color(if on { l.ink } else { gpui::transparent_black() }).when(on, |d| d.bg(l.hover)).child(c.label.clone()).into_any_element()
                     }
-                }))
+                }));
+            if g.label.is_empty() {
+                return rows.into_any_element();
+            }
+            div()
+                .flex()
+                .flex_col()
+                .child(div().px(u(12.)).pt(u(6.)).pb(u(2.)).text_size(u(11.)).line_height(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(l.ink3).child(g.label.clone()))
+                .child(rows)
                 .into_any_element()
         })
         .collect();
@@ -303,13 +378,12 @@ fn choices(c: &Value, ctx: &Ctx, groups: &[Group], custom: Option<Group>, call: 
     };
     let trigger = state.read(cx).trigger.clone();
     let set = {
-        let (state, values, calling) = (state.clone(), values.clone(), calling.clone());
-        let close = close.clone();
-        move |cx: &mut App| {
-            let _ = &state;
+        let (values, set) = (values.clone(), k.set.clone());
+        let close: Rc<dyn Fn(&mut App)> = Rc::new(close.clone());
+        move |window: &mut Window, cx: &mut App| {
+            tried.update(cx, |t, _| *t = opened);
             let v: Map<String, Value> = values.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
-            let close = close.clone();
-            run(&call.0, &call.1, call.2.clone(), v, calling.clone(), close, cx);
+            set(v, close.clone(), window, cx);
         }
     };
     let foot = div()
@@ -332,18 +406,18 @@ fn choices(c: &Value, ctx: &Ctx, groups: &[Group], custom: Option<Group>, call: 
                         .items_center()
                         .gap(u(8.))
                         .cursor_text()
-                        .when(is_hex(&t) && !g.choices.contains(&t), |d| d.child(swatch(&t, 12., false, &l)))
+                        .when(is_hex(&t) && g.choice(&t).is_none(), |d| d.child(swatch(&t, 12., false, &l)))
                         .child(Input::root(h, cx).text_color(l.ink).aria_label("Hex").flex_1().min_w_0().h_full().font_family(MONO).text_size(u(11.))),
                 )
             }
             _ => d.child(div().flex_1()),
         })
         .child({
-            let k = kit::button(ctx.id(c, "set"), Btn::Go, ready, &l).role(gpui::Role::Button).aria_label("Set").when(pending, |d| d.child(kit::spin(crate::nav::Beat::step(cx), &Look { ink3: l.white, ..l }))).child("Set");
-            if ready && !pending { k.on_click(move |_, _, cx| set(cx)) } else { k }
+            let k = kit::button(here.id("set"), Btn::Go, ready, &l).role(gpui::Role::Button).aria_label("Set").when(pending, |d| d.child(kit::spin(crate::nav::Beat::step(cx), &Look { ink3: l.white, ..l }))).child("Set");
+            if ready && !pending { k.on_click(move |_, window, cx| set(window, cx)) } else { k }
         });
     if pending {
-        crate::widgets::basic::tick(c, ctx, 125, window, cx);
+        here.tick(125, window, cx);
     }
     let outside = {
         let state = state.clone();
@@ -357,7 +431,7 @@ fn choices(c: &Value, ctx: &Ctx, groups: &[Group], custom: Option<Group>, call: 
     };
     let (c1, c2) = (outside, close);
     kit::float(&l)
-        .id(ctx.id(c, "choices"))
+        .id(here.id("choices"))
         .track_focus(&focus)
         .w(px(WIDTH))
         .flex()

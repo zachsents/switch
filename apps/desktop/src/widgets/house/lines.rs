@@ -10,9 +10,10 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px};
 use serde_json::{Map, Value};
 
-use switch_ui::look::u;
+use switch_ui::look::{Look, u};
 use switch_ui::marks;
 use crate::time::now_ms;
+use crate::widgets::at::At;
 use crate::widgets::basic::{data, span_of, warn};
 use crate::widgets::house::{record, runner};
 use crate::widgets::render::Ctx;
@@ -108,8 +109,10 @@ pub fn slot(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
 /// A line of label and value: its value whole, on the same line when it fits, else on its own under
 /// the label.
 pub fn field(c: &Value, ctx: &Ctx) -> AnyElement {
-    let l = ctx.look;
-    let value = drawn(&ctx.scope.prop(c, "value"));
+    pair(drawn(&ctx.scope.prop(c, "label")), drawn(&ctx.scope.prop(c, "value")), ctx.scope.flag(c, "alert"), &ctx.look)
+}
+
+pub fn pair(label: String, value: String, alert: bool, l: &Look) -> AnyElement {
     div()
         .flex()
         .flex_wrap()
@@ -121,8 +124,8 @@ pub fn field(c: &Value, ctx: &Ctx) -> AnyElement {
         .text_size(u(13.))
         .line_height(u(16.))
         .text_color(l.ink)
-        .when(ctx.scope.flag(c, "alert"), |d| d.child(warn(px(14.), &l)))
-        .child(div().min_w_0().truncate().child(drawn(&ctx.scope.prop(c, "label"))))
+        .when(alert, |d| d.child(warn(px(14.), l)))
+        .child(div().min_w_0().truncate().child(label))
         .when(!value.is_empty(), |d| d.child(div().ml_auto().text_size(u(11.)).line_height(u(14.)).whitespace_nowrap().text_color(l.ink3).child(value)))
         .into_any_element()
 }
@@ -149,7 +152,6 @@ pub fn title(c: &Value, ctx: &Ctx) -> AnyElement {
 /// A line that ticks off: its ring, its name and its data. The ring calls the extension's `action`
 /// with `args`; a done one's ring is filled and its name dimmed. A hairline under each.
 pub fn check(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
     let state = ctx.state(c, "check", window, cx, |_, _| Calling::default());
     let (pending, error) = {
         let s = state.read(cx);
@@ -158,9 +160,16 @@ pub fn check(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
     let done = ctx.scope.flag(c, "done");
     let detail = error.unwrap_or_else(|| ctx.scope.text(c, "detail"));
     let (key, tool, args) = (ctx.surface_key(), c.get("action").and_then(Value::as_str).unwrap_or_default().to_string(), record(&ctx.scope.prop(c, "args")));
+    let press = move |_: &mut Window, cx: &mut App| run(&key, &tool, args.clone(), Map::new(), state.clone(), |_| {}, cx);
+    ticked(ctx.scope.text(c, "label"), detail, done, pending, press, &ctx.at(c))
+}
+
+/// The line, its ring pressed by `press`.
+pub fn ticked(label: String, detail: String, done: bool, pending: bool, press: impl Fn(&mut Window, &mut App) + 'static, here: &At) -> AnyElement {
+    let l = here.look;
     // A key (Base UI's Button): Tab, Space and Enter, its focus ring; off while its call is out.
     let ring = div()
-        .id(ctx.id(c, "ring"))
+        .id(here.id("ring"))
         .role(gpui::Role::Button)
         .aria_label(if done { "Not done" } else { "Done" })
         .flex_none()
@@ -169,12 +178,12 @@ pub fn check(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
         .border(px(1.5))
         .map(|d| if done { d.border_color(l.ink3).bg(l.ink3) } else { d.border_color(l.ink2).hover(switch_ui::kit::lit(&l)) })
         .when(pending, |d| d.opacity(0.4))
-        .when(!pending, |d| switch_ui::kit::focusable(d, &l).on_click(move |_, _, cx| run(&key, &tool, args.clone(), Map::new(), state.clone(), |_| {}, cx)));
+        .when(!pending, |d| switch_ui::kit::focusable(d, &l).on_click(move |_, window, cx| press(window, cx)));
     line_base()
         .border_b(px(l.w2))
         .border_color(l.line2)
         .child(ring)
-        .child(div().flex_1().min_w_0().truncate().text_color(if done { l.ink3 } else { l.ink }).child(ctx.scope.text(c, "label")))
+        .child(div().flex_1().min_w_0().truncate().text_color(if done { l.ink3 } else { l.ink }).child(label))
         .when(!detail.is_empty(), |d| d.child(data(detail, &l)))
         .into_any_element()
 }
@@ -202,13 +211,11 @@ fn writing(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Entity<Wr
     })
 }
 
-fn entry_options(placeholder: &str, off: bool) -> ui_sdk::components::input::InputOptions {
+pub fn entry_options(placeholder: &str, off: bool) -> ui_sdk::components::input::InputOptions {
     ui_sdk::components::input::InputOptions::default().placeholder(placeholder.to_string()).disabled(off).field_style(switch_ui::kit::field_style())
 }
 
 pub fn entry(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    use ui_sdk::components::input::Input;
-    let l = ctx.look;
     let placeholder = ctx.scope.text(c, "placeholder");
     let options = {
         let p = placeholder.clone();
@@ -255,6 +262,12 @@ pub fn entry(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
             }, cx);
         })
     };
+    written(&input, placeholder, pending, error, submit, &ctx.look, cx)
+}
+
+/// The line, Enter calling `submit`.
+pub fn written(input: &Entity<ui_sdk::components::input::Input>, placeholder: String, pending: bool, error: Option<String>, submit: Rc<dyn Fn(&mut Window, &mut App)>, l: &Look, cx: &App) -> AnyElement {
+    use ui_sdk::components::input::Input;
     div()
         .flex()
         .h(u(24.))
@@ -268,7 +281,7 @@ pub fn entry(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
                 submit(window, cx);
             }
         })
-        .child(Input::root(&input, cx).text_color(l.ink).aria_label(placeholder.clone()).h_full().flex_1().min_w_0().pl(u(8.)).text_size(u(13.)).when(pending, |d| d.opacity(0.4)))
+        .child(Input::root(input, cx).text_color(l.ink).aria_label(placeholder).h_full().flex_1().min_w_0().pl(u(8.)).text_size(u(13.)).when(pending, |d| d.opacity(0.4)))
         .children(error.map(|e| div().min_w_0().flex_shrink(1.).truncate().text_size(u(12.)).text_color(l.red).child(e)))
         .into_any_element()
 }

@@ -20,9 +20,10 @@ use std::time::Duration;
 use gpui::{AnyElement, App, Context, ImageSource, IntoElement, ObjectFit, ParentElement, RenderImage, Styled, StyledImage, Window, div, img};
 use serde_json::{Map, Value};
 
-use switch_ui::look::u;
+use switch_ui::look::{Look, u};
 use crate::net::Net;
 use crate::time::now_ms;
+use crate::widgets::at::At;
 use crate::widgets::house::record;
 use crate::widgets::render::Ctx;
 
@@ -33,8 +34,8 @@ const LIVE_MS: f64 = 10_000.;
 const DECODED: u32 = 1280;
 
 #[derive(Clone)]
-struct Frame {
-    image: Arc<RenderImage>,
+pub struct Frame {
+    pub image: Arc<RenderImage>,
     at: f64,
     tag: String,
 }
@@ -94,15 +95,31 @@ async fn frame_now(net: Net, decoder: gpui::BackgroundExecutor, app: String, too
     Ok(Some(Frame { image, at, tag }))
 }
 
+/// Where a feed's frames come from: an extension's tool, what it's given, and how often, ms.
+#[derive(Clone)]
+pub struct From {
+    pub app: String,
+    pub tool: String,
+    pub args: Map<String, Value>,
+    pub every: f64,
+}
+
+fn from(c: &Value, ctx: &Ctx) -> From {
+    From {
+        app: ctx.app().to_string(),
+        tool: c.get("action").and_then(Value::as_str).unwrap_or_default().to_string(),
+        args: record(&ctx.scope.prop(c, "args")),
+        every: c.get("every").and_then(Value::as_f64).unwrap_or(1000.),
+    }
+}
+
 /// A feed's frames, asked for from when it's first drawn (or first looked at to see whether its cell
 /// has anything to show) for as long as it's there.
-fn feeding(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> gpui::Entity<Feeding> {
-    let app = ctx.app().to_string();
-    let tool = c.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
-    let args = record(&ctx.scope.prop(c, "args"));
-    let every = c.get("every").and_then(Value::as_f64).unwrap_or(1000.).max(250.);
+fn feeding(from: &From, here: &At, window: &mut Window, cx: &mut App) -> gpui::Entity<Feeding> {
+    let From { app, tool, args, every } = from.clone();
+    let every = every.max(250.);
     let key = format!("{app}/{tool}/{}", Value::Object(args.clone()));
-    ctx.state(c, &format!("feed:{key}"), window, cx, move |_, cx: &mut Context<Feeding>| {
+    here.state(&format!("feed:{key}"), window, cx, move |_, cx: &mut Context<Feeding>| {
         let net = cx.global::<Net>().clone();
         let decoder = cx.background_executor().clone();
         let held_key = key.clone();
@@ -132,12 +149,12 @@ fn feeding(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> gpui::Ent
 }
 
 /// What it shows now: its live frame, or what went wrong in its place.
-fn now(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> (Option<Frame>, Option<String>) {
+pub fn now(from: &From, here: &At, window: &mut Window, cx: &mut App) -> (Option<Frame>, Option<String>) {
     #[cfg(feature = "shot")]
     if let Some(f) = still() {
         return (Some(f), None);
     }
-    let state = feeding(c, ctx, window, cx);
+    let state = feeding(from, here, window, cx);
     let s = state.read(cx);
     let frame = LAST.with(|m| m.borrow().get(&s.key).cloned()).filter(|f| live(f.at) && s.error.is_none());
     (frame, s.error.clone())
@@ -160,19 +177,22 @@ fn still() -> Option<Frame> {
 
 /// Whether it has anything to show: a live frame, or what went wrong.
 pub fn shows(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> bool {
-    let (frame, error) = now(c, ctx, window, cx);
+    let (frame, error) = now(&from(c, ctx), &ctx.at(c), window, cx);
     frame.is_some() || error.is_some()
 }
 
 pub fn feed(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
     let ratio = c.get("ratio").and_then(Value::as_f64).unwrap_or(16. / 9.) as f32;
-    let (frame, error) = now(c, ctx, window, cx);
+    let (frame, error) = now(&from(c, ctx), &ctx.at(c), window, cx);
+    framed(frame, error, ratio, &ctx.look).into_any_element()
+}
+
+/// A frame edge to edge at `ratio`, or what went wrong in its place.
+pub fn framed(frame: Option<Frame>, error: Option<String>, ratio: f32, l: &Look) -> gpui::Div {
     let mut d = div().relative().w_full().overflow_hidden().bg(l.black);
     d.style().aspect_ratio = Some(ratio);
     d.children(frame.map(|f| img(ImageSource::Render(f.image)).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover)))
         .children(error.map(|e| {
             div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().px(u(8.)).text_size(u(12.)).line_height(u(16.)).text_color(l.white).child(e)
         }))
-        .into_any_element()
 }

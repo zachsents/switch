@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use switch_ui::kit::{self, Btn};
 use switch_ui::look::u;
 use crate::webview::{self, Source, WebView};
+use crate::widgets::at::At;
 use crate::widgets::basic::controls::{Drag, track};
 use crate::widgets::basic::{data, glyph, nothing, share, span_of};
 use crate::widgets::render::Ctx;
@@ -56,9 +57,9 @@ window.addEventListener("message", (e) => {{ const d = e.data || {{}}; if (d.cmd
     )
 }
 
-fn player(c: &Value, ctx: &Ctx, video: bool, url: &str, poster: Option<&str>, window: &mut Window, cx: &mut App) -> gpui::Entity<Media> {
+fn player(here: &At, video: bool, url: &str, poster: Option<&str>, window: &mut Window, cx: &mut App) -> gpui::Entity<Media> {
     let html = page(video, url, poster);
-    ctx.state(c, &format!("media:{url}"), window, cx, move |window, cx: &mut Context<Media>| {
+    here.state(&format!("media:{url}"), window, cx, move |window, cx: &mut Context<Media>| {
         let view = WebView::new(window, Source::Html { html: &html, base: None }, &[], cx);
         if let Some(v) = &view {
             v.named("player");
@@ -108,17 +109,17 @@ fn player(c: &Value, ctx: &Ctx, video: bool, url: &str, poster: Option<&str>, wi
 }
 
 /// The house's transport for a player.
-fn transport(c: &Value, ctx: &Ctx, media: &gpui::Entity<Media>, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
+fn transport(here: &At, media: &gpui::Entity<Media>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let l = here.look;
     let (at, length, playing, view) = {
         let m = media.read(cx);
         (m.at, m.length, m.playing, m.view.clone())
     };
     let known = length.is_finite() && length > 0.;
-    let drag = ctx.state(c, "transport-drag", window, cx, |_, cx| Drag(false, cx.focus_handle()));
+    let drag = here.state("transport-drag", window, cx, |_, cx| Drag(false, cx.focus_handle()));
     let focus = drag.read(cx).1.clone();
     // The key plays and pauses with Space or Return too: a key's own press, as a click.
-    let key_focus = ctx.state(c, "toggle-focus", window, cx, |_, cx| cx.focus_handle()).read(cx).clone();
+    let key_focus = here.state("toggle-focus", window, cx, |_, cx| cx.focus_handle()).read(cx).clone();
     let (v1, v2) = (view.clone(), view);
     let seek: Rc<dyn Fn(f64, &mut App)> = Rc::new(move |to, _| {
         if let Some(v) = &v2 {
@@ -132,7 +133,7 @@ fn transport(c: &Value, ctx: &Ctx, media: &gpui::Entity<Media>, window: &mut Win
         .gap(u(10.))
         .px(u(8.))
         .child(
-            kit::button(ctx.id(c, "toggle"), Btn::Key, true, &l)
+            kit::button(here.id("toggle"), Btn::Key, true, &l)
                 .role(gpui::Role::Button)
                 .aria_label(if playing { "Pause" } else { "Play" })
                 .px(u(6.))
@@ -146,7 +147,7 @@ fn transport(c: &Value, ctx: &Ctx, media: &gpui::Entity<Media>, window: &mut Win
                     }
                 }),
         )
-        .child(track(ctx.id(c, "position"), "Position", drag, focus, at, 0., if known { length } else { 1. }, 1., known, &l, seek, cx))
+        .child(track(here.id("position"), "Position", drag, focus, at, 0., if known { length } else { 1. }, 1., known, &l, seek, cx))
         .child(data(format!("{} / {}", span_of(at * 1000., false), if known { span_of(length * 1000., false) } else { "–:––".into() }), &l))
         .into_any_element()
 }
@@ -162,33 +163,42 @@ pub fn video(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElem
         return nothing();
     }
     let poster = Some(ctx.scope.text(c, "posterUrl")).filter(|p| playable(p));
-    let media = player(c, ctx, true, &url, poster.as_deref(), window, cx);
+    share(div(), c, ctx).child(watched(&url, poster.as_deref(), &ctx.at(c), window, cx)).into_any_element()
+}
+
+/// A video and its transport.
+pub fn watched(url: &str, poster: Option<&str>, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
+    let media = player(here, true, url, poster, window, cx);
     let (view, ratio) = {
         let m = media.read(cx);
         (m.view.clone(), m.ratio)
     };
-    let mut picture = div().w_full().bg(ctx.look.black);
+    let mut picture = div().w_full().bg(here.look.black);
     picture.style().aspect_ratio = Some(ratio);
     let picture = match view {
         Some(v) => picture.child(webview::slot(v, None)),
         None => picture,
     };
-    share(div(), c, ctx).child(picture).child(transport(c, ctx, &media, window, cx)).into_any_element()
+    div().child(picture).child(transport(here, &media, window, cx)).into_any_element()
 }
 
 pub fn audio(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
     let url = ctx.scope.text(c, "url");
     if !playable(&url) {
         return nothing();
     }
-    let media = player(c, ctx, false, &url, None, window, cx);
-    let about = ctx.scope.words(c, "description");
+    share(div(), c, ctx).child(heard(&url, ctx.scope.words(c, "description"), &ctx.at(c), window, cx)).into_any_element()
+}
+
+/// A sound: what it's called, then its transport.
+pub fn heard(url: &str, about: String, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
+    let l = here.look;
+    let media = player(here, false, url, None, window, cx);
     let view = media.read(cx).view.clone();
-    share(div(), c, ctx)
+    div()
         .when(!about.is_empty(), |d| d.child(div().px(u(8.)).py(u(4.)).text_size(u(13.)).line_height(u(16.)).text_color(l.ink).child(about)))
         .children(view.map(|v| webview::slot(v, Some(px(0.)))))
-        .child(transport(c, ctx, &media, window, cx))
+        .child(transport(here, &media, window, cx))
         .into_any_element()
 }
 

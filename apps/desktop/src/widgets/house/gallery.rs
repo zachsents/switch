@@ -12,11 +12,12 @@ use serde_json::Value;
 
 use crate::a2ui::Child;
 use crate::gallery::{Draw, Each, Fit, Gallery, Kind, Mode, Place};
+use crate::widgets::at::At;
 use crate::widgets::media::{WebPictures, safe_url};
 use crate::widgets::render::{Ctx, component};
 
 /// The file a picture opens as: its description, else its address's last part.
-fn name_of(url: &str, description: &str) -> String {
+pub fn name_of(url: &str, description: &str) -> String {
     if !description.is_empty() {
         return description.to_string();
     }
@@ -31,13 +32,15 @@ fn name_of(url: &str, description: &str) -> String {
 }
 
 /// A child, and when it's a picture, its address and the name it opens as.
-struct Part {
-    child: Child,
-    picture: Option<(String, String)>,
-    video: bool,
+pub struct Part {
+    pub picture: Option<(String, String)>,
+    pub video: bool,
 }
 
-fn parts(c: &Value, ctx: &Ctx, cx: &App) -> Vec<Part> {
+/// Part `i` drawn, when it's no picture, in the room it has (none: the slider's frame).
+pub type Other = Rc<dyn Fn(usize, Option<f32>, &mut Window, &mut App) -> AnyElement>;
+
+fn parts(c: &Value, ctx: &Ctx, cx: &App) -> Vec<(Child, Part)> {
     ctx.scope
         .children(c, "children")
         .into_iter()
@@ -50,16 +53,32 @@ fn parts(c: &Value, ctx: &Ctx, cx: &App) -> Vec<Part> {
                 let named = name_of(&url, &here.scope.words(&k, "description"));
                 Some((url, named))
             });
-            Part { child, picture, video: name == "Video" }
+            (child, Part { picture, video: name == "Video" })
         })
         .collect()
 }
 
 pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
-    let parts = Rc::new(parts(c, ctx, cx));
-    let mode = Mode::of(&ctx.scope.text(c, "mode"));
-    let scroll = ctx.state(c, "scroll", window, cx, |_, _| ScrollHandle::new()).read(cx).clone();
+    let (children, parts): (Vec<Child>, Vec<Part>) = parts(c, ctx, cx).into_iter().unzip();
+    let other: Other = {
+        let ctx = ctx.clone();
+        Rc::new(move |i, width, window, cx| {
+            let child = &children[i];
+            let mut here = ctx.for_child(child, true, false);
+            if width.is_some() {
+                here.width = width;
+            }
+            here.build(child, window, cx)
+        })
+    };
+    shown(parts, Mode::of(&ctx.scope.text(c, "mode")), other, &ctx.at(c), window, cx)
+}
+
+/// Pictures and any other parts in the one gallery.
+pub fn shown(parts: Vec<Part>, mode: Mode, other: Other, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
+    let l = here.look;
+    let parts = Rc::new(parts);
+    let scroll = here.state("scroll", window, cx, |_, _| ScrollHandle::new()).read(cx).clone();
     let kinds: Vec<Kind> = parts
         .iter()
         .map(|p| {
@@ -97,19 +116,15 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
         Mode::Strip => None,
     };
     let draw: Draw = {
-        let (parts, ctx, c, open) = (parts.clone(), ctx.clone(), c.clone(), open.clone());
+        let (parts, here, open) = (parts.clone(), here.clone(), open.clone());
         Rc::new(move |i: usize, fit: Fit, window: &mut Window, cx: &mut App| {
             let p = parts.get(i)?;
             let Some((url, name)) = &p.picture else {
-                let mut here = ctx.for_child(&p.child, true, false);
-                let drawn = match fit {
-                    Fit::Strip(_) => {
-                        here.width = Some(280. * l.zoom);
-                        div().flex_none().w(l.z(280.))
-                    }
-                    Fit::Fill => div().w_full(),
+                let (drawn, width) = match fit {
+                    Fit::Strip(_) => (div().flex_none().w(l.z(280.)), Some(280. * l.zoom)),
+                    Fit::Fill => (div().w_full(), None),
                 };
-                return Some(drawn.flex().flex_col().child(here.build(&p.child, window, cx)).into_any_element());
+                return Some(drawn.flex().flex_col().child(other(i, width, window, cx)).into_any_element());
             };
             let (u, n) = (url.clone(), name.clone());
             let menu = move |_: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| crate::chat_platform::file(&u, &n, crate::platform::files::Do::Menu, window, cx).detach();
@@ -119,7 +134,7 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
                     let open = open.clone();
                     // Base UI's Button: Tab, Space and Enter, named as the file it opens as, ringed in focus.
                     div()
-                        .id(ctx.id(&c, &format!("picture:{i}")))
+                        .id(here.id(&format!("picture:{i}")))
                         .role(gpui::Role::Button)
                         .aria_label(SharedString::from(name.clone()))
                         .tab_index(0)
@@ -139,7 +154,7 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
                 }
                 // Whole in the slider's frame: one not in yet keeps the last one in its place.
                 Fit::Fill => div()
-                    .id(ctx.id(&c, &format!("fill:{i}")))
+                    .id(here.id(&format!("fill:{i}")))
                     .role(gpui::Role::Image)
                     .aria_label(SharedString::from(name.clone()))
                     .size_full()
@@ -149,7 +164,6 @@ pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEl
             })
         })
     };
-    let id = c.get("id").and_then(Value::as_str).unwrap_or_default();
-    let key = SharedString::from(format!("a2ui:{}:{}@{}:gallery", ctx.key, id, ctx.scope.base));
+    let key = here.tag("gallery");
     crate::gallery::draw(Gallery { key, mode, place: Place::Cell, kinds, high: l.z(160.), widest: None, ratio, draw, warm, open: Some(open), scroll }, &l, window, cx)
 }

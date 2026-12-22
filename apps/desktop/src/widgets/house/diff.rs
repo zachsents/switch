@@ -13,6 +13,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use switch_ui::look::{Look, MONO, tabular, u};
+use crate::widgets::at::At;
 use crate::widgets::render::Ctx;
 use crate::widgets::window::{self, View};
 
@@ -404,11 +405,11 @@ fn cell(line: &Line, shown: Shown, number: Option<u64>, prose: bool, l: &Look) -
 }
 
 /// A folded run of kept rows: how many, across the column; a click opens it.
-fn fold(key: usize, n: usize, ctx: &Ctx, c: &Value, open: &Entity<BTreeSet<usize>>, prose: bool, l: &Look) -> AnyElement {
+fn fold(key: usize, n: usize, here: &At, open: &Entity<BTreeSet<usize>>, prose: bool, l: &Look) -> AnyElement {
     let open = open.clone();
     let inset = if prose { GUTTER } else { NUMBERS };
     div()
-        .id(ctx.id(c, &format!("fold:{key}")))
+        .id(here.id(&format!("fold:{key}")))
         .role(gpui::Role::Button)
         .flex()
         .items_center()
@@ -449,17 +450,39 @@ fn counts(added: u64, removed: u64, l: &Look) -> gpui::Div {
 }
 
 pub fn diff(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
     let s = &ctx.scope;
-    let title = s.text(c, "title");
-    let added = s.number(c, "added").unwrap_or(0.) as u64;
-    let removed = s.number(c, "removed").unwrap_or(0.) as u64;
+    let what = Changes {
+        title: s.text(c, "title"),
+        added: s.number(c, "added").unwrap_or(0.) as u64,
+        removed: s.number(c, "removed").unwrap_or(0.) as u64,
+        before: s.text(c, "before"),
+        after: s.text(c, "after"),
+        prose: s.flag(c, "prose"),
+    };
     if !ctx.in_window {
         let widget = c.get("widget").and_then(Value::as_str).unwrap_or("diff").to_string();
         let app = ctx.app().to_string();
         let input = json!({ "diff": s.text(c, "diff") });
-        return div()
-            .id(ctx.id(c, "line"))
+        return closed(&what, move |_, cx| window::open(View { app: app.clone(), name: widget.clone(), input: Some(input.clone()) }, cx).detach(), &ctx.at(c));
+    }
+    opened(&what, &s.prop(c, "rows"), &ctx.at(c), window, cx)
+}
+
+/// What a Diff says of itself.
+pub struct Changes {
+    pub title: String,
+    pub added: u64,
+    pub removed: u64,
+    pub before: String,
+    pub after: String,
+    pub prose: bool,
+}
+
+/// Its one line, in a chat or a column, `open` opening its window.
+pub fn closed(what: &Changes, open: impl Fn(&mut Window, &mut App) + 'static, here: &At) -> AnyElement {
+    let l = here.look;
+    div()
+            .id(here.id("line"))
             .role(gpui::Role::Button)
             .tab_index(0)
             .focus_visible(|st| st.shadow(switch_ui::kit::ring(&l)))
@@ -470,16 +493,18 @@ pub fn diff(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
             .px(u(8.))
             .cursor_pointer()
             .hover(switch_ui::kit::lit(&l))
-            .on_click(move |_, _, cx| {
-                window::open(View { app: app.clone(), name: widget.clone(), input: Some(input.clone()) }, cx).detach();
-            })
-            .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink).child(SharedString::from(title)))
-            .child(counts(added, removed, &l))
-            .into_any_element();
-    }
-    let rows = lines_of(&s.prop(c, "rows"));
-    let prose = s.flag(c, "prose");
-    let open = ctx.state(c, "open", window, cx, |_, _| BTreeSet::<usize>::new());
+            .on_click(move |_, window, cx| open(window, cx))
+            .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).line_height(u(16.)).font_weight(FontWeight::MEDIUM).text_color(l.ink).child(SharedString::from(what.title.clone())))
+            .child(counts(what.added, what.removed, &l))
+            .into_any_element()
+}
+
+/// Its changes, filling its window.
+pub fn opened(what: &Changes, rows: &Value, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {
+    let l = here.look;
+    let prose = what.prose;
+    let rows = lines_of(rows);
+    let open = here.state("open", window, cx, |_, _| BTreeSet::<usize>::new());
     let folded = folds(&rows, prose);
     if first_open()
         && let Some(&(key, _)) = folded.first()
@@ -512,7 +537,7 @@ pub fn diff(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
     let mut first = true;
     for item in items {
         let el = match item {
-            Item::Fold(k, n) => fold(k, n, ctx, c, &open, prose, &l),
+            Item::Fold(k, n) => fold(k, n, here, &open, prose, &l),
             Item::One(i, shown) => {
                 let r = &rows[i];
                 let gap = if shown == Shown::After { 0. } else { room(r, prose, first) };
@@ -542,8 +567,8 @@ pub fn diff(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
     };
     let column = div().w_full().flex().justify_center().child(div().w_full().when_some(width, |d, w| d.max_w(u(w))).flex().flex_col().children(drawn));
     let body = div().w_full().pt(u(16.)).pb(u(64.)).child(column);
-    let before = s.text(c, "before");
-    let after = s.text(c, "after");
+    let before = what.before.clone();
+    let after = what.after.clone();
     let labels = match (before.is_empty(), after.is_empty()) {
         (false, false) => format!("{before} \u{2192} {after}"),
         (false, true) => before,
@@ -559,12 +584,12 @@ pub fn diff(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyEleme
         .border_b(px(l.w2))
         .border_color(l.line2)
         .child(div().min_w_0().truncate().text_size(u(12.)).line_height(u(16.)).text_color(l.ink2).child(SharedString::from(labels)))
-        .child(counts(added, removed, &l));
+        .child(counts(what.added, what.removed, &l));
     div()
         .size_full()
         .flex()
         .flex_col()
         .child(top)
-        .child(div().flex_1().min_h_0().child(switch_ui::kit::pane_scroll(ctx.id(c, "scroll"), None, body, window, cx)))
+        .child(div().flex_1().min_h_0().child(switch_ui::kit::pane_scroll(here.id("scroll"), None, body, window, cx)))
         .into_any_element()
 }
