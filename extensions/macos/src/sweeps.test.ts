@@ -52,7 +52,8 @@ describe("tidyLeftovers", () => {
     aged(path.join(scratch, "task-0123456789ab"), 100)
     aged(path.join(scratch, "task-ba9876543210"), 10)
     aged(path.join(scratch, "glass"), 100)
-    const done = await tidyLeftovers({ temps: [temps], scratch, least: 1 })
+    const none = async () => await Promise.resolve(new Set<string>())
+    const done = await tidyLeftovers({ temps: [temps], scratch, least: 1, going: none })
     expect(done.map((d) => path.basename(d.folder)).toSorted()).toEqual([
       "old-run",
       "task-0123456789ab",
@@ -61,6 +62,30 @@ describe("tidyLeftovers", () => {
     expect(existsSync(path.join(temps, "claude-501"))).toBe(true)
     expect(existsSync(path.join(scratch, "task-ba9876543210"))).toBe(true)
     expect(existsSync(path.join(scratch, "glass"))).toBe(true)
+  })
+})
+
+describe("tidyLeftovers and tasks that go on", () => {
+  const [open, over] = ["task-aaaaaaaaaaaa", "task-bbbbbbbbbbbb"]
+  const made = (name: string) => {
+    const temps = path.join(dir, name, "tmp")
+    const scratch = path.join(dir, name, "scratch")
+    for (const t of [open, over]) {
+      aged(path.join(scratch, t), 100)
+      aged(path.join(temps, `${t}-build`), 100)
+    }
+    return { temps: [temps], scratch, least: 1 }
+  }
+
+  test("a blocked task's folders stay however old, a finished one's go", async () => {
+    const going = async () => await Promise.resolve(new Set([open]))
+    const done = await tidyLeftovers({ ...made("held"), going })
+    expect(done.map((d) => path.basename(d.folder)).toSorted()).toEqual([over, `${over}-build`])
+  })
+
+  test("all stay when the core can't say", async () => {
+    const going = async () => await Promise.resolve(null)
+    expect(await tidyLeftovers({ ...made("unsaid"), going })).toEqual([])
   })
 })
 

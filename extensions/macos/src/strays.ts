@@ -5,7 +5,7 @@
 // (SWITCH_WORK, which Switch gives each turn and script and all they start) is one whatever it runs;
 // one without is a stray only when it isn't macOS's or an app's. By kind:
 // - work: one carrying its work's mark. Stopped WORK_ENDED after it's first seen with its work over
-//   (the work neither running, nor waiting on a watch or script of its own, nor carried on).
+//   (works.ts: neither running, waiting, to be carried on, nor blocked).
 // - claude-shell: a Claude Code Bash shell whose session is gone. Stopped SHELL_GONE after.
 // - exec: started by this extension's exec (SWITCH_EXEC), like a dev server. Stopped once it's run
 //   WORK_IDLE and nothing is connected to it.
@@ -16,6 +16,8 @@
 // younger than YOUNG. Each is checked again by pid and start just before TERM, then KILL.
 import { existsSync, readFileSync } from "node:fs"
 import { writeFileAtomic } from "switch-ext-kit"
+
+import type { Going } from "./works.ts"
 
 export const SHELL_GONE_S = 15 * 60
 export const WORK_ENDED_S = 15 * 60
@@ -52,9 +54,6 @@ export interface Proc {
 }
 
 export type Kind = "work" | "claude-shell" | "exec" | "leftover" | "unclaimed"
-
-/** Which of these works still go on; null when that can't be told. */
-export type Live = (works: readonly string[]) => Promise<ReadonlySet<string> | null>
 
 export interface Stray {
   readonly pid: number
@@ -241,7 +240,7 @@ export const isCandidate = (p: Proc, work: string | null, opened: ReadonlyMap<st
 }
 
 /** Every stray now, and the rules file updated with when each was first seen. */
-export const look = async (file: string, live: Live): Promise<readonly Stray[]> => {
+export const look = async (file: string, goingOf: Going): Promise<readonly Stray[]> => {
   const rules = loadRules(file)
   const [all, jobs] = await Promise.all([processes(), launchdJobs()])
   const kids = new Map<number, Proc[]>()
@@ -271,7 +270,7 @@ export const look = async (file: string, live: Live): Promise<readonly Stray[]> 
     : new Map<string, string>()
   const candidates = orphans.filter((p) => isCandidate(p, works.get(p.pid) ?? null, opened))
   const marked = [...new Set([...works.values()].filter((w) => w !== null))]
-  const going = marked.length === 0 ? new Set<string>() : await live(marked)
+  const going = marked.length === 0 ? new Set<string>() : await goingOf(marked)
   const found = await Promise.all(
     candidates.map(async (p): Promise<Stray> => {
       const unit = tree(p)

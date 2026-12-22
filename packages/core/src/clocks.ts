@@ -1,11 +1,18 @@
 // A clock whose work has ended is settled by the core, not left to the agent's memory: `like` when
 // all of it ended done, taken back when any failed or was dropped (agent's clocks.ts). It looks at
 // start, for what ended while the core was down, then after each end.
-// And a thread whose last turn ended done while its work went on (its `going` end) is settled once
-// none of it goes on, its watches closed and its scripts ended: clients and clocks read it as
-// waiting until then.
+// And a thread whose last turn ended done while its work went on or was blocked (its `going` end) is
+// settled once none of it goes on, its watches closed, its scripts ended, its block cleared: clients
+// and clocks read it as waiting until then.
 import type { Database } from "bun:sqlite"
-import { settledClocks, stillGoing, TaskDropped, ThreadSettled, TurnEnded } from "@switch/agent"
+import {
+  settledClocks,
+  TaskDropped,
+  ThreadBlocked,
+  ThreadSettled,
+  TurnEnded,
+  unfinished,
+} from "@switch/agent"
 import { Brain, defineRead, CLOCK, EventId, react, ReactToMessage, ThreadId } from "@switch/brain"
 import type { StoredEvent } from "@switch/brain"
 import { Effect, Layer, Stream } from "effect"
@@ -31,7 +38,7 @@ export const settleClocks = Effect.gen(function* settling() {
 
 const ENDS = new Set<string>([TurnEnded.type, TaskDropped.type, ThreadSettled.type])
 
-/** What can end what a thread left going: a watch of its closing, a script of its stopping. */
+/** What can end what a thread left going: a watch closing, a script stopping, its block cleared. */
 const CLOSING = new Set([
   "expectation.met",
   "expectation.lapsed",
@@ -39,6 +46,7 @@ const CLOSING = new Set([
   "expectation.broken",
   "script.ended",
   "script.retired",
+  ThreadBlocked.type,
 ])
 
 /** The thread whose watch or script an event closed, or null. */
@@ -71,7 +79,7 @@ const settledTurn = (db: Database, thread: ThreadId) => {
       "SELECT status, turn FROM threads WHERE thread = ?",
     )
     .get(thread)
-  return t?.status === "done" && t.turn !== null && !stillGoing(db, thread) ? t.turn : null
+  return t?.status === "done" && t.turn !== null && !unfinished(db, thread) ? t.turn : null
 }
 
 /** The thread `e` closed the last watch or script of, with the turn that settled it, or null. */

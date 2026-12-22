@@ -64,6 +64,7 @@ import {
   TurnStarted,
   TurnSuggested,
   stillGoing,
+  unfinished,
   endNote,
   taskEnd,
   waitingEvent,
@@ -812,6 +813,9 @@ const mayCancelRead = defineRead(
   },
 )
 const blockRead = defineRead("agent/sessions/block", blockedBy)
+const unfinishedRead = defineRead("agent/sessions/unfinished", (db, thread: ThreadId) =>
+  unfinished(db, thread),
+)
 const stillGoingRead = defineRead("agent/sessions/still-going", (db, thread: ThreadId) =>
   stillGoing(db, thread),
 )
@@ -1393,8 +1397,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       // Free the process for the next message before the write lands.
       live.turn = null
     }
-    // Done while its work goes on (a watch of its own, a script it set), its end says so: it waits.
-    const going = end?.status === "done" && (yield* brain.read(stillGoingRead, live.thread))
+    // Done while its work goes on (a watch of its own, a script it set) or is blocked, its end says
+    // so: it waits.
+    const going = end?.status === "done" && (yield* brain.read(unfinishedRead, live.thread))
     const written =
       going || end?.result === REFRESHED
         ? drafts.map((d) =>
