@@ -473,7 +473,8 @@ impl Cx<'_> {
                         None => days.push(Day { date, value }),
                     }
                 }
-                Ok(Made::Chart(Chart::Days { days, shown }))
+                let steps = ink.map(|c| crate::color::steps(&c, &self.look)).unwrap_or_default();
+                Ok(Made::Chart(Chart::Days { days, steps, shown }))
             }
             _ => self.cartesian(n, i, rows, ink, shown),
         }
@@ -548,7 +549,7 @@ impl Cx<'_> {
             one.ink = ink;
         }
 
-        // `ticks:` are figures to reach up to, or the words under its places.
+        // `ticks:` are the figures its scale is marked at, or the words under its places.
         let ticks = list(&self.prop(n, "ticks", i)).unwrap_or_default();
         let marks: Vec<f64> = ticks.iter().filter_map(Value::as_f64).collect();
         let sum = |k: usize| all.iter().filter_map(|s| s.values[k]).filter(|v| *v > 0.).sum::<f64>();
@@ -557,6 +558,7 @@ impl Cx<'_> {
         if shown.max.is_none() && highest > top {
             shown.max = Some(highest);
         }
+        shown.marks = marks.clone();
         shown.lit = lit.and_then(|v| spots.iter().position(|s| text(&s.raw) == v));
         let words = (!ticks.is_empty() && marks.is_empty()).then(|| ticks.iter().map(|t| text(t).into_owned()).collect::<Vec<_>>());
         let labels = spoken(&spots, how, zone);
@@ -707,6 +709,24 @@ mod tests {
         let mut m = Made::with("sparkline @v y:n h:[24px]\n", json!({ "v": [{ "n": 1 }, { "n": 4 }, { "n": 2 }] }));
         assert!(matches!(chart(&mut m), Chart::Spark { values, .. } if values.len() == 3));
         assert!(matches!(chart(&mut Made::of("sparkline series:[1,4,2]\n")), Chart::Spark { values, .. } if values.len() == 3));
+    }
+
+    #[test]
+    fn a_scale_is_marked_where_it_says() {
+        let mut m = Made::with("bars @sales x:month y:total ticks:[0,4,8]\n", sales());
+        let Chart::Bars { shown, .. } = chart(&mut m) else { panic!() };
+        assert_eq!((shown.marks, shown.max), (vec![0., 4., 8.], Some(8.)));
+        let Chart::Bars { shown, .. } = chart(&mut Made::with("bars @sales x:month y:total\n", sales())) else { panic!() };
+        assert!(shown.marks.is_empty(), "else the house's own round steps");
+    }
+
+    #[test]
+    fn days_go_up_in_steps_of_their_color() {
+        let days = json!({ "runs": [{ "day": "2026-12-01", "km": 4 }, { "day": "2026-12-02", "km": 9 }] });
+        let Chart::Days { steps, .. } = chart(&mut Made::with("heatmap @runs x:day y:km tone:danger\n", days.clone())) else { panic!() };
+        assert_eq!((steps.len(), steps[4].clone()), (5, crate::color::Tone::Danger.ink(&crate::env::Look::default())));
+        let Chart::Days { steps, .. } = chart(&mut Made::with("heatmap @runs x:day y:km\n", days)) else { panic!() };
+        assert!(steps.is_empty(), "the house's own green");
     }
 
     #[test]

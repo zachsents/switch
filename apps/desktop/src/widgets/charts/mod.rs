@@ -21,21 +21,22 @@ use serde_json::Value;
 use crate::widgets::render::Ctx;
 
 /// How a chart is shown, whichever chart: how its figures read, its height in CSS pixels (its axes in
-/// it), how high its scale goes, a red line across at a value, the label or point that stands out, and
-/// whether each mark says its value.
+/// it), how high its scale goes, a red line across at a value, the figures its scale is marked at (none:
+/// round steps), the label or point that stands out, and whether each mark says its value.
 #[derive(Clone, Debug)]
 pub struct Shown {
     pub fig: figures::Figures,
     pub height: f32,
     pub max: Option<f64>,
     pub limit: Option<f64>,
+    pub marks: Vec<f64>,
     pub lit: Option<usize>,
     pub said: bool,
 }
 
 impl Default for Shown {
     fn default() -> Self {
-        Shown { fig: figures::Figures::default(), height: parts::HEIGHT, max: None, limit: None, lit: None, said: false }
+        Shown { fig: figures::Figures::default(), height: parts::HEIGHT, max: None, limit: None, marks: vec![], lit: None, said: false }
     }
 }
 
