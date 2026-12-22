@@ -356,8 +356,8 @@ impl Ui {
         if let Some(name) = name {
             let said = why.to_string();
             self.free(&name, call, (!yes && !why.is_empty()).then_some(&said));
-            if yes && let Some(then) = known.and_then(|c| c.then) {
-                then(self, Ok(&Value::Bool(true)));
+            if let Some(then) = known.and_then(|c| c.then) {
+                then(self, if yes { Ok(&Value::Bool(true)) } else { Err(why) });
             }
             self.touch();
         }
@@ -486,9 +486,10 @@ impl Ui {
         }
     }
 
-    /// What a control holds: where its Jot says, else here.
+    /// What a control holds: where its Jot says; bound to nothing, what was done here, else what it was given.
     pub(crate) fn value<'a>(&'a self, n: &'a Node, at: &'a At) -> Cow<'a, Value> {
-        if self.store.target(n, at).is_some() { self.store.held(n, at) } else { Cow::Borrowed(&self.held(&at.name(&n.key)).value) }
+        let here = &self.held(&at.name(&n.key)).value;
+        if self.store.target(n, at).is_some() || here.is_null() { self.store.held(n, at) } else { Cow::Borrowed(here) }
     }
 
     pub(crate) fn put(&mut self, n: &Node, at: &At, v: Value) {
@@ -531,9 +532,17 @@ impl Ui {
             Some(action) => {
                 let after: Then = {
                     let (n, at, press, action) = (n.clone(), at.clone(), press.clone(), action.clone());
-                    Rc::new(move |ui, _| {
-                        ui.hear(&action, &press.value, &ui.item(&at), &n.key);
-                        ui.act(&n, &at, press.clone());
+                    Rc::new(move |ui, got| match got {
+                        Ok(_) => {
+                            ui.hear(&action, &press.value, &ui.item(&at), &n.key);
+                            ui.act(&n, &at, press.clone());
+                        }
+                        // Refused: nothing it does is done, and what follows it hears why.
+                        Err(why) => {
+                            if let Some(then) = &press.then {
+                                then(ui, Err(why));
+                            }
+                        }
                     })
                 };
                 self.send(n, at, &action, true, &press.value, &press.with, Some(after));
@@ -644,7 +653,7 @@ impl Ui {
             let mut cx = Cx::new(self);
             let view = cx.root(&root);
             let Out { hands, painters, due, seeds, keen, faults, wrote, builds, shows } = cx.out;
-            let fresh: Vec<_> = seeds.into_iter().filter(|(id, _)| self.store.get(id).is_null()).collect();
+            let fresh: Vec<_> = seeds.into_iter().filter(|(id, _)| blank(self.store.get(id))).collect();
             let again = !fresh.is_empty();
             for (id, v) in fresh {
                 self.store.seed(&id, v);

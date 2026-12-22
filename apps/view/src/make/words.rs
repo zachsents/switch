@@ -39,7 +39,7 @@ impl Cx<'_> {
     }
 
     /// Words in their own type, colors and side, as its style asks.
-    fn lettered(&self, id: String, mut runs: Vec<Run>, t: &Tokens, base: Type, ink: Option<String>) -> View {
+    pub fn lettered(&self, id: String, mut runs: Vec<Run>, t: &Tokens, base: Type, ink: Option<String>) -> View {
         let s = self.sizes();
         let kind = t.size(s).map_or(base, |z| z.weight(base.weight)).weight(t.weight().unwrap_or(base.weight));
         if t.has("strike") {

@@ -766,6 +766,17 @@ pub(crate) fn press(ui: &mut Ui, n: &Rc<Node>, at: &At) {
     ui.fire(n, at, Press::default());
 }
 
+/// A control's new value: written, and its actions told; when they ask the agent first, only once it says yes.
+pub(crate) fn choose(ui: &mut Ui, n: &Rc<Node>, at: &At, value: Value) {
+    if n.before() {
+        let (k, a, v) = (n.clone(), at.clone(), value.clone());
+        let then = when_done(move |ui, _| ui.put(&k, &a, v.clone()));
+        return ui.fire(n, at, Press { value, then: Some(then), ..Press::default() });
+    }
+    ui.put(n, at, value.clone());
+    ui.fire(n, at, Press { value, ..Press::default() });
+}
+
 /// What a press writes: `toggles:` flips, `set:` writes `to:`, `inc:` and `dec:` step between `min:` and `max:`.
 pub(crate) fn writes(ui: &mut Ui, n: &Node, at: &At) {
     let target = |k: &str| n.prop(k).and_then(Expr::data).map(str::to_string);
