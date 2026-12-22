@@ -3,6 +3,7 @@
   import A2UISwiftUI
   import SwiftUI
   import UIKit
+  import WebKit
 
   /// Widgets drawn into PNGs with no core: `-widgetPictures <folder>` draws each `<name>.json` and
   /// `<name>.old.json` (today's messages, bare or under `messages`) and `<name>.new.json` (the same
@@ -136,6 +137,35 @@
       Self.say("done \(count)")
     }
 
+    /// Waits for the models in it to be read and ready to show: none on its way, twice running, since one read
+    /// isn't in its view at once.
+    private static func models(of name: String) async {
+      let from = Date()
+      var still = 0
+      while still < 3, Date().timeIntervalSince(from) < 30 {
+        still = ModelCanvas.going == 0 ? still + 1 : 0
+        try? await Task.sleep(for: .milliseconds(100))
+      }
+      let took = Date().timeIntervalSince(from)
+      if took > 0.6 { say("models of \(name): \(ModelCanvas.going == 0 ? "ready" : "still loading") after \(String(format: "%.1f s", took))") }
+    }
+
+    /// Waits for the web pages in a view to load (the first starts a process of its own), and says how each came out.
+    private static func pages(in view: UIView, of name: String) async {
+      func all(_ view: UIView) -> [WKWebView] { (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap(all) }
+      let webs = all(view)
+      guard !webs.isEmpty else { return }
+      let from = Date()
+      while webs.contains(where: \.isLoading), Date().timeIntervalSince(from) < 20 { try? await Task.sleep(for: .milliseconds(100)) }
+      let took = String(format: "%.1f s", Date().timeIntervalSince(from))
+      // Its height is asked for once it has loaded, and it's laid again after that.
+      try? await Task.sleep(for: .seconds(1))
+      for web in webs {
+        let tall = try? await web.evaluateJavaScript("document.body ? document.body.getBoundingClientRect().height : -1") as? Double
+        say("page of \(name): \(web.isLoading ? "still loading" : "loaded") after \(took), \(tall ?? -2) tall, laid \(web.frame.size)")
+      }
+    }
+
     /// A view as wide as `width` and as tall as it draws, in a window of its own so its tasks run,
     /// kept as a PNG at two pixels a point.
     static func picture(_ view: some View, name: String, width: CGFloat, scheme: UIUserInterfaceStyle, settle: Double = 0.5) async {
@@ -147,6 +177,7 @@
         exit(0)
       }
       drawn += 1
+      FlowLayout.pixel = 0.5
       let root = VStack(spacing: 0) { view }.frame(width: width, alignment: .topLeading).background(SIS.paper).ignoresSafeArea()
       let host = UIHostingController(rootView: root)
       host.safeAreaRegions = []
@@ -158,7 +189,9 @@
       window.isHidden = false
       host.view.layoutIfNeeded()
       try? await Task.sleep(for: .seconds(settle))
-      let tall = min(8000, max(1, ceil(host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)))
+      await pages(in: host.view, of: name)
+      await models(of: name)
+      let tall = min(8000, max(1, ceil(host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height * 2) / 2))
       window.frame.size.height = tall
       host.view.frame = window.bounds
       host.view.layoutIfNeeded()

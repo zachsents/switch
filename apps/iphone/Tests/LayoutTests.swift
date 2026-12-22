@@ -186,6 +186,10 @@ import XCTest
       trees.append((make(&dice, &next, depth: dice.pick([1, 1, 2, 3]), across: false, whole: true), dice.pick([393, 320, 200])))
     }
     let theirs = try await laidByCSS(trees)
+    // As CSS has them, ending inside a pixel.
+    let pixel = FlowLayout.pixel
+    FlowLayout.pixel = 0
+    defer { FlowLayout.pixel = pixel }
     var wrong: [(Int, String)] = []
     for (i, tree) in trees.enumerated() {
       let ours = await drawn(tree.0, width: tree.1)

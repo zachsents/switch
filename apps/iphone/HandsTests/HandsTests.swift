@@ -161,13 +161,65 @@ import XCTest
     guard hour.exists else { return }
     hour.adjust(toPickerWheelValue: "09")
     hears(#"clock {"event":"change","value":"09:04:30""#)
-    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+    // A tap outside right after the wheel turned has once left it open, on a machine that had just stalled.
+    for go in 1...3 where hour.exists {
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+      if hour.waitForNonExistence(timeout: 4) { break }
+      print("probe heard: tap \(go) outside left the time open: \(heard.suffix(200).replacing("\n", with: " | "))")
+    }
+    XCTAssertFalse(hour.exists, "a tap outside closes it")
     app.buttons["Pick a time"].tap()
     let set = app.buttons["Set"]
     XCTAssert(set.waitForExistence(timeout: 10), "the unset one opens: \(app.debugDescription)")
     guard set.exists else { return }
     set.tap()
     hears(#"unset {"event":"change","value":""#)
+  }
+
+  /// A widget in another, both of a core's that answers in Jot: the inner is asked for with its input,
+  /// drawn in its place, and works there.
+  func testAWidgetInAWidgetIsDrawn() {
+    let catalog = #""catalogId":"https://jotui.example/catalog/v1.json""#
+    let outer = """
+      [{"version":"1.0","createSurface":{"surfaceId":"outer",\(catalog),"dataModel":{},"components":[
+      {"id":"root","component":"Column","children":["n3","n4","n5"]},{"id":"n3","component":"Text","text":"Printers"},
+      {"id":"n4","component":"Widget","src":"shop/inner","input":"{\\"id\\":\\"p1\\"}"},{"id":"n5","component":"Text","text":"After it"}]}}]
+      """
+    let inner = """
+      [{"version":"1.0","createSurface":{"surfaceId":"inner",\(catalog),"dataModel":{"name":"P1P"},"components":[
+      {"id":"root","component":"Column","children":["n3","n5"]},
+      {"id":"n3","component":"Text","text":{"@call":"formatString","args":{"value":"Inside ${/name}, ${/n}"}}},
+      {"id":"n5","component":"Button","child":"n5.label","inc":{"@path":"/n"}},{"id":"n5.label","component":"Text","text":"More"}]}}]
+      """
+    app.launchEnvironment["WIDGET_HANDS"] = outer
+    app.launchEnvironment["WIDGET_CORE"] = #"{"widgets":[{"app":"shop","name":"inner","title":"One","refresh":[]}],"widgets/shop/inner":\#(inner)}"#
+    app.launch()
+    XCTAssert(app.staticTexts["heard"].waitForExistence(timeout: 60))
+    let inside = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Inside P1P'")).firstMatch
+    XCTAssert(inside.waitForExistence(timeout: 20), "\(heard)\n\(app.debugDescription)")
+    hears("asked widgets/shop/inner?input=")
+    XCTAssert(heard.contains("jot=1") && heard.contains("p1"), heard)
+    guard inside.exists else { return }
+    let (before, after) = (app.staticTexts["Printers"].frame, app.staticTexts["After it"].frame)
+    XCTAssert(before.maxY <= inside.frame.minY && inside.frame.maxY <= after.minY, "between the outer's own: \(before) \(inside.frame) \(after)")
+    let shot = XCTAttachment(screenshot: app.screenshot())
+    shot.name = "a widget in a widget"
+    shot.lifetime = .keepAlways
+    add(shot)
+    app.buttons["More"].tap()
+    let more = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Inside P1P, 1'")).firstMatch
+    XCTAssert(more.waitForExistence(timeout: 10), "a press in it works: \(app.debugDescription)")
+    app.launchEnvironment["WIDGET_CORE"] = nil
+  }
+
+  /// What went wrong with a model is said by a press on its mark.
+  func testAModelsFaultIsSaid() {
+    show([##"{"id":"mo","part":"model","src":"","name":"Bracket","material":"","color":null,"layer":null,"up":"","busy":false,"error":"The wall is thinner than the nozzle","spin":false}"##])
+    let mark = app.buttons["The wall is thinner than the nozzle"]
+    XCTAssert(mark.waitForExistence(timeout: 10), app.debugDescription)
+    guard mark.exists else { return }
+    mark.tap()
+    XCTAssert(app.staticTexts["The wall is thinner than the nozzle"].waitForExistence(timeout: 10), "it's said: \(app.debugDescription)")
   }
 
   /// Today's parametric part: moving its slider asks for it to be built again (with no core, it says that failed).
@@ -244,12 +296,11 @@ import XCTest
     show(kids)
     app.typeKey("j", modifierFlags: [])
     hears(#"plain {"event":"press""#)
-    // A test's ⌘K comes to a view that isn't a field as a bare k: HolderTests has that one, and this
-    // says what came.
+    // The first key a test types after a launch comes without its ⌘: this one is the second.
     app.typeKey("k", modifierFlags: .command)
-    app.typeKey("k", modifierFlags: .command)
+    hears(#"saves {"event":"press""#)
     app.typeKey("k", modifierFlags: .control)
-    print("probe heard: \(heard.suffix(500).replacing("\n", with: " | "))")
+    XCTAssertEqual(heard.components(separatedBy: #"saves {"event":"press""#).count, 2, "⌘K is one press, ⌃K isn't its: \(heard)")
     app.launchEnvironment["WIDGET_WHOLE"] = nil
   }
 

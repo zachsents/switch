@@ -101,7 +101,7 @@ extension Jot.Look {
     }
     self.init(
       dark: dark, bg: hex(SIS.paper), hover: hex(SIS.selected), ink: hex(SIS.ink), ink2: hex(SIS.ink2), ink3: hex(SIS.ink3), hair: hex(SIS.hair),
-      section: hex(SIS.rule), strong: hex(SIS.heavy), go: hex(SIS.Key.goTop), needs: hex(SIS.needs), running: hex(SIS.running), danger: hex(SIS.stopped),
+      section: hex(SIS.rule), strong: hex(SIS.rule), go: hex(SIS.Key.goTop), needs: hex(SIS.needs), running: hex(SIS.running), danger: hex(SIS.stopped),
       series: SIS.series.map(hex), steps: SIS.magnitude.map(hex))
   }
 }

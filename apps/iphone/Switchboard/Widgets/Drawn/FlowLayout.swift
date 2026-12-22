@@ -35,6 +35,13 @@ nonisolated struct FlowLayout: Layout {
   /// The person's text size, which every length is scaled by.
   var scale: CGFloat = SIS.scale
 
+  /// A pixel of the screen, in points: a drawing's height ends on one, or its last row is half the page's.
+  nonisolated(unsafe) static var pixel: CGFloat = 1 / max(1, UITraitCollection.current.displayScale)
+
+  static func whole(_ height: CGFloat) -> CGFloat {
+    pixel > 0 && height.isFinite ? (height / pixel - 0.01).rounded(.up) * pixel : height
+  }
+
   init(_ kind: Kind, pad: [CGFloat] = [0, 0, 0, 0]) {
     self.kind = kind
     self.pad = pad
@@ -177,7 +184,7 @@ nonisolated struct FlowLayout: Layout {
     /// A kid's height at a width.
     mutating func height(_ i: Int, at w: CGFloat, _ room: CGFloat?) -> CGFloat {
       if let h = len(styles[i].h, room) { return heldHeight(i, h, room) }
-      if let shape = styles[i].aspect, shape > 0 { return heldHeight(i, w / shape, room) }
+      if let shape = styles[i].aspect, shape > 0 { return heldHeight(i, FlowLayout.whole(w / shape), room) }
       return heldHeight(i, ask(i, max(w, 0.01), nil).height, room)
     }
 
@@ -269,7 +276,9 @@ nonisolated struct FlowLayout: Layout {
       guard !views.isEmpty else { return .zero }
       // Never narrowest at more than it asks for: a word measured by its font is a hair wider than drawn.
       if inner.w == 0 { return CGSize(width: min(leaf.least ?? .infinity, ask(0, nil, nil).width), height: 0) }
-      return ask(0, inner.w, leaf.fillsDown ? inner.h : nil)
+      var own = ask(0, inner.w, leaf.fillsDown ? inner.h : nil)
+      if leaf.fillsDown { own.height = FlowLayout.whole(own.height) }
+      return own
     }
 
     mutating func leafFrames(_ leaf: Leaf, _ inner: CGSize) -> [Frame] {
