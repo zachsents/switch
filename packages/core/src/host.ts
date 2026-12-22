@@ -25,7 +25,7 @@ import {
   rmSync,
   statSync,
 } from "node:fs"
-import { appendFile } from "node:fs/promises"
+import { appendFile, readdir, readFile } from "node:fs/promises"
 import { connect as dialTcp } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
@@ -33,14 +33,15 @@ import { caffeinate, keepAwake, keepClaudeCurrent, localMachine, startedBy } fro
 import { posixBin } from "@switch/agent/windows"
 import { reportError } from "@switch/brain"
 import type { ErrorReport } from "@switch/brain"
-import { writeFileAtomic } from "@switch/brain/files"
+import { keepFile, writeFileAtomic, writingFileAtomic } from "@switch/brain/files"
 import type { Login, Proc } from "@switch/agent"
 import {
   chain,
   isJson,
-  readManifest,
+  manifestIn,
   readOnly,
   removeWithin,
+  removingWithin,
   switchboard,
   wipeStandIns,
 } from "switch-ext-kit"
@@ -574,9 +575,68 @@ const runAdd = (dir: string, source: string) =>
       const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()])
       return { code, err }
     } finally {
-      removeWithin(tmpdir(), tmp)
+      await removingWithin(tmpdir(), tmp)
     }
   })
+
+/** What a file says, or null when there's none to read. */
+const textOf = (file: string) =>
+  Effect.promise(async () => {
+    try {
+      return await readFile(file, "utf-8")
+    } catch {
+      return null
+    }
+  })
+
+/** What a package's folder is called once it's set aside, before the id it's given. */
+const ASIDE = ".old-"
+
+/**
+ * The package at `dir` gone from there at once, then deleted with the thread free. One extension's
+ * held 13,768 folders: deleted on the core's thread as it was updated, its folders read back from a
+ * busy disk, it held the core 5.1 s (Dec 22 02:38:20). One whose host ended meanwhile goes at the
+ * next host's start (`clearAsides`).
+ */
+const setAside = (dir: string) => {
+  if (!existsSync(dir)) {
+    return
+  }
+  const aside = `${dir}${ASIDE}${crypto.randomUUID()}`
+  renameSync(dir, aside)
+  void clearing(path.dirname(dir), aside)
+}
+
+const clearing = async (root: string, aside: string) => {
+  try {
+    await removingWithin(root, aside)
+  } catch (error) {
+    console.warn(`Couldn't delete ${aside}: ${String(error)}`)
+  }
+}
+
+/** A folder's names: none for a file, or a folder not there yet. */
+const inside = async (dir: string) => await readdir(dir).catch((): string[] => [])
+
+/** The packages a host before set aside and ended before it had deleted. */
+const clearAsides = async (extensionsDir: string) => {
+  const within = async (folder: string) => {
+    const held = await inside(folder)
+    await Promise.all(
+      held
+        .filter((n) => n.startsWith(`pkg${ASIDE}`))
+        .map(async (n) => {
+          await clearing(folder, path.join(folder, n))
+        }),
+    )
+  }
+  const names = await inside(extensionsDir)
+  await Promise.all(
+    names.map(async (n) => {
+      await within(path.join(extensionsDir, n))
+    }),
+  )
+}
 
 /**
  * Makes `dir` the project of `source` alone, unless it's what's there: added into a new project
@@ -590,17 +650,16 @@ const runAdd = (dir: string, source: string) =>
 export const addPackage = (dir: string, source: string) =>
   Effect.gen(function* adding() {
     const mark = path.join(dir, ".source")
-    const there = existsSync(mark) && readFileSync(mark, "utf-8") === source
-    if (!there) {
+    if ((yield* textOf(mark)) !== source) {
       const next = `${dir}.next-${crypto.randomUUID()}`
       mkdirSync(next, { recursive: true })
       writeFileAtomic(path.join(next, "package.json"), '{ "private": true }\n')
       // Gone however the add ends: failed, interrupted, or moved into place.
       const done = yield* runAdd(next, source).pipe(
         Effect.onExit((exit) =>
-          Effect.sync(() => {
+          Effect.promise(async () => {
             if (!Exit.isSuccess(exit) || exit.value.code !== 0) {
-              removeWithin(path.dirname(dir), next)
+              await removingWithin(path.dirname(dir), next)
             }
           }),
         ),
@@ -610,9 +669,7 @@ export const addPackage = (dir: string, source: string) =>
         yield* Effect.fail(`Can't add ${source}: ${last ?? `bun exited ${done.code}`}`)
       }
       writeFileAtomic(path.join(next, ".source"), source)
-      if (existsSync(dir)) {
-        removeWithin(path.dirname(dir), dir)
-      }
+      setAside(dir)
       renameSync(next, dir)
     }
   })
@@ -622,10 +679,11 @@ export const addPackage = (dir: string, source: string) =>
  * utility): yes unless its manifest says it's `heavy` (it computes in its own processes), or can't be
  * read.
  */
-export const runsAbove = (dir: string) => {
-  const read = readManifest(dir)
-  return !("error" in read) && read.manifest.heavy !== true
-}
+export const runsAbove = (dir: string) =>
+  Effect.map(textOf(path.join(dir, "package.json")), (text) => {
+    const read = text === null ? null : manifestIn(text)
+    return read !== null && !("error" in read) && read.manifest.heavy !== true
+  })
 
 /**
  * An unpack a host stopped in (a restart mid-copy) leaves its `.incoming-` carries, a whole
@@ -1053,7 +1111,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
           return added.failure
         }
         const installed = path.join(at, "node_modules", pkg.name)
-        above = runsAbove(installed)
+        above = yield* runsAbove(installed)
         argv =
           pkg.main === undefined
             ? argv.map((a) => (a.startsWith("./") ? path.join(installed, a) : a))
@@ -1258,10 +1316,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         }
         // Not run here any more: its package goes, its folder (its state) stays.
         if (now === undefined) {
-          rmSync(path.join(options.dir, "extensions", name, "pkg"), {
-            recursive: true,
-            force: true,
-          })
+          setAside(path.join(options.dir, "extensions", name, "pkg"))
         }
       }
       for (const s of specs) {
@@ -1279,7 +1334,9 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
       yield* Effect.tryPromise(async () => {
         await pruneRetired(kept.inUse())
       }).pipe(Effect.ignore)
-      writeFileAtomic(wantFile, JSON.stringify(specs))
+      yield* Effect.promise(async () => {
+        await writingFileAtomic(wantFile, JSON.stringify(specs))
+      })
     })
 
   const pump = async (id: string, from: ReadableStream<Uint8Array>, fd: 1 | 2) => {
@@ -1442,6 +1499,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
   // before is set aside in `.replaced`, never deleted.
   const extensionsDir = path.join(options.dir, "extensions")
   clearCarries(extensionsDir)
+  void clearAsides(extensionsDir)
   const pack = async (m: Extract<ToHost, { t: "pack" }>) => {
     const folder = path.join(extensionsDir, m.extension)
     if (!existsSync(folder)) {
@@ -1484,7 +1542,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     } else {
       ok = false
     }
-    removeWithin(extensionsDir, into)
+    await removingWithin(extensionsDir, into)
     rmSync(file, { force: true })
     emit({ t: "unpacked", id: m.id, ok })
   }
@@ -1534,7 +1592,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
         // The machines its guard keeps heavy work over ssh off (guard.ts).
         if (m.guard !== undefined) {
           try {
-            writeFileAtomic(machinesFileOf(root), JSON.stringify(m.guard))
+            keepFile(machinesFileOf(root), JSON.stringify(m.guard))
           } catch {
             // The last ones it wrote stay.
           }

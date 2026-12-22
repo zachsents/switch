@@ -291,7 +291,7 @@ fn last() -> View {
         View::down("page.3", 0., vec![words("page.3.t", "The third")]).inset(8.),
     ];
     let field = |id: &str, f: Field| View::new(id, Part::Field(f)).inset(4.);
-    let when = |id: &str, date: bool, time: bool, says: &str| View::new(id, Part::When { value: String::new(), date, time, min: String::new(), max: String::new(), placeholder: says.into() }).inset(4.);
+    let when = |id: &str, date: bool, time: bool, says: &str| View::new(id, Part::When { value: String::new(), date, time, min: String::new(), max: String::new(), placeholder: says.into(), cycle: 0, seconds: false }).inset(4.);
     let mut column = View::down("column", 0., vec![words("column.t", "Amount")]).inset(8.);
     (column.said.role, column.said.rising) = (Some(Role::ColumnHeader), Some(false));
     let mut nav = View::across("nav", 8., vec![words("nav.a", "Home"), words("nav.b", "Files")]).inset(8.);
@@ -362,6 +362,8 @@ pub fn run(cx: &mut App) -> bool {
     if dir.is_none() && std::env::var_os("SWITCH_GPUI_SAMPLES").is_none() {
         return false;
     }
+    #[cfg(not(target_os = "macos"))]
+    crate::platform::fonts(cx);
     let widths: Vec<f32> = std::env::var("SWITCH_GPUI_WIDTHS").unwrap_or_else(|_| "260,400,700".into()).split(',').filter_map(|w| w.trim().parse().ok()).collect();
     let _ = std::fs::create_dir_all(&out);
     let high = Rc::new(Cell::new(0.));
@@ -421,8 +423,8 @@ pub fn run(cx: &mut App) -> bool {
                         let tree = window.update(cx, |b: &mut Board, _, cx| b.held.as_ref().and_then(|(_, h)| h.update(cx, |h, _| serde_json::to_string(&*h.view())).ok())).ok().flatten();
                         let _ = std::fs::write(format!("{out}/{}.{w}.json", case.name), tree.unwrap_or_default());
                     }
-                    let img = cx.update_window(window.into(), |_, window, _| (window.scale_factor(), window.viewport_size(), window.render_to_image()));
-                    if let Ok((s, room, Ok(img))) = img {
+                    let img = cx.update_window(window.into(), |_, window, _| (window.scale_factor(), window.viewport_size(), taken(window)));
+                    if let Ok((s, room, Some(img))) = img {
                         let whole = matches!(case.of, Of::View(_, true));
                         let (cw, ch) = if whole { (img.width(), img.height()) } else { (((w * s) as u32).min(img.width()), ((high.get().ceil() * s) as u32).min(img.height())) };
                         if high.get() > f32::from(room.height) + 1. {
@@ -610,19 +612,68 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
                 let _ = cx.update_window(window.into(), |_, window, _| std::fs::write(format!("{out}/{rest_of}.json"), window.debug_a11y_tree_json().unwrap_or_default()));
             }
             // The screen itself, a page in it too.
+            #[cfg(target_os = "macos")]
             "screen" => {
                 rest(cx, 600).await;
                 let _ = std::process::Command::new("screencapture").args(["-x", &format!("{out}/{rest_of}.png")]).status();
             }
-            "picture" => {
-                rest(cx, 120).await;
-                if let Ok(Ok(img)) = cx.update_window(window.into(), |_, window, _| window.render_to_image()) {
+            "picture" | "screen" => {
+                rest(cx, if what == "screen" { 600 } else { 120 }).await;
+                if let Ok(Some(img)) = cx.update_window(window.into(), |_, window, _| taken(window)) {
                     let _ = img.save(format!("{out}/{rest_of}.png"));
                 }
             }
             _ => {}
         }
         rest(cx, 60).await;
+    }
+}
+
+/// The window as a picture.
+#[cfg(not(windows))]
+fn taken(window: &Window) -> Option<image::RgbaImage> {
+    window.render_to_image().ok()
+}
+
+/// The window as a picture: Windows' own of it, as gpui draws none there.
+#[cfg(windows)]
+fn taken(window: &Window) -> Option<image::RgbaImage> {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, HDC, SelectObject};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn PrintWindow(window: HWND, onto: HDC, how: u32) -> i32;
+    }
+    const CLIENT: u32 = 1;
+    /// What's composed too, which is all that gpui draws.
+    const FULL: u32 = 2;
+    let hwnd = crate::platform::appkit::hwnd(window)?;
+    // SAFETY: the app's own live window, on its thread; the bitmap is read before it's let go of, as large as it was made.
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        if GetClientRect(hwnd, &mut r) == 0 || r.right <= 0 || r.bottom <= 0 {
+            return None;
+        }
+        let (w, h) = (r.right, r.bottom);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..info.bmiHeader };
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        let mut bits = std::ptr::null_mut();
+        let map = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let mut img = None;
+        if !map.is_null() && !bits.is_null() {
+            let was = SelectObject(dc, map);
+            if PrintWindow(hwnd, dc, CLIENT | FULL) != 0 {
+                GdiFlush();
+                let bgra = std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), (w * h) as usize);
+                img = image::RgbaImage::from_raw(w as u32, h as u32, bgra.iter().flat_map(|[b, g, r, _]| [*r, *g, *b, 255]).collect());
+            }
+            SelectObject(dc, was);
+            DeleteObject(map);
+        }
+        DeleteDC(dc);
+        img
     }
 }
 

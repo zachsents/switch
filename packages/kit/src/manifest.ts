@@ -94,17 +94,13 @@ const pkg = Schema.Struct({
 })
 const decodePkg = Schema.decodeUnknownResult(Schema.fromJsonString(pkg))
 
-/** An installed package's manifest, its package name and version; why not, if it isn't an extension. */
-export const readManifest = (
-  dir: string,
-):
+type Read =
   | { readonly package: string; readonly version: string; readonly manifest: Manifest }
-  | { readonly error: string } => {
-  const at = path.join(dir, "package.json")
-  if (!existsSync(at)) {
-    return { error: "No package.json" }
-  }
-  const read = decodePkg(readFileSync(at, "utf-8"))
+  | { readonly error: string }
+
+/** A package.json's manifest, its package name and version; why not, if it isn't an extension's. */
+export const manifestIn = (text: string): Read => {
+  const read = decodePkg(text)
   if (read._tag === "Failure") {
     return { error: `Not an extension: ${read.failure.message}` }
   }
@@ -117,4 +113,10 @@ export const readManifest = (
     return { error: "An extension has main or command, one of them" }
   }
   return { package: p.name, version: p.version ?? "0.0.0", manifest: m }
+}
+
+/** An installed package's manifest, its package name and version; why not, if it isn't an extension. */
+export const readManifest = (dir: string): Read => {
+  const at = path.join(dir, "package.json")
+  return existsSync(at) ? manifestIn(readFileSync(at, "utf-8")) : { error: "No package.json" }
 }

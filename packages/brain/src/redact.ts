@@ -10,8 +10,10 @@
 //   side), or as a value alone in a record that names a code.
 // - Known shapes: gitleaks' ruleset (gitleaks.toml, github.com/gitleaks/gitleaks v8.30.1's
 //   config/gitleaks.toml, MIT, Copyright (c) 2019 its author, as its LICENSE says), read as its
-//   detector reads it: keywords first, the secret group, entropy and allowlists; and card numbers,
-//   an issuer's prefix (regular-expressions.info's card pattern) that passes Luhn.
+//   detector reads it: keywords first, the secret group, entropy and allowlists, but for one: what an
+//   allowlist finds on a match's line excuses its own words, never the rest of the line, which in
+//   JSON may be the whole text. And card numbers, an issuer's prefix (regular-expressions.info's
+//   card pattern) that passes Luhn.
 import { randomInt } from "node:crypto"
 import { Schema } from "effect"
 
@@ -113,10 +115,13 @@ const compile = (set: Fingerprints): Known => {
 }
 
 const sets = new Map<string, Known>()
+/** Moves on with each secret or shape learned, so a copy (`knowledge`) can tell it's behind. */
+let learned = 0
 
 /** The fingerprints `from` (an extension) knows its secrets by, in place of its last. */
 export const knowSecrets = (from: string, set: Fingerprints) => {
   sets.set(from, compile(set))
+  learned += 1
 }
 
 /** The forms a value takes in text: as it is, base64, URL-encoded, JSON-escaped. */
@@ -148,6 +153,7 @@ export const ownSecret = (value: string, label: string) => {
         label: named(label),
       })
     }
+    learned += 1
   }
 }
 
@@ -155,6 +161,7 @@ export const ownSecret = (value: string, label: string) => {
 
 interface Allow {
   readonly and: boolean
+  /** What its regexes read: `line`, the text around a match, excusing only what they find (`excuser`). */
   readonly target: "secret" | "match" | "line"
   readonly regexes: readonly RegExp[]
   readonly stopwords: readonly string[]
@@ -283,10 +290,19 @@ const regexOf = (pattern: string, extra = "") => {
 const allowOf = (a: typeof AllowToml.Type): Allow => ({
   and: a.condition?.toUpperCase() === "AND",
   target: a.regexTarget === "match" || a.regexTarget === "line" ? a.regexTarget : "secret",
-  regexes: (a.regexes ?? []).map((r) => regexOf(r)),
+  regexes: (a.regexes ?? []).map((r) => regexOf(r, a.regexTarget === "line" ? "g" : "")),
   stopwords: (a.stopwords ?? []).map((w) => w.toLowerCase()),
   elsewhere: (a.paths ?? []).length > 0 || (a.commits ?? []).length > 0,
 })
+
+/** An error's record as its report names it (core's errors-watch.ts): `errorKey`'s 16 hex digits. */
+const ERROR_RECORD: Allow = {
+  and: false,
+  target: "line",
+  regexes: [/\berrors where key == [\da-f]{16}\.?(?![\w.=-])/gu],
+  stopwords: [],
+  elsewhere: false,
+}
 
 /**
  * What a link's parameter is called when it holds a credential (`token`, `access_token`, `api_key`,
@@ -322,6 +338,7 @@ const loadShapes = () => {
     // A rule bound to a file's path has nothing to read in text.
     if (r.regex !== undefined && r.path === undefined) {
       const { regex, back } = opening(r.regex)
+      const generic = r.id.startsWith("generic")
       shapes.push({
         id: r.id,
         re: regexOf(regex, "gd"),
@@ -329,8 +346,8 @@ const loadShapes = () => {
         keywords: (r.keywords ?? []).map((k) => k.toLowerCase()),
         entropy: r.entropy ?? 0,
         group: r.secretGroup ?? 0,
-        allow: [global, ...(r.allowlists ?? []).map(allowOf)],
-        generic: r.id.startsWith("generic"),
+        allow: [global, ...(r.allowlists ?? []).map(allowOf), ...(generic ? [ERROR_RECORD] : [])],
+        generic,
       })
     }
   }
@@ -379,16 +396,20 @@ const entropyOf = (s: string) => {
   return bits
 }
 
-const allowed = (a: Allow, secret: string, match: string, line: string) => {
-  const target = { secret, match, line }[a.target]
+/** Whether a rule's allowlist lets a match through; `excused`, whether what one finds around it does. */
+const allowed = (a: Allow, secret: string, match: string, excused: (a: Allow) => boolean) => {
+  if (a.and && a.elsewhere) {
+    return false
+  }
+  const target = a.target === "match" ? match : secret
   const lower = secret.toLowerCase()
-  const regexHit = target !== "" && a.regexes.some((r) => r.test(target))
+  const regexHit =
+    a.target === "line" ? excused(a) : target !== "" && a.regexes.some((r) => r.test(target))
   const stopHit = secret !== "" && a.stopwords.some((w) => lower.includes(w))
   if (!a.and) {
     return regexHit || stopHit
   }
   const checks = [
-    ...(a.elsewhere ? [false] : []),
     ...(a.regexes.length > 0 ? [regexHit] : []),
     ...(a.stopwords.length > 0 ? [stopHit] : []),
   ]
@@ -543,10 +564,12 @@ const labelledIn = (text: string, out: Span[]) => {
   }
   let covered = 0
   for (const m of text.matchAll(CODE_LABEL)) {
-    const lineStart = text.lastIndexOf("\n", m.index) + 1
-    const lineEnd = text.indexOf("\n", m.index)
-    const from = Math.max(lineStart, m.index - NEAR, covered)
-    const to = Math.min(lineEnd === -1 ? text.length : lineEnd, m.index + m[0].length + NEAR)
+    // Its line looked for no further than is read: a line of JSON may be the whole text.
+    const first = Math.max(0, m.index - NEAR)
+    const past = m.index + m[0].length + NEAR
+    const lineEnd = text.slice(m.index, past).indexOf("\n")
+    const from = Math.max(first + text.slice(first, m.index).lastIndexOf("\n") + 1, covered)
+    const to = lineEnd === -1 ? Math.min(text.length, past) : m.index + lineEnd
     if (from < to) {
       for (const n of text.slice(from, to).matchAll(SHORT_NUMBER)) {
         const label = knownNumber(n[0])
@@ -601,8 +624,39 @@ const secretGroup = (s: Shape, m: RegExpExecArray) => {
 const sharedLink = (s: Shape, text: string, start: number, match: string) =>
   s.generic && "?&#;".includes(text[start - 1] ?? " ") && !LINK_NAME.test(match.split("=")[0] ?? "")
 
+/**
+ * Whether what an allowlist finds in the text (an `import { … } from "…"`, a build's
+ * `--mount=type=secret,`) excuses a match: it holds the match's secret, or the words right up to it
+ * (the mount's `id=…`). Nothing else on the line is excused. A rule's matches come in order, so each
+ * regex goes over the text once, however long its lines.
+ */
+const excuser = (text: string) => {
+  const finds = new Map<RegExp, { rest: Iterator<RegExpExecArray>; from: number; to: number }>()
+  const findOf = (re: RegExp) => {
+    const known = finds.get(re)
+    if (known !== undefined) {
+      return known
+    }
+    const first = { rest: text.matchAll(re), from: 0, to: -1 }
+    finds.set(re, first)
+    return first
+  }
+  return (start: number, [from, to]: readonly [number, number]) =>
+    (a: Allow) =>
+      a.regexes.some((re) => {
+        const find = findOf(re)
+        while (find.to < from) {
+          const next = find.rest.next()
+          find.from = next.done === true ? text.length : next.value.index
+          find.to = next.done === true ? Infinity : find.from + next.value[0].length
+        }
+        return find.from <= start && (find.to >= to || find.to === from)
+      })
+}
+
 const shapesIn = (text: string, out: Span[]) => {
   for (const s of rulesFor(text)) {
+    const excusing = excuser(text)
     let floor = 0
     for (const m of text.matchAll(s.re)) {
       let start = m.index
@@ -615,12 +669,10 @@ const shapesIn = (text: string, out: Span[]) => {
       const secret = m[index] ?? ""
       const at = m.indices?.[index]
       if (at !== undefined && secret !== "" && (s.entropy === 0 || entropyOf(secret) > s.entropy)) {
-        const lineStart = text.lastIndexOf("\n", start) + 1
-        const lineEnd = text.indexOf("\n", end)
-        const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd)
         const match = text.slice(start, end)
+        const excused = excusing(m.index, at)
         if (
-          !s.allow.some((a) => allowed(a, secret, match, line)) &&
+          !s.allow.some((a) => allowed(a, secret, match, excused)) &&
           !sharedLink(s, text, start, match)
         ) {
           out.push({ start: at[0], end: at[1], label: s.id, rank: s.generic ? 2 : 1 })
@@ -635,6 +687,21 @@ const owned: { readonly label: string; readonly re: RegExp }[] = []
 /** A shape this process's own credentials take (its tokens' format), by its name. Global (`g`). */
 export const ownShape = (label: string, re: RegExp) => {
   owned.push({ label, re })
+  learned += 1
+}
+
+/** All this process knows secrets by (fingerprints and shapes, no value), for a thread of its own
+ * that redacts for it (redactor.ts); `learned` says which knowledge it is. */
+export const knowledge = () => ({ learned, sets, owned })
+export type Knowledge = ReturnType<typeof knowledge>
+
+/** Another thread's knowledge, in place of this one's. */
+export const takeKnowledge = (k: Knowledge) => {
+  sets.clear()
+  for (const [from, known] of k.sets) {
+    sets.set(from, known)
+  }
+  owned.splice(0, owned.length, ...k.owned)
 }
 
 /** Each secret in `text`: where it is (UTF-16) and its name. */

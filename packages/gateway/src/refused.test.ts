@@ -1,6 +1,6 @@
-// Dec 22: two agents asked expectations and scripts for columns they lack (`payload`, `item`), three
-// times in a row; each was told which columns there are, and the three were filed as the brain
-// failing. A no to what the caller sent is a refusal through the gateway's real dispatch: its words
+// Dec 22: three queries in a row were told of a column their source lacks, and were filed as the
+// brain failing: an agent's guess (`item`), then two that gave `space`, which the tool itself read as
+// the log's `payload.space` on sources with a `space` of their own. A no to what the caller sent is a refusal through the gateway's real dispatch: its words
 // come back and nothing is filed. The database failing, or a command nothing here knows, still is.
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -11,6 +11,7 @@ import {
   Brain,
   flushErrors,
   messagesConfig,
+  PostMessage,
   sendErrorsTo,
   spacesConfig,
   userConfig,
@@ -147,6 +148,27 @@ for (const [name, args, why] of REFUSALS) {
     expect(got.filed).toEqual([])
   })
 }
+
+test("space is the source's own column, and the log's payload.space", async () => {
+  await runtime.runPromise(
+    Effect.gen(function* saying() {
+      const brain = yield* Brain
+      yield* brain.dispatch({
+        id: "said",
+        type: PostMessage.type,
+        source: "agent",
+        payload: { space: "home", text: "Here" },
+      })
+    }),
+  )
+  const messages = await again("query", { from: "messages", space: "home", fields: ["text"] })
+  expect(messages.words).toBe('{"rows":[{"text":"Here"}]}')
+  const log = await again("query", { type: "message.", space: "home", fields: ["payload.text"] })
+  expect(log.words).toBe('{"events":[{"payload.text":"Here"}]}')
+  const spaces = await again("query", { from: "spaces", space: "home" })
+  expect(spaces.words).toContain("spaces has no column space")
+  expect(fails(spaces.last)).toBe(false)
+})
 
 test("a field with a quote in it is a path like any other", async () => {
   const got = await again("query", { since: 5, where: [{ field: "payload.it's", value: 1 }] })

@@ -146,8 +146,12 @@ pub fn shown(parts: Vec<Part>, mode: Mode, ratio: Option<f32>, at: Option<crate:
                         .overflow_hidden()
                         .on_click(move |_, window, cx| open(i, window, cx))
                         .on_mouse_down(gpui::MouseButton::Right, menu)
+                        // As wide as its own shape, from its header: before it's decoded, and cut, not made lower, past the most.
                         .map(|d| match picture {
-                            Some(p) => d.child(img(p).h(h).max_w(l.z(420.)).object_fit(ObjectFit::Cover)),
+                            Some(p) => {
+                                let wide = crate::widgets::basic::ratio_of(&p).map_or(h, |r| (h * r).min(l.z(420.)));
+                                d.child(img(p).h(h).w(wide).object_fit(ObjectFit::Cover))
+                            }
                             None => d.w(h),
                         })
                         .child(switch_ui::kit::wash(&l, gpui::px(0.)))

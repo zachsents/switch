@@ -74,8 +74,8 @@ pub enum Part {
         #[serde(skip_serializing_if = "no")]
         ruled: bool,
     },
-    /// Kids one over another, the last on top, all in the first one's box (or the style's size). A
-    /// kid with a `place` sits there; one without fills.
+    /// Kids one over another, the last on top, in one box as big as the biggest of them (or the style's
+    /// size). A kid with a `place` sits there, and doesn't count; one without fills.
     Over,
     /// Its one kid, scrolled. `stick` keeps the end in sight as it grows, until the person scrolls up.
     Scroll {
@@ -150,8 +150,9 @@ pub enum Part {
     },
     Field(Field),
     /// A day, a time, or both; `placeholder` is what it says while it holds none. Its `Change` is ISO:
-    /// "2026-12-24", "09:30", "2026-12-24T09:30".
-    When { value: String, date: bool, time: bool, #[serde(skip_serializing_if = "String::is_empty")] min: String, #[serde(skip_serializing_if = "String::is_empty")] max: String, #[serde(skip_serializing_if = "String::is_empty")] placeholder: String },
+    /// "2026-12-24", "09:30", "2026-12-24T09:30", and with `seconds` "09:30:15". `cycle` is the hours on its
+    /// clock, 12 or 24 (0: the app's own).
+    When { value: String, date: bool, time: bool, #[serde(skip_serializing_if = "String::is_empty")] min: String, #[serde(skip_serializing_if = "String::is_empty")] max: String, #[serde(skip_serializing_if = "String::is_empty")] placeholder: String, #[serde(skip_serializing_if = "plain")] cycle: u32, #[serde(skip_serializing_if = "no")] seconds: bool },
     /// Rows on a wheel, the middle one chosen (a phone's own wheel). Its `Change` is the value.
     Wheel { options: Vec<Opt>, value: String },
 
@@ -179,6 +180,7 @@ pub enum Part {
     // ---------------------------------------------------------------- live
     Feed(Feed),
     Model(Model),
+    /// A film. `title` is what it's called, said aloud: it isn't drawn (its words are a part of their own, under it).
     Video { src: String, #[serde(skip_serializing_if = "String::is_empty")] poster: String, #[serde(skip_serializing_if = "String::is_empty")] captions: String, #[serde(skip_serializing_if = "String::is_empty")] title: String, #[serde(skip_serializing_if = "no")] autoplay: bool, #[serde(skip_serializing_if = "no")] muted: bool, #[serde(skip_serializing_if = "no")] again: bool },
     Audio { src: String, #[serde(skip_serializing_if = "String::is_empty")] title: String, #[serde(skip_serializing_if = "String::is_empty")] by: String },
     /// What `Ui::canvas` draws in its box, transparent where nothing's painted: once, again when `seq`

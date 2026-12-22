@@ -12,9 +12,9 @@
 #   ship.sh <sha>                    the loop; the release's own copy keeps watching after it
 #   ship.sh watch <sha> <prev>       N minutes of health after a swap, then it's proven
 #   ship.sh rollback <sha> <prev>    puts <prev> back if <sha> is still live
-#   ship.sh swap <sha> <label> [pause]  under brain.lock: turns paused, core stopped, brain held
-#                                    at rest, <sha> live while it's backed up (compressed, never a
-#                                    clone) under swap-backup.lock
+#   ship.sh swap <sha> <label> [pause]  under brain.lock: what holds the brain waited out, then turns
+#                                    paused, core stopped, brain held at rest, <sha> live while it's
+#                                    backed up (compressed, never a clone) under swap-backup.lock
 #   ship.sh settle                   under landings.lock: the landings the live release has dropped
 #   ship.sh compress                 deploy backups compressed, under tidy.lock
 #   ship.sh tidy                     after a deploy: backups compacted, old ones and old releases gone
@@ -79,6 +79,14 @@ now() { perl -MTime::HiRes=time -e 'printf "%.1f", time'; }
 since() { perl -e "printf '%.1f', $(now) - $1"; }
 # A time from now() in epoch ms.
 ms() { perl -e "printf '%.0f', $1 * 1000"; }
+
+# Waits up to <secs> for what holds the lock ~/.switch/<file>, and says so past a second.
+cleared() {
+  tq=$(now)
+  lk "$1" "$S/$2" true 2>/dev/null || return 1
+  waited=$(since "$tq")
+  [ "${waited%.*}" -lt 1 ] || say "waited $waited s for $3"
+}
 
 # The core's unit. The gateway key comes from the login profile into the plist (0600), never a log.
 # On Linux, a systemd user unit (this user lingers, so it runs with no one logged in); its key, from
@@ -295,7 +303,6 @@ tidy_releases() {
     [ "$r" = "$live" ] || [ "$r" = "$prev" ] || [ ! -f "$S/releases/$r/stores-before" ] ||
       rm -f "$S/releases/$r"/host-*.zip "$S/releases/$r"/host-*.tar.gz "$S/releases/$r"/host-*.tar.gz.sha256
   done
-  rm -rf "$S/canary"
 }
 
 # The schema of every store the core keeps (the brain, the vault, the rest), one line each. A
@@ -456,11 +463,11 @@ hold_brain() {
 
 # The job hold_brain starts: the read transaction, the backup inside it, then the transaction's end.
 # A connection that writes nothing, not read-only: one that's read-only can't open a WAL its last
-# writer took away.
+# writer took away. The lock is free by now, but for the instant one who waited on it has it.
 swap_backup() {
   b=$1
   t0=$(now)
-  lk 0 "$S/swap-backup.lock" sqlite3 -bail -cmd ".timeout 10000" "$S/brain.db" >/dev/null <<SQL
+  lk 5 "$S/swap-backup.lock" sqlite3 -bail -cmd ".timeout 10000" "$S/brain.db" >/dev/null <<SQL
 BEGIN;
 SELECT count(*) FROM sqlite_schema;
 .system touch '$b.held'
@@ -1095,10 +1102,7 @@ canary_base() {
 # it. Run where the core runs; fails (exit 1) with the live core untouched, the release marked bad.
 canary() {
   rel=$1 t0=${2:-$(now)}
-  tq=$(now)
-  lk 900 "$S/tidy.lock" true 2>/dev/null || true
-  waited=$(since "$tq")
-  [ "${waited%.*}" -lt 1 ] || say "waited $waited s for the last deploy's tidy"
+  cleared 900 tidy.lock "the last deploy's tidy" || true
   canary=$S/canary
   # A free port, never a fixed one: other cores run on this machine too.
   CANARY_PORT=$(free_port)
@@ -1211,7 +1215,14 @@ SQL
 # then 138.7 s against 8 s, Dec 10 03:32-03:36, beside the 3:30 nightly). The backup's background
 # priority didn't hold it off: Linux's idle I/O class is BFQ's alone. One running is waited out
 # (15 min at most, then the canary runs beside it); one due meanwhile waits for the canary's end.
+# Not where backups are paced (service-only: backup.ts, detach) and the canary reads no whole brain:
+# nine beside a swap's, paced alike, served as soon as those alone (16.8 s, 18.0 s, Dec 13 to 18),
+# and waiting cost a deploy 3 min, 14 at worst (Dec 22).
 held_canary() {
+  if grep -q '"service-only"' "$S/config.json" 2>/dev/null; then
+    sh "$SELF" canary "$sha" "$t0" || exit 1
+    return 0
+  fi
   rm -f "$rel/canary.ran"
   tq=$(now)
   lk 900 "$S/backup.lock" sh "$SELF" canary-held "$sha" "$t0" "$tq" && { rm -f "$rel/canary.ran"; return 0; }
@@ -1306,15 +1317,12 @@ landed() {
   say "$sha landing recorded: $said"
 }
 
-# The swap's backup tested where it landed, then handed to the core's backup.
+# The swap's backup tested where it landed, as soon as it has, then handed to the core's backup.
 backed_up() {
   sha=$1
-  b=$(deploy_backups | head -1)
-  case $b in
-    ????????-??????-"$sha".db.zst) ;;
-    *) say "FAILED: missing swap backup for $sha"; return 1 ;;
-  esac
-  (set -o pipefail; uncached in "$S/backups/$b" | zstd -q -t) 2>/dev/null || { say "the swap's backup $b is damaged"; return 1; }
+  b=$(deploy_backups | grep -E "^[0-9]{8}-[0-9]{6}-$sha\.db\.zst$" | head -1)
+  [ -n "$b" ] || { say "FAILED: missing swap backup for $sha"; return 1; }
+  (set -o pipefail; uncached in "$S/backups/$b" | zstd -q -t) 2>/dev/null || { say "FAILED: the swap's backup $b is damaged"; return 1; }
   curl -sf -m 15 --retry 4 --retry-all-errors --retry-delay 5 -X POST "http://127.0.0.1:$PORT/backup?label=$sha&brain=$S/backups/${b%.zst}" >/dev/null ||
     say "backup: the core didn't take it"
 }
@@ -1367,6 +1375,9 @@ ship() {
   [ "$prev" = none ] && prev=''
   [ "$prev" = "$sha" ] && prev=$(cat "$S/previous" 2>/dev/null || echo '')
   [ -n "$prev" ] && echo "$prev" > "$S/previous"
+  # The last swap's backup still has the brain: waited out here, since the gap between turns looked
+  # for next would be gone by its end.
+  cleared 900 swap-backup.lock "the last swap's backup" || { say "the last swap's backup is still running after 15 min"; exit 75; }
   hold "$sha" "$rel/hold.json"
   wait_for_turns "$sha"
   go_live
@@ -1513,9 +1524,12 @@ ready() {
 # $sha swapped in for $prev, healthy, or rolled back.
 go_live() {
   [ -f "$(unit_file)" ] || core_unit
-  # The swap holds brain.lock, so migrate never writes while the core changes hands.
+  # The offline seal rewrites what a backup copies, so that swap alone has backup.lock: before
+  # brain.lock, which a backup under way may be waiting for.
+  alone=''
+  [ ! -f "$S/seal-connections" ] || alone=-alone
   tw=$(now)
-  if ! lk 600 "$S/brain.lock" sh "$rel/ship.sh" swap "$sha" "$sha" pause; then
+  if ! sh "$rel/ship.sh" "swap-in$alone" "$sha"; then
     # The swap has put a core back either way: <sha>'s, checked below, or the one before it.
     if [ "$(live)" != "$sha" ]; then
       say "FAILED: $sha's swap failed before it went live; ${prev:-the last release} still serves"
@@ -1546,21 +1560,26 @@ lanes() {
 }
 
 case ${1:-} in
-  # swap-backup.lock covers the pinned read, not verification or the core's snapshot (restic).
-  # Wait for both before pausing turns. The swap holds backup.lock through startup, so the
-  # reader can pin the checkpoint at once but starts compressing only once the core serves.
-  swap|backed-up)
-    lk 900 "$S/swap-backup.lock" true || { say "the swap's backup is still running after 15 min"; exit 1; }
-    lane=$1
-    shift
-    lk - "$S/backup.lock" sh "$SELF" "${lane}-held" "$@"
+  # The swap holds brain.lock, so migrate never writes while the core changes hands.
+  swap-in) lk 600 "$S/brain.lock" sh "$SELF" swap "$2" "$2" pause ;;
+  swap-in-alone) lk - "$S/backup.lock" sh "$SELF" swap-in "$2" ;;
+  # All that can hold the brain, waited out before a turn is paused: the last swap's backup, and a
+  # nightly's copy of the live one, which gives way to brain.lock (backup.sh). Never the rest of a
+  # backup, which reads copies of its own: beside one, paced, the core was down no longer than
+  # alone (5.2 s, 4.7 s, Dec 13 to 18), and waiting for it held 14 swaps of 81 for 9 to 65 min.
+  swap)
+    cleared 900 swap-backup.lock "the last swap's backup" || { say "FAILED: the last swap's backup is still running after 15 min"; exit 1; }
+    cleared 60 brain-copy.lock "a backup's copy of the brain" || { say "FAILED: a backup's copy of the brain didn't give way in a minute"; exit 1; }
+    swap "$2" "$3" "${4:-}"
     ;;
-  swap-held) swap "$2" "$3" "${4:-}" ;;
   swap-backup) swap_backup "$2" ;;
   backup-brain) backup_brain "$2" ;;
-  backup-brain-low) lk - "$S/backup.lock" sh "$SELF" backup-brain-held "$2" ;;
-  backup-brain-held) background sh "$SELF" backup-brain "$2" ;;
-  backed-up-held) backed_up "$2" ;;
+  # Pinned at once, compressed once the swap lets brain.lock go: the core serves by then.
+  backup-brain-low) lk 60 "$S/brain.lock" true || true; background sh "$SELF" backup-brain "$2" ;;
+  backed-up)
+    lk 900 "$S/swap-backup.lock" true || { say "FAILED: the swap's backup is still running after 15 min"; exit 1; }
+    backed_up "$2"
+    ;;
   warm) [ ! -f "$S/brain.db" ] || background cat "$S/brain.db" >/dev/null ;;
   settle) settle ;;
   compress) compress ;;
@@ -1576,7 +1595,7 @@ case ${1:-} in
   app-low) background sh "$SELF" app "$2" ;;
   bundle) bundle "$2" || exit 1 ;;
   notarize) notarize "$2" || exit 1 ;;
-  canary) canary "$S/releases/$2" ;;
+  canary) canary "$S/releases/$2" "${3:-}" ;;
   canary-held)
     touch "$S/releases/$2/canary.ran"
     w=$(since "$4")

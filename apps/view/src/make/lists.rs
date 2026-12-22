@@ -584,7 +584,7 @@ impl Cx<'_> {
     }
 
     /// A choice that can be made as it's typed: the words find one, and a last line makes one of them. Several are
-    /// small keys over the field, a press taking one out.
+    /// before the field, each with a key that takes it out.
     fn made(&mut self, n: &Rc<Node>, i: &In, many: bool) -> View {
         let (id, off) = (self.id(n, i), self.off(n, i));
         let pop = format!("{id}.pop");
@@ -596,10 +596,26 @@ impl Cx<'_> {
         let asked = typed.unwrap_or_default();
         let lines = if self.ui.held(&pop).open { findable(self.ui, n, &i.at, many, &asked) } else { vec![] };
         let now = lit(self.ui, &pop, &lines, !asked.trim().is_empty());
-        let bare = words.is_empty();
-        let mut field = self.typed_in(n, i, words, (1, 1), finds(many));
-        if many && bare && !held.is_empty() {
-            own(&mut field, &id).on.keys.push("Backspace".into());
+        let empty = words.is_empty();
+        let mut field = if many { self.typing(n, i, words, (1, 1), finds(many)) } else { self.typed_in(n, i, words, (1, 1), finds(many)) };
+        if many {
+            if let Part::Field(f) = &mut field.part {
+                f.bare = true;
+            }
+            if empty && !held.is_empty() {
+                field.on.keys.push("Backspace".into());
+            }
+            let glyph = self.said(n, "icon", i);
+            let mut kids: Vec<View> = (!glyph.is_empty()).then(|| self.glyph(format!("{id}.i"), &glyph, Some(&self.look.ink2))).into_iter().collect();
+            for v in &held {
+                let name = format!("{id}.chosen.{}", text(v));
+                kids.push(self.chip(&name, &named(v), off));
+                if !off {
+                    let (n, at, v) = (n.clone(), i.at.clone(), v.clone());
+                    self.on_press(&format!("{name}.x"), move |ui| drop_one(ui, &n, &at, &v));
+                }
+            }
+            field = self.chips(format!("{id}.chosen"), kids, field);
         }
         let (kn, at) = (n.clone(), i.at.clone());
         let take = move |ui: &mut Ui, e: &Entry| {
@@ -612,33 +628,8 @@ impl Cx<'_> {
             self.hand(&id, move |ui, e| making(ui, &n, &at, many, e));
         }
         let v = self.dropped(n, i, field, rows);
-        let label = self.label(n, i);
-        let mut v = self.labelled(i, &label, v, true);
-        if many && !held.is_empty() {
-            let x = if i.alone() { self.sizes().inset } else { 0. };
-            let keys = held.iter().map(|v| self.chosen_key(n, i, v, &named(v), off)).collect();
-            let mut keys = View::across(format!("{id}.chosen"), 4., keys).style(|s| s.pad = [4., x, 4., x]).said(|s| s.role = Some(Role::Group));
-            if let Part::Flow { wrap, line_gap, .. } = &mut keys.part {
-                (*wrap, *line_gap) = (true, 4.);
-            }
-            v = View::down(format!("{id}.many"), 0., vec![keys, v]);
-        }
+        let v = self.labelled(i, &self.label(n, i), v, true);
         self.noted(n, i, v)
-    }
-
-    /// One of several that are chosen, as a small key that takes it out.
-    fn chosen_key(&mut self, n: &Rc<Node>, i: &In, v: &Value, label: &str, off: bool) -> View {
-        let id = format!("{}.chosen.{}", self.id(n, i), text(v));
-        let mut key = self.key(&id, KeyLook::Key, label, "").said(|s| (s.label, s.off) = (format!("Remove {label}"), off));
-        if let Part::Key { size, .. } = &mut key.part {
-            *size = KeySize::Small;
-        }
-        key.kids.push(self.glyph_at(format!("{id}.x"), "x", self.sizes().glyph - 3., Some(&self.look.ink2)));
-        if !off {
-            let (n, at, v) = (n.clone(), i.at.clone(), v.clone());
-            self.on_press(&id, move |ui| drop_one(ui, &n, &at, &v));
-        }
-        key
     }
 
     /// What an empty field asks for: its `placeholder:`, else these words.
@@ -646,17 +637,19 @@ impl Cx<'_> {
         Some(self.said(n, "placeholder", i)).filter(|p| !p.is_empty()).unwrap_or_else(|| words.into())
     }
 
-    /// The field of a control that's typed in, bare on a line of its own, its glyph before it. Empty, it `asks`.
-    fn typed_in(&mut self, n: &Rc<Node>, i: &In, words: String, lines: (u16, u16), asks: &str) -> View {
+    /// The field of a control that's typed in. Empty, it `asks`.
+    fn typing(&mut self, n: &Rc<Node>, i: &In, words: String, lines: (u16, u16), asks: &str) -> View {
         let (id, off) = (self.id(n, i), self.off(n, i));
-        let field = Field { seq: self.seq(&id, &words), value: words, placeholder: self.asking(n, i, asks), lines, long: lines != (1, 1), bare: i.alone(), ..Field::default() };
+        let field = Field { seq: self.seq(&id, &words), value: words, placeholder: self.asking(n, i, asks), lines, long: lines != (1, 1), bare: self.bare(i), ..Field::default() };
         let mut v = View::new(&id, Part::Field(field)).said(|s| (s.label, s.off) = (self.name(n, i), off)).style(|s| s.grow = 1.);
         v.on.keys = names(&["ArrowDown", "ArrowUp"]);
-        let glyph = self.said(n, "icon", i);
-        if glyph.is_empty() {
-            return v;
-        }
-        View::across(format!("{id}.glyphed"), 6., vec![self.glyph(format!("{id}.i"), &glyph, Some(&self.look.ink2)), v])
+        v
+    }
+
+    /// The same, its glyph before it.
+    fn typed_in(&mut self, n: &Rc<Node>, i: &In, words: String, lines: (u16, u16), asks: &str) -> View {
+        let v = self.typing(n, i, words, lines, asks);
+        self.glyphed(&self.id(n, i), &self.said(n, "icon", i), v)
     }
 
     /// The lines under a field, `take`n by a press.
@@ -782,7 +775,7 @@ impl Cx<'_> {
 
     /// A message to write. A word that starts with the trigger opens who it may be, and picking one finishes it.
     pub fn mention(&mut self, n: &Rc<Node>, i: &In, _: &Tokens) -> Option<View> {
-        let (s, id, off) = (self.sizes(), self.id(n, i), self.off(n, i));
+        let (id, off) = (self.id(n, i), self.off(n, i));
         let pop = format!("{id}.pop");
         let words = text(&self.first(n, i)).into_owned();
         let lines = if self.ui.held(&pop).open { called(self.ui, n, &i.at, upto(self.ui, &id, &words).0).map(|c| c.lines).unwrap_or_default() } else { vec![] };
@@ -840,14 +833,7 @@ impl Cx<'_> {
             });
         }
         let v = self.dropped(n, i, field, rows);
-        let label = self.label(n, i);
-        let mut kids = vec![];
-        if !label.is_empty() {
-            kids.push(self.words(format!("{id}.label"), label, s.body, Some(&self.look.ink2)));
-        }
-        kids.push(v);
-        let v = View::down(format!("{id}.line"), 4., kids);
-        let v = if i.alone() { v.style(|st| st.pad = [4., s.inset, 6., s.inset]).edge(2, Weight::Hair) } else { v };
+        let v = self.beneath(i, &self.label(n, i), v);
         Some(self.noted(n, i, v))
     }
 }
@@ -1745,12 +1731,13 @@ impl Cx<'_> {
     fn axis(&self, n: &Node, i: &In, scale: &Scale) -> View {
         let (s, l, id) = (self.sizes(), &self.look, format!("{}.axis", self.id(n, i)));
         let name = [self.said(n, "name", i), self.label(n, i), "Span".into()].into_iter().find(|w| !w.is_empty()).unwrap_or_default();
-        // No more figures than there's room for, side by side.
-        let room = f64::from(self.ui.env.width.unwrap_or(400.)) * 0.5 / 56.;
+        // No more figures than there's room for, side by side; the last runs on over the bars' own figures.
+        let room = f64::from(((self.ui.env.width.unwrap_or(400.) - 2. * s.inset) * 0.64 - 68.) / 56.);
         let most = self.num(n, "ticks", i).unwrap_or(8.).min(room).max(1.);
         let ticks = scale.ticks(most as usize).into_iter().map(|at| {
             let mut v = self.words(format!("{id}.{at}"), self.took(at), s.figure, Some(&l.ink2));
             v.style.place = Some(Place { top: Some(Len::Pt(0.)), left: Some(Len::Of { of: scale.share(at) }), ..Place::default() });
+            v.style.w = Some(Len::Pt(72.));
             v
         });
         let track = View::down(format!("{id}.track"), 0., ticks.collect()).style(|st| st.h = Some(Len::Pt(s.figure.line)));
@@ -1831,7 +1818,7 @@ impl Scale {
         if self.to > self.from { ((at - self.from) / (self.to - self.from)).clamp(0., 1.) as f32 } else { 0. }
     }
 
-    /// Round moments along it, at most so many, none at its very end.
+    /// Round moments along it, at most so many.
     fn ticks(&self, most: usize) -> Vec<f64> {
         let long = self.to - self.from;
         if long <= 0. {
@@ -1841,7 +1828,7 @@ impl Scale {
         let ten = 10f64.powf(rough.log10().floor());
         let step = [1., 2., 5., 10.].into_iter().map(|f| f * ten).find(|s| *s >= rough).unwrap_or(ten * 10.);
         let first = (self.from / step).ceil();
-        (0..most).map(|k| (first + k as f64) * step).take_while(|t| *t <= self.to - step + step * 1e-9).map(|t| (t * 1e6).round() / 1e6).collect()
+        (0..most).map(|k| (first + k as f64) * step).take_while(|t| *t <= self.to + step * 1e-9).map(|t| (t * 1e6).round() / 1e6).collect()
     }
 }
 
@@ -2487,10 +2474,13 @@ mod tests {
         assert_eq!(field_of(&m.at("n1")).value, "", "the field is ready for the next");
         m.press("n1.o.blue");
         assert_eq!(m.get("t"), json!(["red", "blue", "green"]));
-        assert_eq!(m.at("n1.chosen.red").said.label, "Remove red");
-        m.press("n1.chosen.red");
+        assert_eq!(m.at("n1.chosen.red.x").said.label, "Remove red");
+        m.press("n1.chosen.red.x");
         m.key("n1", "Backspace");
         assert_eq!(m.get("t"), json!(["blue"]), "Backspace in an empty field takes the last");
+        // They're before the field on its line, and what's found is under the whole of it.
+        let line = m.at("n1.pop").kids[0].clone();
+        assert_eq!((line.id.as_str(), line.kids.iter().map(|k| k.id.as_str()).collect::<Vec<_>>()), ("n1.chosen", vec!["n1.chosen.blue", "n1"]));
     }
 
     #[test]
@@ -2818,9 +2808,9 @@ mod tests {
     #[test]
     fn a_scale_is_marked_at_round_moments() {
         let mut m = Made::on(Env { width: Some(1000.), ..Env::default() }, "waterfall @spans\n", spans());
-        assert_eq!(words(&m.at("n1.axis.track")), "200 ms 400 ms 600 ms 800 ms");
+        assert_eq!(words(&m.at("n1.axis.track")), "200 ms 400 ms 600 ms 800 ms 1,000 ms");
         let mut m = Made::on(Env { width: Some(1000.), ..Env::default() }, "waterfall @spans ticks:2\n", spans());
-        assert_eq!(words(&m.at("n1.axis.track")), "500 ms");
+        assert_eq!(words(&m.at("n1.axis.track")), "500 ms 1,000 ms");
         let mut m = Made::on(Env { width: Some(240.), ..Env::default() }, "waterfall @spans\n", spans());
         assert_eq!(words(&m.at("n1.axis.track")), "500 ms", "no more than there's room for");
     }

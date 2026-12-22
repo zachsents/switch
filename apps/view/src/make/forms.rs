@@ -1152,18 +1152,31 @@ impl Cx<'_> {
     }
 
     /// A control taller than a line, its label over it.
-    fn beneath(&self, i: &In, label: &str, control: View) -> View {
-        let s = self.sizes();
+    pub(super) fn beneath(&self, i: &In, label: &str, control: View) -> View {
         if label.is_empty() && !i.alone() {
             return control;
         }
         let id = control.id.clone();
         let mut kids = vec![control];
         if !label.is_empty() {
-            kids.insert(0, self.words(format!("{id}.label"), label, s.body, Some(&self.look.ink2)));
+            let (kind, ink) = self.named_over();
+            kids.insert(0, self.words(format!("{id}.label"), label, kind, Some(ink)));
         }
-        let v = View::down(format!("{id}.line"), 4., kids);
-        if i.alone() { v.style(|st| st.pad = [s.gap / 2., s.inset, s.gap / 2., s.inset]).edge(2, Weight::Hair) } else { v }
+        self.stood(i, View::down(format!("{id}.line"), self.under_label(), kids))
+    }
+
+    /// Between a label and the control under it.
+    fn under_label(&self) -> f32 {
+        if self.phone() { 5. } else { 4. }
+    }
+
+    /// Room round a control and the label over it, where they're down the widget.
+    fn stood(&self, i: &In, v: View) -> View {
+        if !i.alone() {
+            return v;
+        }
+        let (x, y) = (self.sizes().inset, if self.phone() { 8. } else { self.sizes().gap / 2. });
+        self.line_under(i, v.style(|st| st.pad = [y, x, y, x]))
     }
 
     /// A control no wider than itself: at its line's end after its label, else at its start.
@@ -1175,7 +1188,7 @@ impl Cx<'_> {
     fn pickers(&self, i: &In, label: &str, control: View) -> View {
         let (s, phone) = (self.sizes(), self.phone());
         let day = |v: &View| match v.part {
-            Part::When { date, time, .. } => f32::from(u8::from(date)) * if phone { 122. } else { 90. } + f32::from(u8::from(time)) * if phone { 90. } else { 84. },
+            Part::When { date, time, seconds, .. } => f32::from(u8::from(date)) * if phone { 122. } else { 90. } + f32::from(u8::from(time)) * if phone { 90. } else { 84. } + f32::from(u8::from(seconds)) * 22.,
             Part::Key { .. } => s.row,
             _ => s.gap,
         };
@@ -1220,7 +1233,7 @@ impl Cx<'_> {
         let count = words.chars().count();
         let most = self.num(n, "max", i).filter(|m| *m >= 1.).map(|m| m as u32);
         let rows = self.num(n, "rows", i).unwrap_or(3.).clamp(1., 40.) as u16;
-        let mut v = self.typist(n, i, &id, words, Field { lines: (rows, 0), long: true, most, bare: i.alone(), ..Field::default() });
+        let mut v = self.typist(n, i, &id, words, Field { lines: (rows, 0), long: true, most, bare: self.bare(i), ..Field::default() });
         self.keeps_words(n, i);
         if let Some(most) = most {
             let left = (most as usize).saturating_sub(count);
@@ -1240,7 +1253,7 @@ impl Cx<'_> {
         let shown = self.ui.held(&show).open;
         let words = text(&self.first(n, i)).into_owned();
         let fills = if self.on(n, "new", i) { "new-password" } else { "current-password" };
-        let field = self.typist(n, i, &id, words, Field { kind: if shown { FieldKind::Words } else { FieldKind::Secret }, fills: fills.into(), bare: i.alone(), ..Field::default() });
+        let field = self.typist(n, i, &id, words, Field { kind: if shown { FieldKind::Words } else { FieldKind::Secret }, fills: fills.into(), bare: i.alone() || self.phone(), ..Field::default() });
         self.keeps_words(n, i);
         let (glyph, name) = if shown { ("eye-off", "Hide password") } else { ("eye", "Show password") };
         let off = self.off(n, i);
@@ -1251,7 +1264,10 @@ impl Cx<'_> {
                 h.open = !h.open;
             });
         }
-        let both = View::across(format!("{id}.both"), 4., vec![field.style(|s| s.grow = 1.), key]);
+        let mut both = View::across(format!("{id}.both"), 4., vec![field.style(|s| s.grow = 1.), key]);
+        if self.phone() {
+            both = self.in_a_box(both).style(|s| s.pad[1] = 4.);
+        }
         let label = self.label(n, i);
         let v = self.labelled(i, &label, both, true);
         Some(self.ended(n, i, v))
@@ -1446,7 +1462,7 @@ impl Cx<'_> {
                 o.focus = Some(if !one || Some(k) == stop { Focus::Tab } else { Focus::Quiet });
             })
         }).collect();
-        if i.alone() && !across {
+        if i.alone() && !across && !self.phone() {
             self.ruled(&mut kids, Weight::Hair);
         }
         let group = if across {
@@ -1461,12 +1477,13 @@ impl Cx<'_> {
         let v = if across {
             self.labelled(i, &label, group, false)
         } else if label.is_empty() {
-            if i.alone() { group.edge(2, Weight::Hair) } else { group }
+            self.line_under(i, group)
         } else {
-            let s = self.sizes();
-            let head = self.words(format!("{id}.label"), label, s.body, Some(&self.look.ink2));
-            let v = View::down(format!("{id}.line"), 0., vec![self.inset(i, head, self.room(s.body.line)), group]);
-            if i.alone() { v.edge(2, Weight::Hair) } else { v }
+            let (kind, ink) = self.named_over();
+            let head = self.inset(i, self.words(format!("{id}.label"), label, kind, Some(ink)), if self.phone() { 8. } else { self.room(kind.line) });
+            // A phone's lines have room enough of their own under it.
+            let head = if self.phone() { head.style(|st| st.pad[2] = 0.) } else { head };
+            self.line_under(i, View::down(format!("{id}.line"), 0., vec![head, group]))
         };
         Some(self.ended(n, i, v))
     }
@@ -1530,7 +1547,6 @@ impl Cx<'_> {
     /// Words kept as a list: typed and taken with Enter or a comma, each with a key that removes it.
     pub fn tags(&mut self, n: &Rc<Node>, i: &In, _: &Tokens) -> Option<View> {
         let id = self.id(n, i);
-        let s = self.sizes();
         let still = self.still(n, i);
         let tags = tags_of(self.ui, n, &i.at);
         if let Some(own) = n.id.clone().filter(|own| blank(self.ui.store.get(own))) {
@@ -1539,26 +1555,19 @@ impl Cx<'_> {
         let mut kids: Vec<View> = vec![];
         for tag in &tags {
             let name = format!("{id}.{tag}");
-            let mut cell = vec![self.words(format!("{name}.t"), tag, s.small, None)];
+            kids.push(self.chip(&name, tag, still));
             if !still {
-                let key = format!("{name}.x");
-                cell.push(self.only(&key, "x", &format!("Remove {tag}")).style(|s| s.keep = true));
                 let (n, at, tag) = (n.clone(), i.at.clone(), tag.clone());
-                self.on_press(&key, move |ui| {
+                self.on_press(&format!("{name}.x"), move |ui| {
                     let left = tags_of(ui, &n, &at).into_iter().filter(|t| *t != tag);
                     choose(ui, &n, &at, written(left));
                 });
             }
-            kids.push(View::across(name, 2., cell).style(|st| {
-                st.pad = [1., if still { 6. } else { 0. }, 1., 6.];
-                (st.radius, st.keep) = (4., true);
-                st.paint.lines = std::array::from_fn(|_| Some(Edge { weight: Weight::Section, ink: None }));
-            }).said(|a| a.role = Some(Role::ListItem)));
         }
         let words = draft(self.ui, &id, "");
         let placeholder = Some(self.said(n, "placeholder", i)).filter(|p| !p.is_empty()).unwrap_or_else(|| "Add a tag…".into());
         let empty = words.is_empty();
-        let mut field = self.typist(n, i, &id, words, Field { placeholder, bare: true, ..Field::default() }).style(|s| (s.grow, s.min_w) = (1., Some(Len::Pt(90.))));
+        let mut field = self.typist(n, i, &id, words, Field { placeholder, bare: true, ..Field::default() });
         if !still {
             // With nothing typed, Backspace takes the last one back.
             if empty && !tags.is_empty() {
@@ -1566,13 +1575,26 @@ impl Cx<'_> {
             }
             self.types_tags(n, i);
         }
-        kids.push(field);
-        let mut all = View::new(format!("{id}.tags"), Part::Flow { dir: Dir::Across, gap: 4., line_gap: 4., align: Align::Center, justify: Justify::Start, wrap: true });
-        all.kids = kids;
-        all.said.role = Some(Role::List);
+        let all = self.chips(format!("{id}.tags"), kids, field);
         let label = self.label(n, i);
         let v = self.labelled(i, &label, all, true);
         Some(self.ended(n, i, v))
+    }
+
+    /// Words that are kept, and the field more of them are typed in after them: on a phone, in its box.
+    pub(super) fn chips(&self, id: String, mut kids: Vec<View>, field: View) -> View {
+        let phone = self.phone();
+        kids.push(field.style(|s| {
+            (s.grow, s.min_w) = (1., Some(Len::Pt(90.)));
+            if phone {
+                // As tall as they are: its own room to press reaches past them.
+                (s.margin[0], s.margin[2]) = (-6., -6.);
+            }
+        }));
+        let mut all = View::new(id, Part::Flow { dir: Dir::Across, gap: 4., line_gap: 4., align: Align::Center, justify: Justify::Start, wrap: true });
+        all.kids = kids;
+        all.said.role = Some(Role::List);
+        if phone { self.in_a_box(all).style(|s| s.pad = [6., 8., 6., 8.]) } else { all }
     }
 
     fn types_tags(&mut self, n: &Rc<Node>, i: &In) {
@@ -1640,6 +1662,13 @@ impl Cx<'_> {
             a.role = Some(Role::Button);
             (a.label, a.hint, a.off) = (if name.is_empty() { words } else { format!("{words}, {name}") }, hint, still);
         });
+        if self.phone() {
+            // There it's only pressed: a key as wide as a field, in its box.
+            drop = self.in_a_box(drop);
+            if let Part::Flow { justify, .. } = &mut drop.part {
+                *justify = Justify::Center;
+            }
+        }
         if !still {
             drop.on.files = Some(Files { accept, many });
             self.takes_files(n, i);
@@ -1883,7 +1912,6 @@ impl Cx<'_> {
     /// A label over its control, what it's for, and what's wrong with it, once it's been left or sent.
     pub fn field(&mut self, n: &Rc<Node>, i: &In, _: &Tokens) -> Option<View> {
         let id = self.id(n, i);
-        let s = self.sizes();
         let (label, sub, required) = (self.label(n, i), self.second(n, i), self.on(n, "required", i));
         let mut kids = self.kids(n, &In { fielded: true, off: self.off(n, i), ..i.boxed() });
         if kids.is_empty() && label.is_empty() {
@@ -1908,7 +1936,13 @@ impl Cx<'_> {
             }
         }
         if !label.is_empty() {
-            let head = self.words(format!("{id}.label"), label.clone(), s.body, Some(&self.look.ink2));
+            let (kind, ink) = self.named_over();
+            let mut head = self.words(format!("{id}.label"), label.clone(), kind, Some(ink));
+            let needed = required || controls.iter().any(|(k, at)| flagged(self.ui, k, at, "required"));
+            if needed && let Part::Text(t) = &mut head.part {
+                t.runs.push(Run { t: " *".into(), ink: Some(Tone::Danger.ink(&self.look)), ..Run::default() });
+                head.said.label = format!("{label}, required");
+            }
             let head = match controls.first() {
                 Some((k, at)) => self.leads(head, k, &i.at(at)),
                 None => head,
@@ -1916,11 +1950,17 @@ impl Cx<'_> {
             kids.insert(0, head);
         }
         if !sub.is_empty() {
-            kids.push(self.words(format!("{id}.sub"), sub, s.small, Some(&self.look.ink2)));
+            kids.push(self.words(format!("{id}.sub"), sub, self.sizes().small, Some(&self.look.ink2)));
         }
-        kids.extend(wrong.map(|words| self.wrong(&id, &words, &i.boxed())));
-        let v = View::down(&id, 4., kids).said(|a| (a.role, a.label) = (Some(Role::Group), if controls.len() == 1 { String::new() } else { label }));
-        Some(if i.alone() { v.style(|st| st.pad = [s.gap / 2., s.inset, s.gap / 2., s.inset]).edge(2, Weight::Hair) } else { v })
+        if let Some(words) = wrong {
+            if self.phone() && let [(k, at)] = controls.as_slice() {
+                let (control, ink) = (self.id(k, &i.at(at)), Tone::Danger.ink(&self.look));
+                kids.iter_mut().for_each(|v| _ = boxed_in(v, &control, &ink));
+            }
+            kids.push(self.wrong(&id, &words, &i.boxed()));
+        }
+        let v = View::down(&id, self.under_label(), kids).said(|a| (a.role, a.label) = (Some(Role::Group), if controls.len() == 1 { String::new() } else { label }));
+        Some(self.stood(i, v))
     }
 
     /// Fields under a name; `disabled:` turns them all off.
@@ -2017,19 +2057,34 @@ impl Cx<'_> {
 
     /// The app's picker, on what it holds as far as the picker reads one.
     fn picker(&self, id: &str, now: &str, (date, time): (bool, bool), n: &Node, i: &In) -> View {
+        let seconds = time && (self.on(n, "seconds", i) || self.said(n, "granularity", i) == "second");
         let long = match (date, time) {
             (true, false) => 10,
             (false, _) => 5,
             _ => 16,
         };
-        let cut = |s: String, end: &str| match s.get(..long) {
-            Some(s) => s.to_string(),
+        let cut = |s: String, end: &str| {
             // A day alone bounds a day and time from its first minute to its last.
-            None if s.len() == 10 => s + end,
-            None => s,
+            let s = if date && time && s.len() == 10 { s + end } else { s };
+            match s.get(..if seconds { long + 3 } else { long }) {
+                Some(s) => s.to_string(),
+                None if seconds && s.len() == long => s + if end == "T23:59" { ":59" } else { ":00" },
+                None => s,
+            }
         };
         let (min, max) = (bound(self.ui, n, &i.at, "min"), bound(self.ui, n, &i.at, "max"));
-        View::new(id, Part::When { value: cut(now.into(), "T00:00"), date, time, min: cut(min, "T00:00"), max: cut(max, "T23:59"), placeholder: self.said(n, "placeholder", i) }).style(|s| s.keep = true)
+        let cycle = self.num(n, "cycle", i).map_or(0, |c| c as u32);
+        View::new(id, Part::When {
+            value: cut(now.into(), "T00:00"),
+            date,
+            time,
+            min: cut(min, "T00:00"),
+            max: cut(max, "T23:59"),
+            placeholder: self.said(n, "placeholder", i),
+            cycle: if time && matches!(cycle, 12 | 24) { cycle } else { 0 },
+            seconds,
+        })
+        .style(|s| s.keep = true)
     }
 
     /// A key that empties what a picker can't.
@@ -2313,7 +2368,8 @@ impl Cx<'_> {
         let thirds = moves(self.ui, &id);
         let small = place.map(|v| v as f32);
         let seq = small.iter().fold(u32::from(thirds), |s, v| s.wrapping_mul(8191).wrapping_add(v.to_bits()));
-        let shade = self.painted(&format!("{id}.shade"), seq, move |_, f| shade_of(f, small, circle, thirds)).said(|s| s.hidden = true);
+        let zero = Some(Len::Pt(0.));
+        let shade = self.painted(&format!("{id}.shade"), seq, move |_, f| shade_of(f, small, circle, thirds)).style(|s| s.place = Some(Place { top: zero, right: zero, bottom: zero, left: zero })).said(|s| s.hidden = true);
         let over = |name: String| {
             View::new(name, Part::Over).style(|s| s.place = Some(Place { left: share(place[0]), top: share(place[1]), right: share(1. - place[0] - place[2]), bottom: share(1. - place[1] - place[3]) }))
         };
@@ -2488,6 +2544,43 @@ mod tests {
         assert!(!Made::of("card\n  fieldset \"Address\"\n    field \"Street\"\n      input #street\n").ui.empty());
         assert!(!Made::of("input #name \"Name\"\n").ui.empty());
         assert!(Made::of("col\n  heading \"Steps\"\n  input placeholder:\"Add a step\" args:list=a field:label !add\n").ui.empty(), "a list's own box, with no lines over it");
+    }
+
+    #[test]
+    fn a_phones_fields_are_in_a_box_under_their_label() {
+        let jot = "col\n  input #name \"Name\"\n  input #q \"Find\" icon:search\n  password #pw \"Password\"\n  tokens #t \"Tags\" red\n  combobox #c \"Who\" a | b creatable multiple =a\n";
+        let mut m = Made::phone(jot, json!({}));
+        assert!(!field(&mut m, "n2").bare, "alone, its box is its own");
+        for (whole, control) in [("n3.glyphed", "n3"), ("n4.both", "n4"), ("n5.tags", "n5"), ("n6.chosen", "n6")] {
+            let v = m.at(whole);
+            assert!(field(&mut m, control).bare && v.style.radius > 0. && v.style.paint.lines.iter().all(Option::is_some), "{whole}");
+        }
+        for id in ["n2", "n3.glyphed", "n4.both", "n5.tags", "n6.pop"] {
+            let line = m.at(&format!("{id}.line"));
+            assert_eq!((line.kids[0].id.clone(), line.style.pad[0], line.style.paint.lines[2].is_some()), (format!("{id}.label"), 8., false));
+        }
+        // A desk's are lines of their own, their label beside them.
+        let mut m = Made::of(jot);
+        assert!(field(&mut m, "n2").bare && field(&mut m, "n3").bare && m.at("n3.glyphed").style.radius == 0.);
+        assert!(matches!(m.at("n2.line").part, Part::Flow { dir: Dir::Across, .. }) && m.at("n2.line").style.paint.lines[2].is_some());
+    }
+
+    #[test]
+    fn a_field_says_its_needed_and_a_phones_box_is_red_when_its_wrong() {
+        let jot = "col\n  field \"Email\" required\n    input #email kind:email\n  field \"Tags\" error:\"One at least\"\n    tokens #t\n";
+        let ink = |m: &mut Made, id: &str| m.at(id).style.paint.lines[0].as_ref().and_then(|e| e.ink.clone());
+        let red = Some(Tone::Danger.ink(&Look::default()));
+        let mut m = Made::phone(jot, json!({}));
+        assert_eq!((says(&m.at("n2.label")), m.at("n2.label").said.label.as_str()), ("Email *".into(), "Email, required"));
+        assert_eq!((ink(&mut m, "n3"), ink(&mut m, "n5.tags")), (None, red.clone()));
+        m.change("n3", json!("nope"));
+        leave(&mut m, "n3");
+        assert_eq!(ink(&mut m, "n3"), red);
+        let mut m = Made::of(jot);
+        assert_eq!(ink(&mut m, "n5.tags"), None, "a desk's has no box");
+        // Its control may be the one that says so.
+        let mut m = Made::of("col\n  field \"Password\"\n    password #pw new required\n  field \"Nickname\"\n    input #nick\n");
+        assert_eq!((says(&m.at("n2.label")), says(&m.at("n4.label"))), ("Password *".into(), "Nickname".into()));
     }
 
     // ---------------------------------------------------------------- words
@@ -2790,7 +2883,7 @@ mod tests {
     #[test]
     fn a_field_says_whats_wrong_once_its_left() {
         let mut m = Made::of("col\n  field \"Email\" \"We never share it\"\n    input #email kind:email required\n");
-        assert_eq!(m.words(), "Email\nWe never share it");
+        assert_eq!(m.words(), "Email *\nWe never share it");
         let v = m.at("n3");
         assert_eq!((v.said.label.as_str(), v.said.hint.as_str()), ("Email", "We never share it"));
         // An empty one waits to be sent; one being typed isn't wrong yet.
@@ -2888,9 +2981,10 @@ mod tests {
     #[test]
     fn days_and_times_are_iso() {
         let mut m = Made::of("col\n  date #due \"Due\" =2026-12-24 min:today !set\n  time #at \"Starts\" =09:30\n  dateinput #when time max:2026-12-31\n  date #must required =2026-12-24\n");
-        assert_eq!(m.at("n2").part, Part::When { value: "2026-12-24".into(), date: true, time: false, min: "2026-12-19".into(), max: String::new(), placeholder: String::new() });
-        assert_eq!(m.at("n3").part, Part::When { value: "09:30".into(), date: false, time: true, min: String::new(), max: String::new(), placeholder: String::new() });
-        assert_eq!(m.at("n4").part, Part::When { value: String::new(), date: true, time: true, min: String::new(), max: "2026-12-31T23:59".into(), placeholder: String::new() });
+        let when = |value: &str, date: bool, time: bool, min: &str, max: &str| Part::When { value: value.into(), date, time, min: min.into(), max: max.into(), placeholder: String::new(), cycle: 0, seconds: false };
+        assert_eq!(m.at("n2").part, when("2026-12-24", true, false, "2026-12-19", ""));
+        assert_eq!(m.at("n3").part, when("09:30", false, true, "", ""));
+        assert_eq!(m.at("n4").part, when("", true, true, "", "2026-12-31T23:59"));
         m.change("n2", json!("2026-12-24"));
         assert!(m.calls().is_empty());
         m.change("n2", json!("2026-12-25"));
@@ -2900,6 +2994,22 @@ mod tests {
         assert_eq!((m.get("due"), m.there("n2.clear"), m.there("n4.clear"), m.there("n5.clear")), (json!(""), false, false, false));
         m.change("n4", json!("2026-12-24T09:30"));
         assert_eq!(m.get("when"), json!("2026-12-24T09:30"));
+    }
+
+    #[test]
+    fn a_clock_of_24_hours_and_to_the_second() {
+        let mut m = Made::of("col\n  time #at cycle:24 =17:00\n  time #lap seconds =\"00:01\" max:01:00\n  dateinput #when granularity:second max:2026-12-31\n  date #day cycle:24 seconds\n");
+        let when = |m: &mut Made, id: &str| match m.at(id).part {
+            Part::When { value, max, cycle, seconds, .. } => (value, max, cycle, seconds),
+            p => panic!("{p:?}"),
+        };
+        assert_eq!(when(&mut m, "n2"), ("17:00".into(), String::new(), 24, false));
+        assert_eq!(when(&mut m, "n3"), ("00:01:00".into(), "01:00:59".into(), 0, true));
+        assert_eq!(when(&mut m, "n4"), (String::new(), "2026-12-31T23:59:59".into(), 0, true));
+        assert_eq!(when(&mut m, "n5"), (String::new(), String::new(), 0, false), "a day has no clock");
+        m.change("n3", json!("00:01:30"));
+        assert_eq!(m.get("lap"), json!("00:01:30"));
+        assert_eq!(when(&mut m, "n3").0, "00:01:30");
     }
 
     #[test]
@@ -3021,6 +3131,7 @@ mod tests {
         assert_eq!(m.get("crop"), json!({ "x": 100, "y": 50, "width": 800, "height": 400, "rotation": 0, "flipX": false, "flipY": false }));
         assert_eq!((m.at("n2.box").style.aspect, m.at("n2").style.aspect), (Some(2.), None));
         assert_eq!(m.at("n2.crop").style.place.unwrap().left, share(0.1));
+        assert_eq!(m.at("n2.shade").style.place, Some(Place { top: Some(Len::Pt(0.)), right: Some(Len::Pt(0.)), bottom: Some(Len::Pt(0.)), left: Some(Len::Pt(0.)) }), "all of it is under the shade");
         assert_eq!(crop(&cropper("aspect:1", 1000., 500.)), [300, 50, 400, 400, 0]);
         assert_eq!(crop(&cropper("circle", 1000., 500.)), [300, 50, 400, 400, 0]);
         assert_eq!(cropper("aspect:1", 1000., 500.).at("n2").style.aspect, None);
