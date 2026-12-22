@@ -16,6 +16,7 @@ import {
   localMachine,
   Reports,
   Sessions,
+  yielding,
 } from "@switch/agent"
 import {
   agentRoute,
@@ -29,6 +30,8 @@ import {
   Pages,
   pagesConfig,
   pagesRoute,
+  jotConfig,
+  plotIn,
   Preview,
   widgetOf,
   widgetRoute,
@@ -125,6 +128,7 @@ import { notifier, notifyConfig } from "./notify.ts"
 import { reportsConfig } from "./reports.ts"
 import { errorsConfig, errorsReporter, errorsRoute } from "./errors.ts"
 import { errorsWatch } from "./errors-watch.ts"
+import { self } from "./self.ts"
 import { scriptsApp } from "./scripts-app.ts"
 import { usageApp } from "./usage.ts"
 import { eventsRoute, scriptsConfig, scriptsRetire, scriptsRoute } from "./scripts.ts"
@@ -179,6 +183,7 @@ export const brainParts: readonly {
   clocksConfig,
   steerConfig,
   widgetsConfig,
+  jotConfig,
   layoutsConfig,
   prefsConfig,
   reactorsConfig,
@@ -638,7 +643,7 @@ const appsRoute = Layer.unwrap(
 )
 // Widgets for clients: the list, and each one's A2UI messages.
 const widgetsRoute = Layer.unwrap(
-  widgetRoute.pipe(
+  widgetRoute(plotIn(yielding([...self, "plot"]))).pipe(
     Effect.map((fetch) =>
       Layer.mergeAll(
         HttpRouter.add("GET", "/widgets", web(fetch)),

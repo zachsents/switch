@@ -60,6 +60,8 @@ export interface Running {
   context: number
   resetAt: number | null
   interrupted: boolean
+  /** Its program said it took the turn up (`turn.begun`). */
+  begun: boolean
   /** The model it runs on as its provider reports it, once it has. */
   model: string | null
   /** The model its words are tagged with (`turn.model`), when known. */
@@ -97,6 +99,7 @@ export const newTurn = (thread: Thread): Running => ({
   context: thread.context,
   resetAt: null,
   interrupted: false,
+  begun: false,
   model: null,
   tagged: null,
   cutBy: null,
@@ -402,6 +405,18 @@ export const reportBypass = (text: string) => {
     ? { text, bypass: null }
     : { text: text.trimEnd().slice(0, found.index).trimEnd(), bypass: why }
 }
+
+/** Whether a batch holds the program's own word that it took the turn up, or anything it did in it. */
+export const takesUp = (t: Running, batch: readonly CliMessage[]) =>
+  batch.some(
+    (m) =>
+      (m.type === "system" && m.subtype === "init") ||
+      (m.type === "command_lifecycle" &&
+        m.state === "started" &&
+        t.pending.has(m.command_uuid ?? "")) ||
+      m.type === "assistant" ||
+      m.type === "stream_event",
+  )
 
 /** A batch of output as brain events, with the turn's end when it ended. */
 export const absorb = (t: Running, batch: readonly CliMessage[]) => {

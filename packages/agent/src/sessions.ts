@@ -60,6 +60,7 @@ import {
   threadsWaiting,
   TurnEnded,
   TurnInjected,
+  TurnBegun,
   TurnModel,
   TurnStarted,
   TurnSuggested,
@@ -79,7 +80,7 @@ import { adapters, effortRefusal, inShare, overflowRoute, route } from "./route.
 import type { Share } from "./route.ts"
 import type { Image, Runner } from "./provider.ts"
 import { build, recent } from "./transcript.ts"
-import { absorb, endOf, event, newTurn, owe, steerPriority } from "./turn.ts"
+import { absorb, endOf, event, newTurn, owe, steerPriority, takesUp } from "./turn.ts"
 import type { Running } from "./turn.ts"
 import type { ReportsShape, Step } from "./slots.ts"
 
@@ -582,6 +583,15 @@ const retag = (live: Live, t: Running): Incoming[] => {
       model: tagOf(live, id),
     }),
   ]
+}
+
+/** The turn's `turn.begun`, once, when its program says it took it up. */
+const begins = (live: Live, t: Running, batch: readonly CliMessage[]): Incoming[] => {
+  if (t.begun || live.once || !takesUp(t, batch)) {
+    return []
+  }
+  t.begun = true
+  return [event(`${t.id}:begun`, TurnBegun.type, { thread: live.thread, turn: t.id })]
 }
 
 const claudeOnly = (): Subscription => "claude"
@@ -1380,11 +1390,12 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     if (!t) {
       return
     }
+    const begun = begins(live, t, batch)
     const absorbed = absorb(t, batch)
     const { nudge } = absorbed
     const end = absorbed.end === null ? null : yield* refreshedEnd(live, absorbed.end)
     // Its model first, so what the batch's calls write is tagged with it.
-    const drafts = [...retag(live, t), ...absorbed.drafts]
+    const drafts = [...begun, ...retag(live, t), ...absorbed.drafts]
     const back = end === null ? null : yield* readReport(live, t, end)
     if (back !== null) {
       // Not its end yet: the task hears why, and its next end is read again.

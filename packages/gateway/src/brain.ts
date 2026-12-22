@@ -58,6 +58,7 @@ import {
 import type { Pages } from "./pages/pages.ts"
 import { pagesTool, publish } from "./pages/tool.ts"
 import { Preview } from "./preview.ts"
+import { answerWidget, fixWidget, readWidget } from "./jot/tools.ts"
 import { brainName, keepView, readView, surfaceOf } from "./views.ts"
 import type { View } from "./views.ts"
 
@@ -771,6 +772,9 @@ export const brainApp = (sources: readonly QuerySource[]) =>
       unplace,
       show,
       previewHtml,
+      readWidget,
+      answerWidget,
+      fixWidget,
       publish,
       pagesTool,
       who,

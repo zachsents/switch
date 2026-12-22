@@ -1,7 +1,7 @@
-// What the agent makes to show: an A2UI surface of the basic catalog's and Switch's parts, or a
-// page (page.ts). Kept as a blob, so the same view is one blob, named by its hash; it's the brain
+// What the agent makes to show: a widget in Jot (jot/compile.ts), an A2UI surface of the basic
+// catalog's and Switch's parts, or a page (page.ts). Kept as a blob, so the same view is one blob, named by its hash; it's the brain
 // app's widget of that name (`brain/<hash>`), shown in a chat or placed in a space like any app's.
-import { Blobs, hashOf } from "@switch/brain"
+import { Blobs, Brain, defineRead, hashOf } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
 import {
   BASIC_CATALOG,
@@ -12,11 +12,22 @@ import {
   SWITCH_PARTS,
 } from "switch-ext-kit"
 
+import { jotMessages } from "./jot/compile.ts"
+import type { Held } from "./jot/compile.ts"
+import { madeOf } from "./jot/records.ts"
+
 /** The brain app's name: the app a view the agent makes is a widget of. */
 export const brainName = "brain"
 
-/** A view as it's kept: its title, and its surface's messages or its page. */
+const Data = Schema.Record(Schema.String, Schema.Unknown)
+
+/** A view as it's kept: its title, and its Jot with its data, its surface's messages or its page. */
 const View = Schema.Union([
+  Schema.Struct({
+    title: Schema.String,
+    jot: Schema.String,
+    data: Schema.optionalKey(Data),
+  }),
   Schema.Struct({ title: Schema.String, surface: Schema.Array(Schema.Unknown) }),
   Schema.Struct({ title: Schema.String, page: Schema.String }),
 ])
@@ -151,11 +162,17 @@ export const keepView = (view: View) =>
     return stored.hash
   })
 
-/** A kept view by its name, or none. */
+const versionRead = defineRead(
+  "gateway/views/version",
+  (db, name: string) => madeOf(db, name).version,
+)
+
+/** A kept view by its name, or none; one whose Jot was mended reads as it is since. */
 export const readView = (name: string) =>
   Effect.gen(function* reading() {
     const blobs = yield* Blobs
-    const hash = hashOf(name)
+    const brain = yield* Brain
+    const hash = hashOf((yield* brain.read(versionRead, name)) ?? name)
     const at = hash === null ? null : yield* blobs.path(hash)
     if (at === null) {
       return Option.none<View>()
@@ -163,12 +180,33 @@ export const readView = (name: string) =>
     return decodeView(yield* Effect.promise(async () => await Bun.file(at).text()))
   })
 
+/** A widget that's in Jot alone, to a client that doesn't draw Jot: what it needs, in its place. */
+export const outdated = (surfaceId: string): readonly unknown[] => [
+  { version: "1.0", createSurface: { surfaceId, catalogId: BASIC_CATALOG } },
+  {
+    version: "1.0",
+    updateComponents: {
+      surfaceId,
+      components: [{ id: "root", component: "Text", text: "Update Switch", variant: "caption" }],
+    },
+  },
+]
+
+/** A view in Jot as a client that draws it gets it, holding what its #ids were last set to. */
+export const jotViewOf = (
+  view: Extract<View, { readonly jot: string }>,
+  held: Held,
+): readonly unknown[] => jotMessages(SURFACE, view.jot, view.data ?? {}, held)
+
 /**
  * A view as a widget's A2UI messages: its surface as made, or its page in McpApp, the page in the
  * data model, where a client puts its own theme into it.
  */
-export const messagesOf = (view: View): readonly unknown[] =>
-  "surface" in view
+export const messagesOf = (view: View): readonly unknown[] => {
+  if ("jot" in view) {
+    return outdated(SURFACE)
+  }
+  return "surface" in view
     ? view.surface
     : [
         { version: "1.0", createSurface: { surfaceId: SURFACE, catalogId: MCP_CATALOG } },
@@ -195,3 +233,4 @@ export const messagesOf = (view: View): readonly unknown[] =>
           },
         },
       ]
+}
