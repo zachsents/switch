@@ -109,6 +109,8 @@ pub enum Base {
 
 /// What a view answers an event with.
 pub(crate) type Hand = Rc<dyn Fn(&mut Ui, &Event)>;
+/// What a component of the house's draws in its Canvas.
+pub(crate) type Painter = Rc<dyn Fn(&Ui, &Frame) -> Drawing>;
 /// What follows a call, once it's settled: what the tool answered, or what it said went wrong.
 pub(crate) type Then = Rc<dyn Fn(&mut Ui, Result<&Value, &str>)>;
 
@@ -169,6 +171,7 @@ pub struct Ui {
     stale: bool,
     empty: bool,
     hands: HashMap<String, Vec<Hand>>,
+    painters: HashMap<String, Painter>,
     held: HashMap<String, Held>,
     pub(crate) busy: HashMap<String, Busy>,
     calls: HashMap<String, Call>,
@@ -200,6 +203,7 @@ impl Ui {
             stale: false,
             empty: true,
             hands: HashMap::new(),
+            painters: HashMap::new(),
             held: HashMap::new(),
             busy: HashMap::new(),
             calls: HashMap::new(),
@@ -393,7 +397,10 @@ impl Ui {
         self.after()
     }
 
-    pub fn canvas(&mut self, _view: &str, frame: Frame) -> Drawing {
+    pub fn canvas(&mut self, view: &str, frame: Frame) -> Drawing {
+        if let Some(paint) = self.painters.get(view).cloned() {
+            return paint(self, &frame);
+        }
         crate::sample::drawing(&frame)
     }
 
@@ -636,7 +643,7 @@ impl Ui {
         for _ in 0..4 {
             let mut cx = Cx::new(self);
             let view = cx.root(&root);
-            let Out { hands, due, seeds, keen, faults, wrote, builds, shows } = cx.out;
+            let Out { hands, painters, due, seeds, keen, faults, wrote, builds, shows } = cx.out;
             let fresh: Vec<_> = seeds.into_iter().filter(|(id, _)| self.store.get(id).is_null()).collect();
             let again = !fresh.is_empty();
             for (id, v) in fresh {
@@ -650,7 +657,7 @@ impl Ui {
             if *self.view != view {
                 self.view = Rc::new(view);
             }
-            (self.hands, self.due) = (hands, due);
+            (self.hands, self.painters, self.due) = (hands, painters, due);
             for (id, words, seq) in wrote {
                 let h = self.held.entry(id).or_default();
                 (h.words, h.seq) = (words, seq);

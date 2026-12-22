@@ -51,8 +51,14 @@ impl Cx<'_> {
         self.col(n, i, &Tokens::default())
     }
 
-    /// Panels drawn at the key that opens them.
+    /// The `#id`s of panels (and `+float` elements) that float at a key whose `toggles:` opens them: drawn there
+    /// (`anchored`), not in their own place.
     pub fn floating(&self) -> BTreeSet<String> {
         BTreeSet::new()
+    }
+
+    /// A key, with the panel it opens floating by it when there's one.
+    pub fn anchored(&mut self, _n: &Rc<Node>, _i: &In, key: View) -> View {
+        key
     }
 }

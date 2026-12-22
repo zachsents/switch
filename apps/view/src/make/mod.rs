@@ -25,7 +25,7 @@ use crate::color::Tone;
 use crate::env::{Look, Spot};
 use crate::event::{Event, Phase};
 use crate::look::{Sizes, Tokens, Type, ratio};
-use crate::ui::{Hand, Meta, Press, Then, Ui};
+use crate::ui::{Drawing, Frame, Hand, Meta, Painter, Press, Then, Ui};
 use crate::view::*;
 
 /// Something in the widget that can't be drawn, in words for whoever wrote it.
@@ -48,6 +48,7 @@ pub(crate) struct Build {
 #[derive(Default)]
 pub(crate) struct Out {
     pub hands: HashMap<String, Vec<Hand>>,
+    pub painters: HashMap<String, Painter>,
     /// When something in it next changes by itself.
     pub due: Option<f64>,
     /// `#id`s a component starts somewhere when nothing says where.
@@ -108,6 +109,12 @@ impl In {
     /// Down a column in it that keeps its own room.
     pub fn boxed(&self) -> In {
         In { lay: Lay::Down, flush: false, set: false, ..self.clone() }
+    }
+
+    /// In a frame of its own that floats (a popup, a sheet): the frame has no room inside, so its lines run
+    /// to its edges.
+    pub fn framed(&self) -> In {
+        In { at: self.at.clone(), off: self.off, flush: true, ..In::default() }
     }
 
     /// On a line of its own, from edge to edge.
@@ -261,9 +268,9 @@ impl<'u> Cx<'u> {
         i.off || self.on(n, "disabled", i)
     }
 
-    /// Whether `when:` and `unless:` let it draw.
-    fn there(&self, n: &Node, i: &In) -> bool {
-        n.prop("when").is_none_or(|e| truthy(&self.ui.store.eval(e, &i.at))) && !n.prop("unless").is_some_and(|e| truthy(&self.ui.store.eval(e, &i.at)))
+    /// Whether `when:`, `unless:` and its behaviors let it draw.
+    pub fn there(&self, n: &Node, i: &In) -> bool {
+        n.prop("when").is_none_or(|e| truthy(&self.ui.store.eval(e, &i.at))) && !n.prop("unless").is_some_and(|e| truthy(&self.ui.store.eval(e, &i.at))) && !self.shut(n, i)
     }
 
     // ---------------------------------------------------------------- style
@@ -491,8 +498,12 @@ impl<'u> Cx<'u> {
         }
     }
 
-    /// The kids a container draws, for each of its rows when it repeats.
+    /// The kids a container draws, for each of its rows when it repeats: as items to pick, move and go
+    /// through when its behaviors say so.
     pub fn kids(&mut self, n: &Rc<Node>, i: &In) -> Vec<View> {
+        if let Some(kids) = self.group(n, i) {
+            return kids;
+        }
         match self.repeats(n, i) {
             Some(items) => items.iter().filter_map(|it| self.repeated(n, it, i)).collect(),
             None => self.each(&n.kids, i),
@@ -530,6 +541,13 @@ impl<'u> Cx<'u> {
     /// What a view does with what happens to it.
     pub fn hand(&mut self, id: &str, f: impl Fn(&mut Ui, &Event) + 'static) {
         self.out.hands.entry(id.into()).or_default().push(Rc::new(f));
+    }
+
+    /// What a component draws itself, in a Canvas of its own (a color's area, a crop's shade): asked for the
+    /// drawing again whenever `seq` moves or its box changes.
+    pub fn painted(&mut self, id: &str, seq: u32, f: impl Fn(&Ui, &Frame) -> Drawing + 'static) -> View {
+        self.out.painters.insert(id.into(), Rc::new(f));
+        View::new(id, Part::Canvas { seq })
     }
 
     /// Does it on a press.
