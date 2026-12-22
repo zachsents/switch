@@ -1,5 +1,5 @@
-//! The kit's controls and the house's parts, from a view's fields: each on the function its A2UI part
-//! draws with, told what happened as an `Event`.
+//! The kit's controls and the house's parts, from a view's fields: each drawn by its own function
+//! (`house/`), told what happened as an `Event`.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
