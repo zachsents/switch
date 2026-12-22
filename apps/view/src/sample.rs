@@ -472,6 +472,11 @@ fn media() -> Vec<View> {
         View::new("shader", Part::Shader { wgsl: WGSL.into(), msl: MSL.into() }).style(|s| s.h = Some(Len::Pt(120.))),
         View::new("html", Part::Html { html: "<p>Words in <b>HTML</b>, <a href=\"https://example.com\">a link</a>.</p>".into() }),
         View::new("audio", Part::Audio { src: "https://example.com/a.mp3".into(), title: "Episode 12".into(), by: "Its show".into() }),
+        View::new("model", Part::Model(Model { src: wedge(), name: "Wedge".into(), material: "pla_matte".into(), color: Some("#1e5ac8".into()), layer: Some(0.2), up: "z".into(), ..Model::default() })),
+        View::new("model.building", Part::Model(Model { name: "Bracket".into(), busy: true, ..Model::default() })),
+        View::new("model.wrong", Part::Model(Model { name: "Bracket".into(), error: "The wall is thinner than the nozzle".into(), ..Model::default() })),
+        View::new("video", Part::Video { src: "https://example.com/tour.mp4".into(), poster: PLATE.into(), captions: String::new(), title: "A look round".into(), autoplay: false, muted: true, again: true }),
+        View::new("widget", Part::Widget { app: "clock".into(), name: "timers".into(), input: json!({ "which": "kitchen" }) }),
         View::new("diff", Part::Diff {
             title: "Lease".into(),
             before: "May".into(),
@@ -482,6 +487,21 @@ fn media() -> Vec<View> {
             rows: Value::Array(vec![json!({ "k": "=", "t": "Terms", "s": "h2" }), json!({ "k": "~", "p": [["The rent is ", 0], ["900", -1], ["950", 1], [" a month.", 0]] }), json!({ "k": "-", "t": "No pets." }), json!({ "k": "+", "t": "One cat is fine." })]),
         }),
     ]
+}
+
+/// A picture in its own address.
+const PLATE: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='180'%3E%3Crect width='320' height='180' fill='%2300744a'/%3E%3C/svg%3E";
+
+/// A solid in its own address: a ramp, as an STL in words.
+fn wedge() -> String {
+    let corners = [[0, 0, 0], [40, 0, 0], [40, 24, 0], [0, 24, 0], [0, 0, 18], [0, 24, 18]];
+    let faces = [[0, 2, 1], [0, 3, 2], [0, 1, 4], [3, 5, 2], [1, 2, 5], [1, 5, 4], [0, 4, 5], [0, 5, 3]];
+    let face = |f: &[usize; 3]| {
+        let corner = |k: &usize| format!("vertex {} {} {}\n", corners[*k][0], corners[*k][1], corners[*k][2]);
+        format!("facet normal 0 0 0\nouter loop\n{}endloop\nendfacet\n", f.iter().map(corner).collect::<String>())
+    };
+    let stl = format!("solid ramp\n{}endsolid ramp\n", faces.iter().map(face).collect::<String>());
+    format!("data:model/stl,{}", stl.replace(' ', "%20").replace('\n', "%0A"))
 }
 
 const WGSL: &str = "struct U { res: vec2f, mouse: vec2f, time: f32 }

@@ -217,17 +217,18 @@ impl Wires {
     fn toward(&self, ui: &Ui, from: &str, skip: &str, (dx, dy): (f32, f32)) -> Option<String> {
         let middle = |k: &str| self.place(ui, k).map(|[x, y, w, h]| (x + w / 2., y + h / 2.));
         let (x, y) = middle(from)?;
-        let mut best: Option<(bool, f32, &Port)> = None;
+        let mut best: Option<(f32, &Port)> = None;
         for p in self.ports.iter().filter(|p| p.key != from && p.key != skip) {
             let Some((a, b)) = middle(&p.key) else { continue };
             let ahead = (a - x) * dx + (b - y) * dy;
             let aside = ((a - x) * dy + (b - y) * dx).abs();
-            let score = (aside > ahead, ahead + aside * 2.);
-            if ahead > 0.5 && best.is_none_or(|(o, s, _)| score.0 < o || score.0 == o && score.1 < s) {
-                best = Some((score.0, score.1, p));
+            // What lies more to the side than ahead comes after all that's ahead.
+            let far = ahead + aside * 2. + if aside > ahead { 1e6 } else { 0. };
+            if ahead > 0.5 && best.is_none_or(|(least, _)| far < least) {
+                best = Some((far, p));
             }
         }
-        best.map(|(.., p)| p.key.clone())
+        best.map(|(_, p)| p.key.clone())
     }
 
     /// The port a wire let go of here goes to.

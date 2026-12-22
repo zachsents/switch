@@ -180,7 +180,16 @@ pub(crate) fn meta(ui: &Ui) -> Meta {
     // One thing that's a page of its own: a document, or what changed in one.
     let drawn: Vec<_> = root.kids.iter().filter(|k| !matches!(k.kind.as_str(), "meta" | "data" | "logic" | "style" | "def")).collect();
     let fills = |n: &Node| matches!(n.kind.as_str(), "diff" | "markdown");
-    out.fills = fills(root) || matches!(drawn.as_slice(), [one] if fills(one));
+    let page = match drawn.as_slice() {
+        _ if fills(root) => Some(root),
+        [one] if fills(one) => Some(*one),
+        _ => None,
+    };
+    out.fills = page.is_some() || ui.document().is_some();
+    if out.fills && out.title.is_empty() {
+        let said = page.filter(|n| n.kind == "diff").map(|n| ui.store.label(n, &at)).filter(|t| !t.is_empty());
+        out.title = said.unwrap_or_else(|| text(&ui.store.read("title")).into_owned());
+    }
     out
 }
 

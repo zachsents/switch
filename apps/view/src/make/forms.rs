@@ -863,17 +863,19 @@ impl Cut {
         let pic = ui.held(&format!("{id}.pic"));
         let size = |k: usize| number(&pic.value[k]).filter(|v| *v >= 1.);
         let said = |k: &str| ratio(&text(&sized(ui, n, at, k))).map(f64::from);
+        if pic.words != ui.store.said(n, "src", at) {
+            return None;
+        }
         Some(Cut {
             pic: (size(0)?, size(1)?),
             ratio: said("aspect").or_else(|| said("ratio")).or_else(|| flagged(ui, n, at, "circle").then_some(1.)),
             frame: flagged(ui, n, at, "frame"),
         })
-        .filter(|_| pic.words == ui.store.said(n, "src", at))
     }
 
     /// The picture's size as it lies turned.
     fn shown(&self, turn: Turn) -> (f64, f64) {
-        if turn.by % 180 == 0 { self.pic } else { (self.pic.1, self.pic.0) }
+        if turn.by.is_multiple_of(180) { self.pic } else { (self.pic.1, self.pic.0) }
     }
 
     /// The most of it a cut of a shape can keep.
@@ -1931,7 +1933,8 @@ impl Cx<'_> {
             kids.insert(0, self.inset(i, head, self.room(s.heading.line)));
         }
         self.regions.insert(id.clone(), Region::Section);
-        Some(View::down(id, t.space("gap").unwrap_or(0.), kids).said(|a| (a.role, a.label) = (Some(Role::Group), label)))
+        let gap = self.apart(&mut kids, t.space("gap").unwrap_or(0.), i.flush);
+        Some(View::down(id, gap, kids).said(|a| (a.role, a.label) = (Some(Role::Group), label)))
     }
 
     /// Words that name a control somewhere else, and press it.

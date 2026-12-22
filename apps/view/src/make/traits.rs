@@ -820,7 +820,7 @@ mod tests {
         m.wait(1000.);
         m.press("n2.line");
         m.key("n1", "mod+shift+z");
-        assert_eq!(m.get("side") == json!("left"), false, "a new change leaves nothing to redo");
+        assert_ne!(m.get("side"), json!("left"), "a new change leaves nothing to redo");
         let told = m.wait(500.);
         assert!(told.iter().any(|e| matches!(e, Effect::State { values } if values.get("bold").is_some())), "the core hears of it");
 

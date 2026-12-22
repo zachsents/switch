@@ -1,7 +1,7 @@
 //! Words and pictures: text and headings, badges and glyphs, pictures and faces, links, pairs, a figure to
 //! read, documents, and what an empty place says.
 
-use jot_runtime::value::{num, text};
+use jot_runtime::value::{text};
 
 use super::*;
 use crate::color;
@@ -597,10 +597,11 @@ impl Cx<'_> {
             _ => Value::Null,
         };
         let rows = jot_runtime::store::clean(&rows);
-        if rows.as_array().is_none_or(Vec::is_empty) {
+        let title = Some(self.label(n, i)).filter(|t| !t.is_empty()).unwrap_or_else(|| self.said(n, "title", i));
+        // What it's of is said before its lines come.
+        if rows.as_array().is_none_or(Vec::is_empty) && title.is_empty() {
             return None;
         }
-        let title = Some(self.label(n, i)).filter(|t| !t.is_empty()).unwrap_or_else(|| self.said(n, "title", i));
         Some(View::new(self.id(n, i), Part::Diff {
             title,
             before: self.said(n, "before", i),
@@ -643,12 +644,6 @@ impl Cx<'_> {
         self.fault(n, format!("there's no component called \"{}\"", n.kind));
         if n.kids.is_empty() { self.text(n, i, t) } else { self.col(n, i, t) }
     }
-}
-
-/// A figure as JSON holds it, for a value written back.
-pub(crate) fn whole(v: f64, places: i32) -> Value {
-    let k = 10f64.powi(places);
-    num((v * k).round() / k)
 }
 
 #[cfg(test)]

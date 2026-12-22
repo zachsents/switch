@@ -131,3 +131,67 @@ impl Cx<'_> {
         whole
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::event::Effect;
+    use crate::made::{Made, find};
+
+    fn frame() -> Frame {
+        Frame { t: 0., w: 200., h: 100., scale: 2. }
+    }
+
+    #[test]
+    fn a_block_with_no_code_says_so() {
+        let m = Made::of("col\n  text \"a\"\n  canvas\n  shader\n");
+        assert_eq!(m.faults(), vec!["the canvas has no script: put a ```js block under it", "the shader has no code: put a ```wgsl block under it"]);
+    }
+
+    #[test]
+    fn as_tall_as_it_says_or_as_its_shape() {
+        let canvas = |line: &str| Made::of(&format!("canvas {line}\n  ```js\n  frame(() => {{}})\n  ```\n")).at("n1").style;
+        assert_eq!(canvas("").h, Some(Len::Pt(240.)));
+        assert_eq!(canvas("h:[90px]").h, Some(Len::Pt(90.)));
+        let s = canvas("ratio:16/9");
+        assert!(s.h.is_none() && s.aspect.is_some_and(|a| (a - 16. / 9.).abs() < 1e-4), "{s:?}");
+        // With both, what it says is the most it takes.
+        let s = canvas("ratio:2 h:[90px]");
+        assert_eq!((s.h, s.max_w, s.align), (None, Some(Len::Pt(180.)), Some(Align::Center)));
+    }
+
+    #[test]
+    fn a_script_that_breaks_is_said_in_its_place_then_mended() {
+        let mut m = Made::of("col\n  text \"a\"\n  canvas\n    ```js\n    frame(() => {\n      nothing()\n    })\n    ```\n");
+        m.ui.canvas("n3", frame());
+        let after = m.wait(0.);
+        assert!(after.iter().any(|e| matches!(e, Effect::Fault { block, line: Some(2), .. } if block == "canvas")), "{after:?}");
+        assert!(m.words().contains("'nothing' is not defined"), "{}", m.words());
+        m.ui.fixing("n3", true);
+        assert!(m.words().ends_with("Fixing…"), "{}", m.words());
+    }
+
+    #[test]
+    fn a_shader_is_made_for_both_apps() {
+        let wgsl = "fn frag(uv: vec2f) -> vec4f { return vec4f(uv, abs(sin(u.time)), 1.0); }";
+        let mut m = Made::of(&format!("shader h:[80px]\n  ```wgsl\n  {wgsl}\n  ```\n"));
+        let v = m.at("n1");
+        let Part::Shader { wgsl, msl } = &v.part else { panic!("{:?} {:?}", v.part, m.faults()) };
+        assert!(wgsl.contains("sh_vs") && wgsl.contains("sh_fs") && msl.contains("sh_vs") && msl.contains("sh_fs"));
+        assert!(!m.ui.shader("n1", frame()).is_empty());
+        let mut m = Made::of("col\n  text \"a\"\n  shader\n    ```wgsl\n    fn frag(uv: vec2f) -> vec4f { return vec4f(uv, nope, 1.0); }\n    ```\n");
+        assert_eq!(m.faults().len(), 1);
+        assert!(m.words().contains("nope"), "{}", m.words());
+    }
+
+    #[test]
+    fn html_holds_the_widgets_values_and_colors() {
+        let mut m = Made::with("html\n  ```html\n  <p>{@who} has {@n}</p>\n  ```\nstyle\n  ```css\n  p { color: red }\n  ```\n", json!({ "who": "<b>Ada</b>", "n": 3 }));
+        let v = m.view();
+        let Some(Part::Html { html }) = find(&v, &|v| matches!(v.part, Part::Html { .. })).map(|v| &v.part) else { panic!("{}", m.outline()) };
+        assert!(html.contains("<p>&#60;b&#62;Ada&#60;/b&#62; has 3</p>"), "{html}");
+        assert!(html.contains("p { color: red }") && html.contains("--fg:"));
+    }
+}

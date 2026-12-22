@@ -23,10 +23,6 @@ impl Rgb {
         if a == 255 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") }
     }
 
-    pub fn alpha(self, a: f32) -> Rgb {
-        Rgb { a, ..self }
-    }
-
     /// Part of the way to another.
     pub fn mix(self, to: Rgb, by: f32) -> Rgb {
         let m = |a: f32, b: f32| a + (b - a) * by;
