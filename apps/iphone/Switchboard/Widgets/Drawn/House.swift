@@ -96,9 +96,11 @@ private struct JotGallery: View {
   var body: some View {
     let items = node.kids.map { kid -> GalleryItem in
       guard case .image(let image) = kid.own.part else { return GalleryItem(part: AnyView(JotKids([kid]))) }
+      // One that's turned is drawn so: its file isn't.
+      if image.turn != Jot.Turn() { return GalleryItem(part: AnyView(JotImage(node: kid, image: image, boxed: false))) }
       let link = JotPictures.drawn(image.src) ? files[image.src] : image.src
       // One still to be written: what holds its place is its own drawing.
-      guard let link else { return GalleryItem(part: AnyView(JotImage(image: image, boxed: false))) }
+      guard let link else { return GalleryItem(part: AnyView(JotImage(node: kid, image: image, boxed: false))) }
       return GalleryItem(picture: Picture(link: link, alt: image.alt))
     }
     if !items.isEmpty {
