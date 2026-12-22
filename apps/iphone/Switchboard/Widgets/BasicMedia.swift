@@ -268,7 +268,7 @@ struct AudioLine: View {
       .buttonStyle(KeyStyle())
       .accessibilityLabel(model.playing ? "Pause" : "Play")
       Slider(value: Binding(get: { model.at }, set: { model.seek($0) }), in: 0...max(model.length, 0.1), onEditingChanged: { seeking = $0 })
-        .mask(Color.clear)
+        .unpainted()
         .overlay { MachinedTrack(fraction: CGFloat(model.at / max(model.length, 0.1)), pressed: seeking) }
       Figure("\(BasicAudio.clock(model.at)) / \(BasicAudio.clock(model.length))")
     }
