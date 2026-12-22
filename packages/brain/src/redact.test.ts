@@ -57,6 +57,9 @@ test("a record that names a code hides its value alone", () => {
   })
 })
 
+/** A made-up key. */
+const made = (i: number) => Bun.hash(`a${i}`).toString(36) + Bun.hash(`b${i}`).toString(36)
+
 const took = (text: string) => {
   const at = performance.now()
   const out = redact(text)
@@ -64,9 +67,58 @@ const took = (text: string) => {
 }
 
 test("a long line costs what the same words on many lines do", () => {
+  const words = Array.from({ length: 10_000 }, (_, i) => `api_key: ${made(i)}`)
+  const lines = took(words.join("\n"))
+  const line = took(words.join(" | "))
+  expect(line.out.split(" | ")).toEqual(lines.out.split("\n"))
+  expect(line.ms).toBeLessThan(lines.ms * 3)
+})
+
+const KEY = made(1)
+/** An error's key: 16 hex digits, varied enough to look like a secret. */
+const ID = createHash("sha256").update("18").digest("hex").slice(0, 16)
+
+test("an import excuses its own words, not the rest of its line", () => {
+  const imported = "import { apiKey, makeV4Token8Q2xZ7 } from './keys'"
+  expect(redact(imported)).toBe(imported)
+  for (const line of [
+    `${imported}; const api_key = "${KEY}"`,
+    `const api_key = "${KEY}"; ${imported}`,
+    `import { a } from "./a"; api_key="${KEY}"; import { b } from "./b"; auth_token="${KEY}x"`,
+    // Named by the import's last word, but outside it.
+    `["import { a } from './token'","${KEY}"]`,
+    // Cut before its closing quote: what follows isn't its module's name.
+    `import { a } from './a api_key=${KEY} and 'b'`,
+    `import { a } from './a api_key='${KEY}'`,
+  ]) {
+    expect(redact(line)).not.toContain(KEY)
+    expect(redact(line)).toContain("[generic-api-key]")
+  }
+  // A tool's result, as one line of JSON.
+  const result = JSON.stringify({ rows: [{ code: imported }, { text: `api_key: ${KEY}` }] })
+  expect(redact(result)).toBe(result.replace(KEY, "[generic-api-key]"))
+})
+
+test("a build's secret mount excuses its own words, not the rest of its line", () => {
+  const mount = "RUN --mount=type=secret,id=npm7Zt2Lm9Xw4 cat"
+  expect(redact(mount)).toBe(mount)
+  expect(redact(`${mount} && api_key=${KEY}`)).toBe(`${mount} && api_key=[generic-api-key]`)
+})
+
+test("an error's record, as its report names it, stays", () => {
+  const record = `Its record: errors where key == ${ID}.`
+  expect(redact(record)).toBe(record)
+  expect(redact(JSON.stringify({ text: `Failed\n${record}` }))).toContain(ID)
+  // Only there, and only a record's key.
+  expect(redact(`api_key == ${ID}`)).toBe("api_key == [generic-api-key]")
+  expect(redact(`errors where key == ${KEY}`)).not.toContain(KEY)
+  expect(redact(`${record} api_key=${KEY}`)).not.toContain(KEY)
+})
+
+test("a long line of imports and keys costs what the same words on many lines do", () => {
   const words = Array.from(
     { length: 10_000 },
-    (_, i) => `api_key: ${Bun.hash(`a${i}`).toString(36)}${Bun.hash(`b${i}`).toString(36)}`,
+    (_, i) => `import { a${i} } from './a' ; api_key: ${made(i)}`,
   )
   const lines = took(words.join("\n"))
   const line = took(words.join(" | "))
