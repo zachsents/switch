@@ -543,8 +543,8 @@ private struct JotWhen: View {
       low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date
     )
     .fixedSize()
-    // Nothing chosen yet: its words over the picker, which still takes the press; none, the day it opens at, quiet.
-    .opacity(named ? 0.02 : when.value.isEmpty ? 0.55 : 1)
+    // Nothing chosen yet: its words over the picker, as faint as still takes a press; none, the day it opens at, quiet.
+    .opacity(named ? 0.011 : when.value.isEmpty ? 0.55 : 1)
     .overlay(alignment: .leading) {
       if named {
         Text(when.placeholder).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize().allowsHitTesting(false).accessibilityHidden(true)
