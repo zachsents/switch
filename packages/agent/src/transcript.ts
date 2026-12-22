@@ -75,28 +75,53 @@ const sizeOf = (r: Item, full: boolean) => {
   }
 }
 
-/** The newest exchanges that fit `budget` tokens, the latest always. */
-const keptTurns = (
-  rows: readonly Item[],
-  all: readonly string[],
-  fullFrom: ReadonlySet<string>,
-  budget: number,
+/** How many of a thread's rows a rebuild reads at a time, newest first. */
+const PAGE = 200
+
+/**
+ * The end of a thread's record that `build` keeps any of, read back from its newest row: whole
+ * turns, each from its start (its `user` row, always its first), until one doesn't fit `budget`, and
+ * whether more is before them. Reading the whole record for them took a long space's start 2 to
+ * 5.7 s (Dec 21: 41,000 rows, 60 MB).
+ */
+export const recent = (
+  page: (before: number, limit: number) => readonly (Item & { readonly seq: number })[],
+  options: { readonly full: number; readonly budget: number },
 ) => {
-  const sizes = new Map<string, number>()
-  for (const r of rows) {
-    sizes.set(r.turn, (sizes.get(r.turn) ?? 0) + sizeOf(r, fullFrom.has(r.turn)))
-  }
-  const kept = new Set<string>()
-  let left = budget * CHARS_PER_TOKEN
-  for (const turn of all.toReversed()) {
-    const size = sizes.get(turn) ?? 0
-    if (kept.size > 0 && size > left) {
+  const back: (Item & { readonly seq: number })[] = []
+  const open = new Map<string, Item[]>()
+  const whole = new Set<string>()
+  let left = options.budget * CHARS_PER_TOKEN
+  let before = Number.MAX_SAFE_INTEGER
+  let more = false
+  while (!more) {
+    const rows = page(before, PAGE)
+    for (const r of rows) {
+      if (more) {
+        break
+      }
+      back.push(r)
+      const turn = open.get(r.turn) ?? []
+      turn.push(r)
+      open.set(r.turn, turn)
+      if (r.kind === "user") {
+        const full = whole.size < options.full
+        const size = turn.reduce((sum, x) => sum + sizeOf(x, full), 0)
+        if (whole.size > 0 && size > left) {
+          more = true
+        } else {
+          whole.add(r.turn)
+          left -= size
+        }
+      }
+    }
+    const last = rows.at(-1)
+    if (last === undefined || rows.length < PAGE) {
       break
     }
-    kept.add(turn)
-    left -= size
+    before = last.seq
   }
-  return kept
+  return { rows: back.toReversed().filter((r) => whole.has(r.turn)), more }
 }
 
 const field = (v: unknown, key: string): unknown =>
@@ -174,18 +199,16 @@ export const exchangeText = (rows: readonly Item[], tools: boolean) => {
 }
 
 /**
- * `full` is how many of the last exchanges keep their tool calls, results and deltas; `budget`,
- * the tokens the exchanges kept may take, newest first, the latest always. Unbounded, a long
- * space's record outgrew the compaction threshold: every turn compacted and wrote it all to the
- * prompt cache again.
+ * A session from the end of a thread's record (`recent`). `full` is how many of the last exchanges
+ * keep their tool calls, results and deltas; `budget`, the tokens the exchanges kept may take,
+ * newest first, the latest always. Unbounded, a long space's record outgrew the compaction
+ * threshold: every turn compacted and wrote it all to the prompt cache again.
  */
 export const build = (
-  rows: readonly Item[],
-  options: { readonly full: number; readonly budget: number },
+  { rows, more }: { readonly rows: readonly Item[]; readonly more: boolean },
+  options: { readonly full: number },
 ) => {
-  const all = [...new Set(rows.map((r) => r.turn))]
-  const fullFrom = new Set(all.slice(-options.full))
-  const kept = keptTurns(rows, all, fullFrom, options.budget)
+  const fullFrom = new Set([...new Set(rows.map((r) => r.turn))].slice(-options.full))
   const tools = new Set<string>()
   const results = new Set<string>()
   for (const r of rows) {
@@ -202,13 +225,13 @@ export const build = (
   // "why so long ?" answered about a wake's "the print takes about 40 minutes").
   const said = saidTurns(rows)
   const messages: Message[] = []
-  if (kept.size < all.length) {
+  if (more) {
     messages.push({
       role: "user",
       content: [
         {
           type: "text",
-          text: `(${all.length - kept.size} earlier exchanges are in the brain, not here: find them with history_search, read one with history_read.)`,
+          text: "(Earlier exchanges are in the brain, not here: find them with history_search, read one with history_read.)",
         },
       ],
     })
@@ -227,7 +250,7 @@ export const build = (
       messages.push({ role, content: [block] })
     }
   }
-  for (const r of rows.filter((x) => kept.has(x.turn))) {
+  for (const r of rows) {
     const full = fullFrom.has(r.turn)
     switch (r.kind) {
       case "user": {

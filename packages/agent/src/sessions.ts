@@ -46,7 +46,7 @@ import {
   STOPPED,
   Delegate,
   getThread,
-  items,
+  itemsBefore,
   OpenThread,
   TaskDropped,
   TaskEnded,
@@ -77,7 +77,7 @@ import type { Host, Machine, Window } from "./hosts.ts"
 import { adapters, effortRefusal, inShare, overflowRoute, route } from "./route.ts"
 import type { Share } from "./route.ts"
 import type { Image, Runner } from "./provider.ts"
-import { build } from "./transcript.ts"
+import { build, recent } from "./transcript.ts"
 import { absorb, endOf, event, newTurn, owe, steerPriority } from "./turn.ts"
 import type { Running } from "./turn.ts"
 import type { ReportsShape, Step } from "./slots.ts"
@@ -598,27 +598,41 @@ const VERY_SLOW_START_MS = 30_000
 const SLOW_STARTS = 3
 const SLOW_SPAN_MS = 10 * MINUTE
 
-/** Says a slow start: a warning, or an error when it's very slow or they keep coming. */
-const slowStarts = () => {
-  let times: number[] = []
-  // A wait for the lock is counted with the start that held it, not again.
-  return (ms: number, text: string, counted = true) =>
-    Effect.suspend(() => {
-      const now = Date.now()
-      if (counted) {
-        times = [...times.filter((t) => now - t < SLOW_SPAN_MS), now]
+/**
+ * What a turn's start holds up: a reply the user waits for, or work in the background: a space's
+ * wake, a task, a completion.
+ */
+export type StartKind = "reply" | "wake" | "task" | "completion"
+
+/**
+ * What to say of each slow start: a warning, or an error when it's very slow or they keep coming.
+ * Every kind counts, as a machine too busy for tasks is too busy for replies, and the error says
+ * whether a reply was among them (Dec 21: two tasks' 30 and 18 s and a wake's 6 s read as chat
+ * replies starting late).
+ */
+export const slowStarts = () => {
+  let late: { readonly at: number; readonly kind: StartKind }[] = []
+  // Without its kind it isn't counted: a wait for the lock is, with the start that held it.
+  return (ms: number, text: string, kind: StartKind | null, now = Date.now()) => {
+    if (kind !== null) {
+      late = [...late.filter((s) => now - s.at < SLOW_SPAN_MS), { at: now, kind }]
+    }
+    if (ms >= VERY_SLOW_START_MS) {
+      return {
+        error: true,
+        text: `A turn's start took over ${VERY_SLOW_START_MS / 1000} s: ${text}`,
       }
-      if (ms >= VERY_SLOW_START_MS) {
-        return Effect.logError(`A turn's start took over ${VERY_SLOW_START_MS / 1000} s: ${text}`)
+    }
+    if (kind !== null && late.length >= SLOW_STARTS) {
+      const kinds = [...new Set(late.map((s) => s.kind))].toSorted()
+      late = []
+      return {
+        error: true,
+        text: `${kinds.includes("reply") ? "Replies" : "Background turns"} keep starting slowly: ${SLOW_STARTS} within ${SLOW_SPAN_MS / MINUTE} min (${kinds.join(", ")}), the last ${text}`,
       }
-      if (counted && times.length >= SLOW_STARTS) {
-        times = []
-        return Effect.logError(
-          `Turns keep starting slowly: ${SLOW_STARTS} within ${SLOW_SPAN_MS / MINUTE} min, the last ${text}`,
-        )
-      }
-      return Effect.logWarning(text)
-    })
+    }
+    return { error: false, text }
+  }
 }
 
 /** Where a turn's start spent its time, in ms by step. */
@@ -744,7 +758,12 @@ const childrenRead = defineRead("agent/sessions/children", (db, task: ThreadId) 
 const historyRead = defineRead(
   "agent/sessions/history",
   (db, thread: ThreadId, full: number, budget: number) =>
-    build(items(db, thread), { full, budget }),
+    build(
+      recent((before, limit) => itemsBefore(db, thread, before, limit), { full, budget }),
+      {
+        full,
+      },
+    ),
   { urgent: "heavy" },
 )
 const taskEndRead = defineRead(
@@ -928,7 +947,22 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   /** The core stopping: what it cuts off stays running in the record, for the next run. */
   let stopping = false
 
-  const slow = slowStarts()
+  const judged = slowStarts()
+  const slow = (ms: number, start: string, kind: StartKind | null) =>
+    Effect.suspend(() => {
+      const { error, text } = judged(ms, start, kind)
+      return error ? Effect.logError(text) : Effect.logWarning(text)
+    })
+  /** What `thread`'s start holds up; `answers`, whether the user's words wait on it. */
+  const startKind = (thread: ThreadId, answers: boolean): StartKind => {
+    if (once.has(thread)) {
+      return "completion"
+    }
+    if (!/^(?:space|side):/u.test(thread)) {
+      return "task"
+    }
+    return answers ? "reply" : "wake"
+  }
   const lock = (thread: ThreadId) => {
     let s = locks.get(thread)
     if (!s) {
@@ -1755,9 +1789,11 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     )
     const ms = performance.now() - t0
     if (ms >= SLOW_START_MS) {
+      const kind = startKind(thread, text.trim() !== "" || from === "owed")
       yield* slow(
         ms,
-        `slow start: ${thread} on ${live.host.id} in ${(ms / 1000).toFixed(1)} s: ${stepsText(steps, ms)}`,
+        `slow start (${kind}): ${thread} on ${live.host.id} in ${(ms / 1000).toFixed(1)} s: ${stepsText(steps, ms)}`,
+        kind,
       )
     }
     const uuid = crypto.randomUUID()
@@ -1810,7 +1846,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             yield* slow(
               held,
               `slow start: ${thread} waited ${(held / 1000).toFixed(1)} s for its lock`,
-              false,
+              null,
             )
           }
           const t = yield* read(thread)
@@ -1925,7 +1961,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
               yield* slow(
                 ms,
                 `slow warm: ${thread} on ${live.host.id} in ${(ms / 1000).toFixed(1)} s: ${stepsText(steps, ms)}`,
-                false,
+                null,
               )
             }
             // Idle until a message comes; closed like any other once the thread goes quiet.

@@ -863,6 +863,15 @@ export const items = (db: Database, thread: ThreadId): Item[] =>
     .all(thread)
     .map((r) => ({ ...decodeBody(r.body), turn: r.turn }))
 
+/** A thread's last `limit` entries before `before`, newest first. */
+export const itemsBefore = (db: Database, thread: ThreadId, before: number, limit: number) =>
+  db
+    .query<{ seq: number; turn: TurnId; body: string }, [ThreadId, number, number]>(
+      "SELECT seq, turn, body FROM thread_items WHERE thread = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+    )
+    .all(thread, before, limit)
+    .map((r) => ({ ...decodeBody(r.body), turn: r.turn, seq: r.seq }))
+
 /** A thread's entries after `after`, in log order, each with when it was recorded. */
 export const itemsAfter = (db: Database, thread: string, after: number) =>
   db
