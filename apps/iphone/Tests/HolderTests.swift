@@ -193,6 +193,8 @@ import XCTest
     XCTAssertEqual(table.sides, [.leading, .trailing])
     XCTAssertEqual(table.rows, [["Mon | Tue", "`a|b`"], ["Wed", ""]])
     XCTAssertEqual(MarkdownTable.pieces("a | b\nnot dashes"), [.words("a | b\nnot dashes")])
+    XCTAssertEqual(
+      MarkdownTable.plain("~~~jot\n- [x] code\n~~~\n- [x] done\n  1. [ ] not yet\n[x] words"), "```jot\n- [x] code\n```\n- ☑\u{FE0E} done\n  1. ☐ not yet\n[x] words")
   }
 
   /// An SVG is drawn, in its own colors at its own size.

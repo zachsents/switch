@@ -400,7 +400,8 @@ private struct JotField: View {
     .modifier(Typed(field: field))
     .submitLabel(field.kind == .search ? .search : many ? .return : .done)
     // A count between its keys on a line is as tall as they are.
-    .when(!field.bare) { $0.field(error: fault, least: field.kind == .number && node.own.style.keep ? SIS.key : SIS.fieldHeight) }
+    // Asked how wide it likes to be, one with a box says a box's width, not its words'.
+    .when(!field.bare) { $0.frame(minWidth: 0, idealWidth: 137 * SIS.scale, maxWidth: .infinity, alignment: .leading).field(error: fault, least: field.kind == .number && node.own.style.keep ? SIS.key : SIS.fieldHeight) }
     .when(field.bare) { $0.frame(minHeight: SIS.row) }
     .accessibilityLabel(label)
     .accessibilityIdentifier("jot-\(node.id)")
@@ -547,20 +548,27 @@ private struct JotWhen: View {
 
   var body: some View {
     let parts: DatePickerComponents = when.date && when.time ? [.date, .hourAndMinute] : when.time ? .hourAndMinute : .date
-    let named = when.value.isEmpty && !when.placeholder.isEmpty
+    let named = when.value.isEmpty
+    let says = when.placeholder.isEmpty ? blank : when.placeholder
     DateLine(
       selection: Binding(get: { Stamp.read(when.value)?.date ?? opened }, set: { change(.string(write($0))) }), parts: parts,
       low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date
     )
     .fixedSize()
-    // Nothing chosen yet: its words over the picker, as faint as still takes a press; none, the day it opens at, quiet.
-    .opacity(named ? 0.011 : when.value.isEmpty ? 0.55 : 1)
+    // Nothing chosen yet: its words over the picker, as faint as still takes a press. Never a day nobody chose.
+    .opacity(named ? 0.011 : 1)
     .overlay(alignment: .leading) {
       if named {
-        Text(when.placeholder).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize().allowsHitTesting(false).accessibilityHidden(true)
+        Text(says).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize().allowsHitTesting(false).accessibilityHidden(true)
       }
     }
-    .when(named) { $0.accessibilityValue(when.placeholder) }
+    .when(named) { $0.accessibilityValue(when.placeholder.isEmpty ? "Not set" : when.placeholder) }
+  }
+
+  /// How one is written here, for one with no words of its own.
+  private var blank: String {
+    let day = (DateFormatter.dateFormat(fromTemplate: "yyyyMMdd", options: 0, locale: .current) ?? "MM/dd/yyyy").lowercased()
+    return [when.date ? day : "", when.time ? "--:--" : ""].filter { !$0.isEmpty }.joined(separator: " ")
   }
 
   private func write(_ date: Date) -> String {

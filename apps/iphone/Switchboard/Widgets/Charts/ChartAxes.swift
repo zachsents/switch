@@ -45,7 +45,12 @@ enum ChartAxes {
     let some = labels.indices.filter { !labels[$0].isEmpty }
     let places = some.count < labels.count ? some : shown(labels.count)
     return AxisMarks(values: places.map { at[$0] }) { value in
-      AxisValueLabel(anchor: anchor(places.indices.contains(value.index) ? places[value.index] : 0, of: labels.count)) {
+      // The ends hang inward, so what's next to them may meet them: the ends stay.
+      let ends = value.index == 0 || value.index == places.count - 1
+      AxisValueLabel(
+        anchor: anchor(places.indices.contains(value.index) ? places[value.index] : 0, of: labels.count),
+        collisionResolution: .greedy(priority: ends ? 1 : 0, minimumSpacing: 4)
+      ) {
         if places.indices.contains(value.index) {
           Text(labels[places[value.index]]).font(SIS.text(SIS.Size.label)).foregroundStyle(SIS.ink3)
         }

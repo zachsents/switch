@@ -267,7 +267,8 @@ nonisolated struct FlowLayout: Layout {
 
     mutating func leafSize(_ leaf: Leaf, _ inner: Asked) -> CGSize {
       guard !views.isEmpty else { return .zero }
-      if inner.w == 0 { return CGSize(width: leaf.least ?? ask(0, nil, nil).width, height: 0) }
+      // Never narrowest at more than it asks for: a word measured by its font is a hair wider than drawn.
+      if inner.w == 0 { return CGSize(width: min(leaf.least ?? .infinity, ask(0, nil, nil).width), height: 0) }
       return ask(0, inner.w, leaf.fillsDown ? inner.h : nil)
     }
 

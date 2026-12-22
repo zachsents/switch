@@ -46,17 +46,21 @@
         let messages = json.array.isEmpty ? json["messages"].array : json.array
         // A widget that shows in chats is drawn as a chat draws it.
         let column = !json["_surfaces"].array.contains("chat")
+        var paged = false
         if name.hasSuffix(".new") {
           let widget = DrawnWidget(key: "sample/widget", env: Jot.Env(me: "picture"))
           widget.load(JSON.array(messages).data)
           await Self.fetched(widget.root)
+          // A page says how tall it is once it's laid.
+          widget.root?.walk { if case .html = $0.own.part { paged = true } }
         }
         for width in Self.widths {
           for scheme in Self.schemes {
+            let settle = paged ? 3 : 0.5
             let drawn = Group {
               if name.hasSuffix(".new") { NewPicture(messages: JSON.array(messages).data, column: column) } else { OldPicture(messages: messages, column: column) }
             }
-            await Self.picture(drawn, name: "\(name).\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme)
+            await Self.picture(drawn, name: "\(name).\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme, settle: settle)
             count += 1
           }
         }
