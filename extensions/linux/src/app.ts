@@ -10,6 +10,7 @@ import { beat, Heartbeat, kept, said, watch as watched } from "./health.ts"
 import { load } from "./load.ts"
 import { thisMachine } from "./look.ts"
 import { picture } from "./picture.ts"
+import { vitalsJot } from "./vitals-widget/jot.ts"
 import { ratio, vitalsPage } from "./vitals-widget/page.ts"
 import { unsavedRepos } from "./vitals-widget/repos.ts"
 import { alerting, alerts, hasTemp, notable, read, reading } from "./vitals.ts"
@@ -36,7 +37,9 @@ export const Repos = defineEvent(
 
 const me = thisMachine(machine)
 const temp = hasTemp()
-const page = vitalsPage(me.name, picture(me.look), temp)
+const drawn = picture(me.look)
+const page = vitalsPage(me.name, drawn.svg, temp)
+const jot = vitalsJot(me.name, drawn, temp)
 
 let latest: Reading | null = null
 
@@ -152,6 +155,7 @@ export const linuxApp = defineApp({
       },
       tool: "vitals",
       refresh: [Vitals.type],
+      jot,
       a2ui: () =>
         surface("vitals", MCP_CATALOG, [
           {

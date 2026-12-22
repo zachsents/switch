@@ -570,6 +570,21 @@ const highlightsOf = (doc: string) =>
       .map((h) => ({ id: h.id, ...decodeQuote(h.quote) })),
   )
 
+/** What the reader calls on a document, by what each does. */
+const tools = {
+  content: "content",
+  define: "define",
+  ask: "ask",
+  highlight: "highlight",
+  unhighlight: "unhighlight",
+  editNote: "edit_note",
+  deleteNote: "delete_note",
+  comment: "comment",
+  editComment: "edit_comment",
+  deleteComment: "delete_comment",
+  resolve: "resolve",
+}
+
 const document = tool(
   "document",
   {
@@ -601,6 +616,9 @@ const document = tool(
         seen: yield* seenIn(s),
         space: (yield* spaceOfDoc(s.doc)) ?? "",
         comments: yield* commentsOf(s),
+        // In Jot the desktop's reader takes all it needs from this answer, not from a component.
+        widget: "document",
+        tools,
       }
     }),
 )
@@ -1490,20 +1508,6 @@ export const beat = Effect.gen(function* beating() {
 
 const REFRESH = logged.filter((e) => e !== LookedUp).map((e) => e.type)
 
-const tools = {
-  content: "content",
-  define: "define",
-  ask: "ask",
-  highlight: "highlight",
-  unhighlight: "unhighlight",
-  editNote: "edit_note",
-  deleteNote: "delete_note",
-  comment: "comment",
-  editComment: "edit_comment",
-  deleteComment: "delete_comment",
-  resolve: "resolve",
-}
-
 /** What its tools run on: the kit's services, through the host. */
 type Needs = AppEventsService | HostService | LogService | ModelsService | SwitchService
 
@@ -1547,6 +1551,12 @@ export const readerApp = defineApp<Needs>({
       resource: "ui://reader/document",
       tool: "document",
       refresh: REFRESH,
+      jot: `
+link open:reader/document args:doc
+  row gap:2 minh:8
+    text @title weight:medium grow truncate
+    caption @detail size:sm
+`,
       a2ui: () => [
         { version: "1.0", createSurface: { surfaceId: "document", catalogId: SWITCH_CATALOG } },
         {
@@ -1583,6 +1593,9 @@ export const readerApp = defineApp<Needs>({
       surfaces: ["chat", "space"],
       resource: "ui://reader/diff",
       tool: "changes",
+      jot: `
+diff @rows "{@title}" before:@before after:@after added:@added removed:@removed prose:@prose
+`,
       a2ui: () => [
         { version: "1.0", createSurface: { surfaceId: "diff", catalogId: SWITCH_CATALOG } },
         {
@@ -1614,6 +1627,15 @@ export const readerApp = defineApp<Needs>({
       surfaces: ["space"],
       resource: "ui://reader/documents",
       tool: "documents",
+      jot: `
+col @docs
+  link open:reader/document args:doc
+    row gap:2 minh:8
+      text ^title weight:medium grow truncate
+      caption ^comments size:sm fmt:plural:comment when:^comments
+      caption ^threads size:sm fmt:plural:thread when:^threads
+      caption ^detail size:sm
+`,
       refresh: [Opened.type, Asked.type, Commented.type, Uncommented.type, Resolved.type],
       a2ui: () => [
         { version: "1.0", createSurface: { surfaceId: "documents", catalogId: SWITCH_CATALOG } },

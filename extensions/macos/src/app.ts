@@ -36,6 +36,7 @@ import { Device, deviceLooked, moreTools, watchDevice } from "./more.ts"
 import * as procs from "./procs.ts"
 import { diskEvents, diskLooked, diskTool, makeRoomTool, watchDisk } from "./upkeep.ts"
 import { picture } from "./picture.ts"
+import { vitalsJot } from "./vitals-widget/jot.ts"
 import { ratio, vitalsPage } from "./vitals-widget/page.ts"
 import { unsavedRepos } from "./vitals-widget/repos.ts"
 import { alerting, alerts, notable, read, reading } from "./vitals.ts"
@@ -259,7 +260,9 @@ const stateChanged = (
 // widget's page is made as the extension starts: Bun runs no macros from an installed package.
 
 const mac = await thisMac()
-const page = vitalsPage(mac.name, picture(mac.look), mac.battery)
+const drawn = picture(mac.look)
+const page = vitalsPage(mac.name, drawn.svg, mac.battery)
+const jot = vitalsJot(mac.name, drawn, mac.battery)
 
 let latest: Reading | null = null
 
@@ -939,6 +942,7 @@ export const macosApp = defineApp({
       },
       tool: "vitals",
       refresh: [Vitals.type],
+      jot,
       a2ui: () =>
         surface("vitals", MCP_CATALOG, [
           {

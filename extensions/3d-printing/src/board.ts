@@ -72,6 +72,15 @@ export const swapOf = (stock: readonly Stocked[]) => [
   },
 ]
 
+/** The same groups as the controls in a pick's Jot. Quoted, since a color's digits read as a number. */
+export const swapJot = (stock: readonly Stocked[]) =>
+  swapOf(stock).map((g) => {
+    const choices = g.choices.map((c) => JSON.stringify(c)).join(" | ")
+    return g.swatches === true
+      ? `color #${g.key} swatches custom ${choices}`
+      : `segmented #${g.key} ${choices}`
+  })
+
 export interface Cell {
   readonly label: string
   readonly swatch: string

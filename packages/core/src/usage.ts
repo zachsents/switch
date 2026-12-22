@@ -379,6 +379,17 @@ const usageA2ui = () => [
   },
 ]
 
+/** The same in Jot. */
+const usageJot = `
+col @services
+  title ^label
+  col ^accounts
+    status ^label mark:^mark detail:^detail alert:^alert
+      col ^charts
+        status ^label detail:^detail values:^values
+        area labels:^labels ticks:^ticks series:^series suffix:% max:100 limit:100 h:[64px]
+`
+
 const usage = tool(
   "usage",
   {
@@ -410,6 +421,7 @@ export const usageApp = defineApp<Brain>({
       refresh: USAGE_REFRESH,
       size: { aspect: "auto" },
       a2ui: usageA2ui,
+      jot: usageJot,
     },
   ],
 })

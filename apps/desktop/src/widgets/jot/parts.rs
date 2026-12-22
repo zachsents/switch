@@ -449,7 +449,7 @@ fn picked(v: &View, k: &switch_view::view::Pick, p: &Pen, window: &mut Window, c
             setting.update(cx, |s, _| s.0 = Some(close));
             p1.send(&id1, Event::Commit { value: Value::Object(values) }, cx);
         }),
-        act: Some(Rc::new(move |_, cx| p2.send(&id2, Event::Commit { value: json!({}) }, cx))),
+        act: k.press.then(|| Rc::new(move |_: &mut Window, cx: &mut App| p2.send(&id2, Event::Commit { value: json!({}) }, cx)) as Rc<dyn Fn(&mut Window, &mut App)>),
     };
     pick::choosing(key, &at, window, cx)
 }
@@ -613,7 +613,7 @@ fn tell(v: &View, now: &playback::Doing, p: &Pen, window: &mut Window, cx: &mut 
 
 fn model(v: &View, m: &Model, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement {
     let at = p.at(&v.id);
-    if m.src.is_empty() || !cx.has_global::<crate::net::Net>() {
+    if !cx.has_global::<crate::net::Net>() {
         return div().into_any_element();
     }
     let show = model3d::Show {

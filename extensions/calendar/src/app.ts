@@ -542,6 +542,16 @@ export const calendarApp = defineApp<Calendars>({
       },
       tool: "agenda",
       refresh: [...changed, Next.type, StartingSoon.type],
+      jot: `
+col
+  heading @day
+  col @rows
+    row
+      caption ^time minw:17
+      mark needs:^needsYou running:^running conflict:^conflict
+      text ^title grow truncate
+  caption @empty
+`,
       // Today's lines: the time, the live marks, the title. When today is done, the next one.
       a2ui: () => [
         { version: "1.0", createSurface: { surfaceId: "agenda", catalogId: SWITCH_CATALOG } },
@@ -600,6 +610,16 @@ export const calendarApp = defineApp<Calendars>({
       resource: "ui://calendar/event",
       tool: "get",
       refresh: changed,
+      jot: `
+col gap:4
+  row
+    mark needs:@needsYou
+    title @title
+  kv @fields
+    item ^label ^value
+  kv @people when:@people
+    item ^label ^value
+`,
       // An event: its title, then a line each for when, where, the call and its calendar, then who.
       a2ui: () => [
         { version: "1.0", createSurface: { surfaceId: "event", catalogId: SWITCH_CATALOG } },
