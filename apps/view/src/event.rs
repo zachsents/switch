@@ -92,10 +92,11 @@ pub enum Effect {
     /// An `!action` of `view`. In an extension's widget, call its tool `action` with `args`, then say
     /// how it went (`Ui::settled` with `call`); in a view an agent made, post it to the core, which
     /// wakes the agent, and settle it as the core answers. `call` names it anywhere (`Env::me`), so a
-    /// request sent twice is taken once.
-    Act { call: String, view: String, action: String, args: Value, #[serde(skip_serializing_if = "Value::is_null")] value: Value, #[serde(skip_serializing_if = "Value::is_null")] item: Value, state: Value },
+    /// request sent twice is taken once. A `private` one has what a person typed where it's seen by nobody
+    /// else (a password in a live tab, a widget's `meta private`): never write it down, to send later or at all.
+    Act { call: String, view: String, action: String, args: Value, #[serde(skip_serializing_if = "Value::is_null")] value: Value, #[serde(skip_serializing_if = "Value::is_null")] item: Value, state: Value, #[serde(skip_serializing_if = "std::ops::Not::not")] private: bool },
     /// A `?action`: post it to the core and wait for the agent's yes or no (`Ui::answered`).
-    Ask { call: String, view: String, action: String, args: Value, #[serde(skip_serializing_if = "Value::is_null")] value: Value, #[serde(skip_serializing_if = "Value::is_null")] item: Value, state: Value },
+    Ask { call: String, view: String, action: String, args: Value, #[serde(skip_serializing_if = "Value::is_null")] value: Value, #[serde(skip_serializing_if = "Value::is_null")] item: Value, state: Value, #[serde(skip_serializing_if = "std::ops::Not::not")] private: bool },
     /// `#id`s a person or a script changed: post them to the core (the last of them, once they rest),
     /// so the widget reads the same everywhere it's shown.
     State { values: Value },

@@ -173,6 +173,40 @@ mod tests {
         assert!(m.words().ends_with("Fixing…"), "{}", m.words());
     }
 
+    /// A person's words, kept and called with: what the core is told of them.
+    fn told(jot: &str) -> (Vec<Value>, Vec<(Value, bool)>) {
+        let mut m = Made::of(jot);
+        m.change("n2", json!("hunter2"));
+        m.press("n3");
+        m.wait(6000.);
+        let states = m.asked.iter().filter_map(|e| match e { Effect::State { values } => Some(values.clone()), _ => None }).collect();
+        let calls = m.asked.iter().filter_map(|e| match e { Effect::Act { state, private, .. } => Some((state.clone(), *private)), _ => None }).collect();
+        (states, calls)
+    }
+
+    #[test]
+    fn whats_private_stays_where_its_typed() {
+        let col = "col\n  textarea #text\n  button \"Send\" args:[{\"text\":1}] !send\n";
+        assert_eq!(told(col), (vec![json!({ "text": "hunter2" })], vec![(json!({ "text": "hunter2" }), false)]));
+        let (states, calls) = told(&format!("{col}meta private\n"));
+        assert_eq!((states, calls), (vec![], vec![(json!({}), true)]));
+    }
+
+    #[test]
+    fn a_script_hears_what_its_tool_answered() {
+        let mut m = Made::of("col\n  button \"Go\" args:[] !go\n  text \"{#said}\"\n```js\non(\"go.done\", ({ value }) => set(\"said\", value.words))\non(\"go.failed\", ({ value }) => set(\"said\", value))\n```\n");
+        m.press("n2");
+        // Whole, as the core posts a tool's result back, and bare, as an agent's view is answered.
+        m.answer(Ok(json!({ "content": [{ "type": "text", "text": "x" }], "structuredContent": { "words": "hello" } })));
+        assert!(m.words().contains("hello"), "{} {:?}", m.words(), m.faults());
+        m.press("n2");
+        m.answer(Ok(json!({ "words": "there" })));
+        assert!(m.words().contains("there"), "{}", m.words());
+        m.press("n2");
+        m.answer(Err("No such tool"));
+        assert!(m.words().contains("No such tool"), "{}", m.words());
+    }
+
     #[test]
     fn a_shader_is_made_for_both_apps() {
         let wgsl = "fn frag(uv: vec2f) -> vec4f { return vec4f(uv, abs(sin(u.time)), 1.0); }";

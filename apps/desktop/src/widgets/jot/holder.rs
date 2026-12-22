@@ -373,11 +373,11 @@ impl Holder {
                 let args = if args.is_null() { json!({}) } else { args };
                 self.post(route, args, cx, move |h, got, cx| h.change(cx, |ui| ui.settled(&call, got)));
             }
-            Effect::Act { call, view, action, args, value, item, state } => {
+            Effect::Act { call, view, action, args, value, item, state, .. } => {
                 let body = json!({ "widget": self.widget(), "call": call, "view": view, "action": action, "args": args, "value": value, "item": item, "state": state });
                 self.post(brain("widget_act", &call), body, cx, move |h, got, cx| h.change(cx, |ui| ui.settled(&call, got)));
             }
-            Effect::Ask { call, view, action, args, value, item, state } => {
+            Effect::Ask { call, view, action, args, value, item, state, .. } => {
                 let body = json!({ "widget": self.widget(), "call": call, "view": view, "action": action, "args": args, "value": value, "item": item, "state": state });
                 self.post(brain("widget_ask", &call), body, cx, move |h, got, cx| {
                     // Asked: the agent's word comes on the stream. Not asked: that's its answer.

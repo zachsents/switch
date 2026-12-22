@@ -1101,7 +1101,7 @@ fn wrapped(words: &str, t: Type, room: f32) -> u16 {
 }
 
 /// How wide words are, about: a share of their size for each letter, sooner over than under.
-fn wide(words: &str, t: Type) -> f32 {
+pub(super) fn wide(words: &str, t: Type) -> f32 {
     let of = |c: char| match c {
         ' ' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | 'i' | 'j' | 'l' | 'I' => 0.31,
         'f' | 'r' | 't' | '(' | ')' | '-' | '/' => 0.42,
