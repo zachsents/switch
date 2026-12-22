@@ -286,3 +286,97 @@ test("the supervisor: a finished task resumed on one new item fires nothing (Dec
   // Counted as one run across the resume, as before: all three fire.
   expect(kinds(brainOf("a"))).toEqual(["batching", "poll", "serial"])
 })
+
+// Dec 21: three turns their host took up within a second (Claude Code's `init`), whose sessions then
+// compacted for 3 min (366 to 618 thousand tokens) before a word came. The supervisor took the first
+// output for the start and raised each as never begun. Times are the log's, in ms.
+const compacted = [
+  { task: "task-bcb50d40d55c", start: 1_797_910_914_673, begun: 949, raised: 1_797_911_074_519 },
+  { task: "task-1d70c636ad02", start: 1_797_918_331_576, begun: 902, raised: 1_797_918_458_049 },
+  { task: "task-f983f270645a", start: 1_797_902_648_987, begun: 351, raised: 1_797_902_771_361 },
+]
+
+/** An event as the log holds it. */
+const row = (seq: number, time: number, type: string, payload: unknown) => ({
+  seq,
+  id: `e${seq}`,
+  time,
+  type,
+  v: 1,
+  source: "agent",
+  payload: JSON.stringify(payload),
+})
+
+/** What the supervisor raises at `now` on a turn placed at `start`, by what the log then holds. */
+const raisedOn = (
+  c: { readonly task: string; readonly start: number },
+  now: number,
+  begun: readonly { readonly turn: string; readonly time: number }[],
+  steered?: number,
+) => {
+  const said = (seq: number, turn: string, body: unknown) => ({
+    seq,
+    thread: c.task,
+    turn,
+    body: JSON.stringify(body),
+  })
+  const db = fixtureBrain({
+    threads: [
+      {
+        thread: c.task,
+        parent: "space:s",
+        title: "Work",
+        cwd: "/w",
+        model: "m",
+        permissions: "{}",
+        host: "mini:a",
+        status: "running",
+      },
+    ],
+    thread_items: [
+      said(1, "before", { kind: "user", text: "go" }),
+      said(2, "before", { kind: "text", text: "done" }),
+      said(3, "now", { kind: "user", text: "" }),
+      ...(steered === undefined ? [] : [said(9, "now", { kind: "steer", text: "carry on" })]),
+    ],
+    events: [
+      row(1, c.start - 60 * MIN, "turn.started", {}),
+      row(2, c.start - 50 * MIN, "turn.text", {}),
+      row(3, c.start, "turn.started", { thread: c.task, turn: "now" }),
+      // The core's own tag as it places the turn: no word from the host.
+      row(4, c.start + 1, "turn.model", { thread: c.task, turn: "now" }),
+      ...begun.map((b, i) =>
+        row(5 + i, c.start + b.time, "turn.begun", { thread: c.task, turn: b.turn }),
+      ),
+      ...(steered === undefined ? [] : [row(9, steered, "turn.injected", {})]),
+    ],
+  })
+  return findingsOf(factsOf(db, now), now, new Map(), new Map()).map((f) => f.id)
+}
+
+test("the supervisor: a turn its host took up isn't unclaimed while its session compacts (Dec 21)", () => {
+  for (const c of compacted) {
+    expect(raisedOn(c, c.raised, [{ turn: "now", time: c.begun }])).toEqual([])
+  }
+})
+
+test("the supervisor: a turn its host never took up is raised, a steer sent into it or not", () => {
+  for (const c of compacted) {
+    const id = `task:unclaimed:${c.task}:${c.start}`
+    expect(raisedOn(c, c.raised, [])).toEqual([id])
+    // Another turn's start is no word of this one.
+    expect(raisedOn(c, c.raised, [{ turn: "before", time: 5 }])).toEqual([id])
+    expect(raisedOn(c, c.raised + MIN, [], c.raised + 1000)).toEqual([id])
+    // Too soon to say.
+    expect(raisedOn(c, c.start + MIN, [])).toEqual([])
+  }
+})
+
+test("the supervisor: a turn taken up, then silent past any compaction, is stalled", () => {
+  const [c] = compacted
+  if (c) {
+    expect(raisedOn(c, c.start + 11 * MIN, [{ turn: "now", time: c.begun }])).toEqual([
+      `task:stalled:${c.task}:${c.start}`,
+    ])
+  }
+})

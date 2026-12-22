@@ -10,7 +10,7 @@
 // its your job to manage all of them, not mine" (a queue cleanup that held its results, two tasks in
 // two spaces on one iMessage sign-in, a task polling a deploy log every 30 s).
 import type { Database } from "bun:sqlite"
-import { Sessions } from "@switch/agent"
+import { Sessions, TurnBegun } from "@switch/agent"
 import { openSurprises, resolveSurprise, spaceOfWork, troubledWith } from "@switch/autonomy"
 import type { SpaceId } from "@switch/brain"
 import { Brain, defineRead, HOME, ThreadId } from "@switch/brain"
@@ -176,6 +176,28 @@ const isPoll = (b: Json) => {
   return (name === "Bash" || name.endsWith("_exec")) && (sleeps(command) || WATCH.test(command))
 }
 
+/** What the agent itself did in a turn; the rest was sent to it (its start, a steer, a wake). */
+const OWN = new Set(["text", "tool", "result"])
+
+/**
+ * Whether a turn's host never took it up: nothing of the agent's own in it, nor its program's word
+ * that it began (`turn.begun`). Its first output is no sign: Dec 21, three turns began within a
+ * second, then compacted their sessions for 3 min in silence, and were raised as never begun.
+ */
+const unbegunOf = (db: Database, inTurn: readonly Entry[], upto: number) => {
+  const [first] = inTurn
+  return (
+    first?.body.kind === "user" &&
+    !inTurn.some((e) => OWN.has(str(e.body.kind))) &&
+    db
+      .query(
+        `SELECT 1 FROM events WHERE type = ? AND seq > ? AND seq <= ?
+           AND json_extract(payload, '$.turn') = ? LIMIT 1`,
+      )
+      .get(TurnBegun.type, first.seq, upto, first.turn) === null
+  )
+}
+
 /** How long a call in flight may take before its task reads as idle. */
 const allowance = (b: Json) => {
   const name = toolName(b)
@@ -237,7 +259,7 @@ export interface Watched {
   /** When its current run began (`runOf`): its pace counts from here. */
   readonly runAt: number
   readonly turnAt: number
-  /** Its turn has nothing but its start: no host began it. */
+  /** Its host never took its turn up (`unbegunOf`). */
   readonly unbegun: boolean
   readonly lastAt: number
   readonly lastWhat: string
@@ -398,7 +420,7 @@ const watchedOf = (db: Database, t: TaskRow, upto: number, now: number): Watched
     startedAt: first.time,
     runAt: run.time,
     turnAt: inTurn[0]?.time ?? last.time,
-    unbegun: inTurn.length === 1 && inTurn[0]?.body.kind === "user",
+    unbegun: unbegunOf(db, inTurn, upto),
     lastAt: last.time,
     lastWhat: whatOf(last.body),
     pending: open

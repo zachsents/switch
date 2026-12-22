@@ -125,6 +125,17 @@ export const TurnModel = defineEvent(
   Schema.Struct({ thread: ThreadId, turn: TurnId, model: ModelTag }),
 )
 
+/**
+ * The agent's program took the turn up on its host: its own word (Claude Code's `init`, or the
+ * message's `command_lifecycle`), before anything the model says. A session compacting first says
+ * nothing more for minutes. `turn.started` is only the core placing it there. Completions have none.
+ */
+export const TurnBegun = defineEvent(
+  "turn.begun",
+  1,
+  Schema.Struct({ thread: ThreadId, turn: TurnId }),
+)
+
 const decodeTag = Schema.decodeUnknownOption(Schema.fromJsonString(ModelTag))
 
 /** Each turn's model, the latest it ran on. */
@@ -1171,6 +1182,7 @@ export const agentConfig = {
     ThreadOpened,
     ThreadSession,
     TurnStarted,
+    TurnBegun,
     TurnModel,
     TurnDelta,
     TurnText,
