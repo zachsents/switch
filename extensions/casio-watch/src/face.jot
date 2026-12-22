@@ -1,3 +1,4 @@
+meta ratio:1
 canvas ratio:1 label:"Casio Wave Ceptor watch face"
   ```js
   const P = Math.PI / 180, F = "Helvetica Neue, Arial, sans-serif", LUME = { fill: "#eff0ec", stroke: "#9b9e9c", width: .35 }

@@ -41,6 +41,8 @@ pub struct Pen {
     pub still: bool,
     /// Which way its parent lays it.
     pub dir: Dir,
+    /// How far down it stands for its words to be on the line its neighbours' are on.
+    pub sunk: f32,
     /// The list it's an item of, when that's sorted by hand or picked from with a rectangle.
     pub list: Option<(SharedString, Axis, SharedString)>,
     /// The list, when it's one sorted by hand.
@@ -79,6 +81,7 @@ impl Pen {
             top: None,
             still: false,
             dir: Dir::Down,
+            sunk: 0.,
             list: None,
             sorted: None,
             lit: None,
@@ -195,8 +198,8 @@ pub fn lay<D: Styled + ParentElement + InteractiveElement>(mut d: D, v: &View, p
         d = d.pl(u(le));
     }
     let [t, r, b, le] = s.margin;
-    if t != 0. {
-        d = d.mt(u(t));
+    if t + p.sunk != 0. {
+        d = d.mt(u(t + p.sunk));
     }
     if r != 0. {
         d = d.mr(u(r));
@@ -287,6 +290,7 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
         inner.ink = c;
     }
     inner.hushed |= v.said.hidden;
+    inner.sunk = 0.;
     if let Some(c) = v.style.hover.as_ref().and_then(|h| h.fg.as_deref()).and_then(color) {
         inner.lit = Some((p.at(&v.id).tag("lit"), c));
     }
@@ -300,9 +304,10 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
     let d: Stateful<Div> = match &v.part {
         Part::Flow { dir, gap, line_gap, align, justify, wrap } => {
             inner.dir = *dir;
-            let kids = kids(&v.kids, &inner, window, cx);
+            let level = *dir == Dir::Across && *align == Align::Baseline;
+            let kids = if level { leveled(&v.kids, &inner, window, cx) } else { kids(&v.kids, &inner, window, cx) };
             let mut d = lay(new(), v, p).flex();
-            d.style().align_items = Some(aligned(*align));
+            d.style().align_items = Some(if level { gpui::AlignItems::FlexStart } else { aligned(*align) });
             d = match dir {
                 Dir::Down => d.flex_col().gap_y(u(*gap)).gap_x(u(*line_gap)),
                 Dir::Across => d.flex_row().gap_x(u(*gap)).gap_y(u(*line_gap)),
@@ -382,7 +387,7 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
             let drawn = parts::control(v, &inner, window, cx);
             // The room at a select's sides is inside it. It counts when a line's shared out, as a key's own does, or it gets less than the keys.
             let shares = v.style.grow > 0. && matches!(v.part, Part::Select { .. });
-            lay(new(), v, p).when(shares, |d| d.flex_basis(u(16.))).when(v.said.off, |d| d.opacity(0.4)).child(drawn)
+            lay(new(), v, p).when(shares, |d| d.flex_basis(u(8.))).when(v.said.off, |d| d.opacity(0.4)).child(drawn)
         }
         Part::Field(f) => {
             let drawn = fields::field(v, f, &inner, window, cx);
@@ -420,6 +425,43 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
 /// A view's kids, each drawn.
 pub fn kids(all: &[View], p: &Pen, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     all.iter().map(|k| view(k, p, window, cx)).collect()
+}
+
+/// Views along a line, each with its first words on the one line. gpui knows no baselines, only boxes: one whose
+/// words stand higher in its own goes down by the difference, and one with no words is in the line's middle.
+fn leveled(all: &[View], p: &Pen, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+    let rises: Vec<Option<f32>> = all.iter().map(|k| rise(k, window)).collect();
+    let most = rises.iter().flatten().copied().fold(0., f32::max);
+    all.iter()
+        .zip(rises)
+        .map(|(k, rise)| match rise {
+            Some(rise) => view(k, &Pen { sunk: most - rise, ..p.clone() }, window, cx),
+            None if k.style.align.is_some() => view(k, p, window, cx),
+            None => {
+                let mut k = k.clone();
+                k.style.align = Some(Align::Center);
+                view(&k, p, window, cx)
+            }
+        })
+        .collect()
+}
+
+/// How far under the top of its box a view's first line of words stands; none when it starts with something else.
+fn rise(v: &View, window: &Window) -> Option<f32> {
+    let words = match &v.part {
+        Part::Text(t) => stands(t, t.runs.iter().filter_map(|r| r.size).fold(t.size, f32::max), window),
+        Part::Flow { dir: Dir::Down, .. } => rise(v.kids.first()?, window)?,
+        Part::Flow { align: Align::Baseline, .. } => v.kids.iter().filter_map(|k| rise(k, window)).reduce(f32::max)?,
+        _ => return None,
+    };
+    Some(v.style.margin[0] + v.style.pad[0] + words)
+}
+
+/// How far under the top of a line its words of this size stand: gpui sets them in the middle of its height.
+fn stands(t: &Text, size: f32, window: &Window) -> f32 {
+    let all = window.text_system();
+    let id = all.resolve_font(&font(t.face, t.weight, false));
+    (t.line + f32::from(all.ascent(id, px(size))) - f32::from(all.descent(id, px(size))).abs()) / 2.
 }
 
 /// A font as a run takes it.
@@ -471,14 +513,20 @@ fn text(v: &View, t: &Text, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEl
         }
     };
     let said = |r: &Run| if t.face == Face::Sign { r.t.to_uppercase() } else { r.t.clone() };
-    // gpui sets a line in one size: runs of several sizes sit side by side on one baseline.
+    // gpui sets a line in one size: runs of several sizes stand side by side, their words on one line.
     if t.runs.iter().any(|r| r.size.is_some_and(|s| s != t.size)) {
-        let pieces = t.runs.iter().map(|r| {
-            let words = said(r);
-            let run = run_of(t, r, words.len(), ink, &l);
-            set(div(), r.size.unwrap_or(t.size)).flex_none().max_w_full().child(StyledText::new(words).with_runs(vec![run]))
-        });
-        let d = div().flex().when(t.lines == 0, |d| d.flex_wrap()).when(t.lines > 0, |d| d.overflow_hidden()).items_baseline().children(pieces);
+        let size = |r: &Run| r.size.unwrap_or(t.size);
+        let most = t.runs.iter().map(|r| stands(t, size(r), window)).fold(0., f32::max);
+        let pieces: Vec<Div> = t
+            .runs
+            .iter()
+            .map(|r| {
+                let words = said(r);
+                let run = run_of(t, r, words.len(), ink, &l);
+                set(div(), size(r)).mt(u(most - stands(t, size(r), window))).flex_none().max_w_full().child(StyledText::new(words).with_runs(vec![run]))
+            })
+            .collect();
+        let d = div().flex().when(t.lines == 0, |d| d.flex_wrap()).when(t.lines > 0, |d| d.overflow_hidden()).items_start().children(pieces);
         return match t.align {
             TextAlign::Start => d,
             TextAlign::Center => d.justify_center(),

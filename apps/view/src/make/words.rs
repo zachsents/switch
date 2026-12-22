@@ -263,7 +263,8 @@ impl Cx<'_> {
         let tone = t.tone().filter(|t| *t != Tone::Neutral);
         let ground = tone.map_or_else(|| "#000000".to_string(), |t| t.lamp(&l));
         let ink = color::on(&ground);
-        let k = if self.paneled() { self.panel_scale().max(0.85) } else { 1. };
+        // Over gauges its letters are as large as their names are.
+        let k = self.gauges.map_or(1., |k| k * 11.6 / 12.);
         let kind = Type { size: 12. * k, line: 12. * k, weight: 700 };
         let id = self.id(n, i);
         let mut kids = vec![];
@@ -284,20 +285,6 @@ impl Cx<'_> {
         });
         self.pressable(n, i, &mut v);
         Some(self.placed(i, v))
-    }
-
-    /// Whether the widget is a panel: gauges of cells, and the plates that name them.
-    fn paneled(&self) -> bool {
-        let mut any = false;
-        if let Some(root) = &self.ui.tree.root {
-            root.each(&mut |k| any |= k.kind == "meter" && k.prop("segments").is_some());
-        }
-        any
-    }
-
-    /// How large a panel's plates and gauges are drawn: with the room it has, as a machine's face is.
-    pub fn panel_scale(&self) -> f32 {
-        self.ui.env.width.map_or(1., |w| (w / 400.).clamp(0.65, 1.6))
     }
 
     pub fn icon(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
@@ -804,6 +791,20 @@ mod tests {
         assert_eq!([260., 700.].map(|w| size(plain, "n3.t", w)), [12., 12.]);
         let panel = "grid 2\n  col\n    badge \"Box\"\n    meter @cpu max:100 \"CPU\" segments:20 fmt:int suffix:%\n  text \"Beside\"\n";
         assert!(size(panel, "n3.t", 700.) > size(panel, "n3.t", 400.), "a machine's plate grows with its gauges");
+        // So does the room round them and between them, and only there.
+        let room = |source: &str, width: f32| {
+            let mut m = Made::on(Env { width: Some(width), ..Env::default() }, source, serde_json::json!({ "cpu": 7 }));
+            let gap = |v: &View| if let Part::Flow { gap, .. } = v.part { gap } else { panic!("{:?}", v.part) };
+            (m.at("n1").style.pad, gap(&m.at("n2")))
+        };
+        let gauged = "grid cols:2 gap:0\n  col gap:2.5\n    meter @cpu max:100 \"CPU\" segments:20 fmt:int suffix:%\n    text \"Under\"\n  text \"Beside\"\n";
+        assert_eq!(room(gauged, 400.), ([10.4, 12., 10.4, 12.], 10.));
+        assert_eq!(room(gauged, 500.), ([13., 15., 13., 15.], 12.5));
+        let counted = gauged.replace(" segments:20", "");
+        assert_eq!(room(&counted, 400.), room(&counted, 500.));
+        let mut m = Made::with(gauged, serde_json::json!({ "cpu": 7 }));
+        let Part::Text(figure) = m.at("n3.f").part.clone() else { panic!("no figure\n{}", m.outline()) };
+        assert_eq!(figure.runs.iter().map(|r| r.t.as_str()).collect::<String>(), "7\u{2009}%", "every unit stands a little off its figure");
     }
 
     #[test]

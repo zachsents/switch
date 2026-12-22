@@ -64,7 +64,7 @@ impl Render for Board {
         let drawn = self.case.clone().map(|c| draw(&c, &mut self.held, l, window, cx));
         let beside = self.case.clone().filter(|_| std::env::var_os("SWITCH_GPUI_BESIDE").is_some()).map(|c| draw(&Case { side: "beside", ..c }, &mut self.beside, l, window, cx));
         let high = self.high.clone();
-        div().size_full().bg(l.bg).text_color(l.ink).font_family(SANS).flex().flex_col().items_start().when_some(drawn, |d, drawn| {
+        div().size_full().bg(l.bg).text_color(l.ink).font_family(SANS).font_features(switch_ui::look::tabular()).flex().flex_col().items_start().when_some(drawn, |d, drawn| {
             d.child(
                 div().relative().flex_none().w(px(self.width)).child(drawn).child(canvas(move |b, _, _| high.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().top_0().left_0().size_full()),
             )
@@ -612,8 +612,7 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
                 let _ = cx.update_window(window.into(), |_, window, _| std::fs::write(format!("{out}/{rest_of}.json"), window.debug_a11y_tree_json().unwrap_or_default()));
             }
             // The screen itself, a page in it too.
-            #[cfg(target_os = "macos")]
-            "screen" => {
+            "screen" if cfg!(target_os = "macos") => {
                 rest(cx, 600).await;
                 let _ = std::process::Command::new("screencapture").args(["-x", &format!("{out}/{rest_of}.png")]).status();
             }
