@@ -526,9 +526,15 @@ nonisolated enum Jot {
     let min: String
     let max: String
     let placeholder: String
+    /// A 12 or a 24 hour clock; 0, the phone's own.
+    let cycle: Int
+    /// Its time is to the second.
+    let seconds: Bool
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)
+      cycle = try f("cycle", 0)
+      seconds = try f("seconds", false)
       placeholder = try f("placeholder", "")
       value = try f("value")
       date = try f("date")

@@ -197,6 +197,12 @@ import XCTest
       MarkdownTable.plain("~~~jot\n- [x] code\n~~~\n- [x] done\n  1. [ ] not yet\n[x] words"), "```jot\n- [x] code\n```\n- ☑\u{FE0E} done\n  1. ☐ not yet\n[x] words")
   }
 
+  func testATimeKeepsItsSeconds() throws {
+    let before = try XCTUnwrap(Stamp.read("17:04:30")?.date), picked = try XCTUnwrap(Stamp.read("18:20")?.date)
+    XCTAssertEqual(Stamp.write(Stamp.keeping(picked, secondsOf: before), date: false, time: true, like: "17:04:30"), "18:20:30")
+    XCTAssertEqual(Stamp.write(Stamp.keeping(before, secondsOf: nil), date: false, time: true, like: "00:00:00"), "17:04:00")
+  }
+
   func testAPictureInItsAddressStaysWhole() throws {
     let src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32'%3E%3Crect fill='%2300744a'/%3E%3C/svg%3E"
     let (data, type) = try XCTUnwrap(JotPictures.data(try XCTUnwrap(HouseBasic.media(src)).absoluteString))

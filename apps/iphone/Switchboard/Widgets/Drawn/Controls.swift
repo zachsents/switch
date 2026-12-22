@@ -548,32 +548,72 @@ private struct JotWhen: View {
   @State private var opened = Date()
 
   var body: some View {
-    let parts: DatePickerComponents = when.date && when.time ? [.date, .hourAndMinute] : when.time ? .hourAndMinute : .date
     let named = when.value.isEmpty
-    let says = when.placeholder.isEmpty ? blank : when.placeholder
-    DateLine(
-      selection: Binding(get: { Stamp.read(when.value)?.date ?? opened }, set: { change(.string(write($0))) }), parts: parts,
-      low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date
-    )
+    Group {
+      if when.seconds && when.time && !named {
+        // The system's picker has no seconds: its time under words that do.
+        HStack(spacing: 6) {
+          if when.date { line(.date) }
+          Text(clock.string(from: chosen)).font(.body).monospacedDigit().foregroundStyle(SIS.ink)
+            .padding(.horizontal, 11).padding(.vertical, 6)
+            .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
+            .allowsHitTesting(false).accessibilityHidden(true)
+            .background { line(.hourAndMinute).fixedSize().scaleEffect(x: 1.5).opacity(0.011).accessibilityValue(clock.string(from: chosen)) }
+            .contentShape(.rect)
+            .clipped()
+        }
+      } else {
+        line(when.date && when.time ? [.date, .hourAndMinute] : when.time ? .hourAndMinute : .date)
+      }
+    }
     .fixedSize()
+    .environment(\.locale, locale)
     // Nothing chosen yet: its words over the picker, as faint as still takes a press. Never a day nobody chose.
     .opacity(named ? 0.011 : 1)
     .overlay(alignment: .leading) {
       if named {
-        Text(says).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize().allowsHitTesting(false).accessibilityHidden(true)
+        Text(when.placeholder.isEmpty ? blank : when.placeholder).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize()
+          .allowsHitTesting(false).accessibilityHidden(true)
       }
     }
     .when(named) { $0.accessibilityValue(when.placeholder.isEmpty ? "Not set" : when.placeholder) }
   }
 
+  private func line(_ parts: DatePickerComponents) -> some View {
+    DateLine(
+      selection: Binding(get: { chosen }, set: { change(.string(write($0))) }), parts: parts,
+      low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date)
+  }
+
+  private var chosen: Date { Stamp.read(when.value)?.date ?? opened }
+
+  /// The person's own, on the clock it asks for.
+  private var locale: Locale {
+    guard when.cycle == 12 || when.cycle == 24 else { return .current }
+    var parts = Locale.Components(locale: .current)
+    parts.hourCycle = when.cycle == 24 ? .zeroToTwentyThree : .oneToTwelve
+    return Locale(components: parts)
+  }
+
+  /// A time in words, to the second.
+  private var clock: DateFormatter {
+    let clock = DateFormatter()
+    clock.locale = locale
+    clock.setLocalizedDateFormatFromTemplate("jms")
+    return clock
+  }
+
   /// How one is written here, for one with no words of its own.
   private var blank: String {
     let day = (DateFormatter.dateFormat(fromTemplate: "yyyyMMdd", options: 0, locale: .current) ?? "MM/dd/yyyy").lowercased()
-    return [when.date ? day : "", when.time ? "--:--" : ""].filter { !$0.isEmpty }.joined(separator: " ")
+    return [when.date ? day : "", when.time ? when.seconds ? "--:--:--" : "--:--" : ""].filter { !$0.isEmpty }.joined(separator: " ")
   }
 
+  /// As the value is written, or to the minute (the second, when it asks) for its first; the seconds
+  /// it has are kept, the picker turning only its hour and minute.
   private func write(_ date: Date) -> String {
-    let like = when.value.isEmpty ? (when.date && when.time ? "2000-01-01T00:00" : when.time ? "00:00" : "2000-01-01") : when.value
-    return Stamp.write(date, date: when.date, time: when.time, like: like)
+    let zero = when.seconds ? "00:00:00" : "00:00"
+    let like = when.value.isEmpty ? (when.date && when.time ? "2000-01-01T" + zero : when.time ? zero : "2000-01-01") : when.value
+    return Stamp.write(Stamp.keeping(date, secondsOf: Stamp.read(when.value)?.date), date: when.date, time: when.time, like: like)
   }
 }
