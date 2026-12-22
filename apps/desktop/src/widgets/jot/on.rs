@@ -95,6 +95,11 @@ fn said(mut d: Stateful<Div>, v: &View, p: &Pen, window: &mut Window, cx: &mut A
     // Pressed, it's a button named by what's in it, unless it says what else it is.
     let presses = v.on.press || v.on.hold.is_some() || v.on.again;
     let own = matches!(v.part, Part::Key { .. });
+    // A control says its own name on what takes its press.
+    let speaks = matches!(v.part, Part::Switch { .. } | Part::Check { .. } | Part::Slider { .. } | Part::Segmented { .. } | Part::Select { .. } | Part::When { .. } | Part::Wheel { .. } | Part::Field(_) | Part::Entry { .. } | Part::Image { .. });
+    if speaks && s.role.is_none() {
+        return if s.hint.is_empty() { d } else { d.aria_description(s.hint.clone()) };
+    }
     let r = s.role.map(role).or(presses.then_some(gpui::Role::Button)).or((own).then_some(gpui::Role::Button)).or((!s.label.is_empty()).then_some(gpui::Role::Group));
     let Some(r) = r else { return d };
     d = d.role(r);

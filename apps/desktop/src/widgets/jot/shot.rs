@@ -70,6 +70,11 @@ fn text_size() -> f32 {
     std::env::var("SWITCH_GPUI_TEXT").ok().and_then(|t| t.parse().ok()).unwrap_or(1.)
 }
 
+/// A look at the text size asked for, as the app's is.
+fn sized(l: Look) -> Look {
+    Look { zoom: l.zoom * text_size(), ..l }
+}
+
 fn spot() -> Spot {
     match std::env::var("SWITCH_GPUI_SPOT").as_deref() {
         Ok("column") => Spot::Column,
@@ -267,7 +272,7 @@ pub fn run(cx: &mut App) -> bool {
                         let _ = cx.update_window(window.into(), |_, window, _| window.resize(size(px(*w), px(420.))));
                     }
                     let _ = window.update(cx, |b: &mut Board, window, cx| {
-                        let look = Look::of_side(&crate::theme::Held::theme(cx), dark);
+                        let look = sized(Look::of_side(&crate::theme::Held::theme(cx), dark));
                         cx.set_global(look);
                         b.case = Some(case.clone());
                         b.width = *w;
@@ -320,10 +325,13 @@ pub fn run(cx: &mut App) -> bool {
 
 /// Steps done to a widget by its views' ids: `move ID`, `press ID`, `double ID`, `right ID`, `hold ID MS`,
 /// `drag ID DX DY [MS]` (`grab` and `drop` its two ends), `wheel ID DX DY [mod]`, `pinch ID BY`, `key
-/// STROKE`, `type WORDS`, `wait MS`, `picture NAME`. A place in a view is its middle, or `ID@X,Y` of its
+/// STROKE`, `type WORDS`, `wait MS`, `picture NAME`, `screen NAME`,
+/// `tree NAME`. A place in a view is its middle, or `ID@X,Y` of its
 /// width and height.
 async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps: &str, out: &str, cx: &mut gpui::AsyncApp) {
     let _ = window.update(cx, |b, window, cx| {
+        let look = sized(Look::of_side(&crate::theme::Held::theme(cx), std::env::var_os("SWITCH_GPUI_DARK").is_some()));
+        cx.set_global(look);
         (b.case, b.width) = (Some(case), width);
         window.resize(size(px(width), px(700.)));
         cx.notify();
@@ -405,7 +413,8 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
                     let _ = cx.update_window(window.into(), move |_, window, cx| {
                         let stroke = gpui::Keystroke::parse_with_os(&k, if cfg!(windows) { gpui::OperatingSystem::Windows } else { gpui::OperatingSystem::Mac }).ok();
                         if let Some(k) = stroke {
-                            window.dispatch_keystroke(k, cx);
+                            window.dispatch_keystroke(k.clone(), cx);
+                            window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: k }), cx);
                         }
                         window.refresh();
                     });
@@ -413,6 +422,25 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
                 }
             }
             "wait" => rest(cx, n(0) as u64).await,
+            // What a screen reader is told, as JSON; the first asks for it.
+            "tree" => {
+                let _ = cx.update_window(window.into(), |_, window, _| {
+                    // As VoiceOver would ask the window for it.
+                    #[cfg(target_os = "macos")]
+                    if let Some(v) = crate::platform::appkit::ns_window(window).and_then(|w| w.contentView()) {
+                        // SAFETY: the window's live content view, on the main thread.
+                        let _: *mut objc2::runtime::AnyObject = unsafe { objc2::msg_send![&*v, accessibilityChildren] };
+                    }
+                    window.refresh();
+                });
+                rest(cx, 300).await;
+                let _ = cx.update_window(window.into(), |_, window, _| std::fs::write(format!("{out}/{rest_of}.json"), window.debug_a11y_tree_json().unwrap_or_default()));
+            }
+            // The screen itself, a page in it too.
+            "screen" => {
+                rest(cx, 600).await;
+                let _ = std::process::Command::new("screencapture").args(["-x", &format!("{out}/{rest_of}.png")]).status();
+            }
             "picture" => {
                 rest(cx, 120).await;
                 if let Ok(Ok(img)) = cx.update_window(window.into(), |_, window, _| window.render_to_image()) {

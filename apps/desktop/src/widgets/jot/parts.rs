@@ -163,7 +163,10 @@ struct Held(Option<f64>);
 pub fn control(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement {
     let l = p.look;
     let at = p.at(&v.id);
-    let label = v.said.label.clone();
+    let label = match &v.part {
+        Part::Select { placeholder, .. } if v.said.label.is_empty() => placeholder.clone(),
+        _ => v.said.label.clone(),
+    };
     let on = !v.said.off;
     let change = |value: Value| Event::Change { value };
     match &v.part {
