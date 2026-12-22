@@ -1,6 +1,11 @@
 import QuickLook
 import SwiftUI
 
+extension EnvironmentValues {
+  /// Markdown is a document's, not a chat's: its code has a ground and its tasks a box of their own.
+  @Entry var markdownPage = false
+}
+
 /// Markdown in chat, as SwiftUI's Text shows it: inline styles and links, headings as bold lines,
 /// list items as bullets on rows of their own, quotes on a rule and code fences in mono, its lines as
 /// they were written (Blocks.swift). From Switchboard's iPhone app.
@@ -14,6 +19,7 @@ struct Markdown: View {
   /// A paragraph's own long-press menu, given its words as they show: set on the agent's bubble
   /// when it has more than one, so a tapback (a yes, a no) can answer one paragraph alone.
   let paragraph: ((String) -> AnyView)?
+  @Environment(\.markdownPage) private var page
 
   init(_ text: String, fill: Bool = true, marks: [WordMark] = [], paragraph: ((String) -> AnyView)? = nil) {
     self.text = text
@@ -27,7 +33,7 @@ struct Markdown: View {
   @ViewBuilder private var timedBody: some View {
     let parsed = Markdown.parsed(text)
     let blocks = parsed.blocks
-    let texts = WordMark.texts(parsed.attributed, marks, formulas: parsed.formulas)
+    let texts = WordMark.texts(page ? parsed.attributed.map { $0.map(Self.grounded) } : parsed.attributed, marks, formulas: parsed.formulas)
     Group {
       if blocks.count == 1, !blocks[0].quoted, case .text = blocks[0].kind, let only = texts[0] {
         only
@@ -38,15 +44,22 @@ struct Markdown: View {
             Group {
               switch block.kind {
               case .text: texts[n].modifier(ParagraphMenu(words: words(n), menu: menu))
-              case .item(let depth, _):
+              case .item(let depth, let item):
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                  Text("•")
-                  texts[n]
+                  if page, let task = Self.task(item) {
+                    TaskBox(done: task.done)
+                    WordMark.texts([Self.grounded(Self.attributed(task.words))], [], formulas: parsed.formulas)[0]
+                  } else {
+                    Text("•")
+                    texts[n]
+                  }
                 }
                 .padding(.leading, CGFloat(depth) * 14)
                 .modifier(ParagraphMenu(words: words(n), menu: menu))
               case .code(let words):
                 Text(words).font(SIS.data(12)).frame(maxWidth: .infinity, alignment: .leading)
+                  .padding(page ? 10 : 0)
+                  .background { if page { RoundedRectangle(cornerRadius: SIS.radius, style: .continuous).fill(SIS.wash) } }
               case .image(let alt, let link):
                 ReplyImage(alt: alt, link: link).padding(.vertical, 4)
               case .math(let tex):
@@ -64,6 +77,31 @@ struct Markdown: View {
     .modifier(WordMark.Marked(on: !marks.isEmpty))
     .textSelection(.enabled)
     .frame(maxWidth: fill ? .infinity : nil, alignment: .leading)
+  }
+
+  /// Code among words on a ground of its own.
+  static func grounded(_ words: AttributedString) -> AttributedString {
+    var words = words
+    for run in words.runs where run.inlinePresentationIntent?.contains(.code) == true { words[run.range].swiftUI.backgroundColor = SIS.wash }
+    return words
+  }
+
+  /// A task's words after its box, as `MarkdownTable.plain` writes one; nil when an item is none.
+  private static func task(_ words: String) -> (done: Bool, words: String)? {
+    for (box, done) in [("☐ ", false), ("☑\u{FE0E} ", true)] where words.hasPrefix(box) { return (done, String(words.dropFirst(box.count))) }
+    return nil
+  }
+
+  /// A task's box, as big as a mark, on its line's words.
+  private struct TaskBox: View {
+    let done: Bool
+
+    var body: some View {
+      let side = 14 * SIS.scale
+      CheckSquare(on: done).scaleEffect(side / SIS.checkbox).frame(width: side, height: side)
+        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1.5 * SIS.scale }
+        .accessibilityElement().accessibilityLabel(done ? "Done" : "Not done")
+    }
   }
 
   /// The paragraph menu, when it has more than one paragraph of words to choose from.

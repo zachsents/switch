@@ -101,15 +101,17 @@ struct JotImage: View {
 
   var body: some View {
     let shown = loaded?.0 == asked ? loaded?.image : image.turn == Jot.Turn() ? JotPictures.cached(image.src) : nil
+    let missing = failed == image.src
     Group {
       if boxed {
-        Color.clear
-          .overlay { if let shown { fitted(shown) } else if failed == image.src { Image(systemName: "photo").foregroundStyle(SIS.ink3) } }
-          .clipped()
+        ground(shown, missing).overlay { if let shown { fitted(shown) } }.clipped()
       } else if let shown {
         Image(uiImage: shown).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: .infinity)
+      } else if missing, image.alt.isEmpty {
+        // One that can't come, with no words for it and no shape to keep, takes no room.
+        Color.clear.frame(height: 0)
       } else {
-        Color.clear.frame(height: 1)
+        ground(nil, missing).aspectRatio(16 / 9, contentMode: .fit).frame(maxWidth: .infinity)
       }
     }
     .accessibilityElement()
@@ -118,13 +120,23 @@ struct JotImage: View {
     .accessibilityHidden(image.alt.isEmpty)
     .task(id: asked) {
       let asked = asked
-      guard !asked.src.isEmpty else { return }
+      guard !asked.src.isEmpty else { return failed = "" }
       do {
         let got = try await JotPictures.load(asked.src)
         if node.own.on.size { widget?.send(node.id, .loaded(got.size)) }
         loaded = (asked, JotPictures.turned(got, asked.turn))
       } catch { if !Task.isCancelled { failed = asked.src } }
     }
+  }
+
+  /// What's there before it comes, and its words once it can't.
+  private func ground(_ shown: UIImage?, _ failed: Bool) -> some View {
+    (shown == nil ? SIS.selected : .clear)
+      .overlay {
+        if shown == nil, failed, !image.alt.isEmpty {
+          Text(image.alt).font(SIS.text(SIS.Size.label)).foregroundStyle(SIS.ink3).lineLimit(1).padding(.horizontal, SIS.gap)
+        }
+      }
   }
 
   @ViewBuilder private func fitted(_ shown: UIImage) -> some View {

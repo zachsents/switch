@@ -75,7 +75,12 @@ nonisolated enum JSON: Sendable, Hashable, Codable, ExpressibleByStringLiteral, 
     }
   }
 
-  var data: Data { (try? JSONEncoder().encode(self)) ?? Data("null".utf8) }
+  /// Its keys in order, so the same value is always the same text.
+  var data: Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return (try? encoder.encode(self)) ?? Data("null".utf8)
+  }
   var text: String { String(decoding: data, as: UTF8.self) }
 
   subscript(key: String) -> JSON {

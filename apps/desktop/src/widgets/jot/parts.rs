@@ -63,6 +63,10 @@ pub fn key(v: &View, p: &Pen, inner: &Pen, window: &mut Window, cx: &mut App) ->
         KeySize::Regular => d,
         KeySize::Large => d.h(u(28.)).px(u(12.)).text_size(u(13.)),
     };
+    // One that shares its line is as wide as its share: where that's tight, its words have the room its sides would.
+    if v.style.grow > 0. {
+        d = d.px(u(4.));
+    }
     if *latched {
         d = if *look == KeyLook::Flat { d.bg(l.hover) } else { kit::latched(d, &l) };
     }

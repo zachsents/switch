@@ -6,7 +6,7 @@ struct JotMarkdown: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      ForEach(Array(MarkdownTable.pieces(md).enumerated()), id: \.offset) { _, piece in
+      ForEach(Array(MarkdownTable.pieces(MarkdownTable.plain(md)).enumerated()), id: \.offset) { _, piece in
         switch piece {
         case .words(let words): Markdown(words).tint(SIS.ink)
         case .table(let table): JotTable(table: table)
@@ -15,6 +15,7 @@ struct JotMarkdown: View {
     }
     .foregroundStyle(SIS.ink)
     .textSelection(.enabled)
+    .environment(\.markdownPage, true)
   }
 }
 
@@ -37,7 +38,7 @@ private struct JotTable: View {
     GridRow {
       ForEach(Array(cells.enumerated()), id: \.offset) { i, words in
         let side = table.sides[i]
-        Text(Markdown.attributed(words))
+        Text(Markdown.grounded(Markdown.attributed(words)))
           .font(SIS.text(head ? SIS.Size.caption : SIS.Size.body, weight: head ? .semibold : .regular))
           .foregroundStyle(head ? SIS.ink2 : SIS.ink)
           .multilineTextAlignment(side == .trailing ? .trailing : side == .center ? .center : .leading)
@@ -55,6 +56,25 @@ nonisolated struct MarkdownTable: Equatable {
   var head: [String]
   var sides: [HorizontalAlignment]
   var rows: [[String]] = []
+
+  /// What the chat's drawing doesn't know, said as what it does: a fence of tildes, and a task's box.
+  static func plain(_ md: String) -> String {
+    var fence = ""
+    return md.components(separatedBy: "\n").map { line in
+      let bare = line.trimmingCharacters(in: .whitespaces)
+      if !fence.isEmpty {
+        guard bare.hasPrefix(fence), bare.allSatisfy({ String($0) == fence.prefix(1) }) else { return line }
+        fence = ""
+        return "```"
+      }
+      if bare.hasPrefix("```") || bare.hasPrefix("~~~") {
+        fence = String(bare.prefix(3))
+        return "```" + bare.drop { String($0) == fence.prefix(1) }
+      }
+      guard let task = line.firstMatch(of: /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\]\s/) else { return line }
+      return task.1 + (task.2 == " " ? "☐ " : "☑\u{FE0E} ") + line[task.range.upperBound...]
+    }.joined(separator: "\n")
+  }
 
   /// The words and the tables, in order. What's in a fence is code, whatever it looks like.
   static func pieces(_ md: String) -> [Piece] {

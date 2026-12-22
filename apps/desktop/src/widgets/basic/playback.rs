@@ -178,7 +178,7 @@ fn transport(here: &At, media: &gpui::Entity<Media>, window: &mut Window, cx: &m
                 .h_full()
                 .overflow_hidden()
                 .gap_x(u(10.))
-                .child(div().flex().flex_1().min_w(u(60.)).h_full().items_center().child(track(here.id("position"), "Position", drag, focus, at, 0., if known { length } else { 1. }, 1., known, &l, seek, cx)))
+                .child(div().flex().flex_1().min_w(u(50.)).h_full().items_center().child(track(here.id("position"), "Position", drag, focus, at, 0., if known { length } else { 1. }, 1., known, &l, seek, cx)))
                 .child(div().flex().flex_none().h_full().items_center().child(data(format!("{} / {}", span_of(at * 1000., false), if known { span_of(length * 1000., false) } else { "–:––".into() }), &l))),
         )
         .into_any_element()

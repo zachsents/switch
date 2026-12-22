@@ -445,6 +445,13 @@ enum Stamp {
     }
   }
 
+  /// A picked time with the seconds the one before it had (none, on the minute).
+  static func keeping(_ picked: Date, secondsOf before: Date?) -> Date {
+    let minute = (picked.timeIntervalSince1970 / 60).rounded(.down) * 60
+    let past = before.map { $0.timeIntervalSince1970 - ($0.timeIntervalSince1970 / 60).rounded(.down) * 60 } ?? 0
+    return Date(timeIntervalSince1970: minute + past)
+  }
+
   /// Local time for none, UTC for `Z`, else the offset (`+02:00`, `+0200`, `+02`).
   private static func timeZone(_ zone: String) -> TimeZone? {
     if zone.isEmpty { return .current }
@@ -537,10 +544,10 @@ nonisolated private struct CheckTick: Shape {
 
 extension View {
   /// The box a person types in: flat, inside its hairline border (no shade).
-  func field(error: Bool = false) -> some View {
+  func field(error: Bool = false, least: CGFloat = SIS.fieldHeight) -> some View {
     let shape = RoundedRectangle(cornerRadius: SIS.fieldRadius, style: .continuous)
     return padding(.horizontal, SIS.cellInset + 2)
-      .frame(minHeight: SIS.fieldHeight)
+      .frame(minHeight: least)
       .background(shape.fill(SIS.Field.fill))
       .overlay(shape.strokeBorder(error ? SIS.stopped : SIS.Field.border, lineWidth: SIS.line))
   }

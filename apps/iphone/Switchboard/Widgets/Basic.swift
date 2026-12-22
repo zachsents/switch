@@ -38,7 +38,7 @@ enum HouseBasic {
         // widget's knobs (a template over its data, each with its own): read as dynamic values.
         if let dynamic = bound[api.name], let builder = parts[api.name] {
           return ComponentImplementation(
-            name: api.name, schema: schema(api.name, dynamic), allowedParents: api.allowedParents, allowedChildren: api.allowedChildren,
+            name: api.name, schema: schema(api.name, dynamic, checked: true), allowedParents: api.allowedParents, allowedChildren: api.allowedChildren,
             metadata: api.metadata, builder: builder)
         }
         return parts[api.name].map { ComponentImplementation(api: api, builder: $0) }
@@ -48,7 +48,8 @@ enum HouseBasic {
   }()
 
   /// Parts whose every property may be bound (`schema`'s common types), beyond what A2UI's own
-  /// schemas let be: a slider's ends, steps and unit, a choice's options.
+  /// schemas let be: a slider's ends, steps and unit, a choice's options, a date's ends (theirs have to be
+  /// to the second with a zone, and one that isn't leaves the whole widget undrawn).
   private static let bound: [String: [String: String]] = [
     "Slider": [
       "label": "DynamicString", "value": "DynamicNumber", "min": "DynamicNumber", "max": "DynamicNumber", "steps": "DynamicNumber",
@@ -57,6 +58,10 @@ enum HouseBasic {
     "ChoicePicker": [
       "label": "DynamicString", "value": "DynamicStringList", "options": "DynamicValue", "variant": "DynamicString",
       "displayStyle": "DynamicString", "filterable": "DynamicBoolean",
+    ],
+    "DateTimeInput": [
+      "label": "DynamicString", "value": "DynamicString", "enableDate": "DynamicBoolean", "enableTime": "DynamicBoolean",
+      "min": "DynamicString", "max": "DynamicString",
     ],
   ]
 
@@ -67,10 +72,17 @@ enum HouseBasic {
   /// What a key leaves above and below it on a row, so a row of keys is a row tall.
   static let keyRoom = (SIS.row - SIS.key) / 2
 
+  /// One written in its address with a space or a quote in it, those escaped and what's escaped already
+  /// left: a URL made of it as it is escapes its escapes again.
+  nonisolated static func whole(_ link: String) -> String {
+    guard link.hasPrefix("data:"), !link.prefix(100).contains(";base64,") else { return link }
+    return link.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed.union(CharacterSet(charactersIn: "%#"))) ?? link
+  }
+
   /// A media link (`Image`, `Video`, `AudioPlayer`) as A2UI allows it, a `/blobs/…` one against the
   /// core, as a reply's.
   static func media(_ link: String?) -> URL? {
-    guard let url = BasicCatalog.sanitizeMediaURL(link) else { return nil }
+    guard let url = BasicCatalog.sanitizeMediaURL(link.map(whole)) else { return nil }
     return url.scheme == nil ? Blobs.resolve(url.relativeString) : url
   }
 }

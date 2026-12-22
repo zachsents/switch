@@ -15,6 +15,8 @@ struct HistogramView: View {
   let bins: [Bin]
   let fig: Figures
   let height: CGFloat
+  /// The counts its axis is ticked at; none, round steps.
+  var marks: [Double] = []
 
   @State private var chosen: Int?
 
@@ -82,7 +84,8 @@ struct HistogramView: View {
   }
 
   var body: some View {
-    let counts = ChartScale(bins.map { Optional(Double($0.count)) }, zero: true, whole: true)
+    let tall = bins.map { Optional(Double($0.count)) }
+    let counts = marks.isEmpty ? ChartScale(tall, zero: true, whole: true) : ChartScale(tall, marks: marks, zero: true)
     let peak = bins.filter { $0.count > 0 }.max { $0.count < $1.count }
     let chosen = chosen.flatMap { i in i < bins.count ? bins[i] : nil }
     let color = SIS.series[0]

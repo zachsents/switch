@@ -10,10 +10,11 @@ import WebKit
 private let common = "https://a2ui.org/specification/v1_0/common_types.json#/$defs"
 
 /// A component's schema: its properties by their common type, which is what tells the renderer
-/// to resolve a binding (`{"path": …}`) or build children.
-func schema(_ name: String, _ properties: [String: String]) -> Schema {
+/// to resolve a binding (`{"path": …}`) or build children; `checked`, an input's checks among them.
+func schema(_ name: String, _ properties: [String: String], checked: Bool = false) -> Schema {
   let props = properties.map { key, type in "\"\(key)\": {\"$ref\": \"\(common)/\(type)\"}" }.joined(separator: ", ")
-  let text = "{\"type\": \"object\", \"properties\": {\"component\": {\"const\": \"\(name)\"}\(props.isEmpty ? "" : ", " + props)}}"
+  let checks = checked ? ", \"allOf\": [{\"$ref\": \"\(common)/Checkable\"}]" : ""
+  let text = "{\"type\": \"object\", \"properties\": {\"component\": {\"const\": \"\(name)\"}\(props.isEmpty ? "" : ", " + props)}\(checks)}"
   return try! Schema(instance: text, remoteSchemas: A2UICommonSchema.allSchemas)
 }
 
@@ -195,6 +196,12 @@ struct FieldView: View {
         named.frame(maxWidth: .infinity, alignment: .leading)
         if !value.isEmpty { Figure(value) }
       }
+      // Longer than a line of its own, it runs on under its label.
+      VStack(alignment: .leading, spacing: 2) {
+        named
+        Text(value).font(SIS.text(12)).foregroundStyle(SIS.ink3).fixedSize(horizontal: false, vertical: true)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
     .padding(.horizontal, SIS.inset)
     .padding(.vertical, 6)

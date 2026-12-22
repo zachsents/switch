@@ -892,8 +892,11 @@ export class Gateway extends Context.Service<
       app: string,
       name: string,
       input: typeof WidgetInput.Type,
-      /** For a client that draws Jot: a widget that has it answers in Jot, holding this. */
-      held?: Held,
+      /**
+       * For a client that draws Jot: a widget that has it answers in Jot, with what it holds, read once its
+       * tool has answered: what's done in it meanwhile is in the answer.
+       */
+      held?: () => Promise<Held>,
     ) => Promise<readonly unknown[] | null>
     /** An app's widget's title and its Jot, null in place of it when it has none; null if no widget. */
     readonly jot: (
@@ -1704,7 +1707,7 @@ export class Gateway extends Context.Service<
                   ? { structuredContent: { input } }
                   : await runTool(c.client, { name: w.tool, arguments: input })
               const data = Object.fromEntries(Object.entries(result.structuredContent ?? {}))
-              const drawn = jotIn(app, name, jot, data, held, messages.length > 0)
+              const drawn = jotIn(app, name, jot, data, await held(), messages.length > 0)
               if (drawn !== null) {
                 return drawn
               }
@@ -2128,7 +2131,7 @@ export const widgetRouter = ({
     if (input === null) {
       return new Response("No such placement", { status: 404, headers })
     }
-    const held = draws ? await live.held(app, named, input) : undefined
+    const held = draws ? async () => await live.held(app, named, input) : undefined
     const messages = await gateway.view(app, named, input, held).catch((): null => null)
     return messages === null
       ? new Response("No such widget", { status: 404, headers })

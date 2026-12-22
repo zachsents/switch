@@ -259,22 +259,35 @@ struct AudioLine: View {
   @State private var seeking = false
 
   var body: some View {
-    HStack(spacing: 10) {
-      Button {
-        model.toggle(url)
-      } label: {
-        Image(systemName: model.playing ? "pause.fill" : "play.fill").frame(width: SIS.icon)
-      }
-      .buttonStyle(KeyStyle())
-      .accessibilityLabel(model.playing ? "Pause" : "Play")
-      Slider(value: Binding(get: { model.at }, set: { model.seek($0) }), in: 0...max(model.length, 0.1), onEditingChanged: { seeking = $0 })
-        .unpainted()
-        .overlay { MachinedTrack(fraction: CGFloat(model.at / max(model.length, 0.1)), pressed: seeking) }
-      Figure("\(BasicAudio.clock(model.at)) / \(BasicAudio.clock(model.length))")
+    // In a narrow place the time goes first, then the track: neither is ever cut.
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 10) { key; track; time }
+      HStack(spacing: 10) { key; track }
+      HStack(spacing: 10) { key; time }
+      key
     }
     .onChange(of: model.playing) { _, now in played?(now) }
     .onDisappear { model.stop() }
   }
+
+  private var key: some View {
+    Button {
+      model.toggle(url)
+    } label: {
+      Image(systemName: model.playing ? "pause.fill" : "play.fill").frame(width: SIS.icon)
+    }
+    .buttonStyle(KeyStyle())
+    .accessibilityLabel(model.playing ? "Pause" : "Play")
+  }
+
+  private var track: some View {
+    Slider(value: Binding(get: { model.at }, set: { model.seek($0) }), in: 0...max(model.length, 0.1), onEditingChanged: { seeking = $0 })
+      .unpainted()
+      .overlay { MachinedTrack(fraction: CGFloat(model.at / max(model.length, 0.1)), pressed: seeking) }
+      .frame(minWidth: 84, idealWidth: 84, maxWidth: .infinity)
+  }
+
+  private var time: some View { Figure("\(BasicAudio.clock(model.at)) / \(BasicAudio.clock(model.length))").fixedSize() }
 }
 
 /// What an AudioPlayer plays (old Switchboard's iPhone app).

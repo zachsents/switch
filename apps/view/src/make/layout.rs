@@ -82,7 +82,7 @@ impl Cx<'_> {
         }
         // Words stacked on a line sit close; down the widget they're lines, and need no more room.
         let or = if i.lay != Lay::Line { 0. } else if self.phone() { 2. } else { 4. };
-        let gap = self.stacked(&mut kids, t.space("gap"), or, inner.flush);
+        let gap = self.stacked(&mut kids, self.gap(t), or, inner.flush);
         let align = t.align().or(t.has("center").then_some(Align::Center)).unwrap_or_default();
         let mut v = View::new(self.id(n, i), Part::Flow { dir: Dir::Down, gap, line_gap: 0., align, justify: t.justify().unwrap_or_default(), wrap: false });
         v.kids = kids;
@@ -252,7 +252,7 @@ impl Cx<'_> {
     fn lined(&self, i: &In, t: &Tokens, v: &mut View) {
         let s = self.sizes();
         let led = matches!(v.kids.first().map(|k| &k.part), Some(Part::Image { .. } | Part::Model(_) | Part::Video { .. }));
-        let gap = t.space("gap").unwrap_or(if led { s.inset } else { s.gap });
+        let gap = self.gap(t).unwrap_or(if led { s.inset } else { s.gap });
         // Flat keys side by side are their own room.
         for k in 1..v.kids.len() {
             if flat(&v.kids[k]) && flat(&v.kids[k - 1]) && !t.has("gap") {
@@ -293,7 +293,7 @@ impl Cx<'_> {
             return None;
         }
         let s = self.sizes();
-        let gap = t.space("gap").unwrap_or(if i.over { if self.phone() { 4. } else { 0. } } else { 6. });
+        let gap = self.gap(t).unwrap_or(if i.over { if self.phone() { 4. } else { 0. } } else { 6. });
         if i.over {
             // A picture's band: cells at their own width.
             kids.iter_mut().for_each(|k| k.style.keep = true);
@@ -313,7 +313,7 @@ impl Cx<'_> {
     /// Cells side by side. What `gap:` doesn't set apart, a line does.
     pub fn grid(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let ruled = self.on(n, "divided", i) || !t.has("gap");
-        let gap = if ruled { 0. } else { t.space("gap").unwrap_or(0.) };
+        let gap = if ruled { 0. } else { self.gap(t).unwrap_or(0.) };
         let inner = In { lay: Lay::Down, flush: i.alone() && ruled && !boxed(t), ..i.clone() };
         let kids = self.kids(n, &inner);
         if kids.is_empty() && !sized(t) {
@@ -341,7 +341,8 @@ impl Cx<'_> {
         };
         if i.alone() && !ruled {
             let s = self.sizes();
-            v.style.pad = [s.gap - 2., s.inset, s.gap - 2., s.inset];
+            let (y, x) = self.gauges.map_or((s.gap - 2., s.inset), |k| (10.4 * k, 12. * k));
+            v.style.pad = [y, x, y, x];
         }
         self.pressable(n, i, &mut v);
         Some(v)
@@ -431,7 +432,7 @@ impl Cx<'_> {
         }
         let mut body = self.kids(n, &inner);
         self.regions(&mut body, false);
-        let gap = self.stacked(&mut body, t.space("gap"), if inner.flush { 0. } else { s.gap - 2. }, inner.flush);
+        let gap = self.stacked(&mut body, self.gap(t), if inner.flush { 0. } else { s.gap - 2. }, inner.flush);
         if gap > 0. && !body.is_empty() && !kids.is_empty() {
             kids.push(View::down(format!("{id}.body"), gap, body));
         } else {
@@ -465,7 +466,7 @@ impl Cx<'_> {
             kids.insert(0, self.inset(&inner, head, self.room(s.heading.line)));
         }
         self.regions.insert(id.clone(), Region::Section);
-        let gap = self.stacked(&mut kids, t.space("gap"), 0., inner.flush);
+        let gap = self.stacked(&mut kids, self.gap(t), 0., inner.flush);
         Some(View::down(id, gap, kids).said(|s| s.role = Some(Role::Group)))
     }
 
@@ -486,7 +487,7 @@ impl Cx<'_> {
             return None;
         }
         let id = self.id(n, i);
-        let gap = if across { t.space("gap").unwrap_or(0.) } else { self.stacked(&mut kids, t.space("gap"), 0., inner.flush) };
+        let gap = if across { self.gap(t).unwrap_or(0.) } else { self.stacked(&mut kids, self.gap(t), 0., inner.flush) };
         let inside = if across { View::across(format!("{id}.in"), gap, kids) } else { View::down(format!("{id}.in"), gap, kids) };
         Some(self.scrolled(&id, inside, if across { Axis::Across } else { Axis::Down }, self.on(n, "stick", i)))
     }

@@ -8,7 +8,8 @@ enum ChartAxes {
   static func values(_ scale: ChartScale, _ fig: Figures, position: AxisMarkPosition = .leading, across: Bool = false) -> some AxisContent {
     AxisMarks(position: position, values: scale.ticks) { value in
       AxisGridLine(stroke: StrokeStyle(lineWidth: SIS.hairWidth)).foregroundStyle(SIS.hair)
-      AxisValueLabel(anchor: across ? anchor(value.index, of: scale.ticks.count) : nil) {
+      // Across, the first hangs inward; the last is under its place, `half` its width kept past it.
+      AxisValueLabel(anchor: across ? (value.index == 0 ? .topLeading : .top) : nil) {
         if let v = value.as(Double.self) {
           Text(fig.tick(v)).font(SIS.text(SIS.Size.label)).foregroundStyle(SIS.ink3)
         }
@@ -39,13 +40,38 @@ enum ChartAxes {
     return i == count - 1 ? .topTrailing : .top
   }
 
-  /// Labels along an axis of places (0, 1, 2…, or each at its own), a line's points edge to edge.
-  static func places(_ labels: [String], at: [Double]) -> some AxisContent {
-    // Given words with gaps between ("" for none), each that has words; else every so many.
+  /// How many of these stand clear of each other along a phone's plot, so that none is left out of
+  /// its turn, whatever room the plot keeps at its ends.
+  static func most(_ labels: [String]) -> Int {
+    let widest = labels.map(ChartText.width).max() ?? 0
+    return min(8, max(2, Int(290 / (widest * 1.5 + 4))))
+  }
+
+  /// Half as wide as the last label across: the room a plot keeps past its end for it.
+  static func half(_ scale: ChartScale, _ fig: Figures) -> CGFloat { (scale.ticks.last.map { ChartText.width(fig.tick($0)) } ?? 0) / 2 }
+
+  /// Which of a line's labels show: given words with gaps between ("" for none), each that has words; else every so many.
+  static func worded(_ labels: [String]) -> [Int] {
     let some = labels.indices.filter { !labels[$0].isEmpty }
-    let places = some.count < labels.count ? some : shown(labels.count)
+    return some.count < labels.count ? some : shown(labels.count, most: most(labels))
+  }
+
+  /// The room a line's plot keeps before its first point and after its last, for their labels to be under them.
+  static func room(_ labels: [String]) -> (first: CGFloat, last: CGFloat) {
+    let shown = worded(labels)
+    func half(_ i: Int?) -> CGFloat { min(40, (i.map { ChartText.width(labels[$0]) } ?? 0) / 2) }
+    return (half(shown.first), half(shown.last))
+  }
+
+  /// Labels along an axis of places (0, 1, 2…, or each at its own), each under its point.
+  static func places(_ labels: [String], at: [Double]) -> some AxisContent {
+    let places = worded(labels)
     return AxisMarks(values: places.map { at[$0] }) { value in
-      AxisValueLabel(anchor: anchor(places.indices.contains(value.index) ? places[value.index] : 0, of: labels.count)) {
+      // Dates to scale may meet: the ends stay.
+      let ends = value.index == 0 || value.index == places.count - 1
+      AxisValueLabel(
+        anchor: .top, collisionResolution: .greedy(priority: ends ? 1 : 0, minimumSpacing: 4)
+      ) {
         if places.indices.contains(value.index) {
           Text(labels[places[value.index]]).font(SIS.text(SIS.Size.label)).foregroundStyle(SIS.ink3)
         }

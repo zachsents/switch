@@ -617,7 +617,7 @@ impl Cx<'_> {
     /// with the room the widget has, as a machine's face does.
     fn gauge(&self, id: &str, label: &str, r: &Reading, cells: u32, alert: bool) -> View {
         let l = &self.look;
-        let k = self.panel_scale();
+        let k = self.gauges.unwrap_or(1.);
         let mut name = self.words(format!("{id}.l"), label.to_uppercase(), Type { size: 11.6 * k, line: 14. * k, weight: 700 }, Some(&l.ink2)).style(|s| s.grow = 1.);
         if let Part::Text(t) = &mut name.part {
             (t.face, t.lines) = (Face::Sign, 1);
@@ -631,11 +631,11 @@ impl Cx<'_> {
         let size = 14.8 * k;
         let mut runs = vec![Run { t: if r.figure.is_empty() { "\u{a0}".into() } else { r.figure.clone() }, ..Run::default() }];
         if !r.unit.is_empty() {
-            runs.push(Run { t: r.unit.clone(), size: Some(size * 0.72), weight: Some(400), ink: Some(l.ink2.clone()), ..Run::default() });
+            runs.push(Run { t: format!("\u{2009}{}", r.unit.trim_start()), size: Some(size * 0.72), weight: Some(500), ink: Some(l.ink2.clone()), ..Run::default() });
         }
         let ink = if alert { Tone::Danger.ink(l) } else { l.ink.clone() };
-        head.push(View::new(format!("{id}.f"), Part::Text(Text { runs, size, line: 18. * k, weight: 600, ink: Some(ink), lines: 1, ..Text::default() })).style(|s| s.keep = true));
-        let mut head = View::across(format!("{id}.head"), 6. * k, head);
+        head.push(View::new(format!("{id}.f"), Part::Text(Text { runs, size, line: size, weight: 600, ink: Some(ink), lines: 1, ..Text::default() })).style(|s| s.keep = true));
+        let mut head = View::across(format!("{id}.head"), 3.2 * k, head).style(|s| s.h = Some(Len::Pt(size)));
         if let Part::Flow { align, .. } = &mut head.part {
             *align = Align::Baseline;
         }
@@ -647,7 +647,7 @@ impl Cx<'_> {
                 View::down(format!("{id}.{c}"), 0., vec![]).style(|s| {
                     s.grow = 1.;
                     s.h = Some(Len::Pt(4.8 * k));
-                    s.paint.bg = Some(if c < lit { on.clone() } else { l.hair.clone() });
+                    s.paint.bg = Some(if c < lit { on.clone() } else { l.strong.clone() });
                 })
             })
             .collect();
