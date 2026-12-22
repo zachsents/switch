@@ -776,8 +776,9 @@ export const makeContext = (
         const space = homeOf(t.thread)
         if (space === null) {
           const children = yield* brain.read(childRead, t.thread, text)
-          // A completion has no tools and no use for the time. Every other turn is told it: tasks
-          // weren't, and from Opus 5.6 (Dec 21) they ran `date` first: 1% of turns before, 20% after.
+          // A completion has no tools and no use for the time. Every other turn is told it.
+          // That alone doesn't stop `date`: Opus 5.6 opens its commands with it (20% of turns, 5.5's
+          // 1%) told the time or not, so the system prompt says not to (agent sessions.ts).
           // Last, as in a space's: what follows it is why a wake ran (`reasonOf`).
           return t.permissions.tools.length === 0
             ? children

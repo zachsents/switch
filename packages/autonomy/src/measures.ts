@@ -41,14 +41,16 @@ interface Days {
 
 const inDay = (seq: number, d: Days) => (seq >= d.from ? "now" : "before")
 
-/** A shell command's family: its first command past `cd`s and assignments, and its verb. */
+/**
+ * A shell command's family: its first command past `cd`s and assignments, and its verb. A `date`
+ * before other commands stamps them, no call of its own (Dec 21: 496 of 500 `date` calls were that).
+ */
 const family = (command: string) => {
-  const first =
-    command
-      .split(/&&|\|\||[;|\n]/u)
-      .map((s) => s.trim())
-      .find((s) => s !== "" && !/^(?:cd|export|set|source)\b/u.test(s) && !/^\w+=\S*$/u.test(s)) ??
-    ""
+  const steps = command
+    .split(/&&|\|\||[;|\n]/u)
+    .map((s) => s.trim())
+    .filter((s) => s !== "" && !/^(?:cd|export|set|source)\b/u.test(s) && !/^\w+=\S*$/u.test(s))
+  const first = steps.find((s) => !/^date\b/u.test(s)) ?? steps[0] ?? ""
   const words = first.split(/\s+/u).filter((w) => !/^\w+=/u.test(w))
   const head = (words[0] ?? "").split("/").at(-1) ?? ""
   const verb = words[1] ?? ""
