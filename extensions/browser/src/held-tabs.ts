@@ -27,6 +27,8 @@ const HANDS_MS = 10_000
 const FOREVER = 8.64e15
 /** A tab let go of stays this long for the work its card's answer wakes, unless that uses it. */
 const GRACE_MS = 30 * 60_000
+/** A page nobody has used for this long is started over as its view opens, when its card says where. */
+const SAT_MS = 5 * 60_000
 /** An answered card's Approve may still be on its way in this long after. */
 const ANSWERED_MS = 10 * 60_000
 /** A session's address is remembered this long past its hold, for a card the user opens again. */
@@ -40,6 +42,8 @@ export interface OpenCard {
   readonly seq: number
   /** Its Approve acts in the session. */
   readonly acts: boolean
+  /** The address that starts its view's page over, with nothing the agent filled in to lose. */
+  readonly start?: string
 }
 
 const KeptCard = Schema.Struct({
@@ -47,6 +51,7 @@ const KeptCard = Schema.Struct({
   session: Schema.String,
   seq: Schema.Finite,
   acts: Schema.Boolean,
+  start: Schema.optionalKey(Schema.String),
   /** The tab it was put up on; null once that's gone. */
   tab: Schema.NullOr(Schema.Finite),
   /** When it was answered or closed; null while it's open. */
@@ -66,8 +71,10 @@ const KeptTab = Schema.Struct({
   title: Schema.String,
   /** When its tab was found gone while held; null while it has one. */
   lost: Schema.NullOr(Schema.Finite),
-  /** The tab a view opened again, until the agent starts it over. */
+  /** The tab a view opened again or started over, until the agent does. */
   reopened: Schema.NullOr(Schema.Finite),
+  /** When its page was last used, by the agent or the user. */
+  used: Schema.optionalKey(Schema.Finite),
 })
 type Held = typeof KeptTab.Type
 
@@ -118,6 +125,36 @@ export const startOf = (args: Json): "afresh" | "aside" | "page" => {
   return AFRESH.has(first) ? "afresh" : "page"
 }
 
+/** Ops that leave a page as it is, so it times out all the same. */
+const READS = new Set([
+  ...ASIDE,
+  "look",
+  "find",
+  "screenshot",
+  "text",
+  "value",
+  "wait",
+  "js",
+  "console",
+  "network",
+  "hover",
+  "scroll",
+  "show",
+  "hold",
+  "release",
+])
+
+/** Whether a call uses its page, as a person would: not one that only reads it. */
+const uses = (args: Json) => {
+  const steps = Array.isArray(args.steps) ? args.steps : [args]
+  return (
+    typeof args.goal === "string" ||
+    steps.some(
+      (s: unknown) => !READS.has(isJson(s) && typeof s.op === "string" ? s.op : String(args.op)),
+    )
+  )
+}
+
 export class HeldTabs {
   private readonly held = new Map<string, Held>()
   private readonly cards = new Map<string, Card>()
@@ -125,6 +162,8 @@ export class HeldTabs {
   private readonly noted = new Map<string, number>()
   /** The hold the hands last took for each session: its tab, and until when. */
   private readonly asked = new Map<string, string>()
+  /** When each session's page was last used, held yet or not. */
+  private readonly usedAt = new Map<string, number>()
   private saved = ""
   private readonly lostListeners: ((lost: Lost) => void)[] = []
   private gate: Promise<unknown> = Promise.resolve()
@@ -140,6 +179,7 @@ export class HeldTabs {
     if (Option.isSome(kept)) {
       for (const h of kept.value.held) {
         this.held.set(h.session, h)
+        this.usedAt.set(h.session, h.used ?? 0)
       }
       for (const c of kept.value.cards) {
         this.cards.set(`${c.item} ${c.session}`, c)
@@ -150,6 +190,18 @@ export class HeldTabs {
   /** Hears of each held session whose tab closed, once. */
   onLost(listener: (lost: Lost) => void) {
     this.lostListeners.push(listener)
+  }
+
+  /** A session's page was used just now. */
+  use(session: string) {
+    this.usedAt.set(session, Date.now())
+  }
+
+  /** A call went through in a session. */
+  did(session: string, args: Json) {
+    if (uses(args)) {
+      this.use(session)
+    }
   }
 
   /** Whether any tab is kept open here, so there's something to look at. */
@@ -205,6 +257,10 @@ export class HeldTabs {
     for (const [name, h] of this.held) {
       if (!this.isHeld(name) && Math.max(h.until, h.over ?? 0) < now - REMEMBER_MS) {
         this.held.delete(name)
+      }
+      const used = this.usedAt.get(name)
+      if (used !== undefined && used !== h.used && this.held.has(name)) {
+        this.held.set(name, { ...h, used })
       }
       const until = this.openOn(name).length > 0 ? Infinity : h.until
       const said = h.tab !== null && until > now ? until : 0
@@ -333,7 +389,7 @@ export class HeldTabs {
   /**
    * The cards open now, all of them: each one's sessions are held, and one that's no longer among
    * them lets go of its own. A card is on the tab its session had when it was put up or last
-   * revised; one a view opened again is no card's until the agent starts it over.
+   * revised; one a view opened again or started over is no card's until the agent starts it over.
    */
   async sync(open: readonly OpenCard[]) {
     await this.turn(async () => {
@@ -472,49 +528,88 @@ export class HeldTabs {
         )
       }
       return isAgain
-        ? "This tab was closed, then opened again for its card's live view: what the agent had filled in is gone. To redo it, navigate first, then revise the card."
+        ? "This page was started over for its card's live view, as its tab had closed or it had sat too long: what the agent had filled in is gone. To redo it, navigate first, then revise the card."
         : null
     })
   }
 
-  /** Brings a session's tab to the front for its card's view, opened again where it was if it closed. */
-  async view(session: string) {
-    const isThere = await this.turn(async () => {
-      const seen = await this.tabOf(session)
-      this.take(session, seen)
-      return seen !== null
-    })
-    if (!isThere) {
+  /**
+   * The address that starts a session's page over: its newest card's. While its tab is there, only
+   * when every card open on it gives one and none's Approve acts in it, so nothing filled in for a
+   * card is ever lost to a view.
+   */
+  private startAt(session: string, isThere: boolean) {
+    const open = this.openOn(session).toSorted((a, b) => b.seq - a.seq)
+    const isFree = open.every((c) => !c.acts && c.start !== undefined)
+    return isThere && !isFree ? null : (open.find((c) => c.start !== undefined)?.start ?? null)
+  }
+
+  /** Where a view has to take a session's page first: null when the one there will do. */
+  private async due(session: string, isDriven: boolean) {
+    const seen = await this.tabOf(session)
+    this.take(session, seen)
+    const start = this.startAt(session, seen !== null)
+    if (seen === null) {
+      const url = start ?? this.held.get(session)?.url ?? ""
+      if (url === "") {
+        throw new CallerError("The page this shows was closed, and where it was isn't known")
+      }
+      return { url, isThere: false }
+    }
+    const hasSat = Date.now() - (this.usedAt.get(session) ?? 0) > SAT_MS
+    return start !== null && hasSat && !isDriven ? { url: start, isThere: true } : null
+  }
+
+  /**
+   * Brings a session's tab to the front for its card's view, on a page the user can use: opened again
+   * if it closed, and started over where its card says if nobody has used it for a while, since a
+   * page left alone times out (a sign-in's). `isDriven`: another view of it is open, so he's on it.
+   */
+  async view(session: string, isDriven = false) {
+    if ((await this.turn(async () => await this.due(session, isDriven))) !== null) {
+      // One that won't start over (it asks "Leave site?") is shown as it is, for him to answer.
       await sessionOf(session).locked(async () => {
         await this.turn(async () => {
-          await this.reopen(session)
+          // Another view of it, or the agent, may have been first.
+          const due = await this.due(session, isDriven)
+          if (due === null) {
+            return
+          }
+          try {
+            await this.startOver(session, due.url, due.isThere)
+          } catch (error) {
+            if (!due.isThere) {
+              throw error
+            }
+          }
         })
       })
     }
+    this.use(session)
     await this.call("show", { session }, HANDS_MS)
   }
 
-  private async reopen(session: string) {
-    // Another view of it, or the agent, may have been first.
-    if ((await this.tabOf(session)) !== null) {
-      return
-    }
-    const h = this.held.get(session)
-    if (h === undefined || h.url === "") {
-      throw new CallerError("The page this shows was closed, and where it was isn't known")
-    }
+  private async startOver(session: string, url: string, isThere: boolean) {
     const opened = seenIn(await this.call("open", { session, group: null }, 30_000))
     if (opened === null) {
       throw new Error("The browser opened no tab")
     }
     // Known for what it is before anything else can go wrong: never a card's to act on.
-    this.held.set(session, { ...h, tab: opened.tab, lost: null, reopened: opened.tab })
-    await this.keep(session)
+    const h = this.held.get(session)
+    if (h !== undefined) {
+      this.offTab(session)
+      this.held.set(session, { ...h, tab: opened.tab, url, lost: null, reopened: opened.tab })
+      await this.keep(session)
+    }
+    if (isThere) {
+      sessionOf(session).world = null
+    }
     await this.call(
       "cdp",
-      { session, group: null, method: "Page.navigate", params: { url: h.url } },
+      { session, group: null, method: "Page.navigate", params: { url } },
       30_000,
     )
+    this.use(session)
   }
 }
 

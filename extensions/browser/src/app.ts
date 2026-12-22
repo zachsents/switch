@@ -425,6 +425,7 @@ const onTab = Effect.fn(function* onTab(args: Json, work: (tab: Tab) => Promise<
       await withTab(name, group, async (tab) => {
         const first = await heldTabs.check(name, args, thread === null)
         const d = await work(tab)
+        heldTabs.did(name, args)
         return first === null ? d : { ...d, text: `${first}\n${d.text}` }
       }),
     )
@@ -694,7 +695,7 @@ const portalTool = tool(
   "portal",
   {
     description:
-      "An ask's live view of this Mac's screen, for the core to relay to the user's apps: open (watch to show it, control to drive it, with the session's tab brought to the front first, opened again where it was if it closed) or close a view.",
+      "An ask's live view of this Mac's screen, for the core to relay to the user's apps: open (watch to show it, control to drive it, with the session's tab brought to the front first, opened again if it closed, started over if it sat too long) or close a view.",
     appOnly: true,
     input: Schema.Struct({
       op: Schema.Literals(["open", "close"]),
@@ -810,7 +811,7 @@ export const browserApp = defineApp<ModelsService | AsksService>({
   name: APP,
   version: "3",
   instructions:
-    'The user\'s own browser on this Mac, signed in as they are there, in background tabs. run does routine web tasks with a decision model; act is exact control: its sign_in signs in from a login in the user\'s vault or the browser\'s saved passwords, and fill_secret puts a vault secret in a field. When the step left is the user\'s own in a tab (a CAPTCHA or other human check, which you never solve; a sign-in only they can finish; a passkey), fill everything else and put up an action item with a live view: portal {"app": "browser", "session": "<session>"}. Its card shows this Mac\'s screen live in both apps, their iPhone included, wherever they are; opening it brings that tab to the front, and they click, drag, scroll and type in it. A notification about it opens it. The tab stays open for as long as the item is, with no hold to set. Closed by hand all the same, it\'s a browser.lost event (its session, items and url), the view opens its page again, and an Approve that acts in it comes back to you: navigate there, redo the page, then revise the item. Add a resolve_when that finds the page past the check when you can. Nothing in it is kept. Release sessions when done.',
+    'The user\'s own browser on this Mac, signed in as they are there, in background tabs. run does routine web tasks with a decision model; act is exact control: its sign_in signs in from a login in the user\'s vault or the browser\'s saved passwords, and fill_secret puts a vault secret in a field. When the step left is the user\'s own in a tab (a CAPTCHA or other human check, which you never solve; a sign-in only they can finish; a passkey), fill everything else and put up an action item with a live view: portal {"app": "browser", "session": "<session>"}. Its card shows this Mac\'s screen live in both apps, their iPhone included, wherever they are; opening it brings that tab to the front, and they click, drag, scroll and type in it. A notification about it opens it. The tab stays open for as long as the item is, with no hold to set. Closed by hand all the same, it\'s a browser.lost event (its session, items and url), the view opens its page again, and an Approve that acts in it comes back to you: navigate there, redo the page, then revise the item. A page that times out while it waits (a sign-in, a passkey prompt) needs the address that starts it over, in the portal: "url": "<address>". The view goes there when nobody has used the tab for 5 minutes, or it closed. Give it only when nothing you filled in would be lost; a tab an open item\'s Approve acts in is never started over. Add a resolve_when that finds the page past the check when you can. Nothing in it is kept. Release sessions when done.',
   tools: [
     runTool,
     actTool,

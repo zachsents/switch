@@ -2,7 +2,7 @@
 // dead. One tab's hold had run out under its card (24 h, then Chrome's tidying closed it), the other
 // was closed by hand 48 minutes after it was held; the view said "this session has no tab open" and
 // browser.held went on naming a session whose tab was gone.
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -96,6 +96,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  setSystemTime()
   await held.sync([])
   rmSync(dir, { recursive: true, force: true })
 })
@@ -254,6 +255,107 @@ test("a session released under an open card keeps its view, and its Approve come
   expect(await tabNow()).toHaveProperty("url", CHECKOUT)
 })
 
+// Dec 21: a card on Google's passkey prompt, its tab open and held all along; the page went to
+// "Your session ended because there was no activity" 21 minutes in, and the view opened on that.
+const EXPIRED = "https://shop.example/sessionexpired"
+const START = "https://shop.example/signin"
+const signIn = (seq = 1): OpenCard => ({ ...card(seq, false), start: START })
+const wait = (minutes: number) => {
+  setSystemTime(Date.now() + minutes * 60_000)
+}
+
+test("a page that timed out while its card waited is started over as the view opens, in its tab", async () => {
+  held.did("shop", { op: "navigate" })
+  await held.sync([signIn()])
+  const { id } = await tabNow()
+  wait(21)
+  await stage(EXPIRED)
+  await held.look()
+  await held.view("shop")
+  expect(await tabNow()).toMatchObject({ id, url: START, active: true })
+  expect(chrome.tabs.size).toBe(1)
+  expect(lost).toEqual([])
+})
+
+test("closed after it timed out, it comes back where the card says, not on the expired page", async () => {
+  await held.sync([signIn()])
+  await stage(EXPIRED)
+  await held.look()
+  await closeByHand()
+  await held.view("shop")
+  expect(await tabNow()).toHaveProperty("url", START)
+})
+
+test("a page in use isn't started over: by the agent, by the user minutes ago, or in another view", async () => {
+  held.did("shop", { op: "navigate" })
+  await held.sync([signIn()])
+  wait(4)
+  await held.view("shop")
+  expect(await tabNow()).toHaveProperty("url", CHECKOUT)
+  // His view open 9 minutes, then closed: he's back 2 minutes later.
+  wait(9)
+  held.use("shop")
+  wait(2)
+  await held.view("shop")
+  expect(await tabNow()).toHaveProperty("url", CHECKOUT)
+  wait(9)
+  await held.view("shop", true)
+  expect(await tabNow()).toHaveProperty("url", CHECKOUT)
+})
+
+test("an agent only looking at a page doesn't keep it from timing out", async () => {
+  held.did("shop", { op: "navigate" })
+  await held.sync([signIn()])
+  wait(21)
+  held.did("shop", { op: "look" })
+  held.did("shop", { steps: [{ op: "wait", seconds: 1 }, { op: "text" }] })
+  await held.view("shop")
+  expect(await tabNow()).toHaveProperty("url", START)
+})
+
+test("a page is remembered as unused across a restart", async () => {
+  held.did("shop", { op: "navigate" })
+  await held.sync([signIn()])
+  held = start()
+  await held.view("shop")
+  expect(await tabNow()).toHaveProperty("url", CHECKOUT)
+  wait(21)
+  held = start()
+  await held.view("shop")
+  expect(await tabNow()).toHaveProperty("url", START)
+})
+
+test("a page an Approve needs is never started over, whatever any card on it says", async () => {
+  const buys: OpenCard = { ...card(2), item: "i-2" }
+  for (const open of [[{ ...signIn(), acts: true }], [signIn(), buys]]) {
+    await held.sync(open)
+    wait(60)
+    await held.view("shop")
+    expect(await tabNow()).toHaveProperty("url", CHECKOUT)
+    expect(await held.check("shop", CLICK, true)).toBeNull()
+  }
+  // Nor one another card shows without saying where it starts.
+  await held.sync([signIn(), { ...card(3, false), item: "i-3" }])
+  wait(60)
+  await held.view("shop")
+  expect(await tabNow()).toHaveProperty("url", CHECKOUT)
+})
+
+test("an Approve put on a page a view started over comes back until the agent redoes it", async () => {
+  await held.sync([signIn()])
+  wait(21)
+  await held.view("shop")
+  await held.sync([card(2)])
+  expect(await refusal(CLICK, true)).toBeInstanceOf(CallerError)
+})
+
+test("a page that can't be started over is shown as it is", async () => {
+  await held.sync([card(1, false)])
+  wait(60)
+  await held.view("shop")
+  expect(await tabNow()).toHaveProperty("url", CHECKOUT)
+})
+
 test("a session nothing is held in is left alone", async () => {
   expect(await held.check("shop", CLICK, true)).toBeNull()
   await closeByHand()
@@ -274,7 +376,7 @@ test("what a call starts from", () => {
 
 test("the open cards are read from the log: whose view or Approve is on this browser", async () => {
   const put = [
-    row(10, "i-view", portal("a")),
+    row(10, "i-view", { ...portal("a"), "payload.portal.url": START }),
     row(20, "i-both", { ...portal("b"), ...send("c") }),
     row(30, "i-send", send(null)),
     row(40, "i-gone", portal("d")),
@@ -290,7 +392,7 @@ test("the open cards are read from the log: whose view or Approve is on this bro
     )
   }
   expect(await openCards(read, "browser")).toEqual([
-    { item: "i-view", session: "a", seq: 9, acts: false },
+    { item: "i-view", session: "a", seq: 9, acts: false, start: START },
     { item: "i-both", session: "b", seq: 19, acts: false },
     { item: "i-both", session: "c", seq: 19, acts: true },
     { item: "i-send", session: "browser", seq: 29, acts: true },

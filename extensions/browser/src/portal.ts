@@ -4,8 +4,8 @@
 // characters go as the layout's real keystrokes, and input declares a person's activity, which the
 // login window waits on before it checks a password), started when a view opens and stopped once none is left. Every view gets a grant of its own, for one connection, which closing it
 // revokes; the engine's own token never leaves this process. Opening one to drive brings its
-// session's tab to the front first (opened again where it was if it closed: held-tabs.ts), since
-// the engine shows the whole screen. Nothing of what it
+// session's tab to the front first (opened again if it closed, started over if it sat too long:
+// held-tabs.ts), since the engine shows the whole screen. Nothing of what it
 // shows or what's typed in it passes through here.
 //
 // The engine listens on loopback only (it takes a stream only for a loopback Host). A core on this
@@ -128,6 +128,8 @@ let starting: Promise<Engine> | null = null
 /** Each open grant, by its id, with when it runs out and its token. */
 const grants = new Map<string, number>()
 const tokens = new Map<string, string>()
+/** The session each open grant that drives is on. */
+const driven = new Map<string, string>()
 let linger: Timer | null = null
 
 const freePort = () => {
@@ -158,6 +160,7 @@ const gone = (e: Engine) => {
     engine = null
     grants.clear()
     tokens.clear()
+    driven.clear()
   }
 }
 
@@ -224,6 +227,7 @@ const settle = () => {
     if (until <= now) {
       grants.delete(id)
       tokens.delete(id)
+      driven.delete(id)
     }
   }
   if (linger !== null) {
@@ -359,7 +363,8 @@ export interface Opened {
 export const open = async (session: string, scope: "watch" | "control"): Promise<Opened> => {
   if (scope === "control") {
     await chrome.reach()
-    await heldTabs.view(session)
+    settle()
+    await heldTabs.view(session, [...driven.values()].includes(session))
   }
   const e = await running()
   const made = await ask(e, "POST", `/grants/${scope}?ttl=${GRANT_S}&connections=1`)
@@ -369,6 +374,9 @@ export const open = async (session: string, scope: "watch" | "control"): Promise
   const g = Schema.decodeUnknownSync(Grant)(await made.json())
   grants.set(g.id, Date.now() + GRANT_S * 1000)
   tokens.set(g.id, g.token)
+  if (scope === "control") {
+    driven.set(g.id, session)
+  }
   settle()
   const query = scope === "watch" ? "?view=1" : "?take=1"
   if (!loopback(core().host)) {
@@ -386,6 +394,11 @@ export const open = async (session: string, scope: "watch" | "control"): Promise
 /** Ends a view: its grant is revoked, which closes its connection. */
 export const close = async (grant: string) => {
   tokens.delete(grant)
+  const session = driven.get(grant)
+  if (session !== undefined) {
+    driven.delete(grant)
+    heldTabs.use(session)
+  }
   if (!grants.delete(grant)) {
     return
   }

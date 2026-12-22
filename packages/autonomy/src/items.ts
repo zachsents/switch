@@ -96,8 +96,16 @@ export type ItemWidget = typeof ItemWidget.Type
 /** The one-time key a sealed answer is sealed to, and what it's for (bound into the seal). */
 export const Sealed = Schema.Struct({ key: Schema.String, use: Schema.String })
 
-/** A live view: the app whose `portal` tool opens it, and the session it's about. */
-export const Portal = Schema.Struct({ app: Schema.String, session: Schema.String })
+/**
+ * A live view: the app whose `portal` tool opens it, and the session it's about. `url` is the address
+ * that starts its page over, for one that times out while the card waits (a sign-in); the app reads
+ * it from the item.
+ */
+export const Portal = Schema.Struct({
+  app: Schema.String,
+  session: Schema.String,
+  url: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^https?:\/\//u))),
+})
 
 /** A command that succeeds once the step left to the user is done, and the Mac it runs on. */
 export const ItemCheck = Schema.Struct({

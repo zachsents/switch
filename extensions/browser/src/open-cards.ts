@@ -41,6 +41,7 @@ export const openCards = async (read: Read, app: string): Promise<OpenCard[]> =>
         "payload.id",
         "payload.portal.app",
         "payload.portal.session",
+        "payload.portal.url",
         "payload.send.app",
         "payload.send.args.session",
       ],
@@ -91,8 +92,19 @@ export const openCards = async (read: Read, app: string): Promise<OpenCard[]> =>
         r["payload.send.app"] === app
           ? (strOf(r["payload.send.args.session"]) ?? DEFAULT_SESSION)
           : null
+      const url = strOf(r["payload.portal.url"])
       return [...new Set([shows, acts])].flatMap((session) =>
-        session === null ? [] : [{ item, session, seq, acts: session === acts }],
+        session === null
+          ? []
+          : [
+              {
+                item,
+                session,
+                seq,
+                acts: session === acts,
+                ...(session === shows && url !== null && { start: url }),
+              },
+            ],
       )
     })
   })
