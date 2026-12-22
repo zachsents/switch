@@ -567,17 +567,12 @@ pub fn house(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement
         Part::Chart(c) => chart(v, c, p, window, cx).unwrap_or_else(|| div().into_any_element()),
         Part::Feed(f) => fed(v, f, p, window, cx),
         Part::Model(m) => model(v, m, p, window, cx),
-        Part::Video { src, poster, captions, title, autoplay, muted, again } => {
+        Part::Video { src, poster, captions, autoplay, muted, again, .. } => {
             let Some(url) = played(src, cx) else { return div().into_any_element() };
             let plays = playback::Plays { autoplay: *autoplay && !p.still, muted: *muted, again: *again, captions: played(captions, cx).unwrap_or_default() };
             let (drawn, doing) = playback::watched(&url, played(poster, cx).as_deref(), &plays, &at, window, cx);
             tell(v, &doing, p, window, cx);
-            div()
-                .flex()
-                .flex_col()
-                .when(!title.is_empty(), |d| d.child(div().px(u(8.)).py(u(4.)).text_size(u(13.)).line_height(u(16.)).truncate().child(title.clone())))
-                .child(drawn)
-                .into_any_element()
+            drawn
         }
         Part::Audio { src, title, by } => {
             let Some(url) = played(src, cx) else { return div().into_any_element() };

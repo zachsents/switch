@@ -77,16 +77,12 @@ impl Cx<'_> {
         }
         self.regions(&mut kids, false);
         if !label.is_empty() {
-            let head = self.words(format!("{}.label", self.id(n, i)), label, self.sizes().heading, None);
+            let head = self.words(format!("{}.label", self.id(n, i)), label, self.sizes().heading, None).said(|s| (s.role, s.level) = (Some(Role::Heading), Some(3)));
             kids.insert(0, self.inset(&inner, head, self.room(self.sizes().heading.line)));
         }
-        // Words stacked on a line sit close; down the widget they're lines, and need no more room. Less than a step between
-        // them (`gap:0`) says they're one thing's, and they're as close as a paragraph's.
-        if let Some(gap) = t.space("gap").filter(|g| *g < 4.) {
-            self.close(&mut kids, gap + 4., inner.flush);
-        }
-        let gap = t.space("gap").unwrap_or(if i.lay == Lay::Line { 4. } else { 0. });
-        let gap = self.apart(&mut kids, gap, inner.flush);
+        // Words stacked on a line sit close; down the widget they're lines, and need no more room.
+        let or = if i.lay != Lay::Line { 0. } else if self.phone() { 2. } else { 4. };
+        let gap = self.stacked(&mut kids, t.space("gap"), or, inner.flush);
         let align = t.align().or(t.has("center").then_some(Align::Center)).unwrap_or_default();
         let mut v = View::new(self.id(n, i), Part::Flow { dir: Dir::Down, gap, line_gap: 0., align, justify: t.justify().unwrap_or_default(), wrap: false });
         v.kids = kids;
@@ -101,16 +97,49 @@ impl Cx<'_> {
         Some(v)
     }
 
-    /// Brings words as close to what's over and under them as `gap`: the room their own line keeps on that side gives way.
-    fn close(&self, kids: &mut [View], gap: f32, flush: bool) {
+    /// What a phone's list has an item for is a line each: as tall as one, a hairline between every two.
+    pub fn lines_of(&self, kids: &mut [View]) {
+        for v in kids.iter_mut() {
+            if let Part::Text(t) = &v.part {
+                let y = self.room(t.line);
+                (v.style.pad[0], v.style.pad[2]) = (v.style.pad[0].max(y), v.style.pad[2].max(y));
+            }
+        }
+        for k in 1..kids.len() {
+            let (over, under) = kids.split_at_mut(k);
+            let (a, b) = (&mut over[k - 1], &under[0]);
+            let regions = [&a.id, &b.id].iter().any(|id| self.regions.contains_key(*id));
+            if !regions && !edged(a, 2) && !edged(b, 0) && is_line(a) && is_line(b) {
+                a.style.paint.lines[2] = Some(Edge { weight: Weight::Hair, ink: None });
+            }
+        }
+    }
+
+    /// Sets what's down a column as far apart as it says, else as the house does (`or`), words close to what they go with.
+    /// Answers the gap they all have.
+    pub fn stacked(&self, kids: &mut [View], said: Option<f32>, or: f32, flush: bool) -> f32 {
+        let words = |v: &View| matches!(v.part, Part::Text(_));
+        match said {
+            // Less than a step between them (`gap:0`) says they're one thing's, and they're as close as a paragraph's.
+            Some(gap) if gap < 4. => self.close(kids, if self.phone() { 4. } else { gap + 4. }, flush, |a, b| (words(a), words(b))),
+            // Words only read have a paragraph's room of their own on a phone, more than a step: it's theirs to give.
+            Some(gap) if self.phone() && gap < 8. => self.close(kids, 4., flush, |a, b| (is_read(a), is_read(b))),
+            _ if self.phone() => self.close(kids, said.unwrap_or(8.), flush, |a, b| [is_read(a) && is_read(b); 2].into()),
+            _ => {}
+        }
+        self.apart(kids, said.unwrap_or(or), flush)
+    }
+
+    /// Brings each two as close as `gap`: words that are to (`who`) give up the room their own line keeps on that side.
+    fn close(&self, kids: &mut [View], gap: f32, flush: bool, who: impl Fn(&View, &View) -> (bool, bool)) {
         for k in 1..kids.len() {
             let (over, under) = kids.split_at_mut(k);
             let (a, b) = (&mut over[k - 1], &mut under[0]);
             if edged(a, 2) || edged(b, 0) {
                 continue;
             }
-            let gives = |v: &View, side: usize| if matches!(v.part, Part::Text(_)) { v.style.pad[side] } else { 0. };
-            let (kept, up, down) = (self.keeps(a, 2, flush) + self.keeps(b, 0, flush), gives(a, 2), gives(b, 0));
+            let (kept, gives) = (self.keeps(a, 2, flush) + self.keeps(b, 0, flush), who(a, b));
+            let (up, down) = (if gives.0 { a.style.pad[2] } else { 0. }, if gives.1 { b.style.pad[0] } else { 0. });
             let much = (kept - gap).clamp(0., up + down);
             if much > 0. {
                 a.style.pad[2] -= much * up / (up + down);
@@ -208,8 +237,9 @@ impl Cx<'_> {
             return None;
         }
         self.regions(&mut kids, true);
-        // Controls with their labels are each whole: one there's no room for goes under the one before it.
-        let wrap = t.has("wrap") || kids.iter().filter(|k| is_labelled(k)).count() > 1;
+        // Controls with their labels are each whole, and so are keys that say what's picked: one there's no room for goes
+        // under the one before it.
+        let wrap = t.has("wrap") || kids.iter().filter(|k| is_labelled(k)).count() > 1 || kids.iter().filter(|k| matches!(k.part, Part::Pick(_))).count() > 1;
         let mut v = View::new(self.id(n, i), Part::Flow { dir: Dir::Across, gap: 0., line_gap: 0., align: across(t), justify: along(t), wrap });
         v.kids = kids;
         self.lined(i, t, &mut v);
@@ -235,11 +265,21 @@ impl Cx<'_> {
         if !i.alone() {
             return;
         }
+        // A phone's lines are taller, and so is a picture that runs to their edges.
+        if led && s.picture > 1. && let Some(style) = v.kids.first_mut().map(|k| &mut k.style) {
+            for size in [&mut style.w, &mut style.h].into_iter().flatten() {
+                if let Len::Pt(p) = size {
+                    *p = (*p * s.picture).round();
+                }
+            }
+        }
         let titled = v.kids.iter().any(|k| k.said.level == Some(2));
         let y = match () {
             // As tall as a title is alone.
             () if titled => s.inset.min(12.),
-            () if !led && v.kids.iter().any(tall) => s.gap / 2.,
+            () if led => 0.,
+            () if self.phone() => 6.,
+            () if v.kids.iter().any(tall) => s.gap / 2.,
             () => 0.,
         };
         let end = if v.kids.last().is_some_and(flat) { if self.phone() { 0. } else { 4. } } else { s.inset };
@@ -283,15 +323,18 @@ impl Cx<'_> {
         let least = self.num(n, "min", i).filter(|m| *m > 0.);
         let cols = t.get("cols").map(|v| tracks(&text(v))).filter(|t| !t.is_empty());
         let fits = least.is_some() || self.on(n, "divided", i);
-        let mut v = if fits {
-            let most = cols.map_or(6, |c| c.len());
-            let mut v = View::new(id, Part::Grid { most: most as u32, least: least.unwrap_or(200.) as f32, gap, ruled });
+        let counted = cols.as_ref().is_none_or(|c| c.iter().all(|c| *c == Track::Share(1.)));
+        // A phone has as many of its columns as there's room to read what's in them.
+        let mut v = if fits || self.phone() && ruled && counted {
+            let most = cols.map_or(if fits { 6 } else { 2 }, |c| c.len());
+            let own = if self.phone() && !kids.iter().any(has_line) { 96. } else { 200. };
+            let mut v = View::new(id, Part::Grid { most: most as u32, least: least.unwrap_or(own) as f32, gap, ruled });
             v.kids = kids;
             v
         } else {
             let mut cols = cols.unwrap_or_else(|| vec![Track::Share(1.); 2]);
             // No more columns than cells, when the columns are only counted.
-            if cols.iter().all(|c| *c == Track::Share(1.)) {
+            if counted {
                 cols.truncate(kids.len().max(1));
             }
             self.table_of(&id, kids, &cols, gap, ruled)
@@ -306,6 +349,8 @@ impl Cx<'_> {
 
     /// Cells in columns as written, row after row; the last row keeps its columns.
     fn table_of(&self, id: &str, kids: Vec<View>, cols: &[Track], gap: f32, ruled: bool) -> View {
+        // As a grid's that's drawn by its client.
+        let weight = if self.phone() { Weight::Section } else { Weight::Strong };
         let count = kids.len();
         let rows = count.div_ceil(cols.len());
         let mut kids = kids.into_iter();
@@ -325,7 +370,7 @@ impl Cx<'_> {
                             Track::Own => {}
                         }
                         if ruled && c + 1 < cols.len() {
-                            cell.style.paint.lines[1] = Some(Edge { weight: Weight::Strong, ink: None });
+                            cell.style.paint.lines[1] = Some(Edge { weight, ink: None });
                         }
                         cell
                     })
@@ -338,7 +383,7 @@ impl Cx<'_> {
             })
             .collect();
         if ruled {
-            self.ruled(&mut lines, Weight::Strong);
+            self.ruled(&mut lines, weight);
         }
         if lines.len() == 1 {
             let mut one = lines.remove(0);
@@ -386,8 +431,7 @@ impl Cx<'_> {
         }
         let mut body = self.kids(n, &inner);
         self.regions(&mut body, false);
-        let gap = t.space("gap").unwrap_or(if inner.flush { 0. } else { s.gap - 2. });
-        let gap = self.apart(&mut body, gap, inner.flush);
+        let gap = self.stacked(&mut body, t.space("gap"), if inner.flush { 0. } else { s.gap - 2. }, inner.flush);
         if gap > 0. && !body.is_empty() && !kids.is_empty() {
             kids.push(View::down(format!("{id}.body"), gap, body));
         } else {
@@ -421,7 +465,7 @@ impl Cx<'_> {
             kids.insert(0, self.inset(&inner, head, self.room(s.heading.line)));
         }
         self.regions.insert(id.clone(), Region::Section);
-        let gap = self.apart(&mut kids, t.space("gap").unwrap_or(0.), inner.flush);
+        let gap = self.stacked(&mut kids, t.space("gap"), 0., inner.flush);
         Some(View::down(id, gap, kids).said(|s| s.role = Some(Role::Group)))
     }
 
@@ -442,8 +486,7 @@ impl Cx<'_> {
             return None;
         }
         let id = self.id(n, i);
-        let gap = t.space("gap").unwrap_or(0.);
-        let gap = if across { gap } else { self.apart(&mut kids, gap, inner.flush) };
+        let gap = if across { t.space("gap").unwrap_or(0.) } else { self.stacked(&mut kids, t.space("gap"), 0., inner.flush) };
         let inside = if across { View::across(format!("{id}.in"), gap, kids) } else { View::down(format!("{id}.in"), gap, kids) };
         Some(self.scrolled(&id, inside, if across { Axis::Across } else { Axis::Down }, self.on(n, "stick", i)))
     }
@@ -583,6 +626,31 @@ impl Cx<'_> {
     }
 }
 
+/// Words that are only read: no name of what's under them, and nothing to press.
+fn is_read(v: &View) -> bool {
+    matches!(v.part, Part::Text(_)) && v.said.level.is_none() && !v.on.press
+}
+
+/// Whether it reads as a line of a list: words, what's along a line, or a few of those one under another.
+fn is_line(v: &View) -> bool {
+    match &v.part {
+        Part::Text(_) => true,
+        Part::Flow { dir, .. } => *dir == Dir::Across || v.kids.iter().all(is_line),
+        Part::Swipe { .. } => v.kids.first().is_some_and(is_line),
+        _ => false,
+    }
+}
+
+/// Whether there's one of the house's lines down it, which wants a line's room across.
+fn has_line(v: &View) -> bool {
+    match &v.part {
+        Part::Row(_) | Part::Pair { .. } | Part::Tick { .. } | Part::Entry { .. } => true,
+        Part::Flow { dir: Dir::Across, .. } => v.style.min_h.is_some(),
+        Part::Flow { dir: Dir::Down, .. } => v.kids.iter().any(has_line),
+        _ => false,
+    }
+}
+
 /// What of a view is on the line: a popup's and a menu's is what opens it.
 fn shown(v: &View) -> &View {
     match v.part {
@@ -667,6 +735,75 @@ mod tests {
     }
 
     #[test]
+    fn a_phones_words_are_a_paragraphs_apart() {
+        let pads = |jot: &str| {
+            let mut m = Made::phone(jot, json!({}));
+            (gap(&mut m, "n1"), [m.at("n2"), m.at("n3")].map(|v| (v.style.pad[0], v.style.pad[2])))
+        };
+        assert_eq!(pads("col\n  text \"a\"\n  text \"b\"\n"), (0., [(8., 4.), (4., 8.)]));
+        assert_eq!(pads("col gap:0\n  text \"a\"\n  text \"b\"\n"), (0., [(8., 2.), (2., 8.)]));
+        assert_eq!(pads("col gap:1\n  text \"a\"\n  text \"b\"\n"), (0., [(8., 2.), (2., 8.)]));
+        assert_eq!(pads("col gap:3\n  text \"a\"\n  text \"b\"\n"), (0., [(8., 6.), (6., 8.)]));
+        // A name of what's under it keeps its room, and so does what's pressed.
+        assert_eq!(pads("col gap:1\n  title \"a\"\n  text \"b\"\n").1, [(12., 12.), (0., 8.)]);
+        assert_eq!(pads("col\n  text \"a\" !go\n  text \"b\" !go\n").1, [(12., 12.), (12., 12.)]);
+    }
+
+    #[test]
+    fn a_phones_list_is_a_line_each() {
+        let people = json!({ "people": [{ "id": "a", "name": "Ada" }, { "id": "b", "name": "Bob" }] });
+        let lined = |m: &mut Made| [m.at("n1/a/n2"), m.at("n1/b/n2")].map(|v| v.style.paint.lines[2].is_some());
+        let row = "col @people\n  row\n    text ^name\n    text \"→\"\n";
+        assert_eq!(lined(&mut Made::phone(row, people.clone())), [true, false], "a hairline between every two");
+        assert_eq!(lined(&mut Made::with(row, people.clone())), [false, false]);
+        let mut m = Made::phone("col @people\n  text ^name\n", people.clone());
+        assert_eq!((lined(&mut m), m.at("n1/a/n2").style.pad[0]), ([true, false], 12.), "words alone are as tall as a line");
+        assert_eq!(lined(&mut Made::phone("col @people gap:2\n  text ^name\n", people.clone())), [false, false], "a gap says they're no lines");
+        // What has a line of its own, or stands as a region, gets none.
+        assert_eq!(lined(&mut Made::phone("col @people\n  status ^name\n", people.clone())), [false, false]);
+        assert_eq!(Made::phone("col @people\n  card ^name\n    text \"a\"\n", people).at("n1/a/n2").style.paint.lines[2].as_ref().map(|e| e.weight), Some(Weight::Strong));
+    }
+
+    #[test]
+    fn a_phone_has_the_columns_theres_room_for() {
+        let grid = |jot: &str| match Made::phone(jot, json!({})).at("n1").part {
+            Part::Grid { most, least, ruled, .. } => (most, least, ruled),
+            p => panic!("{p:?}"),
+        };
+        assert_eq!(grid("grid cols:3\n  stat \"a\" 1\n  stat \"b\" 2\n"), (3, 96., true));
+        assert_eq!(grid("grid\n  col\n    status \"a\"\n  stat \"b\" 2\n"), (2, 200., true), "a line wants a line's room");
+        assert!(matches!(Made::phone("grid cols:[2fr_1fr]\n  text \"a\"\n  text \"b\"\n", json!({})).at("n1").part, Part::Flow { .. }), "as written, they stay");
+        assert!(matches!(Made::of("grid cols:3\n  stat \"a\" 1\n  stat \"b\" 2\n").at("n1").part, Part::Flow { .. }));
+    }
+
+    #[test]
+    fn what_holds_it_all_is_as_wide_as_its_cell() {
+        let wide = |m: &mut Made, id: &str| (m.at(id).style.w, m.at(id).style.max_w);
+        assert_eq!(wide(&mut Made::of("card w:[380px]\n  text \"a\"\n"), "n1"), (None, None));
+        assert_eq!(wide(&mut Made::of("data @a\n  ```json\n  [1]\n  ```\ncol w:[380px]\n  text \"a\"\n"), "n1"), (None, None));
+        assert_eq!(wide(&mut Made::of("text \"b\"\ncol w:[380px]\n  text \"a\"\n"), "n2").0, Some(Len::Pt(380.)), "one of several is a part of it");
+        let mut m = Made::of("col\n  section w:[380px]\n    text \"a\"\n  row maxw:[320px]\n    text \"b\"\n");
+        assert_eq!((wide(&mut m, "n2"), wide(&mut m, "n4")), ((None, None), (None, Some(Len::Pt(320.)))));
+        assert_eq!(wide(&mut Made::of("card w:[380px] #size +resizable\n  text \"a\"\n"), "n1").0, Some(Len::Pt(380.)), "a size that's the person's stays");
+    }
+
+    #[test]
+    fn a_picture_that_isnt_as_wide_starts_where_words_do() {
+        let left = |width: f32, jot: &str| Made::on(crate::env::Env { width: Some(width), ..Default::default() }, jot, json!({})).at("n2").style.margin[3];
+        let jot = "col\n  image src:\"https://x/a.png\" w:[320px]\n";
+        assert_eq!((left(400., jot), left(330., jot)), (8., 0.), "where there's room");
+        assert_eq!(left(400., "col\n  image src:\"https://x/a.png\"\n"), 0.);
+    }
+
+    #[test]
+    fn a_phones_column_of_words_is_as_wide_as_they_are_larger() {
+        let jot = "row\n  caption \"9:00\" w:[66px]\n  text \"Call\" minw:[26px]\n  button \"Go\" w:[60px]\n";
+        let of = |m: &mut Made| [m.at("n2").style.w, m.at("n3").style.min_w, m.at("n4").style.w];
+        assert_eq!(of(&mut Made::of(jot)), [66., 26., 60.].map(|w| Some(Len::Pt(w))));
+        assert_eq!(of(&mut Made::phone(jot, json!({}))), [72., 30., 60.].map(|w| Some(Len::Pt(w))));
+    }
+
+    #[test]
     fn where_gaps_differ_only_the_ones_that_need_it_get_more() {
         let mut m = Made::of("col gap:4\n  text \"a\"\n  text \"b\"\n  title \"c\"\n");
         assert_eq!(gap(&mut m, "n1"), 4.);
@@ -718,6 +855,7 @@ mod tests {
         assert!(wraps(&mut Made::of("row\n  select #a \"From\" x | y\n  select #b \"To\" x | y\n")));
         assert!(!wraps(&mut Made::of("row\n  select #a \"From\" x | y\n  button \"Go\"\n")));
         assert!(!wraps(&mut Made::of("row\n  text \"a\"\n  text \"b\"\n")));
+        assert!(wraps(&mut Made::of("row\n  pick \"ASA\"\n  pick \"PLA\"\n")), "keys that say what's picked too");
     }
 
     #[test]

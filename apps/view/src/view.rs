@@ -180,6 +180,7 @@ pub enum Part {
     // ---------------------------------------------------------------- live
     Feed(Feed),
     Model(Model),
+    /// A film. `title` is what it's called, said aloud: it isn't drawn (its words are a part of their own, under it).
     Video { src: String, #[serde(skip_serializing_if = "String::is_empty")] poster: String, #[serde(skip_serializing_if = "String::is_empty")] captions: String, #[serde(skip_serializing_if = "String::is_empty")] title: String, #[serde(skip_serializing_if = "no")] autoplay: bool, #[serde(skip_serializing_if = "no")] muted: bool, #[serde(skip_serializing_if = "no")] again: bool },
     Audio { src: String, #[serde(skip_serializing_if = "String::is_empty")] title: String, #[serde(skip_serializing_if = "String::is_empty")] by: String },
     /// What `Ui::canvas` draws in its box, transparent where nothing's painted: once, again when `seq`

@@ -87,15 +87,19 @@ pub fn before_run(app: &Application) {
     lifecycle::before_run(app);
 }
 
+/// The app's own faces, where the system doesn't read them from the app's folder as macOS does.
+#[cfg(not(target_os = "macos"))]
+pub fn fonts(cx: &App) {
+    let fonts: Vec<std::borrow::Cow<'static, [u8]>> = vec![include_bytes!("../../fonts/SwitchSign-Regular.otf").as_slice().into(), include_bytes!("../../fonts/SwitchSign-Bold.otf").as_slice().into()];
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        log::warn!("fonts: {e}");
+    }
+}
+
 /// As the app starts, before its window: the services every window shares.
 pub fn start(cx: &mut App) {
     #[cfg(not(target_os = "macos"))]
-    {
-        let fonts: Vec<std::borrow::Cow<'static, [u8]>> = vec![include_bytes!("../../fonts/SwitchSign-Regular.otf").as_slice().into(), include_bytes!("../../fonts/SwitchSign-Bold.otf").as_slice().into()];
-        if let Err(e) = cx.text_system().add_fonts(fonts) {
-            log::warn!("fonts: {e}");
-        }
-    }
+    fonts(cx);
     appkit::hear_repeats();
     sweep_quiet_folders();
     crate::auth::keep_paired(cx.global::<crate::net::Net>().clone());

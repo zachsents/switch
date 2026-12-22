@@ -148,28 +148,12 @@ struct JotView: View {
     if hovered { paint = paint.under(own.style.hover) }
     if focused { paint = paint.under(own.style.focused) }
     if down { paint = paint.under(own.style.pressed) }
-    if own.isField {
-      paint.lines = [nil, nil, nil, nil]
-    } else if case .flow = own.part, let first = paint.lines[0], paint.lines.allSatisfy({ $0 == first }), let ink = Self.wrong(in: node) {
-      // It's the box of a bare field in it, whose fault shows on the box.
-      for side in paint.lines.indices { paint.lines[side]?.ink = ink }
-    }
+    // A field's own box says what's wrong with it.
+    if own.isField { paint.lines = [nil, nil, nil, nil] }
     let lit = (down || hovered) && own.on.press && !own.on.quiet && !own.isKey && own.style.pressed?.bg == nil
     return JotPart(node: node, own: own, down: down)
       .when(own.style.h != nil || own.style.maxH != nil) { $0.environment(\.jotBounded, true) }
       .modifier(JotPainted(style: own.style, paint: paint, lit: lit))
-  }
-
-  /// The ink of what's wrong with a bare field a box is round: beside its glyph or chips, or under what it offers.
-  private static func wrong(in node: JotNode, deep: Int = 3) -> String? {
-    for kid in node.kids {
-      if case .field(let field) = kid.own.part {
-        if field.bare, let ink = kid.own.style.paint.lines.lazy.compactMap({ $0?.ink }).first { return ink }
-      } else if deep > 0, let ink = wrong(in: kid, deep: deep - 1) {
-        return ink
-      }
-    }
-    return nil
   }
 
   /// Its style as its parent lays it: a rule runs the whole way whatever its line says.

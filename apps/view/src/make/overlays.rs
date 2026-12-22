@@ -305,7 +305,8 @@ impl Cx<'_> {
         // What only goes to a page is the client's to open.
         let page = (!shows && n.events.is_empty()).then(|| jot_runtime::inline::safe(&href)).flatten();
         let s = self.sizes();
-        let mut link = self.lettered(id.clone(), vec![Run { t: words.clone(), href: page.clone(), ..Run::default() }], t, s.body, None);
+        // A phone's flat key is underlined, as a link is.
+        let mut link = if self.phone() { self.key(&id, KeyLook::Flat, &words, "") } else { self.lettered(id.clone(), vec![Run { t: words.clone(), href: page.clone(), ..Run::default() }], t, s.body, None) };
         let mut inside = self.inside(n, i, "popup", open);
         if self.phone() && !href.is_empty() && let Some(v) = &mut inside {
             let go = self.key(&format!("{id}.go"), KeyLook::Flat, "Open", "external").said(|s| s.role = Some(Role::Link));
@@ -317,7 +318,7 @@ impl Cx<'_> {
             });
         }
         if page.is_none() && !self.off(n, i) {
-            link.on.press = true;
+            link.on.press = !self.phone();
             link.said.role = Some(Role::Link);
             let (n, at, pop) = (n.clone(), i.at.clone(), format!("{id}.popup"));
             self.on_press(&id, move |ui| {
@@ -343,7 +344,7 @@ impl Cx<'_> {
             Event::Dismiss => ui.put(&n, &at, Value::Bool(false)),
             _ => {}
         });
-        let y = self.room(s.body.line);
+        let y = self.room(if self.phone() { s.key } else { s.body.line });
         Some(self.placed(i, v).style(|st| if i.alone() { (st.margin[0], st.margin[2]) = (y, y) }))
     }
 
@@ -509,7 +510,15 @@ impl Cx<'_> {
     pub fn toolbar(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let down = self.on(n, "vertical", i);
         let inner = if down { i.boxed() } else { i.line() };
-        let kids = if n.kind == "menubar" { self.bar(n, &inner) } else { self.spread(n, &inner) };
+        let mut kids = if n.kind == "menubar" { self.bar(n, &inner) } else { self.spread(n, &inner) };
+        // A line among them is as far from a key that's seen to its edges as from the glyph or words of one that isn't.
+        for k in 1..kids.len().saturating_sub(1) {
+            if matches!(kids[k].part, Part::Rule { .. }) {
+                let [before, after] = [k - 1, k + 1].map(|k| if edges(&kids[k]) { 4. } else { 0. });
+                let margin = &mut kids[k].style.margin;
+                if down { (margin[0], margin[2]) = (before, after) } else { (margin[3], margin[1]) = (before, after) }
+            }
+        }
         let none = if n.kind == "menubar" { "Menu bar" } else { "Toolbar" };
         self.keyed(n, i, t, kids, (down, Role::Toolbar, none))
     }
@@ -543,7 +552,7 @@ impl Cx<'_> {
             if let Part::Key { look, .. } = &mut key.part {
                 *look = KeyLook::Flat;
             }
-            let mut v = self.menued(m, i, key);
+            let mut v = self.menued(m, i, self.barred(key));
             if !n.events.is_empty() && let Part::Menu { items, .. } = &v.part {
                 let (n, at, items, name) = (n.clone(), i.at.clone(), items.clone(), self.worded(m, i));
                 self.hand(&v.id, move |ui, e| {
@@ -583,7 +592,7 @@ impl Cx<'_> {
             return None;
         }
         let t = self.tokens(c, i);
-        let mut v = self.key(&id, KeyLook::Flat, &words, &self.said(c, "icon", i));
+        let mut v = self.barred(self.key(&id, KeyLook::Flat, &words, &self.said(c, "icon", i)));
         self.link_said(c, i, &mut v);
         if let Part::Key { latched, .. } = &mut v.part {
             *latched = self.on(c, "current", i);
@@ -632,6 +641,7 @@ impl Cx<'_> {
             });
         }
         let hover = nav.prop("hover").is_none() || self.on(nav, "hover", i);
+        let key = self.barred(key);
         let mut v = self.popup(&id, (side(nav, if down { Side::Right } else { Side::Bottom }), Align::Start), open, hover, key, Some(inside));
         self.hand(&v.id, move |ui, e| match e {
             Event::Open => {
@@ -1185,6 +1195,15 @@ impl Cx<'_> {
             }
             ui.hold(&play).n = ui.now + every;
         }));
+    }
+}
+
+/// Whether it's seen to its edges: a raised key, a field, a strip of choices.
+fn edges(v: &View) -> bool {
+    match &v.part {
+        Part::Popup { .. } | Part::Menu { .. } => v.kids.first().is_some_and(edges),
+        Part::Key { look, .. } => !matches!(look, KeyLook::Flat | KeyLook::Bare),
+        part => matches!(part, Part::Segmented { .. } | Part::Select { .. } | Part::Field(_)),
     }
 }
 

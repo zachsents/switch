@@ -119,7 +119,7 @@ impl Cx<'_> {
         }
         let marks = self.marks(n, i, &named, &FLAGS);
         let id = self.id(n, i);
-        let size = self.sizes().glyph;
+        let size = self.sizes().mark;
         let one = |id: String, (mark, name): (Mark, &str)| {
             View::new(id, Part::Mark { mark, size }).style(|s| s.keep = true).said(|s| {
                 s.role = Some(Role::Image);
@@ -242,8 +242,9 @@ impl Cx<'_> {
                 (format!("{}:{:02}", (m / 60.).floor(), m % 60.), format!("{} left", if m < 1. { "less than a minute".into() } else { aloud(m * 60_000.) }))
             }
         };
-        let (s, l) = (self.sizes(), self.look());
-        let mut v = self.lettered(id, vec![Run { t: words, ..Run::default() }], t, s.figure, Some(l.ink2.clone())).style(|s| s.keep = true).said(|s| s.label = said);
+        let s = self.sizes();
+        let ink = if self.phone() { &self.look.ink3 } else { &self.look.ink2 }.clone();
+        let mut v = self.lettered(id, vec![Run { t: words, ..Run::default() }], t, s.figure, Some(ink)).style(|s| s.keep = true).said(|s| s.label = said);
         if let Part::Text(t) = &mut v.part {
             t.lines = 1;
         }
@@ -491,9 +492,15 @@ impl Cx<'_> {
 
     /// Pictures (or anything) side by side, edge to edge; with `slider`, one at a time and a track.
     pub fn gallery(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
-        let kids = self.kids(n, &In { flush: true, ..i.boxed() });
+        let mut kids = self.kids(n, &In { flush: true, ..i.boxed() });
         if kids.is_empty() {
             return None;
+        }
+        // Each is only its picture there: a film's words are what it's called.
+        for v in &mut kids {
+            if v.kids.len() == 2 && matches!(v.kids[0].part, Part::Video { .. }) {
+                *v = v.kids.swap_remove(0);
+            }
         }
         let id = self.id(n, i);
         // Its `#id` counts from 1.
@@ -528,7 +535,8 @@ impl Cx<'_> {
         Some(v)
     }
 
-    pub fn video(&mut self, n: &Rc<Node>, i: &In, _: &Tokens) -> Option<View> {
+    /// A film, its words under it.
+    pub fn video(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let src = self.address(n, i);
         if src.is_empty() {
             if self.unsaid(n, &["src", "url"]) {
@@ -546,7 +554,23 @@ impl Cx<'_> {
             again: self.on(n, "loop", i),
         });
         self.plays(n, i, &v.id.clone());
-        Some(v)
+        let (name, sub) = (self.label(n, i), self.second(n, i));
+        if name.is_empty() && sub.is_empty() {
+            return Some(v);
+        }
+        let (s, id) = (self.sizes(), v.id.clone());
+        let mut words = vec![];
+        if !name.is_empty() {
+            words.push(self.words(format!("{id}.t"), name, s.body.weight(500), None));
+        }
+        if !sub.is_empty() {
+            words.push(self.words(format!("{id}.s"), sub, s.small, Some(&self.look.ink2)));
+        }
+        // It's called the same: they're said once.
+        let words = View::down(format!("{id}.w"), 1., words).said(|s| s.hidden = true);
+        let words = words.style(|st| st.pad = if i.alone() { [6., s.inset, 8., s.inset] } else { [4., 0., 0., 0.] });
+        let v = v.style(|st| (st.h, st.aspect) = (t.len("h"), self.shaped(n, i, t)));
+        Some(View::down(format!("{id}.all"), 0., vec![v, words]))
     }
 
     pub fn audio(&mut self, n: &Rc<Node>, i: &In) -> Option<View> {
@@ -741,7 +765,7 @@ mod tests {
 
     use super::*;
     use crate::event::Effect;
-    use crate::made::{Made, NOW};
+    use crate::made::{Made, NOW, says};
 
     fn row(v: &View) -> Row {
         match &v.part {
@@ -949,6 +973,15 @@ mod tests {
     }
 
     #[test]
+    fn a_films_shape_is_its_own() {
+        let mut m = Made::of("col\n  video \"Launch\" src:\"https://x/y.mp4\" aspect:[4/3] w:[240px]\n  gallery\n    video \"One\" src:\"https://x/1.mp4\"\n    image src:\"https://x/2.png\"\n");
+        let (whole, film) = (m.at("n2.all").style, m.at("n2").style);
+        assert_eq!((whole.w, whole.aspect, film.aspect), (Some(Len::Pt(240.)), None, Some(4. / 3.)));
+        let kinds: Vec<bool> = m.at("n3").kids.iter().map(|k| matches!(k.part, Part::Video { .. })).collect();
+        assert_eq!(kinds, [true, false], "a gallery's is only its picture");
+    }
+
+    #[test]
     fn a_gallery_keeps_the_shape_it_says() {
         let ps = json!({ "ps": [{ "url": "https://x/1" }] });
         for said in ["aspect:4/3", "ratio:1.3333334"] {
@@ -972,8 +1005,10 @@ mod tests {
         let v = m.view();
         let Part::Model(it) = &v.kids[0].part else { panic!() };
         assert_eq!((it.src.as_str(), it.color.as_deref(), it.material.as_str(), it.spin), ("/media/a.stl", Some("#1e5ac8"), "silk", true));
-        assert!(matches!(&v.kids[1].part, Part::Video { title, again: true, autoplay: true, muted: false, .. } if title == "Launch, By us"));
-        let id = v.kids[1].id.clone();
+        let film = &v.kids[1].kids[0];
+        assert!(matches!(&film.part, Part::Video { title, again: true, autoplay: true, muted: false, .. } if title == "Launch, By us"));
+        let id = film.id.clone();
+        assert_eq!((says(&m.at(&format!("{id}.t"))), says(&m.at(&format!("{id}.s")))), ("Launch".into(), "By us".into()), "its words are under it");
         m.send(&id, Event::Played { on: true });
         m.answer(Ok(json!({})));
         m.send(&id, Event::Played { on: false });
