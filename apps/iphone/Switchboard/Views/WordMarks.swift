@@ -21,8 +21,12 @@ struct WordMark: Hashable {
       guard let words = link.passage, let start = link.start, start >= 0,
         let range = Range(NSRange(location: start, length: words.utf16.count), in: source.text),
         source.text[range] == words else { continue }
-      let offset = source.text[..<range.lowerBound].filter { !$0.isWhitespace }.count
-      let mark = WordMark(text: words, reaction: nil, offset: offset, original: source.text, mine: false, line: agent ? ink : .white, ink: ink)
+      // The marks at an agent's lines' starts (a quote's, an item's) aren't drawn as words.
+      let (original, offset) = agent
+        ? Blocks.unmarked(source.text, before: range.lowerBound)
+        : (source.text, source.text[..<range.lowerBound].filter { !$0.isWhitespace }.count)
+      let shown = agent ? Blocks.unmarked(words, before: words.startIndex).text : words
+      let mark = WordMark(text: shown, reaction: nil, offset: offset, original: original, mine: false, line: agent ? ink : .white, ink: ink)
       if !result.contains(mark) { result.append(mark) }
     }
     return result + source.parts.map { p in

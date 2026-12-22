@@ -1,0 +1,35 @@
+[
+  {
+    "in": "> updates from today:\n> • added a shelf to every room, so guests can leave their coats and bags by the door instead of the hall\n> • moved the lamps onto one switch so everything's consistent\n> • replaced the clock, the kettle and the radio\n> • made the second bell optional since it kept failing to ring",
+    "out": [
+      "> updates from today:",
+      "> • added a shelf to every room, so guests can leave their coats and bags by the door instead of the hall",
+      "> • moved the lamps onto one switch so everything's consistent",
+      "> • replaced the clock, the kettle and the radio",
+      "> • made the second bell optional since it kept failing to ring"
+    ]
+  },
+  { "in": "today:\n• one\n• two", "out": ["today:", "• one", "• two"] },
+  { "in": "one\ntwo\nthree", "out": ["one", "two", "three"] },
+  { "in": "one  \ntwo\n\nthree", "out": ["one", "two", "three"] },
+  { "in": "> one\n> two\n>\n> three", "out": ["> one", "> two", "> three"] },
+  { "in": "- one\n  more\n- two", "out": ["• one", "  more", "• two"] },
+  { "in": "• one\n  more\n• two", "out": ["• one", "  more", "• two"] },
+  { "in": "• one\n• two\nafter", "out": ["• one", "• two", "after"] },
+  { "in": "> • one\n> after", "out": ["> • one", "> after"] },
+  { "in": "> • one\nafter", "out": ["> • one", "after"] },
+  { "in": "• one\n\n• two\n\nafter", "out": ["• one", "• two", "after"] },
+  { "in": "• one\n  ◦ two\n  ◦ three\n• four", "out": ["• one", "  • two", "  • three", "• four"] },
+  { "in": "• one\n  - two\n• three", "out": ["• one", "  • two", "• three"] },
+  { "in": "- one\n  • two\n- three", "out": ["• one", "  • two", "• three"] },
+  { "in": " • one\n • two", "out": ["• one", "• two"] },
+  { "in": "•\tone\n•\u00a0two\n•   three", "out": ["• one", "• two", "• three"] },
+  { "in": "▪ one\n▪ two\n\n· three\n· four", "out": ["• one", "• two", "• three", "• four"] },
+  { "in": "• **one** two\n• `three`", "out": ["• one two", "• three"] },
+  { "in": "- one\n- two", "out": ["• one", "• two"] },
+  { "in": "one • two • three", "out": ["one • two • three"] },
+  { "in": "card\n••••1234\n• • •\n•", "out": ["card", "••••1234", "• • •", "•"] },
+  { "in": "```\n• one\n  • two\n```\n• three", "out": ["` • one", "`   • two", "• three"] },
+  { "in": "• one\n\n```\n• two\n```", "out": ["• one", "` • two"] },
+  { "in": "> ```\n> • one\n> ```\n> • two", "out": ["> ` • one", "> • two"] }
+]

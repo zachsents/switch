@@ -3,6 +3,7 @@
 // turn, a Modal as its content, charts as inline SVG. A part this doesn't know draws nothing.
 import { SWITCH_CATALOG } from "switch-ext-kit"
 import { withMath } from "../math/html.ts"
+import { shownBreaks, typedLists } from "./lines.ts"
 import { phoneLinked } from "./phones.ts"
 
 type Props = Readonly<Record<string, unknown>>
@@ -328,13 +329,19 @@ const decodeEntities = (s: string) =>
     .replaceAll("&amp;", "&")
 
 /**
- * Markdown as HTML: no HTML of its own, links only safe ones, phone numbers links, pictures through
- * `media`.
+ * Markdown as HTML, its lines as they were written (lines.ts): no HTML of its own, links only safe
+ * ones, phone numbers links, pictures through `media`.
  */
-const markdownHtml = (text: string, media: (url: string) => string | null) =>
+export const markdownHtml = (text: string, media: (url: string) => string | null) =>
   phoneLinked(
     withMath(text, (markdown) =>
-      Bun.markdown.html(markdown, { noHtmlBlocks: true, noHtmlSpans: true, autolinks: true }),
+      shownBreaks(
+        Bun.markdown.html(typedLists(markdown), {
+          noHtmlBlocks: true,
+          noHtmlSpans: true,
+          autolinks: true,
+        }),
+      ),
     ).html,
   )
     .replaceAll(/<a href="(?<href>[^"]*)"/gu, (_, href: string) => {

@@ -40,6 +40,7 @@ mod follow;
 mod gallery;
 mod items;
 mod json;
+mod lines;
 mod links;
 #[cfg(not(windows))]
 mod local;

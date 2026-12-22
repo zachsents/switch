@@ -446,6 +446,11 @@ pub fn said(p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -
 }
 
 pub fn with_passages(passages: Vec<(u64, String)>, p: Said, sh: &Shared, l: &Look, window: &mut Window, cx: &mut App) -> AnyElement {
+    // The marks at an agent's lines' starts (a quote's, an item's) aren't drawn as words.
+    let marks = if p.who != Who::User && !passages.is_empty() { crate::lines::marks(p.text) } else { vec![] };
+    let shown = |r: std::ops::Range<usize>| -> String {
+        p.text[r.clone()].char_indices().filter(|(i, c)| !c.is_whitespace() && !marks.iter().any(|m| m.contains(&(r.start + i)))).map(|(_, c)| c).collect()
+    };
     // Never move an underline to a different occurrence after an edit.
     let passages: Vec<_> = passages.into_iter().filter_map(|(start, words)| {
         let mut units = 0;
@@ -455,8 +460,7 @@ pub fn with_passages(passages: Vec<(u64, String)>, p: Said, sh: &Shared, l: &Loo
             yes.then_some(i)
         })?;
         if !p.text[at..].starts_with(&words) { return None; }
-        let solid = p.text[..at].chars().filter(|c| !c.is_whitespace()).map(char::len_utf8).sum::<usize>();
-        Some((solid, words, p.text.chars().filter(|c| !c.is_whitespace()).collect::<String>()))
+        Some((shown(0..at).len(), shown(at..at + words.len()), shown(0..p.text.len())))
     }).collect();
     let right = p.who == Who::User;
     let key = p.key.to_string();

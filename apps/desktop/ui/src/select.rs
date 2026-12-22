@@ -24,6 +24,9 @@ pub type Key = (u64, u32);
 /// Where a bubble's own words start among its runs: what it replies to comes first, as it's drawn.
 pub const WORDS: u32 = 1000;
 
+/// What a typed bullet's words copy with.
+const BULLET: &str = "• ";
+
 /// A column's selection: entries copy a paragraph apart, and a double-click past a run's letters
 /// is the whole message's (its tapbacks).
 #[derive(Clone)]
@@ -55,6 +58,21 @@ impl Sel {
     /// Run `key` is a block with room around it.
     pub fn apart(&self, key: Key) {
         self.join(key, Join::Paragraph);
+    }
+
+    /// What's selected, as it copies: a typed bullet's words with it (`SelText::bulleted`), but for
+    /// words picked out of the one item.
+    pub fn text(&self) -> String {
+        let text = self.0.text();
+        let Some((a, b)) = self.range() else { return text };
+        if a.key != b.key || a.offset > 0 {
+            return text;
+        }
+        let own = self.runs(a.key..=a.key).into_iter().next().is_some_and(|(_, words)| words.starts_with(BULLET));
+        match text.strip_prefix(BULLET) {
+            Some(words) if !own => words.to_string(),
+            _ => text,
+        }
     }
 
     /// The entry the whole selection is in, when it's all in one.
@@ -201,6 +219,8 @@ pub struct SelText {
     link_menu: Option<(Vec<Range<usize>>, LinkMenu)>,
     /// Its links underlined in the words' own ink, when it has no runs of its own.
     underlined: bool,
+    /// Its words follow a typed bullet, which copies with them.
+    bulleted: bool,
 }
 
 /// What a right-click on a link does: given its number, whether it showed a menu.
@@ -262,7 +282,14 @@ impl SelText {
             spotted: None,
             link_menu: None,
             underlined: false,
+            bulleted: false,
         }
+    }
+
+    /// Words after a bullet that was typed: copied with others, they have it.
+    pub fn bulleted(mut self) -> Self {
+        self.bulleted = true;
+        self
     }
 
     /// Records in `to` where each named passage (its name, where it starts) is placed.
@@ -417,8 +444,15 @@ impl SelText {
 
     /// The SDK's run for these words, as laid out.
     fn build(&mut self) -> SelectableText<Key> {
+        let mut copy = std::mem::take(&mut self.copy);
+        if self.bulleted {
+            match copy.first_mut() {
+                Some((at, written)) if at.start == 0 => written.insert_str(0, BULLET),
+                _ => copy.splice(0..0, self.words.chars().next().map(|c| (0..c.len_utf8(), format!("{BULLET}{c}")))).for_each(drop),
+            }
+        }
         let mut text = SelectableText::new(self.id.clone(), self.key, &self.sel, self.words.clone())
-            .copy_as(std::mem::take(&mut self.copy))
+            .copy_as(copy)
             .cursor(self.all.unwrap_or(CursorStyle::IBeam));
         if let Some(runs) = self.runs.take() {
             text = text.with_runs(runs);
