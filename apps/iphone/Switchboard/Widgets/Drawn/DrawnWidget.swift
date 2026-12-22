@@ -13,6 +13,8 @@ import SwiftUI
   var shift = CGSize.zero
   /// It's the item held: drawn at the finger, not here.
   var held = false
+  /// The item held goes in it if it's dropped now.
+  var lit = false
   /// What the widget last asked of it (the keyboard, to come into sight, to go to its end).
   fileprivate(set) var asked: DrawnWidget.Asked?
   @ObservationIgnored private(set) weak var parent: JotNode?
@@ -122,6 +124,8 @@ import SwiftUI
   @ObservationIgnored private var taken: Set<Int> = []
   /// The item a finger has lifted out of its list, drawn over the widget where the finger is.
   var lifted: JotLifted?
+  /// When it last said it wants a tick.
+  @ObservationIgnored private var woken: Double?
   @ObservationIgnored private var clock: Task<Void, Never>?
   /// How many places draw it: it ticks only while one does.
   @ObservationIgnored private var drawn = 0
@@ -180,8 +184,18 @@ import SwiftUI
     after([])
   }
 
-  func canvas(_ view: String, _ frame: Jot.Frame) -> Jot.Drawing? { engine.canvas(view, frame) }
-  func shader(_ view: String, _ frame: Jot.Frame) -> [Float] { engine.shader(view, frame) }
+  func canvas(_ view: String, _ frame: Jot.Frame) -> Jot.Drawing? {
+    defer { ran() }
+    return engine.canvas(view, frame)
+  }
+
+  func shader(_ view: String, _ frame: Jot.Frame) -> [Float] {
+    defer { ran() }
+    return engine.shader(view, frame)
+  }
+
+  /// A script drew: it may have changed the tree, or asked to be woken.
+  private func ran() { if engine.rev != rev || engine.wake != woken { after([]) } }
 
   // MARK: Out
 
@@ -262,7 +276,8 @@ import SwiftUI
   private func wind() {
     clock?.cancel()
     clock = nil
-    guard drawn > 0, let at = engine.wake else { return }
+    woken = engine.wake
+    guard drawn > 0, let at = woken else { return }
     clock = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(max(8, at - Self.now)))
       guard !Task.isCancelled, let self else { return }

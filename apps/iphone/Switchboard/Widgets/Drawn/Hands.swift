@@ -200,7 +200,10 @@ struct JotActs: ViewModifier {
       }
       .when((on.focus != nil && !node.own.isField) || !on.keys.isEmpty || on.letters) { $0.modifier(JotKeyboard(node: node, focused: $focused)) }
       .when(!on.shortcut.isEmpty) { view in
-        view.background { JotShortcut(keys: on.shortcut) { widget?.send(node.id, .press()) } }
+        // Several, parted by spaces: each presses it.
+        view.background {
+          ForEach(on.shortcut.split(separator: " ").map(String.init), id: \.self) { keys in JotShortcut(keys: keys) { widget?.send(node.id, .press()) } }
+        }
       }
       .when(on.size) { view in
         view.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(JotHands.space)) } action: { box in
@@ -240,6 +243,7 @@ private struct JotDrags: ViewModifier {
         view.gesture(
           JotPan(axis: on.drag ?? .both, tall: size.height) { phase, at, by, speed in
             let k = SIS.scale
+            if let moves = node.own.pointed(phase) { widget?.send(node.id, .pointer(moves, CGPoint(x: at.x / k, y: at.y / k))) }
             widget?.send(
               node.id,
               .drag(
@@ -270,6 +274,7 @@ struct JotPan: UIGestureRecognizerRepresentable {
   nonisolated private static let handle: CGFloat = 176
   /// A finger rested this long on a surface means it, not the page.
   nonisolated private static let rest = 0.15
+  var on = true
   let moved: (Jot.Phase, CGPoint, CGPoint, CGPoint) -> Void
 
   func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
@@ -284,6 +289,7 @@ struct JotPan: UIGestureRecognizerRepresentable {
   func updateUIGestureRecognizer(_ pan: Pan, context: Context) {
     context.coordinator.axis = axis
     context.coordinator.surface = tall > Self.handle
+    pan.isEnabled = on
   }
 
   func handleUIGestureRecognizerAction(_ pan: Pan, context: Context) {

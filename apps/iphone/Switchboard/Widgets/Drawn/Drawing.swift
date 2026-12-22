@@ -101,7 +101,7 @@ struct JotPointer: ViewModifier {
   @Environment(\.jotInert) private var inert
 
   func body(content: Content) -> some View {
-    if inert || node.own.on.drag != nil {
+    if inert {
       content
     } else {
       content
@@ -112,8 +112,9 @@ struct JotPointer: ViewModifier {
             told("up", tap.location)
           }
         )
+        // One that's dragged tells both by its drag.
         .gesture(
-          JotPan(axis: .both, tall: .infinity) { phase, at, by, _ in
+          JotPan(axis: .both, tall: .infinity, on: node.own.on.drag == nil) { phase, at, by, _ in
             switch phase {
             case .start:
               told("down", CGPoint(x: at.x - by.x, y: at.y - by.y))
@@ -134,6 +135,16 @@ struct JotPointer: ViewModifier {
   }
 
   private func told(_ kind: String, _ at: CGPoint) { widget?.send(node.id, .pointer(kind, CGPoint(x: at.x / SIS.scale, y: at.y / SIS.scale))) }
+}
+
+extension Jot.Own {
+  /// What a drag's step is to a Canvas or a Shader, as a pointer.
+  func pointed(_ phase: Jot.Phase) -> String? {
+    switch part {
+    case .canvas, .shader: phase == .start ? "down" : phase == .move ? "move" : phase == .end ? "up" : "leave"
+    default: nil
+    }
+  }
 }
 
 /// A canvas's ops on a CoreGraphics context whose y runs down.

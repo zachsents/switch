@@ -18,6 +18,7 @@ struct JotItem: ViewModifier {
 
   func body(content: Content) -> some View {
     content
+      .background { if node.lit { SIS.selected } }
       .opacity(node.held ? 0 : 1)
       .offset(node.shift)
       .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(JotHands.space)) } action: { widget?.hands.items[node.id] = $0 }
@@ -26,7 +27,15 @@ struct JotItem: ViewModifier {
         view
           .accessibilityAction(named: "Move up") { move(-1) }
           .accessibilityAction(named: "Move down") { move(1) }
+          .when(node.parent?.own.on.sort?.nest == true) { $0.accessibilityAction(named: "Put in the one above") { nest() } }
       }
+  }
+
+  private func nest() {
+    guard let list = node.parent, let at = list.kids.firstIndex(where: { $0 === node }),
+      let above = list.kids[..<at].last(where: { !$0.own.on.item.isEmpty })
+    else { return }
+    widget?.send(list.id, .into(item: node.own.on.item, from: list.id, into: above.own.on.item))
   }
 
   private func move(_ by: Int) {
@@ -126,6 +135,8 @@ struct JotLongPress: UIGestureRecognizerRepresentable {
   private weak var probe: UIView?
   private var moved: Set<ObjectIdentifier> = []
   private var shifted: [JotNode] = []
+  /// The item it's over the middle of, in a list whose items go in one another.
+  private var into: JotNode?
 
   private static func items(_ list: JotNode) -> [JotNode] { list.kids.filter { !$0.own.on.item.isEmpty } }
 
@@ -170,6 +181,29 @@ struct JotLongPress: UIGestureRecognizerRepresentable {
     guard let over else { return }
     let rest = Self.items(over).filter { $0 !== item }
     let axis = over.own.on.sort?.axis ?? .down
+    if over.own.on.sort?.nest == true {
+      let under = rest.first { other in
+        guard let f = hands.items[other.id] else { return false }
+        let down = f.insetBy(dx: 0, dy: f.height / 4)
+        let across = f.insetBy(dx: f.width / 4, dy: 0)
+        return switch axis {
+        case .down: down.minY <= middle.y && middle.y <= down.maxY
+        case .across: across.minX <= middle.x && middle.x <= across.maxX
+        case .both: down.intersection(across).contains(middle)
+        }
+      }
+      if under !== into {
+        into?.lit = false
+        under?.lit = true
+        into = under
+        if under != nil { UISelectionFeedbackGenerator().selectionChanged() }
+      }
+      if under != nil {
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : SIS.change) { for node in shifted { node.shift = .zero } }
+        shifted = []
+        return
+      }
+    }
     let next = rest.count { other in
       guard let f = hands.items[other.id] else { return false }
       switch axis {
@@ -229,7 +263,9 @@ struct JotLongPress: UIGestureRecognizerRepresentable {
 
   func drop() {
     guard let widget, let item, let from, let over else { return away() }
-    if from !== over || index != start {
+    if let into {
+      widget.send(over.id, .into(item: item.own.on.item, from: from.id, into: into.own.on.item))
+    } else if from !== over || index != start {
       widget.send(over.id, .moved(item: item.own.on.item, from: from.id, index: index))
     }
     clear()
@@ -243,6 +279,8 @@ struct JotLongPress: UIGestureRecognizerRepresentable {
     for node in shifted { node.shift = .zero }
     shifted = []
     moved = []
+    into?.lit = false
+    into = nil
     item?.held = false
     widget?.lifted = nil
     (item, from, over) = (nil, nil, nil)

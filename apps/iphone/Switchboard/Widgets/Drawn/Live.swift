@@ -29,6 +29,12 @@ struct JotFeed: View {
       .frame(maxHeight: .infinity)
       .background(Color.black)
       .overlay { if feed.inputs { FeedInputs(picture: frame.size) { sent($0) } } }
+      .overlay(alignment: .bottomLeading) {
+        if !feed.error.isEmpty {
+          Text(feed.error).font(SIS.text(SIS.Size.caption)).foregroundStyle(.white).padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: SIS.controlRadius)).padding(SIS.gap)
+        }
+      }
       .when(!feed.label.isEmpty) { $0.accessibilityElement(children: .ignore).accessibilityLabel(feed.label).accessibilityAddTraits(.isImage) }
       if let plate = node.kids.first {
         JotKids([plate]).environment(\.plate, .tab).environment(\.jotInk, .white).environment(\.colorScheme, .dark)
@@ -65,7 +71,7 @@ private struct FeedInputs: View {
   var body: some View {
     GeometryReader { g in
       Color.clear.contentShape(.rect)
-        .gesture(SpatialTapGesture().onEnded { tap in sent(["kind": "click"].merging(at(tap.location, g.size)) { a, _ in a }) })
+        .gesture(SpatialTapGesture().onEnded { tap in sent(["kind": "click", "mods": []].merging(at(tap.location, g.size)) { a, _ in a }) })
         .gesture(
           JotPan(axis: .both, tall: .infinity) { phase, now, by, _ in
             if phase == .start { last = .zero }
@@ -73,7 +79,7 @@ private struct FeedInputs: View {
             let k = scale(g.size)
             // A finger up the picture scrolls it down.
             sent(
-              ["kind": "scroll", "dx": .number(Double((last.x - by.x) / k)), "dy": .number(Double((last.y - by.y) / k))].merging(at(now, g.size)) { a, _ in a })
+              ["kind": "wheel", "mods": [], "dx": .number(Double((last.x - by.x) / k)), "dy": .number(Double((last.y - by.y) / k))].merging(at(now, g.size)) { a, _ in a })
             last = by
           }
         )
@@ -126,12 +132,12 @@ private struct FeedKeys: UIViewRepresentable {
     override var canBecomeFirstResponder: Bool { true }
 
     func insertText(_ text: String) {
-      if text == "\n" { key("Enter") } else { sent(["kind": "type", "text": .string(text)]) }
+      if text == "\n" { key("Enter") } else { sent(["kind": "text", "text": .string(text)]) }
     }
 
     func deleteBackward() { key("Backspace") }
 
-    private func key(_ name: String) { sent(["kind": "key", "key": .string(name), "keys": .string(name)]) }
+    private func key(_ name: String) { sent(["kind": "key", "key": .string(name), "mods": []]) }
 
     override func resignFirstResponder() -> Bool {
       let did = super.resignFirstResponder()
@@ -469,11 +475,82 @@ struct JotAudio: View {
   }
 }
 
-/// A page an agent wrote, in the house's type and colors, as tall as it draws.
+/// HTML an agent wrote, in a page of its own as tall as what's in it: none of its scripts run, and a
+/// link in it is opened by the app.
 struct JotHtml: View {
   let html: String
   let title: String
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.openURL) private var openURL
+  @State private var tall: CGFloat = 1
 
-  var body: some View { McpAppCell(html: PageTheme.page(html, dark: scheme == .dark), title: title, result: nil) }
+  var body: some View {
+    StillPage(html: PageTheme.page(html, dark: scheme == .dark), open: { openURL($0) }) { if abs($0 - tall) > 0.5 { tall = $0 } }
+      .frame(height: tall)
+      .frame(maxWidth: .infinity)
+      .when(!title.isEmpty) { $0.accessibilityLabel(title) }
+  }
+}
+
+private struct StillPage: UIViewRepresentable {
+  let html: String
+  let open: (URL) -> Void
+  let sized: (CGFloat) -> Void
+
+  func makeCoordinator() -> Reader { Reader() }
+
+  func makeUIView(context: Context) -> WKWebView {
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    config.defaultWebpagePreferences.allowsContentJavaScript = false
+    let view = WKWebView(frame: .zero, configuration: config)
+    view.isOpaque = false
+    view.backgroundColor = .clear
+    view.scrollView.backgroundColor = .clear
+    view.scrollView.isScrollEnabled = false
+    view.navigationDelegate = context.coordinator
+    context.coordinator.watch(view)
+    return view
+  }
+
+  func updateUIView(_ view: WKWebView, context: Context) {
+    let reader = context.coordinator
+    (reader.open, reader.sized) = (open, sized)
+    guard reader.html != html else { return }
+    reader.html = html
+    let wide = html.replacing("<head>", with: "<head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">", maxReplacements: 1)
+    view.loadHTMLString(wide, baseURL: nil)
+  }
+
+  final class Reader: NSObject, WKNavigationDelegate {
+    var html: String?
+    var open: (URL) -> Void = { _ in }
+    var sized: (CGFloat) -> Void = { _ in }
+    private var watching: [NSKeyValueObservation] = []
+
+    /// Its height again whenever what's in it, or its width, changes.
+    func watch(_ view: WKWebView) {
+      watching = [
+        view.scrollView.observe(\.contentSize) { [weak self, weak view] _, _ in
+          MainActor.assumeIsolated { if let view { self?.measure(view) } }
+        }
+      ]
+    }
+
+    private func measure(_ view: WKWebView) {
+      view.evaluateJavaScript("document.body ? document.body.getBoundingClientRect().height : 0") { [weak self] got, _ in
+        if let tall = got as? Double, tall > 0 { self?.sized(CGFloat(tall.rounded(.up))) }
+      }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { measure(webView) }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+      guard action.navigationType == .linkActivated, let url = action.request.url else {
+        return action.request.url?.scheme == "about" ? .allow : .cancel
+      }
+      open(url)
+      return .cancel
+    }
+  }
 }

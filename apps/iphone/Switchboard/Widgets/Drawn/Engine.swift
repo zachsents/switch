@@ -52,7 +52,7 @@ import SwitchViewC
   }
 
   func answered(_ call: String, yes: Bool, why: String) -> [Jot.Effect] {
-    Self.bytes(Data(call.utf8)) { effects(switch_view_answered(ui, $0, $1, yes)) }
+    Self.bytes(Data(call.utf8)) { c, cn in Self.bytes(Data(why.utf8)) { w, wn in effects(switch_view_answered(ui, c, cn, yes, w, wn)) } }
   }
 
   func fixing(_ node: String, _ on: Bool) { Self.bytes(Data(node.utf8)) { switch_view_fixing(ui, $0, $1, on) } }

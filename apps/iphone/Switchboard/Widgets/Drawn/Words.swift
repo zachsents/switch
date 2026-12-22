@@ -149,16 +149,13 @@ struct JotWords: View {
   }
 }
 
-/// Code in a block, as the app draws it: mono, its lines as they're written, scrolled sideways.
+/// Code in a block: mono, a line too long for the width going on under itself.
 struct JotCode: View {
   let code: String
 
   var body: some View {
-    ScrollView(.horizontal) {
-      Text(code).font(SIS.data(12)).foregroundStyle(SIS.ink).textSelection(.enabled).fixedSize()
-    }
-    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-    .scrollIndicators(.hidden)
+    Text(code).font(SIS.data(12)).foregroundStyle(SIS.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 

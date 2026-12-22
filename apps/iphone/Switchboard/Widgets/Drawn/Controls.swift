@@ -349,6 +349,8 @@ private struct JotField: View {
   @Environment(\.jot) private var widget
   @State private var text: String
   @FocusState private var here: Bool
+  @State private var caret: TextSelection?
+  @State private var told: Int?
 
   init(node: JotNode, field: Jot.Field, fault: Bool) {
     (self.node, self.field, self.fault) = (node, field, fault)
@@ -361,17 +363,22 @@ private struct JotField: View {
     let prompt = field.placeholder.isEmpty ? nil : Text(field.placeholder).foregroundStyle(SIS.ink3)
     let label = node.own.said.label.isEmpty ? field.placeholder : node.own.said.label
     Group {
-      if field.kind == .secret {
+      if field.fixed {
+        Text(field.kind == .secret ? String(repeating: "•", count: field.value.count) : field.value).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: field.align == .center ? .center : field.align == .end ? .trailing : .leading)
+          .padding(.vertical, field.bare ? 0 : SIS.cellInset)
+      } else if field.kind == .secret {
         SecureField(label, text: $text, prompt: prompt)
       } else if many {
         let least = max(1, field.lines.first ?? 1)
         let most = field.lines.count > 1 ? field.lines[1] : 1
-        TextField(label, text: $text, prompt: prompt, axis: .vertical)
+        line(label, prompt, axis: .vertical)
           .when(most > 0) { $0.lineLimit(least...max(least, most)) }
           .when(most == 0) { $0.lineLimit(least...) }
           .padding(.vertical, field.bare ? 0 : SIS.cellInset)
       } else {
-        TextField(label, text: $text, prompt: prompt)
+        line(label, prompt, axis: .horizontal)
       }
     }
     .focused($here)
@@ -386,7 +393,7 @@ private struct JotField: View {
     .accessibilityLabel(label)
     .accessibilityIdentifier("jot-\(node.id)")
     .contentShape(.rect)
-    .onTapGesture { here = true }
+    .when(!field.fixed) { $0.onTapGesture { here = true } }
     .onSubmit(commit)
     .onKeyPress(.return, phases: .down) { press in
       guard field.long, !press.modifiers.isDisjoint(with: [.command, .control]) else { return .ignored }
@@ -394,7 +401,15 @@ private struct JotField: View {
       return .handled
     }
     .onChange(of: text) { was, now in typed(was, now) }
-    .onChange(of: field.seq) { text = field.value }
+    .onChange(of: field.seq) {
+      text = field.value
+      guard field.tells else { return }
+      let all = field.value.unicodeScalars
+      told = min(field.caret ?? all.count, all.count)
+      // Once the words are in: a place in them past the ones before is no place.
+      Task { caret = TextSelection(insertionPoint: text.unicodeScalars.index(text.startIndex, offsetBy: min(told ?? 0, text.unicodeScalars.count))) }
+    }
+    .onChange(of: caret) { tell() }
     .onChange(of: field.value) { if !here { text = field.value } }
     .onChange(of: here) { _, now in
       widget?.send(node.id, .focus(now))
@@ -417,7 +432,34 @@ private struct JotField: View {
       now = String(now.prefix(most))
       text = now
     }
-    if now != field.value { widget?.send(node.id, .change(.string(now))) }
+    guard now != field.value else { return }
+    tell()
+    widget?.send(node.id, .change(.string(now)))
+  }
+
+  /// Its words on the system's field; one that tells its caret holds it too.
+  @ViewBuilder private func line(_ label: String, _ prompt: Text?, axis: Axis) -> some View {
+    if field.tells {
+      TextField(label, text: $text, selection: $caret, prompt: prompt, axis: axis)
+    } else {
+      TextField(label, text: $text, prompt: prompt, axis: axis)
+    }
+  }
+
+  /// Says where the caret is, when it's somewhere else than it last said.
+  private func tell() {
+    guard field.tells, let caret else { return }
+    let end: String.Index
+    switch caret.indices {
+    case .selection(let range): end = range.upperBound
+    case .multiSelection(let ranges): end = ranges.ranges.last?.upperBound ?? text.endIndex
+    @unknown default: return
+    }
+    let units = min(max(0, end.utf16Offset(in: text)), text.utf16.count)
+    let at = String(decoding: text.utf16.prefix(units), as: UTF16.self).unicodeScalars.count
+    guard at != told else { return }
+    told = at
+    widget?.send(node.id, .caret(at))
   }
 
   private func commit() { widget?.send(node.id, .commit(.string(text.replacing("\n", with: field.long ? "\n" : "")))) }
@@ -482,13 +524,20 @@ private struct JotWhen: View {
 
   var body: some View {
     let parts: DatePickerComponents = when.date && when.time ? [.date, .hourAndMinute] : when.time ? .hourAndMinute : .date
+    let named = when.value.isEmpty && !when.placeholder.isEmpty
     DateLine(
       selection: Binding(get: { Stamp.read(when.value)?.date ?? opened }, set: { change(.string(write($0))) }), parts: parts,
       low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date
     )
     .fixedSize()
-    // Nothing chosen yet: the day it opens at, quiet.
-    .opacity(when.value.isEmpty ? 0.55 : 1)
+    // Nothing chosen yet: its words over the picker, which still takes the press; none, the day it opens at, quiet.
+    .opacity(named ? 0.02 : when.value.isEmpty ? 0.55 : 1)
+    .overlay(alignment: .leading) {
+      if named {
+        Text(when.placeholder).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize().allowsHitTesting(false).accessibilityHidden(true)
+      }
+    }
+    .when(named) { $0.accessibilityValue(when.placeholder) }
   }
 
   private func write(_ date: Date) -> String {

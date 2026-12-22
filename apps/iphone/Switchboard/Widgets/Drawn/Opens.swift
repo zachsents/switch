@@ -25,6 +25,7 @@ struct JotPopup: View {
   let popup: Jot.Popup
   @Environment(\.jot) private var widget
   @State private var wide: CGFloat = 0
+  @State private var resting: Task<Void, Never>?
 
   var body: some View {
     let shown = Binding(get: { popup.open && node.kids.count > 1 }, set: { if !$0, popup.open { widget?.send(node.id, .dismiss) } })
@@ -35,7 +36,14 @@ struct JotPopup: View {
         view.contentShape(.rect).onTapGesture { if !popup.open { widget?.send(node.id, .open) } }.accessibilityAddTraits(.isButton)
       }
       .when(popup.hover) { view in
-        view.onHover { over in if over, !popup.open { widget?.send(node.id, .open) } }
+        view.onHover { over in
+          resting?.cancel()
+          guard over, !popup.open else { return }
+          resting = Task {
+            try? await Task.sleep(for: .milliseconds(popup.delay > 0 ? popup.delay : 300))
+            if !Task.isCancelled { widget?.send(node.id, .open) }
+          }
+        }
       }
       .popover(isPresented: shown, attachmentAnchor: .rect(.bounds), arrowEdge: edge) {
         PopupBody(kids: Array(node.kids.dropFirst()), wide: popup.matchWidth ? wide : nil).modifier(Opened(widget: widget)).float()
@@ -114,6 +122,25 @@ private struct MenuLines: View {
   let choose: (String) -> Void
 
   var body: some View {
+    ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+      if let name = group.name { Section(name) { lines(group.items) } } else { lines(group.items) }
+    }
+  }
+
+  /// The items under each heading, those before the first under none.
+  private var groups: [(name: String?, items: [Jot.MenuItem])] {
+    items.reduce(into: [(name: String?, items: [Jot.MenuItem])]()) { all, item in
+      if item.heading {
+        all.append((item.label, []))
+      } else if all.isEmpty {
+        all.append((nil, [item]))
+      } else {
+        all[all.count - 1].items.append(item)
+      }
+    }
+  }
+
+  private func lines(_ items: [Jot.MenuItem]) -> some View {
     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
       if item.id.isEmpty, item.items.isEmpty {
         Divider()
@@ -188,6 +215,7 @@ struct ModalBody: View {
       .presentationDragIndicator(modal.kind == .alert ? .hidden : .automatic)
       .presentationCornerRadius(SIS.radius)
       .interactiveDismissDisabled(modal.kind == .alert)
+      .presentationBackgroundInteraction(modal.free ? .enabled : .automatic)
   }
 
   var inside: some View {
@@ -459,21 +487,16 @@ struct JotPager: View {
   let pager: Jot.Pager
   @Environment(\.jot) private var widget
   @State private var at: Int?
+  @State private var tall: CGFloat = 0
+  @State private var box: CGFloat = 0
 
   private var per: Int { max(1, pager.per) }
 
   var body: some View {
-    ScrollView(.horizontal) {
-      HStack(alignment: .top, spacing: 0) {
-        ForEach(Array(node.kids.enumerated()), id: \.element.id) { i, kid in
-          JotKids([kid]).containerRelativeFrame(.horizontal, count: per, span: 1, spacing: 0, alignment: .topLeading).id(i)
-        }
-      }
-      .scrollTargetLayout()
-    }
+    Group { if pager.down { under } else { beside } }
     .scrollIndicators(.hidden)
     .scrollTargetBehavior(.paging)
-    .scrollPosition(id: $at, anchor: .leading)
+    .scrollPosition(id: $at, anchor: pager.down ? .top : .leading)
     .onAppear { at = pager.index * per }
     .onChange(of: pager.index) { _, now in
       if (at ?? 0) / per != now { withAnimation(SIS.change) { at = now * per } }
@@ -484,8 +507,37 @@ struct JotPager: View {
     }
     .accessibilityScrollAction { edge in
       let pages = (node.kids.count + per - 1) / per
-      let to = pager.index + (edge == .leading ? -1 : edge == .trailing ? 1 : 0)
+      let to = pager.index + (edge == .leading || edge == .top ? -1 : 1)
       if to != pager.index, to >= 0, to < pages { widget?.send(node.id, .change(.number(Double(to)))) }
     }
+  }
+
+  private var beside: some View {
+    ScrollView(.horizontal) {
+      HStack(alignment: .top, spacing: 0) {
+        ForEach(Array(node.kids.enumerated()), id: \.element.id) { i, kid in
+          JotKids([kid]).containerRelativeFrame(.horizontal, count: per, span: 1, spacing: 0, alignment: .topLeading).id(i)
+        }
+      }
+      .scrollTargetLayout()
+    }
+  }
+
+  /// One under another: each as tall as its share of the box, or as the tallest when it has no height.
+  private var under: some View {
+    let boxed = node.own.style.h != nil || node.own.style.aspect != nil
+    let page = boxed ? box / CGFloat(per) : tall
+    return ScrollView(.vertical) {
+      VStack(spacing: 0) {
+        ForEach(Array(node.kids.enumerated()), id: \.element.id) { i, kid in
+          JotKids([kid]).fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = max(tall, $0) }
+            .frame(height: page > 0 ? page : nil, alignment: .topLeading).clipped().id(i)
+        }
+      }
+      .scrollTargetLayout()
+    }
+    .frame(height: boxed || tall == 0 ? nil : tall * CGFloat(per))
+    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { box = $0 }
   }
 }

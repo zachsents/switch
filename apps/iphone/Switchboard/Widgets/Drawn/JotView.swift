@@ -225,7 +225,7 @@ struct JotPart: View {
     case .text(let text): JotWords.Box(text: text, pad: pad)
     case .icon(let icon): leaf { JotIcon(icon: icon) }
     case .mark(let mark): leaf { HouseMark(mark: mark.mark, size: mark.size * SIS.scale) }
-    case .image(let image): leaf(least: 0, fills: true) { JotImage(image: image, boxed: own.style.h != nil || own.style.aspect != nil) }
+    case .image(let image): leaf(least: 0, fills: true) { JotImage(node: node, image: image, boxed: own.style.h != nil || own.style.aspect != nil) }
     case .swatch(let swatch): leaf { JotSwatch(swatch: swatch) }
     case .markdown(let md): leaf(least: 60) { Markdown(md).font(SIS.text(SIS.Size.body)).foregroundStyle(SIS.ink).tint(SIS.ink).textSelection(.enabled) }
     case .code(let code): leaf(least: 0) { JotCode(code: code.code) }
@@ -238,7 +238,7 @@ struct JotPart: View {
     case .modal(let modal): leaf { JotModal(node: node, modal: modal) }
     case .toast(let toast): leaf { JotToast(node: node, toast: toast) }
     case .swipe(let swipe): leaf(least: 0) { JotSwipe(node: node, swipe: swipe) }
-    case .pager(let pager): leaf(least: 0) { JotPager(node: node, pager: pager) }
+    case .pager(let pager): leaf(least: 0, fills: pager.down && own.style.h != nil) { JotPager(node: node, pager: pager) }
 
     case .feed(let feed): leaf(least: 0, fills: true) { JotFeed(node: node, feed: feed) }
     case .model(let model): leaf(least: 0, fills: true) { JotModel(model: model) }

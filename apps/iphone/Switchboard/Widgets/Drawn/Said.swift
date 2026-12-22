@@ -45,6 +45,7 @@ struct JotSaid: ViewModifier {
     var words: [String] = []
     if !said.value.isEmpty { words.append(said.value) }
     if let on = said.checked { words.append(on ? "On" : "Off") }
+    if let up = said.rising { words.append(up ? "Ascending" : "Descending") }
     if let open = said.open { words.append(open ? "Expanded" : "Collapsed") }
     if said.busy { words.append("Loading") }
     return words.joined(separator: ", ")
@@ -93,7 +94,7 @@ extension Jot.Said {
   /// A thing made of things.
   var groups: Bool {
     switch role {
-    case .list, .listBox, .tree, .table, .row, .tabList, .tabPanel, .toolbar, .menu, .radioGroup, .group, .dialog, .alert: true
+    case .list, .listBox, .tree, .table, .row, .tabList, .tabPanel, .toolbar, .menu, .radioGroup, .group, .navigation, .dialog, .alert: true
     default: false
     }
   }

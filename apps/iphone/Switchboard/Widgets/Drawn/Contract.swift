@@ -65,8 +65,7 @@ nonisolated enum Jot {
       part = try Part(from: decoder)
       style = try f("style", Style())
       on = try f("on", On())
-      // A chart of an older engine has a `said` of its own here, a yes or no.
-      said = (try? f.maybe("said") as Bool?) == nil ? try f("said", Said()) : Said()
+      said = try f("said", Said())
       tip = try f.maybe("tip")
     }
 
@@ -296,12 +295,30 @@ nonisolated enum Jot {
     let src: String
     let fit: Fit
     let alt: String
+    let turn: Turn
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)
       src = try f("src")
       fit = try f("fit")
       alt = try f("alt", "")
+      turn = try f("turn", Turn())
+    }
+  }
+
+  /// Clockwise by quarters, then mirrored across, then down.
+  struct Turn: Decodable, Hashable {
+    var by = 0
+    var across = false
+    var down = false
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+      let f = try Fields(decoder)
+      by = try f("by", 0)
+      across = try f("across", false)
+      down = try f("down", false)
     }
   }
 
@@ -475,6 +492,12 @@ nonisolated enum Jot {
     let most: Int?
     let first: Bool
     let fills: String
+    /// Read and copied, not changed.
+    let fixed: Bool
+    /// It says where its caret is.
+    let tells: Bool
+    /// Where its caret goes as `seq` moves, in scalars from the start.
+    let caret: Int?
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)
@@ -490,6 +513,9 @@ nonisolated enum Jot {
       most = try f.maybe("most")
       first = try f("first", false)
       fills = try f("fills", "")
+      fixed = try f("fixed", false)
+      tells = try f("tells", false)
+      caret = try f.maybe("caret")
     }
   }
 
@@ -499,9 +525,11 @@ nonisolated enum Jot {
     let time: Bool
     let min: String
     let max: String
+    let placeholder: String
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)
+      placeholder = try f("placeholder", "")
       value = try f("value")
       date = try f("date")
       time = try f("time")
@@ -523,6 +551,8 @@ nonisolated enum Jot {
     let align: Align
     let hover: Bool
     let matchWidth: Bool
+    /// How long a pointer rests before it opens, in ms; 0, the app's own time.
+    let delay: Double
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)
@@ -531,6 +561,7 @@ nonisolated enum Jot {
       align = try f("align")
       hover = try f("hover", false)
       matchWidth = try f("matchWidth", false)
+      delay = try f("delay", 0)
     }
   }
 
@@ -543,9 +574,12 @@ nonisolated enum Jot {
     let danger: Bool
     let off: Bool
     let items: [MenuItem]
+    /// It names the items after it.
+    let heading: Bool
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)
+      heading = try f("heading", false)
       id = try f("id")
       label = try f("label")
       icon = try f.maybe("icon")
@@ -576,6 +610,8 @@ nonisolated enum Jot {
     let title: String
     let detail: String
     let snap: [CGFloat]
+    /// What's behind it still answers.
+    let free: Bool
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)
@@ -584,6 +620,7 @@ nonisolated enum Jot {
       title = try f("title", "")
       detail = try f("detail", "")
       snap = try f("snap", [])
+      free = try f("free", false)
     }
   }
 
@@ -606,6 +643,15 @@ nonisolated enum Jot {
   struct Pager: Decodable, Equatable {
     let index: Int
     let per: Int
+    /// One page under another.
+    let down: Bool
+
+    init(from decoder: Decoder) throws {
+      let f = try Fields(decoder)
+      index = try f("index")
+      per = try f("per")
+      down = try f("down", false)
+    }
   }
 
   // MARK: Live
@@ -619,6 +665,7 @@ nonisolated enum Jot {
     let ratio: CGFloat
     let inputs: Bool
     let label: String
+    let error: String
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)
@@ -629,6 +676,7 @@ nonisolated enum Jot {
       every = try f("every")
       ratio = try f("ratio")
       inputs = try f("inputs", false)
+      error = try f("error", "")
       label = try f("label", "")
     }
   }
@@ -928,7 +976,7 @@ nonisolated enum Jot {
       max = try f.maybe("max")
       limit = try f.maybe("limit")
       lit = try f.maybe("lit")
-      said = try f("figures", (try? f.maybe("said") as Bool?) ?? false)
+      said = try f("figures", false)
       height = try f.maybe("height")
     }
   }
@@ -1078,9 +1126,12 @@ nonisolated enum Jot {
   struct Sort: Decodable, Equatable {
     let axis: Axis
     let group: String
+    /// One dropped on another goes in it.
+    let nest: Bool
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)
+      nest = try f("nest", false)
       axis = try f("axis")
       group = try f("group", "")
     }
@@ -1107,6 +1158,8 @@ nonisolated enum Jot {
     var sort: Sort?
     var item = ""
     var lasso = false
+    /// A wheel's or a trackpad's, on a desk: nothing here sends it.
+    var wheel = false
 
     init() {}
 
@@ -1132,12 +1185,13 @@ nonisolated enum Jot {
       sort = try f.maybe("sort")
       item = try f("item", "")
       lasso = try f("lasso", false)
+      wheel = try f("wheel", false)
     }
   }
 
   enum Role: String, Decodable {
     case button, link, heading, list, listItem, listBox, option, tree, treeItem, table, row, cell, columnHeader, tab, tabList, tabPanel,
-      toolbar, menu, menuItem, checkBox, radio, radioGroup, slider, progress, image, group, status, alert, dialog
+      toolbar, menu, menuItem, checkBox, radio, radioGroup, slider, progress, image, group, status, alert, dialog, navigation
   }
 
   struct Said: Decodable, Equatable {
@@ -1153,6 +1207,8 @@ nonisolated enum Jot {
     var live: Bool?
     var level: Int?
     var hidden = false
+    /// The column a table is sorted by: from the least up, or not.
+    var rising: Bool?
 
     init() {}
 
@@ -1170,6 +1226,7 @@ nonisolated enum Jot {
       live = try f.maybe("live")
       level = try f.maybe("level")
       hidden = try f("hidden", false)
+      rising = try f.maybe("rising")
     }
   }
 
@@ -1202,6 +1259,9 @@ nonisolated enum Jot {
     case files([Dropped])
     case input(JSON)
     case played(Bool)
+    case caret(Int)
+    case loaded(CGSize)
+    case into(item: String, from: String, into: String)
     case fault(String, line: Int?)
 
     var json: JSON {
@@ -1238,6 +1298,9 @@ nonisolated enum Jot {
         return of("files", ["files": .array(files.map { ["name": .string($0.name), "size": .number($0.size), "type": .string($0.type)] })])
       case .input(let v): return of("input", ["value": v])
       case .played(let on): return of("played", ["on": .bool(on)])
+      case .caret(let at): return of("caret", ["at": .number(Double(at))])
+      case .loaded(let size): return of("loaded", ["w": n(size.width), "h": n(size.height)])
+      case .into(let item, let from, let into): return of("into", ["item": .string(item), "from": .string(from), "into": .string(into)])
       case .fault(let message, let line): return of("fault", ["message": .string(message), "line": JSON(line.map(Double.init))])
       }
     }

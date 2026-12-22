@@ -222,6 +222,7 @@ enum Step {
       [words("Showed \(field(i, "title").isEmpty ? named(or(field(i, "app"), "a widget")) : quoted(field(i, "title"), 40))")]
     },
     "brain_preview_html": { _, _ in [words("Previewed a page")] },
+    "brain_preview_widget": { _, _ in [words("Previewed a widget")] },
     "brain_publish": { i, _ in
       [words(i["retired"]?.bool == true ? "Took down a page" : "Published \(field(i, "title").isEmpty ? "a page" : quoted(field(i, "title"), 40))")]
     },

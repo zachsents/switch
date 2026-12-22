@@ -30,6 +30,22 @@ import WebKit
     return image
   }
 
+  /// Turned as a widget has it.
+  static func turned(_ image: UIImage, _ turn: Jot.Turn) -> UIImage {
+    guard turn != Jot.Turn() else { return image }
+    let side = (turn.by / 90) % 2 != 0
+    let size = side ? CGSize(width: image.size.height, height: image.size.width) : image.size
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = image.scale
+    return UIGraphicsImageRenderer(size: size, format: format).image { drawn in
+      let cg = drawn.cgContext
+      cg.translateBy(x: size.width / 2, y: size.height / 2)
+      cg.scaleBy(x: turn.across ? -1 : 1, y: turn.down ? -1 : 1)
+      cg.rotate(by: CGFloat(turn.by) * .pi / 180)
+      image.draw(in: CGRect(x: -image.size.width / 2, y: -image.size.height / 2, width: image.size.width, height: image.size.height))
+    }
+  }
+
   @concurrent nonisolated private static func decoded(_ data: Data) async -> UIImage? { UIImage(data: data)?.preparingForDisplay() }
 
   private static func bytes(_ src: String) async throws -> (Data, String) {
@@ -68,14 +84,23 @@ import WebKit
 /// A picture from a widget: in the box its style gives it by its `fit`, else as wide as its cell at
 /// its own shape.
 struct JotImage: View {
+  let node: JotNode
   let image: Jot.Image
   /// Both its sides come from its style.
   let boxed: Bool
-  @State private var loaded: (src: String, image: UIImage)?
+  @Environment(\.jot) private var widget
+  @State private var loaded: (Asked, image: UIImage)?
   @State private var failed: String?
 
+  private struct Asked: Equatable {
+    let src: String
+    let turn: Jot.Turn
+  }
+
+  private var asked: Asked { Asked(src: image.src, turn: image.turn) }
+
   var body: some View {
-    let shown = loaded?.src == image.src ? loaded?.image : JotPictures.cached(image.src)
+    let shown = loaded?.0 == asked ? loaded?.image : image.turn == Jot.Turn() ? JotPictures.cached(image.src) : nil
     Group {
       if boxed {
         Color.clear
@@ -91,9 +116,14 @@ struct JotImage: View {
     .accessibilityAddTraits(.isImage)
     .accessibilityLabel(image.alt)
     .accessibilityHidden(image.alt.isEmpty)
-    .task(id: image.src) {
-      guard !image.src.isEmpty else { return }
-      do { loaded = (image.src, try await JotPictures.load(image.src)) } catch { if !Task.isCancelled { failed = image.src } }
+    .task(id: asked) {
+      let asked = asked
+      guard !asked.src.isEmpty else { return }
+      do {
+        let got = try await JotPictures.load(asked.src)
+        if node.own.on.size { widget?.send(node.id, .loaded(got.size)) }
+        loaded = (asked, JotPictures.turned(got, asked.turn))
+      } catch { if !Task.isCancelled { failed = asked.src } }
     }
   }
 
@@ -113,12 +143,17 @@ struct SvgPicture: View {
   @State private var drawn: (svg: String, image: UIImage)?
 
   var body: some View {
-    Color.clear
-      .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
-      .frame(maxWidth: size.width * SIS.scale)
-      .overlay { if let drawn { Image(uiImage: drawn.image).resizable().scaledToFit() } }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .task(id: svg) { if let image = try? await SvgDrawer.shared.draw(svg, size: size) { drawn = (svg, image) } }
+    if svg.isEmpty || size.width <= 0 || size.height <= 0 {
+      // Asked for: its box says how wide it can be.
+      Color.clear.frame(height: 1).frame(maxWidth: .infinity)
+    } else {
+      Color.clear
+        .aspectRatio(size.width / size.height, contentMode: .fit)
+        .frame(maxWidth: size.width * SIS.scale)
+        .overlay { if let drawn { Image(uiImage: drawn.image).resizable().scaledToFit() } }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: svg) { if let image = try? await SvgDrawer.shared.draw(svg, size: size) { drawn = (svg, image) } }
+    }
   }
 }
 
