@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::a2ui::{self, BASIC_CATALOG, Child, MCP_CATALOG, SWITCH_CATALOG, Scope, Surface};
 use switch_ui::look::Look;
+use crate::widgets::at::At;
 use crate::widgets::host::Host;
 
 /// Where on a live picture a part is drawn: its lines' plates stack down from its top, what they
@@ -77,16 +78,20 @@ impl Ctx {
         self.key.to_string()
     }
 
+    /// Where a component is drawn: under its id and its place in the data.
+    pub fn at(&self, c: &Value) -> At {
+        let id = c.get("id").and_then(Value::as_str).unwrap_or_default();
+        At::new(format!("a2ui:{}:{}@{}", self.key, id, self.scope.base), self.look)
+    }
+
     /// State a part keeps between frames, under its component and place.
     pub fn state<T: 'static>(&self, c: &Value, tag: &str, window: &mut Window, cx: &mut App, init: impl FnOnce(&mut Window, &mut gpui::Context<T>) -> T) -> Entity<T> {
-        let id = c.get("id").and_then(Value::as_str).unwrap_or_default();
-        window.use_keyed_state(ElementId::Name(format!("a2ui:{}:{}@{}:{}", self.key, id, self.scope.base, tag).into()), cx, init)
+        self.at(c).state(tag, window, cx, init)
     }
 
     /// A stable id for an element of this part.
     pub fn id(&self, c: &Value, tag: &str) -> ElementId {
-        let id = c.get("id").and_then(Value::as_str).unwrap_or_default();
-        ElementId::Name(format!("a2ui:{}:{}@{}:{}", self.key, id, self.scope.base, tag).into())
+        self.at(c).id(tag)
     }
 
     /// Writes a control's value back to where its property is bound (two-way binding).

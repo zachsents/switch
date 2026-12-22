@@ -15,8 +15,6 @@ pub mod layout;
 pub mod playback;
 pub mod text;
 
-use std::time::Duration;
-
 use gpui::{AnyElement, App, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative, svg};
 use serde_json::Value;
 
@@ -152,21 +150,8 @@ pub fn held(c: &Value, ctx: &Ctx, key: &str, value: Value, window: &mut Window, 
 
 /// A clock that ticks every `ms` while a part is drawn with it (`use-now.ts`): the view drawing the
 /// surface draws again on each tick.
-pub struct Tick;
-
 pub fn tick(c: &Value, ctx: &Ctx, ms: u64, window: &mut Window, cx: &mut App) {
-    ctx.state(c, &format!("tick:{ms}"), window, cx, move |_, cx| {
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(ms)).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        Tick
-    });
+    ctx.at(c).tick(ms, window, cx);
 }
 
 /// A span as a clock (`time.ts` spanOf): to the second, "4:05" or "1:04:05"; to the minute, "1:04".

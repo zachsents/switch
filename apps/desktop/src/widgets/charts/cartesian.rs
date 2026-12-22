@@ -14,15 +14,19 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, Corners, Entity, Hsla, IntoElement, ParentElement, Styled, Window, canvas, div, px};
 use serde_json::Value;
 
-use super::data::{self, Points, Series};
+use super::data::{self, Point, Points, Series};
 use super::figures::{self, Figures, figure, tick};
 use super::parts::{self, Interval, KeyKind, Pointer, TipRead, TipRow, Within, Word, bounds, k};
 use super::scale::{self, Bin, Scale};
 use switch_ui::look::Look;
+use super::Shown;
+use crate::widgets::at::At;
 use crate::widgets::render::Ctx;
 
 /// Lines ending in their value, at most.
 const LABELLED: usize = 4;
+/// A bar beside the one that's lit.
+const WASHED: f32 = 0.35;
 /// The gap the label axes keep between words (`minTickGap={8}`).
 const LABEL_GAP: f32 = 8.;
 
@@ -62,14 +66,10 @@ impl Plot {
     }
 }
 
-fn fig_of(_ctx: &Ctx, c: &Value) -> Figures {
-    figures::figures_of(c)
-}
-
 /// The chart's height as the original styles it (`height ?? HEIGHT`, as written): a positive figure
 /// or CSS pixels, its own when none; anything else isn't a height CSS takes, and the chart draws
 /// nothing.
-fn height_of(_ctx: &Ctx, c: &Value, own: f32) -> f32 {
+fn height_of(c: &Value, own: f32) -> f32 {
     match c.get("height") {
         None | Some(Value::Null) => own,
         Some(Value::Number(n)) => n.as_f64().filter(|h| *h > 0.).map_or(0., |h| h as f32),
@@ -86,6 +86,23 @@ fn flag(c: &Value, key: &str) -> bool {
 /// Words as the original reads them (`typeof x === "string"`), as written.
 fn words(c: &Value, key: &str) -> String {
     c.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// A chart in A2UI's own cell: inset 8 from its edges (a Jot chart's room is its style's).
+fn padded(d: AnyElement, l: &Look) -> AnyElement {
+    div().px(l.z(8.)).py(l.z(8.)).child(d).into_any_element()
+}
+
+/// A scale held up to `max` and the limit: the axis then reaches them, from where it starts.
+fn reaching(scale: Scale, series: &[Series], max: Option<f64>, limit: Option<f64>, zero: bool) -> Scale {
+    let reach = [max, limit].into_iter().flatten().fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v))));
+    match reach.filter(|t| *t > scale.domain.1) {
+        Some(top) => {
+            let (lo, _) = scale::extent_of(series.iter().flat_map(|s| s.values.iter().copied())).unwrap_or((0., 0.));
+            scale::scale_of(lo.min(top), top, zero, false)
+        }
+        None => scale,
+    }
 }
 
 fn widest<'a>(words: impl IntoIterator<Item = &'a String>, l: &Look, window: &Window) -> f32 {
@@ -136,12 +153,12 @@ fn tip_at(id: gpui::ElementId, read: Option<TipRead>, at: (f32, f32), within: Wi
 
 /// The chart's box: its canvas `height` tall, the tooltip over it, taking the keys over `n` labels.
 #[allow(clippy::too_many_arguments)]
-fn chart_box(ctx: &Ctx, c: &Value, pointer: &Entity<Pointer>, n: usize, height: f32, canvas_el: AnyElement, tip: Option<AnyElement>, cx: &App) -> AnyElement {
+fn chart_box(here: &At, pointer: &Entity<Pointer>, n: usize, height: f32, canvas_el: AnyElement, tip: Option<AnyElement>, cx: &App) -> AnyElement {
     // No height, no chart (Recharts draws nothing in a box without one).
     if height <= 0. {
         return div().w_full().into_any_element();
     }
-    parts::keyed(ctx.id(c, "chart"), pointer, n, &ctx.look, cx).relative().w_full().h(px(height)).child(canvas_el).children(tip).into_any_element()
+    parts::keyed(here.id("chart"), pointer, n, &here.look, cx).relative().w_full().h(px(height)).child(canvas_el).children(tip).into_any_element()
 }
 
 /// What a chart's tooltip and hover show: the label under the pointer, else the one the keys are at.
@@ -257,6 +274,13 @@ struct Bars {
     peak: Option<(usize, f64)>,
     peak_text: String,
     height: f32,
+    /// A red line across at this value.
+    limit: Option<f64>,
+    /// The label that stands out, the rest washed.
+    lit: Option<usize>,
+    /// Each bar says its value (a stack, its whole), the widest of them this wide.
+    said: bool,
+    widest_said: f32,
 }
 
 struct BarsLaid {
@@ -270,8 +294,9 @@ struct BarsLaid {
 impl Bars {
     fn lay(&self, w: f32, l: &Look, window: &Window) -> BarsLaid {
         let s = k(l);
-        let top = if self.peak.is_some() && !self.horizontal { 16. } else { 6. } * s;
-        let right = if self.peak.is_some() && self.horizontal { parts::width_up(&self.peak_text, l, window) + (parts::BESIDE + 4.) * s } else { 6. * s };
+        let marked = self.peak.is_some() || self.said;
+        let top = if marked && !self.horizontal { 16. } else { 6. } * s;
+        let right = if self.said && self.horizontal { self.widest_said + (parts::BESIDE + 4.) * s } else if self.peak.is_some() && self.horizontal { parts::width_up(&self.peak_text, l, window) + (parts::BESIDE + 4.) * s } else { 6. * s };
         let h = (self.height - top - parts::X_AXIS * s).max(1.);
         let (shown, axis_w) =
             if self.horizontal { (vec![], parts::axis_width(widest(&self.labels, l, window), l)) } else { y_axis(&self.scale, &self.value_words, top, h, self.height, l, window) };
@@ -321,6 +346,22 @@ impl Bars {
         let (ox, oy) = origin;
         let p = lay.plot.moved(origin);
         let mut out: Vec<Word> = self.peak.map(|(at, value)| peak_word(&self.peak_text, value, self.along(&p, lay.band, at), self.v(&p, value), self.horizontal, l, window)).into_iter().collect();
+        if self.said {
+            let n = if self.stacked { 1 } else { self.series.len() };
+            let (offset, size, step) = slots(lay.band, n, l);
+            // Beside a row its words always fit; over a column only within its own room.
+            let room = if self.horizontal { f32::INFINITY } else if n == 1 { lay.band } else { step };
+            for j in 0..self.labels.len() {
+                for i in 0..n {
+                    let Some(v) = (if self.stacked { scale::sum_at(&self.series, j) } else { self.series[i].values[j] }) else { continue };
+                    let along = self.along(&p, lay.band, j) - lay.band / 2. + offset + i as f32 * step + size / 2.;
+                    let word = peak_word(&figure(v, &self.fig), v, along, self.v(&p, v), self.horizontal, l, window);
+                    if f32::from(word.line.width) <= room && (!self.horizontal || step >= parts::SMALL * s) {
+                        out.push(word);
+                    }
+                }
+            }
+        }
         if self.horizontal {
             let coords: Vec<f32> = self.scale.ticks.iter().map(|t| self.v(&p, *t)).collect();
             out.extend(x_words(&p, &coords, &self.value_words, (ox, ox + w), parts::TICK_GAP, Interval::End, l, window));
@@ -364,6 +405,7 @@ impl Bars {
             if self.horizontal { bounds(lo, start, hi - lo, size) } else { bounds(start, lo, size, hi - lo) }
         };
         for j in 0..self.labels.len() {
+            let washed = |c: Hsla| if self.lit.is_some_and(|i| i != j) { c.opacity(WASHED) } else { c };
             if self.stacked {
                 // Each series on the running sum of those before it (Recharts' stack, its offset none:
                 // a value below zero comes back down the stack), a gap of the background where it sits
@@ -386,12 +428,12 @@ impl Bars {
                     }
                     let b = bar_box(slot(j, 0), lo, hi);
                     let r = if up && self.tops[j] == Some(si) { radius } else { 0. };
-                    rounded(window, b, ser.color, self.horizontal, true, r);
+                    rounded(window, b, washed(ser.color), self.horizontal, true, r);
                 }
             } else {
                 for (si, ser) in self.series.iter().enumerate() {
                     if let Some(v) = ser.values[j] {
-                        rounded(window, bar_box(slot(j, si), zero, self.v(&p, v)), ser.color, self.horizontal, v >= 0., radius);
+                        rounded(window, bar_box(slot(j, si), zero, self.v(&p, v)), washed(ser.color), self.horizontal, v >= 0., radius);
                     }
                 }
             }
@@ -402,52 +444,73 @@ impl Bars {
         } else {
             parts::hline(window, p.x, p.right(), zero, l.w1, l.line1);
         }
+        // The limit, over the marks.
+        if let Some(v) = self.limit {
+            let at = self.v(&p, v);
+            if self.horizontal { parts::vline(window, at, p.y, p.bottom(), l.w1.max(s), l.red) } else { parts::hline(window, p.x, p.right(), at, l.w1.max(s), l.red) }
+        }
         // The axes' words.
         parts::paint_words(words, true, window, cx);
     }
 }
 
 pub fn bar_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let l = ctx.look;
-    let s = k(&l);
     let labels = data::labels_of(&ctx.scope.prop(c, "labels"));
     let stacked = flag(c, "stacked");
-    let horizontal = flag(c, "horizontal");
-    let series = data::series_of(&ctx.scope.prop(c, "series"), labels.len(), stacked, &l);
+    let series = data::series_of(&ctx.scope.prop(c, "series"), labels.len(), stacked, &ctx.look);
+    let shown = Shown { fig: figures::figures_of(c), height: height_of(c, parts::HEIGHT), ..Shown::default() };
+    bars(labels, series, stacked, flag(c, "horizontal"), shown, &ctx.at(c), window, cx).map(|d| padded(d, &ctx.look))
+}
+
+/// Bars for each label, a series each, side by side or stacked.
+#[allow(clippy::too_many_arguments)]
+pub fn bars(labels: Vec<String>, series: Vec<Series>, stacked: bool, horizontal: bool, shown: Shown, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let l = here.look;
+    let s = k(&l);
     if labels.is_empty() || !data::any_value(&series) {
         return None;
     }
-    let fig = fig_of(ctx, c);
-    let peak = (stacked || series.len() == 1).then(|| scale::peak_of(&(0..labels.len()).map(|j| scale::sum_at(&series, j)).collect::<Vec<_>>())).flatten();
+    let fig = shown.fig;
+    let peak = (!shown.said && (stacked || series.len() == 1)).then(|| scale::peak_of(&(0..labels.len()).map(|j| scale::sum_at(&series, j)).collect::<Vec<_>>())).flatten();
     let peak_text = peak.map(|(_, v)| figure(v, &fig)).unwrap_or_default();
-    let scale = scale::value_scale(&series, labels.len(), stacked, true);
+    let scale = reaching(scale::value_scale(&series, labels.len(), stacked, true), &series, shown.max, shown.limit, true);
+    let widest_said = if shown.said {
+        let all = (0..labels.len()).flat_map(|j| if stacked { vec![scale::sum_at(&series, j)] } else { series.iter().map(|s| s.values[j]).collect() });
+        all.flatten().map(|v| parts::width_up(&figure(v, &fig), &l, window)).fold(0., f32::max)
+    } else {
+        0.
+    };
     let m = Rc::new(Bars {
         value_words: scale.ticks.iter().map(|t| tick(*t, &fig)).collect(),
         scale,
         tops: scale::tops_of(&series, labels.len()),
         peak,
         peak_text,
-        height: height_of(ctx, c, parts::HEIGHT) * s,
+        height: shown.height * s,
         labels,
         series,
         stacked,
         horizontal,
         fig,
+        limit: shown.limit,
+        lit: shown.lit,
+        said: shown.said,
+        widest_said,
     });
     let n = m.labels.len();
-    let pointer = parts::pointer(ctx, c, window, cx);
+    let pointer = parts::pointer(here, window, cx);
     let tip = {
         let p = pointer.read(cx);
         p.width().and_then(|w| {
             let lay = m.lay(w, &l, window);
-            Active::of(p, m.hit(&lay, p.local()), n).and_then(|a| m.tip(ctx.id(c, "tip"), &lay, a, w, &l, window))
+            Active::of(p, m.hit(&lay, p.local()), n).and_then(|a| m.tip(here.id("tip"), &lay, a, w, &l, window))
         })
     };
-    let legend = parts::legend(ctx.id(c, "legend"), &m.series.iter().map(|s| (s.name.clone(), s.color)).collect::<Vec<_>>(), KeyKind::Square, &l);
+    let legend = parts::legend(here.id("legend"), &m.series.iter().map(|s| (s.name.clone(), s.color)).collect::<Vec<_>>(), KeyKind::Square, &l);
     let (m2, ptr) = (m.clone(), pointer.clone());
     let m3 = m.clone();
     let drawn = parts::drawn(
-        ctx.id(c, "marks"),
+        here.id("marks"),
         move |b, window, _| {
             let w = f32::from(b.size.width);
             let lay = m3.lay(w, &l, window);
@@ -462,7 +525,7 @@ pub fn bar_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Opt
         },
     )
     .into_any_element();
-    Some(div().px(l.z(8.)).py(l.z(8.)).font_features(parts::tnum()).children(legend).child(chart_box(ctx, c, &pointer, n, m.height, drawn, tip, cx)).into_any_element())
+    Some(div().font_features(parts::tnum()).children(legend).child(chart_box(here, &pointer, n, m.height, drawn, tip, cx)).into_any_element())
 }
 
 // ——— Histogram ———
@@ -558,41 +621,47 @@ impl Hist {
 }
 
 pub fn histogram(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let l = ctx.look;
-    let s = k(&l);
     // `bins` as written, read as JavaScript's arithmetic reads it.
     let given = c.get("bins").filter(|b| !b.is_null()).map(figures::number_of);
-    let bins = scale::bins_of(&data::numbers_of(&ctx.scope.prop(c, "values")), given);
+    let shown = Shown { fig: figures::figures_of(c), height: height_of(c, parts::HEIGHT), ..Shown::default() };
+    spread(&data::numbers_of(&ctx.scope.prop(c, "values")), given, shown, &ctx.at(c), window, cx).map(|d| padded(d, &ctx.look))
+}
+
+/// How raw values spread, counted into bars.
+pub fn spread(values: &[f64], given: Option<f64>, shown: Shown, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let l = here.look;
+    let s = k(&l);
+    let bins = scale::bins_of(values, given);
     let (first, last) = (bins.first().copied()?, bins.last().copied()?);
     let counts: Vec<Option<f64>> = bins.iter().map(|b| Some(b.count as f64)).collect();
     let most = scale::extent_of(counts.iter().copied()).map(|e| e.1).unwrap_or(0.);
     let count_scale = scale::scale_of(0., most, true, true);
     let m = Rc::new(Hist {
-        fig: fig_of(ctx, c),
+        fig: shown.fig,
         // Counts as the axis writes a number left as it is: "1000", never "1K".
         words: count_scale.ticks.iter().map(|t| figures::number_text(*t)).collect(),
         counts: count_scale,
         xs: Scale { domain: (first.lo, last.hi), ticks: vec![] },
         peak: scale::peak_of(&counts),
         color: data::first(&l),
-        height: height_of(ctx, c, parts::HEIGHT) * s,
+        height: shown.height * s,
         bins,
     });
     let n = m.bins.len();
-    let pointer = parts::pointer(ctx, c, window, cx);
+    let pointer = parts::pointer(here, window, cx);
     let tip = {
         let p = pointer.read(cx);
         p.width().and_then(|w| {
             let lay = m.lay(w, &l, window);
             let a = Active::of(p, m.hit(&lay.plot, p.local()), n)?;
             let at = coordinate(a, m.mid(&lay.plot, a.index()), false, &lay.plot, (w, m.height));
-            tip_at(ctx.id(c, "tip"), Some(m.read(a.index())), at, lay.plot.within(), &l, window)
+            tip_at(here.id("tip"), Some(m.read(a.index())), at, lay.plot.within(), &l, window)
         })
     };
     let (m2, ptr) = (m.clone(), pointer.clone());
     let m3 = m.clone();
     let drawn = parts::drawn(
-        ctx.id(c, "marks"),
+        here.id("marks"),
         move |b, window, _| {
             let w = f32::from(b.size.width);
             let lay = m3.lay(w, &l, window);
@@ -607,7 +676,7 @@ pub fn histogram(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Opt
         },
     )
     .into_any_element();
-    Some(div().px(l.z(8.)).py(l.z(8.)).font_features(parts::tnum()).child(chart_box(ctx, c, &pointer, n, m.height, drawn, tip, cx)).into_any_element())
+    Some(div().font_features(parts::tnum()).child(chart_box(here, &pointer, n, m.height, drawn, tip, cx)).into_any_element())
 }
 
 // ——— Lines and areas ———
@@ -670,6 +739,11 @@ struct Trend {
     words: Vec<String>,
     ends: Vec<EndMark>,
     height: f32,
+    /// Each label's share of the way along, when they're to scale.
+    along: Vec<f32>,
+    /// The label whose points are ringed, and whether each point says its value.
+    lit: Option<usize>,
+    said: bool,
 }
 
 struct TrendLaid {
@@ -683,7 +757,7 @@ impl Trend {
         let s = k(l);
         let room = self.ends.iter().map(|e| parts::width_up(&e.text, l, window)).fold(0., f32::max);
         let right = if self.ends.is_empty() { 8. * s } else { room + (parts::DOT + parts::BESIDE + 4.) * s };
-        let top = 8. * s;
+        let top = if self.said { 16. } else { 8. } * s;
         let h = (self.height - top - parts::X_AXIS * s).max(1.);
         let (shown, axis_w) = y_axis(&self.scale, &self.words, top, h, self.height, l, window);
         TrendLaid { plot: Plot { x: axis_w, y: top, w: (w - axis_w - right).max(1.), h }, axis_w, shown }
@@ -691,12 +765,18 @@ impl Trend {
 
     fn x(&self, p: &Plot, i: usize) -> f32 {
         let n = self.labels.len();
+        if let Some(f) = self.along.get(i) {
+            return p.x + p.w * f;
+        }
         if n <= 1 { p.x + p.w / 2. } else { p.x + p.w * i as f32 / (n - 1) as f32 }
     }
 
     fn hit(&self, p: &Plot, at: Option<(f32, f32)>) -> Option<usize> {
         let at = at.filter(|at| p.holds(*at))?;
         let n = self.labels.len();
+        if !self.along.is_empty() {
+            return (0..n).min_by(|a, b| (self.x(p, *a) - at.0).abs().total_cmp(&(self.x(p, *b) - at.0).abs()));
+        }
         if n <= 1 {
             return Some(0);
         }
@@ -741,6 +821,22 @@ impl Trend {
         let p = lay.plot.moved(origin);
         let placed: Vec<(f32, f32, &EndMark)> = self.ends.iter().map(|e| (self.x(&p, e.at), p.y_of(&self.scale, e.value), e)).collect();
         let mut out = end_words(&placed, l, window);
+        if self.said {
+            for (si, (top, _)) in self.drawn().iter().enumerate() {
+                let mut clear = f32::NEG_INFINITY;
+                for (j, v) in top.iter().enumerate() {
+                    let (Some(v), Some(own)) = (v, self.series[si].values[j]) else { continue };
+                    let line = parts::shape(&figure(own, &self.fig), parts::SMALL, l.ink2, false, l, window);
+                    let w = f32::from(line.width);
+                    let left = (self.x(&p, j) - w / 2.).clamp(p.x, (p.right() - w).max(p.x));
+                    // Over its point, and only where the one before leaves it room.
+                    if left > clear {
+                        clear = left + w + 4. * s;
+                        out.push(Word { text: figure(own, &self.fig), line, left, baseline: p.y_of(&self.scale, *v) - parts::BESIDE * s, over: true });
+                    }
+                }
+            }
+        }
         out.extend(y_words(&lay.shown, &self.words, origin.1, origin.0 + lay.axis_w - parts::TICK_OFF * s, l, window));
         let coords: Vec<f32> = (0..self.labels.len()).map(|i| self.x(&p, i)).collect();
         out.extend(x_words(&p, &coords, &self.ticks, (origin.0, origin.0 + w), LABEL_GAP, Interval::StartEnd, l, window));
@@ -810,6 +906,13 @@ impl Trend {
         // The axes: the line along the bottom and their words.
         parts::hline(window, p.x, p.right(), p.bottom(), l.w1, l.line1);
         parts::paint_words(words, true, window, cx);
+        if let Some(j) = self.lit.filter(|j| *j < self.labels.len()) {
+            for (ser, (top, _)) in self.series.iter().zip(&drawn) {
+                if let Some(v) = top[j] {
+                    parts::ringed(window, self.x(&p, j), p.y_of(&self.scale, v), ser.color, l);
+                }
+            }
+        }
         if let Some(j) = active {
             let x = self.x(&p, j);
             parts::vline(window, x, p.y, p.bottom(), s, l.line1);
@@ -823,16 +926,33 @@ impl Trend {
 }
 
 fn trend(c: &Value, ctx: &Ctx, area: bool, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let l = ctx.look;
-    let s = k(&l);
     let labels = data::labels_of(&ctx.scope.prop(c, "labels"));
     let stacked = area && flag(c, "stacked");
-    let series = data::series_of(&ctx.scope.prop(c, "series"), labels.len(), stacked, &l);
+    let series = data::series_of(&ctx.scope.prop(c, "series"), labels.len(), stacked, &ctx.look);
+    let shown = Shown {
+        fig: figures::figures_of(c),
+        height: height_of(c, parts::HEIGHT),
+        max: c.get("max").and_then(data::number_of),
+        limit: c.get("limit").and_then(data::number_of),
+        ..Shown::default()
+    };
+    let ticks = data::labels_of(&ctx.scope.prop(c, "ticks"));
+    lines(labels, vec![], ticks, series, area, stacked, shown, &ctx.at(c), window, cx).map(|d| padded(d, &ctx.look))
+}
+
+/// A line per series over labels evenly spaced, or over a number for each (`xs`) to scale; an `area`
+/// washes under each, `stacked` sets them on one another. `ticks` are the words along the bottom, one
+/// per label: the labels unless given.
+#[allow(clippy::too_many_arguments)]
+pub fn lines(labels: Vec<String>, xs: Vec<f64>, given: Vec<String>, series: Vec<Series>, area: bool, stacked: bool, shown: Shown, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let l = here.look;
+    let s = k(&l);
     if labels.is_empty() || !data::any_value(&series) {
         return None;
     }
-    let fig = fig_of(ctx, c);
-    let ends = if stacked || series.len() > LABELLED {
+    let fig = shown.fig;
+    let limit = shown.limit;
+    let ends = if stacked || shown.said || series.len() > LABELLED {
         vec![]
     } else {
         series
@@ -844,45 +964,42 @@ fn trend(c: &Value, ctx: &Ctx, area: bool, window: &mut Window, cx: &mut App) ->
             })
             .collect()
     };
-    let limit = c.get("limit").and_then(data::number_of);
-    let reach = [c.get("max").and_then(data::number_of), limit].into_iter().flatten().fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v))));
-    let mut scale = scale::value_scale(&series, labels.len(), stacked, area);
-    // Held up to `max` and the limit: the axis then reaches them, from where it starts.
-    if let Some(top) = reach.filter(|t| *t > scale.domain.1) {
-        let (lo, _) = scale::extent_of(series.iter().flat_map(|s| s.values.iter().copied())).unwrap_or((0., 0.));
-        scale = scale::scale_of(lo.min(top), top, area || stacked, false);
-    }
-    let given = data::labels_of(&ctx.scope.prop(c, "ticks"));
+    let scale = reaching(scale::value_scale(&series, labels.len(), stacked, area), &series, shown.max, limit, area || stacked);
     let ticks = if given.len() == labels.len() { given } else { labels.clone() };
+    let span = xs.iter().copied().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
     let m = Rc::new(Trend {
         words: scale.ticks.iter().map(|t| tick(*t, &fig)).collect(),
         scale,
-        height: height_of(ctx, c, parts::HEIGHT) * s,
+        height: shown.height * s,
         ticks,
         limit,
+        // To scale only with a place for every label, and room between them.
+        along: if xs.len() == labels.len() && span.1 > span.0 { xs.iter().map(|v| ((v - span.0) / (span.1 - span.0)) as f32).collect() } else { vec![] },
         labels,
         series,
         area,
         stacked,
         fig,
         ends,
+        lit: shown.lit,
+        said: shown.said,
     });
     let n = m.labels.len();
-    let pointer = parts::pointer(ctx, c, window, cx);
+    let pointer = parts::pointer(here, window, cx);
     let tip = {
         let p = pointer.read(cx);
         p.width().and_then(|w| {
             let lay = m.lay(w, &l, window);
             let a = Active::of(p, m.hit(&lay.plot, p.local()), n)?;
             let at = coordinate(a, m.x(&lay.plot, a.index()), false, &lay.plot, (w, m.height));
-            tip_at(ctx.id(c, "tip"), Some(m.read(a.index())), at, lay.plot.within(), &l, window)
+            tip_at(here.id("tip"), Some(m.read(a.index())), at, lay.plot.within(), &l, window)
         })
     };
-    let legend = parts::legend(ctx.id(c, "legend"), &m.series.iter().map(|s| (s.name.clone(), s.color)).collect::<Vec<_>>(), if area { KeyKind::Square } else { KeyKind::Line }, &l);
+    let legend = parts::legend(here.id("legend"), &m.series.iter().map(|s| (s.name.clone(), s.color)).collect::<Vec<_>>(), if area { KeyKind::Square } else { KeyKind::Line }, &l);
     let (m2, ptr) = (m.clone(), pointer.clone());
     let m3 = m.clone();
     let drawn = parts::drawn(
-        ctx.id(c, "marks"),
+        here.id("marks"),
         move |b, window, _| {
             let w = f32::from(b.size.width);
             let lay = m3.lay(w, &l, window);
@@ -897,7 +1014,7 @@ fn trend(c: &Value, ctx: &Ctx, area: bool, window: &mut Window, cx: &mut App) ->
         },
     )
     .into_any_element();
-    Some(div().px(l.z(8.)).py(l.z(8.)).font_features(parts::tnum()).children(legend).child(chart_box(ctx, c, &pointer, n, m.height, drawn, tip, cx)).into_any_element())
+    Some(div().font_features(parts::tnum()).children(legend).child(chart_box(here, &pointer, n, m.height, drawn, tip, cx)).into_any_element())
 }
 
 pub fn line_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
@@ -918,6 +1035,7 @@ struct Spark {
     lo: f64,
     hi: f64,
     color: Hsla,
+    filled: bool,
     height: f32,
 }
 
@@ -944,14 +1062,20 @@ impl Spark {
 
 pub fn sparkline(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let l = ctx.look;
-    let s = k(&l);
     let values = data::numbers_of(&ctx.scope.prop(c, "values"));
+    spark(values, data::first(&l), false, height_of(c, ROW) * k(&l), &ctx.at(c), window, cx).map(|d| div().px(l.z(8.)).child(d).into_any_element())
+}
+
+/// One small line `height` px tall, its latest point marked; `filled` washes under it.
+pub fn spark(values: Vec<f64>, color: Hsla, filled: bool, height: f32, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let l = here.look;
+    let s = k(&l);
     let last = *values.last()?;
     let flat = values.iter().all(|v| *v == last);
     let (lo, hi) = if flat { (last - 1., last + 1.) } else { scale::extent_of(values.iter().map(|v| Some(*v))).unwrap_or((last, last)) };
-    let m = Rc::new(Spark { values, lo, hi, color: data::first(&l), height: height_of(ctx, c, ROW) * s });
+    let m = Rc::new(Spark { values, lo, hi, color, filled, height });
     let n = m.values.len();
-    let pointer = parts::pointer(ctx, c, window, cx);
+    let pointer = parts::pointer(here, window, cx);
     let tip = {
         let p = pointer.read(cx);
         p.width().and_then(|w| {
@@ -961,7 +1085,7 @@ pub fn sparkline(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Opt
             let size = parts::tip_size(&t, &l, window);
             // At the top of its row (`position={{ y: 0 }}`), beside the value along it.
             let x = parts::tip_place((m.at(&plot, i).0, 0.), size, plot.within(), &l).0;
-            Some(parts::tip_over(ctx.id(c, "tip"), &t, (x, 0.), &l))
+            Some(parts::tip_over(here.id("tip"), &t, (x, 0.), &l))
         })
     };
     let (m2, ptr) = (m.clone(), pointer.clone());
@@ -974,6 +1098,12 @@ pub fn sparkline(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Opt
             let pr = ptr.read(cx);
             let active = Active::of(pr, m2.hit(&m2.plot(w, &l), pr.local()), n).map(|a| a.index());
             let pts: Vec<(f32, f32)> = (0..m2.values.len()).map(|i| m2.at(&p, i)).collect();
+            if m2.filled && pts.len() > 1 {
+                let foot = f32::from(b.origin.y + b.size.height);
+                let mut shape = pts.clone();
+                shape.extend([(pts[pts.len() - 1].0, foot), (pts[0].0, foot)]);
+                parts::polygon(window, &shape, m2.color.opacity(parts::WASH));
+            }
             // Its latest value's dot, under the line.
             let end = *pts.last().unwrap_or(&(0., 0.));
             active_dot(window, end.0, end.1, m2.color, &l);
@@ -991,7 +1121,7 @@ pub fn sparkline(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Opt
     )
     .size_full()
     .into_any_element();
-    Some(div().px(l.z(8.)).font_features(parts::tnum()).child(chart_box(ctx, c, &pointer, n, m.height, drawn, tip, cx)).into_any_element())
+    Some(div().font_features(parts::tnum()).child(chart_box(here, &pointer, n, m.height, drawn, tip, cx)).into_any_element())
 }
 
 // ——— Scatter ———
@@ -1007,6 +1137,11 @@ struct Scatter {
     ys: Scale,
     words: Vec<String>,
     height: f32,
+    fig: Figures,
+    limit: Option<f64>,
+    /// The first series' point that's ringed, and whether each says its value.
+    lit: Option<usize>,
+    said: bool,
 }
 
 struct ScatterLaid {
@@ -1024,8 +1159,8 @@ impl Scatter {
         ScatterLaid { plot: Plot { x: axis_w, y: top, w: (w - axis_w - 8. * s).max(1.), h }, axis_w, shown }
     }
 
-    fn place(&self, p: &Plot, (x, y): (f64, f64)) -> (f32, f32) {
-        (p.x_of(&self.xs, x), p.y_of(&self.ys, y))
+    fn place(&self, p: &Plot, at: Point) -> (f32, f32) {
+        (p.x_of(&self.xs, at.x), p.y_of(&self.ys, at.y))
     }
 
     /// The point under the pointer: the topmost whose hit holds it (the last drawn).
@@ -1035,6 +1170,7 @@ impl Scatter {
         for (si, ser) in self.series.iter().enumerate() {
             for (pi, pt) in ser.points.iter().enumerate() {
                 let (x, y) = self.place(p, *pt);
+                let reach = reach.max(pt.radius(l));
                 if (x - at.0).powi(2) + (y - at.1).powi(2) <= reach * reach {
                     out = Some((si, pi));
                 }
@@ -1055,12 +1191,12 @@ impl Scatter {
 
     fn read(&self, (si, pi): (usize, usize)) -> TipRead {
         let ser = &self.series[si];
-        let (x, y) = ser.points[pi];
+        let Point { x, y, .. } = ser.points[pi];
         TipRead {
             title: if self.series.len() > 1 { ser.name.clone() } else { String::new() },
             rows: vec![
                 TipRow { value: figure(x, &figures::bare()), name: if self.x_label.is_empty() { "x".into() } else { self.x_label.clone() }, color: ser.color, note: String::new() },
-                TipRow { value: figure(y, &figures::bare()), name: if self.y_label.is_empty() { "y".into() } else { self.y_label.clone() }, color: ser.color, note: String::new() },
+                TipRow { value: figure(y, &self.fig), name: if self.y_label.is_empty() { "y".into() } else { self.y_label.clone() }, color: ser.color, note: String::new() },
             ],
         }
     }
@@ -1072,40 +1208,51 @@ impl Scatter {
 }
 
 pub fn scatter_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let l = ctx.look;
+    let series = data::points_of(&ctx.scope.prop(c, "series"), &ctx.look);
+    let shown = Shown { height: height_of(c, parts::HEIGHT), ..Shown::default() };
+    points(series, words(c, "xLabel"), words(c, "yLabel"), shown, &ctx.at(c), window, cx).map(|d| padded(d, &ctx.look))
+}
+
+/// Points by two measures.
+pub fn points(series: Vec<Points>, x_label: String, y_label: String, shown: Shown, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let l = here.look;
     let s = k(&l);
-    let series = data::points_of(&ctx.scope.prop(c, "series"), &l);
     if series.is_empty() {
         return None;
     }
-    let xe = scale::extent_of(series.iter().flat_map(|s| s.points.iter().map(|p| Some(p.0)))).unwrap_or((0., 0.));
-    let ye = scale::extent_of(series.iter().flat_map(|s| s.points.iter().map(|p| Some(p.1)))).unwrap_or((0., 0.));
-    let ys = scale::scale_of(ye.0, ye.1, false, false);
+    let xe = scale::extent_of(series.iter().flat_map(|s| s.points.iter().map(|p| Some(p.x)))).unwrap_or((0., 0.));
+    let ye = scale::extent_of(series.iter().flat_map(|s| s.points.iter().map(|p| Some(p.y)))).unwrap_or((0., 0.));
+    let top = [Some(ye.1), shown.max, shown.limit].into_iter().flatten().fold(ye.1, f64::max);
+    let ys = scale::scale_of(ye.0, top, false, false);
     let m = Rc::new(Scatter {
-        x_label: words(c, "xLabel"),
-        y_label: words(c, "yLabel"),
+        x_label,
+        y_label,
         xs: scale::scale_of(xe.0, xe.1, false, false),
-        words: ys.ticks.iter().map(|t| tick(*t, &figures::bare())).collect(),
+        words: ys.ticks.iter().map(|t| tick(*t, &shown.fig)).collect(),
         ys,
-        height: height_of(ctx, c, parts::HEIGHT) * s,
+        height: shown.height * s,
         series,
+        fig: shown.fig,
+        limit: shown.limit,
+        lit: shown.lit,
+        said: shown.said,
     });
     let n = m.count();
-    let pointer = parts::pointer(ctx, c, window, cx);
+    let pointer = parts::pointer(here, window, cx);
     let tip = {
         let p = pointer.read(cx);
         p.width().and_then(|w| {
             let lay = m.lay(w, &l, window);
             let h = m.active(p, &lay.plot, &l)?;
-            tip_at(ctx.id(c, "tip"), Some(m.read(h)), m.place(&lay.plot, m.series[h.0].points[h.1]), lay.plot.within(), &l, window)
+            tip_at(here.id("tip"), Some(m.read(h)), m.place(&lay.plot, m.series[h.0].points[h.1]), lay.plot.within(), &l, window)
         })
     };
-    let legend = parts::legend(ctx.id(c, "legend"), &m.series.iter().map(|s| (s.name.clone(), s.color)).collect::<Vec<_>>(), KeyKind::Dot, &l);
-    let caption = |tag: &str, words: &str| div().text_size(l.z(11.)).line_height(l.z(14.)).text_color(l.ink3).child(parts::said(ctx.id(c, tag), words.to_string()));
+    let legend = parts::legend(here.id("legend"), &m.series.iter().map(|s| (s.name.clone(), s.color)).collect::<Vec<_>>(), KeyKind::Dot, &l);
+    let caption = |tag: &str, words: &str| div().text_size(l.z(11.)).line_height(l.z(14.)).text_color(l.ink3).child(parts::said(here.id(tag), words.to_string()));
     let (m2, ptr) = (m.clone(), pointer.clone());
     let m3 = m.clone();
     let drawn = parts::drawn(
-        ctx.id(c, "marks"),
+        here.id("marks"),
         move |b, window, _| {
             let w = f32::from(b.size.width);
             let lay = m3.lay(w, &l, window);
@@ -1115,6 +1262,14 @@ pub fn scatter_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
             let coords: Vec<f32> = m3.xs.ticks.iter().map(|t| p.x_of(&m3.xs, *t)).collect();
             let xs: Vec<String> = m3.xs.ticks.iter().map(|t| tick(*t, &figures::bare())).collect();
             words.extend(x_words(&p, &coords, &xs, (ox, ox + w), parts::TICK_GAP, Interval::End, &l, window));
+            if m3.said {
+                for pt in m3.series.iter().flat_map(|s| &s.points) {
+                    let (x, y) = m3.place(&p, *pt);
+                    let text = figure(pt.y, &m3.fig);
+                    let line = parts::shape(&text, parts::SMALL, l.ink2, false, &l, window);
+                    words.push(Word { baseline: parts::central(&line, y), left: x + pt.radius(&l) + parts::BESIDE * s, line, text, over: true });
+                }
+            }
             ((parts::hitbox(b, window), lay), words)
         },
         move |b, (hit, lay), words, window, cx| {
@@ -1128,8 +1283,17 @@ pub fn scatter_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
             for ser in &m2.series {
                 for pt in &ser.points {
                     let (x, y) = m2.place(&p, *pt);
-                    active_dot(window, x, y, ser.color, &l);
+                    let r = pt.radius(&l);
+                    parts::dot(window, x, y, r + parts::RING * s, l.bg);
+                    parts::dot(window, x, y, r, if r > parts::DOT * s { ser.color.opacity(0.7) } else { ser.color });
                 }
+            }
+            if let Some(v) = m2.limit {
+                parts::hline(window, p.x, p.right(), p.y_of(&m2.ys, v), l.w1.max(s), l.red);
+            }
+            if let Some(pt) = m2.lit.and_then(|i| m2.series[0].points.get(i)) {
+                let (x, y) = m2.place(&p, *pt);
+                parts::ringed(window, x, y, m2.series[0].color, &l);
             }
         },
     )
@@ -1138,12 +1302,10 @@ pub fn scatter_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) ->
         div()
             .flex()
             .flex_col()
-            .px(l.z(8.))
-            .py(l.z(8.))
             .font_features(parts::tnum())
             .children(legend)
             .when(!m.y_label.is_empty(), |d| d.child(caption("yLabel", &m.y_label).pb(l.z(6.))))
-            .child(chart_box(ctx, c, &pointer, n, m.height, drawn, tip, cx))
+            .child(chart_box(here, &pointer, n, m.height, drawn, tip, cx))
             .when(!m.x_label.is_empty(), |d| d.child(div().flex().justify_end().pt(l.z(4.)).child(caption("xLabel", &m.x_label))))
             .into_any_element(),
     )

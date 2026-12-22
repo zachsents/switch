@@ -125,7 +125,21 @@ pub fn slices_of(v: &Value, l: &Look) -> Vec<Slice> {
 pub struct Points {
     pub name: String,
     pub color: Hsla,
-    pub points: Vec<(f64, f64)>,
+    pub points: Vec<Point>,
+}
+
+/// A point, and its size beside the standard dot's (its area's).
+#[derive(Clone, Copy, Debug)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+    pub size: f32,
+}
+
+impl Point {
+    pub fn radius(&self, l: &Look) -> f32 {
+        super::parts::DOT * self.size.max(0.).sqrt() * l.zoom
+    }
 }
 
 /// Series of points, each its color by its place: the first three.
@@ -141,7 +155,7 @@ pub fn points_of(v: &Value, l: &Look) -> Vec<Points> {
                 .iter()
                 .filter_map(|p| {
                     let a = p.as_array().filter(|a| a.len() == 2)?;
-                    Some((number_of(&a[0])?, number_of(&a[1])?))
+                    Some(Point { x: number_of(&a[0])?, y: number_of(&a[1])?, size: 1. })
                 })
                 .collect(),
         })

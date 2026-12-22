@@ -15,6 +15,8 @@ use super::data::{self, Slice};
 use super::figures::{figure, headline, percent};
 use super::parts::{self, KeyKind, TipRead, TipRow, Within, k};
 use switch_ui::look::Look;
+use super::Shown;
+use crate::widgets::at::At;
 use crate::widgets::render::Ctx;
 
 /// The ring's box, and its edges: a thin ring.
@@ -90,21 +92,29 @@ fn active(p: &parts::Pointer, slices: &[Slice], l: &Look) -> Option<usize> {
 
 pub fn donut_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let l = ctx.look;
+    let slices = data::slices_of(&ctx.scope.prop(c, "slices"), &l);
+    let shown = Shown { fig: super::figures::figures_of(c), ..Shown::default() };
+    donut(slices, shown, &ctx.at(c), window, cx).map(|d| div().px(l.z(8.)).py(l.z(8.)).child(d).into_any_element())
+}
+
+/// Parts of a whole round a ring.
+pub fn donut(slices: Vec<Slice>, shown: Shown, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let l = here.look;
     let s = k(&l);
-    let slices = Rc::new(data::slices_of(&ctx.scope.prop(c, "slices"), &l));
     if slices.is_empty() {
         return None;
     }
-    let fig = super::figures::figures_of(c);
+    let slices = Rc::new(slices);
+    let (fig, lit) = (shown.fig, shown.lit);
     let total: f64 = slices.iter().map(|s| s.value).sum();
     let n = slices.len();
-    let pointer = parts::pointer(ctx, c, window, cx);
+    let pointer = parts::pointer(here, window, cx);
     let tip = active(pointer.read(cx), &slices, &l).map(|i| {
         let sl = &slices[i];
         let t = TipRead { title: String::new(), rows: vec![TipRow { value: figure(sl.value, &fig), name: sl.label.clone(), color: sl.color, note: percent(sl.value / total) }] };
         let size = parts::tip_size(&t, &l, window);
         // Free to leave the ring's box.
-        parts::tip_over(ctx.id(c, "tip"), &t, parts::tip_place(middle(&slices, i, &l), size, Within::ANYWHERE, &l), &l)
+        parts::tip_over(here.id("tip"), &t, parts::tip_place(middle(&slices, i, &l), size, Within::ANYWHERE, &l), &l)
     });
     let (sl2, ptr) = (slices.clone(), pointer.clone());
     let ring = canvas(
@@ -119,7 +129,7 @@ pub fn donut_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> O
                 let mut fillp = PathBuilder::fill();
                 sector(ox + c, oy + c, INNER * s, OUTER * s, a0, a1, &mut fillp);
                 if let Ok(path) = fillp.build() {
-                    window.paint_path(path, if hover == Some(i) { sl.color.opacity(0.8) } else { sl.color });
+                    window.paint_path(path, if hover == Some(i) { sl.color.opacity(0.8) } else if lit.is_some_and(|j| j != i) { sl.color.opacity(0.35) } else { sl.color });
                 }
                 if gap {
                     // A gap of the background between slices.
@@ -154,10 +164,8 @@ pub fn donut_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> O
             .font_features(parts::tnum())
             .gap_x(l.z(24.))
             .gap_y(l.z(12.))
-            .px(l.z(8.))
-            .py(l.z(8.))
             .child(
-                parts::keyed(ctx.id(c, "ring"), &pointer, n, &l, cx)
+                parts::keyed(here.id("ring"), &pointer, n, &l, cx)
                     .relative()
                     .flex_none()
                     .size(px(SIZE * s))
@@ -176,11 +184,11 @@ pub fn donut_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> O
                             .font_weight(FontWeight::SEMIBOLD)
                             .font_features(parts::pnum())
                             .text_color(l.ink)
-                            .child(parts::said(ctx.id(c, "total"), total_words)),
+                            .child(parts::said(here.id("total"), total_words)),
                     )
                     .children(tip),
             )
-            .child(div().id(ctx.id(c, "list")).flex().flex_col().gap_y(l.z(6.)).flex_1().min_w(l.z(160.)).max_w(l.z(260.)).children(rows))
+            .child(div().id(here.id("list")).flex().flex_col().gap_y(l.z(6.)).flex_1().min_w(l.z(160.)).max_w(l.z(260.)).children(rows))
             .into_any_element(),
     )
 }

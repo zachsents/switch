@@ -47,7 +47,5 @@ pub fn record(v: &Value) -> serde_json::Map<String, Value> {
 
 /// The running mark at the beat's step; the surface draws again eight times a second while it runs.
 pub fn runner(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    use gpui::{IntoElement, px};
-    crate::widgets::basic::tick(c, ctx, 125, window, cx);
-    switch_ui::marks::runner_mark(px(14.), crate::nav::Beat::step(cx), ctx.look.orange).into_any_element()
+    ctx.at(c).runner(window, cx)
 }
