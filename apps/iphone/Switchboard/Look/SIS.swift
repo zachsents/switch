@@ -189,7 +189,6 @@ nonisolated enum SIS {
   // MARK: Space
 
   static let gap: CGFloat = 8
-  static let gapWide: CGFloat = 14
   /// A cell's inset on a phone: 16 across, 12 down.
   static let inset: CGFloat = 16
   static let cellInset: CGFloat = 12
@@ -255,11 +254,6 @@ nonisolated enum SIS {
   ]
   /// Media.
   static let icon: CGFloat = 22
-  static let avatar: CGFloat = 40
-  static let smallFeature: CGFloat = 100
-  static let feature: CGFloat = 200
-  static let header: CGFloat = 200
-  static let largeFeature: CGFloat = 400
   static let video: CGFloat = 210
 
   /// Motion: almost none. A change of side or state, at most this: nothing

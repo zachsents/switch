@@ -573,7 +573,7 @@ struct BlobAudio: View {
         .unpainted()
         .overlay { MachinedTrack(fraction: CGFloat(model.at / max(model.length, 0.1)), pressed: seeking) }
         .accessibilityLabel("Position")
-      Figure("\(BasicAudio.clock(model.at)) / \(BasicAudio.clock(model.length))")
+      Figure("\(AudioModel.clock(model.at)) / \(AudioModel.clock(model.length))")
     }
     .padding(.horizontal, 10)
     .frame(minHeight: SIS.row)

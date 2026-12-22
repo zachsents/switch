@@ -1,15 +1,6 @@
-import A2UICore
-import A2UISwiftUI
 import SwiftUI
 
-// Switch's catalog's lines that act: Row, Pick, Check and Entry, as desktop's widgets/row.tsx,
-// pick.tsx, check.tsx and entry.tsx draw them. What they call goes through the widget host's
-// `call`, as desktop's go through call.ts.
-
-extension Node {
-  /// It is a part of this type, or holds one.
-  func holds(_ part: String) -> Bool { type == part || allChildNodes.contains { $0.holds(part) } }
-}
+// The house's lines: a Row, a Pick, a line that ticks off, one to write in, and a label with its value.
 
 /// What a Row is in a column with a Feed (desktop's index.css, a column with the house catalog's
 /// picture and its lines): its line laid on the picture as its name plate, then what it holds under
@@ -24,34 +15,6 @@ enum PlateRole {
 
 extension EnvironmentValues {
   @Entry var plate: PlateRole = .none
-}
-
-/// A line with its live mark, name and what's under it, data at the end, a progress rule along the
-/// bottom and a countdown to `endsAt`; its children below, one equal column each, tucked under it.
-/// With a `url`, the whole line opens it in the browser. On a picture, its line is the picture's
-/// plate (black, the name in condensed capitals) and its children go under the picture.
-struct RowView: View {
-  let node: Node
-  @Environment(\.plate) private var plate
-  @Environment(\.a2uiCatalogs) private var catalogs
-  @Environment(\.a2uiDefaultCatalogID) private var catalog
-
-  var body: some View {
-    let children = plate == .tab ? [] : node.renderedChildren(for: "children", in: catalogs, defaultCatalogID: catalog)
-    RowHeld(line: line, url: node.string(for: "url") ?? "", least: node.double(for: "min") ?? 0, empty: children.isEmpty) {
-      ForEach(children, id: \.id) { ComponentNodeView(node: $0) }
-    }
-  }
-
-  private var line: RowLine {
-    RowLine(
-      label: node.string(for: "label") ?? "", mark: Self.marks[node.string(for: "mark") ?? ""], detail: node.string(for: "detail") ?? "",
-      note: node.string(for: "note") ?? "", alert: node.bool(for: "alert") == true,
-      values: (node.jsonValue(for: "values")?.arrayValue ?? []).compactMap(\.stringValue),
-      progress: node.jsonValue(for: "progress")?.doubleValue, ends: node.jsonValue(for: "endsAt")?.doubleValue)
-  }
-
-  private static let marks: [String: Jot.Mark] = ["running": .running, "needsYou": .needs, "stop": .stop, "warn": .warn]
 }
 
 /// A Row whole: its line, or what of it belongs where it is on a picture, and what it holds.
@@ -96,6 +59,59 @@ struct RowHeld<Kids: View>: View {
         .padding(.top, -4)
         .padding(.bottom, 6)
       }
+    }
+  }
+}
+
+/// A band's cells along a line at their own width (never under `least`, never over the line),
+/// packed from the left `gap` apart, wrapping onto the next when the line is full (desktop's band,
+/// a page's `.s-cells`).
+struct BandFlow: Layout {
+  var least: CGFloat
+  var gap: CGFloat = 4
+  var inset: CGFloat = 4
+
+  private func widths(_ subviews: Subviews, _ width: CGFloat) -> [CGFloat] {
+    subviews.map { min(width, max(least, $0.sizeThatFits(.unspecified).width)) }
+  }
+
+  private func lines(_ widths: [CGFloat], _ width: CGFloat) -> [[Int]] {
+    var lines: [[Int]] = [[]]
+    var x: CGFloat = 0
+    for (i, w) in widths.enumerated() {
+      if x > 0 && x + w > width {
+        lines.append([])
+        x = 0
+      }
+      lines[lines.count - 1].append(i)
+      x += w + gap
+    }
+    return lines
+  }
+
+  private func height(_ line: [Int], _ subviews: Subviews, _ widths: [CGFloat]) -> CGFloat {
+    line.map { subviews[$0].sizeThatFits(ProposedViewSize(width: widths[$0], height: nil)).height }.max() ?? 0
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width = proposal.width ?? subviews.map { max(least, $0.sizeThatFits(.unspecified).width) + gap }.reduce(2 * inset, +)
+    let room = max(0, width - 2 * inset)
+    let w = widths(subviews, room)
+    return CGSize(width: width, height: lines(w, room).map { height($0, subviews, w) }.reduce(0, +))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let room = max(0, bounds.width - 2 * inset)
+    let w = widths(subviews, room)
+    var y = bounds.minY
+    for line in lines(w, room) {
+      let tall = height(line, subviews, w)
+      var x = bounds.minX + inset
+      for i in line {
+        subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w[i], height: tall))
+        x += w[i] + gap
+      }
+      y += tall
     }
   }
 }
@@ -246,45 +262,6 @@ struct Swatch: View {
       .overlay(shape.stroke(SIS.ink3, lineWidth: 1))
       .padding(chosen ? 2 : 0)
       .overlay { if chosen { shape.stroke(SIS.ink, lineWidth: 2) } }
-  }
-}
-
-/// A cell that's a key: its swatch and label. It opens choices in groups (words, or colors as
-/// swatches), and Set calls the extension's `action` with `args` and what was chosen.
-struct PickView: View {
-  let node: Node
-  @Environment(\.widgetSurface) private var surface
-  @State private var open = false
-  @State private var pending = false
-  @State private var error: String?
-
-  var body: some View {
-    let current = partJSON(node, "current").object
-    let groups = partJSON(node, "groups").array.map { g in
-      PickChoices(
-        key: g["key"].str, choices: g["choices"].array.map { .init(value: $0.str, label: $0.str) }, swatches: g["swatches"].bool == true,
-        custom: g["custom"].bool == true, now: current[g["key"].str]?.string?.uppercased() ?? "")
-    }
-    let call = PartCall(node, surface: surface)
-    PickKey(
-      label: node.string(for: "label") ?? "", swatch: node.string(for: "swatch") ?? "", title: node.string(for: "title") ?? "",
-      strong: node.bool(for: "strong") == true, press: node.bool(for: "press") == true, groups: groups, pending: pending, error: error, open: $open
-    ) { values in
-      guard !pending else { return }
-      pending = true
-      error = nil
-      Task {
-        do {
-          try await Phone.shared.widgets.set(surface, call.tool, call.with(values.mapValues { .string($0) }))
-          pending = false
-          open = false
-        } catch {
-          pending = false
-          self.error = error.localizedDescription
-        }
-      }
-    }
-    .onChange(of: open) { _, now in if now, !pending { error = nil } }
   }
 }
 
@@ -466,35 +443,6 @@ private struct ChoicesView: View {
   }
 }
 
-/// A line that ticks off: its ring, its name and its data. The ring calls the extension's `action`
-/// with `args`; a done one's ring is filled and its name dimmed. A hairline under each.
-struct CheckView: View {
-  let node: Node
-  @Environment(\.widgetSurface) private var surface
-  @State private var pending = false
-  @State private var error: String?
-
-  var body: some View {
-    TickLine(
-      label: node.string(for: "label") ?? "", detail: error ?? node.string(for: "detail") ?? "", done: node.bool(for: "done") == true,
-      pending: pending, tick: tick)
-  }
-
-  private func tick() {
-    let call = PartCall(node, surface: surface)
-    pending = true
-    error = nil
-    Task {
-      do {
-        try await Phone.shared.widgets.set(surface, call.tool, call.with([:]))
-      } catch {
-        self.error = error.localizedDescription
-      }
-      pending = false
-    }
-  }
-}
-
 /// A line that ticks off, drawn.
 struct TickLine: View {
   let label: String
@@ -530,38 +478,6 @@ struct TickLine: View {
   }
 }
 
-/// A line to write in: no border, its placeholder a word or two. Return calls the extension's
-/// `action` with `args` and what was written under `field`, and clears it once the extension takes
-/// it.
-struct EntryView: View {
-  let node: Node
-  @Environment(\.widgetSurface) private var surface
-  @State private var text = ""
-  @State private var pending = false
-  @State private var error: String?
-
-  var body: some View {
-    EntryLine(placeholder: node.string(for: "placeholder") ?? "", text: $text, pending: pending, error: error, add: add)
-  }
-
-  private func add() {
-    let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !words.isEmpty, let field = node.string(for: "field") else { return }
-    let call = PartCall(node, surface: surface)
-    pending = true
-    error = nil
-    Task {
-      do {
-        try await Phone.shared.widgets.set(surface, call.tool, call.with([field: .string(words)]))
-        text = ""
-      } catch {
-        self.error = error.localizedDescription
-      }
-      pending = false
-    }
-  }
-}
-
 /// A line to write in, drawn.
 struct EntryLine: View {
   let placeholder: String
@@ -587,134 +503,41 @@ struct EntryLine: View {
   }
 }
 
-/// What's playing (desktop's widgets/playing.tsx): its art at the leading edge, its title and who by,
-/// keys back, play or pause, and next, each calling its extension's tool, and a rule along the foot
-/// that runs while it plays. Paused, one quiet line: its title and the play key.
-struct PlayingView: View {
-  let node: Node
-  @Environment(\.widgetSurface) private var surface
-  @State private var pending = false
-  @State private var error: String?
-
-  private func along(_ now: Date, playing: Bool) -> Double? {
-    guard let at = node.double(for: "at"), let length = node.double(for: "length"), length > 0 else { return nil }
-    let ran = playing ? max(0, now.timeIntervalSince1970 * 1000 - (node.double(for: "asOf") ?? now.timeIntervalSince1970 * 1000)) : 0
-    return min(1, max(0, (at + ran) / length))
-  }
-
-  private func key(_ tool: String, _ label: String, _ symbol: String) -> some View {
-    Button {
-      press(tool)
-    } label: {
-      Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(SIS.ink2).frame(width: SIS.row, height: SIS.row).contentShape(.rect)
-    }
-    .buttonStyle(.plain)
-    .disabled(pending)
-    .opacity(pending ? 0.4 : 1)
-    .accessibilityLabel(label)
-  }
+/// A line of label and value (desktop's Field), the value a figure at its end, whole: on the same
+/// line when it fits, else on its own under the label. A red triangle when it's worth a look.
+struct FieldView: View {
+  let label: String
+  let value: String
+  let alert: Bool
 
   var body: some View {
-    let playing = node.bool(for: "playing") == true
-    let title = node.string(for: "title") ?? ""
-    if !playing {
-      HStack(spacing: 8) {
-        Text(title).font(SIS.text(15)).foregroundStyle(SIS.ink2).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-        key(node.string(for: "toggle") ?? "", "Play", "play.fill")
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 10) {
+        named
+        Spacer(minLength: 10)
+        if !value.isEmpty { Figure(value) }
       }
-      .padding(.leading, SIS.inset)
-      .frame(minHeight: SIS.row)
-    } else {
-      TimelineView(.periodic(from: .now, by: 1)) { t in
-        HStack(spacing: 0) {
-          if let art = URL(string: node.string(for: "art") ?? ""), art.scheme != nil {
-            AsyncImage(url: art) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
-              .frame(width: 56, height: 56).clipped()
-          }
-          VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(SIS.text(15)).fontWeight(.medium).foregroundStyle(SIS.ink).lineLimit(1)
-            let by = error ?? node.string(for: "by") ?? ""
-            if !by.isEmpty { Text(by).font(SIS.text(13)).foregroundStyle(error == nil ? SIS.ink2 : SIS.ink).lineLimit(1) }
-          }
-          .padding(.horizontal, SIS.inset)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          key(node.string(for: "back") ?? "", "Back", "backward.end.fill")
-          key(node.string(for: "toggle") ?? "", "Pause", "pause.fill")
-          key(node.string(for: "next") ?? "", "Next", "forward.end.fill")
-        }
-        .frame(height: 56)
-        .overlay(alignment: .bottomLeading) {
-          if let done = along(t.date, playing: true) {
-            GeometryReader { g in SIS.ink.frame(width: g.size.width * done, height: 2).frame(maxHeight: .infinity, alignment: .bottom) }
-          }
-        }
+      VStack(alignment: .trailing, spacing: 2) {
+        named.frame(maxWidth: .infinity, alignment: .leading)
+        if !value.isEmpty { Figure(value) }
       }
+      // Longer than a line of its own, it runs on under its label.
+      VStack(alignment: .leading, spacing: 2) {
+        named
+        Text(value).font(SIS.text(12)).foregroundStyle(SIS.ink3).fixedSize(horizontal: false, vertical: true)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
+    .padding(.horizontal, SIS.inset)
+    .padding(.vertical, 6)
+    .frame(minHeight: SIS.row)
+    .overlay(alignment: .bottom) { Hairline() }
   }
 
-  private func press(_ tool: String) {
-    pending = true
-    error = nil
-    Task {
-      do {
-        try await Phone.shared.widgets.set(surface, tool, .object([:]))
-      } catch {
-        self.error = error.localizedDescription
-      }
-      pending = false
-    }
-  }
-}
-
-/// A band's cells along a line at their own width (never under `least`, never over the line),
-/// packed from the left `gap` apart, wrapping onto the next when the line is full (desktop's band,
-/// a page's `.s-cells`).
-struct BandFlow: Layout {
-  var least: CGFloat
-  var gap: CGFloat = 4
-  var inset: CGFloat = 4
-
-  private func widths(_ subviews: Subviews, _ width: CGFloat) -> [CGFloat] {
-    subviews.map { min(width, max(least, $0.sizeThatFits(.unspecified).width)) }
-  }
-
-  private func lines(_ widths: [CGFloat], _ width: CGFloat) -> [[Int]] {
-    var lines: [[Int]] = [[]]
-    var x: CGFloat = 0
-    for (i, w) in widths.enumerated() {
-      if x > 0 && x + w > width {
-        lines.append([])
-        x = 0
-      }
-      lines[lines.count - 1].append(i)
-      x += w + gap
-    }
-    return lines
-  }
-
-  private func height(_ line: [Int], _ subviews: Subviews, _ widths: [CGFloat]) -> CGFloat {
-    line.map { subviews[$0].sizeThatFits(ProposedViewSize(width: widths[$0], height: nil)).height }.max() ?? 0
-  }
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? subviews.map { max(least, $0.sizeThatFits(.unspecified).width) + gap }.reduce(2 * inset, +)
-    let room = max(0, width - 2 * inset)
-    let w = widths(subviews, room)
-    return CGSize(width: width, height: lines(w, room).map { height($0, subviews, w) }.reduce(0, +))
-  }
-
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    let room = max(0, bounds.width - 2 * inset)
-    let w = widths(subviews, room)
-    var y = bounds.minY
-    for line in lines(w, room) {
-      let tall = height(line, subviews, w)
-      var x = bounds.minX + inset
-      for i in line {
-        subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w[i], height: tall))
-        x += w[i] + gap
-      }
-      y += tall
+  private var named: some View {
+    HStack(spacing: 10) {
+      if alert { Warn() }
+      Text(label).font(SIS.text(15)).foregroundStyle(SIS.ink).lineLimit(1)
     }
   }
 }

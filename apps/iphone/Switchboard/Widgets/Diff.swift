@@ -1,5 +1,3 @@
-import A2UICore
-import A2UISwiftUI
 import SwiftUI
 
 /// A diff's data, as the reader's `diff` widget binds it: what each side is called, the words added
@@ -43,27 +41,6 @@ struct DiffData {
     }
   }
 
-  init(_ node: Node) {
-    let given: [String: JSON] = [
-      "title": .string(node.string(for: "title") ?? ""), "before": .string(node.string(for: "before") ?? ""),
-      "after": .string(node.string(for: "after") ?? ""), "added": node.double(for: "added").map(JSON.number) ?? .null,
-      "removed": node.double(for: "removed").map(JSON.number) ?? .null, "prose": .bool(node.bool(for: "prose") == true),
-      "rows": partJSON(node, "rows"),
-    ]
-    self.init(.object(given))
-  }
-}
-
-/// The house's Diff, as desktop's: one line, its title and the words added and
-/// cut; a tap opens the diff whole.
-struct DiffPart: View {
-  let node: Node
-
-  var body: some View {
-    DiffLink(
-      title: node.string(for: "title") ?? "", added: node.double(for: "added").map { Int($0) }, removed: node.double(for: "removed").map { Int($0) }
-    ) { DiffData(node) }
-  }
 }
 
 /// A Diff's line, and its diff whole once it's opened.

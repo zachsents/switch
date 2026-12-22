@@ -1,14 +1,11 @@
 #if DEBUG
-  import A2UICore
-  import A2UISwiftUI
   import SwiftUI
   import UIKit
   import WebKit
 
-  /// Widgets drawn into PNGs with no core: `-widgetPictures <folder>` draws each `<name>.json` and
-  /// `<name>.old.json` (today's messages, bare or under `messages`) and `<name>.new.json` (the same
-  /// widget's in Jot) at a phone's width and a narrow one, light and dark, into
-  /// `-widgetPicturesOut <folder>` as `<name>.<old|new>.<width>.<light|dark>.png`, then says
+  /// Widgets drawn into PNGs with no core: `-widgetPictures <folder>` draws each `<name>.json` (a widget's
+  /// messages, bare or under `messages`) at a phone's width and a narrow one, light and dark, into
+  /// `-widgetPicturesOut <folder>` as `<name>.<width>.<light|dark>.png`, then says
   /// `widgetPictures: done <n>` on stderr. The folder `sample` is the shared tree of every part, and
   /// each thing it opens on its own. `-widgetPicturesOnly <words>` draws only the names that hold
   /// them; ones already in the folder are left, and after `-widgetPicturesMost` of them it ends, saying
@@ -48,19 +45,15 @@
         // A widget that shows in chats is drawn as a chat draws it.
         let column = !json["_surfaces"].array.contains("chat")
         var paged = false
-        if name.hasSuffix(".new") {
-          let widget = DrawnWidget(key: "sample/widget", env: Jot.Env(me: "picture"))
-          widget.load(JSON.array(messages).data)
-          await Self.fetched(widget.root)
-          // A page says how tall it is once it's laid.
-          widget.root?.walk { if case .html = $0.own.part { paged = true } }
-        }
+        let widget = DrawnWidget(key: "sample/widget", env: Jot.Env(me: "picture"))
+        widget.load(JSON.array(messages).data)
+        await Self.fetched(widget.root)
+        // A page says how tall it is once it's laid.
+        widget.root?.walk { if case .html = $0.own.part { paged = true } }
         for width in Self.widths {
           for scheme in Self.schemes {
             let settle = paged ? 3 : 0.5
-            let drawn = Group {
-              if name.hasSuffix(".new") { NewPicture(messages: JSON.array(messages).data, column: column) } else { OldPicture(messages: messages, column: column) }
-            }
+            let drawn = WidgetPicture(messages: JSON.array(messages).data, column: column)
             await Self.picture(drawn, name: "\(name).\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme, settle: settle)
             count += 1
           }
@@ -107,7 +100,7 @@
         guard only.isEmpty || name.contains(only) else { return }
         for width in Self.widths {
           for scheme in Self.schemes {
-            await Self.picture(view, name: "\(name).new.\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme, settle: name.contains("media") ? 5 : 1.2)
+            await Self.picture(view, name: "\(name).\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme, settle: name.contains("media") ? 5 : 1.2)
             count += 1
           }
         }
@@ -210,8 +203,8 @@
     }
   }
 
-  /// A widget from its messages in Jot, in an engine of its own.
-  private struct NewPicture: View {
+  /// A widget from its messages, in an engine of its own.
+  private struct WidgetPicture: View {
     let column: Bool
     @State private var widget: DrawnWidget
 
@@ -225,33 +218,4 @@
     var body: some View { JotSurface(widget: widget, spot: column ? .column : .chat).environment(\.scenePhase, .active) }
   }
 
-  /// A widget from today's messages, on a surface of its own.
-  struct OldPicture: View {
-    let messages: [JSON]
-    let column: Bool
-    @State private var processor = MessageProcessor(catalogs: Phone.shared.widgets.catalogs)
-    @State private var ids: [String] = []
-
-    var body: some View {
-      VStack(spacing: 0) {
-        ForEach(ids, id: \.self) { id in
-          if let surface = processor.surfaceGroupModel.surfacesMap[id] {
-            Surface(viewModel: surface, catalogs: Phone.shared.widgets.catalogs)
-              .environment(\.mcpData, surface.dataModel)
-              .environment(\.widgetColumn, column)
-              .environment(\.widgetSurface, id)
-          }
-        }
-      }
-      .onAppear {
-        let parser = MessageParser()
-        var made: [String] = []
-        for m in messages {
-          if let parsed = try? parser.parse(jsonString: WidgetHost.renewed(m).text) { processor.process(message: parsed) }
-          if let id = m["createSurface"]["surfaceId"].string { made.append(id) }
-        }
-        ids = made
-      }
-    }
-  }
 #endif

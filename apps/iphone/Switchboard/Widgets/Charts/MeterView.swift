@@ -1,19 +1,5 @@
 import SwiftUI
 
-/// How full something is (desktop's meter.tsx): a line with its label, a track filled to the value of
-/// its most, and the figure (with a prefix or suffix, else the share).
-struct MeterView: View {
-  let label: String
-  let value: Double
-  let most: Double
-  let fig: Figures
-
-  var body: some View {
-    MeterLine(
-      label: label, share: value / most, figure: fig.prefix.isEmpty && fig.suffix.isEmpty ? Figures.percent(value / most) : fig.figure(value))
-  }
-}
-
 /// A meter's line, drawn: the fill is the first series' color (or its own, red when it's worth a
 /// look), square where it starts and rounded at its end; the track the lightest step of its hue. In
 /// `cells`, it's as many small blocks. With no label and no figure it's its track alone.
