@@ -6,6 +6,10 @@
 // dies just after a start never starts it twice. One a reboot or a kill stopped before it ended,
 // with no exit code, is started again from the top. Its log is bounded as an extension's is
 // (host.ts): past 5 MB it moves to `log.1`.
+// On Linux a session isn't apart enough: a host systemd runs is ended with its whole cgroup, whatever
+// the session, so each run is a scope of its own beside the host's unit. (To Dec 21 every script on
+// the core's machine was killed at each release swap and began again from the top, 151 times in
+// eight days, and one that waited out two swaps never could.)
 // A script runs one copy at a time. All a run starts carries its mark (`SWITCH_RUN`, its id and
 // set), so what outlives its shell is still known as its own: a child that ignores its parent's
 // end, left when the shell alone was stopped (a signal to its pid: on Nov 24 every shell went so,
@@ -79,6 +83,34 @@ const CODE = /(?:^|[\\/])code\.\d+$/u
 
 /** A run of a script: one per set. */
 const runOf = (s: ScriptSpec) => `${s.id}:${s.gen}`
+
+/** Starts a command in a systemd scope of its own; exec'd in place, so its pid is the one spawned. */
+const SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
+
+/**
+ * What a run's command starts with to live apart from this host: a scope, where the host is a systemd
+ * service (its cgroup says so) and one can be made; else nothing, a session being enough. A systemd
+ * that has the flag (254) is told to leave the command's `$1` alone, which it warns of otherwise.
+ */
+const scoped = (): readonly string[] => {
+  if (
+    process.platform !== "linux" ||
+    !/\.service$/mu.test(readFileSync("/proc/self/cgroup", "utf-8"))
+  ) {
+    return []
+  }
+  const works = [
+    [...SCOPE, "--expand-environment=no", "--"],
+    [...SCOPE, "--"],
+  ].find((argv) => {
+    try {
+      return Bun.spawnSync([...argv, "true"], { stdout: "ignore", stderr: "ignore" }).success
+    } catch {
+      return false
+    }
+  })
+  return works ?? []
+}
 
 const decodeWant = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(scriptSpec)))
 
@@ -235,6 +267,7 @@ export const makeScripts = (options: {
   mkdirSync(dir, { recursive: true })
   const wantFile = path.join(dir, "want.json")
   const wanted = new Map<string, ScriptSpec>()
+  let apart = scoped()
 
   const folderOf = (id: string) => path.join(dir, id)
   const runFile = (id: string) => path.join(folderOf(id), "run")
@@ -286,8 +319,10 @@ export const makeScripts = (options: {
     const named = `/bin/sh -c ${WRAP} script ${runFile(id)} ${path.join(folderOf(id), "code.")}`
     const out: { readonly pid: number; readonly gen: number }[] = []
     for (const [pid, p] of procs) {
-      if (p.command.startsWith(named)) {
-        out.push({ pid, gen: numberAt(p.command, named.length) })
+      // As it starts, its scope's command still comes first (`apart`).
+      const at = p.command.startsWith(SCOPE.join(" ")) ? p.command.indexOf(named) : 0
+      if (at !== -1 && p.command.startsWith(named, at)) {
+        out.push({ pid, gen: numberAt(p.command, at + named.length) })
       }
     }
     return out
@@ -326,8 +361,10 @@ export const makeScripts = (options: {
       return
     }
     const out = openSync(logFile(s.id), "a")
+    const code = codeFile(s.id, s.gen)
+    const within = apart
     const child = Bun.spawn(
-      yielding(["/bin/sh", "-c", WRAP, "script", run, codeFile(s.id, s.gen)]),
+      [...within, ...yielding(["/bin/sh", "-c", WRAP, "script", run, code])],
       {
         cwd: folder,
         env: { ...options.env(), SWITCH_SCRIPT: s.name, [MARK]: runOf(s), ...s.env },
@@ -340,8 +377,16 @@ export const makeScripts = (options: {
     starts.set(runOf(s), { pid: child.pid, restarts })
     started += 1
     report(s, child.pid, restarts)
-    // Its end is seen at once, not at the next look.
-    void child.exited.then(settleSoon)
+    const seen = async () => {
+      await child.exited
+      // No scope could be made for it (its shell writes a code whenever it ends): the next goes without.
+      if (within.length > 0 && child.signalCode === null && !existsSync(code)) {
+        apart = []
+      }
+      // Its end is seen at once, not at the next look.
+      await settleSoon()
+    }
+    void seen()
   }
 
   const startOnWindows = (s: ScriptSpec, restarts: number, run: string) => {
