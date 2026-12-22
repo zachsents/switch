@@ -90,6 +90,9 @@ pub enum Effect {
     /// `#id`s a person or a script changed: post them to the core (the last of them, once they rest),
     /// so the widget reads the same everywhere it's shown.
     State { values: Value },
+    /// A Vega-Lite chart the chart parts can't draw: ask the core for its picture (`{svg, w, h}`), and
+    /// settle it with that. `spec` holds its data; `w` and `h` are the room it has.
+    Plot { call: String, spec: Value, dark: bool, w: f32, h: f32 },
     /// Open another widget in a window of its own.
     Widget { widget: String, input: Value },
     /// Open an address.
