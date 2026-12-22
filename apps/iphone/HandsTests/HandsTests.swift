@@ -161,7 +161,13 @@ import XCTest
     guard hour.exists else { return }
     hour.adjust(toPickerWheelValue: "09")
     hears(#"clock {"event":"change","value":"09:04:30""#)
-    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+    // A tap outside right after the wheel turned has once left it open, on a machine that had just stalled.
+    for go in 1...3 where hour.exists {
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+      if hour.waitForNonExistence(timeout: 4) { break }
+      print("probe heard: tap \(go) outside left the time open: \(heard.suffix(200).replacing("\n", with: " | "))")
+    }
+    XCTAssertFalse(hour.exists, "a tap outside closes it")
     app.buttons["Pick a time"].tap()
     let set = app.buttons["Set"]
     XCTAssert(set.waitForExistence(timeout: 10), "the unset one opens: \(app.debugDescription)")
