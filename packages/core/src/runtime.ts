@@ -41,7 +41,7 @@ import type { Installed } from "@switch/brain"
 import { AccountRemoved, allAccounts, Hosts, hostsOf, Sessions } from "@switch/agent"
 import { Gateway, inProcess } from "@switch/gateway"
 import type { Plug } from "@switch/gateway"
-import { defineApp, readManifest, removeWithin, tool } from "switch-ext-kit"
+import { defineApp, readManifest, removingWithin, tool } from "switch-ext-kit"
 import type { Json } from "switch-ext-kit"
 import type { Cause } from "effect"
 import {
@@ -306,8 +306,8 @@ export const fetchExtension = (dir: string, from: string, folder?: string) =>
           writeFileSync(path.join(at, "package.json"), '{ "private": true }\n')
         }),
         () =>
-          Effect.sync(() => {
-            removeWithin(path.join(dir, "fetch"), at)
+          Effect.promise(async () => {
+            await removingWithin(path.join(dir, "fetch"), at)
           }),
       )
       const packed =

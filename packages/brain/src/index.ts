@@ -19,6 +19,7 @@ export {
   secretsIn,
 } from "./redact.ts"
 export type { PictureRedactor } from "./redact.ts"
+export { redactElsewhere, redactingRecord, redactingText } from "./redactor.ts"
 export { unheardTask } from "./heard.ts"
 export {
   ANSWERS_MS,
