@@ -198,7 +198,8 @@ struct JotActs: ViewModifier {
           if on.hover { widget?.send(node.id, .hover(over)) }
         }
       }
-      .when((on.focus != nil && !node.own.isField) || !on.keys.isEmpty || on.letters) { $0.modifier(JotKeyboard(node: node, focused: $focused)) }
+      // A field always has it: the keys it hears come and go as it's typed in, and one drawn anew loses the keyboard.
+      .when(node.own.isField || on.focus != nil || !on.keys.isEmpty || on.letters) { $0.modifier(JotKeyboard(node: node, focused: $focused)) }
       .when(on.size) { view in
         view.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(JotHands.space)) } action: { box in
           let k = SIS.scale
@@ -509,7 +510,15 @@ struct Ears: UIViewRepresentable {
       return nil
     }
 
+    #if DEBUG
+      /// A test's ear on every press that gets here.
+      static var pressed: ((String) -> Void)?
+    #endif
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+      #if DEBUG
+        Self.pressed?(presses.map { $0.key.map { "\(JotKeys.name($0)) \($0.modifierFlags.rawValue)" } ?? "no key" }.joined(separator: ", "))
+      #endif
       let left = presses.filter { press in
         guard let key = press.key else { return true }
         return widget?.shortcut(JotKeys.name(key), JotKeys.mods(key.modifierFlags)) != true
@@ -522,7 +531,7 @@ struct Ears: UIViewRepresentable {
 // MARK: A press outside
 
 /// Told `Dismiss` on a press anywhere outside it, or Escape.
-private struct JotCloses: ViewModifier {
+struct JotCloses: ViewModifier {
   let node: JotNode
   @Environment(\.jot) private var widget
 

@@ -546,48 +546,69 @@ private struct JotWhen: View {
   let when: Jot.When
   let change: (JSON) -> Void
   @State private var opened = Date()
+  @State private var open = false
+  @State private var turning: DatePickerComponents = .date
+
+  private var parts: DatePickerComponents { when.date && when.time ? [.date, .hourAndMinute] : when.time ? .hourAndMinute : .date }
 
   var body: some View {
-    let named = when.value.isEmpty
-    Group {
-      if !named {
-        // The system's picker under words of its own: it has no seconds, and the first one drawn says
-        // its day shorter than it measured it, off the line's start.
-        HStack(spacing: 6) {
-          if when.date { words(day.string(from: chosen), .date) }
-          if when.time { words(clock.string(from: chosen), .hourAndMinute) }
+    // Keys in our own words, the system's calendar or wheels in a popover: its own compact picker has no
+    // seconds, always says some day, and hidden under other words it takes no touch.
+    HStack(spacing: 6) {
+      if when.value.isEmpty {
+        // Never a day nobody chose.
+        let words = when.placeholder.isEmpty ? blank : when.placeholder
+        Button { turn(parts) } label: {
+          Text(words).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize().frame(minHeight: SIS.key).contentShape(.rect)
         }
+        .accessibilityLabel(words)
+        .accessibilityValue("Not set")
       } else {
-        line(when.date && when.time ? [.date, .hourAndMinute] : when.time ? .hourAndMinute : .date)
+        if when.date { key("Date", day.string(from: chosen), .date) }
+        if when.time { key("Time", clock.string(from: chosen), .hourAndMinute) }
       }
     }
-    .fixedSize()
-    .environment(\.locale, locale)
-    // Nothing chosen yet: its words over the picker, which keeps its touch and loses its paint. Never a day nobody chose.
-    .mask(Rectangle().fill(named ? Color.clear : Color.black).padding(-20))
-    .overlay(alignment: .leading) {
-      if named {
-        Text(when.placeholder.isEmpty ? blank : when.placeholder).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize()
-          .allowsHitTesting(false).accessibilityHidden(true)
+    .buttonStyle(.plain)
+    .popover(isPresented: $open) { picker.environment(\.locale, locale).float() }
+  }
+
+  private func turn(_ parts: DatePickerComponents) {
+    opened = Date()
+    turning = parts
+    open = true
+  }
+
+  private func key(_ name: String, _ words: String, _ parts: DatePickerComponents) -> some View {
+    Button { turn(parts) } label: {
+      Text(words).font(.body).monospacedDigit().foregroundStyle(SIS.ink).fixedSize()
+        .padding(.horizontal, 11).padding(.vertical, 6)
+        .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
+        .contentShape(.rect)
+    }
+    .accessibilityLabel(name)
+    .accessibilityValue(words)
+  }
+
+  private var picker: some View {
+    VStack(alignment: .trailing, spacing: 8) {
+      let line = DateLine(
+        selection: Binding(get: { chosen }, set: { change(.string(write($0))) }), parts: turning,
+        low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date)
+      if turning == .hourAndMinute {
+        line.datePickerStyle(.wheel).fixedSize()
+      } else {
+        line.datePickerStyle(.graphical).frame(width: 320)
+      }
+      // The one it opens on is chosen here: a tap on what's already picked says nothing.
+      if when.value.isEmpty {
+        Button("Set") {
+          change(.string(write(chosen)))
+          open = false
+        }
+        .buttonStyle(KeyStyle(go: true))
       }
     }
-    .when(named) { $0.accessibilityValue(when.placeholder.isEmpty ? "Not set" : when.placeholder) }
-  }
-
-  private func words(_ words: String, _ parts: DatePickerComponents) -> some View {
-    Text(words).font(.body).monospacedDigit().foregroundStyle(SIS.ink)
-      .padding(.horizontal, 11).padding(.vertical, 6)
-      .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
-      .allowsHitTesting(false).accessibilityHidden(true)
-      .background { line(parts).fixedSize().scaleEffect(x: 1.5).mask(Color.clear).accessibilityValue(words) }
-      .contentShape(.rect)
-      .clipped()
-  }
-
-  private func line(_ parts: DatePickerComponents) -> some View {
-    DateLine(
-      selection: Binding(get: { chosen }, set: { change(.string(write($0))) }), parts: parts,
-      low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date)
+    .padding(12)
   }
 
   private var chosen: Date { Stamp.read(when.value)?.date ?? opened }

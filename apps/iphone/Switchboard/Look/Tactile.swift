@@ -82,6 +82,12 @@ struct GoFace: View {
   }
 }
 
+extension View {
+  /// The system's control under a drawing of ours: too faint to see, and still there for a finger
+  /// and VoiceOver.
+  func unpainted() -> some View { opacity(0.02) }
+}
+
 /// A slider's slot and ruler, and its machined slide where the value is (paint only: a system
 /// slider under it keeps the touch, its sizing and VoiceOver's actions).
 struct MachinedTrack: View {

@@ -1,6 +1,25 @@
 #if DEBUG
   import SwiftUI
 
+  /// The system's slider bare, under a clear mask and faint: which of them a finger still moves.
+  private struct SliderProbe: View {
+    let moved: (String) -> Void
+    @State private var at = [0.5, 0.5, 0.5]
+
+    var body: some View {
+      VStack(spacing: 30) {
+        slider(0, "bare")
+        slider(1, "masked").mask(Color.clear)
+        slider(2, "faint").unpainted()
+      }
+      .padding(20)
+    }
+
+    private func slider(_ i: Int, _ name: String) -> some View {
+      Slider(value: $at[i]) { now in if !now { moved("\(name) moved") } }.accessibilityIdentifier(name)
+    }
+  }
+
   /// A tree of the engine's on screen with no engine behind it, and every event its hands send listed
   /// over it: what the UI tests touch. `WIDGET_HANDS` in the environment is the tree's JSON, or
   /// `sample` for the shared one of every part; a list is the core's messages, with the engine behind them.
@@ -36,6 +55,7 @@
         Button("Clear") { heard = [] }.accessibilityIdentifier("clear").frame(height: 30)
         ScrollView {
           VStack(spacing: 0) {
+            if Self.tree == "probe" { SliderProbe { heard.append("\($0) \(Self.now)") } }
             if let widget { JotSurface(widget: widget, spot: Self.whole ? .window : .chat) }
             // A chat's worth under it, so the page scrolls.
             Color.clear.frame(height: 900)
@@ -60,7 +80,8 @@
         }
       }
       .onAppear {
-        guard widget == nil else { return }
+        Ears.Ear.pressed = { heard.append("(ear: \($0)) \(Self.now)") }
+        guard widget == nil, Self.tree != "probe" else { return }
         if let tree = Self.tree, tree.hasPrefix("[") {
           let made = DrawnWidget(key: "hands/widget", env: Jot.Env(me: "hands"))
           made.heard = { view, event in heard.append("\(view) \(event.json.text) \(Self.now)") }

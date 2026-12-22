@@ -153,24 +153,46 @@ import XCTest
       #"{"id":"unset","part":"when","value":"","date":false,"time":true,"placeholder":"Pick a time","style":{"pad":[12,16,12,16]}}"#,
       #"{"id":"clock","part":"when","value":"17:04:30","date":false,"time":true,"cycle":24,"seconds":true,"style":{"pad":[12,16,12,16]}}"#,
     ])
-    let pickers = app.datePickers
-    XCTAssert(pickers.element(boundBy: 1).waitForExistence(timeout: 10), app.debugDescription)
-    for (i, id) in [(1, "clock"), (0, "unset")] {
-      pickers.element(boundBy: i).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-      let hour = app.pickerWheels.firstMatch
-      XCTAssert(hour.waitForExistence(timeout: 10), "\(id) opens: \(app.debugDescription)")
-      hour.adjust(toPickerWheelValue: i == 1 ? "09" : "9")
-      hears(#"\#(id) {"event":"change","value":""# + (i == 1 ? "09:04:30" : ""))
-      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+    let clock = app.buttons.matching(NSPredicate(format: "value == '17:04:30'")).firstMatch
+    XCTAssert(clock.waitForExistence(timeout: 10), app.debugDescription)
+    clock.tap()
+    let hour = app.pickerWheels.firstMatch
+    XCTAssert(hour.waitForExistence(timeout: 10), "it opens: \(app.debugDescription)")
+    guard hour.exists else { return }
+    hour.adjust(toPickerWheelValue: "09")
+    hears(#"clock {"event":"change","value":"09:04:30""#)
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+    app.buttons["Pick a time"].tap()
+    let set = app.buttons["Set"]
+    XCTAssert(set.waitForExistence(timeout: 10), "the unset one opens: \(app.debugDescription)")
+    guard set.exists else { return }
+    set.tap()
+    hears(#"unset {"event":"change","value":""#)
+  }
+
+  /// What hides the system's slider and leaves it its touch.
+  func testAnUnpaintedSliderIsDragged() {
+    app.launchEnvironment["WIDGET_HANDS"] = "probe"
+    app.launch()
+    XCTAssert(app.staticTexts["heard"].waitForExistence(timeout: 60))
+    for name in ["bare", "masked", "faint"] {
+      let slider = app.sliders[name]
+      slider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.2, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
     }
+    hears("bare moved")
+    hears("faint moved")
+    // Kept beside the run, passed or not: whether a clear mask takes the touch.
+    let said = XCTAttachment(string: heard)
+    said.name = "probe"
+    said.lifetime = .keepAlways
+    add(said)
+    print("probe heard: \(heard.replacing("\n", with: " | "))")
   }
 
   /// A day under words of its own opens the system's calendar, and the one tapped is said.
   func testADayIsPicked() {
     show([#"{"id":"day","part":"when","value":"2026-12-24","date":true,"time":false,"style":{"pad":[12,16,12,16]}}"#])
-    let picker = app.datePickers.firstMatch
-    XCTAssert(picker.waitForExistence(timeout: 10), app.debugDescription)
-    picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    app.buttons["Date"].tap()
     let next = app.buttons.matching(NSPredicate(format: "label CONTAINS 'December 25'")).firstMatch
     XCTAssert(next.waitForExistence(timeout: 10), "it opens: \(app.debugDescription)")
     guard next.exists else { return }

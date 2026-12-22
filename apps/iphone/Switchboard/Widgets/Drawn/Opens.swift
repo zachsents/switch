@@ -29,9 +29,27 @@ struct JotPopup: View {
   @State private var resting: Task<Void, Never>?
 
   var body: some View {
+    // Nothing opens over a field being typed in: the system's popover would take its keyboard. What it offers is under it.
+    if node.kids.first?.own.isField == true {
+      VStack(alignment: .leading, spacing: 4) {
+        anchor
+        if popup.open, node.kids.count > 1 {
+          PopupBody(kids: Array(node.kids.dropFirst()), wide: wide).modifier(Opened(widget: widget)).background(SIS.paper).framed()
+        }
+      }
+      .background { if popup.open { Color.clear.modifier(JotCloses(node: node)) } }
+    } else {
+      floating
+    }
+  }
+
+  private var anchor: some View {
+    JotKids(node.kids.prefix(1)).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { wide = $0 }
+  }
+
+  private var floating: some View {
     let shown = Binding(get: { popup.open && node.kids.count > 1 }, set: { if !$0, popup.open { widget?.send(node.id, .dismiss) } })
-    JotKids(node.kids.prefix(1))
-      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { wide = $0 }
+    return anchor
       .when(popup.hover && !node.acts) { view in
         // A finger can't rest over it: a tap opens it.
         view.contentShape(.rect).onTapGesture { if !popup.open { widget?.send(node.id, .open) } }.accessibilityAddTraits(.isButton)

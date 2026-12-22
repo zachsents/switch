@@ -312,7 +312,7 @@ struct SliderTrack: View {
           Slider(value: $value, in: low...high, onEditingChanged: moving)
         }
       }
-      .mask(Color.clear)
+      .unpainted()
       .overlay { MachinedTrack(fraction: CGFloat((value - low) / (high - low)), pressed: adjusting) }
       .accessibilityValue(shown)
       if !shown.isEmpty { Drum(shown: shown, widest: widest) }

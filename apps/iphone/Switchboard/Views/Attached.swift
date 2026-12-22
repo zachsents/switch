@@ -387,7 +387,7 @@ struct Gallery: View {
             value: Binding(get: { Double(i) }, set: { index = Int($0.rounded()) }),
             in: 0...Double(max(n - 1, 1)), step: 1, onEditingChanged: { adjusting = $0 }
           )
-            .mask(Color.clear)
+            .unpainted()
             .overlay {
               GalleryTrack(at: i, count: n, inset: 15, pressed: adjusting)
                 .opacity(n < 2 ? 0.4 : 1)
@@ -570,7 +570,7 @@ struct BlobAudio: View {
       .buttonStyle(KeyStyle())
       .accessibilityLabel(model.playing ? "Pause" : "Play")
       Slider(value: Binding(get: { model.at }, set: { model.seek($0) }), in: 0...max(model.length, 0.1), onEditingChanged: { seeking = $0 })
-        .mask(Color.clear)
+        .unpainted()
         .overlay { MachinedTrack(fraction: CGFloat(model.at / max(model.length, 0.1)), pressed: seeking) }
         .accessibilityLabel("Position")
       Figure("\(BasicAudio.clock(model.at)) / \(BasicAudio.clock(model.length))")
