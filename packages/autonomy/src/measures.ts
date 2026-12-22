@@ -469,6 +469,7 @@ const landings = (db: Database, since: number): Landing[] =>
         time: number
         release: string
         stopped: number
+        down: number
         served: number
         relinked: number | null
         paused: number | null
@@ -477,19 +478,23 @@ const landings = (db: Database, since: number): Landing[] =>
     >(
       `SELECT time, json_extract(payload, '$.release') AS release,
          json_extract(payload, '$.stoppedAt') AS stopped, json_extract(payload, '$.servedAt') AS served,
+         json_extract(payload, '$.stoppedAt')
+           + 1000 * coalesce(json_extract(payload, '$.steps.stopped'), 0) AS down,
          json_extract(payload, '$.relinkedAt') AS relinked,
          json_extract(payload, '$.paused') AS paused
        FROM events WHERE type = 'deploy.landed' AND seq >= ? ORDER BY seq`,
     )
     .all(seqAt(db, since))
     .map((r) => {
-      // The first turn of a piece of work it started, carried on or not.
+      // The first turn of a piece of work it started, carried on or not: any since the core before it
+      // was down. Not since servedAt, which ship.sh's probe sees a second or so after the hosts link
+      // and carry the paused turns on: those went uncounted, and a quiet night read as minutes.
       const first = db
         .query<{ at: number | null }, [number, number, number]>(
           `SELECT min(time) AS at FROM events WHERE type = 'turn.started' AND seq >= ? AND seq < ?
              AND time >= ? AND NOT ${NOT_WORK}`,
         )
-        .get(seqAt(db, r.stopped), seqAt(db, r.stopped + 15 * 60_000), r.served)?.at
+        .get(seqAt(db, r.stopped), seqAt(db, r.stopped + 15 * 60_000), r.down)?.at
       return {
         time: r.time,
         release: r.release,
