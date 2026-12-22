@@ -5,7 +5,8 @@
 // (SWITCH_WORK, which Switch gives each turn and script and all they start) is one whatever it runs;
 // one without is a stray only when it isn't macOS's or an app's. By kind:
 // - work: one carrying its work's mark. Stopped WORK_ENDED after it's first seen with its work over
-//   (works.ts: neither running, waiting, to be carried on, nor blocked).
+//   (works.ts: neither running, waiting, to be carried on, nor blocked). A script goes on
+//   while Switch runs it, whatever its space or task is doing.
 // - claude-shell: a Claude Code Bash shell whose session is gone. Stopped SHELL_GONE after.
 // - exec: started by this extension's exec (SWITCH_EXEC), like a dev server. Stopped once it's run
 //   WORK_IDLE and nothing is connected to it.
@@ -17,6 +18,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { writeFileAtomic } from "switch-ext-kit"
 
+import { isScript, ownerIn } from "./works.ts"
 import type { Going } from "./works.ts"
 
 export const SHELL_GONE_S = 15 * 60
@@ -116,12 +118,14 @@ const launchdJobs = async () => {
 const envOf = async (pid: number) =>
   await run(["ps", "-E", "-ww", "-o", "command=", "-p", String(pid)])
 
-const WORK = /(?:^|\s)SWITCH_WORK=(?<work>\S+)/u
-
-/** The work a unit's members carry the mark of, or null. */
+/**
+ * The work a unit's members carry the mark of, or null: a script's own first, which its command
+ * names even while all it runs is macOS's (a check's sh and sleep show no environment).
+ */
 const workOf = async (unit: readonly Proc[]) => {
   const envs = await Promise.all(unit.map(async (p) => await envOf(p.pid)))
-  return envs.map((e) => WORK.exec(e)?.groups?.work).find((w) => w !== undefined) ?? null
+  const owners = [...unit.map((p) => p.args), ...envs].flatMap((t) => ownerIn(t) ?? [])
+  return owners.find(isScript) ?? owners[0] ?? null
 }
 
 const connected = async (pids: readonly number[]) => {
@@ -217,12 +221,10 @@ const openedApps = async (jobs: readonly Proc[]) => {
     return bundle === null ? [] : [{ bundle, pid: p.pid }]
   })
   const marked = await Promise.all(
-    apps.map(
-      async ({ bundle, pid }) => [bundle, WORK.exec(await envOf(pid))?.groups?.work] as const,
-    ),
+    apps.map(async ({ bundle, pid }) => [bundle, ownerIn(await envOf(pid))] as const),
   )
   return new Map(
-    marked.flatMap(([bundle, work]) => (work === undefined ? [] : [[bundle, work] as const])),
+    marked.flatMap(([bundle, work]) => (work === null ? [] : [[bundle, work] as const])),
   )
 }
 
@@ -279,8 +281,10 @@ export const look = async (file: string, goingOf: Going): Promise<readonly Stray
       const pids = unit.map((u) => u.pid)
       try {
         const { kind, what, over = false } = await kindOf(unit, works.get(p.pid) ?? null, going)
-        // A work's process is first seen once its work is over: its wait starts then.
-        if (kind !== "work" || over) {
+        // A work's process is first seen once its work is over: its wait starts then. One nothing
+        // claims has no wait to start, only one to keep (its mark shows on some looks and not others).
+        const starts = kind === "work" ? over : kind !== "unclaimed"
+        if (starts || (kind === "unclaimed" && rules.seen[key] !== undefined)) {
           seen[key] = first
         }
         const inUse = kind === "exec" ? await connected(pids) : false

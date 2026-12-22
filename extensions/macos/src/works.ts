@@ -1,5 +1,6 @@
-// Whether a piece of work still goes on, for what this extension stops or deletes once it's over: its
-// processes (strays.ts) and its scratch folder (sweeps.ts). One answer for all of them.
+// Whose a process is, and whether that work still goes on, for what this extension stops or deletes
+// once it's over: its processes (strays.ts) and its scratch folder (sweeps.ts). One answer for all of
+// them. A work is a thread (a task, a space's conversation) or a script Switch runs.
 import { Schema } from "effect"
 
 /** Which of these works still go on; null when that can't be told. */
@@ -13,41 +14,90 @@ export type Going = (works: readonly string[]) => Promise<ReadonlySet<string> | 
  */
 const OVER = new Set(["done", "failed"])
 
-const WorkRows = Schema.Struct({
+/** A script's id, as the core gives it. */
+const SCRIPT = /^s-[0-9a-f]{10}$/u
+export const isScript = (work: string) => SCRIPT.test(work)
+
+/** A script's run, by its mark (`SWITCH_RUN=<id>:<run>`) or the file its host runs. */
+const RUN =
+  /(?:^|\s)SWITCH_RUN=(?<mark>s-[0-9a-f]{10}):|\/scripts\/(?<file>s-[0-9a-f]{10})\/run(?:\s|$)/u
+const WORK = /(?:^|\s)SWITCH_WORK=(?<work>\S+)/u
+
+/** Whose a process is, by its command and environment: the script it runs for, else the work; or null. */
+export const ownerIn = (text: string) => {
+  const run = RUN.exec(text)?.groups
+  return run?.mark ?? run?.file ?? WORK.exec(text)?.groups?.work ?? null
+}
+
+const Rows = Schema.Struct({
   isError: Schema.optionalKey(Schema.Boolean),
   structuredContent: Schema.Struct({
-    rows: Schema.Array(Schema.Struct({ thread: Schema.String, status: Schema.String })),
+    rows: Schema.Array(
+      Schema.Struct({
+        id: Schema.optionalKey(Schema.String),
+        thread: Schema.NullOr(Schema.String),
+        status: Schema.String,
+      }),
+    ),
   }),
 })
 
-/** Asks the brain's work list (its query tool, as a widget calls it). */
+/** The brain's rows whose `field` is one of `values` (its query tool, as a widget calls it). */
+const rowsOf = async (
+  from: "scripts" | "work",
+  field: "id" | "thread",
+  values: readonly string[],
+) => {
+  if (values.length === 0) {
+    return []
+  }
+  const core = process.env.SWITCH_URL ?? "http://127.0.0.1:4871"
+  const r = await fetch(`${core}/widgets/brain/query`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(process.env.SWITCH_TOKEN !== undefined && {
+        authorization: `Bearer ${process.env.SWITCH_TOKEN}`,
+      }),
+    },
+    body: JSON.stringify({
+      from,
+      where: [{ field, op: "in", value: values }],
+      fields: [...new Set([field, "thread", "status"])],
+      limit: 500,
+    }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const body: unknown = await r.json()
+  const rows = Schema.decodeUnknownOption(Rows)(body)
+  if (!r.ok || rows._tag === "None" || rows.value.isError === true) {
+    throw new Error(`The core can't say which ${from} go on`)
+  }
+  return rows.value.structuredContent.rows
+}
+
+/**
+ * Asks the brain. A script (an open item's check, a space's watch or service, a task's job) goes on
+ * while Switch runs it, and only its own record says so: it's retired as its item closes, its task is
+ * dropped or its space archived, and until then its host would only start it again. Past that, what a
+ * task's script left up is the task's, and goes on while it does; what a space's left is over.
+ */
 export const going: Going = async (works) => {
   try {
-    const core = process.env.SWITCH_URL ?? "http://127.0.0.1:4871"
-    const r = await fetch(`${core}/widgets/brain/query`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(process.env.SWITCH_TOKEN !== undefined && {
-          authorization: `Bearer ${process.env.SWITCH_TOKEN}`,
-        }),
-      },
-      body: JSON.stringify({
-        from: "work",
-        where: [{ field: "thread", op: "in", value: works }],
-        fields: ["thread", "status"],
-        limit: 500,
-      }),
-      signal: AbortSignal.timeout(30_000),
-    })
-    const body: unknown = await r.json()
-    const rows = Schema.decodeUnknownOption(WorkRows)(body)
-    if (!r.ok || rows._tag === "None" || rows.value.isError === true) {
-      return null
-    }
-    return new Set(
-      rows.value.structuredContent.rows.filter((w) => !OVER.has(w.status)).map((w) => w.thread),
+    const scripts = await rowsOf("scripts", "id", works.filter(isScript))
+    const owned = scripts.flatMap((s) =>
+      s.status !== "running" && s.thread !== null && !s.thread.startsWith("space:")
+        ? [{ id: s.id, thread: s.thread }]
+        : [],
     )
+    const asked = [...works.filter((w) => !isScript(w)), ...owned.map((s) => s.thread)]
+    const rows = await rowsOf("work", "thread", [...new Set(asked)])
+    const live = new Set(rows.filter((w) => !OVER.has(w.status)).map((w) => w.thread))
+    return new Set([
+      ...[...live].flatMap((w) => w ?? []),
+      ...scripts.flatMap((s) => (s.status === "running" ? (s.id ?? []) : [])),
+      ...owned.flatMap((s) => (live.has(s.thread) ? (s.id ?? []) : [])),
+    ])
   } catch {
     return null
   }
