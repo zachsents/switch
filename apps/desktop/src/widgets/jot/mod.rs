@@ -23,12 +23,12 @@ fn catalog(id: &str) -> bool {
     id.starts_with("https://jotui.") && id.ends_with("/catalog/v1.json")
 }
 
-/// Whether widgets are asked for as Jot (`&jot=1`). No app people get asks yet: turning it on for
-/// everyone is `ASKS = true`.
-const ASKS: bool = false;
+/// Whether widgets are asked for as Jot (`&jot=1`): all are. One whose extension has no Jot yet comes
+/// as it was, and is drawn so.
+const ASKS: bool = true;
 
 pub fn asks() -> bool {
-    ASKS || (cfg!(feature = "shot") && std::env::var_os("SWITCH_GPUI_JOT").is_some())
+    ASKS
 }
 
 /// Whether a widget's messages are Jot's.
