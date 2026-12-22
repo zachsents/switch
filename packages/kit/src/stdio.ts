@@ -14,7 +14,11 @@ import type { App, AppEventsService } from "./app.ts"
  */
 export const OUTBOX_FILE = "events.db"
 
-/** Serves `app` on stdio with `layer`, its services (`Layer.empty` for none), until stdin closes. */
+/**
+ * Serves `app` on stdio with `layer`, its services (`Layer.empty` for none), until stdin closes; then
+ * its process ends, once what it keeps is saved. What it's partway through (a loop's calls, a request)
+ * has no one left to hear it, and would hold the process, which its stopping host waits for.
+ */
 export const serveStdio = async <R, E>(
   app: App<R>,
   layer: Layer.Layer<R, E, AppEventsService>,
@@ -24,4 +28,5 @@ export const serveStdio = async <R, E>(
       Effect.provide(Layer.provideMerge(layer, AppEvents.layer(app, path.resolve(OUTBOX_FILE)))),
     ),
   )
+  process.exit(0)
 }
