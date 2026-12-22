@@ -12,5 +12,20 @@ name = "switch_view"
 crate-type = ["lib", "staticlib"]
 
 [dependencies]
+# Values, rows, formats and state as Jot means them.
+jot-runtime = { git = "https://github.com/zachsents/jot" }
+# What an agent's own blocks do: scripts, canvases, shaders and Vega-Lite charts.
+jot-blocks = { git = "https://github.com/zachsents/jot" }
+# Days and months, with the features of the runtime's.
+jiff = { version = "0.2", default-features = false, features = ["std", "alloc", "tz-system", "tzdb-bundle-always"] }
+csscolorparser = { version = "0.9", default-features = false, features = ["named-colors"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+# Tests write their widgets in Jot.
+jot-compiler = { git = "https://github.com/zachsents/jot" }
+
+# A script's engine is a wasm interpreter: built for debugging, it takes seconds to start.
+[profile.dev.package."*"]
+opt-level = 3
