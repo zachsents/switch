@@ -24,6 +24,7 @@ import {
   remove,
   reposWorkedIn,
   sweepIdle,
+  tidyAppClones,
   workFolders,
   workHolds,
 } from "./sweeps.ts"
@@ -276,6 +277,35 @@ describe("tidySimulatorSnapshots", () => {
       existsSync(path.join(devices, "up", posters, version, "scratch/SnapshotCache.cachedb")),
     ).toBe(true)
   })
+})
+
+describe("tidyAppClones", () => {
+  test("removes old copies nothing has open, and nothing else", async () => {
+    const root = path.join(realpathSync(dir), "X")
+    const at = (name: string) => path.join(root, "com.example.App.code_sign_clone", name)
+    const old = at("code_sign_clone.aaaaaa")
+    const open = at("code_sign_clone.bbbbbb")
+    const fresh = at("code_sign_clone.cccccc")
+    const other = at("notes")
+    const elsewhere = path.join(root, "com.example.App", "code_sign_clone.dddddd")
+    aged(old, 5)
+    aged(open, 5)
+    aged(fresh, 0)
+    aged(other, 5)
+    aged(elsewhere, 5)
+    const holds = spawn("sleep", ["60"], {
+      stdio: [openSync(path.join(open, "data"), "r"), "ignore", "ignore"],
+    })
+    await Bun.sleep(300)
+    const done = await tidyAppClones(root).finally(() => {
+      holds.kill()
+    })
+    expect(done.map((d) => d.folder)).toEqual([`1 leftover app copies in ${root}`])
+    expect(existsSync(old)).toBe(false)
+    for (const p of [open, fresh, other, elsewhere]) {
+      expect(existsSync(p)).toBe(true)
+    }
+  }, 60_000)
 })
 
 describe("workHolds", () => {
