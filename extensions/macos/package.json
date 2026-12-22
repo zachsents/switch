@@ -42,8 +42,7 @@
     ],
     "every": true,
     "widgets": [
-      "vitals",
-      "screen"
+      "vitals"
     ]
   }
 }

@@ -4,8 +4,5 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit"
-  },
-  "dependencies": {
-    "switch-ext-kit": "^0.3.0"
   }
 }

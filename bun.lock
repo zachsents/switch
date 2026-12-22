@@ -623,9 +623,6 @@
     },
     "packages/vitals": {
       "name": "@switch/vitals",
-      "dependencies": {
-        "switch-ext-kit": "^0.3.0",
-      },
     },
   },
   "packages": {

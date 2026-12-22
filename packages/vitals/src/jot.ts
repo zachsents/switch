@@ -1,10 +1,26 @@
-// The vitals widget in Jot, beside its page (page.ts): the machine's name on a black plate and three
-// meters, its picture, and memory's three meters with a battery's or the CPU's temperature under
-// them. The meters' names, figures and scales are the page's own (view.ts).
+// The vitals widget in Jot: the machine's name on a black plate and three meters, its picture, and
+// memory's three meters with a battery's or the CPU's temperature under them. Each extension with a
+// vitals widget has this from its own folder (its src/vitals-widget).
 import type { Picture } from "./drawing.ts"
 
-/** Swap counts as high from here, as in view.ts. */
+/** Swap counts as high from here. */
 const SWAP_HIGH_GB = 6
+
+// Its parts' heights, in hundredths of its width: its padding, a meter, the gap between, the plate.
+const PAD = 2.6
+const METER = 6
+const GAP = 2.4
+const PLATE = 4.4
+
+/** Its height in hundredths of its width: the plate and three meters on the left; memory's three
+ * on the right, and a fourth (a battery, the CPU's temperature) if the machine has one. */
+const height = (fourth: boolean) => {
+  const right = fourth ? 4 : 3
+  return 2 * PAD + Math.max(PLATE + 3 * (GAP + METER), right * METER + (right - 1) * GAP)
+}
+
+/** Its shape with or without a fourth meter on the right: width over height. */
+export const ratio = (fourth: boolean) => 100 / height(fourth)
 
 /** `text` inside a Jot string. */
 const quoted = (text: string) =>
@@ -19,7 +35,7 @@ const indented = (text: string, by: string) =>
     .join("\n")
 
 /** The widget's Jot for a machine named `name`, drawn as `picture`, with or without a fourth meter on
- * the right. Its picture's canvas is as high as the page's picture is, beside three meters or four. */
+ * the right. Its picture's canvas is a little higher beside four meters than beside three. */
 export const vitalsJot = (name: string, picture: Picture, fourth: boolean) => `
 grid cols:[28fr_44fr_28fr] gap:4
   col gap:3
