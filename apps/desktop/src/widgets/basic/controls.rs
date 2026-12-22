@@ -13,7 +13,7 @@ use gpui::{
     Pixels, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px, relative,
 };
 use serde_json::{Value, json};
-use ui_sdk::components::date_input::{DateInputSegmentType, HourCycle, TextFieldAlign, TimeInput, TimeInputOptions};
+use ui_sdk::components::date_input::{DateInputSegmentType, HourCycle, TextFieldAlign, TimeInput, TimeInputGranularity, TimeInputOptions};
 use ui_sdk::components::date_picker::{CalendarValue, DatePicker, DatePickerContentProps, DatePickerOptions, DatePickerValue};
 use ui_sdk::components::input::{Input, InputOptions, TextFieldKind, Textarea, TextareaOptions};
 
@@ -691,14 +691,15 @@ pub fn slid(label: &str, figure: &str, widest: &str, track: AnyElement, l: &Look
 }
 
 /// A value's date or time as its field takes one: no zone, no seconds.
-fn part(value: &str, date: bool) -> String {
+fn part(value: &str, date: bool, of: Halves) -> String {
+    let long = if of.seconds { 8 } else { 5 };
     if let Some((d, t)) = value.split_once('T') {
-        return if date { d.chars().take(10).collect() } else { t.chars().take(5).collect() };
+        return if date { d.chars().take(10).collect() } else { t.chars().take(long).collect() };
     }
     if date {
         if value.contains('-') { value.chars().take(10).collect() } else { String::new() }
     } else if value.contains(':') {
-        value.chars().take(5).collect()
+        value.chars().take(long).collect()
     } else {
         String::new()
     }
@@ -718,6 +719,15 @@ fn date_kept(value: &str) -> String {
         None if value.contains('-') => value.to_string(),
         None => chrono::Local::now().format("%Y-%m-%d").to_string(),
     }
+}
+
+/// What a date and time input holds: a day, a time, or both; and how its time reads, on a 24 hour clock, to the second.
+#[derive(Clone, Copy, Default)]
+pub struct Halves {
+    pub date: bool,
+    pub time: bool,
+    pub day: bool,
+    pub seconds: bool,
 }
 
 /// A DateTimeInput's two halves, made once: the date picker (its words, and a calendar under them)
@@ -836,7 +846,7 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
     let value = value.as_str().unwrap_or_default().to_string();
     let (min, max) = (ctx.scope.text(c, "min"), ctx.scope.text(c, "max"));
     let label = ctx.scope.words(c, "label");
-    let line = when(&ctx.at(c), label, value, date, time, (min, max), "", Rc::new(set), window, cx);
+    let line = when(&ctx.at(c), label, value, Halves { date, time, ..Halves::default() }, (min, max), "", Rc::new(set), window, cx);
     share(line2_b(div().flex().flex_col(), &ctx.look), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
 }
 
@@ -844,8 +854,8 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
 /// its date to the second, alone "09:30"). `says`: its words while it holds none, instead of how a
 /// date is written and an empty time.
 #[allow(clippy::too_many_arguments)]
-pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (min, max): (String, String), says: &str, set: Rc<dyn Fn(Value, &mut App)>, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = here.look;
+pub fn when(here: &At, label: String, value: String, of: Halves, (min, max): (String, String), says: &str, set: Rc<dyn Fn(Value, &mut App)>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (l, Halves { date, time, .. }) = (here.look, of);
     let field = kit::field_style();
     let segment = move |kind: DateInputSegmentType| {
         let s = kit::field_style()
@@ -854,11 +864,11 @@ pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (mi
             .selection_color(gpui::transparent_black());
         if kind == DateInputSegmentType::DayPeriod { s.width_ch(2.6) } else { s.width_ch(2.) }
     };
-    let (dmin, dmax, tmin, tmax) = (part(&min, true), part(&max, true), part(&min, false), part(&max, false));
+    let (dmin, dmax, tmin, tmax) = (part(&min, true, of), part(&max, true, of), part(&min, false, of), part(&max, false, of));
     let fields_focus = here.state("fields", window, cx, |_, cx| cx.focus_handle()).read(cx).clone();
     // Its halves are made for what it's given: a new `min` or `max`, or another half, makes them
     // again, so the bounds are always the model's.
-    let state = here.state(&format!("when:{date}:{time}:{min}:{max}:{says}"), window, cx, |window, cx| {
+    let state = here.state(&format!("when:{date}:{time}:{}:{}:{min}:{max}:{says}", of.day, of.seconds), window, cx, |window, cx| {
         let sink: Rc<RefCell<(String, Option<Rc<dyn Fn(Value, &mut App)>>)>> = Rc::default();
         // Whether the calendar is open, and when a press opened it; the picker, to tell it.
         let opened: Rc<std::cell::Cell<(bool, Option<std::time::Instant>)>> = Rc::new(std::cell::Cell::new((false, None)));
@@ -908,12 +918,13 @@ pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (mi
         });
         let time_input = time.then(|| {
             let sink = sink.clone();
-            let mut o = TimeInputOptions::default().hour_cycle(HourCycle::H12).field_style(segment).on_value_change(move |v, _, _, cx| {
+            let (hours, to) = (if of.day { HourCycle::H24 } else { HourCycle::H12 }, if of.seconds { TimeInputGranularity::Second } else { TimeInputGranularity::Minute });
+            let mut o = TimeInputOptions::default().hour_cycle(hours).granularity(to).field_style(segment).on_value_change(move |v, _, _, cx| {
                 let (was, write) = sink.borrow().clone();
                 let Some(write) = write else { return };
                 // Cleared, its words are empty, written as A2UI's own writes them.
-                let t: String = v.as_ref().map(|t| t.chars().take(5).collect()).unwrap_or_default();
-                write(Value::String(if date { format!("{}T{t}:00", date_kept(&was)) } else { t }), cx);
+                let t: String = v.as_ref().map(|t| t.chars().take(if of.seconds { 8 } else { 5 }).collect()).unwrap_or_default();
+                write(Value::String(if date { format!("{}T{t}{}", date_kept(&was), if of.seconds { "" } else { ":00" }) } else { t }), cx);
             });
             if !tmin.is_empty() {
                 o = o.min(SharedString::from(tmin.clone()));
@@ -941,14 +952,14 @@ pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (mi
     if given.as_deref() != Some(value.as_str()) {
         state.update(cx, |w, _| w.given = Some(value.clone()));
         if let Some(p) = &picker {
-            let now = picked(&part(&value, true));
+            let now = picked(&part(&value, true, of));
             if p.read(cx).get_value() != &now {
                 p.update(cx, |p, cx| p.set_value(now, Default::default(), window, cx));
             }
         }
         if let Some(t) = &clock {
-            let now = Some(part(&value, false)).filter(|t| !t.is_empty()).map(SharedString::from);
-            let held: Option<String> = t.read(cx).get_value().map(|v| v.chars().take(5).collect());
+            let now = Some(part(&value, false, of)).filter(|t| !t.is_empty()).map(SharedString::from);
+            let held: Option<String> = t.read(cx).get_value().map(|v| v.chars().take(if of.seconds { 8 } else { 5 }).collect());
             if held != now.as_ref().map(|s| s.to_string()) {
                 t.update(cx, |t, cx| t.set_value(now, Default::default(), window, cx));
             }

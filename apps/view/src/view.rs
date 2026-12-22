@@ -150,8 +150,9 @@ pub enum Part {
     },
     Field(Field),
     /// A day, a time, or both; `placeholder` is what it says while it holds none. Its `Change` is ISO:
-    /// "2026-12-24", "09:30", "2026-12-24T09:30".
-    When { value: String, date: bool, time: bool, #[serde(skip_serializing_if = "String::is_empty")] min: String, #[serde(skip_serializing_if = "String::is_empty")] max: String, #[serde(skip_serializing_if = "String::is_empty")] placeholder: String },
+    /// "2026-12-24", "09:30", "2026-12-24T09:30", and with `seconds` "09:30:15". `cycle` is the hours on its
+    /// clock, 12 or 24 (0: the app's own).
+    When { value: String, date: bool, time: bool, #[serde(skip_serializing_if = "String::is_empty")] min: String, #[serde(skip_serializing_if = "String::is_empty")] max: String, #[serde(skip_serializing_if = "String::is_empty")] placeholder: String, #[serde(skip_serializing_if = "plain")] cycle: u32, #[serde(skip_serializing_if = "no")] seconds: bool },
     /// Rows on a wheel, the middle one chosen (a phone's own wheel). Its `Change` is the value.
     Wheel { options: Vec<Opt>, value: String },
 

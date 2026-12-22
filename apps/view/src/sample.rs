@@ -361,8 +361,9 @@ fn controls() -> Vec<View> {
         View::new("select", Part::Select { options: opts(&["Single", "Double", "Suite"]), value: vec!["double".into()], placeholder: String::new(), many: false, find: false }).inset(4.),
         View::new("select.find", Part::Select { options: (1..=40).map(|i| Opt { value: format!("city-{i}"), label: format!("City {i}"), group: if i < 20 { "North".into() } else { "South".into() }, ..Opt::default() }).collect(), value: vec![], placeholder: "Pick a city".into(), many: false, find: true }).inset(4.),
         View::new("select.many", Part::Select { options: opts(&["Mon", "Tue", "Wed"]), value: vec!["mon".into(), "wed".into()], placeholder: "Days".into(), many: true, find: false }).inset(4.),
-        View::new("when", Part::When { value: "2026-12-24".into(), date: true, time: false, min: String::new(), max: String::new(), placeholder: String::new() }).inset(4.),
-        View::new("when.time", Part::When { value: String::new(), date: false, time: true, min: String::new(), max: String::new(), placeholder: "Pick a time".into() }).inset(4.),
+        View::new("when", Part::When { value: "2026-12-24".into(), date: true, time: false, min: String::new(), max: String::new(), placeholder: String::new(), cycle: 0, seconds: false }).inset(4.),
+        View::new("when.time", Part::When { value: String::new(), date: false, time: true, min: String::new(), max: String::new(), placeholder: "Pick a time".into(), cycle: 0, seconds: false }).inset(4.),
+        View::new("when.clock", Part::When { value: "17:04:30".into(), date: false, time: true, min: String::new(), max: String::new(), placeholder: String::new(), cycle: 24, seconds: true }).inset(4.),
         View::new("wheel", Part::Wheel { options: (0..24).map(|h| Opt { value: h.to_string(), label: format!("{h:02}"), ..Opt::default() }).collect(), value: "9".into() }),
     ]
 }
