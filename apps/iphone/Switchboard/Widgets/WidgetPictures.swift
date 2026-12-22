@@ -193,7 +193,7 @@
   }
 
   /// A widget from today's messages, on a surface of its own.
-  private struct OldPicture: View {
+  struct OldPicture: View {
     let messages: [JSON]
     let column: Bool
     @State private var processor = MessageProcessor(catalogs: Phone.shared.widgets.catalogs)
