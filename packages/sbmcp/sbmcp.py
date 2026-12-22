@@ -124,6 +124,8 @@ REACHES = "ax.switch/reaches"
 SCOPES = "switchboard/scopes"
 WIDGET = "ax.switch/widget"
 A2UI_MIME_TYPE = "application/a2ui+json"
+JOT_MIME_TYPE = "text/jot"
+JOT = "ax.switch/jot"
 SWITCH_CATALOG = "https://switch.ax/catalogs/v1/catalog.json"
 MCP_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json"
 SUBSCRIPTION = "io.modelcontextprotocol/subscriptionId"
@@ -221,7 +223,7 @@ class Server:
         self._asked = {}  # request id -> [Event, answer]
         self._ready = threading.Event()  # set once the client finished its handshake: then it can be asked
         self._asks = 0
-        self._widgets = {}  # resource uri -> (descriptor, a2ui())
+        self._widgets = {}  # resource uri -> (descriptor, a2ui(), jot)
 
     # Declaring
 
@@ -267,18 +269,22 @@ class Server:
         self._waiting.setdefault(name, [])
         self._log.setdefault(name, [])
 
-    def widget(self, name, title, a2ui, tool=None, refresh=None, surfaces=("space",)):
-        """Declares a widget (A2UI v1.0, Switch's convention): `a2ui()` returns its messages for one surface
-        (`surface()` or `mcp_app()`); `tool` is the read-only tool whose structured result is its data model,
-        and `refresh` the event types (with the extension's prefix) that redraw it."""
+    def widget(self, name, title=None, a2ui=None, tool=None, refresh=None, surfaces=("space",), jot=None):
+        """Declares a widget. `jot` is its source in Jot (github.com/zachsents/jot; a string, or a function returning
+        one), whose `meta` line gives its title, size, refresh events and settings. `a2ui()` returns its A2UI
+        v1.0 messages for one surface (`surface()` or `mcp_app()`), for clients that don't draw Jot yet; give
+        both until every client does. `tool` is the read-only tool whose structured result is its data
+        (`@name` in Jot), and `refresh` the event types (with the extension's prefix) that redraw it."""
+        if a2ui is None and jot is None:
+            raise ValueError(f"widget {name} draws nothing: give it jot")
         uri = f"ui://{self.name}/{name}"
-        descriptor = {"name": name, "title": title, "surfaces": list(surfaces), "resource": uri}
+        descriptor = {"name": name, "title": title or name, "surfaces": list(surfaces), "resource": uri}
         for key, value in (("tool", tool), ("refresh", refresh)):
             if value:
                 descriptor[key] = list(value) if key == "refresh" else value
         if tool and not (self._tools.get(tool) or ({}, None))[0].get("annotations", {}).get("readOnlyHint"):
             raise ValueError(f"widget {name} needs a read-only tool {tool}, declared first")
-        self._widgets[uri] = (descriptor, a2ui)
+        self._widgets[uri] = (descriptor, a2ui, jot)
         if tool:
             self._tools[tool][0].setdefault("_meta", {})["ui"] = {"resourceUri": uri}
 
@@ -435,13 +441,20 @@ class Server:
         if method == "events/list":
             return {"events": list(self._events.values())}
         if method == "resources/list":
-            return {"resources": [{"uri": uri, "name": d["title"], "mimeType": A2UI_MIME_TYPE, "_meta": {WIDGET: d}}
-                                  for uri, (d, _) in self._widgets.items()]}
+            return {"resources": [{"uri": uri, "name": d["title"], "mimeType": A2UI_MIME_TYPE if a2ui else JOT_MIME_TYPE,
+                                   "_meta": {WIDGET: d, **({JOT: True} if jot else {})}}
+                                  for uri, (d, a2ui, jot) in self._widgets.items()]}
         if method == "resources/read":
             uri = params.get("uri")
             if uri not in self._widgets:
                 raise _Error(-32002, f"Resource not found: {uri}")
-            return {"contents": [{"uri": uri, "mimeType": A2UI_MIME_TYPE, "text": json.dumps(self._widgets[uri][1]())}]}
+            _, a2ui, jot = self._widgets[uri]
+            contents = []
+            if a2ui:
+                contents.append({"uri": uri, "mimeType": A2UI_MIME_TYPE, "text": json.dumps(a2ui())})
+            if jot:
+                contents.append({"uri": uri, "mimeType": JOT_MIME_TYPE, "text": jot() if callable(jot) else jot})
+            return {"contents": contents}
         if method == "events/poll":
             return self._poll(params)
         raise _Error(-32601, f"Method not found: {method}")

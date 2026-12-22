@@ -19,7 +19,6 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio"
 import { createMcpHandler, InMemoryTransport, McpServer } from "@modelcontextprotocol/server"
 import type { CallToolResult, Tool, Transport } from "@modelcontextprotocol/server"
 import {
-  Blobs,
   Brain,
   bypassOf,
   defineRead,
@@ -40,7 +39,7 @@ import {
   spaceFor,
   WidgetInput,
 } from "@switch/brain"
-import type { BrainShape, Condition, Incoming } from "@switch/brain"
+import type { BrainShape, Condition, Incoming, Blobs } from "@switch/brain"
 import { Models } from "@switch/models"
 import type { ModelError } from "@switch/models"
 import {
@@ -60,6 +59,8 @@ import type { Database } from "bun:sqlite"
 
 import {
   A2UI_MIME_TYPE,
+  JOT,
+  JOT_MIME_TYPE,
   ACK,
   AppEvents,
   ASKS,
@@ -91,8 +92,12 @@ import {
   latestFailing,
 } from "./failing.ts"
 import type { Part } from "./failing.ts"
+import { compileJot, jotMessages } from "./jot/compile.ts"
+import type { Held } from "./jot/compile.ts"
+import { jotLive } from "./jot/live.ts"
+import type { Plot } from "./jot/plot.ts"
 import { pictureOf } from "./picture.ts"
-import { brainName, messagesOf, readView } from "./views.ts"
+import { brainName, jotViewOf, messagesOf, outdated, readView } from "./views.ts"
 import type { View } from "./views.ts"
 
 /** An app to connect to: how to reach it, fresh on each (re)connect. */
@@ -886,7 +891,14 @@ export class Gateway extends Context.Service<
       app: string,
       name: string,
       input: typeof WidgetInput.Type,
+      /** For a client that draws Jot: a widget that has it answers in Jot, holding this. */
+      held?: Held,
     ) => Promise<readonly unknown[] | null>
+    /** An app's widget's title and its Jot, null in place of it when it has none; null if no widget. */
+    readonly jot: (
+      app: string,
+      name: string,
+    ) => Promise<{ readonly title: string; readonly jot: string | null } | null>
     /** The Macs that read pictures for redaction (`redactions/pictures`), as they offered. */
     readonly pictureReaders: () => readonly PictureReader[]
   }
@@ -1547,9 +1559,20 @@ export class Gateway extends Context.Service<
                 client.getServerCapabilities()?.resources === undefined
                   ? []
                   : (yield* Effect.tryPromise(async () => await client.listResources())).resources
-              const widgets = resources.flatMap((r) =>
-                Option.toArray(decodeWidget(r._meta?.[WIDGET])),
-              )
+              const widgets = (yield* Effect.promise(
+                async () =>
+                  await Promise.all(
+                    resources.map(async (r) => {
+                      const w = Option.getOrUndefined(decodeWidget(r._meta?.[WIDGET]))
+                      if (w === undefined || r._meta?.[JOT] !== true) {
+                        return w === undefined ? [] : [w]
+                      }
+                      // Its Jot's `meta` says it when it has one.
+                      const { jot } = await contentsOf(client, w).catch(() => ({ jot: null }))
+                      return [jot === null ? w : { ...w, ...metaIn(plug.name, w.name, jot) }]
+                    }),
+                  ),
+              )).flat()
               typesKnown = true
               // Tools only once its events are subscribed, so what a call emits isn't held back.
               const needs = decodeNeeds(
@@ -1658,16 +1681,36 @@ export class Gateway extends Context.Service<
           widgets: () => [...listed()].flatMap(([app, c]) => c.widgets.map((w) => ({ ...w, app }))),
           needs: () => [...listed()].flatMap(([app, c]) => c.needs.map((n) => ({ ...n, app }))),
           able: () => able(listed()),
-          view: async (app, name, input) => {
+          jot: async (app, name) => {
             const c = await reached(app)
             const w = c?.widgets.find((x) => x.name === name)
             if (!c || !w) {
               return null
             }
-            const { contents } = await c.client.readResource({ uri: w.resource })
-            const messages = contents.flatMap((x) =>
-              x.mimeType === A2UI_MIME_TYPE && "text" in x ? decodeMessages(x.text) : [],
-            )
+            const { jot } = await contentsOf(c.client, w)
+            return { title: w.title, jot }
+          },
+          view: async (app, name, input, held) => {
+            const c = await reached(app)
+            const w = c?.widgets.find((x) => x.name === name)
+            if (!c || !w) {
+              return null
+            }
+            const { messages, jot } = await contentsOf(c.client, w)
+            if (jot !== null && held !== undefined) {
+              const result =
+                w.tool === undefined
+                  ? { structuredContent: { input } }
+                  : await runTool(c.client, { name: w.tool, arguments: input })
+              const data = Object.fromEntries(Object.entries(result.structuredContent ?? {}))
+              const drawn = jotIn(app, name, jot, data, held, messages.length > 0)
+              if (drawn !== null) {
+                return drawn
+              }
+            }
+            if (messages.length === 0 && jot !== null) {
+              return outdated(name)
+            }
             if (w.tool === undefined) {
               return [
                 ...messages,
@@ -1884,6 +1927,71 @@ export const widgetCall = (
   }
 }
 
+/** A widget's resource: today's components, and its Jot when it has it. */
+const contentsOf = async (client: Client, w: { readonly resource: string }) => {
+  const { contents } = await client.readResource({ uri: w.resource })
+  const jot = contents.find((x) => x.mimeType === JOT_MIME_TYPE)
+  return {
+    messages: contents.flatMap((x) =>
+      x.mimeType === A2UI_MIME_TYPE && "text" in x ? decodeMessages(x.text) : [],
+    ),
+    jot: jot !== undefined && "text" in jot ? jot.text : null,
+  }
+}
+
+/** Sources the log has said are wrong: each once, not at every read. */
+const complained = new Set<string>()
+const complain = (app: string, name: string, source: string, what: string) => {
+  const key = `${app}/${name}:${Bun.hash(source).toString(36)}`
+  if (!complained.has(key)) {
+    complained.add(key)
+    console.warn(`${app}/${name}: ${what}`)
+  }
+}
+
+/** What a widget's Jot says of it in its `meta`; nothing when it can't be read. */
+const metaIn = (app: string, name: string, source: string) => {
+  try {
+    return compileJot(source).meta
+  } catch (error) {
+    complain(app, name, source, `its Jot can't be compiled: ${String(error)}`)
+    return {}
+  }
+}
+
+/**
+ * A widget's messages from its Jot, or null for the components it also carries (`older`) when the
+ * compiler doesn't take all of it: what's wrong goes to the log. One in Jot alone is drawn as far
+ * as it goes.
+ */
+const jotIn = (
+  app: string,
+  name: string,
+  source: string,
+  data: Record<string, unknown>,
+  held: Held,
+  older: boolean,
+) => {
+  try {
+    const { wrong } = compileJot(source, Object.keys(data))
+    if (wrong.length > 0) {
+      complain(
+        app,
+        name,
+        source,
+        `its Jot isn't right${older ? ", so its older version is drawn" : ""}: ${wrong.join("; ")}`,
+      )
+      if (older) {
+        return null
+      }
+    }
+    return jotMessages(name, source, data, held)
+  } catch (error) {
+    complain(app, name, source, `its Jot can't be compiled: ${String(error)}`)
+    return null
+  }
+}
+
 /**
  * Widgets for clients: `/widgets` lists them, `/widgets/<app>/<name>` is one's A2UI messages (its
  * tool called with `?input=<json>`, else with the input of the placement `?placement=<id>`, each
@@ -1891,30 +1999,86 @@ export const widgetCall = (
  * POST to `/widgets/<app>/<tool>` calls one of that app's tools for its widget (a swap, a camera
  * frame), its arguments the body; with `?as=picture`, its picture alone (picture.ts). A view the agent made is the brain app's widget of its name: the
  * list holds those placed in a space, so a client draws and names them as it does an app's.
+ * With `jot=1` a widget that has its Jot answers in it (jot/compile.ts), and what a client asks of
+ * the core for one is the brain app's too (jot/live.ts); `plot` draws its charts.
  */
-export const widgetRoute = Effect.gen(function* routing() {
-  const gateway = yield* Gateway
-  const brain = yield* Brain
-  const blobs = yield* Blobs
-  return widgetRouter({
-    gateway,
-    brain,
-    made: async (name) =>
-      await Effect.runPromise(readView(name).pipe(Effect.provideService(Blobs, blobs))),
+export const widgetRoute = (plot: Plot) =>
+  Effect.gen(function* routing() {
+    const gateway = yield* Gateway
+    const brain = yield* Brain
+    const context = yield* Effect.context<Blobs | Brain>()
+    return widgetRouter({
+      gateway,
+      brain,
+      plot,
+      made: async (name) => await Effect.runPromise(readView(name).pipe(Effect.provide(context))),
+    })
   })
-})
 
 /** widgetRoute's handler, given what it reads: the extensions' widgets, the brain, the agent's views. */
 export const widgetRouter = ({
   gateway,
   brain,
+  plot,
   made,
 }: {
-  readonly gateway: Pick<Gateway["Service"], "call" | "widgets" | "view">
-  readonly brain: Pick<BrainShape, "read">
+  readonly gateway: Pick<Gateway["Service"], "call" | "widgets" | "view" | "jot">
+  readonly brain: Pick<BrainShape, "read" | "ingest">
+  readonly plot: Plot
   readonly made: (name: string) => Promise<Option.Option<View>>
 }) => {
   const calling = widgetCall(gateway.call)
+  const live = jotLive({
+    brain,
+    plot,
+    source: async (app, name) => {
+      if (app !== brainName) {
+        return await gateway.jot(app, name).catch((): null => null)
+      }
+      const view = Option.getOrNull(await made(name))
+      return view === null ? null : { title: view.title, jot: "jot" in view ? view.jot : null }
+    },
+  })
+  /** Every widget an app offers, and the agent's views placed in a space. */
+  const listing = async () => {
+    const offered = gateway.widgets().map((w) => ({
+      app: w.app,
+      name: w.name,
+      title: w.title,
+      refresh: w.refresh ?? [],
+      ...(w.size && { size: w.size }),
+      ...(w.settings && { settings: w.settings }),
+    }))
+    const placed = await Effect.runPromise(brain.read(placementsRead))
+    const views = await Promise.all(
+      placed
+        .filter((p) => p.app === brainName)
+        .map(async (p) =>
+          Option.toArray(
+            Option.map(await made(p.name), (v) => ({
+              app: brainName,
+              name: p.name,
+              title: v.title,
+              refresh: [],
+            })),
+          ),
+        ),
+    )
+    return [...offered, ...views.flat()]
+  }
+  /** A view the agent made, in Jot when it's in Jot and the client `draws` it. */
+  const ofMine = async (name: string, draws: boolean) => {
+    const headers = { "Access-Control-Allow-Origin": "*" }
+    const view = Option.getOrNull(await made(name))
+    if (view === null) {
+      return new Response("No such widget", { status: 404, headers })
+    }
+    const messages =
+      draws && "jot" in view
+        ? jotViewOf(view, await live.held(brainName, name, {}))
+        : messagesOf(view)
+    return Response.json(messages, { headers })
+  }
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
     const [, root, app, name] = url.pathname.split("/")
@@ -1923,39 +2087,15 @@ export const widgetRouter = ({
       return new Response("Not found", { status: 404, headers })
     }
     if (request.method === "POST" && app !== undefined && name !== undefined) {
-      return await calling(request, `${app}${SEP}${name}`)
+      const taken = app === brainName ? await live.post(request, name) : null
+      return taken ?? (await calling(request, `${app}${SEP}${name}`))
     }
     if (app === undefined || app === "") {
-      const offered = gateway.widgets().map((w) => ({
-        app: w.app,
-        name: w.name,
-        title: w.title,
-        refresh: w.refresh ?? [],
-        ...(w.size && { size: w.size }),
-        ...(w.settings && { settings: w.settings }),
-      }))
-      const placed = await Effect.runPromise(brain.read(placementsRead))
-      const views = await Promise.all(
-        placed
-          .filter((p) => p.app === brainName)
-          .map(async (p) =>
-            Option.toArray(
-              Option.map(await made(p.name), (v) => ({
-                app: brainName,
-                name: p.name,
-                title: v.title,
-                refresh: [],
-              })),
-            ),
-          ),
-      )
-      return Response.json([...offered, ...views.flat()], { headers })
+      return Response.json(await listing(), { headers })
     }
+    const draws = url.searchParams.get("jot") === "1"
     if (app === brainName && name !== undefined) {
-      const view = await made(name)
-      return Option.isSome(view)
-        ? Response.json(messagesOf(view.value), { headers })
-        : new Response("No such widget", { status: 404, headers })
+      return await ofMine(name, draws)
     }
     const named = name ?? ""
     const given = decodeBody(url.searchParams.get("input") ?? "").pipe(Option.getOrUndefined)
@@ -1965,7 +2105,8 @@ export const widgetRouter = ({
     if (input === null) {
       return new Response("No such placement", { status: 404, headers })
     }
-    const messages = await gateway.view(app, named, input).catch((): null => null)
+    const held = draws ? await live.held(app, named, input) : undefined
+    const messages = await gateway.view(app, named, input, held).catch((): null => null)
     return messages === null
       ? new Response("No such widget", { status: 404, headers })
       : Response.json(messages, { headers })

@@ -93,14 +93,14 @@ const SILENT = [
   "task.",
   "space.",
   "message.read",
-  // A move's or a placement's own record: what it moved or placed shows where it went.
+  // A move's own record: what it moved shows where it went.
   "message.moved",
   // A removal's: the hand label on a message's tag, which shows where it is now.
   "message.removed",
   "message.restored",
-  "widget.placed",
-  "widget.moved",
-  "widget.removed",
+  // A widget's: a placement shows where it went, and what's done in one reaches its agent as a turn.
+  "widget.",
+  "jot.",
   // A check's fix to a message of the agent's: the message is in its chat already.
   "message.revised",
   // Autonomy's bookkeeping: each knows its space already.

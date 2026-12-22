@@ -1,6 +1,6 @@
 // The app convention: tools as MCP tools, events as MCP Events (SEP-3415, push delivery) with an
-// Effect Schema and a version, widgets as A2UI (v1.0): `ui://` resources holding A2UI messages, each
-// listed with its descriptor. Custom drawing is an MCP App inside, in A2UI's `McpApp` component.
+// Effect Schema and a version, widgets as A2UI (v1.0) or Jot: `ui://` resources holding A2UI messages,
+// a Jot source or both, each listed with its descriptor. Custom drawing is an MCP App inside, in A2UI's `McpApp` component.
 import { Database } from "bun:sqlite"
 import { randomUUID } from "node:crypto"
 import { mkdirSync } from "node:fs"
@@ -102,6 +102,12 @@ export const REFUSED = "ax.switch/refused"
 export const WIDGET = "ax.switch/widget"
 /** What a widget's resource holds: a JSON array of A2UI messages. */
 export const A2UI_MIME_TYPE = "application/a2ui+json"
+/**
+ * The same widget in Jot (github.com/zachsents/jot), one more content of its resource: its source, which the
+ * core compiles. A resource that has it says so in its `resources/list` entry's `_meta` (`JOT`).
+ */
+export const JOT_MIME_TYPE = "text/jot"
+export const JOT = "ax.switch/jot"
 
 /** A brain event an app publishes: `defineEvent`'s result. */
 export interface AppEvent extends EventDef {
@@ -257,12 +263,22 @@ export const widget: Schema.Codec<Widget> = Schema.Struct({
   settings: Schema.optionalKey(Schema.Array(widgetSetting)),
 })
 
-/** A widget as its app defines it: the descriptor, and its A2UI messages (one surface, any id). */
-export interface WidgetDef extends Widget {
-  readonly a2ui: () => readonly unknown[] | Promise<readonly unknown[]>
+/**
+ * A widget as its app defines it: the descriptor, and what it draws: its Jot source, its A2UI
+ * messages (one surface, any id), or both while clients that draw only A2UI are still about. What
+ * the Jot's `meta` says (title, size, refresh, settings) goes before the descriptor's own.
+ */
+export interface WidgetDef extends Omit<Widget, "title"> {
+  /** None is its Jot's `meta title:`. */
+  readonly title?: string
+  readonly jot?: string | (() => string | Promise<string>)
+  readonly a2ui?: () => readonly unknown[] | Promise<readonly unknown[]>
 }
 
-const descriptor = ({ a2ui: _, ...w }: WidgetDef): Widget => w
+const descriptor = ({ a2ui: _, jot: __, ...w }: WidgetDef): Widget => ({
+  ...w,
+  title: w.title ?? w.name,
+})
 
 export interface App<R = never> {
   readonly name: string
@@ -308,6 +324,9 @@ export const defineApp = <R = never>(app: {
   for (const w of widgets) {
     if (!w.resource.startsWith("ui://")) {
       throw new Error(`Widget ${w.name}'s view must be a ui:// resource`)
+    }
+    if (w.jot === undefined && w.a2ui === undefined) {
+      throw new Error(`Widget ${w.name} draws nothing: give it jot`)
     }
     const fed = app.tools.find((t) => t.name === w.tool)
     if (w.tool !== undefined && fed?.readOnly !== true) {
@@ -766,13 +785,35 @@ export const serve: <R>(
     }
 
     for (const w of app.widgets) {
+      const { a2ui, jot } = w
+      const about = descriptor(w)
       mcp.registerResource(
-        w.title,
+        about.title,
         w.resource,
-        { mimeType: A2UI_MIME_TYPE, _meta: { [WIDGET]: descriptor(w) } },
+        {
+          mimeType: a2ui === undefined ? JOT_MIME_TYPE : A2UI_MIME_TYPE,
+          _meta: { [WIDGET]: about, ...(jot !== undefined && { [JOT]: true }) },
+        },
         async () => ({
           contents: [
-            { uri: w.resource, mimeType: A2UI_MIME_TYPE, text: JSON.stringify(await w.a2ui()) },
+            ...(a2ui === undefined
+              ? []
+              : [
+                  {
+                    uri: w.resource,
+                    mimeType: A2UI_MIME_TYPE,
+                    text: JSON.stringify(await a2ui()),
+                  },
+                ]),
+            ...(jot === undefined
+              ? []
+              : [
+                  {
+                    uri: w.resource,
+                    mimeType: JOT_MIME_TYPE,
+                    text: typeof jot === "string" ? jot : await jot(),
+                  },
+                ]),
           ],
         }),
       )

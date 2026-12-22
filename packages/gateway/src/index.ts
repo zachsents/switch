@@ -17,6 +17,8 @@ export type {
 } from "./gateway.ts"
 export { Activity, makeIphone } from "./iphone/app.ts"
 export type { IphoneOptions, Note } from "./iphone/app.ts"
+export { plotIn } from "./jot/plot.ts"
+export { AnswerWidget, JotActed, JotAsked, jotConfig, JotFaulted } from "./jot/records.ts"
 export { inboxApp } from "./inbox/app.ts"
 export { ContactOwners, ownerOf } from "./inbox/owners.ts"
 export { clipWords, notificationText, plainText } from "./plain.ts"
