@@ -625,7 +625,7 @@ impl Cx<'_> {
         let mut head = vec![name];
         if alert {
             let mark = View::new(format!("{id}.a"), Part::Mark { mark: Mark::Warn, size: 10.4 * k });
-            head.insert(0, mark.style(|s| (s.align, s.keep, s.margin) = (Some(Align::Center), true, [0., -2.8 * k, 0., 0.])));
+            head.insert(0, mark.style(|s| (s.align, s.keep) = (Some(Align::Center), true)));
         }
         // One with no figure keeps its room, so a panel's gauges stand in step.
         let size = 14.8 * k;
@@ -633,8 +633,8 @@ impl Cx<'_> {
         if !r.unit.is_empty() {
             runs.push(Run { t: format!("\u{2009}{}", r.unit.trim_start()), size: Some(size * 0.72), weight: Some(500), ink: Some(l.ink2.clone()), ..Run::default() });
         }
-        let ink = if alert { Tone::Danger.ink(l) } else { l.ink.clone() };
-        head.push(View::new(format!("{id}.f"), Part::Text(Text { runs, size, line: size, weight: 600, ink: Some(ink), lines: 1, ..Text::default() })).style(|s| s.keep = true));
+        // The mark and the cells are what turn red: the figure stays in ink, to be read.
+        head.push(View::new(format!("{id}.f"), Part::Text(Text { runs, size, line: size, weight: 600, ink: Some(l.ink.clone()), lines: 1, ..Text::default() })).style(|s| s.keep = true));
         let mut head = View::across(format!("{id}.head"), 3.2 * k, head).style(|s| s.h = Some(Len::Pt(size)));
         if let Part::Flow { align, .. } = &mut head.part {
             *align = Align::Baseline;
@@ -993,6 +993,9 @@ mod tests {
         assert_eq!(bar(&mut m, "n5.bar", "#0a0a0a"), 2, "warn is the second of three");
         let warned = |m: &mut Made, id: &str| find(&m.at(id), &|v| matches!(v.part, Part::Mark { mark: Mark::Warn, .. })).is_some();
         assert_eq!((warned(&mut m, "n4"), warned(&mut m, "n5")), (true, false), "one that's worth a look has the triangle");
+        let inked = |v: View| if let Part::Text(t) = v.part { t.ink } else { None };
+        assert_eq!(inked(m.at("n4.f")), inked(m.at("n5.f")), "its figure stays in ink");
+        assert_eq!(m.at("n4.a").style.margin, [0.; 4], "and the triangle keeps its room from the name");
         let line = |v: View| match v.part {
             Part::Text(t) => (t.size, t.line),
             p => panic!("{p:?}"),
