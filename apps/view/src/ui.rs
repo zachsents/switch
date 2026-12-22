@@ -161,14 +161,19 @@ impl Ui {
     }
 
     /// How an `Effect::Act` went: what the tool answered, or what it said went wrong.
-    pub fn settled(&mut self, _call: u64, _got: Result<Value, String>) -> Vec<Effect> {
+    pub fn settled(&mut self, _call: &str, _got: Result<Value, String>) -> Vec<Effect> {
         vec![]
     }
 
-    /// What the agent said to an `Effect::Ask`.
-    pub fn answered(&mut self, _call: u64, _yes: bool) -> Vec<Effect> {
+    /// What the agent said to an `Effect::Ask`, this copy's or another's (nothing, when it isn't this
+    /// widget's).
+    pub fn answered(&mut self, _call: &str, _yes: bool) -> Vec<Effect> {
         vec![]
     }
+
+    /// Whether the agent is fixing the block an `Effect::Fault` named: it's drawn quietly meanwhile,
+    /// not with what went wrong.
+    pub fn fixing(&mut self, _node: &str, _on: bool) {}
 
     /// When it next wants a `tick` (ms since 1970): a countdown's next second, a script's timer.
     pub fn wake(&self) -> Option<f64> {

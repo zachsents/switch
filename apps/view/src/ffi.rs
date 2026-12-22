@@ -162,7 +162,8 @@ pub unsafe extern "C" fn switch_view_event(ui: *mut c_void, view: *const u8, vie
 /// # Safety
 /// As the module says.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn switch_view_settled(ui: *mut c_void, call: u64, ok: bool, got: *const u8, len: usize) -> Text {
+pub unsafe extern "C" fn switch_view_settled(ui: *mut c_void, call: *const u8, call_len: usize, ok: bool, got: *const u8, len: usize) -> Text {
+    let call = unsafe { words(call, call_len) };
     let got: Value = unsafe { read(got, len) }.unwrap_or_default();
     let got = if ok { Ok(got) } else { Err(got.as_str().unwrap_or("failed").to_string()) };
     give(&unsafe { on(ui, |ui| ui.settled(call, got)) })
@@ -171,8 +172,17 @@ pub unsafe extern "C" fn switch_view_settled(ui: *mut c_void, call: u64, ok: boo
 /// # Safety
 /// As the module says.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn switch_view_answered(ui: *mut c_void, call: u64, yes: bool) -> Text {
+pub unsafe extern "C" fn switch_view_answered(ui: *mut c_void, call: *const u8, call_len: usize, yes: bool) -> Text {
+    let call = unsafe { words(call, call_len) };
     give(&unsafe { on(ui, |ui| ui.answered(call, yes)) })
+}
+
+/// # Safety
+/// As the module says.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn switch_view_fixing(ui: *mut c_void, node: *const u8, node_len: usize, fixing: bool) {
+    let node = unsafe { words(node, node_len) };
+    unsafe { on(ui, |ui| ui.fixing(node, fixing)) }
 }
 
 /// When it next wants a tick, in ms since 1970; 0 for never.

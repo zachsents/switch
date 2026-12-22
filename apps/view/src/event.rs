@@ -80,15 +80,19 @@ pub struct Dropped {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "effect", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Effect {
-    /// An `!action`. In an extension's widget, call its tool `action` with `args`, then say how it
-    /// went (`Ui::settled` with `call`); in a view an agent made, post it to the core, which wakes the
-    /// agent, and settle it as the core answers.
-    Act { call: u64, action: String, args: Value, #[serde(skip_serializing_if = "Value::is_null")] value: Value, #[serde(skip_serializing_if = "Value::is_null")] item: Value, state: Value },
+    /// An `!action` of `view`. In an extension's widget, call its tool `action` with `args`, then say
+    /// how it went (`Ui::settled` with `call`); in a view an agent made, post it to the core, which
+    /// wakes the agent, and settle it as the core answers. `call` names it anywhere (`Env::me`), so a
+    /// request sent twice is taken once.
+    Act { call: String, view: String, action: String, args: Value, #[serde(skip_serializing_if = "Value::is_null")] value: Value, #[serde(skip_serializing_if = "Value::is_null")] item: Value, state: Value },
     /// A `?action`: post it to the core and wait for the agent's yes or no (`Ui::answered`).
-    Ask { call: u64, action: String, args: Value, #[serde(skip_serializing_if = "Value::is_null")] value: Value, #[serde(skip_serializing_if = "Value::is_null")] item: Value, state: Value },
+    Ask { call: String, view: String, action: String, args: Value, #[serde(skip_serializing_if = "Value::is_null")] value: Value, #[serde(skip_serializing_if = "Value::is_null")] item: Value, state: Value },
     /// `#id`s a person or a script changed: post them to the core (the last of them, once they rest),
     /// so the widget reads the same everywhere it's shown.
     State { values: Value },
+    /// A Vega-Lite chart the chart parts can't draw: ask the core for its picture (`{svg, w, h}`), and
+    /// settle it with that. `spec` holds its data; `w` and `h` are the room it has.
+    Plot { call: String, spec: Value, dark: bool, w: f32, h: f32 },
     /// Open another widget in a window of its own.
     Widget { widget: String, input: Value },
     /// Open an address.
@@ -102,6 +106,7 @@ pub enum Effect {
     Say { text: String, now: bool },
     /// Scroll a Scroll to its end (`stick`'s Latest).
     End { view: String },
-    /// A block of the widget failed: post it to the core, which tells the agent that wrote it.
+    /// A block of the widget failed: post it to the core, which tells the agent that wrote it and
+    /// answers whether it's being fixed (`Ui::fixing`).
     Fault { block: String, node: String, #[serde(skip_serializing_if = "Option::is_none")] line: Option<u32>, node_line: u32, message: String },
 }
