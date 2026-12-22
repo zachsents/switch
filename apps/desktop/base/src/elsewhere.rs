@@ -56,6 +56,7 @@ pub mod webview {
         pub fn eval(&self, _js: &str) {}
         pub fn forward_wheel(&self, _on: bool) {}
         pub fn set_title(&self, _title: &str) {}
+        pub fn named(&self, _name: &str) {}
         pub fn passthrough(&self, _on: bool) {}
         pub fn is_shown(&self) -> bool {
             false
@@ -69,6 +70,7 @@ pub mod webview {
         }
     }
 
+    pub fn on_trouble(_f: fn(&str)) {}
     pub fn start_frame(_window: &mut Window, _cx: &mut App) {}
     pub fn keys_to_app(_window: &Window) {}
     pub fn keys_from_nothing(_window: &Window) {}

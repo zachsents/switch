@@ -117,11 +117,7 @@ fn sandbox_fixtures() -> Vec<(&'static str, Vec<Value>)> {
     tricks
         .iter()
         .map(|(name, trick)| {
-            let surface = vec![
-                json!({ "version": "1.0", "createSurface": { "surfaceId": "fixture", "catalogId": crate::a2ui::MCP_CATALOG } }),
-                json!({ "version": "1.0", "updateComponents": { "surfaceId": "fixture", "components": [{ "id": "root", "component": "McpApp", "htmlContent": probe_page(name, trick) }] } }),
-            ];
-            (*name, surface)
+            (*name, page_of(&probe_page(name, trick)))
         })
         .chain(std::iter::once((
             "allowed",
@@ -185,24 +181,48 @@ const say = (m) => parent.postMessage({ jsonrpc: "2.0", method: "notifications/m
 say("secure " + isSecureContext + ", subtle " + typeof (crypto && crypto.subtle) + ", media " + typeof (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) + ", clipboard " + typeof (navigator.clipboard && navigator.clipboard.writeText));
 </script></body></html>"#;
 
+/// A surface that's one page.
+fn page_of(html: &str) -> Vec<Value> {
+    vec![
+        json!({ "version": "1.0", "createSurface": { "surfaceId": "fixture", "catalogId": crate::a2ui::MCP_CATALOG } }),
+        json!({ "version": "1.0", "updateComponents": { "surfaceId": "fixture", "components": [{ "id": "root", "component": "McpApp", "htmlContent": html }] } }),
+    ]
+}
+
+/// Pages that go blank (`$SWITCH_GPUI_PAGES` with `blank`): one whose script fails before a word, one
+/// that never says it's ready, and one that's fine, to end its process or WebKit's GPU process under
+/// it. Each counts the seconds since it was loaded.
+fn blank_fixtures() -> Vec<(&'static str, Vec<Value>)> {
+    let asks = |name: &str, answered: &str| {
+        format!(
+            r#"<!doctype html><html><body><h1 id=n>0</h1><script>
+const post = (m) => parent.postMessage({{ jsonrpc: "2.0", ...m }}, "*");
+const say = (m) => post({{ method: "notifications/message", params: {{ level: "info", data: "{name} " + m }} }});
+window.addEventListener("message", (e) => {{ if (e.data && e.data.id === 1) {{ say("answered"); {answered} }} }});
+post({{ id: 1, method: "ui/initialize", params: {{}} }});
+setInterval(() => n.textContent++, 1000);
+</script></body></html>"#
+        )
+    };
+    vec![
+        ("fails", page_of("<!doctype html><html><body><script>throw new Error('no')</script></body></html>")),
+        ("unready", page_of(&asks("unready", ""))),
+        ("fine", page_of(&asks("fine", r#"post({ method: "ui/notifications/initialized" });"#))),
+    ]
+}
+
 /// The keys probe, as an app's page, or inside a sandboxed frame as the desktop's are
 /// (`framed-keys`).
 fn keys_fixtures() -> Vec<(&'static str, Vec<Value>)> {
     let framed = format!("<!doctype html><html><body style=\"margin:0\"><iframe sandbox=\"allow-scripts\" style=\"border:0;width:340px;height:330px\" srcdoc=\"{}\"></iframe><script>window.addEventListener('message',(e)=>{{if(e.source!==window)parent.postMessage(e.data,'*')}})</script></body></html>", KEYS_PROBE.replace('&', "&amp;").replace('"', "&quot;"));
-    let app = |html: &str| {
-        vec![
-            json!({ "version": "1.0", "createSurface": { "surfaceId": "fixture", "catalogId": crate::a2ui::MCP_CATALOG } }),
-            json!({ "version": "1.0", "updateComponents": { "surfaceId": "fixture", "components": [{ "id": "root", "component": "McpApp", "htmlContent": html }] } }),
-        ]
-    };
     let pages = std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default();
     if pages.split(',').any(|p| p == "web") {
-        let mut m = app(WEB_PROBE);
+        let mut m = page_of(WEB_PROBE);
         m[1]["updateComponents"]["components"][0]["csp"] = json!({ "frameDomains": ["http://127.0.0.1:3479"] });
         m[1]["updateComponents"]["components"][0]["permissions"] = json!({ "clipboardWrite": true });
         return vec![("web", m)];
     }
-    if pages.split(',').any(|p| p == "framed-keys") { vec![("keys", app(&framed))] } else { vec![("keys", app(KEYS_PROBE))] }
+    if pages.split(',').any(|p| p == "framed-keys") { vec![("keys", page_of(&framed))] } else { vec![("keys", page_of(KEYS_PROBE))] }
 }
 
 /// What has the window's keys, by its class: a page's web view or gpui's own view.
@@ -384,6 +404,9 @@ fn fixtures() -> Vec<(&'static str, Vec<Value>)> {
     if std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "bridge") {
         return bridge_fixtures();
     }
+    if std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "blank") {
+        return blank_fixtures();
+    }
     if std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "keys" || p == "framed-keys" || p == "web") {
         return keys_fixtures();
     }
@@ -548,7 +571,7 @@ impl Render for Parts {
 
 pub fn shot(cx: &mut App) {
     let Ok(dir) = std::env::var("SWITCH_GPUI_SHOT") else { return };
-    if !std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "parts" || p == "plates" || p == "sandbox" || p == "framed" || p == "copy" || p == "bridge" || p == "keys" || p == "framed-keys" || p == "web" || p.starts_with("model=")) {
+    if !std::env::var("SWITCH_GPUI_PAGES").unwrap_or_default().split(',').any(|p| p == "parts" || p == "plates" || p == "sandbox" || p == "framed" || p == "copy" || p == "bridge" || p == "blank" || p == "keys" || p == "framed-keys" || p == "web" || p.starts_with("model=")) {
         return;
     }
     let bounds = Bounds::centered(None, size(px(1280.), px(900.)), cx);

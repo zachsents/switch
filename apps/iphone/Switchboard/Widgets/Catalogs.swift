@@ -307,21 +307,34 @@ private struct McpAppCell: View {
   @Environment(\.mcpRatio) private var ratio
   @Environment(\.mcpData) private var data
   @State private var drawn: CGFloat?
+  /// The page that can't be shown, till Retry or another.
+  @State private var gone: String?
 
   private static let opening = /<meta name="switch-height" content="(\d+)">/
 
   var body: some View {
-    if html.contains("<style id=\"switch-theme\">") {
-      McpAppView(html: html, title: title, data: data, result: result, onHeight: { drawn = $0 })
+    if gone == html {
+      HStack(spacing: 8) {
+        Stop(size: 12)
+        Text("Can't show this").font(SIS.text(15)).foregroundStyle(SIS.ink)
+        Spacer(minLength: 8)
+        Button("Retry") { gone = nil }.buttonStyle(KeyStyle())
+      }
+      .padding(.horizontal, SIS.inset)
+      .frame(minHeight: SIS.row)
+    } else if html.contains("<style id=\"switch-theme\">") {
+      page(onHeight: { drawn = $0 })
         .frame(maxWidth: .infinity)
         .frame(height: drawn ?? html.firstMatch(of: Self.opening).flatMap { Double($0.1) }.map { CGFloat($0) } ?? 200)
     } else if let ratio {
-      McpAppView(html: html, title: title, data: data, result: result)
-        .aspectRatio(ratio, contentMode: .fit).frame(maxWidth: .infinity)
+      page().aspectRatio(ratio, contentMode: .fit).frame(maxWidth: .infinity)
     } else {
-      McpAppView(html: html, title: title, data: data, result: result)
-        .aspectRatio(1, contentMode: .fit).frame(maxWidth: 280).padding(.vertical, 12).frame(maxWidth: .infinity)
+      page().aspectRatio(1, contentMode: .fit).frame(maxWidth: 280).padding(.vertical, 12).frame(maxWidth: .infinity)
     }
+  }
+
+  private func page(onHeight: ((CGFloat) -> Void)? = nil) -> McpAppView {
+    McpAppView(html: html, title: title, data: data, result: result, onHeight: onHeight, onGone: { gone = html })
   }
 }
 
@@ -336,6 +349,8 @@ struct McpAppView: UIViewRepresentable {
   let result: String?
   /// Told the height the page draws at, whenever it changes.
   var onHeight: ((CGFloat) -> Void)? = nil
+  /// Told when the page can't be shown.
+  var onGone: () -> Void = {}
 
   /// The page's height, told as MCP Apps tell it (`ui/notifications/size-changed`): its content's,
   /// not the view's, so it can shrink. An app that tells its own height is taken at its word.
@@ -409,6 +424,7 @@ struct McpAppView: UIViewRepresentable {
     context.coordinator.view = view
     context.coordinator.html = html
     context.coordinator.onHeight = onHeight
+    context.coordinator.onGone = onGone
     context.coordinator.follow(data, result)
     view.loadHTMLString(html, baseURL: nil)
     return view
@@ -416,6 +432,7 @@ struct McpAppView: UIViewRepresentable {
 
   func updateUIView(_ view: WKWebView, context: UIViewRepresentableContext<McpAppView>) {
     context.coordinator.onHeight = onHeight
+    context.coordinator.onGone = onGone
     guard context.coordinator.html != html else { return }
     context.coordinator.html = html
     context.coordinator.reloaded()
@@ -426,11 +443,14 @@ struct McpAppView: UIViewRepresentable {
     weak var view: WKWebView?
     var html = ""
     var onHeight: ((CGFloat) -> Void)?
+    var onGone: () -> Void = {}
     /// What the app's `toolResult` path holds, as JSON, and what was last sent of it.
     private var result: String?
     private var sent: String?
     private var initialized = false
     private var watching: AnyCancellable?
+    /// When its process last ended.
+    private var ended: Date?
 
     /// Keeps up with `path` in `data`.
     func follow(_ data: DataModel?, _ path: String?) {
@@ -458,6 +478,19 @@ struct McpAppView: UIViewRepresentable {
     private func send(_ message: JSON) {
       let quoted = String(decoding: (try? JSONEncoder().encode(message.text)) ?? Data(), as: UTF8.self)
       view?.evaluateJavaScript("window.__mcpHost(\(quoted))")
+    }
+
+    /// iOS ends a page's process to have its memory back, and WebKit can't load a page made from a
+    /// string again. One that ends again within a minute would only do it again: it can't be shown.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      let again = ended.map { Date().timeIntervalSince($0) < 60 } ?? false
+      ended = Date()
+      guard !again else {
+        Crashes.shared.failed("page", "A page can't be shown: its process ended as soon as it was loaded again", webView.accessibilityLabel ?? "")
+        return onGone()
+      }
+      reloaded()
+      webView.loadHTMLString(html, baseURL: nil)
     }
 
     /// Nothing in it zooms.

@@ -14,7 +14,8 @@
 //! the host (`WebView::messages`), and the host's answers arrive as `message` events from that
 //! parent. Each page is served from its own address (`http://page.switch.invalid/<n>`) by the
 //! controller's resource handler, never the network; a sandboxed one with a CSP `sandbox` header
-//! (an opaque origin), and that address counted a secure context.
+//! (an opaque origin), and that address counted a secure context. One that went blank is loaded
+//! again (webview_health.rs).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -26,8 +27,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
-    FocusChangedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ScriptDialogOpeningEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler,
+    FocusChangedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler, ScriptDialogOpeningEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, HGDIOBJ, RGN_DIFF, SetWindowRgn};
@@ -37,6 +38,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetActiveWindow,
 use windows::Win32::UI::Shell::{DefSubclassProc, SHCreateMemStream, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
+
+pub use crate::webview_health::on_trouble;
+use crate::webview_health::{Health, WATCH, trouble};
 
 /// Where every page is served from: the controller answers it, nothing goes out.
 const PAGE_HOST: &str = "http://page.switch.invalid/";
@@ -82,6 +86,7 @@ pub enum Source<'a> {
 struct Shared {
     /// What the page posts to its parent.
     tx: UnboundedSender<String>,
+    health: Health,
     /// The wheel's up and down go on to the window.
     forward_wheel: Cell<bool>,
     /// The app hands it the keys itself until then (a live screen opened, Copy sent).
@@ -117,8 +122,6 @@ thread_local! {
     static ORDER: Cell<u64> = const { Cell::new(0) };
     /// Each window's draw, and the last one its pages were put in place for.
     static DRAWS: RefCell<HashMap<gpui::WindowId, (u64, u64)>> = RefCell::default();
-    /// The windows whose pages wait for the next frame to be put in place, if their draw didn't.
-    static PLACING: RefCell<std::collections::HashSet<gpui::WindowId>> = RefCell::default();
     /// WebView2's environment, made once: what waits for it meanwhile.
     static ENV: RefCell<EnvState> = const { RefCell::new(EnvState::None) };
     /// The appearance pages are shown in: None follows the system.
@@ -141,7 +144,6 @@ enum EnvState {
     None,
     Making(Vec<Box<dyn FnOnce(Option<ICoreWebView2Environment>)>>),
     Ready(ICoreWebView2Environment),
-    Failed,
 }
 
 fn next_order() -> u64 {
@@ -179,14 +181,14 @@ fn runtime() -> bool {
         }
         let v = !take(|p| unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), p) }).is_empty();
         if !v {
-            log::warn!("webview: no WebView2 runtime; pages stay empty");
+            trouble("No page can be shown: WebView2's runtime isn't installed");
         }
         h.set(Some(v));
         v
     })
 }
 
-/// Runs `f` with WebView2's environment once it's made (None if it can't be).
+/// Runs `f` with WebView2's environment once it's made (None if it can't be; the next page tries).
 fn with_env(f: impl FnOnce(Option<ICoreWebView2Environment>) + 'static) {
     let start = ENV.with(|e| {
         let mut e = e.borrow_mut();
@@ -195,11 +197,6 @@ fn with_env(f: impl FnOnce(Option<ICoreWebView2Environment>) + 'static) {
                 let env = env.clone();
                 drop(e);
                 f(Some(env));
-                false
-            }
-            EnvState::Failed => {
-                drop(e);
-                f(None);
                 false
             }
             EnvState::Making(waiting) => {
@@ -221,7 +218,7 @@ fn with_env(f: impl FnOnce(Option<ICoreWebView2Environment>) + 'static) {
                 &mut *e.borrow_mut(),
                 match &env {
                     Some(env) => EnvState::Ready(env.clone()),
-                    None => EnvState::Failed,
+                    None => EnvState::None,
                 },
             );
             match was {
@@ -257,7 +254,7 @@ fn with_env(f: impl FnOnce(Option<ICoreWebView2Environment>) + 'static) {
     if let Err(e) = unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler) } {
         log::warn!("webview: WebView2's environment failed: {e}");
         // Answered now: nothing will call back.
-        let waiting = ENV.with(|e| match std::mem::replace(&mut *e.borrow_mut(), EnvState::Failed) {
+        let waiting = ENV.with(|e| match std::mem::replace(&mut *e.borrow_mut(), EnvState::None) {
             EnvState::Making(w) => w,
             _ => vec![],
         });
@@ -278,8 +275,9 @@ fn parent_shim(forward: bool) -> String {
 if (window.top !== window) return;
 const wv = window.chrome && window.chrome.webview;
 if (!wv) return;
-const send = (m) => {{ try {{ wv.postMessage(m); }} catch (e) {{}} }};
-const post = (m) => send(JSON.stringify(m));
+const send = (m) => {{ try {{ wv.postMessage(m); }} catch (e) {{}} }};{WATCH}
+const watch = watching((m) => send(JSON.stringify(m)));
+const post = (m) => {{ watch.says(m); send(JSON.stringify(m)); }};
 // The parent is made as it's first reached (a page's script, its document there by then): made
 // as the document starts, it would be the document's root.
 let host = null;
@@ -321,6 +319,7 @@ const hear = (m) => {{
   const h = parent();
   try {{ ev = new MessageEvent("message", {{ data: m, origin: "*", source: h.window === h ? h : null }}); }} catch (e) {{ ev = new MessageEvent("message", {{ data: m, origin: "*" }}); }}
   window.dispatchEvent(ev);
+  watch.hears(m);
 }};
 Object.defineProperty(window, "__switchHost", {{ value: hear, configurable: false }});
 }})();"#
@@ -722,7 +721,7 @@ impl WebView {
             }
         }
         let (tx, rx) = unbounded();
-        let shared = Rc::new(Shared { tx, forward_wheel: Cell::new(true), granted: Cell::new(None), host, clip, wheel_rest: Cell::new(0.) });
+        let shared = Rc::new(Shared { health: Health::new(tx.clone()), tx, forward_wheel: Cell::new(true), granted: Cell::new(None), host, clip, wheel_rest: Cell::new(0.) });
         let sandbox = match &source {
             Source::Sandboxed { sandbox, .. } => Some(*sandbox),
             Source::Framed(_) => Some(Sandbox::default()),
@@ -763,17 +762,18 @@ impl WebView {
         });
         let weak = Rc::downgrade(&view);
         with_env(move |env| {
-            let Some(env) = env else { return };
-            if weak.upgrade().is_none() {
+            let Some(held) = weak.upgrade() else { return };
+            let Some(env) = env else {
+                held.shared.health.gone("WebView2's environment failed");
                 return;
-            }
+            };
             let weak2 = weak.clone();
             let env2 = env.clone();
             let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
                 let Some(controller) = result.as_ref().ok().and(controller) else {
                     // A page gone before it was made is aborted, as it should be.
-                    if weak2.strong_count() > 0 {
-                        log::warn!("webview: WebView2 made no page: {:?}", result.err());
+                    if let Some(view) = weak2.upgrade() {
+                        view.shared.health.gone(&format!("WebView2 made no page: {:?}", result.err()));
                     }
                     return Ok(());
                 };
@@ -784,7 +784,7 @@ impl WebView {
                     return Ok(());
                 };
                 if let Err(e) = view.made(controller, &env2, Made { html, page, sandbox, allowed, frame, first }) {
-                    log::warn!("webview: page setup failed: {e}");
+                    view.shared.health.gone(&format!("its setup failed: {e}"));
                 }
                 Ok(())
             }));
@@ -796,7 +796,7 @@ impl WebView {
                 unsafe { env10.CreateCoreWebView2ControllerWithOptions(clip, &options, &made) }
             })();
             if let Err(e) = r {
-                log::warn!("webview: WebView2 made no page: {e}");
+                held.shared.health.gone(&format!("WebView2 made no page: {e}"));
             }
         });
         if !cx.has_global::<Pages>() {
@@ -842,15 +842,42 @@ impl WebView {
                 web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js.as_str()), None)?;
             }
             let mut token = 0i64;
-            // What the page posts to its parent.
-            let s = shared.clone();
+            // What the page posts to its parent, and whether it's up.
+            let (s, page) = (shared.clone(), HSTRING::from(m.page.as_str()));
             web.add_WebMessageReceived(
-                &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-                    if let Some(args) = args {
-                        let text = take(|p| args.TryGetWebMessageAsString(p));
-                        if !text.is_empty() {
-                            s.heard(text);
+                &WebMessageReceivedEventHandler::create(Box::new(move |web, args| {
+                    let (Some(web), Some(args)) = (web, args) else { return Ok(()) };
+                    let text = take(|p| args.TryGetWebMessageAsString(p));
+                    match s.health.heard(&text) {
+                        Some(true) => web.Navigate(&page)?,
+                        Some(false) => {}
+                        None if text.is_empty() => {}
+                        None => s.heard(text),
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            // Its process ended: it's loaded again, in a new one. The browser's own takes every page
+            // with it, and the next page made starts another.
+            let (s, page) = (shared.clone(), HSTRING::from(m.page.as_str()));
+            web.add_ProcessFailed(
+                &ProcessFailedEventHandler::create(Box::new(move |web, args| {
+                    let (Some(web), Some(args)) = (web, args) else { return Ok(()) };
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    args.ProcessFailedKind(&mut kind)?;
+                    match kind {
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED if s.health.blank("its process ended", true) => web.Navigate(&page)?,
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                            ENV.with(|e| {
+                                let mut e = e.borrow_mut();
+                                if matches!(*e, EnvState::Ready(_)) {
+                                    *e = EnvState::None;
+                                }
+                            });
+                            s.health.gone("WebView2's process ended");
                         }
+                        _ => {}
                     }
                     Ok(())
                 })),
@@ -1077,7 +1104,8 @@ impl WebView {
         }
     }
 
-    /// What the page posts to its parent, as JSON text, once (the host's to read).
+    /// What the page posts to its parent, as JSON text, once (the host's to read). They end while the
+    /// page is still held only when it's gone for good.
     pub fn messages(&self) -> Option<UnboundedReceiver<String>> {
         self.inbox.borrow_mut().take()
     }
@@ -1111,6 +1139,11 @@ impl WebView {
         unsafe {
             let _ = SetWindowTextW(self.shared.clip, &HSTRING::from(title));
         }
+    }
+
+    /// What a report calls it.
+    pub fn named(&self, name: &str) {
+        self.shared.health.named(name);
     }
 
     /// Whether clicks go through to the window under it: a window that's off takes none.
@@ -1373,13 +1406,7 @@ pub fn start_frame(window: &mut Window, cx: &mut App) {
     if !mine {
         return;
     }
-    if !PLACING.with(|p| p.borrow_mut().insert(id)) {
-        return;
-    }
-    window.on_next_frame(move |_, cx| {
-        PLACING.with(|p| p.borrow_mut().remove(&id));
-        apply_window(id, cx);
-    });
+    window.on_next_frame(move |_, cx| apply_window(id, cx));
 }
 
 /// Edit ▸ Copy from the menus a click on `window` opened, while a page had the keys: copies what's

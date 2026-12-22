@@ -2,7 +2,7 @@
 //! once with no animation (the desktop's `bun/still.ts`), keeping its bottom edge, whether it's on screen,
 //! the app's own panels, and the app's appearance.
 
-use gpui::Window;
+use gpui::{App, Window};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSRunningApplication, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowOcclusionState};
@@ -27,10 +27,12 @@ pub fn still(window: &Window) {
     }
 }
 
-/// Hides the window (ordered out); the app keeps running.
-pub fn hide(window: &Window) {
+/// Hides the window (ordered out); the app keeps running. Once this update is over: AppKit makes the
+/// next window key within the call, and gpui, asked for that window's frame while the app is
+/// updating, would drop what waits for it.
+pub fn hide(window: &Window, cx: &App) {
     if let Some(w) = ns_window(window) {
-        w.orderOut(None);
+        cx.foreground_executor().spawn(async move { w.orderOut(None) }).detach();
     }
 }
 
@@ -41,11 +43,10 @@ pub fn set_alpha(window: &Window, alpha: f64) {
     }
 }
 
-/// Shows the window and brings it forward.
-pub fn show(window: &Window) {
-    if let Some(w) = ns_window(window) {
-        w.makeKeyAndOrderFront(None);
-    }
+/// Shows the window and brings it forward, once this update is over, as hiding it does: gpui's own
+/// way waits. Made key within the update, its pages' next frame was dropped, and they stayed hidden.
+pub fn show(window: &Window, _cx: &App) {
+    window.activate_window();
 }
 
 /// Whether the window is on screen and not hidden behind others.
@@ -58,9 +59,11 @@ pub fn bottom(window: &Window) -> Option<f64> {
     ns_window(window).map(|w| w.frame().origin.y)
 }
 
-/// Moves the window up or down so its bottom edge is at `y`, within its display's work area.
-pub fn set_bottom(window: &Window, y: f64) {
-    if let Some(w) = ns_window(window) {
+/// Moves the window up or down so its bottom edge is at `y`, within its display's work area, once
+/// this update is over: AppKit tells gpui of the move within the call, which it would drop.
+pub fn set_bottom(window: &Window, y: f64, cx: &App) {
+    let Some(w) = ns_window(window) else { return };
+    let moved = async move {
         let f = w.frame();
         let mut at = f.origin;
         at.y = y;
@@ -68,7 +71,8 @@ pub fn set_bottom(window: &Window, y: f64) {
             at.y = at.y.max(area.origin.y).min(area.origin.y + area.size.height - f.size.height);
         }
         w.setFrameOrigin(at);
-    }
+    };
+    cx.foreground_executor().spawn(moved).detach();
 }
 
 /// The standard About panel.

@@ -196,8 +196,8 @@ pub fn fit(window: &mut Window, height: f32) {
     // gpui keeps the top edge as it resizes; once it has, the window goes back down to its bottom.
     window.resize(size(width, px(height.min(720.))));
     if let Some(y) = bottom {
-        window.on_next_frame(move |window, _| {
-            appkit::set_bottom(window, y);
+        window.on_next_frame(move |window, cx| {
+            appkit::set_bottom(window, y, cx);
         });
     }
 }

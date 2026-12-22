@@ -155,6 +155,41 @@ pub fn error_once(kind: &str, summary: &str, report: &str) {
     }
 }
 
+/// How gpui names what it does again by itself: a frame it couldn't draw, the next one draws.
+const DONE_AGAIN: [&str; 5] = ["reading power state", "rescheduling throttled frame", "drawing and presenting frame", "presenting frame", "scheduling follow-up frame"];
+
+/// The app's log: warnings and up, or as `RUST_LOG` says. No one reads an installed app's, so when
+/// gpui says there that it dropped work for good (what waited for a frame, a window's move), asked
+/// for while the app was already updating, it's a report too: page widgets stayed hidden till a
+/// relaunch, in silence.
+struct Log(env_logger::Logger);
+
+impl log::Log for Log {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        self.0.enabled(m)
+    }
+
+    fn log(&self, r: &log::Record) {
+        self.0.log(r);
+        if r.level() == log::Level::Error {
+            let said = r.args().to_string();
+            if said.contains("App borrow") && !DONE_AGAIN.iter().any(|w| said.starts_with(w)) {
+                error_once(&format!("{:?}:{:?}", r.file(), r.line()), &format!("gpui dropped work: {said}"), &said);
+            }
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+pub fn start_log() {
+    let log = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).build();
+    log::set_max_level(log.filter());
+    let _ = log::set_boxed_logger(Box::new(Log(log)));
+}
+
 /// Copies text, and reports a copy that didn't reach the clipboard: ⌘C that copied nothing is a
 /// failure, not a silence.
 pub fn copy_text(cx: &mut App, text: String) {

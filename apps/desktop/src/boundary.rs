@@ -44,8 +44,24 @@ fn failed(key: &str, cx: &App) -> bool {
     cx.try_global::<Failed>().is_some_and(|f| f.0.contains(key))
 }
 
-/// The fallback: a stop, "Can't show this", and Retry, which builds the section again.
+/// The fallback, whose Retry builds the section again.
 fn fallback(key: String, cx: &App) -> AnyElement {
+    cant_show(
+        &key.clone(),
+        move |cx| {
+            if cx.try_global::<Failed>().is_some() {
+                cx.global_mut::<Failed>().0.remove(&key);
+            }
+            // Its queries that failed are asked again.
+            crate::queries::retry_failed(cx);
+            cx.refresh_windows();
+        },
+        cx,
+    )
+}
+
+/// What stands where something couldn't be shown: a stop, "Can't show this", and Retry (`again`).
+pub fn cant_show(key: &str, again: impl Fn(&mut App) + 'static, cx: &App) -> AnyElement {
     let l = Look::get(cx);
     div()
         .flex()
@@ -62,14 +78,7 @@ fn fallback(key: String, cx: &App) -> AnyElement {
         .border_color(l.line2)
         .child(marks::stop(px(12.), &l))
         .child(div().flex_1().min_w_0().truncate().child("Can't show this"))
-        .child(button(gpui::ElementId::Name(format!("retry-{key}").into()), Btn::Key, true, &l).aria_label("Retry").child("Retry").on_click(move |_, _, cx| {
-            if cx.try_global::<Failed>().is_some() {
-                cx.global_mut::<Failed>().0.remove(&key);
-            }
-            // Its queries that failed are asked again.
-            crate::queries::retry_failed(cx);
-            cx.refresh_windows();
-        }))
+        .child(button(gpui::ElementId::Name(format!("retry-{key}").into()), Btn::Key, true, &l).aria_label("Retry").child("Retry").on_click(move |_, _, cx| again(cx)))
         .into_any_element()
 }
 
@@ -123,24 +132,7 @@ pub fn failed_read(key: &str, reason: &str, again: impl Fn(&mut App) + 'static, 
         cx.default_global::<Told>().0.insert(told);
         crate::platform::watch::error(reason, reason);
     }
-    let l = Look::get(cx);
-    div()
-        .flex()
-        .flex_none()
-        .w_full()
-        .h(u(24.))
-        .items_center()
-        .gap(u(10.))
-        .px(u(8.))
-        .text_size(u(12.))
-        .line_height(u(16.))
-        .text_color(l.ink)
-        .border_b(px(l.w2))
-        .border_color(l.line2)
-        .child(marks::stop(px(12.), &l))
-        .child(div().flex_1().min_w_0().truncate().child("Can't show this"))
-        .child(button(gpui::ElementId::Name(format!("retry-{key}").into()), Btn::Key, true, &l).aria_label("Retry").child("Retry").on_click(move |_, _, cx| again(cx)))
-        .into_any_element()
+    cant_show(key, again, cx)
 }
 
 /// A view's whole render as a section of its own, `kind` and the view telling it from others.

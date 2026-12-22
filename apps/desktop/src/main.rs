@@ -110,7 +110,7 @@ gpui::actions!(switch_app, [Quit]);
 
 fn main() {
     let started = Instant::now();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    platform::watch::start_log();
     // `--dictation`: Windows' dictation helper, as dictation.rs runs it (the Mac's is a Swift one).
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--dictation") {
@@ -253,8 +253,9 @@ fn main() {
 }
 
 /// What the kit (`switch_ui`) asks of the app: its pages under what floats, its shortcuts' keys, its
-/// checked copy, and on Windows its own window drags.
+/// checked copy, and on Windows its own window drags. And what went wrong with a page, for a report.
 fn install_hooks() {
+    webview::on_trouble(|what| platform::watch::error_once(what, what, what));
     switch_ui::hooks::install(switch_ui::hooks::Hooks {
         cover: webview::cover,
         cut: webview::cut,

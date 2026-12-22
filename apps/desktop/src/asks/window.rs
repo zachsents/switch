@@ -316,7 +316,7 @@ impl Render for AskWindow {
                                                         this.shown = true;
                                                         crate::platform::timing::opened("item", this.opened_at, window);
                                                         crate::platform::appkit::set_alpha(window, 1.);
-                                                        crate::platform::appkit::show(window);
+                                                        crate::platform::appkit::show(window, cx);
                                                         cx.notify();
                                                     }
                                                 })

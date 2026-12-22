@@ -70,11 +70,11 @@ pub fn opened(window: &mut Window, cx: &mut App) {
     let watcher = cx.new(|_| ());
     cx.set_global(Main(window.window_handle(), watcher.clone()));
     appkit::still(window);
-    window.on_window_should_close(cx, |window, _| {
+    window.on_window_should_close(cx, |window, cx| {
         if QUITTING.load(Ordering::Relaxed) {
             return true;
         }
-        appkit::hide(window);
+        appkit::hide(window, cx);
         false
     });
     let was = std::cell::Cell::new(window.is_window_active());
@@ -105,7 +105,7 @@ pub fn still_all(cx: &mut App) {
 /// ⌘W: the main window hides; a window of one thing closes.
 pub fn close(window: &mut Window, cx: &mut App) {
     if main_window(cx) == Some(window.window_handle()) {
-        appkit::hide(window);
+        appkit::hide(window, cx);
     } else {
         window.remove_window();
     }
@@ -114,7 +114,7 @@ pub fn close(window: &mut Window, cx: &mut App) {
 /// The main window back on screen and in front.
 pub fn show_main(cx: &mut App) {
     if let Some(main) = main_window(cx) {
-        let _ = main.update(cx, |_, window, _| appkit::show(window));
+        let _ = main.update(cx, |_, window, cx| appkit::show(window, cx));
     }
     cx.activate(true);
 }

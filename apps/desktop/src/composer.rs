@@ -124,9 +124,9 @@ fn open(aim: Option<String>, cx: &mut App) {
             cx.new(|cx| ComposerView::new(aim, front, window, cx))
         },
         |handle, cx| {
-            let view = handle.update(cx, |_, window, _| {
+            let view = handle.update(cx, |_, window, cx| {
                 // Shown once it's drawn, with no animation: key, without the app taking the front.
-                appkit::show(window);
+                appkit::show(window, cx);
             });
             if view.is_ok()
                 && let Ok(v) = handle.entity(cx)

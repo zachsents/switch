@@ -516,6 +516,16 @@ for the parent). `widgets/page.rs` answers the MCP Apps bridge.
   Checked on the mini by screen capture mid-scroll at 600 px/s over Home's agent page: the page and
   its row's rules stay together to the pixel (with the lead it was about 16 px).
   (the Metal layer's present-with-transaction flag isn't reachable: gpui's renderer resets it after each native frame.)
+- What waits for a frame can be lost: gpui drops it when it's asked for a frame while the app is
+  updating, as it is by AppKit when a window is made key within the call. So windows are ordered in,
+  ordered out and moved once the update is over (`platform/appkit.rs`), pages are asked for again by
+  every render and put in place without the frame when it's lost, and gpui's word that it dropped
+  work for good is a report (`platform/watch.rs`). Before, bringing the main window back could leave
+  every page in it hidden, loaded and never drawn, till the app was opened again.
+- A page that went blank (`base/src/webview_health.rs`: its process ended, its script failed before a
+  word, it was answered and never said it was ready) is loaded again, which WebKit can't do for one
+  made from a string; again within a minute, its part says "Can't show this", with Retry, unless it
+  may only be slow. Each is a report.
 - The wheel: the view hands the wheel's up and down to the window (the list under it) when it
   lies at its own height; across stays the page's, and a page that fills a window or a remote
   screen keeps it all. Over a part of the page that scrolls itself, that part takes it until it's
@@ -830,8 +840,10 @@ at 1600x1000, driven by real pointer and keys):
   - A sound's page, laid out at no height, is still shown to WebView2 as an empty pixel: a page never
     shown loads no media. Checked: an AudioPlayer's length showed, Play ran its time to 0:06 and
     WebView2 said its document played sound from start to end.
-  - No WebView2 runtime: `WebView::new` answers None and pages stay empty, the app as before
-    (checked with WEBVIEW2_BROWSER_EXECUTABLE_FOLDER pointing nowhere).
+  - No WebView2 runtime: `WebView::new` answers None and a page's part says "Can't show this", the app
+    as before (checked with WEBVIEW2_BROWSER_EXECUTABLE_FOLDER pointing nowhere).
+  - A page that went blank is loaded again, as on the Mac. WebView2's own process ending takes every
+    page with it: each says "Can't show this", and Retry starts another.
   The pages' data is in `%LOCALAPPDATA%\Switch\WebView2`. `SWITCH_GPUI_PAGES` probes build on
   Windows now (`shot.rs`'s and the galleries' AppKit parts behind cfg).
 
