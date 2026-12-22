@@ -85,7 +85,8 @@ nonisolated struct FlowLayout: Layout {
     for (i, frame) in frames.enumerated() {
       subviews[i].place(
         at: CGPoint(x: bounds.minX + frame.rect.minX, y: bounds.minY + frame.rect.minY), anchor: .topLeading,
-        proposal: ProposedViewSize(width: frame.asked.w, height: frame.asked.h))
+        // None left at all is still a width: 0 asks how narrow it goes.
+        proposal: ProposedViewSize(width: frame.asked.w.map { max($0, 0.01) }, height: frame.asked.h))
     }
   }
 
@@ -166,18 +167,18 @@ nonisolated struct FlowLayout: Layout {
       return min(content, len(styles[i].w, room) ?? .infinity, len(styles[i].maxW, room) ?? .infinity)
     }
 
-    /// What a kid adds to how narrow its parent goes.
-    mutating func least(_ i: Int, _ room: CGFloat?) -> CGFloat {
-      if styles[i].keep { return natural(i, room, height: nil) }
+    /// What a kid adds to how narrow its parent goes; one that never gives way along a row, all of it.
+    mutating func least(_ i: Int, _ room: CGFloat?, along: Bool = false) -> CGFloat {
+      if along, styles[i].keep { return natural(i, room, height: nil) }
       if case .pt? = styles[i].w { return natural(i, room, height: nil) }
-      return heldWidth(i, floor(i, room), room)
+      return heldWidth(i, styles[i].clip ? 0 : ask(i, 0, nil).width, room)
     }
 
     /// A kid's height at a width.
     mutating func height(_ i: Int, at w: CGFloat, _ room: CGFloat?) -> CGFloat {
       if let h = len(styles[i].h, room) { return heldHeight(i, h, room) }
       if let shape = styles[i].aspect, shape > 0 { return heldHeight(i, w / shape, room) }
-      return heldHeight(i, ask(i, w, nil).height, room)
+      return heldHeight(i, ask(i, max(w, 0.01), nil).height, room)
     }
 
     // The whole
@@ -240,9 +241,26 @@ nonisolated struct FlowLayout: Layout {
       }
       if w < 0 { w = 0 }
       let height = h ?? height(i, at: w, box.height)
-      let x = l.map { $0 + margin(i, 3) } ?? r.map { box.width - $0 - margin(i, 1) - w } ?? layout.left + margin(i, 3)
-      let y = t.map { $0 + margin(i, 0) } ?? b.map { box.height - $0 - margin(i, 2) - height } ?? layout.top + margin(i, 0)
+      let still = unplaced(i, CGSize(width: box.width - layout.across - w - marginAcross(i), height: box.height - layout.down - height - marginDown(i)))
+      let x = l.map { $0 + margin(i, 3) } ?? r.map { box.width - $0 - margin(i, 1) - w } ?? layout.left + margin(i, 3) + still.x
+      let y = t.map { $0 + margin(i, 0) } ?? b.map { box.height - $0 - margin(i, 2) - height } ?? layout.top + margin(i, 0) + still.y
       return Frame(rect: CGRect(x: x, y: y, width: w, height: height), asked: Asked(w: w, h: height))
+    }
+
+    /// Where a kid out of the line sits along a side its `place` says nothing of: as if it were alone
+    /// in the line, with `spare` left beside it.
+    func unplaced(_ i: Int, _ spare: CGSize) -> CGPoint {
+      guard case .flow(let flow) = layout.kind else { return .zero }
+      func across(_ spare: CGFloat) -> CGFloat {
+        switch styles[i].align ?? flow.align {
+        case .center: spare / 2
+        case .end: spare
+        case .stretch, .start, .baseline: 0
+        }
+      }
+      return flow.dir == .across
+        ? CGPoint(x: Flex.justified(flow.justify, left: spare.width, count: 1).0, y: across(spare.height))
+        : CGPoint(x: across(spare.width), y: Flex.justified(flow.justify, left: spare.height, count: 1).0)
     }
 
     // A leaf
@@ -289,7 +307,7 @@ nonisolated struct FlowLayout: Layout {
       if let given = givenWidth(i, w, height: len(styles[i].h, height)) { return heldWidth(i, given, w) }
       let room = max(0, w - marginAcross(i))
       if (styles[i].align ?? flow.align) == .stretch { return heldWidth(i, room, w) }
-      return heldWidth(i, min(natural(i, w, height: nil), max(room, least(i, w))), w)
+      return heldWidth(i, min(natural(i, w, height: nil), max(room, ask(i, 0, nil).width)), w)
     }
 
     mutating func downSize(_ flow: Jot.Flow, _ inner: Asked) -> CGSize {
@@ -313,7 +331,7 @@ nonisolated struct FlowLayout: Layout {
       let floor = len(styles[i].minH, room) ?? (scrolls && room != nil ? 0 : min(own, styles[i].h == nil ? own : ask(i, w, nil).height))
       let pad = (styles[i].pad[0] + styles[i].pad[2]) * k
       return Flex.Side(
-        base: styles[i].grow > 0 ? 0 : own, least: max(pad, floor), most: max(pad, len(styles[i].maxH, room) ?? .infinity), grow: styles[i].grow,
+        base: styles[i].grow > 0 ? pad : len(styles[i].h, room) ?? own, least: max(pad, floor), most: max(pad, len(styles[i].maxH, room) ?? .infinity), grow: styles[i].grow,
         keep: styles[i].keep, margin: marginDown(i))
     }
 
@@ -355,9 +373,12 @@ nonisolated struct FlowLayout: Layout {
     }
 
     mutating func side(_ i: Int, _ w: CGFloat?, height: CGFloat?) -> Flex.Side {
+      let most = len(styles[i].maxW, w) ?? .infinity
+      let pad = (styles[i].pad[1] + styles[i].pad[3]) * k
+      // One that grows starts from its padding alone.
       return Flex.Side(
-        base: styles[i].grow > 0 ? 0 : givenWidth(i, w, height: height) ?? ask(i, nil, nil).width, least: floor(i, w),
-        most: len(styles[i].maxW, w) ?? .infinity, grow: styles[i].grow, keep: styles[i].keep, margin: marginAcross(i))
+        base: styles[i].grow > 0 ? pad : givenWidth(i, w, height: height) ?? min(most, ask(i, nil, nil).width),
+        least: max(pad, floor(i, w)), most: max(pad, most), grow: styles[i].grow, keep: styles[i].keep, margin: marginAcross(i))
     }
 
     mutating func lines(_ flow: Jot.Flow, _ w: CGFloat, _ h: CGFloat?) -> [Line] {
@@ -412,7 +433,7 @@ nonisolated struct FlowLayout: Layout {
       guard !kids.isEmpty else { return .zero }
       let gaps = flow.gap * k * CGFloat(kids.count - 1)
       if inner.w == 0 {
-        let widths = kids.map { least($0, nil) + marginAcross($0) }
+        let widths = kids.map { least($0, nil, along: true) + marginAcross($0) }
         return CGSize(width: flow.wrap ? widths.max() ?? 0 : widths.reduce(gaps, +), height: 0)
       }
       let w = inner.w ?? kids.map { natural($0, nil, height: len(styles[$0].h, inner.h)) + marginAcross($0) }.reduce(gaps, +)

@@ -82,12 +82,21 @@ import XCTest
     let host = host()
     let widget = try await drawn(host, "tab")
     let secret = Array("hunter2-correct-horse")
-    for letter in secret { widget.send("n1", .input(["kind": "text", "text": .string(String(letter))])) }
-    widget.send("n1", .input(["kind": "text", "text": "swordfish-in-one-go"]))
+    widget.appeared()
+    // A key after each letter sends what was typed before it, so each goes on its own.
+    for letter in secret {
+      widget.send("n1", .input(["kind": "text", "text": .string(String(letter))]))
+      widget.send("n1", .input(["kind": "key", "key": "Tab"]))
+    }
+    widget.send("n1", .input(["kind": "text", "text": "swordfish-"]))
+    widget.send("n1", .input(["kind": "text", "text": "in-one-go"]))
+    // Typed as it goes off screen: still sent.
+    widget.gone()
+    func typed() -> [String] { sent.map { $0.body["args"] }.filter { $0["kind"].str == "type" }.map { $0["text"].str } }
     XCTAssertEqual(try written("swordfish-in-one-go"), [], "while it's going")
-    try await until { sent.count == secret.count + 1 }
-    let typed = sent.map { $0.body["value"]["text"].str }
-    XCTAssertEqual(typed.dropLast().joined(), String(secret), "in the order they were typed: \(sent.first?.body.text ?? "")")
+    try await until { typed().count == secret.count + 1 }
+    XCTAssertEqual(typed().last, "swordfish-in-one-go", "what's typed in one go is one call")
+    XCTAssertEqual(typed().dropLast().joined(), String(secret), "in the order they were typed: \(sent.first?.body.text ?? "")")
     XCTAssertTrue(sent.allSatisfy { $0.path.hasPrefix("widgets/brain/widget_act?id=") }, sent.first?.path ?? "")
     XCTAssertEqual(Set(sent.map(\.path)).count, sent.count, "each under its own id")
     try await Task.sleep(for: .seconds(1))
@@ -114,7 +123,7 @@ import XCTest
     unreachable = true
     let host = host()
     let widget = try await drawn(host, "tab")
-    for text in ["a", "b", "c"] { widget.send("n1", .input(["kind": "text", "text": .string(text)])) }
+    for x in 1...3 { widget.send("n1", .input(["kind": "click", "x": .number(Double(x)), "y": 1, "count": 1])) }
     func error() -> String {
       guard case .feed(let feed)? = widget.root?.find("n1")?.own.part else { return "no feed" }
       return feed.error
@@ -122,11 +131,11 @@ import XCTest
     try await until { !error().isEmpty }
     XCTAssertEqual(error(), "Can't reach the core")
     try await Task.sleep(for: .seconds(1))
-    XCTAssertEqual(sent.count, 1, "what was typed after it isn't sent on its own")
+    XCTAssertEqual(sent.count, 1, "what was done after it isn't sent on its own")
     unreachable = false
-    widget.send("n1", .input(["kind": "text", "text": "d"]))
+    widget.send("n1", .input(["kind": "click", "x": 4, "y": 1, "count": 1]))
     try await until { sent.count == 2 }
-    XCTAssertEqual(sent.last?.body["value"]["text"].str, "d", "the next one goes")
+    XCTAssertEqual(sent.last?.body["args"]["x"].number, 4, "the next one goes")
   }
 
   /// Asked for Jot, answered in today's format: drawn as today, whichever it was before.

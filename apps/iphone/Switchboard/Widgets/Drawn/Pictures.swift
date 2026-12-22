@@ -207,12 +207,27 @@ struct SvgPicture: View {
         self?.settle(.failure(Blobs.Failed(reason: "Didn't draw")))
       }
     }
-    let shot = WKSnapshotConfiguration()
-    shot.rect = CGRect(origin: .zero, size: box)
-    let image = try await view.takeSnapshot(configuration: shot)
-    // Its own size, whatever it was drawn at.
-    guard let bits = image.cgImage else { return image }
-    return UIImage(cgImage: bits, scale: CGFloat(bits.width) / max(size.width, 1), orientation: .up)
+    // As a page to print, not a picture of the screen, which is blank until WebKit next draws there.
+    let paper = WKPDFConfiguration()
+    paper.rect = CGRect(origin: .zero, size: box)
+    paper.allowTransparentBackground = true
+    return try Self.printed(try await view.pdf(configuration: paper), size: size, sharp: k * 2)
+  }
+
+  /// A PDF's first page as a picture of `size`, `sharp` pixels a point.
+  static func printed(_ pdf: Data, size: CGSize, sharp: CGFloat) throws -> UIImage {
+    guard let from = CGDataProvider(data: pdf as CFData), let page = CGPDFDocument(from)?.page(at: 1) else { throw Blobs.Failed(reason: "Didn't draw") }
+    let whole = page.getBoxRect(.mediaBox)
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = sharp
+    format.opaque = false
+    return UIGraphicsImageRenderer(size: size, format: format).image { drawn in
+      let cg = drawn.cgContext
+      cg.translateBy(x: 0, y: size.height)
+      cg.scaleBy(x: size.width / max(whole.width, 1), y: -size.height / max(whole.height, 1))
+      cg.translateBy(x: -whole.minX, y: -whole.minY)
+      cg.drawPDFPage(page)
+    }
   }
 
   private func made() -> WKWebView {

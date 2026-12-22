@@ -52,8 +52,10 @@ import XCTest
       }
     }
     walk(JSON.parse(data) ?? .null, [])
-    let whole: Set<String> = ["args", "input", "value"]
+    // A diff's rows are read as any JSON; a shader's `wgsl` is the desktop's, its `msl` the phone's.
+    let whole: Set<String> = ["args", "input", "value", "rows"]
     missed = missed.filter { name in !name.split(separator: ".").contains { whole.contains(String($0)) } || name.hasSuffix(".value") }
+    missed.remove("kids.wgsl")
     XCTAssertEqual(missed.sorted(), [])
   }
 

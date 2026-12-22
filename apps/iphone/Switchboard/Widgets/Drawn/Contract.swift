@@ -627,6 +627,12 @@ nonisolated enum Jot {
   struct Toast: Decodable, Equatable {
     let open: Bool
     let ms: Double
+
+    init(from decoder: Decoder) throws {
+      let f = try Fields(decoder)
+      open = try f("open")
+      ms = try f("ms")
+    }
   }
 
   struct Swipe: Decodable, Equatable {
@@ -985,22 +991,47 @@ nonisolated enum Jot {
     let name: String
     let values: [Double?]
     let ink: String?
+
+    init(from decoder: Decoder) throws {
+      let f = try Fields(decoder)
+      name = try f("name")
+      values = try f("values")
+      ink = try f.maybe("ink")
+    }
   }
 
   struct Slice: Decodable, Equatable {
     let label: String
     let value: Double
+
+    init(from decoder: Decoder) throws {
+      let f = try Fields(decoder)
+      label = try f("label")
+      value = try f("value")
+    }
   }
 
   struct Points: Decodable, Equatable {
     let name: String
     /// `x`, `y` and a size each.
     let points: [[Double]]
+
+    init(from decoder: Decoder) throws {
+      let f = try Fields(decoder)
+      name = try f("name")
+      points = try f("points")
+    }
   }
 
   struct Day: Decodable, Equatable {
     let date: String
     let value: Double
+
+    init(from decoder: Decoder) throws {
+      let f = try Fields(decoder)
+      date = try f("date")
+      value = try f("value")
+    }
   }
 
   // MARK: How it's sized, placed and painted
@@ -1024,11 +1055,27 @@ nonisolated enum Jot {
     var right: Len?
     var bottom: Len?
     var left: Len?
+
+    init(top: Len? = nil, right: Len? = nil, bottom: Len? = nil, left: Len? = nil) { (self.top, self.right, self.bottom, self.left) = (top, right, bottom, left) }
+
+    init(from decoder: Decoder) throws {
+      let f = try Fields(decoder)
+      top = try f.maybe("top")
+      right = try f.maybe("right")
+      bottom = try f.maybe("bottom")
+      left = try f.maybe("left")
+    }
   }
 
   struct Edge: Decodable, Equatable {
     let weight: Weight
     let ink: String?
+
+    init(from decoder: Decoder) throws {
+      let f = try Fields(decoder)
+      weight = try f("weight")
+      ink = try f.maybe("ink")
+    }
   }
 
   struct Paint: Decodable, Equatable {

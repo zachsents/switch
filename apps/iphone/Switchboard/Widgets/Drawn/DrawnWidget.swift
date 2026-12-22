@@ -310,6 +310,13 @@ import SwiftUI
       seen = Date()
       clock?.cancel()
       clock = nil
+      // What it holds a moment to send together (words typed in a live tab) still goes.
+      guard let at = woken, at - Self.now < 500 else { return }
+      clock = Task { [weak self] in
+        try? await Task.sleep(for: .milliseconds(max(8, at - Self.now)))
+        guard !Task.isCancelled, let self, self.drawn == 0 else { return }
+        self.after(self.engine.tick(Self.now))
+      }
     }
   }
 
