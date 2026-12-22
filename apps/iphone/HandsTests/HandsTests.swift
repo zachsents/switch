@@ -165,6 +165,19 @@ import XCTest
     }
   }
 
+  /// A day under words of its own opens the system's calendar, and the one tapped is said.
+  func testADayIsPicked() {
+    show([#"{"id":"day","part":"when","value":"2026-12-24","date":true,"time":false,"style":{"pad":[12,16,12,16]}}"#])
+    let picker = app.datePickers.firstMatch
+    XCTAssert(picker.waitForExistence(timeout: 10), app.debugDescription)
+    picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    let next = app.buttons.matching(NSPredicate(format: "label CONTAINS 'December 25'")).firstMatch
+    XCTAssert(next.waitForExistence(timeout: 10), "it opens: \(app.debugDescription)")
+    guard next.exists else { return }
+    next.tap()
+    hears(#"day {"event":"change","value":"2026-12-25""#)
+  }
+
   /// Heard with the focus in the widget; not with it in a field beside it, nor with it nowhere.
   func testShortcutsAreTheWidgetsOwn() {
     let kids = [

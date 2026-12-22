@@ -550,17 +550,12 @@ private struct JotWhen: View {
   var body: some View {
     let named = when.value.isEmpty
     Group {
-      if when.seconds && when.time && !named {
-        // The system's picker has no seconds: its time under words that do.
+      if !named {
+        // The system's picker under words of its own: it has no seconds, and the first one drawn says
+        // its day shorter than it measured it, off the line's start.
         HStack(spacing: 6) {
-          if when.date { line(.date) }
-          Text(clock.string(from: chosen)).font(.body).monospacedDigit().foregroundStyle(SIS.ink)
-            .padding(.horizontal, 11).padding(.vertical, 6)
-            .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
-            .allowsHitTesting(false).accessibilityHidden(true)
-            .background { line(.hourAndMinute).fixedSize().scaleEffect(x: 1.5).mask(Color.clear).accessibilityValue(clock.string(from: chosen)) }
-            .contentShape(.rect)
-            .clipped()
+          if when.date { words(day.string(from: chosen), .date) }
+          if when.time { words(clock.string(from: chosen), .hourAndMinute) }
         }
       } else {
         line(when.date && when.time ? [.date, .hourAndMinute] : when.time ? .hourAndMinute : .date)
@@ -579,6 +574,16 @@ private struct JotWhen: View {
     .when(named) { $0.accessibilityValue(when.placeholder.isEmpty ? "Not set" : when.placeholder) }
   }
 
+  private func words(_ words: String, _ parts: DatePickerComponents) -> some View {
+    Text(words).font(.body).monospacedDigit().foregroundStyle(SIS.ink)
+      .padding(.horizontal, 11).padding(.vertical, 6)
+      .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
+      .allowsHitTesting(false).accessibilityHidden(true)
+      .background { line(parts).fixedSize().scaleEffect(x: 1.5).mask(Color.clear).accessibilityValue(words) }
+      .contentShape(.rect)
+      .clipped()
+  }
+
   private func line(_ parts: DatePickerComponents) -> some View {
     DateLine(
       selection: Binding(get: { chosen }, set: { change(.string(write($0))) }), parts: parts,
@@ -595,11 +600,19 @@ private struct JotWhen: View {
     return Locale(components: parts)
   }
 
-  /// A time in words, to the second.
+  /// A day in words, as the system's picker says it.
+  private var day: DateFormatter {
+    let day = DateFormatter()
+    day.locale = locale
+    day.dateStyle = .medium
+    return day
+  }
+
+  /// A time in words, to the second when it asks.
   private var clock: DateFormatter {
     let clock = DateFormatter()
     clock.locale = locale
-    clock.setLocalizedDateFormatFromTemplate("jms")
+    clock.setLocalizedDateFormatFromTemplate(when.seconds ? "jms" : "jm")
     return clock
   }
 
