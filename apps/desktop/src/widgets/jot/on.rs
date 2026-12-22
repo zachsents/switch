@@ -671,7 +671,7 @@ pub fn paint_held(shared: &Shared, l: &Look, window: &mut Window) {
         // In an item: that line is lit. Between two: the line between them.
         if let Some(into) = &to.into {
             let at = shared.items.borrow().iter().find(|i| i.list == to.list && i.item == *into).map(|i| i.at);
-            for at in at {
+            if let Some(at) = at {
                 window.paint_quad(gpui::fill(at, l.ink.opacity(0.1)));
                 window.paint_quad(gpui::outline(at, l.ink, gpui::BorderStyle::Solid));
             }

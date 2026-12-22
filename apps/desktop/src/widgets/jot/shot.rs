@@ -215,7 +215,7 @@ fn more() -> View {
     };
     let items = (1..=20)
         .map(|i| {
-            let mut v = View::down(format!("long.{i}"), 0., vec![View::words(format!("long.{i}.t"), &format!("Line {i}"), 13., 16.)]).inset(4.);
+            let mut v = View::down(format!("long.{i}"), 0., vec![View::words(format!("long.{i}.t"), format!("Line {i}"), 13., 16.)]).inset(4.);
             v.on.item = i.to_string();
             v
         })

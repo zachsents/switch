@@ -135,7 +135,7 @@ impl WebPictures {
     /// off the main thread, and kept beside its own.
     pub fn turned(url: &str, by: u16, across: bool, down: bool, cx: &mut App) -> Option<Arc<Image>> {
         let own = Self::get(url, cx)?;
-        if by % 360 == 0 && !across && !down {
+        if by.is_multiple_of(360) && !across && !down {
             return Some(own);
         }
         let key = format!("{url}#turned-{by}-{across}-{down}");

@@ -1051,7 +1051,7 @@ fn swipe(d: Stateful<Div>, v: &View, end: &[MenuItem], start: &[MenuItem], p: &P
 }
 
 /// What turns a pager's pages: a swipe or the wheel its way, a page a swipe, and the arrows.
-fn turning(d: Stateful<Div>, v: &View, now: usize, pages: usize, down: bool, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+fn turning(d: Stateful<Div>, v: &View, (now, pages): (usize, usize), down: bool, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let l = p.look;
     // How far a swipe has gone, and whether it has turned the page already.
     let gone = p.at(&v.id).state("gone", window, cx, |_, _| (0f32, false, Instant::now()));
@@ -1119,7 +1119,7 @@ fn pager(d: Stateful<Div>, v: &View, index: usize, per: u32, p: &Pen, window: &m
             div().flex_none().w(relative(1. / per as f32)).flex().flex_col().child(draw::view(k, &pen, window, cx)).into_any_element()
         })
         .collect();
-    turning(d, v, now, pages, false, p, window, cx).child(div().relative().w_full().left(relative(-(now as f32))).flex().items_start().children(kids))
+    turning(d, v, (now, pages), false, p, window, cx).child(div().relative().w_full().left(relative(-(now as f32))).flex().items_start().children(kids))
 }
 
 /// Pages one under another. They're laid side by side, so each is as tall as the tallest (or as the
@@ -1154,7 +1154,7 @@ fn stacked(d: Stateful<Div>, v: &View, index: usize, per: u32, p: &Pen, window: 
         },
         |_, _, _, _| {},
     );
-    turning(d, v, now, pages, true, p, window, cx).child(div().relative().w_full().when(v.style.h.is_some(), |d| d.h_full()).flex().children(kids).child(measured.absolute().top_0().left_0().size_full()))
+    turning(d, v, (now, pages), true, p, window, cx).child(div().relative().w_full().when(v.style.h.is_some(), |d| d.h_full()).flex().children(kids).child(measured.absolute().top_0().left_0().size_full()))
 }
 
 #[cfg(test)]
