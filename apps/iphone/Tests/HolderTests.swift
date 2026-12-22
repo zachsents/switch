@@ -283,6 +283,18 @@ import XCTest
     XCTAssertFalse(asked.contains { $0.contains("jot") }, "\(asked)")
   }
 
+  /// A gauge's cells that aren't lit are never as dark as those that are.
+  func testAnUnlitCellIsPale() {
+    for dark in [false, true] {
+      let look = Jot.Look(dark: dark)
+      func light(_ hex: String) -> Double {
+        let (r, g, b, _) = JotInk.parts(hex)
+        return (r + g + b) / 3
+      }
+      XCTAssertLessThan(abs(light(look.strong) - light(look.bg)), abs(light(look.strong) - light(look.ink)), "\(look.strong) in \(dark ? "dark" : "light")")
+    }
+  }
+
   /// A shape's height ends on a pixel of the screen, never short of it.
   func testAHeightEndsOnAPixel() {
     let pixel = FlowLayout.pixel

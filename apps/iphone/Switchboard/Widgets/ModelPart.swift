@@ -157,10 +157,11 @@ struct ModelStudio: View {
     }
     .aspectRatio(aspect, contentMode: .fit)
     .frame(maxWidth: .infinity)
+    // The model's name is not its mark's.
+    .accessibilityLabel(name.isEmpty ? "Model" : name)
     .overlay(alignment: .topLeading) {
       if !wrong.isEmpty { WrongMark(words: wrong) }
     }
-    .accessibilityLabel(name.isEmpty ? "Model" : name)
     .task(id: Showing(src: src, look: look)) { await show(src) }
     .fullScreenCover(isPresented: $whole) {
       if let made { ModelWhole(scene: made.scene, framing: made.framing, name: name) }
