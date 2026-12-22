@@ -671,7 +671,8 @@ impl Cx<'_> {
         }
         let page = self.ui.env.spot == Spot::Window && self.ui.meta().fills;
         let v = View::new(self.id(n, i), Part::Markdown { md });
-        Some(if page { v.style(|s| s.pad = [16., 20., 16., 20.]) } else { self.inset(i, v, 4.) })
+        // As much room over it and under it as words of their own have.
+        Some(if page { v.style(|s| s.pad = [16., 20., 16., 20.]) } else { self.inset(i, v, if self.phone() { 8. } else { 4. }) })
     }
 
     pub fn diff(&mut self, n: &Rc<Node>, i: &In) -> Option<View> {
