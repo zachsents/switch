@@ -11,6 +11,8 @@ actions, and what it emits lands in the brain where each event type says (/docs/
 - approval: the drafts, the Send assist and the resolve_when for one approval card.
 - status: whether it can send at all (chat.db, Messages, its accounts, Automation).
 
+It records every message (texts.message) and every tapback put on one or taken off (texts.reaction).
+
 Each send is the entity text-send:<key> in comms/text-sends, observed again whenever it changes
 (delivered, read, failed), so an expectation or an ask can wait on it.
 
@@ -72,11 +74,15 @@ MAX_FILE_BYTES = 100 * 1024 * 1024
 app = sbmcp.Server(NAME, instructions=(
     "Texts from the user's Messages on this Mac: send (iMessage, RCS or SMS, files included) and see "
     "whether each one was delivered and read. send speaks for the user: only words he asked for or approved "
-    "(approval builds the card). check says where any send, message or conversation stands."))
+    "(approval builds the card). check says where any send, message or conversation stands. A tapback is the event "
+    "texts.reaction, never a message: watch a conversation's by payload.data.reaction.conversation (texts:<chat guid>, as "
+    "its messages' conversation), or one message's by payload.data.reaction.message; payload.sender.me is the user's own."))
 app.event("send", "A text sent through this tool, each time where it stands changes (sent, delivered, read, failed)",
           stream="comms/text-sends", kind="observation")
 app.event("message", "A message in Messages, from either side (who, which chat, its words and files), and again once the user reads it",
           stream="comms/imessage", kind="observation")
+app.event("reaction", "A tapback on a message in Messages, put on or taken off, by either side (who, which emoji, on which message and its words)",
+          stream="reactions/imessage", kind="observation")
 app.event("heartbeat", "How it is itself", stream=f"vitals/{NAME}", kind="observation", retention="signal")
 app.event("backfill_skipped", "Old iCloud Messages sync rows passed without recording them as new messages "
           "(how many, their row and time span, a digest of their ids; never their words)",
@@ -1238,6 +1244,28 @@ def db_born():
         return None
 
 
+# Messages writes a message's row a moment before the row that puts it in its chat.
+CHAT_SETTLE_S = 5
+settling = {"through": 0, "since": 0, "due": None}
+
+
+def settled(con, after, top, now):
+    """The last row whose chat is known: `top`, or the one before the first row still waiting for its
+    chat, for CHAT_SETTLE_S at most (one in Recently Deleted never has one). `due`: when that's up."""
+    settling["due"] = None
+    row = con.execute("SELECT min(m.ROWID) FROM message m LEFT JOIN chat_message_join j ON j.message_id = m.ROWID "
+                      "WHERE m.ROWID > ? AND m.ROWID <= ? AND j.chat_id IS NULL", (after, top)).fetchone()
+    first = row[0] if row else None
+    if first is None:
+        return top
+    if first > settling["through"]:
+        settling.update(through=top, since=now)
+    if now - settling["since"] >= CHAT_SETTLE_S:
+        return top
+    settling["due"] = settling["since"] + CHAT_SETTLE_S
+    return first - 1
+
+
 class ChatDbBehind(Exception):
     """chat.db, the same file, shows fewer rows than already read: its failure until it's past them."""
 
@@ -1293,9 +1321,9 @@ def sender_of(facts):
     return sender
 
 
-def emit_message(con, row):
+def emit_message(con, row, again=""):
     """Records one message, at the time it was sent (or, once read, when the user read it), so one
-    recorded late says when it happened."""
+    recorded late says when it happened. `again` marks one recorded before, said again."""
     body = message_body(con, row)
     facts = body["facts"]
     read = facts["read_by_user"]
@@ -1304,9 +1332,117 @@ def emit_message(con, row):
                "text": facts["text"] or ("File" if facts["files"] else ""), "at": sent_ms,
                "unread": not facts["from_me"] and not read, "channel": "texts"}
     read_ms = apple_ms(row["date_read"]) if read and not facts["from_me"] else None
-    app.emit("message", body, about=[body["entity"]], id=f"imessage:{row['guid']}:{'read' if read else 'new'}",
+    app.emit("message", body, about=[body["entity"]], id=f"imessage:{row['guid']}{again}:{'read' if read else 'new'}",
              sender=sender_of(facts), message=message, at=read_ms or sent_ms)
     return read
+
+
+TAPBACKS = {0: ("love", "❤️"), 1: ("like", "👍"), 2: ("dislike", "👎"), 3: ("laugh", "😂"), 4: ("emphasize", "‼️"),
+            5: ("question", "❓"), 6: ("emoji", None), 7: ("sticker", "🏷️")}
+"""associated_message_type 2000 + these puts one on a message, 3000 + these takes it off. The rest
+(a sticker laid on a message, a poll's votes) are no tapback."""
+TAPBACK = "(m.associated_message_type BETWEEN 2000 AND 2007 OR m.associated_message_type BETWEEN 3000 AND 3007)"
+REACTIONS_BACK_S = 3 * 86400
+"""A tapback older than this is history (an iCloud download, the first run): not recorded."""
+REACTIONS_KEPT_S = 14 * 86400
+"""How long one is looked at for being taken off: Messages may only delete its row."""
+
+
+def is_reaction(row):
+    return 2000 <= (row["associated_message_type"] or 0) < 4000
+
+
+def reacted_to(target):
+    """(message guid, part) of an associated_message_guid: p:<part>/<guid>, bp:<guid> or the guid."""
+    head, _, guid = (target or "").rpartition("/")
+    return (guid if head else guid.rpartition(":")[2]), (head[2:] if head.startswith("p:") else "0")
+
+
+def emit_reaction(con, row):
+    """Records one tapback, on or off, at the time it was made: who, which, and the message it's on."""
+    more = con.execute("SELECT * FROM message WHERE ROWID = ?", (row["rowid"],)).fetchone()
+    kind, emoji = TAPBACKS[row["associated_message_type"] % 1000]
+    if "associated_message_emoji" in more.keys():
+        emoji = more["associated_message_emoji"] or emoji
+    guid, part = reacted_to(more["associated_message_guid"])
+    on = con.execute(MESSAGE_ROWS + "WHERE m.guid = ?", (guid,)).fetchone()
+    message = public_message(con, on) if on else {}
+    from_me = bool(row["is_from_me"])
+    who = None if from_me else row["sender"]
+    facts = {"guid": row["guid"], "chat": (on["chat"] if on else None) or row["chat"], "from_me": from_me, "from": who,
+             "name": contact_name(who) if who else None, "reaction": kind, "emoji": emoji or "?",
+             "removed": row["associated_message_type"] >= 3000, "message": guid, "part": part,
+             "message_from_me": bool(on["is_from_me"]) if on else None, "message_text": (message.get("text") or "")[:500] or ("File" if message.get("files") else None),
+             "service": row["service"], "at": iso(apple_ms(row["date"]))}
+    record_reaction(facts, apple_ms(row["date"]))
+    kept = seen.setdefault("reactions", {})
+    if not facts["removed"]:
+        kept[row["guid"]] = {"rowid": row["rowid"], "at": (apple_ms(row["date"]) or 0) / 1000, "facts": facts}
+
+
+def record_reaction(facts, at, id=None):
+    who = "The user" if facts["from_me"] else (facts["name"] or (pretty(facts["from"]) if facts["from"] else "Someone"))
+    did = f"took {facts['emoji']} off" if facts["removed"] else f"reacted {facts['emoji']} to"
+    words_on = re.sub(r"\s+", " ", facts["message_text"] or "a message")[:120]
+    entity = f"imessage-reaction:{facts['guid']}"
+    about = f"imessage:{facts['message']}"
+    app.emit("reaction", {"entity": entity, "summary": f"{who} {did}: {words_on}", "facts": facts,
+                          "reaction": {"message": about, "conversation": f"texts:{facts['chat'] or facts['from']}",
+                                       "emoji": facts["emoji"], "at": at, "part": facts["part"], "removed": facts["removed"]}},
+             about=[about], id=id or entity, sender=sender_of(facts), at=at)
+
+
+def reactions_gone(con, now):
+    """Those taken off by Messages deleting their row, with no row saying so. One the same person's later
+    tapback replaced says itself, and one that went with its message (a chat deleted) is no news."""
+    kept = seen.setdefault("reactions", {})
+    for guid in [g for g, k in kept.items() if now - k["at"] > REACTIONS_KEPT_S]:
+        kept.pop(guid)
+    if not kept:
+        return
+    have = {r[0] for r in con.execute(f"SELECT guid FROM message WHERE guid IN ({','.join('?' * len(kept))})", list(kept))}
+    for guid in [g for g in kept if g not in have]:
+        k = kept.pop(guid)
+        facts = k["facts"]
+        targets = (f"p:{facts['part']}/{facts['message']}", f"bp:{facts['message']}", facts["message"])
+        later = con.execute("SELECT 1 FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id "
+                            f"WHERE m.associated_message_guid IN (?, ?, ?) AND {TAPBACK} AND m.ROWID > ? "
+                            "AND m.is_from_me = ? AND (m.is_from_me = 1 OR h.id = ?) LIMIT 1",
+                            (*targets, k["rowid"], int(facts["from_me"]), facts["from"])).fetchone()
+        there = con.execute("SELECT 1 FROM message WHERE guid = ?", (facts["message"],)).fetchone()
+        if there and not later:
+            ms = int(now * 1000)
+            record_reaction({**facts, "removed": True, "at": iso(ms)}, ms, id=f"imessage-reaction:{guid}:gone")
+
+
+def reactions_once(con, top, now, changed_db=True):
+    """Records each tapback since the last one it saw, and (chat.db changed) those since taken off. No message: nothing
+    here is unread, or moves a conversation's latest."""
+    since = int((now - REACTIONS_BACK_S - APPLE_EPOCH) * 1e9)
+    for row in con.execute(MESSAGE_ROWS + f"WHERE m.ROWID > ? AND m.ROWID <= ? AND m.date >= ? AND {TAPBACK} ORDER BY m.ROWID",
+                           (seen.get("reaction_rowid") or 0, top, since)).fetchall():
+        try:
+            emit_reaction(con, row)
+        except Exception as e:
+            skip(row, e)
+    seen["reaction_rowid"] = top
+    if changed_db:
+        reactions_gone(con, now)
+
+
+def chats_again(con, now):
+    """Once: the user's own messages of the last days, most of them recorded before Messages had put them
+    in their chat, said again with it. As one read again (`:read`), so none is news."""
+    if seen.get("chats_again") or not history_allowed(now):
+        return
+    for row in con.execute(MESSAGE_ROWS + "WHERE m.date >= ? AND m.is_from_me = 1 AND m.item_type = 0 "
+                           "AND m.associated_message_type = 0 AND c.guid IS NOT NULL ORDER BY m.ROWID",
+                           (int((now - REACTIONS_BACK_S - APPLE_EPOCH) * 1e9),)).fetchall():
+        try:
+            emit_message(con, row, again=":chat")
+        except Exception as e:
+            app.log(f"message {row['guid']} not said again with its chat: {type(e).__name__}: {e}")
+    seen["chats_again"] = True
 
 
 def skip(row, e):
@@ -1330,7 +1466,7 @@ def retry_skipped(con):
         seen["skipped"].pop(g)  # gone from Messages: nothing left to record
     for row in rows:
         try:
-            emit_message(con, row)
+            (emit_reaction if is_reaction(row) else emit_message)(con, row)
         except Exception as e:
             skip(row, e)
             continue
@@ -1436,6 +1572,10 @@ def messages_once(now=None, changed_db=True):
             seen["rowid"] = None
             seen.pop("live_rowid", None)
             seen.pop("live_emitted", None)
+            seen.pop("reaction_rowid", None)
+            seen.pop("reactions", None)
+            highest = 0
+        top = settled(con, highest or top, top, now)
         if seen["rowid"] is None:
             seen["rowid"] = max(0, top - BACKFILL)
         if seen.get("db_born") != born:
@@ -1523,6 +1663,8 @@ def messages_once(now=None, changed_db=True):
                     seen["unread"].pop(row["guid"], None)
         if allowed and len(rows) < MESSAGE_PAGE:
             seen["rowid"] = top
+        reactions_once(con, top, now, changed_db)
+        chats_again(con, now)
         save_seen()
         return seen["rowid"] >= top
     finally:
@@ -1692,6 +1834,8 @@ def watch():
             sweep_staged()
             last_beat = time.time()
         dues = [d for d in (next_due(x) for x in list(SENDS.values()) if x.get("watch")) if d]
+        if settling["due"]:
+            dues.append(settling["due"])
         until = min([last_beat + HEARTBEAT_S, *dues])
         if more and history["held"]:
             until = min(until, history["due"])

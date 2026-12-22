@@ -50,7 +50,7 @@ def build(rows, extra_columns=True):
 class Backfill(unittest.TestCase):
     def setUp(self):
         main.seen.clear()
-        main.seen.update({"rowid": 0, "unread": {}, "read_at": 0, "skipped": {}, "db_born": main.db_born()})
+        main.seen.update({"rowid": 0, "unread": {}, "read_at": 0, "skipped": {}, "db_born": main.db_born(), "chats_again": True})
         main.retried["done"] = True
         self.recorded, self.audits = [], []
         self.held = False

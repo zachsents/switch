@@ -97,7 +97,7 @@ export { defineRecord, RecordPayload } from "./record.ts"
 export type { Envelope, RecordEvent, RecordShape } from "./record.ts"
 export { BACKED_OUT_MS, BackedOut, Dwelled, left, Switched, uiEvents, Viewed } from "./ui.ts"
 export type { Moved, Seen, Stayed } from "./ui.ts"
-export { isSender, MESSAGE_SCHEMA, messageOf, SENDER_SCHEMA } from "./messages.ts"
+export { isSender, MESSAGE_SCHEMA, messageOf, reactionOf, SENDER_SCHEMA } from "./messages.ts"
 export {
   asked,
   buildRefusal,

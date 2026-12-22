@@ -3,8 +3,8 @@
 // knows no extension.
 import type { Database } from "bun:sqlite"
 
-import { messageOf } from "switch-ext-kit"
-import type { Received } from "switch-ext-kit"
+import { messageOf, reactionOf } from "switch-ext-kit"
+import type { Received, Sender } from "switch-ext-kit"
 import { keyString, livePerson } from "./contacts.ts"
 import type { Person } from "./contacts.ts"
 
@@ -21,12 +21,15 @@ export interface Sent {
   readonly me: number | null
 }
 
-// The types whose latest event is a message, each type found by a seek on the type index.
-export const MESSAGE_TYPES = `WITH RECURSIVE t(type) AS (
+// The types whose latest event has `path`, each type found by a seek on the type index.
+const typesWith = (path: string) => `WITH RECURSIVE t(type) AS (
     SELECT min(type) FROM events
     UNION ALL SELECT (SELECT min(type) FROM events WHERE type > t.type) FROM t WHERE t.type IS NOT NULL)
-  SELECT type FROM t WHERE type IS NOT NULL AND (SELECT json_extract(payload, '$.message.conversation') IS NOT NULL
+  SELECT type FROM t WHERE type IS NOT NULL AND (SELECT json_extract(payload, '${path}') IS NOT NULL
     FROM events e WHERE e.type = t.type ORDER BY seq DESC LIMIT 1)`
+
+export const MESSAGE_TYPES = typesWith("$.message.conversation")
+const REACTION_TYPES = typesWith("$.data.reaction.message")
 
 /** Every message's sender and conversation, newest first. */
 export const messagesIn = (db: Database): readonly Sent[] =>
@@ -122,4 +125,36 @@ export const saidWith = (
     }
   }
   return out.toSorted((a, b) => b.at - a.at).slice(0, limit)
+}
+
+/** A reaction that stands on a message: who put it there and which. */
+export interface Reacted {
+  readonly sender: Sender
+  readonly emoji: string
+}
+
+/** What stands on these messages, by their ids: each person's last recorded on each part, less those taken off. */
+export const reactionsOn = (db: Database, messages: readonly Received[]) => {
+  const rows = db
+    .query<{ payload: string }, [string]>(
+      `SELECT payload FROM events WHERE type IN (${REACTION_TYPES})
+         AND json_extract(payload, '$.data.reaction.message') IN (SELECT value FROM json_each(?))
+       ORDER BY seq`,
+    )
+    .all(JSON.stringify(messages.map((m) => m.id)))
+  const latest = new Map<string, NonNullable<ReturnType<typeof reactionOf>>>()
+  for (const row of rows) {
+    const r = reactionOf(parse(row.payload))
+    if (r !== null) {
+      const who = r.sender.me === true ? "me" : `${r.sender.via}:${r.sender.handle}`
+      latest.set(JSON.stringify([r.message, r.part ?? "", who]), r)
+    }
+  }
+  const on = new Map<string, Reacted[]>()
+  for (const r of [...latest.values()].toSorted((a, b) => a.at - b.at)) {
+    if (r.removed !== true) {
+      on.set(r.message, [...(on.get(r.message) ?? []), { sender: r.sender, emoji: r.emoji }])
+    }
+  }
+  return on
 }

@@ -26,7 +26,7 @@ import type { EventId, Line, Space, StoredEvent } from "@switch/brain"
 import { messagesIn, mine, peopleFor, saidWith } from "@switch/gateway"
 import type { Person } from "@switch/gateway"
 import type { Profile } from "@switch/models"
-import { isJson, messageOf } from "switch-ext-kit"
+import { isJson, messageOf, reactionOf } from "switch-ext-kit"
 import { Effect, Fiber, Option, Schema } from "effect"
 import type { Duration } from "effect"
 
@@ -143,7 +143,8 @@ const scriptLine = (e: StoredEvent): Line | null => {
 
 /**
  * An extension's event: its health has no line, nor its wake (a turn of its own), nor one about a
- * side thread of its own (its `side`: the thread's record says it); a message or a record says itself.
+ * side thread of its own (its `side`: the thread's record says it), nor a reaction to a message (it
+ * shows on the message); a message or a record says itself.
  */
 const extensionLine = (e: StoredEvent): Line | null | undefined => {
   if (
@@ -158,6 +159,7 @@ const extensionLine = (e: StoredEvent): Line | null | undefined => {
   if (
     e.type.endsWith(".heartbeat") ||
     isWake(e) ||
+    reactionOf(e.payload) !== null ||
     (isJson(e.payload) &&
       typeof e.payload.stream === "string" &&
       e.payload.stream.startsWith("vitals/"))

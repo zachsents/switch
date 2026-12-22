@@ -11,6 +11,8 @@ import threading
 import urllib.error
 import urllib.request
 
+from sbmcp import Refused
+
 API = "https://api.lugg.com/graphql"
 SITE = "https://lugg.com"
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
@@ -87,7 +89,7 @@ class Lugg:
     def location(self, address):
         hits = self.gql(AUTOCOMPLETE, {"search": address})["autocompleteLocations"] or []
         if not hits:
-            raise LuggError(f'Lugg found no place for "{address}"')
+            raise Refused(f'Lugg found no place for "{address}"')
         loc = self.gql(LOCATION, {"id": hits[0]["id"]})["location"]
         if not loc:
             raise LuggError(f'Lugg couldn\'t place "{address}"')

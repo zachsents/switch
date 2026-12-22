@@ -7,12 +7,13 @@ import { Brain, defineRead } from "@switch/brain"
 import { Effect, Schema } from "effect"
 
 import { defineApp, isJson, messageOf, tool } from "switch-ext-kit"
-import type { Received as Message } from "switch-ext-kit"
+import type { Received as Message, Sender } from "switch-ext-kit"
 import { stranger } from "./contacts.ts"
 import type { Person } from "./contacts.ts"
 import type { Directory } from "./owners.ts"
 import { ContactOwners, candidates, noOne, ownerOf } from "./owners.ts"
-import { MESSAGE_TYPES, messagesIn, saidWith } from "./people.ts"
+import { MESSAGE_TYPES, messagesIn, reactionsOn, saidWith } from "./people.ts"
+import type { Reacted } from "./people.ts"
 
 // Bound the response per contact as well as overall: one busy chat must not
 // crowd quieter people out of the history.
@@ -47,7 +48,7 @@ const recent = (db: Database): Message[] => {
   return out.toSorted((a, b) => b.at - a.at)
 }
 
-const whoOf = (directory: Directory, m: Message) => {
+const whoOf = (directory: Directory, m: { readonly sender: Sender }) => {
   if (m.sender.me === true) {
     return "Me"
   }
@@ -135,9 +136,19 @@ const inbox = tool(
     }),
 )
 
-/** A message as a conversation's line shows it. */
-const shown = (directory: Directory, m: Message, channels: boolean) => {
+/** A message as a conversation's line shows it, with the reactions on it. */
+const shown = (
+  directory: Directory,
+  m: Message,
+  channels: boolean,
+  on: ReadonlyMap<string, readonly Reacted[]>,
+) => {
   const who = whoOf(directory, m)
+  const reactions = (on.get(m.id) ?? []).map((r) => ({
+    who: whoOf(directory, r),
+    emoji: r.emoji,
+  }))
+  const marks = reactions.map((r) => ` [${r.emoji} ${r.who}]`).join("")
   return {
     who,
     mine: m.sender.me === true,
@@ -148,7 +159,8 @@ const shown = (directory: Directory, m: Message, channels: boolean) => {
     ),
     at: m.at,
     time: hhmm(m.at),
-    line: `${who}${channels ? ` (${m.channel ?? ""})` : ""}: ${clip(m.text, 200)}`,
+    ...(reactions.length > 0 && { reactions }),
+    line: `${who}${channels ? ` (${m.channel ?? ""})` : ""}: ${clip(m.text, 200)}${marks}`,
   }
 }
 
@@ -158,6 +170,7 @@ const none = { title: "", channel: "", conversation: "", messages: [] }
 const withPerson = (db: Database, p: Person, limit: number, directory: Directory) => {
   const ms = saidWith(db, messagesIn(db), p, Math.max(1, Math.min(1000, limit)), true).toReversed()
   const channels = [...new Set(ms.map((m) => m.channel ?? ""))]
+  const on = reactionsOn(db, ms)
   return {
     title: p.name,
     ...(p.id === "" ? {} : { person: p.id }),
@@ -165,7 +178,7 @@ const withPerson = (db: Database, p: Person, limit: number, directory: Directory
     channel: channels.join(", "),
     conversation: ms.at(-1)?.conversation ?? "",
     conversations: [...new Set(ms.map((m) => m.conversation))],
-    messages: ms.map((m) => shown(directory, m, channels.length > 1)),
+    messages: ms.map((m) => shown(directory, m, channels.length > 1, on)),
   }
 }
 
@@ -218,11 +231,12 @@ const threadRead = defineRead(
       .slice(0, input.limit ?? 12)
       .toReversed()
     const them = ms.find((m) => m.sender.me !== true) ?? first
+    const on = reactionsOn(db, ms)
     return {
       title: whoOf(directory, them),
       channel: first.channel,
       conversation: first.conversation,
-      messages: ms.map((m) => shown(directory, m, false)),
+      messages: ms.map((m) => shown(directory, m, false, on)),
     }
   },
 )
@@ -231,7 +245,7 @@ const thread = tool(
   "thread",
   {
     description:
-      "Messages, oldest first: one conversation by its id from inbox, or everything with a person on every channel. A person is found by who they are (name, phone, email, @handle or Contacts id): every phone, email and handle Contacts has for them, on texts, email and the rest. A name that fits several people returns them as candidates. Shows as a card in chat.",
+      "Messages, oldest first, each with the reactions on it: one conversation by its id from inbox, or everything with a person on every channel. A person is found by who they are (name, phone, email, @handle or Contacts id): every phone, email and handle Contacts has for them, on texts, email and the rest. A name that fits several people returns them as candidates. Shows as a card in chat.",
     readOnly: true,
     input: Schema.Struct({
       conversation: Schema.optionalKey(Schema.String),
