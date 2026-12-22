@@ -799,6 +799,12 @@ impl Cx<'_> {
             kids.push(line("t", &s.title, &l.ink));
         }
         kids.push(line("w", &b.times(self.ui, s), &l.ink2));
+        let from = b.share(s.start);
+        let long = b.share(s.end) - from;
+        // One too short for a word says none of them; its label has them all.
+        if long * self.ui.env.width.unwrap_or(400.) * 0.7 < 28. {
+            kids.clear();
+        }
         // Over it, so they never make it longer than it is.
         let (none, room) = (Some(Len::Pt(0.)), Some(Len::Pt(8.)));
         let mut said = View::down(format!("{name}.in"), 0., kids).style(|s| s.place = Some(Place { top: none, bottom: none, left: room, right: None }));
@@ -806,8 +812,7 @@ impl Cx<'_> {
             *justify = Justify::Center;
         }
         let mut v = View::down(&name, 0., vec![said]);
-        let from = b.share(s.start);
-        v.style = Style { w: Some(Len::Of { of: b.share(s.end) - from }), clip: true, place: Some(Place { top: Some(Len::Pt(1.)), bottom: Some(Len::Pt(1.)), left: Some(Len::Of { of: from }), right: None }), ..v.style };
+        v.style = Style { w: Some(Len::Of { of: long }), clip: true, place: Some(Place { top: Some(Len::Pt(1.)), bottom: Some(Len::Pt(1.)), left: Some(Len::Of { of: from }), right: None }), ..v.style };
         v.style.paint.bg = Some(ground);
         v.style.paint.lines[3] = Some(Edge { weight: Weight::Strong, ink: Some(lamp) });
         v.said = Said { role: Some(if still { Role::ListItem } else { Role::Button }), label: b.label(self.ui, s), ..Said::default() };
@@ -1096,6 +1101,9 @@ mod tests {
         let ticks: Vec<String> = ops(&mut m, "n2.scale", 400., 14.).into_iter().filter_map(|o| match o { Op::Text { t, .. } => Some(t.to_string()), _ => None }).collect();
         assert_eq!(ticks, ["0:00", "6:00", "12:00", "18:00", "24:00"]);
         assert_eq!(ops(&mut m, "n2.scale", 60., 14.).len(), 1, "only as many as there's room for");
+        let mut short = Made::with("col @day +spans London min:0 max:24 unit:h readonly\n", json!({ "day": [{ "track": "London", "start": 23, "end": 24 }] }));
+        let v = short.at("n1.s.r0");
+        assert!(v.kids[0].kids.is_empty() && v.said.label.contains("23:00"), "one too short for a word is only named: {:?}", v.said);
         m.key("n2.t0.room", "Enter");
         assert_eq!(m.get("day").as_array().unwrap().len(), 2);
     }

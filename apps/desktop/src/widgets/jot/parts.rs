@@ -579,7 +579,8 @@ pub fn house(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement
             let about = [title, by].into_iter().filter(|w| !w.is_empty()).cloned().collect::<Vec<_>>().join(", ");
             let (drawn, doing) = playback::heard(&url, about, &at, window, cx);
             tell(v, &doing, p, window, cx);
-            drawn
+            // It has room at its sides of its own; the view says how much there is.
+            div().mx(u(-8.)).child(drawn).into_any_element()
         }
         _ => div().into_any_element(),
     }

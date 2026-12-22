@@ -176,6 +176,10 @@ pub fn lay<D: Styled + ParentElement + InteractiveElement>(mut d: D, v: &View, p
     }
     if let Some(a) = s.aspect {
         d.style().aspect_ratio = Some(a);
+        // Its height follows the width it's held to, not the one it asked for.
+        if let (Some(Len::Pt(w)), None) = (s.max_w, s.max_h) {
+            d.style().max_size.height = Some(len(Len::Pt(w / a)).into());
+        }
     }
     let [t, r, b, le] = s.pad;
     if t != 0. {
