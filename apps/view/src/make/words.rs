@@ -24,6 +24,32 @@ pub(crate) fn spaced(unit: &str) -> String {
     if unit.starts_with(char::is_alphabetic) { format!(" {unit}") } else { unit.into() }
 }
 
+/// How much a diff's rows add and take away: words in prose, else lines. None when there are no rows.
+fn changed(rows: &Value, prose: bool) -> (Option<f64>, Option<f64>) {
+    let Some(rows) = rows.as_array().filter(|r| !r.is_empty()) else { return (None, None) };
+    let words = |v: Option<&Value>| v.map_or(0, |v| text(v).split_whitespace().filter(|w| w.contains(char::is_alphanumeric)).count());
+    let (mut added, mut removed) = (0, 0);
+    for r in rows {
+        let said = |k: &str| if prose { words(r.get(k)) } else { 1 };
+        match r.get("k").and_then(Value::as_str) {
+            Some("+") => added += said("t"),
+            Some("-") => removed += said("t"),
+            Some("~") if prose => {
+                for run in r.get("p").and_then(Value::as_array).into_iter().flatten() {
+                    match run.get(1).and_then(Value::as_f64) {
+                        Some(by) if by > 0. => added += words(run.get(0)),
+                        Some(by) if by < 0. => removed += words(run.get(0)),
+                        _ => {}
+                    }
+                }
+            }
+            Some("~") => (added, removed) = (added + 1, removed + 1),
+            _ => {}
+        }
+    }
+    (Some(added as f64), Some(removed as f64))
+}
+
 impl Cx<'_> {
     /// What a node says, run by run: its string, else its value, else its `#id`'s, in its formats.
     pub fn runs(&self, n: &Node, i: &In, lists: bool) -> (Option<String>, Vec<Run>) {
@@ -372,15 +398,17 @@ impl Cx<'_> {
         if rows.is_empty() {
             return None;
         }
-        let most = self.num(n, "max", i).map_or(rows.len(), |m| (m as usize).max(1));
+        // Five at most unless it says, the last of them how many more there are.
+        let most = self.num(n, "max", i).map_or(5, |m| (m as usize).max(1));
+        let shown = if rows.len() > most { most - 1 } else { rows.len() };
         let names: Vec<String> = rows.iter().filter_map(|r| ["name", "label", "title"].iter().filter_map(|k| r.get(*k)).map(|v| text(v).into_owned()).next()).collect();
-        let mut kids: Vec<View> = rows.iter().take(most).enumerate().map(|(k, r)| self.face(format!("{id}.{k}"), &who(r), size)).collect();
-        if rows.len() > most {
-            kids.push(self.face(format!("{id}.more"), &format!("+{}", rows.len() - most), size));
+        let mut kids: Vec<View> = rows.iter().take(shown).enumerate().map(|(k, r)| self.face(format!("{id}.{k}"), &who(r), size)).collect();
+        if rows.len() > shown {
+            kids.push(self.face(format!("{id}.more"), &format!("+{}", rows.len() - shown), size));
         }
-        // Each over the one before it, in a ring of the ground.
+        // Each over the one before it, short of its letters.
         for v in kids.iter_mut().skip(1) {
-            v.style.margin[3] = -size * 0.28;
+            v.style.margin[3] = -size * 0.18;
         }
         let v = View::across(id, 0., kids).said(|s| {
             s.role = Some(Role::Group);
@@ -619,6 +647,8 @@ impl Cx<'_> {
             _ => Value::Null,
         };
         let rows = jot_runtime::store::clean(&rows);
+        let prose = self.on(n, "prose", i);
+        let (added, removed) = changed(&rows, prose);
         // "–" is a title that isn't there.
         let title = Some(self.label(n, i)).filter(|t| !t.is_empty() && t != "–").unwrap_or_else(|| self.said(n, "title", i));
         // What it's of is said before its lines come.
@@ -629,9 +659,9 @@ impl Cx<'_> {
             title,
             before: self.said(n, "before", i),
             after: self.said(n, "after", i),
-            added: self.num(n, "added", i),
-            removed: self.num(n, "removed", i),
-            prose: self.on(n, "prose", i),
+            added: self.num(n, "added", i).or(added),
+            removed: self.num(n, "removed", i).or(removed),
+            prose,
             rows,
         }))
     }
@@ -685,9 +715,37 @@ mod tests {
     }
 
     #[test]
+    fn a_few_faces_and_how_many_more() {
+        let faces = |source: &str, count: usize| {
+            let who: Vec<Value> = (0..count).map(|k| serde_json::json!({ "name": format!("{k}") })).collect();
+            Made::with(source, serde_json::json!({ "who": who })).words().replace('\n', " ")
+        };
+        assert_eq!(faces("avatars @who\n", 5), "0 1 2 3 4");
+        assert_eq!(faces("avatars @who\n", 7), "0 1 2 3 +3");
+        assert_eq!(faces("avatars @who max:3\n", 7), "0 1 +5");
+    }
+
+    #[test]
     fn a_line_with_an_id_and_no_value_shows_what_the_id_holds() {
         let mut m = Made::with("kv\n  item \"Borrowed\" #loan fmt:usd\n  item \"Rate\" \"6%\" #rate\n", serde_json::json!({ "loan": 512000 }));
         let values: Vec<String> = m.view().kids.iter().filter_map(|k| if let Part::Pair { value, .. } = &k.part { Some(value.clone()) } else { None }).collect();
         assert_eq!(values, ["$512,000", "6%"]);
+    }
+
+    #[test]
+    fn a_diff_counts_what_it_changes() {
+        let count = |source: &str, rows: Value| {
+            let mut m = Made::with(source, serde_json::json!({ "rows": rows }));
+            let v = m.view();
+            let found = crate::made::find(&v, &|v| matches!(v.part, Part::Diff { .. })).map(|v| v.part.clone());
+            let Some(Part::Diff { added, removed, .. }) = found else { panic!("no diff\n{}", m.outline()) };
+            (added, removed)
+        };
+        let lines = serde_json::json!([{ "k": "=", "t": "one" }, { "k": "-", "t": "two words" }, { "k": "+", "t": "three" }, { "k": "+", "t": "four" }, { "k": "~", "p": [["a", 0], ["b", 1]] }]);
+        assert_eq!(count("diff @rows \"a.rs\"\n", lines.clone()), (Some(3.), Some(2.)));
+        assert_eq!(count("diff @rows \"a.rs\" added:9\n", lines), (Some(9.), Some(2.)), "said, it's as it's said");
+        // Prose is counted by its words, and marks aren't any.
+        let prose = serde_json::json!([{ "k": "-", "t": "gone for good" }, { "k": "~", "p": [["It was ", 0], ["very fine", -1], ["good –", 1], [".", 0]] }]);
+        assert_eq!(count("diff @rows \"Letter\" prose\n", prose), (Some(1.), Some(5.)));
     }
 }

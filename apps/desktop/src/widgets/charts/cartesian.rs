@@ -93,13 +93,19 @@ fn padded(d: AnyElement, l: &Look) -> AnyElement {
     div().px(l.z(8.)).py(l.z(8.)).child(d).into_any_element()
 }
 
-/// A scale held up to `max` and the limit: the axis then reaches them, from where it starts.
-fn reaching(scale: Scale, series: &[Series], max: Option<f64>, limit: Option<f64>, zero: bool) -> Scale {
-    let reach = [max, limit].into_iter().flatten().fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v))));
+/// The scale for series' values (their stacks', when stacked), held up to `max` and the limit: the axis then
+/// reaches them, from where it starts. It's ticked at its own marks, when it has some.
+fn value_axis(series: &[Series], count: usize, stacked: bool, zero: bool, shown: &Shown) -> Scale {
+    let reach = [shown.max, shown.limit].into_iter().flatten().reduce(f64::max);
+    if !shown.marks.is_empty() {
+        let (lo, hi) = scale::reach_of(series, count, stacked);
+        return scale::marked(&shown.marks, (lo, reach.map_or(hi, |r| r.max(hi))), zero);
+    }
+    let scale = scale::value_scale(series, count, stacked, zero);
     match reach.filter(|t| *t > scale.domain.1) {
         Some(top) => {
             let (lo, _) = scale::extent_of(series.iter().flat_map(|s| s.values.iter().copied())).unwrap_or((0., 0.));
-            scale::scale_of(lo.min(top), top, zero, false)
+            scale::scale_of(lo.min(top), top, zero || stacked, false)
         }
         None => scale,
     }
@@ -470,10 +476,10 @@ pub fn bars(labels: Vec<String>, series: Vec<Series>, stacked: bool, horizontal:
     if labels.is_empty() || !data::any_value(&series) {
         return None;
     }
+    let scale = value_axis(&series, labels.len(), stacked, true, &shown);
     let fig = shown.fig;
     let peak = (!shown.said && (stacked || series.len() == 1)).then(|| scale::peak_of(&(0..labels.len()).map(|j| scale::sum_at(&series, j)).collect::<Vec<_>>())).flatten();
     let peak_text = peak.map(|(_, v)| figure(v, &fig)).unwrap_or_default();
-    let scale = reaching(scale::value_scale(&series, labels.len(), stacked, true), &series, shown.max, shown.limit, true);
     let widest_said = if shown.said {
         let all = (0..labels.len()).flat_map(|j| if stacked { vec![scale::sum_at(&series, j)] } else { series.iter().map(|s| s.values[j]).collect() });
         all.flatten().map(|v| parts::width_up(&figure(v, &fig), &l, window)).fold(0., f32::max)
@@ -635,7 +641,7 @@ pub fn spread(values: &[f64], given: Option<f64>, shown: Shown, here: &At, windo
     let (first, last) = (bins.first().copied()?, bins.last().copied()?);
     let counts: Vec<Option<f64>> = bins.iter().map(|b| Some(b.count as f64)).collect();
     let most = scale::extent_of(counts.iter().copied()).map(|e| e.1).unwrap_or(0.);
-    let count_scale = scale::scale_of(0., most, true, true);
+    let count_scale = if shown.marks.is_empty() { scale::scale_of(0., most, true, true) } else { scale::marked(&shown.marks, (0., most), true) };
     let m = Rc::new(Hist {
         fig: shown.fig,
         // Counts as the axis writes a number left as it is: "1000", never "1K".
@@ -950,6 +956,7 @@ pub fn lines(labels: Vec<String>, xs: Vec<f64>, given: Vec<String>, series: Vec<
     if labels.is_empty() || !data::any_value(&series) {
         return None;
     }
+    let scale = value_axis(&series, labels.len(), stacked, area, &shown);
     let fig = shown.fig;
     let limit = shown.limit;
     let ends = if stacked || shown.said || series.len() > LABELLED {
@@ -964,7 +971,6 @@ pub fn lines(labels: Vec<String>, xs: Vec<f64>, given: Vec<String>, series: Vec<
             })
             .collect()
     };
-    let scale = reaching(scale::value_scale(&series, labels.len(), stacked, area), &series, shown.max, limit, area || stacked);
     let ticks = if given.len() == labels.len() { given } else { labels.clone() };
     let span = xs.iter().copied().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
     let m = Rc::new(Trend {
@@ -1223,7 +1229,7 @@ pub fn points(series: Vec<Points>, x_label: String, y_label: String, shown: Show
     let xe = scale::extent_of(series.iter().flat_map(|s| s.points.iter().map(|p| Some(p.x)))).unwrap_or((0., 0.));
     let ye = scale::extent_of(series.iter().flat_map(|s| s.points.iter().map(|p| Some(p.y)))).unwrap_or((0., 0.));
     let top = [Some(ye.1), shown.max, shown.limit].into_iter().flatten().fold(ye.1, f64::max);
-    let ys = scale::scale_of(ye.0, top, false, false);
+    let ys = if shown.marks.is_empty() { scale::scale_of(ye.0, top, false, false) } else { scale::marked(&shown.marks, (ye.0, top), false) };
     let m = Rc::new(Scatter {
         x_label,
         y_label,

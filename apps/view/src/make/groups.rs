@@ -191,7 +191,8 @@ fn swiped(kids: &[Rc<Node>]) -> Vec<(Rc<Node>, bool)> {
     out
 }
 
-fn slides(k: &Node) -> bool {
+/// Whether it's what a row slides aside to, not drawn in it.
+pub(super) fn slides(k: &Node) -> bool {
     k.part("actions").is_some() || k.prop("swipe").is_some() || k.options.iter().any(|o| o == "swipe")
 }
 
@@ -544,7 +545,7 @@ impl Cx<'_> {
         let now = self.ui.held(&g.sub("now"));
         let lit = !g.phone && now.open && now.n == 0. && now.at.as_deref() == Some(&one.key);
         let stop = now.at.as_deref().and_then(|at| g.place(at)).or_else(|| g.picked(self.ui).first().copied()).unwrap_or(0) == k;
-        let inner = In { picked, lit, ..i.at(&one.at) };
+        let inner = In { picked, lit, slides: g.has("swipe"), ..i.at(&one.at) };
         let mut kids = self.each(&one.kids, &if one.kids.len() > 1 && i.lay == Lay::Line { inner.boxed() } else { inner.clone() });
         if kids.is_empty() {
             return None;
@@ -695,7 +696,7 @@ impl Cx<'_> {
             return v;
         }
         if self.ui.held(&g.sub("acts")).at.as_deref() == Some(&one.key) {
-            let line = i.line();
+            let line = In { slides: false, ..i.line() };
             let mut kids = vec![View::down(format!("{}.body", v.id), 0., v.kids).style(|s| s.grow = 1.)];
             kids.extend(acts.iter().filter_map(|(b, _)| self.node(b, &line)));
             let x = self.sizes().inset;
@@ -1261,6 +1262,15 @@ mod tests {
         assert_eq!(m.calls()[0].0, "archive");
         m.key("n1/ada/", "Escape");
         assert!(!m.there("n1/ada/n4") && sent(&m) == "n1/ada/");
+    }
+
+    #[test]
+    fn a_rows_own_line_leaves_its_swipe_keys_out() {
+        let mut m = Made::with("list @people +swipe\n  row\n    text ^name grow\n    button \"Remove\" swipe tone:danger !remove\n", people());
+        assert!(matches!(m.at("n1/ada/.swipe").part, Part::Swipe { .. }));
+        assert!(!m.there("n1/ada/n4"), "{}", m.outline());
+        m.key("n1/ada/", "ArrowLeft");
+        assert!(m.there("n1/ada/n4"), "asked for by a key, they're at its end");
     }
 
     #[test]

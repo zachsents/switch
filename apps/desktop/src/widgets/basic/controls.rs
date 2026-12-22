@@ -581,13 +581,22 @@ fn draw_track(id: gpui::ElementId, label: &str, drag: Entity<Drag>, focus: gpui:
         .into_any_element()
 }
 
+/// A figure in its parts: what's said before its number ("$"), the number, and what's after it. Words with no
+/// number are all before it.
+fn dialed(shown: &str) -> (&str, &str, &str) {
+    let numeric = |ch: char| ch.is_ascii_digit() || matches!(ch, '.' | ',' | '-' | '\u{2212}');
+    let digit = shown.find(|ch: char| ch.is_ascii_digit()).unwrap_or(shown.len());
+    let from = if digit < shown.len() { shown[..digit].trim_end_matches(numeric).len() } else { digit };
+    let (lead, rest) = shown.split_at(from);
+    let (number, unit) = rest.split_at(rest.find(|ch| !numeric(ch)).unwrap_or(rest.len()));
+    (lead, number, unit)
+}
+
 /// A slider's figure on a drum counter (the prototype's): its digits each on a dark wheel, as
-/// many as its largest has (leading noughts), its unit after it in print.
+/// many as its largest has (leading noughts), what's before it and its unit after it in print.
 fn drum(shown: &str, widest: &str, l: &Look) -> AnyElement {
-    let numeric = |t: &str| t.chars().take_while(|ch| ch.is_ascii_digit() || matches!(ch, '.' | ',' | '-' | '\u{2212}')).count();
-    let (count, wide) = (numeric(shown), numeric(widest));
-    let (number, unit) = shown.split_at(shown.char_indices().nth(count).map(|(i, _)| i).unwrap_or(shown.len()));
-    let pad = if number.contains([',', '-', '\u{2212}']) { 0 } else { wide.saturating_sub(count) };
+    let ((lead, number, unit), (_, most, _)) = (dialed(shown), dialed(widest));
+    let pad = if number.is_empty() || number.contains([',', '-', '\u{2212}']) { 0 } else { most.chars().count().saturating_sub(number.chars().count()) };
     let wheels: String = "0".repeat(pad) + number;
     let wheel = |ch: char| {
         let narrow = !ch.is_ascii_digit();
@@ -606,7 +615,8 @@ fn drum(shown: &str, widest: &str, l: &Look) -> AnyElement {
         .flex()
         .items_center()
         .gap(u(3.))
-        .child(
+        .when(!lead.trim().is_empty(), |d| d.child(data(lead.trim().to_string(), l)))
+        .when(!wheels.is_empty(), |d| d.child(
             div()
                 .flex()
                 .flex_none()
@@ -619,7 +629,7 @@ fn drum(shown: &str, widest: &str, l: &Look) -> AnyElement {
                 .bg(gpui::rgb(0x08090a))
                 .shadow(vec![shade(lip.into(), 1.), shade(gpui::rgba(if l.dark { 0x000000aa } else { 0x888d8f80 }).into(), -1.)])
                 .children(wheels.chars().map(wheel)),
-        )
+        ))
         .when(!unit.trim().is_empty(), |d| d.child(data(unit.trim().to_string(), l)))
         .into_any_element()
 }
@@ -1049,4 +1059,18 @@ fn inked(d: gpui::Stateful<gpui::Div>, l: &Look) -> gpui::Stateful<gpui::Div> {
         .shadow(down)
         .text_color(l.bg)
         .hover(move |s| s.bg(ink))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_figures_number_goes_on_its_drum() {
+        assert_eq!(dialed("$1,500"), ("$", "1,500", ""));
+        assert_eq!(dialed("-$1.50"), ("-$", "1.50", ""));
+        assert_eq!(dialed("\u{2212}4 °C"), ("", "\u{2212}4", " °C"));
+        assert_eq!(dialed("40%"), ("", "40", "%"));
+        assert_eq!(dialed("Any"), ("Any", "", ""));
+    }
 }

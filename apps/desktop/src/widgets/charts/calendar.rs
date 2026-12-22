@@ -46,6 +46,8 @@ struct Cal {
     cells: Vec<Cell>,
     weeks: usize,
     most: f64,
+    /// Its scale's colors, for the least there is to the most.
+    steps: Vec<Hsla>,
     fig: Figures,
     months: Vec<(usize, String)>,
 }
@@ -67,9 +69,9 @@ enum Align {
     End,
 }
 
-fn color_of(value: Option<f64>, most: f64, l: &Look) -> Hsla {
+fn color_of(value: Option<f64>, most: f64, steps: &[Hsla], l: &Look) -> Hsla {
     match value {
-        Some(v) if v > 0. && most > 0. => palette::scale(l, (((v / most) * 5.).ceil() as usize).clamp(1, 5)),
+        Some(v) if v > 0. && most > 0. => steps[(((v / most) * steps.len() as f64).ceil() as usize).clamp(1, steps.len()) - 1],
         _ => l.line2,
     }
 }
@@ -113,13 +115,15 @@ pub fn calendar_heatmap(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App)
     let days = data::days_of(&ctx.scope.prop(c, "days"));
     let shown = Shown { fig: super::figures::figures_of(c), ..Shown::default() };
     // The room it's told it has, less its cell's padding.
-    days_of(days, shown, ctx.width.map(|w| w - 16. * k(&l)), &ctx.at(c), window, cx).map(|d| div().px(l.z(8.)).py(l.z(8.)).child(d).into_any_element())
+    days_of(days, vec![], shown, ctx.width.map(|w| w - 16. * k(&l)), &ctx.at(c), window, cx).map(|d| div().px(l.z(8.)).py(l.z(8.)).child(d).into_any_element())
 }
 
-/// A value per day, as weeks of squares; `room` is how wide it is, when it's known before it's drawn.
-pub fn days_of(days: BTreeMap<NaiveDate, f64>, shown: Shown, room: Option<f32>, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// A value per day, as weeks of squares, in `steps` of color for the least there is to the most (none: the
+/// one-hue scale's five); `room` is how wide it is, when it's known before it's drawn.
+pub fn days_of(days: BTreeMap<NaiveDate, f64>, steps: Vec<Hsla>, shown: Shown, room: Option<f32>, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let l = here.look;
     let s = k(&l);
+    let steps = if steps.is_empty() { (1..=5).map(|i| palette::scale(&l, i)).collect() } else { steps };
     let (first, last) = (*days.keys().next()?, *days.keys().next_back()?);
     let most = days.values().copied().fold(0., f64::max);
     let start = first - Duration::days(i64::from(first.weekday().num_days_from_sunday()));
@@ -129,7 +133,7 @@ pub fn days_of(days: BTreeMap<NaiveDate, f64>, shown: Shown, room: Option<f32>, 
         .map(|i| {
             let day = start + Duration::days(i);
             let value = days.get(&day).copied();
-            Cell { day, value, color: color_of(value, most, &l), col: (i / 7) as usize, row: (i % 7) as usize }
+            Cell { day, value, color: color_of(value, most, &steps, &l), col: (i / 7) as usize, row: (i % 7) as usize }
         })
         .collect();
     let weeks = (to / 7) as usize + 1;
@@ -144,7 +148,7 @@ pub fn days_of(days: BTreeMap<NaiveDate, f64>, shown: Shown, room: Option<f32>, 
         }
     }
     let fig = shown.fig;
-    let m = Rc::new(Cal { cells, weeks, most, fig, months });
+    let m = Rc::new(Cal { cells, weeks, most, steps, fig, months });
     let pointer = parts::pointer(here, window, cx);
     let w = pointer.read(cx).width().or(room).unwrap_or(600.);
     let height = m.height(w, &l);
@@ -217,12 +221,13 @@ pub fn days_of(days: BTreeMap<NaiveDate, f64>, shown: Shown, room: Option<f32>, 
                 let zero = parts::Word::at(&figure(0., &m3.fig), l.ink3, 0., 0., &l, window);
                 let top = parts::Word::at(&figure(m3.most, &m3.fig), l.ink3, 0., 0., &l, window);
                 let (zw, tw) = (f32::from(zero.line.width), f32::from(top.line.width));
-                let row_w = zw + 4. * s + 6. * 10. * s + 7. * 4. * s + 4. * s + tw;
+                let all = (m3.steps.len() + 1) as f32;
+                let row_w = zw + 4. * s + all * 10. * s + (all + 1.) * 4. * s + 4. * s + tw;
                 let mid = oy + m3.height(w, &l) - SCALE_ROW * s + 8. * s + 7. * s;
                 let x = ox + grid_w.max(row_w) - row_w;
                 let from = x + zw + 8. * s;
                 words.push(parts::Word { left: x, baseline: parts::central(&zero.line, mid), ..zero });
-                words.push(parts::Word { left: from + 6. * 14. * s + 4. * s, baseline: parts::central(&top.line, mid), ..top });
+                words.push(parts::Word { left: from + all * 14. * s + 4. * s, baseline: parts::central(&top.line, mid), ..top });
                 keys = Some((from, mid));
             }
             // The pointer is the calendar's over its padding too.
@@ -243,8 +248,7 @@ pub fn days_of(days: BTreeMap<NaiveDate, f64>, shown: Shown, room: Option<f32>, 
                 }
             }
             if let Some((mut x, mid)) = keys {
-                for step in 0..6 {
-                    let color = if step == 0 { l.line2 } else { palette::scale(&l, step) };
+                for color in std::iter::once(l.line2).chain(m2.steps.iter().copied()) {
                     parts::rect(window, bounds(x, mid - 5. * s, 10. * s, 10. * s), color, Corners::all(px(2. * s)));
                     x += 14. * s;
                 }

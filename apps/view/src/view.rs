@@ -207,8 +207,9 @@ pub enum Part {
     /// What changed between two versions: `rows` as `{k, t, p, s, a, b, m}`.
     Diff { title: String, #[serde(skip_serializing_if = "String::is_empty")] before: String, #[serde(skip_serializing_if = "String::is_empty")] after: String, #[serde(skip_serializing_if = "Option::is_none")] added: Option<f64>, #[serde(skip_serializing_if = "Option::is_none")] removed: Option<f64>, #[serde(skip_serializing_if = "no")] prose: bool, rows: Value },
     /// Pictures (or any views) edge to edge: a strip that scrolls sideways, or a `slider`, one at a
-    /// time with a track to scrub (`index`, its `Change`). A picture pressed opens full screen.
-    Gallery { #[serde(skip_serializing_if = "no")] slider: bool, index: usize },
+    /// time in a frame of `ratio` (its first picture's shape, when that's none) with a track under it to
+    /// scrub (`index`, its `Change`). A picture pressed opens full screen.
+    Gallery { #[serde(skip_serializing_if = "no")] slider: bool, index: usize, #[serde(skip_serializing_if = "Option::is_none")] ratio: Option<f32> },
     /// How full something is: its label, a track filled to `fill` (0 to 1), in `cells` when it has
     /// some, and its figure (`unit` smaller after it).
     Meter { #[serde(skip_serializing_if = "String::is_empty")] label: String, fill: f32, #[serde(skip_serializing_if = "String::is_empty")] figure: String, #[serde(skip_serializing_if = "String::is_empty")] unit: String, #[serde(skip_serializing_if = "plain")] cells: u32, #[serde(skip_serializing_if = "no")] alert: bool, #[serde(skip_serializing_if = "Option::is_none")] ink: Option<String>, #[serde(skip_serializing_if = "no")] waiting: bool },

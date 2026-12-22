@@ -543,8 +543,9 @@ fn first_stop(v: &View) -> Option<String> {
     if stops && !v.said.off { Some(v.id.clone()) } else { v.kids.iter().find_map(first_stop) }
 }
 
-/// Keys as they're said: "⌘K", "Ctrl+K".
-fn spelled(keys: &str, on: Keys) -> String {
+/// Keys as they're said, the way the machine writes them whatever order they came in: "⇧⌘N", "Ctrl+Shift+N". Ones
+/// written as said already ("⌘N") are as they are.
+pub(super) fn spelled(keys: &str, on: Keys) -> String {
     let mut parts: Vec<&str> = keys.split('+').filter(|p| !p.is_empty()).collect();
     let last = if keys.ends_with('+') { "+" } else { parts.pop().unwrap_or_default() };
     let mac = on == Keys::Mac;
@@ -552,6 +553,7 @@ fn spelled(keys: &str, on: Keys) -> String {
         "enter" => if mac { "↵" } else { "Enter" }.into(),
         "escape" | "esc" => "Esc".into(),
         "backspace" => if mac { "⌫" } else { "Backspace" }.into(),
+        "delete" => if mac { "⌦" } else { "Delete" }.into(),
         "arrowup" => "↑".into(),
         "arrowdown" => "↓".into(),
         "arrowleft" => "←".into(),
@@ -769,6 +771,8 @@ mod tests {
         assert_eq!(says(&m.at("n3.k")), "Ctrl+Enter");
         assert!(!Made::phone(jot, json!({})).there("n3.k"));
         assert_eq!(spelled("mod+shift+z", Keys::Mac), "⇧⌘Z");
+        assert_eq!(spelled("mod+shift+z", Keys::Other), "Ctrl+Shift+Z");
+        assert_eq!((spelled("⌘N", Keys::Mac), spelled("F2", Keys::Mac), spelled("n", Keys::Mac)), ("⌘N".into(), "F2".into(), "N".into()));
     }
 
     #[test]
