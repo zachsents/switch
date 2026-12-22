@@ -1,0 +1,44 @@
+# The widget engine's own tests (apps/view): what a widget in Jot becomes on the Mac, on Windows and on
+# the iPhone. Rust, so it's not in `bun run check`; it runs when the engine changes.
+name: Widget engine
+
+on:
+  push:
+    paths:
+      - apps/view/**
+      - .github/workflows/view.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: view-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/view
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The Rust the apps are built with (apps/desktop/rust-toolchain.toml).
+      - run: |
+          rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' ../desktop/rust-toolchain.toml)
+          rustup toolchain install "$rust" --profile minimal --component clippy
+          rustup default "$rust"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/view/target
+          key: view-${{ hashFiles('apps/desktop/rust-toolchain.toml', 'apps/view/Cargo.lock') }}
+          restore-keys: view-
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
