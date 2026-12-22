@@ -12,6 +12,8 @@ export {
   defineApp,
   Progress,
   EVENTS,
+  JOT,
+  JOT_MIME_TYPE,
   serve,
   size,
   SUBSCRIPTION,

@@ -53,6 +53,7 @@ import {
   isCompletion,
 } from "@switch/brain"
 import type { Projection, StoredEvent, View, TurnId } from "@switch/brain"
+import { AnswerWidget } from "@switch/gateway"
 import { Option, Schema } from "effect"
 
 import { accountLabels } from "./account-schema.ts"
@@ -1110,11 +1111,14 @@ export const clientView: View = {
     ["script.retired", background],
   ]),
   // Pairing and revoking go through the core's /auth routes, which check the caller's scopes.
-  accepts: (command) => !command.startsWith("credential."),
+  // The agent alone answers a widget's ask.
+  accepts: (command) => !command.startsWith("credential.") && command !== AnswerWidget.type,
   acceptsEvent: (event) =>
     event !== "thread.blocked" &&
     event !== "task.dropped" &&
     event !== "background.changed" &&
+    !event.startsWith("widget.") &&
+    !event.startsWith("jot.") &&
     !event.startsWith("script.") &&
     !event.startsWith("item.") &&
     !event.startsWith("connection."),

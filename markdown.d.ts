@@ -19,3 +19,9 @@ declare module "*.sh" {
   const text: string
   export default text
 }
+
+// A wasm module or a script built for a page, imported `with { type: "file" }`: its path, in the core.
+declare module "*.wasm" {
+  const path: string
+  export default path
+}

@@ -40,9 +40,11 @@ const route = widgetRouter({
   gateway: {
     widgets: () => [],
     view,
+    jot: async () => await Promise.resolve(null),
     call: async () => await Promise.resolve({ content: [] }),
   },
   brain,
+  plot: async () => await Promise.resolve({ wrong: "" }),
   made: async () => await Promise.resolve(Option.none()),
 })
 

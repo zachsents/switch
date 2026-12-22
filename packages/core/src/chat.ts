@@ -7,6 +7,7 @@ import type { Database } from "bun:sqlite"
 import { getThread, Sessions, ThreadUpdates, Triage } from "@switch/agent"
 import { dialOf, rulesAt } from "@switch/autonomy"
 import type { NoHost, Wake } from "@switch/agent"
+import { JotActed, JotAsked, JotFaulted } from "@switch/gateway"
 import {
   allSpaces,
   Attachment,
@@ -27,6 +28,7 @@ import {
   react,
   spaceFor,
   SpaceTagged,
+  ThreadId as Thread,
   whoOf,
   saidSql,
 } from "@switch/brain"
@@ -47,6 +49,8 @@ const decodeStopped = Schema.decodeUnknownOption(ThreadStopped.payload)
 const decodeEdited = Schema.decodeUnknownOption(MessageEdited.payload)
 const decodeReacted = Schema.decodeUnknownOption(MessageReacted.payload)
 const decodeUnsent = Schema.decodeUnknownOption(MessageUnsent.payload)
+const decodePressed = Schema.decodeUnknownOption(JotActed.payload)
+const decodeFaulted = Schema.decodeUnknownOption(JotFaulted.payload)
 const decodeWake = Schema.decodeUnknownOption(WakeAsked)
 
 // Before the first message of the user's not yet read: its pre-read runs beside its turn, so the
@@ -571,7 +575,39 @@ Answer this instead; what you said to the old words is gone from their chat.`,
     )
   })
 
+  // What the user pressed in a widget reads as their words in its space.
+  const pressed = Effect.fnUntraced(function* pressing(e: StoredEvent) {
+    const p = Option.getOrNull(decodePressed(e.payload))
+    if (p === null) {
+      return
+    }
+    const space = yield* brain.read(wakeSpaceRead, p.space)
+    const name = (yield* brain.read(spacesRead)).find((s) => s.id === space)?.name ?? space
+    yield* waits(
+      sessions.send(threadOf(space), p.text, { title: name, id: `chat:${String(e.seq)}` }),
+    )
+  })
+
+  // A block of a widget that failed goes back to who wrote it, else to its space.
+  const faulted = Effect.fnUntraced(function* faulting(e: StoredEvent) {
+    const f = Option.getOrNull(decodeFaulted(e.payload))
+    if (f === null) {
+      return
+    }
+    const thread =
+      f.thread === null
+        ? threadOf(yield* brain.read(wakeSpaceRead, f.space))
+        : Thread.make(f.thread)
+    yield* waits(sessions.wake(thread, f.text, "sensed", `chat:${String(e.seq)}`))
+  })
+
   const on = (e: StoredEvent) => {
+    if (e.type === JotActed.type || e.type === JotAsked.type) {
+      return pressed(e)
+    }
+    if (e.type === JotFaulted.type) {
+      return faulted(e)
+    }
     if (isWake(e)) {
       return woke(e)
     }
@@ -672,6 +708,9 @@ Answer this instead; what you said to the old words is gone from their chat.`,
     "chat",
     (e) =>
       isWake(e) ||
+      e.type === JotActed.type ||
+      e.type === JotAsked.type ||
+      e.type === JotFaulted.type ||
       e.type === MessageReacted.type ||
       (e.type === MessagePosted.type && e.source !== "agent") ||
       e.type === ThreadSteered.type ||

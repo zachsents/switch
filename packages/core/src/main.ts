@@ -5,7 +5,8 @@
 // [stack file]` records a failure (a deploy's) through the core on this machine (error-cli.ts). `switch light <model> <copy>` makes a
 // model's light copy for the core (light-mesh.ts), off its thread. `switch measure <brain>` prints
 // reflection's measures (measure.ts), off it too. `switch checkpoint <brain>` checkpoints the
-// brain's WAL as the core commits (checkpointer.ts), off its thread as well.
+// brain's WAL as the core commits (checkpointer.ts), off its thread as well. `switch plot` draws one
+// chart for a widget (gateway's jot/plot-draw.ts), off it again.
 // `switch guard` is the hook that keeps a turn's shell off deleting the top of the disk or home
 // folder, and off heavy work on the user's own laptop: it
 // runs before each shell command, so it loads only what it needs. `switch approve`, `deny`,
@@ -92,6 +93,9 @@ if (command === "event") {
 } else if (command === "measure") {
   const { measure } = await import("./measure.ts")
   measure(process.argv.slice(3))
+} else if (command === "plot") {
+  const { plot } = await import("@switch/gateway/plot-draw")
+  await plot()
 } else if (command === "guard") {
   const { guard } = await import("./guard.ts")
   await guard()
