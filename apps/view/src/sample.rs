@@ -411,7 +411,7 @@ fn lists() -> Vec<View> {
         v.on.focus = Some(if picked { Focus::Tab } else { Focus::Quiet });
         v.said = Said { role: Some(Role::Option), picked: Some(picked), ..Said::default() };
         if picked {
-            v.style.paint.bg = Some("#ebebeb".into());
+            v.style.paint.bg = Some("#8a8a8a22".into());
         }
         v
     };

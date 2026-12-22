@@ -380,7 +380,9 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
         Part::Switch { .. } | Part::Check { .. } => parts::toggle(v, p),
         Part::Slider { .. } | Part::Segmented { .. } | Part::Select { .. } | Part::When { .. } | Part::Wheel { .. } => {
             let drawn = parts::control(v, &inner, window, cx);
-            lay(new(), v, p).when(v.said.off, |d| d.opacity(0.4)).child(drawn)
+            // The room at a select's sides is inside it. It counts when a line's shared out, as a key's own does, or it gets less than the keys.
+            let shares = v.style.grow > 0. && matches!(v.part, Part::Select { .. });
+            lay(new(), v, p).when(shares, |d| d.flex_basis(u(16.))).when(v.said.off, |d| d.opacity(0.4)).child(drawn)
         }
         Part::Field(f) => {
             let drawn = fields::field(v, f, &inner, window, cx);

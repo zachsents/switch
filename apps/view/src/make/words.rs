@@ -263,7 +263,7 @@ impl Cx<'_> {
         let tone = t.tone().filter(|t| *t != Tone::Neutral);
         let ground = tone.map_or_else(|| "#000000".to_string(), |t| t.lamp(&l));
         let ink = color::on(&ground);
-        let k = self.panel_scale().max(0.85);
+        let k = if self.paneled() { self.panel_scale().max(0.85) } else { 1. };
         let kind = Type { size: 12. * k, line: 12. * k, weight: 700 };
         let id = self.id(n, i);
         let mut kids = vec![];
@@ -284,6 +284,15 @@ impl Cx<'_> {
         });
         self.pressable(n, i, &mut v);
         Some(self.placed(i, v))
+    }
+
+    /// Whether the widget is a panel: gauges of cells, and the plates that name them.
+    fn paneled(&self) -> bool {
+        let mut any = false;
+        if let Some(root) = &self.ui.tree.root {
+            root.each(&mut |k| any |= k.kind == "meter" && k.prop("segments").is_some());
+        }
+        any
     }
 
     /// How large a panel's plates and gauges are drawn: with the room it has, as a machine's face is.
@@ -740,6 +749,7 @@ impl Cx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::Env;
     use crate::made::Made;
 
     #[test]
@@ -781,6 +791,19 @@ mod tests {
         let mut m = Made::with("kv\n  item \"Borrowed\" #loan fmt:usd\n  item \"Rate\" \"6%\" #rate\n", serde_json::json!({ "loan": 512000 }));
         let values: Vec<String> = m.view().kids.iter().filter_map(|k| if let Part::Pair { value, .. } = &k.part { Some(value.clone()) } else { None }).collect();
         assert_eq!(values, ["$512,000", "6%"]);
+    }
+
+    #[test]
+    fn a_badge_grows_only_with_a_panels_gauges() {
+        let size = |source: &str, id: &str, width: f32| {
+            let mut m = Made::on(Env { width: Some(width), ..Env::default() }, source, serde_json::json!({ "cpu": 7 }));
+            let Part::Text(t) = m.at(id).part.clone() else { panic!("no words\n{}", m.outline()) };
+            t.size
+        };
+        let plain = "row\n  heading \"Order spools\" grow\n  badge \"2 picked\" tone:accent\n";
+        assert_eq!([260., 700.].map(|w| size(plain, "n3.t", w)), [12., 12.]);
+        let panel = "grid 2\n  col\n    badge \"Box\"\n    meter @cpu max:100 \"CPU\" segments:20 fmt:int suffix:%\n  text \"Beside\"\n";
+        assert!(size(panel, "n3.t", 700.) > size(panel, "n3.t", 400.), "a machine's plate grows with its gauges");
     }
 
     #[test]
