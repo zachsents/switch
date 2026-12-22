@@ -138,6 +138,11 @@ export interface SessionsConfig {
   /** Off: what a previous run left (cut turns, limits, broken sessions, idle timers) is left alone. */
   readonly recover?: boolean
   /**
+   * Whether the core is stopping: no turn starts from then on (what's asked waits in the record for
+   * the next core), and one its links' dropping cuts off stays running there, for the next to carry on.
+   */
+  readonly stopping?: () => boolean
+  /**
    * Work for the user waits, as no account can take it: their words (`partway` false), or a turn
    * answering them that was cut off partway. They're told it waits until `resetAt` (claude/src/
    * turn.rs:512-538 `waiting`, said for each turn that couldn't start).
@@ -965,7 +970,8 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   /** Since when each thread's work has found every host at a limit, until a turn of it starts. */
   const limitedSince = new Map<string, number>()
   /** The core stopping: what it cuts off stays running in the record, for the next run. */
-  let stopping = false
+  let closing = false
+  const stopping = () => closing || config.stopping?.() === true
 
   const judged = slowStarts()
   const slow = (ms: number, start: string, kind: StartKind | null) =>
@@ -1445,7 +1451,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       const t = live.turn
       if (t) {
         live.turn = null
-        if (stopping && !t.interrupted) {
+        if (stopping() && !t.interrupted) {
           return
         }
         // A one-off's too: a stray `pkill` on its machine SIGTERMed a triage completion (Dec 11), which
@@ -1627,6 +1633,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     effort: string | undefined,
     steps: Steps = new Map(),
   ) {
+    if (stopping()) {
+      return yield* Effect.fail(new NoHost({ limited: false, resetAt: null, unreachable: [] }))
+    }
     const live = lives.get(t.thread)
     // A thread stays on its host while its session is live or its prompt cache warm.
     const warmCache = live !== undefined || Date.now() - t.endedAt < ttl
@@ -2199,7 +2208,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const closeDetached = (live: Live) =>
     lock(live.thread).withPermit(
       Effect.suspend(() => {
-        if (stopping || lives.get(live.thread) !== live || live.turn?.interrupted === true) {
+        if (stopping() || lives.get(live.thread) !== live || live.turn?.interrupted === true) {
           return Effect.void
         }
         return live.turn ? Effect.asVoid(fork(interrupt(live.thread, CUT_OFF))) : close(live)
@@ -2209,7 +2218,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   // A machine gone: what ran there carries on where it fits now, from the record.
   hosts.onGone((machine) =>
     Effect.gen(function* handingOff() {
-      if (stopping) {
+      if (stopping()) {
         return
       }
       for (const live of [...lives.values()].filter((l) => l.host.machine.id === machine)) {
@@ -2615,7 +2624,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
 
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
-      stopping = true
+      closing = true
       for (const live of lives.values()) {
         live.runner.proc.kill()
       }

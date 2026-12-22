@@ -1,6 +1,7 @@
 // /auth/* is admin-only under authLayer. Neither request bodies nor OAuth replies enter the brain.
 import { Effect, Layer, Schema } from "effect"
 import { HttpRouter } from "effect/http"
+import type { HttpServerRequest } from "effect/http"
 import { AccountId, NewAccount } from "./account-schema.ts"
 import { Accounts } from "./account-service.ts"
 import { web } from "./web.ts"
@@ -34,6 +35,11 @@ const privateWeb = (handler: (request: Request) => Promise<Response>) =>
       return json({ error: "Invalid account request" }, 400)
     }
   })
+/** One that saves or removes an account, in steps: a core stopping waits for it to be done. */
+const whole =
+  (handler: (request: Request) => Promise<Response>) =>
+  (request: HttpServerRequest.HttpServerRequest) =>
+    Effect.uninterruptible(privateWeb(handler)(request))
 export const accountsRoute = Layer.unwrap(
   Effect.gen(function* routes() {
     const accounts = yield* Accounts
@@ -54,7 +60,7 @@ export const accountsRoute = Layer.unwrap(
       HttpRouter.add(
         "POST",
         "/auth/sign-ins/:flow/:action",
-        privateWeb(async (request) => {
+        whole(async (request) => {
           const parts = new URL(request.url).pathname.split("/")
           const flowId = Schema.decodeUnknownSync(Flow.fields.flowId)(parts[3])
           switch (parts.at(4) ?? "") {
@@ -74,7 +80,7 @@ export const accountsRoute = Layer.unwrap(
       HttpRouter.add(
         "POST",
         "/auth/accounts/:id/:action",
-        privateWeb(async (request) => {
+        whole(async (request) => {
           const parts = new URL(request.url).pathname.split("/")
           const id = Schema.decodeUnknownSync(AccountId)(parts[3])
           return (parts.at(4) ?? "") === "remove"

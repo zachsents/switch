@@ -5,7 +5,7 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { Effect, Exit } from "effect"
+import { Effect, Exit, Fiber, Option, Stream } from "effect"
 
 import { Brain, EventId } from "@switch/brain"
 import type { BrainConfig } from "@switch/brain"
@@ -133,4 +133,47 @@ test("commands, batches, repeats and refusals come out as they do written here",
     total: 45,
   }
   expect(outcomes).toEqual([expected, expected])
+})
+
+// A deploy's stop closes the brain with writes under way: each it was asked for first is in the
+// file the next core opens, and one asked for later is never told it's stored.
+test("closing, it stores every write it was asked for first", async () => {
+  const c = config(true)
+  const closed = await withBrain(c, (brain) =>
+    Effect.gen(function* closing() {
+      yield* Effect.forkDetach(slowAdd(brain, "slow"))
+      yield* Effect.sleep(100)
+      // It has the writer now: these wait behind it as the brain closes.
+      yield* Effect.forkDetach(
+        brain.dispatch({ id: "add", type: Add.type, source: "test", payload: { by: 2 } }),
+      )
+      yield* Effect.forEach(Array.from({ length: 20 }).keys(), (i) =>
+        Effect.forkDetach(
+          brain.ingest([
+            { id: EventId.make(`e${i}`), type: Added.type, source: "test", payload: { by: 1 } },
+          ]),
+        ),
+      )
+      yield* Effect.sleep(100)
+      return brain
+    }),
+  )
+  const late = Effect.runPromise(slowAdd(closed, "late")).then(() => "stored")
+  expect(await Promise.race([late, Bun.sleep(100)])).toBeUndefined()
+  expect(await withBrain(c, total)).toBe(1 + 2 + 20)
+})
+
+test("a command let go partway is still stored, and heard", async () => {
+  const c = config(true)
+  const heard = await withBrain(c, (brain) =>
+    Effect.gen(function* leaving() {
+      const hearing = yield* Effect.forkChild(Stream.runHead(brain.changes(0)))
+      const asking = yield* Effect.forkChild(slowAdd(brain, "left"))
+      yield* Effect.sleep(100)
+      yield* Fiber.interrupt(asking)
+      return yield* Fiber.join(hearing).pipe(Effect.timeoutOption(2000), Effect.map(Option.flatten))
+    }),
+  )
+  expect(Option.getOrNull(heard)?.type).toBe(Added.type)
+  expect(await withBrain(c, total)).toBe(1)
 })

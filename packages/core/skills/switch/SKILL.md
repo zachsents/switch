@@ -31,6 +31,9 @@ sends on an isolated copy. Only the deploy swaps releases; recovery is an operat
   GitHub noreply address (`git config user.email <id>+<login>@users.noreply.github.com` and
   `user.name <login>` in the clone, when it hasn't them). Never skip the hooks (`--no-verify`):
   everything pushed is public at once.
+- A core that's stopping ends each request's handler where it is (`stopping.ts`), whatever it waits
+  for: a deploy swaps cores many times a day. A handler that does something and then records it runs
+  whole (`Effect.uninterruptible`), with nothing in that part that can wait long.
 - The desktop app is `apps/desktop` (Rust, gpui and UI SDK for gpui). `PORTING.md` says where each
   part is. Build it with `cargo build` in it (one `CARGO_TARGET_DIR` for every worktree on a Mac,
   debug builds); `sh scripts/bundle.sh` makes the app. A change shared by the desktop and the
