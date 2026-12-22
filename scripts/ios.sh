@@ -5,7 +5,9 @@
 #
 #   sh scripts/ios.sh                  installs it on an iPhone paired with this Mac, signed for development
 #   sh scripts/ios.sh --build-only     builds it and stops
-#   sh scripts/ios.sh --testflight     uploads it to TestFlight (not before the cutover)
+#   sh scripts/ios.sh --testflight     uploads the commit checked out to TestFlight. GitHub compiles it
+#                                      (scripts/hosted-app.sh), so it has to be pushed; it's named,
+#                                      signed and sent from here
 #
 # Nothing about the user is in the repository. These come from the environment, else from a
 # deploy.local (this repository's root, else ~/.switch/deploy.local):
@@ -18,7 +20,9 @@
 #                                              here, what signs an install's targets)
 set -eu
 # One iOS build at a time on a Mac, each at background priority (it and all it starts), so a
-# build never starves a core serving beside it: a second waits for the first.
+# build never starves a core serving beside it: a second waits for the first. TestFlight's isn't
+# built here.
+case " $* " in *" --testflight "*) SWITCH_IOS_LOCKED=1 ;; esac
 if [ -z "${SWITCH_IOS_LOCKED:-}" ]; then
   lock=${SWITCH_DIR:-$HOME/.switch}/ios.lock
   mkdir -p "$(dirname "$lock")"
@@ -180,25 +184,47 @@ testflight() {
     exit 0
   fi
 
-  # What's committed, not the checkout itself, which an update may move.
-  git -C "$root" archive --format=tar HEAD apps/iphone | tar -x -C "$work"
-  (cd "$work/apps/iphone" && xcodegen -q)
-  build_number=$(( $(date +%s) / 60 ))
-  echo "Building $short for TestFlight as build $build_number (team $team, $bundle_id). Xcode's log: $log"
+  GH_REPO=$(cd "$root" && gh repo view --json nameWithOwner --jq .nameWithOwner)
+  export GH_REPO
+  gh api "repos/$GH_REPO/commits/$commit" --silent 2>/dev/null ||
+    { echo "GitHub builds it, and $short isn't there: push it, then run this again." >&2; exit 1; }
+  # The commit's own copies: an update may move the checkout.
+  git -C "$root" archive --format=tar "$commit" scripts apps/iphone | tar -x -C "$work"
+  hosted=$work/scripts/hosted-app.sh
   : > "$log"
-  tell building "Building the iPhone app ($short) for TestFlight as build $build_number on $host."
-  # Only with room: its build folder takes a few GB.
-  sh "$root/scripts/room.sh" 8 "the TestFlight build"
-  # Xcode's IPA export copies with the rsync first on PATH and passes it
-  # Apple's openrsync flags: Homebrew's rsync 3.x refuses them ("Copy failed").
-  xcb() {
-    PATH="/usr/bin:$PATH" xcodebuild "$@" -allowProvisioningUpdates -skipPackagePluginValidation -skipMacroValidation \
-      -authenticationKeyPath "$key" -authenticationKeyID "$key_id" -authenticationKeyIssuerID "$issuer" >> "$log" 2>&1 ||
-      { grep -E 'error:|ERROR|failed' "$log" | tail -12 >&2; return 1; }
-  }
-  xcb -project "$work/apps/iphone/Switchboard.xcodeproj" -scheme Switchboard -configuration Release \
-    -destination 'generic/platform=iOS' -derivedDataPath "$work/derived" -archivePath "$work/Switchboard.xcarchive" \
-    DEVELOPMENT_TEAM="$team" APP_BUNDLE_ID="$bundle_id" SWITCH_CORE="$core" CURRENT_PROJECT_VERSION="$build_number" archive
+  build_number=$(( $(date +%s) / 60 ))
+  run=$(sh "$hosted" start "$commit" iphone)
+  page=https://github.com/$GH_REPO/actions/runs/$run
+  echo "GitHub is building $short for TestFlight as build $build_number (team $team, $bundle_id): $page. The log here: $log"
+  tell building "GitHub is building the iPhone app ($short) for TestFlight as build $build_number: $page"
+  how=$(sh "$hosted" ended "$run")
+  if [ "$how" != success ]; then
+    gh run view "$run" --log-failed >> "$log" 2>&1 || true
+    tail -20 "$log" >&2
+    echo "Its build ended in $how: $page" >&2
+    exit 1
+  fi
+  sh "$hosted" take "$run" "$commit" "$work" iphone
+  # Who it is goes on here: its ids, build and core, and what each target may do
+  # (<target>.entitlements), which the export signs it with. An extension first: the app's seals it.
+  app=$work/Switchboard.xcarchive/Products/Applications/Switchboard.app
+  was=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+  plutil -replace SwitchCore -string "$core" "$app/Info.plist"
+  for bundle in "$app"/PlugIns/*.appex "$app"; do
+    id=$(plutil -extract CFBundleIdentifier raw "$bundle/Info.plist")
+    plutil -replace CFBundleIdentifier -string "$bundle_id${id#"$was"}" "$bundle/Info.plist"
+    plutil -replace CFBundleVersion -string "$build_number" "$bundle/Info.plist"
+    may=$(basename "$bundle")
+    may=$work/apps/iphone/${may%.*}.entitlements
+    set --
+    if [ -f "$may" ]; then
+      sed -i '' "s/\$(AppIdentifierPrefix)/$team./g; s/\$(APP_BUNDLE_ID)/$bundle_id/g" "$may"
+      set -- --entitlements "$may"
+    fi
+    codesign -f -s - "$@" "$bundle"
+  done
+  plutil -replace ApplicationProperties.CFBundleIdentifier -string "$bundle_id" "$work/Switchboard.xcarchive/Info.plist"
+  plutil -replace ApplicationProperties.CFBundleVersion -string "$build_number" "$work/Switchboard.xcarchive/Info.plist"
   # Its symbols, kept here for the newest five builds: the app's crash reports
   # (Crashes.swift) name its own frames by address, read with these.
   mkdir -p "$state/dsyms" && rm -rf "$state/dsyms/$build_number" && cp -R "$work/Switchboard.xcarchive/dSYMs" "$state/dsyms/$build_number"
@@ -218,7 +244,12 @@ testflight() {
 </dict></plist>
 PLIST
   echo "Signing it for distribution"
-  xcb -exportArchive -archivePath "$work/Switchboard.xcarchive" -exportPath "$work/export" -exportOptionsPlist "$work/export.plist"
+  # Xcode's IPA export copies with the rsync first on PATH and passes it
+  # Apple's openrsync flags: Homebrew's rsync 3.x refuses them ("Copy failed").
+  PATH="/usr/bin:$PATH" xcodebuild -exportArchive -archivePath "$work/Switchboard.xcarchive" -exportPath "$work/export" \
+    -exportOptionsPlist "$work/export.plist" -allowProvisioningUpdates \
+    -authenticationKeyPath "$key" -authenticationKeyID "$key_id" -authenticationKeyIssuerID "$issuer" >> "$log" 2>&1 ||
+    { grep -E 'error:|ERROR|failed' "$log" | tail -12 >&2; exit 1; }
   ipa=$(ls "$work"/export/*.ipa)
 
   # Notifications reach a TestFlight build only through APNs' production

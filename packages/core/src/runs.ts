@@ -102,9 +102,10 @@ export const runEnd = (id: number, hold = HOLD_MS) =>
   })
 
 /**
- * What scripts/ship.sh asks, on this machine:
  * - GET /runs/ended?run=<id>: held until GitHub says the run ended, then how; empty when it hasn't.
- * - GET /runs/hook: the address GitHub posts to; empty when the core has none (config's hooks.url).
+ *   What waits on a hosted build asks it (scripts/hosted-app.sh), on any machine.
+ * - GET /runs/hook: the address GitHub posts to, for the deploy (scripts/ship.sh); empty when the core
+ *   has none (config's hooks.url).
  */
 export const runsRoute = Layer.mergeAll(
   HttpRouter.add("GET", "/runs/ended", (request) =>

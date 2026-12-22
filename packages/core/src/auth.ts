@@ -61,18 +61,19 @@ const DEPLOY = new Set([
   "/hosts/next",
   "/deployed",
   "/app-published",
-  "/runs/ended",
   "/runs/hook",
   "/redactions/sweep",
 ])
 /** A host's link, its bulk socket, and its release's build (release.ts). */
 const HOSTS = new Set(["/hosts", "/hosts/bulk", "/hosts/build"])
 /**
- * Routes that want one thing each: whether a credential is good (any), other agents' MCP server
- * (peer.ts), and a script's own events, with the credential its host gave it (scripts.ts).
+ * Routes that want one thing each: whether a credential is good (any), how a public run came out
+ * (any: runs.ts), other agents' MCP server (peer.ts), and a script's own events, with the credential
+ * its host gave it (scripts.ts).
  */
 const FIXED: Readonly<Record<string, string>> = {
   "/auth/self": "any",
+  "/runs/ended": "any",
   "/peer": "peer",
   "/events": "script",
 }

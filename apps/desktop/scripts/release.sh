@@ -82,7 +82,7 @@ GH_REPO=${URL#https://github.com/}
 export GH_REPO=${GH_REPO%.git}
 run=$(sh scripts/hosted-app.sh start "$sha")
 say "building the app $version: https://github.com/$GH_REPO/actions/runs/$run"
-gh run watch "$run" --exit-status --interval 30 >/dev/null || { say "FAILED to build the app (gh run view $run --log-failed)"; exit 1; }
+[ "$(sh scripts/hosted-app.sh ended "$run")" = success ] || { say "FAILED to build the app (gh run view $run --log-failed)"; exit 1; }
 built=$(mktemp -d)
 sh scripts/hosted-app.sh take "$run" "$sha" "$built"
 app=$built/$NAME.app

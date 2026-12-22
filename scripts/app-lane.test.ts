@@ -4,6 +4,7 @@
 // landed reached no one's app.
 import { afterEach, expect, test } from "bun:test"
 import {
+  appendFileSync,
   chmodSync,
   cpSync,
   existsSync,
@@ -77,6 +78,8 @@ const world = (n: number) => {
     path.join(ROOT, "apps/desktop/scripts/info.sh"),
     path.join(src, "apps/desktop/scripts/info.sh"),
   )
+  // Its tailnet's name, which Tailscale says.
+  appendFileSync(path.join(src, "scripts/os.sh"), "tailnet_self() { echo core.example.ts.net; }\n")
   // The Developer ID's stand-in: it seals the bundle as it is when it's signed.
   writeFileSync(
     path.join(src, "scripts/sign.sh"),
@@ -93,16 +96,23 @@ const world = (n: number) => {
     path.join(S, "deploy.json"),
     JSON.stringify({ repo: "https://github.com/owner/repo.git", appId: APP_ID, hostId: "h" }),
   )
+  /** Release `sha` goes live: its folder has its own copy of the lane, which says so as it runs. */
   const live = (sha: string) => {
-    mkdirSync(path.join(S, "releases", sha), { recursive: true })
+    const rel = path.join(S, "releases", sha)
+    mkdirSync(rel, { recursive: true })
+    cpSync(path.join(src, "scripts/os.sh"), path.join(rel, "os.sh"))
+    const ship = readFileSync(path.join(src, "scripts/ship.sh"), "utf-8")
+    writeFileSync(path.join(rel, "ship.sh"), `echo "${sha}'s own copy"\n${ship}`)
     rmSync(path.join(S, "current"), { force: true })
-    symlinkSync(path.join(S, "releases", sha), path.join(S, "current"))
+    symlinkSync(rel, path.join(S, "current"))
   }
 
   const runs: Run[] = []
   const asked: { method: string; path: string; body: string }[] = []
   const published: { release: string; version: string }[] = []
   const hooks: { id: number; config: { url: string } }[] = []
+  /** The credential each wait for a run's end came with. */
+  const heard: (string | null)[] = []
   /** What happens as a build is waited on: it ends well, unless a test says otherwise. */
   const as: { built: (run: Run) => void } = {
     built: (run) => {
@@ -129,7 +139,7 @@ const world = (n: number) => {
     const api = at.replace("/repos/owner/repo/", "")
     const one = /^actions\/(?:runs|artifacts)\/(?<id>\d+)/u.exec(api)?.groups?.id
     const run = runs.find((r) => String(r.id) === one)
-    if (api === "actions/workflows/desktop.yml/runs") {
+    if (/^actions\/workflows\/\w+\.yml\/runs$/u.test(api)) {
       const listed = runs.map((r) => ({
         id: r.id,
         display_title: `Desktop ${r.sha}`,
@@ -138,7 +148,7 @@ const world = (n: number) => {
       }))
       return Response.json({ workflow_runs: listed.toReversed() })
     }
-    if (api === "actions/workflows/desktop.yml/dispatches") {
+    if (api.endsWith("/dispatches")) {
       const { "inputs[sha]": sha = "" } = fieldsOf(body)
       runs.push({ id: 50_967_311_000 + runs.length, sha, conclusion: null })
       return Response.json({ workflow_run_id: runs.at(-1)?.id })
@@ -190,6 +200,7 @@ const world = (n: number) => {
         return new Response("https://hooks.example.com/in/_core/secret")
       }
       if (at === "/runs/ended") {
+        heard.push(request.headers.get("authorization"))
         const run = runs.find((r) => String(r.id) === url.searchParams.get("run"))
         if (run !== undefined) {
           as.built(run)
@@ -244,25 +255,33 @@ exec /usr/bin/curl "$@"
 `,
   )
 
-  const lane = async (sha: string) => {
-    const run = `. "$0"; tailnet_self() { echo core.example.ts.net; }; app "$1"`
-    const p = Bun.spawn(["sh", "-c", run, path.join(src, "scripts/ship.sh"), sha], {
+  const running = async (command: string[], env: Record<string, string>) => {
+    const p = Bun.spawn(command, {
       cwd: src,
-      env: {
-        ...process.env,
-        HOME: home,
-        XDG_STATE_HOME: path.join(home, "state"),
-        GITHUB: server.url.origin,
-        SWITCH_SHIP_LIB: "1",
-        SWITCH_SHIP_DIR: S,
-        SWITCH_SHIP_PORT: String(server.port),
-      },
+      env: { ...process.env, HOME: home, GITHUB: server.url.origin, ...env },
       stdout: "pipe",
       stderr: "pipe",
     })
     const said = await new Response(p.stdout).text()
     await p.exited
     return said
+  }
+  /** The lane for release `sha`, to its end: what it says. */
+  const lane = async (sha: string) =>
+    await running(["sh", path.join(S, "releases", sha, "ship.sh"), "app", sha], {
+      XDG_STATE_HOME: path.join(home, "state"),
+      SWITCH_SHIP_DIR: S,
+      SWITCH_SHIP_PORT: String(server.port),
+    })
+  /** hosted-app.sh as a script on another machine runs it. */
+  const hosted = async (args: string[]) => {
+    const said = await running(["sh", path.join(src, "scripts/hosted-app.sh"), ...args], {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      GH_REPO: "owner/repo",
+      SWITCH_URL: server.url.origin,
+      SWITCH_TOKEN: "script-token",
+    })
+    return said.trim()
   }
 
   /** Another landing's ship under way, until it's ended: it holds the ship's lock. */
@@ -307,7 +326,20 @@ exec /usr/bin/curl "$@"
       rmSync(home, { recursive: true, force: true })
     },
   })
-  return { landings, live, runs, asked, published, hooks, as, lane, shipping, onFeed }
+  return {
+    landings,
+    live,
+    runs,
+    asked,
+    published,
+    hooks,
+    heard,
+    as,
+    lane,
+    hosted,
+    shipping,
+    onFeed,
+  }
 }
 
 test(
@@ -377,6 +409,26 @@ test(
     expect(said).toContain(`app ${second} FAILED: its build ended in failure: ${page}`)
     expect(w.onFeed()?.update.hash).toBe(first)
     expect(w.published).toHaveLength(1)
+    // Asked for again, it's made again: what failed may have been GitHub's.
+    w.as.built = (run) => {
+      run.conclusion = "success"
+    }
+    await w.lane(second)
+    expect(w.runs.map((r) => r.sha)).toEqual([first, second, second])
+    expect(w.onFeed()?.update.hash).toBe(second)
+  },
+  SLOW,
+)
+
+test(
+  "a script on another machine hears a build's end from the core, with its own credential",
+  async () => {
+    const w = world(1)
+    const [sha = ""] = w.landings
+    const run = await w.hosted(["start", sha, "iphone"])
+    expect(await w.hosted(["ended", run])).toBe("success")
+    expect(w.heard).toEqual(["Bearer script-token"])
+    expect(w.asked[1]?.path).toContain("/workflows/iphone.yml/dispatches")
   },
   SLOW,
 )
@@ -410,9 +462,12 @@ test(
       w.live(third)
       run.conclusion = "success"
     }
-    await w.lane(first)
+    const said = await w.lane(first)
     expect(w.published.map((p) => p.release)).toEqual([first, third])
     expect(w.runs.map((r) => r.sha)).toEqual([first, third])
+    // By that release's own copy, whose scripts may take other arguments than the first's.
+    expect(said.split("'s own copy")).toHaveLength(3)
+    expect(said).toContain(`${third}'s own copy`)
   },
   SLOW,
 )

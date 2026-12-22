@@ -839,30 +839,28 @@ notarize() {
 #   ~/.switch/updates-gpui/update.json         {"version","hash","url","sha256"}
 #   ~/.switch/updates-gpui/Switch-<sha>.zip    the app, as ditto packs it
 app() {
-  sha=$1
-  while :; do
-    t=$(now) rc=0
-    app_build "$sha" >"$LOGS/app-build.log" 2>&1 || rc=$?
-    last=$(tail -1 "$LOGS/app-build.log")
-    case $rc in
-      0)
-        say "app $sha published in $(since "$t") s ($last)"
-        app_published "$sha"
-        ;;
-      75) say "app $sha: $last" ;;
-      *)
-        tail -20 "$LOGS/app-build.log"
-        say "app $sha FAILED: $last"
-        ;;
-    esac
-    # Never back to an older one, after a rollback.
-    newest=$(live)
-    git -C "$S/src" merge-base --is-ancestor "$sha" "$newest" 2>/dev/null || break
-    # Its own again only if the newer landing whose build took its place never went live: a ship under
-    # way has this lane when it does.
-    [ "$newest" != "$sha" ] || { [ "$rc" = 75 ] && lk 0 "$S/ship.lock" true 2>/dev/null; } || break
-    sha=$newest
-  done
+  sha=$1 t=$(now) rc=0
+  app_build "$sha" >"$LOGS/app-build.log" 2>&1 || rc=$?
+  last=$(tail -1 "$LOGS/app-build.log")
+  case $rc in
+    0)
+      say "app $sha published in $(since "$t") s ($last)"
+      app_published "$sha"
+      ;;
+    75) say "app $sha: $last" ;;
+    *)
+      tail -20 "$LOGS/app-build.log"
+      say "app $sha FAILED: $last"
+      ;;
+  esac
+  # Never back to an older one, after a rollback.
+  newest=$(live)
+  git -C "$S/src" merge-base --is-ancestor "$sha" "$newest" 2>/dev/null || return 0
+  # Its own again only if the newer landing whose build took its place never went live: a ship under
+  # way has this lane when it does.
+  [ "$newest" != "$sha" ] || { [ "$rc" = 75 ] && lk 0 "$S/ship.lock" true 2>/dev/null; } || return 0
+  # That release's own copy goes on: its scripts are called as it calls them.
+  exec sh "$S/releases/$newest/ship.sh" app "$newest"
 }
 
 # <sha>'s app on the feed. Called where sh ignores errexit, so each step says when it fails; 75 when
@@ -878,7 +876,7 @@ app_build() {
   page=https://github.com/$GH_REPO/actions/runs/$run
   echo "building: $page"
   runs_hook
-  how=$(run_ended "$run") || { echo "not built in 2 hours: $page"; return 1; }
+  how=$(SWITCH_URL=http://127.0.0.1:$PORT sh "$work/scripts/hosted-app.sh" ended "$run") || { echo "not built in 2 hours: $page"; return 1; }
   case $how in
     success) ;;
     cancelled) echo "a newer landing's build took its place: $page"; return 75 ;;
@@ -905,21 +903,6 @@ app_build() {
   rm -rf "$feed.old" && { [ ! -d "$feed" ] || mv "$feed" "$feed.old"; } && mv "$feed.new" "$feed" || return 1
   rm -rf "$work"
   echo "$version, $page"
-}
-
-# How a run on GitHub came out, once it has ended. The core hears that from GitHub's webhook and holds
-# each ask until then (packages/core/src/runs.ts), so nothing here looks on a clock; how it went is
-# read from GitHub itself, so a post lost, or a core swapped as it was asked, only means asking again.
-run_ended() {
-  asked=$(date +%s)
-  while [ $(($(date +%s) - asked)) -lt 7200 ]; do
-    if how=$(gh api "repos/$GH_REPO/actions/runs/$1" --jq '.status + " " + (.conclusion // "")'); then
-      case $how in "completed "*) echo "${how#completed }"; return 0 ;; esac
-      curl -sf -m 900 "http://127.0.0.1:$PORT/runs/ended?run=$1" >/dev/null && sleep 1 && continue
-    fi
-    sleep 10
-  done
-  return 1
 }
 
 # The repository's webhook to the core's own address, which says each run's end: made once, moved when
@@ -1561,9 +1544,6 @@ lanes() {
     . ':!scripts/ship.sh' ':!scripts/seal-swap.sh' ':!DEPLOY.md'; then return 0; fi
   detach "$rel/ship.sh" app-bg "$sha"
 }
-
-# Sourced with SWITCH_SHIP_LIB set (scripts/app-lane.test.ts), it only defines its functions.
-[ -z "${SWITCH_SHIP_LIB:-}" ] || return 0
 
 case ${1:-} in
   # swap-backup.lock covers the pinned read, not verification or the core's snapshot (restic).
