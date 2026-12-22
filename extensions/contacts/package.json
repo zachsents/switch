@@ -76,8 +76,7 @@
       }
     ],
     "widgets": [
-      "person",
-      "identified"
+      "person"
     ]
   }
 }

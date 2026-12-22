@@ -1,6 +1,6 @@
 # switch-ext-casio-watch
 
-A live Casio Wave Ceptor (WVA-M630D) face, drawn in SVG: dial, lumed batons, hands and the LCD with weekday and date. A widget only, suggested for Home.
+A live Casio Wave Ceptor (WVA-M630D) face, drawn on a canvas: dial, lumed batons, hands and the LCD with weekday and date. A widget only, suggested for Home.
 
 A [Switch](https://switch.ax) extension, built on
 [switch-ext-kit](../../packages/kit).

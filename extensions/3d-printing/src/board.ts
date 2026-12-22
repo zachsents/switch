@@ -1,4 +1,4 @@
-// A printer's widget as Switch's house components draw it: its live camera with its line laid on it
+// A printer's widget as its Jot draws it: its live camera with its line laid on it
 // (its mark, name, where it's at, time left), and under the picture a Pick per AMS slot and the
 // external spool, each setting what that slot holds with set_filament, and under those its heaters
 // (heat), the extruder (extrude) and the AMS's load (load).

@@ -15,7 +15,6 @@ row
   button "{#ui.go}" tone:accent unless:#ui.request disabled:#ui.noGo grow +shortcut key:"mod+enter" !preview
   button "{#ui.go}" tone:accent when:#ui.request args:#ui.request disabled:#ui.noGo grow +shortcut key:"mod+enter" !route
 ```js
-// What compose.html's script does, step for step: change one, change the other.
 let request = null, previous = null, undo = null, notice = "", seen = ""
 let busy = false, deleting = false, complete = false, away = false
 

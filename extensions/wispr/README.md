@@ -8,7 +8,7 @@ Edit with normal text shortcuts. Pick a destination, preview, then confirm (⌘R
 - **Notes** calls the existing Switch apps bridge, apps_notes_insert_draft, with the reviewed text, a source title and request_id. Always a new editable note, never the current note. No invented Flow link.
 - **Switch** starts a Home side thread with the reviewed text as a request, not approval. Replies appear here. Normal Switch history and approvals apply. Only submit text intended as an instruction.
 
-The agent can present compose. Only the MCP App calls the submission, restore and deletion tools. Lifecycle events contain no body or reply. No external scripts or network requests from the page.
+The agent can present compose. Only the widget calls the submission, restore and deletion tools. Lifecycle events contain no body or reply. No external scripts or network requests from the widget.
 
 ## Integration boundary
 

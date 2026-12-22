@@ -5,14 +5,12 @@ import {
   defineApp,
   defineEvent,
   Host,
-  mcpApp,
   Switch,
   tool,
   writeFileAtomic,
 } from "switch-ext-kit"
 import type { AppEventsService, HostService, SwitchService } from "switch-ext-kit"
 
-const html = readFileSync(new URL("compose.html", import.meta.url), "utf-8")
 const jot = readFileSync(new URL("compose.jot", import.meta.url), "utf-8")
 const file = "draft.json"
 const origin = Schema.Literals(["Flow", "Selection"])
@@ -208,12 +206,6 @@ export const app = defineApp<AppEventsService | HostService | SwitchService>({
         grows: true,
       },
       jot,
-      a2ui: () =>
-        mcpApp("compose", {
-          title: "Wispr Flow",
-          html,
-          allowedTools: ["wispr_restore", "wispr_route", "wispr_forget"],
-        }),
     },
   ],
 })

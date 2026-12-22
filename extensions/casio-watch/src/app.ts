@@ -1,15 +1,11 @@
-// An extension that is only a widget: a Casio Wave Ceptor face, live. Its drawing is a canvas in Jot,
-// and an MCP App inside A2UI's `McpApp` component; on no board until the user adds it.
+// An extension that is only a widget: a Casio Wave Ceptor face, live. Its drawing is a canvas in Jot;
+// on no board until the user adds it.
 import { readFileSync } from "node:fs"
 
 import { Effect, Layer, Schema } from "effect"
-import { AppEvents, defineApp, defineEvent, mcpApp } from "switch-ext-kit"
+import { AppEvents, defineApp, defineEvent } from "switch-ext-kit"
 import type { AppEventsService } from "switch-ext-kit"
 
-import { faceHtml } from "./build.ts"
-
-// Built when the extension starts: Bun runs no macros from an installed package.
-const html = faceHtml()
 const jot = readFileSync(new URL("face.jot", import.meta.url), "utf-8")
 
 /** Every this often, as its manifest's `heartbeat` promises. */
@@ -33,8 +29,8 @@ export const Face: Layer.Layer<never, never, AppEventsService> = Layer.effectDis
     const beat = events.emit(
       Heartbeat.make({
         entity: "sense:watch",
-        summary: `face ${Math.round(html.length / 1024)} KB`,
-        facts: { failing: null, faceBytes: html.length },
+        summary: `face ${Math.round(jot.length / 1024)} KB`,
+        facts: { failing: null, faceBytes: jot.length },
       }),
     )
     yield* Effect.forkScoped(
@@ -66,7 +62,6 @@ export const watchApp = defineApp({
         grows: true,
       },
       jot,
-      a2ui: () => mcpApp("face", { title: "Wave Ceptor", html }),
     },
   ],
 })

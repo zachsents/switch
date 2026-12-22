@@ -1,11 +1,13 @@
 // The tab widget doesn't ask for the held tab's picture every 2 s whether one is held or not (Dec 18,
 // 75 "Nothing held" errors in three minutes): the extension says when a tab is held or released
-// (browser.held), the widget calls and shows nothing until one is, and what it's told is read here.
+// (browser.held), and the widget calls and shows nothing until one is.
 import { afterEach, expect, test } from "bun:test"
 
 import { newestHeld, noteHeld, onHeld } from "../src/session.ts"
-import { tabHtml } from "../src/view/build.ts"
-import { heldSession, NOTHING, retryMs } from "../src/view/held.ts"
+
+// app.ts reads the machine name as it loads: the same one chrome-errors.test.ts expects.
+process.env.SWITCH_MACHINE = "mac-a"
+const { browserApp } = await import("../src/app.ts")
 
 const heard: (string | null)[] = []
 onHeld((session) => {
@@ -37,21 +39,9 @@ test("a hold running out is said at its end, with no one asking", async () => {
   expect(heard).toEqual(["a", null])
 })
 
-test("the host's tool result is the held tab, or none", () => {
-  expect(heldSession({ structuredContent: { session: "work" } })).toBe("work")
-  expect(heldSession({ structuredContent: { session: null } })).toBe("")
-  expect(heldSession({ content: [] })).toBe("")
-  expect(heldSession(null)).toBe("")
-})
-
-test("a failing picture is asked for less and less often, never faster than idle", () => {
-  expect(retryMs(1, 2000)).toBe(4000)
-  expect(retryMs(3, 2000)).toBe(16_000)
-  expect(retryMs(10, 2000)).toBe(30_000)
-})
-
-test("the widget builds with no poll when nothing is held", () => {
-  const html = tabHtml("browser")
-  expect(html).toContain("<script>")
-  expect(NOTHING).toContain("Nothing is held")
+test("the widget asks for a picture only while a tab is held, and says when none is", () => {
+  const tab = browserApp.widgets?.find((w) => w.name === "tab")
+  expect(tab?.tool).toBe("held")
+  expect(tab?.jot).toContain("feed when:@session tool:view args:session ")
+  expect(tab?.jot).toMatch(/text "Nothing is held[^"]*" unless:@session /u)
 })
