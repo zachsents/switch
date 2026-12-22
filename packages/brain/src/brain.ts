@@ -8,6 +8,7 @@ import {
   Deferred,
   Effect,
   Exit,
+  Fiber,
   Layer,
   Option,
   PubSub,
@@ -16,6 +17,7 @@ import {
   Semaphore,
   Stream,
 } from "effect"
+import type { Cause } from "effect"
 
 import { cost } from "./cost.ts"
 import { refused, Rejected } from "./defs.ts"
@@ -415,6 +417,8 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
       return { seq, duplicate: false, stored }
     })
 
+  // Whole once asked for, though whoever asked is let go partway (a client gone, the core stopping):
+  // its events could be stored and never published, or decided and never stored.
   const dispatch = (command: Command) =>
     Effect.suspend(() => {
       const queued = performance.now()
@@ -431,14 +435,17 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
           return { seq: r.seq, duplicate: r.duplicate }
         }),
       )
-    })
+    }).pipe(Effect.uninterruptible)
 
   // Batching writer: whatever arrives while a batch commits goes in the next one.
-  const inbox = yield* Queue.unbounded<{
-    readonly events: readonly Prepared[]
-    readonly queued: number
-    readonly done: Deferred.Deferred<boolean>
-  }>()
+  const inbox = yield* Queue.unbounded<
+    {
+      readonly events: readonly Prepared[]
+      readonly queued: number
+      readonly done: Deferred.Deferred<boolean>
+    },
+    Cause.Done
+  >()
   const commitBatch = (events: readonly Prepared[], queued: number) =>
     lane.withPermit(
       Effect.gen(function* committing() {
@@ -449,7 +456,7 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
         yield* publish(stored)
       }),
     )
-  yield* Effect.forkScoped(
+  const batches = yield* Effect.forkScoped(
     Effect.forever(
       Effect.gen(function* batching() {
         const batch = yield* Queue.takeBetween(inbox, 1, 1024)
@@ -470,6 +477,16 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
         }
       }),
     ),
+  )
+  // Closing (the core stopping), what it was given is stored before its writer goes: every batch
+  // waiting, then the write under way. It takes no more from then on, so nothing is told it's
+  // stored that isn't: a write asked for later waits, as one asked of a core that's down does.
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* storing() {
+      yield* Queue.end(inbox)
+      yield* Fiber.await(batches)
+      yield* lane.take(1)
+    }),
   )
 
   const ingest = (events: readonly Incoming[]) =>

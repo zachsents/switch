@@ -70,6 +70,7 @@ import {
   readPrivate,
   sealed as hasSealedStore,
 } from "./connection-store.ts"
+import { Stopping } from "./stopping.ts"
 
 // The Keychain
 
@@ -401,22 +402,26 @@ const clientOf = (keychain: Keychain, key: string): Client => {
   }
 }
 
+/** How long a refresh waits for its provider: a core has 30 s to stop, and waits for one under way. */
+const REFRESH_MS = 20_000
+
 const refreshGrant = (provider: Provider, client: Client, refresh: string) =>
   Effect.gen(function* refreshingGrant() {
-    const res = yield* Effect.tryPromise(
-      async () =>
-        await fetch(provider.token, {
-          method: "POST",
-          body: new URLSearchParams({
-            client_id: client.id,
-            ...(client.secret === "" ? {} : { client_secret: client.secret }),
-            refresh_token: refresh,
-            grant_type: "refresh_token",
-          }),
+    const { ok, text } = yield* Effect.tryPromise(async () => {
+      const res = await fetch(provider.token, {
+        method: "POST",
+        body: new URLSearchParams({
+          client_id: client.id,
+          ...(client.secret === "" ? {} : { client_secret: client.secret }),
+          refresh_token: refresh,
+          grant_type: "refresh_token",
         }),
-    )
-    const body = parseJson(yield* Effect.promise(async () => await res.text()))
-    if (!res.ok || str(body.access_token) === "") {
+        signal: AbortSignal.timeout(REFRESH_MS),
+      })
+      return { ok: res.ok, text: await res.text() }
+    })
+    const body = parseJson(text)
+    if (!ok || str(body.access_token) === "") {
       return yield* Effect.fail(new Error("Account authorization could not be refreshed"))
     }
     return {
@@ -675,6 +680,7 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
     Connections,
     Effect.gen(function* making() {
       const brain = yield* Brain
+      const stopping = yield* Stopping
       const keychain = yield* openKeychain
       let source: () => readonly (Need & { readonly app: string })[] = none
       let sessionCall: SessionCall = unavailableSession
@@ -1518,6 +1524,8 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
 
       // One refresh at a time: a rotated refresh token works once, so two at once would spend it twice.
       const refreshes = Semaphore.makeUnsafe(1)
+      // The core stopping waits for the one under way, whoever asked for it; no other begins.
+      yield* Effect.addFinalizer(() => refreshes.take(1))
       const token = (id: string) =>
         Effect.gen(function* refreshing() {
           const hit = cache.get(id)
@@ -1534,6 +1542,9 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
           if (c === undefined || str(held.refresh_token) === "") {
             return yield* Effect.fail(new Error(`${id} isn't connected`))
           }
+          if (stopping.isOpen()) {
+            return yield* Effect.fail(new Error("The core is stopping"))
+          }
           const p = yield* Effect.try(() => providerOf(c.provider))
           const client = yield* Effect.try(() => clientOf(keychain, str(held.client) || c.provider))
           const fresh = yield* refreshGrant(p, client, str(held.refresh_token))
@@ -1549,7 +1560,9 @@ export class Connections extends Context.Service<Connections, ConnectionsShape>(
           cache.set(id, out)
           return out
         }).pipe(
-          (refresh) => refreshes.withPermit(refresh),
+          // Refreshed and saved as one: cut off between the two, a rotated refresh token is lost, and
+          // the account has to be connected again.
+          (refresh) => refreshes.withPermit(Effect.uninterruptible(refresh)),
           Effect.mapError((e) => (e instanceof Error ? e : new Error(String(e)))),
         )
 

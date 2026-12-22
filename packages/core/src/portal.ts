@@ -95,7 +95,11 @@ export const portalRoute = HttpRouter.add("GET", "/portal/:item", (request) =>
           return
         }
         const { url: at, token, grant } = opened.value
-        yield* Effect.addFinalizer(() => Effect.ignore(call({ op: "close", grant })))
+        // Told, not waited on for long: an app that's away is waited for a minute (gateway.ts), and a
+        // core that's stopping waits for this.
+        yield* Effect.addFinalizer(() =>
+          call({ op: "close", grant }).pipe(Effect.timeoutOption("5 seconds"), Effect.ignore),
+        )
         const engine = yield* Socket.makeWebSocket(at, { protocols: ["nsl1", `bearer.${token}`] })
         const toEngine = yield* engine.writer
         const reached = yield* Effect.option(engine.reader)

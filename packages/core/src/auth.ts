@@ -8,7 +8,8 @@
 //    pairing is approved at once, so the apps and hosts move over on their own.
 import { existsSync } from "node:fs"
 import { Brain, defineRead } from "@switch/brain"
-import { Deferred, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
+import type { Latch } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
 import { CoreConfig } from "./config.ts"
@@ -30,6 +31,7 @@ import {
 } from "./credentials.ts"
 import type { Credential, Kind } from "./credentials.ts"
 import { getScript } from "./scripts.ts"
+import { Stopping } from "./stopping.ts"
 
 const CLI = [
   "/usr/local/bin/tailscale",
@@ -273,13 +275,13 @@ const tailnetGrant = Effect.gen(function* granting() {
   return t !== null && live(t, Date.now()) ? asCaller(t) : null
 })
 
-// Open sockets by credential: revoking one closes them.
+// Open requests and sockets by credential: revoking one ends them.
 const open = new Map<string, Set<Deferred.Deferred<boolean>>>()
 
 const cut = (id: string) =>
   Effect.forEach(open.get(id) ?? [], (d) => Deferred.succeed(d, true), { discard: true })
 
-const held = <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) =>
+const revocable = <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* holding() {
     const done = yield* Deferred.make<boolean>()
     const set = open.get(id) ?? new Set()
@@ -299,6 +301,32 @@ const held = <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) =>
       ),
     )
   })
+
+/**
+ * A request's handler, run to its end though its client leaves first, so what it began is finished;
+ * but once the core is stopping, the server's end of it (its connection gone by then) ends the
+ * handler too. A middleware runs uninterruptibly: one that waited (`/runs/ended`, minutes) held the
+ * stop as long, past what systemd gives it. What has to be done whole says so
+ * (`Effect.uninterruptible`), and the stop waits for that.
+ */
+const untilStopped = <A, E, R>(
+  request: HttpServerRequest.HttpServerRequest,
+  handler: Effect.Effect<A, E, R>,
+  stopping: Latch.Latch,
+) =>
+  // A socket's ends with its connection, once what came over it is handled.
+  request.headers.upgrade?.toLowerCase() === "websocket"
+    ? handler
+    : Effect.gen(function* handling() {
+        const running = yield* Effect.forkChild(handler)
+        const ended = yield* Effect.raceFirst(Fiber.await(running), Effect.as(stopping.await, null))
+        return yield* (
+          ended ??
+          Effect.onInterrupt(Effect.interruptible(Fiber.join(running)), () =>
+            Fiber.interrupt(running),
+          )
+        )
+      })
 
 // When each credential was last noted as used, in ms: noted again only after SEEN_MS.
 const noted = new Map<string, number>()
@@ -331,6 +359,7 @@ export const authLayer = HttpRouter.middleware(
   Effect.gen(function* making() {
     const brain = yield* Brain
     const c = yield* CoreConfig
+    const stopping = yield* Stopping
     return (httpEffect) =>
       Effect.gen(function* guarding() {
         const request = yield* HttpServerRequest.HttpServerRequest
@@ -373,7 +402,7 @@ export const authLayer = HttpRouter.middleware(
         if (token !== "") {
           yield* noteSeen(caller).pipe(Effect.provideService(Brain, brain))
         }
-        return yield* held(caller.id, httpEffect)
+        return yield* untilStopped(request, revocable(caller.id, httpEffect), stopping)
       })
   }),
   { global: true },
@@ -433,17 +462,25 @@ const dispatch = (type: string, payload: unknown) =>
     return yield* brain.dispatch({ id: crypto.randomUUID(), type, source: "auth", payload })
   })
 
-/** A device's credential, good now, replaces the device's last: those are revoked. */
-const replacing = (id: string) =>
-  Effect.gen(function* replacingOld() {
-    const brain = yield* Brain
-    const old = yield* brain.read(replacedRead, id)
-    yield* Effect.forEach(
-      old,
-      (o) => dispatch("credential.revoke", { id: o }).pipe(Effect.andThen(cut(o)), Effect.ignore),
-      { discard: true },
-    )
-  })
+/**
+ * A device's credential made good by `write` replaces the device's last: those are revoked. One
+ * whole: cut off between the two, both would stay good.
+ */
+const replacing = <A, E, R>(id: string, write: Effect.Effect<A, E, R>) =>
+  Effect.uninterruptible(
+    Effect.tap(write, () =>
+      Effect.gen(function* replacingOld() {
+        const brain = yield* Brain
+        const old = yield* brain.read(replacedRead, id)
+        yield* Effect.forEach(
+          old,
+          (o) =>
+            dispatch("credential.revoke", { id: o }).pipe(Effect.andThen(cut(o)), Effect.ignore),
+          { discard: true },
+        )
+      }),
+    ),
+  )
 
 /** POST /pair: a code for the user to approve, and the token it will make good. */
 const pair = HttpRouter.add("POST", "/pair", (request) =>
@@ -473,8 +510,7 @@ const pair = HttpRouter.add("POST", "/pair", (request) =>
     }
     // While the move to credentials lasts, a tailnet peer is the user's own: approved at once.
     if ((yield* tailnetGrant) !== null) {
-      yield* dispatch("credential.approve", { id }).pipe(Effect.ignore)
-      yield* replacing(id)
+      yield* replacing(id, dispatch("credential.approve", { id }).pipe(Effect.ignore))
     }
     return json({ pairing: id, token, code })
   }),
@@ -548,19 +584,21 @@ const redeem = HttpRouter.add("POST", "/pair/redeem", (request) =>
     }
     const id = newId()
     const token = newToken()
-    const issued = yield* dispatch("credential.issue", {
+    const issued = yield* replacing(
       id,
-      name: asked.name,
-      kind: "device",
-      scopes: offer.scopes,
-      hash: hashOf(token),
-      offer: offer.id,
-      ...(asked.device === undefined ? {} : { device: asked.device }),
-    }).pipe(Effect.option)
+      dispatch("credential.issue", {
+        id,
+        name: asked.name,
+        kind: "device",
+        scopes: offer.scopes,
+        hash: hashOf(token),
+        offer: offer.id,
+        ...(asked.device === undefined ? {} : { device: asked.device }),
+      }),
+    ).pipe(Effect.option)
     if (Option.isNone(issued)) {
       return json({ status: "gone" }, 404)
     }
-    yield* replacing(id)
     return json({ token, credential: id })
   }),
 )
@@ -614,10 +652,8 @@ const decide = (verb: "approve" | "deny") =>
       if (c === null) {
         return deny(404, "No such pairing")
       }
-      yield* dispatch(`credential.${verb}`, { id: c.id })
-      if (verb === "approve") {
-        yield* replacing(c.id)
-      }
+      const write = dispatch(`credential.${verb}`, { id: c.id })
+      yield* verb === "approve" ? replacing(c.id, write) : write
       return json({ id: c.id, name: c.name, status: verb === "approve" ? "approved" : "denied" })
     }),
   )
@@ -702,18 +738,20 @@ const mint = HttpRouter.add("POST", "/auth/mint", (request) =>
     }
     const id = newId()
     const token = newToken()
-    yield* dispatch("credential.issue", {
+    yield* replacing(
       id,
-      name: asked.name,
-      kind: asked.kind,
-      scopes: asked.scopes,
-      hash: hashOf(token),
-      ...(asked.device === undefined ? {} : { device: asked.device }),
-      ...(asked.lapses === undefined
-        ? {}
-        : { until: Date.now() + Math.min(asked.lapses, TRIAL_MS) }),
-    })
-    yield* replacing(id)
+      dispatch("credential.issue", {
+        id,
+        name: asked.name,
+        kind: asked.kind,
+        scopes: asked.scopes,
+        hash: hashOf(token),
+        ...(asked.device === undefined ? {} : { device: asked.device }),
+        ...(asked.lapses === undefined
+          ? {}
+          : { until: Date.now() + Math.min(asked.lapses, TRIAL_MS) }),
+      }),
+    )
     return json({ token, credential: id })
   }),
 )
