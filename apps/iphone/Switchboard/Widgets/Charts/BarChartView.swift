@@ -96,7 +96,12 @@ struct BarChartView: View {
     return peak?.id == s.id ? peak?.value : nil
   }
 
-  private func strength(_ key: String) -> Double { lit == nil || lit == Int(key) ? 1 : 0.4 }
+  /// A bar's color, stepped back when another is lit: mixed with the paper, not see-through, as a bar is
+  /// two marks one over the other.
+  private func color(_ s: Segment) -> Color {
+    let own = series[s.series].color
+    return lit == nil || lit == Int(s.key) ? own : own.mix(with: SIS.paper, by: 0.6, in: .device)
+  }
 
   private var scale: ChartScale {
     let reach = [top, limit].compactMap { $0 }.map { Optional($0) }
@@ -141,7 +146,7 @@ struct BarChartView: View {
           .annotation(position: .top, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) { callout }
       }
       ForEach(all) { s in
-        let color = series[s.series].color.opacity(strength(s.key))
+        let color = self.color(s)
         BarMark(x: .value("Label", s.key), yStart: .value("Value", s.start), yEnd: .value("Value", s.end), width: .fixed(w))
           .foregroundStyle(color)
           .cornerRadius(s.top ? 4 : 0)
@@ -190,7 +195,7 @@ struct BarChartView: View {
           .annotation(position: .overlay, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) { callout }
       }
       ForEach(all) { s in
-        let color = series[s.series].color.opacity(strength(s.key))
+        let color = self.color(s)
         BarMark(xStart: .value("Value", s.start), xEnd: .value("Value", s.end), y: .value("Label", s.key), height: .fixed(w))
           .foregroundStyle(color)
           .cornerRadius(s.top ? 4 : 0)
