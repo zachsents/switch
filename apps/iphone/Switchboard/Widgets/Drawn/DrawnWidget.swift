@@ -134,6 +134,8 @@ import SwiftUI
   @ObservationIgnored private var clock: Task<Void, Never>?
   /// How many places draw it: it ticks only while one does.
   @ObservationIgnored private var drawn = 0
+  /// When the last of them went.
+  @ObservationIgnored private var left = 0.0
 
   init(key: String, env: Jot.Env) {
     self.key = key
@@ -308,15 +310,8 @@ import SwiftUI
     drawn = max(0, drawn - 1)
     if drawn == 0 {
       seen = Date()
-      clock?.cancel()
-      clock = nil
-      // What it holds a moment to send together (words typed in a live tab) still goes.
-      guard let at = woken, at - Self.now < 500 else { return }
-      clock = Task { [weak self] in
-        try? await Task.sleep(for: .milliseconds(max(8, at - Self.now)))
-        guard !Task.isCancelled, let self, self.drawn == 0 else { return }
-        self.after(self.engine.tick(Self.now))
-      }
+      left = Self.now
+      wind()
     }
   }
 
@@ -327,7 +322,8 @@ import SwiftUI
     clock?.cancel()
     clock = nil
     woken = engine.wake
-    guard drawn > 0, let at = woken else { return }
+    // Out of sight, only what it held a moment to send together (words typed in a live tab) still goes.
+    guard let at = woken, drawn > 0 || at < left + 500 else { return }
     clock = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(max(8, at - Self.now)))
       guard !Task.isCancelled, let self else { return }
