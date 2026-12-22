@@ -3,10 +3,20 @@
 // are. The Mac that compiled it had no room or was too busy for most of Dec 18 to 21, so what had
 // landed reached no one's app.
 import { afterEach, expect, test } from "bun:test"
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { symlinkSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { Schema } from "effect"
 
 const ROOT = path.join(import.meta.dir, "..")
 const APP_ID = "com.example.board"
@@ -30,6 +40,18 @@ const sh = (command: string, cwd: string, env: Record<string, string> = {}) => {
   }
   return p.stdout.toString().trim()
 }
+
+const digest = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+
+const { String: Text } = Schema
+/** What gh posts: its fields by name. */
+const fieldsOf = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Text, Text)))
+const publishOf = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ release: Text, version: Text })),
+)
+const updateOf = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ version: Text, hash: Text, url: Text, sha256: Text })),
+)
 
 const worlds: { end: () => void }[] = []
 afterEach(() => {
@@ -100,9 +122,8 @@ const world = (n: number) => {
     }
     return readFileSync(path.join(dir, "app.zip"))
   }
-  const digest = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
 
-  const github = async (request: Request, at: string) => {
+  const github = async (request: Request, at: string): Promise<Response> => {
     const body = await request.text()
     asked.push({ method: request.method, path: at, body })
     const api = at.replace("/repos/owner/repo/", "")
@@ -118,7 +139,7 @@ const world = (n: number) => {
       return Response.json({ workflow_runs: listed.toReversed() })
     }
     if (api === "actions/workflows/desktop.yml/dispatches") {
-      const { "inputs[sha]": sha = "" } = JSON.parse(body) as Record<string, string>
+      const { "inputs[sha]": sha = "" } = fieldsOf(body)
       runs.push({ id: 50_967_311_000 + runs.length, sha, conclusion: null })
       return Response.json({ workflow_run_id: runs.at(-1)?.id })
     }
@@ -126,7 +147,7 @@ const world = (n: number) => {
       if (request.method === "GET") {
         return Response.json(hooks)
       }
-      const { "config[url]": url = "" } = JSON.parse(body) as Record<string, string>
+      const { "config[url]": url = "" } = fieldsOf(body)
       hooks.push({ id: hooks.length + 1, config: { url } })
       return Response.json({})
     }
@@ -140,7 +161,7 @@ const world = (n: number) => {
     if (api.endsWith("/zip")) {
       return new Response(null, {
         status: 302,
-        headers: { location: `${server.url.origin}/blob/${String(run.id)}` },
+        headers: { location: `${new URL(request.url).origin}/blob/${String(run.id)}` },
       })
     }
     if (api.endsWith("/log")) {
@@ -176,7 +197,7 @@ const world = (n: number) => {
         return new Response(run?.conclusion ?? "")
       }
       if (at === "/app-published") {
-        published.push((await request.json()) as { release: string; version: string })
+        published.push(publishOf(await request.text()))
         return new Response("recorded")
       }
       return new Response("Not found", { status: 404 })
@@ -247,11 +268,14 @@ exec /usr/bin/curl "$@"
   /** Another landing's ship under way, until it's ended: it holds the ship's lock. */
   const shipping = async () => {
     const held = `. "$0"; lk 0 "$1" sh -c 'echo held; read -r _'`
-    const p = Bun.spawn(["sh", "-c", held, path.join(src, "scripts/os.sh"), path.join(S, "ship.lock")], {
-      env: { ...process.env, HOME: home },
-      stdin: "pipe",
-      stdout: "pipe",
-    })
+    const p = Bun.spawn(
+      ["sh", "-c", held, path.join(src, "scripts/os.sh"), path.join(S, "ship.lock")],
+      {
+        env: { ...process.env, HOME: home },
+        stdin: "pipe",
+        stdout: "pipe",
+      },
+    )
     await p.stdout.getReader().read()
     return async () => {
       await p.stdin.end()
@@ -265,12 +289,7 @@ exec /usr/bin/curl "$@"
     if (!existsSync(path.join(feed, "update.json"))) {
       return null
     }
-    const update = JSON.parse(readFileSync(path.join(feed, "update.json"), "utf-8")) as {
-      version: string
-      hash: string
-      url: string
-      sha256: string
-    }
+    const update = updateOf(readFileSync(path.join(feed, "update.json"), "utf-8"))
     const out = mkdtempSync(path.join(home, "out-"))
     sh(`unzip -q "${path.join(feed, update.url)}" -d "${out}"`, home)
     const contents = path.join(out, "Switchboard.app/Contents")
@@ -325,13 +344,15 @@ test(
       "/repos/owner/repo/actions/workflows/desktop.yml/dispatches",
       "/repos/owner/repo/hooks",
     ])
-    expect(JSON.parse(posts[0]?.body ?? "")).toEqual({
+    expect(fieldsOf(posts[0]?.body)).toEqual({
       ref: "main",
       "inputs[sha]": sha,
       return_run_details: "true",
     })
     // The hook's address is GitHub's to keep: a repository's admins alone read it.
-    expect(w.hooks).toEqual([{ id: 1, config: { url: "https://hooks.example.com/in/_core/secret" } }])
+    expect(w.hooks).toEqual([
+      { id: 1, config: { url: "https://hooks.example.com/in/_core/secret" } },
+    ])
     expect(w.asked.some((a) => a.body.includes(APP_ID) || a.body.includes("ts.net"))).toBe(false)
     // Before the core held the wait and after, then once as the second lane found it built.
     expect(w.asked.filter((a) => /\/runs\/\d+$/u.test(a.path))).toHaveLength(3)
@@ -422,9 +443,12 @@ test(
     const w = world(2)
     const [first = "", second = ""] = w.landings
     w.live(first)
-    const drops = [() => {}, () => {
-      w.live(second)
-    }]
+    const drops = [
+      () => {},
+      () => {
+        w.live(second)
+      },
+    ]
     w.as.built = (run) => {
       const drop = drops.shift()
       drop?.()

@@ -80,10 +80,9 @@ const justRead = defineRead(
   "core/runs/just",
   (db, before: number) =>
     db
-      .query<
-        { seq: number },
-        [number]
-      >("SELECT seq FROM events WHERE time < ? ORDER BY time DESC LIMIT 1")
+      .query<{ seq: number }, [number]>(
+        "SELECT seq FROM events WHERE time < ? ORDER BY time DESC LIMIT 1",
+      )
       .get(before)?.seq ?? 0,
 )
 
@@ -115,16 +114,19 @@ export const runsRoute = Layer.mergeAll(
         return HttpServerResponse.text("Bad run", { status: 400 })
       }
       const end = yield* runEnd(id)
-      return HttpServerResponse.text(Option.match(end, { onNone: () => "", onSome: (e) => e.conclusion }))
+      return HttpServerResponse.text(
+        Option.match(end, { onNone: () => "", onSome: (e) => e.conclusion }),
+      )
     }),
   ),
   HttpRouter.add(
     "GET",
     "/runs/hook",
-    Effect.map(CoreConfig, (c) =>
-      HttpServerResponse.text(
-        c.hooksUrl === null ? "" : `${c.hooksUrl}/in/${CORE_HOOK}/${hookToken(c.dir, CORE_HOOK)}`,
-      ),
-    ),
+    Effect.gen(function* saying() {
+      const { dir, hooksUrl } = yield* CoreConfig
+      return HttpServerResponse.text(
+        hooksUrl === null ? "" : `${hooksUrl}/in/${CORE_HOOK}/${hookToken(dir, CORE_HOOK)}`,
+      )
+    }),
   ),
 )

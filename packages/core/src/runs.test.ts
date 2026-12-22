@@ -41,9 +41,8 @@ const configIn = (dir: string): CoreConfigShape => ({
 const countRead = defineRead(
   "test/runs/count",
   (db) =>
-    db
-      .query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE type = 'run.ended'")
-      .get()?.n ?? 0,
+    db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE type = 'run.ended'").get()
+      ?.n ?? 0,
 )
 
 /** What GitHub posts as a run ends. */
@@ -80,7 +79,8 @@ const withCore = async <A>(
           Effect.promise(async () => {
             const url = `http://pages/in/${CORE_HOOK}/${token}`
             const request = new Request(url, { method: "POST", body: JSON.stringify(what) })
-            return (await inbound.fetch(request)).status
+            const { status } = await inbound.fetch(request)
+            return status
           })
         return yield* body(post, hookToken(dir, CORE_HOOK))
       }).pipe(Effect.provide(parts), Effect.scoped),
