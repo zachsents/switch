@@ -63,6 +63,14 @@ const exists = (pid: number) => {
   }
 }
 
+/** A run's own request to the core that no session has answered, for the next host to ask (host.ts). */
+const KeptAsk = Schema.Struct({
+  message: Schema.Record(Schema.String, Schema.Unknown),
+  /** When it was asked, or its session lost. */
+  at: Schema.Number,
+})
+export type KeptAsk = typeof KeptAsk.Type
+
 const Kept = Schema.Struct({
   pid: Schema.Number,
   started: Schema.String,
@@ -79,6 +87,8 @@ const Kept = Schema.Struct({
   job: Schema.optional(Schema.String),
   /** Its log's length as it started: what it wrote is after it (host.ts `runTail`). */
   logFrom: Schema.optional(Schema.Number),
+  /** What it had asked and not heard as its host left for a swap: the next host's to ask, once. */
+  asks: Schema.optional(Schema.Array(KeptAsk)),
 })
 export type Kept = typeof Kept.Type
 const decodeKept = Schema.decodeUnknownOption(Schema.fromJsonString(Kept))
@@ -316,8 +326,16 @@ export interface KeptRuns {
   readonly inUse: () => ReadonlySet<string>
   /** The host leaves for a swap: its runs are left running, for the next one. */
   readonly leave: () => void
-  /** A run's end, as the host lets it go: left running if the host leaves, its record cleared otherwise. */
-  readonly release: (name: string, run: KeptRun, stop: () => Promise<void>) => Promise<void>
+  /**
+   * A run's end, as the host lets it go: left running if the host leaves, with what it `asks` still,
+   * its record cleared otherwise.
+   */
+  readonly release: (
+    name: string,
+    run: KeptRun,
+    asks: readonly KeptAsk[],
+    stop: () => Promise<void>,
+  ) => Promise<void>
 }
 
 export const keptRuns = (
@@ -343,6 +361,10 @@ export const keptRuns = (
   const supported = process.platform === "darwin"
   const self = options.host ?? hostOf(process.pid)
   const recordFile = (name: string) => path.join(dir, `${name}.json`)
+  // The user's alone: its spec's environment and what it asks may hold secrets.
+  const save = (name: string, record: Kept) => {
+    writeFileAtomic(recordFile(name), JSON.stringify(record), { mode: 0o600 })
+  }
   // Each is in the host's process records too (localMachine's), which this host clears for those it
   // takes up before it reaps: a host from before kept runs, as a rollback brings back, stops them as
   // left behind, rather than starting each again beside it.
@@ -580,7 +602,7 @@ export const keptRuns = (
           job: label,
           logFrom: o.logFrom,
         }
-        writeFileAtomic(recordFile(name), JSON.stringify(record))
+        save(name, record)
         mkdirSync(path.dirname(procFile(pid)), { recursive: true })
         writeFileAtomic(procFile(pid), JSON.stringify({ pid, started: record.started }))
         return { proc: attach(name, record, ending(name, record)), record }
@@ -606,10 +628,12 @@ export const keptRuns = (
         return null
       }
       left.delete(name)
-      const record = { ...r, host: self }
-      writeFileAtomic(recordFile(name), JSON.stringify(record))
+      // What it asked is this host's now, not a later one's again.
+      const { asks = [], ...rest } = r
+      const record = { ...rest, host: self }
+      save(name, record)
       writeFileAtomic(procFile(r.pid), JSON.stringify({ pid: r.pid, started: r.started }))
-      return { proc: attach(name, record, ending(name, record)), record }
+      return { proc: attach(name, record, ending(name, record)), record: { ...record, asks } }
     },
     sweep: () => {
       let stopped = 0
@@ -627,7 +651,7 @@ export const keptRuns = (
       const file = recordFile(name)
       const r = existsSync(file) ? Option.getOrNull(decodeKept(readFileSync(file, "utf-8"))) : null
       if (r !== null && r.run === run) {
-        writeFileAtomic(file, JSON.stringify({ ...r, follows: types }))
+        save(name, { ...r, follows: types })
       }
     },
     inUse: () => {
@@ -651,8 +675,15 @@ export const keptRuns = (
         output.stop()
       }
     },
-    release: async (name, run, stop) => {
+    release: async (name, run, asks, stop) => {
       if (leaving && lives(run.record.pid, run.record.started)) {
+        const file = recordFile(name)
+        const r = existsSync(file)
+          ? Option.getOrNull(decodeKept(readFileSync(file, "utf-8")))
+          : null
+        if (asks.length > 0 && r !== null && r.run === run.record.run) {
+          save(name, { ...r, asks })
+        }
         return
       }
       await stop()

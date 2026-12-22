@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
+import { ModelError } from "switch-ext-kit"
 
-import { googleAccountsIn } from "./core.ts"
+import { CORE_AWAY, googleAccountsIn, tokenThrough } from "./core.ts"
+import { NO_HOST } from "./heartbeat.ts"
 
 const SCOPE = "https://www.googleapis.com/auth/contacts"
 
@@ -26,5 +29,26 @@ describe("googleAccountsIn", () => {
     const r = { connections: [{ provider: "google", account: "a@x.com", scopes: [] }] }
     expect(googleAccountsIn(r, SCOPE)).toEqual([])
     expect(googleAccountsIn({ connections: [] }, SCOPE)).toEqual([])
+  })
+})
+
+/** What asking for a token comes to when the host says `token`. */
+const asked = async (token: Effect.Effect<string, ModelError>) =>
+  await Effect.runPromise(
+    tokenThrough({ token: () => token }, "a@x.com", 50).pipe(
+      Effect.catch((error) => Effect.succeed(`failed: ${error.message}`)),
+    ),
+  )
+const fails = (message: string) => Effect.fail(new ModelError({ message }))
+
+describe("tokenThrough", () => {
+  test("a core that says nothing, or no host to ask, is the core away", async () => {
+    expect(await asked(Effect.never)).toBe(`failed: ${CORE_AWAY}`)
+    expect(await asked(fails(NO_HOST))).toBe(`failed: ${CORE_AWAY}`)
+  })
+
+  test("what the core answered is kept: its token, or why there's none", async () => {
+    expect(await asked(Effect.succeed("t"))).toBe("t")
+    expect(await asked(fails("a@x.com isn't connected"))).toBe("failed: a@x.com isn't connected")
   })
 })
