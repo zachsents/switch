@@ -137,6 +137,19 @@
       Self.say("done \(count)")
     }
 
+    /// Waits for the models in it to be read and ready to show: none on its way, twice running, since one read
+    /// isn't in its view at once.
+    private static func models(of name: String) async {
+      let from = Date()
+      var still = 0
+      while still < 3, Date().timeIntervalSince(from) < 30 {
+        still = ModelCanvas.going == 0 ? still + 1 : 0
+        try? await Task.sleep(for: .milliseconds(100))
+      }
+      let took = Date().timeIntervalSince(from)
+      if took > 0.6 { say("models of \(name): \(ModelCanvas.going == 0 ? "ready" : "still loading") after \(String(format: "%.1f s", took))") }
+    }
+
     /// Waits for the web pages in a view to load (the first starts a process of its own), and says how each came out.
     private static func pages(in view: UIView, of name: String) async {
       func all(_ view: UIView) -> [WKWebView] { (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap(all) }
@@ -176,6 +189,7 @@
       host.view.layoutIfNeeded()
       try? await Task.sleep(for: .seconds(settle))
       await pages(in: host.view, of: name)
+      await models(of: name)
       let tall = min(8000, max(1, ceil(host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)))
       window.frame.size.height = tall
       host.view.frame = window.bounds

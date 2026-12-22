@@ -13,8 +13,7 @@ struct ModelView: View {
   /// On a task's feed: no frame, as wide as the page and as tall as its outline needs there, the
   /// camera close enough that it fills that.
   var feed = false
-  @State private var scene: SCNScene?
-  @State private var aspect: CGFloat = 4 / 3
+  @State private var made: ModelScene.Made?
   @State private var failed = false
   @State private var whole = false
 
@@ -25,13 +24,13 @@ struct ModelView: View {
       } else {
         ZStack {
           SIS.wash
-          if let scene {
-            ModelCanvas(scene: scene, inline: true) { whole = true }
+          if let made {
+            ModelCanvas(scene: made.scene, framing: made.framing, inline: true) { whole = true }
           } else {
             ProgressView()
           }
         }
-        .aspectRatio(aspect, contentMode: .fit)
+        .aspectRatio(made?.aspect ?? 4 / 3, contentMode: .fit)
         .frame(maxWidth: .infinity)
         .framed(!feed)
         .modifier(Opens(attachment: attachment, taps: false))
@@ -44,15 +43,13 @@ struct ModelView: View {
         let usd = attachment.ext == "usdz" || attachment.ext == "usd"
         let file: URL
         if usd { file = try await Blobs.file(attachment) } else { file = try await Blobs.model(attachment) }
-        let made = try await ModelScene.make(file, ext: attachment.ext, tight: feed)
-        aspect = made.aspect
-        scene = made.scene
+        made = try await ModelScene.make(file, ext: attachment.ext, tight: feed)
       } catch {
         failed = true
       }
     }
     .fullScreenCover(isPresented: $whole) {
-      if let scene { ModelWhole(scene: scene, name: attachment.name) }
+      if let made { ModelWhole(scene: made.scene, framing: made.framing, name: attachment.name) }
     }
   }
 }
@@ -60,6 +57,7 @@ struct ModelView: View {
 /// A model full screen: one finger turns it, two move it, a pinch zooms; Close puts it away.
 struct ModelWhole: View {
   let scene: SCNScene
+  let framing: Framing
   let name: String
   @Environment(\.dismiss) private var dismiss
 
@@ -74,7 +72,7 @@ struct ModelWhole: View {
       .padding(.horizontal, SIS.inset)
       .frame(height: SIS.row)
       Rule()
-      ModelCanvas(scene: scene, inline: false, tapped: nil).ignoresSafeArea(edges: .bottom)
+      ModelCanvas(scene: scene, framing: framing, inline: false, tapped: nil).ignoresSafeArea(edges: .bottom)
     }
     .background(SIS.wash)
   }
@@ -283,6 +281,117 @@ enum Studio {
   }
 }
 
+/// How the camera frames a model: as close as keeps all of it in a frame of a given shape (its width over its
+/// height), all the way round when it turns by itself.
+final class Framing {
+  /// The camera's, across the frame's height, in degrees.
+  nonisolated static let angle: Float = 35
+  /// Where it looks from.
+  nonisolated static let toward = simd_normalize(SIMD3<Float>(0, 0.45, 1))
+  nonisolated private static let right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), toward))
+  nonisolated private static let up = simd_cross(toward, right)
+
+  /// A spread of its points, from the middle it turns about.
+  private(set) var points: [SIMD3<Float>]
+  /// It's kept close in its place; if not, it stands in the middle of a wider view.
+  let close: Bool
+  /// It turns by itself.
+  var spins = false
+  /// Zoomed by a finger: the camera stays where that left it.
+  var byHand = false
+  /// What the camera looks at.
+  private(set) var mid = SIMD3<Float>.zero
+  /// The shape of the frame it was last placed in.
+  private var fitted: Float?
+
+  init(points: [SIMD3<Float>], close: Bool) {
+    self.points = points
+    self.close = close
+  }
+
+  struct Home {
+    /// What it looks at, how far from there it is, and the shape of the frame that's for.
+    let mid: SIMD3<Float>
+    let distance: Float
+    let shape: Float
+  }
+
+  /// The place for a frame of `shape`, or of the outline's own: no taller than wide, at most 4:1.
+  nonisolated static func home(_ points: [SIMD3<Float>], shape given: Float? = nil) -> Home? {
+    guard !points.isEmpty else { return nil }
+    // Its points as the camera sees them: across, up, and toward it.
+    let seen = points.map { SIMD3(simd_dot($0, right), simd_dot($0, up), simd_dot($0, toward)) }
+    func middle(_ all: [SIMD2<Float>]) -> (at: SIMD2<Float>, size: SIMD2<Float>) {
+      let (low, high) = all.reduce((all[0], all[0])) { (simd_min($0.0, $1), simd_max($0.1, $1)) }
+      return ((low + high) / 2, high - low)
+    }
+    // Looked at from the middle of what it shows, so it's centred in its frame.
+    let outline = middle(seen.map { SIMD2($0.x, $0.y) })
+    let shape = given ?? min(max(outline.size.x / max(outline.size.y, 0.0001), 1), 4)
+    // The vertical field of view; the across one is its tangent times the frame's shape.
+    let tanUp = tan(angle * .pi / 360)
+    let tanAcross = tanUp * shape
+    var at = seen.map { SIMD3($0.x - outline.at.x, $0.y - outline.at.y, $0.z) }
+    var mid = right * outline.at.x + up * outline.at.y
+    // Close as keeps each point in.
+    func near() -> Float { at.reduce(-Float.greatestFiniteMagnitude) { max($0, max(abs($1.x) / tanAcross, abs($1.y) / tanUp) + $1.z) } }
+    var distance = near()
+    // In perspective its near edge looks bigger: centred again on what the camera sees, a few times.
+    for _ in 0..<3 {
+      let off = middle(at.map { SIMD2($0.x, $0.y) / max(distance - $0.z, 0.0001) }).at * distance
+      mid += right * off.x + up * off.y
+      at = at.map { SIMD3($0.x - off.x, $0.y - off.y, $0.z) }
+      distance = near()
+    }
+    // A little room round it.
+    return Home(mid: mid, distance: distance * 1.06, shape: shape)
+  }
+
+  /// The points as they stand at each sixteenth of a turn: a frame that holds them holds it all the way round.
+  nonisolated static func allRound(_ points: [SIMD3<Float>]) -> [SIMD3<Float>] {
+    let some = stride(from: 0, to: points.count, by: max(1, points.count / 2500)).map { points[$0] }
+    return (0..<16).flatMap { k in
+      let turn = simd_quatf(angle: Float(k) * .pi / 8, axis: SIMD3(0, 1, 0))
+      return some.map { turn.act($0) }
+    }
+  }
+
+  func home(shape: Float) -> Home? { Self.home(spins ? Self.allRound(points) : points, shape: shape) }
+
+  /// The camera at a home, at once.
+  static func put(_ eye: SCNNode, _ home: Home) {
+    SCNTransaction.begin()
+    SCNTransaction.animationDuration = 0
+    eye.simdPosition = home.mid + toward * home.distance
+    eye.simdLook(at: home.mid)
+    SCNTransaction.commit()
+  }
+
+  /// Its frame has this shape now.
+  func fit(_ eye: SCNNode?, shape: Float) {
+    guard close, !byHand, let eye, fitted != shape, let home = home(shape: shape) else { return }
+    fitted = shape
+    mid = home.mid
+    Self.put(eye, home)
+  }
+
+  /// Another model in its place: the camera stays, unless some of it would be out of the frame.
+  func take(_ next: [SIMD3<Float>], _ eye: SCNNode?) {
+    points = next
+    guard close, !byHand, let eye, let shape = fitted, let home = home(shape: shape) else { return }
+    let tanUp = tan(Self.angle * .pi / 360)
+    let (at, distance) = (mid, simd_length(eye.simdPosition - mid))
+    let whole = (spins ? Self.allRound(next) : next).allSatisfy { p in
+      let q = p - at
+      let ahead = distance - simd_dot(q, Self.toward)
+      return ahead > 0 && abs(simd_dot(q, Self.right)) <= tanUp * shape * ahead && abs(simd_dot(q, Self.up)) <= tanUp * ahead
+    }
+    if whole { return }
+    mid = home.mid
+    Self.put(eye, home)
+  }
+}
+
 /// Builds a model's scene: its mesh in its material, centred, a camera that frames it, the studio's
 /// lights and its floor.
 enum ModelScene {
@@ -291,6 +400,7 @@ enum ModelScene {
   struct Made {
     let scene: SCNScene
     let aspect: CGFloat
+    let framing: Framing
   }
 
   /// A model's geometry in its material, and its bounds.
@@ -302,7 +412,7 @@ enum ModelScene {
     let points: [SIMD3<Float>]
   }
 
-  static func part(_ file: URL, ext: String, look: ModelLook, tight: Bool) async throws -> Part {
+  static func part(_ file: URL, ext: String, look: ModelLook) async throws -> Part {
     if ext == "usdz" || ext == "usd" {
       let loaded = try SCNScene(url: file)
       let node = SCNNode()
@@ -329,26 +439,25 @@ enum ModelScene {
     let printed = ["stl", "3mf", "obj"].contains(ext)
     geometry.materials = [Studio.material(look, printed: printed, floor: mesh.low.y)]
     var points: [SIMD3<Float>] = []
-    if tight {
-      // Up to 20k of its points, enough to frame it by.
-      let step = max(1, mesh.count / 20000)
-      mesh.vertices.withUnsafeBytes { raw in
-        let f = raw.bindMemory(to: Float.self)
-        for i in stride(from: 0, to: mesh.count, by: step) { points.append(SIMD3(f[i * 3], f[i * 3 + 1], f[i * 3 + 2])) }
-      }
+    // Up to 20k of its points, enough to frame it by.
+    let step = max(1, mesh.count / 20000)
+    mesh.vertices.withUnsafeBytes { raw in
+      let f = raw.bindMemory(to: Float.self)
+      for i in stride(from: 0, to: mesh.count, by: step) { points.append(SIMD3(f[i * 3], f[i * 3 + 1], f[i * 3 + 2])) }
     }
     return Part(geometry: geometry, loaded: nil, low: mesh.low, high: mesh.high, points: points)
   }
 
   static func make(_ file: URL, ext: String, tight: Bool = false, look: ModelLook = ModelLook()) async throws -> Made {
-    let made = try await part(file, ext: ext, look: look, tight: tight)
+    let made = try await part(file, ext: ext, look: look)
     let scene = SCNScene()
     let model = SCNNode()
     model.name = "model"
     if let g = made.geometry { model.geometry = g }
     if let loaded = made.loaded { model.addChildNode(loaded) }
-    let (low, high, points) = (made.low, made.high, made.points)
+    let (low, high) = (made.low, made.high)
     let center = (low + high) / 2
+    let framing = Framing(points: made.points.map { $0 - center }, close: tight)
     let radius = max(simd_length(high - low) / 2, 0.0001)
     // Turned about its own middle.
     model.pivot = SCNMatrix4MakeTranslation(center.x, center.y, center.z)
@@ -363,7 +472,7 @@ enum ModelScene {
     scene.rootNode.addChildNode(middle)
 
     let camera = SCNCamera()
-    camera.fieldOfView = 35
+    camera.fieldOfView = CGFloat(Framing.angle)
     camera.zNear = Double(radius) * 0.01
     camera.zFar = Double(radius) * 100
     // AgX-like: high dynamic range, its own exposure, no adaptation.
@@ -374,51 +483,22 @@ enum ModelScene {
     let eye = SCNNode()
     eye.name = "eye"
     eye.camera = camera
-    let toward = simd_normalize(SIMD3<Float>(0, 0.45, 1))
-    var distance = radius / sin(Float(camera.fieldOfView) * .pi / 360) * 1.12
     var aspect: CGFloat = 4 / 3
-    var mid = SIMD3<Float>(0, 0, 0)
-    if tight && !points.isEmpty {
-      // Its points as the camera sees them: across, up, and toward it.
-      let right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), toward))
-      let up = simd_cross(toward, right)
-      let seen = points.map { p -> SIMD3<Float> in
-        let q = p - center
-        return SIMD3(simd_dot(q, right), simd_dot(q, up), simd_dot(q, toward))
-      }
-      let (x0, x1) = (seen.map(\.x).min() ?? -1, seen.map(\.x).max() ?? 1)
-      let (y0, y1) = (seen.map(\.y).min() ?? -1, seen.map(\.y).max() ?? 1)
-      let (wide, tall) = (x1 - x0, y1 - y0)
-      // Looked at from the middle of what it shows, so it's centred in its frame.
-      mid = right * (x0 + x1) / 2 + up * (y0 + y1) / 2
-      let middled = seen.map { SIMD3($0.x - (x0 + x1) / 2, $0.y - (y0 + y1) / 2, $0.z) }
-      let shape = min(max(wide / max(tall, 0.0001), 1), 4)
-      aspect = CGFloat(shape)
-      // The vertical field of view; the across one is its tangent times the frame's shape.
+    if tight, let home = Framing.home(framing.points) {
+      // Where it's drawn fits it again to the frame it gets (`Framing.fit`).
+      aspect = CGFloat(home.shape)
       camera.projectionDirection = .vertical
-      let tanUp = tan(Float(camera.fieldOfView) * .pi / 360)
-      let tanAcross = tanUp * shape
-      // Close as keeps each point in, a little room round it.
-      var at = middled
-      distance = at.map { max(abs($0.x) / tanAcross, abs($0.y) / tanUp) + $0.z }.max() ?? distance
-      // In perspective its near edge looks bigger: centred again on what the camera sees, a few times.
-      for _ in 0..<3 {
-        let shown = at.map { SIMD2($0.x, $0.y) / max(distance - $0.z, 0.0001) }
-        let cx = ((shown.map(\.x).min() ?? 0) + (shown.map(\.x).max() ?? 0)) / 2
-        let cy = ((shown.map(\.y).min() ?? 0) + (shown.map(\.y).max() ?? 0)) / 2
-        mid += right * cx * distance + up * cy * distance
-        at = at.map { SIMD3($0.x - cx * distance, $0.y - cy * distance, $0.z) }
-        distance = at.map { max(abs($0.x) / tanAcross, abs($0.y) / tanUp) + $0.z }.max() ?? distance
-      }
-      distance *= 1.06
+      Framing.put(eye, home)
+    } else {
+      let distance = radius / sin(Framing.angle * .pi / 360) * 1.12
+      eye.simdPosition = SIMD3(0, distance * 0.45, distance)
+      eye.simdLook(at: .zero)
     }
-    eye.simdPosition = tight ? mid + toward * distance : SIMD3(0, distance * 0.45, distance)
-    eye.simdLook(at: mid)
     scene.rootNode.addChildNode(eye)
     light(scene, radius: radius, floor: low.y - center.y)
     Studio.dress(scene, dark: UITraitCollection.current.userInterfaceStyle == .dark)
     await prepared(scene)
-    return Made(scene: scene, aspect: aspect)
+    return Made(scene: scene, aspect: aspect, framing: framing)
   }
 
   /// Renders nothing: what SceneKit makes for a scene's first frame (its materials' shaders, the
@@ -478,28 +558,46 @@ enum ModelScene {
   }
 
   /// Another model in place of the one shown (a part rebuilt): its geometry where the old one's was,
-  /// moved as that one was, the camera and its turn kept.
-  static func swap(_ scene: SCNScene, with made: Part) {
+  /// moved as that one was, its turn kept, and the camera while all of it shows.
+  static func swap(_ shown: Made, with made: Part) {
+    let scene = shown.scene
     guard let model = scene.rootNode.childNode(withName: "model", recursively: true) else { return }
     model.childNodes.forEach { $0.removeFromParentNode() }
     model.geometry = made.geometry
     if let loaded = made.loaded { model.addChildNode(loaded) }
     if let middle = scene.rootNode.childNode(withName: "middle", recursively: false)?.simdPosition {
       scene.rootNode.childNode(withName: "floor", recursively: false)?.simdPosition.y = made.low.y - middle.y
+      shown.framing.take(made.points.map { $0 - middle }, scene.rootNode.childNode(withName: "eye", recursively: false))
     }
+  }
+}
+
+/// SceneKit's view, which says the size it's laid at.
+final class StudioView: SCNView {
+  var laid: (CGSize) -> Void = { _ in }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if bounds.width > 0, bounds.height > 0 { laid(bounds.size) }
   }
 }
 
 /// SceneKit's view of a model. Inline, its own gestures: a sideways drag turns it, a pinch zooms,
 /// a tap calls `tapped`. Full screen, SceneKit's camera control.
 struct ModelCanvas: UIViewRepresentable {
+  #if DEBUG
+    /// How many models are being read or made ready to show: a picture waits for them.
+    static var going = 0
+  #endif
+
   let scene: SCNScene
+  let framing: Framing
   let inline: Bool
   let tapped: (() -> Void)?
   @Environment(\.colorScheme) private var scheme
 
   func makeUIView(context: Context) -> SCNView {
-    let view = SCNView()
+    let view = StudioView(frame: .zero, options: nil)
     view.backgroundColor = .clear
     view.antialiasingMode = .multisampling4X
     Studio.dress(scene, dark: scheme == .dark)
@@ -510,11 +608,23 @@ struct ModelCanvas: UIViewRepresentable {
       view.addGestureRecognizer(pan)
       view.addGestureRecognizer(UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinch(_:))))
       view.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap)))
+      view.laid = { [framing, eye] in framing.fit(eye, shape: Float($0.width / $0.height)) }
     } else if let own = eye?.clone() {
       // A camera of its own, so turning it here leaves the inline view as it was.
       own.name = "whole"
+      if let camera = own.camera?.copy() as? SCNCamera {
+        camera.projectionDirection = .vertical
+        own.camera = camera
+      }
       scene.rootNode.addChildNode(own)
       eye = own
+      // Fitted to the screen, and again as that's turned, till a finger has moved it.
+      var put: SIMD3<Float>?
+      view.laid = { [framing, own] in
+        guard put == nil || put == own.simdPosition, let home = framing.home(shape: Float($0.width / $0.height)) else { return }
+        Framing.put(own, home)
+        put = own.simdPosition
+      }
       view.allowsCameraControl = true
       view.defaultCameraController.interactionMode = .orbitTurntable
       view.defaultCameraController.inertiaEnabled = true
@@ -522,10 +632,16 @@ struct ModelCanvas: UIViewRepresentable {
     // Its own renderer's pipelines made off the main thread, the scene shown once they are: a view
     // made again as the chat scrolls back to it never makes the main thread wait on them.
     nonisolated(unsafe) let shown = (view: view, scene: scene, pov: eye)
+    #if DEBUG
+      Self.going += 1
+    #endif
     view.prepare([scene]) { _ in
       DispatchQueue.main.async {
         shown.view.scene = shown.scene
         shown.view.pointOfView = shown.pov
+        #if DEBUG
+          Self.going -= 1
+        #endif
       }
     }
     return view
@@ -539,16 +655,18 @@ struct ModelCanvas: UIViewRepresentable {
     if view.pointOfView?.name == "whole" { view.pointOfView?.removeFromParentNode() }
   }
 
-  func makeCoordinator() -> Coordinator { Coordinator(scene: scene, tapped: tapped) }
+  func makeCoordinator() -> Coordinator { Coordinator(scene: scene, framing: framing, tapped: tapped) }
 
   final class Coordinator: NSObject, UIGestureRecognizerDelegate {
     let turn: SCNNode?
     let eye: SCNNode?
+    let framing: Framing
     let tapped: (() -> Void)?
     private var start: Float = 0
     private var distance: SIMD3<Float> = .zero
 
-    init(scene: SCNScene, tapped: (() -> Void)?) {
+    init(scene: SCNScene, framing: Framing, tapped: (() -> Void)?) {
+      self.framing = framing
       turn = scene.rootNode.childNode(withName: "turn", recursively: false)
       eye = scene.rootNode.childNode(withName: "eye", recursively: false)
       self.tapped = tapped
@@ -577,9 +695,12 @@ struct ModelCanvas: UIViewRepresentable {
 
     @objc func pinch(_ g: UIPinchGestureRecognizer) {
       guard let eye else { return }
-      if g.state == .began { distance = eye.simdPosition }
+      if g.state == .began {
+        distance = eye.simdPosition - framing.mid
+        framing.byHand = true
+      }
       let scale = Float(min(max(g.scale, 0.2), 5))
-      eye.simdPosition = distance / scale
+      eye.simdPosition = framing.mid + distance / scale
     }
 
     @objc func tap() { tapped?() }

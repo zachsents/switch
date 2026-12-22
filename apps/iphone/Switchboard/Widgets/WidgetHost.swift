@@ -429,12 +429,13 @@ final class WidgetHost {
 
   /// An event of a widget in Jot: the agent's word, `#id`s changed elsewhere, or its source fixed.
   private func heard(_ e: StoredEvent) {
-    guard !drawn.isEmpty else { return }
     switch e.type {
     case "widget.answered":
       for widget in drawn.values { widget.answered(e.payload["call"].str, yes: e.payload["yes"].bool == true, why: e.payload["why"].str) }
     case "widget.state":
       let by = e.payload["by"].str
+      // An answer on its way may have been made before it.
+      for key in loading where drawn[key]?.me != by && wheres[key]?.matches(e.payload["key"].str) == true { again.insert(key) }
       for (key, widget) in drawn where widget.me != by && wheres[key]?.matches(e.payload["key"].str) == true {
         told[key]?.forget(e.payload["values"].object.keys)
         widget.state(e.payload["values"])

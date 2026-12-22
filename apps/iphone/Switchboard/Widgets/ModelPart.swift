@@ -117,8 +117,8 @@ struct ModelPart: View {
   }
 }
 
-/// A model in the studio: framed as it first comes, each after it swapped in with the camera and its
-/// turn kept, a small spinner while another is `busy` being built.
+/// A model in the studio: framed as it first comes, each after it swapped in with its turn kept and
+/// the camera while it all shows, a small spinner while another is `busy` being built.
 struct ModelStudio: View {
   let src: String
   let name: String
@@ -128,7 +128,7 @@ struct ModelStudio: View {
   /// It turns slowly by itself till a finger's on it.
   var spin = false
   @Environment(\.accessibilityReduceMotion) private var still
-  @State private var scene: SCNScene?
+  @State private var made: ModelScene.Made?
   @State private var aspect: CGFloat = 16 / 10
   @State private var failed = false
   @State private var whole = false
@@ -142,15 +142,15 @@ struct ModelStudio: View {
   var body: some View {
     ZStack(alignment: .topTrailing) {
       SIS.wash
-      if let scene {
-        ModelCanvas(scene: scene, inline: true) { whole = true }
+      if let made {
+        ModelCanvas(scene: made.scene, framing: made.framing, inline: true) { whole = true }
       } else if !wrong && (busy || !failed && !src.isEmpty) {
         // None to show yet: in the middle of its room.
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if failed {
         Image(systemName: "cube").foregroundStyle(SIS.ink3).frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-      if scene != nil && !wrong && (loading || busy) {
+      if made != nil && !wrong && (loading || busy) {
         ProgressView().controlSize(.mini).tint(SIS.ink3).padding(10)
       }
     }
@@ -162,7 +162,7 @@ struct ModelStudio: View {
     .accessibilityLabel(name.isEmpty ? "Model" : name)
     .task(id: Showing(src: src, look: look)) { await show(src) }
     .fullScreenCover(isPresented: $whole) {
-      if let scene { ModelWhole(scene: scene, name: name) }
+      if let made { ModelWhole(scene: made.scene, framing: made.framing, name: name) }
     }
   }
 
@@ -198,26 +198,30 @@ struct ModelStudio: View {
     let attachment = Attachment(blob: blob, name: name, type: "model/stl", size: 0)
     loading = true
     defer { loading = false }
+    #if DEBUG
+      ModelCanvas.going += 1
+      defer { ModelCanvas.going -= 1 }
+    #endif
     do {
       let written = try Self.written(src)
       defer { if let written { try? FileManager.default.removeItem(at: written) } }
       let ext = written?.pathExtension ?? (src.hasPrefix("/blobs/") ? attachment.ext : Self.kind(src) ?? attachment.ext)
       let file = if let written { written } else if src.hasPrefix("/blobs/") { try await Blobs.model(attachment) } else { try await Self.fetched(src, name: name) }
-      if let scene {
-        let made = try await ModelScene.part(file, ext: ext, look: look, tight: false)
-        ModelScene.swap(scene, with: made)
+      if let made {
+        ModelScene.swap(made, with: try await ModelScene.part(file, ext: ext, look: look))
       } else {
-        let made = try await ModelScene.make(file, ext: ext, tight: true, look: look)
-        aspect = min(max(made.aspect, 4 / 3), 2)
+        let first = try await ModelScene.make(file, ext: ext, tight: true, look: look)
+        aspect = min(max(first.aspect, 4 / 3), 2)
         if spin, !still {
-          let turn = made.scene.rootNode.childNode(withName: "turn", recursively: false)
+          first.framing.spins = true
+          let turn = first.scene.rootNode.childNode(withName: "turn", recursively: false)
           turn?.runAction(.repeatForever(.rotateBy(x: 0, y: 2 * .pi, z: 0, duration: 24)), completionHandler: nil)
         }
-        scene = made.scene
+        made = first
       }
     } catch {
       // One left for another isn't a failure of the one it's left for.
-      if scene == nil, !Task.isCancelled { failed = true }
+      if made == nil, !Task.isCancelled { failed = true }
     }
   }
 }

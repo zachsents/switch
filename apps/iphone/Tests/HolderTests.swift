@@ -1,3 +1,4 @@
+import SceneKit
 import SwiftUI
 import XCTest
 
@@ -190,6 +191,57 @@ import XCTest
     let into = Told.into(.array([["createSurface": ["dataModel": ["a": 0, "rows": 2], "kept": ["x"]]]]), ["a": 1, "seen": "new"]).array[0]["createSurface"]
     XCTAssertEqual(into["dataModel"], ["a": 1, "rows": 2, "seen": "new"])
     XCTAssertEqual(into["kept"], ["x", "a", "seen"])
+  }
+
+  /// A bar that turns by itself is in its frame from every side, and a still one in a frame narrower than it is.
+  func testAModelStaysInItsFrame() throws {
+    let bar: [SIMD3<Float>] = (0..<8).map { k in SIMD3(k & 1 == 0 ? -100 : 100, k & 2 == 0 ? -10 : 10, k & 4 == 0 ? -10 : 10) }
+    /// How far towards its frame's edge it comes, turned this far.
+    func reach(_ home: Framing.Home, _ angle: Float) -> Float {
+      let ahead = -Framing.toward
+      let right = simd_normalize(simd_cross(ahead, SIMD3(0, 1, 0)))
+      let up = simd_cross(right, ahead)
+      let tall = tan(Framing.angle * .pi / 360)
+      let turn = simd_quatf(angle: angle, axis: SIMD3(0, 1, 0))
+      return bar.map { p in
+        let v = turn.act(p) - (home.mid + Framing.toward * home.distance)
+        let z = simd_dot(v, ahead)
+        return z <= 0 ? .infinity : max(abs(simd_dot(v, right)) / z / (tall * home.shape), abs(simd_dot(v, up)) / z / tall)
+      }.max() ?? 0
+    }
+    let turns = (0..<64).map { Float($0) * .pi / 32 }
+    for shape: Float in [0.5, 1, 4 / 3, 2, 3] {
+      let round = try XCTUnwrap(Framing.home(Framing.allRound(bar), shape: shape))
+      let most = turns.map { reach(round, $0) }.max() ?? 0
+      XCTAssertLessThan(most, 1, "at \(shape)")
+      XCTAssertGreaterThan(most, 0.8, "at \(shape)")
+      let start = try XCTUnwrap(Framing.home(bar, shape: shape))
+      XCTAssertLessThan(reach(start, 0), 1, "still, at \(shape)")
+      // Seen from its side as it starts, it comes nearer as it turns: more than a wide frame holds.
+      if shape >= 2 { XCTAssertGreaterThan(turns.map { reach(start, $0) }.max() ?? 0, 1, "fitted as it starts, it leaves it: \(shape)") }
+    }
+    XCTAssertEqual(try XCTUnwrap(Framing.home(bar)).shape, 4, "its outline's own is at most 4:1")
+  }
+
+  /// The camera follows its frame's shape till a finger zooms it, and stays for a rebuilt part that still fits.
+  func testTheCameraFollowsItsFrame() {
+    func box(_ x: Float) -> [SIMD3<Float>] { (0..<8).map { k in SIMD3(k & 1 == 0 ? -x : x, k & 2 == 0 ? -10 : 10, k & 4 == 0 ? -10 : 10) } }
+    let framing = Framing(points: box(50), close: true)
+    let eye = SCNNode()
+    framing.fit(eye, shape: 2)
+    let wide = eye.simdPosition
+    framing.fit(eye, shape: 1)
+    XCTAssertGreaterThan(simd_length(eye.simdPosition), simd_length(wide), "a narrower frame is seen from further")
+    framing.fit(eye, shape: 2)
+    XCTAssertEqual(eye.simdPosition, wide)
+    framing.take(box(45), eye)
+    XCTAssertEqual(eye.simdPosition, wide, "it still fits")
+    framing.take(box(90), eye)
+    let far = eye.simdPosition
+    XCTAssertGreaterThan(simd_length(far), simd_length(wide), "it would have been cut")
+    framing.byHand = true
+    framing.fit(eye, shape: 1)
+    XCTAssertEqual(eye.simdPosition, far)
   }
 
   /// A load asked for while an older one's answer is on its way is another, once that one's in.
