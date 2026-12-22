@@ -344,6 +344,31 @@ test("a failed block goes to its agent once, at most three times, and its fix ke
   expect(version).not.toBe(name)
 })
 
+const milk = (done: boolean) => [{ id: "a", name: "Milk", done }]
+const checklist = (title: string) =>
+  `title "${title}"\nslider #n 0..9 =1 "N"\ncol @todo\n  checkbox ^done "{^name}"\n`
+
+test("a view changed whole keeps its name and what the user set, but for data given anew", async () => {
+  const name = await runtime.runPromise(keepView({ title: "Shopping", surface: [] }))
+  const change = async (given: Record<string, unknown>) =>
+    await runtime.runPromise(fixWidget.run({ name, ...given }))
+  expect(await change({ jot: checklist("One"), data: { todo: milk(false) } })).toEqual({
+    changed: name,
+  })
+  const values = { n: 4, todo: milk(true) }
+  await post("widget_state", "v1", { widget: { app: "brain", name }, values, by: "phone" })
+  await change({ jot: checklist("Two") })
+  const now = async () => await drawn(`brain/${name}?jot=1`)
+  expect(await now()).toMatchObject({ dataModel: { n: 4, todo: milk(true) } })
+  expect(await wordsOf(`brain/${name}?jot=1`)).toContain("Two")
+  await change({ jot: checklist("Three"), data: { todo: [] } })
+  expect(await now()).toMatchObject({ dataModel: { n: 4, todo: [] } })
+  const why = async (given: Record<string, unknown>) =>
+    await runtime.runPromise(Effect.flip(fixWidget.run({ name, ...given })))
+  expect(String(JSON.stringify(await why({ jot: "zzgrommet\n" })))).toContain("zzgrommet")
+  expect(String(JSON.stringify(await why({})))).toContain("Give one")
+})
+
 test("a view in Jot says what a client that doesn't draw it needs", async () => {
   const name = await kept('text "Hi"\n')
   expect(await wordsOf(`brain/${name}`)).toContain("Update Switch")
@@ -376,6 +401,10 @@ test("what a script made is as it was left, and what the tool answers is the too
   const view = `col @todo\n  checkbox ^done "{^name}"\ndata @todo\n  \`\`\`json\n  [{"id": "a", "name": "Milk", "done": false}]\n  \`\`\`\n`
   const [made] = jotMessages("view", view, {}, { values: { todo } })
   expect(made).toMatchObject({ createSurface: { dataModel: { todo }, kept: ["todo"] } })
+  const given = { todo: [{ id: "a", name: "Milk", done: false }] }
+  const list = `col @todo\n  checkbox ^done "{^name}"\n`
+  const [ticked] = jotMessages("view", list, given, { values: { todo }, made: true })
+  expect(ticked).toMatchObject({ createSurface: { dataModel: { todo }, kept: ["todo"] } })
   expect(JSON.stringify(jotMessages("both", RIGHT, data))).not.toContain("kept")
 })
 

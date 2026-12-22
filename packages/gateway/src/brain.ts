@@ -35,6 +35,7 @@ import {
   defineRead,
   describeSources,
   emDashRefusal,
+  EventId,
   unheardTask,
   unlessBypassed,
 } from "@switch/brain"
@@ -47,6 +48,7 @@ import { Gateway } from "./gateway.ts"
 import type { Pages } from "./pages/pages.ts"
 import { pagesTool, publish } from "./pages/tool.ts"
 import type { Preview } from "./preview.ts"
+import { JotMade } from "./jot/records.ts"
 import { answerWidget, fixWidget, readWidget } from "./jot/tools.ts"
 import guide from "./jot/guide.md" with { type: "text" }
 import { JotGiven, jotView, previewWidget } from "./jot/write.ts"
@@ -566,7 +568,19 @@ export const widgetOf = (given: WidgetGiven & { readonly bypass?: string }, chat
       }
     }
     const view = yield* madeView({ ...given, jot })
-    return { title: view.title, widget: { app: brainName, name: yield* keepView(view) } }
+    const hash = yield* keepView(view)
+    // Who made it, and where: what fails in it goes back to them.
+    const brain = yield* Brain
+    const { thread, space } = yield* Caller
+    yield* brain.ingest([
+      {
+        id: EventId.make(`jot.made:${hash}`),
+        type: JotMade.type,
+        source: "agent",
+        payload: { name: hash, thread, space },
+      },
+    ])
+    return { title: view.title, widget: { app: brainName, name: hash } }
   })
 
 const show = tool(

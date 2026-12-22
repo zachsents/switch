@@ -1,11 +1,13 @@
-// The agent's side of a widget in Jot: its answer to a `?action`, a look at what a widget holds now,
-// and a block that failed replaced in place (`fix <line>`, as Jot's live mode does).
+// The agent's side of a widget in Jot: its answer to a `?action`, a look at what a widget holds now, and
+// one it made changed wherever it's shown: a block that failed replaced in place (`fix <line>`, as Jot's
+// live mode does), or all of it.
 import { Brain, defineRead, EventId } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
 import { Rejected, tool } from "switch-ext-kit"
 
 import { Gateway } from "../gateway.ts"
 import { brainName, jotViewOf, keepView, readView } from "../views.ts"
+import type { View } from "../views.ts"
 import { compileJot } from "./compile.ts"
 import type { Held } from "./compile.ts"
 import { fenceAt, mended } from "./fences.ts"
@@ -16,7 +18,9 @@ import {
   WidgetAnswered,
   WidgetChanged,
   widgetKey,
+  WidgetState,
 } from "./records.ts"
+import { JotGiven, jotView } from "./write.ts"
 
 const heldRead = defineRead("gateway/jot/tools/held", (db, key: string, now: number) => ({
   values: stateOf(db, key),
@@ -101,48 +105,92 @@ export const readWidget = tool(
     }),
 )
 
+type Kept = Extract<View, { readonly jot: string }>
+
+/** A widget of the agent's reads as `view` from now on, wherever it's shown; `anew`: data that goes over what the user did to it. */
+const change = (name: string, view: Kept, anew: Readonly<Record<string, unknown>> = {}) =>
+  Effect.gen(function* changing() {
+    const version = yield* keepView(view)
+    const brain = yield* Brain
+    const widget = { app: brainName, name }
+    const key = widgetKey(brainName, name, {})
+    const held = yield* brain.read(heldRead, key, Date.now())
+    const values = Object.fromEntries(Object.entries(anew).filter(([id]) => id in held.values))
+    yield* brain.ingest([
+      ...(Object.keys(values).length === 0
+        ? []
+        : [
+            {
+              id: EventId.make(`widget.state:${crypto.randomUUID()}`),
+              type: WidgetState.type,
+              source: "agent" as const,
+              payload: { widget, key, values, by: "agent" },
+            },
+          ]),
+      {
+        id: EventId.make(`widget.changed:${crypto.randomUUID()}`),
+        type: WidgetChanged.type,
+        source: "agent",
+        payload: { widget, version },
+      },
+    ])
+  })
+
+const Fix = Schema.Struct({ line: Schema.Int, code: Schema.String })
+
+/** A widget with some of its blocks replaced. */
+const fixedIn = (view: View | null, name: string, fixes: readonly (typeof Fix.Type)[]) =>
+  Effect.gen(function* fixing() {
+    if (view === null || !("jot" in view)) {
+      return yield* new Rejected({ reason: `No widget ${name} in Jot of yours` })
+    }
+    const at = fixes.map((f) => ({ ...f, nth: fenceAt(view.jot, f.line)?.nth ?? null }))
+    const none = at.filter((f) => f.nth === null)
+    if (none.length > 0) {
+      return yield* new Rejected({
+        reason: `No block at line ${none.map((f) => String(f.line)).join(", ")}: give the line of the element that owns it`,
+      })
+    }
+    let { jot } = view
+    for (const f of at) {
+      jot = mended(jot, f.nth ?? 0, f.code) ?? jot
+    }
+    return jot === view.jot
+      ? yield* new Rejected({ reason: "That's the block as it was" })
+      : { ...view, jot }
+  })
+
 export const fixWidget = tool(
   "fix_widget",
   {
     closed: true,
     description:
-      "Replace a block (a ```js, wgsl, vega-lite, css or html fence) of a widget you made in Jot, wherever it's shown: `name` its name, each fix's `line` the line of the element that owns the block, `code` the whole new block.",
+      "Change a widget you made, wherever it's shown: `name` its name. `fixes` replaces a block (a ```js, wgsl, vega-lite, css or html fence): `line` the line of the element that owns it, `code` the whole new block. `jot` replaces all of it, with the `data` it reads (as it was, left out) and a new `title` if it needs one: what the user set in it stays set, but for what `data` gives anew.",
     input: Schema.Struct({
       name: Schema.String,
-      fixes: Schema.NonEmptyArray(Schema.Struct({ line: Schema.Int, code: Schema.String })),
+      fixes: Schema.optionalKey(Schema.NonEmptyArray(Fix)),
+      title: Schema.optionalKey(Schema.String),
+      jot: Schema.optionalKey(JotGiven.jot),
+      data: JotGiven.data,
     }),
   },
-  ({ name, fixes }) =>
+  ({ name, fixes, title, jot, data }) =>
     Effect.gen(function* fixing() {
-      const view = Option.getOrNull(yield* readView(name))
-      if (view === null || !("jot" in view)) {
-        return yield* new Rejected({ reason: `No widget ${name} in Jot of yours` })
+      if ((fixes === undefined) === (jot === undefined)) {
+        return yield* new Rejected({ reason: "Give one: fixes, or the whole jot" })
       }
-      const at = fixes.map((f) => ({ ...f, nth: fenceAt(view.jot, f.line)?.nth ?? null }))
-      const none = at.filter((f) => f.nth === null)
-      if (none.length > 0) {
-        return yield* new Rejected({
-          reason: `No block at line ${none.map((f) => String(f.line)).join(", ")}: give the line of the element that owns it`,
-        })
+      const was = Option.getOrNull(yield* readView(name))
+      if (was === null) {
+        return yield* new Rejected({ reason: `No widget ${name} of yours` })
       }
-      let { jot } = view
-      for (const f of at) {
-        jot = mended(jot, f.nth ?? 0, f.code) ?? jot
+      if (jot !== undefined) {
+        const rows = data ?? ("data" in was ? was.data : undefined)
+        yield* change(name, yield* jotView(title ?? was.title, jot, rows), data)
+        return { changed: name }
       }
-      if (jot === view.jot) {
-        return yield* new Rejected({ reason: "That's the block as it was" })
-      }
-      const version = yield* keepView({ ...view, jot })
-      const brain = yield* Brain
-      yield* brain.ingest([
-        {
-          id: EventId.make(`widget.changed:${crypto.randomUUID()}`),
-          type: WidgetChanged.type,
-          source: "agent",
-          payload: { widget: { app: brainName, name }, version },
-        },
-      ])
-      const { wrong } = compileJot(jot, Object.keys(view.data ?? {}))
-      return { fixed: fixes.map((f) => f.line), ...(wrong.length > 0 && { wrong }) }
+      const view = yield* fixedIn(was, name, fixes ?? [])
+      yield* change(name, view)
+      const { wrong } = compileJot(view.jot, Object.keys(view.data ?? {}))
+      return { fixed: (fixes ?? []).map((f) => f.line), ...(wrong.length > 0 && { wrong }) }
     }),
 )

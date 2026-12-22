@@ -236,11 +236,13 @@ export const compileJot = (source: string, names: readonly string[] = []): Compi
   return made
 }
 
-/** What a widget holds beside its tool's data: its placement's input, its #ids as last set, what it asks. */
+/** What a widget holds beside its data: its placement's input, its #ids as last set, what it asks. */
 export interface Held {
   readonly input?: Record
   readonly values?: Record
   readonly asks?: readonly Asking[]
+  /** No tool answers its data (a view the agent made): what's done to it is done, as to an #id. */
+  readonly made?: boolean
 }
 
 /** An `?action` waiting for the agent. */
@@ -251,8 +253,8 @@ export interface Asking {
 
 /**
  * A widget in Jot as a client that draws it gets it: one `createSurface`. A setting's #id is what the
- * placement's input says, any other what it was last set to, else its default. What its script made (in an
- * agent's view, what was done to its data too) is as it was left, named in `kept`: what the tool answers is
+ * placement's input says, any other what it was last set to, else its default. What its script made, and
+ * what was done to the data of one with no tool, is as it was left, named in `kept`: what a tool answers is
  * the tool's.
  */
 export const jotMessages = (
@@ -268,7 +270,7 @@ export const jotMessages = (
   )
   const values = Object.fromEntries(
     Object.entries(held.values ?? {}).filter(
-      ([id]) => (made.ids.has(id) || !(id in data)) && !made.settings.has(id),
+      ([id]) => (made.ids.has(id) || held.made === true || !(id in data)) && !made.settings.has(id),
     ),
   )
   const kept = Object.keys(values).filter((id) => !made.ids.has(id))

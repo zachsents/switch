@@ -196,7 +196,7 @@ export const outdated = (surfaceId: string): readonly unknown[] => [
 export const jotViewOf = (
   view: Extract<View, { readonly jot: string }>,
   held: Held,
-): readonly unknown[] => jotMessages(SURFACE, view.jot, view.data ?? {}, held)
+): readonly unknown[] => jotMessages(SURFACE, view.jot, view.data ?? {}, { ...held, made: true })
 
 /**
  * A view as a widget's A2UI messages: its surface as made, or its page in McpApp, the page in the
