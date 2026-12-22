@@ -1,10 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { execFileSync, spawn } from "node:child_process"
+import { once } from "node:events"
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -21,6 +23,8 @@ import {
   isGone,
   remove,
   reposWorkedIn,
+  sweepIdle,
+  tidyAppClones,
   workFolders,
   workHolds,
 } from "./sweeps.ts"
@@ -58,6 +62,38 @@ describe("tidyLeftovers", () => {
     expect(existsSync(path.join(scratch, "task-ba9876543210"))).toBe(true)
     expect(existsSync(path.join(scratch, "glass"))).toBe(true)
   })
+})
+
+describe("sweepIdle", () => {
+  test("keeps a served worktree's build folders and small ones, takes an idle one's", async () => {
+    const root = path.join(realpathSync(dir), "served")
+    const works = ["site", "idle", "open"].map((name) => {
+      const worktree = path.join(root, name)
+      const dist = path.join(worktree, "apps/web/dist")
+      aged(dist, 5)
+      return { worktree, folders: [dist] }
+    })
+    const [site, idle, open] = works.map((w) => w.worktree)
+    // A server works in the root and names no build folder; an open session there only sits.
+    const server = spawn(
+      process.execPath,
+      ["-e", "Bun.serve({ port: 0, fetch: () => new Response() }); console.log('up')"],
+      { cwd: site, stdio: ["ignore", "pipe", "ignore"] },
+    )
+    const session = spawn("sleep", ["60"], { cwd: open, stdio: "ignore" })
+    const s = { works, folders: works.flatMap((w) => w.folders) }
+    try {
+      await once(server.stdout, "data")
+      const small = await sweepIdle(s, 60_000, Number.POSITIVE_INFINITY)
+      expect(small).toEqual([])
+      const swept = await sweepIdle(s, 60_000, Number.POSITIVE_INFINITY, 1)
+      expect(swept.map((x) => x.worktree).toSorted()).toEqual([idle, open])
+    } finally {
+      server.kill()
+      session.kill()
+    }
+    expect(works.map((w) => existsSync(w.folders[0] ?? ""))).toEqual([true, false, false])
+  }, 90_000)
 })
 
 describe("compressTranscripts", () => {
@@ -241,6 +277,35 @@ describe("tidySimulatorSnapshots", () => {
       existsSync(path.join(devices, "up", posters, version, "scratch/SnapshotCache.cachedb")),
     ).toBe(true)
   })
+})
+
+describe("tidyAppClones", () => {
+  test("removes old copies nothing has open, and nothing else", async () => {
+    const root = path.join(realpathSync(dir), "X")
+    const at = (name: string) => path.join(root, "com.example.App.code_sign_clone", name)
+    const old = at("code_sign_clone.aaaaaa")
+    const open = at("code_sign_clone.bbbbbb")
+    const fresh = at("code_sign_clone.cccccc")
+    const other = at("notes")
+    const elsewhere = path.join(root, "com.example.App", "code_sign_clone.dddddd")
+    aged(old, 5)
+    aged(open, 5)
+    aged(fresh, 0)
+    aged(other, 5)
+    aged(elsewhere, 5)
+    const holds = spawn("sleep", ["60"], {
+      stdio: [openSync(path.join(open, "data"), "r"), "ignore", "ignore"],
+    })
+    await Bun.sleep(300)
+    const done = await tidyAppClones(root).finally(() => {
+      holds.kill()
+    })
+    expect(done.map((d) => d.folder)).toEqual([`1 leftover app copies in ${root}`])
+    expect(existsSync(old)).toBe(false)
+    for (const p of [open, fresh, other, elsewhere]) {
+      expect(existsSync(p)).toBe(true)
+    }
+  }, 60_000)
 })
 
 describe("workHolds", () => {

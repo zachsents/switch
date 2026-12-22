@@ -3,7 +3,7 @@
 // record of rustc, Xcode's info.plist) or, in a git worktree, by being a build output git ignores
 // (target, build, dist…); a piece of work is a linked worktree, and what each holds is counted
 // against its 8 GB budget. `make_room` clears tool caches, then build folders nothing built in for
-// half an hour and nothing works in, oldest first, toward the room asked for; `tidyLeftovers`
+// half an hour, nothing works in and nothing is served from, oldest first, toward the room asked for; `tidyLeftovers`
 // clears what finished work left in the temp folders and in ~/scratch, and the disk's upkeep
 // (upkeep.ts) runs both by itself.
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs"
@@ -21,6 +21,8 @@ const ENOUGH = 40 * GB
 const FLOOR = GB
 /** Nothing built in a build folder for this long before make_room takes it. */
 const IDLE = 30 * MINUTE
+/** A build folder under this isn't worth a rebuild: make_room leaves it. */
+const SWEEP_LEAST = 0.05 * GB
 /** What one piece of work's build folders may hold before its turns should clear them. */
 export const BUDGET = 8 * GB
 const DEPTH = 6
@@ -211,6 +213,37 @@ export const inUse = async () => {
     args.some((a) => a.includes(`${folder}/`) || a.endsWith(folder))
 }
 
+/** A run that was killed (its timeout, on a busy Mac) says nothing: what it lists isn't all there is. */
+const cutShort = (code: number) => code > 128
+
+/**
+ * Whether something is served from a folder: a process listening on a port works in it. A web
+ * server works in its repository's root and reads `dist` from there, so its build folders look idle
+ * to `inUse`. When the listing is cut short, every folder counts as served.
+ */
+export const servedFrom = async () => {
+  const listening = await run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fp"], 30_000)
+  const pids = listening.out
+    .split("\n")
+    .filter((l) => /^p\d+$/.test(l))
+    .map((l) => l.slice(1))
+  if (cutShort(listening.code)) {
+    return () => true
+  }
+  if (pids.length === 0) {
+    return () => false
+  }
+  const cwds = await run(["lsof", "-a", "-d", "cwd", "-p", pids.join(","), "-Fn"], 30_000)
+  if (cutShort(cwds.code)) {
+    return () => true
+  }
+  const places = cwds.out
+    .split("\n")
+    .filter((l) => l.startsWith("n/"))
+    .map((l) => l.slice(1))
+  return (folder: string) => places.some((p) => p === folder || p.startsWith(`${folder}/`))
+}
+
 /** Whether anything in it changed in the last `ms`, three levels in, where builds write. */
 export const changedWithin = async (folder: string, ms: number) => {
   const minutes = Math.max(1, Math.round(ms / MINUTE))
@@ -321,9 +354,12 @@ const lastChange = (folder: string) => {
   }
 }
 
-/** Build folders nothing built in for `idle` and nothing works in, oldest first, while short. */
-const sweepIdle = async (s: Scan, idle: number, enough: number) => {
-  const using = await inUse()
+/**
+ * Build folders nothing built in for `idle` and nothing works in, oldest first, while short. A
+ * worktree something is served from keeps its own, and one under `least` stays.
+ */
+export const sweepIdle = async (s: Scan, idle: number, enough: number, least = SWEEP_LEAST) => {
+  const [using, served] = await Promise.all([inUse(), servedFrom()])
   const out: Swept[] = []
   const oldest = s.folders
     .filter((f) => existsSync(f) && !kept(f))
@@ -332,8 +368,9 @@ const sweepIdle = async (s: Scan, idle: number, enough: number) => {
     if (free() >= enough) {
       return false
     }
-    if (!using(f) && !(await changedWithin(f, idle))) {
-      const worktree = s.works.find((w) => w.folders.includes(f))?.worktree
+    const worktree = s.works.find((w) => w.folders.includes(f))?.worktree
+    const busy = using(f) || (worktree !== undefined && served(worktree))
+    if (!busy && (await sizes([f]))(f) >= least && !(await changedWithin(f, idle))) {
       out.push({ folder: f, freed: await remove(f), ...(worktree !== undefined && { worktree }) })
     }
     return true
@@ -1015,6 +1052,53 @@ export const workHolds = async (
 }
 
 /** Where the simulators' devices live, each in a folder named by its udid. */
+/** Where macOS keeps this user's apps' own copies of themselves, beside the temp folder. */
+const appClones = () => path.join(realpathSync(tmpdir()), "../X")
+/** Copies one pass removes at most: each is about 2,000 files. */
+const CLONES_A_PASS = 1000
+
+/**
+ * The copies of itself Chrome (and apps built on it) makes at each launch, in
+ * `<app>.code_sign_clone`, and removes as it quits: one killed leaves its own until the next
+ * restart. A Mac running headless Chromes gathered 9,000 in eight days, 17 million files that every
+ * scan of the disk walked. Those older than `quietMs` that no process has open go; when what's open
+ * can't be listed whole, all stay. They share their blocks with the app, so what it freed is the
+ * disk's own difference, never their size.
+ */
+export const tidyAppClones = async (
+  root = appClones(),
+  quietMs = HOUR,
+  most = CLONES_A_PASS,
+): Promise<readonly Tidied[]> => {
+  const old = entries(root)
+    .filter((e) => isDir(e) && e.name.endsWith(".code_sign_clone"))
+    .flatMap((app) =>
+      entries(path.join(root, app.name))
+        .filter((e) => isDir(e) && e.name.startsWith("code_sign_clone."))
+        .map((e) => path.join(root, app.name, e.name)),
+    )
+    .filter((p) => {
+      const at = lastChange(p)
+      return at > 0 && Date.now() - at >= quietMs
+    })
+    .slice(0, most)
+  const before = free()
+  for (let i = 0; i < old.length; i += 100) {
+    const open = await run(["lsof", "-nP", "-Fn"], 120_000)
+    if (cutShort(open.code) || open.out === "") {
+      break
+    }
+    const idle = old.slice(i, i + 100).filter((p) => !open.out.includes(`${p}/`))
+    if (idle.length > 0) {
+      await run(["rm", "-rf", "--", ...idle], 600_000)
+    }
+  }
+  const gone = old.filter((p) => !existsSync(p)).length
+  return gone === 0
+    ? []
+    : [{ folder: `${gone} leftover app copies in ${root}`, freed: Math.max(0, free() - before) }]
+}
+
 const SIMULATOR_DEVICES = path.join(home, "Library/Developer/CoreSimulator/Devices")
 /** A simulator device's state in its device.plist: 1 is shut down. */
 const SHUT_DOWN = "1"
