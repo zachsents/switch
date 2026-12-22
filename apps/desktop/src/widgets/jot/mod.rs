@@ -1,11 +1,12 @@
 //! A widget written in Jot, drawn from `switch_view::View` (`apps/view`): the one tree of parts both
 //! apps share, in the app's own look. A `Holder` (`holder.rs`) keeps one widget's `Ui` and does what
 //! it asks; `draw.rs` draws its tree on the drawing today's widgets use (`house/`, `basic/`,
-//! `charts/`), `on.rs` tells it what happened, `opens.rs` floats what opens, and `paint.rs`,
+//! `charts/`), `on.rs` and `hands.rs` tell it what happened, `opens.rs` floats what opens, and `paint.rs`,
 //! `shader.rs` and `html.rs` draw what an agent wrote by hand.
 
 pub mod draw;
 pub mod fields;
+pub mod hands;
 pub mod holder;
 pub mod html;
 pub mod keys;

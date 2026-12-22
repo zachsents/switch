@@ -96,6 +96,7 @@ pub fn start(cx: &mut App) {
             log::warn!("fonts: {e}");
         }
     }
+    appkit::hear_repeats();
     sweep_quiet_folders();
     crate::auth::keep_paired(cx.global::<crate::net::Net>().clone());
     dictation::init(cx);

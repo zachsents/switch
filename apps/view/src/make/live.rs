@@ -418,11 +418,13 @@ impl Cx<'_> {
         // What lies on it takes a picture's colors, not the page's.
         let lit = Rc::new(self.look.on_picture());
         let page = std::mem::replace(&mut self.look, lit);
-        let on = In { over: true, ..i.boxed() };
+        let plate = In { over: true, ..i.boxed() };
+        // Its band runs from edge to edge, so what's in it keeps its own room from them.
+        let band = In { flush: true, ..plate.clone() };
         let kids: Vec<_> = n.kids.iter().filter(|k| self.drawn(k)).collect();
         for (k, kid) in kids.into_iter().enumerate() {
             // The first is the plate's place, though there's nothing on it (a `spacer`, or nothing now).
-            match self.node(kid, &on).filter(|_| k > 0 || kid.kind != "spacer") {
+            match self.node(kid, if k == 0 { &plate } else { &band }).filter(|_| k > 0 || kid.kind != "spacer") {
                 Some(kid) => v.kids.push(kid),
                 None if k == 0 => v.kids.push(View::down(format!("{id}.plate"), 0., vec![])),
                 None => {}
@@ -554,7 +556,7 @@ impl Cx<'_> {
             }
             return None;
         }
-        let by = n.sub().map(|e| text(&self.ui.store.eval(e, &i.at)).into_owned()).unwrap_or_default();
+        let by = self.second(n, i);
         let v = View::new(self.id(n, i), Part::Audio { src, title: self.label(n, i), by });
         self.plays(n, i, &v.id.clone());
         Some(self.inset(i, v, self.sizes().gap / 2.))
@@ -598,7 +600,7 @@ impl Cx<'_> {
 
     /// Its words, and those under them.
     fn titled(&self, n: &Node, i: &In) -> String {
-        let sub = n.sub().map(|e| text(&self.ui.store.eval(e, &i.at)).into_owned()).unwrap_or_default();
+        let sub = self.second(n, i);
         [self.label(n, i), sub].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
     }
 
@@ -747,6 +749,12 @@ mod tests {
             Part::Pick(p) => p.clone(),
             p => panic!("not a pick: {p:?}"),
         }
+    }
+
+    #[test]
+    fn words_along_a_feeds_foot_keep_the_houses_room() {
+        let mut m = Made::of("feed tool:camera every:8000\n  spacer\n  text \"Saturn idle\"\n");
+        assert_eq!(m.at("n3").style.pad, [4., 8., 4., 8.]);
     }
 
     #[test]
