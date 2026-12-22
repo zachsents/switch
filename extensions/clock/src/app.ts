@@ -345,6 +345,13 @@ export const clockApp = defineApp<Clocks>({
       },
       tool: "state",
       refresh: [Changed.type],
+      jot: `
+col @clocks
+  row
+    mark ringing:^ringing running:^running
+    text ^name grow truncate
+    timer left:^remainingMs elapsed:^elapsedMs asof:@asOf running:^running
+`,
       // A line per clock, Switch's Line in a List from A2UI's basic catalog: its mark, its name, its
       // time running live.
       a2ui: () => [

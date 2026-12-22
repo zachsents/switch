@@ -377,6 +377,13 @@ export const inboxApp = defineApp<Brain | ContactOwners>({
       surfaces: ["space"],
       resource: "ui://inbox/inbox",
       tool: "inbox",
+      jot: `
+col @conversations
+  row
+    caption ^time minw:17
+    mark needs:^needsYou
+    text ^line grow truncate
+`,
       // A line per conversation, the house's Slot in A2UI's List: when, a hand while it's unread, who
       // and what.
       a2ui: () =>
@@ -402,6 +409,12 @@ export const inboxApp = defineApp<Brain | ContactOwners>({
       surfaces: ["chat"],
       resource: "ui://inbox/messages",
       tool: "thread",
+      jot: `
+col @messages gap:1
+  row
+    caption ^time minw:17
+    text ^line grow truncate
+`,
       // The conversation, a line per message: when, who and what.
       a2ui: () =>
         surface("messages", [

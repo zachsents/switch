@@ -587,6 +587,12 @@ export const contactsApp = defineApp<LogService | ModelsService>({
       resource: "ui://contacts/person",
       tool: "get",
       refresh: [PersonUpdated.type],
+      jot: `
+col
+  title @name
+  kv @facts
+    item ^label ^value
+`,
       a2ui: () => [
         { version: "1.0", createSurface: { surfaceId: "person", catalogId: SWITCH_CATALOG } },
         {
