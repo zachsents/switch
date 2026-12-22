@@ -84,7 +84,7 @@ import XCTest
   func testControls() {
     show([
       #"{"id":"sw","part":"switch","value":false,"said":{"label":"Lights"}}"#,
-      #"{"id":"seg","part":"segmented","options":[{"id":"day","label":"Day"},{"id":"week","label":"Week"}],"value":"day"}"#,
+      #"{"id":"seg","part":"segmented","options":[{"value":"day","label":"Day"},{"value":"week","label":"Week"}],"value":"day"}"#,
       #"{"id":"sl","part":"slider","label":"Level","figure":"5","min":0,"max":10,"step":1,"value":5}"#,
       #"{"id":"f","part":"field","value":"","seq":1,"placeholder":"Name","lines":[1,1]}"#,
       #"{"id":"m","part":"menu","items":[{"id":"copy","label":"Copy it"},{"id":"bin","label":"Delete it","danger":true}],"kids":[{"id":"mk","part":"key","look":"key","size":"regular","kids":[\#(words("mk.t", "Menu"))]}]}"#,
@@ -96,7 +96,7 @@ import XCTest
     hears(#"seg {"event":"change","value":"week""#)
     app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.9)
     hears(#"sl {"event":"c"#)
-    let field = app.textFields.firstMatch
+    let field = app.textFields["jot-f"]
     field.tap()
     field.typeText("Pasta\n")
     hears(#"f {"event":"change","value":"Pasta""#)
@@ -106,6 +106,29 @@ import XCTest
     app.buttons["jot-m"].tap()
     app.buttons["Copy it"].tap()
     hears(#"m {"event":"choose","id":"copy""#)
+  }
+
+  /// Heard with the focus in the widget; not with it in a field beside it, nor with it nowhere.
+  func testShortcutsAreTheWidgetsOwn() {
+    let kids = [
+      pad("saves", #"{"press":true,"shortcut":"mod+k mod+p"}"#), pad("plain", #"{"press":true,"shortcut":"j"}"#),
+      #"{"id":"f","part":"field","value":"","seq":1,"placeholder":"Name","lines":[1,1]}"#,
+    ]
+    show(kids)
+    app.textFields["outside"].tap()
+    app.typeKey("k", modifierFlags: .command)
+    app.textFields["jot-f"].tap()
+    app.typeKey("p", modifierFlags: .command)
+    hears(#"saves {"event":"press""#)
+    XCTAssertEqual(heard.components(separatedBy: #"saves {"event":"press""#).count, 2, "only from the field in it: \(heard)")
+    app.typeKey("j", modifierFlags: [])
+    hears(#"f {"event":"change","value":"j""#)
+    XCTAssertFalse(heard.contains(#"plain {"event":"press""#), "a letter typed is the field's")
+    app.launchEnvironment["WIDGET_WHOLE"] = "1"
+    show(kids)
+    app.typeKey("k", modifierFlags: .command)
+    hears(#"saves {"event":"press""#)
+    app.launchEnvironment["WIDGET_WHOLE"] = nil
   }
 
   func testWhatOpensCloses() {

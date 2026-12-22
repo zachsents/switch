@@ -15,15 +15,16 @@ struct JotFeed: View {
   @State private var frame: (size: CGSize, facts: JSON) = (.zero, .null)
 
   var body: some View {
-    let ratio = Double(node.own.style.aspect ?? feed.ratio)
+    // One that takes hands is shown whole, in its frame's own shape once there's a frame.
+    let ratio = Double(node.shape ?? node.own.style.aspect ?? feed.ratio)
     ZStack(alignment: .topLeading) {
       Group {
         if feed.tool.isEmpty {
-          StreamScreen(src: feed.src, kind: feed.kind, every: feed.every, ratio: ratio) { frame = ($0, .null) }
+          StreamScreen(src: feed.src, kind: feed.kind, every: feed.every, ratio: ratio, whole: feed.inputs) { came($0, .null) }
         } else {
           FeedScreen(
             call: PartCall(app: widget?.app ?? "", tool: feed.tool, args: feed.args), asked: feed.every, ratio: ratio,
-            framed: feed.inputs ? { frame = ($0, $1) } : nil)
+            whole: feed.inputs, framed: feed.inputs ? { came($0, $1) } : nil)
         }
       }
       .frame(maxHeight: .infinity)
@@ -50,6 +51,13 @@ struct JotFeed: View {
           .frame(maxHeight: .infinity, alignment: .bottom)
       }
     }
+    .onChange(of: feed.inputs) { _, now in if !now { node.shape = nil } }
+  }
+
+  private func came(_ size: CGSize, _ facts: JSON) {
+    frame = (size, facts)
+    let shape = feed.inputs && size.width > 0 && size.height > 0 ? size.width / size.height : nil
+    if shape != node.shape { node.shape = shape }
   }
 
   /// What was done, with what the frame it was done on says of itself (a session), its bytes left out.
@@ -62,7 +70,7 @@ struct JotFeed: View {
 
 /// Presses, a finger's scroll and keys on a live picture, told in its pixels. Its keyboard comes up
 /// by the key in its corner.
-private struct FeedInputs: View {
+struct FeedInputs: View {
   let picture: CGSize
   let sent: ([String: JSON]) -> Void
   @State private var typing = false
@@ -71,15 +79,18 @@ private struct FeedInputs: View {
   var body: some View {
     GeometryReader { g in
       Color.clear.contentShape(.rect)
-        .gesture(SpatialTapGesture().onEnded { tap in sent(["kind": "click", "mods": []].merging(at(tap.location, g.size)) { a, _ in a }) })
+        .gesture(
+          SpatialTapGesture().onEnded { tap in
+            if let at = at(tap.location, g.size) { sent(["kind": "click", "mods": []].merging(at) { a, _ in a }) }
+          })
         .gesture(
           JotPan(axis: .both, tall: .infinity) { phase, now, by, _ in
             if phase == .start { last = .zero }
-            guard phase != .cancel else { return }
+            guard phase != .cancel, let at = at(now, g.size) else { return }
             let k = scale(g.size)
             // A finger up the picture scrolls it down.
             sent(
-              ["kind": "wheel", "mods": [], "dx": .number(Double((last.x - by.x) / k)), "dy": .number(Double((last.y - by.y) / k))].merging(at(now, g.size)) { a, _ in a })
+              ["kind": "wheel", "mods": [], "dx": .number(Double((last.x - by.x) / k)), "dy": .number(Double((last.y - by.y) / k))].merging(at) { a, _ in a })
             last = by
           }
         )
@@ -94,15 +105,21 @@ private struct FeedInputs: View {
   }
 
   private func scale(_ box: CGSize) -> CGFloat {
-    picture.width > 0 && picture.height > 0 ? max(box.width / picture.width, box.height / picture.height, 0.0001) : 1
+    picture.width > 0 && picture.height > 0 ? max(min(box.width / picture.width, box.height / picture.height), 0.0001) : 1
   }
 
-  /// A place in the box, in the pixels of the picture that fills it.
-  private func at(_ p: CGPoint, _ box: CGSize) -> [String: JSON] {
-    let k = scale(box)
-    let size = picture.width > 0 ? picture : box
-    let (x, y) = ((p.x - (box.width - size.width * k) / 2) / k, (p.y - (box.height - size.height * k) / 2) / k)
-    return ["x": .number(Double(x.rounded())), "y": .number(Double(y.rounded()))]
+  private func at(_ p: CGPoint, _ box: CGSize) -> [String: JSON]? {
+    Self.at(p, box, picture).map { ["x": .number(Double($0.x)), "y": .number(Double($0.y))] }
+  }
+
+  /// A place in the box, in the pixels of the whole picture in its middle; none off it, or before there's one.
+  static func at(_ p: CGPoint, _ box: CGSize, _ picture: CGSize) -> CGPoint? {
+    guard picture.width > 0, picture.height > 0, box.width > 0, box.height > 0 else { return nil }
+    let k = min(box.width / picture.width, box.height / picture.height)
+    let (x, y) = ((p.x - (box.width - picture.width * k) / 2) / k, (p.y - (box.height - picture.height * k) / 2) / k)
+    // Half a pixel's grace at its edges.
+    guard x > -0.5, y > -0.5, x < picture.width + 0.5, y < picture.height + 0.5 else { return nil }
+    return CGPoint(x: min(max(0, x.rounded()), picture.width - 1), y: min(max(0, y.rounded()), picture.height - 1))
   }
 }
 
@@ -171,6 +188,8 @@ struct StreamScreen: View {
   /// Between stills, in ms.
   let every: Double
   let ratio: Double
+  /// All of it in sight, rather than filling its box.
+  var whole = false
   var framed: (CGSize) -> Void = { _ in }
   @Environment(\.scenePhase) private var phase
   @State private var frame: UIImage?
@@ -187,6 +206,7 @@ struct StreamScreen: View {
 
   private struct Asking: Equatable {
     let src: String
+    let every: Double
     let on: Bool
   }
 
@@ -198,7 +218,7 @@ struct StreamScreen: View {
           switch kind {
           case "hls": LivePlayer(url: url, on: phase != .background, framed: framed) { error = $0 }
           case "whep": WhepPage(url: url)
-          default: if let frame { Image(uiImage: frame).resizable().scaledToFill() }
+          default: if let frame { Image(uiImage: frame).resizable().aspectRatio(contentMode: whole ? .fit : .fill) }
           }
         }
       }
@@ -208,7 +228,7 @@ struct StreamScreen: View {
           Text(error).font(SIS.text(SIS.Size.caption)).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal, SIS.inset)
         }
       }
-      .task(id: Asking(src: src, on: phase == .active)) {
+      .task(id: Asking(src: src, every: every, on: phase == .active)) {
         guard phase == .active, kind != "hls", kind != "whep", let url = HouseBasic.media(src) else { return }
         await pictures(url)
       }

@@ -1316,8 +1316,11 @@ nonisolated enum Jot {
     let value: JSON
     let item: JSON
     let state: JSON
+    /// What a person typed where nobody else sees it: never written down, to send later or at all.
+    let isPrivate: Bool
 
     init(_ f: Fields) throws {
+      isPrivate = try f("private", false)
       call = try f("call")
       view = try f("view")
       action = try f("action")

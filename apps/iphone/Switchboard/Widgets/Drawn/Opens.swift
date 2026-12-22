@@ -10,6 +10,7 @@ private struct Opened: ViewModifier {
 
   func body(content: Content) -> some View {
     content
+      .modifier(JotShortcuts(widget: widget, whole: false))
       .environment(\.jot, widget)
       .environment(\.jotInk, nil)
       .environment(\.jotKeyed, 0)

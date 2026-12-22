@@ -26,13 +26,11 @@ struct Offered: Hashable {
 final class WidgetHost {
   /// Whether the core is asked for Jot. Off in every build people get until the switch-over: only a
   /// test turns it on (`-jotWidgets YES`, a debug build's).
-  static let asksForJot: Bool = {
-    #if DEBUG
-      UserDefaults.standard.bool(forKey: "jotWidgets")
-    #else
-      false
-    #endif
-  }()
+  #if DEBUG
+    static var asksForJot = UserDefaults.standard.bool(forKey: "jotWidgets")
+  #else
+    static let asksForJot = false
+  #endif
 
   /// A widget as it's held: today's messages, or Jot in its engine.
   enum Held {
@@ -67,6 +65,9 @@ final class WidgetHost {
   /// `#id`s changed and not sent yet, by widget, and when they go.
   @ObservationIgnored private var changed: [String: [String: JSON]] = [:]
   @ObservationIgnored private var resting: [String: Task<Void, Never>] = [:]
+  /// Each widget's private calls still to go, in memory only, and the widgets whose are going.
+  @ObservationIgnored private var quiet: [String: [Quiet]] = [:]
+  @ObservationIgnored private var telling: Set<String> = []
 
   init() {
     // The basic catalog in the house's drawing (HouseBasic), never the SDK's: its List is a vertical
@@ -189,7 +190,7 @@ final class WidgetHost {
 
   /// First load: every message, each surface given the widget's key as its id so two extensions'
   /// surfaces never collide. After that, only data: the surface and its frames stay.
-  private func load(_ key: String, from path: String? = nil) async {
+  func load(_ key: String, from path: String? = nil) async {
     if let path { paths[key] = path }
     guard loading.insert(key).inserted else { return }
     defer { loading.remove(key) }
@@ -197,7 +198,7 @@ final class WidgetHost {
     if Self.isJot(raw) {
       if processor.surfaceGroupModel.surfacesMap[key] != nil { drop(key) }
       guard take(data, into: key) != nil else { return }
-      if inputs[key] != nil { JotLast.keep(data, for: key) }
+      if Self.isPrivate(raw) { JotLast.forget(key) } else if inputs[key] != nil { JotLast.keep(data, for: key) }
       version += 1
       return
     }
@@ -267,6 +268,48 @@ final class WidgetHost {
     }
   }
 
+  /// One that says `meta private`: nothing of it is written down.
+  static func isPrivate(_ messages: JSON) -> Bool {
+    messages.array.contains { message in
+      message["createSurface"]["components"].array.contains { c in
+        guard c["component"].str.lowercased() == "meta" else { return false }
+        if let said = c["private"].bool { return said }
+        return c["private"] != .null || c["options"].array.contains { [$0.str, $0["value"].str, $0["label"].str].contains("private") }
+      }
+    }
+  }
+
+  /// A widget's call to the core: through the Outbox, which keeps it until it's taken; a private one
+  /// straight there, once, in the order it was done, and nowhere else.
+  private func tell(_ name: String, _ body: JSON, _ call: Jot.Call, of key: String, answered: @escaping (Result<JSON, Sync.Rejected>) -> Void) {
+    guard call.isPrivate else { return Outbox.shared.call(name, body, id: call.call, answered: answered) }
+    quiet[key, default: []].append(Quiet(path: "widgets/\(name)?id=\(call.call.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? call.call)", body: body.data, answered: answered))
+    guard telling.insert(key).inserted else { return }
+    Task {
+      while let next = quiet[key]?.first {
+        quiet[key]?.removeFirst()
+        do {
+          let got = try await send(next.path, next.body)
+          next.answered(.success(await Self.parsed(got) ?? .null))
+        } catch let refused as Sync.Rejected {
+          next.answered(.failure(refused))
+        } catch {
+          // Not there: what was done after it goes no further either, or half of what was typed would land.
+          let rest = [next] + (quiet.removeValue(forKey: key) ?? [])
+          for one in rest { one.answered(.failure(Sync.Rejected(reason: "Can't reach the core"))) }
+        }
+      }
+      quiet[key] = nil
+      telling.remove(key)
+    }
+  }
+
+  private struct Quiet {
+    let path: String
+    let body: Data
+    let answered: (Result<JSON, Sync.Rejected>) -> Void
+  }
+
   /// The most widgets in Jot kept off screen; the longest unseen go first, their state in the core.
   private static let most = 40
 
@@ -295,21 +338,21 @@ final class WidgetHost {
   }
 
   /// What a widget asks of what holds it.
-  private func perform(_ effect: Jot.Effect, of widget: DrawnWidget) {
+  func perform(_ effect: Jot.Effect, of widget: DrawnWidget) {
     guard let place = wheres[widget.key] else { return }
     switch effect {
     case .act(let call) where place.app != Self.made:
-      Outbox.shared.call("\(place.app)/\(call.action)", call.args == .null ? .object([:]) : call.args, id: call.call) { [weak self, weak widget] got in
+      tell("\(place.app)/\(call.action)", call.args == .null ? .object([:]) : call.args, call, of: widget.key) { [weak self, weak widget] got in
         widget?.settled(call.call, Self.answered(got))
         // What the press changed shows.
         if let widget { Task { await self?.load(widget.key) } }
       }
     case .act(let call):
-      Outbox.shared.call("\(Self.made)/widget_act", Self.pressed(call, place), id: call.call) { [weak widget] got in
+      tell("\(Self.made)/widget_act", Self.pressed(call, place), call, of: widget.key) { [weak widget] got in
         widget?.settled(call.call, Self.answered(got))
       }
     case .ask(let call):
-      Outbox.shared.call("\(Self.made)/widget_ask", Self.pressed(call, place), id: call.call) { [weak widget] got in
+      tell("\(Self.made)/widget_ask", Self.pressed(call, place), call, of: widget.key) { [weak widget] got in
         // Asked: the agent's word comes later, as an event. A refusal is the end of it.
         if case .failure = Self.answered(got) { widget?.settled(call.call, Self.answered(got)) }
       }

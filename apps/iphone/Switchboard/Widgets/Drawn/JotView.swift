@@ -26,6 +26,7 @@ struct JotSurface: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .topLeading)
+    .modifier(JotShortcuts(widget: widget, whole: spot == .window))
     .environment(\.jot, widget)
     .environment(\.chartInset, false)
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { wide in
@@ -158,6 +159,7 @@ struct JotView: View {
   private func laid(_ own: Jot.Own) -> Jot.Style {
     var style = own.style
     if case .rule = own.part, style.align == nil { style.align = .stretch }
+    if let shape = node.shape { style.aspect = shape }
     return style
   }
 }

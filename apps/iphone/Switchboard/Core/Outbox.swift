@@ -69,7 +69,7 @@ final class Outbox {
   /// Kept before a core was paired (or by an older build, which kept no core): the next core's.
   private static let unpaired = ""
   nonisolated private static let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-  private static let file = dir.appending(path: "outbox.json")
+  static let file = dir.appending(path: "outbox.json")
   nonisolated private static let folder = dir.appending(path: "outbox-files")
   /// How long a send that couldn't go (an upload, a widget's call) waits to try again.
   private static let retryAfter: Duration = .seconds(5)

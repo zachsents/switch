@@ -52,6 +52,8 @@ struct FeedScreen: View {
   /// How long between frames, in ms.
   let asked: Double
   let ratio: Double
+  /// All of it in sight, rather than filling its box.
+  var whole = false
   /// Told of each frame as it's shown: its picture's size, and what it says of itself.
   var framed: ((CGSize, JSON) -> Void)?
   @Environment(\.scenePhase) private var phase
@@ -73,7 +75,7 @@ struct FeedScreen: View {
       .aspectRatio(ratio, contentMode: .fit)
       .frame(maxWidth: .infinity)
       .overlay {
-        if let shown { Image(uiImage: shown).resizable().scaledToFill() }
+        if let shown { Image(uiImage: shown).resizable().aspectRatio(contentMode: whole ? .fit : .fill) }
       }
       .clipped()
       .overlay {

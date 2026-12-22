@@ -412,6 +412,8 @@ private struct JotField: View {
     .onChange(of: caret) { tell() }
     .onChange(of: field.value) { if !here { text = field.value } }
     .onChange(of: here) { _, now in
+      if now { widget?.focused.insert(node.id) } else { widget?.focused.remove(node.id) }
+      if now { widget?.typing = node.id } else if widget?.typing == node.id { widget?.typing = nil }
       widget?.send(node.id, .focus(now))
       if !now, text != field.value { text = field.value }
     }

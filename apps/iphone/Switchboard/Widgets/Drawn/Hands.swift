@@ -199,12 +199,6 @@ struct JotActs: ViewModifier {
         }
       }
       .when((on.focus != nil && !node.own.isField) || !on.keys.isEmpty || on.letters) { $0.modifier(JotKeyboard(node: node, focused: $focused)) }
-      .when(!on.shortcut.isEmpty) { view in
-        // Several, parted by spaces: each presses it.
-        view.background {
-          ForEach(on.shortcut.split(separator: " ").map(String.init), id: \.self) { keys in JotShortcut(keys: keys) { widget?.send(node.id, .press()) } }
-        }
-      }
       .when(on.size) { view in
         view.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(JotHands.space)) } action: { box in
           let k = SIS.scale
@@ -401,6 +395,7 @@ private struct JotKeyboard: ViewModifier {
         view.focusable().focused($here)
           .onChange(of: here) { _, now in
             focused = now
+            if now { widget?.focused.insert(node.id) } else { widget?.focused.remove(node.id) }
             widget?.send(node.id, .focus(now))
           }
           .onChange(of: node.asked, initial: true) { _, asked in
@@ -412,7 +407,7 @@ private struct JotKeyboard: ViewModifier {
           widget?.send(node.id, .key(key))
           return .handled
         }
-        if on.press, here, press.modifiers.isEmpty, press.key == .return || press.key == .space {
+        if on.press, here, press.phase == .down, press.modifiers.isEmpty, press.key == .return || press.key == .space {
           widget?.send(node.id, .press())
           return .handled
         }
@@ -425,16 +420,28 @@ private struct JotKeyboard: ViewModifier {
   }
 }
 
-/// Keys that press something from anywhere in the window.
-private struct JotShortcut: View {
-  let keys: String
-  let press: () -> Void
+/// A widget's shortcuts on an attached keyboard: heard while the focus is in it, or it has the whole
+/// screen, and once a press, however long it's held.
+struct JotShortcuts: ViewModifier {
+  let widget: DrawnWidget?
+  let whole: Bool
+  @FocusState private var here: Bool
 
-  var body: some View {
-    let (mods, key) = JotKeys.read(keys)
-    if let key = JotKeys.equivalent(key) {
-      Button("", action: press).keyboardShortcut(key, modifiers: mods).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
-    }
+  func body(content: Content) -> some View {
+    content
+      .when(whole) { view in
+        view.focusable().focusEffectDisabled().focused($here)
+          .onAppear { here = true }
+          .onChange(of: here) { _, now in
+            guard !now else { return }
+            // Let go to nothing (a field's keyboard put away): it's the screen's again.
+            Task {
+              try? await Task.sleep(for: .milliseconds(150))
+              if widget?.focused.isEmpty == true { here = true }
+            }
+          }
+      }
+      .onKeyPress(phases: .down) { press in widget?.shortcut(press) == true ? .handled : .ignored }
   }
 }
 

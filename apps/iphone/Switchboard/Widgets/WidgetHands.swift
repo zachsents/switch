@@ -6,8 +6,11 @@
   /// `sample` for the shared one of every part.
   struct WidgetHands: View {
     static let tree = ProcessInfo.processInfo.environment["WIDGET_HANDS"]
+    private static let whole = ProcessInfo.processInfo.environment["WIDGET_WHOLE"] != nil
     @State private var widget: DrawnWidget?
     @State private var heard: [String] = []
+    /// A field that's none of the widget's: a chat's box.
+    @State private var outside = ""
 
     var body: some View {
       VStack(alignment: .leading, spacing: 0) {
@@ -15,10 +18,11 @@
           .font(.system(size: 9)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).frame(height: 60).clipped()
           .accessibilityIdentifier("heard")
           .accessibilityLabel(heard.suffix(400).joined(separator: "\n"))
+        TextField("outside", text: $outside).accessibilityIdentifier("outside").frame(height: 30)
         Button("Clear") { heard = [] }.accessibilityIdentifier("clear").frame(height: 30)
         ScrollView {
           VStack(spacing: 0) {
-            if let widget { JotSurface(widget: widget) }
+            if let widget { JotSurface(widget: widget, spot: Self.whole ? .window : .chat) }
             // A chat's worth under it, so the page scrolls.
             Color.clear.frame(height: 900)
             Text("End").accessibilityIdentifier("end")

@@ -15,6 +15,8 @@ import SwiftUI
   var held = false
   /// The item held goes in it if it's dropped now.
   var lit = false
+  /// Width over height it draws itself at, whatever its style says: a live tab's own.
+  var shape: CGFloat?
   /// What the widget last asked of it (the keyboard, to come into sight, to go to its end).
   fileprivate(set) var asked: DrawnWidget.Asked?
   @ObservationIgnored private(set) weak var parent: JotNode?
@@ -124,6 +126,9 @@ import SwiftUI
   @ObservationIgnored private var taken: Set<Int> = []
   /// The item a finger has lifted out of its list, drawn over the widget where the finger is.
   var lifted: JotLifted?
+  /// Its views with the keyboard's focus, and the one of them that's a field.
+  @ObservationIgnored var focused: Set<String> = []
+  @ObservationIgnored var typing: String?
   /// When it last said it wants a tick.
   @ObservationIgnored private var woken: Double?
   @ObservationIgnored private var clock: Task<Void, Never>?
@@ -213,7 +218,7 @@ import SwiftUI
         if let root, root.id == view.id { root.take(view) } else { root = JotNode(view) }
         rev = now
       } catch {
-        Crashes.shared.failed("widget", "A widget's drawing didn't read", "\(key): \(error)")
+        Crashes.shared.failed("widget", "A widget's drawing didn't read", "\(key): \(Self.place(error))")
       }
       let nothing = engine.empty
       if nothing != empty { empty = nothing }
@@ -223,6 +228,38 @@ import SwiftUI
     for effect in effects { done(effect) }
     for (view, what) in waiting { if ask(view, what) { waiting[view] = nil } }
     wind()
+  }
+
+  /// Where a tree didn't read, by its fields' names: never what's in them, which a person may have typed.
+  static func place(_ error: any Error) -> String {
+    let at: DecodingError.Context? =
+      switch error as? DecodingError {
+      case .typeMismatch(_, let c), .valueNotFound(_, let c), .keyNotFound(_, let c), .dataCorrupted(let c): c
+      default: nil
+      }
+    return at.map { $0.codingPath.map(\.stringValue).joined(separator: ".") } ?? "\(type(of: error))"
+  }
+
+  /// Presses what a key on an attached keyboard is a `shortcut` of; false when it's none's.
+  func shortcut(_ press: KeyPress) -> Bool {
+    // While a field has the keyboard, what writes is the field's.
+    if typing != nil, press.modifiers.isDisjoint(with: [.command, .control, .option]), press.key != .escape { return false }
+    func find(_ node: JotNode) -> JotNode? {
+      let own = node.own
+      if own.said.off || own.busy { return nil }
+      if !own.on.shortcut.isEmpty, JotKeys.match(press, in: own.on.shortcut.split(separator: " ").map(String.init)) != nil { return node }
+      let kids =
+        switch own.part {
+        case .popup(let popup) where !popup.open: Array(node.kids.prefix(1))
+        case .modal(let modal) where !modal.open: []
+        default: node.kids
+        }
+      for kid in kids { if let found = find(kid) { return found } }
+      return nil
+    }
+    guard let node = root.flatMap(find) else { return false }
+    send(node.id, .press())
+    return true
   }
 
   /// Asks it of the view; false when it isn't drawn.
