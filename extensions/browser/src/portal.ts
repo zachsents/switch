@@ -4,7 +4,8 @@
 // characters go as the layout's real keystrokes, and input declares a person's activity, which the
 // login window waits on before it checks a password), started when a view opens and stopped once none is left. Every view gets a grant of its own, for one connection, which closing it
 // revokes; the engine's own token never leaves this process. Opening one to drive brings its
-// session's tab to the front first, since the engine shows the whole screen. Nothing of what it
+// session's tab to the front first (opened again where it was if it closed: held-tabs.ts), since
+// the engine shows the whole screen. Nothing of what it
 // shows or what's typed in it passes through here.
 //
 // The engine listens on loopback only (it takes a stream only for a loopback Host). A core on this
@@ -31,6 +32,7 @@ import path from "node:path"
 import { Schema } from "effect"
 
 import * as chrome from "./chrome.ts"
+import { heldTabs } from "./held-tabs.ts"
 
 const PACKAGE = path.resolve(
   path.dirname(Bun.resolveSync("screen-relay", import.meta.dir)),
@@ -357,7 +359,7 @@ export interface Opened {
 export const open = async (session: string, scope: "watch" | "control"): Promise<Opened> => {
   if (scope === "control") {
     await chrome.reach()
-    await chrome.call("show", { session }, 10_000)
+    await heldTabs.view(session)
   }
   const e = await running()
   const made = await ask(e, "POST", `/grants/${scope}?ttl=${GRANT_S}&connections=1`)

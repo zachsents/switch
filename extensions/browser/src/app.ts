@@ -11,12 +11,15 @@ import {
   AppEvents,
   answer,
   BASIC_CATALOG,
+  Caller,
   defineApp,
   defineEvent,
+  Host,
   mcpApp,
   Models,
   Rejected,
   surface,
+  Switch,
   tool,
 } from "switch-ext-kit"
 import type { WidgetDef, ModelsService, AsksService } from "switch-ext-kit"
@@ -28,6 +31,9 @@ import * as chrome from "./chrome.ts"
 import type { Json } from "./chrome.ts"
 import { redact, redactUrl } from "./guard.ts"
 import { maskReleased } from "./released.ts"
+import { heldTabs } from "./held-tabs.ts"
+import type { Lost } from "./held-tabs.ts"
+import { concerns, DEFAULT_SESSION, ITEM_EVENTS, openCards } from "./open-cards.ts"
 import * as secrets from "./secrets.ts"
 import { newestHeld, onHeld } from "./session.ts"
 import { parseKey, withTab } from "./tab.ts"
@@ -41,7 +47,8 @@ import * as previews from "./preview.ts"
 import type { Tab } from "./tab.ts"
 
 const APP = "browser"
-const DEFAULT_SESSION = "browser"
+/** This extension as cards name it: its name here, which its host gives it. */
+const INSTANCE = process.env.SWITCH_EXTENSION ?? APP
 const machine = process.env.SWITCH_MACHINE ?? hostname().split(".")[0] ?? "mac"
 
 /** What's in front in this Mac's browser: the user looking at a page, or an agent's tab. */
@@ -153,11 +160,29 @@ export const PreviewEvent = defineEvent(
   }),
 )
 
-/** The tab held for the user changed: a hold, a release, or a hold running out. None when nothing is. */
+/**
+ * The tab held for the user changed: a hold, a release, a hold running out, or its tab closing. None
+ * when nothing is. Held is what the browser has open, never one whose tab is gone.
+ */
 export const HeldEvent = defineEvent(
   "browser.held",
   1,
   Schema.Struct({ session: Schema.NullOr(Schema.String) }),
+)
+
+/**
+ * A tab held for the user closed (by hand, or with the browser), so what was filled in it is gone:
+ * its session, the open cards that need it, and the page it was on.
+ */
+export const LostEvent = defineEvent(
+  "browser.lost",
+  1,
+  Schema.Struct({
+    session: Schema.String,
+    items: Schema.Array(Schema.String),
+    url: Schema.String,
+    title: Schema.String,
+  }),
 )
 
 const LOOK_MS = 60_000
@@ -293,6 +318,78 @@ export const holds = Effect.gen(function* holding() {
   }
 })
 
+const why = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * Keeps each tab an open card needs for as long as the card is open, and finds the ones that close
+ * (held-tabs.ts): the cards read again as an item on this browser changes, the tabs as what's in
+ * front does, and each minute.
+ */
+export const keeping = Effect.gen(function* keepingTabs() {
+  const events = yield* AppEvents
+  const host = yield* Host
+  const brain = yield* Switch
+  const heard = yield* Queue.unbounded<"cards" | "tabs">()
+  const lost = yield* Queue.unbounded<Lost>()
+  heldTabs.onLost((l) => {
+    Queue.offerUnsafe(lost, l)
+  })
+  yield* Effect.forkScoped(
+    Effect.forever(
+      Effect.flatMap(Queue.take(lost), (l) =>
+        Effect.ignore(
+          events.emit(LostEvent.make({ ...l, items: [...l.items], url: redactUrl(l.url) })),
+        ),
+      ),
+    ),
+  )
+  chrome.onPage(() => {
+    Queue.offerUnsafe(heard, "tabs")
+  })
+  yield* Effect.forkScoped(
+    Effect.ignore(
+      host.follow(ITEM_EVENTS, (e) =>
+        Effect.sync(() => {
+          const id =
+            typeof e.payload === "object" && e.payload !== null
+              ? String(Reflect.get(e.payload, "id"))
+              : ""
+          if (concerns(INSTANCE, e.payload) || heldTabs.has(id)) {
+            Queue.offerUnsafe(heard, "cards")
+          }
+        }),
+      ),
+    ),
+  )
+  const read = async (q: Readonly<Json>) => await Effect.runPromise(brain.read(q))
+  /** The cards as last read aren't all taken in yet: at the start, and after a failure. */
+  let isBehind = true
+  let said = ""
+  for (;;) {
+    if (chrome.hasHands() && (isBehind || heldTabs.watching)) {
+      const isReading: boolean = isBehind
+      const failed = yield* Effect.tryPromise({
+        try: async () => {
+          await (isReading ? heldTabs.sync(await openCards(read, INSTANCE)) : heldTabs.look())
+          return null
+        },
+        catch: why,
+      }).pipe(Effect.catch((error) => Effect.succeed(error)))
+      isBehind = failed !== null && isReading
+      if (failed !== null && failed !== said) {
+        yield* Effect.logWarning(`held tabs: ${failed}`)
+      }
+      said = failed ?? ""
+    }
+    // gap-filler: a tab closed behind the one in front is said by nothing the Chrome extension sends,
+    // and a browser that wasn't there is found by looking; what's in front changing and an item's
+    // event come at once.
+    const first = yield* Effect.timeoutOption(Queue.take(heard), LOOK_MS)
+    const rest = yield* Queue.clear(heard)
+    isBehind ||= (first._tag === "Some" && first.value === "cards") || rest.includes("cards")
+  }
+})
+
 const task = <A>(f: () => Promise<A>) => Effect.tryPromise({ try: f, catch: failureOf })
 
 const output = (d: Done) => {
@@ -303,9 +400,14 @@ const output = (d: Done) => {
   ])
 }
 
-/** Runs `work` on the named session's tab, once the extension is there. */
-const onTab = (args: Json, work: (tab: Tab) => Promise<Done>) =>
-  task(async () => {
+/**
+ * Runs `work` on the named session's tab, once the extension is there. Every agent's call names its
+ * work; one that names none is an approved card's `send`, which acts only on the page it was
+ * prepared on.
+ */
+const onTab = Effect.fn(function* onTab(args: Json, work: (tab: Tab) => Promise<Done>) {
+  const { thread } = yield* Caller
+  return yield* task(async () => {
     guard(args)
     await chrome.reach()
     if (consented(args)) {
@@ -319,8 +421,15 @@ const onTab = (args: Json, work: (tab: Tab) => Promise<Done>) =>
     const name =
       typeof args.session === "string" && args.session !== "" ? args.session : DEFAULT_SESSION
     const group = typeof args.group === "string" ? args.group : null
-    return output(await withTab(name, group, work))
+    return output(
+      await withTab(name, group, async (tab) => {
+        const first = await heldTabs.check(name, args, thread === null)
+        const d = await work(tab)
+        return first === null ? d : { ...d, text: `${first}\n${d.text}` }
+      }),
+    )
   })
+})
 
 /** The user's decision model, as the profile's browse role runs it. */
 const decider = Effect.gen(function* deciding() {
@@ -365,7 +474,7 @@ const actTool = tool(
   "act",
   {
     description: marked(
-      `Exact control of a tab in the user's own browser on this Mac, signed in as they are there, in the background (a collapsed tab group; their own tabs and focus are left alone). Each session is one tab that lasts between calls. Ops: look (the page as an outline with numbered elements; view: screenshot for an annotated screenshot), find {text} (elements by words, else by meaning), click {element | match | x, y; button, count, modifiers}, type {text, element?, submit?, append?} (replaces a field's text and checks it), set {element, value} (a dropdown option, a checkbox, a date), sign_in {account?, otp?, submit?} (fills a sign-in page after page, pressing Next or Enter after each, and nothing secret passes through you: account names a login in the user's vault (accounts lists them), whose username, password and authenticator code it fills, on its own sites only; without account, the vault's one login for the site if it has one; else the browser fills it from its saved passwords, account then being words from the saved sign-in, like its username; a page asking again is reported, never retried; a code the site texts or emails is read from the user's Messages (any Mac) and Gmail and filled by itself, waiting up to 90 s; otp puts in a code you were given), save_account {account, username?, sites?, password?: generate | page | a file's path, totp?: page | a file's path, element | match, length?} (keeps a login in the user's vault: generate has the vault make a strong password and fills the page's new-password fields, the old one staying in its history; page reads a password or two-factor key an element shows, never into your context), accounts {account?, forget?} (the vault's logins: usernames and sites, never secrets; forget moves one to its trash), fill_secret {secret; element | match | x, y; format?, slice?} (one of the vault's secrets by reference, like card/main.number, into the field straight from the vault, in the background, a text box inside another site's frame too (a card form's secure boxes: the frame's element, or a point in it): the secret tool lists them; format shapes it, each # its next letter or digit, like ##/##; slice [start, end] is the part one box of a split field takes), autofill {element | match | x, y; pick?} (the browser fills the field from what it has saved, a card's number, expiry and code at once: without pick it lists what it offers; pick is words from one, like a card's last four digits), key {keys: "Escape", "cmd+a", "Tab Tab Enter"}, hover, scroll {direction?, amount?, element | x, y}, drag {element | x, y, to}, screenshot {element? region? marks?}, text (the page's words), value {element, save_to?}, wait {text | gone | seconds}, navigate {url}, back, forward, reload, js {code} (JavaScript in the page; the last expression's value comes back), upload {element, paths}, dialog {accept, text?}, console, network {match? body?}, tabs, attach {tab: an id from tabs, or "front"}, show (brings the tab to the front of the screen), hold {hours?} (keeps it open for an approval), close_tab (when the page opened a new tab and the session moved to it: closes that tab and goes back to the one it came from, as it was), release {keep?} (ends the session, closing every tab it has, the one it came from too, and says which). steps (op steps, or steps alone): a list of ops run in order, stopping at the first that fails. Numbers stay with their element. match is text (or /regex/) in an element's line, like button "Send". Every op says where the tab is after it. sign_in and autofill bring the tab to the front for a few seconds. Never type passwords, payment or identity numbers (refused). A committal click (send, submit, buy, post, delete) is the user's unless they asked for exactly that: hold the tab and ask for approval first.`,
+      `Exact control of a tab in the user's own browser on this Mac, signed in as they are there, in the background (a collapsed tab group; their own tabs and focus are left alone). Each session is one tab that lasts between calls. Ops: look (the page as an outline with numbered elements; view: screenshot for an annotated screenshot), find {text} (elements by words, else by meaning), click {element | match | x, y; button, count, modifiers}, type {text, element?, submit?, append?} (replaces a field's text and checks it), set {element, value} (a dropdown option, a checkbox, a date), sign_in {account?, otp?, submit?} (fills a sign-in page after page, pressing Next or Enter after each, and nothing secret passes through you: account names a login in the user's vault (accounts lists them), whose username, password and authenticator code it fills, on its own sites only; without account, the vault's one login for the site if it has one; else the browser fills it from its saved passwords, account then being words from the saved sign-in, like its username; a page asking again is reported, never retried; a code the site texts or emails is read from the user's Messages (any Mac) and Gmail and filled by itself, waiting up to 90 s; otp puts in a code you were given), save_account {account, username?, sites?, password?: generate | page | a file's path, totp?: page | a file's path, element | match, length?} (keeps a login in the user's vault: generate has the vault make a strong password and fills the page's new-password fields, the old one staying in its history; page reads a password or two-factor key an element shows, never into your context), accounts {account?, forget?} (the vault's logins: usernames and sites, never secrets; forget moves one to its trash), fill_secret {secret; element | match | x, y; format?, slice?} (one of the vault's secrets by reference, like card/main.number, into the field straight from the vault, in the background, a text box inside another site's frame too (a card form's secure boxes: the frame's element, or a point in it): the secret tool lists them; format shapes it, each # its next letter or digit, like ##/##; slice [start, end] is the part one box of a split field takes), autofill {element | match | x, y; pick?} (the browser fills the field from what it has saved, a card's number, expiry and code at once: without pick it lists what it offers; pick is words from one, like a card's last four digits), key {keys: "Escape", "cmd+a", "Tab Tab Enter"}, hover, scroll {direction?, amount?, element | x, y}, drag {element | x, y, to}, screenshot {element? region? marks?}, text (the page's words), value {element, save_to?}, wait {text | gone | seconds}, navigate {url}, back, forward, reload, js {code} (JavaScript in the page; the last expression's value comes back), upload {element, paths}, dialog {accept, text?}, console, network {match? body?}, tabs, attach {tab: an id from tabs, or "front"}, show (brings the tab to the front of the screen), hold {hours?} (keeps it open for what no card waits on: a card whose live view shows the session, or whose Approve acts in it, keeps it open by itself until it's answered or closed), close_tab (when the page opened a new tab and the session moved to it: closes that tab and goes back to the one it came from, as it was), release {keep?} (ends the session, closing every tab it has, the one it came from too, and says which). steps (op steps, or steps alone): a list of ops run in order, stopping at the first that fails. Numbers stay with their element. match is text (or /regex/) in an element's line, like button "Send". Every op says where the tab is after it. sign_in and autofill bring the tab to the front for a few seconds. Never type passwords, payment or identity numbers (refused). A committal click (send, submit, buy, post, delete) is the user's unless they asked for exactly that: hold the tab and ask for approval first.`,
     ),
     input: Schema.Struct({
       op: Schema.optionalKey(Schema.Literals([...OPS, "steps"])),
@@ -521,6 +630,7 @@ const viewTool = tool(
       const name = shown(input.session)
       await chrome.reach()
       return await withTab(name, null, async (tab) => {
+        await heldTabs.check(name, { op: "look" }, false)
         await tab.ensure()
         const [{ url, title }, shot] = await Promise.all([tab.info(), tab.screenshot(null, 1)])
         return answer(
@@ -559,6 +669,7 @@ const inputTool = tool(
     task(async () => {
       await chrome.reach()
       await withTab(input.session, null, async (tab) => {
+        await heldTabs.check(input.session, { op: input.kind }, false)
         const at = { x: input.x ?? 0, y: input.y ?? 0 }
         if (input.kind === "click") {
           await tab.clickAt(at)
@@ -583,7 +694,7 @@ const portalTool = tool(
   "portal",
   {
     description:
-      "An ask's live view of this Mac's screen, for the core to relay to the user's apps: open (watch to show it, control to drive it, with the session's tab brought to the front first) or close a view.",
+      "An ask's live view of this Mac's screen, for the core to relay to the user's apps: open (watch to show it, control to drive it, with the session's tab brought to the front first, opened again where it was if it closed) or close a view.",
     appOnly: true,
     input: Schema.Struct({
       op: Schema.Literals(["open", "close"]),
@@ -699,7 +810,7 @@ export const browserApp = defineApp<ModelsService | AsksService>({
   name: APP,
   version: "3",
   instructions:
-    'The user\'s own browser on this Mac, signed in as they are there, in background tabs. run does routine web tasks with a decision model; act is exact control: its sign_in signs in from a login in the user\'s vault or the browser\'s saved passwords, and fill_secret puts a vault secret in a field. When the step left is the user\'s own in a tab (a CAPTCHA or other human check, which you never solve; a sign-in only they can finish; a passkey), fill everything else, hold the tab (act\'s hold), and put up an action item with a live view: portal {"app": "browser", "session": "<session>"}. Its card shows this Mac\'s screen live in both apps, their iPhone included, wherever they are; opening it brings that tab to the front, and they click, drag, scroll and type in it. A notification about it opens it. Add a resolve_when that finds the page past the check when you can. Nothing in it is kept. Release sessions when done.',
+    'The user\'s own browser on this Mac, signed in as they are there, in background tabs. run does routine web tasks with a decision model; act is exact control: its sign_in signs in from a login in the user\'s vault or the browser\'s saved passwords, and fill_secret puts a vault secret in a field. When the step left is the user\'s own in a tab (a CAPTCHA or other human check, which you never solve; a sign-in only they can finish; a passkey), fill everything else and put up an action item with a live view: portal {"app": "browser", "session": "<session>"}. Its card shows this Mac\'s screen live in both apps, their iPhone included, wherever they are; opening it brings that tab to the front, and they click, drag, scroll and type in it. A notification about it opens it. The tab stays open for as long as the item is, with no hold to set. Closed by hand all the same, it\'s a browser.lost event (its session, items and url), the view opens its page again, and an Approve that acts in it comes back to you: navigate there, redo the page, then revise the item. Add a resolve_when that finds the page past the check when you can. Nothing in it is kept. Release sessions when done.',
   tools: [
     runTool,
     actTool,
@@ -711,6 +822,15 @@ export const browserApp = defineApp<ModelsService | AsksService>({
     previewTool,
     ...challengeTools,
   ],
-  events: [PageEvent, Heartbeat, ChromeHeartbeat, ExtensionErrorEvent, PreviewEvent, HeldEvent],
+  events: [
+    PageEvent,
+    Heartbeat,
+    ChromeHeartbeat,
+    ExtensionErrorEvent,
+    PreviewEvent,
+    HeldEvent,
+    LostEvent,
+  ],
+  reaches: { follows: ["item.*"] },
   widgets: [tabWidget, previewWidget],
 })

@@ -5,7 +5,7 @@ import type { Decision, Input, Question } from "switch-ext-kit"
 import * as autofill from "./autofill.ts"
 import * as chrome from "./chrome.ts"
 import { redactUrl } from "./guard.ts"
-import { noteHeld } from "./session.ts"
+import { heldTabs } from "./held-tabs.ts"
 import type { Tab } from "./tab.ts"
 
 export type Decide = (
@@ -70,6 +70,5 @@ export const browserFills = async (tab: Tab, at: { x: number; y: number }, pick:
 
 /** Keeps a session's tab open (no idle close) until a time, for the user: its view shows it. */
 export const hold = async (session: string, until: number) => {
-  await chrome.call("hold", { session, until }, 10_000)
-  noteHeld(session, until)
+  await heldTabs.hold(session, until)
 }

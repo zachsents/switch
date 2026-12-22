@@ -12,11 +12,11 @@ import { isJson } from "./chrome.ts"
 import { browserFills, done, hold, nowOn, num, str, whatAt } from "./common.ts"
 import type { Decide, Done } from "./common.ts"
 import { redact, redactUrl, refusal, secretText } from "./guard.ts"
+import { heldTabs } from "./held-tabs.ts"
 import { fillSecret } from "./secrets.ts"
 import { listAccounts, saveAccount, signIn } from "./signin.ts"
 import { CallerError } from "./caller-error.ts"
 import { ScriptError } from "./script-error.ts"
-import { noteHeld } from "./session.ts"
 import { describe, line, listed, modifierBits, parseKey } from "./tab.ts"
 import type { Tab } from "./tab.ts"
 
@@ -814,7 +814,7 @@ const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
       const hours = Math.min(Math.max(num(args.hours) ?? 24, 0.1), 72)
       await hold(tab.name, Date.now() + hours * 3_600_000)
       return done(
-        `The tab stays open for ${hours} hours (or until released), for whatever waits on it.`,
+        `The tab stays open for ${hours} hours (or until released), for whatever waits on it; a card whose live view shows this session, or whose Approve acts in it, keeps it open for as long as it's in the queue.`,
       )
     }
     case "close_tab": {
@@ -833,8 +833,10 @@ const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
     }
     case "release": {
       const keep = args.keep === true
-      const ended = await chrome.call("release", { session: tab.name, keepOpen: keep }, 15_000)
-      noteHeld(tab.name, 0)
+      const { ended, items } = await heldTabs.release(
+        tab.name,
+        async () => await chrome.call("release", { session: tab.name, keepOpen: keep }, 15_000),
+      )
       tab.s.forget()
       const tabs = (key: string) =>
         isJson(ended) && Array.isArray(ended[key]) ? ended[key].filter(isJson).map(tabLine) : []
@@ -847,6 +849,9 @@ const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
             : "Released.",
           closed.length > 0 ? `Closed: ${closed.join("; ")}.` : "",
           kept.length > 0 ? `Left open: ${kept.join("; ")}.` : "",
+          items.length > 0
+            ? `Still in the queue on this session: ${items.join(", ")}. Its view opens the page again; an Approve that acts here comes back to you until you've redone the page and revised it.`
+            : "",
         ]
           .filter(Boolean)
           .join(" "),

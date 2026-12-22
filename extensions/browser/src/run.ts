@@ -565,7 +565,7 @@ export const run = async (tab: Tab, args: Json, decide: Decide): Promise<Done> =
   let text = `${ended.status} after ${n} step${n === 1 ? "" : "s"} in ${((Date.now() - started) / 1000).toFixed(1)}s${ended.reason === null ? "" : `: ${ended.reason}`}\nNow on: ${title === "" ? "(untitled)" : title} — ${redactUrl(url)}\n`
   if (ended.pending !== null) {
     await hold(tab.name, Date.now() + 24 * 3_600_000).catch(() => null)
-    text += `Stopped before: ${ended.pending.step}. The decision model judged it would commit something, and the tab stays open for a day. If the user asked for exactly this, run again with approved: true; otherwise ask the user for approval, and on it call act with:\n${JSON.stringify(ended.pending.call)}\n`
+    text += `Stopped before: ${ended.pending.step}. The decision model judged it would commit something, and the tab stays open for a day (for as long as it's in the queue, once a card's Approve is that call). If the user asked for exactly this, run again with approved: true; otherwise ask the user for approval, and on it call act with:\n${JSON.stringify(ended.pending.call)}\n`
   }
   if (r.log.length > 0) {
     text += `Steps:\n${r.log.join("\n")}\n`

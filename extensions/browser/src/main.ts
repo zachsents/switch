@@ -5,7 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio"
 import { Effect, Layer } from "effect"
 import { AppEvents, Models, OUTBOX_FILE, serve } from "switch-ext-kit"
 
-import { browserApp, holds, pictures, watch } from "./app.ts"
+import { browserApp, holds, keeping, pictures, watch } from "./app.ts"
 import { closeLeftCards } from "./challenge.ts"
 import { install, serve as listen } from "./chrome.ts"
 import { register } from "./keeper.ts"
@@ -24,6 +24,7 @@ await Effect.runPromise(
       yield* Effect.forkScoped(watch)
       yield* Effect.forkScoped(pictures)
       yield* Effect.forkScoped(holds)
+      yield* Effect.forkScoped(keeping)
       // Code cards a run before this one left open can no longer be answered.
       yield* Effect.forkScoped(closeLeftCards)
       yield* done
