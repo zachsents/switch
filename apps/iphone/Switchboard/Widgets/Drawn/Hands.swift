@@ -374,6 +374,15 @@ enum JotKeys {
     return mods
   }
 
+  static func flags(_ mods: EventModifiers) -> UIKeyModifierFlags {
+    var flags: UIKeyModifierFlags = []
+    if mods.contains(.command) { flags.insert(.command) }
+    if mods.contains(.control) { flags.insert(.control) }
+    if mods.contains(.option) { flags.insert(.alternate) }
+    if mods.contains(.shift) { flags.insert(.shift) }
+    return flags
+  }
+
   /// Whether a press is one `keys` names ("mod+a", "shift+Tab"), as it's written there.
   static func match(_ press: KeyPress, in keys: [String]) -> String? { match(name(press.key), press.modifiers, in: keys) }
 
@@ -515,13 +524,40 @@ struct Ears: UIViewRepresentable {
       static var pressed: ((String) -> Void)?
     #endif
 
+    /// The last shortcut that came as a command: the same press isn't heard again as a key.
+    private var commanded = (name: "", at: Date.distantPast)
+
+    /// Those with ⌘, ⌃ or ⌥, which the system hands out as commands.
+    override var keyCommands: [UIKeyCommand]? {
+      (widget?.shortcuts ?? []).compactMap { written in
+        let (mods, key) = JotKeys.read(written)
+        guard key.count == 1, !mods.isDisjoint(with: [.command, .control, .option]) else { return nil }
+        let command = UIKeyCommand(input: key.lowercased(), modifierFlags: JotKeys.flags(mods), action: #selector(command(_:)))
+        command.wantsPriorityOverSystemBehavior = true
+        return command
+      }
+    }
+
+    @objc private func command(_ command: UIKeyCommand) {
+      let name = command.input ?? ""
+      #if DEBUG
+        Self.pressed?("command \(name) \(command.modifierFlags.rawValue)")
+      #endif
+      commanded = (name, Date())
+      _ = widget?.shortcut(name, JotKeys.mods(command.modifierFlags))
+    }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       #if DEBUG
-        Self.pressed?(presses.map { $0.key.map { "\(JotKeys.name($0)) \($0.modifierFlags.rawValue)" } ?? "no key" }.joined(separator: ", "))
+        Self.pressed?(
+          presses.map { $0.key.map { "\(JotKeys.name($0)) \($0.modifierFlags.rawValue)" } ?? "no key" }.joined(separator: ", ")
+            + " of \(event?.modifierFlags.rawValue ?? 0)")
       #endif
       let left = presses.filter { press in
         guard let key = press.key else { return true }
-        return widget?.shortcut(JotKeys.name(key), JotKeys.mods(key.modifierFlags)) != true
+        let name = JotKeys.name(key)
+        if commanded.name == name.lowercased(), Date().timeIntervalSince(commanded.at) < 0.1 { return false }
+        return widget?.shortcut(name, JotKeys.mods(key.modifierFlags.union(event?.modifierFlags ?? []))) != true
       }
       if !left.isEmpty { super.pressesBegan(left, with: event) }
     }

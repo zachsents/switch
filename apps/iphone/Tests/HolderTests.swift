@@ -186,6 +186,15 @@ import XCTest
     XCTAssertNil(FeedInputs.at(CGPoint(x: 10, y: 10), CGSize(width: 400, height: 300), .zero), "no frame yet")
   }
 
+  func testAPartsValuesAreRead() {
+    let data: JSON = ["width": 40, "items": [["on": true]]]
+    let context: JSON = ["w": ["@path": "/width"], "on": ["@path": "on"], "all": [["@path": "/width"], 2], "said": "as is"]
+    let filled = ModelPart.filled(context, at: "/items/0") { path in
+      path == "/width" ? data["width"] : path == "/items/0/on" ? data["items"].array[0]["on"] : .null
+    }
+    XCTAssertEqual(filled, ["w": 40, "on": true, "all": [40, 2], "said": "as is"])
+  }
+
   func testMarkdownsTablesAreRead() {
     let md = "Hours\n\n| Day | Hours |\n| :-- | ---: |\n| Mon \\| Tue | `a|b` |\n| Wed |\n\nAfter\n```\n| a | b |\n| - | - |\n```"
     guard case let pieces = MarkdownTable.pieces(md), pieces.count == 3, case .table(let table) = pieces[1] else { return XCTFail("\(MarkdownTable.pieces(md))") }

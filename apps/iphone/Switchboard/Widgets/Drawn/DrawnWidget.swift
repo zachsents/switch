@@ -242,6 +242,13 @@ import SwiftUI
     return at.map { $0.codingPath.map(\.stringValue).joined(separator: ".") } ?? "\(type(of: error))"
   }
 
+  /// Every shortcut in it, as it's written.
+  var shortcuts: [String] {
+    var all: [String] = []
+    root?.walk { all += $0.own.on.shortcut.split(separator: " ").map(String.init) }
+    return all
+  }
+
   /// Presses what a key on an attached keyboard is a `shortcut` of; false when it's none's.
   func shortcut(_ name: String, _ mods: EventModifiers) -> Bool {
     // While a field has the keyboard, what writes is the field's.

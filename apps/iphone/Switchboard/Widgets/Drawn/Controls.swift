@@ -546,9 +546,15 @@ private struct JotField: View {
 private struct JotWhen: View {
   let when: Jot.When
   let change: (JSON) -> Void
-  @State private var opened = Date()
-  @State private var open = false
-  @State private var turning: DatePickerComponents = .date
+  /// What's open in the popover, and the moment it was opened: the popover's own, so it never draws
+  /// what was open before.
+  @State private var turning: Turning?
+
+  private struct Turning: Identifiable {
+    let parts: DatePickerComponents
+    let from: Date
+    var id: UInt { parts.rawValue }
+  }
 
   private var parts: DatePickerComponents { when.date && when.time ? [.date, .hourAndMinute] : when.time ? .hourAndMinute : .date }
 
@@ -565,19 +571,16 @@ private struct JotWhen: View {
         .accessibilityLabel(words)
         .accessibilityValue("Not set")
       } else {
+        let chosen = Stamp.read(when.value)?.date ?? Date()
         if when.date { key("Date", day.string(from: chosen), .date) }
         if when.time { key("Time", clock.string(from: chosen), .hourAndMinute) }
       }
     }
     .buttonStyle(.plain)
-    .popover(isPresented: $open) { picker.environment(\.locale, locale).float() }
+    .popover(item: $turning) { picker($0).environment(\.locale, locale).float() }
   }
 
-  private func turn(_ parts: DatePickerComponents) {
-    opened = Date()
-    turning = parts
-    open = true
-  }
+  private func turn(_ parts: DatePickerComponents) { turning = Turning(parts: parts, from: Date()) }
 
   private func key(_ name: String, _ words: String, _ parts: DatePickerComponents) -> some View {
     Button { turn(parts) } label: {
@@ -590,12 +593,13 @@ private struct JotWhen: View {
     .accessibilityValue(words)
   }
 
-  private var picker: some View {
-    VStack(alignment: .trailing, spacing: 8) {
+  private func picker(_ turning: Turning) -> some View {
+    let chosen = Stamp.read(when.value)?.date ?? turning.from
+    return VStack(alignment: .trailing, spacing: 8) {
       let line = DateLine(
-        selection: Binding(get: { chosen }, set: { change(.string(write($0))) }), parts: turning,
+        selection: Binding(get: { chosen }, set: { change(.string(write($0))) }), parts: turning.parts,
         low: Stamp.read(when.min)?.date, high: Stamp.read(when.max)?.date)
-      if turning == .hourAndMinute {
+      if turning.parts == .hourAndMinute {
         line.datePickerStyle(.wheel).fixedSize()
       } else {
         line.datePickerStyle(.graphical).frame(width: 320)
@@ -604,15 +608,13 @@ private struct JotWhen: View {
       if when.value.isEmpty {
         Button("Set") {
           change(.string(write(chosen)))
-          open = false
+          self.turning = nil
         }
         .buttonStyle(KeyStyle(go: true))
       }
     }
     .padding(12)
   }
-
-  private var chosen: Date { Stamp.read(when.value)?.date ?? opened }
 
   /// The person's own, on the clock it asks for.
   private var locale: Locale {

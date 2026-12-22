@@ -1,5 +1,7 @@
 import A2UICore
 import A2UISwiftUI
+import Combine
+import OrderedJSON
 import SceneKit
 import SwiftUI
 
@@ -17,16 +19,26 @@ import SwiftUI
 struct ModelPart: View {
   let node: Node
   @Environment(\.widgetSurface) private var surface
+  @Environment(\.mcpData) private var data
   @State private var builds = Builds()
 
   var body: some View {
     let src = node.string(for: "src") ?? ""
-    let asked = action
     ModelStudio(
       src: src, name: node.string(for: "name") ?? "", look: look, busy: builds.calling, wrong: !(node.string(for: "error") ?? "").isEmpty
     )
-    .onChange(of: asked?.key) { _, _ in changed(asked) }
-    .onAppear { builds.first(asked?.key, src: src, name: node.string(for: "name") ?? "") }
+    // The data itself is watched: an action's values are only where they are, not what they are, till it's sent.
+    .onReceive(data?.dataPublisher ?? Empty(completeImmediately: false).eraseToAnyPublisher()) { _ in heard() }
+  }
+
+  /// The data changed: the first values it has are the ones it's drawn with, any after are asked for.
+  private func heard() {
+    guard let asked = action, asked.args.object.values.contains(where: { $0 != .null }) else { return }
+    if builds.seen == nil {
+      builds.first(asked.key, src: node.string(for: "src") ?? "", name: node.string(for: "name") ?? "")
+    } else {
+      changed(asked)
+    }
   }
 
   private var look: ModelLook {
@@ -36,9 +48,27 @@ struct ModelPart: View {
   /// The action's tool and what it's called with now, as text (its key among the builds).
   private var action: (key: String, tool: String, args: JSON)? {
     guard case .event(let name, let context, _)? = node.action(for: "action")?.identity,
-      let data = try? JSONEncoder().encode(context ?? [:]), let args = JSON.parse(data)
+      let written = try? JSONEncoder().encode(context ?? [:]), let places = JSON.parse(written)
     else { return nil }
+    let args = Self.filled(places, at: node.dataContextPath) { path in
+      guard let value = data?.get(path), let found = try? JSONEncoder().encode(value) else { return .null }
+      return JSON.parse(found) ?? .null
+    }
     return (args.text, name, args)
+  }
+
+  /// An action's values with each `{"@path": …}` in them read, one that doesn't start with `/` from `base`.
+  static func filled(_ value: JSON, at base: String, read: (String) -> JSON) -> JSON {
+    switch value {
+    case .object(let object):
+      if let path = object["@path"]?.string {
+        if path.hasPrefix("/") { return read(path) }
+        return read((base.hasSuffix("/") ? String(base.dropLast()) : base) + "/" + path)
+      }
+      return .object(object.mapValues { filled($0, at: base, read: read) })
+    case .array(let all): return .array(all.map { filled($0, at: base, read: read) })
+    default: return value
+    }
   }
 
   /// New values: a model built for them before shows now, and the tool hears them a moment later.
