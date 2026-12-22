@@ -255,7 +255,7 @@ impl Cx<'_> {
     /// A chart in its cell: its `label` over it when it has words of its own, said as `aloud`.
     fn framed_chart(&mut self, n: &Rc<Node>, i: &In, t: &Tokens, v: View, aloud: String) -> View {
         let title = if n.kind == "sparkline" { String::new() } else { self.label(n, i) };
-        let sub = if title.is_empty() { String::new() } else { self.said(n, "sub", i) };
+        let sub = if title.is_empty() { String::new() } else { self.second(n, i) };
         self.under_heading(n, i, t, v, (&title, &sub), aloud)
     }
 

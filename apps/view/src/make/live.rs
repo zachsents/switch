@@ -554,7 +554,7 @@ impl Cx<'_> {
             }
             return None;
         }
-        let by = n.sub().map(|e| text(&self.ui.store.eval(e, &i.at)).into_owned()).unwrap_or_default();
+        let by = self.second(n, i);
         let v = View::new(self.id(n, i), Part::Audio { src, title: self.label(n, i), by });
         self.plays(n, i, &v.id.clone());
         Some(self.inset(i, v, self.sizes().gap / 2.))
@@ -598,7 +598,7 @@ impl Cx<'_> {
 
     /// Its words, and those under them.
     fn titled(&self, n: &Node, i: &In) -> String {
-        let sub = n.sub().map(|e| text(&self.ui.store.eval(e, &i.at)).into_owned()).unwrap_or_default();
+        let sub = self.second(n, i);
         [self.label(n, i), sub].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
     }
 

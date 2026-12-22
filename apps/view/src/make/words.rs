@@ -111,9 +111,21 @@ impl Cx<'_> {
             s.role = Some(Role::Heading);
             s.level = Some(2);
         });
+        let v = self.about(n, i, v);
         let mut v = self.inset(i, v, self.sizes().inset.min(12.));
         self.pressable(n, i, &mut v);
         Some(v)
+    }
+
+    /// The line about a title, under it.
+    fn about(&self, n: &Node, i: &In, mut v: View) -> View {
+        let sub = self.second(n, i);
+        if sub.is_empty() {
+            return v;
+        }
+        let id = std::mem::replace(&mut v.id, format!("{}.t", self.id(n, i)));
+        let sub = self.words(format!("{id}.s"), sub, self.sizes().small, Some(&self.look.ink2));
+        View::down(id, 0., vec![v, sub])
     }
 
     pub fn heading(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
@@ -126,6 +138,7 @@ impl Cx<'_> {
             s.role = Some(Role::Heading);
             s.level = Some(3);
         });
+        let v = self.about(n, i, v);
         let mut v = self.inset(i, v, self.room(kind.line));
         self.pressable(n, i, &mut v);
         Some(v)
@@ -388,17 +401,25 @@ impl Cx<'_> {
         format!("{}{words}{unit}", self.said(n, "prefix", i))
     }
 
+    /// What it's written to show, the same way: each value in a string of them is in its `fmt:`.
+    pub fn figure_of(&self, n: &Node, e: &Expr, i: &In) -> String {
+        match self.ui.store.filled(n, e, &i.at) {
+            Some(words) => format!("{}{words}{}", self.said(n, "prefix", i), self.said(n, "suffix", i)),
+            None => self.figured(n, &self.ui.store.eval(e, &i.at), i),
+        }
+    }
+
     /// A name over a figure to read across a room.
     pub fn stat(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let (s, l) = (self.sizes(), self.look());
         let id = self.id(n, i);
         let label = self.label(n, i);
-        let v = n.sub().or(n.value.as_ref()).map(|e| self.ui.store.eval(e, &i.at).into_owned()).unwrap_or_else(|| self.shows(&Node { text: None, ..Node::clone(n) }, i));
+        let figure = n.sub().or(n.value.as_ref()).map(|e| self.figure_of(n, e, i)).unwrap_or_else(|| self.figured(n, &self.shows(&Node { text: None, ..Node::clone(n) }, i), i));
         let mut kids = vec![];
         if !label.is_empty() {
             kids.push(self.words(format!("{id}.l"), label, s.small, Some(&l.ink2)));
         }
-        let mut line = vec![self.lettered(format!("{id}.v"), vec![Run { t: self.figured(n, &v, i), ..Run::default() }], t, s.readout, None)];
+        let mut line = vec![self.lettered(format!("{id}.v"), vec![Run { t: figure, ..Run::default() }], t, s.readout, None)];
         let delta = self.prop(n, "delta", i);
         if !blank(&delta) {
             let by = number(&delta).filter(|_| delta.is_number());
@@ -436,7 +457,7 @@ impl Cx<'_> {
             if words.is_empty() {
                 return None;
             }
-            let sub = n.sub().map(|e| text(&self.ui.store.eval(e, &i.at)).into_owned()).unwrap_or_default();
+            let sub = self.second(n, i);
             // What only goes to a page is the client's to open (its address in the status bar, a middle click).
             let href = (!opens).then(|| jot_runtime::inline::safe(&target)).flatten();
             let plain = href.is_some();
@@ -478,7 +499,7 @@ impl Cx<'_> {
         let (s, l) = (self.sizes(), self.look());
         let id = self.id(n, i);
         let (_, runs) = self.runs(n, i, false);
-        let sub = n.sub().map(|e| self.figured(n, &self.ui.store.eval(e, &i.at), i)).unwrap_or_default();
+        let sub = n.sub().map(|e| self.figure_of(n, e, i)).unwrap_or_default();
         let glyph = self.said(n, "icon", i);
         let mut kids = vec![];
         if !glyph.is_empty() {
@@ -539,7 +560,8 @@ impl Cx<'_> {
             if blank(&v) {
                 return self.said(&own("or"), "or", i);
             }
-            format!("{}{}{}", self.said(&own("prefix"), "prefix", i), self.ui.store.shown(&v, &self.said(&own("fmt"), "fmt", i)), self.said(&own("suffix"), "suffix", i))
+            let said = self.ui.store.filled(&own("fmt"), &e, &i.at).unwrap_or_else(|| self.ui.store.shown(&v, &self.said(&own("fmt"), "fmt", i)));
+            format!("{}{said}{}", self.said(&own("prefix"), "prefix", i), self.said(&own("suffix"), "suffix", i))
         });
         let mut v = if n.kids.is_empty() {
             View::new(id, Part::Pair { label, value: value.unwrap_or_default(), alert })
@@ -618,7 +640,7 @@ impl Cx<'_> {
     pub fn nothing(&mut self, n: &Rc<Node>, i: &In, _: &Tokens) -> Option<View> {
         let (s, l) = (self.sizes(), self.look());
         let id = self.id(n, i);
-        let (title, sub, glyph) = (self.label(n, i), n.sub().map(|e| text(&self.ui.store.eval(e, &i.at)).into_owned()).unwrap_or_default(), self.said(n, "icon", i));
+        let (title, sub, glyph) = (self.label(n, i), self.second(n, i), self.said(n, "icon", i));
         let mut words = vec![];
         if !title.is_empty() {
             words.push(self.words(format!("{id}.t"), title, s.body, Some(&l.ink3)));

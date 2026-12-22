@@ -145,7 +145,7 @@ impl Cx<'_> {
                     let (n, at, choices, value) = (n.clone(), i.at.clone(), choices.clone(), c.value.clone());
                     self.on_press(&kid, move |ui| {
                         let next = if many { flipped(ui, &n, &at, &choices, &value) } else if ui.store.holds(&n, &at, &value) { Value::String(String::new()) } else { value.clone() };
-                        choose(ui, &n, &at, next);
+                        elect(ui, &n, &at, next);
                     });
                 }
                 v
@@ -176,7 +176,7 @@ impl Cx<'_> {
     pub fn check(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let id = self.id(n, i);
         let value = truthy(&self.value(n, i));
-        let (label, sub) = (self.label(n, i), self.said(n, "sub", i));
+        let (label, sub) = (self.label(n, i), self.second(n, i));
         let slide = n.kind == "switch";
         if calls(n) && !slide {
             self.flips(n, i, &[&id]);
@@ -379,7 +379,7 @@ impl Cx<'_> {
                 Value::Array(a) => Value::Array(a.iter().map(|v| typed(&choices, &text(v))).collect()),
                 v => typed(&choices, &text(v)),
             };
-            choose(ui, &n, &at, v);
+            elect(ui, &n, &at, v);
         });
     }
 
@@ -644,23 +644,23 @@ impl Cx<'_> {
     /// A strip of names, and what the chosen one holds.
     pub fn tabs(&mut self, n: &Rc<Node>, i: &In, _: &Tokens) -> Option<View> {
         let id = self.id(n, i);
-        let tabs: Vec<Rc<Node>> = n.kids.iter().filter(|k| (k.kind == "tab" || k.text.is_some()) && self.there(k, i)).cloned().collect();
+        let repeats = self.repeats(n, i).is_some();
+        let tabs = self.listed(n, i, |k| k.kind == "tab" || k.text.is_some());
         let first = tabs.first()?;
-        let name = |k: &Node| k.id.clone().unwrap_or_else(|| Some(self.label(k, i)).filter(|l| !l.is_empty()).unwrap_or_else(|| k.key.clone()));
-        let names: Vec<String> = tabs.iter().map(|k| name(k)).collect();
+        let names: Vec<String> = tabs.iter().map(|(k, i)| self.known(k, i, repeats)).collect();
         // `=telemetry` is "Telemetry".
         let now = text(&self.value(n, i)).to_lowercase();
         let at = names.iter().position(|v| v.to_lowercase() == now);
         if let (None, Some(own)) = (at, &n.id) {
             self.out.seeds.push((own.clone(), Value::String(names[0].clone())));
         }
-        let chosen = at.map_or(first, |k| &tabs[k]).clone();
+        let (chosen, place) = at.map_or(first, |k| &tabs[k]).clone();
         let options = tabs
             .iter()
             .zip(&names)
-            .map(|(k, value)| {
+            .map(|((k, i), value)| {
                 let glyph = self.said(k, "icon", i);
-                Opt { value: value.clone(), label: self.label(k, i), sub: self.said(k, "badge", i), icon: (!glyph.is_empty()).then(|| icon(&glyph)), off: self.off(k, i), ..Opt::default() }
+                Opt { value: value.clone(), label: self.worded(k, i), sub: self.said(k, "badge", i), icon: (!glyph.is_empty()).then(|| icon(&glyph)), off: self.off(k, i), ..Opt::default() }
             })
             .collect();
         let tall = if self.phone() { 44. } else { 36. };
@@ -671,12 +671,15 @@ impl Cx<'_> {
         if !self.off(n, i) {
             let (n, at) = (n.clone(), i.at.clone());
             self.hand(&id, move |ui, e| {
-                if let Event::Change { value } = e {
-                    choose(ui, &n, &at, value.clone());
-                }
+                let Event::Change { value } = e else { return };
+                let name = text(value);
+                let own = names.iter().position(|v| *v == *name).map(|k| &tabs[k]).filter(|(k, i)| does(ui, k, &i.at));
+                let Some((k, i)) = own else { return choose(ui, &n, &at, value.clone()) };
+                let (n, at, v) = (n.clone(), at.clone(), value.clone());
+                own_first(ui, k, &i.at, value.clone(), move |ui| choose(ui, &n, &at, v.clone()));
             });
         }
-        let inner = In { lay: Lay::Down, flush: i.alone(), set: false, ..i.clone() };
+        let inner = In { lay: Lay::Down, flush: i.alone(), set: false, ..place };
         let mut kids = vec![strip.edge(2, Weight::Hair)];
         kids.extend(self.node(&chosen, &inner));
         Some(View::down(format!("{id}.all"), 0., kids))
