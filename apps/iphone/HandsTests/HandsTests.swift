@@ -26,7 +26,7 @@ import XCTest
   private var heard: String { app.staticTexts["heard"].label }
 
   private func hears(_ words: String, _ line: UInt = #line) {
-    let here = expectation(for: NSPredicate(format: "label CONTAINS %@", words), evaluatedWith: app.staticTexts["heard"])
+    let here = expectation(for: NSPredicate(format: "label CONTAINS[c] %@", words), evaluatedWith: app.staticTexts["heard"])
     if XCTWaiter.wait(for: [here], timeout: 8) != .completed { XCTFail("no “\(words)” in:\n\(heard.suffix(900))", line: line) }
   }
 
@@ -94,7 +94,9 @@ import XCTest
     hears(#"sw {"event":"change","value":true"#)
     at("Week").tap()
     hears(#"seg {"event":"change","value":"week""#)
-    app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.9)
+    // By a finger on it: `adjust` wants the system's own slider.
+    let level = app.sliders.firstMatch
+    level.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)).press(forDuration: 0.05, thenDragTo: level.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)))
     hears(#"sl {"event":"c"#)
     let field = app.textFields["jot-f"]
     field.tap()
@@ -122,6 +124,7 @@ import XCTest
     hears(#"saves {"event":"press""#)
     XCTAssertEqual(heard.components(separatedBy: #"saves {"event":"press""#).count, 2, "only from the field in it: \(heard)")
     app.typeKey("j", modifierFlags: [])
+    // Whichever case the keyboard gives a field's first letter.
     hears(#"f {"event":"change","value":"j""#)
     XCTAssertFalse(heard.contains(#"plain {"event":"press""#), "a letter typed is the field's")
     app.launchEnvironment["WIDGET_WHOLE"] = "1"
