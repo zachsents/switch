@@ -1,0 +1,138 @@
+meta private
+row
+  select #source placeholder:"Source" label:"Source" disabled:#ui.locked grow !edit
+    item "Wispr Flow" value:Flow
+    item "Selection"
+  button "Open draft" args:[] disabled:#ui.noLoad grow !restore
+  button "Delete" when:#ui.delete disabled:#ui.busy grow !arm
+  button "Confirm" when:#ui.confirm args:#ui.draft disabled:#ui.busy grow !forget
+  button "{#ui.clear}" disabled:#ui.noClear grow !clear
+textarea #text placeholder:"Dictate or paste" label:"Review text" rows:6 readonly:#ui.locked focus:#ui.writing
+text "{#ui.notice}" size:sm +announce when:#ui.notice
+row
+  select #destination placeholder:"To" label:"Destination" Draft | Notes | Switch disabled:#ui.locked grow !edit
+  button "Edit" disabled:#ui.noEdit focus:#ui.request grow +shortcut key:escape !edit
+  button "{#ui.go}" tone:accent unless:#ui.request disabled:#ui.noGo grow +shortcut key:"mod+enter" !preview
+  button "{#ui.go}" tone:accent when:#ui.request args:#ui.request disabled:#ui.noGo grow +shortcut key:"mod+enter" !route
+```js
+// What compose.html's script does, step for step: change one, change the other.
+let request = null, previous = null, undo = null, notice = "", seen = ""
+let busy = false, deleting = false, complete = false, away = false
+
+const uuid = () =>
+  "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (c ^ ((Math.random() * 16) >> (c / 4))).toString(16))
+
+const view = ({ source, destination, text }) => {
+  const save = previous ? "Replace draft" : "Save draft"
+  const submit = { Notes: "New note", Switch: "Ask Switch", Draft: save }[destination]
+  return {
+    notice, request, busy,
+    draft: previous && { id: previous },
+    locked: busy || !!request,
+    writing: !request && !away,
+    delete: !!previous && !request && !deleting,
+    confirm: !!previous && !request && deleting,
+    clear: !text && undo ? "Undo" : "Clear",
+    go: busy ? "…" : complete ? "Done" : request ? submit : "Preview",
+    noLoad: busy || !!request || !!text,
+    noClear: busy || !!request || (!text && !undo),
+    noEdit: busy || !(request || deleting),
+    noGo: busy || complete || !source || !destination || !text?.trim() || text.length > 32000,
+  }
+}
+const draw = () => set("ui", view(state))
+const say = (words) => {
+  notice = words
+  draw()
+}
+const reset = (text) => {
+  request = null
+  deleting = complete = false
+  notice = text?.length > 32000 ? "Over 32,000 characters" : ""
+}
+const edit = () => {
+  reset(state.text)
+  draw()
+}
+
+// The selects start on their placeholders.
+set("source", null)
+set("destination", null)
+// Words typed are an edit too.
+derive("ui", (s) => {
+  if (s.text !== seen) {
+    seen = s.text
+    reset(seen)
+  }
+  return view(s)
+})
+
+on("edit", edit)
+on("arm", () => {
+  deleting = true
+  say("Delete saved draft?")
+})
+on("clear", () => {
+  const kept = undo ?? []
+  undo = state.text ? [state.text, state.source, state.destination, previous] : null
+  const [text, source, destination, draft] = undo ? ["", null, null, null] : kept
+  set("text", text)
+  set("source", source)
+  set("destination", destination)
+  previous = draft
+  // The keyboard goes back to the text.
+  away = true
+  edit()
+  after(1, () => {
+    away = false
+    draw()
+  })
+})
+on("preview", () => {
+  const { source, text, destination } = state
+  deleting = false
+  request = { id: uuid(), source, text, destination, previous }
+  say(`${source === "Flow" ? "Wispr Flow" : source} → ${destination}`)
+})
+
+const call = (tool, failed, done) => {
+  on(tool, () => {
+    busy = true
+    say(tool === "route" ? "Submitting" : notice)
+  })
+  on(`${tool}.done`, ({ value }) => {
+    busy = false
+    say(done(value) ?? failed)
+  })
+  on(`${tool}.failed`, () => {
+    busy = false
+    if (tool === "forget") deleting = false
+    say(failed)
+  })
+}
+call("restore", "Draft unavailable", ({ draft }) => {
+  if (!draft) return "No saved draft"
+  set("text", draft.text)
+  set("source", draft.source)
+  set("destination", null)
+  previous = draft.id
+  reset(draft.text)
+  return notice
+})
+call("forget", "Deletion unconfirmed", ({ deleted }) => {
+  deleting = false
+  if (deleted) previous = null
+  return deleted ? "Draft deleted" : "Draft changed"
+})
+call("route", "Unconfirmed. Retry unchanged.", ({ status, reply }) => {
+  const { id, destination } = request
+  const words = {
+    conflict: "Draft exists. Clear, then open draft.",
+    incomplete: "Switch stopped. Check before resubmitting.",
+    done: reply || { Notes: "Note created", Draft: "Draft saved", Switch: "Switch finished" }[destination],
+  }[status]
+  complete = !!words
+  if (status === "done" && destination === "Draft") previous = id
+  return words
+})
+```
