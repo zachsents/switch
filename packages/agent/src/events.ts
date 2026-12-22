@@ -291,8 +291,8 @@ const turnEnded = Schema.Struct({
   context: Schema.Number,
   ms: Schema.Number,
   /**
-   * Ended done while its work goes on elsewhere (a watch of its own open, a script it set running):
-   * it's waiting until `thread.settled`, not done.
+   * Ended done while its work goes on elsewhere (a watch of its own open, a script it set running)
+   * or is blocked: it's waiting until `thread.settled`, not done.
    */
   going: Schema.optionalKey(Schema.Boolean),
 })
@@ -705,6 +705,10 @@ const WAITING = `threads.status = 'done' AND (
 /** Whether a thread whose turn ended done still has work going on: it's waiting. */
 export const stillGoing = (db: Database, thread: ThreadId) =>
   db.query(`SELECT 1 FROM threads WHERE thread = ? AND ${WAITING}`).get(thread) !== null
+
+/** Whether a thread whose turn ended done isn't over: it's waiting, or blocked (unfinished, as said). */
+export const unfinished = (db: Database, thread: ThreadId) =>
+  stillGoing(db, thread) || blockedBy(db, thread) !== ""
 
 /** Whether a thread has a watch open or a script running, whatever its status (`WAITING`'s test). */
 const goesOn = (db: Database, thread: ThreadId) =>

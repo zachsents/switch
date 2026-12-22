@@ -54,7 +54,7 @@ export const liveWork = (db: Database, parent: string, text: string) => {
   }
   const active = db
     .query<Work, [string]>(
-      `SELECT * FROM (${source.select}) WHERE parent=? AND status IN ('running','waiting','limited','idle') ORDER BY n DESC LIMIT 8`,
+      `SELECT * FROM (${source.select}) WHERE parent=? AND status IN ('running','waiting','limited','idle','blocked') ORDER BY status='blocked', n DESC LIMIT 8`,
     )
     .all(parent)
   for (const w of active) {

@@ -13,6 +13,8 @@ import path from "node:path"
 
 import { free, GB, inTurn, run, sizes, trimCaches } from "./disk.ts"
 import type { Trimmed } from "./disk.ts"
+import { going } from "./works.ts"
+import type { Going } from "./works.ts"
 
 const MINUTE = 60_000
 /** Free space make_room stops at by default. */
@@ -385,6 +387,8 @@ const TEMP_LEAST = 0.1 * GB
 const TEMP_STATE = /^(\.|claude-|codex|com\.apple|switch|bun-|node-compile-cache|host-|cc-socks)/
 /** A task's folder in ~/scratch. */
 const TASK_SCRATCH = /^task-[0-9a-f]{12}$/
+/** The task a folder is named for. */
+const TASK = /task-[0-9a-f]{12}(?![0-9a-f])/
 
 export interface Tidied {
   readonly folder: string
@@ -406,13 +410,16 @@ export interface TidyWhere {
   /** How long a finished task's scratch folder must be quiet. */
   readonly scratchQuiet?: number
   readonly least?: number
+  /** Which works still go on (works.ts). */
+  readonly going?: Going
 }
 
 /**
  * What finished work left behind: entries of the temp folders (this user's, 100 MB or more) and
  * tasks' folders in ~/scratch, once nothing in them changed for a day (three for scratch) and
- * nothing runs in or from them. Other tools' live state in a temp folder (Claude's, Codex's,
- * macOS's) is never touched.
+ * nothing runs in or from them. One named for a task that still goes on (blocked on the user's
+ * answer for days, say), or whose state can't be told, stays. Other tools' live state in a temp
+ * folder (Claude's, Codex's, macOS's) is never touched.
  */
 export const tidyLeftovers = async (where: TidyWhere = {}): Promise<readonly Tidied[]> => {
   const least = where.least ?? TEMP_LEAST
@@ -443,9 +450,16 @@ export const tidyLeftovers = async (where: TidyWhere = {}): Promise<readonly Tid
   const measure = await sizes(mineOnly.map((f) => f.path))
   const big = mineOnly.filter((f) => measure(f.path) >= Math.max(f.least, 1))
   const using = big.length > 0 ? await inUse() : () => false
+  const taskOf = (p: string) => TASK.exec(path.basename(p))?.[0]
+  const tasks = [...new Set(big.flatMap((f) => taskOf(f.path) ?? []))]
+  const live = tasks.length > 0 ? await (where.going ?? going)(tasks) : new Set<string>()
+  const goesOn = (p: string) => {
+    const of = taskOf(p)
+    return of !== undefined && (live === null || live.has(of))
+  }
   const out: Tidied[] = []
   for (const f of big) {
-    if (!using(f.path) && !(await changedDeep(f.path, f.quiet))) {
+    if (!goesOn(f.path) && !using(f.path) && !(await changedDeep(f.path, f.quiet))) {
       out.push({ folder: f.path, freed: await remove(f.path) })
     }
   }

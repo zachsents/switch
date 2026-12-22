@@ -40,6 +40,7 @@ import { ratio, vitalsPage } from "./vitals-widget/page.ts"
 import { unsavedRepos } from "./vitals-widget/repos.ts"
 import { alerting, alerts, notable, read, reading } from "./vitals.ts"
 import type { Reading } from "./vitals.ts"
+import { going } from "./works.ts"
 
 export const machine = process.env.SWITCH_MACHINE ?? hostname().split(".")[0] ?? "mac"
 const dir = process.cwd()
@@ -351,54 +352,8 @@ const watchPermissions = Effect.gen(function* watching() {
 
 // Strays, swept every five minutes.
 
-/** Works still going on: running, waiting on a watch or script of their own, or to be carried on. */
-const GOING = new Set(["running", "waiting", "limited", "interrupted"])
-
-/**
- * Which of these works go on, from the brain's work list (its query tool, as a widget calls it); null
- * when the core can't say.
- */
-const live: strays.Live = async (works) => {
-  try {
-    const core = process.env.SWITCH_URL ?? "http://127.0.0.1:4871"
-    const r = await fetch(`${core}/widgets/brain/query`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(process.env.SWITCH_TOKEN !== undefined && {
-          authorization: `Bearer ${process.env.SWITCH_TOKEN}`,
-        }),
-      },
-      body: JSON.stringify({
-        from: "work",
-        where: [{ field: "thread", op: "in", value: works }],
-        fields: ["thread", "status"],
-        limit: 500,
-      }),
-      signal: AbortSignal.timeout(30_000),
-    })
-    const body: unknown = await r.json()
-    const rows = Schema.decodeUnknownOption(WorkRows)(body)
-    if (!r.ok || rows._tag === "None" || rows.value.isError === true) {
-      return null
-    }
-    return new Set(
-      rows.value.structuredContent.rows.filter((w) => GOING.has(w.status)).map((w) => w.thread),
-    )
-  } catch {
-    return null
-  }
-}
-
-const WorkRows = Schema.Struct({
-  isError: Schema.optionalKey(Schema.Boolean),
-  structuredContent: Schema.Struct({
-    rows: Schema.Array(Schema.Struct({ thread: Schema.String, status: Schema.String })),
-  }),
-})
-
 const sweep = async () => {
-  const found = await strays.look(RULES, live)
+  const found = await strays.look(RULES, going)
   const unread = found.filter((s) => s.unread !== undefined)
   const stopped = await strays.stop(found.filter((s) => s.stopInS === 0))
   return {
@@ -904,7 +859,7 @@ const straysTool = tool(
       "Processes agent turns and execs left running on this Mac, by kind (work, claude-shell, exec, leftover, unclaimed), with when each is due to be stopped; unclaimed ones are only reported. Swept every five minutes.",
     readOnly: true,
   },
-  () => task(async () => ({ strays: await strays.look(RULES, live) })),
+  () => task(async () => ({ strays: await strays.look(RULES, going) })),
 )
 
 const sweepStrays = tool(
@@ -916,7 +871,7 @@ const sweepStrays = tool(
   },
   (input) =>
     task(async () => {
-      const found = await strays.look(RULES, live)
+      const found = await strays.look(RULES, going)
       const { pids } = input
       const chosen =
         pids === undefined
