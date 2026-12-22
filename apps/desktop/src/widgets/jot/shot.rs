@@ -126,13 +126,19 @@ fn samples() -> Vec<Case> {
     let mut out: Vec<Case> = switch_view::sample::groups().into_iter().map(|(n, kids)| case(format!("sample.{}", n.to_lowercase()), View::down("sample", 0., kids), false)).collect();
     out.push(case("sample.acts".into(), acts(), false));
     out.push(case("sample.more".into(), more(), false));
+    out.push(case("sample.last".into(), last(), false));
+    // A sheet the window behind still answers beside.
+    let mut free = View::new("free", Part::Modal { open: true, kind: switch_view::view::ModalKind::Right, title: "Beside it".into(), detail: "What's behind still answers".into(), snap: vec![], free: true });
+    free.style.w = Some(switch_view::view::Len::Pt(180.));
+    free.kids = vec![View::down("free.in", 0., vec![pressed("free.key", "Done")]).inset(12.)];
+    out.push(case("opened.modal.free".into(), View::down("sample", 0., vec![View::across("behind", 0., vec![pressed("behind.key", "Behind")]).inset(12.), free]), true));
     super::keys::each(&switch_view::sample::opened(), &mut |v| {
         if matches!(v.part, Part::Popup { .. } | Part::Modal { .. } | Part::Toast { .. }) {
             out.push(case(format!("opened.{}", v.id), View::down("sample", 0., vec![View::words("above", "Something under it", 13., 16.).inset(8.), v.clone()]), true));
         }
     });
     let modal = |kind, name: &str| {
-        let mut v = View::new(format!("modal.{name}"), Part::Modal { open: true, kind, title: "Delete the lease?".into(), detail: "It can't be brought back".into(), snap: vec![] });
+        let mut v = View::new(format!("modal.{name}"), Part::Modal { open: true, kind, title: "Delete the lease?".into(), detail: "It can't be brought back".into(), snap: vec![], free: false });
         v.kids = vec![View::across("keys", 8., vec![pressed("keep", "Keep"), pressed("delete", "Delete")]).inset(8.)];
         View::down("sample", 0., vec![View::words("above", "Something under it", 13., 16.).inset(8.), v])
     };
@@ -168,7 +174,7 @@ fn acts() -> View {
             })
             .collect();
         let mut v = if axis == Axis::Down { View::down(id, 0., kids) } else { View::across(id, 0., kids) };
-        v.on.sort = Some(Sort { axis, group: "all".into() });
+        v.on.sort = Some(Sort { axis, group: "all".into(), nest: false });
         v.edge(2, Weight::Hair)
     };
     let mut lasso = View::across("lasso", 8., (1..=4).map(|i| {
@@ -209,13 +215,13 @@ fn more() -> View {
     };
     let items = (1..=20)
         .map(|i| {
-            let mut v = View::down(format!("long.{i}"), 0., vec![View::words(format!("long.{i}.t"), &format!("Line {i}"), 13., 16.)]).inset(4.);
+            let mut v = View::down(format!("long.{i}"), 0., vec![View::words(format!("long.{i}.t"), format!("Line {i}"), 13., 16.)]).inset(4.);
             v.on.item = i.to_string();
             v
         })
         .collect();
     let mut long = View::down("long", 0., items);
-    long.on.sort = Some(Sort { axis: Axis::Down, group: String::new() });
+    long.on.sort = Some(Sort { axis: Axis::Down, group: String::new(), nest: false });
     let mut scroll = View::new("scroll", Part::Scroll { axis: Axis::Down, stick: false }).style(|s| s.h = Some(Len::Pt(120.)));
     scroll.kids = vec![long];
     scroll.on.scroll = true;
@@ -234,6 +240,73 @@ fn more() -> View {
             dismiss,
             page,
             View::new("widget", Part::Widget { app: "hello".into(), name: "notes".into(), input: json!({}) }),
+        ],
+    )
+}
+
+/// What the contract's last round brought: items that go in one another, a wheel of its own, several
+/// shortcuts, a named menu, pages one under another, a
+/// field that's only read and one that tells its caret, times that hold none, a sorted column.
+fn last() -> View {
+    use switch_view::view::*;
+    let words = |id: &str, t: &str| View::words(id, t, 13., 16.);
+    let cell = |id: &str, f: &dyn Fn(&mut On)| {
+        let mut v = View::down(id, 0., vec![words(&format!("{id}.t"), id)]).inset(8.).edge(2, Weight::Hair);
+        f(&mut v.on);
+        v
+    };
+    let mut nest = View::down(
+        "nest",
+        0.,
+        ["Taxes", "Lease", "House"]
+            .iter()
+            .map(|t| {
+                let mut v = View::down(format!("nest.{t}"), 0., vec![words(&format!("nest.{t}.t"), t)]).inset(6.);
+                v.on.item = t.to_string();
+                v
+            })
+            .collect(),
+    );
+    nest.on.sort = Some(Sort { axis: Axis::Down, group: "tree".into(), nest: true });
+    let mut wheel = View::down("wheel", 0., vec![words("wheel.t", "wheel")]).inset(8.).edge(2, Weight::Hair);
+    wheel.on.wheel = true;
+    let item = |id: &str, label: &str, heading: bool| MenuItem { id: id.into(), label: label.into(), heading, ..Default::default() };
+    let mut menu = View::new("named", Part::Menu { items: vec![item("", "Sort by", true), item("name", "Name", false), item("date", "Date", false), item("", "Show", true), item("all", "Everything", false)], context: false });
+    menu.kids = vec![pressed("named.key", "Sort")];
+    let mut hover = View::new("late", Part::Popup { open: false, side: Side::Bottom, align: Align::Start, hover: true, match_width: false, delay: 700 });
+    hover.kids = vec![words("late.by", "Rest on it"), words("late.in", "It came")];
+    let mut pager = View::new("down", Part::Pager { index: 1, per: 1, down: true });
+    pager.kids = vec![
+        View::down("page.1", 0., vec![words("page.1.t", "The first")]).inset(8.),
+        View::down("page.2", 4., vec![words("page.2.a", "The second"), words("page.2.b", "of two lines")]).inset(8.),
+        View::down("page.3", 0., vec![words("page.3.t", "The third")]).inset(8.),
+    ];
+    let field = |id: &str, f: Field| View::new(id, Part::Field(f)).inset(4.);
+    let when = |id: &str, date: bool, time: bool, says: &str| View::new(id, Part::When { value: String::new(), date, time, min: String::new(), max: String::new(), placeholder: says.into() }).inset(4.);
+    let mut column = View::down("column", 0., vec![words("column.t", "Amount")]).inset(8.);
+    (column.said.role, column.said.rising) = (Some(Role::ColumnHeader), Some(false));
+    let mut nav = View::across("nav", 8., vec![words("nav.a", "Home"), words("nav.b", "Files")]).inset(8.);
+    (nav.said.role, nav.said.label) = (Some(Role::Navigation), "Places".into());
+    let mut feed = View::new("feed", Part::Feed(Feed { tool: "camera".into(), ratio: 3.2, every: 1000, inputs: true, label: "The door".into(), error: "The door didn't open: it's held shut".into(), ..Default::default() }));
+    feed.kids = vec![words("feed.plate", "Front door"), View::across("feed.band", 8., vec![words("feed.b", "Locked")]).inset(8.)];
+    View::down(
+        "last",
+        0.,
+        vec![
+            nest.edge(2, Weight::Hair),
+            wheel,
+            cell("either", &|o| (o.press, o.shortcut) = (true, "mod+k mod+p".into())),
+            menu.inset(4.),
+            hover.inset(4.),
+            pager.edge(2, Weight::Hair),
+            field("fixed", Field { value: "Read, never changed".into(), fixed: true, lines: (1, 1), ..Default::default() }),
+            field("tells", Field { value: "héllo you".into(), tells: true, seq: 1, caret: Some(2), lines: (1, 1), ..Default::default() }),
+            when("day", true, false, "Pick a day"),
+            when("hour", false, true, "Any time"),
+            when("both", true, true, "No date yet"),
+            nav,
+            column,
+            feed,
         ],
     )
 }

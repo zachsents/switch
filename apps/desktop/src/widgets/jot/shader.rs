@@ -90,7 +90,7 @@ pub fn shader(v: &View, wgsl: &str, p: &Pen, window: &mut Window, cx: &mut App) 
                 s.ran
             });
             let frame = Frame { t, w: w / zoom, h: h / zoom, scale: scale * zoom };
-            let Ok(uniform) = p.me.update(cx, |h, _| h.shader(&id, frame)) else { return };
+            let Ok(uniform) = p.me.update(cx, |h, cx| h.shader(&id, frame, cx)) else { return };
             let stale = {
                 let s = st.read(cx);
                 s.image.is_none() || s.last != uniform || s.target.as_ref().is_none_or(|t| t.size != size)

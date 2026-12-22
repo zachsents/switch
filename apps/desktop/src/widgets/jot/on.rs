@@ -11,7 +11,7 @@ use switch_view::event::{Dropped, Event};
 use switch_view::view::{Axis, Files, Focus, Part, Role, View};
 
 use super::draw::{self, Pen, restyled};
-use super::holder::{Drag, Item, Lasso, List, Shared, Sorting};
+use super::holder::{Drag, Drop, Item, Lasso, List, Shared, Sorting};
 use super::keys;
 
 /// A held key's first repeat, and each after.
@@ -71,6 +71,7 @@ fn role(r: Role) -> gpui::Role {
         Role::Status => G::Status,
         Role::Alert => G::Alert,
         Role::Dialog => G::Dialog,
+        Role::Navigation => G::Navigation,
     }
 }
 
@@ -107,8 +108,11 @@ fn said(mut d: Stateful<Div>, v: &View, p: &Pen, window: &mut Window, cx: &mut A
     if names {
         d = d.aria_label(keys::words(v));
     }
-    if !s.value.is_empty() {
-        d = d.aria_value(s.value.clone());
+    // gpui has no sort direction to give a column: it's said as its value.
+    let sorted = s.rising.map(|up| if up { "ascending" } else { "descending" });
+    let value = [Some(s.value.as_str()).filter(|v| !v.is_empty()), sorted].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    if !value.is_empty() {
+        d = d.aria_value(value);
     }
     if !s.hint.is_empty() {
         d = d.aria_description(s.hint.clone());
@@ -222,14 +226,14 @@ pub fn answer(mut d: Stateful<Div>, v: &View, p: &Pen, window: &mut Window, cx: 
     let sought = p.shared.seek.borrow().as_deref().is_some_and(|s| s == v.id || s == "*");
     if needs || sought {
         let (shared, me, id, item, list, tells) = (p.shared.clone(), p.me.clone(), v.id.clone(), on.item.clone(), p.list.clone(), on.size);
-        let sort = (on.sort.is_some() || on.lasso).then(|| on.sort.as_ref().map(|s| (s.axis, s.group.clone())).unwrap_or((Axis::Both, String::new())));
+        let sort = (on.sort.is_some() || on.lasso).then(|| on.sort.as_ref().map(|s| (s.axis, s.group.clone(), s.nest)).unwrap_or((Axis::Both, String::new(), false)));
         let zoom = l.zoom;
         d = d.child(
             canvas(
                 move |b, window, _| {
                     shared.boxes.borrow_mut().insert(id.clone(), b);
-                    if let Some((axis, group)) = sort {
-                        shared.lists.borrow_mut().push(List { id: id.clone(), axis, group, at: b });
+                    if let Some((axis, group, nest)) = sort {
+                        shared.lists.borrow_mut().push(List { id: id.clone(), axis, group, nest, at: b });
                     }
                     if let Some((list, ..)) = &list
                         && !item.is_empty()
@@ -437,8 +441,19 @@ pub fn answer(mut d: Stateful<Div>, v: &View, p: &Pen, window: &mut Window, cx: 
                 p2.send(&id2, Event::Zoom { by: (dy * 0.01).exp(), x, y }, cx);
             });
     }
+    if on.wheel {
+        let (p, id, zooms) = (p.clone(), id.clone(), on.zoom);
+        d = d.on_scroll(move |e, window, cx| {
+            if zooms && main(&e.modifiers) {
+                return;
+            }
+            cx.stop_propagation();
+            let by = e.delta.pixel_delta(window.line_height());
+            p.send(&id, Event::Wheel { dx: f32::from(by.x) / l.zoom, dy: f32::from(by.y) / l.zoom }, cx);
+        });
+    }
     if matches!(v.part, Part::Canvas { .. } | Part::Shader { .. }) {
-        d = pointed(d, &id, p);
+        d = pointed(d, &id, p, window, cx);
     }
     if let Some(f) = on.files.clone() {
         let (p1, id1, f1) = (p.clone(), id.clone(), f.clone());
@@ -549,8 +564,10 @@ fn held(d: Stateful<Div>, ms: u32, id: &SharedString, p: &Pen, window: &mut Wind
 }
 
 /// The pointer on a drawing, in its own box.
-fn pointed(d: Stateful<Div>, id: &SharedString, p: &Pen) -> Stateful<Div> {
+fn pointed(d: Stateful<Div>, id: &SharedString, p: &Pen, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let zoom = p.look.zoom;
+    // Pressed on it: let go anywhere, it hears.
+    let on = p.at(id).state("pointed", window, cx, |_, _| std::rc::Rc::new(std::cell::Cell::new(false))).read(cx).clone();
     let tell = {
         let (p, id) = (p.clone(), id.clone());
         move |kind: &str, at: Point<Pixels>, cx: &mut App| {
@@ -558,7 +575,8 @@ fn pointed(d: Stateful<Div>, id: &SharedString, p: &Pen) -> Stateful<Div> {
             p.send(&id, Event::Pointer { kind: kind.into(), x: f32::from(at.x - b.origin.x) / zoom, y: f32::from(at.y - b.origin.y) / zoom }, cx);
         }
     };
-    let (down, moved, up, out) = (tell.clone(), tell.clone(), tell.clone(), tell);
+    let (down, moved, up, away, out) = (tell.clone(), tell.clone(), tell.clone(), tell.clone(), tell);
+    let (on1, on2, on3) = (on.clone(), on.clone(), on);
     d.child(
         div()
             .id(ElementId::Name(format!("{id}-pointed").into()))
@@ -566,18 +584,32 @@ fn pointed(d: Stateful<Div>, id: &SharedString, p: &Pen) -> Stateful<Div> {
             .top_0()
             .left_0()
             .size_full()
-            .on_mouse_down(MouseButton::Left, move |e, _, cx| down("down", e.position, cx))
+            .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                on1.set(true);
+                down("down", e.position, cx);
+            })
             .on_mouse_move(move |e, _, cx| moved("move", e.position, cx))
-            .on_mouse_up(MouseButton::Left, move |e, _, cx| up("up", e.position, cx))
+            .on_mouse_up(MouseButton::Left, move |e, _, cx| {
+                on2.set(false);
+                up("up", e.position, cx);
+            })
+            .on_mouse_up_out(MouseButton::Left, move |e, _, cx| {
+                if on3.replace(false) {
+                    away("up", e.position, cx);
+                }
+            })
             .on_mouse_exit(move |e, _, cx| out("leave", e.position, cx)),
     )
 }
 
 /// Where an item held over the lists would drop: the list under it of its own or its group, and its
-/// place there, as that list is without it.
-pub fn over(shared: &Shared, s: &Sorting) -> Option<(String, usize)> {
+/// place there, as that list is without it, or the item it would go in.
+pub fn over(shared: &Shared, s: &Sorting) -> Option<Drop> {
     let lists = shared.lists.borrow();
-    let takes = |l: &&List| l.id == s.from || (!s.group.is_empty() && l.group == s.group);
+    // A list inside the item itself is no place for it.
+    let own = shared.box_of(&s.view).unwrap_or_default();
+    let inside = |l: &List| l.id != s.from && l.at.origin.y >= own.origin.y && l.at.bottom() <= own.bottom() && l.at.origin.x >= own.origin.x && l.at.right() <= own.right();
+    let takes = |l: &&List| l.id == s.from || (!s.group.is_empty() && l.group == s.group && !inside(l));
     // Under the pointer the smallest; past every list's edge, its own still.
     let list = lists
         .iter()
@@ -586,8 +618,16 @@ pub fn over(shared: &Shared, s: &Sorting) -> Option<(String, usize)> {
         .min_by(|a, b| (f32::from(a.at.size.width) * f32::from(a.at.size.height)).total_cmp(&(f32::from(b.at.size.width) * f32::from(b.at.size.height))))
         .or_else(|| lists.iter().find(|l| l.id == s.from))?;
     let items = shared.items.borrow();
-    let boxes: Vec<Bounds<Pixels>> = items.iter().filter(|i| i.list == list.id && i.item != s.item).map(|i| i.at).collect();
-    Some((list.id.clone(), place(&boxes, list.axis, s.at)))
+    let others: Vec<&Item> = items.iter().filter(|i| i.list == list.id && i.item != s.item).collect();
+    let boxes: Vec<Bounds<Pixels>> = others.iter().map(|i| i.at).collect();
+    let into = others.iter().find(|i| list.nest && middle(i.at, list.axis, s.at)).map(|i| i.item.clone());
+    Some(Drop { list: list.id.clone(), index: place(&boxes, list.axis, s.at), into })
+}
+
+/// Whether a point is in the middle half of an item's box, the way its list goes.
+fn middle(b: Bounds<Pixels>, axis: Axis, at: Point<Pixels>) -> bool {
+    let half = |at: Pixels, from: Pixels, size: Pixels| at >= from + size * 0.25 && at <= from + size * 0.75;
+    b.contains(&at) && if axis == Axis::Down { half(at.y, b.origin.y, b.size.height) } else { half(at.x, b.origin.x, b.size.width) }
 }
 
 /// How many of a list's boxes come before a point.
@@ -616,7 +656,8 @@ pub fn ghost(root: &View, p: &Pen, window: &mut Window, cx: &mut App) -> Option<
     let at = s.was.origin + (s.at - s.start);
     let shadow = gpui::BoxShadow { color: gpui::black().opacity(0.18), offset: point(px(0.), px(2.)), blur_radius: px(8.), spread_radius: px(0.), inset: false };
     Some(
-        deferred(anchored().position(at).child(div().w(s.was.size.width).min_h(s.was.size.height).bg(p.look.bg).text_color(p.look.ink).border_1().border_color(p.look.line1).shadow(vec![shadow]).flex().flex_col().child(drawn)))
+        // Seen through: where it would land is under it.
+        deferred(anchored().position(at).child(div().w(s.was.size.width).min_h(s.was.size.height).bg(p.look.bg.opacity(0.7)).text_color(p.look.ink).border_1().border_color(p.look.line1).shadow(vec![shadow]).flex().flex_col().child(drawn)))
             .with_priority(3)
             .into_any_element(),
     )
@@ -625,10 +666,18 @@ pub fn ghost(root: &View, p: &Pen, window: &mut Window, cx: &mut App) -> Option<
 /// What's drawn over the widget while something's held: where an item would drop, or the rectangle.
 pub fn paint_held(shared: &Shared, l: &Look, window: &mut Window) {
     if let Some(s) = shared.sorting.borrow().as_ref().filter(|s| s.going)
-        && let Some((list, index)) = &s.over
-        && let Some(line) = drop_line(shared, list, *index, s)
+        && let Some(to) = &s.over
     {
-        window.paint_quad(gpui::fill(line, l.ink));
+        // In an item: that line is lit. Between two: the line between them.
+        if let Some(into) = &to.into {
+            let at = shared.items.borrow().iter().find(|i| i.list == to.list && i.item == *into).map(|i| i.at);
+            if let Some(at) = at {
+                window.paint_quad(gpui::fill(at, l.ink.opacity(0.1)));
+                window.paint_quad(gpui::outline(at, l.ink, gpui::BorderStyle::Solid));
+            }
+        } else if let Some(line) = drop_line(shared, &to.list, to.index, s) {
+            window.paint_quad(gpui::fill(line, l.ink));
+        }
     }
     if let Some(r) = shared.lasso.borrow().as_ref().filter(|r| r.going) {
         let b = between(r.start, r.at);
@@ -707,6 +756,15 @@ mod tests {
         let lines = [at(0., 0., 50., 20.), at(50., 0., 50., 20.), at(0., 20., 50., 20.)];
         assert_eq!(place(&lines, Axis::Both, point(px(60.), px(10.))), 1);
         assert_eq!(place(&lines, Axis::Both, point(px(40.), px(30.))), 3);
+    }
+
+    #[test]
+    fn an_item_goes_in_another_by_its_middle_half() {
+        let line = at(0., 20., 100., 20.);
+        assert!(middle(line, Axis::Down, point(px(5.), px(30.))));
+        assert!(!middle(line, Axis::Down, point(px(5.), px(23.))));
+        assert!(!middle(line, Axis::Across, point(px(5.), px(30.))));
+        assert!(!middle(line, Axis::Down, point(px(120.), px(30.))));
     }
 
     #[test]

@@ -248,7 +248,7 @@ pub fn control(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEleme
             }
             opens::choices(v, Choice { options, value, placeholder, many: *many, find: *find }, p, window, cx)
         }
-        Part::When { value, date, time, min, max } => {
+        Part::When { value, date, time, min, max, placeholder } => {
             let (pen, id, now) = (p.clone(), v.id.clone(), value.clone());
             let set: Told<Value> = Rc::new(move |to, cx| {
                 // To the minute, as Jot writes one.
@@ -258,7 +258,7 @@ pub fn control(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEleme
                     pen.send(&id, Event::Change { value: json!(to) }, cx);
                 }
             });
-            controls::when(&at, String::new(), value.clone(), *date, *time, (min.clone(), max.clone()), set, window, cx)
+            controls::when(&at, String::new(), value.clone(), *date, *time, (min.clone(), max.clone()), placeholder, set, window, cx)
         }
         Part::Wheel { options, value } => wheel(v, options, value, p, window, cx),
         _ => div().into_any_element(),
@@ -639,6 +639,8 @@ fn fed(v: &View, f: &Feed, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEle
         let from = feed::From { app: p.app.to_string(), tool: f.tool.clone(), args: house::record(&f.args), every: f64::from(f.every) };
         let (frame, error) = if cx.has_global::<crate::net::Net>() || cfg!(feature = "shot") && std::env::var_os("SWITCH_GPUI_FEED").is_some() { feed::now(&from, &at, window, cx) } else { (None, None) };
         let size = frame.as_ref().map(|f| f.image.size(0));
+        // What a press on it said is said alone: the two would meet on a short one.
+        let error = error.filter(|_| f.error.is_empty());
         (feed::framed(frame, error, ratio, &p.look), size.map(|s| (s.width.0 as f32, s.height.0 as f32)))
     } else {
         let mut d = div().relative().w_full().overflow_hidden().bg(p.look.black);
@@ -680,8 +682,14 @@ fn fed(v: &View, f: &Feed, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEle
             _ => draw::view(k, &pen, window, cx),
         })
         .collect();
-    d.when(!band.is_empty(), |d| {
-        d.child(div().absolute().bottom_0().left_0().right_0().child(div().relative().flex().flex_col().bg(pen.look.black).when(cut, |d| d.child(crate::webview::cutting())).children(band)))
+    // What the last press on it said went wrong, over them.
+    let wrong = (!f.error.is_empty()).then(|| {
+        let words = div().relative().bg(pen.look.black).rounded_r(px(6.)).px(u(8.)).py(u(4.)).min_w_0().text_size(u(12.)).line_height(u(16.)).text_color(pen.look.ink2);
+        div().flex().pb(u(8.)).pr(u(8.)).child(words.when(cut, |d| d.child(crate::webview::cutting())).child(f.error.clone()))
+    });
+    d.when(!band.is_empty() || wrong.is_some(), |d| {
+        let band = (!band.is_empty()).then(|| div().relative().flex().flex_col().bg(pen.look.black).when(cut, |d| d.child(crate::webview::cutting())).children(band));
+        d.child(div().absolute().bottom_0().left_0().right_0().children(wrong).children(band))
     })
     .into_any_element()
 }
@@ -765,7 +773,7 @@ fn shown_of(s: &Shown) -> charts::Shown {
         max: s.max,
         limit: s.limit,
         lit: s.lit,
-        said: s.said,
+        said: s.figures,
     }
 }
 

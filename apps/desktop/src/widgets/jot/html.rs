@@ -1,5 +1,5 @@
-//! What only a page draws: HTML an agent wrote (sanitized before it comes), in a page of its own as tall
-//! as it says it is; and a live picture at an address (`Feed`'s `src`), in one that shows only that. A
+//! What only a page draws: HTML an agent wrote, its own scripts never run, in a page as tall as what's
+//! in it; and a live picture at an address (`Feed`'s `src`), in one that shows only that. A
 //! page that's gone for good says so where it was, with Retry.
 
 use std::rc::Rc;
@@ -97,13 +97,20 @@ fn gone(page: Entity<Page>, v: &View, p: &Pen, cx: &App) -> AnyElement {
     )
 }
 
+/// The word the app's own script is marked with, made anew each time the app opens: the page runs that
+/// script and no other, so nothing an agent wrote in it does (a script, an `onclick`, a `javascript:`).
+fn mark() -> &'static str {
+    static MARK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| uuid::Uuid::new_v4().simple().to_string());
+    &MARK
+}
+
 /// The page an agent's HTML is in: the app's type and inks, what it says of its height, its links
 /// pressed in the app's own way.
 fn dressed(html: &str, p: &Pen) -> String {
     let l = p.look;
     let size = 13. * l.zoom;
     format!(
-        r#"<!doctype html><html><head><meta charset="utf-8">{theme}<style>
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-{mark}'; object-src 'none'; base-uri 'none'; frame-src 'none'">{theme}<style>
 html,body{{margin:0;background:transparent;overflow:hidden}}
 body{{font:{size}px/{line}px -apple-system,"Segoe UI Variable","Segoe UI",sans-serif;color:var(--ink);overflow-wrap:anywhere;-webkit-font-smoothing:antialiased}}
 #all{{display:flow-root}}
@@ -112,12 +119,13 @@ p,ul,ol,pre,table,blockquote{{margin:0 0 8px}}h1,h2,h3,h4{{font-size:1.077em;lin
 a{{color:inherit;text-underline-offset:2px}}img,svg,video{{max-width:100%;height:auto}}
 code,pre{{font-family:Menlo,Consolas,monospace;font-size:.923em}}pre{{overflow-x:auto}}
 table{{border-collapse:collapse}}td,th{{border:1px solid var(--line-2);padding:4px 8px;text-align:left;font-weight:inherit}}th{{color:var(--ink2)}}
-</style></head><body><div id="all">{html}</div><script>
+</style></head><body><div id="all">{html}</div><script nonce="{mark}">
 const all=document.getElementById("all"),say=(m)=>window.parent.postMessage(m,"*");
 const tell=()=>say({{height:Math.ceil(all.getBoundingClientRect().height)}});
 new ResizeObserver(tell).observe(all);addEventListener("load",tell);tell();
 addEventListener("click",(e)=>{{const a=e.target.closest&&e.target.closest("a[href]");if(a){{e.preventDefault();say({{open:a.getAttribute("href")}})}}}},true);
 </script></body></html>"#,
+        mark = mark(),
         theme = palette::theme_css(&l),
         line = 16. * l.zoom,
     )
@@ -127,7 +135,7 @@ pub fn html(v: &View, html: &str, p: &Pen, window: &mut Window, cx: &mut App) ->
     if p.ghost {
         return div().into_any_element();
     }
-    // Its pictures come from the web, as an Image's do; scripts of its own were taken out of it.
+    // Its pictures come from the web, as an Image's do.
     let page = paged("html", &dressed(html, p), &["https:".to_string()], v, p, window, cx);
     let (view, high) = {
         let pg = page.read(cx);

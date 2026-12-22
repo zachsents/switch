@@ -72,7 +72,7 @@ pub fn canvas_of(v: &View, seq: u32, p: &Pen, window: &mut Window, cx: &mut App)
                     d.ran
                 });
                 let frame = Frame { t, w: room[0], h: room[1], scale };
-                let Ok(drawing) = p.me.update(cx, |h, _| h.canvas(&id, frame)) else { return };
+                let Ok(drawing) = p.me.update(cx, |h, cx| h.canvas(&id, frame, cx)) else { return };
                 let Drawing { ops, again } = drawing;
                 let ops = layers(ops, room, scale, window);
                 let old = st.update(cx, |d, _| {

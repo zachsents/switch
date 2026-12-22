@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use gpui::{App, Bounds, Context, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle, Styled, Subscription, Task, Window, canvas, div, point, px};
-use serde_json::{Map, Value, json};
+use gpui::{App, Bounds, Context, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle, Styled, Subscription, Task, Window, canvas, deferred, div, point, px};
+use serde_json::{Value, json};
 use switch_ui::look::{Look, SANS, u};
 use switch_view::env::{self, Env, Form, Keys, Spot};
 use switch_view::event::{Effect, Event, Phase};
@@ -19,9 +19,6 @@ use super::{keys, on};
 use crate::net::Net;
 use crate::widgets::host::{Host, MADE, Source, urlencode};
 use crate::widgets::palette;
-
-/// `#id`s are sent once they've rested this long.
-const REST: Duration = Duration::from_millis(300);
 
 /// A press held on a view, on its way to being a drag.
 #[derive(Clone, Debug)]
@@ -50,8 +47,16 @@ pub struct Sorting {
     /// The item's box as it was picked up.
     pub was: Bounds<Pixels>,
     pub going: bool,
-    /// The list under the pointer, and the place in it (as it is without the item).
-    pub over: Option<(String, usize)>,
+    pub over: Option<Drop>,
+}
+
+/// Where an item would drop: the list under the pointer and the place in it (as it is without the
+/// item), or the item there it would go in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drop {
+    pub list: String,
+    pub index: usize,
+    pub into: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +82,8 @@ pub struct List {
     pub id: String,
     pub axis: Axis,
     pub group: String,
+    /// An item of it takes others in.
+    pub nest: bool,
     pub at: Bounds<Pixels>,
 }
 
@@ -146,8 +153,6 @@ pub struct Holder {
     pub shared: Rc<Shared>,
     /// What it asked for that waits until it's drawn: the keyboard, a view brought into sight, words said.
     waiting: Vec<Effect>,
-    state: Map<String, Value>,
-    resting: Option<Task<()>>,
     wake: Option<(f64, Task<()>)>,
     focused: Option<String>,
     empty: bool,
@@ -201,6 +206,7 @@ impl Holder {
             width: None,
             agent: source.app == MADE,
             still: crate::smooth::reduce_motion(),
+            zone: String::new(),
         };
         let me = cx.weak_entity();
         // Before any action or view in the window has a key, so what a widget names is its own.
@@ -219,8 +225,6 @@ impl Holder {
             depth,
             shared: Rc::default(),
             waiting: vec![],
-            state: Map::new(),
-            resting: None,
             wake: None,
             focused: None,
             empty: false,
@@ -251,15 +255,32 @@ impl Holder {
         for e in effects {
             self.act(e, cx);
         }
-        if self.ui.rev() != was {
-            cx.notify();
-        }
+        self.after(was, cx);
         let empty = self.ui.empty();
         if empty != self.empty {
             self.empty = empty;
             // What holds it shows it or hides it.
             cx.defer(|cx| Host::entity(cx).update(cx, |_, cx| cx.notify()));
         }
+    }
+
+    /// Something was asked of its `Ui`: what's due is done, its next tick set, and it's drawn again if
+    /// it isn't what it was at `rev`.
+    fn after(&mut self, rev: u64, cx: &mut Context<Self>) {
+        self.clock(cx);
+        if self.ui.rev() != rev {
+            cx.notify();
+        }
+    }
+
+    /// A frame of a canvas or a shader may have started a timer or changed the tree. Asked as it's
+    /// painted, when nothing can be drawn again yet: it's looked at once the frame is done.
+    fn painted(&self, rev: u64, wake: Option<f64>, cx: &mut Context<Self>) {
+        if self.ui.rev() == rev && self.ui.wake() == wake {
+            return;
+        }
+        let me = cx.weak_entity();
+        cx.defer(move |cx| drop(me.update(cx, |h, cx| h.after(rev, cx))));
     }
 
     pub fn event(&mut self, view: &str, event: Event, cx: &mut Context<Self>) {
@@ -269,8 +290,8 @@ impl Holder {
     }
 
     /// What the agent said to something it was asked.
-    pub fn answered(&mut self, call: &str, yes: bool, _why: &str, cx: &mut Context<Self>) {
-        self.change(cx, |ui| ui.answered(call, yes));
+    pub fn answered(&mut self, call: &str, yes: bool, why: &str, cx: &mut Context<Self>) {
+        self.change(cx, |ui| ui.answered(call, yes, why));
     }
 
     /// `#id`s changed in another copy.
@@ -291,16 +312,22 @@ impl Holder {
         any
     }
 
-    pub fn canvas(&mut self, view: &str, frame: switch_view::ui::Frame) -> switch_view::ui::Drawing {
+    pub fn canvas(&mut self, view: &str, frame: switch_view::ui::Frame, cx: &mut Context<Self>) -> switch_view::ui::Drawing {
         #[cfg(feature = "shot")]
         if self.fixed.is_some() {
             return switch_view::sample::drawing(&frame);
         }
-        self.ui.canvas(view, frame)
+        let was = (self.ui.rev(), self.ui.wake());
+        let drawn = self.ui.canvas(view, frame);
+        self.painted(was.0, was.1, cx);
+        drawn
     }
 
-    pub fn shader(&mut self, view: &str, frame: switch_view::ui::Frame) -> Vec<f32> {
-        self.ui.shader(view, frame)
+    pub fn shader(&mut self, view: &str, frame: switch_view::ui::Frame, cx: &mut Context<Self>) -> Vec<f32> {
+        let was = (self.ui.rev(), self.ui.wake());
+        let values = self.ui.shader(view, frame);
+        self.painted(was.0, was.1, cx);
+        values
     }
 
     pub fn is_empty(&self) -> bool {
@@ -374,18 +401,8 @@ impl Holder {
                 });
             }
             Effect::State { values } => {
-                if let Value::Object(v) = values {
-                    self.state.extend(v);
-                }
-                self.resting = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(REST).await;
-                    this.update(cx, |h, cx| {
-                        let values = std::mem::take(&mut h.state);
-                        let body = json!({ "widget": h.widget(), "values": values, "by": h.env.me });
-                        h.post(format!("/widgets/{MADE}/widget_state"), body, cx, |_, _, _| {});
-                    })
-                    .ok();
-                }));
+                let body = json!({ "widget": self.widget(), "values": values, "by": self.env.me });
+                self.post(format!("/widgets/{MADE}/widget_state"), body, cx, |_, _, _| {});
             }
             Effect::Widget { widget, input } => {
                 let (app, name) = widget.split_once('/').map(|(a, n)| (a.to_string(), n.to_string())).unwrap_or((self.source.app.clone(), widget.clone()));
@@ -491,7 +508,7 @@ impl Holder {
         }
         let top = keys::top(&root);
         if k.key == "tab" && !k.modifiers.control && !k.modifiers.platform && !k.modifiers.alt {
-            let within = path.iter().rev().find(|v| v.on.trap || matches!(v.part, Part::Modal { open: true, .. }));
+            let within = path.iter().rev().find(|v| v.on.trap || matches!(v.part, Part::Modal { open: true, free: false, .. }));
             if let Some(v) = within {
                 let stops = keys::stops(v);
                 let handles: Vec<FocusHandle> = stops.iter().filter_map(|id| self.shared.focus.borrow().get(*id).cloned()).collect();
@@ -521,7 +538,7 @@ impl Holder {
         }
         let mut pressed = None;
         keys::each(&root, &mut |v| {
-            if !v.on.shortcut.is_empty() && !v.said.off && keys::hits(&v.on.shortcut, k, mac) && !(typing && k.modifiers.number_of_modifiers() == 0) {
+            if !v.said.off && v.on.shortcut.split_whitespace().any(|s| keys::hits(s, k, mac)) && !(typing && k.modifiers.number_of_modifiers() == 0) {
                 pressed = Some(v.id.clone());
             }
         });
@@ -646,9 +663,13 @@ impl Holder {
             self.event(&d.id, e, cx);
         }
         if let Some(s) = sorting.filter(|s| s.going)
-            && let Some((list, index)) = s.over
+            && let Some(to) = s.over
         {
-            self.event(&list, Event::Moved { item: s.item, from: s.from, index }, cx);
+            let e = match to.into {
+                Some(into) => Event::Into { item: s.item, from: s.from, into },
+                None => Event::Moved { item: s.item, from: s.from, index: to.index },
+            };
+            self.event(&to.list, e, cx);
         }
         if let Some(l) = lasso.filter(|l| !l.going) {
             // A press on empty room lets go of what was picked.
@@ -776,7 +797,6 @@ impl Render for Holder {
         let over = canvas(
             |_, _, _| {},
             move |_, _, window, cx| {
-                on::paint_held(&shared2, &l, window);
                 if shared2.holds() {
                     let (moved, ended) = (me2.clone(), me2.clone());
                     // What's under a hand that's still changes as its list scrolls.
@@ -806,6 +826,9 @@ impl Render for Holder {
         .top_0()
         .left_0()
         .size_full();
+        // Over everything but the item in hand, which is seen through.
+        let shared3 = self.shared.clone();
+        let marks = self.shared.holds().then(|| deferred(canvas(|_, _, _| {}, move |_, _, window, _| on::paint_held(&shared3, &l, window)).absolute().top_0().left_0().size_full()).with_priority(2));
         div()
             .relative()
             .flex()
@@ -819,6 +842,7 @@ impl Render for Holder {
             .text_color(l.ink)
             .child(under)
             .child(drawn)
+            .children(marks)
             .children(ghost)
             .child(over)
     }

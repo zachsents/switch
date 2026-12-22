@@ -826,14 +826,15 @@ pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
     let value = value.as_str().unwrap_or_default().to_string();
     let (min, max) = (ctx.scope.text(c, "min"), ctx.scope.text(c, "max"));
     let label = ctx.scope.words(c, "label");
-    let line = when(&ctx.at(c), label, value, date, time, (min, max), Rc::new(set), window, cx);
+    let line = when(&ctx.at(c), label, value, date, time, (min, max), "", Rc::new(set), window, cx);
     share(line2_b(div().flex().flex_col(), &ctx.look), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
 }
 
 /// The line: `label`, then its date and its time, `set` hearing each change in ISO 8601 (a time with
-/// its date to the second, alone "09:30").
+/// its date to the second, alone "09:30"). `says`: its words while it holds none, instead of how a
+/// date is written and an empty time.
 #[allow(clippy::too_many_arguments)]
-pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (min, max): (String, String), set: Rc<dyn Fn(Value, &mut App)>, window: &mut Window, cx: &mut App) -> AnyElement {
+pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (min, max): (String, String), says: &str, set: Rc<dyn Fn(Value, &mut App)>, window: &mut Window, cx: &mut App) -> AnyElement {
     let l = here.look;
     let field = kit::field_style();
     let segment = move |kind: DateInputSegmentType| {
@@ -847,7 +848,7 @@ pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (mi
     let fields_focus = here.state("fields", window, cx, |_, cx| cx.focus_handle()).read(cx).clone();
     // Its halves are made for what it's given: a new `min` or `max`, or another half, makes them
     // again, so the bounds are always the model's.
-    let state = here.state(&format!("when:{date}:{time}:{min}:{max}"), window, cx, |window, cx| {
+    let state = here.state(&format!("when:{date}:{time}:{min}:{max}:{says}"), window, cx, |window, cx| {
         let sink: Rc<RefCell<(String, Option<Rc<dyn Fn(Value, &mut App)>>)>> = Rc::default();
         // Whether the calendar is open, and when a press opened it; the picker, to tell it.
         let opened: Rc<std::cell::Cell<(bool, Option<std::time::Instant>)>> = Rc::new(std::cell::Cell::new((false, None)));
@@ -855,7 +856,7 @@ pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (mi
         let date_picker = date.then(|| {
             let sink = sink.clone();
             let mut o = DatePickerOptions::default()
-                .placeholder("mm/dd/yyyy")
+                .placeholder(if says.is_empty() { "mm/dd/yyyy".to_string() } else { says.to_string() })
                 .on_open_change({
                     let opened = opened.clone();
                     let held_picker = held_picker.clone();
@@ -945,7 +946,7 @@ pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (mi
     }
     let mut fields: Vec<AnyElement> = vec![];
     if let Some(p) = &picker {
-        let input = DatePicker::input(p, false, cx).when(!label.is_empty(), |d| d.aria_label(label.clone())).w(px(92.));
+        let input = DatePicker::input(p, false, cx).when(!label.is_empty(), |d| d.aria_label(label.clone())).w(if value.is_empty() { px(92.).max(u(7.).to_pixels(window.rem_size()) * says.chars().count() as f32) } else { px(92.) });
         // A press on the date opens its calendar, as a Mac's date field does (⌥↓ too).
         let opener = p.clone();
         let opened = state.read(cx).opened.clone();
@@ -974,19 +975,23 @@ pub fn when(here: &At, label: String, value: String, date: bool, time: bool, (mi
         let root = TimeInput::root(t, cx);
         let segments = root.state().segments.clone();
         let t2 = t.clone();
-        fields.push(
-            root.flex()
-                .text_color(l.ink)
-                .items_center()
-                .h(u(24.))
-                .children(segments.iter().map(|seg| {
-                    TimeInput::segment(&t2, seg, cx)
-                        .with(move |el, st| if st.editable { el.h(u(20.)).px(px(1.)).rounded(u(3.)) } else { el.child(st.text.clone()).text_color(l.ink3) })
-                        .focus(move |s| s.bg(l.ink).text_color(l.bg))
-                        .into_any_element()
-                }))
-                .into_any_element(),
-        );
+        let segments = segments.iter().map(|seg| {
+            TimeInput::segment(&t2, seg, cx)
+                .with(move |el, st| if st.editable { el.h(u(20.)).px(px(1.)).rounded(u(3.)) } else { el.child(st.text.clone()).text_color(l.ink3) })
+                .focus(move |s| s.bg(l.ink).text_color(l.bg))
+                .into_any_element()
+        });
+        let root = root.flex().text_color(l.ink).items_center().h(u(24.));
+        // Empty and left alone, it says so in words (the date's, when it has one): its hours are there
+        // to press, unseen.
+        let quiet = value.is_empty() && !says.is_empty() && !fields_focus.contains_focused(window, cx);
+        fields.push(if quiet {
+            let unseen = div().flex().h_full().items_center().opacity(0.).children(segments);
+            let words = (!date).then(|| div().flex_none().whitespace_nowrap().text_color(l.ink3).child(says.to_string()));
+            root.relative().children(words).child(if date { unseen } else { unseen.absolute().top_0().left_0() }).into_any_element()
+        } else {
+            root.children(segments).into_any_element()
+        });
     }
     div()
         .flex()
