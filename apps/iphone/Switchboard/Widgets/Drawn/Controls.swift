@@ -33,7 +33,8 @@ struct JotKey: View {
       FlowLayout(.leaf(.init()), pad: pad) {
         words(glyph, busy: key.busy, tint: SIS.ink2)
           .underline(worded)
-          .frame(minWidth: height, minHeight: height)
+          // A glyph alone is as wide to press as a finger needs, its padding counted.
+          .frame(minWidth: worded || key.size == .small ? height : max(height, SIS.row - (pad[1] + pad[3]) * SIS.scale), minHeight: height)
           .background { if key.latched { RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous).fill(SIS.selected) } }
           .opacity(!enabled && !key.busy ? 0.4 : down ? 0.6 : 1)
           .environment(\.jotInk, worded ? SIS.ink : SIS.ink2)
@@ -46,7 +47,7 @@ struct JotKey: View {
           if key.busy, kid === glyph { spinner(SIS.ink3) } else { JotView(node: kid) }
         }
       }
-      .background { if down || key.latched { SIS.selected } }
+      .background { if down || key.latched { RoundedRectangle(cornerRadius: node.own.style.radius * SIS.scale, style: .continuous).fill(SIS.selected) } }
       .opacity(!enabled && !key.busy ? 0.4 : 1)
     }
   }

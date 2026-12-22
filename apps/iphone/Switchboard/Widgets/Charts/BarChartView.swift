@@ -224,7 +224,9 @@ struct BarChartView: View {
       RuleMark(x: .value("Value", 0)).foregroundStyle(SIS.rule).lineStyle(StrokeStyle(lineWidth: SIS.line))
     }
     .chartYScale(domain: labels.indices.map(String.init))
-    .chartXScale(domain: axis.lo...axis.hi, range: .plotDimension(startPadding: 0, endPadding: peak.map { ChartText.width(fig.figure($0.value)) + 8 } ?? (said ? 40 : 0)))
+    .chartXScale(
+      domain: axis.lo...axis.hi,
+      range: .plotDimension(startPadding: 0, endPadding: max(ChartAxes.half(axis, fig), peak.map { ChartText.width(fig.figure($0.value)) + 8 } ?? (said ? 40 : 0))))
     .chartYAxis { ChartAxes.categories(labels, position: .leading, most: max(1, Int(height / 16))) }
     .chartXAxis { ChartAxes.values(axis, fig, position: .bottom, across: true) }
     .chartLegend(.hidden)

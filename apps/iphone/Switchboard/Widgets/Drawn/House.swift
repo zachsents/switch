@@ -57,7 +57,7 @@ private struct JotPick: View {
           key: group.key, label: group.label,
           choices: group.choices.map { .init(value: $0.value, label: $0.label, color: $0.swatch.map(bare), off: $0.off) }, swatches: group.swatches,
           custom: group.custom, now: group.now)
-      }, pending: pick.busy, error: pick.error.isEmpty ? nil : pick.error, open: $open
+      }, pending: pick.busy, error: pick.error.isEmpty ? nil : pick.error, centered: true, open: $open
     ) { if !pick.busy { set($0) } }
     Group {
       if pick.groups.isEmpty, pick.press {

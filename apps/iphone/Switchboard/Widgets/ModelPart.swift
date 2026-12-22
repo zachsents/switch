@@ -114,13 +114,13 @@ struct ModelStudio: View {
       SIS.wash
       if let scene {
         ModelCanvas(scene: scene, inline: true) { whole = true }
-      } else if busy || !failed && !src.isEmpty {
+      } else if !wrong && (busy || !failed && !src.isEmpty) {
         // None to show yet: in the middle of its room.
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if failed {
         Image(systemName: "cube").foregroundStyle(SIS.ink3).frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-      if scene != nil && (loading || busy) {
+      if scene != nil && !wrong && (loading || busy) {
         ProgressView().controlSize(.mini).tint(SIS.ink3).padding(10)
       }
     }

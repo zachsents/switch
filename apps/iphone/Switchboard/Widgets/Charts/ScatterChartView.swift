@@ -53,7 +53,7 @@ struct ScatterChartView: View {
             }
         }
       }
-      .chartXScale(domain: xs.lo...xs.hi)
+      .chartXScale(domain: xs.lo...xs.hi, range: .plotDimension(startPadding: 0, endPadding: ChartAxes.half(xs, fig)))
       .chartYScale(domain: ys.lo...ys.hi)
       .chartXAxis { ChartAxes.values(xs, fig, position: .bottom, across: true) }
       .chartYAxis { ChartAxes.values(ys, fig) }

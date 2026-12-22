@@ -91,7 +91,10 @@ struct TrendView: View {
     let axis = scale
     let xs = places
     let (ends, labelled) = ends(all, axis)
-    let room = labelled ? (ends.map { ChartText.width(fig.figure($0.value - $0.base)) }.max() ?? 0) + 18 : 8
+    let under = ChartAxes.room(ticks)
+    let room = max(under.last, labelled ? (ends.map { ChartText.width(fig.figure($0.value - $0.base)) }.max() ?? 0) + 18 : 8)
+    // What the first points say is over them, clear of the axis's figures.
+    let first = said ? (all.filter { $0.at == 0 }.map { ChartText.width(fig.figure($0.value - $0.base)) }.max() ?? 0) / 2 + 4 : 0
     VStack(alignment: .leading, spacing: 8) {
       ChartLegend(items: series.map { .init(name: $0.name, color: $0.color, id: $0.place) }, kind: area ? .square : .line)
       Chart {
@@ -152,7 +155,7 @@ struct TrendView: View {
           }
         }
       }
-      .chartXScale(domain: (xs.min() ?? 0)...max((xs.min() ?? 0) + (at.isEmpty ? 1 : 1e-9), xs.max() ?? 1), range: .plotDimension(startPadding: 0, endPadding: room))
+      .chartXScale(domain: (xs.min() ?? 0)...max((xs.min() ?? 0) + (at.isEmpty ? 1 : 1e-9), xs.max() ?? 1), range: .plotDimension(startPadding: max(under.first, first), endPadding: room))
       .chartYScale(domain: axis.lo...axis.hi, range: .plotDimension(startPadding: 0, endPadding: 8))
       .chartXAxis { ChartAxes.places(ticks, at: xs) }
       .chartYAxis { ChartAxes.values(axis, fig) }

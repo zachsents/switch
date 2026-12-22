@@ -1081,7 +1081,7 @@ nonisolated enum Jot {
 
   struct Edge: Decodable, Equatable {
     let weight: Weight
-    let ink: String?
+    var ink: String?
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)

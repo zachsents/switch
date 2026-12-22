@@ -329,6 +329,8 @@ struct PickKey: View {
   let groups: [PickChoices]
   let pending: Bool
   let error: String?
+  /// A key to press has its words in its middle and stands clear of its line's edges.
+  var centered = false
   @Binding var open: Bool
   /// Set was pressed, with what's chosen in each group.
   let set: ([String: String]) -> Void
@@ -351,7 +353,9 @@ struct PickKey: View {
 
   private var key: some View {
     let compact = plate == .under
+    let clear: CGFloat = compact ? (press ? 4 : 0) : centered && press ? 4 : 0
     return HStack(spacing: 6) {
+      if centered && press { Spacer(minLength: 0) }
       if !swatch.isEmpty { Swatch(color: swatch) }
       if !title.isEmpty {
         Text(title).font(SIS.text(12, weight: .semibold)).foregroundStyle(SIS.ink3).lineLimit(1).fixedSize()
@@ -363,7 +367,7 @@ struct PickKey: View {
       Spacer(minLength: 0)
     }
     .padding(.horizontal, compact ? 6 : SIS.inset)
-    .frame(maxWidth: .infinity, minHeight: compact ? (press ? 24 : 32) : SIS.row)
+    .frame(maxWidth: .infinity, minHeight: compact ? (press ? 24 : 32) : SIS.row - 2 * clear)
     // An action is a key to press, outlined; a reading is bare.
     .background {
       if press {
@@ -373,7 +377,7 @@ struct PickKey: View {
         SIS.selected
       }
     }
-    .padding(.vertical, compact && press ? 4 : 0)
+    .padding(.vertical, clear)
     .contentShape(.rect)
   }
 }

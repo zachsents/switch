@@ -15,6 +15,7 @@ struct JotMarkdown: View {
     }
     .foregroundStyle(SIS.ink)
     .textSelection(.enabled)
+    .environment(\.markdownPage, true)
   }
 }
 
@@ -37,7 +38,7 @@ private struct JotTable: View {
     GridRow {
       ForEach(Array(cells.enumerated()), id: \.offset) { i, words in
         let side = table.sides[i]
-        Text(Markdown.attributed(words))
+        Text(Markdown.grounded(Markdown.attributed(words)))
           .font(SIS.text(head ? SIS.Size.caption : SIS.Size.body, weight: head ? .semibold : .regular))
           .foregroundStyle(head ? SIS.ink2 : SIS.ink)
           .multilineTextAlignment(side == .trailing ? .trailing : side == .center ? .center : .leading)
