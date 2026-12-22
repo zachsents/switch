@@ -106,7 +106,7 @@
         guard only.isEmpty || name.contains(only) else { return }
         for width in Self.widths {
           for scheme in Self.schemes {
-            await Self.picture(view, name: "\(name).new.\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme, settle: 1.2)
+            await Self.picture(view, name: "\(name).new.\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme, settle: name.contains("media") ? 5 : 1.2)
             count += 1
           }
         }

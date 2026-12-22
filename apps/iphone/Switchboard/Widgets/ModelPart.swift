@@ -114,8 +114,9 @@ struct ModelStudio: View {
       SIS.wash
       if let scene {
         ModelCanvas(scene: scene, inline: true) { whole = true }
-      } else if !failed && !src.isEmpty {
-        ProgressView()
+      } else if busy || !failed && !src.isEmpty {
+        // None to show yet: in the middle of its room.
+        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
       if scene != nil && (loading || busy) {
         ProgressView().controlSize(.mini).tint(SIS.ink3).padding(10)
