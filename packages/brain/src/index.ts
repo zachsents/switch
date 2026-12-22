@@ -19,6 +19,7 @@ export {
   secretsIn,
 } from "./redact.ts"
 export type { PictureRedactor } from "./redact.ts"
+export { redactElsewhere, redactingRecord, redactingText } from "./redactor.ts"
 export { unheardTask } from "./heard.ts"
 export {
   ANSWERS_MS,
@@ -59,7 +60,7 @@ export {
   TurnId,
 } from "./ids.ts"
 export type { BrainConfig, BrainShape, Command, Incoming, Receipt, Snapshot } from "./brain.ts"
-export { defineCommand, defineEvent, eventFromJsonSchema, on, Rejected } from "./defs.ts"
+export { defineCommand, defineEvent, eventFromJsonSchema, on, refused, Rejected } from "./defs.ts"
 export type {
   CommandDef,
   Decision,

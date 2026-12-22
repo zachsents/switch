@@ -377,9 +377,12 @@ export const localMachine = (
             closeSync(fd)
           }
         }
+        // Not flushed: a power cut ends the process it names too. Each start's wait for the disk held
+        // the core's thread as it started its extensions, a backup busy beside it (Dec 22 02:38:46).
         writeFileAtomic(
           record(child.pid),
           JSON.stringify({ pid: child.pid, started: startedAt(child.pid) }),
+          { flush: false },
         )
         const exited = child.exited.then((code) => {
           rmSync(record(child.pid), { force: true })

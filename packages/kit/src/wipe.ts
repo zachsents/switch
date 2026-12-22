@@ -16,6 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 
@@ -115,12 +116,8 @@ export const allowed = (file: string | undefined): readonly string[] => {
     .map((l) => resolved(l))
 }
 
-/**
- * Deletes `target` only when it lies below `root`, never at it or above, and neither is a folder
- * `kept` protects: a path made from an empty or wrong part (`path.join(root, "")`, a dirname of
- * `""`) throws instead of deleting what holds it.
- */
-export const removeWithin = (root: string, target: string, home: string = homedir()): void => {
+/** `target` as it resolves, when it may be deleted (see `removeWithin`); throws when it may not. */
+const removable = (root: string, target: string, home: string) => {
   const r = resolved(root)
   const t = resolved(target)
   if (!within(r, t)) {
@@ -130,7 +127,25 @@ export const removeWithin = (root: string, target: string, home: string = homedi
   if (why !== null) {
     throw new Error(`Refused to delete ${why}`)
   }
-  rmSync(t, { recursive: true, force: true })
+  return t
+}
+
+/**
+ * Deletes `target` only when it lies below `root`, never at it or above, and neither is a folder
+ * `kept` protects: a path made from an empty or wrong part (`path.join(root, "")`, a dirname of
+ * `""`) throws instead of deleting what holds it.
+ */
+export const removeWithin = (root: string, target: string, home: string = homedir()): void => {
+  rmSync(removable(root, target, home), { recursive: true, force: true })
+}
+
+/** `removeWithin` with the thread free while it deletes: for a folder that may hold thousands more. */
+export const removingWithin = async (
+  root: string,
+  target: string,
+  home: string = homedir(),
+): Promise<void> => {
+  await rm(removable(root, target, home), { recursive: true, force: true })
 }
 
 /** Why a delete was refused, and what to do instead. */

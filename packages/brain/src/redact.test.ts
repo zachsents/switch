@@ -56,3 +56,20 @@ test("a record that names a code hides its value alone", () => {
     value: "731",
   })
 })
+
+const took = (text: string) => {
+  const at = performance.now()
+  const out = redact(text)
+  return { out, ms: performance.now() - at }
+}
+
+test("a long line costs what the same words on many lines do", () => {
+  const words = Array.from(
+    { length: 10_000 },
+    (_, i) => `api_key: ${Bun.hash(`a${i}`).toString(36)}${Bun.hash(`b${i}`).toString(36)}`,
+  )
+  const lines = took(words.join("\n"))
+  const line = took(words.join(" | "))
+  expect(line.out.split(" | ")).toEqual(lines.out.split("\n"))
+  expect(line.ms).toBeLessThan(lines.ms * 3)
+})

@@ -18,7 +18,7 @@ import {
 } from "effect"
 
 import { cost } from "./cost.ts"
-import { Rejected } from "./defs.ts"
+import { refused, Rejected } from "./defs.ts"
 import { writerPragmas } from "./file.ts"
 import { EventId } from "./ids.ts"
 import { dependsOf, EVENTS, runQuery, sourceOf, touches } from "./query.ts"
@@ -391,7 +391,10 @@ const makeBrain = Effect.fnUntraced(function* makeBrain(config: BrainConfig) {
       const t0 = performance.now()
       const decided = yield* decide(command)
       if ("reject" in decided) {
-        return new Rejected({ reason: decided.reject })
+        return refused(decided.reject)
+      }
+      if ("invalid" in decided) {
+        return new Rejected({ reason: decided.invalid })
       }
       if ("duplicate" in decided) {
         return { seq: decided.duplicate, duplicate: true, stored: [] }

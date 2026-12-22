@@ -1,8 +1,8 @@
 // The agent's side of a widget in Jot: its answer to a `?action`, a look at what a widget holds now,
 // and a block that failed replaced in place (`fix <line>`, as Jot's live mode does).
-import { Brain, defineRead, EventId } from "@switch/brain"
+import { Brain, defineRead, EventId, refused } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
-import { Rejected, tool } from "switch-ext-kit"
+import { tool } from "switch-ext-kit"
 
 import { Gateway } from "../gateway.ts"
 import { brainName, jotViewOf, keepView, readView } from "../views.ts"
@@ -89,7 +89,7 @@ export const readWidget = tool(
       )
       const drawn = yield* drawnIn(app, name, input, { input, values: held.values })
       if (drawn === null) {
-        return yield* new Rejected({ reason: `No widget ${app}/${name} in Jot` })
+        return yield* refused(`No widget ${app}/${name} in Jot`)
       }
       const [surface] = Option.getOrElse(decodeSurface(drawn.messages), () => [])
       return {
@@ -116,21 +116,21 @@ export const fixWidget = tool(
     Effect.gen(function* fixing() {
       const view = Option.getOrNull(yield* readView(name))
       if (view === null || !("jot" in view)) {
-        return yield* new Rejected({ reason: `No widget ${name} in Jot of yours` })
+        return yield* refused(`No widget ${name} in Jot of yours`)
       }
       const at = fixes.map((f) => ({ ...f, nth: fenceAt(view.jot, f.line)?.nth ?? null }))
       const none = at.filter((f) => f.nth === null)
       if (none.length > 0) {
-        return yield* new Rejected({
-          reason: `No block at line ${none.map((f) => String(f.line)).join(", ")}: give the line of the element that owns it`,
-        })
+        return yield* refused(
+          `No block at line ${none.map((f) => String(f.line)).join(", ")}: give the line of the element that owns it`,
+        )
       }
       let { jot } = view
       for (const f of at) {
         jot = mended(jot, f.nth ?? 0, f.code) ?? jot
       }
       if (jot === view.jot) {
-        return yield* new Rejected({ reason: "That's the block as it was" })
+        return yield* refused("That's the block as it was")
       }
       const version = yield* keepView({ ...view, jot })
       const brain = yield* Brain

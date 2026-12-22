@@ -1,6 +1,6 @@
 // What an agent writes in Jot to show, checked before it's kept: the compiler's own words for what's
 // wrong, at its line, and a picture of it on demand.
-import { Blobs, hashOf } from "@switch/brain"
+import { Blobs, hashOf, refused } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
 import { answer, Rejected, tool } from "switch-ext-kit"
 
@@ -55,7 +55,7 @@ export const jotView = (title: string, jot: string, data?: typeof Data.Type) =>
   Effect.gen(function* checking() {
     const wrong = yield* wrongIn(jot, data)
     return wrong.length > 0
-      ? yield* new Rejected({ reason: `Not shown, fix these:\n${wrong.join("\n")}` })
+      ? yield* refused(`Not shown, fix these:\n${wrong.join("\n")}`)
       : { title, jot, ...(data !== undefined && { data }) }
   })
 

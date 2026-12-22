@@ -41,7 +41,7 @@ import { createHash } from "node:crypto"
 import path from "node:path"
 import { yielding } from "@switch/agent"
 import { endJob, intoJob, jobPids, posixShell, startedAt, terminate } from "@switch/agent/windows"
-import { writeFileAtomic } from "@switch/brain/files"
+import { keepFile, writeFileAtomic } from "@switch/brain/files"
 import { Option, Schema } from "effect"
 import { removeWithin } from "switch-ext-kit"
 
@@ -605,7 +605,7 @@ export const makeScripts = (options: {
     for (const s of specs) {
       wanted.set(s.id, s)
     }
-    writeFileAtomic(wantFile, JSON.stringify(specs))
+    keepFile(wantFile, JSON.stringify(specs))
     settle(procs)
     for (const s of specs) {
       const live = liveOf(s, procs)
