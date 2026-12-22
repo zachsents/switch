@@ -47,9 +47,11 @@ switch-ext-kit's README (`node_modules/switch-ext-kit/README.md`).
   how far it got.
 - **Events** land in the brain as they're emitted; triage decides what wakes a turn, so an extension
   only records. Name them `<name>.<what>`, after what they're about, never the machine.
-- **Widgets** are A2UI from a read-only tool's result, refreshed by named events: Switch's catalog
-  and A2UI's basic one (both drawn in Switch's look; charts take plain data), `McpApp` for custom
-  drawing. Labels and data only: no captions, no empty states (hide).
+- **Widgets** are written in Jot (a few lines of markup, https://github.com/zachsents/jot/blob/main/docs/SPEC.md), over a read-only
+  tool's result: `@name` reads a field of it, and `meta` says its title, size, refresh events and
+  settings. `!action args:id` calls the extension's own tool of that name. Every client draws it
+  natively in Switch's look. Labels and data only: no captions, no empty states (`meta empty:hide`).
+  The core's log says what's wrong with one, at its line; the kit's README has the whole of it.
   An extension never suggests or makes a space: a new widget is on no board until the user adds it
   (or asks you to place it).
 - **Shared code** (a widget two extensions draw, as the vitals widget in `packages/vitals`) lives

@@ -2,14 +2,7 @@
 // drawn from the read-only tool's result, and the heartbeat its manifest promises. Rename, then
 // replace the notes with the real thing.
 import { Context, Effect, Layer, Ref, Schema } from "effect"
-import {
-  AppEvents,
-  BASIC_CATALOG,
-  defineApp,
-  defineEvent,
-  SWITCH_CATALOG,
-  tool,
-} from "switch-ext-kit"
+import { AppEvents, defineApp, defineEvent, tool } from "switch-ext-kit"
 import type { AppEventsService } from "switch-ext-kit"
 
 const note = Schema.Struct({ id: Schema.Finite, text: Schema.String })
@@ -108,26 +101,12 @@ export const helloApp = defineApp<Notes>({
       surfaces: ["space"],
       resource: "ui://hello/notes",
       tool: "list",
-      refresh: [Added.type],
-      // A line per note: Switch's Line, in a List from A2UI's basic catalog.
-      a2ui: () => [
-        { version: "1.0", createSurface: { surfaceId: "notes", catalogId: SWITCH_CATALOG } },
-        {
-          version: "1.0",
-          updateComponents: {
-            surfaceId: "notes",
-            components: [
-              {
-                id: "root",
-                component: "List",
-                catalogId: BASIC_CATALOG,
-                children: { componentId: "line", path: "/notes" },
-              },
-              { id: "line", component: "Line", label: { "@path": "text" } },
-            ],
-          },
-        },
-      ],
+      // A line per note, read again when one is added.
+      jot: `
+meta refresh:${Added.type}
+list @notes
+  text ^text
+`,
     },
   ],
 })

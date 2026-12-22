@@ -1,7 +1,7 @@
 # switch-ext-kit
 
 The convention for Switch extensions: an extension's tools (MCP tools), events (MCP Events, with an Effect
-Schema and a version), widgets (A2UI, with `McpApp` for custom drawing), its manifest, and serving
+Schema and a version), widgets (in Jot, drawn natively by every client), its manifest, and serving
 it as MCP on stdio. Also the shim that makes a Switchboard appendage an extension.
 
 ## Install
@@ -73,43 +73,57 @@ A widget's `size` says how it sits in a space's grid, in units (one square cell)
 `preferred` and `max` `{ cols, rows }`, whether it `grows` past preferred, and what it is with
 nothing to show (`empty`: a single `line`, the default, or `hide`).
 
-### Catalogs
+### Jot
 
-A widget is A2UI 1.0, drawn by every client in Switch's look, from two catalogs a component can mix
-(a component names its catalog with `catalogId` when it isn't its surface's):
-
-- **A2UI's basic catalog** (`BASIC_CATALOG`, `BASIC_PARTS`): `Text` (Markdown; a `#` heading is a
-  section's heading; `variant: "caption"` is supporting words), `Image`, `Icon`, `Row`, `Column`,
-  `List`, `Card`, `Tabs`, `Modal`, `Divider`, `Button`, `TextField`, `CheckBox`, `ChoicePicker`,
-  `Slider`, `DateTimeInput`, `Video`, `AudioPlayer`.
-- **Switch's catalog** (`SWITCH_CATALOG`, `SWITCH_PARTS`, its types in `SwitchParts`): the house
-  parts `Line`, `Slot`, `Field`, `Title`, `Row`, `Pick`, `Feed`, `Gallery` (`children`, any parts, in a `mode`: a `strip` that scrolls sideways, or a `slider`, one at a time with a track to scrub),
-  `Check`, `Entry`, `Playing` (what's playing: art, title, who by, back, play/pause and next keys
-  calling its tools, a rule running while it plays; paused, one quiet line), `Document` (a
-  document its extension reads: a line that opens it, and in its own window the reader, its words,
-  lookups, threads and highlights from its tools), `Diff` (what changed between two versions: a
-  line with the words added and cut that opens it, and in its own window the changes, words cut
-  and added marked, unchanged stretches folded, side by side when wide), and charts that
-  take plain data: `BarChart` (grouped or `stacked`, `horizontal`), `LineChart`, `AreaChart` (both
-  with `ticks`, the axis's words when not the labels, `max` and a red `limit` line),
-  `Sparkline`, `DonutChart`, `ScatterChart`, `Histogram`, `CalendarHeatmap` and `Meter`.
+A widget is written in [Jot](https://github.com/zachsents/jot/blob/main/docs/SPEC.md), a line per element, over its tool's result:
 
 ```ts
-{ id: "sales", component: "BarChart", labels: ["Mon", "Tue", "Wed"],
-  series: [{ name: "Orders", values: [12, 19, 7] }], prefix: "$" }
+{
+  name: "sales",
+  title: "Orders",
+  surfaces: ["space"],
+  tool: "sales",
+  resource: "ui://shop/sales",
+  jot: `
+meta title:"Orders" size:4x2 min:2x2 refresh:shop.order,*.synced
+  segmented #range "Range" week | month =week
+stat "Today" @today fmt:usd
+bars @days x:day y:total prefix:$ h:[120px]
+list @orders
+  row
+    checkbox ^packed args:id !pack
+    text ^customer grow truncate
+    text ^total fmt:usd
+`,
+}
 ```
 
-A property can be bound to the widget's data (its tool's result): `series: { "@path": "/series" }`.
-The data comes again whenever an event its `refresh` names lands: a type, or `*.<name>` for any
-extension's `<extension>.<name>`.
-`McpApp` (`mcpApp`) is for drawing neither catalog can.
+- **Data.** `@today` is the field `today` of what `tool` returns, `^customer` one of the row's. It's read
+  again whenever an event `refresh` names lands: a type, or `*.<name>` for any extension's
+  `<extension>.<name>`.
+- **`meta`** (drawn by nothing) says what a space's grid and picker need: `title`, `size`, `min`, `max`
+  (columns by rows), `aspect` or `ratio`, `grows`, `empty:hide`, `refresh`. What it says goes before the
+  widget's own `title`, `size` and `refresh`. Its controls are the placement's settings: each `#id`
+  is passed to the tool as its input.
+- **State.** Any other `#id` keeps its last value, the same on every device, for this widget and input.
+- **Actions.** `!pack` calls the extension's tool `pack` with `args:` (a list of the row's fields,
+  `key=value`, or an object of the data's); the element waits, then shows the tool's error if it
+  fails, and the widget is read again. `?pack` runs only once the agent says yes.
+- **Switch's own parts**: `status`, `mark`, `timer`, `feed` (a camera, polling a tool), `model` (3D),
+  `pick`, `swatch`, `gallery`, `diff`, `widget src:app/name` (another widget), and Jot's charts.
+- **Blocks**, for what no part draws: a `canvas` or `logic` in JavaScript, sandboxed, a `shader` in WGSL,
+  a `chart` in Vega-Lite. They run in every client, with no network, files or page.
+
+A widget with something wrong isn't drawn from its Jot: the core's log says what, at its line.
+Until every client asks for Jot, a widget may carry its older `a2ui` too, and a client that doesn't
+draws that one.
 
 ## UI copy
 
 `ui-captions [--allow <file>] [path…]`, a bin, fails on UI copy that narrates: a caption, hint or
 empty-state line saying what the app does or how it works, first person, a tooltip past one word,
 a placeholder past two, or a dimmed state word or age beside a name. It reads TSX (JSX text, copy
-attributes, the ink from classes), A2UI `text`/`label` properties in TypeScript, and Swift. Its
+attributes, the ink from classes), a widget's `text`/`label` properties in TypeScript, and Swift. Its
 allowlist (`ui-captions.allow`: a path, a tab, words from the string) is for real information only,
 such as a permission that's off. An extension runs it in its check, as the template does.
 

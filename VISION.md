@@ -62,7 +62,7 @@ The fun belongs in the extensions (a watch face, a printer's live camera), never
 What extensions build on, kept small and stable:
 
 - **Space:** a user-made place for a project or a part of life. Its board, its thread and its memory.
-- **Widget:** a live view an extension draws (A2UI, or its own HTML), placed and sized by the user.
+- **Widget:** a live view an extension or the agent draws (in Jot), placed and sized by the user.
 - **Event:** something that happened, from an extension, the user, or the agent. Everything is an event first.
 - **Tool:** something the agent can do, through an extension.
 - **Ask:** something only the user can decide or do. One line, one action, and closed once it's answered.
