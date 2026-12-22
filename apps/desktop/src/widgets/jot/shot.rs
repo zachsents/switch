@@ -291,7 +291,7 @@ fn last() -> View {
         View::down("page.3", 0., vec![words("page.3.t", "The third")]).inset(8.),
     ];
     let field = |id: &str, f: Field| View::new(id, Part::Field(f)).inset(4.);
-    let when = |id: &str, date: bool, time: bool, says: &str| View::new(id, Part::When { value: String::new(), date, time, min: String::new(), max: String::new(), placeholder: says.into() }).inset(4.);
+    let when = |id: &str, date: bool, time: bool, says: &str| View::new(id, Part::When { value: String::new(), date, time, min: String::new(), max: String::new(), placeholder: says.into(), cycle: 0, seconds: false }).inset(4.);
     let mut column = View::down("column", 0., vec![words("column.t", "Amount")]).inset(8.);
     (column.said.role, column.said.rising) = (Some(Role::ColumnHeader), Some(false));
     let mut nav = View::across("nav", 8., vec![words("nav.a", "Home"), words("nav.b", "Files")]).inset(8.);
