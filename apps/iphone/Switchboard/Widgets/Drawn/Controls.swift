@@ -414,7 +414,7 @@ private struct JotField: View {
     }
     .onChange(of: text) { was, now in typed(was, now) }
     .onChange(of: field.seq) {
-      text = field.value
+      put(field.value)
       guard field.tells else { return }
       let all = field.value.unicodeScalars
       told = min(field.caret ?? all.count, all.count)
@@ -422,12 +422,12 @@ private struct JotField: View {
       Task { caret = TextSelection(insertionPoint: text.unicodeScalars.index(text.startIndex, offsetBy: min(told ?? 0, text.unicodeScalars.count))) }
     }
     .onChange(of: caret) { tell() }
-    .onChange(of: field.value) { if !here { text = field.value } }
+    .onChange(of: field.value) { if !here { put(field.value) } }
     .onChange(of: here) { _, now in
       if now { widget?.focused.insert(node.id) } else { widget?.focused.remove(node.id) }
       if now { widget?.typing = node.id } else if widget?.typing == node.id { widget?.typing = nil }
       widget?.send(node.id, .focus(now))
-      if !now, text != field.value { text = field.value }
+      if !now { put(field.value) }
     }
     .onChange(of: node.asked, initial: true) { _, asked in
       if asked?.what == .focus, widget?.take(asked) == true { here = true }
@@ -435,16 +435,24 @@ private struct JotField: View {
     .onAppear { if field.first { here = true } }
   }
 
+  /// Its words from elsewhere than its keys. A caret kept from the old ones may lie past the end of
+  /// these, which the system's field can't take.
+  private func put(_ words: String) {
+    guard text != words else { return }
+    caret = nil
+    text = words
+  }
+
   private func typed(_ was: String, _ now: String) {
     var now = now
     // A field that grows but isn't long: Enter sends it.
     if many, !field.long, now.contains("\n"), !was.contains("\n") {
-      text = now.replacing("\n", with: "")
+      put(now.replacing("\n", with: ""))
       return commit()
     }
     if let most = field.most, now.count > most {
       now = String(now.prefix(most))
-      text = now
+      put(now)
     }
     guard now != field.value else { return }
     tell()
@@ -469,8 +477,9 @@ private struct JotField: View {
     case .multiSelection(let ranges): end = ranges.ranges.last?.upperBound ?? text.endIndex
     @unknown default: return
     }
-    let units = min(max(0, end.utf16Offset(in: text)), text.utf16.count)
-    let at = String(decoding: text.utf16.prefix(units), as: UTF16.self).unicodeScalars.count
+    // The field may tell it before its words, or after they've gone: then it's no place in these.
+    guard let end = String.Index(end, within: text) else { return }
+    let at = text.unicodeScalars.distance(from: text.startIndex, to: end)
     guard at != told else { return }
     told = at
     widget?.send(node.id, .caret(at))

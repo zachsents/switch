@@ -110,6 +110,30 @@ import XCTest
     hears(#"m {"event":"choose","id":"copy""#)
   }
 
+  /// A message that says where its caret is, with the engine behind it: a name picked is written in, and
+  /// what's typed next goes on after it.
+  func testAMentionIsWritten() {
+    app.launchEnvironment["WIDGET_HANDS"] = #"""
+      [{"version":"1.0","createSurface":{"surfaceId":"m","catalogId":"https://jotui.example/catalog/v1.json",
+      "dataModel":{"people":[{"id":"ines","name":"Inès Moreau"},{"id":"kofi","name":"Kofi Mensah"}]},
+      "components":[{"id":"root","component":"Mention","text":"Reply","value":{"@path":"/msg"},"trigger":"@",
+      "events":[{"name":"mention"}],"children":{"componentId":"n3","path":"/people"}},
+      {"id":"n3","component":"Section","text":"/","children":["n4"]},{"id":"n4","component":"Item","text":"remind"}]}}]
+      """#
+    app.launch()
+    XCTAssert(app.staticTexts["heard"].waitForExistence(timeout: 60))
+    let field = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'jot-' AND (elementType == %d OR elementType == %d)", XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue)).firstMatch
+    XCTAssert(field.waitForExistence(timeout: 10), app.debugDescription)
+    field.tap()
+    field.typeText("Hi @ko")
+    let kofi = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Kofi Mensah'")).firstMatch
+    XCTAssert(kofi.waitForExistence(timeout: 10), app.debugDescription)
+    kofi.tap()
+    app.typeText("thanks")
+    let written = expectation(for: NSPredicate(format: "value CONTAINS %@", "Hi @Kofi Mensah thanks"), evaluatedWith: field)
+    XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 8), .completed, "\(field.value ?? "")")
+  }
+
   /// Heard with the focus in the widget; not with it in a field beside it, nor with it nowhere.
   func testShortcutsAreTheWidgetsOwn() {
     let kids = [

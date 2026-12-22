@@ -3,7 +3,7 @@
 
   /// A tree of the engine's on screen with no engine behind it, and every event its hands send listed
   /// over it: what the UI tests touch. `WIDGET_HANDS` in the environment is the tree's JSON, or
-  /// `sample` for the shared one of every part.
+  /// `sample` for the shared one of every part; a list is the core's messages, with the engine behind them.
   struct WidgetHands: View {
     static let tree = ProcessInfo.processInfo.environment["WIDGET_HANDS"]
     private static let whole = ProcessInfo.processInfo.environment["WIDGET_WHOLE"] != nil
@@ -33,6 +33,12 @@
       .preferredColorScheme(.dark)
       .onAppear {
         guard widget == nil else { return }
+        if let tree = Self.tree, tree.hasPrefix("[") {
+          let made = DrawnWidget(key: "hands/widget", env: Jot.Env(me: "hands"))
+          made.load(Data(tree.utf8))
+          widget = made
+          return
+        }
         do {
           let tree = Self.tree == "sample" ? try JotEngine.sample(opened: false) : try JSONDecoder().decode(Jot.View.self, from: Data((Self.tree ?? "").utf8))
           let made = DrawnWidget(sample: tree)
