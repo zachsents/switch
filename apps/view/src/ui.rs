@@ -73,12 +73,14 @@ struct Call {
     then: Option<Then>,
 }
 
-/// What goes with a call: the values its line names, the row it's in, and the widget's state.
+/// What goes with a call: the values its line names, the row it's in, and the widget's state, which one
+/// that's `private` keeps.
 #[derive(Clone)]
 struct Told {
     args: Value,
     item: Value,
     state: Value,
+    private: bool,
 }
 
 /// A press on its way: what it carries, what goes over its `args:`, and what follows.
@@ -355,7 +357,7 @@ impl Ui {
             self.free(&c.name, call, got.as_ref().err());
             let said = got.as_ref().map_err(String::as_str);
             let (how, value) = match said {
-                Ok(v) => ("done", v.clone()),
+                Ok(v) => ("done", answered(v).clone()),
                 Err(e) => ("failed", Value::String(e.into())),
             };
             if !c.action.is_empty() {
@@ -438,6 +440,11 @@ impl Ui {
     pub fn shader(&mut self, view: &str, frame: Frame) -> Vec<f32> {
         self.uniforms(view, &frame).unwrap_or_else(|| vec![frame.w * frame.scale, frame.h * frame.scale, 0.5, 0.5, frame.t as f32, 0., 0., 0.])
     }
+}
+
+/// What a tool answered, out of the result a client was handed whole.
+pub(crate) fn answered(got: &Value) -> &Value {
+    got.get("structuredContent").filter(|s| s.is_object()).unwrap_or(got)
 }
 
 fn system() -> f64 {
@@ -525,7 +532,7 @@ impl Ui {
             self.store.told(&id);
             (id, v)
         }).collect();
-        if !values.is_empty() {
+        if !values.is_empty() && !make::private(self) {
             self.effect(Effect::State { values: Value::Object(values) });
         }
     }
@@ -571,6 +578,9 @@ impl Ui {
                 Some(e) => self.busy.insert(name.into(), Busy { call: None, error: if e.is_empty() { "failed".into() } else { e.clone() } }),
                 None => self.busy.remove(name),
             };
+        } else if let Some(e) = error {
+            // Another of its calls is out (a feed's next press): what this one said is still said.
+            self.busy.entry(name.into()).or_default().error = if e.is_empty() { "failed".into() } else { e.clone() };
         }
     }
 
@@ -647,19 +657,22 @@ impl Ui {
     fn told(&self, n: &Rc<Node>, at: &At, with: &Obj) -> Told {
         let mut args = self.store.args(n, at).unwrap_or_default();
         args.extend(with.clone());
-        Told { args: Value::Object(args), item: self.item(at), state: self.store.told_state() }
+        let own = make::private(self);
+        // What's typed into a live feed can be anything, a password too.
+        let private = own || n.kind == "feed";
+        Told { args: Value::Object(args), item: self.item(at), state: if own { Value::Object(Obj::new()) } else { self.store.told_state() }, private }
     }
 
     /// Asks the client for a call; the element is marked with the first until it's settled.
     fn send(&mut self, name: &str, action: &str, ask: bool, value: &Value, told: Told, then: Option<Then>) {
-        let Told { args, item, state } = told;
+        let Told { args, item, state, private } = told;
         let call = self.name_call();
         if !self.pending(name) {
             self.busy.insert(name.into(), Busy { call: Some(call.clone()), error: String::new() });
         }
         self.calls.insert(call.clone(), Call { name: name.into(), action: action.into(), item: item.clone(), then });
         let (view, action, value) = (name.to_string(), action.to_string(), clean(value));
-        self.effect(if ask { Effect::Ask { call, view, action, args, value, item, state } } else { Effect::Act { call, view, action, args, value, item, state } });
+        self.effect(if ask { Effect::Ask { call, view, action, args, value, item, state, private } } else { Effect::Act { call, view, action, args, value, item, state, private } });
         self.touch();
     }
 

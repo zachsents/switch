@@ -607,6 +607,10 @@ impl Cx<'_> {
             (t.face, t.lines) = (Face::Sign, 1);
         }
         let mut head = vec![name];
+        if alert {
+            let mark = View::new(format!("{id}.a"), Part::Mark { mark: Mark::Warn, size: 10.4 * k });
+            head.insert(0, mark.style(|s| (s.align, s.keep, s.margin) = (Some(Align::Center), true, [0., -2.8 * k, 0., 0.])));
+        }
         if !r.figure.is_empty() {
             let size = 14.8 * k;
             let mut runs = vec![Run { t: r.figure.clone(), ..Run::default() }];
@@ -925,6 +929,8 @@ mod tests {
         let bar = |m: &mut Made, id: &str, ink: &str| m.at(id).kids.iter().filter(|c| c.style.paint.bg.as_deref() == Some(ink)).count();
         assert_eq!(bar(&mut m, "n4.bar", "#d42a1f"), 4);
         assert_eq!(bar(&mut m, "n5.bar", "#0a0a0a"), 2, "warn is the second of three");
+        let warned = |m: &mut Made, id: &str| find(&m.at(id), &|v| matches!(v.part, Part::Mark { mark: Mark::Warn, .. })).is_some();
+        assert_eq!((warned(&mut m, "n4"), warned(&mut m, "n5")), (true, false), "one that's worth a look has the triangle");
         assert_eq!(words(&m.at("n5")), "LOAD");
         let done = |m: &mut Made| m.at("n6.in").style.w;
         assert_eq!(done(&mut m), Some(Len::Of { of: 0.25 }));
