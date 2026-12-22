@@ -58,8 +58,6 @@ import type { Scope } from "effect"
 import type { Database } from "bun:sqlite"
 
 import {
-  A2UI_MIME_TYPE,
-  JOT,
   JOT_MIME_TYPE,
   ACK,
   AppEvents,
@@ -98,7 +96,7 @@ import type { Held } from "./jot/compile.ts"
 import { jotLive } from "./jot/live.ts"
 import type { Plot } from "./jot/plot.ts"
 import { pictureOf } from "./picture.ts"
-import { brainName, jotViewOf, messagesOf, outdated, readView } from "./views.ts"
+import { brainName, readView, viewMessages } from "./views.ts"
 import type { View } from "./views.ts"
 
 /** An app to connect to: how to reach it, fresh on each (re)connect. */
@@ -727,16 +725,6 @@ const able = (
     .filter((l) => l !== "")
     .join("\n")
 
-const decodeMessages = (text: string): readonly unknown[] =>
-  Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.Unknown)))(text).pipe(
-    Option.getOrElse(() => []),
-  )
-const created = Schema.decodeUnknownOption(
-  Schema.Struct({ createSurface: Schema.Struct({ surfaceId: Schema.String }) }),
-)
-/** The surface a widget's messages create. */
-const surfaceOf = (messages: readonly unknown[]) =>
-  messages.flatMap((m) => Option.toArray(created(m)))[0]?.createSurface.surfaceId ?? ""
 const decodeArgs = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
 
 /** A retry's wait: from half a second, doubling, 30 s at the most. */
@@ -884,22 +872,21 @@ export class Gateway extends Context.Service<
       thread: string | null,
     ) => Promise<CallToolResult>
     /**
-     * A widget's A2UI messages, with its tool's result as the data model; null if none. Its tool
-     * is called with `input`: a placement's own (widgetRoute reads it by the placement's id) or a
-     * chat line's.
+     * A widget as a client draws it: its Jot compiled, over its tool's result, holding `held`; null if
+     * none. Its tool is called with `input`: a placement's own (widgetRoute reads it by the placement's
+     * id) or a chat line's.
      */
     readonly view: (
       app: string,
       name: string,
       input: typeof WidgetInput.Type,
-      /** For a client that draws Jot: a widget that has it answers in Jot, holding this. */
-      held?: Held,
+      held: Held,
     ) => Promise<readonly unknown[] | null>
-    /** An app's widget's title and its Jot, null in place of it when it has none; null if no widget. */
+    /** An app's widget's title and its Jot; null if no widget. */
     readonly jot: (
       app: string,
       name: string,
-    ) => Promise<{ readonly title: string; readonly jot: string | null } | null>
+    ) => Promise<{ readonly title: string; readonly jot: string } | null>
     /** The Macs that read pictures for redaction (`redactions/pictures`), as they offered. */
     readonly pictureReaders: () => readonly PictureReader[]
   }
@@ -1565,12 +1552,16 @@ export class Gateway extends Context.Service<
                   await Promise.all(
                     resources.map(async (r) => {
                       const w = Option.getOrUndefined(decodeWidget(r._meta?.[WIDGET]))
-                      if (w === undefined || r._meta?.[JOT] !== true) {
-                        return w === undefined ? [] : [w]
+                      if (w === undefined) {
+                        return []
                       }
                       // Its Jot's `meta` says it when it has one.
-                      const { jot } = await contentsOf(client, w).catch(() => ({ jot: null }))
-                      return [jot === null ? w : { ...w, ...metaIn(plug.name, w.name, jot) }]
+                      const jot = await jotOf(client, w).catch(() => "")
+                      if (jot === null) {
+                        console.warn(`${plug.name}/${w.name}: a widget with no Jot, left out`)
+                        return []
+                      }
+                      return [{ ...w, ...metaIn(plug.name, w.name, jot) }]
                     }),
                   ),
               )).flat()
@@ -1688,8 +1679,8 @@ export class Gateway extends Context.Service<
             if (!c || !w) {
               return null
             }
-            const { jot } = await contentsOf(c.client, w)
-            return { title: w.title, jot }
+            const jot = await jotOf(c.client, w)
+            return jot === null ? null : { title: w.title, jot }
           },
           view: async (app, name, input, held) => {
             const c = await reached(app)
@@ -1697,43 +1688,16 @@ export class Gateway extends Context.Service<
             if (!c || !w) {
               return null
             }
-            const { messages, jot } = await contentsOf(c.client, w)
-            if (jot !== null && held !== undefined) {
-              const result =
-                w.tool === undefined
-                  ? { structuredContent: { input } }
-                  : await runTool(c.client, { name: w.tool, arguments: input })
-              const data = Object.fromEntries(Object.entries(result.structuredContent ?? {}))
-              const drawn = jotIn(app, name, jot, data, held, messages.length > 0)
-              if (drawn !== null) {
-                return drawn
-              }
+            const jot = await jotOf(c.client, w)
+            if (jot === null) {
+              return null
             }
-            if (messages.length === 0 && jot !== null) {
-              return outdated(name)
-            }
-            if (w.tool === undefined) {
-              return [
-                ...messages,
-                {
-                  version: "1.0",
-                  updateDataModel: {
-                    surfaceId: surfaceOf(messages),
-                    path: "/input",
-                    value: input,
-                  },
-                },
-              ]
-            }
-            const result = await runTool(c.client, { name: w.tool, arguments: input })
-            const surfaceId = surfaceOf(messages)
-            return [
-              ...messages,
-              {
-                version: "1.0",
-                updateDataModel: { surfaceId, value: result.structuredContent ?? {} },
-              },
-            ]
+            const result =
+              w.tool === undefined
+                ? { structuredContent: { input } }
+                : await runTool(c.client, { name: w.tool, arguments: input })
+            const data = Object.fromEntries(Object.entries(result.structuredContent ?? {}))
+            return drawnIn(app, name, jot, data, held)
           },
           call: async (name: string, args: Record<string, unknown>, once?: string) =>
             await call(name, args, undefined, once),
@@ -1949,16 +1913,11 @@ export const widgetCall = (
   }
 }
 
-/** A widget's resource: today's components, and its Jot when it has it. */
-const contentsOf = async (client: Client, w: { readonly resource: string }) => {
+/** A widget's Jot, from its resource; null when that holds none. */
+const jotOf = async (client: Client, w: { readonly resource: string }) => {
   const { contents } = await client.readResource({ uri: w.resource })
   const jot = contents.find((x) => x.mimeType === JOT_MIME_TYPE)
-  return {
-    messages: contents.flatMap((x) =>
-      x.mimeType === A2UI_MIME_TYPE && "text" in x ? decodeMessages(x.text) : [],
-    ),
-    jot: jot !== undefined && "text" in jot ? jot.text : null,
-  }
+  return jot !== undefined && "text" in jot ? jot.text : null
 }
 
 /** Sources the log has said are wrong: each once, not at every read. */
@@ -1982,30 +1941,20 @@ const metaIn = (app: string, name: string, source: string) => {
 }
 
 /**
- * A widget's messages from its Jot, or null for the components it also carries (`older`) when the
- * compiler doesn't take all of it: what's wrong goes to the log. One in Jot alone is drawn as far
- * as it goes.
+ * A widget from its Jot, drawn as far as the compiler takes it: what's wrong goes to the log. Null
+ * when it takes none of it.
  */
-const jotIn = (
+const drawnIn = (
   app: string,
   name: string,
   source: string,
   data: Record<string, unknown>,
   held: Held,
-  older: boolean,
 ) => {
   try {
     const { wrong } = compileJot(source, Object.keys(data))
     if (wrong.length > 0) {
-      complain(
-        app,
-        name,
-        source,
-        `its Jot isn't right${older ? ", so its older version is drawn" : ""}: ${wrong.join("; ")}`,
-      )
-      if (older) {
-        return null
-      }
+      complain(app, name, source, `its Jot isn't right: ${wrong.join("; ")}`)
     }
     return jotMessages(name, source, data, held)
   } catch (error) {
@@ -2015,14 +1964,14 @@ const jotIn = (
 }
 
 /**
- * Widgets for clients: `/widgets` lists them, `/widgets/<app>/<name>` is one's A2UI messages (its
- * tool called with `?input=<json>`, else with the input of the placement `?placement=<id>`, each
+ * Widgets for clients: `/widgets` lists them, `/widgets/<app>/<name>` is one compiled from its Jot
+ * (jot/compile.ts: its tool called with `?input=<json>`, else with the input of the placement `?placement=<id>`, each
  * placement its own, else with its first placement's), and a
  * POST to `/widgets/<app>/<tool>` calls one of that app's tools for its widget (a swap, a camera
  * frame), its arguments the body; with `?as=picture`, its picture alone (picture.ts). A view the agent made is the brain app's widget of its name: the
  * list holds those placed in a space, so a client draws and names them as it does an app's.
- * With `jot=1` a widget that has its Jot answers in it (jot/compile.ts), and what a client asks of
- * the core for one is the brain app's too (jot/live.ts); `plot` draws its charts.
+ * What a client asks of the core for a widget is the brain app's too (jot/live.ts); `plot` draws its
+ * charts.
  */
 export const widgetRoute = (plot: Plot) =>
   Effect.gen(function* routing() {
@@ -2057,8 +2006,7 @@ export const widgetRouter = ({
       if (app !== brainName) {
         return await gateway.jot(app, name).catch((): null => null)
       }
-      const view = Option.getOrNull(await made(name))
-      return view === null ? null : { title: view.title, jot: "jot" in view ? view.jot : null }
+      return Option.getOrNull(await made(name))
     },
   })
   /** Every widget an app offers, and the agent's views placed in a space. */
@@ -2088,18 +2036,14 @@ export const widgetRouter = ({
     )
     return [...offered, ...views.flat()]
   }
-  /** A view the agent made, in Jot when it's in Jot and the client `draws` it. */
-  const ofMine = async (name: string, draws: boolean) => {
+  /** A view the agent made. */
+  const ofMine = async (name: string) => {
     const headers = { "Access-Control-Allow-Origin": "*" }
     const view = Option.getOrNull(await made(name))
     if (view === null) {
       return new Response("No such widget", { status: 404, headers })
     }
-    const messages =
-      draws && "jot" in view
-        ? jotViewOf(view, await live.held(brainName, name, {}))
-        : messagesOf(view)
-    return Response.json(messages, { headers })
+    return Response.json(viewMessages(view, await live.held(brainName, name, {})), { headers })
   }
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
@@ -2115,9 +2059,8 @@ export const widgetRouter = ({
     if (app === undefined || app === "") {
       return Response.json(await listing(), { headers })
     }
-    const draws = url.searchParams.get("jot") === "1"
     if (app === brainName && name !== undefined) {
-      return await ofMine(name, draws)
+      return await ofMine(name)
     }
     const named = name ?? ""
     const given = decodeBody(url.searchParams.get("input") ?? "").pipe(Option.getOrUndefined)
@@ -2127,7 +2070,7 @@ export const widgetRouter = ({
     if (input === null) {
       return new Response("No such placement", { status: 404, headers })
     }
-    const held = draws ? await live.held(app, named, input) : undefined
+    const held = await live.held(app, named, input)
     const messages = await gateway.view(app, named, input, held).catch((): null => null)
     return messages === null
       ? new Response("No such widget", { status: 404, headers })

@@ -6,6 +6,7 @@ import { Brain, defineRead, spacesConfig, widgetsConfig, WidgetInput } from "@sw
 import { Effect, ManagedRuntime, Option, Schema } from "effect"
 
 import { widgetRouter } from "./gateway.ts"
+import { jotConfig } from "./jot/records.ts"
 
 type Input = typeof WidgetInput.Type
 
@@ -14,17 +15,20 @@ const called: string[] = []
 const view = async (_app: string, name: string, input: Input) => {
   called.push(name)
   return await Promise.resolve([
-    { version: "1.0", createSurface: { surfaceId: "preview" } },
-    { version: "1.0", updateDataModel: { surfaceId: "preview", value: { shown: input } } },
+    { version: "1.0", createSurface: { surfaceId: "preview", dataModel: { shown: input } } },
   ])
 }
 
 const runtime = ManagedRuntime.make(
   Brain.layer({
     path: ":memory:",
-    events: [...spacesConfig.events, ...widgetsConfig.events],
-    projections: [...spacesConfig.projections, ...widgetsConfig.projections],
-    commands: [...spacesConfig.commands, ...widgetsConfig.commands],
+    events: [...spacesConfig.events, ...widgetsConfig.events, ...jotConfig.events],
+    projections: [
+      ...spacesConfig.projections,
+      ...widgetsConfig.projections,
+      ...jotConfig.projections,
+    ],
+    commands: [...spacesConfig.commands, ...widgetsConfig.commands, ...jotConfig.commands],
   }),
 )
 afterAll(async () => {
@@ -54,9 +58,7 @@ const command = async (type: string, payload: unknown) =>
 
 const Drawn = Schema.Array(
   Schema.Struct({
-    updateDataModel: Schema.optionalKey(
-      Schema.Struct({ value: Schema.Struct({ shown: WidgetInput }) }),
-    ),
+    createSurface: Schema.Struct({ dataModel: Schema.Struct({ shown: WidgetInput }) }),
   }),
 )
 
@@ -76,7 +78,7 @@ const drawn = async (placement: string) => {
   const res = await ask(placement)
   expect(res.status).toBe(200)
   const messages = Schema.decodeUnknownSync(Drawn)(await res.json())
-  return messages.find((m) => m.updateDataModel)?.updateDataModel?.value.shown
+  return messages[0]?.createSurface.dataModel.shown
 }
 
 const placedRead = defineRead("gateway/placements-test/ids", (db) =>

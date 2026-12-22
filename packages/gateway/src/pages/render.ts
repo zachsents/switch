@@ -3,17 +3,15 @@
 // shows, and its dated plans with buttons to subscribe to them; on paper, tables at the paper's
 // width with their headers on each page, pictures kept with their captions, page numbers, and
 // nothing that's only for a screen; on a wide screen its outline beside it. A markdown document, a
-// surface or an HTML article is drawn in this shell, its sheet and outline; an article runs
+// widget or an HTML article is drawn in this shell, its sheet and outline; an article runs
 // sandboxed, as a blank page (the agent's whole page, in nothing of ours) does.
 import { googleEvent, said } from "./events.ts"
 import type { datedOf } from "./events.ts"
-import { blankNonMarkup } from "../page.ts"
 import { jotCss, jotScripts } from "../jot/page.ts"
 import type { JotDrawn } from "../jot/page.ts"
 import { mathCss, withMath } from "../math/html.ts"
 import { phoneLinked } from "./phones.ts"
 import type { PageBody } from "./records.ts"
-import { SURFACE_CSS, surfaceHtml } from "./surface-html.ts"
 
 type Dated = Extract<ReturnType<typeof datedOf>, { dated: unknown }>["dated"]
 
@@ -91,10 +89,6 @@ const inPage = (html: string) => html.replaceAll('<a href="#', '<a target="_self
 const SPY = `const a=[...document.querySelectorAll(".outline a")],h=a.map(l=>document.getElementById(decodeURIComponent(l.hash.slice(1))));const spy=()=>{let at=0;h.forEach((e,i)=>{if(e&&e.getBoundingClientRect().top<=80)at=i});if(innerHeight+scrollY>=document.documentElement.scrollHeight-2)at=h.length-1;a.forEach((l,i)=>i===at?l.setAttribute("aria-current","location"):l.removeAttribute("aria-current"));const n=a[0]?.closest("nav"),c=a[at];if(n&&c&&(c.offsetTop<n.scrollTop||c.offsetTop+c.offsetHeight>n.scrollTop+n.clientHeight))n.scrollTop=c.offsetTop-n.clientHeight/3};addEventListener("scroll",spy,{passive:true});addEventListener("resize",spy);spy()`
 export const SPY_HASH = `sha256-${new Bun.CryptoHasher("sha256").update(SPY).digest("base64")}`
 
-/** A page's sound players: a key to play or pause, a track to drag and the time, in place of the browser's controls. */
-const PLAYER = `for(const w of document.querySelectorAll(".s-audio")){const a=w.querySelector("audio"),r=w.querySelector(".s-player");if(!a||!r)continue;const b=r.querySelector("button"),s=r.querySelector("input"),c=r.querySelector(".s-clock");const t=x=>{x=Math.floor(isFinite(x)?x:0);return Math.floor(x/60)+":"+String(x%60).padStart(2,"0")};const draw=()=>{const d=a.duration,k=isFinite(d);s.max=k?d:0;s.value=a.currentTime;c.textContent=t(a.currentTime)+" / "+(k?t(d):"–:––");const on=!a.paused,l=on?"Pause":"Play";b.setAttribute("aria-label",l);b.title=l;b.classList.toggle("s-on",on)};a.controls=false;r.hidden=false;b.addEventListener("click",()=>{if(a.paused){for(const o of document.querySelectorAll(".s-audio audio"))if(o!==a)o.pause();a.play()}else a.pause()});s.addEventListener("input",()=>{a.currentTime=Number(s.value)});for(const e of ["loadedmetadata","durationchange","timeupdate","play","pause","ended"])a.addEventListener(e,draw);draw()}`
-export const PLAYER_HASH = `sha256-${new Bun.CryptoHasher("sha256").update(PLAYER).digest("base64")}`
-
 const outlineNav = (outline: string) =>
   `<nav class="outline" aria-label="Contents">${outline}</nav>`
 const contents = (outline: string) =>
@@ -105,11 +99,11 @@ const contents = (outline: string) =>
  * `outline`, the page's sections, sits beside it on a wide screen; `jot`, a widget in it, brings its renderer.
  */
 export const shell = (title: string, main: string, outline = "", jot: JotDrawn | null = null) =>
-  `<!doctype html>\n<html lang="en"><head>${HEAD}<base target="_blank"><title>${escape(title)}</title><style>${STYLE}${CALENDAR_STYLE}${SURFACE_CSS}${main.includes('class="katex') ? mathCss() : ""}${jot === null ? "" : jotCss()}</style></head><body>${outline === "" ? "" : outlineNav(outline)}<main>${inPage(main)}</main>${outline === "" ? "" : `<script>${SPY}</script>`}${main.includes('class="s-audio"') ? `<script>${PLAYER}</script>` : ""}${jot === null ? "" : jotScripts(jot)}</body></html>\n`
+  `<!doctype html>\n<html lang="en"><head>${HEAD}<base target="_blank"><title>${escape(title)}</title><style>${STYLE}${CALENDAR_STYLE}${main.includes('class="katex') ? mathCss() : ""}${jot === null ? "" : jotCss()}</style></head><body>${outline === "" ? "" : outlineNav(outline)}<main>${inPage(main)}</main>${outline === "" ? "" : `<script>${SPY}</script>`}${jot === null ? "" : jotScripts(jot)}</body></html>\n`
 
 /** A widget in Jot alone, as in a chat: no title, no page around it (jot/write.ts looks at one). */
 export const widgetPage = (jot: JotDrawn) =>
-  `<!doctype html>\n<html lang="en"><head>${HEAD}<style>${STYLE}${SURFACE_CSS}${jotCss()}main{max-width:none;padding:8px}</style></head><body><main><article>${jot.html}</article></main>${jotScripts(jot)}</body></html>\n`
+  `<!doctype html>\n<html lang="en"><head>${HEAD}<style>${STYLE}${jotCss()}main{max-width:none;padding:8px}</style></head><body><main><article>${jot.html}</article></main>${jotScripts(jot)}</body></html>\n`
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" }
 const HEADING =
@@ -223,7 +217,7 @@ export interface JotBody {
 
 export interface Rendering {
   readonly title: string
-  readonly body: Exclude<PageBody, { shell: "blank" } | { jot: string }> | JotBody
+  readonly body: Exclude<PageBody, { shell: "blank" } | { kind: "surface" }> | JotBody
   readonly dated: Dated
   /** The page's own link. */
   readonly link: string
@@ -280,12 +274,10 @@ const shownOf = (body: Rendering["body"], image: (src: string) => string | null)
     const html = articleHtml(body.html, image)
     return outlined(html, blankNonMarkup(html))
   }
-  return outlined(
-    body.kind === "document" ? markdownHtml(body.text, image) : surfaceHtml(body.surface, image),
-  )
+  return outlined(markdownHtml(body.text, image))
 }
 
-/** A document's, a surface's or an article's page. */
+/** A document's, a widget's or an article's page. */
 export const render = (r: Rendering) => {
   const jumps = [
     r.dated.length > 0 ? '<a href="#calendar">Calendar</a>' : "",
@@ -300,6 +292,40 @@ export const render = (r: Rendering) => {
     shown.outline,
     r.body.kind === "jot" ? r.body.drawn : null,
   )
+}
+
+// Inert content (comments, scripts, styles, templates) blanked without shifting offsets, so what's
+// looked for in the markup is never found inside it.
+const blankNonMarkup = (html: string) => {
+  const scan = html.replaceAll(
+    /<!--[\s\S]*?(?:-->|$)|<(?<tag>script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)\b[\s\S]*?(?:<\/\k<tag>\s*>|$)|<plaintext\b[\s\S]*$/giu,
+    (match) => " ".repeat(match.length),
+  )
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  let at = 0
+  for (const match of scan.matchAll(/<(?<close>\/?)template(?:\s[^>]*)?\/?>/giu)) {
+    if (match.groups?.close !== "/") {
+      if (depth === 0) {
+        start = match.index
+      }
+      depth += 1
+    } else if (depth > 0) {
+      depth -= 1
+      if (depth === 0) {
+        const end = match.index + match[0].length
+        parts.push(scan.slice(at, start), " ".repeat(end - start))
+        at = end
+      }
+    }
+  }
+  if (depth > 0) {
+    parts.push(scan.slice(at, start), " ".repeat(scan.length - start))
+    at = scan.length
+  }
+  parts.push(scan.slice(at))
+  return parts.join("")
 }
 
 const HEAD_OPEN = /<head(?:\s(?:[^"'>]|"[^"]*"|'[^']*')*)?>/iu

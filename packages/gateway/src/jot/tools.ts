@@ -6,7 +6,7 @@ import { Effect, Option, Schema } from "effect"
 import { Rejected, tool } from "switch-ext-kit"
 
 import { Gateway } from "../gateway.ts"
-import { brainName, jotViewOf, keepView, readView } from "../views.ts"
+import { brainName, keepView, readView, viewMessages } from "../views.ts"
 import type { View } from "../views.ts"
 import { compileJot } from "./compile.ts"
 import type { Held } from "./compile.ts"
@@ -58,13 +58,13 @@ const drawnIn = (app: string, name: string, input: Record<string, unknown>, held
   Effect.gen(function* drawing() {
     if (app === brainName) {
       const view = Option.getOrNull(yield* readView(name))
-      return view === null || !("jot" in view)
+      return view === null
         ? null
-        : { title: view.title, jot: view.jot, messages: jotViewOf(view, held) }
+        : { title: view.title, jot: view.jot, messages: viewMessages(view, held) }
     }
     const gateway = yield* Gateway
     const its = yield* Effect.promise(async () => await gateway.jot(app, name))
-    if (its === null || its.jot === null) {
+    if (its === null) {
       return null
     }
     const messages = yield* Effect.promise(async () => await gateway.view(app, name, input, held))
@@ -93,7 +93,7 @@ export const readWidget = tool(
       )
       const drawn = yield* drawnIn(app, name, input, { input, values: held.values })
       if (drawn === null) {
-        return yield* new Rejected({ reason: `No widget ${app}/${name} in Jot` })
+        return yield* new Rejected({ reason: `No widget ${app}/${name}` })
       }
       const [surface] = Option.getOrElse(decodeSurface(drawn.messages), () => [])
       return {
@@ -105,10 +105,8 @@ export const readWidget = tool(
     }),
 )
 
-type Kept = Extract<View, { readonly jot: string }>
-
 /** A widget of the agent's reads as `view` from now on, wherever it's shown; `anew`: data that goes over what the user did to it. */
-const change = (name: string, view: Kept, anew: Readonly<Record<string, unknown>> = {}) =>
+const change = (name: string, view: View, anew: Readonly<Record<string, unknown>> = {}) =>
   Effect.gen(function* changing() {
     const version = yield* keepView(view)
     const brain = yield* Brain
@@ -141,8 +139,8 @@ const Fix = Schema.Struct({ line: Schema.Int, code: Schema.String })
 /** A widget with some of its blocks replaced. */
 const fixedIn = (view: View | null, name: string, fixes: readonly (typeof Fix.Type)[]) =>
   Effect.gen(function* fixing() {
-    if (view === null || !("jot" in view)) {
-      return yield* new Rejected({ reason: `No widget ${name} in Jot of yours` })
+    if (view === null) {
+      return yield* new Rejected({ reason: `No widget ${name} of yours` })
     }
     const at = fixes.map((f) => ({ ...f, nth: fenceAt(view.jot, f.line)?.nth ?? null }))
     const none = at.filter((f) => f.nth === null)
@@ -184,7 +182,7 @@ export const fixWidget = tool(
         return yield* new Rejected({ reason: `No widget ${name} of yours` })
       }
       if (jot !== undefined) {
-        const rows = data ?? ("data" in was ? was.data : undefined)
+        const rows = data ?? was.data
         yield* change(name, yield* jotView(title ?? was.title, jot, rows), data)
         return { changed: name }
       }

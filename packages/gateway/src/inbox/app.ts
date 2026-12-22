@@ -6,7 +6,7 @@ import type { Database } from "bun:sqlite"
 import { Brain, defineRead } from "@switch/brain"
 import { Effect, Schema } from "effect"
 
-import { BASIC_CATALOG, defineApp, isJson, messageOf, SWITCH_CATALOG, tool } from "switch-ext-kit"
+import { defineApp, isJson, messageOf, tool } from "switch-ext-kit"
 import type { Received as Message } from "switch-ext-kit"
 import { stranger } from "./contacts.ts"
 import type { Person } from "./contacts.ts"
@@ -359,11 +359,6 @@ const hhmm = (at: number) => {
     : d.toLocaleDateString("en-US", { month: "short", day: "numeric" })
 }
 
-const surface = (id: string, components: readonly Record<string, unknown>[]) => [
-  { version: "1.0", createSurface: { surfaceId: id, catalogId: SWITCH_CATALOG } },
-  { version: "1.0", updateComponents: { surfaceId: id, components } },
-]
-
 export const inboxApp = defineApp<Brain | ContactOwners>({
   name: "inbox",
   version: "1",
@@ -377,6 +372,7 @@ export const inboxApp = defineApp<Brain | ContactOwners>({
       surfaces: ["space"],
       resource: "ui://inbox/inbox",
       tool: "inbox",
+      // A line per conversation: when, a hand while it's unread, who and what.
       jot: `
 col @conversations
   row
@@ -384,24 +380,6 @@ col @conversations
     mark needs:^needsYou
     text ^line grow truncate
 `,
-      // A line per conversation, the house's Slot in A2UI's List: when, a hand while it's unread, who
-      // and what.
-      a2ui: () =>
-        surface("inbox", [
-          {
-            id: "root",
-            component: "List",
-            catalogId: BASIC_CATALOG,
-            children: { componentId: "row", path: "/conversations" },
-          },
-          {
-            id: "row",
-            component: "Slot",
-            time: { "@path": "time" },
-            title: { "@path": "line" },
-            needsYou: { "@path": "needsYou" },
-          },
-        ]),
     },
     {
       name: "messages",
@@ -409,28 +387,13 @@ col @conversations
       surfaces: ["chat"],
       resource: "ui://inbox/messages",
       tool: "thread",
+      // The conversation, a line per message: when, who and what.
       jot: `
 col @messages gap:1
   row
     caption ^time minw:17
     text ^line grow truncate
 `,
-      // The conversation, a line per message: when, who and what.
-      a2ui: () =>
-        surface("messages", [
-          {
-            id: "root",
-            component: "List",
-            catalogId: BASIC_CATALOG,
-            children: { componentId: "message", path: "/messages" },
-          },
-          {
-            id: "message",
-            component: "Slot",
-            time: { "@path": "time" },
-            title: { "@path": "line" },
-          },
-        ]),
     },
   ],
 })

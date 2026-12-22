@@ -6,7 +6,7 @@ import type { Database } from "bun:sqlite"
 import { AccountAdded, allAccounts, allLogins } from "@switch/agent"
 import type { Account } from "@switch/agent"
 import { Brain, defineRead } from "@switch/brain"
-import { BASIC_CATALOG, defineApp, SWITCH_CATALOG, tool } from "switch-ext-kit"
+import { defineApp, tool } from "switch-ext-kit"
 import { Effect, Schema } from "effect"
 
 import { CatalogUpdated, profilesState } from "./profiles.ts"
@@ -309,77 +309,6 @@ const USAGE_REFRESH = ["account.state", "account.removed", AccountAdded.type, Ca
 
 /** A line per account, its name and its trouble; under it a column per window, its name and when
  * it resets over its graph, the share used up to the limit. */
-const usageA2ui = () => [
-  { version: "1.0", createSurface: { surfaceId: "usage", catalogId: SWITCH_CATALOG } },
-  {
-    version: "1.0",
-    updateComponents: {
-      surfaceId: "usage",
-      components: [
-        {
-          id: "root",
-          component: "List",
-          catalogId: BASIC_CATALOG,
-          children: { componentId: "service", path: "/services" },
-        },
-        {
-          id: "service",
-          component: "Column",
-          catalogId: BASIC_CATALOG,
-          children: ["title", "accounts"],
-        },
-        { id: "title", component: "Title", label: { "@path": "label" } },
-        {
-          id: "accounts",
-          component: "List",
-          catalogId: BASIC_CATALOG,
-          children: { componentId: "account", path: "accounts" },
-        },
-        {
-          id: "account",
-          component: "Row",
-          label: { "@path": "label" },
-          mark: { "@path": "mark" },
-          detail: { "@path": "detail" },
-          alert: { "@path": "alert" },
-          children: ["windows"],
-        },
-        {
-          id: "windows",
-          component: "List",
-          catalogId: BASIC_CATALOG,
-          children: { componentId: "window", path: "charts" },
-        },
-        {
-          id: "window",
-          component: "Column",
-          catalogId: BASIC_CATALOG,
-          children: ["head", "graph"],
-        },
-        {
-          id: "head",
-          detail: { "@path": "detail" },
-          values: { "@path": "values" },
-          component: "Row",
-          label: { "@path": "label" },
-        },
-        {
-          id: "graph",
-          component: "AreaChart",
-          labels: { "@path": "labels" },
-          ticks: { "@path": "ticks" },
-          series: { "@path": "series" },
-          suffix: "%",
-          max: 100,
-          limit: 100,
-          height: 64,
-        },
-      ],
-    },
-  },
-]
-
-/** The same in Jot. */
 const usageJot = `
 col @services
   title ^label
@@ -420,7 +349,6 @@ export const usageApp = defineApp<Brain>({
       tool: "usage",
       refresh: USAGE_REFRESH,
       size: { aspect: "auto" },
-      a2ui: usageA2ui,
       jot: usageJot,
     },
   ],
