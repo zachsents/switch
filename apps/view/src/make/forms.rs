@@ -9,6 +9,7 @@ use jot_runtime::store::Opt as Choice;
 use jot_runtime::value::{num, text};
 use serde_json::json;
 
+use super::data::wide;
 use super::words::spaced;
 use super::*;
 use crate::color::{Rgb, named};
@@ -1170,6 +1171,19 @@ impl Cx<'_> {
         if label.is_empty() { self.placed(i, control) } else { self.labelled(i, label, control, false) }
     }
 
+    /// A day's or a time's pickers after their label, or under it where the widget is too narrow for both.
+    fn pickers(&self, i: &In, label: &str, control: View) -> View {
+        let (s, phone) = (self.sizes(), self.phone());
+        let day = |v: &View| match v.part {
+            Part::When { date, time, .. } => f32::from(u8::from(date)) * if phone { 122. } else { 90. } + f32::from(u8::from(time)) * if phone { 90. } else { 84. },
+            Part::Key { .. } => s.row,
+            _ => s.gap,
+        };
+        let its = control.kids.iter().map(day).sum::<f32>();
+        let words = wide(label, s.body).max(if phone { 72. } else { 64. });
+        if self.ui.env.width.is_some_and(|w| w < words + s.gap + its + s.inset * 2.) { self.beneath(i, label, control) } else { self.beside(i, label, control) }
+    }
+
     /// The field at the heart of a control, as `Field` says, its words from `draft` or its value.
     fn typist(&mut self, n: &Rc<Node>, i: &In, id: &str, words: String, f: Field) -> View {
         let still = self.still(n, i);
@@ -1994,7 +2008,7 @@ impl Cx<'_> {
         }
         kids.extend(self.clears(n, i, !now.is_empty(), || Value::String(String::new())));
         let label = self.label(n, i);
-        let v = self.beside(i, &label, View::across(format!("{id}.both"), 2., kids));
+        let v = self.pickers(i, &label, View::across(format!("{id}.both"), 2., kids));
         Some(self.ended(n, i, v))
     }
 
@@ -2059,7 +2073,7 @@ impl Cx<'_> {
         kids.extend(self.clears(n, i, now.iter().any(|e| !e.is_empty()), || json!([])));
         let v = View::across(&id, 4., kids).said(|s| (s.role, s.label) = (Some(Role::Group), self.name(n, i)));
         let label = self.label(n, i);
-        let v = self.beside(i, &label, v);
+        let v = self.pickers(i, &label, v);
         self.ended(n, i, v)
     }
 
@@ -2883,6 +2897,16 @@ mod tests {
         m.press("n2.clear");
         assert_eq!(m.get("stay"), json!([]));
         assert!(matches!(m.at("n2.start").part, Part::When { value, .. } if value.is_empty()));
+    }
+
+    #[test]
+    fn a_picker_with_no_room_beside_its_label_goes_under_it() {
+        let day = |width| {
+            let mut m = Made::on(crate::Env { width: Some(width), ..crate::Env::default() }, "col\n  dateinput #when \"Arrival\" time =2026-12-28T15:00\n", json!({}));
+            m.at("n2.both.line").part
+        };
+        assert!(matches!(day(400.), Part::Flow { dir: Dir::Across, .. }));
+        assert!(matches!(day(260.), Part::Flow { dir: Dir::Down, .. }));
     }
 
     #[test]

@@ -306,17 +306,23 @@ impl Cx<'_> {
         }
         let choices: Vec<(String, Vec<Choice>)> = groups.iter().map(|(g, c)| (g.key.clone(), c.clone())).collect();
         let swatch = color::named(&self.said(n, "swatch", i), &self.look);
+        let press = self.on(n, "press", i);
+        // With nothing to choose and no press of its own it's a reading.
+        let reads = groups.is_empty() && !press;
         let v = View::new(id.clone(), Part::Pick(Pick {
             label,
             swatch,
             title: self.said(n, "title", i),
             strong: self.on(n, "strong", i),
-            press: self.on(n, "press", i),
+            press,
             groups: groups.into_iter().map(|(g, _)| g).collect(),
             busy: self.ui.pending(&id),
             error: self.ui.error(&id).to_string(),
         }));
         let (n, at) = (n.clone(), i.at.clone());
+        if reads {
+            return Some(self.placed(i, v));
+        }
         self.hand(&id, move |ui, e| {
             if let Event::Commit { value } = e {
                 // Each choice as it was given, not as its name.
@@ -853,15 +859,17 @@ mod tests {
 
     #[test]
     fn a_pick_takes_its_groups_from_data() {
-        let cell = json!([{ "label": "220", "title": "Nozzle", "action": "heat", "args": { "printer": "p1p" }, "current": { "nozzle": "220" }, "groups": [{ "key": "nozzle", "choices": ["Off", "220", { "value": 240, "label": "Hot" }] }, { "key": "none", "choices": [] }] }, { "label": "Pause", "press": true, "action": "pause", "args": {} }]);
+        let cell = json!([{ "label": "220", "title": "Nozzle", "action": "heat", "args": { "printer": "p1p" }, "current": { "nozzle": "220" }, "groups": [{ "key": "nozzle", "choices": ["Off", "220", { "value": 240, "label": "Hot" }] }, { "key": "none", "choices": [] }] }, { "label": "Pause", "press": true, "action": "pause", "args": {} }, { "label": "26°C", "title": "Chamber", "action": "heat", "args": { "printer": "p1p" }, "groups": [] }]);
         let mut m = Made::with("wrap @cells\n  pick ^label title:^title current:^current args:^args groups:^groups action:^action press:^press\n", json!({ "cells": cell }));
         let v = m.view();
         let p = pick(&v.kids[0]);
         assert_eq!((p.groups.len(), p.groups[0].now.as_str(), p.groups[0].choices[2].label.as_str(), p.swatch.is_none()), (1, "220", "Hot", true));
         m.commit(&v.kids[0].id, json!({ "nozzle": "240" }));
         m.commit(&v.kids[1].id, json!({}));
+        // With nothing to choose it's a reading: pressed, it asks nothing.
+        m.commit(&v.kids[2].id, json!({}));
         assert_eq!(m.calls(), vec![("heat".into(), json!({ "printer": "p1p", "nozzle": 240 })), ("pause".into(), json!({}))]);
-        assert!(pick(&v.kids[1]).press);
+        assert!(pick(&v.kids[1]).press && !pick(&v.kids[2]).press);
     }
 
     #[test]
@@ -899,6 +907,20 @@ mod tests {
             json!({ "session": "a", "kind": "key", "key": "Enter", "mods": ["shift"], "keys": "shift+Enter" }),
             json!({ "session": "a", "kind": "scroll", "x": 1, "y": 2, "dx": 0, "dy": 42.5 }),
         ]);
+        // What's typed in it can be a password: no client writes these down.
+        assert!(m.asked.iter().all(|e| matches!(e, crate::Effect::Act { private: true, .. })), "{:?}", m.asked);
+    }
+
+    #[test]
+    fn a_hand_on_a_feed_that_failed_is_said_though_the_next_is_out() {
+        let mut m = Made::with("feed tool:view args:@input ratio:1.6 interactive !input\n", json!({ "input": { "session": "a" } }));
+        let click = |m: &mut Made| m.send("n1", Event::Input { value: json!({ "kind": "click", "x": 1, "y": 1 }) });
+        let error = |m: &mut Made| { let Part::Feed(f) = &m.view().part else { panic!() }; f.error.clone() };
+        let call = |e: Vec<crate::Effect>| match e.into_iter().next() { Some(crate::Effect::Act { call, .. }) => call, e => panic!("{e:?}") };
+        let first = call(click(&mut m));
+        click(&mut m);
+        m.ui.settled(&first, Err("The tab closed".into()));
+        assert_eq!(error(&mut m), "The tab closed");
     }
 
     #[test]
