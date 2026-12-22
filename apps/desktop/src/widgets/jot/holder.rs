@@ -779,7 +779,14 @@ impl Render for Holder {
                 on::paint_held(&shared2, &l, window);
                 if shared2.holds() {
                     let (moved, ended) = (me2.clone(), me2.clone());
-                    if on::autoscroll(&shared2) {
+                    // What's under a hand that's still changes as its list scrolls.
+                    let going = shared2.sorting.borrow().clone().filter(|s| s.going);
+                    let over = going.as_ref().and_then(|s| on::over(&shared2, s));
+                    let shifted = going.is_some_and(|s| s.over != over);
+                    if shifted && let Some(s) = shared2.sorting.borrow_mut().as_mut() {
+                        s.over = over;
+                    }
+                    if on::autoscroll(&shared2) || shifted {
                         window.request_animation_frame();
                     }
                     switch_ui::kit::hold(

@@ -578,7 +578,7 @@ fn image(d: Stateful<Div>, v: &View, src: &str, fit: Fit, alt: &str, p: &Pen, cx
             };
             d.child(img(i).absolute().top_0().left_0().size_full().rounded(radius).object_fit(fit))
         }
-        None if failed => d.bg(l.hover).flex().items_center().justify_center().child(div().px(u(8.)).truncate().text_size(u(11.)).line_height(u(14.)).text_color(l.ink3).child(if alt.is_empty() { "No picture".to_string() } else { alt.to_string() })),
+        None if failed && !alt.is_empty() => d.bg(l.hover).flex().items_center().justify_center().child(div().px(u(8.)).truncate().text_size(u(11.)).line_height(u(14.)).text_color(l.ink3).child(alt.to_string())),
         None => d.bg(l.hover),
     }
 }
@@ -664,7 +664,7 @@ fn scroll(v: &View, axis: Axis, stick: bool, p: &Pen, inner: &Pen, window: &mut 
             }
             let (o, b, m) = (handle.offset(), handle.bounds(), handle.max_offset());
             let f = |x: gpui::Pixels| f32::from(x) / zoom;
-            let now = [f(-o.x), f(-o.y), f(b.size.width), f(b.size.height), f(b.size.width + m.x), f(b.size.height + m.y)];
+            let now = [0. - f(o.x), 0. - f(o.y), f(b.size.width), f(b.size.height), f(b.size.width + m.x), f(b.size.height + m.y)];
             if told.told.borrow_mut().insert(format!("{id}:scroll"), now) == Some(now) {
                 return;
             }

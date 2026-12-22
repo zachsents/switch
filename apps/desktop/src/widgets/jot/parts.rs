@@ -233,7 +233,7 @@ pub fn control(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEleme
             // More than fit scroll sideways, never cut.
             let handle = p.shared.scroll_of(&format!("{}:strip", v.id));
             let drawn = kit::strip(at.tag("strip"), label, segs, value, *strip, &l, move |to, _, cx| pen.send(&id, change(json!(to)), cx), window, cx);
-            crate::follow::across(div().id(at.id("strip-room")).max_w_full().min_w_0(), &handle).on_scroll(crate::app::sideways(Some(handle.clone()))).pb(px(2.)).flex().child(drawn).into_any_element()
+            crate::follow::across(div().id(at.id("strip-room")).max_w_full().min_w_0(), &handle).on_scroll(crate::app::sideways(Some(handle.clone()))).pb(px(2.)).flex().when(*strip, |d| d.px(u(8.)).pt(u(6.)).pb(u(7.))).child(drawn).into_any_element()
         }
         Part::Select { options, value, placeholder, many, find } => {
             let plain = !many && options.iter().all(|o| o.icon.is_none() && o.swatch.is_none() && o.sub.is_empty());
@@ -664,19 +664,26 @@ fn fed(v: &View, f: &Feed, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEle
                 let line = line_of(r, &here, window, cx);
                 row::head(line, true, &here, window, cx)
             }
-            _ => div().flex().child(div().bg(pen.look.bg).child(draw::view(first, &pen, window, cx))).into_any_element(),
+            // Nothing on it now.
+            Part::Flow { .. } if first.kids.is_empty() => div().into_any_element(),
+            _ => div().flex().child(div().bg(pen.look.black).rounded_r(px(6.)).py(px(6.)).pl(px(14.)).pr(px(10.)).child(draw::view(first, &pen, window, cx))).into_any_element(),
         };
-        d = d.child(div().absolute().top(px(10.)).left_0().right(px(10.)).child(div().relative().flex().when(cut, |d| d.child(crate::webview::cutting())).child(plate)));
+        d = d.child(div().absolute().top(px(8.)).left_0().right(px(8.)).child(div().relative().flex().when(cut, |d| d.child(crate::webview::cutting())).child(plate)));
     }
+    // Over the picture's foot: a Row's cells packed along it, anything else as it is.
     let band: Vec<AnyElement> = v
         .kids
         .iter()
         .skip(1)
-        .flat_map(|k| if matches!(k.part, Part::Row(_) | Part::Flow { .. }) && !k.kids.is_empty() { k.kids.iter().collect::<Vec<_>>() } else { vec![k] })
-        .map(|k| draw::view(k, &pen, window, cx))
+        .map(|k| match &k.part {
+            Part::Row(r) if !k.kids.is_empty() => row::banded(k.kids.iter().map(|c| draw::view(c, &pen, window, cx)).collect(), r.least, &pen.look),
+            _ => draw::view(k, &pen, window, cx),
+        })
         .collect();
-    let least = v.kids.iter().skip(1).find_map(|k| if let Part::Row(r) = &k.part { Some(r.least) } else { None }).unwrap_or(0.);
-    div().w_full().flex().flex_col().child(d).when(!band.is_empty(), |d| d.child(row::banded(band, least, &pen.look))).into_any_element()
+    d.when(!band.is_empty(), |d| {
+        d.child(div().absolute().bottom_0().left_0().right_0().child(div().relative().flex().flex_col().bg(pen.look.black).when(cut, |d| d.child(crate::webview::cutting())).children(band)))
+    })
+    .into_any_element()
 }
 
 /// The person's presses, wheel and keys on a feed, in its picture's own pixels.

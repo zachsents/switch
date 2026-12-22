@@ -153,7 +153,7 @@ fn plain(op: &Op) -> bool {
 }
 
 /// Two stops straight across or down: where it begins and ends, in the canvas's points, and which way.
-fn straight([x1, y1, x2, y2]: [f32; 4], stops: &[(f32, String)], m: [f32; 6]) -> Option<(bool, f32, f32)> {
+fn straight<S>([x1, y1, x2, y2]: [f32; 4], stops: &[(f32, S)], m: [f32; 6]) -> Option<(bool, f32, f32)> {
     let [(a, _), (b, _)] = stops else { return None };
     let on = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
     let skewed = (m[1] != 0. || m[2] != 0.) && (m[0] != 0. || m[3] != 0.);
@@ -325,18 +325,20 @@ fn sk_matrix(m: [f32; 6]) -> sk::Transform {
 }
 
 fn shader(ink: &Ink, alpha: f32) -> Option<sk::Shader<'static>> {
-    let stops = |all: &[(f32, String)]| -> Vec<sk::GradientStop> { all.iter().filter_map(|(at, c)| Some(sk::GradientStop::new(at.clamp(0., 1.), sk_color(color(c)?.opacity(alpha))))).collect() };
+    fn run<S: AsRef<str>>(all: &[(f32, S)], alpha: f32) -> Vec<sk::GradientStop> {
+        all.iter().filter_map(|(at, c)| Some(sk::GradientStop::new(at.clamp(0., 1.), sk_color(color(c.as_ref())?.opacity(alpha))))).collect()
+    }
     let pad = sk::SpreadMode::Pad;
     let at = |x: f32, y: f32| sk::Point::from_xy(x, y);
     match ink {
         Ink::Flat(c) => Some(sk::Shader::SolidColor(sk_color(color(c)?.opacity(alpha)))),
-        Ink::Linear { linear: [x1, y1, x2, y2], stops: s, m } => sk::LinearGradient::new(at(*x1, *y1), at(*x2, *y2), stops(s), pad, sk_matrix(*m)),
-        Ink::Radial { radial: [cx, cy, r, fx, fy, fr], stops: s, m } => sk::RadialGradient::new(at(*fx, *fy), fr.max(0.), at(*cx, *cy), r.max(0.), stops(s), pad, sk_matrix(*m)),
+        Ink::Linear { linear: [x1, y1, x2, y2], stops: s, m } => sk::LinearGradient::new(at(*x1, *y1), at(*x2, *y2), run(s, alpha), pad, sk_matrix(*m)),
+        Ink::Radial { radial: [cx, cy, r, fx, fy, fr], stops: s, m } => sk::RadialGradient::new(at(*fx, *fy), fr.max(0.), at(*cx, *cy), r.max(0.), run(s, alpha), pad, sk_matrix(*m)),
         Ink::Conic { conic: [cx, cy, angle], stops: s, m } => {
             let from = angle.to_degrees();
             // Turned to its angle about its own point.
             let turn = sk::Transform::from_rotate_at(from, *cx, *cy).post_concat(sk_matrix(*m));
-            sk::SweepGradient::new(at(*cx, *cy), 0., 360., stops(s), pad, turn)
+            sk::SweepGradient::new(at(*cx, *cy), 0., 360., run(s, alpha), pad, turn)
         }
     }
 }
@@ -509,7 +511,7 @@ mod tests {
         assert_eq!(straight([0., 0., 100., 0.], &two("#fff", "#000"), SAME), Some((true, 0., 100.)));
         assert_eq!(straight([0., 10., 0., 60.], &two("#fff", "#000"), [2., 0., 0., 2., 0., 5.]), Some((false, 25., 125.)));
         assert_eq!(straight([0., 0., 100., 50.], &two("#fff", "#000"), SAME), None);
-        assert_eq!(straight([0., 0., 100., 0.], &[(0., "#fff".into())], SAME), None);
+        assert_eq!(straight([0., 0., 100., 0.], &two("#fff", "#000")[..1], SAME), None);
     }
 
     #[test]

@@ -368,7 +368,8 @@ pub fn answer(mut d: Stateful<Div>, v: &View, p: &Pen, window: &mut Window, cx: 
                 })
                 .detach();
             })
-            .on_mouse_up(MouseButton::Left, move |_, _, cx| up.update(cx, |t, _| t.0 += 1))
+            // Heard before its own click, which lets nothing after it hear.
+            .capture_any_mouse_up(move |_, _, cx| up.update(cx, |t, _| t.0 += 1))
             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| out.update(cx, |t, _| t.0 += 1));
     }
 
@@ -536,7 +537,7 @@ fn held(d: Stateful<Div>, ms: u32, id: &SharedString, p: &Pen, window: &mut Wind
             shared.spent.set(false);
             start(&s1, cx)
         })
-        .on_mouse_up(MouseButton::Left, move |_, _, cx| stop(&s2, cx))
+        .capture_any_mouse_up(move |_, _, cx| stop(&s2, cx))
         .on_mouse_up_out(MouseButton::Left, move |_, _, cx| stop(&s3, cx))
         .on_key_down(move |e: &KeyDownEvent, _, cx| {
             if matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held && !e.keystroke.modifiers.modified() {
