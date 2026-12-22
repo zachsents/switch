@@ -117,6 +117,8 @@ struct ModelStudio: View {
       } else if busy || !failed && !src.isEmpty {
         // None to show yet: in the middle of its room.
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if failed {
+        Image(systemName: "cube").foregroundStyle(SIS.ink3).frame(maxWidth: .infinity, maxHeight: .infinity)
       }
       if scene != nil && (loading || busy) {
         ProgressView().controlSize(.mini).tint(SIS.ink3).padding(10)
@@ -144,9 +146,23 @@ struct ModelStudio: View {
     return to
   }
 
+  /// What its address says its file is, when that's a model's.
+  private static func kind(_ src: String) -> String? {
+    let ext = (URLComponents(string: src)?.path as NSString?)?.pathExtension.lowercased() ?? ""
+    return ["stl", "3mf", "glb", "gltf", "obj", "usdz"].contains(ext) ? ext : nil
+  }
+
+  /// One at any other address, the core's or a site's, kept once it's here.
+  private static func fetched(_ src: String, name: String) async throws -> URL {
+    guard let url = HouseBasic.media(src) else { throw Blobs.Failed(reason: "Bad link") }
+    let key = String(src.utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }, radix: 16)
+    return try await Blobs.file(url, folder: "model-\(key)", name: "\((name as NSString).deletingPathExtension).\(kind(src) ?? "stl")")
+  }
+
   /// The model at `src`: the first framed as it starts, each after it swapped in for the one shown.
   private func show(_ src: String) async {
-    guard src.hasPrefix("/blobs/") || src.hasPrefix("data:") else { return }
+    failed = false
+    guard !src.isEmpty else { return }
     let name = name.isEmpty ? "model.stl" : name
     let blob = String(src.dropFirst("/blobs/".count))
     let attachment = Attachment(blob: blob, name: name, type: "model/stl", size: 0)
@@ -155,8 +171,8 @@ struct ModelStudio: View {
     do {
       let written = try Self.written(src)
       defer { if let written { try? FileManager.default.removeItem(at: written) } }
-      let ext = written?.pathExtension ?? attachment.ext
-      let file = if let written { written } else { try await Blobs.model(attachment) }
+      let ext = written?.pathExtension ?? (src.hasPrefix("/blobs/") ? attachment.ext : Self.kind(src) ?? attachment.ext)
+      let file = if let written { written } else if src.hasPrefix("/blobs/") { try await Blobs.model(attachment) } else { try await Self.fetched(src, name: name) }
       if let scene {
         let made = try await ModelScene.part(file, ext: ext, look: look, tight: false)
         ModelScene.swap(scene, with: made)
@@ -170,7 +186,8 @@ struct ModelStudio: View {
         scene = made.scene
       }
     } catch {
-      if scene == nil { failed = true }
+      // One left for another isn't a failure of the one it's left for.
+      if scene == nil, !Task.isCancelled { failed = true }
     }
   }
 }

@@ -39,11 +39,18 @@ enum ChartAxes {
     return i == count - 1 ? .topTrailing : .top
   }
 
+  /// How many of these stand clear of each other along a phone's plot, so that none is left out of
+  /// its turn: the first hangs inward, half its width nearer the next.
+  static func most(_ labels: [String]) -> Int {
+    let widest = labels.map(ChartText.width).max() ?? 0
+    return min(8, max(2, Int(290 / (widest * 1.5 + 4))))
+  }
+
   /// Labels along an axis of places (0, 1, 2…, or each at its own), a line's points edge to edge.
   static func places(_ labels: [String], at: [Double]) -> some AxisContent {
     // Given words with gaps between ("" for none), each that has words; else every so many.
     let some = labels.indices.filter { !labels[$0].isEmpty }
-    let places = some.count < labels.count ? some : shown(labels.count)
+    let places = some.count < labels.count ? some : shown(labels.count, most: most(labels))
     return AxisMarks(values: places.map { at[$0] }) { value in
       // The ends hang inward, so what's next to them may meet them: the ends stay.
       let ends = value.index == 0 || value.index == places.count - 1
