@@ -90,7 +90,10 @@ impl Cx<'_> {
             v.said.role = Some(Role::List);
             v.said.label = self.said(n, "label", i);
         }
-        self.pressable(n, i, &mut v);
+        // A tab and a step are pressed where they're chosen, not in what they hold.
+        if !matches!(n.kind.as_str(), "tab" | "step") {
+            self.pressable(n, i, &mut v);
+        }
         Some(v)
     }
 
@@ -339,7 +342,7 @@ impl Cx<'_> {
         let id = self.id(n, i);
         let mut kids = vec![];
         let s = self.sizes();
-        let (title, sub) = (self.label(n, i), n.sub().map(|e| text(&self.ui.store.eval(e, &i.at)).into_owned()).unwrap_or_default());
+        let (title, sub) = (self.label(n, i), self.second(n, i));
         if !title.is_empty() {
             let mut head = vec![self.words(format!("{id}.title"), title, s.title, None).said(|s| {
                 s.role = Some(Role::Heading);

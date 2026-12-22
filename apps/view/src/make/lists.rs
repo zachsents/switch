@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use jot_runtime::store::{Opt as Choice, row_option};
+use jot_runtime::store::{Offer, Opt as Choice, row_option};
 use jot_runtime::tree::Place as Placed;
 use jot_runtime::value::{Obj, num, same, text};
 
@@ -30,9 +30,9 @@ struct Entry {
     /// Its line's name: its element's, its row's, or its word's.
     id: String,
     choice: Choice,
-    /// The element it's written as, when it is one.
+    /// The element that says it, when one does.
     node: Option<Rc<Node>>,
-    /// Its row, when it's one; else where its list is.
+    /// Its row, when it's of one; else where its list is.
     at: At,
     /// Keys that run it ("mod+k").
     keys: String,
@@ -57,45 +57,37 @@ fn flag(ui: &Ui, n: &Node, name: &str, at: &At) -> bool {
     n.options.iter().any(|o| o == name) || truthy(&ui.store.prop(n, name, at))
 }
 
-/// The elements a list's choices are written as, in order, a section's in its place.
-fn written(kids: &[Rc<Node>], out: &mut Vec<Rc<Node>>) {
-    for k in kids {
-        match k.kind.as_str() {
-            "section" => written(&k.kids, out),
-            "item" | "text" => out.push(k.clone()),
-            _ => {}
-        }
-    }
-}
-
 /// A field of a row, in words.
 fn field(row: &Value, name: &str) -> String {
     row.get(name).map(|v| text(v).into_owned()).unwrap_or_default()
 }
 
-/// A list's choices, each with the element or the row it's from. Rows of one group come together.
+/// A list's choices, each with the element that says it and the row it's from. Rows of one group come together.
 fn entries(ui: &Ui, n: &Node, at: &At) -> Vec<Entry> {
     let list = at.name(&n.key);
-    let choices = ui.store.options(n, at);
-    if n.prop("options").is_some() {
-        return choices.into_iter().map(|c| Entry::of(&list, at, c)).collect();
-    }
-    if n.bind.is_some() {
-        let mut out: Vec<Entry> = ui
-            .store
-            .items(n, at)
-            .unwrap_or_default()
-            .into_iter()
-            .zip(choices)
-            .map(|(it, mut choice)| {
-                let row = ui.store.row(&it.at);
-                if choice.sub.is_empty() {
-                    choice.sub = field(row, "detail");
+    let given = n.prop("options").is_some();
+    let rows = n.bind.is_some() && !given;
+    let mut out = vec![];
+    for o in ui.store.offers(n, at) {
+        let row = if rows { ui.store.row(&o.at) } else { &Value::Null };
+        let (mut keys, tone) = (field(row, "shortcut"), field(row, "tone"));
+        let mut choice = o.opt;
+        let id = match &o.node {
+            Some(k) => {
+                choice.off |= flag(ui, k, "disabled", &o.at);
+                if k.prop("shortcut").is_some() {
+                    keys = ui.store.said(k, "shortcut", &o.at);
                 }
-                let (keys, tone) = (field(row, "shortcut"), field(row, "tone"));
-                Entry { id: it.at.name(&n.key), choice, node: None, at: it.at, keys, tone }
-            })
-            .collect();
+                o.at.name(&k.key)
+            }
+            None if rows => o.at.name(&n.key),
+            // A word on its line that says how it works.
+            None if !given && FLAGS.contains(&choice.label.as_str()) => continue,
+            None => format!("{list}.o.{}", choice.name()),
+        };
+        out.push(Entry { id, choice, node: o.node, at: o.at, keys, tone });
+    }
+    if rows {
         let mut groups: Vec<String> = vec![];
         for e in &out {
             if !groups.contains(&e.choice.group) {
@@ -103,28 +95,12 @@ fn entries(ui: &Ui, n: &Node, at: &At) -> Vec<Entry> {
             }
         }
         out.sort_by_key(|e| groups.iter().position(|g| *g == e.choice.group));
-        return out;
     }
-    let mut kids = vec![];
-    written(&n.kids, &mut kids);
-    let words = n.options.len();
-    let there = |k: &Node| k.prop("when").is_none_or(|e| truthy(&ui.store.eval(e, at))) && !k.prop("unless").is_some_and(|e| truthy(&ui.store.eval(e, at)));
-    choices
-        .into_iter()
-        .enumerate()
-        .filter_map(|(k, mut choice)| {
-            let Some(k) = k.checked_sub(words) else {
-                return (!FLAGS.contains(&choice.label.as_str())).then(|| Entry::of(&list, at, choice));
-            };
-            let kid = kids.get(k).filter(|k| there(k))?;
-            choice.off |= flag(ui, kid, "disabled", at);
-            Some(Entry { id: at.name(&kid.key), choice, node: Some(kid.clone()), at: at.clone(), keys: ui.store.said(kid, "shortcut", at), tone: String::new() })
-        })
-        .collect()
+    out
 }
 
 /// What a list holds, as a list: several written as words ("a,b") are read apart.
-fn chosen(ui: &Ui, n: &Node, at: &At, many: bool) -> Vec<Value> {
+pub(super) fn chosen(ui: &Ui, n: &Node, at: &At, many: bool) -> Vec<Value> {
     match ui.value(n, at).into_owned() {
         Value::Array(a) => a,
         Value::String(s) if many => s.split(',').map(str::trim).filter(|w| !w.is_empty()).map(|w| Value::String(w.into())).collect(),
@@ -133,7 +109,7 @@ fn chosen(ui: &Ui, n: &Node, at: &At, many: bool) -> Vec<Value> {
     }
 }
 
-fn among(held: &[Value], v: &Value) -> bool {
+pub(super) fn among(held: &[Value], v: &Value) -> bool {
     held.iter().any(|h| same(h, v))
 }
 
@@ -149,32 +125,13 @@ fn pick(ui: &mut Ui, n: &Rc<Node>, at: &At, v: &Value) {
     }
 }
 
-/// Does what a line is for: its own actions, once the agent agrees when it's asked, then its list's, in its row.
+/// Does what a line is for: what it does of its own, then its list's actions, in its row.
 fn run(ui: &mut Ui, n: &Rc<Node>, e: &Entry, own: Value, whole: Value) {
-    let Some(k) = e.node.clone() else {
+    let Some(k) = &e.node else {
         return ui.fire(n, &e.at, Press { value: whole, ..Press::default() });
     };
-    if ui.pending(&e.id) {
-        return;
-    }
-    let (list, node, at) = (n.clone(), k.clone(), e.at.clone());
-    let rest = move |ui: &mut Ui| {
-        if node.prop("copy").is_some() {
-            ui.copy(&node, &at);
-        }
-        let href = ui.store.said(&node, "href", &at);
-        if !href.is_empty() {
-            ui.open(&href);
-        }
-        writes(ui, &node, &at);
-        ui.fire(&list, &at, Press { value: whole.clone(), ..Press::default() });
-    };
-    if k.before() {
-        ui.fire(&k, &e.at, Press { value: own, then: Some(when_done(move |ui, _| rest(ui))), ..Press::default() });
-    } else {
-        ui.fire(&k, &e.at, Press { value: own, ..Press::default() });
-        rest(ui);
-    }
+    let (list, at) = (n.clone(), e.at.clone());
+    own_first(ui, k, &e.at, own, move |ui| ui.fire(&list, &at, Press { value: whole.clone(), ..Press::default() }));
 }
 
 // ---------------------------------------------------------------- finding
@@ -341,11 +298,7 @@ impl Cx<'_> {
     fn option(&mut self, e: &Entry, i: &In, how: Drawn) -> View {
         let (s, l, id) = (self.sizes(), self.look(), &e.id);
         let inner = In { picked: how.picked, lit: how.lit, held: true, off: i.off || e.choice.off, ..i.at(&e.at) };
-        let t = match &e.node {
-            Some(k) => self.tokens(k, &inner),
-            None if e.tone.is_empty() => Tokens::default(),
-            None => Tokens(vec![("tone".into(), Value::String(e.tone.clone()))]),
-        };
+        let t = self.styled_line(e.node.as_ref(), &e.tone, &inner);
         let mut kids = vec![];
         if let Some(on) = how.ticked {
             kids.push(self.ticked(id, on, false, inner.off));
@@ -353,7 +306,16 @@ impl Cx<'_> {
         if !e.choice.icon.is_empty() {
             kids.push(self.glyph(format!("{id}.i"), &e.choice.icon, Some(&l.ink2)));
         }
-        kids.extend(self.named(id, &e.choice.label, &e.choice.sub, &t));
+        let named = self.named(id, &e.choice.label, &e.choice.sub, &t);
+        // What its element holds is under its name.
+        let more = e.node.as_ref().map(|k| self.each(&k.kids, &In { lay: Lay::Down, flush: false, set: false, ..inner.clone() })).unwrap_or_default();
+        let tall = !more.is_empty();
+        if tall {
+            let name = View::across(format!("{id}.h"), 8., named);
+            kids.push(View::down(format!("{id}.w"), 2., std::iter::once(name).chain(more).collect()).style(|s| s.grow = 1.));
+        } else {
+            kids.extend(named);
+        }
         if !e.keys.is_empty() && !self.phone() {
             kids.push(self.words(format!("{id}.k"), self.chord(&e.keys), s.figure, Some(&l.ink2)).style(|s| s.keep = true));
         }
@@ -361,8 +323,9 @@ impl Cx<'_> {
             kids.push(View::new(format!("{id}.spin"), Part::Mark { mark: crate::view::Mark::Spin, size: s.glyph }));
         }
         let mut v = View::across(id.clone(), 8., kids).style(|st| {
+            let y = if tall { 6. } else { 0. };
             st.min_h = Some(Len::Pt(s.row));
-            st.pad = [0., s.inset, 0., s.inset];
+            st.pad = [y, s.inset, y, s.inset];
             if how.lit || (how.picked && how.ticked.is_none()) {
                 st.paint.bg = Some(l.hover.clone());
             }
@@ -375,6 +338,15 @@ impl Cx<'_> {
             None => v.tip = Some(self.ui.error(id).to_string()).filter(|w| !w.is_empty()),
         }
         v
+    }
+
+    /// How a line is styled: as its element says, in its row's tone when that says none.
+    fn styled_line(&self, n: Option<&Rc<Node>>, tone: &str, i: &In) -> Tokens {
+        let mut t = n.map(|n| self.tokens(n, i)).unwrap_or_default();
+        if !tone.is_empty() && !t.has("tone") {
+            t.0.push(("tone".into(), Value::String(tone.into())));
+        }
+        t
     }
 
     /// A line's name, and what's said of it after it, each cut to its one line.
@@ -471,7 +443,7 @@ impl Cx<'_> {
     fn noted(&self, n: &Node, i: &In, v: View) -> View {
         let (s, id) = (self.sizes(), self.id(n, i));
         let v = self.told(n, i, v);
-        let sub = self.said(n, "sub", i);
+        let sub = self.second(n, i);
         if sub.is_empty() {
             return v;
         }
@@ -517,8 +489,8 @@ impl Cx<'_> {
                     }
                     if many {
                         flip(ui, &n, &at, &v);
-                    } else {
-                        pick(ui, &n, &at, &v);
+                    } else if !among(&chosen(ui, &n, &at, false), &v) {
+                        elect(ui, &n, &at, v.clone());
                     }
                 });
             }
@@ -909,7 +881,7 @@ fn stops(all: &[Entry], held: &[Value]) -> Vec<Stop> {
 fn flip(ui: &mut Ui, n: &Rc<Node>, at: &At, v: &Value) {
     let order: Vec<Value> = entries(ui, n, at).into_iter().map(|e| e.choice.value).collect();
     let next = turned(&chosen(ui, n, at, true), &order, v);
-    choose(ui, n, at, next);
+    elect(ui, n, at, next);
 }
 
 /// A key at a list in place.
@@ -929,8 +901,9 @@ fn listed(ui: &mut Ui, n: &Rc<Node>, at: &At, list: &str, many: bool, key: &str)
     let Some(to) = stepped(&off, now, key, true).or_else(|| lettered(ui, list, &stops, now, key)) else { return };
     go(ui, list, &stops[to].id);
     // Not when picking asks the agent first: going through a list isn't asking.
-    if !many && !n.before() {
-        pick(ui, n, at, &all[to].choice.value);
+    let v = &all[to].choice.value;
+    if !many && !n.before() && !all[to].node.as_ref().is_some_and(|k| k.before()) && !among(&held, v) {
+        elect(ui, n, at, v.clone());
     }
 }
 
@@ -1154,6 +1127,8 @@ fn call(ui: &mut Ui, n: &Rc<Node>, at: &At, e: &Entry) {
 /// A line of a tree, with those in it.
 #[derive(Clone)]
 struct Leaf {
+    /// Its line's name.
+    id: String,
     /// What it's known by while it moves: its element's key, or its value.
     key: String,
     value: Value,
@@ -1167,18 +1142,15 @@ struct Leaf {
     /// It holds others, or could.
     branch: bool,
     kids: Vec<Leaf>,
+    /// The element that says it, and where that reads from.
     node: Option<Rc<Node>>,
+    at: At,
     row: Value,
     /// Where it is in what the tree is written from: its place among each level's.
     path: Vec<usize>,
 }
 
 impl Leaf {
-    /// Its line's name.
-    fn id(&self, tree: &str, at: &At) -> String {
-        self.node.as_ref().map_or_else(|| format!("{tree}/{}", self.key), |n| at.name(&n.key))
-    }
-
     fn each<'a>(&'a self, f: &mut impl FnMut(&'a Leaf)) {
         f(self);
         self.kids.iter().for_each(|k| k.each(f));
@@ -1205,24 +1177,31 @@ fn by_key<'a>(all: &'a [Leaf], key: &str) -> Option<&'a Leaf> {
     every(all).into_iter().find(|l| l.key == key)
 }
 
-fn of_row(row: &Value, path: Vec<usize>) -> Leaf {
-    let c = row_option(row);
-    let kids = row.get("children").and_then(Value::as_array);
-    Leaf {
-        key: c.name(),
-        sub: if c.sub.is_empty() { field(row, "detail") } else { c.sub },
-        value: c.value,
-        label: c.label,
-        icon: c.icon,
-        tone: field(row, "tone"),
-        off: c.off,
-        open: row.get("open").is_some_and(truthy),
-        branch: kids.is_some(),
-        kids: kids.into_iter().flatten().enumerate().map(|(k, r)| of_row(r, [path.as_slice(), &[k]].concat())).collect(),
-        node: None,
-        row: row.clone(),
-        path,
-    }
+/// Rows as lines, each said by the same element at every level when there's one, those among their `children` in them.
+fn of_rows(ui: &Ui, n: &Node, rows: Vec<Offer>, over: &[usize]) -> Vec<Leaf> {
+    let one = |o: Offer| {
+        let row = ui.store.row(&o.at).clone();
+        let path = [over, &[o.at.index()]].concat();
+        let opens = o.node.as_ref().filter(|k| k.prop("open").is_some() || k.options.iter().any(|w| w == "open"));
+        Leaf {
+            id: String::new(),
+            key: o.opt.name(),
+            sub: o.opt.sub,
+            value: o.opt.value,
+            label: o.opt.label,
+            icon: o.opt.icon,
+            tone: field(&row, "tone"),
+            off: o.opt.off || o.node.as_ref().is_some_and(|k| flag(ui, k, "disabled", &o.at)),
+            open: opens.map_or_else(|| row.get("open").is_some_and(truthy), |k| flag(ui, k, "open", &o.at)),
+            branch: row.get("children").is_some_and(Value::is_array),
+            kids: of_rows(ui, n, ui.store.offers_in(n, &o.at, "children"), &path),
+            node: o.node,
+            at: o.at,
+            row,
+            path,
+        }
+    };
+    rows.into_iter().map(one).collect()
 }
 
 fn of_node(ui: &Ui, n: &Rc<Node>, at: &At, path: Vec<usize>) -> Leaf {
@@ -1230,10 +1209,11 @@ fn of_node(ui: &Ui, n: &Rc<Node>, at: &At, path: Vec<usize>) -> Leaf {
     let given = ui.store.prop(n, "value", at).into_owned();
     let kids = inside(&n.kids);
     Leaf {
+        id: at.name(&n.key),
         key: n.key.clone(),
         value: if given.is_null() { Value::String(label.clone()) } else { given },
         label,
-        sub: ui.store.said(n, "sub", at),
+        sub: ui.store.second(n, at),
         icon: ui.store.said(n, "icon", at),
         tone: String::new(),
         off: flag(ui, n, "disabled", at),
@@ -1241,6 +1221,7 @@ fn of_node(ui: &Ui, n: &Rc<Node>, at: &At, path: Vec<usize>) -> Leaf {
         branch: !kids.is_empty(),
         kids: kids.into_iter().enumerate().map(|(k, n)| of_node(ui, &n, at, [path.as_slice(), &[k]].concat())).collect(),
         node: Some(n.clone()),
+        at: at.clone(),
         row: Value::Null,
         path,
     }
@@ -1255,7 +1236,7 @@ fn inside(kids: &[Rc<Node>]) -> Vec<Rc<Node>> {
 /// twice is told apart by what it's in ("src/index.ts").
 fn leaves(ui: &Ui, n: &Node, at: &At) -> Vec<Leaf> {
     let mut all: Vec<Leaf> = if n.bind.is_some() {
-        ui.store.rows(n).iter().map(|(k, r)| of_row(r, vec![*k])).collect()
+        of_rows(ui, n, ui.store.offers(n, at), &[])
     } else {
         let own = inside(&n.kids).iter().enumerate().map(|(k, n)| of_node(ui, n, at, vec![k])).collect();
         moved_to(own, &ui.held(&format!("{}.shape", at.name(&n.key))).value)
@@ -1266,7 +1247,7 @@ fn leaves(ui: &Ui, n: &Node, at: &At) -> Vec<Leaf> {
     }
     apart(&mut all, "", &seen);
     if n.bind.is_some() {
-        rekey(&mut all, &mut HashSet::new());
+        rekey(&mut all, &at.name(&n.key), &mut HashSet::new());
     }
     all
 }
@@ -1281,14 +1262,15 @@ fn apart(all: &mut [Leaf], over: &str, seen: &HashMap<String, usize>) {
     }
 }
 
-/// A row is known by its value, once.
-fn rekey(all: &mut [Leaf], taken: &mut HashSet<String>) {
+/// A row is known by its value, once, and its line is named by that: it keeps its name wherever it's moved.
+fn rekey(all: &mut [Leaf], tree: &str, taken: &mut HashSet<String>) {
     for l in all {
         l.key = text(&l.value).into_owned();
         while !taken.insert(l.key.clone()) {
             l.key.push('~');
         }
-        rekey(&mut l.kids, taken);
+        l.id = format!("{tree}/{}", l.key);
+        rekey(&mut l.kids, tree, taken);
     }
 }
 
@@ -1342,14 +1324,14 @@ fn in_sight<'a>(ui: &Ui, tree: &str, all: &'a [Leaf], every: bool) -> Vec<(&'a L
     out
 }
 
-fn leaf_stops(tree: &str, at: &At, seen: &[(&Leaf, usize)], held: &[Value]) -> Vec<Stop> {
-    seen.iter().map(|(l, _)| Stop { id: l.id(tree, at), label: l.label.clone(), off: l.off, picked: among(held, &l.value) }).collect()
+fn leaf_stops(seen: &[(&Leaf, usize)], held: &[Value]) -> Vec<Stop> {
+    seen.iter().map(|(l, _)| Stop { id: l.id.clone(), label: l.label.clone(), off: l.off, picked: among(held, &l.value) }).collect()
 }
 
 /// A key at a tree: up and down its lines, right into one and left out of it, a letter to the next by that name.
-fn walk(ui: &mut Ui, tree: &str, at: &At, all: &[Leaf], every: bool, held: &[Value], key: &str) {
+fn walk(ui: &mut Ui, tree: &str, all: &[Leaf], every: bool, held: &[Value], key: &str) {
     let seen = in_sight(ui, tree, all, every);
-    let stops = leaf_stops(tree, at, &seen, held);
+    let stops = leaf_stops(&seen, held);
     let Some(now) = stop(ui, tree, &stops) else { return };
     let (l, deep) = seen[now];
     let open = is_open(ui, tree, l, every);
@@ -1433,7 +1415,7 @@ fn shift(ui: &mut Ui, n: &Rc<Node>, at: &At, key: &str, into: Option<&str>, inde
     let taken = level(&mut rows, &from[..d]).filter(|a| from[d] < a.len()).map(|a| a.remove(from[d]));
     let Some((taken, list)) = taken.zip(level(&mut rows, &to[..to.len() - 1])) else { return };
     list.insert(to[to.len() - 1].min(list.len()), taken);
-    let (bind, key, into, line) = (n.bind.clone(), format!("{tree}.shape"), over.map(|o| o.key.clone()), l.id(&tree, at));
+    let (bind, key, into, line) = (n.bind.clone(), format!("{tree}.shape"), over.map(|o| o.key.clone()), l.id.clone());
     let write = move |ui: &mut Ui| {
         match &bind {
             Some(name) => ui.set(name, rows.clone()),
@@ -1465,7 +1447,7 @@ fn nudge(ui: &mut Ui, n: &Rc<Node>, at: &At, key: &str) {
     let all = leaves(ui, n, at);
     let every_open = flag(ui, n, "open", at);
     let seen = in_sight(ui, &tree, &all, every_open);
-    let Some(now) = stop(ui, &tree, &leaf_stops(&tree, at, &seen, &chosen(ui, n, at, true))) else { return };
+    let Some(now) = stop(ui, &tree, &leaf_stops(&seen, &chosen(ui, n, at, true))) else { return };
     let l = seen[now].0;
     let over = every(&all).into_iter().find(|o| o.kids.iter().any(|k| k.key == l.key));
     let beside = over.map_or(all.as_slice(), |o| &o.kids);
@@ -1513,7 +1495,7 @@ impl Cx<'_> {
         let all = leaves(self.ui, n, &i.at);
         let (checks_, many, open) = (self.on(n, "checks", i), self.on(n, "multiple", i), self.on(n, "open", i));
         let held = chosen(self.ui, n, &i.at, checks_ || many);
-        let stops = leaf_stops(&id, &i.at, &in_sight(self.ui, &id, &all, open), &held);
+        let stops = leaf_stops(&in_sight(self.ui, &id, &all, open), &held);
         let g = Grown {
             stop: stop(self.ui, &id, &stops).map(|k| stops[k].id.clone()).unwrap_or_default(),
             opens: all.iter().any(|l| l.branch),
@@ -1552,12 +1534,12 @@ impl Cx<'_> {
                 let (all, held) = (leaves(ui, &n, &at), chosen(ui, &n, &at, several));
                 if key == " " {
                     let seen = in_sight(ui, &id, &all, open);
-                    if let Some(k) = stop(ui, &id, &leaf_stops(&id, &at, &seen, &held)) {
+                    if let Some(k) = stop(ui, &id, &leaf_stops(&seen, &held)) {
                         check_all(ui, &n, &at, &seen[k].0.key);
                     }
                     return;
                 }
-                walk(ui, &id, &at, &all, open, &held, key);
+                walk(ui, &id, &all, open, &held, key);
             });
         }
         Some(self.headed(n, i, v))
@@ -1581,8 +1563,7 @@ impl Cx<'_> {
 
     /// A line of a tree, and while it's open those in it.
     fn leaf(&mut self, n: &Rc<Node>, i: &In, l: &Leaf, deep: usize, g: &Grown) -> View {
-        let s = self.sizes();
-        let id = l.id(&g.id, &i.at);
+        let (s, id) = (self.sizes(), &l.id);
         let open = is_open(self.ui, &g.id, l, g.open);
         let mut kids = vec![self.leaf_line(n, i, l, deep, open, g)];
         if open {
@@ -1600,15 +1581,11 @@ impl Cx<'_> {
     }
 
     fn leaf_line(&mut self, n: &Rc<Node>, i: &In, l: &Leaf, deep: usize, open: bool, g: &Grown) -> View {
-        let (s, look, id) = (self.sizes(), self.look(), l.id(&g.id, &i.at));
+        let (s, look, id) = (self.sizes(), self.look(), l.id.clone());
         let off = g.off || l.off;
         let (on, some) = if g.checks { checked(l, &g.on.iter().map(String::as_str).collect()) } else { (among(&g.held, &l.value), false) };
-        let inner = In { picked: on, held: true, off, ..i.framed() };
-        let t = match &l.node {
-            Some(k) => self.tokens(k, &inner),
-            None if l.tone.is_empty() => Tokens::default(),
-            None => Tokens(vec![("tone".into(), Value::String(l.tone.clone()))]),
-        };
+        let inner = In { at: l.at.clone(), picked: on, held: true, off, ..i.framed() };
+        let t = self.styled_line(l.node.as_ref(), &l.tone, &inner);
         let mut kids = vec![];
         if g.opens || deep > 0 {
             kids.push(self.list_opener(&id, l.branch.then_some(open)));
@@ -1620,6 +1597,10 @@ impl Cx<'_> {
             kids.push(self.glyph(format!("{id}.i"), &l.icon, Some(&look.ink2)));
         }
         kids.extend(self.named(&id, &l.label, &l.sub, &t));
+        // What a row's element holds is at its line's end; a written one's are the lines in it.
+        if let Some(k) = l.node.as_ref().filter(|_| n.bind.is_some()) {
+            kids.extend(self.each(&k.kids, &inner.line()));
+        }
         let wash = on && !g.checks;
         let mut v = View::across(&id, 6., kids).style(|st| {
             st.min_h = Some(Len::Pt(s.row));
@@ -1648,7 +1629,7 @@ impl Cx<'_> {
     }
 
     fn leaf_hands(&mut self, n: &Rc<Node>, i: &In, l: &Leaf, open: bool, g: &Grown) {
-        let id = l.id(&g.id, &i.at);
+        let id = l.id.clone();
         self.follows(&g.id, &id);
         if l.branch {
             let (tree, key) = (g.id.clone(), l.key.clone());
@@ -1662,13 +1643,13 @@ impl Cx<'_> {
                 }
             });
         }
-        let (n, at, tree, key, value, node) = (n.clone(), i.at.clone(), g.id.clone(), l.key.clone(), l.value.clone(), l.node.clone());
+        let (n, at, tree, key, value) = (n.clone(), i.at.clone(), g.id.clone(), l.key.clone(), l.value.clone());
         let (branch, checks, many) = (l.branch, g.checks, g.many);
-        let acts = node.as_ref().is_some_and(|k| self.acts(k, i));
+        let own = l.node.clone().filter(|k| does(self.ui, k, &l.at)).map(|k| (k, l.at.clone()));
         self.on_press(&id, move |ui| {
             if branch {
                 set_open(ui, &tree, &key, !open);
-            } else if checks && !acts {
+            } else if checks && own.is_none() {
                 check_all(ui, &n, &at, &key);
             }
             if many && !checks {
@@ -1679,13 +1660,8 @@ impl Cx<'_> {
             } else if !checks {
                 pick(ui, &n, &at, &value);
             }
-            if let Some(k) = node.as_ref().filter(|_| acts) {
-                let href = ui.store.said(k, "href", &at);
-                if !href.is_empty() {
-                    ui.open(&href);
-                }
-                writes(ui, k, &at);
-                ui.fire(k, &at, Press { value: value.clone(), ..Press::default() });
+            if let Some((k, place)) = &own {
+                own_first(ui, k, place, value.clone(), |_| {});
             }
         });
     }
@@ -1708,19 +1684,19 @@ impl Cx<'_> {
     /// Spans of time as bars on one scale, each in what it's part of, how long it took at its line's end.
     pub fn waterfall(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let (s, id, off) = (self.sizes(), self.id(n, i), self.off(n, i));
-        let all = nested(&self.ui.store.rows(n));
+        let all = nested(self.ui, n, &i.at);
         let spans: Vec<(f64, f64)> = every(&all).into_iter().map(|l| span(&l.row)).collect();
         let from = spans.iter().map(|s| s.0).reduce(f64::min).unwrap_or(0.);
         let to = spans.iter().map(|s| s.0 + s.1).reduce(f64::max).unwrap_or(0.);
         let scale = Scale { from, to, mark: self.num(n, "mark", i) };
         let held = chosen(self.ui, n, &i.at, false);
         let seen = in_sight(self.ui, &id, &all, true);
-        let stops = leaf_stops(&id, &i.at, &seen, &held);
+        let stops = leaf_stops(&seen, &held);
         let at = stop(self.ui, &id, &stops);
         let opens = seen.iter().any(|(l, _)| l.branch);
         let mut lines = vec![self.axis(n, i, &scale)];
         for (k, (l, deep)) in seen.iter().enumerate() {
-            let line = l.id(&id, &i.at);
+            let line = l.id.clone();
             let mut v = self.span_line(n, i, l, (*deep, opens), &scale);
             v.on.focus = Some(if at == Some(k) { Focus::Tab } else { Focus::Quiet });
             v.on.press = !off;
@@ -1753,7 +1729,7 @@ impl Cx<'_> {
             let (n, at) = (n.clone(), i.at.clone());
             self.hand(&id.clone(), move |ui, e| {
                 if let Event::Key { key } = e {
-                    walk(ui, &id, &at, &nested(&ui.store.rows(&n)), true, &chosen(ui, &n, &at, false), key);
+                    walk(ui, &id, &nested(ui, &n, &at), true, &chosen(ui, &n, &at, false), key);
                 }
             });
         }
@@ -1797,8 +1773,7 @@ impl Cx<'_> {
     }
 
     fn span_line(&self, n: &Node, i: &In, l: &Leaf, (deep, opens): (usize, bool), scale: &Scale) -> View {
-        let (s, look, tree) = (self.sizes(), &self.look, self.id(n, i));
-        let id = l.id(&tree, &i.at);
+        let (s, look, id, tree) = (self.sizes(), &self.look, l.id.clone(), self.id(n, i));
         let (start, long) = span(&l.row);
         let ink = Tone::of(&l.tone).map(|t| t.lamp(look)).or_else(|| look.series.first().cloned()).unwrap_or_else(|| look.ink.clone());
         let mut name = vec![];
@@ -1838,9 +1813,9 @@ fn span(row: &Value) -> (f64, f64) {
 }
 
 /// Spans, each in the one its `parent` names, or that has it among its `children`.
-fn nested(rows: &[(usize, Value)]) -> Vec<Leaf> {
-    let mut all: Vec<Leaf> = rows.iter().map(|(k, r)| of_row(r, vec![*k])).collect();
-    rekey(&mut all, &mut HashSet::new());
+fn nested(ui: &Ui, n: &Node, at: &At) -> Vec<Leaf> {
+    let mut all = of_rows(ui, n, ui.store.offers(n, at), &[]);
+    rekey(&mut all, &at.name(&n.key), &mut HashSet::new());
     let named: HashMap<String, usize> = all.iter().enumerate().rev().map(|(k, l)| (text(&l.value).into_owned(), k)).collect();
     let over: Vec<Option<usize>> = all.iter().enumerate().map(|(k, l)| named.get(&field(&l.row, "parent")).copied().filter(|o| *o != k)).collect();
     fn of(k: usize, all: &[Leaf], over: &[Option<usize>]) -> Leaf {
@@ -1882,9 +1857,24 @@ impl Scale {
 
 // ---------------------------------------------------------------- orders to follow
 
+/// A step that can be gone to: its element and where that reads from, and its name.
+type Reached = ((Rc<Node>, In), String);
+
+/// Goes to a step, once what it does of its own is done.
+fn step_to(ui: &mut Ui, n: &Rc<Node>, at: &At, ((step, i), name): &Reached) {
+    let to = Value::String(name.clone());
+    if !does(ui, step, &i.at) || among(&chosen(ui, n, at, false), &to) {
+        return pick(ui, n, at, &to);
+    }
+    let (n, at, v) = (n.clone(), at.clone(), to.clone());
+    own_first(ui, step, &i.at, to, move |ui| pick(ui, &n, &at, &v));
+}
+
 /// Something on a timeline.
 struct Happened {
     id: String,
+    /// What its action hears: its `value:`, else its title.
+    value: Value,
     title: String,
     detail: String,
     time: String,
@@ -1978,33 +1968,37 @@ impl Cx<'_> {
     /// the line is which step of how many. Those ahead are reached one at a time, unless it's `free`.
     pub fn stepper(&mut self, n: &Rc<Node>, i: &In, _: &Tokens) -> Option<View> {
         let (s, id) = (self.sizes(), self.id(n, i));
-        let steps: Vec<Rc<Node>> = n.kids.iter().filter(|k| (k.kind == "step" || (k.kind != "data" && k.text.is_some())) && self.there(k, i)).cloned().collect();
+        let repeats = self.repeats(n, i).is_some();
+        let steps = self.listed(n, i, |k| k.kind == "step" || k.text.is_some());
         if steps.is_empty() {
             return None;
         }
-        let names: Vec<String> = steps.iter().map(|k| self.step_name(k, i)).collect();
+        let names: Vec<String> = steps.iter().map(|(k, i)| self.known(k, i, repeats)).collect();
         let held = text(&self.first(n, i)).into_owned();
         let found = names.iter().position(|v| *v == held);
         if let (None, Some(own)) = (found, &n.id) {
             self.out.seeds.push((own.clone(), Value::String(names[0].clone())));
         }
         let now = found.unwrap_or(0);
-        let off: Vec<bool> = steps.iter().map(|k| self.off(k, i)).collect();
-        let how: Vec<Step> = (0..steps.len())
-            .map(|k| match k {
+        let off: Vec<bool> = steps.iter().map(|(k, i)| self.off(k, i)).collect();
+        let how: Vec<Step> = steps
+            .iter()
+            .enumerate()
+            .map(|(k, (step, i))| match k {
                 k if k == now => Step::Now,
-                k if k < now || self.on(&steps[k], "completed", i) || self.on(&steps[k], "done", i) => Step::Done,
+                k if k < now || self.on(step, "completed", i) || self.on(step, "done", i) => Step::Done,
                 _ => Step::Ahead,
             })
             .collect();
         let free = self.on(n, "free", i) || (n.prop("linear").is_some() && !self.on(n, "linear", i));
         let reach = |k: usize| !off[k] && (free || k <= now + 1 || (now + 1..k).all(|b| off[b] || how[b] == Step::Done));
         let down = self.on(n, "vertical", i);
+        let (this, place) = &steps[now];
         let head = if self.phone() && !down {
-            let sub = self.said(&steps[now], "sub", i);
+            let sub = self.second(this, place);
             let mut words = vec![
                 self.words(format!("{id}.count"), format!("Step {} of {}", now + 1, steps.len()), s.small, Some(&self.look.ink2)),
-                self.words(format!("{id}.title"), self.label(&steps[now], i), s.title, None).said(|s| s.role = Some(Role::Heading)),
+                self.words(format!("{id}.title"), self.worded(this, place), s.title, None).said(|s| s.role = Some(Role::Heading)),
             ];
             if !sub.is_empty() {
                 words.push(self.words(format!("{id}.titled"), sub, s.small, Some(&self.look.ink2)));
@@ -2026,32 +2020,29 @@ impl Cx<'_> {
             .said(|s| s.role = Some(Role::List))
         };
         let mut kids = vec![head.edge(2, Weight::Hair)];
-        kids.extend(self.node(&steps[now], &In { lay: Lay::Down, flush: i.alone(), set: false, ..i.clone() }));
-        let back = (0..now).rev().find(|k| !off[*k]).map(|k| names[k].clone());
-        let next = (now + 1..steps.len()).find(|k| !off[*k]).map(|k| names[k].clone());
+        kids.extend(self.node(this, &In { lay: Lay::Down, flush: i.alone(), set: false, ..place.clone() }));
+        let to = |k: usize| (steps[k].clone(), names[k].clone());
+        let back = (0..now).rev().find(|k| !off[*k]).map(to);
+        let next = (now + 1..steps.len()).find(|k| !off[*k]).map(to);
         kids.push(self.steps_on(n, i, back, next, now + 1 == steps.len()));
         let label = [self.said(n, "label", i), self.label(n, i), "Steps".into()].into_iter().find(|w| !w.is_empty()).unwrap_or_default();
         let v = View::down(&id, 0., kids).said(|s| (s.role, s.label) = (Some(Role::Group), label));
         Some(self.told(n, i, v))
     }
 
-    /// What a step is known by: its `value:`, its id, its name.
-    fn step_name(&self, k: &Node, i: &In) -> String {
-        [self.said(k, "value", i), k.id.clone().unwrap_or_default(), self.said(k, "id", i), self.label(k, i)].into_iter().find(|w| !w.is_empty()).unwrap_or_else(|| k.key.clone())
-    }
-
-    fn step(&mut self, n: &Rc<Node>, i: &In, step: &Rc<Node>, (k, name): (usize, &str), how: Step, reach: bool) -> View {
+    fn step(&mut self, n: &Rc<Node>, i: &In, one: &(Rc<Node>, In), (k, name): (usize, &str), how: Step, reach: bool) -> View {
+        let (step, place) = one;
         let (s, l) = (self.sizes(), self.look());
         let id = format!("{}.step.{name}", self.id(n, i));
         let ink = if how == Step::Now { &l.ink } else { &l.ink2 };
-        let glyph = if how == Step::Done { "check".into() } else { self.said(step, "icon", i) };
+        let glyph = if how == Step::Done { "check".into() } else { self.said(step, "icon", place) };
         let first = if glyph.is_empty() {
             self.words(format!("{id}.n"), (k + 1).to_string(), if how == Step::Now { s.body.weight(600) } else { s.body }, Some(ink)).style(|s| s.keep = true)
         } else {
             self.glyph(format!("{id}.i"), &glyph, Some(ink))
         };
-        let mut words = vec![self.words(format!("{id}.t"), self.label(step, i), if how == Step::Now { s.body.weight(600) } else { s.body }, Some(ink))];
-        let sub = self.said(step, "sub", i);
+        let mut words = vec![self.words(format!("{id}.t"), self.worded(step, place), if how == Step::Now { s.body.weight(600) } else { s.body }, Some(ink))];
+        let sub = self.second(step, place);
         if !sub.is_empty() {
             words.push(self.words(format!("{id}.s"), sub, s.small, Some(&l.ink2)));
         }
@@ -2067,7 +2058,7 @@ impl Cx<'_> {
         let on = reach && !self.off(n, i);
         v.said = Said {
             role: Some(Role::Button),
-            label: format!("{} {}", k + 1, self.label(step, i)),
+            label: format!("{} {}", k + 1, self.worded(step, place)),
             value: if how == Step::Done { "Complete".into() } else { String::new() },
             picked: Some(how == Step::Now),
             off: !on,
@@ -2075,14 +2066,14 @@ impl Cx<'_> {
         };
         if on {
             v.on.press = true;
-            let (n, at, name) = (n.clone(), i.at.clone(), Value::String(name.into()));
-            self.on_press(&id, move |ui| pick(ui, &n, &at, &name));
+            let (n, at, to) = (n.clone(), i.at.clone(), (one.clone(), name.to_string()));
+            self.on_press(&id, move |ui| step_to(ui, &n, &at, &to));
         }
         v
     }
 
     /// Back and Next, and on the last step what finishes it all.
-    fn steps_on(&mut self, n: &Rc<Node>, i: &In, back: Option<String>, next: Option<String>, last: bool) -> View {
+    fn steps_on(&mut self, n: &Rc<Node>, i: &In, back: Option<Reached>, next: Option<Reached>, last: bool) -> View {
         let (s, id, off) = (self.sizes(), self.id(n, i), self.off(n, i));
         let word = |cx: &Self, name: &str, or: &str| Some(cx.said(n, name, i)).filter(|w| !w.is_empty() && w != "true").unwrap_or_else(|| or.into());
         let finish = last && n.prop("finish").is_some();
@@ -2095,7 +2086,7 @@ impl Cx<'_> {
             kids.push(self.key(&key, look, &words, "").said(|s| s.off = off || to.is_none()));
             if let (Some(to), false) = (to, off) {
                 let (n, at) = (n.clone(), i.at.clone());
-                self.on_press(&key, move |ui| pick(ui, &n, &at, &Value::String(to.clone())));
+                self.on_press(&key, move |ui| step_to(ui, &n, &at, &to));
             }
         }
         if finish {
@@ -2145,19 +2136,20 @@ impl Cx<'_> {
     }
 
     fn happened(&self, n: &Node, i: &In) -> Vec<Happened> {
-        if n.bind.is_none() {
-            return n.kids.iter().filter(|k| matches!(k.kind.as_str(), "event" | "item" | "step") && self.there(k, i)).map(|k| self.event_node(k, i)).collect();
-        }
+        let own = |k: &Node| matches!(k.kind.as_str(), "event" | "item" | "step");
+        let Some(rows) = self.repeats(n, i).filter(|_| !n.kids.iter().any(|k| own(k))) else {
+            return self.listed(n, i, own).iter().map(|(k, i)| self.event_node(k, i)).collect();
+        };
         let fmt = self.said(n, "fmt", i);
-        let items = self.ui.store.items(n, &i.at).unwrap_or_default();
-        items
-            .into_iter()
+        rows.into_iter()
             .map(|it| {
                 let row = self.ui.store.row(&it.at);
                 let first = |keys: &[&str]| keys.iter().map(|k| field(row, k)).find(|w| !w.is_empty()).unwrap_or_default();
+                let title = first(&["title", "label", "name"]);
                 Happened {
                     id: it.at.name(&n.key),
-                    title: first(&["title", "label", "name"]),
+                    value: Value::String(title.clone()),
+                    title,
                     detail: first(&["detail", "description", "sub"]),
                     time: row.get("time").filter(|v| !blank(v)).map(|v| self.ui.store.shown(v, &fmt)).unwrap_or_default(),
                     status: first(&["status"]),
@@ -2172,10 +2164,12 @@ impl Cx<'_> {
 
     fn event_node(&self, k: &Rc<Node>, i: &In) -> Happened {
         let said = self.said(k, "status", i);
+        let title = self.worded(k, i);
         Happened {
             id: self.id(k, i),
-            title: self.label(k, i),
-            detail: self.said(k, "sub", i),
+            value: Some(self.prop(k, "value", i)).filter(|v| !v.is_null()).unwrap_or_else(|| Value::String(title.clone())),
+            title,
+            detail: self.second(k, i),
             time: Some(self.prop(k, "time", i)).filter(|v| !blank(v)).map(|v| self.ui.store.shown(&v, &self.said(k, "fmt", i))).unwrap_or_default(),
             status: if said.is_empty() { k.options.iter().find(|o| matches!(o.as_str(), "complete" | "current" | "upcoming")).cloned().unwrap_or_default() } else { said },
             icon: self.said(k, "icon", i),
@@ -2194,7 +2188,7 @@ impl Cx<'_> {
 
     /// `list`: the timeline it's on, which finishes it and hears it pressed.
     fn event_of(&mut self, list: Option<&Rc<Node>>, i: &In, h: &Happened, last: bool, across: bool) -> View {
-        let (s, id) = (self.sizes(), &h.id);
+        let (s, id, i) = (self.sizes(), &h.id, &i.at(&h.at));
         let own = h.node.as_ref().is_some_and(|k| self.acts(k, i));
         let presses = !i.off && !i.held && (own || list.is_some_and(|n| !n.events.is_empty() && !self.off(n, i))) && !h.node.as_ref().is_some_and(|k| self.off(k, i));
         let words = self.event_words(i, h, presses, across);
@@ -2233,13 +2227,13 @@ impl Cx<'_> {
         }
         if presses {
             v.on.press = true;
-            let title = Value::String(h.title.clone());
+            let value = h.value.clone();
             let e = Entry { node: h.node.clone(), id: id.clone(), ..Entry::of("", &h.at, Choice::default()) };
             let whole = list.or(h.node.as_ref()).cloned();
             let alone = list.is_none();
             self.on_press(id, move |ui| match &whole {
                 Some(n) if alone => press(ui, n, &e.at),
-                Some(n) => run(ui, n, &e, title.clone(), title.clone()),
+                Some(n) => run(ui, n, &e, value.clone(), value.clone()),
                 None => {}
             });
         }

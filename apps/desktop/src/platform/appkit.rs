@@ -19,6 +19,15 @@ pub fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
     view.window()
 }
 
+/// Whether the key being handled is one held down, coming again. gpui's interceptors aren't told.
+pub fn repeating() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    NSApplication::sharedApplication(mtm).currentEvent().is_some_and(|e| e.r#type() == objc2_app_kit::NSEventType::KeyDown && e.isARepeat())
+}
+
+/// AppKit says which key repeats when it's asked.
+pub fn hear_repeats() {}
+
 /// A window shows and hides at once: macOS's own zoom and fade when a window is ordered in or out is
 /// turned off, as everything else in the app moves only to show where something goes.
 pub fn still(window: &Window) {

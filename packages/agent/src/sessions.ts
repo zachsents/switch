@@ -258,7 +258,7 @@ const DELTA_CLOSE = "\n</brain-delta>"
 const deltaBlock = (inside: string) => `${DELTA_OPEN}${inside}${DELTA_CLOSE}`
 
 const SYSTEM = `
-A message may open with a <brain-delta> block: what changed elsewhere since you last looked, or what came up while you worked, including delegated tasks ending, and which of the user's words were dictated. Use what bears on the work; ignore the rest silently.`
+A message may open with a <brain-delta> block: what changed elsewhere since you last looked, or what came up while you worked, including delegated tasks ending, and which of the user's words were dictated. Use what bears on the work; ignore the rest silently. Its Now line is the time as the message came: never run date to learn it or put date before a command, unless the work itself needs the time since.`
 
 const kindOf = (b: unknown) => (typeof b === "object" && b !== null && "kind" in b ? b.kind : null)
 const wordsOf = (b: unknown) =>

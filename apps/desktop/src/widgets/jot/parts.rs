@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, App, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative};
 use serde_json::{Value, json};
 use switch_ui::kit::{self, Btn, Seg};
 use switch_ui::look::{Look, u};
@@ -372,6 +372,7 @@ pub fn widget(v: &View, app: &str, name: &str, input: &Value, p: &Pen, window: &
     let held = Host::held(&mut slot, &key, p.spot, p.depth + 1, cx);
     p.shared.nested.borrow_mut().insert(v.id.clone(), slot);
     if let Some(held) = held {
+        held.read(cx).shared.inside.set(true);
         return div().w_full().child(held).into_any_element();
     }
     let Some(surface) = host.read(cx).surface(&key) else { return div().into_any_element() };
@@ -635,13 +636,18 @@ fn model(v: &View, m: &Model, p: &Pen, window: &mut Window, cx: &mut App) -> Any
 fn fed(v: &View, f: &Feed, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement {
     let at = p.at(&v.id);
     let ratio = if f.ratio > 0. { f.ratio } else { 16. / 9. };
-    let (mut d, frame) = if f.src.is_empty() {
+    let (mut d, own) = if f.src.is_empty() {
         let from = feed::From { app: p.app.to_string(), tool: f.tool.clone(), args: house::record(&f.args), every: f64::from(f.every) };
-        let (frame, error) = if cx.has_global::<crate::net::Net>() || cfg!(feature = "shot") && std::env::var_os("SWITCH_GPUI_FEED").is_some() { feed::now(&from, &at, window, cx) } else { (None, None) };
-        let size = frame.as_ref().map(|f| f.image.size(0));
+        let feed::Now { frame, error, own } = if cx.has_global::<crate::net::Net>() || cfg!(feature = "shot") && std::env::var_os("SWITCH_GPUI_FEED").is_some() { feed::now(&from, &at, window, cx) } else { feed::Now::default() };
         // What a press on it said is said alone: the two would meet on a short one.
         let error = error.filter(|_| f.error.is_empty());
-        (feed::framed(frame, error, ratio, &p.look), size.map(|s| (s.width.0 as f32, s.height.0 as f32)))
+        // One a person's hands are on is shown whole, in a box of its own shape: they reach every corner.
+        let own = own.filter(|_| f.inputs);
+        let d = match own {
+            Some((w, h)) => feed::framed(frame, error, w / h, ObjectFit::Fill, &p.look),
+            None => feed::framed(frame, error, ratio, ObjectFit::Cover, &p.look),
+        };
+        (d, own)
     } else {
         let mut d = div().relative().w_full().overflow_hidden().bg(p.look.black);
         d.style().aspect_ratio = Some(ratio);
@@ -650,10 +656,8 @@ fn fed(v: &View, f: &Feed, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEle
     if !f.label.is_empty() && !p.hushed {
         d = d.child(div().id(at.id("said")).absolute().size_full().role(gpui::Role::Image).aria_label(f.label.clone()));
     }
-    if f.inputs
-        && let Some((w, h)) = frame
-    {
-        d = d.child(inputs(v, (w, h), p, cx));
+    if let Some(own) = own {
+        d = d.child(super::hands::hands(v, own, p, window, cx));
     }
     let mut pen = p.clone();
     pen.look = row::on_picture(&p.look);
@@ -692,75 +696,6 @@ fn fed(v: &View, f: &Feed, p: &Pen, window: &mut Window, cx: &mut App) -> AnyEle
         d.child(div().absolute().bottom_0().left_0().right_0().children(wrong).children(band))
     })
     .into_any_element()
-}
-
-/// The person's presses, wheel and keys on a feed, in its picture's own pixels.
-fn inputs(v: &View, (w, h): (f32, f32), p: &Pen, cx: &mut App) -> AnyElement {
-    let at = p.at(&v.id);
-    let focus = p.shared.focus_of(&v.id, cx);
-    let room = format!("{}:inputs", v.id);
-    let to = {
-        let (p, id, room) = (p.clone(), v.id.clone(), room.clone());
-        // Where the pointer is on the picture, which covers its box.
-        move |kind: &str, at: gpui::Point<gpui::Pixels>, more: Value, cx: &mut App| {
-            let b = p.shared.box_of(&room).unwrap_or_default();
-            let (bw, bh) = (f32::from(b.size.width).max(1.), f32::from(b.size.height).max(1.));
-            let s = (bw / w).max(bh / h);
-            let x = (f32::from(at.x - b.origin.x) - (bw - w * s) / 2.) / s;
-            let y = (f32::from(at.y - b.origin.y) - (bh - h * s) / 2.) / s;
-            let mut value = json!({ "kind": kind, "x": x.clamp(0., w).round(), "y": y.clamp(0., h).round() });
-            if let (Value::Object(v), Value::Object(m)) = (&mut value, more) {
-                v.extend(m);
-            }
-            p.send(&id, Event::Input { value }, cx);
-        }
-    };
-    let (click, wheel) = (to.clone(), to);
-    let (p2, id2) = (p.clone(), v.id.clone());
-    let (shared, f2) = (p.shared.clone(), focus.clone());
-    div()
-        .id(at.id("inputs"))
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .cursor_pointer()
-        .track_focus(&focus.tab_index(0).tab_stop(true))
-        .child(gpui::canvas(move |b, _, _| { shared.boxes.borrow_mut().insert(room, b); }, |_, _, _, _| {}).size_full())
-        .on_mouse_down(MouseButton::Left, move |e, window, cx| {
-            window.focus(&f2, cx);
-            click("click", e.position, json!({ "count": e.click_count }), cx);
-        })
-        .on_scroll(move |e, window, cx| {
-            cx.stop_propagation();
-            let d = e.delta.pixel_delta(window.line_height());
-            wheel("wheel", e.position, json!({ "dx": -f32::from(d.x), "dy": -f32::from(d.y) }), cx);
-        })
-        .on_key_down(move |e, _, cx| {
-            let k = &e.keystroke;
-            // The window's own shortcuts stay its own.
-            if k.modifiers.platform || k.modifiers.control || k.key == "tab" {
-                return;
-            }
-            cx.stop_propagation();
-            let value = match k.key_char.as_deref().filter(|c| !c.chars().any(char::is_control)) {
-                Some(text) => json!({ "kind": "text", "text": text }),
-                None => json!({ "kind": "key", "key": web_key(&k.key), "mods": super::on::mods(&k.modifiers) }),
-            };
-            p2.send(&id2, Event::Input { value }, cx);
-        })
-        .into_any_element()
-}
-
-/// A key as the web names it.
-fn web_key(k: &str) -> String {
-    match k {
-        "up" | "down" | "left" | "right" => format!("Arrow{}{}", k[..1].to_uppercase(), &k[1..]),
-        "pageup" => "PageUp".into(),
-        "pagedown" => "PageDown".into(),
-        k if k.len() > 1 => format!("{}{}", k[..1].to_uppercase(), &k[1..]),
-        k => k.into(),
-    }
 }
 
 // ---------------------------------------------------------------- charts
@@ -842,12 +777,5 @@ mod tests {
         assert_eq!(widest("$1.50", 12.), "$12.00");
         assert_eq!(widest("40%", 100.), "100%");
         assert_eq!(widest("", 100.), "");
-    }
-
-    #[test]
-    fn keys_go_to_a_feed_by_the_webs_names() {
-        assert_eq!(web_key("up"), "ArrowUp");
-        assert_eq!(web_key("pagedown"), "PageDown");
-        assert_eq!(web_key("enter"), "Enter");
     }
 }

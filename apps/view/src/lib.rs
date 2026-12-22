@@ -10,6 +10,8 @@ mod look;
 #[cfg(test)]
 mod made;
 mod make;
+#[cfg(test)]
+mod rows;
 pub mod sample;
 pub mod ui;
 pub mod view;

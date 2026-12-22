@@ -23,7 +23,7 @@ use std::rc::Rc;
 
 use jot_blocks::shader::Shader;
 use jot_runtime::store::Item;
-use jot_runtime::value::{blank, number, text, truthy};
+use jot_runtime::value::{blank, number, same, text, truthy};
 use jot_runtime::{At, Expr, Node, Style as Tokened};
 use serde_json::Value;
 
@@ -290,6 +290,14 @@ impl<'u> Cx<'u> {
 
     pub fn label(&self, n: &Node, i: &In) -> String {
         self.ui.store.label(n, &i.at)
+    }
+
+    /// Its second string, its figures in its `fmt:` as those in its words are.
+    pub fn second(&self, n: &Node, i: &In) -> String {
+        match n.sub() {
+            Some(e) if matches!(*self.ui.store.eval(e, &i.at), Value::Bool(false)) => String::new(),
+            _ => self.ui.store.second(n, &i.at),
+        }
     }
 
     /// What a screen reader calls it: `label:`, its words, those of its `label for:`, its `#id`.
@@ -581,6 +589,40 @@ impl<'u> Cx<'u> {
         kids.iter().filter_map(|k| self.node(k, i)).collect()
     }
 
+    /// The elements a container that draws its own lines lists (tabs, events, steps): its kids, each for every one of
+    /// its rows when it repeats, with where they read from.
+    pub fn listed(&self, n: &Node, i: &In, what: impl Fn(&Node) -> bool) -> Vec<(Rc<Node>, In)> {
+        let places = self.repeats(n, i).map_or_else(|| vec![i.clone()], |rows| rows.iter().map(|it| i.at(&it.at)).collect());
+        let mut out = vec![];
+        for i in places {
+            out.extend(n.kids.iter().filter(|k| self.drawn(k) && what(k) && self.there(k, &i)).map(|k| (k.clone(), i.clone())));
+        }
+        out
+    }
+
+    /// What one of those is called: its string, else its value's words.
+    pub fn worded(&self, n: &Node, i: &In) -> String {
+        match &n.value {
+            Some(e) if n.text.is_none() => self.ui.store.shown(&self.ui.store.eval(e, &i.at), &self.said(n, "fmt", i)),
+            _ => self.label(n, i),
+        }
+    }
+
+    /// What one of those is known by in the `#id` of what lists it: its `value:`, its id, what it's called. The one
+    /// written for every row has an id that doesn't say which.
+    pub fn known(&self, n: &Node, i: &In, repeats: bool) -> String {
+        let id = n.id.clone().filter(|_| !repeats).unwrap_or_default();
+        [self.said(n, "value", i), id, self.said(n, "id", i), self.worded(n, i)].into_iter().find(|w| !w.is_empty()).unwrap_or_else(|| self.id(n, i))
+    }
+
+    /// Its kids along a bar, each of a row's on its own.
+    pub fn spread(&mut self, n: &Rc<Node>, i: &In) -> Vec<View> {
+        if let Some(kids) = self.group(n, i) {
+            return kids;
+        }
+        self.listed(n, i, |_| true).iter().filter_map(|(k, i)| self.node(k, i)).collect()
+    }
+
     /// The rows it draws its kids for; none when it draws them once.
     pub fn repeats(&self, n: &Node, i: &In) -> Option<Vec<Item>> {
         self.ui.store.items(n, &i.at)
@@ -628,7 +670,7 @@ impl<'u> Cx<'u> {
 
     /// Whether a press on it does anything.
     pub fn acts(&self, n: &Node, i: &In) -> bool {
-        !n.events.is_empty() || ["open", "copy", "toggles", "opens", "set", "inc", "dec"].iter().any(|k| n.prop(k).is_some()) || !self.said(n, "href", i).is_empty() || !self.said(n, "action", i).trim().is_empty()
+        does(self.ui, n, &i.at)
     }
 
     /// Makes an element that isn't a control take the press its line says it does.
@@ -805,6 +847,12 @@ pub(crate) fn icon(name: &str) -> (String, String) {
     (if path.is_some() { name } else { "sparkle" }.into(), path.or_else(|| jot_runtime::icons::icon("sparkle")).unwrap_or_default().into())
 }
 
+/// Whether a press on an element does anything.
+pub(crate) fn does(ui: &Ui, n: &Node, at: &At) -> bool {
+    let says = |k: &str| !matches!(*ui.store.prop(n, k, at), Value::Bool(false)) && !ui.store.said(n, k, at).trim().is_empty();
+    !n.events.is_empty() || ["open", "copy", "toggles", "opens", "set", "inc", "dec"].iter().any(|k| n.prop(k).is_some()) || says("href") || says("action")
+}
+
 /// A press of an element: asked again first when it says `confirm:`, then what it copies, opens, flips
 /// and steps, then its actions.
 pub(crate) fn press(ui: &mut Ui, n: &Rc<Node>, at: &At) {
@@ -848,6 +896,51 @@ pub(crate) fn choose(ui: &mut Ui, n: &Rc<Node>, at: &At, value: Value) {
     }
     ui.put(n, at, value.clone());
     ui.fire(n, at, Press { value, ..Press::default() });
+}
+
+/// The same for one that offers choices: the one that's put in, or taken out, does what it does of its own first.
+pub(crate) fn elect(ui: &mut Ui, n: &Rc<Node>, at: &At, value: Value) {
+    let next = match &value {
+        Value::Array(a) => a.clone(),
+        v if blank(v) => vec![],
+        v => vec![v.clone()],
+    };
+    let now = lists::chosen(ui, n, at, value.is_array());
+    let changed = next.iter().find(|v| !lists::among(&now, v)).or_else(|| now.iter().find(|v| !lists::among(&next, v))).cloned();
+    let own = changed.as_ref().and_then(|v| ui.store.offers(n, at).into_iter().find(|o| same(&o.opt.value, v))).and_then(|o| Some((o.node?, o.at)));
+    match own.filter(|(k, place)| does(ui, k, place)) {
+        Some((k, place)) => {
+            let (n, at) = (n.clone(), at.clone());
+            own_first(ui, &k, &place, changed.unwrap_or_default(), move |ui| choose(ui, &n, &at, value.clone()));
+        }
+        None => choose(ui, n, at, value),
+    }
+}
+
+/// What one of a list does of its own when it's picked: its actions, asked first when they ask, then what it copies,
+/// opens and writes, and after that the rest.
+pub(crate) fn own_first(ui: &mut Ui, n: &Rc<Node>, at: &At, value: Value, rest: impl Fn(&mut Ui) + 'static) {
+    if ui.pending(&at.name(&n.key)) {
+        return;
+    }
+    let (k, place) = (n.clone(), at.clone());
+    let rest = move |ui: &mut Ui| {
+        if k.prop("copy").is_some() {
+            ui.copy(&k, &place);
+        }
+        let href = ui.store.said(&k, "href", &place);
+        if !href.is_empty() {
+            ui.open(&href);
+        }
+        writes(ui, &k, &place);
+        rest(ui);
+    };
+    if n.before() {
+        ui.fire(n, at, Press { value, then: Some(when_done(move |ui, _| rest(ui))), ..Press::default() });
+    } else {
+        ui.fire(n, at, Press { value, ..Press::default() });
+        rest(ui);
+    }
 }
 
 /// What a press writes: `toggles:` flips, `set:` writes `to:`, `inc:` and `dec:` step between `min:` and `max:`.
