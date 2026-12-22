@@ -13,6 +13,8 @@ mod make;
 pub mod sample;
 pub mod ui;
 pub mod view;
+#[cfg(test)]
+mod wispr;
 
 pub use env::Env;
 pub use event::{Effect, Event};
