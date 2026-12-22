@@ -5,6 +5,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { Effect } from "effect"
 import type { HostShape } from "switch-ext-kit"
 
+import { NO_HOST } from "./heartbeat.ts"
 import { isJson, parse, rec, recs, str } from "./json.ts"
 import type { Json } from "./json.ts"
 
@@ -189,13 +190,29 @@ export const askForGoogle: Effect.Effect<unknown> = callCore("connections_reques
   provider: "google",
 })
 
+/** How long the core may take over a token: under the kit's own 60 s, so its silence is told from a refusal. */
+const TOKEN_MS = 55_000
+
+/**
+ * A token through the host. One the core never answered (no host linked, or nothing said in
+ * `waitMs`) is the core away, trouble that passes; what the core did answer stays as it said it.
+ */
+export const tokenThrough = (h: Pick<HostShape, "token">, account: string, waitMs = TOKEN_MS) =>
+  h.token("google", account).pipe(
+    Effect.mapError((e) => new Error(e.message === NO_HOST ? CORE_AWAY : e.message)),
+    Effect.timeoutOrElse({
+      duration: waitMs,
+      orElse: () => Effect.fail(new Error(CORE_AWAY)),
+    }),
+  )
+
 /**
  * A fresh access token from the core, which holds the account's connection: through the host when
  * serving, else (a command run by hand on the core's machine) its loopback route.
  */
 export const accessToken = async (account: string): Promise<string> => {
   if (host !== null) {
-    return await Effect.runPromise(host.token("google", account))
+    return await Effect.runPromise(tokenThrough(host, account))
   }
   const id = encodeURIComponent(`google:${account}`)
   const res = await fetch(`${core()}/connections/token?id=${id}`)
