@@ -80,6 +80,9 @@ final class Outbox {
   @ObservationIgnored private var doc: Doc
   @ObservationIgnored private var sending: Set<String> = []
   @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
+  /// Who waits for a kept call's answer, while the app runs, and the answer as it came.
+  @ObservationIgnored private var answering: [String: (Result<JSON, Sync.Rejected>) -> Void] = [:]
+  @ObservationIgnored private var answers: [String: Data] = [:]
   @ObservationIgnored private weak var sync: Sync?
   /// The core whose entries go now.
   @ObservationIgnored private var core = unpaired
@@ -219,6 +222,16 @@ final class Outbox {
     }
   }
 
+  /// The same with an id of its caller's (pressed twice, called once) and the core's answer told once
+  /// it's in, however long it takes: kept and tried again until it is.
+  func call(_ name: String, _ payload: JSON, id: String, answered: @escaping (Result<JSON, Sync.Rejected>) -> Void = { _ in }) {
+    guard !has(id) else { return }
+    answering[id] = answered
+    here.entries.append(Entry(id: id, kind: .call, name: name, payload: payload, time: Date().timeIntervalSince1970 * 1000))
+    save()
+    flush()
+  }
+
   /// Sends what's kept through a new socket and its core; what's kept for another core stays.
   func use(_ sync: Sync?) {
     self.sync = sync
@@ -310,6 +323,7 @@ final class Outbox {
           done(e.id, seq: seq)
         } catch let rejected as Sync.Rejected {
           // The core read it and said no: sending it again won't change that.
+          answering.removeValue(forKey: e.id)?(.failure(rejected))
           if e.view != nil { reject(e.id, rejected.reason) } else { refused(e) }
         } catch let failed as Blobs.Failed where failed.permanent {
           reject(e.id, failed.reason)
@@ -359,7 +373,9 @@ final class Outbox {
       try await sync.emit(e.name, payload, id: e.id)
       return 0
     case .call:
-      _ = try await sync.post("widgets/\(e.name)?id=\(e.id)", payload.data)
+      let id = e.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? e.id
+      let answer = try await sync.post("widgets/\(e.name)?id=\(id)", payload.data)
+      if answering[e.id] != nil { answers[e.id] = answer }
       return 0
     }
   }
@@ -402,6 +418,7 @@ final class Outbox {
   private func done(_ id: String, seq: Int = 0) {
     sending.remove(id)
     timers.removeValue(forKey: id)?.cancel()
+    if let told = answering.removeValue(forKey: id) { told(.success(answers.removeValue(forKey: id).flatMap { JSON.parse($0) } ?? .null)) }
     guard let e = here.entries.first(where: { $0.id == id }) else { return }
     here.entries.removeAll { $0.id == id }
     if e.view != nil { landed(e, seq) }

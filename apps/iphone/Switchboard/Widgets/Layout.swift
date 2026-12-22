@@ -137,13 +137,15 @@ struct NestedWidget: View {
   let app: String
   let name: String
   let input: JSON
+  var spot = Jot.Spot.chat
 
   var body: some View {
     let host = Phone.shared.widgets
-    if !app.isEmpty, !name.isEmpty,
-      let surface = host.surface(app: app, name: name, input: input.object.isEmpty ? .object([:]) : input)
-    {
-      EmbeddedSurface(surface: surface, catalogs: host.catalogs)
+    if !app.isEmpty, !name.isEmpty, let held = host.surface(app: app, name: name, input: input.object.isEmpty ? .object([:]) : input) {
+      switch held {
+      case .messages(let surface): EmbeddedSurface(surface: surface, catalogs: host.catalogs)
+      case .drawn(let widget): JotSurface(widget: widget, spot: spot)
+      }
     }
   }
 }

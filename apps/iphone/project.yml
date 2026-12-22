@@ -82,6 +82,22 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_FILE: Info.plist
+    # Its tests run with it (hosted Macs only); an archive is the app alone.
+    scheme:
+      testTargets: [SwitchboardTests]
+  SwitchboardTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        type: syncedFolder
+    dependencies:
+      - target: Switchboard
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../view/include
   NotificationService:
     type: app-extension
     platform: iOS

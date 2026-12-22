@@ -14,6 +14,8 @@ extension EnvironmentValues {
 /// room it has, the look it's in, and when it's in sight.
 struct JotSurface: View {
   let widget: DrawnWidget
+  var spot = Jot.Spot.chat
+  @Environment(\.openURL) private var openURL
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceMotion) private var still
 
@@ -26,17 +28,40 @@ struct JotSurface: View {
     .frame(maxWidth: .infinity, alignment: .topLeading)
     .environment(\.jot, widget)
     .environment(\.chartInset, false)
-    .environment(\.openURL, OpenURLAction { url in
-      widget.perform(.open(url.absoluteString))
-      return .handled
-    })
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { wide in
       if wide > 0 { widget.room { $0.width = Double(wide / SIS.scale) } }
     }
     .onChange(of: scheme, initial: true) { _, now in widget.room { $0.look = Jot.Look(dark: now == .dark) } }
     .onChange(of: still, initial: true) { _, now in widget.room { $0.still = now } }
-    .onAppear { widget.appeared() }
+    .sheet(item: Binding(get: { widget.window }, set: { widget.window = $0 })) { WidgetWindow(window: $0) }
+    .onChange(of: spot, initial: true) { _, now in widget.room { $0.spot = now } }
+    .onAppear {
+      widget.opens = { openURL($0) }
+      widget.appeared()
+    }
     .onDisappear { widget.gone() }
+  }
+}
+
+/// A widget another opened, over it.
+private struct WidgetWindow: View {
+  let window: DrawnWidget.Window
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Button("Close") { dismiss() }.buttonStyle(KeyStyle())
+        Spacer()
+      }
+      .padding(.horizontal, SIS.inset)
+      .frame(height: SIS.row + SIS.gap)
+      Rule()
+      ScrollView { NestedWidget(app: window.app, name: window.name, input: window.input, spot: .window) }
+    }
+    .background(SIS.paper)
+    .presentationDetents([.large])
+    .presentationCornerRadius(SIS.radius)
   }
 }
 

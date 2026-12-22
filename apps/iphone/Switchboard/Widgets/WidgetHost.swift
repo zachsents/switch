@@ -24,6 +24,22 @@ struct Offered: Hashable {
 /// catalog in the house's drawing, Switch's catalog and the MCP catalog, whose `McpApp` runs in a WKWebView.
 @MainActor @Observable
 final class WidgetHost {
+  /// Whether the core is asked for Jot. Off in every build people get until the switch-over: only a
+  /// test turns it on (`-jotWidgets YES`, a debug build's).
+  static let asksForJot: Bool = {
+    #if DEBUG
+      UserDefaults.standard.bool(forKey: "jotWidgets")
+    #else
+      false
+    #endif
+  }()
+
+  /// A widget as it's held: today's messages, or Jot in its engine.
+  enum Held {
+    case messages(SurfaceViewModel)
+    case drawn(DrawnWidget)
+  }
+
   private(set) var offered: [String: Offered] = [:]
   /// Moves on every load, so views re-read their surfaces.
   private(set) var version = 0
@@ -44,6 +60,13 @@ final class WidgetHost {
   @ObservationIgnored private var inputs: [String: String] = [:]
   /// The widget each placement's surface is of, by its key: what it refreshes on is its widget's.
   @ObservationIgnored private var placed: [String: String] = [:]
+  /// The widgets in Jot, by the same keys.
+  @ObservationIgnored private var drawn: [String: DrawnWidget] = [:]
+  /// What each was loaded for: which widget, and where it's shown when that's known.
+  @ObservationIgnored private var wheres: [String: Where] = [:]
+  /// `#id`s changed and not sent yet, by widget, and when they go.
+  @ObservationIgnored private var changed: [String: [String: JSON]] = [:]
+  @ObservationIgnored private var resting: [String: Task<Void, Never>] = [:]
 
   init() {
     // The basic catalog in the house's drawing (HouseBasic), never the SDK's: its List is a vertical
@@ -75,7 +98,7 @@ final class WidgetHost {
 
   /// A placement's surface, under its id, asked for by its id so its widget's tool is called with
   /// its own input; a new input is its data again.
-  func surface(_ p: Placement) -> SurfaceViewModel? {
+  func surface(_ p: Placement) -> Held? {
     _ = version
     let id = p.key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? p.key
     let path = "widgets/\(p.widget)?placement=\(id)"
@@ -83,20 +106,25 @@ final class WidgetHost {
     let changed = inputs[p.key] != nil && inputs[p.key] != input
     inputs[p.key] = input
     placed[p.key] = p.widget
-    if let s = processor.surfaceGroupModel.surfacesMap[p.key] {
+    wheres[p.key] = Where(app: p.app, name: p.name, input: p.input, placement: p.id, space: p.space)
+    if let s = held(p.key) {
       if changed { Task { await load(p.key, from: path) } }
       return s
     }
-    if offered[p.widget] != nil || p.app == Self.made { Task { await load(p.key, from: path) } }
+    if offered[p.widget] != nil || p.app == Self.made {
+      Task { await load(p.key, from: path) }
+      if Self.asksForJot, let last = JotLast.read(p.key), let widget = take(last, into: p.key) { return .drawn(widget) }
+    }
     return nil
   }
 
   /// A widget shown in a chat line: a surface of its own (`<app>/<name>#<seq>`, as desktop keys it),
   /// its tool called with the line's input.
-  func surface(_ shown: Shown, seq: Int) -> SurfaceViewModel? {
+  func surface(_ shown: Shown, seq: Int) -> Held? {
     _ = version
     let key = "\(shown.key)#\(seq)"
-    if let s = processor.surfaceGroupModel.surfacesMap[key] { return s }
+    if let s = held(key) { return s }
+    wheres[key] = Where(app: shown.app, name: shown.name, input: shown.input, message: seq)
     if shown.app == Self.made || offered[shown.key] != nil {
       // A line's own input, none an empty one: never a placement's.
       let text = shown.input.map(\.text) ?? "{}"
@@ -109,7 +137,7 @@ final class WidgetHost {
   /// A widget drawn inside another (a layout's Widget part): a surface of its own under
   /// `<app>/<name>@<input>`, its tool called with that input, refreshed on its widget's events as a
   /// placement's is.
-  func surface(app: String, name: String, input: JSON) -> SurfaceViewModel? {
+  func surface(app: String, name: String, input: JSON) -> Held? {
     _ = version
     let widget = "\(app)/\(name)"
     // Its keys in order, so the same input is the same surface every time it's drawn.
@@ -118,12 +146,18 @@ final class WidgetHost {
     let text = (try? sorted.encode(input)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     let key = "\(widget)@\(text)"
     placed[key] = widget
-    if let s = processor.surfaceGroupModel.surfacesMap[key] { return s }
+    if let s = held(key) { return s }
+    wheres[key] = Where(app: app, name: name, input: input)
     if app == Self.made || offered[widget] != nil {
       let encoded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
       Task { await load(key, from: "widgets/\(widget)?input=\(encoded)") }
     }
     return nil
+  }
+
+  private func held(_ key: String) -> Held? {
+    if let widget = drawn[key] { return .drawn(widget) }
+    return processor.surfaceGroupModel.surfacesMap[key].map(Held.messages)
   }
 
   private func get(_ path: String) async -> JSON? {
@@ -159,7 +193,16 @@ final class WidgetHost {
     if let path { paths[key] = path }
     guard loading.insert(key).inserted else { return }
     defer { loading.remove(key) }
-    guard let path = paths[key], let raw = await get(path) else { return }
+    guard let path = paths[key], let data = await fetch(Self.asksForJot ? path + "&jot=1" : path), let raw = await Self.parsed(data) else { return }
+    if Self.isJot(raw) {
+      if processor.surfaceGroupModel.surfacesMap[key] != nil { drop(key) }
+      guard take(data, into: key) != nil else { return }
+      if inputs[key] != nil { JotLast.keep(data, for: key) }
+      version += 1
+      return
+    }
+    // It has no Jot any more (an older core's): today's messages from here.
+    if drawn.removeValue(forKey: key) != nil { JotLast.forget(key) }
     let fresh = processor.surfaceGroupModel.surfacesMap[key] == nil
     for message in raw.array {
       var m = message.object
@@ -184,6 +227,154 @@ final class WidgetHost {
       }
     }
     version += 1
+  }
+
+  // MARK: Jot
+
+  /// Which widget one is, as the core is told it.
+  private struct Where {
+    let app: String
+    let name: String
+    var input: JSON?
+    var placement: String?
+    var space: String?
+    var message: Int?
+
+    var json: JSON {
+      var out: [String: JSON] = ["app": .string(app), "name": .string(name)]
+      if let input { out["input"] = input }
+      if let placement { out["placement"] = .string(placement) }
+      if let space, !space.isEmpty { out["space"] = .string(space) }
+      if let message { out["message"] = .number(Double(message)) }
+      return .object(out)
+    }
+
+    /// Whether it's the widget a key of the core's names (`<app>/<name>`, `?` and its input after).
+    func matches(_ key: String) -> Bool {
+      let parts = key.split(separator: "?", maxSplits: 1).map(String.init)
+      guard parts.first == "\(app)/\(name)" else { return false }
+      if app == WidgetHost.made { return true }
+      let given = parts.count > 1 ? JSON.parse(parts[1]) ?? .object([:]) : .object([:])
+      return given.object == (input ?? .object([:])).object
+    }
+  }
+
+  /// Jot's messages, known by their catalog: one of Jot's own site's.
+  private static func isJot(_ messages: JSON) -> Bool {
+    messages.array.contains { message in
+      guard let id = message["createSurface"]["catalogId"].string, let url = URL(string: id) else { return false }
+      return url.host()?.hasPrefix("jotui.") == true && url.path().hasPrefix("/catalog/")
+    }
+  }
+
+  /// The most widgets in Jot kept off screen; the longest unseen go first, their state in the core.
+  private static let most = 40
+
+  /// Loads a widget's messages in its engine, made as it first comes.
+  private func take(_ messages: Data, into key: String) -> DrawnWidget? {
+    guard let place = wheres[key] else { return nil }
+    let widget = drawn[key] ?? {
+      var env = Jot.Env(me: UUID().uuidString.lowercased())
+      env.agent = place.app == Self.made
+      env.look = Jot.Look(dark: true)
+      let made = DrawnWidget(key: key, env: env)
+      made.perform = { [weak self, weak made] effect in if let made { self?.perform(effect, of: made) } }
+      drawn[key] = made
+      return made
+    }()
+    widget.load(messages)
+    let idle = drawn.filter { $0.key != key && !$0.value.isDrawn }
+    if idle.count > Self.most, let oldest = idle.min(by: { $0.value.seen < $1.value.seen }) { drawn[oldest.key] = nil }
+    return widget
+  }
+
+  /// A surface of today's messages, gone.
+  private func drop(_ key: String) {
+    let gone: JSON = ["version": "1.0", "deleteSurface": ["surfaceId": .string(key)]]
+    if let parsed = try? parser.parse(jsonString: gone.text) { processor.process(message: parsed) }
+  }
+
+  /// What a widget asks of what holds it.
+  private func perform(_ effect: Jot.Effect, of widget: DrawnWidget) {
+    guard let place = wheres[widget.key] else { return }
+    switch effect {
+    case .act(let call) where place.app != Self.made:
+      Outbox.shared.call("\(place.app)/\(call.action)", call.args == .null ? .object([:]) : call.args, id: call.call) { [weak self, weak widget] got in
+        widget?.settled(call.call, Self.answered(got))
+        // What the press changed shows.
+        if let widget { Task { await self?.load(widget.key) } }
+      }
+    case .act(let call):
+      Outbox.shared.call("\(Self.made)/widget_act", Self.pressed(call, place), id: call.call) { [weak widget] got in
+        widget?.settled(call.call, Self.answered(got))
+      }
+    case .ask(let call):
+      Outbox.shared.call("\(Self.made)/widget_ask", Self.pressed(call, place), id: call.call) { [weak widget] got in
+        // Asked: the agent's word comes later, as an event. A refusal is the end of it.
+        if case .failure = Self.answered(got) { widget?.settled(call.call, Self.answered(got)) }
+      }
+    case .state(let values):
+      changed[widget.key, default: [:]].merge(values.object) { _, new in new }
+      resting[widget.key]?.cancel()
+      resting[widget.key] = Task { [weak self, me = widget.me, key = widget.key] in
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled, let self, let values = self.changed.removeValue(forKey: key) else { return }
+        Outbox.shared.call(
+          "\(Self.made)/widget_state", ["widget": place.json, "values": .object(values), "by": .string(me)], id: UUID().uuidString)
+      }
+    case .plot(let call, let spec, let dark, let w, let h):
+      Task { [weak self, weak widget] in
+        let body: JSON = ["spec": spec, "dark": .bool(dark), "w": .number(w), "h": .number(h)]
+        do { widget?.settled(call, .success(try await self?.call(Self.made, "widget_plot", body) ?? .null)) } catch {
+          widget?.settled(call, .failure(.init(words: error.localizedDescription)))
+        }
+      }
+    case .fault(let block, let node, let line, let nodeLine, let message):
+      Task { [weak self, weak widget] in
+        let body: JSON = [
+          "widget": place.json, "block": .string(block), "node": .string(node), "line": JSON(line.map(Double.init)),
+          "nodeLine": .number(Double(nodeLine)), "message": .string(message),
+        ]
+        if let answer = try? await self?.call(Self.made, "widget_fault", body) { widget?.fixing(node, answer["fixing"].bool == true) }
+      }
+    default: break
+    }
+  }
+
+  private static func pressed(_ call: Jot.Call, _ place: Where) -> JSON {
+    var body: [String: JSON] = [
+      "widget": place.json, "call": .string(call.call), "view": .string(call.view), "action": .string(call.action), "args": call.args,
+      "state": call.state,
+    ]
+    if call.value != .null { body["value"] = call.value }
+    if call.item != .null { body["item"] = call.item }
+    return .object(body)
+  }
+
+  /// A tool's answer: what went wrong in its own words when it says so.
+  private static func answered(_ got: Result<JSON, Sync.Rejected>) -> Result<JSON, JotEngine.Failure> {
+    switch got {
+    case .success(let answer) where answer["isError"].bool == true:
+      .failure(.init(words: answer["content"].array.first?["text"].string ?? "Didn't go through"))
+    case .success(let answer): .success(answer)
+    case .failure(let refused): .failure(.init(words: refused.reason))
+    }
+  }
+
+  /// An event of a widget in Jot: the agent's word, `#id`s changed elsewhere, or its source fixed.
+  private func heard(_ e: StoredEvent) {
+    guard !drawn.isEmpty else { return }
+    switch e.type {
+    case "widget.answered":
+      for widget in drawn.values { widget.answered(e.payload["call"].str, yes: e.payload["yes"].bool == true, why: e.payload["why"].str) }
+    case "widget.state":
+      let by = e.payload["by"].str
+      for (key, widget) in drawn where widget.me != by && wheres[key]?.matches(e.payload["key"].str) == true { widget.state(e.payload["values"]) }
+    case "widget.changed":
+      let at = e.payload["widget"]
+      for key in drawn.keys where wheres[key]?.app == at["app"].str && wheres[key]?.name == at["name"].str { Task { await load(key) } }
+    default: break
+    }
   }
 
   /// A message with its components as they're drawn now.
@@ -266,13 +457,14 @@ final class WidgetHost {
 
   /// A widget's data comes again when an event it names lands, at most once per 100 ms.
   private func saw(_ e: StoredEvent) {
-    if e.type.hasPrefix("widget."), !Placement.terminal(app: e.payload["app"].str, name: e.payload["name"].str),
+    heard(e)
+    if e.type.hasPrefix("widget."), !e.payload["app"].str.isEmpty, !Placement.terminal(app: e.payload["app"].str, name: e.payload["name"].str),
       offered["\(e.payload["app"].str)/\(e.payload["name"].str)"] == nil
     {
       Task { await list() }
     }
     let refreshed = placed.filter { _, widget in offered[widget]?.refreshes(on: e.type) == true }
-    for key in refreshed.keys where processor.surfaceGroupModel.surfacesMap[key] != nil {
+    for key in refreshed.keys where held(key) != nil {
       guard due.insert(key).inserted else { continue }
       Task {
         try? await Task.sleep(for: .milliseconds(100))
@@ -297,4 +489,27 @@ nonisolated private final class Actions: ActionHandling, @unchecked Sendable {
   }
 
   func handle(error: RendererError, from surfaceID: String) {}
+}
+
+/// Each placed widget's last messages in Jot, for its first drawing at the next launch.
+enum JotLast {
+  private static let folder = URL.cachesDirectory.appending(path: "jot-widgets", directoryHint: .isDirectory)
+
+  private static func file(_ key: String) -> URL {
+    let core = Phone.shared.credential.map { Outbox.key($0.core) } ?? ""
+    let name = "\(core) \(key)".utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }
+    return folder.appending(path: "\(String(name, radix: 16)).json")
+  }
+
+  static func read(_ key: String) -> Data? { try? Data(contentsOf: file(key)) }
+
+  static func keep(_ messages: Data, for key: String) {
+    let to = file(key)
+    Task.detached(priority: .background) { [folder] in
+      try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try? messages.write(to: to, options: .atomic)
+    }
+  }
+
+  static func forget(_ key: String) { try? FileManager.default.removeItem(at: file(key)) }
 }

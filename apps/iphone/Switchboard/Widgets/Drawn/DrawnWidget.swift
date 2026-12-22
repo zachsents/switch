@@ -99,6 +99,22 @@ import SwiftUI
   /// What it asked of a view that isn't drawn yet.
   @ObservationIgnored private var waiting: [String: Asked.What] = [:]
   @ObservationIgnored var perform: (Jot.Effect) -> Void = { _ in }
+  /// Opens an address as the page it's drawn in does.
+  @ObservationIgnored var opens: ((URL) -> Void)?
+  /// Another widget it opened over itself.
+  var window: Window?
+  /// When it was last on screen.
+  @ObservationIgnored private(set) var seen = Date()
+
+  struct Window: Identifiable, Equatable {
+    let app: String
+    let name: String
+    let input: JSON
+    var id: String { "\(app)/\(name) \(input.text)" }
+  }
+
+  /// Drawn somewhere now.
+  var isDrawn: Bool { drawn > 0 }
   @ObservationIgnored private var engine: JotEngine
   @ObservationIgnored private var env: Jot.Env
   @ObservationIgnored private var rev: UInt64?
@@ -208,6 +224,13 @@ import SwiftUI
     case .focus(let view): if !ask(view, .focus) { waiting[view] = .focus }
     case .reveal(let view): if !ask(view, .reveal) { waiting[view] = .reveal }
     case .end(let view): if !ask(view, .end) { waiting[view] = .end }
+    case .open(let href):
+      guard let url = Blobs.resolve(href) else { return }
+      if let opens { opens(url) } else { UIApplication.shared.open(url) }
+    case .widget(let widget, let input):
+      let parts = widget.split(separator: "/", maxSplits: 1).map(String.init)
+      // One name alone is a view beside it.
+      window = parts.count == 2 ? Window(app: parts[0], name: parts[1], input: input) : Window(app: app, name: widget, input: input)
     case .copy(let text): UIPasteboard.general.string = text
     case .say(let text, let now):
       var words = AttributedString(text)
@@ -227,6 +250,7 @@ import SwiftUI
   func gone() {
     drawn = max(0, drawn - 1)
     if drawn == 0 {
+      seen = Date()
       clock?.cancel()
       clock = nil
     }

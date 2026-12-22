@@ -18,9 +18,23 @@ nonisolated enum Jot {
   struct Fields {
     let box: KeyedDecodingContainer<Name>
     init(_ decoder: Decoder) throws { box = try decoder.container(keyedBy: Name.self) }
-    func callAsFunction<T: Decodable>(_ name: String) throws -> T { try box.decode(T.self, forKey: Name(name)) }
-    func callAsFunction<T: Decodable>(_ name: String, _ other: T) throws -> T { try box.decodeIfPresent(T.self, forKey: Name(name)) ?? other }
-    func maybe<T: Decodable>(_ name: String) throws -> T? { try box.decodeIfPresent(T.self, forKey: Name(name)) }
+    func callAsFunction<T: Decodable>(_ name: String) throws -> T { try box.decode(T.self, forKey: named(name)) }
+    func callAsFunction<T: Decodable>(_ name: String, _ other: T) throws -> T { try box.decodeIfPresent(T.self, forKey: named(name)) ?? other }
+    func maybe<T: Decodable>(_ name: String) throws -> T? { try box.decodeIfPresent(T.self, forKey: named(name)) }
+
+    #if DEBUG
+      /// The fields asked for, by their path, while a test wants them.
+      nonisolated(unsafe) static var asked: Set<String>?
+    #endif
+
+    private func named(_ name: String) -> Name {
+      #if DEBUG
+        if Self.asked != nil {
+          Self.asked?.insert((box.codingPath.filter { $0.intValue == nil }.map(\.stringValue) + [name]).joined(separator: "."))
+        }
+      #endif
+      return Name(name)
+    }
   }
 
   // MARK: The tree

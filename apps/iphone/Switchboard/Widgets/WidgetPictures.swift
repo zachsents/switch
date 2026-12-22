@@ -4,10 +4,13 @@
   import SwiftUI
   import UIKit
 
-  /// Widgets drawn into PNGs with no core: `-widgetPictures <folder>` draws each `<name>.json`,
-  /// `<name>.old.json` (today's messages, bare or under `messages`) at a phone's width and a narrow
-  /// one, light and dark, into `-widgetPicturesOut <folder>`, then says `widgetPictures: done <n>` on
-  /// stderr. `-widgetPicturesOnly <words>` draws only the names that hold them.
+  /// Widgets drawn into PNGs with no core: `-widgetPictures <folder>` draws each `<name>.json` and
+  /// `<name>.old.json` (today's messages, bare or under `messages`) and `<name>.new.json` (the same
+  /// widget's in Jot) at a phone's width and a narrow one, light and dark, into
+  /// `-widgetPicturesOut <folder>` as `<name>.<old|new>.<width>.<light|dark>.png`, then says
+  /// `widgetPictures: done <n>` on stderr. The folder `sample` is the shared tree of every part, and
+  /// each thing it opens on its own. `-widgetPicturesOnly <words>` draws only the names that hold
+  /// them; `-widgetPicturesWidths 393` and `-widgetPicturesText 1.6` set the widths and the text's size.
   struct WidgetPictures: View {
     let folder: String
 
@@ -26,6 +29,8 @@
     }
 
     private func draw() async {
+      if let text = Self.setting("widgetPicturesText").flatMap(Double.init) { SIS.scale = CGFloat(text) }
+      if folder == "sample" { return await samples() }
       guard let files = try? FileManager.default.contentsOfDirectory(atPath: folder).sorted() else { return Self.say("unreadable") }
       try? FileManager.default.createDirectory(at: Self.out, withIntermediateDirectories: true)
       let only = Self.setting("widgetPicturesOnly") ?? ""
@@ -38,11 +43,57 @@
         let column = !json["_surfaces"].array.contains("chat")
         for width in Self.widths {
           for scheme in [UIUserInterfaceStyle.dark, .light] {
-            let drawn = OldPicture(messages: messages, column: column)
+            let drawn = Group {
+              if name.hasSuffix(".new") { NewPicture(messages: JSON.array(messages).data, column: column) } else { OldPicture(messages: messages, column: column) }
+            }
             await Self.picture(drawn, name: "\(name).\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme)
             count += 1
           }
         }
+      }
+      Self.say("done \(count)")
+    }
+
+    /// Every part, group by group, and what's opened by one.
+    private func samples() async {
+      try? FileManager.default.createDirectory(at: Self.out, withIntermediateDirectories: true)
+      let tree: Jot.View
+      let opened: Jot.View
+      do {
+        tree = try JotEngine.sample(opened: false)
+        opened = try JotEngine.sample(opened: true)
+      } catch { return Self.say("unreadable: \(error)") }
+      let only = Self.setting("widgetPicturesOnly") ?? ""
+      var count = 0
+      func draw(_ name: String, _ view: some View) async {
+        guard only.isEmpty || name.contains(only) else { return }
+        for width in Self.widths {
+          for scheme in [UIUserInterfaceStyle.dark, .light] {
+            await Self.picture(view, name: "\(name).new.\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme, settle: 1.2)
+            count += 1
+          }
+        }
+      }
+      for group in tree.kids { await draw("sample-\(group.id.lowercased())", JotSurface(widget: DrawnWidget(sample: group))) }
+      let widget = DrawnWidget(sample: opened)
+      var opens: [JotNode] = []
+      widget.root?.walk { node in
+        switch node.own.part {
+        case .popup, .modal, .toast: opens.append(node)
+        default: break
+        }
+      }
+      for node in opens {
+        await draw(
+          "sample-\(node.id)-open",
+          Group {
+            switch node.own.part {
+            case .popup: PopupBody(kids: Array(node.kids.dropFirst())).overlay(Rectangle().strokeBorder(SIS.rule)).padding(12)
+            case .modal(let modal): ModalBody(node: node, modal: modal).inside
+            default: ToastBody(node: node).padding(12)
+            }
+          }
+          .environment(\.jot, widget))
       }
       Self.say("done \(count)")
     }
@@ -76,6 +127,21 @@
       window.isHidden = true
       window.rootViewController = nil
     }
+  }
+
+  /// A widget from its messages in Jot, in an engine of its own.
+  private struct NewPicture: View {
+    let column: Bool
+    @State private var widget: DrawnWidget
+
+    init(messages: Data, column: Bool) {
+      self.column = column
+      let widget = DrawnWidget(key: "sample/widget", env: Jot.Env(me: "picture"))
+      widget.load(messages)
+      _widget = State(initialValue: widget)
+    }
+
+    var body: some View { JotSurface(widget: widget, spot: column ? .column : .chat) }
   }
 
   /// A widget from today's messages, on a surface of its own.
