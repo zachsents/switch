@@ -200,7 +200,8 @@ impl Cx<'_> {
         if kids.is_empty() {
             return None;
         }
-        let mut v = View::down(format!("{}.in", self.id(n, i)), t.space("gap").unwrap_or(0.), kids);
+        let gap = self.apart(&mut kids, t.space("gap").unwrap_or(0.), inner.flush);
+        let mut v = View::down(format!("{}.in", self.id(n, i)), gap, kids);
         t.frame(&mut v.style, &self.look);
         Some(v)
     }
@@ -994,7 +995,8 @@ impl Cx<'_> {
         let inner = In { lay: Lay::Down, flush: i.alone() && !boxed(t), set: false, ..i.clone() };
         let mut kids = self.held_kids(n, &inner);
         self.regions(&mut kids, false);
-        let mut v = View::down(format!("{}.in", self.id(n, i)), t.space("gap").unwrap_or(0.), kids);
+        let gap = self.apart(&mut kids, t.space("gap").unwrap_or(0.), inner.flush);
+        let mut v = View::down(format!("{}.in", self.id(n, i)), gap, kids);
         t.frame(&mut v.style, &self.look);
         (!v.kids.is_empty()).then_some(v)
     }

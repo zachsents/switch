@@ -82,6 +82,7 @@ impl Cx<'_> {
         }
         // Words stacked on a line sit close; down the widget they're lines, and need no more room.
         let gap = t.space("gap").unwrap_or(if i.lay == Lay::Line { 4. } else { 0. });
+        let gap = self.apart(&mut kids, gap, inner.flush);
         let align = t.align().or(t.has("center").then_some(Align::Center)).unwrap_or_default();
         let mut v = View::new(self.id(n, i), Part::Flow { dir: Dir::Down, gap, line_gap: 0., align, justify: t.justify().unwrap_or_default(), wrap: false });
         v.kids = kids;
@@ -91,6 +92,72 @@ impl Cx<'_> {
         }
         self.pressable(n, i, &mut v);
         Some(v)
+    }
+
+    /// Sets what's down a column `gap` apart, counting the room each part keeps of its own: the words on two
+    /// of the house's lines are already some way from each other. A line between two is all that sets them
+    /// apart. Answers the gap they all have; what's more than that is over the ones that need it.
+    pub fn apart(&self, kids: &mut [View], gap: f32, flush: bool) -> f32 {
+        let more: Vec<f32> = kids
+            .windows(2)
+            .map(|two| {
+                if two[0].style.paint.lines[2].is_some() || two[1].style.paint.lines[0].is_some() {
+                    return 0.;
+                }
+                let kept = self.keeps(&two[0], 2, flush) + self.keeps(&two[1], 0, flush);
+                // What's less than a step from it is there.
+                if kept > 0. && gap - kept < 4. { 0. } else { gap - kept }
+            })
+            .collect();
+        let every = more.iter().copied().reduce(f32::min).unwrap_or(0.);
+        for (v, more) in kids.iter_mut().skip(1).zip(more) {
+            v.style.margin[0] += more - every;
+        }
+        every
+    }
+
+    /// The room a part keeps over what's in it (`side` 0) or under it (2). What runs to the widget's edges is
+    /// set apart by its own edge, as well as an inset would.
+    fn keeps(&self, v: &View, side: usize, flush: bool) -> f32 {
+        let (s, st) = (self.sizes(), &v.style);
+        // A ground or a line is seen to its edge.
+        if st.paint.bg.is_some() || st.paint.lines[side].is_some() {
+            return st.margin[side];
+        }
+        let inside = match &v.part {
+            Part::Pair { .. } => (s.row.max(28.) - s.body.line) / 2.,
+            Part::Row(_) | Part::Tick { .. } | Part::Entry { .. } => self.room(s.body.line),
+            Part::Flow { dir: Dir::Down, .. } => (if side == 0 { v.kids.first() } else { v.kids.last() }).map_or(0., |k| self.keeps(k, side, flush)),
+            Part::Flow { dir: Dir::Across, .. } => match (st.min_h, v.kids.iter().map(|k| self.high(k)).collect::<Option<Vec<_>>>()) {
+                (Some(Len::Pt(h)), Some(kids)) => ((h - st.pad[0] - st.pad[2] - kids.into_iter().fold(0., f32::max)) / 2.).max(0.),
+                _ => 0.,
+            },
+            Part::Popup { .. } | Part::Menu { .. } | Part::Swipe { .. } => v.kids.first().map_or(0., |k| self.keeps(k, side, flush)),
+            Part::Image { .. } | Part::Model(_) | Part::Video { .. } | Part::Feed(_) | Part::Gallery { .. } | Part::Widget { .. } | Part::Html { .. } if flush && st.w.is_none() => s.inset,
+            _ => 0.,
+        };
+        st.margin[side] + st.pad[side] + inside
+    }
+
+    /// How tall a part on a line is, when that's known.
+    fn high(&self, v: &View) -> Option<f32> {
+        let s = self.sizes();
+        if let Some(Len::Pt(h)) = v.style.h {
+            return Some(h);
+        }
+        Some(match &v.part {
+            Part::Text(t) => t.line,
+            Part::Icon { size, .. } | Part::Mark { size, .. } | Part::Swatch { size, .. } => *size,
+            Part::Key { .. } => s.key,
+            Part::Popup { .. } | Part::Menu { .. } => return self.high(v.kids.first()?),
+            Part::Flow { dir, gap, .. } => {
+                let kids = v.kids.iter().map(|k| self.high(k)).collect::<Option<Vec<_>>>()?;
+                let within = if *dir == Dir::Down { kids.iter().sum::<f32>() + gap * kids.len().saturating_sub(1) as f32 } else { kids.into_iter().fold(0., f32::max) };
+                let least = if let Some(Len::Pt(h)) = v.style.min_h { h } else { 0. };
+                (within + v.style.pad[0] + v.style.pad[2]).max(least)
+            }
+            _ => return None,
+        })
     }
 
     /// The lines between regions: after a card, before a section.
@@ -141,8 +208,13 @@ impl Cx<'_> {
         if !i.alone() {
             return;
         }
-        let taller = v.kids.iter().any(tall);
-        let y = if led || !taller { 0. } else { s.gap / 2. };
+        let titled = v.kids.iter().any(|k| k.said.level == Some(2));
+        let y = match () {
+            // As tall as a title is alone.
+            () if titled => s.inset.min(12.),
+            () if !led && v.kids.iter().any(tall) => s.gap / 2.,
+            () => 0.,
+        };
         let end = if v.kids.last().is_some_and(flat) { if self.phone() { 0. } else { 4. } } else { s.inset };
         v.style.pad = [y, end, y, if led { 0. } else { s.inset }];
         v.style.min_h = Some(Len::Pt(s.row));
@@ -156,11 +228,8 @@ impl Cx<'_> {
         let s = self.sizes();
         let gap = t.space("gap").unwrap_or(if i.over { if self.phone() { 4. } else { 0. } } else { 6. });
         if i.over {
-            // A picture's band: cells at their own width, none too narrow to press.
-            for k in &mut kids {
-                k.style.min_w = k.style.min_w.or(Some(Len::Pt(if self.phone() { 72. } else { 46. })));
-                k.style.keep = true;
-            }
+            // A picture's band: cells at their own width.
+            kids.iter_mut().for_each(|k| k.style.keep = true);
         }
         let mut v = View::new(self.id(n, i), Part::Flow { dir: Dir::Across, gap, line_gap: if i.over { 0. } else { gap }, align: across(t), justify: along(t), wrap: true });
         v.kids = kids;
@@ -291,6 +360,7 @@ impl Cx<'_> {
         let mut body = self.kids(n, &inner);
         self.regions(&mut body, false);
         let gap = t.space("gap").unwrap_or(if inner.flush { 0. } else { s.gap - 2. });
+        let gap = self.apart(&mut body, gap, inner.flush);
         if gap > 0. && !body.is_empty() && !kids.is_empty() {
             kids.push(View::down(format!("{id}.body"), gap, body));
         } else {
@@ -324,7 +394,8 @@ impl Cx<'_> {
             kids.insert(0, self.inset(&inner, head, self.room(s.heading.line)));
         }
         self.regions.insert(id.clone(), Region::Section);
-        Some(View::down(id, t.space("gap").unwrap_or(0.), kids).said(|s| s.role = Some(Role::Group)))
+        let gap = self.apart(&mut kids, t.space("gap").unwrap_or(0.), inner.flush);
+        Some(View::down(id, gap, kids).said(|s| s.role = Some(Role::Group)))
     }
 
     pub fn divider(&self, n: &Node, i: &In) -> View {
@@ -339,12 +410,13 @@ impl Cx<'_> {
     pub fn scroll(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {
         let across = self.on(n, "horizontal", i);
         let inner = In { lay: if across { Lay::Line } else { Lay::Down }, flush: i.alone() && !across && !boxed(t), ..i.clone() };
-        let kids = self.kids(n, &inner);
+        let mut kids = self.kids(n, &inner);
         if kids.is_empty() && !sized(t) {
             return None;
         }
         let id = self.id(n, i);
         let gap = t.space("gap").unwrap_or(0.);
+        let gap = if across { gap } else { self.apart(&mut kids, gap, inner.flush) };
         let inside = if across { View::across(format!("{id}.in"), gap, kids) } else { View::down(format!("{id}.in"), gap, kids) };
         Some(self.scrolled(&id, inside, if across { Axis::Across } else { Axis::Down }, self.on(n, "stick", i)))
     }
@@ -483,7 +555,10 @@ fn tall(v: &View) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::made::Made;
 
     #[test]
     fn columns_as_written() {
@@ -491,5 +566,55 @@ mod tests {
         assert_eq!(tracks("[28fr_44fr_28fr]"), vec![Track::Share(28.), Track::Share(44.), Track::Share(28.)]);
         assert_eq!(tracks("[120px_1fr_auto]"), vec![Track::Wide(Len::Pt(120.)), Track::Share(1.), Track::Own]);
         assert_eq!(tracks("[repeat(7, 1fr)]").len(), 7);
+    }
+
+    fn gap(m: &mut Made, id: &str) -> f32 {
+        match m.at(id).part {
+            Part::Flow { gap, .. } => gap,
+            p => panic!("not a column: {p:?}"),
+        }
+    }
+
+    #[test]
+    fn a_gap_counts_the_room_lines_have() {
+        // Two lines' words are 8 apart already.
+        let mut m = Made::of("col gap:1\n  text \"a\"\n  text \"b\"\n");
+        assert_eq!(gap(&mut m, "n1"), 0.);
+        let mut m = Made::of("col gap:4\n  text \"a\"\n  text \"b\"\n");
+        assert_eq!(gap(&mut m, "n1"), 8.);
+        // A title over names and values: all there but a hair.
+        let mut m = Made::of("col gap:4\n  title \"a\"\n  kv\n    item \"b\" \"c\"\n");
+        assert_eq!(gap(&mut m, "n1"), 0.);
+        // In a box of its own words have none, so it's all as written.
+        let mut m = Made::of("col gap:1 pad:2\n  text \"a\"\n  text \"b\"\n");
+        assert_eq!(gap(&mut m, "n1"), 4.);
+        // A line between two is all that parts them, and a picture's edge is as good as an inset.
+        let mut m = Made::of("col gap:3\n  card\n    text \"a\"\n  card\n    text \"b\"\n");
+        assert_eq!(gap(&mut m, "n1"), 0.);
+        let mut m = Made::of("col gap:3\n  image src:\"https://example.com/a.png\"\n  text \"b\"\n");
+        assert_eq!(gap(&mut m, "n1"), 0.);
+    }
+
+    #[test]
+    fn where_gaps_differ_only_the_ones_that_need_it_get_more() {
+        let mut m = Made::of("col gap:4\n  text \"a\"\n  text \"b\"\n  title \"c\"\n");
+        assert_eq!(gap(&mut m, "n1"), 4.);
+        let v = m.at("n1");
+        assert_eq!(v.kids.iter().map(|k| k.style.margin[0]).collect::<Vec<_>>(), vec![0., 4., 0.]);
+    }
+
+    #[test]
+    fn a_line_with_a_title_is_as_tall_as_one() {
+        let mut m = Made::of("row\n  mark needs\n  title \"a\"\nrow\n  mark needs\n  text \"b\"\n");
+        assert_eq!((m.at("n1").style.pad[0], m.at("n1").style.pad[2]), (8., 8.));
+        assert_eq!(m.at("n4").style.pad[0], 0.);
+    }
+
+    #[test]
+    fn a_line_is_never_less_than_one() {
+        let mut m = Made::phone("row minh:8\n  text \"a\"\n", json!({}));
+        assert_eq!(m.at("n1").style.min_h, Some(Len::Pt(44.)));
+        let mut m = Made::of("row minh:8\n  text \"a\"\n");
+        assert_eq!(m.at("n1").style.min_h, Some(Len::Pt(32.)));
     }
 }

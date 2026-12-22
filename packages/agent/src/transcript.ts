@@ -80,8 +80,8 @@ const PAGE = 200
 
 /**
  * The end of a thread's record that `build` keeps any of, read back from its newest row: whole
- * turns, each from its start (its `user` row, always its first), until one doesn't fit `budget`, and
- * whether more is before them. Reading the whole record for them took a long space's start 2 to
+ * turns, each from its start (its `user` row, always its first), until one doesn't fit `budget`,
+ * whether more is before them, and how many `chars` they hold. Reading the whole record for them took a long space's start 2 to
  * 5.7 s (Dec 21: 41,000 rows, 60 MB).
  */
 export const recent = (
@@ -92,6 +92,7 @@ export const recent = (
   const open = new Map<string, Item[]>()
   const whole = new Set<string>()
   let left = options.budget * CHARS_PER_TOKEN
+  let chars = 0
   let before = Number.MAX_SAFE_INTEGER
   let more = false
   while (!more) {
@@ -112,6 +113,7 @@ export const recent = (
         } else {
           whole.add(r.turn)
           left -= size
+          chars += size
         }
       }
     }
@@ -121,8 +123,22 @@ export const recent = (
     }
     before = last.seq
   }
-  return { rows: back.toReversed().filter((r) => whole.has(r.turn)), more }
+  return { rows: back.toReversed().filter((r) => whole.has(r.turn)), more, chars }
 }
+
+/** Characters a token in rebuilt sessions, tool I/O mostly: 1.9 to 2.6, measured on 171 (Dec 21). */
+const REBUILT_CHARS_PER_TOKEN = 2.5
+/** The share of a session's context a rebuild may come to and still pay (`paysToRebuild`). */
+const REBUILT_SHARE = 0.6
+
+/**
+ * Whether rebuilding a session whose prompt cache is still warm pays: it writes the whole rebuilt
+ * context to the cache (40 times what reading it costs), to read less from then on. The latest
+ * exchange is kept whatever its size, so a long turn paused by a deploy came back nearly as big, and
+ * its rebuild was only cost: 62 of a day's 171 kept over 60%, $122 written to save $32 (Dec 21).
+ */
+export const paysToRebuild = (chars: number, context: number) =>
+  chars / REBUILT_CHARS_PER_TOKEN < context * REBUILT_SHARE
 
 const field = (v: unknown, key: string): unknown =>
   typeof v === "object" && v !== null && key in v ? Reflect.get(v, key) : undefined

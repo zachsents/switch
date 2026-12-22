@@ -168,8 +168,13 @@ pub fn span_of(ms: f64, minute: bool) -> String {
 
 /// A picture's width over its height, read from its header.
 pub fn ratio_of(picture: &gpui::Image) -> Option<f32> {
+    size_of(picture).map(|(w, h)| w as f32 / h as f32)
+}
+
+/// A picture's own size in pixels, read from its header.
+pub fn size_of(picture: &gpui::Image) -> Option<(u32, u32)> {
     let (w, h) = image::ImageReader::new(std::io::Cursor::new(&picture.bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
-    (w > 0 && h > 0).then(|| w as f32 / h as f32)
+    (w > 0 && h > 0).then_some((w, h))
 }
 
 /// A part that draws nothing.

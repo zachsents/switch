@@ -4,13 +4,49 @@
 //! reader (`reader.rs`); in a chat or a space's column, one line, its title and size, that opens
 //! that window (the extension's `widget` with `{ doc }`).
 
-use gpui::{AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*};
+use gpui::{AnyElement, App, Div, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*};
 use serde_json::{Value, json};
 
 use switch_ui::look::u;
 use crate::reader::{Data, Reader, Tools};
 use crate::widgets::render::Ctx;
 use crate::widgets::window::{self, View};
+
+/// The reader on a document, filling its window: made once in `reader`, its keys its own from its first frame.
+fn read(app: String, doc: String, tools: Tools, data: Data, reader: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Div {
+    let kept = window.use_keyed_state(reader, cx, move |window, cx| (cx.new(|cx| Reader::new(app, doc, tools, window, cx)), false));
+    let (reader, given) = kept.read(cx).clone();
+    reader.update(cx, |r, cx| r.take(data, cx));
+    if !given {
+        kept.update(cx, |k, _| k.1 = true);
+        let focus = reader.read(cx).focus();
+        window.focus(&focus, cx);
+    }
+    div().size_full().child(reader)
+}
+
+/// The reader on what a widget written in Jot holds of its document (`Ui::document`): its data by the
+/// same names, and the `tools` it's read with.
+pub fn held(data: &Value, app: &str, widget: &str, key: &str, window: &mut Window, cx: &mut App) -> Div {
+    let text = |k: &str| data.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let any = |k: &str| data.get(k).cloned().unwrap_or_default();
+    let doc = text("doc");
+    let of = Data {
+        title: text("title"),
+        paged: text("format") == "pdf",
+        version: data.get("version").and_then(Value::as_f64).unwrap_or(0.) as u64,
+        highlights: any("highlights"),
+        threads: any("threads"),
+        notes: any("notes"),
+        seen: any("seen"),
+        comments: any("comments"),
+        space: text("space"),
+        open: text("open"),
+        widget: widget.into(),
+    };
+    let id = SharedString::from(format!("{key}:reader:{doc}"));
+    read(app.into(), doc, tools_of(data), of, id, window, cx)
+}
 
 fn tools_of(c: &Value) -> Tools {
     let t = |k: &str| c.pointer(&format!("/tools/{k}")).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -52,7 +88,6 @@ pub fn document(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyE
     }
     let app = ctx.app().to_string();
     let tools = tools_of(c);
-    let reader = ctx.state(c, "reader", window, cx, move |window, cx| Reader::new(app, doc, tools, window, cx));
     let data = Data {
         title,
         paged: s.text(c, "format") == "pdf",
@@ -66,13 +101,5 @@ pub fn document(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyE
         open: s.text(c, "open"),
         widget: c.get("widget").and_then(Value::as_str).unwrap_or("document").to_string(),
     };
-    reader.update(cx, |r, cx| r.take(data, cx));
-    // The keys are the reader's from its first frame.
-    let given = ctx.state(c, "focused", window, cx, |_, _| false);
-    if !*given.read(cx) {
-        given.update(cx, |g, _| *g = true);
-        let focus = reader.read(cx).focus();
-        window.focus(&focus, cx);
-    }
-    div().size_full().child(reader).into_any_element()
+    read(app, doc, tools, data, ctx.id(c, "reader"), window, cx).into_any_element()
 }

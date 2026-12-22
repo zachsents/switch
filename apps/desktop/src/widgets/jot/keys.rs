@@ -174,7 +174,7 @@ mod tests {
     }
 
     fn modal(id: &str, open: bool, kid: View) -> View {
-        let mut m = View::new(id, Part::Modal { open, kind: ModalKind::Dialog, title: String::new(), detail: String::new(), snap: vec![] });
+        let mut m = View::new(id, Part::Modal { open, kind: ModalKind::Dialog, title: String::new(), detail: String::new(), snap: vec![], free: false });
         m.kids = vec![kid];
         m
     }

@@ -415,9 +415,9 @@ impl Cx<'_> {
         let on = In { over: true, ..i.boxed() };
         let kids: Vec<_> = n.kids.iter().filter(|k| self.drawn(k)).collect();
         for (k, kid) in kids.into_iter().enumerate() {
-            match self.node(kid, &on) {
+            // The first is the plate's place, though there's nothing on it (a `spacer`, or nothing now).
+            match self.node(kid, &on).filter(|_| k > 0 || kid.kind != "spacer") {
                 Some(kid) => v.kids.push(kid),
-                // The first is the plate's place, though there's nothing on it now.
                 None if k == 0 => v.kids.push(View::down(format!("{id}.plate"), 0., vec![])),
                 None => {}
             }
@@ -873,6 +873,9 @@ mod tests {
         assert!((f.ratio - 16. / 9.).abs() < 1e-4);
         // The plate keeps its place though it's empty, so the cells stay the band.
         assert_eq!((v.kids.len(), v.kids[0].kids.len(), v.style.paint.fg.as_deref()), (2, 0, Some("#ffffff")));
+        // So does one left bare.
+        let v = Made::of("feed tool:camera\n  spacer\n  text \"idle\"\n").view();
+        assert_eq!((v.kids.len(), v.kids[0].kids.len(), v.kids[0].style.grow), (2, 0, 0.));
         assert_eq!(Made::of("feed every:1000\n").faults().len(), 1);
         assert!(Made::with("feed src:@src\n", json!({ "src": "" })).faults().is_empty());
     }

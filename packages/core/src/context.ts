@@ -442,6 +442,7 @@ const nowLine = (now: number) => {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
+    timeZoneName: "short",
   })
   return `Now: ${when}`
 }
@@ -764,7 +765,7 @@ export const makeContext = (
         return space === null || !recalls(text) ? Effect.void : early.start(thread, space, text)
       })
 
-    /** Before a message in a space's thread or a side thread. Tasks see their references and children. */
+    /** Before a message in a space's thread or a side thread. Tasks see their references, children and now. */
     const delta = (
       t: Thread,
       text: string,
@@ -774,7 +775,13 @@ export const makeContext = (
         const { steering = false, step } = options
         const space = homeOf(t.thread)
         if (space === null) {
-          return yield* brain.read(childRead, t.thread, text)
+          const children = yield* brain.read(childRead, t.thread, text)
+          // A completion has no tools and no use for the time. Every other turn is told it: tasks
+          // weren't, and from Opus 5.6 (Dec 21) they ran `date` first: 1% of turns before, 20% after.
+          // Last, as in a space's: what follows it is why a wake ran (`reasonOf`).
+          return t.permissions.tools.length === 0
+            ? children
+            : [children, nowLine(Date.now())].filter((x) => x !== "").join("\n\n")
         }
         const now = Date.now()
         // A first look covers the last six hours.

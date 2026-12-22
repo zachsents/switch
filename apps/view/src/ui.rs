@@ -28,7 +28,7 @@ pub struct Meta {
     pub title: String,
     /// Width over height it asks for in a window of its own.
     pub ratio: Option<f32>,
-    /// Its root fills its window (a document, a diff), rather than being as tall as it is.
+    /// What it shows in a window of its own fills it (a document, a diff), rather than being as tall as it is.
     pub fills: bool,
 }
 
@@ -71,6 +71,14 @@ struct Call {
     /// The row it was in, for what hears how it ended.
     item: Value,
     then: Option<Then>,
+}
+
+/// What goes with a call: the values its line names, the row it's in, and the widget's state.
+#[derive(Clone)]
+struct Told {
+    args: Value,
+    item: Value,
+    state: Value,
 }
 
 /// A press on its way: what it carries, what goes over its `args:`, and what follows.
@@ -319,6 +327,14 @@ impl Ui {
         make::meta(self)
     }
 
+    /// The document it's about, for a client that has a reader to show it in: all its data, when that names
+    /// the `doc` and the `tools` it's read with (`content`, and what else can be done in it). In a window of
+    /// its own that's what it shows; anywhere else, what its Jot draws.
+    pub fn document(&self) -> Option<Value> {
+        let has = |name: &str| !blank(&self.store.read(name));
+        (has("doc") && has("tools.content")).then(|| clean(&Value::Object(self.store.values.clone())))
+    }
+
     pub fn event(&mut self, view: &str, event: Event) -> Vec<Effect> {
         self.clock();
         if matches!(event, Event::Press { .. } | Event::Key { .. } | Event::Change { .. } | Event::Commit { .. } | Event::Choose { .. }) {
@@ -500,11 +516,11 @@ impl Ui {
         self.later("state", REST, |ui| ui.tell());
     }
 
-    /// Tells the core: the `#id`s, and in an agent's view its data too, which nothing else keeps. An extension's
-    /// data is its tools' to change.
+    /// Tells the core: the widget's own values, and in an agent's view its data too, which nothing else keeps. An
+    /// extension's data is its tools' to change.
     fn tell(&mut self) {
         let ids = std::mem::take(&mut self.unsent);
-        let values: Obj = ids.into_iter().filter(|id| self.env.agent || self.store.ids.contains_key(id)).collect::<Vec<_>>().into_iter().map(|id| {
+        let values: Obj = ids.into_iter().filter(|id| self.env.agent || self.tree.owns(id)).collect::<Vec<_>>().into_iter().map(|id| {
             let v = clean(self.store.get(&id));
             self.store.told(&id);
             (id, v)
@@ -590,7 +606,8 @@ impl Ui {
                         }
                     })
                 };
-                self.send(n, at, &action, true, &press.value, &press.with, Some(after));
+                let told = self.told(n, at, &press.with);
+                self.send(&at.name(&n.key), &action, true, &press.value, told, Some(after));
             }
             None => self.act(n, at, press),
         }
@@ -612,10 +629,12 @@ impl Ui {
         }
         let Press { value, with, mut then } = press;
         let own = n.prop("args").is_none() && n.prop("action").is_none();
+        // As things were when it was pressed: a script that hears it may change them.
+        let told = self.told(n, at, &with);
         let mut sent = false;
         for action in names {
-            if !(self.hear(&action, &value, &self.item(at), &n.key) && own) {
-                self.send(n, at, &action, false, &value, &with, then.take());
+            if !(self.hear(&action, &value, &told.item, &n.key) && own) {
+                self.send(&at.name(&n.key), &action, false, &value, told.clone(), then.take());
                 sent = true;
             }
         }
@@ -624,20 +643,22 @@ impl Ui {
         }
     }
 
-    /// Asks the client for a call; the element is marked with the first until it's settled.
-    #[allow(clippy::too_many_arguments)]
-    fn send(&mut self, n: &Rc<Node>, at: &At, action: &str, ask: bool, value: &Value, with: &Obj, then: Option<Then>) {
-        let name = at.name(&n.key);
+    /// What goes with a call of an element's, as things are now.
+    fn told(&self, n: &Rc<Node>, at: &At, with: &Obj) -> Told {
         let mut args = self.store.args(n, at).unwrap_or_default();
         args.extend(with.clone());
+        Told { args: Value::Object(args), item: self.item(at), state: self.store.told_state() }
+    }
+
+    /// Asks the client for a call; the element is marked with the first until it's settled.
+    fn send(&mut self, name: &str, action: &str, ask: bool, value: &Value, told: Told, then: Option<Then>) {
+        let Told { args, item, state } = told;
         let call = self.name_call();
-        let item = self.item(at);
-        let (args, state) = (Value::Object(args), self.store.told_state());
-        if !self.pending(&name) {
-            self.busy.insert(name.clone(), Busy { call: Some(call.clone()), error: String::new() });
+        if !self.pending(name) {
+            self.busy.insert(name.into(), Busy { call: Some(call.clone()), error: String::new() });
         }
-        self.calls.insert(call.clone(), Call { name: name.clone(), action: action.into(), item: item.clone(), then });
-        let (view, action, value) = (name, action.to_string(), clean(value));
+        self.calls.insert(call.clone(), Call { name: name.into(), action: action.into(), item: item.clone(), then });
+        let (view, action, value) = (name.to_string(), action.to_string(), clean(value));
         self.effect(if ask { Effect::Ask { call, view, action, args, value, item, state } } else { Effect::Act { call, view, action, args, value, item, state } });
         self.touch();
     }

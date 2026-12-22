@@ -574,7 +574,7 @@ impl Cx<'_> {
             };
             if over {
                 cut.push(words.clone());
-                tip = Some(words.clone()).filter(|_| !phone);
+                tip = (!phone).then(|| words.clone());
             }
             let mut v = self.lettered(format!("{id}.t"), vec![Run { t: words, ..Run::default() }], &style, s.body, None);
             sided(&mut v, col.side);

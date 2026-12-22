@@ -207,11 +207,16 @@ impl Tokens {
 
     /// The box they ask for: its size, its room inside, its paint. Its layout and its words are the part's.
     pub fn frame(&self, s: &mut Style, l: &Look) {
-        for (key, at) in [("w", &mut s.w), ("h", &mut s.h), ("minw", &mut s.min_w), ("maxw", &mut s.max_w), ("minh", &mut s.min_h), ("maxh", &mut s.max_h)] {
+        for (key, at) in [("w", &mut s.w), ("h", &mut s.h), ("minw", &mut s.min_w), ("maxw", &mut s.max_w), ("maxh", &mut s.max_h)] {
             if let Some(v) = self.len(key) {
                 *at = Some(v);
             }
         }
+        // A line of the house's is never less than one, whatever it asks for.
+        s.min_h = match (s.min_h, self.len("minh")) {
+            (Some(Len::Pt(own)), Some(Len::Pt(said))) => Some(Len::Pt(own.max(said))),
+            (own, said) => said.or(own),
+        };
         if matches!(s.w, Some(Len::Pt(_))) {
             s.keep = true;
         }

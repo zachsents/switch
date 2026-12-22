@@ -247,7 +247,7 @@ impl Cx<'_> {
         if n.text.is_some() || (title.is_empty() && sub.is_empty()) {
             return Some(self.framed_chart(n, i, t, v, label));
         }
-        Some(self.under_heading(n, i, t, v, &title, &sub, label))
+        Some(self.under_heading(n, i, t, v, (&title, &sub), label))
     }
 
     // ---------------------------------------------------------------- what's round it
@@ -256,10 +256,10 @@ impl Cx<'_> {
     fn framed_chart(&mut self, n: &Rc<Node>, i: &In, t: &Tokens, v: View, aloud: String) -> View {
         let title = if n.kind == "sparkline" { String::new() } else { self.label(n, i) };
         let sub = if title.is_empty() { String::new() } else { self.said(n, "sub", i) };
-        self.under_heading(n, i, t, v, &title, &sub, aloud)
+        self.under_heading(n, i, t, v, (&title, &sub), aloud)
     }
 
-    fn under_heading(&mut self, n: &Rc<Node>, i: &In, t: &Tokens, v: View, title: &str, sub: &str, aloud: String) -> View {
+    fn under_heading(&mut self, n: &Rc<Node>, i: &In, t: &Tokens, v: View, (title, sub): (&str, &str), aloud: String) -> View {
         let s = self.sizes();
         let mut v = v.said(|s| (s.role, s.label) = (Some(Role::Image), aloud));
         if let (Part::Chart(Chart::Spark { .. }), Some(h)) = (&v.part, tall(t)) {
@@ -295,7 +295,7 @@ impl Cx<'_> {
         } else {
             self.words(id, words, s.small, Some(&look.ink2))
         };
-        self.under_heading(n, i, t, v, &self.label(n, i), "", aloud)
+        self.under_heading(n, i, t, v, (&self.label(n, i), ""), aloud)
     }
 
     /// What only Vega draws, once the core has: its room till then.
@@ -305,6 +305,8 @@ impl Cx<'_> {
             move |ui, e| {
                 if let Event::Size { x, y, w, h } = e {
                     ui.boxed(&id, [*x, *y, *w, *h]);
+                    // Its picture is asked for at the width it has.
+                    ui.touch();
                 }
             }
         });
@@ -649,5 +651,92 @@ fn shown_mut(c: &mut Chart) -> Option<&mut Shown> {
     match c {
         Chart::Bars { shown, .. } | Chart::Lines { shown, .. } | Chart::Donut { shown, .. } | Chart::Points { shown, .. } | Chart::Histogram { shown, .. } | Chart::Days { shown, .. } => Some(shown),
         Chart::Spark { .. } | Chart::Svg { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::event::Effect;
+    use crate::made::{Made, find};
+
+    fn chart(m: &mut Made) -> Chart {
+        let v = m.view();
+        match find(&v, &|v| matches!(v.part, Part::Chart(_))).map(|v| v.part.clone()) {
+            Some(Part::Chart(c)) => c,
+            _ => panic!("no chart, {:?}\n{}", m.faults(), m.outline()),
+        }
+    }
+
+    fn sales() -> Value {
+        json!({ "sales": [{ "month": "Jan", "kind": "a", "total": 3 }, { "month": "Jan", "kind": "b", "total": 1 }, { "month": "Feb", "kind": "a", "total": 5 }] })
+    }
+
+    #[test]
+    fn rows_by_the_fields_they_name() {
+        let mut m = Made::with("bars @sales x:month y:total color:kind stack h:[120px]\n", sales());
+        let Chart::Bars { labels, series, stacked, horizontal, shown } = chart(&mut m) else { panic!() };
+        assert_eq!((labels, stacked, horizontal, shown.height), (vec!["Jan".to_string(), "Feb".into()], true, false, Some(120.)));
+        assert_eq!(series.iter().map(|s| (s.name.as_str(), s.values.clone())).collect::<Vec<_>>(), vec![("a", vec![Some(3.), Some(5.)]), ("b", vec![Some(1.), None])]);
+        assert!(m.at("n1").style.h.is_none() && m.at("n1").said.label.starts_with("Bar chart"));
+    }
+
+    #[test]
+    fn lists_side_by_side() {
+        let mut m = Made::with("bars labels:@days series:@series suffix:\" g\"\n", json!({ "days": ["Mon", "Tue"], "series": [{ "name": "PLA", "values": [4, null] }, { "name": "PETG", "values": [1, 2] }] }));
+        let Chart::Bars { labels, series, shown, .. } = chart(&mut m) else { panic!() };
+        assert_eq!((labels.len(), series[0].values.clone(), series[1].name.as_str(), shown.suffix.as_str()), (2, vec![Some(4.), None], "PETG", " g"));
+    }
+
+    #[test]
+    fn days_sit_where_they_were() {
+        let mut m = Made::with("lines @w x:day y:kg\n", json!({ "w": [{ "day": "2026-12-05", "kg": 70 }, { "day": "2026-12-01", "kg": 72 }, { "day": "2026-12-02", "kg": 71 }] }));
+        let Chart::Lines { labels, at, series, filled, .. } = chart(&mut m) else { panic!() };
+        assert_eq!((labels.len(), filled, series[0].values.clone()), (3, false, vec![Some(72.), Some(71.), Some(70.)]));
+        // Three days between the last two, one between the first.
+        assert!((at[2] - at[1]) / (at[1] - at[0]) > 2.9, "{at:?}");
+    }
+
+    #[test]
+    fn parts_of_a_whole_and_a_line_with_no_axes() {
+        let mut m = Made::with("donut @sales x:month y:total prefix:$\n", json!({ "sales": [{ "month": "Jan", "total": 3 }, { "month": "Feb", "total": 5 }] }));
+        let Chart::Donut { slices, shown } = chart(&mut m) else { panic!() };
+        assert_eq!((slices.len(), slices[1].value, shown.prefix.as_str()), (2, 5., "$"));
+        let mut m = Made::with("sparkline @v y:n h:[24px]\n", json!({ "v": [{ "n": 1 }, { "n": 4 }, { "n": 2 }] }));
+        assert!(matches!(chart(&mut m), Chart::Spark { values, .. } if values.len() == 3));
+        assert!(matches!(chart(&mut Made::of("sparkline series:[1,4,2]\n")), Chart::Spark { values, .. } if values.len() == 3));
+    }
+
+    #[test]
+    fn a_chart_with_nothing_in_it_says_so() {
+        let mut m = Made::with("bars \"Sales\" @sales x:month y:total\n", json!({ "sales": [] }));
+        assert!(m.words().contains("No data yet") && m.words().contains("Sales"), "{}", m.words());
+        assert!(m.faults().is_empty());
+        let mut m = Made::with("bars @sales x:month y:totl\n", sales());
+        assert_eq!((m.faults().len(), m.faults()[0].contains("totl")), (1, true), "{:?}", m.faults());
+        assert!(m.words().contains("totl"));
+    }
+
+    const SPEC: &str = "chart @sales h:[160px]\n  ```vega-lite\n  {\"mark\":\"bar\",\"encoding\":{\"x\":{\"field\":\"month\",\"type\":\"nominal\",\"sort\":null},\"y\":{\"field\":\"total\",\"type\":\"quantitative\",\"aggregate\":\"sum\"}}}\n  ```\n";
+
+    #[test]
+    fn a_spec_the_house_can_draw_is_the_houses() {
+        let mut m = Made::with(SPEC, sales());
+        let Chart::Bars { series, .. } = chart(&mut m) else { panic!() };
+        assert_eq!(series[0].values, vec![Some(4.), Some(5.)]);
+    }
+
+    #[test]
+    fn one_it_cant_is_asked_for_at_its_box() {
+        let mut m = Made::with(&SPEC.replace("\"bar\"", "\"boxplot\"").replace(",\"aggregate\":\"sum\"", ""), sales());
+        assert!(m.at("n1").on.size && m.at("n1").style.min_h == Some(Len::Pt(160.)), "{}", m.outline());
+        assert!(m.asked.iter().all(|e| !matches!(e, Effect::Plot { .. })));
+        m.send("n1", Event::Size { x: 0., y: 0., w: 380., h: 160. });
+        let plots = |m: &Made| m.asked.iter().filter_map(|e| if let Effect::Plot { w, h, .. } = e { Some((*w, *h)) } else { None }).collect::<Vec<_>>();
+        assert_eq!(plots(&m), vec![(380., 160.)]);
+        m.answer(Ok(json!({ "svg": "<svg/>", "w": 380, "h": 160 })));
+        assert!(matches!(chart(&mut m), Chart::Svg { w, .. } if w == 380.));
     }
 }

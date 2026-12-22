@@ -213,21 +213,21 @@ impl Ui {
         }
     }
 
-    /// Its scripts hear what changed; whether any of them wrote something because of it.
-    pub(crate) fn tell_scripts(&mut self) -> bool {
+    /// Its scripts hear what changed.
+    pub(crate) fn tell_scripts(&mut self) {
         let all: Vec<String> = self.scripts.keys().cloned().collect();
-        all.iter().fold(false, |wrote, who| self.catch_up(who) || wrote)
+        all.iter().for_each(|who| self.catch_up(who));
     }
 
-    fn catch_up(&mut self, who: &str) -> bool {
-        let Some(s) = self.scripts.get_mut(who) else { return false };
+    fn catch_up(&mut self, who: &str) {
+        let Some(s) = self.scripts.get_mut(who) else { return };
         let news = std::mem::take(&mut s.news);
-        let Some(run) = s.run.as_mut().filter(|_| !news.is_empty()) else { return false };
+        let Some(run) = s.run.as_mut().filter(|_| !news.is_empty()) else { return };
         // What follows from someone's change here is theirs too.
         let ours = news.iter().any(|id| self.unsent.contains(id));
         let changed: Obj = news.into_iter().map(|id| (id.clone(), clean(self.store.get(&id)))).collect();
         let said = run.state(&Value::Object(changed));
-        self.said(who, said, ours)
+        self.said(who, said, ours);
     }
 
     /// An action goes to every script with a handler for it, once each has heard what changed before it.
@@ -264,10 +264,9 @@ impl Ui {
         }
     }
 
-    /// Does what a script said; whether it wrote anything. What it does for someone (`ours`) is told to the
-    /// core as what they did; what it does by itself, every copy of the widget does for itself.
-    fn said(&mut self, who: &str, said: Vec<Said>, ours: bool) -> bool {
-        let mut wrote = false;
+    /// Does what a script said. What it does for someone (`ours`) is told to the core as what they did; what it
+    /// does by itself, every copy of the widget does for itself.
+    fn said(&mut self, who: &str, said: Vec<Said>, ours: bool) {
         for s in said {
             match s {
                 Said::Set { id, value } => {
@@ -281,7 +280,6 @@ impl Ui {
                         self.share(&id);
                     }
                     self.touch();
-                    wrote = true;
                 }
                 Said::Timer { id, ms } => {
                     if ours && let Some(s) = self.scripts.get_mut(who) {
@@ -300,7 +298,6 @@ impl Ui {
                 Said::Fault(f) => self.broke(who, &f),
             }
         }
-        wrote
     }
 
     /// A script threw: whoever wrote the block it's in hears of it, at its line there.
@@ -544,5 +541,124 @@ impl Ui {
             let call = self.call_for(&p.id, then);
             self.effect(Effect::Plot { call, spec: p.spec, dark, w, h: p.h });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::Event;
+    use crate::made::{Made, says};
+    use crate::view::Part;
+
+    /// A widget with a script of its own under it.
+    fn with(jot: &str, script: &str) -> Made {
+        Made::of(&format!("{jot}\n```js\n{script}\n```\n"))
+    }
+
+    fn frame(w: f32, h: f32) -> Frame {
+        Frame { t: 0., w, h, scale: 2. }
+    }
+
+    #[test]
+    fn logic_works_values_out() {
+        let mut m = with("col\n  input #name\n  text \"{#hello}\"", r#"derive("hello", (s) => s.name ? "Hi " + s.name : "")"#);
+        assert_eq!(m.words(), "");
+        m.change("n2", json!("Ada"));
+        assert_eq!(m.words(), "Hi Ada");
+        assert!(m.faults().is_empty(), "{:?}", m.faults());
+    }
+
+    #[test]
+    fn a_press_its_script_hears_stays_in_it() {
+        let mut m = with("col\n  text \"{#n}\"\n  button \"Add\" !add\n  button \"Send\" args:n !send", r#"set("n", 1); on("add", () => set("n", state.n + 1)); on("send", () => set("n", 0))"#);
+        m.press("n3");
+        m.press("n3");
+        assert_eq!((m.get("n"), m.calls().len()), (json!(3), 0));
+        // With `args:` it's a tool's, and its script hears that it was pressed.
+        m.press("n4");
+        assert_eq!((m.get("n"), m.calls()), (json!(0), vec![("send".into(), json!({ "n": 3 }))]));
+    }
+
+    #[test]
+    fn a_script_keeps_time() {
+        let mut m = with("text \"{#n}\"", r#"set("n", 0); every(1000, () => set("n", state.n + 1)); after(2500, () => set("n", 100))"#);
+        m.wait(2100.);
+        assert_eq!(m.get("n"), json!(2));
+        m.wait(500.);
+        assert_eq!(m.get("n"), json!(100));
+        m.wait(1000.);
+        assert_eq!(m.get("n"), json!(101));
+    }
+
+    #[test]
+    fn what_a_script_writes_of_its_own_isnt_told_as_a_persons() {
+        let told = |m: &Made| m.asked.iter().filter(|e| matches!(e, Effect::State { .. })).count();
+        let mut m = with("col\n  text \"{#n}\"\n  button \"Go\" !go", r#"set("n", 1); every(1000, () => set("n", state.n + 1)); on("go", () => set("n", 50))"#);
+        m.wait(3000.);
+        assert_eq!(told(&m), 0);
+        m.press("n3");
+        m.wait(450.);
+        assert_eq!((m.get("n"), told(&m)), (json!(50), 1));
+    }
+
+    #[test]
+    fn a_script_that_breaks_says_where() {
+        let m = with("text \"a\"", "const a = 1\nmissing(a)");
+        assert_eq!(m.faults(), vec!["ReferenceError: 'missing' is not defined"]);
+        assert!(m.asked.iter().any(|e| matches!(e, Effect::Fault { block, line: Some(2), node_line: 2, .. } if block == "logic")), "{:?}", m.asked);
+    }
+
+    #[test]
+    fn a_canvas_is_drawn_again_as_what_it_reads_changes() {
+        let mut m = Made::of("col\n  slider #n 0..9 =3\n  canvas h:[100px]\n    ```js\n    frame(() => { clear(); for (let i = 0; i < state.n; i++) circle(10 * i, 10, 4, \"accent\") })\n    ```\n");
+        let seq = |m: &mut Made| match m.at("n3").part {
+            Part::Canvas { seq } => seq,
+            p => panic!("{p:?}"),
+        };
+        let (was, drawn) = (seq(&mut m), m.ui.canvas("n3", frame(200., 100.)));
+        let dots = |d: &Drawing| d.ops.iter().filter(|o| matches!(o, jot_blocks::canvas::Op::Fill { ink: jot_blocks::canvas::Ink::Flat(c), .. } if c.as_ref() != "#ffffff")).count();
+        assert_eq!((dots(&drawn), drawn.again), (3, Some(0.)));
+        m.change("n2", json!(5));
+        assert!(seq(&mut m) > was);
+        assert_eq!(dots(&m.ui.canvas("n3", frame(200., 100.))), 5);
+        assert!(m.faults().is_empty(), "{:?}", m.faults());
+    }
+
+    #[test]
+    fn a_canvas_feels_the_pointer() {
+        let mut m = Made::of("col\n  text \"{#at}\"\n  canvas\n    ```js\n    pointer((p) => p.type == \"down\" && set(\"at\", `${p.x},${p.y}`))\n    ```\n");
+        m.ui.canvas("n3", frame(200., 100.));
+        m.send("n3", Event::Pointer { kind: "move".into(), x: 1., y: 2. });
+        assert_eq!(m.words(), "–");
+        m.send("n3", Event::Pointer { kind: "down".into(), x: 12., y: 30. });
+        assert_eq!(m.words(), "12,30");
+    }
+
+    #[test]
+    fn a_live_model_is_made_once_its_values_rest() {
+        let mut m = Made::with("col\n  slider #wide 10..90 =40\n  model live !build args:wide\n", json!({}));
+        let built = |m: &Made| m.calls().into_iter().map(|c| c.1).collect::<Vec<_>>();
+        // What it's given is made of its first values already.
+        m.wait(100.);
+        assert!(built(&m).is_empty());
+        m.commit("n2", json!(45));
+        m.commit("n2", json!(50));
+        m.wait(100.);
+        assert_eq!(built(&m), vec![json!({ "wide": 50 })]);
+        m.answer(Ok(json!({ "src": "/blobs/a", "name": "A" })));
+        m.commit("n2", json!(60));
+        m.wait(100.);
+        assert_eq!(built(&m).last(), Some(&json!({ "wide": 60 })));
+        // What it was stays till the next is made, and what's wrong is said on it.
+        let model = |m: &mut Made| match m.at("n3").part {
+            Part::Model(it) => (it.src, it.busy, it.error),
+            p => panic!("{p:?}"),
+        };
+        assert_eq!(model(&mut m), ("/blobs/a".into(), true, String::new()));
+        m.answer(Err("The wall is too thin"));
+        assert_eq!(model(&mut m), ("/blobs/a".into(), false, "The wall is too thin".into()));
+        assert!(m.faults().is_empty(), "{:?}", m.faults());
+        assert!(says(&m.at("n2")).is_empty());
     }
 }

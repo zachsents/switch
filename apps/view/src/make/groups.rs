@@ -310,7 +310,7 @@ impl Group {
             (_, "End") => last,
             (Way::Down, "ArrowDown") | (Way::Across, "ArrowRight") => step(1)?,
             (Way::Down, "ArrowUp") | (Way::Across, "ArrowLeft") => step(-1)?,
-            (Way::Cells(c), "ArrowLeft") if from % c > 0 => from - 1,
+            (Way::Cells(c), "ArrowLeft") if !from.is_multiple_of(c) => from - 1,
             (Way::Cells(c), "ArrowRight") if from % c + 1 < c && from < last => from + 1,
             (Way::Cells(c), "ArrowUp") => from.checked_sub(c)?,
             (Way::Cells(c), "ArrowDown") => Some(from + c).filter(|k| *k <= last)?,
