@@ -57,7 +57,7 @@ private struct JotPick: View {
           key: group.key, label: group.label,
           choices: group.choices.map { .init(value: $0.value, label: $0.label, color: $0.swatch.map(bare), off: $0.off) }, swatches: group.swatches,
           custom: group.custom, now: group.now)
-      }, pending: pick.busy, error: pick.error.isEmpty ? nil : pick.error, open: $open
+      }, pending: pick.busy, error: pick.error.isEmpty ? nil : pick.error, centered: true, open: $open
     ) { if !pick.busy { set($0) } }
     Group {
       if pick.groups.isEmpty, pick.press {
@@ -105,7 +105,7 @@ private struct JotGallery: View {
     }
     if !items.isEmpty {
       Gallery(
-        items: items, slider: gallery.slider, cell: true, start: gallery.slider ? gallery.index : nil,
+        items: items, slider: gallery.slider, cell: true, shape: gallery.ratio.flatMap { $0 > 0 ? $0 : nil }, start: gallery.slider ? gallery.index : nil,
         moved: { if $0 != gallery.index { widget?.send(node.id, .change(.number(Double($0)))) } }
       )
       .task(id: node.kids.count) {
@@ -130,14 +130,14 @@ struct JotChart: View {
       if !labels.isEmpty, ChartData.anyValue(drawn) {
         BarChartView(
           labels: labels, series: drawn, stacked: stacked, horizontal: horizontal, fig: Self.fig(shown), height: Self.height(shown), top: shown.max,
-          limit: shown.limit, lit: shown.lit, said: shown.said)
+          limit: shown.limit, marks: shown.marks, lit: shown.lit, said: shown.said)
       }
     case .lines(let labels, let at, let ticks, let series, let filled, let stacked, let shown):
       let drawn = Self.series(series, labels.count, sum: stacked)
       if !labels.isEmpty, ChartData.anyValue(drawn) {
         TrendView(
           labels: labels, ticks: ticks?.count == labels.count ? ticks ?? labels : labels, series: drawn, area: filled, stacked: stacked,
-          fig: Self.fig(shown), top: shown.max, limit: shown.limit, height: Self.height(shown), at: at.count == labels.count ? at : [], lit: shown.lit,
+          fig: Self.fig(shown), top: shown.max, limit: shown.limit, height: Self.height(shown), at: at.count == labels.count ? at : [], marks: shown.marks, lit: shown.lit,
           said: shown.said)
       }
     case .spark(let values, let ink, let filled):
@@ -154,14 +154,14 @@ struct JotChart: View {
           place: i)
       }
       if drawn.contains(where: { !$0.points.isEmpty }) {
-        ScatterChartView(series: drawn, xLabel: x, yLabel: y, height: Self.height(shown), fig: Self.fig(shown), lit: shown.lit)
+        ScatterChartView(series: drawn, xLabel: x, yLabel: y, height: Self.height(shown), fig: Self.fig(shown), marks: shown.marks, lit: shown.lit)
       }
     case .histogram(let values, let bins, let shown):
       let drawn = HistogramView.bins(values, given: bins.flatMap { $0 > 0 ? $0 : nil })
-      if !drawn.isEmpty { HistogramView(bins: drawn, fig: Self.fig(shown), height: Self.height(shown)) }
-    case .days(let days, let shown):
+      if !drawn.isEmpty { HistogramView(bins: drawn, fig: Self.fig(shown), height: Self.height(shown), marks: shown.marks) }
+    case .days(let days, let steps, let shown):
       let drawn = Dictionary(days.compactMap { day in ChartData.dayOf(day.date).map { ($0, day.value) } }, uniquingKeysWith: { _, b in b })
-      if !drawn.isEmpty { CalendarHeatmapView(days: drawn, fig: Self.fig(shown)) }
+      if !drawn.isEmpty { CalendarHeatmapView(days: drawn, fig: Self.fig(shown), steps: steps.compactMap { JotInk.color($0) }) }
     case .svg(let svg, let w, let h): SvgPicture(svg: svg, size: CGSize(width: w, height: h))
     }
   }

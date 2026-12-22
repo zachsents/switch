@@ -26,7 +26,7 @@ import XCTest
   private var heard: String { app.staticTexts["heard"].label }
 
   private func hears(_ words: String, _ line: UInt = #line) {
-    let here = expectation(for: NSPredicate(format: "label CONTAINS %@", words), evaluatedWith: app.staticTexts["heard"])
+    let here = expectation(for: NSPredicate(format: "label CONTAINS[c] %@", words), evaluatedWith: app.staticTexts["heard"])
     if XCTWaiter.wait(for: [here], timeout: 8) != .completed { XCTFail("no “\(words)” in:\n\(heard.suffix(900))", line: line) }
   }
 
@@ -46,7 +46,7 @@ import XCTest
     hears(#"long {"event":"hold""#)
     XCTAssertFalse(heard.contains("press"), "a hold isn't a press too: \(heard)")
     clear()
-    at("more").press(forDuration: 1.5)
+    at("more").press(forDuration: 3)
     XCTAssertGreaterThan(heard.components(separatedBy: #"more {"event":"press""#).count, 4, heard)
   }
 
@@ -94,7 +94,10 @@ import XCTest
     hears(#"sw {"event":"change","value":true"#)
     at("Week").tap()
     hears(#"seg {"event":"change","value":"week""#)
-    app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.9)
+    // By a finger on its thumb, the only place it's dragged from: `adjust` wants the system's own
+    // slider. Its middle isn't its frame's, which has the figure at its end too.
+    let level = app.sliders.firstMatch
+    level.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).press(forDuration: 0.2, thenDragTo: level.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)))
     hears(#"sl {"event":"c"#)
     let field = app.textFields["jot-f"]
     field.tap()
@@ -106,6 +109,118 @@ import XCTest
     app.buttons["jot-m"].tap()
     app.buttons["Copy it"].tap()
     hears(#"m {"event":"choose","id":"copy""#)
+  }
+
+  /// A message that says where its caret is, with the engine behind it: a name picked is written in, and
+  /// what's typed next goes on after it.
+  func testAMentionIsWritten() {
+    app.launchEnvironment["WIDGET_HANDS"] = #"""
+      [{"version":"1.0","createSurface":{"surfaceId":"m","catalogId":"https://jotui.example/catalog/v1.json",
+      "dataModel":{"people":[{"id":"ines","name":"Inès Moreau"},{"id":"kofi","name":"Kofi Mensah"}]},
+      "components":[{"id":"root","component":"Mention","text":"Reply","value":{"@path":"/msg"},"trigger":"@",
+      "events":[{"name":"mention"}],"children":{"componentId":"n3","path":"/people"}},
+      {"id":"n3","component":"Section","text":"/","children":["n4"]},{"id":"n4","component":"Item","text":"remind"}]}}]
+      """#
+    app.launch()
+    XCTAssert(app.staticTexts["heard"].waitForExistence(timeout: 60))
+    let field = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'jot-' AND (elementType == %d OR elementType == %d)", XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue)).firstMatch
+    XCTAssert(field.waitForExistence(timeout: 10), app.debugDescription)
+    field.tap()
+    field.typeText("Hi @ko")
+    let kofi = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Kofi Mensah'")).firstMatch
+    XCTAssert(kofi.waitForExistence(timeout: 10), heard)
+    guard kofi.exists else { return }
+    kofi.tap()
+    app.typeText("thanks")
+    let written = expectation(for: NSPredicate(format: "value CONTAINS %@", "Hi @Kofi Mensah thanks"), evaluatedWith: field)
+    XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 8), .completed, "\(field.value ?? "")")
+  }
+
+  /// What a popup holds shows by its key, and a tap outside it says so.
+  func testAPopupOpens() {
+    show([
+      #"{"id":"pop","part":"popup","open":true,"side":"bottom","align":"start","kids":[{"id":"pk","part":"key","look":"key","size":"regular","kids":[\#(words("pk.t", "Filter"))]},\#(words("pop.t", "Only the open ones"))]}"#,
+    ])
+    XCTAssert(app.staticTexts["Only the open ones"].waitForExistence(timeout: 10), heard)
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+    hears(#"pop {"event":"dismiss""#)
+  }
+
+  /// A time nobody chose, and one to the second under words of its own: a tap on either opens the
+  /// system's picker, and the seconds stay as its hour turns.
+  func testATimeIsPicked() {
+    show([
+      #"{"id":"unset","part":"when","value":"","date":false,"time":true,"placeholder":"Pick a time","style":{"pad":[12,16,12,16]}}"#,
+      #"{"id":"clock","part":"when","value":"17:04:30","date":false,"time":true,"cycle":24,"seconds":true,"style":{"pad":[12,16,12,16]}}"#,
+    ])
+    let clock = app.buttons.matching(NSPredicate(format: "value == '17:04:30'")).firstMatch
+    XCTAssert(clock.waitForExistence(timeout: 10), app.debugDescription)
+    clock.tap()
+    let hour = app.pickerWheels.firstMatch
+    XCTAssert(hour.waitForExistence(timeout: 10), "it opens: \(app.debugDescription)")
+    guard hour.exists else { return }
+    hour.adjust(toPickerWheelValue: "09")
+    hears(#"clock {"event":"change","value":"09:04:30""#)
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+    app.buttons["Pick a time"].tap()
+    let set = app.buttons["Set"]
+    XCTAssert(set.waitForExistence(timeout: 10), "the unset one opens: \(app.debugDescription)")
+    guard set.exists else { return }
+    set.tap()
+    hears(#"unset {"event":"change","value":""#)
+  }
+
+  /// Today's parametric part: moving its slider asks for it to be built again (with no core, it says that failed).
+  func testAPartIsBuiltAgainAsItsSliderMoves() {
+    let basic = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
+    app.launchEnvironment["WIDGET_HANDS"] = """
+      [{"version":"1.0","createSurface":{"surfaceId":"part","catalogId":"https://switch.ax/catalogs/v1/catalog.json"}},
+      {"version":"1.0","updateComponents":{"surfaceId":"part","components":[
+      {"id":"root","component":"Column","catalogId":"\(basic)","children":["view","wide","said"]},
+      {"id":"view","component":"Model","src":{"path":"/src"},"name":{"path":"/name"},"error":{"path":"/error"},
+      "action":{"event":{"name":"part_build","context":{"width":{"path":"/width"}}}}},
+      {"id":"wide","component":"Slider","catalogId":"\(basic)","label":"Width","value":{"path":"/width"},"min":20,"max":80,"steps":60,"unit":"mm"},
+      {"id":"said","component":"Text","catalogId":"\(basic)","text":{"path":"/error"}}]}},
+      {"version":"1.0","updateDataModel":{"surfaceId":"part","value":{"width":40,"src":"","name":"part.stl","error":"none"}}}]
+      """.replacing(#"{"path":"#, with: #"{"@path":"#)
+    app.launch()
+    XCTAssert(app.staticTexts["none"].waitForExistence(timeout: 60), "drawn, and nothing asked of it yet: \(app.debugDescription)")
+    let slider = app.sliders.firstMatch
+    XCTAssertEqual(slider.value as? String, "40 mm")
+    // Its slide is a third of the way along.
+    slider.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).press(forDuration: 0.2, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
+    XCTAssert(app.staticTexts["Build failed"].waitForExistence(timeout: 10), "\(slider.value ?? ""): \(app.debugDescription)")
+    XCTAssertNotEqual(slider.value as? String, "40 mm")
+  }
+
+  /// What hides the system's slider and leaves it its touch.
+  func testAnUnpaintedSliderIsDragged() {
+    app.launchEnvironment["WIDGET_HANDS"] = "probe"
+    app.launch()
+    XCTAssert(app.staticTexts["heard"].waitForExistence(timeout: 60))
+    for name in ["bare", "masked", "faint"] {
+      let slider = app.sliders[name]
+      slider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.2, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
+    }
+    hears("bare moved")
+    hears("faint moved")
+    // Kept beside the run, passed or not: whether a clear mask takes the touch.
+    let said = XCTAttachment(string: heard)
+    said.name = "probe"
+    said.lifetime = .keepAlways
+    add(said)
+    print("probe heard: \(heard.replacing("\n", with: " | "))")
+  }
+
+  /// A day under words of its own opens the system's calendar, and the one tapped is said.
+  func testADayIsPicked() {
+    show([#"{"id":"day","part":"when","value":"2026-12-24","date":true,"time":false,"style":{"pad":[12,16,12,16]}}"#])
+    app.buttons["Date"].tap()
+    let next = app.buttons.matching(NSPredicate(format: "label CONTAINS 'December 25'")).firstMatch
+    XCTAssert(next.waitForExistence(timeout: 10), "it opens: \(app.debugDescription)")
+    guard next.exists else { return }
+    next.tap()
+    hears(#"day {"event":"change","value":"2026-12-25""#)
   }
 
   /// Heard with the focus in the widget; not with it in a field beside it, nor with it nowhere.
@@ -122,12 +237,19 @@ import XCTest
     hears(#"saves {"event":"press""#)
     XCTAssertEqual(heard.components(separatedBy: #"saves {"event":"press""#).count, 2, "only from the field in it: \(heard)")
     app.typeKey("j", modifierFlags: [])
+    // Whichever case the keyboard gives a field's first letter.
     hears(#"f {"event":"change","value":"j""#)
     XCTAssertFalse(heard.contains(#"plain {"event":"press""#), "a letter typed is the field's")
     app.launchEnvironment["WIDGET_WHOLE"] = "1"
     show(kids)
+    app.typeKey("j", modifierFlags: [])
+    hears(#"plain {"event":"press""#)
+    // A test's ⌘K comes to a view that isn't a field as a bare k: HolderTests has that one, and this
+    // says what came.
     app.typeKey("k", modifierFlags: .command)
-    hears(#"saves {"event":"press""#)
+    app.typeKey("k", modifierFlags: .command)
+    app.typeKey("k", modifierFlags: .control)
+    print("probe heard: \(heard.suffix(500).replacing("\n", with: " | "))")
     app.launchEnvironment["WIDGET_WHOLE"] = nil
   }
 

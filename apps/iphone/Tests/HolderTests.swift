@@ -186,6 +186,15 @@ import XCTest
     XCTAssertNil(FeedInputs.at(CGPoint(x: 10, y: 10), CGSize(width: 400, height: 300), .zero), "no frame yet")
   }
 
+  func testAPartsValuesAreRead() {
+    let data: JSON = ["width": 40, "items": [["on": true]]]
+    let context: JSON = ["w": ["@path": "/width"], "on": ["@path": "on"], "all": [["@path": "/width"], 2], "said": "as is"]
+    let filled = ModelPart.filled(context, at: "/items/0") { path in
+      path == "/width" ? data["width"] : path == "/items/0/on" ? data["items"].array[0]["on"] : .null
+    }
+    XCTAssertEqual(filled, ["w": 40, "on": true, "all": [40, 2], "said": "as is"])
+  }
+
   func testMarkdownsTablesAreRead() {
     let md = "Hours\n\n| Day | Hours |\n| :-- | ---: |\n| Mon \\| Tue | `a|b` |\n| Wed |\n\nAfter\n```\n| a | b |\n| - | - |\n```"
     guard case let pieces = MarkdownTable.pieces(md), pieces.count == 3, case .table(let table) = pieces[1] else { return XCTFail("\(MarkdownTable.pieces(md))") }
@@ -193,6 +202,39 @@ import XCTest
     XCTAssertEqual(table.sides, [.leading, .trailing])
     XCTAssertEqual(table.rows, [["Mon | Tue", "`a|b`"], ["Wed", ""]])
     XCTAssertEqual(MarkdownTable.pieces("a | b\nnot dashes"), [.words("a | b\nnot dashes")])
+    XCTAssertEqual(
+      MarkdownTable.plain("~~~jot\n- [x] code\n~~~\n- [x] done\n  1. [ ] not yet\n[x] words"), "```jot\n- [x] code\n```\n- ☑\u{FE0E} done\n  1. ☐ not yet\n[x] words")
+  }
+
+  func testATimeKeepsItsSeconds() throws {
+    let before = try XCTUnwrap(Stamp.read("17:04:30")?.date), picked = try XCTUnwrap(Stamp.read("18:20")?.date)
+    XCTAssertEqual(Stamp.write(Stamp.keeping(picked, secondsOf: before), date: false, time: true, like: "17:04:30"), "18:20:30")
+    XCTAssertEqual(Stamp.write(Stamp.keeping(before, secondsOf: nil), date: false, time: true, like: "00:00:00"), "17:04:00")
+  }
+
+  /// A whole screen's widget is given its ⌘ shortcuts as commands, which press what they name.
+  func testAWholeScreensShortcutIsACommand() throws {
+    let tree = #"{"id":"root","part":"flow","dir":"down","align":"stretch","justify":"start","kids":[{"id":"saves","part":"flow","dir":"down","align":"stretch","justify":"start","on":{"press":true,"shortcut":"mod+k j"},"kids":[]}]}"#
+    let widget = DrawnWidget(sample: try JSONDecoder().decode(Jot.View.self, from: Data(tree.utf8)))
+    var heard: [String] = []
+    widget.heard = { view, event in heard.append("\(view) \(event.json.text)") }
+    let ear = Ears.Ear()
+    ear.widget = widget
+    let commands = ear.keyCommands ?? []
+    XCTAssertEqual(commands.map(\.input), ["k"], "a plain letter isn't one")
+    XCTAssertEqual(commands.first?.modifierFlags, .command)
+    let command = try XCTUnwrap(commands.first)
+    XCTAssert(ear.canPerformAction(try XCTUnwrap(command.action), withSender: command))
+    ear.perform(command.action, with: command)
+    XCTAssertEqual(heard.count, 1, "\(heard)")
+    XCTAssert(heard.first?.hasPrefix("saves ") == true && heard.first?.contains("press") == true, "\(heard)")
+  }
+
+  func testAPictureInItsAddressStaysWhole() throws {
+    let src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32'%3E%3Crect fill='%2300744a'/%3E%3C/svg%3E"
+    let (data, type) = try XCTUnwrap(JotPictures.data(try XCTUnwrap(HouseBasic.media(src)).absoluteString))
+    XCTAssertEqual(type, "image/svg+xml")
+    XCTAssertEqual(String(decoding: data, as: UTF8.self), "<svg xmlns='http://www.w3.org/2000/svg' width='32'><rect fill='#00744a'/></svg>")
   }
 
   /// An SVG is drawn, in its own colors at its own size.

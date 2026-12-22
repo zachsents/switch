@@ -203,7 +203,7 @@ struct JotIcon: View {
     "plus": "plus", "minus": "minus", "check": "checkmark", "x": "xmark", "trash": "trash", "help": "questionmark.circle", "info": "info.circle",
     "chevron": "chevron.down", "chevron-right": "chevron.right", "chevron-left": "chevron.left", "chevron-up": "chevron.up", "more": "ellipsis",
     "play": "play.fill", "pause": "pause.fill", "stop": "stop.fill", "restart": "arrow.counterclockwise", "skip": "forward.end.fill",
-    "next": "forward.end.fill", "prev": "backward.end.fill", "send": "paperplane", "code": "chevron.left.forwardslash.chevron.right",
+    "next": "forward.end.fill", "prev": "backward.end.fill", "skip-back": "backward.end.fill", "skip-forward": "forward.end.fill", "send": "paperplane", "code": "chevron.left.forwardslash.chevron.right",
     "braces": "curlybraces", "eye": "eye", "eye-off": "eye.slash", "visibility": "eye", "visibility-off": "eye.slash", "panel": "sidebar.right",
     "external": "arrow.up.right.square", "globe": "globe", "bed": "bed.double", "star": "star", "heart": "heart", "bell": "bell", "wifi": "wifi",
     "settings": "gearshape", "printer": "printer", "pencil": "pencil", "zap": "bolt", "bolt": "bolt", "sun": "sun.max", "moon": "moon",

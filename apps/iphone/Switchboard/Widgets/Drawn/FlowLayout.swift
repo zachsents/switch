@@ -267,7 +267,8 @@ nonisolated struct FlowLayout: Layout {
 
     mutating func leafSize(_ leaf: Leaf, _ inner: Asked) -> CGSize {
       guard !views.isEmpty else { return .zero }
-      if inner.w == 0 { return CGSize(width: leaf.least ?? ask(0, nil, nil).width, height: 0) }
+      // Never narrowest at more than it asks for: a word measured by its font is a hair wider than drawn.
+      if inner.w == 0 { return CGSize(width: min(leaf.least ?? .infinity, ask(0, nil, nil).width), height: 0) }
       return ask(0, inner.w, leaf.fillsDown ? inner.h : nil)
     }
 
@@ -282,11 +283,13 @@ nonisolated struct FlowLayout: Layout {
 
     // One over another
 
+    /// As big as the biggest of those that fill it.
     mutating func overSize(_ inner: Asked) -> CGSize {
-      guard let first = inLine.first else { return .zero }
-      if inner.w == 0 { return CGSize(width: least(first, nil) + marginAcross(first), height: 0) }
-      let w = inner.w.map { max(0, $0 - marginAcross(first)) } ?? natural(first, nil, height: nil)
-      return CGSize(width: w + marginAcross(first), height: height(first, at: w, inner.h) + marginDown(first))
+      let kids = inLine
+      guard !kids.isEmpty else { return .zero }
+      if inner.w == 0 { return CGSize(width: kids.map { least($0, nil) + marginAcross($0) }.max() ?? 0, height: 0) }
+      let w = inner.w ?? kids.map { natural($0, nil, height: nil) + marginAcross($0) }.max() ?? 0
+      return CGSize(width: w, height: kids.map { height($0, at: max(0, w - marginAcross($0)), inner.h) + marginDown($0) }.max() ?? 0)
     }
 
     mutating func over(_ inner: CGSize) -> [Frame] {

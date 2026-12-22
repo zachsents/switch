@@ -20,6 +20,8 @@ struct TrendView: View {
   let height: CGFloat
   /// Where each label is along the bottom, to scale; none, evenly spaced.
   var at: [Double] = []
+  /// The figures the value axis is ticked at; none, round steps.
+  var marks: [Double] = []
   /// The label whose point is lit, and whether every point says its value.
   var lit: Int?
   var said = false
@@ -64,8 +66,8 @@ struct TrendView: View {
 
   private var scale: ChartScale {
     let values = points.flatMap { stacked ? [$0.value, $0.base] : [$0.value] }
-    let reach = [top, limit].compactMap { $0 }
-    return ChartScale(values.map { Optional($0) } + reach.map { Optional($0) }, zero: area)
+    let all = (values + [top, limit].compactMap { $0 }).map { Optional($0) }
+    return marks.isEmpty ? ChartScale(all, zero: area) : ChartScale(all, marks: marks, zero: area)
   }
 
   /// Each line's end, and whether there's room to label them all.
@@ -89,7 +91,10 @@ struct TrendView: View {
     let axis = scale
     let xs = places
     let (ends, labelled) = ends(all, axis)
-    let room = labelled ? (ends.map { ChartText.width(fig.figure($0.value - $0.base)) }.max() ?? 0) + 18 : 8
+    let under = ChartAxes.room(ticks)
+    let room = max(under.last, labelled ? (ends.map { ChartText.width(fig.figure($0.value - $0.base)) }.max() ?? 0) + 18 : 8)
+    // What the first points say is over them, clear of the axis's figures.
+    let first = said ? (all.filter { $0.at == 0 }.map { ChartText.width(fig.figure($0.value - $0.base)) }.max() ?? 0) / 2 + 4 : 0
     VStack(alignment: .leading, spacing: 8) {
       ChartLegend(items: series.map { .init(name: $0.name, color: $0.color, id: $0.place) }, kind: area ? .square : .line)
       Chart {
@@ -150,7 +155,7 @@ struct TrendView: View {
           }
         }
       }
-      .chartXScale(domain: (xs.min() ?? 0)...max((xs.min() ?? 0) + (at.isEmpty ? 1 : 1e-9), xs.max() ?? 1), range: .plotDimension(startPadding: 0, endPadding: room))
+      .chartXScale(domain: (xs.min() ?? 0)...max((xs.min() ?? 0) + (at.isEmpty ? 1 : 1e-9), xs.max() ?? 1), range: .plotDimension(startPadding: max(under.first, first), endPadding: room))
       .chartYScale(domain: axis.lo...axis.hi, range: .plotDimension(startPadding: 0, endPadding: 8))
       .chartXAxis { ChartAxes.places(ticks, at: xs) }
       .chartYAxis { ChartAxes.values(axis, fig) }

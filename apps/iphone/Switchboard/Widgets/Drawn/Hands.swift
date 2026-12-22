@@ -198,7 +198,8 @@ struct JotActs: ViewModifier {
           if on.hover { widget?.send(node.id, .hover(over)) }
         }
       }
-      .when((on.focus != nil && !node.own.isField) || !on.keys.isEmpty || on.letters) { $0.modifier(JotKeyboard(node: node, focused: $focused)) }
+      // A field always has it: the keys it hears come and go as it's typed in, and one drawn anew loses the keyboard.
+      .when(node.own.isField || on.focus != nil || !on.keys.isEmpty || on.letters) { $0.modifier(JotKeyboard(node: node, focused: $focused)) }
       .when(on.size) { view in
         view.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(JotHands.space)) } action: { box in
           let k = SIS.scale
@@ -344,13 +345,52 @@ enum JotKeys {
 
   static func name(_ key: KeyEquivalent) -> String { named[key] ?? String(key.character) }
 
+  /// A key as UIKit tells it.
+  static func name(_ key: UIKey) -> String {
+    switch key.keyCode {
+    case .keyboardUpArrow: "ArrowUp"
+    case .keyboardDownArrow: "ArrowDown"
+    case .keyboardLeftArrow: "ArrowLeft"
+    case .keyboardRightArrow: "ArrowRight"
+    case .keyboardHome: "Home"
+    case .keyboardEnd: "End"
+    case .keyboardPageUp: "PageUp"
+    case .keyboardPageDown: "PageDown"
+    case .keyboardReturnOrEnter, .keypadEnter: "Enter"
+    case .keyboardTab: "Tab"
+    case .keyboardEscape: "Escape"
+    case .keyboardDeleteOrBackspace: "Backspace"
+    case .keyboardDeleteForward: "Delete"
+    default: key.charactersIgnoringModifiers
+    }
+  }
+
+  static func mods(_ flags: UIKeyModifierFlags) -> EventModifiers {
+    var mods: EventModifiers = []
+    if flags.contains(.command) { mods.insert(.command) }
+    if flags.contains(.control) { mods.insert(.control) }
+    if flags.contains(.alternate) { mods.insert(.option) }
+    if flags.contains(.shift) { mods.insert(.shift) }
+    return mods
+  }
+
+  static func flags(_ mods: EventModifiers) -> UIKeyModifierFlags {
+    var flags: UIKeyModifierFlags = []
+    if mods.contains(.command) { flags.insert(.command) }
+    if mods.contains(.control) { flags.insert(.control) }
+    if mods.contains(.option) { flags.insert(.alternate) }
+    if mods.contains(.shift) { flags.insert(.shift) }
+    return flags
+  }
+
   /// Whether a press is one `keys` names ("mod+a", "shift+Tab"), as it's written there.
-  static func match(_ press: KeyPress, in keys: [String]) -> String? {
-    let name = name(press.key)
-    return keys.first { written in
+  static func match(_ press: KeyPress, in keys: [String]) -> String? { match(name(press.key), press.modifiers, in: keys) }
+
+  static func match(_ name: String, _ pressed: EventModifiers, in keys: [String]) -> String? {
+    keys.first { written in
       let (mods, key) = read(written)
       guard key.lowercased() == name.lowercased() || (key == "Space" && name == " ") else { return false }
-      var held = press.modifiers.intersection([.command, .control, .option, .shift])
+      var held = pressed.intersection([.command, .control, .option, .shift])
       // A letter typed with Shift is that letter.
       if key.count == 1, key != key.lowercased() || !key.first!.isLetter { held.remove(.shift) }
       return held == mods
@@ -425,30 +465,109 @@ private struct JotKeyboard: ViewModifier {
 struct JotShortcuts: ViewModifier {
   let widget: DrawnWidget?
   let whole: Bool
-  @FocusState private var here: Bool
 
   func body(content: Content) -> some View {
     content
-      .when(whole) { view in
-        view.focusable().focusEffectDisabled().focused($here)
-          .onAppear { here = true }
-          .onChange(of: here) { _, now in
-            guard !now else { return }
-            // Let go to nothing (a field's keyboard put away): it's the screen's again.
-            Task {
-              try? await Task.sleep(for: .milliseconds(150))
-              if widget?.focused.isEmpty == true { here = true }
-            }
-          }
+      .onKeyPress(phases: .down) { press in widget?.shortcut(JotKeys.name(press.key), press.modifiers) == true ? .handled : .ignored }
+      .when(whole) { $0.background { Ears(widget: widget).accessibilityHidden(true) } }
+  }
+}
+
+/// Hears an attached keyboard for a widget that has the whole screen, with the focus nowhere in it:
+/// the first responder whenever nothing else is. SwiftUI's own focus waits for a keyboard to move it.
+struct Ears: UIViewRepresentable {
+  weak var widget: DrawnWidget?
+
+  func makeUIView(context: Context) -> Ear { Ear() }
+  func updateUIView(_ view: Ear, context: Context) { view.widget = widget }
+
+  final class Ear: UIView {
+    weak var widget: DrawnWidget?
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      if window != nil { listen(after: 0) }
+    }
+
+    override func resignFirstResponder() -> Bool {
+      let gone = super.resignFirstResponder()
+      if gone { listen(after: 150) }
+      return gone
+    }
+
+    /// Takes the keys once nothing has them, asked again while something does (a field being typed in).
+    private func listen(after ms: Int) {
+      Task { [weak self] in
+        var wait = ms
+        while true {
+          try? await Task.sleep(for: .milliseconds(wait))
+          guard let self, let window = self.window, !self.isFirstResponder else { return }
+          // What holds it all, the hosting view, has them for nobody.
+          let theirs = Self.first(in: window).map { !self.isDescendant(of: $0) } ?? false
+          if self.widget?.focused.isEmpty != false, !theirs { _ = self.becomeFirstResponder() }
+          wait = 300
+        }
       }
-      .onKeyPress(phases: .down) { press in widget?.shortcut(press) == true ? .handled : .ignored }
+    }
+
+    /// What has the keys in a view.
+    static func first(in view: UIView) -> UIView? {
+      if view.isFirstResponder { return view }
+      for kid in view.subviews { if let found = first(in: kid) { return found } }
+      return nil
+    }
+
+    #if DEBUG
+      /// A test's ear on every press that gets here.
+      static var pressed: ((String) -> Void)?
+    #endif
+
+    /// The last shortcut that came as a command: the same press isn't heard again as a key.
+    private var commanded = (name: "", at: Date.distantPast)
+
+    /// Those with ⌘, ⌃ or ⌥, which the system hands out as commands.
+    override var keyCommands: [UIKeyCommand]? {
+      (widget?.shortcuts ?? []).compactMap { written in
+        let (mods, key) = JotKeys.read(written)
+        guard key.count == 1, !mods.isDisjoint(with: [.command, .control, .option]) else { return nil }
+        let command = UIKeyCommand(input: key.lowercased(), modifierFlags: JotKeys.flags(mods), action: #selector(command(_:)))
+        command.wantsPriorityOverSystemBehavior = true
+        return command
+      }
+    }
+
+    @objc private func command(_ command: UIKeyCommand) {
+      let name = command.input ?? ""
+      #if DEBUG
+        Self.pressed?("command \(name) \(command.modifierFlags.rawValue)")
+      #endif
+      commanded = (name, Date())
+      _ = widget?.shortcut(name, JotKeys.mods(command.modifierFlags))
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+      #if DEBUG
+        Self.pressed?(
+          presses.map { $0.key.map { "\(JotKeys.name($0)) \($0.modifierFlags.rawValue)" } ?? "no key" }.joined(separator: ", ")
+            + " of \(event?.modifierFlags.rawValue ?? 0)")
+      #endif
+      let left = presses.filter { press in
+        guard let key = press.key else { return true }
+        let name = JotKeys.name(key)
+        if commanded.name == name.lowercased(), Date().timeIntervalSince(commanded.at) < 0.1 { return false }
+        return widget?.shortcut(name, JotKeys.mods(key.modifierFlags.union(event?.modifierFlags ?? []))) != true
+      }
+      if !left.isEmpty { super.pressesBegan(left, with: event) }
+    }
   }
 }
 
 // MARK: A press outside
 
 /// Told `Dismiss` on a press anywhere outside it, or Escape.
-private struct JotCloses: ViewModifier {
+struct JotCloses: ViewModifier {
   let node: JotNode
   @Environment(\.jot) private var widget
 
