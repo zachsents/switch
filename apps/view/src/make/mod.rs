@@ -6,16 +6,22 @@ mod charts;
 mod controls;
 mod data;
 mod forms;
+mod groups;
 mod layout;
 mod lists;
 mod live;
+mod moves;
 mod overlays;
 mod traits;
+mod wires;
 mod words;
+
+pub(crate) use traits::recall;
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
+use jot_blocks::shader::Shader;
 use jot_runtime::store::Item;
 use jot_runtime::value::{blank, number, text, truthy};
 use jot_runtime::{At, Expr, Node, Style as Tokened};
@@ -44,6 +50,24 @@ pub(crate) struct Build {
     pub args: Value,
 }
 
+/// A canvas or a shader it draws, by its view.
+pub(crate) struct Drawn {
+    pub id: String,
+    pub node: Rc<Node>,
+    pub shader: Option<Rc<Shader>>,
+}
+
+/// A chart only Vega draws: its view, its spec with its data in it, and how tall it's to be.
+pub(crate) struct Picture {
+    pub id: String,
+    pub node: Rc<Node>,
+    pub spec: Value,
+    pub h: f32,
+}
+
+/// What's done once, because of what was drawn.
+pub(crate) type Soon = Box<dyn FnOnce(&mut Ui)>;
+
 /// What drawing it found beside the tree.
 #[derive(Default)]
 pub(crate) struct Out {
@@ -56,10 +80,20 @@ pub(crate) struct Out {
     /// Views whose `focus:` holds.
     pub keen: BTreeSet<String>,
     pub faults: Vec<Fault>,
+    /// What's missing, but may still come.
+    pub late: Vec<Fault>,
     /// What each field was given to show, and its `seq`.
     pub wrote: Vec<(String, String, u32)>,
+    /// What was first seen as it is just now, by a name for how it is (`Cx::since`).
+    pub seen: Vec<(String, String)>,
     /// `live` models, with what each is built from now.
     pub builds: Vec<Build>,
+    pub drawn: Vec<Drawn>,
+    pub pictures: Vec<Picture>,
+    /// What's shut once a key in it has done what it does, by the key's name.
+    pub shuts: HashMap<String, Then>,
+    /// Done before it's drawn again: a toast takes its `#id` back, a page turns.
+    pub soon: Vec<Soon>,
     /// It has more to show than headings, captions and lines.
     pub shows: bool,
 }
@@ -93,6 +127,8 @@ pub(crate) struct In {
     pub held: bool,
     /// Its column says where its kids sit across it (`align:`), so none places itself.
     pub set: bool,
+    /// In a `field`, which says its label and what's wrong with it.
+    pub fielded: bool,
 }
 
 impl In {
@@ -153,8 +189,8 @@ pub(crate) struct Cx<'u> {
     pub out: Out,
     /// What each `#id` is declared by.
     ids: HashMap<String, Rc<Node>>,
-    /// Panels drawn at the key that opens them, not in their own place.
-    floated: BTreeSet<String>,
+    /// What's drawn at the key that opens it, not in its own place, by its `#id`; none once it has been.
+    floated: HashMap<String, Option<Rc<Node>>>,
     /// The colors where it's drawing now: the app's, or a picture's.
     look: Rc<Look>,
     /// Views that are regions of their own: a line after each, or before it.
@@ -179,7 +215,7 @@ impl<'u> Cx<'u> {
                 }
             });
         }
-        let mut cx = Cx { ui, out: Out::default(), ids, floated: BTreeSet::new(), look: Rc::new(ui.env.look.clone()), regions: HashMap::new() };
+        let mut cx = Cx { ui, out: Out::default(), ids, floated: HashMap::new(), look: Rc::new(ui.env.look.clone()), regions: HashMap::new() };
         cx.floated = cx.floating();
         cx
     }
@@ -238,9 +274,9 @@ impl<'u> Cx<'u> {
         self.ui.store.label(n, &i.at)
     }
 
-    /// What a screen reader calls it: `label:`, its words, its `#id`.
+    /// What a screen reader calls it: `label:`, its words, those of its `label for:`, its `#id`.
     pub fn name(&self, n: &Node, i: &In) -> String {
-        [self.said(n, "label", i), self.label(n, i), n.id.clone().unwrap_or_default()].into_iter().find(|s| !s.trim().is_empty()).unwrap_or_default()
+        [self.said(n, "label", i), self.label(n, i)].into_iter().find(|s| !s.trim().is_empty()).or_else(|| self.labelled_by(n, i)).or_else(|| n.id.clone()).unwrap_or_default()
     }
 
     /// What a control holds.
@@ -270,7 +306,7 @@ impl<'u> Cx<'u> {
 
     /// Whether `when:`, `unless:` and its behaviors let it draw.
     pub fn there(&self, n: &Node, i: &In) -> bool {
-        n.prop("when").is_none_or(|e| truthy(&self.ui.store.eval(e, &i.at))) && !n.prop("unless").is_some_and(|e| truthy(&self.ui.store.eval(e, &i.at))) && !self.shut(n, i)
+        n.prop("when").is_none_or(|e| truthy(&self.ui.store.eval(e, &i.at))) && !n.prop("unless").is_some_and(|e| truthy(&self.ui.store.eval(e, &i.at))) && (self.floats(n) || !self.shut(n, i))
     }
 
     // ---------------------------------------------------------------- style
@@ -339,7 +375,7 @@ impl<'u> Cx<'u> {
 
     /// A node as it is now; none while it isn't to be drawn, or has nothing to draw.
     pub fn node(&mut self, n: &Rc<Node>, i: &In) -> Option<View> {
-        if !self.there(n, i) {
+        if self.floats(n) || !self.there(n, i) {
             return None;
         }
         let t = self.tokens(n, i);
@@ -472,6 +508,19 @@ impl<'u> Cx<'u> {
             if matches!(t.said("w").trim_matches(['[', ']']), "fit-content" | "max-content" | "fit" | "auto") && i.lay == Lay::Down {
                 v.style.align = Some(Align::Start);
             }
+            match n.kind.as_str() {
+                // A cropper's `aspect:` is its cut's.
+                "cropper" => v.style.aspect = None,
+                // A chart is as tall as it says without what's over it and the room round it.
+                "bars" | "lines" | "area" | "scatter" | "donut" | "histogram" | "heatmap" | "chart" => v.style.h = None,
+                // A drawing with a shape keeps it: as tall as it says at most, across the middle.
+                "canvas" | "shader" => {
+                    if let (Some(shape), Some(Len::Pt(h))) = (v.style.aspect, v.style.h) {
+                        (v.style.h, v.style.max_w, v.style.align) = (None, Some(Len::Pt(h * shape)), Some(Align::Center));
+                    }
+                }
+                _ => {}
+            }
         }
         if !n.style.states.is_empty() {
             self.touched(n, i, &mut v.style);
@@ -493,7 +542,7 @@ impl<'u> Cx<'u> {
             self.out.keen.insert(id);
         }
         self.behave(n, i, t, v);
-        if !matches!(n.kind.as_str(), "col" | "row" | "wrap" | "grid" | "stack" | "card" | "section" | "list" | "scroll" | "split" | "tab" | "tabs" | "pane" | "field" | "fieldset" | "divider" | "spacer" | "heading" | "caption" | "label" | "input" | "step" | "json") {
+        if !matches!(n.kind.as_str(), "col" | "row" | "wrap" | "grid" | "stack" | "card" | "section" | "list" | "scroll" | "split" | "tab" | "tabs" | "pane" | "field" | "fieldset" | "divider" | "spacer" | "heading" | "caption" | "label" | "input" | "step" | "json" | "dialog" | "alert" | "drawer" | "toast") {
             self.out.shows = true;
         }
     }
@@ -600,6 +649,11 @@ impl<'u> Cx<'u> {
 
     pub fn fault_at(&mut self, n: &Node, line: Option<u32>, message: impl Into<String>) {
         self.out.faults.push(Fault { block: n.kind.clone(), node: n.key.clone(), line, node_line: n.line(), message: message.into() });
+    }
+
+    /// What's missing but may still come: said only once it hasn't.
+    pub fn fault_later(&mut self, n: &Node, message: impl Into<String>) {
+        self.out.late.push(Fault { block: n.kind.clone(), node: n.key.clone(), line: None, node_line: n.line(), message: message.into() });
     }
 
     // ---------------------------------------------------------------- pieces every family uses
@@ -763,7 +817,8 @@ pub(crate) fn press(ui: &mut Ui, n: &Rc<Node>, at: &At) {
         ui.open(&href);
     }
     writes(ui, n, at);
-    ui.fire(n, at, Press::default());
+    let then = ui.shuts.get(&name).cloned();
+    ui.fire(n, at, Press { then, ..Press::default() });
 }
 
 /// A control's new value: written, and its actions told; when they ask the agent first, only once it says yes.
@@ -782,7 +837,10 @@ pub(crate) fn writes(ui: &mut Ui, n: &Node, at: &At) {
     let target = |k: &str| n.prop(k).and_then(Expr::data).map(str::to_string);
     if let Some(id) = target("toggles").or_else(|| target("opens")) {
         let now = truthy(&ui.store.read(&id));
-        ui.set(&id, Value::Bool(!now));
+        // The press that's on its key may be what just put it away.
+        if now || !traits::just_gone(ui, &id) {
+            overlays::turned(ui, &id, Value::Bool(!now));
+        }
     }
     if let Some(id) = target("set") {
         let v = ["to", "value"].iter().find(|k| n.prop(k).is_some()).map_or(Value::Bool(true), |k| ui.store.prop(n, k, at).into_owned());

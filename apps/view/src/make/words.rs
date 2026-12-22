@@ -279,7 +279,7 @@ impl Cx<'_> {
             "fill" => Fit::Fill,
             _ => Fit::Cover,
         };
-        View::new(id, Part::Image { src, fit, alt }).said(|s| s.role = Some(Role::Image))
+        View::new(id, Part::Image { src, fit, alt, turn: Turn::default() }).said(|s| s.role = Some(Role::Image))
     }
 
     pub fn image(&mut self, n: &Rc<Node>, i: &In, t: &Tokens) -> Option<View> {

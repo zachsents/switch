@@ -88,7 +88,11 @@ impl Cx<'_> {
         }
         if !self.off(n, i) {
             let (n, at) = (n.clone(), i.at.clone());
-            self.on_press(&id, move |ui| press(ui, &n, &at));
+            self.on_press(&id, move |ui| {
+                if !super::forms::held_back(ui, &n, &at) {
+                    press(ui, &n, &at);
+                }
+            });
         }
         let v = self.placed(i, v);
         Some(self.anchored(n, i, v))
@@ -153,21 +157,15 @@ impl Cx<'_> {
     }
 
     /// Flips what a control holds, on a press of any of these views or its own change.
-    fn flips(&mut self, n: &Rc<Node>, i: &In, views: &[&str]) {
+    pub(super) fn flips(&mut self, n: &Rc<Node>, i: &In, views: &[&str]) {
         if self.off(n, i) {
             return;
         }
         for id in views {
             let (n, at) = (n.clone(), i.at.clone());
             self.hand(id, move |ui, e| {
-                if !matches!(e, Event::Press { .. } | Event::Change { .. }) || ui.pending(&at.name(&n.key)) {
-                    return;
-                }
-                let next = Value::Bool(!truthy(&ui.value(&n, &at)));
-                if calls(&n) {
-                    ui.fire(&n, &at, Press { value: next, ..Press::default() });
-                } else {
-                    choose(ui, &n, &at, next);
+                if matches!(e, Event::Press { .. } | Event::Change { .. }) {
+                    flip(ui, &n, &at);
                 }
             });
         }
@@ -208,7 +206,7 @@ impl Cx<'_> {
     }
 
     /// The control, and under it what its last call said went wrong.
-    fn told(&self, n: &Node, i: &In, v: View) -> View {
+    pub(super) fn told(&self, n: &Node, i: &In, v: View) -> View {
         let id = self.id(n, i);
         match self.ui.error(&id) {
             "" => v,
@@ -318,7 +316,7 @@ impl Cx<'_> {
     }
 
     /// Its choices. One over rows starts on the first of them, as one over written options does: its `#id` says so.
-    fn choices(&mut self, n: &Node, i: &In) -> Vec<Choice> {
+    pub(super) fn choices(&mut self, n: &Node, i: &In) -> Vec<Choice> {
         let choices = self.ui.store.options(n, &i.at);
         if let (Some(id), Some(first), true) = (&n.id, choices.first(), n.bind.is_some() && n.prop("placeholder").is_none() && !self.on(n, "multiple", i))
             && blank(self.ui.store.get(id))
@@ -370,7 +368,7 @@ impl Cx<'_> {
     }
 
     /// What's chosen, as its option's data wrote it.
-    fn picks(&mut self, n: &Rc<Node>, i: &In, choices: Vec<Choice>) {
+    pub(super) fn picks(&mut self, n: &Rc<Node>, i: &In, choices: Vec<Choice>) {
         if self.off(n, i) {
             return;
         }
@@ -412,10 +410,11 @@ impl Cx<'_> {
             lines: (1, 1),
             bare: i.alone(),
             fills: fills.into(),
+            fixed: self.on(n, "readonly", i),
             ..Field::default()
         }))
         .said(|s| s.label = self.name(n, i));
-        if !self.off(n, i) {
+        if !self.off(n, i) && !self.on(n, "readonly", i) {
             let (id, n, at) = (id.clone(), n.clone(), i.at.clone());
             self.hand(&id.clone(), move |ui, e| match e {
                 Event::Change { value } => {
@@ -680,8 +679,21 @@ impl Cx<'_> {
     }
 }
 
+/// Flips what a control holds. One that calls a tool only asks: what comes back flips it.
+pub(super) fn flip(ui: &mut Ui, n: &Rc<Node>, at: &At) {
+    if ui.pending(&at.name(&n.key)) {
+        return;
+    }
+    let next = Value::Bool(!truthy(&ui.value(n, at)));
+    if calls(n) {
+        ui.fire(n, at, Press { value: next, ..Press::default() });
+    } else {
+        choose(ui, n, at, next);
+    }
+}
+
 /// A key's face, from its `variant:` and `tone:`: the green one acts, a glyph alone is bare.
-fn key_look(t: &Tokens, bare: bool) -> KeyLook {
+pub(super) fn key_look(t: &Tokens, bare: bool) -> KeyLook {
     let variant = t.said("variant");
     match (variant.as_str(), t.tone()) {
         ("ghost" | "link" | "plain", Some(Tone::Danger)) | (_, Some(Tone::Danger)) => KeyLook::Danger,
@@ -693,7 +705,7 @@ fn key_look(t: &Tokens, bare: bool) -> KeyLook {
     }
 }
 
-fn key_size(t: &Tokens) -> KeySize {
+pub(super) fn key_size(t: &Tokens) -> KeySize {
     match t.said("size").as_str() {
         "xs" | "sm" => KeySize::Small,
         "lg" | "xl" | "2xl" => KeySize::Large,

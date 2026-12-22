@@ -1,6 +1,7 @@
 //! Switch's widgets between their Jot and an app's drawing: what a client draws (`view`), what it says
 //! happened and is asked to do (`event`), and where it draws (`env`).
 
+mod code;
 mod color;
 pub mod env;
 pub mod event;

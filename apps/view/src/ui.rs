@@ -3,19 +3,23 @@
 //! (`Effect`), and draws again when `rev` has moved.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use jot_runtime::store::clean;
 use jot_runtime::value::{Obj, blank};
+use jot_blocks::Fault as Wrong;
+use jot_blocks::shader::Shader;
 use jot_runtime::{At, Node, Store, Tree};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::make::{self, Cx, Out};
+use crate::code::{Live, Plot, ROUNDS, Script, Shade};
 use crate::env::Env;
 use crate::event::{Effect, Event};
-use crate::view::{TextAlign, View};
+use crate::make::{self, Cx, Fault, Out};
+use crate::view::View;
 
 /// What the widget says of itself to what holds it (Jot's `meta`): drawn nowhere.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -28,84 +32,8 @@ pub struct Meta {
     pub fills: bool,
 }
 
-/// What a Canvas or a Shader is drawn for: how long it's run (seconds), its box in points, and the
-/// pixels in one.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Frame {
-    pub t: f64,
-    pub w: f32,
-    pub h: f32,
-    pub scale: f32,
-}
-
-/// A canvas's drawing: its ops, back to front, in points from its box's top left, every shape and
-/// stroke an outline to fill. `again`: ms until its next frame (0: the next one the screen has); none,
-/// it's still.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Drawing {
-    pub ops: Vec<Op>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub again: Option<f64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum Op {
-    /// An outline, filled where it winds (non-zero). `d` is its steps in a row: 0 x y moves, 1 x y a
-    /// line, 2 x1 y1 x2 y2 x y a curve, 3 closes.
-    Fill { d: Vec<f32>, ink: Ink, #[serde(skip_serializing_if = "Option::is_none")] alpha: Option<f32> },
-    /// A line of words at (0, 0) of `m`, as `[a, b, c, d, e, f]` (x' = a x + c y + e): `align` says
-    /// which part of it is at x 0, `base` at y 0. `width` stretches it to be just that wide.
-    Text {
-        t: String,
-        size: f32,
-        weight: u16,
-        family: Family,
-        align: TextAlign,
-        base: Base,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        width: Option<f32>,
-        m: [f32; 6],
-        ink: Ink,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        alpha: Option<f32>,
-    },
-}
-
-/// A color, or colors over a distance: stops are 0 to 1, and `m` takes the gradient's own points to
-/// the canvas's.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum Ink {
-    Flat(String),
-    Linear { linear: [f32; 4], stops: Vec<(f32, String)>, m: [f32; 6] },
-    /// From a circle (`fx`, `fy`, `fr`) out to another: `[cx, cy, r, fx, fy, fr]`.
-    Radial { radial: [f32; 6], stops: Vec<(f32, String)>, m: [f32; 6] },
-    /// Round a point, clockwise from an angle in radians: `[cx, cy, angle]`.
-    Conic { conic: [f32; 3], stops: Vec<(f32, String)>, m: [f32; 6] },
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Family {
-    #[default]
-    Sans,
-    Serif,
-    Mono,
-    Rounded,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Base {
-    #[default]
-    Middle,
-    Alphabetic,
-    Top,
-    Bottom,
-}
+/// A canvas's drawing, and what it's drawn for.
+pub use jot_blocks::canvas::{Base, Drawing, Family, Frame, Ink, Op};
 
 /// What a view answers an event with.
 pub(crate) type Hand = Rc<dyn Fn(&mut Ui, &Event)>;
@@ -161,6 +89,17 @@ struct Timer {
 
 /// How long state rests before the core is told of it, ms.
 const REST: f64 = 400.;
+/// How long what may still come (rows a script fetches together) has before it's said to be missing, ms.
+const GRACE: f64 = 2500.;
+
+/// What drawing it asks for once its scripts have settled.
+#[derive(Default)]
+struct After {
+    keen: BTreeSet<String>,
+    faults: Vec<Fault>,
+    late: Vec<Fault>,
+    pictures: Vec<make::Picture>,
+}
 
 pub struct Ui {
     pub(crate) env: Env,
@@ -172,14 +111,24 @@ pub struct Ui {
     empty: bool,
     hands: HashMap<String, Vec<Hand>>,
     painters: HashMap<String, Painter>,
+    pub(crate) shuts: HashMap<String, Then>,
     held: HashMap<String, Held>,
     pub(crate) busy: HashMap<String, Busy>,
     calls: HashMap<String, Call>,
+    /// What was done with an element while its call was out, in order: sent once that's back.
+    next: HashMap<String, VecDeque<(Rc<Node>, At, Press)>>,
     timers: Vec<Timer>,
     /// When what's drawn next changes by itself (a countdown's second).
     due: Option<f64>,
     /// `#id`s changed here that the core hasn't been told of.
-    unsent: BTreeSet<String>,
+    pub(crate) unsent: BTreeSet<String>,
+    /// Its own code as it runs (`code.rs`), and whether its tree is another since its logic was read from it.
+    pub(crate) scripts: BTreeMap<String, Script>,
+    pub(crate) shades: HashMap<String, Shade>,
+    pub(crate) shaders: RefCell<HashMap<String, (String, Built)>>,
+    pub(crate) lives: HashMap<String, Live>,
+    pub(crate) plots: HashMap<String, Plot>,
+    fresh: bool,
     out: Vec<Effect>,
     /// Elements whose `focus:` holds, and whether anyone has used the widget (it takes the keyboard
     /// from no one before that).
@@ -188,10 +137,17 @@ pub struct Ui {
     /// Blocks and components said to be wrong already, and those the agent is fixing.
     faults: BTreeSet<(String, String)>,
     fixing: BTreeSet<String>,
+    /// What's missing but may still come, and since when.
+    late: HashMap<(String, String), f64>,
     n: u64,
     pub(crate) now: f64,
-    still: bool,
+    /// The same, for its scripts to read.
+    pub(crate) time: Rc<Cell<f64>>,
+    pub(crate) still: bool,
 }
+
+/// A shader's block as it was checked.
+type Built = Rc<Result<Rc<Shader>, Wrong>>;
 
 impl Ui {
     pub fn new(env: Env) -> Ui {
@@ -204,19 +160,29 @@ impl Ui {
             empty: true,
             hands: HashMap::new(),
             painters: HashMap::new(),
+            shuts: HashMap::new(),
             held: HashMap::new(),
             busy: HashMap::new(),
             calls: HashMap::new(),
+            next: HashMap::new(),
             timers: vec![],
             due: None,
             unsent: BTreeSet::new(),
+            scripts: BTreeMap::new(),
+            shades: HashMap::new(),
+            shaders: RefCell::default(),
+            lives: HashMap::new(),
+            plots: HashMap::new(),
+            fresh: false,
             out: vec![],
             keen: BTreeSet::new(),
             used: false,
             faults: BTreeSet::new(),
             fixing: BTreeSet::new(),
+            late: HashMap::new(),
             n: 0,
             now: system(),
+            time: Rc::default(),
             still: false,
             env,
         };
@@ -226,12 +192,15 @@ impl Ui {
 
     /// The same, at a moment that moves only as it's told (`tick`): a picture that comes out the same.
     pub fn at(env: Env, now: f64) -> Ui {
-        Ui { now, still: true, ..Ui::new(env) }
+        let ui = Ui { now, still: true, ..Ui::new(env) };
+        ui.time.set(now);
+        ui
     }
 
     fn clock(&mut self) {
         if !self.still {
             self.now = system();
+            self.time.set(self.now);
         }
     }
 
@@ -253,17 +222,47 @@ impl Ui {
                 asked = true;
             }
         }
-        if asked || !changed.is_empty() || tree.root != self.tree.root {
+        if tree.root != self.tree.root {
+            self.fresh = true;
+            self.mended(&tree);
+        }
+        if asked || self.fresh || !changed.is_empty() {
             self.touch();
         }
+        changed.iter().for_each(|id| self.news(id, None));
         self.tree = tree;
         self.after()
+    }
+
+    /// Its blocks aren't all what they were: what was wrong with one that reads otherwise now may go wrong anew.
+    fn mended(&mut self, tree: &Tree) {
+        if self.faults.is_empty() && self.fixing.is_empty() {
+            return;
+        }
+        let all = |root: &Option<Rc<Node>>| {
+            let mut out: HashMap<String, Rc<Node>> = HashMap::new();
+            if let Some(root) = root {
+                root.each(&mut |n| {
+                    out.insert(n.key.clone(), n.clone());
+                });
+            }
+            out
+        };
+        let (was, now) = (all(&self.tree.root), all(&tree.root));
+        self.faults.retain(|(node, _)| was.get(node) == now.get(node));
+        self.fixing.retain(|node| was.get(node) == now.get(node));
     }
 
     /// Its data changed at the source: the value at a path (`/rows`), or all of it at `/`.
     pub fn data(&mut self, path: &str, value: Value) -> Vec<Effect> {
         self.clock();
+        let path = path.trim_matches('/');
+        let names: Vec<String> = match &value {
+            Value::Object(o) if path.is_empty() => o.keys().cloned().collect(),
+            _ => vec![path.split('/').next().unwrap_or(path).into()],
+        };
         self.store.data(path, value);
+        names.iter().for_each(|id| self.news(id, None));
         self.touch();
         self.after()
     }
@@ -276,6 +275,7 @@ impl Ui {
                 self.unsent.remove(&id);
                 if *self.store.get(&id) != v {
                     self.store.write(&id, v);
+                    self.news(&id, None);
                     self.touch();
                 }
                 self.store.told(&id);
@@ -287,8 +287,12 @@ impl Ui {
     /// The window, the theme, the room it has: what it's drawn with now.
     pub fn env(&mut self, env: Env) {
         if env != self.env {
+            let recolored = env.look != self.env.look;
             self.env = env;
             self.store.zone = self.env.time_zone();
+            if recolored {
+                self.recolor();
+            }
             self.touch();
         }
     }
@@ -338,9 +342,14 @@ impl Ui {
                 Ok(v) => ("done", v.clone()),
                 Err(e) => ("failed", Value::String(e.into())),
             };
-            self.hear(&format!("{}.{how}", c.action), &value, &c.item, &c.name);
+            if !c.action.is_empty() {
+                self.hear(&format!("{}.{how}", c.action), &value, &c.item, &c.name);
+            }
             if let Some(then) = c.then {
                 then(self, said);
+            }
+            if let Some((n, at, press)) = (!self.pending(&c.name)).then(|| self.next.get_mut(&c.name)?.pop_front()).flatten() {
+                self.act(&n, &at, press);
             }
             self.touch();
         }
@@ -378,7 +387,7 @@ impl Ui {
 
     /// When it next wants a `tick` (ms since 1970): a countdown's next second, a script's timer.
     pub fn wake(&self) -> Option<f64> {
-        if !self.out.is_empty() {
+        if !self.out.is_empty() || self.stale {
             return Some(self.now);
         }
         self.timers.iter().map(|t| t.at).chain(self.due).reduce(f64::min)
@@ -386,6 +395,7 @@ impl Ui {
 
     pub fn tick(&mut self, now: f64) -> Vec<Effect> {
         self.now = now;
+        self.time.set(now);
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timers).into_iter().partition(|t| t.at <= now);
         self.timers = rest;
         for t in due {
@@ -397,16 +407,20 @@ impl Ui {
         self.after()
     }
 
+    /// What a Canvas shows now, for a frame of its own.
     pub fn canvas(&mut self, view: &str, frame: Frame) -> Drawing {
-        if let Some(paint) = self.painters.get(view).cloned() {
-            return paint(self, &frame);
+        self.clock();
+        match self.painters.get(view).cloned() {
+            Some(paint) => paint(self, &frame),
+            // With no widget in it, it's the samples that are drawn.
+            None if self.tree.root.is_none() => crate::sample::drawing(&frame),
+            None => self.frame(view, &frame),
         }
-        crate::sample::drawing(&frame)
     }
 
     /// The shader's uniform buffer, whole, as its struct lays it out.
-    pub fn shader(&mut self, _view: &str, frame: Frame) -> Vec<f32> {
-        vec![frame.w * frame.scale, frame.h * frame.scale, 0.5, 0.5, frame.t as f32, 0., 0., 0.]
+    pub fn shader(&mut self, view: &str, frame: Frame) -> Vec<f32> {
+        self.uniforms(view, &frame).unwrap_or_else(|| vec![frame.w * frame.scale, frame.h * frame.scale, 0.5, 0.5, frame.t as f32, 0., 0., 0.])
     }
 }
 
@@ -449,27 +463,48 @@ impl Ui {
         self.held.entry(view.into()).or_default().words = words.into();
     }
 
+    /// What's kept by a name while it gathers: nothing's drawn again for it.
+    pub(crate) fn gathered(&mut self, key: &str) -> &mut Held {
+        self.held.entry(key.into()).or_default()
+    }
+
     /// Runs once, `ms` from now; asked again under the same key, only the last does.
     pub(crate) fn later(&mut self, key: &str, ms: f64, run: impl Fn(&mut Ui) + 'static) {
         self.cancel(key);
         self.timers.push(Timer { at: self.now + ms, key: key.into(), run: Rc::new(run) });
     }
 
+    pub(crate) fn waiting(&self, key: &str) -> bool {
+        self.timers.iter().any(|t| t.key == key)
+    }
+
     pub(crate) fn cancel(&mut self, key: &str) {
         self.timers.retain(|t| t.key != key);
     }
 
-    /// A person (or a script answering one) changed a top value: drawn at once, told to the core once
-    /// it rests.
+    pub(crate) fn cancel_all(&mut self, prefix: &str) {
+        self.timers.retain(|t| !t.key.starts_with(prefix));
+    }
+
+    /// A person changed a top value: drawn at once, heard by its scripts, told to the core once it rests.
     pub(crate) fn changed(&mut self, id: &str) {
-        self.unsent.insert(id.into());
-        self.later("state", REST, |ui| ui.tell());
+        self.news(id, None);
+        self.share(id);
         self.touch();
     }
 
+    /// The core is to be told of a top value, once it rests.
+    pub(crate) fn share(&mut self, id: &str) {
+        let top = if self.store.values.contains_key(id) { id } else { id.split('.').next().unwrap_or(id) };
+        self.unsent.insert(top.into());
+        self.later("state", REST, |ui| ui.tell());
+    }
+
+    /// Tells the core: the `#id`s, and in an agent's view its data too, which nothing else keeps. An extension's
+    /// data is its tools' to change.
     fn tell(&mut self) {
         let ids = std::mem::take(&mut self.unsent);
-        let values: Obj = ids.into_iter().map(|id| {
+        let values: Obj = ids.into_iter().filter(|id| self.env.agent || self.store.ids.contains_key(id)).collect::<Vec<_>>().into_iter().map(|id| {
             let v = clean(self.store.get(&id));
             self.store.told(&id);
             (id, v)
@@ -481,8 +516,9 @@ impl Ui {
 
     pub(crate) fn set(&mut self, id: &str, v: Value) {
         if *self.store.read(id) != v {
+            make::recall(self, id.split('.').next().unwrap_or(id));
             self.store.write(id, v);
-            self.changed(id.split('.').next().unwrap_or(id));
+            self.changed(id);
         }
     }
 
@@ -495,6 +531,7 @@ impl Ui {
     pub(crate) fn put(&mut self, n: &Node, at: &At, v: Value) {
         match self.store.target(n, at) {
             Some(top) => {
+                make::recall(self, &top);
                 self.store.put(n, at, v);
                 self.changed(&top);
             }
@@ -526,6 +563,14 @@ impl Ui {
     pub(crate) fn fire(&mut self, n: &Rc<Node>, at: &At, press: Press) {
         let name = at.name(&n.key);
         if self.pending(&name) {
+            if !press.value.is_null() && !n.before() {
+                let waits = self.next.entry(name).or_default();
+                // Of a control's own values only the last matters; what was moved, or taken out, each does.
+                if !press.value.is_object() {
+                    waits.retain(|(_, _, p)| p.value.is_object());
+                }
+                waits.push_back((n.clone(), at.clone(), press));
+            }
             return;
         }
         match n.events.iter().find(|e| e.before).map(|e| e.name.clone()) {
@@ -551,8 +596,9 @@ impl Ui {
         }
     }
 
-    /// What it opens, and its `!actions`; with none, what follows them follows at once.
-    fn act(&mut self, n: &Rc<Node>, at: &At, press: Press) {
+    /// What it opens, and its `!actions`; with none, what follows them follows at once. One a script of the
+    /// widget's hears stays in the widget, unless its line has `args:` for someone else.
+    pub(crate) fn act(&mut self, n: &Rc<Node>, at: &At, press: Press) {
         if n.prop("open").is_some() {
             let widget = self.store.said(n, "open", at);
             if !widget.is_empty() {
@@ -565,15 +611,16 @@ impl Ui {
             names.extend(Some(self.store.said(n, "action", at).trim().to_string()).filter(|a| !a.is_empty()));
         }
         let Press { value, with, mut then } = press;
-        if names.is_empty() {
-            if let Some(then) = then {
-                then(self, Ok(&Value::Null));
-            }
-            return;
-        }
+        let own = n.prop("args").is_none() && n.prop("action").is_none();
+        let mut sent = false;
         for action in names {
-            self.hear(&action, &value, &self.item(at), &n.key);
-            self.send(n, at, &action, false, &value, &with, then.take());
+            if !(self.hear(&action, &value, &self.item(at), &n.key) && own) {
+                self.send(n, at, &action, false, &value, &with, then.take());
+                sent = true;
+            }
+        }
+        if let Some(then) = then.filter(|_| !sent) {
+            then(self, Ok(&Value::Null));
         }
     }
 
@@ -595,6 +642,24 @@ impl Ui {
         self.touch();
     }
 
+    /// A call of the widget's own, marked on no element: `then` hears how it went.
+    pub(crate) fn call_for(&mut self, name: &str, then: Then) -> String {
+        let call = self.name_call();
+        self.calls.insert(call.clone(), Call { name: name.into(), action: String::new(), item: Value::Null, then: Some(then) });
+        call
+    }
+
+    /// Something of a node's went wrong as it ran: whoever wrote it hears, once.
+    pub(crate) fn fault(&mut self, n: &Node, line: Option<u32>, message: &str) {
+        self.report(Fault { block: n.kind.clone(), node: n.key.clone(), line, node_line: n.line(), message: message.into() });
+    }
+
+    fn report(&mut self, f: Fault) {
+        if self.faults.insert((f.node.clone(), f.message.clone())) {
+            self.effect(Effect::Fault { block: f.block, node: f.node, line: f.line, node_line: f.node_line, message: f.message });
+        }
+    }
+
     /// A name no other call has, on any device.
     pub(crate) fn name_call(&mut self) -> String {
         self.n += 1;
@@ -605,9 +670,6 @@ impl Ui {
     fn item(&self, at: &At) -> Value {
         if at.is_row() { clean(self.store.row(at)) } else { Value::Null }
     }
-
-    /// A script hears an action (`on("save", …)`), and how its call went.
-    fn hear(&mut self, _action: &str, _value: &Value, _item: &Value, _node: &str) {}
 
     /// Presses what an element is for: what it copies, opens and flips, and its actions.
     pub(crate) fn copy(&mut self, n: &Node, at: &At) {
@@ -631,62 +693,96 @@ impl Ui {
         self.effect(Effect::Say { text: words.into(), now });
     }
 
-    /// A `live` model as it's drawn: built again once what it's built from has rested.
-    fn live(&mut self, _b: make::Build) {}
-
     fn after(&mut self) -> Vec<Effect> {
         self.build();
         std::mem::take(&mut self.out)
     }
 
+    /// Its tree as things are now: drawn, its scripts told what changed, and drawn again for what they wrote.
     fn build(&mut self) {
-        if !self.stale {
-            return;
+        let mut last = None;
+        for _ in 0..ROUNDS {
+            last = self.draw().or(last);
+            if std::mem::take(&mut self.fresh) {
+                self.logic();
+            }
+            self.tell_scripts();
+            if !self.stale {
+                break;
+            }
         }
-        let Some(root) = self.tree.root.clone() else {
-            self.stale = false;
-            return;
-        };
+        let Some(After { keen, faults, late, pictures }) = self.draw().or(last) else { return };
+        faults.into_iter().for_each(|f| self.report(f));
+        self.overdue(late);
+        self.pictures(pictures);
+        if self.used {
+            for view in keen.difference(&self.keen).cloned().collect::<Vec<_>>() {
+                self.effect(Effect::Focus { view });
+            }
+        }
+        self.keen = keen;
+    }
+
+    /// What's missing but may still come is wrong only once it hasn't.
+    fn overdue(&mut self, late: Vec<Fault>) {
+        let name = |f: &Fault| (f.node.clone(), f.message.clone());
+        let now: BTreeSet<_> = late.iter().map(name).collect();
+        self.late.retain(|f, _| now.contains(f));
+        for f in late {
+            let since = *self.late.entry(name(&f)).or_insert(self.now);
+            let left = GRACE - (self.now - since);
+            if left <= 0. {
+                self.report(f);
+            } else {
+                self.later(&format!("late {}", f.node), left, |ui| ui.touch());
+            }
+        }
+    }
+
+    /// Draws it, when something changed since it was last.
+    fn draw(&mut self) -> Option<After> {
+        if !self.stale {
+            return None;
+        }
+        self.stale = false;
+        let root = self.tree.root.clone()?;
         self.store.sort(&root);
         // What a component starts its `#id` at is written as it's first drawn, and what reads it drawn again.
         for _ in 0..4 {
             let mut cx = Cx::new(self);
             let view = cx.root(&root);
-            let Out { hands, painters, due, seeds, keen, faults, wrote, builds, shows } = cx.out;
-            let fresh: Vec<_> = seeds.into_iter().filter(|(id, _)| blank(self.store.get(id))).collect();
-            let again = !fresh.is_empty();
+            let Out { hands, painters, due, seeds, keen, faults, late, wrote, seen, builds, drawn, pictures, shuts, soon, shows } = cx.out;
+            let fresh: Vec<_> = seeds.into_iter().filter(|(id, _)| self.store.unsaid(id)).collect();
+            let again = !fresh.is_empty() || !soon.is_empty();
             for (id, v) in fresh {
                 self.store.seed(&id, v);
+                self.news(&id, None);
             }
+            soon.into_iter().for_each(|f| f(self));
             if again {
                 continue;
             }
+            // What was done just now is in it.
+            self.stale = false;
             self.empty = view.is_none() || !shows;
             let view = view.unwrap_or_else(|| View::down("root", 0., vec![]));
             if *self.view != view {
                 self.view = Rc::new(view);
             }
-            (self.hands, self.painters, self.due) = (hands, painters, due);
+            (self.hands, self.painters, self.shuts, self.due) = (hands, painters, shuts, due);
             for (id, words, seq) in wrote {
                 let h = self.held.entry(id).or_default();
                 (h.words, h.seq) = (words, seq);
             }
-            for b in builds {
-                self.live(b);
+            for (id, key) in seen {
+                let now = self.now;
+                let h = self.held.entry(id).or_default();
+                (h.at, h.n) = (Some(key), now);
             }
-            for f in faults {
-                if self.faults.insert((f.node.clone(), f.message.clone())) {
-                    self.effect(Effect::Fault { block: f.block, node: f.node, line: f.line, node_line: f.node_line, message: f.message });
-                }
-            }
-            if self.used {
-                for view in keen.difference(&self.keen).cloned().collect::<Vec<_>>() {
-                    self.effect(Effect::Focus { view });
-                }
-            }
-            self.keen = keen;
-            break;
+            self.drawn(drawn);
+            builds.into_iter().for_each(|b| self.live(b));
+            return Some(After { keen, faults, late, pictures });
         }
-        self.stale = false;
+        None
     }
 }

@@ -6,7 +6,7 @@ use super::*;
 use crate::look::length;
 
 /// Whether a box is drawn or kept round it, so what's in it no longer runs to the widget's edges.
-fn boxed(t: &Tokens) -> bool {
+pub(super) fn boxed(t: &Tokens) -> bool {
     ["pad", "padx", "pady", "bg", "border", "radius"].iter().any(|k| t.has(k))
 }
 
@@ -141,7 +141,7 @@ impl Cx<'_> {
         if !i.alone() {
             return;
         }
-        let taller = v.kids.iter().any(|k| tall(&k.part));
+        let taller = v.kids.iter().any(tall);
         let y = if led || !taller { 0. } else { s.gap / 2. };
         let end = if v.kids.last().is_some_and(flat) { if self.phone() { 0. } else { 4. } } else { s.inset };
         v.style.pad = [y, end, y, if led { 0. } else { s.inset }];
@@ -462,14 +462,23 @@ impl Cx<'_> {
     }
 }
 
+/// What of a view is on the line: a popup's and a menu's is what opens it.
+fn shown(v: &View) -> &View {
+    match v.part {
+        Part::Popup { .. } | Part::Menu { .. } => v.kids.first().unwrap_or(v),
+        _ => v,
+    }
+}
+
 /// A key of a glyph alone, flat: it's its own room.
 fn flat(v: &View) -> bool {
+    let v = shown(v);
     matches!(v.part, Part::Key { look: KeyLook::Flat, .. }) && matches!(v.kids.as_slice(), [one] if matches!(one.part, Part::Icon { .. }))
 }
 
 /// A part that's taller than a line's words, and wants room above and below on a line.
-fn tall(p: &Part) -> bool {
-    matches!(p, Part::Field(_) | Part::Select { .. } | Part::Segmented { .. } | Part::Slider { .. } | Part::When { .. } | Part::Wheel { .. } | Part::Flow { dir: Dir::Down, .. } | Part::Meter { .. } | Part::Chart(_) | Part::Popup { .. })
+fn tall(v: &View) -> bool {
+    matches!(shown(v).part, Part::Field(_) | Part::Select { .. } | Part::Segmented { .. } | Part::Slider { .. } | Part::When { .. } | Part::Wheel { .. } | Part::Flow { dir: Dir::Down, .. } | Part::Meter { .. } | Part::Chart(_))
 }
 
 #[cfg(test)]

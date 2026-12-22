@@ -74,17 +74,10 @@ pub enum Tone {
 }
 
 impl Tone {
+    pub const ALL: [(&str, Tone); 7] = [("neutral", Tone::Neutral), ("accent", Tone::Accent), ("positive", Tone::Positive), ("warning", Tone::Warning), ("danger", Tone::Danger), ("info", Tone::Info), ("muted", Tone::Muted)];
+
     pub fn of(s: &str) -> Option<Tone> {
-        Some(match s {
-            "neutral" => Tone::Neutral,
-            "accent" => Tone::Accent,
-            "positive" => Tone::Positive,
-            "warning" => Tone::Warning,
-            "danger" => Tone::Danger,
-            "info" => Tone::Info,
-            "muted" => Tone::Muted,
-            _ => return None,
-        })
+        Tone::ALL.into_iter().find(|(name, _)| *name == s).map(|(_, t)| t)
     }
 
     /// The lamp itself: a bar, a dot, an edge.
