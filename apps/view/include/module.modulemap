@@ -1,0 +1,4 @@
+module SwitchViewC {
+  header "switch_view.h"
+  export *
+}

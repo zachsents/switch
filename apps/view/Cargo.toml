@@ -1,0 +1,16 @@
+[package]
+name = "switch-view"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Switch's widgets, from their Jot to what each app draws: one tree of parts, its state and what pressing them does"
+publish = false
+
+[lib]
+name = "switch_view"
+# The iPhone links the static library, over `src/ffi.rs`.
+crate-type = ["lib", "staticlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
