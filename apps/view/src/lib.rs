@@ -1,0 +1,14 @@
+//! Switch's widgets between their Jot and an app's drawing: what a client draws (`view`), what it says
+//! happened and is asked to do (`event`), and where it draws (`env`).
+
+pub mod env;
+pub mod event;
+pub mod ffi;
+pub mod sample;
+pub mod ui;
+pub mod view;
+
+pub use env::Env;
+pub use event::{Effect, Event};
+pub use ui::Ui;
+pub use view::View;

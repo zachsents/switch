@@ -8,6 +8,7 @@
     "**/build/**",
     "*.md",
     "apps/desktop/**",
+    "apps/view/**",
     "extensions/**",
     "packages/kit/**"
   ]
