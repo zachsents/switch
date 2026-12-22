@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, ElementInputHandler, EntityInputHandler, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement, Pixels, Point,
-    Styled, UTF16Selection, Window, canvas, div, prelude::*, px,
+    Styled, UTF16Selection, Window, canvas, div, px,
 };
 use serde_json::{Value, json};
 use switch_view::event::Event;

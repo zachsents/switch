@@ -407,7 +407,7 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
             lay(new(), v, p).child(drawn)
         }
         Part::Widget { app, name, input } => {
-            let drawn = parts::widget(v, app, name, input, &inner, window, cx);
+            let drawn = parts::widget(v, app, name, input, &inner, cx);
             lay(new(), v, p).child(drawn)
         }
         _ => {

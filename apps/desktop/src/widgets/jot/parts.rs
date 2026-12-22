@@ -364,7 +364,7 @@ fn wheel(v: &View, options: &[Opt], value: &str, p: &Pen, window: &mut Window, c
 // ---------------------------------------------------------------- another widget
 
 /// Another widget in its place.
-pub fn widget(v: &View, app: &str, name: &str, input: &Value, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement {
+pub fn widget(v: &View, app: &str, name: &str, input: &Value, p: &Pen, cx: &mut App) -> AnyElement {
     if app.is_empty() || name.is_empty() || p.depth >= DEEPEST || !cx.has_global::<crate::net::Net>() {
         return div().into_any_element();
     }

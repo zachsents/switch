@@ -2,7 +2,7 @@
 //! threads and notes, from its tools (`tools`: `content`, `define`, `ask`, `highlight`, `unhighlight`,
 //! `editNote`, `deleteNote`, `comment`, `editComment`, `deleteComment`, `resolve`).
 
-use gpui::{App, Div, ElementId, InteractiveElement, ParentElement, SharedString, Styled, Window, div, prelude::*};
+use gpui::{App, Div, ElementId, ParentElement, SharedString, Styled, Window, div, prelude::*};
 use serde_json::Value;
 
 use crate::reader::{Data, Reader, Tools};
