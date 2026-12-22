@@ -1,0 +1,110 @@
+#if DEBUG
+  import A2UICore
+  import A2UISwiftUI
+  import SwiftUI
+  import UIKit
+
+  /// Widgets drawn into PNGs with no core: `-widgetPictures <folder>` draws each `<name>.json`,
+  /// `<name>.old.json` (today's messages, bare or under `messages`) at a phone's width and a narrow
+  /// one, light and dark, into `-widgetPicturesOut <folder>`, then says `widgetPictures: done <n>` on
+  /// stderr. `-widgetPicturesOnly <words>` draws only the names that hold them.
+  struct WidgetPictures: View {
+    let folder: String
+
+    static func say(_ words: String) { FileHandle.standardError.write(Data("widgetPictures: \(words)\n".utf8)) }
+
+    private static func setting(_ key: String) -> String? { UserDefaults.standard.string(forKey: key) }
+
+    static var out: URL { URL(filePath: setting("widgetPicturesOut") ?? NSTemporaryDirectory()) }
+
+    static var widths: [CGFloat] {
+      (setting("widgetPicturesWidths") ?? "393,320").split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
+    }
+
+    var body: some View {
+      Color.clear.task { await draw() }
+    }
+
+    private func draw() async {
+      guard let files = try? FileManager.default.contentsOfDirectory(atPath: folder).sorted() else { return Self.say("unreadable") }
+      try? FileManager.default.createDirectory(at: Self.out, withIntermediateDirectories: true)
+      let only = Self.setting("widgetPicturesOnly") ?? ""
+      var count = 0
+      for file in files where file.hasSuffix(".json") && (only.isEmpty || file.contains(only)) {
+        guard let data = FileManager.default.contents(atPath: "\(folder)/\(file)"), let json = JSON.parse(data) else { continue }
+        let name = String(file.dropLast(".json".count))
+        let messages = json.array.isEmpty ? json["messages"].array : json.array
+        // A widget that shows in chats is drawn as a chat draws it.
+        let column = !json["_surfaces"].array.contains("chat")
+        for width in Self.widths {
+          for scheme in [UIUserInterfaceStyle.dark, .light] {
+            let drawn = OldPicture(messages: messages, column: column)
+            await Self.picture(drawn, name: "\(name).\(Int(width)).\(scheme == .dark ? "dark" : "light")", width: width, scheme: scheme)
+            count += 1
+          }
+        }
+      }
+      Self.say("done \(count)")
+    }
+
+    /// A view as wide as `width` and as tall as it draws, in a window of its own so its tasks run,
+    /// kept as a PNG at two pixels a point.
+    static func picture(_ view: some View, name: String, width: CGFloat, scheme: UIUserInterfaceStyle, settle: Double = 0.5) async {
+      guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+      let root = VStack(spacing: 0) { view }.frame(width: width, alignment: .topLeading).background(SIS.paper).ignoresSafeArea()
+      let host = UIHostingController(rootView: root)
+      host.safeAreaRegions = []
+      let window = UIWindow(windowScene: scene)
+      window.overrideUserInterfaceStyle = scheme
+      window.windowLevel = .alert
+      window.frame = CGRect(x: 0, y: 0, width: width, height: 852)
+      window.rootViewController = host
+      window.isHidden = false
+      host.view.layoutIfNeeded()
+      try? await Task.sleep(for: .seconds(settle))
+      let tall = min(8000, max(1, ceil(host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)))
+      window.frame.size.height = tall
+      host.view.frame = window.bounds
+      host.view.layoutIfNeeded()
+      try? await Task.sleep(for: .seconds(settle / 2))
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 2
+      let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: tall), format: format).image { _ in
+        host.view.drawHierarchy(in: CGRect(x: 0, y: 0, width: width, height: tall), afterScreenUpdates: true)
+      }
+      try? image.pngData()?.write(to: out.appending(path: "\(name).png"))
+      window.isHidden = true
+      window.rootViewController = nil
+    }
+  }
+
+  /// A widget from today's messages, on a surface of its own.
+  private struct OldPicture: View {
+    let messages: [JSON]
+    let column: Bool
+    @State private var processor = MessageProcessor(catalogs: Phone.shared.widgets.catalogs)
+    @State private var ids: [String] = []
+
+    var body: some View {
+      VStack(spacing: 0) {
+        ForEach(ids, id: \.self) { id in
+          if let surface = processor.surfaceGroupModel.surfacesMap[id] {
+            Surface(viewModel: surface, catalogs: Phone.shared.widgets.catalogs)
+              .environment(\.mcpData, surface.dataModel)
+              .environment(\.widgetColumn, column)
+              .environment(\.widgetSurface, id)
+          }
+        }
+      }
+      .onAppear {
+        let parser = MessageParser()
+        var made: [String] = []
+        for m in messages {
+          if let parsed = try? parser.parse(jsonString: WidgetHost.renewed(m).text) { processor.process(message: parsed) }
+          if let id = m["createSurface"]["surfaceId"].string { made.append(id) }
+        }
+        ids = made
+      }
+    }
+  }
+#endif

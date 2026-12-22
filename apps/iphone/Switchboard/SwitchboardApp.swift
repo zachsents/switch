@@ -21,6 +21,8 @@ struct SwitchboardApp: App {
           ControlsFixture(path: path)
         } else if let path = UserDefaults.standard.string(forKey: "widgetFixture") {
           WidgetFixture(path: path)
+        } else if let folder = UserDefaults.standard.string(forKey: "widgetPictures") {
+          WidgetPictures(folder: folder)
         } else {
           root
         }

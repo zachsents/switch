@@ -63,17 +63,20 @@ entity= commit= short= tree= build_number= version= delivery= uploaded=
 
 tell() { :; }
 
+# The app itself, as its content: apps/iphone, and apps/view, the Rust it links.
+app_tree() { git -C "$root" rev-parse HEAD:apps/iphone HEAD:apps/view | git -C "$root" hash-object --stdin; }
+
 # Ends the run with what keeps this Mac from building or uploading the app.
 # Asked to upload only if it can (--if-changed, as every update asks), a Mac
 # that isn't the one that uploads (it never has, and holds no key to) says
-# nothing, and no Mac does when TestFlight already has this ios/. On the one
+# nothing, and no Mac does when TestFlight already has this app. On the one
 # that uploads, an upload that's due and can't go is a failure in the brain,
 # a surprise too, never a quiet skip: a deploy.local rewritten without the
 # key's lines once skipped one that way, found only by reading the log.
 cannot() {
   if [ -n "$if_changed" ]; then
     [ -f "$state/uploaded" ] || [ -f "$key" ] || ls "$keys"/AuthKey_*.p8 >/dev/null 2>&1 || exit 0
-    tree=$(git -C "$root" rev-parse HEAD:apps/iphone)
+    tree=$(app_tree)
     if [ "$(cat "$state/uploaded" 2>/dev/null)" = "$tree" ]; then
       echo "TestFlight already has this iPhone app, so nothing was due, but the next upload can't go until this is fixed: $1"
       exit 0
@@ -156,10 +159,10 @@ testflight() {
   log=$logs/testflight-xcodebuild.log
   commit=$(git -C "$root" rev-parse HEAD)
   short=$(git -C "$root" rev-parse --short HEAD)
-  # The app itself, as its content (ios/'s tree), what's on TestFlight once
-  # uploaded: a squash merge has the same tree as the branch uploaded from.
-  tree=$(git -C "$root" rev-parse HEAD:apps/iphone)
-  changed=$(git -C "$root" log -1 --format=%h HEAD -- apps/iphone)
+  # What's on TestFlight once uploaded: a squash merge has the same content as the branch
+  # uploaded from.
+  tree=$(app_tree)
+  changed=$(git -C "$root" log -1 --format=%h HEAD -- apps/iphone apps/view)
   entity=testflight:$bundle_id
 
   # One upload at a time; a lock whose holder has gone is let go.

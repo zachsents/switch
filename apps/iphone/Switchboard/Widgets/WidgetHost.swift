@@ -186,6 +186,18 @@ final class WidgetHost {
     version += 1
   }
 
+  /// A message with its components as they're drawn now.
+  static func renewed(_ message: JSON) -> JSON {
+    var m = message.object
+    for kind in ["createSurface", "updateComponents"] {
+      if case .object(var inner) = m[kind], let components = inner["components"] {
+        inner["components"] = .array(components.array.map(current))
+        m[kind] = .object(inner)
+      }
+    }
+    return .object(m)
+  }
+
   /// A component naming a part Switch's catalog dropped, read as the basic part that replaced it
   /// (switch-ext-kit's catalog): Picture an Image, Stack a Column, Lines a List, Head a heading's
   /// Text and Empty a caption.
