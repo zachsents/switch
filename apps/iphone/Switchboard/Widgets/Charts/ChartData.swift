@@ -268,6 +268,15 @@ struct ChartScale {
     self.hi = Self.clean(Double(to) * step)
   }
 
+  /// The scale for values ticked just at its `marks`, which it reaches.
+  init(_ values: [Double?], marks: [Double], zero: Bool) {
+    ticks = Set(marks).sorted()
+    let all = ticks + values.compactMap(\.self) + (zero ? [0] : [])
+    let (lo, hi) = (all.min() ?? 0, all.max() ?? 0)
+    self.lo = lo
+    self.hi = hi > lo ? hi : lo + 1
+  }
+
   /// The scale for values, from zero when `zero`.
   init(_ values: [Double?], zero: Bool, whole: Bool = false) {
     let present = values.compactMap { $0 }

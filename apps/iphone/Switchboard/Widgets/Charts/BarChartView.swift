@@ -15,6 +15,8 @@ struct BarChartView: View {
   /// The value axis reaches at least this; a red line across at this value.
   var top: Double?
   var limit: Double?
+  /// The figures the value axis is ticked at; none, round steps.
+  var marks: [Double] = []
   /// The label whose bars are lit, the rest stepping back, and whether each bar says its value.
   var lit: Int?
   var said = false
@@ -105,7 +107,8 @@ struct BarChartView: View {
 
   private var scale: ChartScale {
     let reach = [top, limit].compactMap { $0 }.map { Optional($0) }
-    return stacked ? ChartScale(stacks.flatMap { [$0.up, $0.down] } + reach, zero: true) : ChartScale(series.flatMap(\.values) + reach, zero: true)
+    let values = (stacked ? stacks.flatMap { [$0.up, $0.down] } : series.flatMap(\.values)) + reach
+    return marks.isEmpty ? ChartScale(values, zero: true) : ChartScale(values, marks: marks, zero: true)
   }
 
   /// A bar's thickness: what its band holds, at most 24 pt.

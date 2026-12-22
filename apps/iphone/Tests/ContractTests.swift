@@ -66,6 +66,22 @@ import XCTest
     for _ in 0..<50 { XCTAssertEqual(JSON.parse(value.data)?.text, value.text) }
   }
 
+  func testASlidersFigureInItsParts() {
+    func parts(_ t: String) -> [String] { let (a, b, c) = Drum.dialed(t); return [a, b, c] }
+    XCTAssertEqual(parts("$500"), ["$", "500", ""])
+    XCTAssertEqual(parts("40 mm"), ["", "40", " mm"])
+    XCTAssertEqual(parts("$-1,250.5k"), ["$", "-1,250.5", "k"])
+    XCTAssertEqual(parts("Any"), ["Any", "", ""])
+  }
+
+  func testAScaleReachesItsMarksAndItsValues() {
+    let scale = ChartScale([2, 9.8], marks: [10, 0, 5, 5], zero: true)
+    XCTAssertEqual([scale.lo, scale.hi], [0, 10])
+    XCTAssertEqual(scale.ticks, [0, 5, 10])
+    XCTAssertEqual(ChartScale([2, 9.8], marks: [0, 5], zero: true).hi, 9.8)
+    XCTAssertEqual(ChartScale([62, 68], marks: [60, 70], zero: false).lo, 60)
+  }
+
   func testCaptions() {
     let cues = Captions.parse("WEBVTT\n\n1\n00:01.000 --> 00:02.500 line:0\n<v Ann>Hello &amp; hi\nthere\n\n01:00:00.000 --> 01:00:01.000\nLate")
     XCTAssertEqual(cues, [.init(from: 1, to: 2.5, words: "Hello & hi\nthere"), .init(from: 3600, to: 3601, words: "Late")])

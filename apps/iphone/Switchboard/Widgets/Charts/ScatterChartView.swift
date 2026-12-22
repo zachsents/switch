@@ -10,6 +10,8 @@ struct ScatterChartView: View {
   let yLabel: String
   let height: CGFloat
   var fig = Figures.bare
+  /// The figures the value axis is ticked at; none, round steps.
+  var marks: [Double] = []
   /// The first series' point that's lit till another is pressed.
   var lit: Int?
 
@@ -20,7 +22,8 @@ struct ScatterChartView: View {
 
   var body: some View {
     let xs = ChartScale(series.flatMap { $0.points.map { Optional($0.x) } }, zero: false)
-    let ys = ChartScale(series.flatMap { $0.points.map { Optional($0.y) } }, zero: false)
+    let values = series.flatMap { $0.points.map { Optional($0.y) } }
+    let ys = marks.isEmpty ? ChartScale(values, zero: false) : ChartScale(values, marks: marks, zero: false)
     VStack(alignment: .leading, spacing: 6) {
       ChartLegend(items: series.map { .init(name: $0.name, color: $0.color, id: $0.place) }, kind: .dot)
       if !yLabel.isEmpty {

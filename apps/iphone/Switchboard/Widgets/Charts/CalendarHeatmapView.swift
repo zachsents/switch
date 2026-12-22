@@ -7,6 +7,8 @@ import SwiftUI
 struct CalendarHeatmapView: View {
   let days: [Date: Double]
   let fig: Figures
+  /// The squares' colors for the least there is to the most; none, the one-hue scale's.
+  var steps: [Color] = []
 
   @State private var chosen: Date?
 
@@ -44,10 +46,13 @@ struct CalendarHeatmapView: View {
     }
   }
 
+  private var scale: [Color] { steps.isEmpty ? SIS.magnitude : steps }
+
   private func color(_ value: Double?, most: Double) -> Color {
     guard let value, value > 0, most > 0 else { return SIS.hair }
-    let step = min(SIS.magnitude.count - 1, Int(ceil(value / most * Double(SIS.magnitude.count))) - 1)
-    return SIS.magnitude[max(0, step)]
+    let scale = scale
+    let step = min(scale.count - 1, Int(ceil(value / most * Double(scale.count))) - 1)
+    return scale[max(0, step)]
   }
 
   private func months(_ cells: [Cell], weeks: Int) -> [(col: Int, text: String)] {
@@ -115,7 +120,7 @@ struct CalendarHeatmapView: View {
         HStack(spacing: 4) {
           Text(fig.figure(0))
           ChartKey(kind: .square, color: SIS.hair)
-          ForEach(Array(SIS.magnitude.enumerated()), id: \.offset) { _, c in ChartKey(kind: .square, color: c) }
+          ForEach(Array(scale.enumerated()), id: \.offset) { _, c in ChartKey(kind: .square, color: c) }
           Text(fig.figure(most))
         }
         .font(SIS.text(SIS.Size.label))

@@ -222,7 +222,7 @@ struct JotPart: View {
     case .over: FlowLayout(.over, pad: pad) { kids }
     case .grid(let grid): leaf(least: 0, fills: true) { JotGrid(node: node, grid: grid) }
     case .scroll(let scroll): leaf(least: scroll.axis == .down ? nil : 0, fills: true) { JotScroll(node: node, scroll: scroll) }
-    case .rule(let rule): leaf(least: 0, fills: rule.down) { JotRule(rule: rule) }
+    case .rule(let rule): leaf(least: 0, fills: rule.down, middle: true) { JotRule(rule: rule) }
 
     case .text(let text): JotWords.Box(text: text, pad: pad)
     case .icon(let icon): leaf { JotIcon(icon: icon) }
@@ -259,8 +259,9 @@ struct JotPart: View {
   private var kids: some View { ForEach(node.kids) { JotView(node: $0) } }
 
   /// A drawing in the view's box, inside its padding.
-  private func leaf(least: CGFloat? = nil, fills: Bool = false, @ViewBuilder _ drawing: () -> some View) -> some View {
-    FlowLayout(.leaf(.init(least: least.map { $0 * SIS.scale }, fillsDown: fills)), pad: own.style.pad) { drawing() }
+  private func leaf(least: CGFloat? = nil, fills: Bool = false, middle: Bool = false, @ViewBuilder _ drawing: () -> some View) -> some View {
+    let at: CGFloat = middle ? 0.5 : 0
+    return FlowLayout(.leaf(.init(least: least.map { $0 * SIS.scale }, fillsDown: fills, x: at, y: at)), pad: own.style.pad) { drawing() }
   }
 }
 

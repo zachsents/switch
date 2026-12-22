@@ -150,8 +150,10 @@ private struct JotSlider: View {
 
   /// Its figure at its most: as many digits as the drum keeps room for.
   private var widest: String {
-    let unit = slider.figure.drop { $0.isASCII && $0.isNumber || ".,-\u{2212}".contains($0) }
-    return BasicSlider.figure(slider.max, step: slider.step, unit: String(unit))
+    let (lead, number, unit) = Drum.dialed(slider.figure)
+    guard !number.isEmpty else { return slider.figure }
+    let places = number.firstIndex(of: ".").map { number.distance(from: $0, to: number.endIndex) - 1 } ?? 0
+    return lead + String(format: "%.\(places)f", slider.max) + unit
   }
 
   /// Words under the track, each at its value, where the slide's middle would be.

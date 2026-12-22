@@ -899,11 +899,14 @@ nonisolated enum Jot {
   struct Gallery: Decodable, Equatable {
     let slider: Bool
     let index: Int
+    /// A slider's frame, width over height; none, its first picture's.
+    let ratio: CGFloat?
 
     init(from decoder: Decoder) throws {
       let f = try Fields(decoder)
       slider = try f("slider", false)
       index = try f("index")
+      ratio = try f.maybe("ratio")
     }
   }
 
@@ -939,7 +942,7 @@ nonisolated enum Jot {
     case donut(slices: [Slice], Shown)
     case points(series: [Points], x: String, y: String, Shown)
     case histogram(values: [Double], bins: Int?, Shown)
-    case days(days: [Day], Shown)
+    case days(days: [Day], steps: [String], Shown)
     case svg(String, w: CGFloat, h: CGFloat)
 
     init(from decoder: Decoder) throws {
@@ -957,7 +960,7 @@ nonisolated enum Jot {
       case "donut": self = .donut(slices: try f("slices"), shown)
       case "points": self = .points(series: try f("series"), x: try f("xLabel", ""), y: try f("yLabel", ""), shown)
       case "histogram": self = .histogram(values: try f("values"), bins: try f.maybe("bins"), shown)
-      case "days": self = .days(days: try f("days"), shown)
+      case "days": self = .days(days: try f("days"), steps: try f("steps", []), shown)
       case "svg": self = .svg(try f("svg"), w: try f("w"), h: try f("h"))
       default: throw DecodingError.dataCorruptedError(forKey: Name("chart"), in: f.box, debugDescription: "No chart called \(chart)")
       }
@@ -970,6 +973,8 @@ nonisolated enum Jot {
     let fmt: String
     let max: Double?
     let limit: Double?
+    /// The figures its value axis is ticked at, and reaches; none, round steps.
+    let marks: [Double]
     let lit: Int?
     let said: Bool
     let height: CGFloat?
@@ -981,6 +986,7 @@ nonisolated enum Jot {
       fmt = try f("fmt", "")
       max = try f.maybe("max")
       limit = try f.maybe("limit")
+      marks = try f("marks", [])
       lit = try f.maybe("lit")
       said = try f("figures", false)
       height = try f.maybe("height")

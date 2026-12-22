@@ -287,6 +287,8 @@ struct Gallery: View {
   var at: [Int] = []
   /// Edge to edge in a widget's cell, a hairline between items, rather than each framed.
   var cell = false
+  /// A slider's frame, width over height; none, its first picture's.
+  var shape: CGFloat? = nil
   /// Dimmed a step, as a task feed's pictures are on the dark page.
   var dims = false
   /// A slider's place when what holds it keeps it, and where it's told of a new one.
@@ -368,7 +370,7 @@ struct Gallery: View {
     }
     return VStack(alignment: right ? .trailing : .leading, spacing: 4) {
       Group {
-        if pictured { frame.aspectRatio(ratio ?? 4 / 3, contentMode: .fit) } else { frame }
+        if pictured || shape != nil { frame.aspectRatio(shape ?? ratio ?? 4 / 3, contentMode: .fit) } else { frame }
       }
       .frame(maxWidth: cell ? .infinity : Self.widest)
       .clipped()

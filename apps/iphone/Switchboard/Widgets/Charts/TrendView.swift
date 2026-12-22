@@ -20,6 +20,8 @@ struct TrendView: View {
   let height: CGFloat
   /// Where each label is along the bottom, to scale; none, evenly spaced.
   var at: [Double] = []
+  /// The figures the value axis is ticked at; none, round steps.
+  var marks: [Double] = []
   /// The label whose point is lit, and whether every point says its value.
   var lit: Int?
   var said = false
@@ -64,8 +66,8 @@ struct TrendView: View {
 
   private var scale: ChartScale {
     let values = points.flatMap { stacked ? [$0.value, $0.base] : [$0.value] }
-    let reach = [top, limit].compactMap { $0 }
-    return ChartScale(values.map { Optional($0) } + reach.map { Optional($0) }, zero: area)
+    let all = (values + [top, limit].compactMap { $0 }).map { Optional($0) }
+    return marks.isEmpty ? ChartScale(all, zero: area) : ChartScale(all, marks: marks, zero: area)
   }
 
   /// Each line's end, and whether there's room to label them all.

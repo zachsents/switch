@@ -131,35 +131,47 @@ struct MachinedTrack: View {
 }
 
 /// A figure on a drum counter: its digits each on a dark wheel, as many as `widest` has (leading
-/// noughts), its unit after it in print.
+/// noughts), what's before it ("$") and its unit after it in print. Words with no number have no drum.
 struct Drum: View {
   let shown: String
   let widest: String
 
-  private static func numeric(_ t: String) -> Int {
-    t.prefix { $0.isASCII && $0.isNumber || ".,-\u{2212}".contains($0) }.count
+  /// A figure in its parts: what's said before its number, the number, and what's after it. Words with
+  /// no number are all before it.
+  static func dialed(_ shown: String) -> (lead: String, number: String, unit: String) {
+    func numeric(_ ch: Character) -> Bool { ch.isASCII && ch.isNumber || ".,-\u{2212}".contains(ch) }
+    guard let digit = shown.firstIndex(where: { $0.isASCII && $0.isNumber }) else { return (shown, "", "") }
+    let lead = String(shown[..<digit].reversed().drop(while: numeric).reversed())
+    let rest = shown.dropFirst(lead.count)
+    let number = rest.prefix(while: numeric)
+    return (lead, String(number), String(rest.dropFirst(number.count)))
   }
 
   var body: some View {
-    let count = Self.numeric(shown)
-    let number = String(shown.prefix(count))
-    let unit = shown.dropFirst(count).trimmingCharacters(in: .whitespaces)
-    let pad = number.contains(where: { ",-\u{2212}".contains($0) }) ? 0 : max(0, Self.numeric(widest) - count)
+    let (before, number, after) = Self.dialed(shown)
+    let lead = before.trimmingCharacters(in: .whitespaces)
+    let unit = after.trimmingCharacters(in: .whitespaces)
+    let pad = number.isEmpty || number.contains(where: { ",-\u{2212}".contains($0) }) ? 0 : max(0, Self.dialed(widest).number.count - number.count)
     let wheels = Array(String(repeating: "0", count: pad) + number)
     HStack(spacing: 5) {
-      HStack(spacing: 1) {
-        ForEach(Array(wheels.enumerated()), id: \.offset) { _, ch in wheel(ch) }
+      if !lead.isEmpty { print(lead) }
+      if !wheels.isEmpty {
+        HStack(spacing: 1) {
+          ForEach(Array(wheels.enumerated()), id: \.offset) { _, ch in wheel(ch) }
+        }
+        .padding(1)
+        .background(Color(red: 0.03, green: 0.035, blue: 0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color(red: 0.094, green: 0.098, blue: 0.106), lineWidth: 1.5))
+        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(SIS.Key.rim, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(SIS.Key.lip).offset(y: 1))
       }
-      .padding(1)
-      .background(Color(red: 0.03, green: 0.035, blue: 0.04))
-      .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color(red: 0.094, green: 0.098, blue: 0.106), lineWidth: 1.5))
-      .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(SIS.Key.rim, lineWidth: 1))
-      .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(SIS.Key.lip).offset(y: 1))
-      if !unit.isEmpty { Text(unit).font(SIS.text(SIS.Size.caption, weight: .bold)).foregroundStyle(SIS.ink2) }
+      if !unit.isEmpty { print(unit) }
     }
     .accessibilityHidden(true)
   }
+
+  private func print(_ words: String) -> some View { Text(words).font(SIS.text(SIS.Size.caption, weight: .bold)).foregroundStyle(SIS.ink2) }
 
   private func wheel(_ ch: Character) -> some View {
     let narrow = !(ch.isASCII && ch.isNumber)
