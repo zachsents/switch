@@ -308,6 +308,34 @@ describe("tidyAppClones", () => {
   }, 60_000)
 })
 
+describe("tidyAppClones, a running app's own", () => {
+  test("keeps the copy a running app made as it started, until it quits", async () => {
+    const base = path.join(realpathSync(dir), "owner")
+    const program = path.join(base, "Example.app/Contents/MacOS/Example")
+    mkdirSync(path.dirname(program), { recursive: true })
+    writeFileSync(program, "#!/bin/sh\nread -r _\n", { mode: 0o755 })
+    const app = spawn(program, [], { stdio: ["pipe", "ignore", "ignore"] })
+    await once(app, "spawn")
+    const at = (name: string, bundle: string) => {
+      const clone = path.join(base, "X/com.example.App.code_sign_clone", name)
+      aged(path.join(clone, bundle), 0)
+      return clone
+    }
+    const own = at("code_sign_clone.aaaaaa", "Example.app.bundle")
+    const another = at("code_sign_clone.bbbbbb", "Other.app.bundle")
+    const earlier = at("code_sign_clone.cccccc", "Example.app.bundle")
+    const before = new Date(Date.now() - 5 * 3_600_000)
+    utimesSync(earlier, before, before)
+    await tidyAppClones(path.join(base, "X"), 0).finally(() => {
+      app.kill()
+    })
+    expect([own, another, earlier].map((p) => existsSync(p))).toEqual([true, false, false])
+    await Bun.sleep(300)
+    await tidyAppClones(path.join(base, "X"), 0)
+    expect(existsSync(own)).toBe(false)
+  }, 60_000)
+})
+
 describe("workHolds", () => {
   test("counts each running task's scratch, worktree builds and marked outputs, and flags one over budget", async () => {
     const scratch = path.join(dir, "held", "scratch")

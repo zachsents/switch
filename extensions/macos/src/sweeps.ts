@@ -1054,16 +1054,48 @@ export const workHolds = async (
 /** Where the simulators' devices live, each in a folder named by its udid. */
 /** Where macOS keeps this user's apps' own copies of themselves, beside the temp folder. */
 const appClones = () => path.join(realpathSync(tmpdir()), "../X")
+/** An app makes its copy as it starts: one made this soon after belongs to that process. */
+const CLONE_MADE = 2 * MINUTE
 /** Copies one pass removes at most: each is about 2,000 files. */
 const CLONES_A_PASS = 1000
+
+/**
+ * Whether a running app made `clone`, by when: a copy's program file is a hard link to the app's
+ * own, so no listing of open files says whose it is. Null when the processes can't be listed whole.
+ */
+const cloneOwned = async () => {
+  const ps = await run(["env", "LC_ALL=C", "TZ=UTC", "ps", "-axww", "-o", "lstart=,args="], 30_000)
+  if (ps.code !== 0 || ps.out === "") {
+    return null
+  }
+  // "Fri Dec 18 18:10:31 2026     /Applications/…": the time is its first 24 characters, in UTC.
+  const running = ps.out
+    .split("\n")
+    .filter((l) => l.includes(".app/Contents/MacOS/"))
+    .map((l) => ({ at: Date.parse(`${l.slice(0, 24)} UTC`), args: l.slice(24) }))
+  return (clone: string) => {
+    const apps = entries(clone).map((e) => e.name.replace(/\.bundle$/, ""))
+    let made = 0
+    try {
+      made = statSync(clone).birthtimeMs
+    } catch {
+      return false
+    }
+    return running.some(
+      (r) =>
+        apps.some((a) => r.args.includes(`/${a}/Contents/MacOS/`)) &&
+        !(made < r.at - 2000 || made > r.at + CLONE_MADE),
+    )
+  }
+}
 
 /**
  * The copies of itself Chrome (and apps built on it) makes at each launch, in
  * `<app>.code_sign_clone`, and removes as it quits: one killed leaves its own until the next
  * restart. A Mac running headless Chromes gathered 9,000 in eight days, 17 million files that every
- * scan of the disk walked. Those older than `quietMs` that no process has open go; when what's open
- * can't be listed whole, all stay. They share their blocks with the app, so what it freed is the
- * disk's own difference, never their size.
+ * scan of the disk walked. Those older than `quietMs` that no running app made and no process has
+ * open go; when what runs or what's open can't be listed whole, all stay. They share their blocks
+ * with the app, so what it freed is the disk's own difference, never their size.
  */
 export const tidyAppClones = async (
   root = appClones(),
@@ -1085,10 +1117,11 @@ export const tidyAppClones = async (
   const before = free()
   for (let i = 0; i < old.length; i += 100) {
     const open = await run(["lsof", "-nP", "-Fn"], 120_000)
-    if (cutShort(open.code) || open.out === "") {
+    const owned = await cloneOwned()
+    if (cutShort(open.code) || open.out === "" || owned === null) {
       break
     }
-    const idle = old.slice(i, i + 100).filter((p) => !open.out.includes(`${p}/`))
+    const idle = old.slice(i, i + 100).filter((p) => !open.out.includes(`${p}/`) && !owned(p))
     if (idle.length > 0) {
       await run(["rm", "-rf", "--", ...idle], 600_000)
     }
