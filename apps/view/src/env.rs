@@ -89,6 +89,8 @@ pub enum Spot {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Env {
+    /// A name nothing else has (a UUID, new for each `Ui`): what the widget's calls are named from.
+    pub me: String,
     pub look: Look,
     pub form: Form,
     pub keys: Keys,
