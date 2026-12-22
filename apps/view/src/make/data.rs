@@ -113,7 +113,7 @@ impl Cx<'_> {
 
         let foot = self.table_foot(&shown, i, all.len());
         let mut kids = vec![];
-        if !shown.columns.is_empty() {
+        if !shown.columns.is_empty() && (shown.chooses || shown.columns.iter().any(|c| shown.heads(c))) {
             kids.push(self.table_head(&shown, i));
         }
         let mut wrong = Some(self.ui.error(&id)).filter(|e| !e.is_empty()).map(|e| self.wrong(&id, e, i));
@@ -407,7 +407,8 @@ impl Cx<'_> {
 
     // ---------------------------------------------------------------- lines
 
-    /// The columns' names: pressed, one sorts by it, and the other way when it does already.
+    /// The columns' names: pressed, one sorts by it, and the other way when it does already. Stacked rows say their
+    /// columns' names themselves, so only those that sort are over them.
     fn table_head(&mut self, t: &Rc<Shown>, i: &In) -> View {
         let (s, l) = (self.sizes(), self.look());
         let (by, down) = sort_of(self.ui, &t.n, &t.at);
@@ -420,7 +421,7 @@ impl Cx<'_> {
         }
         let part = |cx: &Self| if t.n.part("header").is_some() { cx.part(&t.n, "header", i, &[]) } else { Tokens::default() };
         let stop = t.columns.iter().position(|c| c.by.as_ref() == Some(&by)).or_else(|| t.columns.iter().position(|c| c.by.is_some()));
-        for (k, c) in t.columns.iter().enumerate() {
+        for (k, c) in t.columns.iter().enumerate().filter(|(_, c)| t.heads(c)) {
             let id = t.head(k);
             let sorted = c.by.as_ref() == Some(&by);
             let mut words = self.lettered(format!("{id}.t"), vec![Run { t: c.label.clone(), ..Run::default() }], &part(self), s.small, Some(if sorted { &l.ink } else { &l.ink2 }.clone()));
@@ -847,6 +848,11 @@ impl Shown {
     }
 
     /// All a stacked line holds but its box, `y` from its top and bottom.
+    /// Whether a column's name is over the rows.
+    fn heads(&self, c: &Column) -> bool {
+        !self.stacks || c.by.is_some() && !self.off
+    }
+
     fn beside_box(&self, y: f32, v: View) -> View {
         v.style(|s| {
             (s.grow, s.min_w) = (1., Some(Len::Pt(0.)));
@@ -1632,9 +1638,12 @@ mod tests {
         // One with nothing to say isn't named.
         assert!(!words(&m.at("n1/1/n1")).contains("Note"));
         // It still sorts by its names, and is chosen by its row.
-        assert_eq!(words(&m.at("n1.head")), "No Name Role Note Seats Spend Onboarded");
+        assert_eq!(words(&m.at("n1.head")), "No Name Role Note Seats Spend", "what sorts: the rows say the rest");
         m.press("n1.head.1");
         assert_eq!(m.get("by"), json!("name"));
+        let still = "table @rows\n  column \"Name\" ^name sort:false\n  column \"Note\" ^note sort:false\n  column \"Seats\" ^seats sort:false w:[90px]\n  column \"Spend\" ^spend sort:false w:[110px]\n";
+        let mut bare = Made::on(room(260., Form::Phone), still, team(3));
+        assert_eq!((words(&bare.at("n1/2/n1")).as_str(), bare.there("n1.head")), ("Ana Ortiz Note Away until the ninth Seats 12 Spend 4,820", false), "nothing over them when nothing sorts");
         m.press("n1/2/n1");
         assert_eq!(m.get("picked"), json!(["2"]));
         // With many rows each is as tall as the tallest.

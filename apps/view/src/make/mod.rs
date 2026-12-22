@@ -668,7 +668,9 @@ impl<'u> Cx<'u> {
             },
         };
         let down = matches!(n.kind.as_str(), "col" | "list" | "card" | "section" | "scroll" | "tab" | "pane" | "step");
-        if items && down && self.phone() && i.alone() && n.style.get("gap").is_none() {
+        // Close (`gap:1`) is what a list's lines are; more sets its items apart, and none at all makes them one thing.
+        let close = |e: &Expr| number(&self.ui.store.eval(e, &i.at)) == Some(1.);
+        if items && down && self.phone() && i.alone() && n.style.get("gap").is_none_or(close) {
             self.lines_of(&mut kids);
         }
         kids
