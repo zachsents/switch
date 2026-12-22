@@ -15,9 +15,22 @@ registerComponent("pagenote", {
   },
 })
 
+/** A block that failed as it ran. */
+interface BlockError {
+  readonly block: string
+  readonly line?: number
+  readonly nodeLine?: number
+  readonly message: string
+}
+
 /** Nothing a page's widget says or asks goes anywhere: no brain is behind it. */
 const hooks = {
   emit: (event: unknown) => event,
+  // For who looks at a page's console, as the agent does at its widget's (packages/gateway/src/jot/write.ts).
+  escapeError: ({ block, line, nodeLine, message }: BlockError) => {
+    const at = line === undefined ? "" : `, line ${String(line)} in it`
+    console.error(`line ${String(nodeLine)} (${block}${at}): ${message}`)
+  },
   approve: async () => await Promise.resolve(false),
   openUrl: (url: string) => {
     window.open(url, "_blank", "noopener")

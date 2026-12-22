@@ -5,6 +5,12 @@ declare module "jot/src/render/web" {
       on: HTMLElement,
       hooks: {
         readonly emit: (event: unknown) => unknown
+        readonly escapeError: (error: {
+          readonly block: string
+          readonly line?: number
+          readonly nodeLine?: number
+          readonly message: string
+        }) => void
         readonly approve: () => Promise<boolean>
         readonly openUrl: (url: string) => void
       },

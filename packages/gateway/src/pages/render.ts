@@ -107,6 +107,10 @@ const contents = (outline: string) =>
 export const shell = (title: string, main: string, outline = "", jot: JotDrawn | null = null) =>
   `<!doctype html>\n<html lang="en"><head>${HEAD}<base target="_blank"><title>${escape(title)}</title><style>${STYLE}${CALENDAR_STYLE}${SURFACE_CSS}${main.includes('class="katex') ? mathCss() : ""}${jot === null ? "" : jotCss()}</style></head><body>${outline === "" ? "" : outlineNav(outline)}<main>${inPage(main)}</main>${outline === "" ? "" : `<script>${SPY}</script>`}${main.includes('class="s-audio"') ? `<script>${PLAYER}</script>` : ""}${jot === null ? "" : jotScripts(jot)}</body></html>\n`
 
+/** A widget in Jot alone, as in a chat: no title, no page around it (jot/write.ts looks at one). */
+export const widgetPage = (jot: JotDrawn) =>
+  `<!doctype html>\n<html lang="en"><head>${HEAD}<style>${STYLE}${SURFACE_CSS}${jotCss()}main{max-width:none;padding:8px}</style></head><body><main><article>${jot.html}</article></main>${jotScripts(jot)}</body></html>\n`
+
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" }
 const HEADING =
   /<h(?<level>[23])(?<attrs>(?:\s(?:[^"'>]|"[^"]*"|'[^']*')*)?)>(?<inner>[\s\S]*?)<\/h\k<level>\s*>/giu

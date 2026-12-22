@@ -300,13 +300,24 @@ export interface JotDrawn {
   readonly charted: boolean
 }
 
+interface How {
+  readonly image: (src: string) => string | null
+  readonly paper: boolean
+  /** All of it, controls that ask of Switch too: the agent's own look at what it wrote, never a page. */
+  readonly whole?: boolean
+}
+
+/** An element as the agent looks at it: only what the app alone can show is said in its place. */
+const looked = (n: Node): Node => {
+  const said = ONLY_IN_APP[n.type]
+  const children = n.children.map(looked)
+  return said === undefined ? { ...n, children } : standIn(n, said, children)
+}
+
 /** What a page holds of a widget: its compiled elements and the data they read. */
 export const jotForPage = (
   given: { readonly jot: string; readonly data?: Fields | undefined },
-  how: {
-    readonly image: (src: string) => string | null
-    readonly paper: boolean
-  },
+  how: How,
 ) => {
   const data = given.data ?? {}
   const { ir } = compileJot(given.jot, Object.keys(data))
@@ -316,6 +327,15 @@ export const jotForPage = (
   const model = {
     ...data,
     ...Object.fromEntries(Object.entries(record(ir.data)).filter(([, v]) => v !== null)),
+  }
+  if (how.whole === true) {
+    const all = nodes.filter((n) => !unseen(n)).map(looked)
+    return {
+      version: 1,
+      nodes: listOf(pictured(all, how.image)).map(nodeOf),
+      state: ir.state,
+      data: pictured(model, how.image),
+    }
   }
   const drawn = nodes.flatMap((n) => onPage(n, "", heard))
   const shown = how.paper ? drawn.map(onPaper) : drawn
@@ -327,10 +347,7 @@ export const jotForPage = (
   }
 }
 
-export const jotHtml = (
-  given: Parameters<typeof jotForPage>[0],
-  how: Parameters<typeof jotForPage>[1],
-): JotDrawn => {
+export const jotHtml = (given: Parameters<typeof jotForPage>[0], how: How): JotDrawn => {
   const held = jotForPage(given, how)
   const types = everyNode(held.nodes).map((n) => n.type)
   // Nothing in it reads as markup, whatever its words are.
