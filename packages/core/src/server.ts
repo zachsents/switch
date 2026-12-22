@@ -166,6 +166,7 @@ import { web } from "./web.ts"
 import { backupRoute, backupWorker } from "./backup.ts"
 import { measured, regressionsWatch } from "./measure.ts"
 import { stallsConfig, stallsWatch } from "./stalls.ts"
+import { Stopping } from "./stopping.ts"
 import { superviseWorker } from "./supervise.ts"
 import { ownCredentials, pictureRedaction, sweepRoute } from "./redaction.ts"
 
@@ -359,6 +360,7 @@ const layerSessions = Layer.unwrap(
     const modelProfiles = yield* Profiles
     const context = yield* makeContext(modelProfiles.current)
     const reports = yield* Reports
+    const stopping = yield* Stopping
     // A session on another machine reaches the core by this machine's name on the tailnet, with
     // that machine's agent credential (here, as a process of this machine, it needs none).
     const base = (m: Machine) => (m.id === c.machine ? c.local : `http://${c.machine}:${c.port}`)
@@ -418,6 +420,7 @@ const layerSessions = Layer.unwrap(
         ),
       folders: (t) => brain.read(foldersRead, t),
       recover: !c.canary,
+      stopping: () => stopping.isOpen(),
       effort: brain.read(effortRead),
       overflow: brain.read(overflowRead),
       share: brain.read(shareRead),
@@ -877,7 +880,8 @@ export const layerServer = (
     layerPagesListener,
     LateSessions.fill,
   ).pipe(
-    Layer.provide(layerHttpServer),
+    // Built last, so the first to close: the rest hears that the core is stopping before it does.
+    (running) => Stopping.first.pipe(Layer.provideMerge(running), Layer.provide(layerHttpServer)),
     Layer.provideMerge(layerRuntime),
     Layer.provideMerge(layerGateway),
     Layer.provideMerge(
@@ -904,5 +908,5 @@ export const layerServer = (
     Layer.provideMerge(layerPages),
     Layer.provideMerge(layerBlobs),
     Layer.provideMerge(layerBrain),
-    Layer.provideMerge(CoreConfig.layer),
+    Layer.provideMerge(Layer.mergeAll(Stopping.layer, CoreConfig.layer)),
   )
