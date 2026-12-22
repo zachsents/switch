@@ -38,7 +38,7 @@ enum HouseBasic {
         // widget's knobs (a template over its data, each with its own): read as dynamic values.
         if let dynamic = bound[api.name], let builder = parts[api.name] {
           return ComponentImplementation(
-            name: api.name, schema: schema(api.name, dynamic), allowedParents: api.allowedParents, allowedChildren: api.allowedChildren,
+            name: api.name, schema: schema(api.name, dynamic, checked: true), allowedParents: api.allowedParents, allowedChildren: api.allowedChildren,
             metadata: api.metadata, builder: builder)
         }
         return parts[api.name].map { ComponentImplementation(api: api, builder: $0) }
@@ -48,7 +48,8 @@ enum HouseBasic {
   }()
 
   /// Parts whose every property may be bound (`schema`'s common types), beyond what A2UI's own
-  /// schemas let be: a slider's ends, steps and unit, a choice's options.
+  /// schemas let be: a slider's ends, steps and unit, a choice's options, a date's ends (theirs have to be
+  /// to the second with a zone, and one that isn't leaves the whole widget undrawn).
   private static let bound: [String: [String: String]] = [
     "Slider": [
       "label": "DynamicString", "value": "DynamicNumber", "min": "DynamicNumber", "max": "DynamicNumber", "steps": "DynamicNumber",
@@ -57,6 +58,10 @@ enum HouseBasic {
     "ChoicePicker": [
       "label": "DynamicString", "value": "DynamicStringList", "options": "DynamicValue", "variant": "DynamicString",
       "displayStyle": "DynamicString", "filterable": "DynamicBoolean",
+    ],
+    "DateTimeInput": [
+      "label": "DynamicString", "value": "DynamicString", "enableDate": "DynamicBoolean", "enableTime": "DynamicBoolean",
+      "min": "DynamicString", "max": "DynamicString",
     ],
   ]
 
