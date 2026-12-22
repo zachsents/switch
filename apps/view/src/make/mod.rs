@@ -568,9 +568,12 @@ impl<'u> Cx<'u> {
             self.out.keen.insert(id);
         }
         self.behave(n, i, t, v);
-        if !matches!(n.kind.as_str(), "col" | "row" | "wrap" | "grid" | "stack" | "card" | "section" | "list" | "scroll" | "split" | "tab" | "tabs" | "pane" | "field" | "fieldset" | "divider" | "spacer" | "heading" | "caption" | "label" | "input" | "step" | "json" | "dialog" | "alert" | "drawer" | "toast") {
-            self.out.shows = true;
-        }
+        self.out.shows |= match n.kind.as_str() {
+            "col" | "row" | "wrap" | "grid" | "stack" | "card" | "section" | "list" | "scroll" | "split" | "tab" | "tabs" | "pane" | "fieldset" | "divider" | "spacer" | "heading" | "caption" | "label" | "step" | "json" | "dialog" | "alert" | "drawer" | "toast" => false,
+            // One that says what goes in it is there to be filled in; a bare one adds to a list or searches it.
+            "field" | "input" => !self.label(n, i).is_empty(),
+            _ => true,
+        };
     }
 
     /// The kids a container draws, for each of its rows when it repeats: as items to pick, move and go
