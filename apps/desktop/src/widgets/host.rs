@@ -481,6 +481,7 @@ impl Host {
         use crate::json::{get, gs};
         if kind == "widget.answered" {
             let (call, yes, why) = (gs(p, "call"), get(p, "yes").as_bool().unwrap_or(false), gs(p, "why"));
+            self.jots.values_mut().for_each(|m| switch_view::sent::answered(Rc::make_mut(m), &call));
             for h in self.copies(|_, _| true) {
                 h.update(cx, |h, cx| h.answered(&call, yes, &why, cx));
             }
@@ -500,6 +501,21 @@ impl Host {
         let same = |s: &Source| s.app == MADE || (s.placement.is_some() && get(w, "placement").as_str() == s.placement.as_deref()) || s.input.as_ref().unwrap_or(&json!({})) == w.get("input").unwrap_or(&json!({}));
         for h in self.copies(|_, s| s.is_some_and(|s| is(s) && same(s))) {
             h.update(cx, |h, cx| h.stated(&values, &by, cx));
+        }
+        let keys: Vec<String> = self.sources.iter().filter(|(_, s)| is(s) && same(s)).map(|(k, _)| k.clone()).collect();
+        for k in keys {
+            self.since(&k, |m| switch_view::sent::state(m, &values));
+        }
+    }
+
+    /// Something done in a widget in Jot since its messages came goes into them: the next copy of it drawn starts
+    /// from them. An answer on its way may have been made before it, so it's asked for again.
+    pub fn since(&mut self, key: &str, done: impl FnOnce(&mut Value)) {
+        if let Some(m) = self.jots.get_mut(key) {
+            done(Rc::make_mut(m));
+        }
+        if self.loading.contains(key) {
+            self.again.insert(key.into());
         }
     }
 

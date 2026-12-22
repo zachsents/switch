@@ -162,6 +162,8 @@ pub struct Holder {
     /// What it asked for that waits until it's drawn: the keyboard, a view brought into sight, words said.
     waiting: Vec<Effect>,
     wake: Option<(f64, Task<()>)>,
+    /// When it was last drawn.
+    seen: f64,
     focused: Option<String>,
     empty: bool,
     /// Drawn in place of what its `Ui` says (the pictures').
@@ -202,6 +204,9 @@ fn said_wrong(answer: &Value) -> String {
     if words.is_empty() { "Didn't go through".into() } else { words.join("\n") }
 }
 
+/// How long something done waits, at most, to be sent with what's done right after it, in ms.
+const MOMENT: f64 = 500.;
+
 impl Holder {
     pub fn new(key: &str, source: Source, spot: Spot, depth: u8, cx: &mut Context<Self>) -> Self {
         let l = Look::get(cx);
@@ -224,6 +229,16 @@ impl Holder {
                 cx.stop_propagation();
             }
         });
+        // The copy goes: what it held a moment to send together goes first.
+        cx.on_release(|h, cx| {
+            for e in h.ui.tick(crate::time::now_ms() + MOMENT) {
+                h.keep(&e, cx);
+                if let (Some((route, body)), Some(net)) = (h.call(&e), cx.try_global::<Net>()) {
+                    drop(net.http("POST", route, Some(body.to_string().into_bytes())));
+                }
+            }
+        })
+        .detach();
         Holder {
             ui: Ui::new(env.clone()),
             env,
@@ -234,6 +249,7 @@ impl Holder {
             shared: Rc::default(),
             waiting: vec![],
             wake: None,
+            seen: 0.,
             focused: None,
             empty: false,
             #[cfg(feature = "shot")]
@@ -371,25 +387,55 @@ impl Holder {
         .detach();
     }
 
+    /// Where something done in it goes on the core, and with what.
+    fn call(&self, e: &Effect) -> Option<(String, Value)> {
+        let brain = |tool: &str, call: &str| format!("/widgets/{MADE}/{tool}?id={}", urlencode(call));
+        Some(match e {
+            Effect::Act { call, action, args, .. } if !self.env.agent => {
+                (format!("/widgets/{}/{action}?id={}", self.source.app, urlencode(call)), if args.is_null() { json!({}) } else { args.clone() })
+            }
+            Effect::Act { call, view, action, args, value, item, state, .. } | Effect::Ask { call, view, action, args, value, item, state, .. } => {
+                let tool = if matches!(e, Effect::Ask { .. }) { "widget_ask" } else { "widget_act" };
+                (brain(tool, call), json!({ "widget": self.widget(), "call": call, "view": view, "action": action, "args": args, "value": value, "item": item, "state": state }))
+            }
+            Effect::State { values } => (format!("/widgets/{MADE}/widget_state"), json!({ "widget": self.widget(), "values": values, "by": self.env.me })),
+            _ => return None,
+        })
+    }
+
+    /// What was done in it goes into the messages the next copy of it starts from.
+    fn keep(&self, e: &Effect, cx: &mut App) {
+        let (key, e) = (self.key.clone(), e.clone());
+        if matches!(e, Effect::State { .. } | Effect::Ask { .. }) {
+            cx.defer(move |cx| {
+                Host::entity(cx).update(cx, |host, _| {
+                    host.since(&key, |m| match &e {
+                        Effect::State { values } => switch_view::sent::state(m, values),
+                        Effect::Ask { view, call, .. } => switch_view::sent::asked(m, view, call),
+                        _ => {}
+                    });
+                });
+            });
+        }
+    }
+
     fn act(&mut self, e: Effect, cx: &mut Context<Self>) {
         #[cfg(feature = "shot")]
         eprintln!("jot asks: {e:?}");
-        let brain = |tool: &str, call: &str| format!("/widgets/{MADE}/{tool}?id={}", urlencode(call));
+        self.keep(&e, cx);
+        let called = self.call(&e);
         match e {
-            Effect::Act { call, action, args, .. } if !self.env.agent => {
-                let route = format!("/widgets/{}/{action}?id={}", self.source.app, urlencode(&call));
-                let args = if args.is_null() { json!({}) } else { args };
-                self.post(route, args, cx, move |h, got, cx| h.change(cx, |ui| ui.settled(&call, got)));
+            Effect::Act { call, .. } => {
+                let Some((route, body)) = called else { return };
+                self.post(route, body, cx, move |h, got, cx| h.change(cx, |ui| ui.settled(&call, got)));
             }
-            Effect::Act { call, view, action, args, value, item, state, .. } => {
-                let body = json!({ "widget": self.widget(), "call": call, "view": view, "action": action, "args": args, "value": value, "item": item, "state": state });
-                self.post(brain("widget_act", &call), body, cx, move |h, got, cx| h.change(cx, |ui| ui.settled(&call, got)));
-            }
-            Effect::Ask { call, view, action, args, value, item, state, .. } => {
-                let body = json!({ "widget": self.widget(), "call": call, "view": view, "action": action, "args": args, "value": value, "item": item, "state": state });
-                self.post(brain("widget_ask", &call), body, cx, move |h, got, cx| {
+            Effect::Ask { call, .. } => {
+                let Some((route, body)) = called else { return };
+                self.post(route, body, cx, move |h, got, cx| {
                     // Asked: the agent's word comes on the stream. Not asked: that's its answer.
                     if let Err(e) = got {
+                        let (key, id) = (h.key.clone(), call.clone());
+                        cx.defer(move |cx| Host::entity(cx).update(cx, |host, _| host.since(&key, |m| switch_view::sent::answered(m, &id))));
                         h.change(cx, |ui| ui.settled(&call, Err(e)));
                     }
                 });
@@ -408,9 +454,9 @@ impl Holder {
                     });
                 });
             }
-            Effect::State { values } => {
-                let body = json!({ "widget": self.widget(), "values": values, "by": self.env.me });
-                self.post(format!("/widgets/{MADE}/widget_state"), body, cx, |_, _, _| {});
+            Effect::State { .. } => {
+                let Some((route, body)) = called else { return };
+                self.post(route, body, cx, |_, _, _| {});
             }
             Effect::Widget { widget, input } => {
                 let (app, name) = widget.split_once('/').map(|(a, n)| (a.to_string(), n.to_string())).unwrap_or((self.source.app.clone(), widget.clone()));
@@ -750,12 +796,16 @@ impl Holder {
             return;
         }
         self.wake = next.map(|at| {
-            // Drawn again then; one that isn't drawn by then ticks as it's next drawn.
+            // Drawn again then. One that isn't drawn by then ticks as it's next drawn, except for what it held a
+            // moment to send together (a state at rest, words typed in a live tab), which still goes.
             let wait = Duration::from_millis((at - now).clamp(4., 86_400_000.) as u64);
             let task = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 this.update(cx, |h, cx| {
                     h.wake = None;
+                    if !h.shared.drawn() && at < h.seen + MOMENT {
+                        h.clock(cx);
+                    }
                     cx.notify();
                 })
                 .ok();
@@ -798,6 +848,7 @@ impl Render for Holder {
             self.env = env.clone();
             self.ui.env(env);
         }
+        self.seen = crate::time::now_ms();
         self.clock(cx);
         let root = self.view();
         let alive = window.use_keyed_state("jot-alive", cx, |_, _| Rc::new(())).read(cx).clone();
