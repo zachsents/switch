@@ -116,17 +116,21 @@ struct RowLine: View {
     TimelineView(.periodic(from: .now, by: ends == nil ? 3600 : 30)) { t in
       HStack(spacing: 8) {
         if let mark { HouseMark(mark: mark) }
-        Text(label).font(SIS.text(15, weight: .medium)).foregroundStyle(SIS.ink).lineLimit(1)
-          .fixedSize()
-        Noted(note: note) {
-          Text(detail).font(SIS.text(SIS.Size.caption)).foregroundStyle(alert ? SIS.ink : SIS.ink2)
-            .lineLimit(1)
+        // What's under it gives way first, then the name; figures and the time stay whole.
+        Text(label).font(SIS.text(15, weight: .medium)).foregroundStyle(SIS.ink).lineLimit(1).layoutPriority(1)
+        // With no room for a few letters of it, none of it.
+        ViewThatFits(in: .horizontal) {
+          Noted(note: note) {
+            Text(detail).font(SIS.text(SIS.Size.caption)).foregroundStyle(alert ? SIS.ink : SIS.ink2)
+              .lineLimit(1)
+          }
+          .frame(idealWidth: 28, maxWidth: .infinity, alignment: .leading)
+          Color.clear.frame(height: 1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        ForEach(values, id: \.self) { Text($0).font(SIS.text(12)).foregroundStyle(SIS.ink2).lineLimit(1).padding(.leading, 4) }
+        ForEach(values, id: \.self) { Text($0).font(SIS.text(12)).foregroundStyle(SIS.ink2).lineLimit(1).padding(.leading, 4).layoutPriority(2) }
         if let ends {
           let left = max(0, ends - t.date.timeIntervalSince1970 * 1000)
-          Text(span(left)).font(SIS.text(12)).foregroundStyle(SIS.ink2).lineLimit(1).padding(.leading, 4)
+          Text(span(left)).font(SIS.text(12)).foregroundStyle(SIS.ink2).lineLimit(1).padding(.leading, 4).layoutPriority(2)
         }
       }
       .padding(.horizontal, SIS.inset)

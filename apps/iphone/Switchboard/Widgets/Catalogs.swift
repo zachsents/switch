@@ -195,6 +195,12 @@ struct FieldView: View {
         named.frame(maxWidth: .infinity, alignment: .leading)
         if !value.isEmpty { Figure(value) }
       }
+      // Longer than a line of its own, it runs on under its label.
+      VStack(alignment: .leading, spacing: 2) {
+        named
+        Text(value).font(SIS.text(12)).foregroundStyle(SIS.ink3).fixedSize(horizontal: false, vertical: true)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
     .padding(.horizontal, SIS.inset)
     .padding(.vertical, 6)
