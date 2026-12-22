@@ -248,7 +248,7 @@ import SwiftUI
       let own = node.own
       if own.said.off || own.busy { return nil }
       if !own.on.shortcut.isEmpty, JotKeys.match(press, in: own.on.shortcut.split(separator: " ").map(String.init)) != nil { return node }
-      let kids =
+      let kids: [JotNode] =
         switch own.part {
         case .popup(let popup) where !popup.open: Array(node.kids.prefix(1))
         case .modal(let modal) where !modal.open: []
