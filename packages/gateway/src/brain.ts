@@ -35,33 +35,22 @@ import {
   defineRead,
   describeSources,
   emDashRefusal,
-  stringsIn,
   unheardTask,
   unlessBypassed,
 } from "@switch/brain"
 import type { Space, Blobs, QuerySource } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
 
-import { answer, Caller, defineApp, Rejected, tool } from "switch-ext-kit"
+import { Caller, defineApp, Rejected, tool } from "switch-ext-kit"
 
 import { Gateway } from "./gateway.ts"
-import {
-  PAGE_GUIDE,
-  PAGE_MAX,
-  PAGE_MAX_HEIGHT,
-  PAGE_MIN_HEIGHT,
-  PAGE_THEME,
-  preparePage,
-  themedPage,
-  withHeight,
-} from "./page.ts"
 import type { Pages } from "./pages/pages.ts"
 import { pagesTool, publish } from "./pages/tool.ts"
-import { Preview } from "./preview.ts"
+import type { Preview } from "./preview.ts"
 import { answerWidget, fixWidget, readWidget } from "./jot/tools.ts"
-import { jotView } from "./jot/write.ts"
-import { brainName, keepView, readView, surfaceOf } from "./views.ts"
-import type { View } from "./views.ts"
+import guide from "./jot/guide.md" with { type: "text" }
+import { JotGiven, jotView, previewWidget } from "./jot/write.ts"
+import { brainName, keepView, readView } from "./views.ts"
 
 const parse: (json: string) => unknown = JSON.parse
 
@@ -514,38 +503,11 @@ const unplace = tool(
 const SHOWN =
   "Shown in the chat above your reply: don't describe it; say only what it doesn't. `place_widget` with this `widget` puts it among a space's widgets."
 
-const PARTS =
-  'A2UI 1.0 components, flat, each with an `id`, one `root`, children by id. Basic: Text (Markdown; a `# ` heading; variant caption), Image, Icon, Row, Column, List, Card, Tabs, Modal, Divider, Button, TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Video, AudioPlayer. Switch\'s: Line, Slot, Field, Title, and charts taking plain data, each with optional prefix, suffix and height: BarChart {labels, series: [{name, values}] (1 to 8), stacked?, horizontal?}, LineChart and AreaChart {labels, series, stacked?}, Sparkline {values}, DonutChart {slices: [{label, value}]}, ScatterChart {series: [{name, points: [[x, y]]}] (1 to 3), xLabel?, yLabel?}, Histogram {values, bins?}, CalendarHeatmap {days: [{date: YYYY-MM-DD, value}]}, Meter {label?, value, max? (100)}. Layout: Grid {children, columns (1 to 6), min? (px a column needs, 200)}, fewer when narrow; Gallery {children, mode?} of any parts (Images, Videos, Widgets; many alike as children {componentId, path}): mode `strip` (default) a row that scrolls sideways, `slider` one at a time in one frame with a track to scrub, for a sequence (Z-stack, timelapse, before/after series); Widget {app, name, input?} draws another widget live in its place, an app\'s or one you made (app `brain`, `name` as show_widget gave it). Several related live widgets read better side by side: a Grid of Widgets, nested in Columns or Tabs as you like. A property may be bound to `data`: {"@path": "/x"}.'
-
-/** The widgets a surface's Widget parts name that aren't there: no app offers it, no view has it. */
-const missingWidgets = (components: readonly Record<string, unknown>[]) =>
-  Effect.gen(function* checking() {
-    const gateway = yield* Gateway
-    const offered = new Set(gateway.widgets().map((w) => `${w.app}/${w.name}`))
-    const missing: string[] = []
-    for (const c of components) {
-      if (c.component !== "Widget" || typeof c.app !== "string" || typeof c.name !== "string") {
-        continue
-      }
-      const there =
-        c.app === brainName
-          ? Option.isSome(yield* readView(c.name))
-          : offered.has(`${c.app}/${c.name}`)
-      if (!there) {
-        missing.push(`${c.app}/${c.name}`)
-      }
-    }
-    return missing
-  })
-
 /** What the agent made to show, as it's kept, or why it can't be. */
 const madeView = (input: {
   readonly title?: string
-  readonly jot?: string
-  readonly components?: readonly Record<string, unknown>[]
+  readonly jot: string
   readonly data?: Record<string, unknown>
-  readonly page?: string
-  readonly height?: number
   readonly bypass?: string
 }) =>
   Effect.gen(function* making() {
@@ -554,50 +516,21 @@ const madeView = (input: {
       return yield* new Rejected({ reason: "Give what you make a title" })
     }
     // Its words, not its data: no em dash (brain's dashes.ts).
-    const dashed = yield* dashesIn(
-      "show_widget",
-      [title, input.jot ?? "", ...stringsIn(input.components ?? []), input.page ?? ""],
-      input.bypass,
-    )
+    const dashed = yield* dashesIn("show_widget", [title, input.jot], input.bypass)
     if (dashed !== null) {
       return yield* new Rejected({ reason: `Not shown. ${dashed}` })
     }
-    if (input.jot !== undefined) {
-      return yield* jotView(title, input.jot, input.data)
-    }
-    if (input.page === undefined) {
-      const made = surfaceOf(input.components ?? [], input.data)
-      if ("wrong" in made) {
-        return yield* new Rejected({ reason: made.wrong })
-      }
-      const missing = yield* missingWidgets(input.components ?? [])
-      return missing.length > 0
-        ? yield* new Rejected({ reason: `No widget ${missing.join(", ")}` })
-        : ({ title, surface: made.surface } satisfies View)
-    }
-    if (input.height === undefined) {
-      return yield* new Rejected({
-        reason: "Give the page its height: preview_html's contentHeight",
-      })
-    }
-    const prepared = preparePage(input.page)
-    if ("wrong" in prepared) {
-      return yield* new Rejected({ reason: prepared.wrong })
-    }
-    const height = Math.min(PAGE_MAX_HEIGHT, Math.max(PAGE_MIN_HEIGHT, input.height))
-    return { title, page: withHeight(prepared.page, height) } satisfies View
+    return yield* jotView(title, input.jot, input.data)
   })
 
-/** A widget as it's given to show: an app's by name (`app`, `name`, `input`), or one made. */
+/** A widget as it's given to show: an app's by name (`app`, `name`, `input`), or one made, in Jot. */
 export const WidgetGiven = Schema.Struct({
   app: Schema.optionalKey(Schema.String),
   name: Schema.optionalKey(Schema.String),
   input: Schema.optionalKey(WidgetInput),
   title: Schema.optionalKey(Schema.String),
-  components: Schema.optionalKey(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
-  data: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-  page: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(PAGE_MAX))),
-  height: Schema.optionalKey(Schema.Finite),
+  jot: Schema.optionalKey(JotGiven.jot),
+  data: JotGiven.data,
 })
 export type WidgetGiven = typeof WidgetGiven.Type
 
@@ -606,19 +539,16 @@ export type WidgetGiven = typeof WidgetGiven.Type
  * offered (in chats, for a chat's), or one made, kept as the brain app's (`brain/<hash>`); with
  * its title.
  */
-export const widgetOf = (
-  given: WidgetGiven & { readonly bypass?: string; readonly jot?: string },
-  chat = true,
-) =>
+export const widgetOf = (given: WidgetGiven & { readonly bypass?: string }, chat = true) =>
   Effect.gen(function* widgeting() {
-    const { app, name } = given
-    const made = [given.jot, given.components, given.page].filter((x) => x !== undefined).length
-    if (made + (app === undefined && name === undefined ? 0 : 1) !== 1) {
+    const { app, name, jot } = given
+    const offers = app !== undefined || name !== undefined
+    if (offers === (jot !== undefined)) {
       return yield* new Rejected({
-        reason: "Give one: an app's widget (app and name), components, or a page",
+        reason: "Give one: an app's widget (app and name), or your own in jot, with its data",
       })
     }
-    if (app !== undefined || name !== undefined) {
+    if (jot === undefined) {
       const gateway = yield* Gateway
       const offered = gateway
         .widgets()
@@ -635,7 +565,7 @@ export const widgetOf = (
         widget: { app, name, ...(given.input !== undefined && { input: given.input }) },
       }
     }
-    const view = yield* madeView(given)
+    const view = yield* madeView({ ...given, jot })
     return { title: view.title, widget: { app: brainName, name: yield* keepView(view) } }
   })
 
@@ -643,7 +573,7 @@ const show = tool(
   "show_widget",
   {
     closed: true,
-    description: `Show UI in a space's chat. An app's widget: \`app\`, \`name\`, \`input\` (only widgets whose surfaces include chat). Or one you make, with a short \`title\`: \`components\` (and their \`data\`) for what the parts can say, fast and in the house look; or a self-contained HTML \`page\` for drawing they can't, checked first with preview_html, its \`height\` the contentHeight that gave. ${PARTS} Page: ${PAGE_GUIDE}`,
+    description: `Show UI in a space's chat. An app's widget: \`app\`, \`name\`, \`input\` (only widgets whose surfaces include chat). Or one you make, with a short \`title\`: its \`jot\`, and the \`data\` it reads.\n\n${guide}`,
     input: Schema.Struct({
       space: SpaceId,
       ...WidgetGiven.fields,
@@ -667,46 +597,6 @@ const show = tool(
       return widget.app === brainName && input.app === undefined
         ? { ...posted, widget, said: SHOWN }
         : posted
-    }),
-)
-
-const previewHtml = tool(
-  "preview_html",
-  {
-    description: `Check an HTML page before show_widget shows it: a picture of it at \`width\` (240 to 1600; 400 by default, a phone's chat, wider on a desktop) in \`appearance\` dark (default) or light, its contentHeight, and its console. ${PAGE_GUIDE}`,
-    readOnly: true,
-    input: Schema.Struct({
-      page: Schema.String.check(Schema.isMaxLength(PAGE_MAX)),
-      width: Schema.optionalKey(Schema.Finite),
-      appearance: Schema.optionalKey(Schema.Literals(["dark", "light"])),
-    }),
-  },
-  (input) =>
-    Effect.gen(function* previewing() {
-      const prepared = preparePage(input.page)
-      if ("wrong" in prepared) {
-        return yield* new Rejected({ reason: prepared.wrong })
-      }
-      const width = Math.round(Math.min(1600, Math.max(240, input.width ?? 400)))
-      const appearance = input.appearance ?? "dark"
-      const preview = yield* Preview
-      const shot = yield* preview
-        .capture({
-          page: themedPage(prepared.page, appearance, PAGE_THEME[appearance]),
-          width,
-          appearance,
-        })
-        .pipe(Effect.mapError((reason) => new Rejected({ reason })))
-      const said = {
-        width,
-        contentHeight: shot.contentHeight,
-        capturedHeight: shot.capturedHeight,
-        console: shot.console,
-      }
-      return answer(said, [
-        { type: "image", data: shot.png, mimeType: "image/png" },
-        { type: "text", text: JSON.stringify(said) },
-      ])
     }),
 )
 
@@ -779,7 +669,7 @@ export const brainApp = (sources: readonly QuerySource[]) =>
       place,
       unplace,
       show,
-      previewHtml,
+      previewWidget,
       readWidget,
       answerWidget,
       fixWidget,

@@ -17,16 +17,14 @@ import {
   foldersOf,
   SpaceId,
   spaceNamed,
-  stringsIn,
   unlessBypassed,
 } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
 import { Caller, Rejected, tool } from "switch-ext-kit"
 
-import { jotView } from "../jot/write.ts"
+import { JotGiven, jotView } from "../jot/write.ts"
 import { PAGE_MAX } from "../page.ts"
 import { Preview } from "../preview.ts"
-import { surfaceOf } from "../views.ts"
 import { changedLines, imagesIn, lineWords, open, shows, wordsOf } from "./check.ts"
 import { datedOf } from "./events.ts"
 import { Pages } from "./pages.ts"
@@ -224,8 +222,8 @@ const Input = Schema.Struct({
   file: Schema.optionalKey(Schema.String),
   section: Schema.optionalKey(Schema.String),
   edits: Schema.optionalKey(Schema.Array(Edit)),
-  components: Schema.optionalKey(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
-  data: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  jot: Schema.optionalKey(JotGiven.jot),
+  data: JotGiven.data,
   html: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(PAGE_MAX))),
   shell: Schema.optionalKey(PageShell),
   events: Schema.optionalKey(Schema.Array(PageEvent)),
@@ -378,7 +376,7 @@ const htmlFrom = (input: Input, was: PageBody | null, title: string) => {
 
 /** What the new version shows, and its title. */
 const bodyFrom = (
-  input: Input & { readonly jot?: string },
+  input: Input,
   before: Option.Option<PageBody>,
   title: string,
   folders: readonly string[],
@@ -386,24 +384,16 @@ const bodyFrom = (
   Effect.gen(function* making() {
     const was = Option.getOrNull(before)
     const document = [input.text, input.file, input.section].some((x) => x !== undefined)
-    const given = [input.jot, input.components, input.html, document ? true : undefined].filter(
+    const given = [input.jot, input.html, document ? true : undefined].filter(
       (x) => x !== undefined,
     )
     if (given.length > 1) {
-      return yield* reject(
-        "Give one: a document (text, file, section or edits), components, or html",
-      )
+      return yield* reject("Give one: a document (text, file, section or edits), jot, or html")
     }
     if (input.jot !== undefined) {
       const { jot, data } = yield* jotView(title, input.jot, input.data)
       const body = { kind: "surface", jot, ...(data !== undefined && { data }) } satisfies PageBody
       return { title, body }
-    }
-    if (input.components !== undefined) {
-      const made = surfaceOf(input.components, input.data)
-      return "wrong" in made
-        ? yield* reject(made.wrong)
-        : { title, body: { kind: "surface", surface: made.surface } satisfies PageBody }
     }
     const html = document ? null : htmlFrom(input, was, title)
     if (html !== null) {
@@ -415,7 +405,7 @@ const bodyFrom = (
     if (!document && input.edits === undefined) {
       return Option.isSome(before)
         ? { title, body: before.value }
-        : yield* reject("Give what it shows: text, file, components or html")
+        : yield* reject("Give what it shows: text, file, jot or html")
     }
     const made = documentText(input, textOf(before))
     if ("wrong" in made) {
@@ -431,7 +421,7 @@ const PUBLISH = `Publish at a link of its own, for what the user reads once or n
 - What: \`html\`, with \`shell\`:
   - "article" (the default), for a document: only the inner HTML of its body, plain semantic HTML (h2 and h3 for sections, p, ul and ol, table, figure with figcaption, pre and code, blockquote) and no classes. The shell brings the title as its h1 (a leading <h1> is taken as the title), the stylesheet in the system's light or dark, an outline of its h2 and h3, print and the calendar. Add a <style> only for what the sheet lacks, a <script> only for an interactive part; it runs sandboxed. Images from blobs as \`<img src="sha256:…">\`, or https.
   - "blank", only for full-screen interactive work (a tool, a game, a visualization): the whole page, \`<!doctype html>\` on, drawn as it is with nothing of Switch's, sandboxed.
-  - Or a markdown \`text\` (GitHub's: headings, lists, tables, links; images as \`![what](sha256:…)\`, by a path, or https) or a markdown \`file\` on the core's machine (its leading \`# \` heading is the title unless you give one): a shortcut drawn as the same article. Or \`components\` and \`data\`, as show_widget takes them.
+  - Or a markdown \`text\` (GitHub's: headings, lists, tables, links; images as \`![what](sha256:…)\`, by a path, or https) or a markdown \`file\` on the core's machine (its leading \`# \` heading is the title unless you give one): a shortcut drawn as the same article. Or a widget in Jot, \`jot\` and \`data\`, as show_widget takes them (its actions and what only the app shows are left out).
 - Images named by a path in markdown (from the file's folder, the space's, or absolute) go in blobs for you, an SVG drawn as a PNG, so a document and its diagrams publish in one step.
 - \`events\`: dated plans, [{title, start, end?, location?, notes?}], each start a day (2026-11-08) or a time with its UTC offset (2026-11-07T15:00-08:00), an end the same kind (for days, the last day; a time without one lasts an hour). An article lists them with buttons to subscribe (Apple Calendar, and Google Calendar when the link is public) or download them; \`<link>/calendar.ics\` follows the page as it changes.
 - \`id\` (from an earlier publish or the pages tool) makes a new version at the same link: what you give replaces what it had, the rest stays. A page changes without being sent whole: \`edits\` [{old, new}] makes exact changes in its markdown or HTML, each old found once; in markdown, \`section\` (a heading's words) with \`text\` replaces that section, keeping its heading unless the text starts with one (one it lacks is added at the end). \`retired: true\` takes it down; its link then answers that it's gone.
@@ -446,7 +436,7 @@ const givenWords = (input: Input, title: string, body: PageBody) => [
   input.text ?? "",
   input.html ?? "",
   ...(input.edits ?? []).map((e) => e.new),
-  ...stringsIn(input.components ?? []),
+  input.jot ?? "",
   input.file !== undefined && body.kind === "document" ? body.text : "",
   ...(input.events ?? []).flatMap((e) => [e.title, e.location ?? "", e.notes ?? ""]),
 ]
