@@ -315,7 +315,7 @@ impl Cx<'_> {
         let ruled = self.on(n, "divided", i) || !t.has("gap");
         let gap = if ruled { 0. } else { self.gap(t).unwrap_or(0.) };
         let inner = In { lay: Lay::Down, flush: i.alone() && ruled && !boxed(t), ..i.clone() };
-        let kids = self.kids(n, &inner);
+        let mut kids = self.kids(n, &inner);
         if kids.is_empty() && !sized(t) {
             return None;
         }
@@ -336,6 +336,14 @@ impl Cx<'_> {
             // No more columns than cells, when the columns are only counted.
             if counted {
                 cols.truncate(kids.len().max(1));
+            }
+            if let (Some(k), Some(wide)) = (self.gauges, self.ui.env.width) {
+                let room = wide - 24. * k - gap * (cols.len() - 1) as f32;
+                let of = |c: &Track| if let Track::Share(f) = c { *f } else { 0. };
+                let all = cols.iter().map(of).sum::<f32>().max(1.);
+                for (cell, c) in kids.iter_mut().zip(cols.iter().cycle()).filter(|(_, c)| of(c) > 0.) {
+                    plated(cell, room * of(c) / all);
+                }
             }
             self.table_of(&id, kids, &cols, gap, ruled)
         };
@@ -686,6 +694,27 @@ fn tall(v: &View) -> bool {
     matches!(shown(v).part, Part::Field(_) | Part::Select { .. } | Part::Segmented { .. } | Part::Slider { .. } | Part::When { .. } | Part::Wheel { .. } | Part::Flow { dir: Dir::Down, .. } | Part::Meter { .. } | Part::Chart(_))
 }
 
+/// A plate in a panel's column holds its whole name: one too long for the column has smaller letters.
+fn plated(cell: &mut View, room: f32) {
+    // Its capitals' widths, about, in shares of their size: sooner over than under.
+    let of = |c: char| match c {
+        'I' | ' ' | '.' | ',' | '\'' | '\u{2019}' => 0.21,
+        'J' | 'T' | 'Z' => 0.35,
+        'E' | 'F' | 'L' | '-' | '0'..='9' => 0.4,
+        'M' | 'W' => 0.6,
+        c if c < '\u{250}' => 0.45,
+        _ => 1.,
+    };
+    for plate in &mut cell.kids {
+        let room = room - plate.style.pad[1] - plate.style.pad[3];
+        let [View { part: Part::Text(name), .. }] = plate.kids.as_mut_slice() else { continue };
+        let wide = name.runs.iter().flat_map(|r| r.t.chars()).map(of).sum::<f32>() * name.size;
+        if name.face == Face::Sign && wide > room && room > 0. {
+            name.size *= room / wide;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -874,5 +903,19 @@ mod tests {
         assert!(m.there("n2.scroll") && m.there("n4.scroll") && !m.there("n4.label"));
         // As tall as what's in it, there's nothing to scroll.
         assert!(!Made::of("split\n  pane \"Files\"\n    text \"a\"\n  pane\n    text \"b\"\n").there("n2.scroll"));
+    }
+
+    #[test]
+    fn a_panels_plate_holds_its_whole_name() {
+        let size = |name: &str, width: f32| {
+            let source = format!("grid cols:[28fr_44fr_28fr] gap:0\n  col\n    badge \"{name}\" w:[fit-content]\n    meter @cpu max:100 \"CPU\" segments:20\n  text \"Beside\"\n  text \"Far\"\n");
+            let mut m = Made::on(crate::env::Env { width: Some(width), ..Default::default() }, &source, json!({ "cpu": 7 }));
+            let Part::Text(t) = m.at("n3.t").part.clone() else { panic!("no name\n{}", m.outline()) };
+            t.size
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near(size("studio-macbook-air", 400.), 11.6) && near(size("studio-macbook-air", 260.), 11.6 * 0.65), "one that fits is as large as the names under it");
+        let long = "a-build-machine-of-many-words-in-the-west";
+        assert!(size(long, 400.) < 7. && size(long, 700.) > size(long, 400.), "{} {}", size(long, 400.), size(long, 700.));
     }
 }
