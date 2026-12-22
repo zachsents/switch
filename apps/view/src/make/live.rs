@@ -306,17 +306,23 @@ impl Cx<'_> {
         }
         let choices: Vec<(String, Vec<Choice>)> = groups.iter().map(|(g, c)| (g.key.clone(), c.clone())).collect();
         let swatch = color::named(&self.said(n, "swatch", i), &self.look);
+        let press = self.on(n, "press", i);
+        // With nothing to choose and no press of its own it's a reading.
+        let reads = groups.is_empty() && !press;
         let v = View::new(id.clone(), Part::Pick(Pick {
             label,
             swatch,
             title: self.said(n, "title", i),
             strong: self.on(n, "strong", i),
-            press: self.on(n, "press", i),
+            press,
             groups: groups.into_iter().map(|(g, _)| g).collect(),
             busy: self.ui.pending(&id),
             error: self.ui.error(&id).to_string(),
         }));
         let (n, at) = (n.clone(), i.at.clone());
+        if reads {
+            return Some(self.placed(i, v));
+        }
         self.hand(&id, move |ui, e| {
             if let Event::Commit { value } = e {
                 // Each choice as it was given, not as its name.
@@ -853,15 +859,17 @@ mod tests {
 
     #[test]
     fn a_pick_takes_its_groups_from_data() {
-        let cell = json!([{ "label": "220", "title": "Nozzle", "action": "heat", "args": { "printer": "p1p" }, "current": { "nozzle": "220" }, "groups": [{ "key": "nozzle", "choices": ["Off", "220", { "value": 240, "label": "Hot" }] }, { "key": "none", "choices": [] }] }, { "label": "Pause", "press": true, "action": "pause", "args": {} }]);
+        let cell = json!([{ "label": "220", "title": "Nozzle", "action": "heat", "args": { "printer": "p1p" }, "current": { "nozzle": "220" }, "groups": [{ "key": "nozzle", "choices": ["Off", "220", { "value": 240, "label": "Hot" }] }, { "key": "none", "choices": [] }] }, { "label": "Pause", "press": true, "action": "pause", "args": {} }, { "label": "26°C", "title": "Chamber", "action": "heat", "args": { "printer": "p1p" }, "groups": [] }]);
         let mut m = Made::with("wrap @cells\n  pick ^label title:^title current:^current args:^args groups:^groups action:^action press:^press\n", json!({ "cells": cell }));
         let v = m.view();
         let p = pick(&v.kids[0]);
         assert_eq!((p.groups.len(), p.groups[0].now.as_str(), p.groups[0].choices[2].label.as_str(), p.swatch.is_none()), (1, "220", "Hot", true));
         m.commit(&v.kids[0].id, json!({ "nozzle": "240" }));
         m.commit(&v.kids[1].id, json!({}));
+        // With nothing to choose it's a reading: pressed, it asks nothing.
+        m.commit(&v.kids[2].id, json!({}));
         assert_eq!(m.calls(), vec![("heat".into(), json!({ "printer": "p1p", "nozzle": 240 })), ("pause".into(), json!({}))]);
-        assert!(pick(&v.kids[1]).press);
+        assert!(pick(&v.kids[1]).press && !pick(&v.kids[2]).press);
     }
 
     #[test]

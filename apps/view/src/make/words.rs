@@ -531,11 +531,11 @@ impl Cx<'_> {
         let id = self.id(n, i);
         let label = self.label(n, i);
         let alert = self.on(n, "alert", i);
-        let given = n.sub().or(n.value.as_ref().filter(|_| n.text.is_some()));
+        let given = n.sub().or(n.value.as_ref().filter(|_| n.text.is_some())).cloned().or_else(|| n.id.clone().map(Expr::Data));
         // Its formats are its own, else its table's.
         let own = |k: &str| if n.prop(k).is_some() { n.clone() } else { kv.clone() };
         let value = given.map(|e| {
-            let v = self.ui.store.eval(e, &i.at).into_owned();
+            let v = self.ui.store.eval(&e, &i.at).into_owned();
             if blank(&v) {
                 return self.said(&own("or"), "or", i);
             }
@@ -650,6 +650,7 @@ impl Cx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::made::Made;
 
     #[test]
     fn units_and_faces() {
@@ -659,5 +660,12 @@ mod tests {
         assert_eq!(initials("Ada Lovelace King"), "AL");
         assert_eq!(initials("🎉"), "🎉");
         assert!(address("/blobs/x") && !address("Ada"));
+    }
+
+    #[test]
+    fn a_line_with_an_id_and_no_value_shows_what_the_id_holds() {
+        let mut m = Made::with("kv\n  item \"Borrowed\" #loan fmt:usd\n  item \"Rate\" \"6%\" #rate\n", serde_json::json!({ "loan": 512000 }));
+        let values: Vec<String> = m.view().kids.iter().filter_map(|k| if let Part::Pair { value, .. } = &k.part { Some(value.clone()) } else { None }).collect();
+        assert_eq!(values, ["$512,000", "6%"]);
     }
 }
