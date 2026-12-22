@@ -565,7 +565,9 @@ impl Cx<'_> {
             self.gauge(&id, &label, &r, cells, alert)
         } else {
             let ink = t.tone().filter(|t| *t != Tone::Neutral).map(|t| t.lamp(&self.look));
-            let v = View::new(&id, Part::Meter { label, fill: r.fill, figure: r.figure, unit: r.unit, cells, alert, ink, waiting });
+            // "62%" is one figure; "15.1 GB" a figure and its unit.
+            let (figure, unit) = if r.unit.starts_with(' ') { (r.figure, r.unit) } else { (r.figure + &r.unit, String::new()) };
+            let v = View::new(&id, Part::Meter { label, fill: r.fill, figure, unit, cells, alert, ink, waiting });
             self.housed(i, v)
         };
         v.said = Said { role: Some(Role::Progress), label: self.name(n, i), value: if waiting { String::new() } else { said }, busy: waiting, ..Said::default() };
@@ -958,7 +960,9 @@ mod tests {
             "col\n  meter @cpu max:100 \"CPU\" fmt:int suffix:%\n  grid cols:2 gap:4\n    meter @cpu max:100 \"CPU\" segments:10 fmt:int suffix:% alert:true\n    meter @load normal | warn | critical \"Load\" segments:3\n  progress at:@at of:200000 asof:1797645590000 running:@on\n  progress\n",
             json!({ "cpu": 41.6, "load": "Warn", "at": 40000, "on": true }),
         );
-        assert!(matches!(&m.at("n2").part, Part::Meter { label, figure, unit, cells: 0, .. } if label == "CPU" && figure == "42" && unit == "%"));
+        assert!(matches!(&m.at("n2").part, Part::Meter { label, figure, unit, cells: 0, .. } if label == "CPU" && figure == "42%" && unit.is_empty()));
+        let mut memory = Made::with("meter @used max:16 \"Memory\" fmt:short suffix:GB\n", json!({ "used": 15.1 }));
+        assert!(matches!(&memory.at("n1").part, Part::Meter { figure, unit, .. } if figure == "15" && unit == " GB"));
         let bar = |m: &mut Made, id: &str, ink: &str| m.at(id).kids.iter().filter(|c| c.style.paint.bg.as_deref() == Some(ink)).count();
         assert_eq!(bar(&mut m, "n4.bar", "#d42a1f"), 4);
         assert_eq!(bar(&mut m, "n5.bar", "#0a0a0a"), 2, "warn is the second of three");
