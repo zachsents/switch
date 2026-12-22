@@ -145,8 +145,11 @@ import SwiftUI
       me = "sample"
       engine = JotEngine(env)
       root = JotNode(sample)
-      rev = engine.rev
+      kept = true
     }
+
+    /// Its tree is the one it was given, whatever its engine, which has none, says.
+    @ObservationIgnored private var kept = false
   #endif
 
   // MARK: In
@@ -200,6 +203,9 @@ import SwiftUI
   // MARK: Out
 
   private func after(_ effects: [Jot.Effect]) {
+    #if DEBUG
+      if kept { return }
+    #endif
     let now = engine.rev
     if now != rev {
       do {
