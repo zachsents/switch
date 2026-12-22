@@ -146,7 +146,7 @@ ${describeSources(sources)}
 - where: [{"field": ..., "op": ..., "value": ...}]: field one of the source's columns, or a path into a JSON one ("payload.data.facts.state"); op one of ==, !=, >, >=, <, <=, contains, startsWith, in (a list), exists (true/false), and == when left out ({"field": "type", "value": "x"}).
 - events is big: every query on it narrows by type, seq, id or time in where, or since; one on payload or source alone is refused.
 - since: minutes back, a number. latest: keep each key's newest row (a field), then having: conditions on those (an entity's current state). fields: what to return. oldest: oldest first. limit: default 50, at most 500.
-- type, source, space, after: shorthands for the log (type a prefix; space is payload.space; after a seq).
+- type, source, space, after: shorthands (type a prefix; after a seq; space the source's own column, payload.space in the log).
 Example: {"where": [{"field": "type", "op": "==", "value": "<extension>.<event>"}], "latest": "payload.data.entity", "having": [{"field": "payload.data.facts.state", "op": "==", "value": "open"}]}`
 
 const queryTool = (sources: readonly QuerySource[]) =>
@@ -174,6 +174,7 @@ const queryTool = (sources: readonly QuerySource[]) =>
       Effect.gen(function* querying() {
         const brain = yield* Brain
         const { type, source, space, after, ...rest } = input
+        const log = (rest.from ?? "events") === "events"
         const where: Condition[] = [...(rest.where ?? [])]
         if (type !== undefined) {
           where.push({ field: "type", op: "startsWith", value: type })
@@ -183,14 +184,15 @@ const queryTool = (sources: readonly QuerySource[]) =>
         }
         if (space !== undefined) {
           const id = yield* brain.read(spaceNamedRead, space)
-          where.push({ field: "payload.space", op: "==", value: id ?? space })
+          // Only the log keeps it in its payload: every other source has a column of its own.
+          where.push({ field: log ? "payload.space" : "space", op: "==", value: id ?? space })
         }
         if (after !== undefined) {
           where.push({ field: "seq", op: ">", value: after })
         }
         const found = yield* brain.query({ ...rest, where }, "interactive")
         // The log's rows keep the shape this tool has always answered with.
-        return (rest.from ?? "events") === "events" ? { events: found.rows } : found
+        return log ? { events: found.rows } : found
       }),
   )
 
