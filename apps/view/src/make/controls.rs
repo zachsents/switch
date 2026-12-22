@@ -622,25 +622,20 @@ impl Cx<'_> {
         if let Part::Text(t) = &mut name.part {
             (t.face, t.lines) = (Face::Sign, 1);
         }
-        if r.figure.is_empty() {
-            // Its name stands where it would before a figure.
-            name.style.margin[0] = 3. * k;
-        }
         let mut head = vec![name];
         if alert {
             let mark = View::new(format!("{id}.a"), Part::Mark { mark: Mark::Warn, size: 10.4 * k });
             head.insert(0, mark.style(|s| (s.align, s.keep, s.margin) = (Some(Align::Center), true, [0., -2.8 * k, 0., 0.])));
         }
-        if !r.figure.is_empty() {
-            let size = 14.8 * k;
-            let mut runs = vec![Run { t: r.figure.clone(), ..Run::default() }];
-            if !r.unit.is_empty() {
-                runs.push(Run { t: r.unit.clone(), size: Some(size * 0.72), weight: Some(400), ink: Some(l.ink2.clone()), ..Run::default() });
-            }
-            let ink = if alert { Tone::Danger.ink(l) } else { l.ink.clone() };
-            head.push(View::new(format!("{id}.f"), Part::Text(Text { runs, size, line: 18. * k, weight: 600, ink: Some(ink), lines: 1, ..Text::default() })).style(|s| s.keep = true));
+        // One with no figure keeps its room, so a panel's gauges stand in step.
+        let size = 14.8 * k;
+        let mut runs = vec![Run { t: if r.figure.is_empty() { "\u{a0}".into() } else { r.figure.clone() }, ..Run::default() }];
+        if !r.unit.is_empty() {
+            runs.push(Run { t: r.unit.clone(), size: Some(size * 0.72), weight: Some(400), ink: Some(l.ink2.clone()), ..Run::default() });
         }
-        let mut head = View::across(format!("{id}.head"), 6. * k, head).style(|s| s.min_h = Some(Len::Pt(18. * k)));
+        let ink = if alert { Tone::Danger.ink(l) } else { l.ink.clone() };
+        head.push(View::new(format!("{id}.f"), Part::Text(Text { runs, size, line: 18. * k, weight: 600, ink: Some(ink), lines: 1, ..Text::default() })).style(|s| s.keep = true));
+        let mut head = View::across(format!("{id}.head"), 6. * k, head);
         if let Part::Flow { align, .. } = &mut head.part {
             *align = Align::Baseline;
         }
@@ -998,8 +993,12 @@ mod tests {
         assert_eq!(bar(&mut m, "n5.bar", "#0a0a0a"), 2, "warn is the second of three");
         let warned = |m: &mut Made, id: &str| find(&m.at(id), &|v| matches!(v.part, Part::Mark { mark: Mark::Warn, .. })).is_some();
         assert_eq!((warned(&mut m, "n4"), warned(&mut m, "n5")), (true, false), "one that's worth a look has the triangle");
-        assert_eq!(words(&m.at("n5")), "LOAD");
-        assert_eq!(m.at("n4.head").style.min_h, m.at("n5.head").style.min_h, "one with no figure is as tall");
+        let line = |v: View| match v.part {
+            Part::Text(t) => (t.size, t.line),
+            p => panic!("{p:?}"),
+        };
+        assert_eq!((words(&m.at("n5.l")), words(&m.at("n5.f"))), ("LOAD".into(), "\u{a0}".into()));
+        assert_eq!(line(m.at("n4.f")), line(m.at("n5.f")), "one with no figure is as tall");
         let done = |m: &mut Made| m.at("n6.in").style.w;
         assert_eq!(done(&mut m), Some(Len::Of { of: 0.25 }));
         m.wait(20_000.);
