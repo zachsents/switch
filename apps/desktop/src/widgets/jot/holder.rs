@@ -750,6 +750,13 @@ impl Render for Holder {
         *self.shared.alive.borrow_mut() = Rc::downgrade(&alive);
         self.focus_moved(&root, window, cx);
         self.attend(window);
+        // A document in a window of its own is read there: its tree isn't drawn, and has no keys.
+        if self.spot == Spot::Window
+            && let Some(data) = self.ui.document()
+        {
+            self.shared.at.set(Bounds::default());
+            return crate::widgets::house::document::held(&data, &self.source.app, &self.source.name, &self.key, window, cx);
+        }
         *self.shared.menu.borrow_mut() = None;
         self.shared.items.borrow_mut().clear();
         self.shared.lists.borrow_mut().clear();
