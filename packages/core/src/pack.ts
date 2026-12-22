@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs"
 import path from "node:path"
 import { Effect, Semaphore } from "effect"
-import { removeWithin } from "switch-ext-kit"
+import { removingWithin } from "switch-ext-kit"
 
 /**
  * One pack at a time per clone in a process: extensions starting together from one repository share
@@ -107,8 +107,8 @@ const treeOf = (clone: string, commit: string, folder: string) =>
       return yield* indexed("write-tree")
     }).pipe(
       Effect.ensuring(
-        Effect.sync(() => {
-          removeWithin(path.dirname(clone), scratch)
+        Effect.promise(async () => {
+          await removingWithin(path.dirname(clone), scratch)
         }),
       ),
     )

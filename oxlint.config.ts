@@ -22,6 +22,7 @@ export default defineConfig({
       // from window.postMessage, as its docs say.
       files: [
         "packages/brain/src/readers.ts",
+        "packages/brain/src/redactor.ts",
         "packages/brain/src/writer.ts",
         "packages/core/src/stalls.ts",
       ],
