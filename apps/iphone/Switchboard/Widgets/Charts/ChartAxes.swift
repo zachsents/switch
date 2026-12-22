@@ -39,14 +39,15 @@ enum ChartAxes {
     return i == count - 1 ? .topTrailing : .top
   }
 
-  /// Labels along an axis of places (0, 1, 2…), a line's points edge to edge.
-  static func places(_ labels: [String]) -> some AxisContent {
+  /// Labels along an axis of places (0, 1, 2…, or each at its own), a line's points edge to edge.
+  static func places(_ labels: [String], at: [Double]) -> some AxisContent {
     // Given words with gaps between ("" for none), each that has words; else every so many.
     let some = labels.indices.filter { !labels[$0].isEmpty }
-    return AxisMarks(values: some.count < labels.count ? some : shown(labels.count)) { value in
-      AxisValueLabel(anchor: anchor(value.as(Int.self) ?? 0, of: labels.count)) {
-        if let i = value.as(Int.self), i < labels.count {
-          Text(labels[i]).font(SIS.text(SIS.Size.label)).foregroundStyle(SIS.ink3)
+    let places = some.count < labels.count ? some : shown(labels.count)
+    return AxisMarks(values: places.map { at[$0] }) { value in
+      AxisValueLabel(anchor: anchor(places.indices.contains(value.index) ? places[value.index] : 0, of: labels.count)) {
+        if places.indices.contains(value.index) {
+          Text(labels[places[value.index]]).font(SIS.text(SIS.Size.label)).foregroundStyle(SIS.ink3)
         }
       }
     }
@@ -55,7 +56,13 @@ enum ChartAxes {
 
 /// A chart's outer frame: inset from its cell's edges as words are.
 struct ChartInset: ViewModifier {
+  @Environment(\.chartInset) private var on
   func body(content: Content) -> some View {
-    content.padding(.horizontal, SIS.inset).padding(.vertical, SIS.cellInset)
+    content.padding(.horizontal, on ? SIS.inset : 0).padding(.vertical, on ? SIS.cellInset : 0)
   }
+}
+
+extension EnvironmentValues {
+  /// A chart insets itself from its cell's edges, unless what holds it does.
+  @Entry var chartInset = true
 }

@@ -191,6 +191,9 @@ struct BasicTabs: View {
 struct Segments: View {
   let titles: [String]
   @Binding var chosen: Int
+  /// What goes before each one's words, and which take no press.
+  var icons: [Int: AnyView] = [:]
+  var off: Set<Int> = []
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: SIS.controlRadius, style: .continuous)
@@ -200,16 +203,23 @@ struct Segments: View {
         Button {
           chosen = index
         } label: {
-          Text(title)
-            .font(SIS.text(13, weight: .medium))
-            .foregroundStyle(index == chosen ? SIS.ink : SIS.ink2)
-            .lineLimit(1)
+          HStack(spacing: 6) {
+            icons[index]
+            if !title.isEmpty || icons[index] == nil {
+              Text(title)
+                .font(SIS.text(13, weight: .medium))
+                .foregroundStyle(index == chosen ? SIS.ink : SIS.ink2)
+                .lineLimit(1)
+            }
+          }
             .padding(.horizontal, SIS.gap)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(index == chosen ? AnyShapeStyle(SIS.Key.pressed.shadow(.inner(color: SIS.Key.down, radius: 1.5, y: 1))) : AnyShapeStyle(Color.clear))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .disabled(off.contains(index))
+        .opacity(off.contains(index) ? 0.4 : 1)
         .accessibilityAddTraits(index == chosen ? .isSelected : [])
       }
     }

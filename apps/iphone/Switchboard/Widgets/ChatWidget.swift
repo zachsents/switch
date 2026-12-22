@@ -16,14 +16,17 @@ struct ChatWidget: View {
     if let surface {
       VStack(spacing: 0) {
         Rule()
-        ChatSurface(surface: surface, catalogs: host.catalogs)
+        switch surface {
+        case .messages(let surface): ChatSurface(surface: surface, catalogs: host.catalogs)
+        case .drawn(let widget): JotSurface(widget: widget)
+        }
         Rule()
       }
       .padding(.horizontal, seq == nil ? 0 : -SIS.inset)
     }
   }
 
-  private var surface: SurfaceViewModel? {
+  private var surface: WidgetHost.Held? {
     let host = phone.widgets
     if let seq { return host.surface(shown, seq: seq) }
     return host.surface(app: shown.app, name: shown.name, input: shown.input ?? .object([:]))

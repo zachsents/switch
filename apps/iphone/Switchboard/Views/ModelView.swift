@@ -87,6 +87,8 @@ struct ModelLook: Hashable, Sendable {
   var material: String?
   var color: String?
   var layer: Double?
+  /// Which way is up in its file, `y` or `z`; none, its format's own.
+  var up: String?
 }
 
 /// The render extension's studio, as the desktop's model3d.rs sets it up.
@@ -314,7 +316,7 @@ enum ModelScene {
       let corners = [low, high].flatMap { a in [low, high].flatMap { b in [low, high].map { c in SIMD3(a.x, b.y, c.z) } } }
       return Part(geometry: nil, loaded: node, low: low, high: high, points: corners)
     }
-    let mesh = try await Models.read(file, ext: ext)
+    let mesh = try await Models.read(file, ext: ext, up: look.up)
     let vertices = SCNGeometrySource(
       data: mesh.vertices, semantic: .vertex, vectorCount: mesh.count, usesFloatComponents: true, componentsPerVector: 3,
       bytesPerComponent: 4, dataOffset: 0, dataStride: 12)
@@ -561,7 +563,14 @@ struct ModelCanvas: UIViewRepresentable {
 
     @objc func pan(_ g: UIPanGestureRecognizer) {
       guard let turn else { return }
-      if g.state == .began { start = turn.simdEulerAngles.y }
+      if g.state == .began {
+        // A finger on it stops its turning by itself.
+        if turn.hasActions {
+          turn.simdEulerAngles.y = turn.presentation.simdEulerAngles.y
+          turn.removeAllActions()
+        }
+        start = turn.simdEulerAngles.y
+      }
       let width = Float(max(g.view?.bounds.width ?? 1, 1))
       turn.simdEulerAngles.y = start + Float(g.translation(in: g.view).x) / width * .pi * 2
     }

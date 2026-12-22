@@ -38,6 +38,8 @@ enum ChartData {
     let x: Double
     let y: Double
     let id: Int
+    /// 1 is the standard dot.
+    var size: Double = 1
   }
 
   struct Points: Identifiable {
@@ -77,8 +79,13 @@ enum ChartData {
       guard let o = s.objectValue, let name = o["name"]?.stringValue, let values = o["values"]?.arrayValue else { return nil }
       return (name, values)
     }
-    .enumerated().map { i, s in
-      Series(name: s.0, color: color(i), values: (0..<count).map { j in j < s.1.count ? number(s.1[j]) : nil }, place: i)
+    return series(read.map { ($0.0, $0.1.map(number), nil) }, count: count, sum: adding)
+  }
+
+  /// Series read already, each in its own color or its place's.
+  static func series(_ given: [(name: String, values: [Double?], color: Color?)], count: Int, sum adding: Bool) -> [Series] {
+    let read = given.enumerated().map { i, s in
+      Series(name: s.name, color: s.color ?? color(i), values: (0..<count).map { j in j < s.values.count ? s.values[j] : nil }, place: i)
     }
     guard read.count > cap else { return read }
     guard adding else { return Array(read.prefix(cap)) }
@@ -96,7 +103,12 @@ enum ChartData {
       guard let o = s.objectValue, let label = o["label"]?.stringValue, let value = number(o["value"]), value > 0 else { return nil }
       return (label, value)
     }
-    .enumerated().map { i, s in Slice(label: s.0, value: s.1, color: color(i), place: i) }
+    return slices(read)
+  }
+
+  /// Slices read already.
+  static func slices(_ given: [(String, Double)]) -> [Slice] {
+    let read = given.filter { $0.1 > 0 && $0.1.isFinite }.enumerated().map { i, s in Slice(label: s.0, value: s.1, color: color(i), place: i) }
     guard read.count > slicesCap else { return read }
     let rest = read.dropFirst(slicesCap - 1)
     let other = Slice(label: otherName, value: rest.reduce(0) { $0 + $1.value }, color: other, place: slicesCap - 1)
@@ -150,12 +162,15 @@ enum ChartData {
 struct Figures {
   let prefix: String
   let suffix: String
+  /// Jot's `fmt:` for the figure inside them ("usd", "pct", "mmss", "2").
+  var fmt = ""
 
   static let bare = Figures(prefix: "", suffix: "")
 
-  init(prefix: String, suffix: String) {
+  init(prefix: String, suffix: String, fmt: String = "") {
     self.prefix = prefix
     self.suffix = suffix
+    self.fmt = fmt
   }
 
   init(_ node: Node) {
@@ -165,11 +180,49 @@ struct Figures {
 
   private func read(_ v: Double, compact: Bool) -> String {
     let a = abs(v)
+    if let digits = Self.formatted(a, fmt, compact: compact) { return "\(v < 0 ? "-" : "")\(prefix)\(digits)\(suffix)" }
     let digits =
       compact
       ? a.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).rounded(rule: .toNearestOrAwayFromZero))
       : a.formatted(.number.precision(.fractionLength(0...2)).rounded(rule: .toNearestOrAwayFromZero))
     return "\(v < 0 ? "-" : "")\(prefix)\(digits)\(suffix)"
+  }
+
+  private static let money: [String: (String, Int)] = [
+    "usd": ("$", 2), "eur": ("€", 2), "gbp": ("£", 2), "jpy": ("¥", 0), "krw": ("₩", 0), "vnd": ("₫", 0), "inr": ("₹", 2), "cny": ("CN¥", 2),
+    "cad": ("CA$", 2), "aud": ("A$", 2), "nzd": ("NZ$", 2), "mxn": ("MX$", 2), "brl": ("R$", 2), "hkd": ("HK$", 2), "twd": ("NT$", 2),
+    "ils": ("₪", 2), "php": ("₱", 2),
+  ]
+
+  /// A figure as Jot's `fmt:` writes it (its runtime's format.rs), or none for a format that isn't a
+  /// figure's.
+  static func formatted(_ a: Double, _ fmt: String, compact: Bool) -> String? {
+    func grouped(_ least: Int, _ most: Int) -> String {
+      a.formatted(.number.precision(.fractionLength(least...max(least, most))).rounded(rule: .toNearestOrAwayFromZero))
+    }
+    func short() -> String {
+      a.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).rounded(rule: .toNearestOrAwayFromZero))
+    }
+    if let (sign, places) = money[fmt] {
+      if compact { return sign + short() }
+      return sign + (a.rounded() == a && places > 0 ? grouped(0, 0) : grouped(places, places))
+    }
+    switch fmt {
+    case "": return nil
+    case "int": return compact ? short() : grouped(0, 0)
+    case "pct": return (a * 100).formatted(.number.precision(.fractionLength(0...(a < 0.1 && a != 0 ? 1 : 0))).rounded(rule: .toNearestOrAwayFromZero)) + "%"
+    case "short": return a < 10 ? grouped(1, 1) : grouped(0, 0)
+    case "compact": return short()
+    case "mmss":
+      let t = Int(a)
+      return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t % 3600 / 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
+    default:
+      if fmt.count == 3, fmt.allSatisfy({ $0.isASCII && $0.isLowercase }) {
+        return "\(fmt.uppercased())\u{a0}" + (compact ? short() : grouped(a.rounded() == a ? 0 : 2, a.rounded() == a ? 0 : 2))
+      }
+      if let places = Int(fmt), (0...9).contains(places) { return compact ? short() : grouped(places, places) }
+      return nil
+    }
   }
 
   /// A value in full: "-$1,284.5".
