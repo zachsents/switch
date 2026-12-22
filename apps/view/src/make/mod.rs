@@ -224,6 +224,9 @@ pub(crate) struct Cx<'u> {
     regions: HashMap<String, Region>,
     /// The one element that holds all the rest, by its key.
     outer: Option<String>,
+    /// How large gauges of cells are drawn, and with them the plates that name them and the room between: with the
+    /// room the widget has, as a machine's face is. None in a widget without any.
+    gauges: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,14 +240,17 @@ pub(crate) enum Region {
 impl<'u> Cx<'u> {
     pub fn new(ui: &'u Ui) -> Cx<'u> {
         let mut ids = HashMap::new();
+        let mut gauged = false;
         if let Some(root) = &ui.tree.root {
             root.each(&mut |n| {
                 if let Some(id) = &n.id {
                     ids.entry(id.clone()).or_insert_with(|| n.clone());
                 }
+                gauged |= n.kind == "meter" && n.prop("segments").is_some();
             });
         }
-        let mut cx = Cx { ui, out: Out::default(), ids, floated: HashMap::new(), look: Rc::new(ui.env.look.clone()), regions: HashMap::new(), outer: None };
+        let gauges = gauged.then(|| ui.env.width.map_or(1., |w| (w / 400.).clamp(0.65, 3.)));
+        let mut cx = Cx { ui, out: Out::default(), ids, floated: HashMap::new(), look: Rc::new(ui.env.look.clone()), regions: HashMap::new(), outer: None, gauges };
         cx.floated = cx.floating();
         cx
     }
@@ -278,6 +284,11 @@ impl<'u> Cx<'u> {
 
     pub fn id(&self, n: &Node, i: &In) -> String {
         i.at.name(&n.key)
+    }
+
+    /// The room its `gap:` puts between its parts.
+    pub fn gap(&self, t: &Tokens) -> Option<f32> {
+        t.space("gap").map(|g| g * self.gauges.unwrap_or(1.))
     }
 
     // ---------------------------------------------------------------- values
@@ -657,7 +668,9 @@ impl<'u> Cx<'u> {
             },
         };
         let down = matches!(n.kind.as_str(), "col" | "list" | "card" | "section" | "scroll" | "tab" | "pane" | "step");
-        if items && down && self.phone() && i.alone() && n.style.get("gap").is_none() {
+        // Close (`gap:1`) is what a list's lines are; more sets its items apart, and none at all makes them one thing.
+        let close = |e: &Expr| number(&self.ui.store.eval(e, &i.at)) == Some(1.);
+        if items && down && self.phone() && i.alone() && n.style.get("gap").is_none_or(close) {
             self.lines_of(&mut kids);
         }
         kids

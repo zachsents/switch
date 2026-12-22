@@ -632,6 +632,12 @@ fn home(points: &[Vec3], radius: f32, aspect: f32) -> (Vec3, Vec3, f32) {
     (side() * distance, target, shape)
 }
 
+/// The points as they stand at each eighth of a turn: what frames a model that turns by itself, so none of it
+/// leaves its frame on the way round.
+fn all_round(points: &[Vec3]) -> Vec<Vec3> {
+    (0..8).map(|k| Mat3::from_rotation_y(k as f32 * TAU / 8.)).flat_map(|turn| points.iter().map(move |p| turn * *p)).collect()
+}
+
 /// Where a blob's light copy is (a model on the core); any other route, where it is.
 fn light_of(route: &str) -> String {
     let (path, query) = route.split_once('?').map_or((route, None), |(p, q)| (p, Some(q)));
@@ -1417,8 +1423,12 @@ struct Live {
     eye: Vec3,
     /// What it looks at.
     target: Vec3,
-    /// Not turned or zoomed yet: it keeps to its frame's shape as that changes.
+    /// Not turned or zoomed by hand yet: it keeps to its frame's shape as that changes.
     framed: bool,
+    /// The shape of the frame it was last fitted to.
+    fitted: Option<f32>,
+    /// How far round it has turned by itself.
+    turned: f32,
     /// The turn still to come, OrbitControls' spherical delta (theta, phi).
     delta: (f32, f32),
     /// Where the camera was when it last moved.
@@ -1439,6 +1449,11 @@ struct Live {
 }
 
 impl Live {
+    /// Whether it's seen from anywhere but where it started: by hand, or by itself.
+    fn moved(&self) -> bool {
+        !self.framed || self.turned != 0.
+    }
+
     fn rotate(&mut self, left: f32, up: f32) {
         self.delta.0 -= left;
         self.delta.1 -= up;
@@ -1679,6 +1694,8 @@ impl ModelView {
             eye,
             target,
             framed,
+            fitted: None,
+            turned: 0.,
             delta: (0., 0.),
             last: eye,
             drag: None,
@@ -1699,7 +1716,7 @@ impl ModelView {
     fn rest(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let Some(live) = self.live.take() else { return };
         // One still as it started takes its frame's shape again when it wakes.
-        self.view = (!live.framed).then_some((live.eye, live.target));
+        self.view = live.moved().then_some((live.eye, live.target));
         if let Some(frame) = live.frame {
             cx.drop_image(frame, window);
         }
@@ -1709,7 +1726,7 @@ impl ModelView {
     /// Where the camera is (from what it looks at, and that), once it's been turned.
     fn camera(&self) -> Option<(Vec3, Vec3)> {
         match &self.live {
-            Some(l) if !l.framed => Some((l.eye, l.target)),
+            Some(l) if l.moved() => Some((l.eye, l.target)),
             Some(_) => None,
             None => self.view,
         }
@@ -1785,8 +1802,12 @@ impl ModelView {
             );
         }
         live.height = f32::from(bounds.size.height).max(1.);
-        if live.framed && !self.auto {
-            let (eye, target, _) = home(&loaded.points, loaded.radius, f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.));
+        let aspect = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.);
+        if live.framed && !self.auto && live.fitted != Some(aspect) {
+            live.fitted = Some(aspect);
+            let (eye, target, _) = if self.show.spin { home(&all_round(&loaded.points), loaded.radius, aspect) } else { home(&loaded.points, loaded.radius, aspect) };
+            let turn = Mat3::from_rotation_y(live.turned);
+            let (eye, target) = (turn * eye, turn * target);
             if eye.distance_squared(live.eye) > EPS || target.distance_squared(live.target) > EPS {
                 live.eye = eye;
                 live.target = target;
@@ -1808,9 +1829,10 @@ impl ModelView {
         let spinning = self.show.spin && live.framed_spin && window.content_mask().bounds.intersects(&bounds);
         if spinning && let Some(from) = live.spun.replace(Instant::now()) {
             let by = TAU * from.elapsed().as_secs_f32().min(0.1) / 20.;
-            live.eye = Mat3::from_rotation_y(by) * live.eye;
+            let turn = Mat3::from_rotation_y(by);
+            live.turned += by;
+            (live.eye, live.target) = (turn * live.eye, turn * live.target);
             live.last = live.eye;
-            live.framed = false;
             live.dirty = true;
         }
         let moving = live.update() || spinning;
@@ -1818,7 +1840,6 @@ impl ModelView {
         if moving || live.dirty || stale || live.frame.is_none() {
             live.dirty = false;
             let started = Instant::now();
-            let aspect = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.);
             let scene = Scene { eye: live.target + live.eye, target: live.target, aspect, dark, ev: loaded.ev };
             let frame = gpu.draw(&live.model, &scene, size, &mut live.targets).image;
             let drawn = started.elapsed().as_secs_f64() * 1000.;
@@ -2066,5 +2087,31 @@ mod tests {
         // In metres, Y up: the part stands 5 to 25 mm up.
         let top = mesh.parts[0].vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
         assert!((top - 0.025).abs() < 1e-4, "{top}");
+    }
+
+    #[test]
+    fn a_model_that_turns_stays_in_its_frame() {
+        let bar: Vec<Vec3> = (0..8).map(|k| Vec3::new(if k & 1 == 0 { -100. } else { 100. }, if k & 2 == 0 { -10. } else { 10. }, if k & 4 == 0 { -10. } else { 10. })).collect();
+        let (radius, tall) = (Vec3::new(100., 10., 10.).length(), (FOV / 2.).to_radians().tan());
+        for aspect in [0.6, 1., 1.5, 3.] {
+            // How far towards its frame's edge it comes, from every side it's seen on its way round.
+            let reach = |points: &[Vec3]| {
+                let (eye, target, _) = home(points, radius, aspect);
+                (0..64).map(|k| Mat3::from_rotation_y(k as f32 * TAU / 64.)).fold(0f32, |most, turn| {
+                    let (eye, target) = (turn * eye, turn * target);
+                    let ahead = -eye.normalize();
+                    let right = ahead.cross(Vec3::Y).normalize();
+                    let up = right.cross(ahead);
+                    bar.iter().fold(most, |most, p| {
+                        let v = *p - target - eye;
+                        let z = v.dot(ahead);
+                        most.max((v.dot(right) / z).abs() / (tall * aspect)).max((v.dot(up) / z).abs() / tall)
+                    })
+                })
+            };
+            let (all, start) = (reach(&all_round(&bar)), reach(&bar));
+            assert!(all < 1. && all > 0.8, "{all} at {aspect}");
+            assert!(start > 1., "fitted as it starts, a long one leaves it: {start} at {aspect}");
+        }
     }
 }
