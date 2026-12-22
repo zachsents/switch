@@ -20,6 +20,19 @@ pub(crate) fn typed(choices: &[Choice], name: &str) -> Value {
     choices.iter().find(|c| c.name() == name).map_or_else(|| Value::String(name.into()), |c| c.value.clone())
 }
 
+/// The glyph an option's word names: one of the set's, or a side words sit at.
+fn glyph_said(word: &str) -> Option<&str> {
+    let name = match word {
+        "left" => "align-left",
+        "center" => "align-center",
+        "right" => "align-right",
+        "justify" => "align-justify",
+        "strike" => "strikethrough",
+        word => word,
+    };
+    jot_runtime::icons::icon(name).map(|_| name)
+}
+
 /// Whether its label already says its value ("Nights: {#n}").
 fn says_itself(n: &Node) -> bool {
     fn own(e: &Expr, n: &Node) -> bool {
@@ -133,8 +146,8 @@ impl Cx<'_> {
                 let name = c.name();
                 let kid = format!("{id}.{name}");
                 // An option that names a glyph is drawn as it, its name its tip.
-                let glyph = if !c.icon.is_empty() { c.icon.clone() } else if jot_runtime::icons::icon(&name).is_some() { name.clone() } else { String::new() };
-                let mut v = if !glyph.is_empty() && (c.icon.is_empty() || c.label == name) { self.only(&kid, &glyph, &capital(&c.label)) } else { self.key(&kid, KeyLook::Key, &c.label, &glyph) };
+                let glyph = if c.icon.is_empty() { glyph_said(&name).unwrap_or_default() } else { &c.icon };
+                let mut v = if !glyph.is_empty() && (c.icon.is_empty() || c.label == name) { self.only(&kid, glyph, &capital(&c.label)) } else { self.key(&kid, KeyLook::Key, &c.label, glyph) };
                 let on = self.ui.store.holds(n, &i.at, &c.value);
                 if let Part::Key { size, latched, .. } = &mut v.part {
                     (*size, *latched) = (key_size(t), on);
@@ -982,5 +995,17 @@ mod tests {
         assert_eq!(m.get("side"), json!("right"));
         m.press("n4.right");
         assert_eq!(m.get("side"), json!(""));
+    }
+
+    #[test]
+    fn sides_and_struck_words_are_glyphs() {
+        let mut m = Made::of("col\n  toggles #side left | center | right | justify\n  toggles #fmt bold | strike | plain multiple\n");
+        let mut glyph = |id: &str| {
+            let v = m.at(id);
+            crate::made::find(&v, &|v| matches!(v.part, Part::Icon { .. })).map(|v| if let Part::Icon { name, .. } = &v.part { name.clone() } else { String::new() })
+        };
+        assert_eq!(glyph("n2.center").as_deref(), Some("align-center"));
+        assert_eq!(glyph("n3.strike").as_deref(), Some("strikethrough"));
+        assert_eq!(glyph("n3.plain"), None);
     }
 }

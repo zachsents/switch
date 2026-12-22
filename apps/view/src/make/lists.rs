@@ -7,8 +7,8 @@ use jot_runtime::store::{Offer, Opt as Choice, row_option};
 use jot_runtime::tree::Place as Placed;
 use jot_runtime::value::{Obj, num, same, text};
 
+use super::traits::spelled;
 use super::*;
-use crate::env::Keys;
 use crate::event::Effect;
 
 /// Words on a list's own line that say how it works, never one of its choices.
@@ -317,7 +317,7 @@ impl Cx<'_> {
             kids.extend(named);
         }
         if !e.keys.is_empty() && !self.phone() {
-            kids.push(self.words(format!("{id}.k"), self.chord(&e.keys), s.figure, Some(&l.ink2)).style(|s| s.keep = true));
+            kids.push(self.words(format!("{id}.k"), spelled(&e.keys, self.ui.env.keys), s.figure, Some(&l.ink2)).style(|s| s.keep = true));
         }
         if self.ui.pending(id) {
             kids.push(View::new(format!("{id}.spin"), Part::Mark { mark: crate::view::Mark::Spin, size: s.glyph }));
@@ -400,29 +400,6 @@ impl Cx<'_> {
         let words = Some(self.said(n, "empty", i)).filter(|w| !w.is_empty()).unwrap_or_else(|| "Nothing".into());
         let y = self.room(s.body.line);
         self.words(format!("{id}.none"), words, s.body, Some(&self.look.ink3)).style(|st| st.pad = [y, s.inset, y, s.inset]).said(|s| s.role = Some(Role::Status))
-    }
-
-    /// A shortcut as the machine writes it: "⌘K", "Ctrl+K".
-    pub(super) fn chord(&self, keys: &str) -> String {
-        let mac = self.ui.env.keys == Keys::Mac;
-        let one = |k: &str| -> String {
-            match (k.to_lowercase().as_str(), mac) {
-                ("mod" | "cmd" | "command" | "meta", true) => "⌘".into(),
-                ("ctrl" | "control", true) => "⌃".into(),
-                ("alt" | "option", true) => "⌥".into(),
-                ("shift", true) => "⇧".into(),
-                ("mod" | "ctrl" | "control", false) => "Ctrl".into(),
-                ("enter", true) => "↩".into(),
-                ("backspace" | "delete", true) => "⌫".into(),
-                ("escape", _) => "Esc".into(),
-                ("arrowup", _) => "↑".into(),
-                ("arrowdown", _) => "↓".into(),
-                ("arrowleft", _) => "←".into(),
-                ("arrowright", _) => "→".into(),
-                (k, _) => k.chars().take(1).flat_map(char::to_uppercase).chain(k.chars().skip(1)).collect(),
-            }
-        };
-        keys.split('+').map(str::trim).filter(|k| !k.is_empty()).map(one).collect::<Vec<_>>().join(if mac { "" } else { "+" })
     }
 
     /// A list in place: its name over it, what's said of it and what went wrong with it under it.
@@ -537,7 +514,7 @@ impl Cx<'_> {
         }
         let all = entries(self.ui, n, &i.at);
         let off = self.off(n, i);
-        let placeholder = Some(self.said(n, "placeholder", i)).filter(|p| !p.is_empty()).unwrap_or_else(|| if many { "Add…" } else { "Search…" }.into());
+        let placeholder = self.asking(n, i, finds(many));
         let v = View::new(self.id(n, i), Part::Select {
             options: all.iter().map(|e| Opt { off: e.choice.off, ..self.choice(&e.choice) }).collect(),
             value: chosen(self.ui, n, &i.at, many).iter().map(|v| text(v).into_owned()).collect(),
@@ -561,7 +538,7 @@ impl Cx<'_> {
         let words = text(&self.first(n, i)).into_owned();
         let lines = if self.ui.held(&pop).open { suggestions(self.ui, n, &i.at, &words) } else { vec![] };
         let now = lit(self.ui, &pop, &lines, false);
-        let field = self.typed_in(n, i, words, (1, 1));
+        let field = self.typed_in(n, i, words, (1, 1), "");
         let (kn, at) = (n.clone(), i.at.clone());
         let take = move |ui: &mut Ui, e: &Entry| {
             let (id, pop) = (at.name(&kn.key), format!("{}.pop", at.name(&kn.key)));
@@ -620,7 +597,7 @@ impl Cx<'_> {
         let lines = if self.ui.held(&pop).open { findable(self.ui, n, &i.at, many, &asked) } else { vec![] };
         let now = lit(self.ui, &pop, &lines, !asked.trim().is_empty());
         let bare = words.is_empty();
-        let mut field = self.typed_in(n, i, words, (1, 1));
+        let mut field = self.typed_in(n, i, words, (1, 1), finds(many));
         if many && bare && !held.is_empty() {
             own(&mut field, &id).on.keys.push("Backspace".into());
         }
@@ -664,10 +641,15 @@ impl Cx<'_> {
         key
     }
 
-    /// The field of a control that's typed in, bare on a line of its own, its glyph before it.
-    fn typed_in(&mut self, n: &Rc<Node>, i: &In, words: String, lines: (u16, u16)) -> View {
+    /// What an empty field asks for: its `placeholder:`, else these words.
+    fn asking(&self, n: &Node, i: &In, words: &str) -> String {
+        Some(self.said(n, "placeholder", i)).filter(|p| !p.is_empty()).unwrap_or_else(|| words.into())
+    }
+
+    /// The field of a control that's typed in, bare on a line of its own, its glyph before it. Empty, it `asks`.
+    fn typed_in(&mut self, n: &Rc<Node>, i: &In, words: String, lines: (u16, u16), asks: &str) -> View {
         let (id, off) = (self.id(n, i), self.off(n, i));
-        let field = Field { seq: self.seq(&id, &words), value: words, placeholder: self.said(n, "placeholder", i), lines, long: lines != (1, 1), bare: i.alone(), ..Field::default() };
+        let field = Field { seq: self.seq(&id, &words), value: words, placeholder: self.asking(n, i, asks), lines, long: lines != (1, 1), bare: i.alone(), ..Field::default() };
         let mut v = View::new(&id, Part::Field(field)).said(|s| (s.label, s.off) = (self.name(n, i), off)).style(|s| s.grow = 1.);
         v.on.keys = names(&["ArrowDown", "ArrowUp"]);
         let glyph = self.said(n, "icon", i);
@@ -807,15 +789,13 @@ impl Cx<'_> {
         let now = lit(self.ui, &pop, &lines, true);
         let caret = number(&self.ui.held(&format!("{id}.caret")).value).map(|k| k as u32);
         let least = self.num(n, "rows", i).filter(|r| *r >= 1.).map_or(3, |r| r.min(20.) as u16);
-        let mut field = self.typed_in(n, i, words, (least, 0));
+        let asks = format!("Type {} to mention someone…", trigger_of(self.ui, n, &i.at));
+        let mut field = self.typed_in(n, i, words, (least, 0), &asks);
         {
             let own = own(&mut field, &id);
             own.on.keys = if lines.is_empty() { vec![] } else { names(&["ArrowDown", "ArrowUp", "Enter", "Tab"]) };
             if let Part::Field(f) = &mut own.part {
                 (f.tells, f.caret) = (true, caret);
-                if f.placeholder.is_empty() {
-                    f.placeholder = "Message…".into();
-                }
             }
         }
         let (kn, at) = (n.clone(), i.at.clone());
@@ -946,6 +926,11 @@ fn back(ui: &mut Ui, id: &str) {
 fn suggestions(ui: &Ui, n: &Node, at: &At, words: &str) -> Vec<Entry> {
     let found = holding(entries(ui, n, at), words);
     if matches!(found.as_slice(), [one] if one.choice.label == words) { vec![] } else { found }
+}
+
+/// What a list's empty field says: another can be added, or one found.
+fn finds(many: bool) -> &'static str {
+    if many { "Add…" } else { "Search…" }
 }
 
 /// A creatable list's choices, with those made here and any it holds that nothing else names.
@@ -1082,12 +1067,17 @@ fn upto<'w>(ui: &Ui, id: &str, words: &'w str) -> (&'w str, &'w str) {
     words.split_at(words.char_indices().nth(at).map_or(words.len(), |(byte, _)| byte))
 }
 
+/// What names someone in a message: `trigger:`, else "@".
+fn trigger_of(ui: &Ui, n: &Node, at: &At) -> String {
+    Some(ui.store.said(n, "trigger", at)).filter(|t| !t.is_empty()).unwrap_or_else(|| "@".into())
+}
+
 /// Who the last of these words may name. A section's name is a trigger of its own; "/" only starts one.
 fn called(ui: &Ui, n: &Node, at: &At, words: &str) -> Option<Called> {
     let mut from = words.rfind(char::is_whitespace).map_or(0, |k| k + words[k..].chars().next().map_or(1, char::len_utf8));
     from += words[from..].len() - words[from..].trim_start_matches(['(', '[', '{', '"', '\'']).len();
     let word = &words[from..];
-    let own = Some(ui.store.said(n, "trigger", at)).filter(|t| !t.is_empty()).unwrap_or_else(|| "@".into());
+    let own = trigger_of(ui, n, at);
     let mut all = entries(ui, n, at);
     if n.bind.is_some() {
         all.iter_mut().for_each(|e| e.choice.group.clear());
@@ -2302,7 +2292,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::env::Env;
+    use crate::env::{Env, Keys};
     use crate::made::{Made, each, find, says};
 
     fn words(v: &View) -> String {
@@ -2439,6 +2429,21 @@ mod tests {
     }
 
     // ------------------------------------------------------------ fields with a list
+
+    #[test]
+    fn an_empty_field_says_what_its_for() {
+        let asks = |source: &str| match Made::of(source).at("n1").part {
+            Part::Field(f) => f.placeholder,
+            Part::Select { placeholder, .. } => placeholder,
+            p => panic!("{p:?}"),
+        };
+        assert_eq!(asks("combobox #a x | y\n"), "Search…");
+        assert_eq!(asks("combobox #a x | y creatable\n"), "Search…");
+        assert_eq!(asks("combobox #a x | y creatable multiple\n"), "Add…");
+        assert_eq!(asks("combobox #a x | y creatable placeholder:\"A tag\"\n"), "A tag");
+        assert_eq!(asks("mention #a \"Say\"\n  item \"Ada\"\n"), "Type @ to mention someone…");
+        assert_eq!(asks("mention #a \"Say\" trigger:\"#\"\n  item \"Ada\"\n"), "Type # to mention someone…");
+    }
 
     #[test]
     fn a_combobox_is_the_kits_own_with_a_search() {

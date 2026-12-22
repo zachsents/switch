@@ -121,6 +121,14 @@ pub fn tint(color: &str, l: &Look) -> String {
     }
 }
 
+/// A color's steps for how much there is of something, least first, up to the color itself.
+pub fn steps(color: &str, l: &Look) -> Vec<String> {
+    match (Rgb::of(color), Rgb::of(&l.bg)) {
+        (Some(c), Some(bg)) => [0.25, 0.45, 0.65, 0.82, 1.].map(|by| bg.mix(c, by).hex()).into(),
+        _ => vec![],
+    }
+}
+
 /// A color as words take it: toward the ink until it reads on `on`.
 pub fn reads(color: &str, l: &Look, on: &str) -> String {
     match (Rgb::of(color), Rgb::of(&l.ink), Rgb::of(on)) {
@@ -152,6 +160,16 @@ mod tests {
         assert_eq!(Rgb::of("move-in"), None);
         let (h, s, v) = Rgb::of("#1e5ac8").unwrap().hsv();
         assert_eq!(Rgb::from_hsv(h, s, v).hex(), "#1e5ac8");
+    }
+
+    #[test]
+    fn steps_go_up_to_the_color() {
+        for l in [Look::default(), Look::dark()] {
+            let bg = Rgb::of(&l.bg).unwrap();
+            let all: Vec<f32> = steps("#1f8a5e", &l).iter().map(|s| Rgb::of(s).unwrap().contrast(bg)).collect();
+            assert!(all.len() == 5 && all.windows(2).all(|w| w[0] < w[1]), "{all:?}");
+            assert_eq!(steps("#1f8a5e", &l)[4], "#1f8a5e");
+        }
     }
 
     #[test]

@@ -160,13 +160,41 @@ pub fn tops_of(series: &[Series], count: usize) -> Vec<Option<usize>> {
     (0..count).map(|j| series.iter().rposition(|s| s.values.get(j).copied().flatten().unwrap_or(0.) > 0.)).collect()
 }
 
-/// The scale for series' values, or their stacks' when stacked; from zero when `zero`.
-pub fn value_scale(series: &[Series], count: usize, stacked: bool, zero: bool) -> Scale {
+/// The least and most of series' values, or of their stacks when stacked.
+pub fn reach_of(series: &[Series], count: usize, stacked: bool) -> (f64, f64) {
     let extent = if stacked {
         extent_of(stacks_of(series, count).into_iter().flat_map(|(u, d)| [Some(u), Some(d)]))
     } else {
         extent_of(series.iter().flat_map(|s| s.values.iter().copied()))
     };
-    let (min, max) = extent.unwrap_or((0., 0.));
+    extent.unwrap_or((0., 0.))
+}
+
+/// The scale for series' values, or their stacks' when stacked; from zero when `zero`.
+pub fn value_scale(series: &[Series], count: usize, stacked: bool, zero: bool) -> Scale {
+    let (min, max) = reach_of(series, count, stacked);
     scale_of(min, max, zero, false)
+}
+
+/// The scale for values from `min` to `max` ticked just at its `marks`, which it reaches.
+pub fn marked(marks: &[f64], (min, max): (f64, f64), zero: bool) -> Scale {
+    let mut ticks = marks.to_vec();
+    ticks.sort_by(f64::total_cmp);
+    ticks.dedup();
+    let all = ticks.iter().copied().chain([min, max]).chain(zero.then_some(0.));
+    let (lo, hi) = extent_of(all.map(Some)).unwrap_or((min, max));
+    Scale { domain: (lo, hi), ticks }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scale_reaches_its_marks_and_its_values() {
+        let s = marked(&[10., 0., 5.], (2., 9.8), true);
+        assert_eq!((s.domain, s.ticks), ((0., 10.), vec![0., 5., 10.]));
+        assert_eq!(marked(&[0., 5.], (2., 9.8), true).domain, (0., 9.8));
+        assert_eq!(marked(&[60., 70.], (62., 68.), false).domain, (60., 70.));
+    }
 }

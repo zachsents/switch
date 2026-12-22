@@ -340,7 +340,11 @@ pub fn view(v: &View, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement 
         Part::Scroll { axis, stick } => scroll(v, *axis, *stick, p, &inner, window, cx),
         Part::Rule { weight: w, down } => {
             let (n, c) = weight(*w, &p.look);
-            let d = lay(new(), v, p).flex_none().self_stretch().bg(c);
+            // Never less than the screen can show.
+            let n = n.max(1. / window.scale_factor());
+            let d = lay(new(), v, p).bg(c);
+            // Between two things it's as long as they are; along the line it's on, it takes the room left there.
+            let d = if *down == (p.dir == Dir::Down) { d.self_center() } else { d.flex_none().self_stretch() };
             if *down { d.w(px(n)) } else { d.h(px(n)) }
         }
         Part::Text(t) => {
