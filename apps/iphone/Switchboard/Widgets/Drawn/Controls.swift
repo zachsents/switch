@@ -558,7 +558,7 @@ private struct JotWhen: View {
             .padding(.horizontal, 11).padding(.vertical, 6)
             .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
             .allowsHitTesting(false).accessibilityHidden(true)
-            .background { line(.hourAndMinute).fixedSize().scaleEffect(x: 1.5).opacity(0.011).accessibilityValue(clock.string(from: chosen)) }
+            .background { line(.hourAndMinute).fixedSize().scaleEffect(x: 1.5).mask(Color.clear).accessibilityValue(clock.string(from: chosen)) }
             .contentShape(.rect)
             .clipped()
         }
@@ -568,8 +568,8 @@ private struct JotWhen: View {
     }
     .fixedSize()
     .environment(\.locale, locale)
-    // Nothing chosen yet: its words over the picker, as faint as still takes a press. Never a day nobody chose.
-    .opacity(named ? 0.011 : 1)
+    // Nothing chosen yet: its words over the picker, which keeps its touch and loses its paint. Never a day nobody chose.
+    .mask(Rectangle().fill(named ? Color.clear : Color.black).padding(-20))
     .overlay(alignment: .leading) {
       if named {
         Text(when.placeholder.isEmpty ? blank : when.placeholder).font(SIS.text(SIS.Size.control)).foregroundStyle(SIS.ink3).fixedSize()

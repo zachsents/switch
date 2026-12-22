@@ -134,6 +134,25 @@ import XCTest
     XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 8), .completed, "\(field.value ?? "")")
   }
 
+  /// A time nobody chose, and one to the second under words of its own: a tap on either opens the
+  /// system's picker, and the seconds stay as its hour turns.
+  func testATimeIsPicked() {
+    show([
+      #"{"id":"unset","part":"when","value":"","date":false,"time":true,"placeholder":"Pick a time","style":{"pad":[12,16,12,16]}}"#,
+      #"{"id":"clock","part":"when","value":"17:04:30","date":false,"time":true,"cycle":24,"seconds":true,"style":{"pad":[12,16,12,16]}}"#,
+    ])
+    let pickers = app.datePickers
+    XCTAssert(pickers.element(boundBy: 1).waitForExistence(timeout: 10), app.debugDescription)
+    for (i, id) in [(1, "clock"), (0, "unset")] {
+      pickers.element(boundBy: i).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+      let hour = app.pickerWheels.firstMatch
+      XCTAssert(hour.waitForExistence(timeout: 10), "\(id) opens: \(app.debugDescription)")
+      hour.adjust(toPickerWheelValue: i == 1 ? "09" : "9")
+      hears(#"\#(id) {"event":"change","value":""# + (i == 1 ? "09:04:30" : ""))
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+    }
+  }
+
   /// Heard with the focus in the widget; not with it in a field beside it, nor with it nowhere.
   func testShortcutsAreTheWidgetsOwn() {
     let kids = [
