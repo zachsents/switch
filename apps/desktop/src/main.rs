@@ -230,6 +230,7 @@ fn main() {
             |window, cx| {
                 let dark = matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
                 cx.set_global(Look::of(&theme::Held::theme(cx), dark));
+                platform::windows::sized(window, cx);
                 platform::opened(window, cx);
                 cx.new(|cx| app::Root::new(window, cx))
             },

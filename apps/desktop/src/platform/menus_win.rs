@@ -377,6 +377,7 @@ pub mod native_menu {
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
+            crate::platform::windows::sized(window, cx);
             super::round(window);
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
@@ -485,7 +486,11 @@ pub mod about {
             display_id: display.map(|d| d.id()),
             ..Default::default()
         };
-        cx.open_window(options, |_, cx| cx.new(|_| About)).detach();
+        cx.open_window(options, |window, cx| {
+            crate::platform::windows::sized(window, cx);
+            cx.new(|_| About)
+        })
+        .detach();
     }
 }
 

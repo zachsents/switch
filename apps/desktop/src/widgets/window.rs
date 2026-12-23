@@ -45,6 +45,7 @@ pub fn open(view: View, cx: &mut App) -> gpui::Task<Option<gpui::AnyWindowHandle
             ..Default::default()
         },
         move |window, cx| {
+            crate::platform::windows::sized(window, cx);
             crate::platform::timing::opened("widget", opened_at, window);
             crate::platform::appkit::still(window);
             let w = cx.new(|cx| WidgetWindow::new(view, cx));

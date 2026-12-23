@@ -143,7 +143,6 @@ impl Root {
         let same = was.bg == look.bg && was.zoom == look.zoom && was.dark == look.dark && was.line1 == look.line1 && was.line2 == look.line2 && was.line_section == look.line_section && was.w1 == look.w1 && was.w2 == look.w2 && was.w_section == look.w_section && was.go == look.go && was.yellow == look.yellow && was.orange == look.orange && was.red == look.red;
         if !same {
             cx.set_global(look);
-            window.set_rem_size(px(16. * look.zoom));
             cx.refresh_windows();
         }
     }

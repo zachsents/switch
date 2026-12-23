@@ -89,7 +89,6 @@ pub fn open(section: &str, cx: &mut App) {
         move |window, cx| {
             crate::platform::timing::opened("settings", opened_at, window);
             crate::platform::appkit::still(window);
-            window.set_rem_size(px(16. * Look::get(cx).zoom));
             cx.new(|cx| SettingsWindow::new(section, window, cx))
         },
         |handle, cx| cx.set_global(Open(Some(handle))),
@@ -164,9 +163,6 @@ impl SettingsWindow {
 
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = Look::get(cx);
-        if window.rem_size() != px(16. * l.zoom) {
-            window.set_rem_size(px(16. * l.zoom));
-        }
         let open = self.section;
         if open == "general" && self.read_general != Some(open) {
             general::reread(cx);

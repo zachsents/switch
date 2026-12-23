@@ -676,7 +676,10 @@ impl LookAt {
         let bounds = Bounds::new(point(px(40.), px(560.)), size(px(900.), px(420.)));
         cx.open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
-            |_, cx| cx.new(|_| LookAt { srcs }),
+            |window, cx| {
+                crate::platform::windows::sized(window, cx);
+                cx.new(|_| LookAt { srcs })
+            },
         )
         .detach();
     }

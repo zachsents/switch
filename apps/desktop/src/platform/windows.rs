@@ -55,6 +55,13 @@ pub fn register(kind: &'static str, build: impl Fn(&Shows, &mut Window, &mut App
 
 pub fn init(cx: &mut App) {
     cx.set_global(Windows::default());
+    // A change of text size reaches every window that's open.
+    cx.observe_global::<Look>(|cx| {
+        for w in cx.windows() {
+            let _ = w.update(cx, |_, window, cx| sized(window, cx));
+        }
+    })
+    .detach();
     // The windows the desktop steps the next one's place for (reading.ts): an ask's and a widget's
     // each move it on, as a reading window does; the settings window moves it back one.
     cx.observe_new(|_: &mut crate::asks::window::AskWindow, _, cx| step(1, cx)).detach();
@@ -126,6 +133,12 @@ pub fn safe(b: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
     Bounds { origin: point(x, y), size: size(w, h) }
 }
 
+/// A window at the theme's text size. Said as each window is made, so its first frame has it: a
+/// window starts at the default size, whatever the theme's.
+pub fn sized(window: &mut Window, cx: &App) {
+    window.set_rem_size(px(16. * Look::get(cx).zoom));
+}
+
 /// Opens a window, then runs `then` with it once it's open: gpui opens a window on a task, a turn
 /// after it's asked for, so what needs its handle (keeping it, bringing it forward) waits for it.
 pub fn open_then<V: Render>(
@@ -134,7 +147,10 @@ pub fn open_then<V: Render>(
     then: impl FnOnce(WindowHandle<V>, &mut App) + 'static,
     cx: &mut App,
 ) {
-    let opening = cx.open_window(options, build);
+    let opening = cx.open_window(options, move |window, cx| {
+        sized(window, cx);
+        build(window, cx)
+    });
     cx.spawn(async move |cx| match opening.await {
         Ok(handle) => cx.update(|cx| then(handle, cx)),
         Err(e) => log::warn!("window: {e}"),
@@ -155,6 +171,7 @@ fn open(shows: Shows, bounds: Bounds<Pixels>, cx: &mut App) {
             ..Default::default()
         },
         move |window, cx| {
+            sized(window, cx);
             appkit::still(window);
             timing::opened(kind, start, window);
             let build = cx.try_global::<Windows>().and_then(|w| w.builders.get(kind)).cloned();

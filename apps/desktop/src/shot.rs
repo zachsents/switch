@@ -1,7 +1,7 @@
 //! The window's frames as pictures, for looking at the app on a Mac whose screen can't be captured
 //! (built with `--features shot`). `$SWITCH_GPUI_SHOT` is the folder they go in; `$SWITCH_GPUI_PAGES`
 //! the pages to visit, by space id, `<space>@<seq>` (its chat at that line) or `thread:<id>`, comma
-//! separated; each is drawn and saved.
+//! separated; each is drawn and saved. `first`, ahead of them, saves the window as it opened.
 
 use std::time::Duration;
 
@@ -16,6 +16,13 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
     eprintln!("shot: built from {}", env!("CARGO_MANIFEST_DIR"));
     let pages: Vec<String> = std::env::var("SWITCH_GPUI_PAGES").unwrap_or_else(|_| "home".into()).split(',').map(str::to_string).collect();
     let _ = std::fs::create_dir_all(&dir);
+    // `first`, ahead of the others: the window as it opened, before the brain is in.
+    if pages.first().is_some_and(|p| p == "first")
+        && let Ok(Ok(img)) = window.update(cx, |_, window, _| window.render_to_image())
+    {
+        let _ = img.save(format!("{dir}/first.png"));
+        eprintln!("shot: {dir}/first.png");
+    }
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_millis(200)).await;
@@ -153,6 +160,22 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                 let _ = cx.update(|cx| {
                     let mut t = crate::theme::Held::theme(cx);
                     t.appearance = a;
+                    crate::theme::Held::set(t, cx);
+                });
+                cx.background_executor().timer(Duration::from_millis(1200)).await;
+                continue;
+            }
+            // `size:<small|default|large>`: the theme's text size that, as Settings sets it (kept
+            // here only).
+            if let Some(s) = page.strip_prefix("size:") {
+                let s = match s {
+                    "small" => switch_ui::theme::Size::Small,
+                    "large" => switch_ui::theme::Size::Large,
+                    _ => switch_ui::theme::Size::Default,
+                };
+                let _ = cx.update(|cx| {
+                    let mut t = crate::theme::Held::theme(cx);
+                    t.size = s;
                     crate::theme::Held::set(t, cx);
                 });
                 cx.background_executor().timer(Duration::from_millis(1200)).await;
@@ -436,6 +459,25 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                 if let Some(w) = cx.update(|cx| cx.windows().into_iter().last()) {
                     shoot = w;
                 }
+            } else if let Some(rest) = page.strip_prefix("look:") {
+                // `look:<type>:<name>:<route>`: that file full screen, as a click on it in a chat
+                // opens it.
+                let mut parts = rest.splitn(3, ':').map(str::to_string);
+                let (kind, name, route) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+                let blob = route.strip_prefix("/blobs/").map(str::to_string);
+                let _ = cx.update_window(window, |_, window, cx| crate::viewer::open(vec![crate::viewer::Item { route, name, kind, blob }], 0, window, cx));
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+                if let Some(w) = cx.update(|cx| crate::viewer::handle(cx)) {
+                    shoot = w;
+                }
+            } else if let Some(command) = page.strip_prefix("shell:") {
+                // `shell:<command>`: a terminal in a window of its own, running it.
+                let start = crate::terminal::session::Start { cwd: Some(crate::terminal::session::folder("~")), command: Some(command.to_string()), space: None };
+                let _ = cx.update(|cx| crate::terminal::open(start, cx));
+                cx.background_executor().timer(Duration::from_millis(2500)).await;
+                if let Some(w) = cx.update(|cx| cx.windows().into_iter().last()) {
+                    shoot = w;
+                }
             } else if let Some(rest) = page.strip_prefix("view:") {
                 // `view:<app>/<name>` or `view:<app>/<name>?<key>=<value>&…` (its input's words):
                 // that widget in a window of its own, which steps after it go to.
@@ -457,7 +499,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                 let r = rest.to_string();
                 let _ = cx.update(|cx| Nav::open(Page::Space(r), cx));
             }
-            let special = page == "viewer" || page == "composer" || page.starts_with("composer:") || page == "main" || page == "palette" || page == "shortcuts" || page.starts_with("settings:") || page.starts_with("ask:") || page.starts_with("read:") || page.starts_with("narrow:") || page.starts_with("wide:") || page.starts_with("width");
+            let special = page == "viewer" || page == "composer" || page.starts_with("composer:") || page == "main" || page == "palette" || page == "shortcuts" || page.starts_with("settings:") || page.starts_with("ask:") || page.starts_with("read:") || page.starts_with("look:") || page.starts_with("shell:") || page.starts_with("narrow:") || page.starts_with("wide:") || page.starts_with("width");
             let to = match page.strip_prefix("thread:") {
                 Some(t) => {
                     let t = t.to_string();
