@@ -5,6 +5,7 @@
 import type { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
 
+import { closest } from "./closest.ts"
 import { refused, Rejected } from "./defs.ts"
 
 /** Something to query: a SELECT and what its rows hold. */
@@ -16,6 +17,10 @@ export interface QuerySource {
   readonly columns: readonly string[]
   /** Columns holding JSON, which a dotted field reads into (`payload.status`). */
   readonly json?: readonly string[]
+  /** Columns too long for every row: returned only when `fields` names them. */
+  readonly named?: readonly string[]
+  /** The column that says where a row is, for a query's `space`; `space` when left out. */
+  readonly space?: string
   /** Its time column (ms), for `since`. */
   readonly time?: string
   /** What newest-first sorts by. */
@@ -79,6 +84,7 @@ export const EVENTS: QuerySource = {
   select: "SELECT seq, id, time, type, source, payload FROM events",
   columns: ["seq", "id", "time", "type", "source", "payload"],
   json: ["payload"],
+  space: "payload.space",
   time: "time",
   order: "seq",
   depends: [],
@@ -106,19 +112,105 @@ const quote = (segment: string) =>
 
 const isJson = (source: QuerySource, column: string) => source.json?.includes(column) === true
 
+/**
+ * The columns a source may keep what a caller calls this under. Only ever said in a refusal, never
+ * read as the column.
+ */
+const MEANT: Readonly<Record<string, readonly string[]>> = {
+  id: ["thread", "key"],
+  work: ["thread"],
+  task: ["thread"],
+  text: ["body", "what", "message"],
+  body: ["text", "what", "message"],
+  name: ["title", "description"],
+  title: ["name", "what"],
+  state: ["status"],
+  space: ["scope"],
+  attachments: ["files"],
+  item: ["when"],
+  query: ["when"],
+  command: ["run"],
+}
+const MEANT_SOURCES: Readonly<Record<string, readonly string[]>> = {
+  tasks: ["work"],
+  threads: ["work"],
+  action_items: ["items"],
+  rules: ["memories"],
+}
+
+const nearest = (
+  meant: Readonly<Record<string, readonly string[]>>,
+  name: string,
+  real: readonly string[],
+) => {
+  const known = Object.hasOwn(meant, name) ? (meant[name] ?? []) : []
+  const there = known.filter((k) => real.includes(k))
+  return there.length > 0 ? there : closest(name, real)
+}
+
+/** The source's columns nearest one it hasn't. */
+export const nearestColumns = (source: QuerySource, name: string) =>
+  nearest(MEANT, name, source.columns)
+
+/** The sources nearest one there isn't. */
+export const nearestSources = (sources: readonly QuerySource[], name: string) =>
+  nearest(
+    MEANT_SOURCES,
+    name,
+    sources.map((s) => s.name),
+  )
+
+/** What to give in place of a column the source hasn't, or null when nothing is near. */
+const instead = (source: QuerySource, name: string) => {
+  if (name === "*") {
+    return "leave fields out for every column"
+  }
+  // The log's rows hold everything of a record's own in its payload.
+  if (source.name === "events") {
+    const near = /(?:^|_)(?:at|time)$/u.test(name) ? "time" : `payload.${name}`
+    return `for ${name}, ${near}`
+  }
+  const near = nearestColumns(source, name)
+  return near.length === 0 ? null : `for ${name}, nearest: ${near.join(", ")}`
+}
+
+/** A no to columns the source hasn't, with those it has and the nearest to each. */
+const noColumns = (source: QuerySource, names: readonly string[]) => {
+  const near = names.flatMap((n) => instead(source, n) ?? [])
+  return refused(
+    [
+      `${source.name} has no column ${names.join(", ")}`,
+      `it has ${source.columns.join(", ")}`,
+      ...near,
+    ].join("; "),
+  )
+}
+
+/** Every column a query names that its source hasn't, told at once: one a call was a call each. */
+const unknownColumns = (source: QuerySource, q: Query) => {
+  const heads = [
+    ...(q.where ?? []).map((c) => c.field),
+    ...(q.having ?? []).map((c) => c.field),
+    ...(q.latest === undefined ? [] : [q.latest]),
+    ...(q.fields ?? []),
+  ].map((f) => f.split(".")[0] ?? "")
+  const unknown = [...new Set(heads)].filter((h) => !source.columns.includes(h))
+  return unknown.length === 0 ? null : noColumns(source, unknown)
+}
+
 /** The SQL a field reads, or what's wrong with it. */
 const fieldSql = (source: QuerySource, field: string): string | Rejected => {
   const [head = "", ...rest] = field.split(".")
   if (!source.columns.includes(head)) {
-    return refused(`${source.name} has no column ${head}; it has ${source.columns.join(", ")}`)
+    return noColumns(source, [head])
   }
   if (rest.length === 0) {
-    return `r.${head}`
+    return `r."${head}"`
   }
   if (!isJson(source, head)) {
     return refused(`${source.name}.${head} isn't JSON, so ${field} can't read into it`)
   }
-  return `json_extract(r.${head}, '$.${rest.map(quote).join(".")}')`
+  return `json_extract(r."${head}", '$.${rest.map(quote).join(".")}')`
 }
 
 const bind = (v: unknown): Arg | Rejected => {
@@ -223,12 +315,25 @@ const decodeRow = (source: QuerySource, row: Record<string, unknown>) => {
   return out
 }
 
+const noSource = (sources: readonly QuerySource[], name: string) => {
+  const near = nearestSources(sources, name)
+  return refused(
+    [
+      `No source ${name}; there are ${sources.map((s) => s.name).join(", ")}`,
+      ...(near.length === 0 ? [] : [`nearest: ${near.join(", ")}`]),
+      // An entity is what its records say, newest first: the log answers it.
+      ...(/^(?:entit|record|observation)/u.test(name)
+        ? [
+            'an entity\'s newest record is {"where": [{"field": "payload.data.entity", "op": "==", "value": "<id>"}], "since": <minutes>, "latest": "payload.data.entity"}',
+          ]
+        : []),
+    ].join("; "),
+  )
+}
+
 export const sourceOf = (sources: readonly QuerySource[], q: Query) => {
   const name = q.from ?? "events"
-  return (
-    sources.find((s) => s.name === name) ??
-    refused(`No source ${name}; there are ${sources.map((s) => s.name).join(", ")}`)
-  )
+  return sources.find((s) => s.name === name) ?? noSource(sources, name)
 }
 
 /** The earliest time a query of the log asks for, from `since` or a lower bound on `time`. */
@@ -261,7 +366,9 @@ const filteredSql = (source: QuerySource, q: Query, now: number): Sql | Rejected
   }
   const narrowed = (q.where ?? []).some((c) => NARROW.has(c.field) && !WIDE.has(c.op))
   if (source === EVENTS && q.since === undefined && !narrowed) {
-    return refused("The log is big: narrow it with type, seq, id, time or since")
+    return refused(
+      'The log is big: narrow it with type, seq, id, time or since. Add {"field": "type", "op": "==", "value": "<extension>.<event>"} to where (==, in or startsWith; contains, != and exists don\'t narrow), or "since": <minutes>',
+    )
   }
   // A time on the log bounds its seqs too, through the time index: newest first, SQLite otherwise
   // walks the log back from its head and past the time, to its first event when too few match.
@@ -279,7 +386,11 @@ const filteredSql = (source: QuerySource, q: Query, now: number): Sql | Rejected
 /** The newest row per key, then `having` on those. */
 const latestSql = (source: QuerySource, q: Query, filtered: Sql): Sql | Rejected => {
   if (q.latest === undefined) {
-    return (q.having ?? []).length > 0 ? refused("having goes with latest") : filtered
+    return (q.having ?? []).length > 0
+      ? refused(
+          "having goes with latest: the field whose newest rows it then filters. To filter every row, use where",
+        )
+      : filtered
   }
   const key = fieldSql(source, q.latest)
   if (key instanceof Rejected) {
@@ -296,7 +407,12 @@ const latestSql = (source: QuerySource, q: Query, filtered: Sql): Sql | Rejected
   }
 }
 
-const columnsSql = (source: QuerySource, fields: readonly string[]) => {
+const columnsSql = (source: QuerySource, asked: readonly string[]) => {
+  const { named = [] } = source
+  const fields =
+    asked.length === 0 && named.length > 0
+      ? source.columns.filter((c) => !named.includes(c))
+      : asked
   const picked: string[] = []
   for (const f of fields) {
     const s = fieldSql(source, f)
@@ -370,6 +486,10 @@ export const runQuery = (
   const source = sourceOf(sources, asked)
   if (source instanceof Rejected) {
     return source
+  }
+  const unknown = unknownColumns(source, asked)
+  if (unknown !== null) {
+    return unknown
   }
   const started = performance.now()
   const q = byTypes(db, source, asked)
@@ -471,12 +591,20 @@ export const dependsOf = (sources: readonly QuerySource[], q: Query): readonly s
 export const touches = (depends: readonly string[] | null, type: string) =>
   depends === null || depends.some((d) => type.startsWith(d))
 
+/** The column saying where a source's rows are. */
+export const spaceColumn = (source: QuerySource) => source.space ?? "space"
+
 /**
  * Each source's columns, from its own definition, then a few words on it: a tool's description, so
  * a query names real columns rather than guessed ones.
  */
 export const describeSources = (sources: readonly QuerySource[]) =>
-  sources.map((s) => `- ${s.name} [${s.columns.join(", ")}]: ${s.description}`).join("\n")
+  sources
+    .map(
+      (s) =>
+        `- ${s.name} [${s.columns.join(", ")}]: ${s.description}${s.named === undefined ? "" : ` Only when fields names them: ${s.named.join(", ")}.`}`,
+    )
+    .join("\n")
 
 /**
  * The first seq at or after `time` (ms), from the time index: with it, a query of one type since a

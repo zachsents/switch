@@ -74,7 +74,7 @@ export const Attention = defineEvent(
     machine: Schema.String,
     /** Following what's in front; off, only whether the user is here. */
     tracking: Schema.Boolean,
-    /** Input in the last two minutes, and the screen open. */
+    /** Input in the last two minutes, and the screen open (not the login window in front). */
     active: Schema.Boolean,
     locked: Schema.Boolean,
     app: Schema.optionalKey(Schema.String),
@@ -118,6 +118,7 @@ const expand = (p: string) => (p.startsWith("~") ? path.join(homedir(), p.slice(
 
 const IDLE_S = 120
 const HISTORY = 20
+const LOGIN_WINDOW = "com.apple.loginwindow"
 const OWN_INPUT_MS = 1000
 const CHROMIUM = new Set([
   "com.google.Chrome",
@@ -217,7 +218,9 @@ const watchAttention = Effect.gen(function* watching() {
     }
     const { seen, idle, locked } = looked.success
     const on = tracking()
-    const active = idle < IDLE_S && !locked
+    // The login window comes in front just before macOS says the screen is locked, and a Mac that
+    // sleeps right then never says it.
+    const active = idle < IDLE_S && !locked && seen.bundle !== LOGIN_WINDOW
     if (on && !samePlace(current, seen)) {
       history.push(seen)
       history.splice(0, Math.max(0, history.length - HISTORY))

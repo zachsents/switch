@@ -16,6 +16,8 @@ const brain = () => {
     CREATE TABLE thread_items (thread TEXT, turn TEXT, seq INTEGER, body TEXT);
     CREATE TABLE turn_children (thread TEXT, parent TEXT, title TEXT, status TEXT, turn TEXT,
       result TEXT, at INTEGER, n INTEGER, action TEXT, owner TEXT);
+    CREATE TABLE thread_spaces (thread TEXT PRIMARY KEY, home TEXT);
+    CREATE TABLE thread_stages (thread TEXT PRIMARY KEY, stage TEXT NOT NULL);
   `)
   for (const t of ["script", "watch", "bare", "open", "over"]) {
     db.run("INSERT INTO threads VALUES (?, 'space:a', ?, 'done', 'turn', '', 0, 1)", [
@@ -74,4 +76,38 @@ test("a parent's live tasks include its blocked ones, after those at work", () =
   const lines = liveWork(brain(), "space:a", "")
   expect(lines).toHaveLength(4)
   expect(lines[0]).toContain("task-open")
+})
+
+test("a work's space is where it's filed, else where it was started from", () => {
+  const db = brain()
+  const work = threads.sources?.find((s) => s.name === "work")?.select ?? ""
+  for (const [thread, parent] of [
+    ["space:a", null],
+    ["task-child", "task-bare"],
+    ["task-filed", "task-bare"],
+    ["task-under", "task-filed"],
+    ["run-1", null],
+  ]) {
+    db.run("INSERT INTO threads VALUES (?, ?, '', 'done', 'turn', '', 0, 1)", [
+      thread ?? null,
+      parent ?? null,
+    ])
+  }
+  db.run("INSERT INTO thread_spaces VALUES ('task-filed', 'b')")
+  db.run("INSERT INTO thread_stages VALUES ('task-filed', 'building')")
+  const rows = db
+    .query<{ thread: string; space: string | null; stage: string | null }, []>(
+      `SELECT thread, space, stage FROM (${work})`,
+    )
+    .all()
+  const of = Object.fromEntries(rows.map((r) => [r.thread, r.space]))
+  expect(of).toMatchObject({
+    "space:a": "a",
+    "task-bare": "a",
+    "task-child": "a",
+    "task-filed": "b",
+    "task-under": "b",
+    "run-1": null,
+  })
+  expect(rows.find((r) => r.thread === "task-filed")?.stage).toBe("building")
 })

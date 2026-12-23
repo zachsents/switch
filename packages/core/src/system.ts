@@ -8,6 +8,8 @@ import { on } from "@switch/brain"
 import type { Projection, SpaceId } from "@switch/brain"
 import { Activity } from "@switch/gateway"
 
+import { here } from "./presence.ts"
+
 const DAY = 86_400_000
 /** Days of spend shown. */
 const DAYS = 14
@@ -215,8 +217,6 @@ const MIN = 60_000
 const QUIET = 15 * MIN
 /** A running space turn of theirs or a Mac they're at counts only while they wrote this lately. */
 const SESSION = 120 * MIN
-/** A Mac's input this lately (plus its 2 min report lag) is them at it. */
-const HERE = 5 * MIN
 /** Who writes as the person: the desktop app, the iPhone, and the name the old clients used. */
 const PERSON = ["desktop", "iphone", "user"]
 
@@ -248,18 +248,9 @@ export const presence = (db: Database, now = Date.now()) => {
   if (spaces.length) {
     return `their turn in ${spaces.map((t) => t.thread.slice(6)).join(", ")} is running`
   }
-  const mac = db
-    .query<{ machine: string; app: string }, [number, number]>(
-      `SELECT machine, app FROM (SELECT json_extract(payload, '$.machine') AS machine,
-          json_extract(payload, '$.active') AS active, json_extract(payload, '$.locked') AS locked,
-          coalesce(json_extract(payload, '$.app'), '') AS app, time
-        FROM events WHERE seq IN (SELECT max(seq) FROM events
-          WHERE type = 'macos.attention' AND time > ? GROUP BY json_extract(payload, '$.machine')))
-      WHERE NOT locked AND (active OR time > ?) LIMIT 1`,
-    )
-    .get(now - 30 * MIN, now - HERE + 2 * MIN)
+  const mac = here(db, now)
   return mac
-    ? `they're at ${mac.machine}${mac.app === "" ? "" : `, ${mac.app} in front`}, and wrote ${ago}`
+    ? `they're at ${mac.machine}${mac.app === null ? "" : `, ${mac.app} in front`}, and wrote ${ago}`
     : ""
 }
 

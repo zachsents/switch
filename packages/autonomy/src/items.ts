@@ -391,10 +391,23 @@ export const actionItems: Projection = {
     {
       name: "items",
       description:
-        "Action items in the user's queue: id, space, title, body, status (open, done, dismissed, resolved, answered), opened_at, closed_at, link (the item in the apps).",
+        "Action items in the user's queue: id, space, title, body, status (open, done, dismissed, resolved, answered), opened_at, closed_at, answer (what they answered: approved, choice, text, drafts), revising (1 while out of their queue being reworked), link (the item in the apps).",
       select:
-        "SELECT id, space, json_extract(data, '$.title') AS title, json_extract(data, '$.body') AS body, status, opened_at, closed_at, 'switchboard://item/' || id AS link, rowid AS n FROM action_items",
-      columns: ["id", "space", "title", "body", "status", "opened_at", "closed_at", "link", "n"],
+        "SELECT id, space, json_extract(data, '$.title') AS title, json_extract(data, '$.body') AS body, status, opened_at, closed_at, answer, json_extract(data, '$.revising') IS NOT NULL AS revising, 'switchboard://item/' || id AS link, rowid AS n FROM action_items",
+      columns: [
+        "id",
+        "space",
+        "title",
+        "body",
+        "status",
+        "opened_at",
+        "closed_at",
+        "answer",
+        "revising",
+        "link",
+        "n",
+      ],
+      json: ["answer"],
       time: "opened_at",
       order: "n",
       depends: ["item."],

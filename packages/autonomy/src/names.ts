@@ -6,7 +6,7 @@
 // type nothing records or declares, a source or field there isn't, a payload path its type's records
 // don't carry, a stream or kind never recorded.
 import type { Database } from "bun:sqlite"
-import { Brain, BYPASS, defineRead } from "@switch/brain"
+import { Brain, BYPASS, closest, defineRead, nearestColumns, nearestSources } from "@switch/brain"
 import type { Query, QuerySource } from "@switch/brain"
 import { Effect } from "effect"
 
@@ -18,7 +18,6 @@ const RELAYED = "sb:*"
 const NEWEST = 1000
 /** Per type, the newest records read for the streams and kinds it records. */
 const SAMPLE = 300
-const CLOSEST = 5
 const TYPE_OPS = new Set(["==", "in", "startsWith"])
 
 /** What a script fires (`switch event <event>`), as scripts.ts records it. */
@@ -96,49 +95,6 @@ const recordsOf = (db: Database, types: readonly string[]) => {
   return types.flatMap((t) => read.all(t))
 }
 
-const tokens = (s: string) =>
-  s
-    .toLowerCase()
-    .split(/[^a-z0-9]+/u)
-    .filter((t) => t.length > 0)
-
-const distance = (a: string, b: string) => {
-  let row = Array.from({ length: b.length + 1 }, (_, i) => i)
-  for (let i = 1; i <= a.length; i += 1) {
-    const next = [i]
-    for (let j = 1; j <= b.length; j += 1) {
-      next.push(
-        Math.min(
-          (row[j] ?? 0) + 1,
-          (next[j - 1] ?? 0) + 1,
-          (row[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1),
-        ),
-      )
-    }
-    row = next
-  }
-  return row[b.length] ?? 0
-}
-
-/**
- * The real names nearest `name`: most words shared (`text` and `texts` alike), then fewest edits; a
- * name sharing none only when it's a few edits off.
- */
-const closest = (name: string, real: Iterable<string>, first: readonly string[] = []) => {
-  const want = tokens(name)
-  const shared = (other: string) =>
-    tokens(other).filter((t) =>
-      want.some((w) => Math.min(w.length, t.length) >= 4 && (w.startsWith(t) || t.startsWith(w))),
-    ).length
-  const ranked = [...new Set(real)]
-    .filter((r) => r !== name && !first.includes(r))
-    .map((r) => ({ r, shared: shared(r), edits: distance(name, r) }))
-    .filter((x) => x.shared > 0 || x.edits <= Math.max(2, name.length / 3))
-    .toSorted((a, b) => b.shared - a.shared || a.edits - b.edits)
-    .map((x) => x.r)
-  return [...first, ...ranked].slice(0, CLOSEST)
-}
-
 const unknown = (what: string, near: readonly string[]) =>
   near.length === 0 ? what : `${what} (closest: ${near.join(", ")})`
 
@@ -168,16 +124,13 @@ const sourceUnknowns = (sources: readonly QuerySource[], q: Query) => {
   const name = q.from ?? "events"
   const source = sources.find((s) => s.name === name)
   if (source === undefined) {
-    const near = closest(
-      name,
-      sources.map((s) => s.name),
-    )
+    const near = nearestSources(sources, name)
     return { source, out: [unknown(`No source ${name}`, near)] }
   }
   const out = fieldsOf(q)
     .map((f) => f.split(".")[0] ?? "")
     .filter((head) => !source.columns.includes(head))
-    .map((head) => unknown(`${name} has no field ${head}`, closest(head, source.columns)))
+    .map((head) => unknown(`${name} has no field ${head}`, nearestColumns(source, head)))
   return { source, out }
 }
 

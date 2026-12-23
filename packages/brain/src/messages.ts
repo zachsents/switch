@@ -827,9 +827,10 @@ export const messages: Projection = {
     {
       name: "messages",
       description:
-        'Chat messages: seq, time, space, source ("agent" for yours, "peer" for another agent\'s; else the user\'s client), text.',
-      select: `SELECT seq, time, space, source, ${saidSql("messages")} AS text FROM messages`,
-      columns: ["seq", "time", "space", "source", "text"],
+        'Chat messages: seq, time, space, source ("agent" for yours, "peer" for another agent\'s; else the user\'s client), text, files (each {blob, name, type, size}; null for none).',
+      select: `SELECT seq, time, space, source, ${saidSql("messages")} AS text, attachments AS files FROM messages`,
+      columns: ["seq", "time", "space", "source", "text", "files"],
+      json: ["files"],
       time: "time",
       order: "seq",
       depends: ["message."],

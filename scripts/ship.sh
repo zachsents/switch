@@ -560,12 +560,20 @@ present() {
       AND time > (SELECT ms FROM now) - $SESSION_MIN * 60000),
     macs AS (SELECT json_extract(payload, '\$.machine') AS machine,
         json_extract(payload, '\$.active') AS active, json_extract(payload, '\$.locked') AS locked,
-        json_extract(payload, '\$.app') AS app, time
+        json_extract(payload, '\$.app') AS app, time, source
       FROM events WHERE seq IN (SELECT max(seq) FROM events
-        WHERE type = 'macos.attention' AND time > (SELECT ms FROM now) - 1800000
+        WHERE type = 'macos.attention' AND time > (SELECT ms FROM now) - 86400000
         GROUP BY json_extract(payload, '\$.machine'))),
     here AS (SELECT machine || coalesce(', ' || app || ' in front', '') AS what FROM macs
-      WHERE NOT locked AND (active OR time > (SELECT ms FROM now) - $HERE_MIN * 60000 + 120000)),
+      WHERE NOT locked AND (active OR time > (SELECT ms FROM now) - $HERE_MIN * 60000 + 120000)
+        AND (time > (SELECT ms FROM now) - 900000 OR EXISTS (SELECT 1 FROM events b
+          WHERE b.type = 'macos.heartbeat' AND b.time > (SELECT ms FROM now) - 900000
+            AND b.source = macs.source))
+        AND NOT coalesce((SELECT r.type = 'extension.down'
+            AND json_extract(r.payload, '\$.reason') = 'host gone' FROM events r
+          WHERE r.type IN ('extension.up', 'extension.down') AND r.time > (SELECT ms FROM now) - 900000
+            AND json_extract(r.payload, '\$.machine') = macs.machine
+          ORDER BY r.seq DESC LIMIT 1), 0)),
     turns AS (SELECT group_concat(substr(thread, 7), ', ') AS spaces FROM threads
       WHERE status = 'running' AND thread GLOB 'space:*')
     SELECT CASE
