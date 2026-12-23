@@ -2,6 +2,9 @@
 // last two minutes and the screen open, or not; locked or not). Old Switchboard's rule: the user is
 // at a Mac while it's unlocked and their input there is under five minutes old; of several, the one
 // with the latest input. Away from every Mac, they're on their phone.
+// An extension speaks only when that changes, so "active" is its last word for as long as they stay
+// in one window, and just as much for as long as the Mac sleeps: it counts only while the Mac is
+// heard from (`heard`).
 import type { Database } from "bun:sqlite"
 import { extensionsEvent, seqAt } from "@switch/brain"
 import { Option, Schema } from "effect"
@@ -17,17 +20,51 @@ const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Attention))
 /** `active` turns false two minutes after the last input; five is the rule. */
 const INACTIVE_AFTER_MS = 2 * 60_000
 const HERE_MS = 5 * 60_000
-/** A Mac not heard from in this long is asleep or off. */
-const SILENT_MS = 30 * 60_000
+/** Not a beat from its extension in this long (they come every five minutes): asleep or off. */
+const SILENT_MS = 15 * 60_000
 
 export interface Mac {
   readonly machine: string
   readonly locked: boolean
   /** When the user's input there was last known, in ms. */
   readonly input: number
+  /** Whether it's there now: its host linked and its extension beating. */
+  readonly heard: boolean
   /** Whether the user is at it. */
   readonly here: boolean
   readonly app: string | null
+}
+
+/**
+ * Whether a Mac whose last word of attention is `r` is still there: that word or a heartbeat of the
+ * extension that said it within SILENT_MS, and its host not gone since (a link that ended is said in
+ * about a minute; one that ended while the core restarted never is, so the beats decide). Both reads
+ * seek the type index over SILENT_MS alone.
+ */
+const heardFrom = (
+  db: Database,
+  r: { readonly type: string; readonly time: number; readonly source: string },
+  machine: string,
+  now: number,
+) => {
+  const from = seqAt(db, now - SILENT_MS)
+  const beat = db
+    .query<{ n: number }, [string, number, string]>(
+      "SELECT 1 AS n FROM events WHERE type = ? AND seq >= ? AND source = ? LIMIT 1",
+    )
+    .get(r.type.replace(/\.attention$/u, ".heartbeat"), from, r.source)
+  if (beat === null && now - r.time >= SILENT_MS) {
+    return false
+  }
+  const run = db
+    .query<{ gone: number }, [number, number, string]>(
+      `SELECT type = 'extension.down' AND json_extract(payload, '$.reason') = 'host gone' AS gone
+       FROM (SELECT * FROM events WHERE type = 'extension.up' AND seq >= ?
+         UNION ALL SELECT * FROM events WHERE type = 'extension.down' AND seq >= ?)
+       WHERE json_extract(payload, '$.machine') = ? ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(from, from, machine)
+  return run?.gone !== 1
 }
 
 // Each machine's latest from the attention index alone, then one row each. Read from the log, the
@@ -35,8 +72,8 @@ export interface Mac {
 // cache, a second or more of the core's thread before each turn in a space and each push (Nov 24).
 export const macs = (db: Database, now: number): Mac[] =>
   db
-    .query<{ payload: string; time: number; source: string }, [number]>(
-      `SELECT payload, time, source FROM events WHERE seq IN (
+    .query<{ type: string; payload: string; time: number; source: string }, [number]>(
+      `SELECT type, payload, time, source FROM events WHERE seq IN (
          SELECT max(seq) FROM events INDEXED BY events_attention
           WHERE type GLOB '*.attention' AND type IN (${extensionsEvent("attention")}) AND seq >= ?
           GROUP BY json_extract(payload, '$.machine')) ORDER BY seq DESC`,
@@ -50,13 +87,14 @@ export const macs = (db: Database, now: number): Mac[] =>
         onNone: () => [],
         onSome: (a) => {
           const input = a.active ? r.time : r.time - INACTIVE_AFTER_MS
-          const fresh = now - r.time < SILENT_MS || a.active
+          const heard = heardFrom(db, r, a.machine, now)
           return [
             {
               machine: a.machine,
               locked: a.locked,
               input,
-              here: fresh && !a.locked && (a.active || now - input < HERE_MS),
+              heard,
+              here: heard && !a.locked && (a.active || now - input < HERE_MS),
               app: a.app ?? null,
             },
           ]
@@ -76,6 +114,9 @@ export const macsLine = (db: Database, now: number) => {
   }
   const at = all.find((m) => m.here)
   const each = all.map((m) => {
+    if (!m.heard) {
+      return `${m.machine} not heard from`
+    }
     const state = m.locked ? "locked" : "unlocked"
     const app = m.app === null ? "" : `, ${m.app} in front`
     return m === at ? `${m.machine} ${state}, the user is at it${app}` : `${m.machine} ${state}`

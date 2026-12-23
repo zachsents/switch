@@ -11,9 +11,10 @@
 //   SPIKE_TIMES its usual rate over the day before. It closes once it isn't.
 // - silent:<surface>@<machine>: a part that should be reporting and isn't. A desktop app the user
 //   is at a Mac without for SILENT_DESKTOP_MS (its link to the gateway down), on a Mac it ran on in
-//   the past fortnight; an iPhone that opened Switchboard on IPHONE_DAYS of the past week and
-//   hasn't for a day. Extensions' heartbeats and hosts gone are the senses watch's (autonomy
-//   senses.ts).
+//   the past fortnight, that Mac being there itself (presence.ts): one asleep or off the network
+//   took its app with it, which isn't the app's trouble; an iPhone that opened Switchboard on
+//   IPHONE_DAYS of the past week and hasn't for a day. Extensions' heartbeats and hosts gone are the
+//   senses watch's (autonomy senses.ts).
 import type { Database } from "bun:sqlite"
 import { openSurprises, resolveSurprise, troubledWith, troubleSpace } from "@switch/autonomy"
 import { Sessions } from "@switch/agent"
@@ -230,6 +231,37 @@ const devicesRead = defineRead("core/errors-watch/devices", (db: Database, now: 
   }
 })
 
+/**
+ * One look at the desktops: which are linked (their surprise is over), and which have been away for
+ * SILENT_DESKTOP_MS with the user at their Mac all along. `awaySince` keeps each one's start between
+ * looks; a Mac the user isn't at, or that isn't there, starts over.
+ */
+export const desktopsLook = (
+  awaySince: Map<string, number>,
+  got: { readonly desktops: readonly string[]; readonly here: readonly string[] },
+  linked: ReadonlySet<string>,
+  now: number,
+) => {
+  const back: string[] = []
+  const silent: { machine: string; ms: number }[] = []
+  for (const machine of got.desktops) {
+    const up = linked.has(`desktop-${machine}`)
+    if (up || !got.here.includes(machine)) {
+      awaySince.delete(machine)
+      if (up) {
+        back.push(machine)
+      }
+      continue
+    }
+    const since = awaySince.get(machine) ?? now
+    awaySince.set(machine, since)
+    if (now - since >= SILENT_DESKTOP_MS) {
+      silent.push({ machine, ms: now - since })
+    }
+  }
+  return { back, silent }
+}
+
 export const errorsWatch = Layer.effectDiscard(
   Effect.gen(function* watching() {
     const brain = yield* Brain
@@ -292,26 +324,17 @@ export const errorsWatch = Layer.effectDiscard(
       const got = yield* brain.read(devicesRead, now)
       const { space } = yield* brain.read(lookRead, cursor, now)
       const connected = new Set(gateway.tools().map((t) => t.app))
-      for (const machine of got.desktops) {
-        const id = `${SILENT}desktop@${machine}`
-        const up = connected.has(`desktop-${machine}`)
-        if (up || !got.here.includes(machine)) {
-          awaySince.delete(machine)
-          if (up) {
-            yield* resolveSurprise(id)
-          }
-          continue
-        }
-        const since = awaySince.get(machine) ?? now
-        awaySince.set(machine, since)
-        if (now - since >= SILENT_DESKTOP_MS) {
-          yield* raise(
-            id,
-            space,
-            "quiet",
-            `The desktop app on ${machine} has been silent ${String(Math.round((now - since) / MINUTE))} min while the user is at that Mac: its link to the core is down (not running, or failing to connect).`,
-          )
-        }
+      const { back, silent } = desktopsLook(awaySince, got, connected, now)
+      for (const machine of back) {
+        yield* resolveSurprise(`${SILENT}desktop@${machine}`)
+      }
+      for (const { machine, ms } of silent) {
+        yield* raise(
+          `${SILENT}desktop@${machine}`,
+          space,
+          "quiet",
+          `The desktop app on ${machine} has been silent ${String(Math.round(ms / MINUTE))} min while the user is at that Mac: its link to the core is down (not running, or failing to connect).`,
+        )
       }
       for (const p of got.phones) {
         const id = `${SILENT}iphone@${p.name}`

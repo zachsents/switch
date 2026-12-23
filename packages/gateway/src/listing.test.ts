@@ -26,7 +26,7 @@ const TOOLS = [
 test("a common tool reads as its call, the needed arguments first", () => {
   expect(TOOLS.map(signature)[0]).toBe("autonomy_expect(what, by?)")
   expect(TOOLS.map(signature)[3]).toBe("scripts_set(purpose: job|watch)")
-  expect(commonLines(TOOLS)).toHaveLength(3)
+  expect(commonLines(TOOLS, [])).toHaveLength(3)
 })
 
 test("a name without its app, or with another's, finds the one tool it fits", () => {
@@ -40,4 +40,22 @@ test("a call of no tool says which was meant", () => {
   expect(noTool(TOOLS, "expect")).toContain("it's autonomy_expect: {")
   expect(noTool(TOOLS, "autonomy_task_block")).toContain("call mcp__switch__task_block")
   expect(noTool(TOOLS, "brain_sql")).toBe("No tool brain_sql")
+})
+
+// Dec 23: columns were guessed in most failed queries, as this line named the sources alone.
+test("brain_query's line lists each source's own columns", () => {
+  const line = commonLines(
+    [tool("brain_query", { from: text })],
+    [
+      {
+        name: "work",
+        description: "",
+        select: "",
+        columns: ["thread", "n"],
+        order: "n",
+        depends: [],
+      },
+    ],
+  )
+  expect(line[0]).toContain("work [thread]")
 })

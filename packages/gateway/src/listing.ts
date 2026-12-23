@@ -6,6 +6,7 @@
 // read's tenth, against about 22,000 for a search saved. The 13 most used are 4,067 tokens, 16M a day to
 // save 6M. A line each is about 450: 1.8M a day.
 import type { Tool } from "@modelcontextprotocol/server"
+import type { QuerySource } from "@switch/brain"
 
 import { isJson } from "switch-ext-kit"
 
@@ -23,7 +24,7 @@ const COMMON: Readonly<Record<string, string>> = {
   autonomy_update: "a post on a task's page, when its updates are on",
   brain_react: "a tapback on the user's latest message, or `emoji`",
   brain_query:
-    "`from` events, work, expectations, items, messages, scripts, memories, spaces or errors; `where` as in expect; `since` in minutes. events needs a type, seq, time or since",
+    "`where` as in expect (op ==, !=, >, >=, <, <=, contains, startsWith, in, exists); `since` minutes back; `latest` a field, to keep each value's newest row (rows come newest first without it). `from`, with its only columns:",
   history_search: "this work's earlier exchanges",
   history_read: "one of them whole",
   scripts_set:
@@ -32,6 +33,27 @@ const COMMON: Readonly<Record<string, string>> = {
   scripts_retire: "stop one",
   skills_read: "",
 }
+
+/**
+ * The sources agents query most: brain_query's line lists their columns, from the sources
+ * themselves. Named without them, columns were guessed (Dec 23: 86 of 173 failed calls in two
+ * days), as an agent told not to search for the tool never saw its description. About 400 tokens.
+ */
+const QUERIED = [
+  "events",
+  "work",
+  "expectations",
+  "items",
+  "messages",
+  "scripts",
+  "memories",
+  "spaces",
+  "errors",
+]
+
+/** A source as brain_query's line lists it: its columns, but the row number that only orders it. */
+const columnsLine = (s: QuerySource) =>
+  `${s.name} [${s.columns.filter((c) => c !== "n").join(", ")}]${s.name === "events" ? " (needs a type, seq, id, time or since)" : ""}`
 
 /** The orchestration server's tools, which agents look for among the apps' (core's `switch` MCP). */
 const OWN = new Set([
@@ -59,11 +81,18 @@ export const signature = (t: Tool) => {
 }
 
 /** The common tools among `tools`, a line each, for call_tool's description. */
-export const commonLines = (tools: readonly Tool[]) => {
+export const commonLines = (tools: readonly Tool[], sources: readonly QuerySource[]) => {
   const by = new Map(tools.map((t) => [t.name, t]))
+  const columns = QUERIED.flatMap((name) => sources.find((s) => s.name === name) ?? [])
+    .map(columnsLine)
+    .join("; ")
   return Object.entries(COMMON).flatMap(([name, what]) => {
     const t = by.get(name)
-    return t === undefined ? [] : [`- ${signature(t)}${what === "" ? "" : `: ${what}`}`]
+    if (t === undefined) {
+      return []
+    }
+    const more = name === "brain_query" ? ` ${columns}` : ""
+    return [`- ${signature(t)}${what === "" ? "" : `: ${what}${more}`}`]
   })
 }
 

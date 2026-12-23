@@ -705,6 +705,22 @@ export const getThread = (db: Database, thread: ThreadId) => {
  */
 // A list of work tests many threads. Build the two small sets once, instead of
 // searching every script and open watch again for each finished thread.
+/**
+ * The space of a row of `threads` named `t`, as autonomy's spaceOfWork finds it: a space's own
+ * thread, where its task is filed, else where it was started from. Most threads have no parent and
+ * are answered without the climb.
+ */
+const spaceSql = (t: string) =>
+  `CASE WHEN ${t}.thread LIKE 'space:%' THEN substr(${t}.thread, 7)
+   WHEN ${t}.parent IS NULL THEN (SELECT home FROM thread_spaces f WHERE f.thread = ${t}.thread)
+   ELSE (WITH RECURSIVE up(at, hop) AS (SELECT ${t}.thread, 0
+     UNION ALL SELECT p.parent, hop + 1 FROM up JOIN threads p ON p.thread = up.at
+       WHERE p.parent IS NOT NULL AND hop < 8 AND up.at NOT LIKE 'space:%'
+         AND NOT EXISTS (SELECT 1 FROM thread_spaces f WHERE f.thread = up.at AND f.home IS NOT NULL))
+     SELECT CASE WHEN at LIKE 'space:%' THEN substr(at, 7)
+       ELSE (SELECT home FROM thread_spaces f WHERE f.thread = at) END
+     FROM up ORDER BY hop DESC LIMIT 1) END`
+
 const WAITING_IN_LIST = `threads.status = 'done' AND (
   threads.thread IN (SELECT thread FROM expectations WHERE status = 'open')
   OR threads.thread IN (SELECT thread FROM scripts WHERE status = 'running'))`
@@ -1056,16 +1072,18 @@ export const threads: Projection = {
     {
       name: "work",
       description:
-        "Threads: thread (\"space:<id>\" for a space's chat, \"side:<extension>:<space>:<key>\" for an extension's side thread, else a task or child), lifetime (durable or turn, steer the durable parent for turn children), last_action, waiting_on, parent, title, status (idle, running, done, blocked, waiting, interrupted, failed, limited; blocked: explicitly unfinished, waiting_on names the blocker; waiting: its turn ended but its work goes on, a watch of its own open or a script it set running; done: nothing of it goes on), result (its last reply), cost_usd, ended_at, link (its page in the apps: a space's chat is its space's).",
+        "Threads: thread (\"space:<id>\" for a space's chat, \"side:<extension>:<space>:<key>\" for an extension's side thread, else a task or child), lifetime (durable or turn, steer the durable parent for turn children), last_action, waiting_on, parent, title, status (idle, running, done, blocked, waiting, interrupted, failed, limited; blocked: explicitly unfinished, waiting_on names the blocker; waiting: its turn ended but its work goes on, a watch of its own open or a script it set running; done: nothing of it goes on), result (its last reply), cost_usd, ended_at, space (the one it's in or was filed in), stage (a running task's word or two on where it stands), link (its page in the apps: a space's chat is its space's).",
       select: `SELECT thread, parent, title, CASE WHEN status != 'running' AND EXISTS (SELECT 1 FROM thread_blocks b WHERE b.thread=threads.thread) THEN 'blocked' WHEN ${WAITING_IN_LIST} THEN 'waiting' ELSE status END AS status, turn, result, cost_usd, ended_at, CASE WHEN thread LIKE 'space:%' THEN 'switchboard://space/' || substr(thread, 7) ELSE 'switchboard://thread/' || thread END AS link, rowid AS n, 'durable' AS lifetime,
  (SELECT json_extract(body,'$.name') FROM thread_items i WHERE i.thread=threads.thread AND i.turn=threads.turn AND json_extract(body,'$.kind')='tool' ORDER BY i.seq DESC LIMIT 1) AS last_action,
  coalesce((SELECT reason FROM thread_blocks b WHERE b.thread=threads.thread),(SELECT group_concat(x.what,'; ') FROM expectations x WHERE x.status='open' AND x.thread=threads.thread),
- (SELECT group_concat(s.name,'; ') FROM scripts s WHERE s.thread=threads.thread AND s.status='running')) AS waiting_on FROM threads
+ (SELECT group_concat(s.name,'; ') FROM scripts s WHERE s.thread=threads.thread AND s.status='running')) AS waiting_on,
+ ${spaceSql("threads")} AS space, (SELECT stage FROM thread_stages g WHERE g.thread=threads.thread) AS stage FROM threads
  UNION ALL SELECT c.thread,c.parent,c.title,
  CASE WHEN c.status='running' AND (t.turn IS NOT c.turn OR t.status!='running') THEN 'interrupted' ELSE c.status END,
  c.turn,c.result,0,CASE WHEN c.status='running' AND t.turn=c.turn AND t.status='running' THEN 0 ELSE c.at END,
  CASE WHEN t.thread LIKE 'space:%' THEN 'switchboard://space/' || substr(t.thread,7) ELSE 'switchboard://thread/' || t.thread END,
- c.n,'turn',c.action,CASE WHEN c.status='running' AND t.turn=c.turn AND t.status='running' AND c.action='wait' THEN 'provider' END FROM turn_children c JOIN threads t ON t.thread=c.owner`,
+ c.n,'turn',c.action,CASE WHEN c.status='running' AND t.turn=c.turn AND t.status='running' AND c.action='wait' THEN 'provider' END,
+ ${spaceSql("t")}, NULL FROM turn_children c JOIN threads t ON t.thread=c.owner`,
       columns: [
         "thread",
         "lifetime",
@@ -1078,6 +1096,8 @@ export const threads: Projection = {
         "result",
         "cost_usd",
         "ended_at",
+        "space",
+        "stage",
         "link",
         "n",
       ],
