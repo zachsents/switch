@@ -242,7 +242,7 @@ const inSpace = (db: Database, space: SpaceId, query: string) => {
     .query<{ seq: number }, [string, string]>(
       `SELECT seq FROM messages WHERE space = ?1 AND widget IS NULL AND text LIKE ?2 ESCAPE '\\'
          AND NOT EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = messages.seq)
-         AND NOT ${removedFrom("seq", "?1")}
+         AND NOT ${removedFrom("messages.seq", "?1")}
        UNION
        SELECT m.seq FROM mentions x JOIN messages m ON m.seq = x.seq
          WHERE x.space = ?1 AND m.widget IS NULL AND m.text LIKE ?2 ESCAPE '\\'
