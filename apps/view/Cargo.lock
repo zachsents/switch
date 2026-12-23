@@ -229,7 +229,7 @@ checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
 [[package]]
 name = "jot-blocks"
 version = "0.1.0"
-source = "git+https://github.com/zachsents/jot#3197e3979e5423065382abb160a09b75bdd92f03"
+source = "git+https://github.com/zachsents/jot#64db669a86779e68eb5b8274013afae42afefb98"
 dependencies = [
  "csscolorparser",
  "jiff",
@@ -244,7 +244,7 @@ dependencies = [
 [[package]]
 name = "jot-compiler"
 version = "0.1.0"
-source = "git+https://github.com/zachsents/jot#3197e3979e5423065382abb160a09b75bdd92f03"
+source = "git+https://github.com/zachsents/jot#64db669a86779e68eb5b8274013afae42afefb98"
 dependencies = [
  "dlmalloc",
 ]
@@ -252,7 +252,7 @@ dependencies = [
 [[package]]
 name = "jot-runtime"
 version = "0.1.0"
-source = "git+https://github.com/zachsents/jot#3197e3979e5423065382abb160a09b75bdd92f03"
+source = "git+https://github.com/zachsents/jot#64db669a86779e68eb5b8274013afae42afefb98"
 dependencies = [
  "jiff",
  "serde_json",
