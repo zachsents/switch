@@ -32,6 +32,7 @@ import {
   unlessBypassed,
   whoOf,
   saidSql,
+  readingQueries,
 } from "@switch/brain"
 import type { Found, ModelTag, Blobs, BlobsShape } from "@switch/brain"
 import { WidgetGiven } from "@switch/gateway"
@@ -2105,8 +2106,8 @@ export const autonomyApp = defineApp<
     editTool,
     updateTool,
     nothingTool,
-    expect,
-    wait,
+    readingQueries(expect, ["when", "check"]),
+    readingQueries(wait, ["query"]),
     surpriseTool,
     item,
     closeItem,

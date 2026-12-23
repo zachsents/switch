@@ -39,7 +39,7 @@ import {
   spaceFor,
   WidgetInput,
 } from "@switch/brain"
-import type { BrainShape, Condition, Incoming, Blobs } from "@switch/brain"
+import type { BrainShape, Condition, Incoming, Blobs, QuerySource } from "@switch/brain"
 import { Models } from "@switch/models"
 import type { ModelError } from "@switch/models"
 import {
@@ -843,6 +843,8 @@ export class Gateway extends Context.Service<
     /** Connects to a plug until interrupted, again whenever it goes. Its transport waits for it. */
     readonly keep: (plug: Plug) => Effect.Effect<never>
     readonly tools: () => readonly Listed[]
+    /** What the brain can be queried for, with its columns (`commonLines`). */
+    readonly sources: readonly QuerySource[]
     readonly widgets: () => readonly (Widget & { readonly app: string })[]
     /** The connections each connected app needs. */
     readonly needs: () => readonly (Need & { readonly app: string })[]
@@ -1682,6 +1684,7 @@ export class Gateway extends Context.Service<
         return {
           keep: (plug) => keep(plug),
           tools,
+          sources: brain.sources,
           widgets: () => [...listed()].flatMap(([app, c]) => c.widgets.map((w) => ({ ...w, app }))),
           needs: () => [...listed()].flatMap(([app, c]) => c.needs.map((n) => ({ ...n, app }))),
           able: () => able(listed()),
@@ -1872,7 +1875,7 @@ const agentServer = (
       : failed(noTool(offered(), name))
   const searching = all.length > LISTED_MAX
   // Only a lookup session filters the entire callable set to read-only tools.
-  const common = commonLines(all)
+  const common = commonLines(all, gateway.sources)
   const invoke: Tool = {
     ...callTool,
     description:

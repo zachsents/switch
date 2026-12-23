@@ -287,6 +287,7 @@ export const memories: Projection = {
         "uses",
         "n",
       ],
+      space: "scope",
       time: "written_at",
       order: "n",
       depends: ["memory."],

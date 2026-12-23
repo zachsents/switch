@@ -34,6 +34,9 @@ import {
   bypassOf,
   defineRead,
   describeSources,
+  readingQueries,
+  sourceOf,
+  spaceColumn,
   emDashRefusal,
   refused,
   stringsIn,
@@ -145,55 +148,76 @@ const queryDescription = (
 ${describeSources(sources)}
 - where: [{"field": ..., "op": ..., "value": ...}]: field one of the source's columns, or a path into a JSON one ("payload.data.facts.state"); op one of ==, !=, >, >=, <, <=, contains, startsWith, in (a list), exists (true/false), and == when left out ({"field": "type", "value": "x"}).
 - events is big: every query on it narrows by type, seq, id or time in where, or since; one on payload or source alone is refused.
-- since: minutes back, a number. latest: keep each key's newest row (a field), then having: conditions on those (an entity's current state). fields: what to return. oldest: oldest first. limit: default 50, at most 500.
+- since: minutes back, a number. latest: a field, never true or a number (rows already come newest first): keep the newest row of each of its values, then having: conditions on those (an entity's current state). fields: what to return. oldest: oldest first. limit: default 50, at most 500.
 - type, source, space, after: shorthands (type a prefix; after a seq; space the source's own column, payload.space in the log).
 Example: {"where": [{"field": "type", "op": "==", "value": "<extension>.<event>"}], "latest": "payload.data.entity", "having": [{"field": "payload.data.facts.state", "op": "==", "value": "open"}]}`
 
+const QUERY_TAKES = [
+  "from",
+  "where",
+  "since",
+  "latest",
+  "having",
+  "fields",
+  "oldest",
+  "limit",
+  "type",
+  "source",
+  "space",
+  "after",
+]
+
 const queryTool = (sources: readonly QuerySource[]) =>
-  tool(
-    "query",
-    {
-      description: queryDescription(sources),
-      readOnly: true,
-      input: Schema.Struct({
-        from: Schema.optionalKey(Schema.String),
-        where: Schema.optionalKey(Schema.Array(Condition)),
-        since: Schema.optionalKey(Schema.Finite),
-        latest: Schema.optionalKey(Schema.String),
-        having: Schema.optionalKey(Schema.Array(Condition)),
-        fields: Schema.optionalKey(Schema.Array(Schema.String)),
-        oldest: Schema.optionalKey(Schema.Boolean),
-        limit: Schema.optionalKey(Schema.Finite),
-        type: Schema.optionalKey(Schema.String),
-        source: Schema.optionalKey(Schema.String),
-        space: Schema.optionalKey(SpaceId),
-        after: Schema.optionalKey(Schema.Finite),
-      }),
-    },
-    (input) =>
-      Effect.gen(function* querying() {
-        const brain = yield* Brain
-        const { type, source, space, after, ...rest } = input
-        const log = (rest.from ?? "events") === "events"
-        const where: Condition[] = [...(rest.where ?? [])]
-        if (type !== undefined) {
-          where.push({ field: "type", op: "startsWith", value: type })
-        }
-        if (source !== undefined) {
-          where.push({ field: "source", op: "==", value: source })
-        }
-        if (space !== undefined) {
-          const id = yield* brain.read(spaceNamedRead, space)
-          // Only the log keeps it in its payload: every other source has a column of its own.
-          where.push({ field: log ? "payload.space" : "space", op: "==", value: id ?? space })
-        }
-        if (after !== undefined) {
-          where.push({ field: "seq", op: ">", value: after })
-        }
-        const found = yield* brain.query({ ...rest, where }, "interactive")
-        // The log's rows keep the shape this tool has always answered with.
-        return log ? { events: found.rows } : found
-      }),
+  readingQueries(
+    tool(
+      "query",
+      {
+        description: queryDescription(sources),
+        readOnly: true,
+        input: Schema.Struct({
+          from: Schema.optionalKey(Schema.String),
+          where: Schema.optionalKey(Schema.Array(Condition)),
+          since: Schema.optionalKey(Schema.Finite),
+          latest: Schema.optionalKey(Schema.String),
+          having: Schema.optionalKey(Schema.Array(Condition)),
+          fields: Schema.optionalKey(Schema.Array(Schema.String)),
+          oldest: Schema.optionalKey(Schema.Boolean),
+          limit: Schema.optionalKey(Schema.Finite),
+          type: Schema.optionalKey(Schema.String),
+          source: Schema.optionalKey(Schema.String),
+          space: Schema.optionalKey(SpaceId),
+          after: Schema.optionalKey(Schema.Finite),
+        }),
+      },
+      (input) =>
+        Effect.gen(function* querying() {
+          const brain = yield* Brain
+          const { type, source, space, after, ...rest } = input
+          const log = (rest.from ?? "events") === "events"
+          const from = sourceOf(sources, rest)
+          if (from instanceof Rejected) {
+            return yield* from
+          }
+          const where: Condition[] = [...(rest.where ?? [])]
+          if (type !== undefined) {
+            where.push({ field: "type", op: "startsWith", value: type })
+          }
+          if (source !== undefined) {
+            where.push({ field: "source", op: "==", value: source })
+          }
+          if (space !== undefined) {
+            const id = yield* brain.read(spaceNamedRead, space)
+            where.push({ field: spaceColumn(from), op: "==", value: id ?? space })
+          }
+          if (after !== undefined) {
+            where.push({ field: "seq", op: ">", value: after })
+          }
+          const found = yield* brain.query({ ...rest, where }, "interactive")
+          // The log's rows keep the shape this tool has always answered with.
+          return log ? { events: found.rows } : found
+        }),
+    ),
+    () => ({ takes: QUERY_TAKES, sources, now: Date.now() }),
   )
 
 const spaces = tool(

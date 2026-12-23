@@ -280,9 +280,9 @@ export const expectations: Projection = {
     {
       name: "expectations",
       description:
-        "id, space, thread (the work it wakes), what, by (ms; none for a watch), source (where by comes from), status (open, met, lapsed, dropped, broken), woke_at, closed_at.",
+        "id, space, thread (the work it wakes), what, by (ms; none for a watch), source (where by comes from), status (open, met, lapsed, dropped, broken), woke_at, closed_at, when and check (its queries; one that waits on an item has a when on that item).",
       select:
-        "SELECT id, space, thread, what, by, source, otherwise, promise, status, woke_at, set_at, closed_at, rowid AS n FROM expectations",
+        'SELECT id, space, thread, what, by, source, otherwise, promise, status, woke_at, set_at, closed_at, when_q AS "when", check_q AS "check", rowid AS n FROM expectations',
       columns: [
         "id",
         "space",
@@ -296,8 +296,12 @@ export const expectations: Projection = {
         "woke_at",
         "set_at",
         "closed_at",
+        "when",
+        "check",
         "n",
       ],
+      json: ["when", "check"],
+      named: ["when", "check"],
       time: "set_at",
       order: "n",
       depends: ["expectation."],

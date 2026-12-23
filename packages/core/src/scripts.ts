@@ -192,9 +192,9 @@ export const scripts: Projection = {
     {
       name: "scripts",
       description:
-        "Scripts set to run outside turns: id, name, space, thread (the work that set it), machine, status (running, ended, retired), restarts (times started again after a reboot or a kill), code (its exit code once ended), set_at, ended_at.",
+        "Scripts set to run outside turns: id, name, space, thread (the work that set it), machine, status (running, ended, retired), restarts (times started again after a reboot or a kill), code (its exit code once ended), set_at, ended_at, purpose (job, watch, service), run (what it runs).",
       select:
-        "SELECT id, name, space, thread, machine, status, restarts, code, set_at, ended_at, rowid AS n FROM scripts",
+        "SELECT id, name, space, thread, machine, status, restarts, code, set_at, ended_at, (SELECT json_extract(e.payload, '$.purpose') FROM events e WHERE e.seq = scripts.gen) AS purpose, run, rowid AS n FROM scripts",
       columns: [
         "id",
         "name",
@@ -206,8 +206,11 @@ export const scripts: Projection = {
         "code",
         "set_at",
         "ended_at",
+        "purpose",
+        "run",
         "n",
       ],
+      named: ["run"],
       time: "set_at",
       order: "n",
       depends: ["script."],

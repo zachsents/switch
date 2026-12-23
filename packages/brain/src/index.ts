@@ -34,16 +34,22 @@ export {
   recordBypass,
   unlessBypassed,
 } from "./bypass.ts"
+export { readingQueries } from "./asked.ts"
+export { closest } from "./closest.ts"
 export { emDashes, emDashRefusal, stringsIn } from "./dashes.ts"
 export {
   Condition,
   dependsOf,
   describeSources,
   EVENTS,
+  nearestColumns,
+  nearestSources,
   OPS,
   Query,
   runQuery,
   seqAt,
+  sourceOf,
+  spaceColumn,
   touches,
 } from "./query.ts"
 export type { Found, QuerySource } from "./query.ts"
