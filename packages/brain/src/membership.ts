@@ -85,7 +85,10 @@ export const removals: Projection = {
   snapshot: (db) => db.query<{ n: number }, []>("SELECT count(*) AS n FROM removals").get()?.n ?? 0,
 }
 
-/** SQL: whether the event at `seq` was taken out of `space`, each a column or a parameter. */
+/**
+ * SQL: whether the event at `seq` was taken out of `space`, each a parameter or a column with its
+ * table's name: a bare `seq` in here is the removal's own.
+ */
 export const removedFrom = (seq: string, space: string) =>
   `EXISTS (SELECT 1 FROM removals r WHERE r.seq = ${seq} AND r.space = ${space})`
 
