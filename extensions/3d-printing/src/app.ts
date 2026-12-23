@@ -1,7 +1,7 @@
 // Bambu printers on the LAN as an extension, the only thing that talks to them: one MQTT session and
 // one camera stream each, filament, job control, the whole print (check, plan, purge, upload, start),
 // timelapses, light keeping, job history and alerts. Events for what changes; a widget per printer in
-// Switch's catalog: its line, filament and live camera.
+// Jot: its line, filament and live camera.
 //
 // Commands go to real printers only with PRINTERS_COMMANDS=on; PRINTERS_SIM=on runs two simulated
 // printers instead, which take every command.
@@ -13,15 +13,12 @@ import { Context, Effect, Layer, Schema } from "effect"
 import {
   answer,
   AppEvents,
-  BASIC_CATALOG,
   Asks,
   Caller,
   defineApp,
   Host,
   openSealed,
   sealedKey,
-  surface,
-  SWITCH_CATALOG,
   tool,
   writeFileAtomic,
 } from "switch-ext-kit"
@@ -112,7 +109,7 @@ import { GONE_MS, heldErrors, track } from "./track.ts"
 import { BEAT_MS, heartbeat } from "./vitals.ts"
 import { plateRoute, tunnelUpload } from "./tunnel.ts"
 import type { Seen } from "./track.ts"
-import { controlsFor, lineOf, readStock, swapJot, swapOf, writeStock } from "./board.ts"
+import { controlsFor, lineOf, readStock, swapJot, writeStock } from "./board.ts"
 
 const APP = "printers"
 
@@ -2894,60 +2891,6 @@ feed tool:camera args:@camera every:1000
     wrap @heat.cells
       pick ^label title:^title current:^current args:^args groups:^groups action:^action press:^press strong:^strong
 `,
-  a2ui: () =>
-    surface("printer", SWITCH_CATALOG, [
-      { id: "root", component: "Column", catalogId: BASIC_CATALOG, children: ["camera", "lines"] },
-      {
-        id: "camera",
-        component: "Feed",
-        action: "camera",
-        args: { "@path": "/camera" },
-        every: 1000,
-        ratio: 16 / 9,
-      },
-      { id: "lines", component: "List", catalogId: BASIC_CATALOG, children: ["line", "heat"] },
-      {
-        id: "line",
-        component: "Row",
-        label: { "@path": "/line/label" },
-        mark: { "@path": "/line/mark" },
-        detail: { "@path": "/line/detail" },
-        note: { "@path": "/line/note" },
-        alert: { "@path": "/line/alert" },
-        children: { componentId: "cell", path: "/line/cells" },
-      },
-      {
-        id: "cell",
-        component: "Pick",
-        label: { "@path": "label" },
-        swatch: { "@path": "swatch" },
-        strong: { "@path": "strong" },
-        title: { "@path": "title" },
-        current: { "@path": "current" },
-        args: { "@path": "args" },
-        groups: swapOf(readStock()),
-        action: "set_filament",
-      },
-      // Its heaters and, while it's idle, the extruder and the AMS's load: each its own choices.
-      {
-        id: "heat",
-        component: "Row",
-        label: "",
-        children: { componentId: "control", path: "/heat/cells" },
-      },
-      {
-        id: "control",
-        component: "Pick",
-        label: { "@path": "label" },
-        strong: { "@path": "strong" },
-        title: { "@path": "title" },
-        current: { "@path": "current" },
-        args: { "@path": "args" },
-        groups: { "@path": "groups" },
-        action: { "@path": "action" },
-        press: { "@path": "press" },
-      },
-    ]),
 })
 
 export const printersApp = defineApp<Printers | AsksService>({

@@ -1,7 +1,6 @@
-//! A space's widgets, right of its chat (the desktop's `widget-column.tsx`, `widget-cell.tsx`, and
-//! index.css's widget rules): those placed in it that their extension offers, in their order, each
-//! the column's width and its own height, a section line between two shown. The column scrolls as
-//! a whole; nothing in it scrolls inside itself. A widget whose surface draws only headings and
+//! A space's widgets, right of its chat: those placed in it that their extension offers, in their
+//! order, each the column's width and its own height, a section line between two shown. The column
+//! scrolls as a whole; nothing in it scrolls inside itself. A widget that draws only headings and
 //! captions (an empty state's words, which never paint here) is out of the column until it has
 //! something; with nothing in it to show, the column is out of the page. Two live pictures one under
 //! the other have the page between them.
@@ -11,15 +10,15 @@ use gpui::{AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, Pa
 use switch_ui::look::Look;
 use crate::model::model;
 use crate::widgets::host::{Host, Source};
+use crate::widgets::jot::holder::Held;
 use crate::widgets::media::WebPictures;
-use crate::widgets::render::{self, Ctx};
 
 pub struct WidgetColumn {
     space: String,
     /// The column's own focus: ⇧⌘J goes from it to its first control.
     focus: FocusHandle,
-    /// Its widgets that came as Jot, by key.
-    held: std::collections::HashMap<String, crate::widgets::jot::holder::Held>,
+    /// Its widgets, by key.
+    held: std::collections::HashMap<String, Held>,
 }
 
 impl WidgetColumn {
@@ -69,7 +68,7 @@ impl Render for WidgetColumn {
             return div().into_any_element();
         }
         let host = Host::entity(cx);
-        // Each cell is drawn, shown or not (widget-cell.tsx: one with nothing to show is hidden, still
+        // Each cell is drawn, shown or not (one with nothing to show is hidden, still
         // there, so a live picture keeps asking for frames until it has one).
         let mut cells: Vec<AnyElement> = vec![];
         let mut hidden: Vec<AnyElement> = vec![];
@@ -89,46 +88,23 @@ impl Render for WidgetColumn {
                 continue;
             }
             host.update(cx, |h, cx| h.want(&key, Source::placed(&w), cx));
+            let mut feed = false;
+            let mut drawn = None;
             if let Some(held) = Host::held(self.held.entry(key.clone()).or_default(), &key, switch_view::env::Spot::Column, 0, cx) {
                 if held.read(cx).is_empty() {
                     hidden.push(held.into_any_element());
                     continue;
                 }
-                let feed = held.update(cx, |h, _| h.has_feed());
-                cells.push(
-                    div()
-                        .w_full()
-                        .when(shown > 0, |d| d.border_t(px(l.w_section)).border_color(l.line_section))
-                        .when(shown > 0 && feed_before, |d| d.pt(px(16.)))
-                        .child(held)
-                        .into_any_element(),
-                );
-                shown += 1;
-                feed_before = feed;
-                continue;
+                feed = held.update(cx, |h, _| h.has_feed());
+                drawn = Some(held);
             }
-            let Some(surface) = host.read(cx).surface(&key) else {
-                // One still loading isn't an empty one: it holds the column's room, drawing nothing.
-                cells.push(div().w_full().when(shown > 0, |d| d.border_t(px(l.w_section)).border_color(l.line_section)).when(shown > 0 && feed_before, |d| d.pt(px(16.))).into_any_element());
-                shown += 1;
-                feed_before = false;
-                continue;
-            };
-            let mut ctx = Ctx::new(&key, surface, l);
-            ctx.in_column = true;
-            // Each widget fails alone.
-            let drawn = crate::boundary::guard_in(format!("widget:{key}"), window, cx, |window, cx| render::surface(&ctx, window, cx));
-            if render::nothing(&ctx, window, cx) {
-                hidden.push(drawn);
-                continue;
-            }
-            let feed = render::has_feed(&ctx, "root", 0);
+            // One still loading isn't an empty one: it holds the column's room, drawing nothing.
             cells.push(
                 div()
                     .w_full()
                     .when(shown > 0, |d| d.border_t(px(l.w_section)).border_color(l.line_section))
                     .when(shown > 0 && feed_before, |d| d.pt(px(16.)))
-                    .child(drawn)
+                    .children(drawn)
                     .into_any_element(),
             );
             shown += 1;

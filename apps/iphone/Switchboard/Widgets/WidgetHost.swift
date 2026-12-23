@@ -1,5 +1,3 @@
-import A2UICore
-import A2UISwiftUI
 import Foundation
 import Observation
 
@@ -9,8 +7,6 @@ struct Offered: Hashable {
   let name: String
   let title: String
   let refresh: [String]
-  /// The width over height it keeps, when its shape is wide or tall.
-  let ratio: Double?
   var key: String { "\(app)/\(name)" }
 
   /// Whether an event of `type` refreshes it: a type it names, or `*.<name>` any extension's.
@@ -19,32 +15,14 @@ struct Offered: Hashable {
   }
 }
 
-/// The iPhone as a widget host (the desktop's `src/widgets/host.rs`): each placed widget's
-/// A2UI messages from the core's `/widgets`, rendered by Google's A2UISwiftUI with the basic
-/// catalog in the house's drawing, Switch's catalog and the MCP catalog, whose `McpApp` runs in a WKWebView.
+/// The iPhone as a widget host (the desktop's `src/widgets/host.rs`): each placed widget's messages
+/// from the core's `/widgets`, held in its engine (apps/view) and drawn from the tree it makes.
 @MainActor @Observable
 final class WidgetHost {
-  /// Whether the core is asked for Jot: always, but in a debug build a test may turn it off (`-jotWidgets NO`).
-  #if DEBUG
-    static var asksForJot = UserDefaults.standard.object(forKey: "jotWidgets") == nil || UserDefaults.standard.bool(forKey: "jotWidgets")
-  #else
-    static let asksForJot = true
-  #endif
-
-  /// A widget as it's held: today's messages, or Jot in its engine.
-  enum Held {
-    case messages(SurfaceViewModel)
-    case drawn(DrawnWidget)
-  }
-
   private(set) var offered: [String: Offered] = [:]
   /// Moves on every load, so views re-read their surfaces.
   private(set) var version = 0
 
-  let catalogs: [Catalog<ComponentImplementation>]
-  @ObservationIgnored private let processor: MessageProcessor
-  @ObservationIgnored private let parser = MessageParser()
-  @ObservationIgnored private let actions = Actions()
   @ObservationIgnored private var fetch: (String) async -> Data? = { _ in nil }
   @ObservationIgnored private var send: (String, Data) async throws -> Data = { _, _ in throw Sync.Rejected(reason: "No core") }
   @ObservationIgnored private weak var brain: Brain?
@@ -59,7 +37,7 @@ final class WidgetHost {
   @ObservationIgnored private var inputs: [String: String] = [:]
   /// The widget each placement's surface is of, by its key: what it refreshes on is its widget's.
   @ObservationIgnored private var placed: [String: String] = [:]
-  /// The widgets in Jot, by the same keys.
+  /// The widgets held, by the same keys.
   @ObservationIgnored private var drawn: [String: DrawnWidget] = [:]
   /// What each was loaded for: which widget, and where it's shown when that's known.
   @ObservationIgnored private var wheres: [String: Where] = [:]
@@ -71,13 +49,6 @@ final class WidgetHost {
   /// Each widget's private calls still to go, in memory only, and the widgets whose are going.
   @ObservationIgnored private var quiet: [String: [Quiet]] = [:]
   @ObservationIgnored private var telling: Set<String> = []
-
-  init() {
-    // The basic catalog in the house's drawing (HouseBasic), never the SDK's: its List is a vertical
-    // ScrollView, which inside the Widgets tab's own looped the layout against the navigation bar.
-    catalogs = [SwitchCatalog.catalog, HouseBasic.catalog, McpCatalog.catalog]
-    processor = MessageProcessor(catalogs: catalogs, actionHandler: actions)
-  }
 
   @ObservationIgnored private var watch: ([String]) -> Void = { _ in }
 
@@ -91,9 +62,6 @@ final class WidgetHost {
     self.send = post
     self.watch = watch
     brain.watchers.append { [weak self] e in self?.saw(e) }
-    actions.call = { [weak self] surface, tool, args in
-      Task { @MainActor in await self?.call(surface, tool, args) }
-    }
   }
 
   /// The app whose widgets are the views the agent made (the core's brain app): there for as long as
@@ -102,7 +70,7 @@ final class WidgetHost {
 
   /// A placement's surface, under its id, asked for by its id so its widget's tool is called with
   /// its own input; a new input is its data again.
-  func surface(_ p: Placement) -> Held? {
+  func surface(_ p: Placement) -> DrawnWidget? {
     _ = version
     let id = p.key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? p.key
     let path = "widgets/\(p.widget)?placement=\(id)"
@@ -111,23 +79,23 @@ final class WidgetHost {
     inputs[p.key] = input
     placed[p.key] = p.widget
     wheres[p.key] = Where(app: p.app, name: p.name, input: p.input, placement: p.id, space: p.space)
-    if let s = held(p.key) {
+    if let widget = drawn[p.key] {
       if changed { Task { await load(p.key) } }
-      return s
+      return widget
     }
     if offered[p.widget] != nil || p.app == Self.made {
       Task { await load(p.key, from: path) }
-      if Self.asksForJot, let last = JotLast.read(p.key), let widget = take(last, into: p.key) { return .drawn(widget) }
+      if let last = JotLast.read(p.key), let widget = take(last, into: p.key) { return widget }
     }
     return nil
   }
 
   /// A widget shown in a chat line: a surface of its own (`<app>/<name>#<seq>`, as desktop keys it),
   /// its tool called with the line's input.
-  func surface(_ shown: Shown, seq: Int) -> Held? {
+  func surface(_ shown: Shown, seq: Int) -> DrawnWidget? {
     _ = version
     let key = "\(shown.key)#\(seq)"
-    if let s = held(key) { return s }
+    if let widget = drawn[key] { return widget }
     wheres[key] = Where(app: shown.app, name: shown.name, input: shown.input, message: seq)
     if shown.app == Self.made || offered[shown.key] != nil {
       // A line's own input, none an empty one: never a placement's.
@@ -141,7 +109,7 @@ final class WidgetHost {
   /// A widget drawn inside another (a layout's Widget part): a surface of its own under
   /// `<app>/<name>@<input>`, its tool called with that input, refreshed on its widget's events as a
   /// placement's is.
-  func surface(app: String, name: String, input: JSON) -> Held? {
+  func surface(app: String, name: String, input: JSON) -> DrawnWidget? {
     _ = version
     let widget = "\(app)/\(name)"
     // Its keys in order, so the same input is the same surface every time it's drawn.
@@ -150,18 +118,13 @@ final class WidgetHost {
     let text = (try? sorted.encode(input)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     let key = "\(widget)@\(text)"
     placed[key] = widget
-    if let s = held(key) { return s }
+    if let widget = drawn[key] { return widget }
     wheres[key] = Where(app: app, name: name, input: input)
     if app == Self.made || offered[widget] != nil {
       let encoded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
       Task { await load(key, from: "widgets/\(widget)?input=\(encoded)") }
     }
     return nil
-  }
-
-  private func held(_ key: String) -> Held? {
-    if let widget = drawn[key] { return .drawn(widget) }
-    return processor.surfaceGroupModel.surfacesMap[key].map(Held.messages)
   }
 
   private func get(_ path: String) async -> JSON? {
@@ -177,8 +140,7 @@ final class WidgetHost {
     if let all = await get("widgets") {
       let list = all.array.map {
         Offered(
-          app: $0["app"].str, name: $0["name"].str, title: $0["title"].str, refresh: $0["refresh"].array.map(\.str),
-          ratio: ["wide", "tall"].contains($0["size"]["aspect"].str) ? $0["size"]["ratio"].number : nil)
+          app: $0["app"].str, name: $0["name"].str, title: $0["title"].str, refresh: $0["refresh"].array.map(\.str))
       }
       offered = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
       // High-rate streams come to clients only for the widgets that refresh on them.
@@ -191,8 +153,7 @@ final class WidgetHost {
     }
   }
 
-  /// First load: every message, each surface given the widget's key as its id so two extensions'
-  /// surfaces never collide. After that, only data: the surface and its frames stay.
+  /// Its messages asked for, from `path` the first time, and taken by its engine.
   func load(_ key: String, from path: String? = nil) async {
     if let path { paths[key] = path }
     guard loading.insert(key).inserted else {
@@ -207,47 +168,22 @@ final class WidgetHost {
     } while again.contains(key)
   }
 
-  /// One answer of the core's, asked for and taken.
+  /// One answer of the core's, asked for and taken. One that isn't a widget's messages (a view that's gone) is
+  /// nothing to draw.
   private func answer(_ key: String) async {
     let from = Date()
-    guard let path = paths[key], var data = await fetch(Self.asksForJot ? path + "&jot=1" : path), let raw = await Self.parsed(data) else { return }
+    guard let path = paths[key], var data = await fetch(path), let raw = await Self.parsed(data) else { return }
     if Self.isJot(raw) {
-      if processor.surfaceGroupModel.surfacesMap[key] != nil { drop(key) }
       if let since = told[key]?.since(from), !since.isEmpty { data = Told.into(raw, since).data }
       guard take(data, into: key) != nil else { return }
       if Self.isPrivate(raw) { JotLast.forget(key) } else if inputs[key] != nil { JotLast.keep(data, for: key) }
-      version += 1
-      return
-    }
-    // It has no Jot any more (an older core's): today's messages from here.
-    if drawn.removeValue(forKey: key) != nil { JotLast.forget(key) }
-    let fresh = processor.surfaceGroupModel.surfacesMap[key] == nil
-    for message in raw.array {
-      var m = message.object
-      for kind in ["createSurface", "updateComponents", "updateDataModel", "deleteSurface"] {
-        if case .object(var inner) = m[kind] {
-          inner["surfaceId"] = .string(key)
-          if let components = inner["components"] { inner["components"] = .array(components.array.map(Self.current)) }
-          m[kind] = .object(inner)
-        }
-      }
-      guard fresh || m["updateDataModel"] != nil else { continue }
-      // A page the agent made takes the phone's theme (PageTheme).
-      if key.hasPrefix("\(Self.made)/"), case .object(var update) = m["updateDataModel"],
-        case .object(var value) = update["value"], case .string(let page) = value["page"]
-      {
-        value["page"] = .string(PageTheme.themed(page))
-        update["value"] = .object(value)
-        m["updateDataModel"] = .object(update)
-      }
-      if let parsed = try? parser.parse(jsonString: JSON.object(m).text) {
-        processor.process(message: parsed)
-      }
+    } else {
+      // Still nothing: to say so would have it drawn again, and asked for again, for ever.
+      guard drawn.removeValue(forKey: key) != nil else { return }
+      JotLast.forget(key)
     }
     version += 1
   }
-
-  // MARK: Jot
 
   /// Which widget one is, as the core is told it.
   private struct Where {
@@ -327,7 +263,7 @@ final class WidgetHost {
     let answered: (Result<JSON, Sync.Rejected>) -> Void
   }
 
-  /// The most widgets in Jot kept off screen; the longest unseen go first, their state in the core.
+  /// The most widgets kept off screen; the longest unseen go first, their state in the core.
   private static let most = 40
 
   /// Loads a widget's messages in its engine, made as it first comes.
@@ -346,12 +282,6 @@ final class WidgetHost {
     let idle = drawn.filter { $0.key != key && !$0.value.isDrawn }
     if idle.count > Self.most, let oldest = idle.min(by: { $0.value.seen < $1.value.seen }) { drawn[oldest.key] = nil }
     return widget
-  }
-
-  /// A surface of today's messages, gone.
-  private func drop(_ key: String) {
-    let gone: JSON = ["version": "1.0", "deleteSurface": ["surfaceId": .string(key)]]
-    if let parsed = try? parser.parse(jsonString: gone.text) { processor.process(message: parsed) }
   }
 
   /// What a widget asks of what holds it.
@@ -426,7 +356,7 @@ final class WidgetHost {
     }
   }
 
-  /// An event of a widget in Jot: the agent's word, `#id`s changed elsewhere, or its source fixed.
+  /// An event of a widget: the agent's word, `#id`s changed elsewhere, or its source fixed.
   private func heard(_ e: StoredEvent) {
     switch e.type {
     case "widget.answered":
@@ -446,61 +376,6 @@ final class WidgetHost {
     }
   }
 
-  /// A message with its components as they're drawn now.
-  static func renewed(_ message: JSON) -> JSON {
-    var m = message.object
-    for kind in ["createSurface", "updateComponents"] {
-      if case .object(var inner) = m[kind], let components = inner["components"] {
-        inner["components"] = .array(components.array.map(current))
-        m[kind] = .object(inner)
-      }
-    }
-    return .object(m)
-  }
-
-  /// A component naming a part Switch's catalog dropped, read as the basic part that replaced it
-  /// (switch-ext-kit's catalog): Picture an Image, Stack a Column, Lines a List, Head a heading's
-  /// Text and Empty a caption.
-  private static func current(_ component: JSON) -> JSON {
-    var c = component.object
-    switch component["component"].str {
-    case "Picture":
-      c["component"] = "Image"
-      c["url"] = c.removeValue(forKey: "src") ?? ""
-    case "Stack":
-      c["component"] = "Column"
-    case "Lines":
-      c["component"] = "List"
-    case "Head":
-      let label = c.removeValue(forKey: "label") ?? ""
-      c["component"] = "Text"
-      if let path = label["@path"].string {
-        c["text"] = ["@call": "formatString", "catalogId": .string(HouseBasic.catalog.id), "args": ["value": .string("# ${\(path)}")]]
-      } else if let words = label.string {
-        c["text"] = .string("# " + words)
-      } else {
-        c["text"] = label
-      }
-    case "Empty":
-      c["component"] = "Text"
-      c["text"] = c.removeValue(forKey: "label") ?? ""
-      c["variant"] = "caption"
-    default:
-      return component
-    }
-    c["catalogId"] = .string(HouseBasic.catalog.id)
-    return .object(c)
-  }
-
-  /// Calls one of a widget's extension's tools through the core's `/widgets/<app>/<tool>`, kept in
-  /// the Outbox with an id so a retry never runs it twice, then loads the widget's data again so
-  /// what the press changed shows.
-  private func call(_ surface: String, _ tool: String, _ args: Data) async {
-    guard let app = surface.split(separator: "/").first else { return }
-    await Outbox.shared.call("\(app)/\(tool)", JSON.parse(args) ?? [:])
-    await load(surface)
-  }
-
   /// Calls one of an extension's tools for its widget, a swap or a camera frame (desktop's
   /// widgets/call.ts `callChecked`): its MCP result, or what it said went wrong, thrown.
   func call(_ app: String, _ tool: String, _ args: JSON) async throws -> JSON {
@@ -516,14 +391,6 @@ final class WidgetHost {
     return answer
   }
 
-  /// Calls a widget's tool from one of its parts (Check, Entry, Pick's Set), then loads the widget's
-  /// data again so what it changed shows; what went wrong, thrown.
-  func set(_ surface: String, _ tool: String, _ args: JSON) async throws {
-    guard let app = surface.split(separator: "/").first.map(String.init) else { return }
-    _ = try await call(app, tool, args)
-    await load(surface)
-  }
-
   /// A widget's data comes again when an event it names lands, at most once per 100 ms.
   private func saw(_ e: StoredEvent) {
     heard(e)
@@ -533,7 +400,7 @@ final class WidgetHost {
       Task { await list() }
     }
     let refreshed = placed.filter { _, widget in offered[widget]?.refreshes(on: e.type) == true }
-    for key in refreshed.keys where held(key) != nil {
+    for key in refreshed.keys where drawn[key] != nil {
       guard due.insert(key).inserted else { continue }
       Task {
         try? await Task.sleep(for: .milliseconds(100))
@@ -589,23 +456,7 @@ nonisolated struct Told {
   }
 }
 
-/// A widget's action is one of its extension's tools by name, its resolved context the arguments;
-/// the surface id says whose (`printers/overview`), as desktop's host does.
-nonisolated private final class Actions: ActionHandling, @unchecked Sendable {
-  /// Set once, when the host attaches: calls the tool, on the main actor.
-  var call: @Sendable (_ surface: String, _ tool: String, _ args: Data) -> Void = { _, _, _ in }
-
-  func handle(action: ResolvedAction, from surfaceID: String) {
-    guard case .event(let name, let context, _) = action.identity,
-      let args = try? JSONEncoder().encode(context ?? [:])
-    else { return }
-    call(surfaceID, name, args)
-  }
-
-  func handle(error: RendererError, from surfaceID: String) {}
-}
-
-/// Each placed widget's last messages in Jot, for its first drawing at the next launch.
+/// Each placed widget's last messages, for its first drawing at the next launch.
 enum JotLast {
   private static let folder = URL.cachesDirectory.appending(path: "jot-widgets", directoryHint: .isDirectory)
 

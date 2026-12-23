@@ -833,7 +833,7 @@ pub struct Ctx {
     pub on_picture: OnPicture,
     /// Words on a colored bubble are white; on the gray, ink.
     pub ink: Option<gpui::Hsla>,
-    /// In a widget's cell (A2UI's Text, `widgets/basic/text.tsx`): each block inset from the cell's
+    /// In a widget's cell (`widgets/house/prose.rs`): each block inset from the cell's
     /// edges as a line's words are, a heading a line of its own, no space between blocks but theirs.
     pub cell: bool,
     /// The words' pictures, in order, full screen from the one clicked (`render` fills them).

@@ -51,11 +51,9 @@
 
   /// A tree of the engine's on screen with no engine behind it, and every event its hands send listed
   /// over it: what the UI tests touch. `WIDGET_HANDS` in the environment is the tree's JSON, or
-  /// `sample` for the shared one of every part; a list is the core's messages, with the engine behind them,
-  /// or today's parts' when they've no catalog of Jot's.
+  /// `sample` for the shared one of every part; a list is the core's messages, with the engine behind them.
   struct WidgetHands: View {
     static let tree = ProcessInfo.processInfo.environment["WIDGET_HANDS"]
-    private static let old = tree?.hasPrefix("[") == true && tree?.contains("jotui.") == false
     private static let whole = ProcessInfo.processInfo.environment["WIDGET_WHOLE"] != nil
     /// A core that answers: what `WIDGET_CORE` has under the longest start of the path asked for.
     private static let core = ProcessInfo.processInfo.environment["WIDGET_CORE"].flatMap { JSON.parse($0) }
@@ -105,7 +103,6 @@
         ScrollView {
           VStack(spacing: 0) {
             if Self.tree == "probe" { SliderProbe { heard.append("\($0) \(Self.now)") } }
-            if Self.old { OldPicture(messages: JSON.parse(Data((Self.tree ?? "").utf8))?.array ?? [], column: true) }
             if let widget { JotSurface(widget: widget, spot: Self.whole ? .window : .chat) }
             // A chat's worth under it, so the page scrolls.
             Color.clear.frame(height: 900)
@@ -132,7 +129,7 @@
       .onAppear {
         Stalls.watch()
         Ears.Ear.pressed = { heard.append("(ear: \($0)) \(Self.now)") }
-        guard widget == nil, Self.tree != "probe", !Self.old else { return }
+        guard widget == nil, Self.tree != "probe" else { return }
         if let tree = Self.tree, tree.hasPrefix("[") {
           let made = DrawnWidget(key: "hands/widget", env: Jot.Env(me: "hands"))
           made.heard = { view, event in heard.append("\(view) \(event.json.text) \(Self.now)") }

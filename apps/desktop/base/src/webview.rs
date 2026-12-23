@@ -610,8 +610,7 @@ impl WebView {
                 // Scripts never reach the clipboard on their own.
                 config.preferences().setValue_forKey(Some(&NSNumber::new_bool(false)), ns_string!("javaScriptCanAccessClipboard"));
             }
-            // An app's page runs as a secure context, as A2UI's frame inside the desktop's page does,
-            // so what its permissions grant (camera, microphone, the clipboard) works; the network
+            // An app's page runs as a secure context, so what its permissions grant (camera, microphone, the clipboard) works; the network
             // stays its CSP's and the content rules'.
             if matches!(source, Source::Sandboxed { .. }) {
                 if prefs.respondsToSelector(objc2::sel!(_setSecureContextChecksEnabled:)) {

@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, ElementInputHandler, EntityInputHandler, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement, Pixels, Point,
-    Styled, UTF16Selection, Window, canvas, div, point, prelude::*, px,
+    Styled, UTF16Selection, Window, canvas, div, px,
 };
 use serde_json::{Value, json};
 use switch_view::event::Event;
@@ -239,7 +239,7 @@ pub fn hands(v: &View, own: (f32, f32), p: &Pen, window: &mut Window, cx: &mut A
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Modifiers, size};
+    use gpui::{Modifiers, point, size};
 
     #[test]
     fn a_point_is_in_the_pictures_own_pixels() {

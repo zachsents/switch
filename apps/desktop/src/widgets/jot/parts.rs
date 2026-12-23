@@ -1,5 +1,5 @@
-//! The kit's controls and the house's parts, from a view's fields: each on the function its A2UI part
-//! draws with, told what happened as an `Event`.
+//! The kit's controls and the house's parts, from a view's fields: each drawn by its own function
+//! (`house/`), told what happened as an `Event`.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -19,12 +19,11 @@ use super::opens::{self, Choice};
 use crate::gallery;
 use crate::model3d;
 use crate::widgets::at::At;
-use crate::widgets::basic::{controls, playback};
+use crate::widgets::house::{controls, playback};
 use crate::widgets::charts::{self, calendar, cartesian, data, donut, meter};
 use crate::widgets::host::{Host, Source};
 use crate::widgets::house::{self, diff, feed, lines, pick, row};
 use crate::widgets::media::safe_url;
-use crate::widgets::render::{self, Ctx};
 
 /// The app's grey spinner, turning while it's drawn.
 fn spinner(at: &At, ink: Option<Hsla>, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -364,8 +363,8 @@ fn wheel(v: &View, options: &[Opt], value: &str, p: &Pen, window: &mut Window, c
 
 // ---------------------------------------------------------------- another widget
 
-/// Another widget in its place, whichever format it comes in.
-pub fn widget(v: &View, app: &str, name: &str, input: &Value, p: &Pen, window: &mut Window, cx: &mut App) -> AnyElement {
+/// Another widget in its place.
+pub fn widget(v: &View, app: &str, name: &str, input: &Value, p: &Pen, cx: &mut App) -> AnyElement {
     if app.is_empty() || name.is_empty() || p.depth >= DEEPEST || !cx.has_global::<crate::net::Net>() {
         return div().into_any_element();
     }
@@ -377,17 +376,9 @@ pub fn widget(v: &View, app: &str, name: &str, input: &Value, p: &Pen, window: &
     let mut slot = p.shared.nested.borrow_mut().remove(&v.id).flatten();
     let held = Host::held(&mut slot, &key, p.spot, p.depth + 1, cx);
     p.shared.nested.borrow_mut().insert(v.id.clone(), slot);
-    if let Some(held) = held {
-        held.read(cx).shared.inside.set(true);
-        return div().w_full().child(held).into_any_element();
-    }
-    let Some(surface) = host.read(cx).surface(&key) else { return div().into_any_element() };
-    let mut ctx = Ctx::new(&key, surface, p.look);
-    ctx.in_column = p.spot == Spot::Column;
-    ctx.in_window = p.spot == Spot::Window;
-    ctx.width = p.width;
-    ctx.depth = p.depth + 1;
-    render::surface(&ctx, window, cx)
+    let Some(held) = held else { return div().into_any_element() };
+    held.read(cx).shared.inside.set(true);
+    div().w_full().child(held).into_any_element()
 }
 
 // ---------------------------------------------------------------- the house's parts
@@ -750,7 +741,7 @@ fn chart(v: &View, c: &Chart, p: &Pen, window: &mut Window, cx: &mut App) -> Opt
         }
         Chart::Svg { svg, w, h } => {
             // Drawn once for each drawing: gpui keeps what an image's bytes decode to.
-            let sig = crate::widgets::page::sig_of(svg);
+            let sig = super::html::sig_of(svg);
             let image = at.state(&format!("svg:{sig:x}"), window, cx, |_, _| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.clone().into_bytes()))).read(cx).clone();
             let mut d = div().w_full().max_w(u(*w));
             d.style().aspect_ratio = Some(w / h.max(1.));

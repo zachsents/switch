@@ -1,4 +1,4 @@
-//! One widget written in Jot, where it's shown: its `Ui`, what it asks of the app, its clock, and what
+//! One widget, where it's shown: its `Ui`, what it asks of the app, its clock, and what
 //! only this window knows of it (what has the keyboard, where a scroll is, what's being dragged).
 
 use std::cell::{Cell, RefCell};
@@ -153,7 +153,7 @@ pub struct Holder {
     pub ui: Ui,
     env: Env,
     source: Source,
-    /// Its surface's key, as its host holds it.
+    /// Its key, as its host holds it.
     key: String,
     spot: Spot,
     /// How many widgets it's inside.

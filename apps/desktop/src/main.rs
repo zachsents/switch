@@ -10,7 +10,6 @@ use base::webview;
 #[cfg(not(target_os = "macos"))]
 use platform::menus::{color_panel, native_menu};
 
-mod a2ui;
 mod app;
 mod asks;
 mod smooth;
@@ -243,10 +242,6 @@ fn main() {
                 {
                     shot::start(window.into(), cx);
                     shot::tour(window.into(), cx);
-                    widgets::charts::gallery::shot(cx);
-                    widgets::basic::gallery::shot(cx);
-                    widgets::basic::gallery::diff_shot(cx);
-                    widgets::basic::controls_shot::shot(cx);
                     shot::wheel(window.into(), cx);
                     shot::film(window.into(), cx);
                 }

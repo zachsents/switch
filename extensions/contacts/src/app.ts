@@ -1,6 +1,6 @@
 // Contacts as an extension: its tools, its events, and a person card for chat.
 import type { Database } from "bun:sqlite"
-import { BASIC_CATALOG, defineApp, Log, SWITCH_CATALOG, tool } from "switch-ext-kit"
+import { defineApp, Log, tool } from "switch-ext-kit"
 import type { LogService, ModelsService } from "switch-ext-kit"
 import { Effect, Schema } from "effect"
 
@@ -552,8 +552,6 @@ const pushTool = tool(
     }),
 )
 
-const component = (id: string, rest: Record<string, unknown>) => ({ id, ...rest })
-
 export const contactsApp = defineApp<LogService | ModelsService>({
   name: "contacts",
   version: "1",
@@ -593,33 +591,6 @@ col
   kv @facts
     item ^label ^value
 `,
-      a2ui: () => [
-        { version: "1.0", createSurface: { surfaceId: "person", catalogId: SWITCH_CATALOG } },
-        {
-          version: "1.0",
-          updateComponents: {
-            surfaceId: "person",
-            components: [
-              component("root", {
-                component: "Column",
-                catalogId: BASIC_CATALOG,
-                children: ["name", "facts"],
-              }),
-              component("name", { component: "Title", label: { "@path": "/name" } }),
-              component("facts", {
-                component: "List",
-                catalogId: BASIC_CATALOG,
-                children: { componentId: "fact", path: "/facts" },
-              }),
-              component("fact", {
-                component: "Field",
-                label: { "@path": "label" },
-                value: { "@path": "value" },
-              }),
-            ],
-          },
-        },
-      ],
     },
   ],
 })

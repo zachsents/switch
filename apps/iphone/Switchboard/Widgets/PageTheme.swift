@@ -1,22 +1,12 @@
 import SwiftUI
 import UIKit
 
-/// A page the agent made (the core's gateway/src/page.ts) in the phone's theme: SIS's colors as the
-/// page's variables, dark as the app is (desktop's widgets/page-theme.ts does the same from its
-/// own tokens).
+/// SIS's colors and faces as a web page's variables, for a widget's words in HTML.
 enum PageTheme {
-  /// The style a page keeps its theme in (THEME_ID in the core).
-  private static let style = /<style id="switch-theme">[^<]*<\/style>/
-
-  /// A page with the phone's theme in place of the one it carries; anything else as it is.
-  static func themed(_ page: String) -> String {
-    page.replacing(style, maxReplacements: 1) { _ in "<style id=\"switch-theme\">\(css(dark: true))</style>" }
-  }
-
   /// Words in HTML as a page in the house's type and colors.
   static func page(_ html: String, dark: Bool) -> String {
     """
-    <!doctype html><html><head><meta charset="utf-8"><style id="switch-theme">\(css(dark: dark))</style><style>
+    <!doctype html><html><head><meta charset="utf-8"><style>\(css(dark: dark))</style><style>
     html,body{margin:0;background:transparent}
     body{font:\(Int((SIS.Size.body * SIS.scale).rounded()))px/1.4 var(--font-sans);color:var(--color-ink);overflow-wrap:break-word;-webkit-text-size-adjust:none}
     body>:first-child{margin-top:0}body>:last-child{margin-bottom:0}

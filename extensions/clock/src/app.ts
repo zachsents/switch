@@ -2,15 +2,7 @@
 // they keep time while the app is closed.
 import { readFileSync } from "node:fs"
 import { Context, Effect, Layer, Queue, Ref, Schema } from "effect"
-import {
-  AppEvents,
-  BASIC_CATALOG,
-  defineApp,
-  defineEvent,
-  SWITCH_CATALOG,
-  tool,
-  writeFileAtomic,
-} from "switch-ext-kit"
+import { AppEvents, defineApp, defineEvent, tool, writeFileAtomic } from "switch-ext-kit"
 
 import { parseDuration } from "./duration.ts"
 
@@ -345,6 +337,7 @@ export const clockApp = defineApp<Clocks>({
       },
       tool: "state",
       refresh: [Changed.type],
+      // A line per clock: its mark, its name, its time running live.
       jot: `
 col @clocks
   row
@@ -352,35 +345,6 @@ col @clocks
     text ^name grow truncate
     timer left:^remainingMs elapsed:^elapsedMs asof:@asOf running:^running
 `,
-      // A line per clock, Switch's Line in a List from A2UI's basic catalog: its mark, its name, its
-      // time running live.
-      a2ui: () => [
-        { version: "1.0", createSurface: { surfaceId: "timers", catalogId: SWITCH_CATALOG } },
-        {
-          version: "1.0",
-          updateComponents: {
-            surfaceId: "timers",
-            components: [
-              {
-                id: "root",
-                component: "List",
-                catalogId: BASIC_CATALOG,
-                children: { componentId: "line", path: "/clocks" },
-              },
-              {
-                id: "line",
-                component: "Line",
-                label: { "@path": "name" },
-                running: { "@path": "running" },
-                ringing: { "@path": "ringing" },
-                left: { "@path": "remainingMs" },
-                elapsed: { "@path": "elapsedMs" },
-                asOf: { "@path": "/asOf" },
-              },
-            ],
-          },
-        },
-      ],
     },
   ],
 })

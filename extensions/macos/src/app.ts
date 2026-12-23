@@ -10,16 +10,7 @@ import { homedir, hostname } from "node:os"
 import path from "node:path"
 import { Effect, Schema } from "effect"
 
-import {
-  AppEvents,
-  answer,
-  defineApp,
-  Rejected,
-  defineEvent,
-  MCP_CATALOG,
-  surface,
-  tool,
-} from "switch-ext-kit"
+import { AppEvents, answer, defineApp, Rejected, defineEvent, tool } from "switch-ext-kit"
 import { decode } from "./barcodes.ts"
 import { textedCode } from "./codes.ts"
 import { fillBoxes, readText } from "./pictures.ts"
@@ -36,8 +27,7 @@ import { Device, deviceLooked, moreTools, watchDevice } from "./more.ts"
 import * as procs from "./procs.ts"
 import { diskEvents, diskLooked, diskTool, makeRoomTool, watchDisk } from "./upkeep.ts"
 import { picture } from "./picture.ts"
-import { vitalsJot } from "./vitals-widget/jot.ts"
-import { ratio, vitalsPage } from "./vitals-widget/page.ts"
+import { ratio, vitalsJot } from "./vitals-widget/jot.ts"
 import { unsavedRepos } from "./vitals-widget/repos.ts"
 import { alerting, alerts, notable, read, reading } from "./vitals.ts"
 import type { Reading } from "./vitals.ts"
@@ -259,12 +249,10 @@ const stateChanged = (
   )
 }
 
-// Vitals: read every minute, an event every five or when something worth a glance changes. Its
-// widget's page is made as the extension starts: Bun runs no macros from an installed package.
+// Vitals: read every minute, an event every five or when something worth a glance changes.
 
 const mac = await thisMac()
 const drawn = picture(mac.look)
-const page = vitalsPage(mac.name, drawn.svg, mac.battery)
 const jot = vitalsJot(mac.name, drawn, mac.battery)
 
 let latest: Reading | null = null
@@ -946,17 +934,6 @@ export const macosApp = defineApp({
       tool: "vitals",
       refresh: [Vitals.type],
       jot,
-      a2ui: () =>
-        surface("vitals", MCP_CATALOG, [
-          {
-            id: "root",
-            component: "McpApp",
-            title: mac.name,
-            htmlContent: page,
-            // The tool's whole result, as MCP Apps' tool-result.
-            data: { paths: { toolResult: "/" } },
-          },
-        ]),
     },
   ],
 })

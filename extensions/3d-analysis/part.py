@@ -44,7 +44,6 @@ import sbmcp
 from server import app, config, part_home
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BASIC = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
 UNITS = (("_mm", "mm"), ("_deg", "°"), ("_pct", "%"), ("_cm", "cm"), ("_in", "in"))
 REST_S = 1.5
 """How long the user's values rest before they're told."""
@@ -709,24 +708,7 @@ def part_build(script: str, sliders: list = None, toggles: list = None, choices:
     return change(script, values, params or None, by="user")
 
 
-app.widget("part", "Part", lambda: sbmcp.surface("part", [
-    {"id": "root", "component": "Column", "catalogId": BASIC, "children": ["view", "sliders", "toggles", "choices"]},
-    {"id": "view", "component": "Model", "src": {"@path": "/src"}, "name": {"@path": "/name"},
-     "material": {"@path": "/material"}, "color": {"@path": "/color"}, "layer": {"@path": "/layer"},
-     "error": {"@path": "/error"},
-     "action": {"event": {"name": "part_build", "context": {
-         "script": {"@path": "/script"}, "params": {"@path": "/params"}, "sliders": {"@path": "/sliders"},
-         "toggles": {"@path": "/toggles"}, "choices": {"@path": "/choices"}}}}},
-    {"id": "sliders", "component": "Column", "catalogId": BASIC, "children": {"componentId": "slider", "path": "/sliders"}},
-    {"id": "slider", "component": "Slider", "catalogId": BASIC, "label": {"@path": "label"}, "value": {"@path": "value"},
-     "min": {"@path": "min"}, "max": {"@path": "max"}, "steps": {"@path": "steps"}, "unit": {"@path": "unit"}},
-    {"id": "toggles", "component": "Column", "catalogId": BASIC, "children": {"componentId": "toggle", "path": "/toggles"}},
-    {"id": "toggle", "component": "CheckBox", "catalogId": BASIC, "label": {"@path": "label"}, "value": {"@path": "value"}},
-    {"id": "choices", "component": "Column", "catalogId": BASIC, "children": {"componentId": "choice", "path": "/choices"}},
-    {"id": "choice", "component": "ChoicePicker", "catalogId": BASIC, "label": {"@path": "label"},
-     "value": {"@path": "value"}, "options": {"@path": "options"}, "variant": "mutuallyExclusive",
-     "displayStyle": "chips"},
-]), tool="part", refresh=["analysis.part"], jot="""
+app.widget("part", "Part", tool="part", refresh=["analysis.part"], jot="""
 col gap:3
   model src:@src name:@name error:@error material:@material color:@color layer:@layer live !part_build args:script,params,sliders,toggles,choices
   col @sliders gap:2

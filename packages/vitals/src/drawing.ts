@@ -1,8 +1,7 @@
 // A machine drawn isometric for the vitals widget's picture: what each extension draws its machines
 // with (their picture.ts), to their sizes in millimetres, lit from the front left. Each part is an
 // extruded rounded rectangle; its sides and top are shaded by which way they face. What's drawn is
-// written two ways as it's drawn: as SVG, for the widget's page, and as the script of a Jot `canvas`
-// (its calls: Jot's docs/ESCAPES.md), for its Jot.
+// written as the script of a Jot `canvas` (its calls: Jot's docs/ESCAPES.md).
 export type V3 = readonly [number, number, number]
 
 export const C = Math.cos(Math.PI / 6)
@@ -76,9 +75,6 @@ export const point = (p: Plane, a: number, b: number, t = 0): V3 =>
 
 type Point = readonly [number, number]
 
-const path = (points: readonly Point[]) =>
-  `M${points.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join("L")}Z`
-
 /** Colours along a straight line on the picture's plane. */
 export interface Gradient {
   readonly from: Point
@@ -150,10 +146,10 @@ const offBlend = (a: Stop, b: Stop, p: Stop) => {
   )
 }
 
-// The page's rim round a cap is black at 16% in light and nothing in dark. A canvas's script isn't
-// told which it's in, only given the ink by name, near black in light and near white in dark: so its
-// rim is two strokes, black and then ink, as much of each as leaves a cap this bright 16% darker in
-// light and as it was in dark.
+// A cap's rim is meant as black at 16% in light and nothing in dark. A canvas's script isn't told
+// which it's in, only given the ink by name, near black in light and near white in dark: so its rim
+// is two strokes, black and then ink, as much of each as leaves a cap this bright 16% darker in light
+// and as it was in dark.
 const RIM = 0.16
 const INK = { light: 10, dark: 237 }
 const rim = (color: string) => {
@@ -164,7 +160,7 @@ const rim = (color: string) => {
 }
 
 // A shadow's spread by its blur: Tukey's scale (4.91) over how far a step on the ground's plane
-// moves its edge on the page (cos 30°).
+// moves its edge in the picture (cos 30°).
 const SOFT = 5.67
 
 // What the script draws with. `f` is a rounded rectangle on a plane as path data: the plane's two
@@ -186,11 +182,9 @@ const cap = (d, fill, dark, ink) => {
 const band = (d, fill) => shape(d, { fill, stroke: fill, width: px, join: "round" })
 const flat = (z, draw) => (save(), translate(0, -z), scale(1.2247, .7071), rotate(Math.PI / 4), draw(), restore())`
 
-/** What's drawn so far, back to front, and how far it reaches on the page. */
+/** What's drawn so far, back to front, and how far it reaches in the picture. */
 export class Drawing {
-  private readonly parts: string[] = []
-  private readonly defs: string[] = []
-  /** The same as the script's calls, and the axes of the planes they lie on, by the name each has there. */
+  /** The script's calls, and the axes of the planes they lie on, by the name each has there. */
   private readonly calls: string[] = []
   private readonly axes = new Map<string, string>()
   private minX = Infinity
@@ -205,20 +199,6 @@ export class Drawing {
     this.minY = Math.min(this.minY, q[1])
     this.maxY = Math.max(this.maxY, q[1])
     return q
-  }
-
-  /** `fill` as SVG names it. */
-  private painted(fill: string | Gradient) {
-    if (typeof fill === "string") {
-      return fill
-    }
-    const id = `g${this.defs.length}`
-    const [[x1, y1], [x2, y2]] = [fill.from, fill.to]
-    const stops = fill.stops.map(([at, c]) => `<stop offset="${at}" stop-color="${c}"/>`)
-    this.defs.push(
-      `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${x1.toFixed(2)}" y1="${y1.toFixed(2)}" x2="${x2.toFixed(2)}" y2="${y2.toFixed(2)}">${stops.join("")}</linearGradient>`,
-    )
-    return `url(#${id})`
   }
 
   /** The script's name for a plane's axes. */
@@ -236,34 +216,27 @@ export class Drawing {
 
   /** A flat rounded rectangle in `plane`, with a pixel's line round it in `edge` if there's one. */
   face(plane: Plane, w: number, h: number, r: number, fill: string | Gradient, edge?: string) {
-    const points = outline(w, h, r).map((o) => this.project(point(plane, o.a, o.b)))
-    const line =
-      edge === undefined
-        ? ""
-        : ` stroke="${edge}" stroke-width="1" vector-effect="non-scaling-stroke"`
-    this.parts.push(`<path d="${path(points)}" fill="${this.painted(fill)}"${line}/>`)
+    for (const o of outline(w, h, r)) {
+      this.project(point(plane, o.a, o.b))
+    }
     const how =
       edge === undefined ? ink(fill) : `{ fill: ${ink(fill)}, stroke: "${edge}", width: px }`
     this.calls.push(`shape(${this.rounded(plane, w, h, r)}, ${how})`)
   }
 
-  /** A soft shadow under a footprint `width` × `depth`, its strength the page's `--shadow`. */
+  /** A soft shadow under a footprint `width` × `depth`. */
   shadow(width: number, depth: number, r: number) {
     const blur = Math.max(width, depth) * 0.035
     const [w, d] = [width * 1.02, depth * 1.02]
     const plane = { at: [0, 0, 0], ...FLAT } as const
-    const points = outline(w, d, r).map((o) => this.project(point(plane, o.a, o.b)))
-    this.defs.push(
-      `<filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${blur.toFixed(1)}"/></filter>`,
-    )
-    this.parts.push(
-      `<path d="${path(points)}" fill="#000" filter="url(#soft)" style="opacity:var(--shadow)"/>`,
-    )
+    for (const o of outline(w, d, r)) {
+      this.project(point(plane, o.a, o.b))
+    }
     // A canvas has no blur: footprints over one another, from past its edge to inside it, spaced as a
-    // blur's edge falls off (Tukey's lambda, near a Gaussian's quantiles), add up to the page's 28% in
-    // light. Not more of them, each fainter: at 2/255 the web and the apps round each apart, and it
-    // shows. In dark they stay at 28% where the page has 80%, as its script isn't told which it's in:
-    // on a ground that dark, at most 10 levels of 255 lighter.
+    // blur's edge falls off (Tukey's lambda, near a Gaussian's quantiles), add up to 28% in light.
+    // Not more of them, each fainter: at 2/255 the web and the apps round each apart, and it shows.
+    // In dark they stay at 28% where 80% would suit, as the script isn't told which it's in: on a
+    // ground that dark, at most 10 levels of 255 lighter.
     this.calls.push(
       `for (let i = .5; i < 21; i++) {
   const e = ${num(SOFT * blur)} * ((1 - i / 21) ** .14 - (i / 21) ** .14)
@@ -312,15 +285,7 @@ export class Drawing {
         const o = ring[i % ring.length]
         return shade(finish, o ? add(normal(o), scale(up, tilt)) : up)
       })
-      // The page's is drawn piece by piece, each piece's edge in its own colour over the seams.
-      for (let k = 0; k + 1 < run.length; k += 1) {
-        const quad = [lower[k], lower[k + 1], upper[k + 1], upper[k]].flatMap((p) => (p ? [p] : []))
-        const c = colors[k] ?? "#000"
-        this.parts.push(
-          `<path d="${path(quad)}" fill="${c}" stroke="${c}" stroke-width="1" vector-effect="non-scaling-stroke"/>`,
-        )
-      }
-      // The script's is one shape. Seen along the way it's drawn out, it turns one way from edge to
+      // It's one shape. Seen along the way it's drawn out, it turns one way from edge to
       // edge, so one gradient straight across that way shades it smoothly.
       const [ex, ey] = iso(up)
       const long = Math.hypot(ex, ey)
@@ -362,7 +327,6 @@ export class Drawing {
           [1, tint(color, -0.06)],
         ],
       }
-      this.parts.push(`<path class="cap" d="${path(cap)}" fill="${this.painted(fill)}"/>`)
       const top = { ...plane, at: point(plane, 0, 0, capT) }
       this.calls.push(
         `cap(${this.rounded(top, w - 2 * round, h - 2 * round, r - round)}, ${ink(fill)}, ${rim(color)})`,
@@ -374,17 +338,18 @@ export class Drawing {
 
   /** Rectangles lying flat at height `z`, all in `fill`: a keyboard's keys. */
   cells(z: number, cells: readonly Cell[], fill: string) {
-    const outlines = cells.map(({ x, y, w, d }) => {
+    for (const { x, y, w, d } of cells) {
       const corners: V3[] = [
         [x, y, z],
         [x + w, y, z],
         [x + w, y + d, z],
         [x, y + d, z],
       ]
-      return path(corners.map((c) => this.project(c)))
-    })
-    this.parts.push(`<path d="${outlines.join("")}" fill="${fill}"/>`)
-    // The script's, a run of alike ones evenly apart as one: the first, how many, and how far apart.
+      for (const c of corners) {
+        this.project(c)
+      }
+    }
+    // A run of alike ones evenly apart as one: the first, how many, and how far apart.
     const runs: { first: Cell; n: number; step: number }[] = []
     for (const c of cells.toSorted((a, b) => a.y - b.y || a.x - b.x)) {
       const last = runs.at(-1)
@@ -410,13 +375,9 @@ export class Drawing {
     )
   }
 
-  /** Lines through `runs` of points on the page, in black. */
+  /** Lines through `runs` of points in the picture, in black. */
   lines(runs: readonly (readonly Point[])[], { width, opacity }: Stroke) {
-    const d = runs.map((run) => path(run).slice(0, -1)).join("")
     const w = num(width)
-    this.parts.push(
-      `<path d="${d}" fill="none" stroke="#000" stroke-width="${w}" stroke-linecap="round" opacity="${num(opacity)}"/>`,
-    )
     this.calls.push(
       `shape("${runs.map((run) => trail(thin(run, offLine, 0.04))).join("")}", { stroke: "#000", width: ${w}, cap: "round", alpha: ${num(opacity)} })`,
     )
@@ -446,16 +407,6 @@ export class Drawing {
       readonly under: string | Gradient
     },
   ) {
-    const id = `m${this.defs.length}`
-    this.defs.push(
-      `<mask id="${id}" maskUnits="userSpaceOnUse" x="-1" y="-1" width="2" height="2"><rect x="-1" y="-1" width="2" height="2" fill="#fff"/><circle cx="${num(bite.x)}" cy="${num(bite.y)}" r="${num(bite.r)}" fill="#000"/></mask>`,
-    )
-    const t = `matrix(${(C * size).toFixed(3)} ${(size / 2).toFixed(3)} ${(-C * size).toFixed(3)} ${(size / 2).toFixed(3)} 0 ${(-z).toFixed(3)})`
-    const copy = (dy: number, fill: string) =>
-      `<g transform="translate(0 ${dy.toFixed(4)})">${shapes.map((d) => `<path d="${d}" fill="${fill}"/>`).join("")}</g>`
-    this.parts.push(
-      `<g transform="${t}"><g mask="url(#${id})">${copy(shift, lit)}${copy(0, dark)}</g></g>`,
-    )
     this.calls.push(
       `flat(${num(z)}, () => {
   scale(${num(size)})
@@ -472,41 +423,23 @@ export class Drawing {
     )
   }
 
-  /** Where it lies on the page: its left, its top, its width and its height, `margin` round it. */
-  private box(margin: number) {
-    return [
-      this.minX - margin,
-      this.minY - margin,
-      this.maxX - this.minX + 2 * margin,
-      this.maxY - this.minY + 2 * margin,
-    ] as const
-  }
-
-  /** Both ways of it, `margin` round it. */
+  /** The canvas's script, `margin` round what's drawn: as large as fits, in its middle. */
   done(margin: number): Picture {
-    return { svg: this.svg(margin), script: this.script(margin) }
-  }
-
-  private svg(margin: number) {
-    const [x, y, w, h] = this.box(margin)
-    return `<svg viewBox="${x.toFixed(1)} ${y.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}" role="img" aria-hidden="true"><defs>${this.defs.join("")}</defs>${this.parts.join("")}</svg>`
-  }
-
-  /** The canvas's script: as large as fits, in its middle, as the page's SVG. */
-  private script(margin: number) {
-    const [x, y, w, h] = this.box(margin)
+    const [x, y] = [this.minX - margin, this.minY - margin]
+    const [w, h] = [this.maxX - this.minX + 2 * margin, this.maxY - this.minY + 2 * margin]
     const axes = [...this.axes].map(([v, name]) => `${name} = [${v}]`)
-    return `still(() => {
+    return {
+      script: `still(() => {
 const k = Math.min(w / ${num(w, 1)}, h / ${num(h, 1)}), px = 1 / k, ${axes.join(", ")}
 ${HELPERS}
 translate(w / 2, h / 2), scale(k), translate(${num(-x - w / 2, 1)}, ${num(-y - h / 2, 1)})
 ${this.calls.join("\n")}
-})`
+})`,
+    }
   }
 }
 
-/** A machine's picture: SVG markup, and the script of a Jot `canvas` that draws the same. */
+/** A machine's picture: the script of a Jot `canvas` that draws it. */
 export interface Picture {
-  readonly svg: string
   readonly script: string
 }

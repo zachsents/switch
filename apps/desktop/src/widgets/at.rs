@@ -1,6 +1,5 @@
-//! Where a part is drawn, whichever format it came in (A2UI's components, `render.rs`; Jot's tree,
-//! `jot/`): its look, and the key its elements' ids and what it keeps between frames hang on. The
-//! parts' drawing (`house/`, `basic/`, `charts/`) takes one, with what they show already read.
+//! Where a part is drawn: its look, and the key its elements' ids and what it keeps between frames hang
+//! on. The parts' drawing (`house/`, `charts/`) takes one, with what they show already read.
 
 use std::time::Duration;
 
@@ -42,7 +41,7 @@ impl At {
         window.use_keyed_state(self.id(tag), cx, init)
     }
 
-    /// The view drawing the part draws again every `ms` while it's drawn (`use-now.ts`).
+    /// The view drawing the part draws again every `ms` while it's drawn.
     pub fn tick(&self, ms: u64, window: &mut Window, cx: &mut App) {
         self.state(&format!("tick:{ms}"), window, cx, move |_, cx| {
             cx.spawn(async move |this, cx| {
@@ -56,11 +55,6 @@ impl At {
             .detach();
             Tick
         });
-    }
-
-    /// The running mark at the beat's step; the surface draws again eight times a second while it runs.
-    pub fn runner(&self, window: &mut Window, cx: &mut App) -> AnyElement {
-        self.runner_sized(14., window, cx)
     }
 
     pub fn runner_sized(&self, size: f32, window: &mut Window, cx: &mut App) -> AnyElement {

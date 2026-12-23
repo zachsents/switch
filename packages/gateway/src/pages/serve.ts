@@ -12,7 +12,7 @@ import { datedOf, ics } from "./events.ts"
 import { Pages } from "./pages.ts"
 import { PageBody, PageEvent, allPages } from "./records.ts"
 import type { PageRow } from "./records.ts"
-import { PLAYER_HASH, SPY_HASH, blankPage, escape, imageAt, missing, render } from "./render.ts"
+import { SPY_HASH, blankPage, escape, imageAt, missing, render } from "./render.ts"
 
 /** Every answer: the token never leaves in a referrer, and nothing indexes it. */
 const PRIVATE = {
@@ -21,10 +21,10 @@ const PRIVATE = {
   "X-Content-Type-Options": "nosniff",
   "Cache-Control": "no-cache",
 }
-/** A document or a surface runs nothing but its outline's and its sound players' own scripts. */
+/** A document runs nothing but its outline's own script. */
 const policyOf = (scripts: string) =>
   `default-src 'none'; script-src ${scripts}; img-src 'self' https: data:; media-src 'self' https:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
-const STATIC_POLICY = policyOf(`'${SPY_HASH}' '${PLAYER_HASH}'`)
+const STATIC_POLICY = policyOf(`'${SPY_HASH}'`)
 /** A widget's page runs Jot's renderer, by its hash; its own script, if any, in a wasm sandbox in a worker. */
 export const jotPolicy = (drawn: JotDrawn) =>
   drawn.scripted

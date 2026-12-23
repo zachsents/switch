@@ -10,15 +10,12 @@ import { Effect, Queue, Schema } from "effect"
 import {
   AppEvents,
   answer,
-  BASIC_CATALOG,
   Caller,
   defineApp,
   defineEvent,
   Host,
-  mcpApp,
   Models,
   Rejected,
-  surface,
   Switch,
   tool,
 } from "switch-ext-kit"
@@ -37,8 +34,6 @@ import { concerns, DEFAULT_SESSION, ITEM_EVENTS, openCards } from "./open-cards.
 import * as secrets from "./secrets.ts"
 import { newestHeld, onHeld } from "./session.ts"
 import { parseKey, withTab } from "./tab.ts"
-import { tabHtml } from "./view/build.ts"
-import { NOTHING } from "./view/held.ts"
 import { act, OPS } from "./ops.ts"
 import { askedField, consented, guard, marked } from "./personal.ts"
 import type { Decide, Done } from "./common.ts"
@@ -585,16 +580,16 @@ const secretTool = tool(
     }),
 )
 
+/** Said where the picture would be when nothing is held. */
+const NOTHING = "Nothing is held for you right now: a tab shows here when it waits on you"
+
 /** The session a view shows: the one asked for, else the newest held for the user. */
 export const shown = (session: string | undefined) => {
   const name = session ?? newestHeld()
   if (name === null || name === "") {
-    // The tab widget asks every couple of seconds, held or not: nothing held is its answer, a refusal
-    // the widget shows as words, never the extension failing.
-    throw new Rejected({
-      reason: "Nothing is held for you right now: a tab shows here when it waits on you",
-      check: true,
-    })
+    // Nothing held is an answer the tab widget gets, a refusal it shows as words, never the
+    // extension failing.
+    throw new Rejected({ reason: NOTHING, check: true })
   }
   return name
 }
@@ -735,9 +730,6 @@ const previewTool = tool(
     }),
 )
 
-// Built when the extension starts: Bun runs no macros from an installed package.
-const html = tabHtml(APP)
-
 const tabWidget: WidgetDef = {
   name: "tab",
   title: "Tab",
@@ -753,8 +745,8 @@ const tabWidget: WidgetDef = {
     preferred: { cols: 6, rows: 4 },
     grows: true,
   },
-  // As the page does (view/tab.ts): no picture is asked for until a tab is held, and they come
-  // faster for 5 s after what the user does in it.
+  // No picture is asked for until a tab is held, and they come faster for 5 s after what the user
+  // does in it.
   jot: `
 meta private
 feed when:@session tool:view args:session every:#every ratio:1.6 interactive !input
@@ -769,13 +761,6 @@ on("input", () => {
 })
 \`\`\`
 `,
-  a2ui: () =>
-    mcpApp("tab", {
-      title: "Tab",
-      html,
-      toolResult: "/",
-      allowedTools: [`${APP}_view`, `${APP}_input`],
-    }),
 }
 
 // A web page's picture, edge to edge; a click opens the page.
@@ -809,23 +794,6 @@ const previewWidget: WidgetDef = {
 link href:@url
   image src:@image alt:@title fit:cover aspect:[1.6]
 `,
-  a2ui: () =>
-    surface("preview", BASIC_CATALOG, [
-      {
-        id: "root",
-        component: "Button",
-        variant: "borderless",
-        child: "picture",
-        action: { functionCall: { "@call": "openUrl", args: { url: { "@path": "/url" } } } },
-      },
-      {
-        id: "picture",
-        component: "Image",
-        url: { "@path": "/image" },
-        description: { "@path": "/title" },
-        fit: "cover",
-      },
-    ]),
 }
 
 export const browserApp = defineApp<ModelsService | AsksService>({

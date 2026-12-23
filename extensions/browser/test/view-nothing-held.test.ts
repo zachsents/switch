@@ -1,5 +1,5 @@
-// The tab widget asks for the held tab every couple of seconds; with none held (Dec 18, 25 in a minute)
-// that is a refusal it shows as words, never an error filed against the extension.
+// The tab widget asks for the held tab's picture; with none held (Dec 18, 25 in a minute) that is a
+// refusal it shows as words, never an error filed against the extension.
 import { expect, test } from "bun:test"
 import { Rejected } from "switch-ext-kit"
 

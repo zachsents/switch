@@ -228,7 +228,7 @@ struct StreamScreen: View {
     let kind = Self.kind(kind, src)
     Color.black.aspectRatio(ratio, contentMode: .fit).frame(maxWidth: .infinity)
       .overlay {
-        if let url = HouseBasic.media(src) {
+        if let url = MediaLink.url(src) {
           switch kind {
           case "hls": LivePlayer(url: url, on: phase != .background, framed: framed) { error = $0 }
           case "whep": WhepPage(url: url)
@@ -243,7 +243,7 @@ struct StreamScreen: View {
         }
       }
       .task(id: Asking(src: src, every: every, on: phase == .active)) {
-        guard phase == .active, kind != "hls", kind != "whep", let url = HouseBasic.media(src) else { return }
+        guard phase == .active, kind != "hls", kind != "whep", let url = MediaLink.url(src) else { return }
         await pictures(url)
       }
   }
@@ -477,10 +477,10 @@ struct JotVideo: View {
   @Environment(\.jot) private var widget
 
   var body: some View {
-    if let url = HouseBasic.media(video.src) {
+    if let url = MediaLink.url(video.src) {
       VideoBox(
-        url: url, poster: HouseBasic.media(video.poster), autoplay: video.autoplay, muted: video.muted, again: video.again,
-        captions: HouseBasic.media(video.captions), played: { widget?.send(node.id, .played($0)) },
+        url: url, poster: MediaLink.url(video.poster), autoplay: video.autoplay, muted: video.muted, again: video.again,
+        captions: MediaLink.url(video.captions), played: { widget?.send(node.id, .played($0)) },
         failed: { widget?.send(node.id, .fault($0, line: nil)) }
       )
       .frame(height: own ? SIS.video : nil)
@@ -505,7 +505,7 @@ struct JotAudio: View {
           if !audio.by.isEmpty { Text(audio.by).font(SIS.text(SIS.Size.caption)).foregroundStyle(SIS.ink2).lineLimit(1) }
         }
       }
-      AudioLine(url: HouseBasic.media(audio.src)) { widget?.send(node.id, .played($0)) }
+      AudioLine(url: MediaLink.url(audio.src)) { widget?.send(node.id, .played($0)) }
     }
     .accessibilityElement(children: .contain)
   }

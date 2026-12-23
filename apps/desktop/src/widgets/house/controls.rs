@@ -1,159 +1,22 @@
-//! A2UI's controls as the house's fields (the desktop's `widgets/basic/`): TextField
-//! (`text-field.tsx`), CheckBox (`check-box.tsx`), ChoicePicker (`choice-picker.tsx`), Slider
-//! (`slider.tsx`, `track.tsx`) and DateTimeInput (`date-time-input.tsx`). Each is a line with its
-//! label in ink2 and a line-2 under the cell, the whole cell the field's; what's typed or chosen
-//! goes to the data model as it changes (two-way binding, `held.ts`), and what its checks find
-//! wrong shows under it.
+//! The house's controls: the box to tick and the round one to choose; the track, its slide machined, a
+//! dial with teeth or a gallery's; the drum a slider's figure turns on; and a day and a time, typed in
+//! their parts or picked from a calendar.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    AnyElement, App, Bounds, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
     Pixels, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px, relative,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use ui_sdk::components::date_input::{DateInputSegmentType, HourCycle, TextFieldAlign, TimeInput, TimeInputGranularity, TimeInputOptions};
 use ui_sdk::components::date_picker::{CalendarValue, DatePicker, DatePickerContentProps, DatePickerOptions, DatePickerValue};
-use ui_sdk::components::input::{Input, InputOptions, TextFieldKind, Textarea, TextareaOptions};
 
-use switch_ui::kit::{self, Btn};
+use switch_ui::kit;
 use switch_ui::look::{Look, u};
 use crate::widgets::at::At;
-use crate::widgets::basic::{check_mark, data, held, line2_b, problems, share};
-use crate::widgets::render::Ctx;
-
-/// A field's words, the model's shown at once when it changes, what's typed written back.
-pub struct Field {
-    pub one: Option<Entity<Input>>,
-    pub many: Option<Entity<Textarea>>,
-    seen: String,
-}
-
-impl Field {
-    fn text(&self, cx: &App) -> String {
-        match (&self.one, &self.many) {
-            (Some(i), _) => i.read(cx).get_value().to_string(),
-            (_, Some(t)) => t.read(cx).get_value().to_string(),
-            _ => String::new(),
-        }
-    }
-}
-
-/// A field keyed to a part, kept in step with the model's value; `on_type` hears what's typed.
-fn field(
-    c: &Value,
-    ctx: &Ctx,
-    tag: &str,
-    value: &str,
-    kind: Option<TextFieldKind>,
-    placeholder: &str,
-    on_type: Rc<dyn Fn(String, &mut Window, &mut App)>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<Field> {
-    let (start, placeholder) = (value.to_string(), placeholder.to_string());
-    let state = ctx.state(c, tag, window, cx, move |window, cx: &mut Context<Field>| {
-        let f = on_type.clone();
-        let (one, many) = match kind {
-            Some(kind) => {
-                let opts = InputOptions::default()
-                    .default_value(start.clone())
-                    .placeholder(placeholder.clone())
-                    .kind(kind)
-                    .field_style(kit::field_style())
-                    .on_value_change(move |v, _, window, cx| f(v.to_string(), window, cx));
-                (Some(cx.new(|cx| Input::new(opts, window, cx))), None)
-            }
-            None => {
-                let opts = TextareaOptions::default()
-                    .default_value(start.clone())
-                    .placeholder(placeholder.clone())
-                    .rows(3)
-                    .field_style(kit::field_style())
-                    .on_value_change(move |v, _, window, cx| f(v.to_string(), window, cx));
-                (None, Some(cx.new(|cx| Textarea::new(opts, window, cx))))
-            }
-        };
-        Field { one, many, seen: start }
-    });
-    // Whatever the model holds next shows at once.
-    let (seen, now) = {
-        let s = state.read(cx);
-        (s.seen.clone(), s.text(cx))
-    };
-    if seen != value {
-        if now != value {
-            let s = state.read(cx);
-            let v = value.to_string();
-            if let Some(i) = s.one.clone() {
-                i.update(cx, |i, cx| i.set_value(v, Default::default(), window, cx));
-            } else if let Some(t) = s.many.clone() {
-                t.update(cx, |t, cx| t.set_value(v, Default::default(), window, cx));
-            }
-        }
-        state.update(cx, |s, _| s.seen = value.to_string());
-    }
-    state
-}
-
-fn field_part(f: &Entity<Field>, label: &str, l: &Look, cx: &App) -> AnyElement {
-    let s = f.read(cx);
-    let label = SharedString::from(label.to_string());
-    match (&s.one, &s.many) {
-        (Some(i), _) => Input::root(i, cx).text_color(l.ink).when(!label.is_empty(), |d| d.aria_label(label.clone())).flex_1().min_w_0().h(u(24.)).text_size(u(13.)).line_height(u(16.)).into_any_element(),
-        (_, Some(t)) => Textarea::root(t, cx).text_color(l.ink).when(!label.is_empty(), |d| d.aria_label(label.clone())).w_full().min_w_0().text_size(u(13.)).line_height(u(16.)).into_any_element(),
-        _ => div().into_any_element(),
-    }
-}
-
-/// The words of a value a field takes: a figure or a flag as written.
-fn words(v: &Value) -> String {
-    crate::a2ui::words_of(v)
-}
-
-pub fn text_field(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
-    let value = words(&ctx.scope.prop(c, "value"));
-    let label = ctx.scope.words(c, "label");
-    let placeholder = ctx.scope.words(c, "placeholder");
-    let variant = ctx.scope.text(c, "variant");
-    let long = variant == "longText";
-    let kind = match variant.as_str() {
-        "number" => Some(TextFieldKind::Number),
-        "obscured" => Some(TextFieldKind::Password),
-        "longText" => None,
-        _ => Some(TextFieldKind::Text),
-    };
-    let writer = ctx.writer(c, "value").map(Rc::new);
-    let on_type: Rc<dyn Fn(String, &mut Window, &mut App)> = Rc::new(move |v, _, cx| {
-        if let Some(w) = &writer {
-            w(Value::String(v), cx);
-        }
-    });
-    let f = field(c, ctx, "text", &value, kind, &placeholder, on_type, window, cx);
-    let focus = f.clone();
-    let part = field_part(&f, &label, &ctx.look, cx);
-    let line = div()
-        .id(ctx.id(c, "line"))
-        .flex()
-        .px(u(8.))
-        .text_size(u(13.))
-        .line_height(u(16.))
-        .cursor_text()
-        .on_click(move |_, window, cx| {
-            let s = focus.read(cx);
-            if let Some(i) = s.one.clone() {
-                i.update(cx, |i, cx| i.focus(window, cx));
-            } else if let Some(t) = s.many.clone() {
-                t.update(cx, |t, cx| t.focus(window, cx));
-            }
-        })
-        .map(|d| if long { d.flex_col().pb(u(4.)) } else { d.min_h(u(24.)).items_center().gap(u(10.)) })
-        .when(!label.is_empty(), |d| d.child(div().flex_none().text_color(l.ink2).when(long, |d| d.flex().h(u(24.)).items_center()).child(label)))
-        .child(part);
-    share(line2_b(div().flex().flex_col(), &l), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
-}
+use crate::widgets::house::{check_mark, data};
 
 /// A box to tick, a small raised key on its ledge; ticked, it's down and solid ink with a check;
 /// lit under the pointer while it isn't.
@@ -186,172 +49,6 @@ fn box_face(d: gpui::Stateful<gpui::Div>, on: bool, l: &Look) -> gpui::Stateful<
         .justify_center()
         .border_1()
         .map(|d| if on { d.border_color(l.ink).bg(ink_face).shadow(down) } else { d.border_color(l.key_border).bg(switch_ui::kit::key_fill(l)).shadow(switch_ui::kit::raised(l)).hover(move |s| s.bg(lit_face)) })
-}
-
-pub fn check_box(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
-    let (on, set) = held(c, ctx, "value", Value::Bool(ctx.flag_of(c, "value")), window, cx);
-    let on = on.as_bool() == Some(true);
-    let label = ctx.scope.words(c, "label");
-    let flip = set.clone();
-    // Base UI's Checkbox: the box a checkbox, Tab and Space; the whole line ticks it.
-    let tick = tick_box(ctx.id(c, "tick"), on, &l)
-        .role(gpui::Role::CheckBox)
-        .aria_label(label.clone())
-        .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            flip(Value::Bool(!on), cx)
-        });
-    let line = div()
-        .id(ctx.id(c, "box"))
-        .flex()
-        .min_h(u(24.))
-        .items_center()
-        .gap(u(10.))
-        .px(u(8.))
-        .text_size(u(13.))
-        .line_height(u(16.))
-        .text_color(l.ink)
-        .hover(kit::lit(&l))
-        .on_click(move |_, _, cx| set(Value::Bool(!on), cx))
-        .child(tick)
-        .child(div().flex_1().min_w_0().child(label));
-    share(line2_b(div().flex().flex_col(), &l), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
-}
-
-/// What's chosen, as A2UI's own reads it: a list of values, or one.
-fn chosen_of(v: &Value) -> Vec<String> {
-    match v {
-        Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
-        Value::String(s) => vec![s.clone()],
-        _ => vec![],
-    }
-}
-
-pub fn choice_picker(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
-    let (chosen, set) = held(c, ctx, "value", ctx.scope.prop(c, "value"), window, cx);
-    let chosen = chosen_of(&chosen);
-    let several = ctx.scope.text(c, "variant") == "multipleSelection";
-    let filterable = ctx.scope.flag(c, "filterable");
-    let find = filterable.then(|| {
-        let none: Rc<dyn Fn(String, &mut Window, &mut App)> = Rc::new(|_, _, _| {});
-        field(c, ctx, "find", "", Some(TextFieldKind::Text), "Find…", none, window, cx)
-    });
-    let needle = find.as_ref().map(|f| f.read(cx).text(cx).to_lowercase()).unwrap_or_default();
-    // Its options as written, or bound to a list in the data.
-    let options = ctx.scope.prop(c, "options");
-    let options: Vec<(String, String)> = options
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|o| (crate::a2ui::words_of(o.get("value").unwrap_or(&Value::Null)), words(&ctx.scope.resolve(o.get("label").unwrap_or(&Value::Null)))))
-        .filter(|(_, label)| !filterable || label.to_lowercase().contains(&needle))
-        .collect();
-    let choose = {
-        let chosen = chosen.clone();
-        Rc::new(move |value: String, cx: &mut App| {
-            let next: Vec<String> = if !several {
-                vec![value]
-            } else if chosen.contains(&value) {
-                chosen.iter().filter(|v| **v != value).cloned().collect()
-            } else {
-                chosen.iter().cloned().chain(std::iter::once(value)).collect()
-            };
-            set(json!(next), cx);
-        })
-    };
-    let label = ctx.scope.words(c, "label");
-    let option_line = |d: gpui::Stateful<gpui::Div>| {
-        d.flex().h(u(24.)).items_center().gap(u(10.)).px(u(8.)).text_size(u(13.)).line_height(u(16.)).text_color(l.ink).border_b(px(l.w2)).border_color(l.line2).hover(kit::lit(&l))
-    };
-    let choices: Vec<AnyElement> = if ctx.scope.text(c, "displayStyle") == "chips" {
-        // Base UI's Toggle: a key pressed in while chosen.
-        vec![line2_b(div().flex().flex_wrap().gap(u(6.)).px(u(8.)).py(u(4.)), &l)
-            .children(options.iter().map(|(v, label)| {
-                let on = chosen.contains(v);
-                let (choose, v) = (choose.clone(), v.clone());
-                // Chosen, it's built bare (a key's face would light it under the pointer) and inked.
-                kit::button(ctx.id(c, &format!("chip:{v}")), if on { Btn::Bare } else { Btn::Key }, true, &l)
-                    .role(gpui::Role::Button)
-                    .aria_label(label.clone())
-                    .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .map(|d| if on { inked(d, &l) } else { d })
-                    .child(label.clone())
-                    .on_click(move |_, _, cx| choose(v.clone(), cx))
-            }))
-            .into_any_element()]
-    } else if several {
-        // Base UI's Checkbox each: the box a checkbox, Tab and Space; the whole line ticks it.
-        options
-            .iter()
-            .map(|(v, label)| {
-                let on = chosen.contains(v);
-                let (choose, val, flip, again) = (choose.clone(), v.clone(), choose.clone(), v.clone());
-                let tick = tick_box(ctx.id(c, &format!("tick:{v}")), on, &l)
-                    .role(gpui::Role::CheckBox)
-                    .aria_label(label.clone())
-                    .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        flip(again.clone(), cx)
-                    });
-                option_line(div().id(ctx.id(c, &format!("opt:{v}"))))
-                    .on_click(move |_, _, cx| choose(val.clone(), cx))
-                    .child(tick)
-                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                    .into_any_element()
-            })
-            .collect()
-    } else {
-        // Base UI's RadioGroup: one stop for Tab, the chosen one (else the first); the arrows move to
-        // the next or the one before and choose it.
-        let values: Vec<String> = options.iter().map(|(v, _)| v.clone()).collect();
-        let focuses: Vec<gpui::FocusHandle> = values.iter().map(|v| ctx.state(c, &format!("radio:{v}"), window, cx, |_, cx| cx.focus_handle()).read(cx).clone()).collect();
-        let stop = values.iter().position(|v| chosen.first() == Some(v)).unwrap_or(0);
-        let (values, focuses) = (Rc::new(values), Rc::new(focuses));
-        options
-            .iter()
-            .enumerate()
-            .map(|(i, (v, label))| {
-                let on = chosen.first() == Some(v);
-                let (choose, val, pick, again) = (choose.clone(), v.clone(), choose.clone(), v.clone());
-                let (vs, fs, step) = (values.clone(), focuses.clone(), choose.clone());
-                let radio = ring_box(ctx.id(c, &format!("radio:{v}")), on, &l)
-                    .role(gpui::Role::RadioButton)
-                    .aria_label(label.clone())
-                    .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .track_focus(&focuses[i].clone().tab_index(0).tab_stop(i == stop))
-                    .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
-                        let n = vs.len();
-                        let to = match e.keystroke.key.as_str() {
-                            "down" | "right" => (i + 1) % n,
-                            "up" | "left" => (i + n - 1) % n,
-                            _ => return,
-                        };
-                        cx.stop_propagation();
-                        step(vs[to].clone(), cx);
-                        window.focus(&fs[to], cx);
-                    })
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        pick(again.clone(), cx)
-                    });
-                option_line(div().id(ctx.id(c, &format!("opt:{v}"))))
-                    .on_click(move |_, _, cx| choose(val.clone(), cx))
-                    .child(radio)
-                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                    .into_any_element()
-            })
-            .collect()
-    };
-    share(div().flex().flex_col(), c, ctx)
-        .when(!label.is_empty(), |d| d.child(div().flex().h(u(24.)).items_center().px(u(8.)).text_size(u(13.)).text_color(l.ink2).child(label)))
-        .children(find.map(|f| line2_b(div().flex().h(u(24.)).items_center().px(u(8.)), &l).child(field_part(&f, "Find", &l, cx))))
-        .children(choices)
-        .children(problems(c, ctx))
-        .into_any_element()
 }
 
 /// A track being dragged.
@@ -634,45 +331,6 @@ fn drum(shown: &str, widest: &str, l: &Look) -> AnyElement {
         .into_any_element()
 }
 
-/// A figure as the slider shows it: to its step's places (1.5 for halves), else whole when whole and
-/// to a tenth when not, grouped; a unit after it (none between it and a sign: 6°, 40%).
-fn figure(v: f64, step: Option<f64>, unit: &str) -> String {
-    let places = match step {
-        Some(s) => (0..4).find(|p| ((s * 10f64.powi(*p)).round() - s * 10f64.powi(*p)).abs() < 1e-6).unwrap_or(4),
-        None => if v.fract() == 0. { 0 } else { 1 },
-    };
-    let n = crate::a2ui::expr::format_number(v, Some(places as usize), true);
-    match unit.chars().next() {
-        None => n,
-        Some(c) if c.is_alphanumeric() => format!("{n} {unit}"),
-        Some(_) => format!("{n}{unit}"),
-    }
-}
-
-pub fn slider(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let l = ctx.look;
-    let min = ctx.scope.number(c, "min").unwrap_or(0.);
-    let max = ctx.scope.number(c, "max").unwrap_or(min).max(min);
-    let within = ctx.scope.prop(c, "value").as_f64().map(|v| v.clamp(min, max)).unwrap_or(min);
-    let (value, set) = held(c, ctx, "value", json!(within), window, cx);
-    let value = value.as_f64().unwrap_or(within);
-    let label = ctx.scope.words(c, "label");
-    let divisions = ctx.scope.number(c, "steps").filter(|s| *s > 0. && max > min);
-    let step = divisions.map(|d| (max - min) / d).unwrap_or(1.);
-    let drag = ctx.state(c, "drag", window, cx, |_, cx| Drag(false, cx.focus_handle()));
-    let focus = drag.read(cx).1.clone();
-    // A whole value is written as one ("2", not "2.0"), as JavaScript writes a number.
-    // On its step exactly: 1.5, not 1.5000000000000002.
-    let change: Rc<dyn Fn(f64, &mut App)> = Rc::new(move |v, cx| {
-        let v = (v * 1e9).round() / 1e9;
-        set(if v.fract() == 0. && v.abs() < 9e15 { json!(v as i64) } else { json!(v) }, cx)
-    });
-    let unit = ctx.scope.words(c, "unit");
-    let places = divisions.map(|_| step);
-    let line = slid(&label, &figure(value, places, &unit), &figure(max, places, &unit), track(ctx.id(c, "thumb"), if label.is_empty() { "Value" } else { &label }, drag, focus, value, min, max, step, true, &l, change, cx), &l);
-    share(line2_b(div().flex().flex_col(), &l), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
-}
-
 /// A slider's line: its label, its track, and its figure on the drum (`widest` its largest, for the
 /// drum's wheels).
 pub fn slid(label: &str, figure: &str, widest: &str, track: AnyElement, l: &Look) -> gpui::Div {
@@ -832,24 +490,6 @@ fn calendar(picker: &Entity<DatePicker>, l: &Look, cx: &App) -> Option<AnyElemen
     )
 }
 
-/// A2UI's DateTimeInput as a field's line (`date-time-input.tsx`): its label in ink2, then a date
-/// (its words in the system's form, mm/dd/yyyy, typed or picked from the calendar that floats under
-/// them, with Calendar's keys) and a time (hours, minutes and AM/PM, each typed or stepped with the
-/// arrows), as `<input type="date">` and `type="time"` are on a Mac. A date unless it asks for only
-/// a time; an unset half in a placeholder's ink. `min` and `max` bound both. What's picked goes to
-/// the data model in ISO 8601 as A2UI's own writes it: a date, a time, or both, keeping the other
-/// half of what was there (today's date, midnight).
-pub fn date_time(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let time = ctx.scope.flag(c, "enableTime");
-    let date = ctx.scope.prop(c, "enableDate").as_bool().unwrap_or(!time);
-    let (value, set) = held(c, ctx, "value", Value::String(ctx.scope.text(c, "value")), window, cx);
-    let value = value.as_str().unwrap_or_default().to_string();
-    let (min, max) = (ctx.scope.text(c, "min"), ctx.scope.text(c, "max"));
-    let label = ctx.scope.words(c, "label");
-    let line = when(&ctx.at(c), label, value, Halves { date, time, ..Halves::default() }, (min, max), "", Rc::new(set), window, cx);
-    share(line2_b(div().flex().flex_col(), &ctx.look), c, ctx).child(line).children(problems(c, ctx)).into_any_element()
-}
-
 /// The line: `label`, then its date and its time, `set` hearing each change in ISO 8601 (a time with
 /// its date to the second, alone "09:30"). `says`: its words while it holds none, instead of how a
 /// date is written and an empty time.
@@ -898,7 +538,7 @@ pub fn when(here: &At, label: String, value: String, of: Halves, (min, max): (St
                 .on_value_change(move |v, _, _, cx| {
                     let (was, write) = sink.borrow().clone();
                     let Some(write) = write else { return };
-                    // Cleared, its words are empty, written as A2UI's own writes them.
+                    // Cleared, its words are empty.
                     let d = v.as_single().map(|d| d.to_string()).unwrap_or_default();
                     write(Value::String(if time { format!("{d}T{}", time_kept(&was)) } else { d }), cx);
                 });
@@ -922,7 +562,7 @@ pub fn when(here: &At, label: String, value: String, of: Halves, (min, max): (St
             let mut o = TimeInputOptions::default().hour_cycle(hours).granularity(to).field_style(segment).on_value_change(move |v, _, _, cx| {
                 let (was, write) = sink.borrow().clone();
                 let Some(write) = write else { return };
-                // Cleared, its words are empty, written as A2UI's own writes them.
+                // Cleared, its words are empty.
                 let t: String = v.as_ref().map(|t| t.chars().take(if of.seconds { 8 } else { 5 }).collect()).unwrap_or_default();
                 write(Value::String(if date { format!("{}T{t}{}", date_kept(&was), if of.seconds { "" } else { ":00" }) } else { t }), cx);
             });
@@ -1038,38 +678,6 @@ pub fn when(here: &At, label: String, value: String, of: Halves, (min, max): (St
         })
         .child(div().flex().items_center().gap(u(10.)).track_focus(&fields_focus.clone().tab_stop(false)).children(fields))
         .into_any_element()
-}
-
-trait FlagOf {
-    fn flag_of(&self, c: &Value, key: &str) -> bool;
-}
-
-impl FlagOf for Ctx {
-    fn flag_of(&self, c: &Value, key: &str) -> bool {
-        self.scope.flag(c, key)
-    }
-}
-
-/// A chosen chip: down in its seat in ink, as a ticked box is, its words in the face's colour.
-fn inked(d: gpui::Stateful<gpui::Div>, l: &Look) -> gpui::Stateful<gpui::Div> {
-    let face = gpui::linear_gradient(180., gpui::linear_color_stop(l.ink.blend(l.bg.opacity(0.28)), 0.), gpui::linear_color_stop(l.ink, 0.7));
-    let seat = |color: gpui::Hsla, y: f32, blur: f32, inset: bool| gpui::BoxShadow { color, offset: gpui::point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset };
-    let down = vec![seat(gpui::black().opacity(if l.dark { 0.55 } else { 0.5 }), 1., 1.5, true), seat(l.key_light, 1., 0., false)];
-    let ink = l.ink;
-    d.h(u(22.))
-        .rounded(u(4.))
-        .px(u(8.))
-        .text_size(u(12.))
-        .line_height(u(16.))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .border_1()
-        .mt(px(1.))
-        .mb(px(-1.))
-        .border_color(ink)
-        .bg(face)
-        .shadow(down)
-        .text_color(l.bg)
-        .hover(move |s| s.bg(ink))
 }
 
 #[cfg(test)]

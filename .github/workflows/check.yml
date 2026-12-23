@@ -3,7 +3,7 @@
 #           brings, its messages and authors, and the tree it ends on. The denylist is private data,
 #           the DENYLIST secret; a pull request from a fork has no secrets, so its leaks fail until
 #           its branch is pushed here.
-#   check   `bun run check`, as the deploy runs it (denylist, UI copy, catalogs, tests, lint, format).
+#   check   `bun run check`, as the deploy runs it (denylist, UI copy, tests, lint, format).
 # scripts/land.sh pushes a commit to land/<branch>, waits for these, then pushes it to main.
 name: Checks
 

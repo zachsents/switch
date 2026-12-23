@@ -28,7 +28,7 @@ struct JotKey: View {
           .environment(\.jotKeyed, key.look == .go ? 600 : 500)
       }
     case .flat:
-      // A key that's words alone is today's quiet key; one that's a glyph, a playing line's.
+      // A key that's words alone is a quiet key; one that's a glyph, a playing line's.
       let worded = node.kids.contains { if case .text = $0.own.part { true } else { false } }
       FlowLayout(.leaf(.init()), pad: pad) {
         words(glyph, busy: key.busy, tint: SIS.ink2)
@@ -98,7 +98,7 @@ struct JotControl: View {
     // A slider and a strip of tabs keep their own room from the widget's edges, as the desktop's do.
     case .slider(let slider):
       leaf(roomed(pad, SIS.gap), least: 120) { JotSlider(slider: slider, label: own.said.label, change: change, commit: commit) }
-    case .segmented(let few): leaf(few.strip ? roomed(pad, HouseBasic.keyRoom) : pad, least: 60) { JotSegments(few: few, change: change) }
+    case .segmented(let few): leaf(few.strip ? roomed(pad, (SIS.row - SIS.key) / 2) : pad, least: 60) { JotSegments(few: few, change: change) }
     case .select(let select): leaf(pad, least: 60) { JotSelect(select: select, label: own.said.label, change: change) }
     case .field(let field): leaf(pad, least: 60) { JotField(node: node, field: field, fault: own.style.paint.lines.contains { $0?.ink != nil }) }
     case .when(let when): FlowLayout(.leaf(.init()), pad: pad) { JotWhen(when: when, change: change) }

@@ -123,11 +123,7 @@ CONNECTIONS = "ax.switch/connections"
 REACHES = "ax.switch/reaches"
 SCOPES = "switchboard/scopes"
 WIDGET = "ax.switch/widget"
-A2UI_MIME_TYPE = "application/a2ui+json"
 JOT_MIME_TYPE = "text/jot"
-JOT = "ax.switch/jot"
-SWITCH_CATALOG = "https://switch.ax/catalogs/v1/catalog.json"
-MCP_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json"
 SUBSCRIPTION = "io.modelcontextprotocol/subscriptionId"
 BUFFERED = 1000
 # Cursors are good only within this run: its buffer of what it emitted goes with it.
@@ -223,7 +219,7 @@ class Server:
         self._asked = {}  # request id -> [Event, answer]
         self._ready = threading.Event()  # set once the client finished its handshake: then it can be asked
         self._asks = 0
-        self._widgets = {}  # resource uri -> (descriptor, a2ui(), jot)
+        self._widgets = {}  # resource uri -> (descriptor, jot)
 
     # Declaring
 
@@ -269,14 +265,11 @@ class Server:
         self._waiting.setdefault(name, [])
         self._log.setdefault(name, [])
 
-    def widget(self, name, title=None, a2ui=None, tool=None, refresh=None, surfaces=("space",), jot=None):
+    def widget(self, name, title=None, *, jot, tool=None, refresh=None, surfaces=("space",)):
         """Declares a widget. `jot` is its source in Jot (github.com/zachsents/jot; a string, or a function returning
-        one), whose `meta` line gives its title, size, refresh events and settings. `a2ui()` returns its A2UI
-        v1.0 messages for one surface (`surface()` or `mcp_app()`), for clients that don't draw Jot yet; give
-        both until every client does. `tool` is the read-only tool whose structured result is its data
-        (`@name` in Jot), and `refresh` the event types (with the extension's prefix) that redraw it."""
-        if a2ui is None and jot is None:
-            raise ValueError(f"widget {name} draws nothing: give it jot")
+        one), whose `meta` line gives its title, size, refresh events and settings. `tool` is the read-only
+        tool whose structured result is its data (`@name` in Jot), and `refresh` the event types (with the
+        extension's prefix) that redraw it."""
         uri = f"ui://{self.name}/{name}"
         descriptor = {"name": name, "title": title or name, "surfaces": list(surfaces), "resource": uri}
         for key, value in (("tool", tool), ("refresh", refresh)):
@@ -284,7 +277,7 @@ class Server:
                 descriptor[key] = list(value) if key == "refresh" else value
         if tool and not (self._tools.get(tool) or ({}, None))[0].get("annotations", {}).get("readOnlyHint"):
             raise ValueError(f"widget {name} needs a read-only tool {tool}, declared first")
-        self._widgets[uri] = (descriptor, a2ui, jot)
+        self._widgets[uri] = (descriptor, jot)
         if tool:
             self._tools[tool][0].setdefault("_meta", {})["ui"] = {"resourceUri": uri}
 
@@ -441,20 +434,14 @@ class Server:
         if method == "events/list":
             return {"events": list(self._events.values())}
         if method == "resources/list":
-            return {"resources": [{"uri": uri, "name": d["title"], "mimeType": A2UI_MIME_TYPE if a2ui else JOT_MIME_TYPE,
-                                   "_meta": {WIDGET: d, **({JOT: True} if jot else {})}}
-                                  for uri, (d, a2ui, jot) in self._widgets.items()]}
+            return {"resources": [{"uri": uri, "name": d["title"], "mimeType": JOT_MIME_TYPE, "_meta": {WIDGET: d}}
+                                  for uri, (d, _) in self._widgets.items()]}
         if method == "resources/read":
             uri = params.get("uri")
             if uri not in self._widgets:
                 raise _Error(-32002, f"Resource not found: {uri}")
-            _, a2ui, jot = self._widgets[uri]
-            contents = []
-            if a2ui:
-                contents.append({"uri": uri, "mimeType": A2UI_MIME_TYPE, "text": json.dumps(a2ui())})
-            if jot:
-                contents.append({"uri": uri, "mimeType": JOT_MIME_TYPE, "text": jot() if callable(jot) else jot})
-            return {"contents": contents}
+            _, jot = self._widgets[uri]
+            return {"contents": [{"uri": uri, "mimeType": JOT_MIME_TYPE, "text": jot() if callable(jot) else jot}]}
         if method == "events/poll":
             return self._poll(params)
         raise _Error(-32601, f"Method not found: {method}")
@@ -971,24 +958,6 @@ def _schema(fn):
     if required:
         schema["required"] = required
     return schema
-
-
-# Widgets: A2UI v1.0 messages for one surface
-
-def surface(id, components, catalog=SWITCH_CATALOG):
-    """One surface's messages: made in `catalog` (Switch's house components by default: Lines, Stack, Row, Line,
-    Head, Title, Field, Slot, Picture, Pick, Empty), then its components, one with id "root". Bind a prop to the
-    data model with {"@path": "key"}; a list's children are {"componentId": id, "path": "/key"}."""
-    return [{"version": "1.0", "createSurface": {"surfaceId": id, "catalogId": catalog}},
-            {"version": "1.0", "updateComponents": {"surfaceId": id, "components": list(components)}}]
-
-
-def mcp_app(id, title, html, allowed_tools=None):
-    """A surface that is one MCP App (custom drawing): `html` in A2UI's McpApp, calling only `allowed_tools`."""
-    root = {"id": "root", "component": "McpApp", "title": title, "htmlContent": html}
-    if allowed_tools is not None:
-        root["allowedTools"] = list(allowed_tools)
-    return surface(id, [root], MCP_CATALOG)
 
 
 def home():

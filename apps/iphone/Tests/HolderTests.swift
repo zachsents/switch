@@ -16,7 +16,6 @@ import XCTest
   private var slow: Duration?
 
   override func tearDown() async throws {
-    WidgetHost.asksForJot = true
     for id in kept { Outbox.shared.drop(id) }
   }
 
@@ -43,28 +42,18 @@ import XCTest
     #"[{"version":"1.0","createSurface":{"surfaceId":"w","catalogId":"https://jotui.example/catalog/v1.json","dataModel":{},"components":["# + components + "]}}]"
   }
 
-  private let today = """
-    [{"version":"1.0","createSurface":{"surfaceId":"w","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}},
-    {"version":"1.0","updateComponents":{"surfaceId":"w","components":[{"id":"root","component":"Text","text":"Hello"}]}}]
-    """
-
   private var tab: String {
     jot(
       #"{"id":"root","component":"Column","children":["n1"]},{"id":"n1","component":"Feed","tool":"look","every":2000,"ratio":1.6,"interactive":true,"events":[{"name":"typed"}]}"#
     )
   }
 
-  private func open(_ host: WidgetHost, _ name: String) async throws -> WidgetHost.Held {
+  private func drawn(_ host: WidgetHost, _ name: String) async throws -> DrawnWidget {
     for _ in 0..<100 {
-      if let held = host.surface(app: "brain", name: name, input: .object([:])) { return held }
+      if let widget = host.surface(app: "brain", name: name, input: .object([:])) { return widget }
       try await Task.sleep(for: .milliseconds(20))
     }
     throw XCTSkip("never came: \(asked)")
-  }
-
-  private func drawn(_ host: WidgetHost, _ name: String) async throws -> DrawnWidget {
-    guard case .drawn(let widget) = try await open(host, name) else { throw Gone() }
-    return widget
   }
 
   private func until(_ done: () -> Bool) async throws {
@@ -81,7 +70,6 @@ import XCTest
   }
 
   func testAPrivateCallIsNeverWrittenDown() async throws {
-    WidgetHost.asksForJot = true
     answers["brain/tab"] = tab
     let host = host()
     let widget = try await drawn(host, "tab")
@@ -110,7 +98,6 @@ import XCTest
 
   /// The same search finds a call that isn't private: it's kept until the core takes it.
   func testACallThatIsntPrivateIsKept() async throws {
-    WidgetHost.asksForJot = true
     answers["brain/plain"] = jot(#"{"id":"root","component":"Text","value":"Hello"}"#)
     let host = host()
     let widget = try await drawn(host, "plain")
@@ -122,7 +109,6 @@ import XCTest
   }
 
   func testAPrivateCallThatCantGoSaysSoAndIsNotTriedAgain() async throws {
-    WidgetHost.asksForJot = true
     answers["brain/tab"] = tab
     unreachable = true
     let host = host()
@@ -144,7 +130,6 @@ import XCTest
 
   /// A slider moved here stays where it is when an answer made before the core heard of it comes in.
   func testAnOlderAnswerPutsNothingBack() async throws {
-    WidgetHost.asksForJot = true
     func level(_ at: Int) -> String {
       jot(#"{"id":"root","component":"Slider","label":"Level","value":{"@path":"/level"},"min":0,"max":10}"#)
         .replacing(#""dataModel":{}"#, with: #""dataModel":{"level":\#(at)}"#)
@@ -246,9 +231,9 @@ import XCTest
 
   /// A load asked for while an older one's answer is on its way is another, once that one's in.
   func testALoadAskedForMeanwhileIsMadeAfter() async throws {
-    answers["brain/both"] = today
+    answers["brain/both"] = jot(#"{"id":"root","component":"Text","value":"Hello"}"#)
     let host = host()
-    _ = try await open(host, "both")
+    _ = try await drawn(host, "both")
     slow = .milliseconds(200)
     asked = []
     async let first: Void = host.load("brain/both@{}")
@@ -259,28 +244,29 @@ import XCTest
     XCTAssertEqual(asked.count, 2, "one more for both: \(asked)")
   }
 
-  /// Asked for Jot, answered in today's format: drawn as today, whichever it was before.
-  func testEitherFormatIsDrawnWhicheverIsAnswered() async throws {
-    WidgetHost.asksForJot = true
-    answers["brain/both"] = today
+  /// A view that's gone is answered with none of its messages: nothing's drawn of it, and nothing breaks.
+  func testWhatIsntAWidgetIsntDrawn() async throws {
+    answers["brain/gone"] = #"{"error":"no view"}"#
     let host = host()
-    guard case .messages = try await open(host, "both") else { return XCTFail("today's messages weren't held as today's") }
-    XCTAssertTrue(asked.allSatisfy { $0.hasSuffix("&jot=1") }, "\(asked)")
-    answers["brain/both"] = jot(#"{"id":"root","component":"Text","value":"Hello"}"#)
-    await host.load("brain/both@{}")
-    guard case .drawn = try await open(host, "both") else { return XCTFail("Jot wasn't taken after today's") }
-    answers["brain/both"] = today
-    await host.load("brain/both@{}")
-    guard case .messages = try await open(host, "both") else { return XCTFail("today's weren't taken after Jot") }
+    XCTAssertNil(host.surface(app: "brain", name: "gone", input: .object([:])))
+    try await until { !asked.isEmpty }
+    try await Task.sleep(for: .milliseconds(100))
+    XCTAssertEqual(host.version, 0, "nothing to draw again for")
+    XCTAssertNil(host.surface(app: "brain", name: "gone", input: .object([:])))
+    answers["brain/gone"] = jot(#"{"id":"root","component":"Text","value":"Hello"}"#)
+    _ = try await drawn(host, "gone")
+    answers["brain/gone"] = #"{"error":"no view"}"#
+    await host.load("brain/gone@{}")
+    XCTAssertNil(host.surface(app: "brain", name: "gone", input: .object([:])))
   }
 
-  func testAnAppPeopleGetAsksForJot() async throws {
-    XCTAssertTrue(WidgetHost.asksForJot, "unless a test says otherwise")
-    WidgetHost.asksForJot = false
-    answers["brain/both"] = today
-    _ = try await open(host(), "both")
-    XCTAssertFalse(asked.isEmpty)
-    XCTAssertFalse(asked.contains { $0.contains("jot") }, "\(asked)")
+  func testOnlyALinkToMediaIsFollowed() {
+    for good in ["https://a.example/p.png", " http://a.example/p.png\n", "HTTPS://a.example/p.png", "data:image/png;base64,AA==", "/blobs/abc", "p.png"] {
+      XCTAssertNotNil(MediaLink.allowed(good), good)
+    }
+    for bad in ["", " ", "javascript:alert(1)", "java\tscript:alert(1)", "file:///etc/passwd", "blob:x", "//b.example/p.png", "/\\b.example/p.png", "\\\\b.example", "https:b.example", "ht\ttps://b.example", "https://"] {
+      XCTAssertNil(MediaLink.allowed(bad), bad)
+    }
   }
 
   /// A gauge's cells that aren't lit are never as dark as those that are.
@@ -333,15 +319,6 @@ import XCTest
     XCTAssertNil(FeedInputs.at(CGPoint(x: 10, y: 10), CGSize(width: 400, height: 300), .zero), "no frame yet")
   }
 
-  func testAPartsValuesAreRead() {
-    let data: JSON = ["width": 40, "items": [["on": true]]]
-    let context: JSON = ["w": ["@path": "/width"], "on": ["@path": "on"], "all": [["@path": "/width"], 2], "said": "as is"]
-    let filled = ModelPart.filled(context, at: "/items/0") { path in
-      path == "/width" ? data["width"] : path == "/items/0/on" ? data["items"].array[0]["on"] : .null
-    }
-    XCTAssertEqual(filled, ["w": 40, "on": true, "all": [40, 2], "said": "as is"])
-  }
-
   func testMarkdownsTablesAreRead() {
     let md = "Hours\n\n| Day | Hours |\n| :-- | ---: |\n| Mon \\| Tue | `a|b` |\n| Wed |\n\nAfter\n```\n| a | b |\n| - | - |\n```"
     guard case let pieces = MarkdownTable.pieces(md), pieces.count == 3, case .table(let table) = pieces[1] else { return XCTFail("\(MarkdownTable.pieces(md))") }
@@ -379,7 +356,7 @@ import XCTest
 
   func testAPictureInItsAddressStaysWhole() throws {
     let src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32'%3E%3Crect fill='%2300744a'/%3E%3C/svg%3E"
-    let (data, type) = try XCTUnwrap(JotPictures.data(try XCTUnwrap(HouseBasic.media(src)).absoluteString))
+    let (data, type) = try XCTUnwrap(JotPictures.data(try XCTUnwrap(MediaLink.url(src)).absoluteString))
     XCTAssertEqual(type, "image/svg+xml")
     XCTAssertEqual(String(decoding: data, as: UTF8.self), "<svg xmlns='http://www.w3.org/2000/svg' width='32'><rect fill='#00744a'/></svg>")
   }

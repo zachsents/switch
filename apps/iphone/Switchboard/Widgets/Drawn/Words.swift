@@ -159,7 +159,7 @@ struct JotCode: View {
   }
 }
 
-/// A glyph: the system's own of the same thing, as today's widgets draw theirs, else its strokes.
+/// A glyph: the system's own of the same thing, else its strokes.
 struct JotIcon: View {
   let name: String
   let path: String
@@ -180,11 +180,16 @@ struct JotIcon: View {
     let side = size * SIS.scale
     Group {
       if let symbol = Self.symbol(name, solid: solid) {
-        // At the size of type its box is for (15 in 16), so those of a set are of one weight; one that's
-        // bigger than the box so is fitted to it.
-        ViewThatFits {
-          Image(systemName: symbol).font(.system(size: side * 15 / 16, weight: .medium))
-          Image(systemName: symbol).resizable().scaledToFit().fontWeight(.medium).padding(side * 0.06)
+        if Self.letters.contains(name) {
+          // A letter's no taller than capitals are: at this size, as tall as the lines of the glyphs it's beside.
+          Image(systemName: symbol).font(.system(size: side * 17 / 16, weight: .medium)).fixedSize()
+        } else {
+          // At the size of type its box is for (15 in 16), so those of a set are of one weight; one that's
+          // bigger than the box so is fitted to it.
+          ViewThatFits {
+            Image(systemName: symbol).font(.system(size: side * 15 / 16, weight: .medium))
+            Image(systemName: symbol).resizable().scaledToFit().fontWeight(.medium).padding(side * 0.06)
+          }
         }
       } else if solid {
         GlyphShape(path: path).fill(.foreground, style: FillStyle(eoFill: false))
@@ -203,6 +208,8 @@ struct JotIcon: View {
     if solid, !known.hasSuffix(".fill"), UIImage(systemName: known + ".fill") != nil { return known + ".fill" }
     return known
   }
+
+  private static let letters: Set = ["bold", "italic", "underline", "strikethrough"]
 
   private static let symbols = [
     "plus": "plus", "minus": "minus", "check": "checkmark", "x": "xmark", "trash": "trash", "help": "questionmark.circle", "info": "info.circle",

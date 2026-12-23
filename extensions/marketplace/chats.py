@@ -1079,14 +1079,7 @@ app.tool(draft, name="draft",
 
 app.tool(chats_view, name="chats_view", read_only=True)
 
-BASIC_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
-
-app.widget("chats", "Marketplace chats", lambda: sbmcp.surface("chats", [
-    {"id": "root", "component": "Column", "catalogId": BASIC_CATALOG, "children": ["list", "empty"]},
-    {"id": "list", "component": "List", "catalogId": BASIC_CATALOG, "children": {"componentId": "chat", "path": "/rows"}},
-    {"id": "chat", "component": "Row", "label": {"@path": "label"}, "mark": {"@path": "mark"}, "detail": {"@path": "detail"}},
-    {"id": "empty", "component": "Text", "catalogId": BASIC_CATALOG, "text": {"@path": "/empty"}, "variant": "caption"},
-]), tool="chats_view", refresh=["marketplace.chat"], jot="""
+app.widget("chats", "Marketplace chats", tool="chats_view", refresh=["marketplace.chat"], jot="""
 col
   col @rows
     status ^label mark:^mark detail:^detail

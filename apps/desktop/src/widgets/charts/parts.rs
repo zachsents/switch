@@ -1,9 +1,8 @@
-//! What every chart shares (`look.ts`, `key.tsx`, `legend.tsx`, `tip.tsx`, `tip-box.tsx`): thin
-//! marks in the house's tokens; a series' key beside its name (a square for bars, areas and slices,
-//! a short line for lines, a dot for points), the color on the key, never on the words; the legend
-//! over a chart of two series or more; what floats over a chart under the pointer; and the pointer
-//! itself, kept per chart so its tooltip follows it. Lengths are CSS pixels, scaled with the theme's
-//! text size.
+//! What every chart shares: thin marks in the house's tokens; a series' key beside its name (a
+//! square for bars, areas and slices, a short line for lines, a dot for points), the color on the
+//! key, never on the words; the legend over a chart of two series or more; what floats over a chart
+//! under the pointer; and the pointer itself, kept per chart so its tooltip follows it. Lengths are
+//! CSS pixels, scaled with the theme's text size.
 
 use gpui::{
     AnyElement, App, Bounds, Context, Corners, DispatchPhase, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Hitbox, HitboxBehavior, Hsla,
@@ -368,7 +367,7 @@ pub fn axis_width(widest: f32, l: &Look) -> f32 {
     (widest / s + TICK_OFF).round() * s
 }
 
-/// What `widthOf` in look.ts measures: words drawn small, to the CSS pixel above.
+/// Words drawn small, to the CSS pixel above.
 pub fn width_up(text: &str, l: &Look, window: &Window) -> f32 {
     let s = k(l);
     (width_of(text, l, window) / s).ceil() * s

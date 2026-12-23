@@ -119,16 +119,14 @@ list @orders
 - **Blocks**, for what no part draws: a `canvas` or `logic` in JavaScript, sandboxed, a `shader` in WGSL,
   a `chart` in Vega-Lite. They run in every client, with no network, files or page.
 
-A widget with something wrong isn't drawn from its Jot: the core's log says what, at its line.
-Until every client asks for Jot, a widget may carry its older `a2ui` too, and a client that doesn't
-draws that one.
+A widget with something wrong is drawn as far as it goes, and the core's log says what, at its line.
 
 ## UI copy
 
 `ui-captions [--allow <file>] [path…]`, a bin, fails on UI copy that narrates: a caption, hint or
 empty-state line saying what the app does or how it works, first person, a tooltip past one word,
-a placeholder past two, or a dimmed state word or age beside a name. It reads TSX (JSX text, copy
-attributes, the ink from classes), a widget's `text`/`label` properties in TypeScript, and Swift. Its
+a placeholder past two, or a dimmed state word or age beside a name. It reads Jot (`.jot` files and a
+widget's `jot:` in TypeScript), TSX (JSX text, copy attributes, the ink from classes) and Swift. Its
 allowlist (`ui-captions.allow`: a path, a tab, words from the string) is for real information only,
 such as a permission that's off. An extension runs it in its check, as the template does.
 

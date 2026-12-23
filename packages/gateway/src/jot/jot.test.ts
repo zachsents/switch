@@ -1,6 +1,6 @@
-// A widget carrying its Jot beside its components answers each client in the one it draws, and what's
-// done in one drawn from Jot reaches the brain once: state, presses, asks, faults, charts.
-import { afterAll, beforeAll, expect, test } from "bun:test"
+// A widget answers every client from its Jot, and what's done in it reaches the brain once: state,
+// presses, asks, faults, charts.
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -14,7 +14,7 @@ import {
 } from "@switch/brain"
 import { Models } from "@switch/models"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
-import { BASIC_CATALOG, defineApp, tool } from "switch-ext-kit"
+import { defineApp, tool } from "switch-ext-kit"
 
 import { Gateway, inProcess, widgetRoute } from "../gateway.ts"
 import { keepView } from "../views.ts"
@@ -24,16 +24,6 @@ import { drawPlot } from "./plot-draw.ts"
 import { asksIn, jotConfig, madeOf } from "./records.ts"
 import { answerWidget, fixWidget, readWidget } from "./tools.ts"
 
-const older = [
-  { version: "1.0", createSurface: { surfaceId: "today", catalogId: BASIC_CATALOG } },
-  {
-    version: "1.0",
-    updateComponents: {
-      surfaceId: "today",
-      components: [{ id: "root", component: "Text", text: "Today" }],
-    },
-  },
-]
 const RIGHT = `meta title:"Jobs now" size:4x2 refresh:jobs.ran
   select #every "Refresh" 5m | 30m =30m
 col
@@ -42,7 +32,7 @@ col
     text "{^name}"
   button "Run" !run
 `
-const both = { surfaces: ["space"], tool: "jobs", a2ui: () => older } as const
+const jobs = { surfaces: ["space"], tool: "jobs" } as const
 /** What happens while the widget's tool runs. */
 let meanwhile: (() => Promise<void>) | null = null
 const app = defineApp({
@@ -65,15 +55,14 @@ const app = defineApp({
     ),
   ],
   widgets: [
-    { ...both, name: "both", title: "Jobs", resource: "ui://shop/both", jot: RIGHT },
+    { ...jobs, name: "jobs", title: "Jobs", resource: "ui://shop/jobs", jot: RIGHT },
     {
-      ...both,
+      ...jobs,
       name: "wrong",
       title: "Wrong",
       resource: "ui://shop/wrong",
-      jot: 'col\n  zzgrommet foo:bar\n  text "{nope("\n',
+      jot: 'col\n  zzgrommet foo:bar\n  text "Still here"\n',
     },
-    { ...both, name: "older", title: "Older", resource: "ui://shop/older" },
     {
       name: "only",
       surfaces: ["space"],
@@ -190,36 +179,35 @@ const waitingRead = defineRead("test/jot/asks", (db, key: string) =>
 )
 const madeRead = defineRead("test/jot/made", (db, name: string) => madeOf(db, name))
 
-test("a widget with both answers in the one its client draws", async () => {
-  const asked = await drawn("shop/both?jot=1")
+test("a widget is its Jot over its tool's data, whatever its address says of jot", async () => {
+  const asked = await drawn("shop/jobs")
   expect(asked.catalogId).toBe(JOT_CATALOG)
   expect(asked.dataModel).toMatchObject({ jobs: [{ name: "Nightly" }], level: 3, every: "30m" })
-  const today = await get("shop/both")
-  expect(today.messages).toEqual([
-    ...older,
-    {
-      version: "1.0",
-      updateDataModel: { surfaceId: "today", value: { jobs: [{ name: "Nightly" }] } },
-    },
-  ])
+  const [plain, one, none] = await Promise.all(
+    ["shop/jobs", "shop/jobs?jot=1", "shop/jobs?jot=0"].map(async (at) => await get(at)),
+  )
+  expect(one).toEqual(plain)
+  expect(none).toEqual(plain)
 })
 
 test("a setting is what its placement's input says", async () => {
-  const at = `shop/both?jot=1&input=${encodeURIComponent('{"every":"5m"}')}`
+  const at = `shop/jobs?input=${encodeURIComponent('{"every":"5m"}')}`
   const { dataModel } = await drawn(at)
   expect(dataModel?.every).toBe("5m")
 })
 
-test("Jot that doesn't compile, and none, answer the older version", async () => {
-  expect(await drawn("shop/wrong?jot=1")).toMatchObject({ catalogId: BASIC_CATALOG })
-  const [asked, today] = await Promise.all([get("shop/older?jot=1"), get("shop/older")])
-  expect(asked.messages).toEqual(today.messages)
-})
-
-test("one in Jot alone says what a client that doesn't draw it needs", async () => {
-  expect(await drawn("shop/only?jot=1")).toMatchObject({ catalogId: JOT_CATALOG })
-  const { messages } = await get("shop/only")
-  expect(JSON.stringify(messages)).toContain("Update Switch")
+test("Jot that isn't right is drawn as far as it goes, and the log says what's wrong", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {
+    /* read below */
+  })
+  const { catalogId } = await drawn("shop/wrong")
+  await drawn("shop/wrong")
+  const said = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith("shop/wrong"))
+  warn.mockRestore()
+  expect(catalogId).toBe(JOT_CATALOG)
+  expect(await wordsOf("shop/wrong")).toContain("Still here")
+  expect(said).toHaveLength(1)
+  expect(said[0]).toContain("unknown component")
 })
 
 test("the list says what a widget's meta says, before its descriptor", async () => {
@@ -227,7 +215,7 @@ test("the list says what a widget's meta says, before its descriptor", async () 
   const list: unknown = await res.json()
   expect(list).toContainEqual({
     app: "shop",
-    name: "both",
+    name: "jobs",
     title: "Jobs now",
     refresh: ["jobs.ran"],
     size: { aspect: "auto", preferred: { cols: 4, rows: 2 } },
@@ -243,11 +231,10 @@ test("the list says what a widget's meta says, before its descriptor", async () 
       },
     ],
   })
-  expect(list).toContainEqual({ app: "shop", name: "older", title: "Older", refresh: [] })
   expect(list).toContainEqual({ app: "shop", name: "only", title: "Alone", refresh: [] })
 })
 
-const shop = { app: "shop", name: "both" }
+const shop = { app: "shop", name: "jobs" }
 
 test("a dragged slider is one write, seen by the next client", async () => {
   await Promise.all(
@@ -257,13 +244,13 @@ test("a dragged slider is one write, seen by the next client", async () => {
     ),
   )
   expect(await logged("widget.state")).toEqual([
-    { widget: shop, key: "shop/both", values: { level: 7 }, by: "mac" },
+    { widget: shop, key: "shop/jobs", values: { level: 7 }, by: "mac" },
   ])
-  expect(await drawn("shop/both?jot=1")).toMatchObject({ dataModel: { level: 7 } })
+  expect(await drawn("shop/jobs")).toMatchObject({ dataModel: { level: 7 } })
   // The same again writes nothing; another input is another widget.
   await post("widget_state", "s9", { widget: shop, values: { level: 7 }, by: "phone" })
   expect(await logged("widget.state")).toHaveLength(1)
-  const other = `shop/both?jot=1&input=${encodeURIComponent('{"every":"5m"}')}`
+  const other = `shop/jobs?input=${encodeURIComponent('{"every":"5m"}')}`
   expect(await drawn(other)).toMatchObject({ dataModel: { level: 3 } })
 })
 
@@ -271,7 +258,7 @@ test("what's set while its tool runs is in the answer", async () => {
   meanwhile = async () => {
     await post("widget_state", "s10", { widget: shop, values: { level: 9 }, by: "mac" })
   }
-  expect(await drawn("shop/both?jot=1")).toMatchObject({ dataModel: { level: 9 } })
+  expect(await drawn("shop/jobs")).toMatchObject({ dataModel: { level: 9 } })
   meanwhile = null
 })
 
@@ -280,7 +267,7 @@ test("an ask waits on the widget until the agent answers it, once", async () => 
   expect(await post("widget_ask", "ask-1", body)).toMatchObject({ status: 200, said: {} })
   await post("widget_ask", "ask-1", body)
   expect(await logged("jot.asked")).toHaveLength(1)
-  expect(await drawn("shop/both?jot=1")).toMatchObject({ asks: [{ call: "ask-1", view: "n6" }] })
+  expect(await drawn("shop/jobs")).toMatchObject({ asks: [{ call: "ask-1", view: "n6" }] })
   const answered = await runtime.runPromise(
     answerWidget.run({ call: "ask-1", yes: false, why: "It ran already" }),
   )
@@ -295,7 +282,7 @@ test("an ask waits on the widget until the agent answers it, once", async () => 
   const waiting = await runtime.runPromise(
     Effect.gen(function* reading() {
       const brain = yield* Brain
-      return yield* brain.read(waitingRead, "shop/both")
+      return yield* brain.read(waitingRead, "shop/jobs")
     }),
   )
   expect(waiting).toEqual([])
@@ -346,7 +333,7 @@ test("a failed block goes to its agent once, at most three times, and its fix ke
   expect(await mend("ctx.three()", 5)).toBe(false)
   expect(await logged("jot.faulted")).toHaveLength(3)
   expect(await logged("widget.changed")).toHaveLength(3)
-  expect(await wordsOf(`brain/${name}?jot=1`)).toContain("ctx.three()")
+  expect(await wordsOf(`brain/${name}`)).toContain("ctx.three()")
   const seen = await runtime.runPromise(readWidget.run({ app: "brain", name }))
   expect(seen).toMatchObject({ jot: mended(VIEW, 0, "ctx.three()"), asks: [] })
   const { version } = await runtime.runPromise(
@@ -363,7 +350,7 @@ const checklist = (title: string) =>
   `title "${title}"\nslider #n 0..9 =1 "N"\ncol @todo\n  checkbox ^done "{^name}"\n`
 
 test("a view changed whole keeps its name and what the user set, but for data given anew", async () => {
-  const name = await runtime.runPromise(keepView({ title: "Shopping", surface: [] }))
+  const name = await runtime.runPromise(keepView({ title: "Shopping", jot: 'text "Hi"\n' }))
   const change = async (given: Record<string, unknown>) =>
     await runtime.runPromise(fixWidget.run({ name, ...given }))
   expect(await change({ jot: checklist("One"), data: { todo: milk(false) } })).toEqual({
@@ -372,9 +359,9 @@ test("a view changed whole keeps its name and what the user set, but for data gi
   const values = { n: 4, todo: milk(true) }
   await post("widget_state", "v1", { widget: { app: "brain", name }, values, by: "phone" })
   await change({ jot: checklist("Two") })
-  const now = async () => await drawn(`brain/${name}?jot=1`)
+  const now = async () => await drawn(`brain/${name}`)
   expect(await now()).toMatchObject({ dataModel: { n: 4, todo: milk(true) } })
-  expect(await wordsOf(`brain/${name}?jot=1`)).toContain("Two")
+  expect(await wordsOf(`brain/${name}`)).toContain("Two")
   await change({ jot: checklist("Three"), data: { todo: [] } })
   expect(await now()).toMatchObject({ dataModel: { n: 4, todo: [] } })
   const why = async (given: Record<string, unknown>) =>
@@ -383,10 +370,57 @@ test("a view changed whole keeps its name and what the user set, but for data gi
   expect(JSON.stringify(await why({}))).toContain("Give one")
 })
 
-test("a view in Jot says what a client that doesn't draw it needs", async () => {
-  const name = await kept('text "Hi"\n')
-  expect(await wordsOf(`brain/${name}`)).toContain("Update Switch")
-  expect(await drawn(`brain/${name}?jot=1`)).toMatchObject({ catalogId: JOT_CATALOG })
+test("a view from before views were Jot isn't there, anywhere, and takes nothing down", async () => {
+  const old = [
+    { title: "Old", surface: [{ version: "1.0", createSurface: { surfaceId: "view" } }] },
+    { title: "Old", page: "<!doctype html><p>Hi</p>" },
+  ]
+  const names = await runtime.runPromise(
+    Effect.gen(function* keeping() {
+      const blobs = yield* Blobs
+      const stored = yield* Effect.all(
+        old.map((view) => blobs.put(Response.json(view).body ?? new ReadableStream())),
+      )
+      return stored.map((x) => x.hash)
+    }),
+  )
+  const placed = await kept('text "Hi"\n')
+  await runtime.runPromise(
+    Effect.gen(function* placing() {
+      const brain = yield* Brain
+      yield* brain.dispatch({
+        id: "old-space",
+        type: "space.create",
+        source: "user",
+        payload: { id: "old", name: "Old", parent: null },
+      })
+      for (const name of [...names, placed]) {
+        yield* brain.dispatch({
+          id: `old-${name}`,
+          type: "widget.place",
+          source: "user",
+          payload: { app: "brain", name, space: "old" },
+        })
+      }
+    }),
+  )
+  const absent = async (name: string) => {
+    const { status } = await route(new Request(`http://core/widgets/brain/${name}?jot=1`))
+    expect(status).toBe(404)
+    const why = await runtime.runPromise(Effect.flip(readWidget.run({ app: "brain", name })))
+    expect(JSON.stringify(why)).toContain("No widget")
+    const press = { widget: { app: "brain", name }, call: `o${name}`, view: "n1", action: "go" }
+    expect(await post("widget_act", `o${name}`, { ...press, args: {}, state: {} })).toMatchObject({
+      status: 404,
+    })
+  }
+  await Promise.all(names.map(absent))
+  const res = await route(new Request("http://core/widgets"))
+  const list = Schema.decodeUnknownSync(
+    Schema.Array(Schema.Struct({ app: Schema.String, name: Schema.String })),
+  )(await res.json())
+  const mine = list.flatMap((w) => (w.app === "brain" ? [w.name] : []))
+  expect(mine).toEqual([placed])
 })
 
 test("a chart comes back drawn in its room, or says why not", async () => {

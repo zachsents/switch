@@ -131,14 +131,14 @@ const given = (v: unknown) =>
   !(typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0)
 
 /** A view's element: its id is its component's, and which row's when a list repeats it. */
-const lineOf = (source: string | null, view: string) => {
+const lineOf = (source: string, view: string) => {
   const id = /^(?:root|n\d+)/u.exec(view)?.[0]
-  const line = source === null || id === undefined ? undefined : compileJot(source).lines.get(id)
-  return line === undefined ? null : { line, code: (source?.split("\n")[line - 1] ?? "").trim() }
+  const line = id === undefined ? undefined : compileJot(source).lines.get(id)
+  return line === undefined ? null : { line, code: (source.split("\n")[line - 1] ?? "").trim() }
 }
 
 /** What was pressed and what it carried, as the agent reads it. */
-const pressedLines = (p: Pressed, source: string | null) => {
+const pressedLines = (p: Pressed, source: string) => {
   const at = lineOf(source, p.view)
   return [
     at === null ? "" : `Line ${String(at.line)} of it: \`${at.code}\``,
@@ -149,14 +149,14 @@ const pressedLines = (p: Pressed, source: string | null) => {
   ].filter((l) => l !== "")
 }
 
-const actLines = (p: Pressed, title: string, source: string | null) =>
+const actLines = (p: Pressed, title: string, source: string) =>
   [
     `The user pressed !${p.action} in "${title}", a widget you made (${p.widget.app}/${p.widget.name}).`,
     ...pressedLines(p, source),
     "Do what it asks, as if they had said it here.",
   ].join("\n")
 
-const askLines = (p: Pressed, title: string, source: string | null) =>
+const askLines = (p: Pressed, title: string, source: string) =>
   [
     `The user pressed ?${p.action} in "${title}" (widget ${p.widget.app}/${p.widget.name}), which runs only if you approve it.`,
     ...pressedLines(p, source),
@@ -219,11 +219,11 @@ export const jotLive = ({
   rest = REST_MS,
 }: {
   readonly brain: Pick<BrainShape, "read" | "ingest">
-  /** A widget's title and its Jot (null when it has none). */
+  /** A widget's title and its Jot; null when there's no such widget. */
   readonly source: (
     app: string,
     name: string,
-  ) => Promise<{ readonly title: string; readonly jot: string | null } | null>
+  ) => Promise<{ readonly title: string; readonly jot: string } | null>
   readonly plot: Plot
   readonly rest?: number
 }): JotLive => {
@@ -332,7 +332,7 @@ export const jotLive = ({
   const faulted = async (f: typeof Faulted.Type) => {
     const { app, name } = f.widget
     const its = await source(app, name)
-    if (its === null || its.jot === null) {
+    if (its === null) {
       return answer({ fixing: false })
     }
     if (app !== BRAIN) {

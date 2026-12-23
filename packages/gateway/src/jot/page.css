@@ -1,5 +1,9 @@
 /* A widget in the page's own colors, Jot's tokens by the names a host gives them (Jot's docs/THEMING.md):
    its words, lines and grounds are the page's, light, dark and on paper; its tones Switch's lamps. */
+/* A chart's one series, the first of Switch's colors. */
+:root {
+  --s1: #2a78d6;
+}
 article {
   --color-background-primary: #fff;
   --color-background-tertiary: #fff;

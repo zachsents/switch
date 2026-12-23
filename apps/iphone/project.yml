@@ -4,10 +4,7 @@
 # App Store Connect record, so push permission and Live Activity tokens carry over. Sources are
 # synced folders: a new file needs no project change.
 #
-# Widgets are A2UI 1.0, drawn by Google's A2UISwiftUI, pinned to a commit of main. Its package runs
-# a build plugin, so xcodebuild runs with -skipPackagePluginValidation.
-#
-# Widgets in Jot are drawn from the tree apps/view (Rust, shared with the desktop app) makes: view.sh
+# Widgets are drawn from the tree apps/view (Rust, shared with the desktop app) makes: view.sh
 # builds it as a static library first, linked over its C header (the module SwitchViewC).
 name: Switchboard
 options:
@@ -15,12 +12,6 @@ options:
     iOS: "18.0"
   createIntermediateGroups: true
 packages:
-  A2UI:
-    url: https://github.com/a2ui-project/a2ui
-    revision: 496df0e76e2ad9aba4cc2a12abe066f43d4f171d
-  JSONSchema:
-    url: https://github.com/ajevans99/swift-json-schema
-    minorVersion: 0.13.1
   SwiftMath:
     url: https://github.com/mgriebling/SwiftMath
     exactVersion: 1.7.3
@@ -54,10 +45,6 @@ targets:
       - target: NotificationService
       - target: Activities
       - target: Share
-      - package: A2UI
-        products: [A2UISwiftCore, A2UISwiftUI, BasicCatalog, BasicCatalogSwiftUI]
-      - package: JSONSchema
-        products: [JSONSchema, OrderedJSON]
       - package: SwiftMath
     settings:
       base:

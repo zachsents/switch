@@ -53,7 +53,7 @@ import WebKit
       guard let read = data(src) else { throw Blobs.Failed(reason: "Bad picture") }
       return read
     }
-    guard let url = HouseBasic.media(src) else { throw Blobs.Failed(reason: "Bad link") }
+    guard let url = MediaLink.url(src) else { throw Blobs.Failed(reason: "Bad link") }
     let (data, response) = try await URLSession.shared.data(from: url)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 200
     guard status == 200 else { throw Blobs.Failed(reason: "Didn't load (\(status))") }

@@ -198,7 +198,7 @@ import XCTest
     let inside = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Inside P1P'")).firstMatch
     XCTAssert(inside.waitForExistence(timeout: 20), "\(heard)\n\(app.debugDescription)")
     hears("asked widgets/shop/inner?input=")
-    XCTAssert(heard.contains("jot=1") && heard.contains("p1"), heard)
+    XCTAssert(heard.contains("p1"), heard)
     guard inside.exists else { return }
     let (before, after) = (app.staticTexts["Printers"].frame, app.staticTexts["After it"].frame)
     XCTAssert(before.maxY <= inside.frame.minY && inside.frame.maxY <= after.minY, "between the outer's own: \(before) \(inside.frame) \(after)")
@@ -220,29 +220,6 @@ import XCTest
     guard mark.exists else { return }
     mark.tap()
     XCTAssert(app.staticTexts["The wall is thinner than the nozzle"].waitForExistence(timeout: 10), "it's said: \(app.debugDescription)")
-  }
-
-  /// Today's parametric part: moving its slider asks for it to be built again (with no core, it says that failed).
-  func testAPartIsBuiltAgainAsItsSliderMoves() {
-    let basic = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
-    app.launchEnvironment["WIDGET_HANDS"] = """
-      [{"version":"1.0","createSurface":{"surfaceId":"part","catalogId":"https://switch.ax/catalogs/v1/catalog.json"}},
-      {"version":"1.0","updateComponents":{"surfaceId":"part","components":[
-      {"id":"root","component":"Column","catalogId":"\(basic)","children":["view","wide","said"]},
-      {"id":"view","component":"Model","src":{"path":"/src"},"name":{"path":"/name"},"error":{"path":"/error"},
-      "action":{"event":{"name":"part_build","context":{"width":{"path":"/width"}}}}},
-      {"id":"wide","component":"Slider","catalogId":"\(basic)","label":"Width","value":{"path":"/width"},"min":20,"max":80,"steps":60,"unit":"mm"},
-      {"id":"said","component":"Text","catalogId":"\(basic)","text":{"path":"/error"}}]}},
-      {"version":"1.0","updateDataModel":{"surfaceId":"part","value":{"width":40,"src":"","name":"part.stl","error":"none"}}}]
-      """.replacing(#"{"path":"#, with: #"{"@path":"#)
-    app.launch()
-    XCTAssert(app.staticTexts["none"].waitForExistence(timeout: 60), "drawn, and nothing asked of it yet: \(app.debugDescription)")
-    let slider = app.sliders.firstMatch
-    XCTAssertEqual(slider.value as? String, "40 mm")
-    // Its slide is a third of the way along.
-    slider.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).press(forDuration: 0.2, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
-    XCTAssert(app.staticTexts["Build failed"].waitForExistence(timeout: 10), "\(slider.value ?? ""): \(app.debugDescription)")
-    XCTAssertNotEqual(slider.value as? String, "40 mm")
   }
 
   /// What hides the system's slider and leaves it its touch.

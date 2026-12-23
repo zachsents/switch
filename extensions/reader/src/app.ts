@@ -16,7 +16,6 @@ import {
   sideOfThread,
   sideThread,
   Switch,
-  SWITCH_CATALOG,
   tool,
 } from "switch-ext-kit"
 import type {
@@ -616,7 +615,7 @@ const document = tool(
         seen: yield* seenIn(s),
         space: (yield* spaceOfDoc(s.doc)) ?? "",
         comments: yield* commentsOf(s),
-        // In Jot the desktop's reader takes all it needs from this answer, not from a component.
+        // The desktop's reader takes all it needs from this answer.
         widget: "document",
         tools,
       }
@@ -1557,35 +1556,6 @@ link open:reader/document args:doc
     text @title weight:medium grow truncate
     caption @detail size:sm
 `,
-      a2ui: () => [
-        { version: "1.0", createSurface: { surfaceId: "document", catalogId: SWITCH_CATALOG } },
-        {
-          version: "1.0",
-          updateComponents: {
-            surfaceId: "document",
-            components: [
-              {
-                id: "root",
-                component: "Document",
-                doc: { "@path": "/doc" },
-                title: { "@path": "/title" },
-                detail: { "@path": "/detail" },
-                format: { "@path": "/format" },
-                version: { "@path": "/version" },
-                highlights: { "@path": "/highlights" },
-                threads: { "@path": "/threads" },
-                notes: { "@path": "/notes" },
-                seen: { "@path": "/seen" },
-                comments: { "@path": "/comments" },
-                space: { "@path": "/space" },
-                open: { "@path": "/open" },
-                widget: "document",
-                tools,
-              },
-            ],
-          },
-        },
-      ],
     },
     {
       name: "diff",
@@ -1596,30 +1566,6 @@ link open:reader/document args:doc
       jot: `
 diff @rows "{@title}" before:@before after:@after added:@added removed:@removed prose:@prose
 `,
-      a2ui: () => [
-        { version: "1.0", createSurface: { surfaceId: "diff", catalogId: SWITCH_CATALOG } },
-        {
-          version: "1.0",
-          updateComponents: {
-            surfaceId: "diff",
-            components: [
-              {
-                id: "root",
-                component: "Diff",
-                diff: { "@path": "/diff" },
-                title: { "@path": "/title" },
-                before: { "@path": "/before" },
-                after: { "@path": "/after" },
-                added: { "@path": "/added" },
-                removed: { "@path": "/removed" },
-                prose: { "@path": "/prose" },
-                rows: { "@path": "/rows" },
-                widget: "diff",
-              },
-            ],
-          },
-        },
-      ],
     },
     {
       name: "documents",
@@ -1637,29 +1583,6 @@ col @docs
       caption ^detail size:sm
 `,
       refresh: [Opened.type, Asked.type, Commented.type, Uncommented.type, Resolved.type],
-      a2ui: () => [
-        { version: "1.0", createSurface: { surfaceId: "documents", catalogId: SWITCH_CATALOG } },
-        {
-          version: "1.0",
-          updateComponents: {
-            surfaceId: "documents",
-            components: [
-              { id: "root", component: "List", children: { componentId: "doc", path: "/docs" } },
-              {
-                id: "doc",
-                component: "Document",
-                doc: { "@path": "doc" },
-                title: { "@path": "title" },
-                detail: { "@path": "detail" },
-                threadCount: { "@path": "threads" },
-                commentCount: { "@path": "comments" },
-                widget: "document",
-                tools,
-              },
-            ],
-          },
-        },
-      ],
     },
   ],
 })

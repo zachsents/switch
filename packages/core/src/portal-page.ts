@@ -1,7 +1,6 @@
 // The viewer's page (@switch/portal's view.ts) as one HTML document, built when the core is: a Bun
 // macro (portal.ts imports it so), since the compiled core carries no sources to build from.
 import path from "node:path"
-import { view } from "switch-ext-kit"
 
 const STYLE = [
   "html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}",
@@ -20,9 +19,19 @@ const BODY =
 const HEAD =
   '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">'
 
-export const viewerHtml = () =>
-  view(path.join(import.meta.dir, "../../portal/src/view.ts"), {
-    style: STYLE,
-    body: BODY,
-    head: HEAD,
-  })
+export const viewerHtml = () => {
+  const entry = path.join(import.meta.dir, "../../portal/src/view.ts")
+  const built = Bun.spawnSync([
+    process.execPath,
+    "build",
+    entry,
+    "--target=browser",
+    "--format=iife",
+    "--minify",
+  ])
+  if (!built.success) {
+    throw new Error(`${entry} didn't build: ${built.stderr.toString()}`)
+  }
+  const script = built.stdout.toString().replaceAll("</script", String.raw`<\/script`)
+  return `<!doctype html><html><head><meta charset="utf-8">${HEAD}<style>${STYLE}</style></head><body>${BODY}<script>${script}</script></body></html>`
+}

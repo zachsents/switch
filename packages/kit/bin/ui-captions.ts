@@ -7,9 +7,10 @@
 //
 //   ui-captions [--allow <file>] [--list] [path…]     (paths default to .)
 //
-// It reads TypeScript and TSX (JSX text, copy attributes, A2UI-style `text`/`label` properties,
-// the ink each is drawn in from its elements' classes) and Swift (Text, prompts, labels, the
-// foregroundStyle after them). The allowlist (default ./ui-captions.allow) is a line each: a path
+// It reads Jot (a line's strings, in `.jot` files and in the `jot:` of a widget: its labels, titles,
+// notes, empty states and placeholders), TypeScript and TSX (JSX text, copy attributes, the ink each
+// is drawn in from its elements' classes) and Swift (Text, prompts, labels, the foregroundStyle after
+// them). The allowlist (default ./ui-captions.allow) is a line each: a path
 // from here, a tab, words from the string; for real information such as a permission that's off,
 // never for narration. `--list` prints every literal it reads.
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs"
@@ -31,7 +32,7 @@ interface Copy {
 
 const SKIP =
   /(?:^|\/)(?:node_modules|dist|build|\.git|tests?|__tests__|fixtures|UITests|Gallery)\/|\.(?:test|spec|d)\.tsx?$|(?:Demo|Samples)\.swift$/u
-const CODE = /\.(?:tsx?|jsx?|mts|swift)$/u
+const CODE = /\.(?:tsx?|jsx?|mts|swift|jot)$/u
 
 const FIRST_PERSON = /\b(?:I|I'll|I'm|I've|I'd|we|We|we'll|We'll|we're|We're|our|Our|me)\b/u
 const EXPLAINS =
@@ -88,17 +89,7 @@ const MOST = new Map<string, 1 | 2>([
   ["tooltip", 1],
   ["help", 1],
 ])
-const UI_KEY = new Set([
-  "text",
-  "label",
-  "placeholder",
-  "caption",
-  "hint",
-  "subtitle",
-  "empty",
-  "tooltip",
-  "help",
-])
+const UI_KEY = new Set(["placeholder", "caption", "hint", "subtitle", "empty", "tooltip", "help"])
 // What a literal passes through on its way to an element.
 const THROUGH = new Set([
   "ConditionalExpression",
@@ -328,9 +319,13 @@ const typescript = (file: string, source: string): Copy[] => {
 
   // Module-level string constants, for classes kept in one (`const LINE = "… text-ink3"`).
   const consts = new Map<string, string>()
+  const inits = new Map<string, Node>()
   walk(program, [], (n, up) => {
     if (n.type === "VariableDeclarator" && up.length <= 3) {
       const init = child(n, "init")
+      if (init !== null) {
+        inits.set(nameOf(child(n, "id")), init)
+      }
       if (init?.type === "Literal" && typeof field(init, "value") === "string") {
         consts.set(nameOf(child(n, "id")), text(init, "value"))
       } else if (init?.type === "TemplateLiteral") {
@@ -399,8 +394,25 @@ const typescript = (file: string, source: string): Copy[] => {
       age,
     })
   }
+  /** A widget's `jot:`: its source as written there, or the module's constant it names. */
+  const addJot = (n: Node) => {
+    walk(n, [], (v, above) => {
+      const said = v.type === "Identifier" ? inits.get(text(v, "name")) : v
+      if (said?.type === "TemplateLiteral") {
+        out.push(...jot(templateWords(said), lineAt(said.start)))
+      } else if (said?.type === "Literal" && above.every((a) => JOT_THROUGH.has(a.type))) {
+        out.push(...jot(text(said, "value"), lineAt(said.start)))
+      }
+    })
+  }
   const visit = (n: Node, up: readonly Node[]) => {
     const parent = up.at(-1)?.type
+    if (n.type === "Property" && nameOf(child(n, "key")) === "jot") {
+      const value = child(n, "value")
+      if (value !== null) {
+        addJot(value)
+      }
+    }
     if (n.type === "JSXText") {
       const words = entities(text(n, "value")).replaceAll(/\s+/gu, " ").trim()
       if (WORDY.test(words)) {
@@ -430,6 +442,83 @@ const typescript = (file: string, source: string): Copy[] => {
   }
   walk(program, [], visit)
   return out
+}
+
+// Jot: a line per element, its words in double quotes: its own (a label or text, then a subtitle), and
+// those of the props that show. A string elsewhere is a value (a default, a call's arguments, a
+// condition), and a fence is code.
+const JOT_SAYS = new Set([
+  "alert",
+  "asof",
+  "caption",
+  "detail",
+  "empty",
+  "error",
+  "finish",
+  "hint",
+  "label",
+  "note",
+  "placeholder",
+  "subtitle",
+  "title",
+  "tooltip",
+  "trigger",
+])
+/** What it draws in a dimmed ink: an element's words, a prop's, any line's in the muted tone. */
+const JOT_DIM = /^\s*(?:caption|hint)\b|\btone:muted\b/u
+const JOT_DIM_KEY = new Set(["caption", "detail", "hint", "note", "subtitle"])
+const JOT_STRING = /(?<lead>\S*?)"(?<words>(?:[^"\\]|\\.)*)"?/gu
+
+/** A tooltip's most words, and a placeholder's. */
+const jotMost = (what: string) => {
+  if (what === "tooltip") {
+    return 1
+  }
+  return what === "placeholder" ? 2 : null
+}
+
+/** What a widget's `jot:` may be around its source: a function of it, or a choice of two. */
+const JOT_THROUGH = new Set(["ArrowFunctionExpression", "ConditionalExpression"])
+
+/** The words of a line of Jot. */
+const jotLine = (row: string, line: number): Copy[] => {
+  const code = row.replace(/(?<=^|\s)\/\/(?=\s).*$/u, "")
+  const element = /^\s*(?:> )?(?<name>[a-z][\w-]*)/u.exec(code)?.groups?.name ?? "text"
+  const dim = JOT_DIM.test(code)
+  let own = 0
+  return [...code.matchAll(JOT_STRING)].flatMap((m) => {
+    const words = m.groups?.words ?? ""
+    const key = /^(?<key>[\w-]+):$/u.exec(m.groups?.lead ?? "")?.groups?.key
+    // A value: a default (`="Lisbon"`), an argument (`args:to="Ada"`), what a condition reads (`== "x"`).
+    const value = m.groups?.lead !== "" || /[=]\s*$/u.test(code.slice(0, m.index))
+    if (key === undefined ? value : !JOT_SAYS.has(key)) {
+      return []
+    }
+    own += key === undefined ? 1 : 0
+    if (!WORDY.test(words)) {
+      return []
+    }
+    return [
+      {
+        line,
+        words,
+        sink: true,
+        dim: dim || (key === undefined ? own === 2 : JOT_DIM_KEY.has(key)),
+        most: jotMost(key ?? element),
+        age: false,
+      },
+    ]
+  })
+}
+
+/** A Jot source's copy, its first line the file's `first`. */
+const jot = (source: string, first = 1): Copy[] => {
+  let fenced = false
+  return source.split("\n").flatMap((row, i) => {
+    const edge = /^\s*```/u.test(row)
+    fenced = edge ? !fenced : fenced
+    return edge || fenced ? [] : jotLine(row, first + i)
+  })
 }
 
 // Swift: a line at a time, its modifiers on the lines after it.
@@ -485,6 +574,13 @@ const swift = (source: string): Copy[] => {
   return rows.flatMap((_, k) => swiftLine(rows, k))
 }
 
+const copyIn = (file: string, source: string) => {
+  if (file.endsWith(".jot")) {
+    return jot(source)
+  }
+  return file.endsWith(".swift") ? swift(source) : typescript(file, source)
+}
+
 const files = (at: string): string[] => {
   if (!existsSync(at)) {
     return []
@@ -522,7 +618,7 @@ const found: string[] = []
 for (const file of (roots.length > 0 ? roots : ["."]).flatMap(files)) {
   const source = readFileSync(file, "utf-8")
   const rel = path.relative(".", file)
-  for (const c of file.endsWith(".swift") ? swift(source) : typescript(file, source)) {
+  for (const c of copyIn(file, source)) {
     if (listing) {
       console.log(`${rel}:${c.line}: ${c.words}`)
       continue

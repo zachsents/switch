@@ -1,5 +1,3 @@
-import A2UICore
-import A2UISwiftUI
 import SwiftUI
 import UIKit
 
@@ -10,40 +8,12 @@ struct PartCall: Hashable {
   let tool: String
   let args: [String: JSON]
 
-  init(_ node: Node, surface: String) {
-    app = surface.split(separator: "/").first.map(String.init) ?? ""
-    tool = node.string(for: "action") ?? ""
-    args = partJSON(node, "args").object
-  }
-
   init(app: String, tool: String, args: JSON) {
     (self.app, self.tool, self.args) = (app, tool, args.object)
   }
 
   /// Its tool's arguments: `args` and what the part adds.
   func with(_ values: [String: JSON]) -> JSON { .object(args.merging(values) { _, new in new }) }
-}
-
-/// A part's property as plain JSON, bound or not.
-func partJSON(_ node: Node, _ key: String) -> JSON {
-  guard let value = node.jsonValue(for: key), let data = try? JSONEncoder().encode(value) else { return .null }
-  return JSON.parse(data) ?? .null
-}
-
-/// A live picture, such as a camera's (desktop's widgets/feed.tsx): a frame from the extension's
-/// `action` with `args` every `every` ms (its structured result's base64 `data` and `at`), edge to
-/// edge on black at `ratio`. Only a live frame is painted (so it needs no mark saying so): none older than ten seconds, none while
-/// the source fails, whose words show in its place. It asks while it's drawn and the app is in
-/// front, as desktop's asks while it's mounted and its window isn't hidden (TanStack's
-/// refetchInterval). Nothing it sets hangs on where it is on screen: state from geometry, under the
-/// widget cell's own sizing, looped the layout.
-struct FeedView: View {
-  let node: Node
-  @Environment(\.widgetSurface) private var surface
-
-  var body: some View {
-    FeedScreen(call: PartCall(node, surface: surface), asked: node.double(for: "every") ?? 1000, ratio: node.double(for: "ratio") ?? 16.0 / 9.0)
-  }
 }
 
 /// A Feed's picture: its tool's frames, one after another.

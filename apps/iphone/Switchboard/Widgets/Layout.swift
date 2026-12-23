@@ -1,34 +1,9 @@
-import A2UICore
-import A2UISwiftUI
 import SwiftUI
 
 // Switch's layout parts (desktop's widgets/house/layout.rs, gallery.rs): Grid lays its children in
 // up to `columns` equal columns, as many as fit at `min` points each, row after row, a rule between
 // cells; Gallery lays them one after another, a strip or a slider (Attached.swift's Gallery);
 // Widget draws another widget in its place, live.
-
-/// Children in equal columns, as many as the width takes at `min` each (200), at most `columns`;
-/// a short last row's cells share its whole width, so no cell is empty.
-struct GridView: View {
-  let node: Node
-  @Environment(\.a2uiCatalogs) private var catalogs
-  @Environment(\.a2uiDefaultCatalogID) private var catalog
-
-  var body: some View {
-    let children = node.renderedChildren(for: "children", in: catalogs, defaultCatalogID: catalog)
-    let most = max(1, min(6, Int(node.double(for: "columns") ?? 2)))
-    let least = max(1, node.double(for: "min") ?? 200)
-    GridFlow(most: most, least: least, count: children.count, line: SIS.line) {
-      ForEach(children, id: \.id) { child in
-        ComponentNodeView(node: child).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      }
-      // A rule right of each cell and one over each, placed where they fall.
-      ForEach(0..<children.count, id: \.self) { _ in Rectangle().fill(SIS.rule) }
-      ForEach(0..<children.count, id: \.self) { _ in Rectangle().fill(SIS.rule) }
-    }
-    .a2uiAccessibilityElement(for: node, children: .contain)
-  }
-}
 
 /// The grid's own layout: its subviews are its `count` cells, then a rule for each cell's right,
 /// then one for each cell's top. Every cell in a row is that row's tallest cell's height.
@@ -96,43 +71,7 @@ struct GridFlow: Layout {
   }
 }
 
-/// Children one after another, edge to edge: a picture (an Image) opens in Quick Look with the rest,
-/// any other part is drawn as it is; `mode` "slider" shows one at a time with a track to scrub.
-struct GalleryPart: View {
-  let node: Node
-  @Environment(\.a2uiCatalogs) private var catalogs
-  @Environment(\.a2uiDefaultCatalogID) private var catalog
-
-  var body: some View {
-    let children = node.renderedChildren(for: "children", in: catalogs, defaultCatalogID: catalog)
-    let items = children.map { child -> GalleryItem in
-      if child.type == "Image", let url = HouseBasic.media(child.string(for: "url")) {
-        return GalleryItem(picture: Picture(link: url.absoluteString, alt: child.string(for: "description") ?? ""))
-      }
-      return GalleryItem(part: AnyView(ComponentNodeView(node: child)))
-    }
-    let gallery = Gallery(items: items, slider: node.string(for: "mode") == "slider", cell: true)
-      .a2uiAccessibilityElement(for: node, children: .contain)
-    // Its pictures are its own to say they show; its other parts say so themselves.
-    if items.contains(where: { $0.picture != nil }) {
-      gallery.shows()
-    } else if !items.isEmpty {
-      gallery
-    }
-  }
-}
-
-/// Another widget in its place: an app's (`app`, `name`, called with `input`) or one the agent made
-/// (`app` brain), its surface its own, refreshed as the widget is anywhere.
-struct EmbeddedWidget: View {
-  let node: Node
-
-  var body: some View {
-    NestedWidget(app: node.string(for: "app") ?? "", name: node.string(for: "name") ?? "", input: partJSON(node, "input"))
-  }
-}
-
-/// A widget in another, whichever way either is written.
+/// A widget in another.
 struct NestedWidget: View {
   let app: String
   let name: String
@@ -141,23 +80,8 @@ struct NestedWidget: View {
 
   var body: some View {
     let host = Phone.shared.widgets
-    if !app.isEmpty, !name.isEmpty, let held = host.surface(app: app, name: name, input: input.object.isEmpty ? .object([:]) : input) {
-      switch held {
-      case .messages(let surface): EmbeddedSurface(surface: surface, catalogs: host.catalogs)
-      case .drawn(let widget): JotSurface(widget: widget, spot: spot)
-      }
+    if !app.isEmpty, !name.isEmpty, let widget = host.surface(app: app, name: name, input: input.object.isEmpty ? .object([:]) : input) {
+      JotSurface(widget: widget, spot: spot)
     }
-  }
-}
-
-private struct EmbeddedSurface: View {
-  @ObservedObject var surface: SurfaceViewModel
-  let catalogs: [Catalog<ComponentImplementation>]
-
-  var body: some View {
-    Surface(viewModel: surface, catalogs: catalogs)
-      .environment(\.mcpData, surface.dataModel)
-      .environment(\.widgetSurface, surface.surfaceID)
-      .frame(maxWidth: .infinity, alignment: .leading)
   }
 }

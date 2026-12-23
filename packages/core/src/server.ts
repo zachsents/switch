@@ -653,7 +653,7 @@ const passesRoute = Layer.unwrap(
 const appsRoute = Layer.unwrap(
   agentRoute.pipe(Effect.map((fetch) => HttpRouter.add("*", "/apps", web(fetch)))),
 )
-// Widgets for clients: the list, and each one's A2UI messages.
+// Widgets for clients: the list, and each one drawn from its Jot.
 const widgetsRoute = Layer.unwrap(
   widgetRoute(plotIn(yielding([...self, "plot"]))).pipe(
     Effect.map((fetch) =>

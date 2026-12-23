@@ -1180,16 +1180,7 @@ def watches_view():
     return {"rows": rows, "empty": "" if rows else "No watches"}
 
 
-BASIC_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
-
-
-app.widget("watches", "Marketplace", lambda: sbmcp.surface("watches", [
-    {"id": "root", "component": "Column", "catalogId": BASIC_CATALOG, "children": ["list", "empty"]},
-    {"id": "list", "component": "List", "catalogId": BASIC_CATALOG, "children": {"componentId": "watch", "path": "/rows"}},
-    {"id": "watch", "component": "Row", "label": {"@path": "label"}, "mark": {"@path": "mark"},
-     "detail": {"@path": "detail"}, "alert": {"@path": "alert"}, "values": {"@path": "values"}},
-    {"id": "empty", "component": "Text", "catalogId": BASIC_CATALOG, "text": {"@path": "/empty"}, "variant": "caption"},
-]), tool="watches_view", refresh=["marketplace.scan", "marketplace.watch_gone"], jot="""
+app.widget("watches", "Marketplace", tool="watches_view", refresh=["marketplace.scan", "marketplace.watch_gone"], jot="""
 col
   col @rows
     status ^label mark:^mark detail:^detail alert:^alert values:^values

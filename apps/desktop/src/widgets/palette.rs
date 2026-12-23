@@ -1,6 +1,6 @@
-//! The colors a widget draws in beyond the look's own (index.css): the charts' series, in order and
-//! never cycled, each appearance's own steps, and a magnitude's scale, least to most; and a color
-//! as CSS, for a page's theme.
+//! The colors a widget draws in beyond the look's own: the charts' series, in order and never cycled,
+//! each appearance's own steps, and a magnitude's scale, least to most; and a color as CSS, for a page's
+//! theme.
 
 use gpui::{Hsla, Rgba, rgb};
 
@@ -38,7 +38,7 @@ pub fn css(c: Hsla) -> String {
     format!("#{:02x}{:02x}{:02x}", b(r.r), b(r.g), b(r.b))
 }
 
-/// This window's theme as a page's variables (page-theme.ts `themeCss`).
+/// This window's theme as a page's variables.
 pub fn theme_css(l: &Look) -> String {
     let mut vars = vec![
         ("bg", css(l.bg)),

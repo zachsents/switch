@@ -1,25 +1,22 @@
-//! A value per day, as weeks of squares, darker for more (`calendar-heatmap.tsx`, `calendar.tsx`):
-//! weeks as columns of seven days, Sunday on top, each day a square darker for more (the one-hue
-//! scale's five steps from zero to the most); a day with nothing, or none, in line-2. Each month
-//! over the week it starts in; under the weeks the scale, zero to the most. Squares are 12 px at
-//! most, smaller where the cell is narrow. The pointer shows a day, its square ringed: the day it
-//! last came onto, as it was then, until it leaves the calendar.
+//! A value per day, as weeks of squares, darker for more: weeks as columns of seven days, Sunday on
+//! top, each day a square darker for more (the one-hue scale's five steps from zero to the most); a
+//! day with nothing, or none, in line-2. Each month over the week it starts in; under the weeks the
+//! scale, zero to the most. Squares are 12 px at most, smaller where the cell is narrow. The
+//! pointer shows a day, its square ringed: the day it last came onto, as it was then, until it
+//! leaves the calendar.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use chrono::{Datelike, Duration, NaiveDate};
 use gpui::{AnyElement, App, Corners, Hsla, IntoElement, ParentElement, Styled, Window, div, fill, px};
-use serde_json::Value;
 
-use super::data;
 use super::figures::{Figures, figure};
 use super::parts::{self, TipRead, TipRow, bounds, k};
 use switch_ui::look::Look;
 use crate::widgets::palette;
 use super::Shown;
 use crate::widgets::at::At;
-use crate::widgets::render::Ctx;
 
 /// A day's square at most, and the gap of the background between squares.
 const SQUARE: f32 = 12.;
@@ -108,14 +105,6 @@ impl Cal {
             at.0 >= x && at.0 < x + sq && at.1 >= y && at.1 < y + sq
         })
     }
-}
-
-pub fn calendar_heatmap(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let l = ctx.look;
-    let days = data::days_of(&ctx.scope.prop(c, "days"));
-    let shown = Shown { fig: super::figures::figures_of(c), ..Shown::default() };
-    // The room it's told it has, less its cell's padding.
-    days_of(days, vec![], shown, ctx.width.map(|w| w - 16. * k(&l)), &ctx.at(c), window, cx).map(|d| div().px(l.z(8.)).py(l.z(8.)).child(d).into_any_element())
 }
 
 /// A value per day, as weeks of squares, in `steps` of color for the least there is to the most (none: the

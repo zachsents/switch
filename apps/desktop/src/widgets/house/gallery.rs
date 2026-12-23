@@ -1,20 +1,15 @@
-//! The house's Gallery, a layout part: its children one after another, any parts (pictures, videos,
-//! charts, other widgets by Widget), drawn by the one gallery (`gallery.rs`) edge to edge in the
-//! cell: a strip (`mode` "strip", the default) or a slider ("slider"). A picture (an Image child) is
-//! 160 tall in a strip at its own width (at most 420), whole in the slider's frame; a click opens
-//! the gallery's pictures full screen at that one (`viewer.rs`), a right-click is the file's menu.
-//! Any other part is 280 wide in a strip.
+//! Pictures, videos and any other parts one after another, drawn by the one gallery (`gallery.rs`) edge
+//! to edge in the cell: a strip or a slider. A picture is 160 tall in a strip at its own width (at most
+//! 420), whole in the slider's frame; a click opens the gallery's pictures full screen at that one
+//! (`viewer.rs`), a right-click is the file's menu. Any other part is 280 wide in a strip.
 
 use std::rc::Rc;
 
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ObjectFit, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::*};
-use serde_json::Value;
 
-use crate::a2ui::Child;
 use crate::gallery::{Draw, Each, Fit, Gallery, Kind, Mode, Place};
 use crate::widgets::at::At;
-use crate::widgets::media::{WebPictures, safe_url};
-use crate::widgets::render::{Ctx, component};
+use crate::widgets::media::WebPictures;
 
 /// The file a picture opens as: its description, else its address's last part.
 pub fn name_of(url: &str, description: &str) -> String {
@@ -39,40 +34,6 @@ pub struct Part {
 
 /// Part `i` drawn, when it's no picture, in the room it has (none: the slider's frame).
 pub type Other = Rc<dyn Fn(usize, Option<f32>, &mut Window, &mut App) -> AnyElement>;
-
-fn parts(c: &Value, ctx: &Ctx, cx: &App) -> Vec<(Child, Part)> {
-    ctx.scope
-        .children(c, "children")
-        .into_iter()
-        .map(|child| {
-            let here = ctx.for_child(&child, true, false);
-            let found = component(&here, &child.id);
-            let name = found.as_ref().map(|(_, n, _)| n.clone()).unwrap_or_default();
-            let picture = found.filter(|_| name == "Image").and_then(|(k, _, _)| {
-                let url = safe_url(&here.scope.text(&k, "url"), cx)?;
-                let named = name_of(&url, &here.scope.words(&k, "description"));
-                Some((url, named))
-            });
-            (child, Part { picture, video: name == "Video" })
-        })
-        .collect()
-}
-
-pub fn gallery(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let (children, parts): (Vec<Child>, Vec<Part>) = parts(c, ctx, cx).into_iter().unzip();
-    let other: Other = {
-        let ctx = ctx.clone();
-        Rc::new(move |i, width, window, cx| {
-            let child = &children[i];
-            let mut here = ctx.for_child(child, true, false);
-            if width.is_some() {
-                here.width = width;
-            }
-            here.build(child, window, cx)
-        })
-    };
-    shown(parts, Mode::of(&ctx.scope.text(c, "mode")), None, None, other, &ctx.at(c), window, cx)
-}
 
 /// Pictures and any other parts in the one gallery; a slider's frame has the shape of `ratio`, else of its
 /// first picture.
@@ -113,7 +74,7 @@ pub fn shown(parts: Vec<Part>, mode: Mode, ratio: Option<f32>, at: Option<crate:
         })
     };
     let ratio = match mode {
-        Mode::Slider => ratio.or_else(|| parts.first().and_then(|p| p.picture.as_ref()).and_then(|(url, _)| WebPictures::get(url, cx)).and_then(|p| crate::widgets::basic::ratio_of(&p))),
+        Mode::Slider => ratio.or_else(|| parts.first().and_then(|p| p.picture.as_ref()).and_then(|(url, _)| WebPictures::get(url, cx)).and_then(|p| crate::widgets::house::ratio_of(&p))),
         Mode::Strip => None,
     };
     let draw: Draw = {
@@ -149,7 +110,7 @@ pub fn shown(parts: Vec<Part>, mode: Mode, ratio: Option<f32>, at: Option<crate:
                         // As wide as its own shape, from its header: before it's decoded, and cut, not made lower, past the most.
                         .map(|d| match picture {
                             Some(p) => {
-                                let wide = crate::widgets::basic::ratio_of(&p).map_or(h, |r| (h * r).min(l.z(420.)));
+                                let wide = crate::widgets::house::ratio_of(&p).map_or(h, |r| (h * r).min(l.z(420.)));
                                 d.child(img(p).h(h).w(wide).object_fit(ObjectFit::Cover))
                             }
                             None => d.w(h),

@@ -1,10 +1,9 @@
-//! The house's Pick (the desktop's `widgets/pick.tsx`, `choices.tsx`, `swatch.tsx`): a cell that's a
-//! key, its swatch, its name (a slot's, dim) and its label (what it holds). It opens choices under it
-//! in groups, a row of keys per group (words, or colors as swatches), one chosen in each; a `custom`
-//! group of swatches takes any RRGGBB typed beside Set. Set calls the extension's `action` with
-//! `args` and what was chosen, and the choices close when the extension takes it; pending, Set keeps
-//! its strength and its spinner says so; what went wrong takes the Hex field's place. `groups` and
-//! `action` may be bound as any property; with no groups, it's only its key, opening nothing.
+//! The house's Pick: a cell that's a key, its swatch, its name (a slot's, dim) and its label (what it
+//! holds). It opens choices under it in groups, a row of keys per group (words, or colors as swatches),
+//! one chosen in each; a `custom` group of swatches takes any RRGGBB typed beside Set. Set hands over
+//! what was chosen, and the choices close once it's taken; pending, Set keeps its strength and its
+//! spinner says so; what went wrong takes the Hex field's place. With no groups, it's only its key,
+//! opening nothing.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -20,9 +19,6 @@ use switch_ui::kit::{self, Btn};
 use switch_ui::look::{Look, MONO, u};
 use switch_ui::marks;
 use crate::widgets::at::At;
-use crate::widgets::house::lines::{Calling, run};
-use crate::widgets::house::record;
-use crate::widgets::render::Ctx;
 
 /// A choice: its value, its words, and the color it's drawn as in a group of swatches (RRGGBB).
 #[derive(Clone)]
@@ -133,52 +129,8 @@ pub struct Choosing {
     /// How many times it's opened: what went wrong before this time isn't shown.
     opened: u32,
     /// What `current` said as the choices last took it: a new one starts them again (choices
-    /// keyed by `current`, as pick.tsx keys them).
+    /// keyed by `current`).
     current: String,
-}
-
-pub fn pick(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let words = |g: &Value, k: &str| g.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-    let groups: Vec<Group> = ctx
-        .scope
-        .prop(c, "groups")
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|g| {
-            let swatches = g.get("swatches").and_then(Value::as_bool) == Some(true);
-            Group {
-                key: words(g, "key"),
-                label: String::new(),
-                choices: g.get("choices").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|v| Choice { value: v.into(), label: if swatches { format!("#{v}") } else { v.into() }, color: v.into() }).collect(),
-                swatches,
-                custom: g.get("custom").and_then(Value::as_bool) == Some(true),
-            }
-        })
-        .collect();
-    let calling = ctx.state(c, "pick-call", window, cx, |_, _| Calling::default());
-    let (pending, error) = {
-        let s = calling.read(cx);
-        (s.pending, s.error.clone())
-    };
-    let (key, tool, args) = (ctx.surface_key(), ctx.scope.text(c, "action"), record(&ctx.scope.prop(c, "args")));
-    let current = record(&ctx.scope.prop(c, "current"));
-    let k = Key {
-        groups,
-        current: current.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_uppercase()))).collect(),
-        title: ctx.scope.text(c, "title"),
-        label: ctx.scope.text(c, "label"),
-        swatch: ctx.scope.text(c, "swatch"),
-        strong: ctx.scope.flag(c, "strong"),
-        // A key to press (an action, not a reading): outlined, its word in full ink.
-        press: ctx.scope.flag(c, "press"),
-        last: ctx.last,
-        pending,
-        error,
-        set: Rc::new(move |v, close, _, cx| run(&key, &tool, args.clone(), v, calling.clone(), move |cx| close(cx), cx)),
-        act: None,
-    };
-    choosing(k, &ctx.at(c), window, cx)
 }
 
 pub fn choosing(k: Key, here: &At, window: &mut Window, cx: &mut App) -> AnyElement {

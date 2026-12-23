@@ -10,7 +10,6 @@ use gpui::{AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement,
 use crate::asks::card::AskCard;
 use crate::items::{ActionItem, detail_of, ending_of};
 use switch_ui::look::{Look, u};
-use switch_ui::marks;
 
 /// Where each entry goes: a line (its index), or an ask (open or not).
 pub enum Slot {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The house's parts and charts from the engine's tree, on the same drawings today's widgets use.
+// The house's parts and charts from the engine's tree.
 
 /// Pair, Row, Pick, Tick, Entry, Diff, Gallery and Meter.
 struct JotHouse: View {

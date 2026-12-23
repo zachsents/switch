@@ -17,10 +17,8 @@ struct SwitchboardApp: App {
       #if DEBUG
         if let path = UserDefaults.standard.string(forKey: "diffFixture") {
           DiffFixture(path: path)
-        } else if let path = UserDefaults.standard.string(forKey: "controlsFixture") {
-          ControlsFixture(path: path)
-        } else if let path = UserDefaults.standard.string(forKey: "widgetFixture") {
-          WidgetFixture(path: path)
+        } else if UserDefaults.standard.bool(forKey: "controlsFixture") {
+          ControlsFixture()
         } else if let folder = UserDefaults.standard.string(forKey: "widgetPictures") {
           WidgetPictures(folder: folder)
         } else if WidgetHands.tree != nil {

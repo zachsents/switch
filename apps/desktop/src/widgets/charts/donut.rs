@@ -1,23 +1,20 @@
-//! Parts of a whole round a ring, the total in it (`donut-chart.tsx`, `slice.tsx`); beside it each
-//! part's key, name and figure, in order. Past six slices, the rest fold into Other. The pointer
-//! shows a slice's value and share, the slice lifting; its tooltip, at the slice's middle, may leave
-//! the ring's box. The ring takes the keys as Recharts' accessibility layer has it: → ← move along
-//! the slices.
+//! Parts of a whole round a ring, the total in it; beside it each part's key, name and figure, in order.
+//! The pointer shows a slice's value and share, the slice lifting; its tooltip, at the slice's middle,
+//! may leave the ring's box. The ring takes the keys as Recharts' accessibility layer has it: → ← move
+//! along the slices.
 
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
 
 use gpui::InteractiveElement as _;
 use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, PathBuilder, Styled, Window, canvas, div, point, px};
-use serde_json::Value;
 
-use super::data::{self, Slice};
+use super::data::Slice;
 use super::figures::{figure, headline, percent};
 use super::parts::{self, KeyKind, TipRead, TipRow, Within, k};
 use switch_ui::look::Look;
 use super::Shown;
 use crate::widgets::at::At;
-use crate::widgets::render::Ctx;
 
 /// The ring's box, and its edges: a thin ring.
 const SIZE: f32 = 140.;
@@ -88,13 +85,6 @@ fn middle(slices: &[Slice], i: usize, l: &Look) -> (f32, f32) {
 /// The slice under the pointer, else the one the keys are at.
 fn active(p: &parts::Pointer, slices: &[Slice], l: &Look) -> Option<usize> {
     p.local().and_then(|at| hit(slices, at, l)).or_else(|| p.keyed(slices.len()))
-}
-
-pub fn donut_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let l = ctx.look;
-    let slices = data::slices_of(&ctx.scope.prop(c, "slices"), &l);
-    let shown = Shown { fig: super::figures::figures_of(c), ..Shown::default() };
-    donut(slices, shown, &ctx.at(c), window, cx).map(|d| div().px(l.z(8.)).py(l.z(8.)).child(d).into_any_element())
 }
 
 /// Parts of a whole round a ring.

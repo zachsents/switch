@@ -1,4 +1,4 @@
-//! The keyboard in a widget written in Jot: a key as the web names it ("ArrowDown", "mod+k") against
+//! The keyboard in a widget: a key as the web names it ("ArrowDown", "mod+k") against
 //! one gpui heard, and which views of the tree it goes to. The holder asks these as a key comes, before
 //! anything else in the window has it.
 

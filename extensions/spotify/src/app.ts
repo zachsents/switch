@@ -1,7 +1,7 @@
 // Spotify's tools: playback on any of the user's devices, search, their playlists, library and
 // history, through the Web API. Each fails with Spotify's own error (playback control needs Premium).
 import { Effect, Schema } from "effect"
-import { BASIC_CATALOG, defineApp, SWITCH_CATALOG, tool as kitTool } from "switch-ext-kit"
+import { defineApp, tool as kitTool } from "switch-ext-kit"
 
 import pkg from "../package.json"
 import { CurrentAccount, Spotify } from "./api.ts"
@@ -722,6 +722,7 @@ export const spotifyApp = defineApp<Spotify>({
       tool: "playing",
       refresh: [Playing.type, Started.type, Paused.type, Seeked.type],
       size: { aspect: "wide", empty: "hide" },
+      // Nothing when nothing's playing: no rows, so the widget is out of its place.
       jot: `
 col @now
   row unless:^playing
@@ -737,38 +738,6 @@ col @now
     button icon:skip label:Next args:"" !next
   progress at:^at of:^length asof:^asOf running:^playing when:^playing
 `,
-      // Nothing when nothing's playing: the list is empty, so the widget is out of its place.
-      a2ui: () => [
-        { version: "1.0", createSurface: { surfaceId: "playing", catalogId: SWITCH_CATALOG } },
-        {
-          version: "1.0",
-          updateComponents: {
-            surfaceId: "playing",
-            components: [
-              {
-                id: "root",
-                component: "List",
-                catalogId: BASIC_CATALOG,
-                children: { componentId: "now", path: "/now" },
-              },
-              {
-                id: "now",
-                component: "Playing",
-                title: { "@path": "title" },
-                by: { "@path": "by" },
-                art: { "@path": "art" },
-                playing: { "@path": "playing" },
-                at: { "@path": "at" },
-                length: { "@path": "length" },
-                asOf: { "@path": "asOf" },
-                back: "previous",
-                toggle: "toggle",
-                next: "next",
-              },
-            ],
-          },
-        },
-      ],
     },
   ],
 })

@@ -1,13 +1,12 @@
-//! Pictures of widgets from files, with no core: `$SWITCH_GPUI_PAIRS`, a folder of `<name>.old.json`
-//! (a widget's messages as they are today) and `<name>.new.json` (the same widget's in Jot), each drawn
-//! at every `$SWITCH_GPUI_WIDTHS` ("260,400,700"), light and dark, into `$SWITCH_GPUI_SHOT` as
-//! `<name>.<old|new>.<width>.<light|dark>.png`, cut to what the widget takes. `$SWITCH_GPUI_ONLY` is
-//! the names to draw (their beginnings, comma between), `$SWITCH_GPUI_SIDES` `old`, `new` or both,
-//! `$SWITCH_GPUI_TEXT` how much larger the text is ("1.3"), `$SWITCH_GPUI_REM` how much the window is when it wasn't
-//! given that ("1", the app's own after a launch), and `$SWITCH_GPUI_SPOT` where it's as if it
-//! were shown (`chat`, `column`, `window`, `tile`).
+//! Pictures of widgets from files, with no core: `$SWITCH_GPUI_PAIRS`, a folder of `<name>.new.json`
+//! (a widget's messages), each drawn at every `$SWITCH_GPUI_WIDTHS` ("260,400,700"), light and dark,
+//! into `$SWITCH_GPUI_SHOT` as `<name>.new.<width>.<light|dark>.png`, cut to what the widget takes.
+//! `$SWITCH_GPUI_ONLY` is the names to draw (their beginnings, comma between), `$SWITCH_GPUI_TEXT` how
+//! much larger the text is ("1.3"), `$SWITCH_GPUI_REM` how much the window is when it wasn't given that
+//! ("1", the app's own after a launch), and `$SWITCH_GPUI_SPOT` where it's as if it were shown (`chat`,
+//! `column`, `window`, `tile`).
 //!
-//! A Jot one's view goes beside its pictures, as `<name>.<width>.json`.
+//! Its view goes beside its pictures, as `<name>.<width>.json`.
 //!
 //! `$SWITCH_GPUI_SAMPLES` draws the contract's own samples the same way: `sample.<group>` each, and
 //! `opened.<view>` with one thing that opens open. `$SWITCH_GPUI_DRIVE_JOT` is a file of steps, a line
@@ -29,7 +28,6 @@ use switch_view::view::View;
 
 use super::holder::{Held, Holder};
 use crate::widgets::host::{Host, Source};
-use crate::widgets::render::{self, Ctx};
 use switch_ui::look::{Look, SANS};
 
 /// One picture's widget.
@@ -63,8 +61,8 @@ impl Render for Board {
         let rem = std::env::var("SWITCH_GPUI_REM").ok().and_then(|t| t.parse().ok()).unwrap_or(text_size());
         window.set_rem_size(px(16. * rem));
         let l = Look::get(cx);
-        let drawn = self.case.clone().map(|c| draw(&c, &mut self.held, l, window, cx));
-        let beside = self.case.clone().filter(|_| std::env::var_os("SWITCH_GPUI_BESIDE").is_some()).map(|c| draw(&Case { side: "beside", ..c }, &mut self.beside, l, window, cx));
+        let drawn = self.case.clone().map(|c| draw(&c, &mut self.held, cx));
+        let beside = self.case.clone().filter(|_| std::env::var_os("SWITCH_GPUI_BESIDE").is_some()).map(|c| draw(&Case { side: "beside", ..c }, &mut self.beside, cx));
         let high = self.high.clone();
         div().size_full().bg(l.bg).text_color(l.ink).font_family(SANS).font_features(switch_ui::look::tabular()).flex().flex_col().items_start().when_some(drawn, |d, drawn| {
             d.child(
@@ -93,7 +91,7 @@ fn spot() -> Spot {
     }
 }
 
-fn draw(c: &Case, slot: &mut Held, l: Look, window: &mut Window, cx: &mut App) -> AnyElement {
+fn draw(c: &Case, slot: &mut Held, cx: &mut App) -> AnyElement {
     // Under its app's name, as the core's are.
     let key = format!("{}#{}", c.name.replacen("__", "/", 1), c.side);
     let host = Host::entity(cx);
@@ -110,12 +108,9 @@ fn draw(c: &Case, slot: &mut Held, l: Look, window: &mut Window, cx: &mut App) -
         Of::File(file) => {
             if !host.read(cx).has(&key) {
                 let messages = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default();
-                host.update(cx, |h, _| if super::is(&messages) { h.hold_jot(&key, messages, source) } else { drop(h.hold(&key, &messages)) });
+                host.update(cx, |h, _| h.hold(&key, messages, source));
             }
-            if Host::held(slot, &key, spot(), 0, cx).is_none() {
-                let Some(surface) = host.read(cx).surface(&key) else { return div().into_any_element() };
-                return render::surface(&Ctx::new(&key, surface, l), window, cx);
-            }
+            Host::held(slot, &key, spot(), 0, cx);
         }
     }
     if let Some((_, h)) = slot
@@ -324,7 +319,6 @@ fn last() -> View {
 
 fn cases(dir: Option<&str>) -> Vec<Case> {
     let only: Vec<String> = std::env::var("SWITCH_GPUI_ONLY").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
-    let sides = std::env::var("SWITCH_GPUI_SIDES").unwrap_or_else(|_| "old,new".into());
     let mut out: Vec<Case> = dir
         .and_then(|d| std::fs::read_dir(d).ok())
         .into_iter()
@@ -333,12 +327,8 @@ fn cases(dir: Option<&str>) -> Vec<Case> {
         .filter_map(|e| {
             let file = e.path();
             let n = file.file_name()?.to_str()?.to_string();
-            let (name, side) = match (n.strip_suffix(".old.json"), n.strip_suffix(".new.json")) {
-                (Some(n), _) => (n, "old"),
-                (_, Some(n)) => (n, "new"),
-                _ => return None,
-            };
-            (sides.split(',').any(|s| s == side) && (only.is_empty() || only.iter().any(|o| name.starts_with(o.as_str())))).then(|| Case { name: name.into(), side, of: Of::File(file.clone()) })
+            let name = n.strip_suffix(".new.json")?;
+            (only.is_empty() || only.iter().any(|o| name.starts_with(o.as_str()))).then(|| Case { name: name.into(), side: "new", of: Of::File(file.clone()) })
         })
         .collect();
     if dir.is_none() {
@@ -460,7 +450,7 @@ pub fn run(cx: &mut App) -> bool {
 /// `drag ID DX DY [MS]` (`grab` and `drop` its two ends), `wheel ID DX DY [mod]`, `pinch ID BY`, `key
 /// STROKE`, `held STROKE N` (the keyboard's own events, `N` of them), `aside STROKE` (in another window), `copy WORDS`, `type WORDS`, `files ID PATH ..`, `wait MS`, `picture NAME`, `screen NAME`,
 /// `tree NAME`. A place in a view is its middle, or `ID@X,Y` of its
-/// width and height.
+/// width and height. Keys and pictures are the viewer's while it's open.
 async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps: &str, out: &str, cx: &mut gpui::AsyncApp) {
     let _ = window.update(cx, |b, window, cx| {
         let look = sized(Look::of_side(&crate::theme::Held::theme(cx), std::env::var_os("SWITCH_GPUI_DARK").is_some()));
@@ -484,6 +474,8 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
             window.refresh();
         });
     };
+    // The window in front, which takes the keys and is what a picture is of: the viewer, a window of its own, while it's open.
+    let front = |cx: &mut gpui::AsyncApp| cx.update(|cx| crate::viewer::handle(cx).filter(|v| cx.windows().contains(v))).unwrap_or(window.into());
     let moved = |at, held: bool| PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, pressed_button: held.then_some(MouseButton::Left), modifiers: Modifiers::default() });
     let down = |at, button, n| PlatformInput::MouseDown(gpui::MouseDownEvent { button, position: at, click_count: n, ..Default::default() });
     let up = |at, button, n| PlatformInput::MouseUp(gpui::MouseUpEvent { button, position: at, click_count: n, ..Default::default() });
@@ -564,7 +556,8 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
             "key" | "type" => {
                 let strokes: Vec<String> = if what == "key" { args.iter().map(|a| a.to_string()).collect() } else { rest_of.chars().map(|c| if c == ' ' { "space".into() } else { c.to_string() }).collect() };
                 for k in strokes {
-                    let _ = cx.update_window(window.into(), move |_, window, cx| {
+                    let to = front(cx);
+                    let _ = cx.update_window(to, move |_, window, cx| {
                         let stroke = gpui::Keystroke::parse_with_os(&k, if cfg!(windows) { gpui::OperatingSystem::Windows } else { gpui::OperatingSystem::Mac }).ok();
                         if let Some(k) = stroke {
                             window.dispatch_keystroke(k.clone(), cx);
@@ -620,7 +613,8 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
             }
             "picture" | "screen" => {
                 rest(cx, if what == "screen" { 600 } else { 120 }).await;
-                if let Ok(Some(img)) = cx.update_window(window.into(), |_, window, _| taken(window)) {
+                let to = front(cx);
+                if let Ok(Some(img)) = cx.update_window(to, |_, window, _| taken(window)) {
                     let _ = img.save(format!("{out}/{rest_of}.png"));
                 }
             }

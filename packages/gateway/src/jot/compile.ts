@@ -1,5 +1,5 @@
 // Jot as the core uses it: a widget's source compiled once and kept, what its `meta` says of it, and
-// the message a client that draws Jot gets, `createSurface` with its components and one data model
+// the message a client gets, `createSurface` with its components and one data model
 // (the tool's data and every #id's value).
 import { Option, Schema } from "effect"
 import type { Size, WidgetSetting } from "switch-ext-kit"
@@ -252,7 +252,7 @@ export interface Asking {
 }
 
 /**
- * A widget in Jot as a client that draws it gets it: one `createSurface`. A setting's #id is what the
+ * A widget in Jot as a client gets it: one `createSurface`. A setting's #id is what the
  * placement's input says, any other what it was last set to, else its default. What its script made, and
  * what was done to the data of one with no tool, is as it was left, named in `kept`: what a tool answers is
  * the tool's.

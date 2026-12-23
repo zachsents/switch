@@ -1,18 +1,14 @@
-//! The charts on two axes (`bar-chart.tsx`, `segment.tsx`, `peak.tsx`, `trend.tsx`,
-//! `line-chart.tsx`, `area-chart.tsx`, `lone.tsx`, `ends.tsx`, `sparkline.tsx`,
-//! `scatter-chart.tsx`, `point.tsx`, `histogram.tsx`), laid out as Recharts lays them in the
-//! desktop: a value axis whose width is its widest shown tick's, an axis of 20 px along the bottom,
-//! each axis's words shown as Recharts' `interval` shows them; gridlines in line-2 hairlines at each
-//! tick, the baseline at zero in line-1; everything stacked in Recharts' layers (grid, plain marks,
-//! areas, the band under the pointer, bars, lines, axes, points, the crosshair, the active dots). Each
-//! chart is laid out from the width it's drawn at, so its marks and its tooltip agree. The tooltip is
-//! at the label under the pointer, else at the one the keys are at (Recharts' accessibility layer),
-//! kept in the plot.
+//! The charts on two axes, laid out as Recharts lays them: a value axis whose width is its widest
+//! shown tick's, an axis of 20 px along the bottom, each axis's words shown as Recharts' `interval`
+//! shows them; gridlines in line-2 hairlines at each tick, the baseline at zero in line-1;
+//! everything stacked in Recharts' layers (grid, plain marks, areas, the band under the pointer,
+//! bars, lines, axes, points, the crosshair, the active dots). Each chart is laid out from the
+//! width it's drawn at, so its marks and its tooltip agree. The tooltip is at the label under the
+//! pointer, else at the one the keys are at (Recharts' accessibility layer), kept in the plot.
 
 use std::rc::Rc;
 
 use gpui::{AnyElement, App, Corners, Entity, Hsla, IntoElement, ParentElement, Styled, Window, canvas, div, px};
-use serde_json::Value;
 
 use super::data::{self, Point, Points, Series};
 use super::figures::{self, Figures, figure, tick};
@@ -21,7 +17,6 @@ use super::scale::{self, Bin, Scale};
 use switch_ui::look::Look;
 use super::Shown;
 use crate::widgets::at::At;
-use crate::widgets::render::Ctx;
 
 /// Lines ending in their value, at most.
 const LABELLED: usize = 4;
@@ -64,33 +59,6 @@ impl Plot {
     fn within(&self) -> Within {
         Within { x: self.x, y: self.y, w: self.w, h: self.h }
     }
-}
-
-/// The chart's height as the original styles it (`height ?? HEIGHT`, as written): a positive figure
-/// or CSS pixels, its own when none; anything else isn't a height CSS takes, and the chart draws
-/// nothing.
-fn height_of(c: &Value, own: f32) -> f32 {
-    match c.get("height") {
-        None | Some(Value::Null) => own,
-        Some(Value::Number(n)) => n.as_f64().filter(|h| *h > 0.).map_or(0., |h| h as f32),
-        Some(Value::String(t)) => t.trim().strip_suffix("px").and_then(|n| n.trim().parse::<f32>().ok()).filter(|h| *h >= 0.).unwrap_or(0.),
-        Some(_) => 0.,
-    }
-}
-
-/// A flag as the original reads it: `true` as written.
-fn flag(c: &Value, key: &str) -> bool {
-    c.get(key) == Some(&Value::Bool(true))
-}
-
-/// Words as the original reads them (`typeof x === "string"`), as written.
-fn words(c: &Value, key: &str) -> String {
-    c.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
-}
-
-/// A chart in A2UI's own cell: inset 8 from its edges (a Jot chart's room is its style's).
-fn padded(d: AnyElement, l: &Look) -> AnyElement {
-    div().px(l.z(8.)).py(l.z(8.)).child(d).into_any_element()
 }
 
 /// The scale for series' values (their stacks', when stacked), held up to `max` and the limit: the axis then
@@ -460,14 +428,6 @@ impl Bars {
     }
 }
 
-pub fn bar_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let labels = data::labels_of(&ctx.scope.prop(c, "labels"));
-    let stacked = flag(c, "stacked");
-    let series = data::series_of(&ctx.scope.prop(c, "series"), labels.len(), stacked, &ctx.look);
-    let shown = Shown { fig: figures::figures_of(c), height: height_of(c, parts::HEIGHT), ..Shown::default() };
-    bars(labels, series, stacked, flag(c, "horizontal"), shown, &ctx.at(c), window, cx).map(|d| padded(d, &ctx.look))
-}
-
 /// Bars for each label, a series each, side by side or stacked.
 #[allow(clippy::too_many_arguments)]
 pub fn bars(labels: Vec<String>, series: Vec<Series>, stacked: bool, horizontal: bool, shown: Shown, here: &At, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
@@ -624,13 +584,6 @@ impl Hist {
         parts::hline(window, p.x, p.right(), zero, l.w1, l.line1);
         parts::paint_words(words, true, window, cx);
     }
-}
-
-pub fn histogram(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    // `bins` as written, read as JavaScript's arithmetic reads it.
-    let given = c.get("bins").filter(|b| !b.is_null()).map(figures::number_of);
-    let shown = Shown { fig: figures::figures_of(c), height: height_of(c, parts::HEIGHT), ..Shown::default() };
-    spread(&data::numbers_of(&ctx.scope.prop(c, "values")), given, shown, &ctx.at(c), window, cx).map(|d| padded(d, &ctx.look))
 }
 
 /// How raw values spread, counted into bars.
@@ -931,21 +884,6 @@ impl Trend {
     }
 }
 
-fn trend(c: &Value, ctx: &Ctx, area: bool, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let labels = data::labels_of(&ctx.scope.prop(c, "labels"));
-    let stacked = area && flag(c, "stacked");
-    let series = data::series_of(&ctx.scope.prop(c, "series"), labels.len(), stacked, &ctx.look);
-    let shown = Shown {
-        fig: figures::figures_of(c),
-        height: height_of(c, parts::HEIGHT),
-        max: c.get("max").and_then(data::number_of),
-        limit: c.get("limit").and_then(data::number_of),
-        ..Shown::default()
-    };
-    let ticks = data::labels_of(&ctx.scope.prop(c, "ticks"));
-    lines(labels, vec![], ticks, series, area, stacked, shown, &ctx.at(c), window, cx).map(|d| padded(d, &ctx.look))
-}
-
 /// A line per series over labels evenly spaced, or over a number for each (`xs`) to scale; an `area`
 /// washes under each, `stacked` sets them on one another. `ticks` are the words along the bottom, one
 /// per label: the labels unless given.
@@ -1023,18 +961,7 @@ pub fn lines(labels: Vec<String>, xs: Vec<f64>, given: Vec<String>, series: Vec<
     Some(div().font_features(parts::tnum()).children(legend).child(chart_box(here, &pointer, n, m.height, drawn, tip, cx)).into_any_element())
 }
 
-pub fn line_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    trend(c, ctx, false, window, cx)
-}
-
-pub fn area_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    trend(c, ctx, true, window, cx)
-}
-
 // ——— Sparkline ———
-
-/// A line's height (index.css `--spacing-line`).
-const ROW: f32 = 24.;
 
 struct Spark {
     values: Vec<f64>,
@@ -1064,12 +991,6 @@ impl Spark {
         let n = self.values.len();
         Some(if n <= 1 { 0 } else { (((at.0 - p.x) / p.w) * (n - 1) as f32).round().clamp(0., (n - 1) as f32) as usize })
     }
-}
-
-pub fn sparkline(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let l = ctx.look;
-    let values = data::numbers_of(&ctx.scope.prop(c, "values"));
-    spark(values, data::first(&l), false, height_of(c, ROW) * k(&l), &ctx.at(c), window, cx).map(|d| div().px(l.z(8.)).child(d).into_any_element())
 }
 
 /// One small line `height` px tall, its latest point marked; `filled` washes under it.
@@ -1211,12 +1132,6 @@ impl Scatter {
     fn active(&self, p: &Pointer, plot: &Plot, l: &Look) -> Option<(usize, usize)> {
         p.local().and_then(|at| self.hit(plot, at, l)).or_else(|| p.keyed(self.count()).and_then(|i| self.keyed(i)))
     }
-}
-
-pub fn scatter_chart(c: &Value, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let series = data::points_of(&ctx.scope.prop(c, "series"), &ctx.look);
-    let shown = Shown { height: height_of(c, parts::HEIGHT), ..Shown::default() };
-    points(series, words(c, "xLabel"), words(c, "yLabel"), shown, &ctx.at(c), window, cx).map(|d| padded(d, &ctx.look))
 }
 
 /// Points by two measures.

@@ -1,9 +1,8 @@
-//! Video and sound played in place (the desktop's `ui/video-tile.tsx`, `widgets/basic/use-media.ts`
-//! and `transport.tsx`, and `attached.tsx`'s sound). AVFoundation plays each; a video's frames come
-//! out of it as pixel buffers in the format gpui's Metal renderer draws, and gpui's own surface
-//! element draws them. Each player is kept by its address in one registry, so a list drawing its
-//! rows afresh every frame finds the same one (the full screen's too, `viewer.rs`), and one plays at
-//! a time across the app: one starting pauses the one playing.
+//! Video and sound played in place. AVFoundation plays each; a video's frames come out of it as pixel
+//! buffers in the format gpui's Metal renderer draws, and gpui's own surface element draws them. Each
+//! player is kept by its address in one registry, so a list drawing its rows afresh every frame finds
+//! the same one (the full screen's too, `viewer.rs`), and one plays at a time across the app: one
+//! starting pauses the one playing.
 
 use std::collections::HashMap;
 use std::ptr::NonNull;
@@ -31,7 +30,7 @@ use ui_sdk::components::slider::{Slider, SliderOptions};
 use ui_sdk::kernel::ActionOutcome;
 
 use crate::chat::key_look;
-use crate::widgets::basic::controls::{SLIDE, SLOT, slide, slot_shadows};
+use crate::widgets::house::controls::{SLIDE, SLOT, slide, slot_shadows};
 use switch_ui::look::{Look, u};
 use crate::net::Net;
 
@@ -292,7 +291,7 @@ impl Player {
             other.update(cx, |p, cx| p.pause(cx));
         }
         // A widget's video or sound too: one plays at a time.
-        crate::widgets::basic::playback::pause_all();
+        crate::widgets::house::playback::pause_all();
         // SAFETY: the player, on the main thread.
         unsafe {
             // Played at its end, it starts again, as a media element does.
@@ -645,7 +644,7 @@ fn transport(player: &Entity<Player>, l: &Look, window: &mut Window, cx: &mut Ap
     let p = player.read(cx);
     let known = p.known();
     let thumb = slide_thumb(Slider::thumb(&track, 0, cx).aria_label("Position"));
-    // The machined slot and slide every track takes (`widgets::basic::controls`), no fill.
+    // The machined slot and slide every track takes (`widgets::house::controls`), no fill.
     let line = Slider::track(&track, cx).h(px(5.)).w_full().rounded_full().bg(SLOT).shadow(slot_shadows(l.dark)).child(thumb);
     let scrubber = Slider::root(&track, cx)
         .flex_1()

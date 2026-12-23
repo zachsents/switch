@@ -1,5 +1,5 @@
 // Publishing: the brain app's `publish` and `pages` tools, Switchboard's `object` op with
-// `link: true` (crates/core/src/docs.md, Objects). What the agent makes to show (a surface, an HTML
+// `link: true` (crates/core/src/docs.md, Objects). What the agent makes to show (a widget, an HTML
 // page) or a markdown document goes up at a link of its own, checked there as a stranger sees it
 // before the tool answers.
 import { readFileSync, statSync } from "node:fs"
@@ -24,7 +24,6 @@ import { Effect, Option, Schema } from "effect"
 import { Caller, Rejected, tool } from "switch-ext-kit"
 
 import { JotGiven, jotView } from "../jot/write.ts"
-import { PAGE_MAX } from "../page.ts"
 import { Preview } from "../preview.ts"
 import { changedLines, imagesIn, lineWords, open, shows, wordsOf } from "./check.ts"
 import { datedOf } from "./events.ts"
@@ -40,6 +39,9 @@ import {
 } from "./records.ts"
 import type { PageRow } from "./records.ts"
 import { imageAt, markdownHtml } from "./render.ts"
+
+/** Most characters in a page of HTML. */
+const PAGE_MAX = 512_000
 
 const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(PageBody))
 const decodeEvents = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(PageEvent)))

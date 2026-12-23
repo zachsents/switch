@@ -1,13 +1,9 @@
-import A2UICore
 import Foundation
-import OrderedJSON
 import SwiftUI
 
-/// What a chart is given, read defensively (desktop's widgets/charts/data.ts): any of it may be bound
-/// to the surface's data model, where anything can arrive. A value that can't be read is none; a
-/// series, slice, point or day that can't be read is left out. With nothing left, a chart draws
-/// nothing. Colors go by place, never cycled; past a cap the rest fold into Other, in the gray that
-/// steps back, where they add up, else aren't drawn.
+/// What a chart draws. A series, slice, point or day with nothing in it is left out; with nothing left, a
+/// chart draws nothing. Colors go by place, never cycled; past a cap the rest fold into Other, in the gray
+/// that steps back, where they add up, else aren't drawn.
 enum ChartData {
   /// How many series a chart draws, slices a ring, series of points a scatter.
   static let cap = 8
@@ -50,39 +46,14 @@ enum ChartData {
     var id: Int { place }
   }
 
-  static func number(_ v: JSONValue?) -> Double? {
-    guard let d = v?.doubleValue, d.isFinite else { return nil }
-    return d
-  }
-
-  /// The numbers among raw values.
-  static func numbers(_ v: JSONValue?) -> [Double] { (v?.arrayValue ?? []).compactMap(number) }
-
-  /// Labels as words: a number reads as itself.
-  static func labels(_ v: JSONValue?) -> [String] {
-    (v?.arrayValue ?? []).map { l in
-      if let s = l.stringValue { return s }
-      return number(l).map { Figures.bare.figure($0) } ?? ""
-    }
-  }
-
   /// A sum of what's there; none when nothing is.
   static func sum(_ values: [Double?]) -> Double? {
     let present = values.compactMap { $0 }
     return present.isEmpty ? nil : present.reduce(0, +)
   }
 
-  /// Named series with a value for each of `count` labels, or none. Past the cap the rest are summed
-  /// into Other when `sum` (parts of a whole), else not drawn.
-  static func series(_ v: JSONValue?, count: Int, sum adding: Bool) -> [Series] {
-    let read = (v?.arrayValue ?? []).compactMap { s -> (String, [JSONValue])? in
-      guard let o = s.objectValue, let name = o["name"]?.stringValue, let values = o["values"]?.arrayValue else { return nil }
-      return (name, values)
-    }
-    return series(read.map { ($0.0, $0.1.map(number), nil) }, count: count, sum: adding)
-  }
-
-  /// Series read already, each in its own color or its place's.
+  /// Named series with a value for each of `count` labels, or none, each in its own color or its place's. Past
+  /// the cap the rest are summed into Other when `sum` (parts of a whole), else not drawn.
   static func series(_ given: [(name: String, values: [Double?], color: Color?)], count: Int, sum adding: Bool) -> [Series] {
     let read = given.enumerated().map { i, s in
       Series(name: s.name, color: s.color ?? color(i), values: (0..<count).map { j in j < s.values.count ? s.values[j] : nil }, place: i)
@@ -98,46 +69,12 @@ enum ChartData {
   static func anyValue(_ series: [Series]) -> Bool { series.contains { $0.values.contains { $0 != nil } } }
 
   /// Parts of a whole: the slices with something in them; past six, Other.
-  static func slices(_ v: JSONValue?) -> [Slice] {
-    let read = (v?.arrayValue ?? []).compactMap { s -> (String, Double)? in
-      guard let o = s.objectValue, let label = o["label"]?.stringValue, let value = number(o["value"]), value > 0 else { return nil }
-      return (label, value)
-    }
-    return slices(read)
-  }
-
-  /// Slices read already.
   static func slices(_ given: [(String, Double)]) -> [Slice] {
     let read = given.filter { $0.1 > 0 && $0.1.isFinite }.enumerated().map { i, s in Slice(label: s.0, value: s.1, color: color(i), place: i) }
     guard read.count > slicesCap else { return read }
     let rest = read.dropFirst(slicesCap - 1)
     let other = Slice(label: otherName, value: rest.reduce(0) { $0 + $1.value }, color: other, place: slicesCap - 1)
     return Array(read.prefix(slicesCap - 1)) + [other]
-  }
-
-  /// Series of points: the first three.
-  static func points(_ v: JSONValue?) -> [Points] {
-    let read = (v?.arrayValue ?? []).compactMap { s -> (String, [Point])? in
-      guard let o = s.objectValue, let name = o["name"]?.stringValue, let raw = o["points"]?.arrayValue else { return nil }
-      let points = raw.enumerated().compactMap { k, p -> Point? in
-        guard let pair = p.arrayValue, pair.count == 2, let x = number(pair[0]), let y = number(pair[1]) else { return nil }
-        return Point(x: x, y: y, id: k)
-      }
-      return points.isEmpty ? nil : (name, points)
-    }
-    return read.prefix(pointsCap).enumerated().map { i, s in Points(name: s.0, color: color(i), points: s.1, place: i) }
-  }
-
-  /// A value per day, by the day; a day given twice keeps its last.
-  static func days(_ v: JSONValue?) -> [Date: Double] {
-    var days: [Date: Double] = [:]
-    for d in v?.arrayValue ?? [] {
-      guard let o = d.objectValue, let date = o["date"]?.stringValue, let value = number(o["value"]),
-        let day = dayOf(date)
-      else { continue }
-      days[day] = value
-    }
-    return days
   }
 
   static let calendar: Calendar = {
@@ -166,17 +103,6 @@ struct Figures {
   var fmt = ""
 
   static let bare = Figures(prefix: "", suffix: "")
-
-  init(prefix: String, suffix: String, fmt: String = "") {
-    self.prefix = prefix
-    self.suffix = suffix
-    self.fmt = fmt
-  }
-
-  init(_ node: Node) {
-    prefix = node.string(for: "prefix") ?? ""
-    suffix = node.string(for: "suffix") ?? ""
-  }
 
   private func read(_ v: Double, compact: Bool) -> String {
     let a = abs(v)

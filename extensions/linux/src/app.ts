@@ -1,17 +1,15 @@
 // A Linux machine's vitals as a Switch extension: read every minute, an event every five or when
 // something worth a glance changes, and the vitals widget the macOS extension draws too
-// (vitals-widget), with the CPU's temperature in a battery's place. Its widget's page is made as the
-// extension starts: Bun runs no macros from an installed package.
+// (vitals-widget), with the CPU's temperature in a battery's place.
 import { hostname } from "node:os"
 import { Effect, Schema } from "effect"
 
-import { AppEvents, defineApp, defineEvent, MCP_CATALOG, surface, tool } from "switch-ext-kit"
+import { AppEvents, defineApp, defineEvent, tool } from "switch-ext-kit"
 import { beat, Heartbeat, kept, said, watch as watched } from "./health.ts"
 import { load } from "./load.ts"
 import { thisMachine } from "./look.ts"
 import { picture } from "./picture.ts"
-import { vitalsJot } from "./vitals-widget/jot.ts"
-import { ratio, vitalsPage } from "./vitals-widget/page.ts"
+import { ratio, vitalsJot } from "./vitals-widget/jot.ts"
 import { unsavedRepos } from "./vitals-widget/repos.ts"
 import { alerting, alerts, hasTemp, notable, read, reading } from "./vitals.ts"
 import type { Reading } from "./vitals.ts"
@@ -38,7 +36,6 @@ export const Repos = defineEvent(
 const me = thisMachine(machine)
 const temp = hasTemp()
 const drawn = picture(me.look)
-const page = vitalsPage(me.name, drawn.svg, temp)
 const jot = vitalsJot(me.name, drawn, temp)
 
 let latest: Reading | null = null
@@ -156,17 +153,6 @@ export const linuxApp = defineApp({
       tool: "vitals",
       refresh: [Vitals.type],
       jot,
-      a2ui: () =>
-        surface("vitals", MCP_CATALOG, [
-          {
-            id: "root",
-            component: "McpApp",
-            title: me.name,
-            htmlContent: page,
-            // The tool's whole result, as MCP Apps' tool-result.
-            data: { paths: { toolResult: "/" } },
-          },
-        ]),
     },
   ],
 })

@@ -1,14 +1,9 @@
 #if DEBUG
-  import A2UICore
-  import A2UISwiftUI
   import SwiftUI
 
-  /// The controls one under another at launch with no core: `-controlsFixture <path>`, the path a
-  /// file of A2UI messages for the widget inputs under the keys; `-controlsScheme dark` for dark.
+  /// The keys and controls one under another at launch with no core: `-controlsFixture YES`;
+  /// `-controlsScheme dark` for dark.
   struct ControlsFixture: View {
-    let path: String
-    @State private var processor = MessageProcessor(catalogs: Phone.shared.widgets.catalogs)
-    @State private var ids: [String] = []
     @State private var tab = 0
 
     var body: some View {
@@ -17,14 +12,6 @@
       }
       .background(SIS.paper)
       .environment(\.colorScheme, UserDefaults.standard.string(forKey: "controlsScheme") == "dark" ? .dark : .light)
-      .task {
-        guard let data = FileManager.default.contents(atPath: path) else { return }
-        let parser = MessageParser()
-        for m in JSON.parse(data)?.array ?? [] {
-          if let parsed = try? parser.parse(jsonString: m.text) { processor.process(message: parsed) }
-          if let id = m["createSurface"]["surfaceId"].string { ids.append(id) }
-        }
-      }
     }
 
     private func half(_ scheme: ColorScheme) -> some View {
@@ -45,14 +32,6 @@
           }
         #endif
         Segments(titles: ["Automatic", "Manual"], chosen: $tab)
-        ForEach(ids, id: \.self) { id in
-          if let surface = processor.surfaceGroupModel.surfacesMap[id] {
-            Surface(viewModel: surface, catalogs: Phone.shared.widgets.catalogs)
-              .environment(\.mcpData, surface.dataModel)
-              .environment(\.widgetColumn, true)
-              .environment(\.widgetSurface, id + "-\(scheme)")
-          }
-        }
         Spacer(minLength: 0)
       }
       .padding(.horizontal, 16)

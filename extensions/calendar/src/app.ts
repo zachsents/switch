@@ -3,7 +3,7 @@
 // card for chat.
 import { Effect, Schema } from "effect"
 
-import { BASIC_CATALOG, defineApp, SWITCH_CATALOG, tool } from "switch-ext-kit"
+import { defineApp, tool } from "switch-ext-kit"
 import { webhook } from "./hooks/hooks.ts"
 import { Calendars } from "./calendars.ts"
 import * as google from "./google.ts"
@@ -542,6 +542,7 @@ export const calendarApp = defineApp<Calendars>({
       },
       tool: "agenda",
       refresh: [...changed, Next.type, StartingSoon.type],
+      // Today's lines: the time, the live marks, the title. When today is done, the next one.
       jot: `
 col
   heading @day
@@ -552,56 +553,6 @@ col
       text ^title grow truncate
   caption @empty
 `,
-      // Today's lines: the time, the live marks, the title. When today is done, the next one.
-      a2ui: () => [
-        { version: "1.0", createSurface: { surfaceId: "agenda", catalogId: SWITCH_CATALOG } },
-        {
-          version: "1.0",
-          updateComponents: {
-            surfaceId: "agenda",
-            components: [
-              {
-                id: "root",
-                component: "Column",
-                catalogId: BASIC_CATALOG,
-                children: ["head", "rows", "empty"],
-              },
-              {
-                id: "head",
-                component: "Text",
-                catalogId: BASIC_CATALOG,
-                text: {
-                  "@call": "formatString",
-                  catalogId: BASIC_CATALOG,
-                  args: { value: `# \${/day}` },
-                },
-              },
-              {
-                id: "rows",
-                component: "List",
-                catalogId: BASIC_CATALOG,
-                children: { componentId: "row", path: "/rows" },
-              },
-              {
-                id: "row",
-                component: "Slot",
-                time: { "@path": "time" },
-                title: { "@path": "title" },
-                running: { "@path": "running" },
-                needsYou: { "@path": "needsYou" },
-                conflict: { "@path": "conflict" },
-              },
-              {
-                id: "empty",
-                component: "Text",
-                catalogId: BASIC_CATALOG,
-                text: { "@path": "/empty" },
-                variant: "caption",
-              },
-            ],
-          },
-        },
-      ],
     },
     {
       name: "event",
@@ -610,6 +561,7 @@ col
       resource: "ui://calendar/event",
       tool: "get",
       refresh: changed,
+      // An event: its title, then a line each for when, where, the call and its calendar, then who.
       jot: `
 col gap:4
   row
@@ -620,48 +572,6 @@ col gap:4
   kv @people when:@people
     item ^label ^value
 `,
-      // An event: its title, then a line each for when, where, the call and its calendar, then who.
-      a2ui: () => [
-        { version: "1.0", createSurface: { surfaceId: "event", catalogId: SWITCH_CATALOG } },
-        {
-          version: "1.0",
-          updateComponents: {
-            surfaceId: "event",
-            components: [
-              {
-                id: "root",
-                component: "Column",
-                catalogId: BASIC_CATALOG,
-                children: ["title", "fields", "people"],
-              },
-              {
-                id: "title",
-                component: "Title",
-                label: { "@path": "/title" },
-                needsYou: { "@path": "/needsYou" },
-              },
-              {
-                id: "fields",
-                component: "List",
-                catalogId: BASIC_CATALOG,
-                children: { componentId: "field", path: "/fields" },
-              },
-              {
-                id: "people",
-                component: "List",
-                catalogId: BASIC_CATALOG,
-                children: { componentId: "field", path: "/people" },
-              },
-              {
-                id: "field",
-                component: "Field",
-                label: { "@path": "label" },
-                value: { "@path": "value" },
-              },
-            ],
-          },
-        },
-      ],
     },
   ],
 })

@@ -335,7 +335,7 @@ if [ -n "$key_id" ] && [ -n "$issuer" ] && [ -f "$key" ]; then
   set -- -authenticationKeyPath "$key" -authenticationKeyID "$key_id" -authenticationKeyIssuerID "$issuer"
 fi
 xcodebuild -project "$project/Switchboard.xcodeproj" -scheme Switchboard -configuration Release \
-  -destination 'generic/platform=iOS' -derivedDataPath "$build" -allowProvisioningUpdates -skipPackagePluginValidation -skipMacroValidation \
+  -destination 'generic/platform=iOS' -derivedDataPath "$build" -allowProvisioningUpdates \
   -clonedSourcePackagesDirPath "$HOME/Library/Caches/Switch/xcode/SourcePackages" "$@" \
   DEVELOPMENT_TEAM="$team" APP_BUNDLE_ID="$bundle_id" SWITCH_CORE="$core" build -quiet
 app=$build/Build/Products/Release-iphoneos/Switchboard.app

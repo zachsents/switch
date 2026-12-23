@@ -8,8 +8,43 @@ import { expressionInterpreter } from "vega-interpreter"
 import { compile } from "vega-lite"
 import type { TopLevelSpec } from "vega-lite"
 
-import { PAGE_THEME } from "../page.ts"
 import type { Plotted, Plotting } from "./plot.ts"
+
+/** Switch's default theme as a chart takes it (the desktop's `src/look.rs`): words, lines and series. */
+const COLORS = {
+  light: {
+    ink: "#0a0a0a",
+    ink2: "#555555",
+    line: "#c8c8c8",
+    hair: "#e8e8e8",
+    series: [
+      "#2a78d6",
+      "#eb6834",
+      "#1baf7a",
+      "#eda100",
+      "#e87ba4",
+      "#008300",
+      "#6250d6",
+      "#e34948",
+    ],
+  },
+  dark: {
+    ink: "#ededed",
+    ink2: "#a1a1a1",
+    line: "#2c2c2c",
+    hair: "#1c1c1c",
+    series: [
+      "#3987e5",
+      "#d95926",
+      "#199e70",
+      "#c98500",
+      "#d55181",
+      "#008300",
+      "#9085e9",
+      "#e66767",
+    ],
+  },
+}
 
 const FONT = "system-ui, -apple-system, sans-serif"
 
@@ -30,25 +65,23 @@ const record = (v: unknown): Record<string, unknown> =>
     : {}
 
 const configOf = (dark: boolean) => {
-  const color = (name: string) => PAGE_THEME[dark ? "dark" : "light"][`--color-${name}`] ?? ""
-  const series = Array.from({ length: 8 }, (_, i) => color(`series-${String(i + 1)}`))
-  const label = { labelColor: color("ink2"), titleColor: color("ink2") }
+  const { ink, ink2, line, hair, series } = COLORS[dark ? "dark" : "light"]
+  const label = { labelColor: ink2, titleColor: ink2 }
   const small = { labelFontSize: 10, titleFontSize: 10, titleFontWeight: 500 }
-  const line = color("line-1")
   return {
     font: FONT,
     view: { stroke: null },
     axis: {
       ...label,
       ...small,
-      gridColor: color("line-2"),
+      gridColor: hair,
       domainColor: line,
       tickColor: line,
     },
     legend: { ...label, ...small, orient: "top", symbolSize: 60 },
-    title: { color: color("ink"), subtitleColor: color("ink2") },
+    title: { color: ink, subtitleColor: ink2 },
     header: label,
-    text: { color: color("ink") },
+    text: { color: ink },
     mark: { color: series[0] },
     range: { category: series },
     line: { strokeWidth: 2 },
