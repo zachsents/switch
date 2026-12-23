@@ -450,7 +450,7 @@ pub fn run(cx: &mut App) -> bool {
 /// `drag ID DX DY [MS]` (`grab` and `drop` its two ends), `wheel ID DX DY [mod]`, `pinch ID BY`, `key
 /// STROKE`, `held STROKE N` (the keyboard's own events, `N` of them), `aside STROKE` (in another window), `copy WORDS`, `type WORDS`, `files ID PATH ..`, `wait MS`, `picture NAME`, `screen NAME`,
 /// `tree NAME`. A place in a view is its middle, or `ID@X,Y` of its
-/// width and height.
+/// width and height. Keys and pictures are the viewer's while it's open.
 async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps: &str, out: &str, cx: &mut gpui::AsyncApp) {
     let _ = window.update(cx, |b, window, cx| {
         let look = sized(Look::of_side(&crate::theme::Held::theme(cx), std::env::var_os("SWITCH_GPUI_DARK").is_some()));
@@ -474,6 +474,8 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
             window.refresh();
         });
     };
+    // The window in front, which takes the keys and is what a picture is of: the viewer, a window of its own, while it's open.
+    let front = |cx: &mut gpui::AsyncApp| cx.update(|cx| crate::viewer::handle(cx).filter(|v| cx.windows().contains(v))).unwrap_or(window.into());
     let moved = |at, held: bool| PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, pressed_button: held.then_some(MouseButton::Left), modifiers: Modifiers::default() });
     let down = |at, button, n| PlatformInput::MouseDown(gpui::MouseDownEvent { button, position: at, click_count: n, ..Default::default() });
     let up = |at, button, n| PlatformInput::MouseUp(gpui::MouseUpEvent { button, position: at, click_count: n, ..Default::default() });
@@ -554,7 +556,8 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
             "key" | "type" => {
                 let strokes: Vec<String> = if what == "key" { args.iter().map(|a| a.to_string()).collect() } else { rest_of.chars().map(|c| if c == ' ' { "space".into() } else { c.to_string() }).collect() };
                 for k in strokes {
-                    let _ = cx.update_window(window.into(), move |_, window, cx| {
+                    let to = front(cx);
+                    let _ = cx.update_window(to, move |_, window, cx| {
                         let stroke = gpui::Keystroke::parse_with_os(&k, if cfg!(windows) { gpui::OperatingSystem::Windows } else { gpui::OperatingSystem::Mac }).ok();
                         if let Some(k) = stroke {
                             window.dispatch_keystroke(k.clone(), cx);
@@ -610,7 +613,8 @@ async fn drive(window: gpui::WindowHandle<Board>, case: Case, width: f32, steps:
             }
             "picture" | "screen" => {
                 rest(cx, if what == "screen" { 600 } else { 120 }).await;
-                if let Ok(Some(img)) = cx.update_window(window.into(), |_, window, _| taken(window)) {
+                let to = front(cx);
+                if let Ok(Some(img)) = cx.update_window(to, |_, window, _| taken(window)) {
                     let _ = img.save(format!("{out}/{rest_of}.png"));
                 }
             }
