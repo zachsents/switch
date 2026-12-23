@@ -46,7 +46,7 @@ import {
 import type { Space, Blobs, QuerySource } from "@switch/brain"
 import { Effect, Option, Schema } from "effect"
 
-import { Caller, defineApp, tool } from "switch-ext-kit"
+import { Caller, defineApp, Rejected, tool } from "switch-ext-kit"
 
 import { Gateway } from "./gateway.ts"
 import type { Pages } from "./pages/pages.ts"
