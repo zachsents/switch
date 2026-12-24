@@ -3,7 +3,7 @@
 // low and what grew. Each is an event, so triage can wake a turn on a disk about to fill. It also
 // keeps the disk by itself (`keep`): every six hours it trims tool caches over 2 GB, clears what
 // finished work left in the temp folders and ~/scratch, removes finished tasks' worktrees (or just
-// their node_modules and build folders), deletes shut-down simulators' wallpaper snapshot caches and the copies of itself a killed Chrome left, and compresses old Claude sessions' files (a 3-day-idle session's own transcript too), deleting those compressed copies once 14 days old, and moves outputs 14 days quiet to another machine when `offload.json` says where (offload.ts); under 30 GB free it does so every half hour
+// their node_modules and build folders), deletes shut-down simulators' wallpaper snapshot caches and the copies of itself a killed Chrome left, and compresses old Claude sessions' files (a 3-day-idle session's own transcript too), deleting those compressed copies once 14 days old, and moves old outputs to another machine when `offload.json` says where (offload.ts); under 30 GB free it does so every half hour
 // and runs `make_room` toward 35 GB, long before a build's guard (19 GB) would refuse.
 import path from "node:path"
 import { Effect, Schema } from "effect"

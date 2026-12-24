@@ -1,21 +1,27 @@
 // Old outputs moved off this Mac, to a folder on another machine (over ssh) or here: what
 // `offload.json` beside the extension's disk.json names. Each entry of a folder it lists (a glob,
 // like an analysis tool's results) moves whole once every file in it is `quietDays` old; one with
-// any newer file stays. A move is rsync'd there, then checked: rsync's checksum pass finds nothing
+// any newer file stays, and so does one just brought back. One whose task (its `.sb-work` names it)
+// still goes on stays whatever its age, as does one with a file open; one no task is named for waits
+// `unmarkedQuietDays`. A move is rsync'd there, then checked: rsync's checksum pass finds nothing
 // left to send, and there are as many files and bytes there as here. Its line goes in the manifest
 // there, with the command that brings it back, and only then is it removed here, if nothing in it
-// changed meanwhile. Nothing moves while the machine there would drop under `minFreeGb`.
+// changed or opened it meanwhile. Nothing moves while the machine there would drop under `minFreeGb`,
+// asked again before each move.
 //
 // {
 //   "to": "user@host:offload/this-mac",   // or a folder: "/Volumes/Spare/offload"
 //   "manifest": "offload/manifest.jsonl", // on the same machine; default <to>/manifest.jsonl
 //   "folders": ["~/.switch/extensions/analysis/home/*/{results,studies,jobs,out,tmp}"],
 //   "quietDays": 14,
+//   "unmarkedQuietDays": 14,
 //   "minFreeGb": 15
 // }
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
+import { going } from "./works.ts"
+import type { Going } from "./works.ts"
 
 const DAY = 86_400_000
 const MINUTE = 60_000
@@ -25,6 +31,7 @@ export interface OffloadConfig {
   readonly manifest?: string
   readonly folders: readonly string[]
   readonly quietDays?: number
+  readonly unmarkedQuietDays?: number
   readonly minFreeGb?: number
 }
 
@@ -99,14 +106,36 @@ interface Walk {
   newest: number
 }
 
-/** Every regular file under `p` (or `p` itself): how many, their bytes and the newest one's mtime. */
+/** The task a folder of outputs is for, as the tool that made it marked it (3d-analysis's owner.py). */
+const MARK = ".sb-work"
+const taskOf = (p: string) => {
+  try {
+    const work = readFileSync(path.join(p, MARK), "utf-8").trim()
+    // A space's conversation always goes on, so it says nothing of whether this is still used.
+    return work.startsWith("task-") ? work : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether a process has anything in `p` open; true when that can't be told. */
+const opened = async (p: string) => {
+  const dir = lstatSync(p).isDirectory()
+  const { out, code } = await exec(["lsof", "-t", ...(dir ? ["+D", p] : ["--", p])], MINUTE)
+  return out.trim() !== "" || code > 128
+}
+
+/**
+ * Every regular file under `p` (or `p` itself): how many, their bytes and when the newest one was
+ * written or put there (a file brought back keeps its old mtime, but not its ctime).
+ */
 export const walk = (p: string): Walk => {
   const s = lstatSync(p)
   if (s.isSymbolicLink()) {
     return { files: 0, bytes: 0, newest: 0 }
   }
   if (!s.isDirectory()) {
-    return { files: 1, bytes: s.size, newest: s.mtimeMs }
+    return { files: 1, bytes: s.size, newest: Math.max(s.mtimeMs, s.ctimeMs) }
   }
   const w = { files: 0, bytes: 0, newest: 0 }
   for (const name of readdirSync(p)) {
@@ -192,41 +221,52 @@ export const offload = async (
     home = homedir(),
     now = Date.now(),
     budgetMs = 30 * MINUTE,
-  }: { machine?: string; home?: string; now?: number; budgetMs?: number } = {},
+    goes = going,
+  }: { machine?: string; home?: string; now?: number; budgetMs?: number; goes?: Going } = {},
 ): Promise<Offload> => {
   const place = placeOf(config.to, home)
-  const quiet = now - (config.quietDays ?? 14) * DAY
+  const days = config.quietDays ?? 14
+  const quiet = now - days * DAY
+  const unmarked = now - Math.max(days, config.unmarkedQuietDays ?? 14) * DAY
   const minFree = (config.minFreeGb ?? 15) * 1024 ** 3
   const manifest = config.manifest ?? `${place.base}/manifest.jsonl`
   const moved: Offloaded[] = []
   const failed: string[] = []
-  const due = entriesOf(config.folders, home).flatMap((p) => {
+  const old = entriesOf(config.folders, home).flatMap((p) => {
     try {
       const w = walk(p)
-      return w.files > 0 && w.newest < quiet && within(home, p) ? [{ p, w }] : []
+      const task = taskOf(p)
+      const since = task === null ? unmarked : quiet
+      return w.files > 0 && w.newest < since && within(home, p) ? [{ p, w, task }] : []
     } catch {
       return []
     }
   })
+  const tasks = [...new Set(old.flatMap((x) => x.task ?? []))]
+  const live = tasks.length > 0 ? await goes(tasks) : new Set<string>()
+  const due = old.filter((x) => x.task === null || (live !== null && !live.has(x.task)))
   if (due.length === 0) {
     return { moved, failed }
   }
-  const df = await place.sh(`mkdir -p ${q(place.base)} && df -Pk ${q(place.base)}`)
-  const avail = Number(df.out.trim().split("\n").at(-1)?.split(/\s+/u)[3]) * 1024
-  if (df.code !== 0 || !Number.isFinite(avail)) {
-    return { moved, failed: [`${place.label(place.base)} unreachable: ${df.err || df.code}`] }
-  }
-  let room = avail - minFree
   const started = Date.now()
-  for (const { p, w } of due) {
+  for (const { p, w, task } of due) {
     if (Date.now() - started > budgetMs) {
       break
     }
-    if (w.bytes > room) {
+    const df = await place.sh(`mkdir -p ${q(place.base)} && df -Pk ${q(place.base)}`)
+    const avail = Number(df.out.trim().split("\n").at(-1)?.split(/\s+/u)[3]) * 1024
+    if (df.code !== 0 || !Number.isFinite(avail)) {
+      failed.push(`${place.label(place.base)} unreachable: ${df.err || df.code}`)
+      break
+    }
+    if (w.bytes > avail - minFree) {
       failed.push(
         `${place.label(place.base)} would drop under ${config.minFreeGb ?? 15} GB free with ${p}`,
       )
       break
+    }
+    if (!existsSync(p) || (await opened(p))) {
+      continue
     }
     const rel = path.relative(home, p)
     const dir = lstatSync(p).isDirectory()
@@ -282,8 +322,13 @@ export const offload = async (
       continue
     }
     const after = walk(p)
-    if (after.files !== w.files || after.bytes !== w.bytes || after.newest !== w.newest) {
-      // Written to meanwhile: it isn't quiet, so it stays, and so does nothing of it there.
+    if (
+      (await opened(p)) ||
+      after.files !== w.files ||
+      after.bytes !== w.bytes ||
+      after.newest !== w.newest
+    ) {
+      // Written to or opened meanwhile: it isn't quiet, so it stays, and so does nothing of it there.
       await place.sh(`chmod -R u+w ${q(dest)} 2>/dev/null; rm -rf ${q(dest)}`, 30 * MINUTE)
       continue
     }
@@ -295,7 +340,7 @@ export const offload = async (
       files: w.files,
       verified: "rsync -c dry-run clean + bytes + file count",
       restore: `rsync -a ${q(dir ? `${place.spec(dest)}/` : place.spec(dest))} ${q(dir ? `${p}/` : p)}`,
-      reason: `disk upkeep: output untouched ${config.quietDays ?? 14}+ days`,
+      reason: `disk upkeep: output untouched ${task === null ? Math.max(days, config.unmarkedQuietDays ?? 14) : days}+ days`,
     }
     const wrote = await place.sh(
       `mkdir -p ${q(path.posix.dirname(manifest))} && cat >> ${q(manifest)}`,
@@ -313,7 +358,6 @@ export const offload = async (
       fail(`removing it here: ${gone.err}`)
       continue
     }
-    room -= w.bytes
     moved.push({ folder: p, bytes: w.bytes, to: place.label(dest) })
   }
   return { moved, failed }

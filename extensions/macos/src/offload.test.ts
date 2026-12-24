@@ -2,9 +2,11 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   utimesSync,
@@ -21,11 +23,13 @@ afterAll(() => {
 })
 
 const DAY = 86_400_000
+/** Forty days on, since a file's ctime can't be set back: what's written now is old by then. */
+const now = Date.now() + 40 * DAY
 
 const put = (file: string, text: string, days: number) => {
   mkdirSync(path.dirname(file), { recursive: true })
   writeFileSync(file, text)
-  const at = new Date(Date.now() - days * DAY)
+  const at = new Date(now - days * DAY)
   utimesSync(file, at, at)
 }
 
@@ -47,7 +51,7 @@ describe("offload", () => {
       folders: ["~/.switch/extensions/tool/home/*/{results,studies}"],
       minFreeGb: 0,
     }
-    const done = await offload(config, { home, machine: "test-mac" })
+    const done = await offload(config, { home, machine: "test-mac", now })
     expect(done.failed).toEqual([])
     expect(done.moved.map((m) => path.basename(m.folder)).toSorted()).toEqual([
       "locked",
@@ -76,9 +80,41 @@ describe("offload", () => {
     expect(walk(path.join(results, "old"))).toMatchObject({ files: 2, bytes: 5001 })
 
     // Quiet again, it goes beside the copy already there, named for the day.
-    const again = await offload(config, { home, machine: "test-mac" })
+    const again = await offload(config, { home, machine: "test-mac", now })
     expect(again.failed).toEqual([])
     expect(again.moved[0]?.to).toMatch(/results\/old\.\d{8}$/u)
+  })
+
+  test("a job whose task goes on, that's open, or just put there stays", async () => {
+    const home = path.join(dir, "home3")
+    const jobs = path.join(home, "out")
+    const [over, live] = ["task-000000000001", "task-000000000002"]
+    const job = (name: string, task: string | null, days: number) => {
+      put(path.join(jobs, name, "a.stl"), name, days)
+      if (task !== null) {
+        put(path.join(jobs, name, ".sb-work"), task, days)
+      }
+    }
+    job("done", over, 5)
+    job("running", live, 30)
+    job("fresh", over, 2)
+    job("unmarked", null, 5)
+    job("space", "space:shop", 5)
+    job("open", over, 5)
+    const config = { to: path.join(dir, "away3"), folders: ["~/out"], quietDays: 3, minFreeGb: 0 }
+    const goes = async () => await Promise.resolve(new Set([live]))
+    const held = openSync(path.join(jobs, "open/a.stl"), "r")
+    const names = (o: Awaited<ReturnType<typeof offload>>) =>
+      o.moved.map((m) => path.basename(m.folder))
+    // Nothing is old enough by its ctime yet, whatever its files' mtimes say.
+    utimesSync(path.join(jobs, "done/a.stl"), new Date(0), new Date(0))
+    expect(names(await offload(config, { home, goes }))).toEqual([])
+    // Nor does anything of a task's move when the core can't say which go on.
+    const unknown = async () => await Promise.resolve(null)
+    expect(names(await offload(config, { home, now, goes: unknown }))).toEqual([])
+    expect(names(await offload(config, { home, now, goes }))).toEqual(["done"])
+    closeSync(held)
+    expect(names(await offload(config, { home, now, goes }))).toEqual(["open"])
   })
 
   test("moves nothing when the machine there would drop under its floor", async () => {
@@ -86,7 +122,7 @@ describe("offload", () => {
     put(path.join(home, "out/big/f.bin"), "f".repeat(1000), 20)
     const done = await offload(
       { to: path.join(dir, "away2"), folders: ["~/out"], minFreeGb: 1_000_000 },
-      { home },
+      { home, now },
     )
     expect(done.moved).toEqual([])
     expect(done.failed[0]).toContain("would drop under")
