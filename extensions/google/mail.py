@@ -868,19 +868,23 @@ def loop():
 loading = threading.Lock()
 
 
+def take_up():
+    """Just started, the loop may not have taken up the connections yet (they come once the core's handshake is done,
+    and a call means it is): takes them up now rather than refuse an approved send, or find no mail, for up to a minute."""
+    with loading:
+        try:
+            load_brain()
+        except RuntimeError as e:
+            log(str(e))
+    wake.set()
+
+
 def find_account(address):
     if address in accounts:
         return accounts[address]
     match = [a for a in accounts.values() if address and address.lower() in (a.address.lower(), a.key)]
     if not match:
-        # Just started, the loop may not have taken up the connections yet (they come once the core's handshake is
-        # done, and a call means it is): take them up now rather than refuse an approved send for up to a minute.
-        with loading:
-            try:
-                load_brain()
-            except RuntimeError as e:
-                log(str(e))
-        wake.set()
+        take_up()
         match = [a for a in accounts.values() if address and address.lower() in (a.address.lower(), a.key)]
     if not match:
         raise ValueError(f"not a connected account: {address} (connected: {', '.join(sorted(accounts)) or 'none'})")
@@ -2186,6 +2190,12 @@ def act(action, args):
         wake.set()
         return {"syncing": sorted(accounts)}
     if action == "search":
+        if not args.get("account") and not accounts:
+            take_up()
+            # An empty answer would read as no mail: say it's not that while the brain has an account connected.
+            if not accounts and any((r["facts"] or {}).get("connected") for r in
+                                    brain('entities | where id startswith "gmail-account:" | project id, facts')):
+                raise RuntimeError("the Gmail accounts aren't loaded yet, so nothing was searched: try again in a minute")
         targets = [find_account(args["account"])] if args.get("account") else [a for a in accounts.values() if a.connected]
         limit = int(args.get("limit", 10))
         found, failed = [], []
