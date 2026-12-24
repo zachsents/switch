@@ -8,7 +8,8 @@ import Synchronization
 import UIKit
 
 /// How smooth the app runs on the phone, sent to the core as `client.perf` emits, for finding what
-/// freezes it: a pass of the main thread that ran 100 ms or more, with its stacks sampled while it
+/// freezes it: a pass of the main thread that ran 100 ms or more (40 in a scroll, where a dropped
+/// frame or two is felt), with its stacks sampled while it
 /// ran (`stall`); the frames of opening a space and of each scroll of a chat (`frames`, a batch);
 /// and MetricKit's daily metrics (`metrics`: hitches, hang times, these intervals' durations). Each
 /// is timings, counts and code addresses: no words of a message and no names. The same intervals
@@ -31,6 +32,10 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
   var lines = 0
   private var stalls = 0
   private static let mostStalls = 40
+  /// Those under 100 ms, a scroll's, counted apart so they never crowd out the long ones.
+  private var short = 0
+  private static let mostShort = 20
+  private let launched = CACurrentMediaTime()
   private static let sentKey = "perfMetricsSent"
 
   /// While a page opens, how long the app's own code took in it, by part: each view's body (making
@@ -102,7 +107,12 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     let first = opened.insert(id).inserted
     begin(
       "open", until: 1.0,
-      info: ["screen": .string(screen), "first": .bool(first), "firstOfLaunch": .bool(first && opened.count == 1)])
+      info: [
+        "screen": .string(screen), "first": .bool(first), "firstOfLaunch": .bool(first && opened.count == 1),
+        // Opened at a message (a notification, a find), it draws down to that one at once.
+        "atMessage": .bool(Phone.shared.chatAt[id] != nil),
+        "sinceLaunchMs": .number(Self.ms(CACurrentMediaTime() - launched)),
+      ])
   }
 
   /// A chat's scroll moving or come to rest: its frames while it moves.
@@ -125,7 +135,8 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     let state = Self.signposter.beginInterval(name)
     mxSignpost(.begin, log: Self.metricLog, name: name)
     meter = Meter(kind: kind, begun: now, last: now, until: until.map { now + $0 }, info: info, signpost: state)
-    Self.timing = kind == "open"
+    Self.timing = true
+    watchdog.least.store(kind == "scroll" ? 40 : 100, ordering: .relaxed)
     Self.parts = [:]
     Self.frameParts = [:]
     if link == nil {
@@ -162,6 +173,7 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     guard let m = meter else { return }
     meter = nil
     Self.timing = false
+    watchdog.least.store(100, ordering: .relaxed)
     let name: StaticString = m.kind == "open" ? "open" : "scroll"
     Self.signposter.endInterval(name, m.signpost)
     mxSignpost(.end, log: Self.metricLog, name: name)
@@ -178,9 +190,9 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
     record["hitchMs"] = .number(Self.ms(m.hitch))
     record["hitchMsPerS"] = .number(Self.ms(m.hitch) / span)
     record["lines"] = .number(Double(lines))
+    record["longestParts"] = Self.json(m.longestParts)
     if m.kind == "open" {
       record["parts"] = Self.json(Self.parts)
-      record["longestParts"] = Self.json(m.longestParts)
       record["frameMs"] = .array(m.each.map { .number(Self.ms($0)) })
     }
     batch.append(.object(record))
@@ -194,8 +206,13 @@ final class Perf: NSObject, MXMetricManagerSubscriber {
   }
 
   private func stalled(_ r: Watchdog.Report) {
-    guard stalls < Self.mostStalls else { return }
-    stalls += 1
+    if r.ms < 100 {
+      guard short < Self.mostShort else { return }
+      short += 1
+    } else {
+      guard stalls < Self.mostStalls else { return }
+      stalls += 1
+    }
     var data: [String: JSON] = [
       "ms": .number(r.ms.rounded()), "samples": .number(Double(r.samples)), "stacks": .array(r.stacks.map { s in
         ["count": .number(Double(s.count)), "frames": .array(s.frames.map { .number(Double($0)) })]
@@ -297,7 +314,7 @@ final class Frames: NSObject {
 /// Watches the main thread from a thread of its own: each pass of its run loop is timed (from waking
 /// to going to sleep, everything in between, layout and drawing too), and one that runs past 20 ms
 /// has its stack sampled every 5 ms, the main thread held still for each sample, until it ends. A
-/// pass of 100 ms or more is a report: its samples as frames, each its image, offset and symbol.
+/// pass of `least` ms or more is a report: its samples as frames, each its image, offset and symbol.
 nonisolated final class Watchdog: @unchecked Sendable {
   struct Report: Sendable {
     let ms: Double
@@ -313,6 +330,8 @@ nonisolated final class Watchdog: @unchecked Sendable {
   /// When its last pass ended.
   private let ended = Atomic<UInt64>(0)
   private let running = Atomic<Bool>(false)
+  /// The shortest pass reported, in ms.
+  let least = Atomic<Int>(100)
   private let park = DispatchSemaphore(value: 0)
   private var main: thread_act_t = 0
   private var low: UInt64 = 0
@@ -423,10 +442,10 @@ nonisolated final class Watchdog: @unchecked Sendable {
     #endif
   }
 
-  /// A pass that ended: a report if it ran 100 ms or more.
+  /// A pass that ended: a report if it ran `least` ms or more.
   private func finish(_ ms: Double) {
     defer { taken = 0 }
-    guard ms >= 100, taken > 0, let report else { return }
+    guard ms >= Double(least.load(ordering: .relaxed)), taken > 0, let report else { return }
     var index: [UInt64: Int] = [:]
     var frames: [String] = []
     var stacks: [[Int]: Int] = [:]
