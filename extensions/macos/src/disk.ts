@@ -11,6 +11,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statfsSync } from "node:
 import { homedir } from "node:os"
 import path from "node:path"
 import { writeFileAtomic } from "switch-ext-kit"
+import { unshared } from "./clones.ts"
 
 export const GB = 1e9
 const HOUR = 3_600_000
@@ -97,12 +98,18 @@ interface ToolCache {
   readonly trim?: readonly string[]
   /** Processes that hold it while they run: never emptied under them. */
   readonly users?: readonly string[]
+  /**
+   * Installs clone files out of it (Bun's, on APFS), so what an installed copy shares frees nothing
+   * when it's deleted here, and the next install then stores that package a second time. It counts,
+   * and is cleared, only for what nothing shares.
+   */
+  readonly cloned?: boolean
 }
 
 /** Tool caches: everything in one comes back by itself, fetched again when it's needed. */
 const TOOL_CACHES: readonly ToolCache[] = [
   { name: "uv's cache", path: ".cache/uv", trim: ["uv", "cache", "prune"], users: ["uv", "uvx"] },
-  { name: "Bun's cache", path: ".bun/install/cache" },
+  { name: "Bun's cache", path: ".bun/install/cache", cloned: true },
   { name: "Cargo's unpacked crates", path: ".cargo/registry/src", users: ["cargo", "rustc"] },
   { name: "Cargo's git checkouts", path: ".cargo/git/checkouts", users: ["cargo", "rustc"] },
   { name: "npm's cache", path: ".npm/_cacache", users: ["npm", "npx"] },
@@ -186,9 +193,51 @@ export interface Trimmed {
   readonly how: string
 }
 
+/** How long after a deletion the volume's free space shows it. */
+const FREES_WITHIN = 5000
+/** A package counts as unshared when at least this much of it is (a few files may be rewritten). */
+const UNSHARED = 0.9
+/** A package fetched this recently may be about to be installed from the cache: left alone. */
+const SETTLED = HOUR
+
+/** Each tool cache's size: what deleting it would free, for one installs clone out of. */
+const cacheSizes = async (caches: readonly ToolCache[]) => {
+  const at = (c: ToolCache) => path.join(home, c.path)
+  const real = new Map<string, number>()
+  for (const c of caches.filter((x) => x.cloned === true)) {
+    const packages = await unshared(at(c))
+    if (packages !== null) {
+      real.set(
+        c.path,
+        packages.reduce((sum, p) => sum + p.bytes, 0),
+      )
+    }
+  }
+  const measure = await sizes(caches.filter((c) => !real.has(c.path)).map(at))
+  return (c: ToolCache) => real.get(c.path) ?? measure(at(c))
+}
+
 const running = async () => {
   const { out } = await run(["ps", "-axo", "comm="])
   return new Set(out.split("\n").map((l) => path.basename(l.trim())))
+}
+
+/** A `bun install` (or add, update) running: it clones out of the cache as it goes. */
+const INSTALLING = /(?:^|\/)bun (?:install|i|add|ci|update)(?: |$)/mu
+
+const installing = async () => INSTALLING.test((await run(["ps", "-axo", "command="])).out)
+
+/** Deletes the packages in a cloned cache that no installed copy shares, and says what that frees. */
+export const trimCloned = async (folder: string, now = Date.now()) => {
+  const packages = (await unshared(folder)) ?? []
+  let freed = 0
+  for (const p of packages) {
+    if (p.bytes > 0 && p.bytes >= p.held * UNSHARED && now - p.changed >= SETTLED) {
+      rmSync(p.path, { recursive: true, force: true })
+      freed += p.bytes
+    }
+  }
+  return freed
 }
 
 /** Empties a tool cache, by its own command when it has one, else by deleting what's in it. */
@@ -210,20 +259,32 @@ const trimOne = async (cache: ToolCache, procs: ReadonlySet<string>) => {
 /** Trims each tool cache at least `least` big, biggest first, while the free space is under `enough`. */
 export const trimCaches = async (least: number, enough: number) => {
   const there = TOOL_CACHES.filter((c) => existsSync(path.join(home, c.path)))
-  const measure = await sizes(there.map((c) => path.join(home, c.path)))
+  const measure = await cacheSizes(there)
   const procs = await running()
   const out: Trimmed[] = []
   const ranked = there
-    .map((c) => ({ c, bytes: measure(path.join(home, c.path)) }))
+    .map((c) => ({ c, bytes: measure(c) }))
     .filter((x) => x.bytes >= least)
     .toSorted((a, b) => b.bytes - a.bytes)
   await inTurn(ranked, async ({ c, bytes }) => {
-    if (free() >= enough) {
+    const before = free()
+    if (before >= enough) {
       return false
     }
+    const folder = path.join(home, c.path)
+    if (c.cloned === true) {
+      const busy = await installing()
+      const freed = busy ? 0 : await trimCloned(folder)
+      out.push({ name: c.name, freed, how: busy ? "in use" : "cleared what nothing shares" })
+      return true
+    }
     const how = await trimOne(c, procs).catch(String)
-    const after = await size(path.join(home, c.path))
-    out.push({ name: c.name, freed: Math.max(0, bytes - after), how })
+    const shrank = Math.max(0, bytes - (await size(folder)))
+    if (shrank > 0) {
+      await Bun.sleep(FREES_WITHIN)
+    }
+    // No more than the disk got back: files it shared with an installed copy free nothing.
+    out.push({ name: c.name, freed: Math.min(shrank, Math.max(0, free() - before)), how })
     return true
   })
   return out
@@ -244,11 +305,8 @@ export const census = async (
 ): Promise<Census> => {
   const caches = TOOL_CACHES.filter((c) => existsSync(path.join(home, c.path)))
   const kept = KEPT.filter(([, p]) => existsSync(path.join(home, p)))
-  const measure = await sizes([
-    ...caches.map((c) => path.join(home, c.path)),
-    ...kept.map(([, p]) => path.join(home, p)),
-    ...buildFolders,
-  ])
+  const cached = await cacheSizes(caches)
+  const measure = await sizes([...kept.map(([, p]) => path.join(home, p)), ...buildFolders])
   const staged = await stagedUpdates(preboot)
   const holders: Holder[] = [
     ...(staged.bytes > 0
@@ -257,7 +315,7 @@ export const census = async (
     ...caches.map((c) => ({
       name: c.name,
       path: `~/${c.path}`,
-      bytes: measure(path.join(home, c.path)),
+      bytes: cached(c),
       clears: true,
     })),
     ...kept.map(([name, p]) => ({

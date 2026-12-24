@@ -1,8 +1,18 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { flat, GB, outlook, stagedUpdates } from "./disk.ts"
+import { unshared } from "./clones.ts"
+import { flat, GB, outlook, stagedUpdates, trimCloned } from "./disk.ts"
 
 const HOUR = 3_600_000
 const dir = mkdtempSync(path.join(tmpdir(), "disk-"))
@@ -55,5 +65,36 @@ describe("stagedUpdates", () => {
     const again = await stagedUpdates(preboot)
     chmodSync(locked, 0o755)
     expect(again.unreadable).toEqual([locked])
+  })
+})
+
+// 24 December 2026: Bun's cache was emptied 31 times in five days and counted 43 GB grown, when over
+// half of it was shared with installed copies and deleting that freed nothing.
+describe.if(process.platform === "darwin")("a cache installs clone out of", () => {
+  const cache = path.join(dir, "cache")
+  const size = 4_000_000
+  const add = (name: string) => {
+    mkdirSync(path.join(cache, name), { recursive: true })
+    const file = path.join(cache, name, "index.js")
+    writeFileSync(file, Buffer.alloc(size, 7))
+    return file
+  }
+  const later = Date.now() + 2 * HOUR
+
+  test("counts and clears only what no installed copy shares", async () => {
+    const shared = add("@scope/shared@1.0.0@@@1")
+    const alone = add("alone@1.0.0@@@1")
+    copyFileSync(shared, path.join(dir, "installed.js"), constants.COPYFILE_FICLONE_FORCE)
+    const found = await unshared(cache)
+    const own = (file: string) => found?.find((p) => p.path === path.dirname(file))
+    expect(own(shared)?.held).toBeGreaterThanOrEqual(size)
+    expect(own(shared)?.bytes).toBe(0)
+    expect(own(alone)?.bytes).toBeGreaterThanOrEqual(size)
+    // One just fetched is left for the install that fetched it.
+    expect(await trimCloned(cache)).toBe(0)
+    expect(existsSync(alone)).toBe(true)
+    expect(await trimCloned(cache, later)).toBeGreaterThanOrEqual(size)
+    expect(existsSync(alone)).toBe(false)
+    expect(existsSync(shared)).toBe(true)
   })
 })
