@@ -34,6 +34,7 @@ as events: `message` and `message.gone` (comms/gmail), `account` (comms/gmail), 
 """
 
 import base64
+import concurrent.futures
 import email.message
 import email.parser
 import email.policy
@@ -214,6 +215,8 @@ UNITS_PER_MINUTE = 12_000
 COST = (("/send", 100), ("batchModify", 50), ("batchDelete", 50), ("/threads/", 10), ("/drafts", 10), ("/history", 2),
         ("/settings/", 1), ("/labels", 1), ("/profile", 1))
 """A call's cost in quota units by its path, as Google's table gives it; any other is 5 (a message's get, list, modify)."""
+SEARCH_PARALLEL = 8
+"""How many of an account's messages a search reads at once (pace and http keep them under Gmail's limits)."""
 MAX_TRIES = 8
 """At most this many tries of one call, whatever the waits."""
 now, nap = time.time, time.sleep
@@ -2186,17 +2189,30 @@ def act(action, args):
         targets = [find_account(args["account"])] if args.get("account") else [a for a in accounts.values() if a.connected]
         limit = int(args.get("limit", 10))
         found, failed = [], []
-        for acct in targets:
-            # One account over its quota shouldn't sink the others' results: it's named at the end instead.
+
+        def search(acct):
+            """One account's messages, in Gmail's order, each one's metadata read at once with the others'; and what
+            stopped it, with the messages before that kept."""
+            got = []
             try:
-                for message_id in list_ids(acct, args["query"], limit):
-                    obs = observation(acct, metadata(acct, message_id))
-                    found.append({"entity": obs["entity"], **{k: obs["facts"][k] for k in
-                                  ("account", "message_id", "thread_id", "from", "from_email", "subject", "snippet", "date", "unread", "inbox", "link")}})
+                ids = list_ids(acct, args["query"], limit)
+                with concurrent.futures.ThreadPoolExecutor(SEARCH_PARALLEL) as pool:
+                    for m in pool.map(lambda i: metadata(acct, i), ids):
+                        obs = observation(acct, m)
+                        got.append({"entity": obs["entity"], **{k: obs["facts"][k] for k in
+                                    ("account", "message_id", "thread_id", "from", "from_email", "subject", "snippet", "date", "unread", "inbox", "link")}})
             except HttpError as e:
-                if len(targets) == 1:
-                    raise
-                failed.append({"account": acct.address, "error": str(e)[:200]})
+                return got, e
+            return got, None
+
+        with concurrent.futures.ThreadPoolExecutor(max(1, len(targets))) as each:
+            for acct, (got, e) in zip(targets, each.map(search, targets)):
+                found += got
+                # One account over its quota shouldn't sink the others' results: it's named at the end instead.
+                if e and len(targets) == 1:
+                    raise e
+                if e:
+                    failed.append({"account": acct.address, "error": str(e)[:200]})
         return sorted(found, key=lambda m: -m["date"]) + failed
     if action == "read":
         import gmail_files  # its attachments tool (it imports this module)
