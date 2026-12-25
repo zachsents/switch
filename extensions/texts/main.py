@@ -38,6 +38,7 @@ import uuid
 from datetime import datetime, timezone
 
 import authentication
+import paused
 import sbmcp
 
 NAME = "texts"
@@ -102,7 +103,9 @@ STATE_LOCK = threading.Lock()
 # The world outside: Messages (AppleScript), its database, Contacts, blobs and URLs.
 
 def osascript(script, args, timeout=45):
-    """Runs an AppleScript with its arguments: (exit code, stdout, stderr)."""
+    """Runs an AppleScript to Messages with its arguments: (exit code, stdout, stderr)."""
+    if not paused.resume("Messages"):
+        return 1, "", "macOS has Messages paused: this Mac is out of memory"
     try:
         done = subprocess.run(["osascript", "-", *args], input=script, capture_output=True, text=True, timeout=timeout)
         return done.returncode, done.stdout.strip(), done.stderr.strip()

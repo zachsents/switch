@@ -22,3 +22,6 @@ Its heartbeat fails (`sync`) once chat.db has had no new message for 24 h (`TEXT
 identityservicesd shows the Mac's iMessage registration lapsed: signed out, texts reach the user's other devices but not this one.
 
 It also fails (`forwarding`) when SMS and RCS texts stop arriving while iMessage still does: they reach this Mac only through the user's iPhone (Text Message Forwarding), so a quiet forwarder blinds every watch of an SMS or RCS thread without chat.db ever going stale as a whole.
+
+A Mac that runs out of memory pauses its apps, Messages too, and with nobody there to resume them they stay paused. It's resumed
+before it's asked to send anything (`paused.py`); if it stays paused, the send fails and says so, with nothing left in it to go out later.
