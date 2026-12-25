@@ -17,9 +17,27 @@ interface FakeTab {
   windowId: number
   groupId: number
   active: boolean
+  /** Its viewport's; 0 when Chrome has never laid it out. */
+  width: number
 }
 
 const event = () => ({ addListener: () => null, removeListener: () => null })
+
+/** What Chrome answers a command on a tab whose page is loaded and still. */
+const answerOf = (method: string, tab: FakeTab): Json => {
+  if (method === "Page.getLayoutMetrics") {
+    return { cssVisualViewport: { clientWidth: tab.width, clientHeight: tab.width } }
+  }
+  if (method === "Page.getFrameTree") {
+    return { frameTree: { frame: { id: String(tab.id) } } }
+  }
+  if (method === "Page.createIsolatedWorld") {
+    return { executionContextId: tab.id }
+  }
+  return method === "Runtime.evaluate"
+    ? { result: { value: { ready: "complete", idle: 1000 } } }
+    : {}
+}
 
 export const fakeHands = () => {
   let next = 100
@@ -30,6 +48,7 @@ export const fakeHands = () => {
   const sent: { tab: number; method: string }[] = []
   const attached = new Set<number>()
   const detaching: ((target: { tabId: number }, reason: string) => void)[] = []
+  const replacing: ((added: number, removed: number) => void)[] = []
   /** A tab closing takes the debugger with it, which Chrome says. */
   const close = (id: number) => {
     tabs.delete(id)
@@ -51,9 +70,9 @@ export const fakeHands = () => {
       t.active = t.id === id
     }
   }
-  const create = (url: string, isActive: boolean) => {
+  const create = (url: string, isActive: boolean, width = 1200) => {
     next += 1
-    tabs.set(next, { id: next, url, title: url, windowId: 1, groupId: -1, active: false })
+    tabs.set(next, { id: next, url, title: url, windowId: 1, groupId: -1, active: false, width })
     if (isActive) {
       activate(next)
     }
@@ -100,7 +119,7 @@ export const fakeHands = () => {
         if (method === "Page.navigate") {
           Object.assign(tabOf(tabId), { url: params?.url, title: params?.url })
         }
-        return await Promise.resolve({})
+        return await Promise.resolve(answerOf(method, tabOf(tabId)))
       },
       onEvent: event(),
       onDetach: {
@@ -129,7 +148,11 @@ export const fakeHands = () => {
       onUpdated: event(),
       onActivated: event(),
       onCreated: event(),
-      onReplaced: event(),
+      onReplaced: {
+        addListener: (listener: (typeof replacing)[number]) => {
+          replacing.push(listener)
+        },
+      },
     },
   }
   class Clock extends Date {
@@ -170,6 +193,20 @@ export const fakeHands = () => {
     on: async (session: string) => {
       const t = await hand("tab", { session })
       return isJson(t) && typeof t.tabId === "number" ? tabOf(t.tabId) : null
+    },
+    /** The user opens a tab at the Mac's screen, there with the size `width`. */
+    openByHand: (url: string, width?: number) => create(url, false, width).id,
+    /** Chrome drops a background tab to save memory: another is in its place, with no size. */
+    discard: async (id: number) => {
+      const { url } = tabOf(id)
+      tabs.delete(id)
+      attached.delete(id)
+      const added = create(url, false, 0).id
+      for (const listener of replacing) {
+        listener(added, id)
+      }
+      // Its session has followed it by the next turn.
+      await Bun.sleep(0)
     },
     /** The user closes a tab at the Mac's screen: nothing of the agent's hears of it. */
     closeByHand: (id: number) => {

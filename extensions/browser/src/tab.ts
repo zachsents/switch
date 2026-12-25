@@ -39,6 +39,8 @@ const LOAD_AT_MOST = 15_000
 const STILL_AGAIN = 40
 /** A debugger command's longest wait. */
 const CDP_MS = 30_000
+/** The longest wait for the size of a page about to be left: one that hangs never says. */
+const SIZE_MS = 3000
 
 /** An element the page script numbered. */
 export interface Element {
@@ -858,8 +860,8 @@ export class Tab {
   }
 
   /** The viewport's size in CSS pixels. */
-  async viewport() {
-    const metrics = await this.cdp("Page.getLayoutMetrics")
+  async viewport(ms = CDP_MS) {
+    const metrics = await this.cdp("Page.getLayoutMetrics", {}, ms)
     const view = isJson(metrics.cssVisualViewport) ? metrics.cssVisualViewport : {}
     const width = num(view.clientWidth)
     const height = num(view.clientHeight)
@@ -921,10 +923,31 @@ export class Tab {
     return Array.isArray(result.value) ? result.value.filter((v) => typeof v === "string") : []
   }
 
+  /**
+   * Gives the session a new tab when its own has no size. Chrome drops background tabs as memory runs
+   * short, and what comes back in place of one has none until it's shown: no picture, and nothing a
+   * page only puts in as it comes into view. A new tab is as large as the one in front. One the user
+   * gave the session is theirs, and stays.
+   */
+  private async sized() {
+    const view = await this.viewport(SIZE_MS).catch(() => null)
+    if (view === null || view.width > 0) {
+      return
+    }
+    const ours = { session: this.s.name, group: this.s.group }
+    const tab = await chrome.call("open", ours, CDP_MS)
+    if (isJson(tab) && tab.adopted === false) {
+      await chrome.call("release", { session: this.s.name, keepOpen: false }, CDP_MS)
+      await chrome.call("open", ours, CDP_MS)
+      this.log.mainFrame = null
+    }
+  }
+
   /** Loads a URL in the tab and waits for it to settle. */
   async navigate(url: string) {
     this.noDialog()
     const full = /^(?:[a-z]+:\/\/|about:|data:|file:)/u.test(url) ? url : `https://${url}`
+    await this.sized()
     const since = Date.now()
     const went = await this.cdp("Page.navigate", { url: full })
     if (str(went.errorText) !== "") {
