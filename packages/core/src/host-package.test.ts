@@ -66,13 +66,14 @@ const folderGone = async (folder: string, tries = 600): Promise<boolean> => {
   return await folderGone(folder, tries - 1)
 }
 
-test("an update's old package is deleted with the thread free", async () => {
-  const measured = path.join(root, "measured")
+/** How long an update held the thread as its old package went, for each ms deleting it there takes. */
+const heldByUpdate = async (tries = 4): Promise<number> => {
+  const measured = mkdtempSync(path.join(root, "measured-"))
   fill(measured)
   const here = await heldWhile(() => {
     rmSync(measured, { recursive: true })
   })
-  const folder = path.join(root, "ext")
+  const folder = mkdtempSync(path.join(root, "ext-"))
   const pkg = path.join(folder, "pkg")
   fill(pkg)
   const from = source("light", { extension: { name: "light", main: "main.ts" } })
@@ -82,8 +83,15 @@ test("an update's old package is deleted with the thread free", async () => {
     expect(readdirSync(path.join(pkg, "node_modules"))).toEqual(["light"])
     expect(await folderGone(folder)).toBe(true)
   })
-  expect(there).toBeLessThan(here / 2)
-}, 60_000)
+  // A busy machine stalls the thread too, though not each time: Dec 25, 460 ms of it failed a commit
+  // that had passed two minutes before.
+  const share = there / here
+  return share < 0.5 || tries === 1 ? share : await heldByUpdate(tries - 1)
+}
+
+test("an update's old package is deleted with the thread free", async () => {
+  expect(await heldByUpdate()).toBeLessThan(0.5)
+}, 120_000)
 
 const above = async (dir: string) => await Effect.runPromise(runsAbove(dir))
 
