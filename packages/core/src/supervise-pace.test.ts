@@ -20,6 +20,7 @@ const task = (over: Partial<Watched>): Watched => ({
   brief: "",
   said: "",
   items: [],
+  worked: [],
   files: [],
   startedAt: now - 30 * MIN,
   runAt: now - 30 * MIN,

@@ -10,7 +10,7 @@ import { Database } from "bun:sqlite"
 import { writeFileSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 
-import { ITEM, OUTCOME_SHELL, WRITES } from "../packages/core/src/supervise.ts"
+import { ACTED, ITEM, OUTCOME_SHELL, WRITES } from "../packages/core/src/supervise.ts"
 
 const [source, out, ...rest] = process.argv.slice(2)
 const bare = rest.includes("--bare")
@@ -73,6 +73,8 @@ const bareBody = (body: Record<string, unknown>) => ({
   id: body.id,
   ...(body.kind === "tool" && { name: body.name, input: bareInput(body.input) }),
   ...(body.kind === "user" && { text: itemsIn(body.text) }),
+  // An act on an item, by its answer: which item, and that it took.
+  ...(typeof body.output === "string" && { output: ACTED.exec(body.output)?.[0] ?? "" }),
 })
 
 const items = db

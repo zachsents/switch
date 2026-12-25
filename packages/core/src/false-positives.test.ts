@@ -34,6 +34,7 @@ const extensions: Watched = {
   brief: "",
   said: "I'm only waiting on a deploy right now, so there's nothing to fan out yet.",
   items: [],
+  worked: [],
   files: [],
   startedAt: at(14, 5, 16),
   runAt: at(14, 5, 16),

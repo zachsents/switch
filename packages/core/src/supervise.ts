@@ -5,8 +5,8 @@
 // in its shell, or a list of independent items walked one at a time with no subagent, or a task
 // waiting or blocked 10 min on what can't fire or on what holds already (held.ts), or a task cut off
 // 10 min ago that nothing carried on (cut.ts). Each finding is a surprise, raised once. A task's
-// lack of progress goes to its parent task if it has one; otherwise the space steers, merges or
-// cancels. It closes itself once its task shows a result, moves or ends. The user hears none of it.
+// lack of progress goes to its parent task if it has one, and an overlap of two parts of one task to
+// that task; otherwise the space steers, merges or cancels. It closes itself once its task shows a result, moves or ends. The user hears none of it.
 // The user, Dec 8: "theres a bunch of tasks running and shit like this keeps happening.
 // its your job to manage all of them, not mine" (a queue cleanup that held its results, two tasks in
 // two spaces on one iMessage sign-in, a task polling a deploy log every 30 s).
@@ -231,12 +231,55 @@ const SHARED_FILES = /(?:^|\/)(?:package\.json|bun\.lock|Cargo\.(?:toml|lock)|[A
 const rooted = (file: string) =>
   file.replace(/^.*?\/(?:worktrees\/[^/]+|code\/[^/]+|\.switch\/src|tmp\/[^/]+)\//u, "")
 
-/** What two tasks both work on: the items they touch, the files they change. */
-export const anchorsOf = (
-  a: { readonly items: readonly string[]; readonly files: readonly string[] },
-  b: { readonly items: readonly string[]; readonly files: readonly string[] },
-) => ({
-  items: a.items.filter((i) => b.items.includes(i)),
+/** What an act on an item answers once it took, naming the item. */
+export const ACTED = /^\{"(?:(?:opened|revised|revising)":true,"id|closed)":"(?<item>[^"]+)"/u
+const ACT_TOOL = /(?:^|_)(?:action_item|close_item)$/u
+
+/**
+ * The items a task itself put up, revised, took back or closed, by its calls' answers. Reading one,
+ * waiting on it or naming it in a message is no work on it, nor is an act on one already closed
+ * (Dec 25: siblings that had each looked up their parent's closed card were raised as the same work).
+ */
+const workedOf = (db: Database, all: readonly Entry[]) => {
+  const worked = new Set<string>()
+  const acts = new Map(
+    all
+      .filter((e) => e.body.kind === "tool" && ACT_TOOL.test(toolName(e.body)))
+      .map((e) => [str(e.body.id), e]),
+  )
+  if (acts.size === 0) {
+    return worked
+  }
+  const output = db.query<{ output: string | null }, [number]>(
+    "SELECT substr(json_extract(body, '$.output'), 1, 200) AS output FROM thread_items WHERE seq = ?",
+  )
+  for (const e of all) {
+    const act = e.body.kind === "result" ? acts.get(str(e.body.id)) : undefined
+    const item = act && ACTED.exec(output.get(e.seq)?.output ?? "")?.groups?.item
+    if (act === undefined || item === undefined) {
+      continue
+    }
+    // Closing one that's closed already answers the same as closing it.
+    const late =
+      toolName(act.body).endsWith("close_item") &&
+      db.query("SELECT 1 FROM action_items WHERE id = ? AND closed_at < ?").get(item, act.time) !==
+        null
+    if (!late) {
+      worked.add(item)
+    }
+  }
+  return worked
+}
+
+/** What a task works on: the items it acted on (`workedOf`), the files it changed. */
+interface Work {
+  readonly worked: readonly string[]
+  readonly files: readonly string[]
+}
+
+/** What two tasks both work on. */
+export const anchorsOf = (a: Work, b: Work) => ({
+  items: a.worked.filter((i) => b.worked.includes(i)),
   files: a.files.filter((x) => b.files.includes(x)),
 })
 const anchored = (x: { readonly items: readonly string[]; readonly files: readonly string[] }) =>
@@ -259,7 +302,10 @@ export interface Watched {
   readonly brief: string
   /** What it last said it's doing. */
   readonly said: string
+  /** The items its calls, or what it was sent, name. */
   readonly items: readonly string[]
+  /** The items it acted on itself (`workedOf`). */
+  readonly worked: readonly string[]
   /** The files it changed, from its repository's root. */
   readonly files: readonly string[]
   readonly startedAt: number
@@ -424,6 +470,7 @@ const watchedOf = (db: Database, t: TaskRow, upto: number, now: number): Watched
     brief: clip(str(first.body.text), 700),
     said: said ? clip(str(said.body.text), 400) : "",
     items: [...named].slice(0, 20),
+    worked: [...workedOf(db, all)],
     files: [...files].slice(0, 200),
     startedAt: first.time,
     runAt: run.time,
@@ -711,7 +758,8 @@ export const factsOf = (
   for (const [i, a] of watched.entries()) {
     const above = lineageOf(rows, a.thread)
     for (const b of watched.slice(i + 1)) {
-      // Only two tasks on one thing (an item, a file) can be the same work: a shared topic isn't.
+      // Only two tasks that both act on one thing (an item, a file) can be the same work: a shared
+      // topic isn't, nor an item both only heard of.
       if (
         !above.has(b.thread) &&
         !lineageOf(rows, b.thread).has(a.thread) &&
@@ -921,7 +969,10 @@ const ofPace = (t: Watched, now: number): Finding[] => {
   return out
 }
 
-/** Pairs the model judged the same work: the newer is the duplicate, and its space settles it. */
+/**
+ * Pairs the model judged the same work: the newer is the duplicate. Two parts of one task are that
+ * task's to settle, as it split the work; any others, the newer's space's.
+ */
 const overlaps = (f: Facts, same: ReadonlyMap<string, number>): Finding[] => {
   const byId = new Map(f.running.map((t) => [t.thread, t]))
   return f.pairs.flatMap(([a, b]) => {
@@ -932,11 +983,13 @@ const overlaps = (f: Facts, same: ReadonlyMap<string, number>): Finding[] => {
     }
     const [old, dup] = ta.startedAt <= tb.startedAt ? [ta, tb] : [tb, ta]
     const touch = `; both work on ${anchorText(anchorsOf(dup, old))}`
+    const parent = dup.parent === old.parent ? taskParent(dup) : undefined
     return [
       finding(
         dup,
         `overlap:${pairKey(a, b)}`,
         `${link(dup)} (space ${dup.space}) is making the same thing as ${link(old)} (space ${old.space}), started ${mins(dup.startedAt - old.startedAt)} earlier${touch}. One goes on: steer the other's findings into it (task_steer reaches a task in any space) and cancel the other, or tell each its part.`,
+        parent,
       ),
     ]
   })
