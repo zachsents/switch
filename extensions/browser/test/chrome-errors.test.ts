@@ -1,25 +1,18 @@
 // The Chrome extension's errors: kept as `chrome:<its name>`, a test one marked and never failing the
 // heartbeat, and a `test-error` on chrome.sock reaching the Chrome half, which throws one through
 // its own uncaught-error reporting.
-import { afterAll, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import { connect } from "node:net"
 import type { Socket } from "node:net"
-import { tmpdir } from "node:os"
 import path from "node:path"
 import { runInNewContext } from "node:vm"
 
+import * as chrome from "../src/chrome.ts"
 import type { ExtensionError, Json } from "../src/chrome.ts"
 
-const home = mkdtempSync(path.join(tmpdir(), "chrome-errors-"))
-process.env.SWITCH_BROWSER_HOME = home
 process.env.SWITCH_MACHINE = "mac-a"
-const chrome = await import("../src/chrome.ts")
 const app = await import("../src/app.ts")
-
-afterAll(() => {
-  rmSync(home, { recursive: true, force: true })
-})
 
 type Message = Json
 type Listener = (event: Message) => void

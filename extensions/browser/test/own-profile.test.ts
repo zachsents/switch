@@ -2,14 +2,10 @@
 // preview's) is the same program by name, and taking it for the user's left the extension unreachable
 // while it ran (the heartbeat said "isn't connected", and `open -b` handed the start to that copy).
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { homedir } from "node:os"
 import path from "node:path"
 
-const home = mkdtempSync(path.join(tmpdir(), "own-profile-"))
-process.env.SWITCH_BROWSER_HOME = home
-const { CHROMIUM, ownProfile } = await import("../src/chrome.ts")
-rmSync(home, { recursive: true, force: true })
+import { CHROMIUM, ownProfile } from "../src/chrome.ts"
 
 const chrome = CHROMIUM.find((b) => b.bundle === "com.google.Chrome")
 if (chrome === undefined) {
