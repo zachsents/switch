@@ -30,9 +30,6 @@ test("Dec 21 fixture: only the task sitting on its changes is batching, and it c
   ])
 })
 
-test("Dec 21 fixture: a pair is raised once, though each of the two stops and resumes", () => {
-  expect(of("overlap").map((r) => [r.id, r.at])).toEqual([
-    ["task:overlap:task-39b220a76074|task-f983f270645a", at(12, 29)],
-  ])
-  expect(of("overlap")[0]?.closed).not.toBeNull()
+test("Dec 21 fixture: a card one task put up and the other only read makes no pair", () => {
+  expect(of("overlap")).toEqual([])
 })

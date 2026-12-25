@@ -26,6 +26,9 @@ export const SCHEMA = [
   `CREATE TABLE surprises (id TEXT PRIMARY KEY, space TEXT NOT NULL, thread TEXT, kind TEXT NOT NULL,
     text TEXT NOT NULL, status TEXT NOT NULL, times INTEGER NOT NULL, raised_at INTEGER NOT NULL,
     seq INTEGER NOT NULL, dismissed_at INTEGER)`,
+  `CREATE TABLE action_items (id TEXT PRIMARY KEY, space TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open', decision TEXT NOT NULL, opened_at INTEGER NOT NULL,
+    closed_at INTEGER, data TEXT NOT NULL, answer TEXT, ran TEXT, followers TEXT NOT NULL DEFAULT '[]')`,
   "CREATE INDEX ti ON thread_items (thread, seq)",
   "CREATE INDEX et ON events (time)",
 ]
