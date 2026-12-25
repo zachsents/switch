@@ -1045,6 +1045,19 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       }
     })
 
+  /** The delegation server, for work that may delegate, and a task's own state (delegate.ts, OWN_STATE). */
+  const switchServer = (
+    t: Thread,
+    machine: Machine,
+  ): Record<string, { url: string; token?: string }> => {
+    const { delegate, tools } = t.permissions
+    return delegate || (t.parent !== null && tools.length > 0)
+      ? {
+          switch: { url: config.delegateUrl(machine), token: delegation.token(t.thread, delegate) },
+        }
+      : {}
+  }
+
   const launch: (
     t: Thread,
     host: Host,
@@ -1074,10 +1087,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     // see it, from the record.
     const same = before !== undefined && providerOf(before) === provider
     const stable = config.stable ? (yield* timed(steps, "stable", config.stable(t))).trim() : ""
-    const mcp: Record<string, { url: string; token?: string }> = {}
-    if (t.permissions.delegate) {
-      mcp.switch = { url: config.delegateUrl(host.machine), token: delegation.token(t.thread) }
-    }
+    const mcp = switchServer(t, host.machine)
     const look = t.permissions.apps === "look"
     if (config.appsUrl !== undefined && (t.permissions.tools.length > 0 || look)) {
       // The thread rides along, so a call that speaks for the user is held in its space.

@@ -189,6 +189,21 @@ const TOOLS = [
   },
 ]
 
+/**
+ * What a task that may not delegate still has: where it stands, for itself to say. Without them a
+ * task told to keep its stage had no tool for it, and looked for one among the apps' (Dec 24: 21
+ * calls in four days, all from tasks opened with `delegate: false`).
+ */
+const OWN_STATE: ReadonlySet<string> = new Set(["task_status", "task_block", "task_stage"])
+
+interface Caller {
+  readonly thread: ThreadId
+  /** Whether it may delegate: every tool here, else only OWN_STATE's. */
+  readonly delegates: boolean
+}
+
+const allowed = (caller: Caller, name: string) => caller.delegates || OWN_STATE.has(name)
+
 interface Rpc {
   readonly id?: string | number
   readonly method: string
@@ -256,19 +271,26 @@ export const toArgs = (a: Readonly<Record<string, unknown>>): DelegateArgs | str
 
 export interface Delegation {
   readonly fetch: (request: Request) => Promise<Response>
-  /** A token for `thread`'s sessions; calls with it act as that thread. */
-  readonly token: (thread: ThreadId) => string
+  /**
+   * A token for `thread`'s sessions; calls with it act as that thread, and one that doesn't
+   * delegate has only the tools on its own state.
+   */
+  readonly token: (thread: ThreadId, delegates: boolean) => string
 }
 
 export const delegation = Effect.fnUntraced(function* serving(handlers: DelegationHandlers) {
   const run = yield* FiberSet.makeRuntimePromise()
-  const threads = new Map<string, ThreadId>()
+  const callers = new Map<string, Caller>()
 
   const call = (
-    thread: ThreadId,
+    caller: Caller,
     name: string,
     a: Readonly<Record<string, unknown>>,
   ): Effect.Effect<TaskInfo | { stage: string }, string> => {
+    if (!allowed(caller, name)) {
+      return Effect.fail(`No tool ${name}: this task may not delegate`)
+    }
+    const { thread } = caller
     if (name === "delegate_task") {
       const args = toArgs(a)
       return typeof args === "string" ? Effect.fail(args) : handlers.delegate(thread, args)
@@ -301,7 +323,7 @@ export const delegation = Effect.fnUntraced(function* serving(handlers: Delegati
     return Effect.fail(`No tool ${name}`)
   }
 
-  const answer = async (thread: ThreadId, rpc: Rpc): Promise<unknown> => {
+  const answer = async (caller: Caller, rpc: Rpc): Promise<unknown> => {
     switch (rpc.method) {
       case "initialize": {
         return {
@@ -311,11 +333,11 @@ export const delegation = Effect.fnUntraced(function* serving(handlers: Delegati
         }
       }
       case "tools/list": {
-        return { tools: TOOLS }
+        return { tools: TOOLS.filter((t) => allowed(caller, t.name)) }
       }
       case "tools/call": {
         const out = await run(
-          Effect.match(call(thread, rpc.params?.name ?? "", rpc.params?.arguments ?? {}), {
+          Effect.match(call(caller, rpc.params?.name ?? "", rpc.params?.arguments ?? {}), {
             onFailure: (e) => ({ content: [{ type: "text", text: e }], isError: true }),
             onSuccess: (info) => ({ content: [{ type: "text", text: JSON.stringify(info) }] }),
           }),
@@ -330,8 +352,8 @@ export const delegation = Effect.fnUntraced(function* serving(handlers: Delegati
 
   const fetch = async (request: Request) => {
     const token = request.headers.get("authorization")?.replace(/^Bearer /u, "") ?? ""
-    const thread = threads.get(token)
-    if (thread === undefined) {
+    const caller = callers.get(token)
+    if (caller === undefined) {
       return new Response("Unknown token", { status: 401 })
     }
     if (request.method !== "POST") {
@@ -341,15 +363,15 @@ export const delegation = Effect.fnUntraced(function* serving(handlers: Delegati
     if (rpc.id === undefined) {
       return new Response(null, { status: 202 })
     }
-    const result = await answer(thread, rpc)
+    const result = await answer(caller, rpc)
     return Response.json({ jsonrpc: "2.0", id: rpc.id, result })
   }
 
   return {
     fetch,
-    token: (thread) => {
+    token: (thread, delegates) => {
       const token = crypto.randomUUID()
-      threads.set(token, thread)
+      callers.set(token, { thread, delegates })
       return token
     },
   } satisfies Delegation

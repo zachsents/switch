@@ -29,6 +29,14 @@ test("a common tool reads as its call, the needed arguments first", () => {
   expect(commonLines(TOOLS, [])).toHaveLength(3)
 })
 
+// Dec 24: listed as (id?, query?, minutes?), autonomy_wait was called with minutes alone, 33 times in
+// four days.
+test("a wait is listed as needing an id or a query", () => {
+  const wait = tool("autonomy_wait", { id: text, query: { type: "object" }, minutes: text })
+  expect(signature(wait)).toBe("autonomy_wait(id | query, minutes?)")
+  expect(commonLines([wait], [])[0]).toContain("Never `minutes` alone")
+})
+
 test("a name without its app, or with another's, finds the one tool it fits", () => {
   expect(near(TOOLS, "expect")?.name).toBe("autonomy_expect")
   expect(near(TOOLS, "brain_history_search")?.name).toBe("history_search")
@@ -39,6 +47,9 @@ test("a name without its app, or with another's, finds the one tool it fits", ()
 test("a call of no tool says which was meant", () => {
   expect(noTool(TOOLS, "expect")).toContain("it's autonomy_expect: {")
   expect(noTool(TOOLS, "autonomy_task_block")).toContain("call mcp__switch__task_block")
+  for (const asked of ["task_stage", "mcp__switch__task_stage", "autonomy_task_stage"]) {
+    expect(noTool(TOOLS, asked)).toContain("call mcp__switch__task_stage itself")
+  }
   expect(noTool(TOOLS, "brain_sql")).toBe("No tool brain_sql")
 })
 

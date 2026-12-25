@@ -31,7 +31,7 @@ const permissions = Schema.Struct({
   /** Claude Code's built-in tools, by name. */
   tools: Schema.Array(Schema.String),
   mode: Schema.Literals(MODES),
-  /** Whether it gets the delegation tools. */
+  /** Whether it gets the delegation tools; a task without them keeps those on its own state. */
   delegate: Schema.Boolean,
   /**
    * "look": of the apps' tools, only those that look (read-only), even with no built-in tools; a
