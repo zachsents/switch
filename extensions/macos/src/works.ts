@@ -42,15 +42,17 @@ const Rows = Schema.Struct({
   }),
 })
 
-/** The brain's rows whose `field` is one of `values` (its query tool, as a widget calls it). */
-const rowsOf = async (
-  from: "scripts" | "work",
-  field: "id" | "thread",
-  values: readonly string[],
-) => {
-  if (values.length === 0) {
-    return []
-  }
+const Events = Schema.Struct({
+  isError: Schema.optionalKey(Schema.Boolean),
+  structuredContent: Schema.Struct({
+    events: Schema.Array(
+      Schema.Struct({ payload: Schema.Struct({ thread: Schema.String, session: Schema.String }) }),
+    ),
+  }),
+})
+
+/** What the brain's query tool answers, as a widget calls it. */
+const query = async (asked: object) => {
   const core = process.env.SWITCH_URL ?? "http://127.0.0.1:4871"
   const r = await fetch(`${core}/widgets/brain/query`, {
     method: "POST",
@@ -60,17 +62,30 @@ const rowsOf = async (
         authorization: `Bearer ${process.env.SWITCH_TOKEN}`,
       }),
     },
-    body: JSON.stringify({
-      from,
-      where: [{ field, op: "in", value: values }],
-      fields: [...new Set([field, "thread", "status"])],
-      limit: 500,
-    }),
+    body: JSON.stringify(asked),
     signal: AbortSignal.timeout(30_000),
   })
   const body: unknown = await r.json()
+  return { ok: r.ok, body }
+}
+
+/** The brain's rows whose `field` is one of `values`. */
+const rowsOf = async (
+  from: "scripts" | "work",
+  field: "id" | "thread",
+  values: readonly string[],
+) => {
+  if (values.length === 0) {
+    return []
+  }
+  const { ok, body } = await query({
+    from,
+    where: [{ field, op: "in", value: values }],
+    fields: [...new Set([field, "thread", "status"])],
+    limit: 500,
+  })
   const rows = Schema.decodeUnknownOption(Rows)(body)
-  if (!r.ok || rows._tag === "None" || rows.value.isError === true) {
+  if (!ok || rows._tag === "None" || rows.value.isError === true) {
     throw new Error(`The core can't say which ${from} go on`)
   }
   return rows.value.structuredContent.rows
@@ -98,6 +113,37 @@ export const going: Going = async (works) => {
       ...scripts.flatMap((s) => (s.status === "running" ? (s.id ?? []) : [])),
       ...owned.flatMap((s) => (live.has(s.thread) ? (s.id ?? []) : [])),
     ])
+  } catch {
+    return null
+  }
+}
+
+/** Which of these agent sessions (at most 500) belong to a task that still goes on; null when that can't be told. */
+export type Unfinished = (sessions: readonly string[]) => Promise<ReadonlySet<string> | null>
+
+/** Asks the brain, which records the thread each session is for as it starts. */
+export const unfinished: Unfinished = async (sessions) => {
+  try {
+    const { ok, body } = await query({
+      from: "events",
+      where: [
+        { field: "type", op: "==", value: "thread.session" },
+        { field: "payload.session", op: "in", value: sessions },
+      ],
+      limit: 500,
+    })
+    const found = Schema.decodeUnknownOption(Events)(body)
+    if (!ok || found._tag === "None" || found.value.isError === true) {
+      return null
+    }
+    const owned = found.value.structuredContent.events.flatMap(({ payload }) =>
+      payload.thread.startsWith("task-") ? [payload] : [],
+    )
+    const tasks = [...new Set(owned.map((o) => o.thread))]
+    const live = tasks.length === 0 ? new Set<string>() : await going(tasks)
+    return live === null
+      ? null
+      : new Set(owned.flatMap((o) => (live.has(o.thread) ? [o.session] : [])))
   } catch {
     return null
   }

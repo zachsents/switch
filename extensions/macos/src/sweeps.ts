@@ -13,8 +13,8 @@ import path from "node:path"
 
 import { free, GB, inTurn, run, sizes, trimCaches } from "./disk.ts"
 import type { Trimmed } from "./disk.ts"
-import { going } from "./works.ts"
-import type { Going } from "./works.ts"
+import { going, unfinished } from "./works.ts"
+import type { Going, Unfinished } from "./works.ts"
 
 const MINUTE = 60_000
 /** Free space make_room stops at by default. */
@@ -517,12 +517,12 @@ const REGENERABLE = new Set([
 /** A worktree must be quiet this long (nothing changed, nothing running in it) before it's tidied. */
 const WORKTREE_QUIET = 24 * HOUR
 /** A subagent's or a tool's output in a Claude session older than this (days) is compressed. */
-const TRANSCRIPT_AGE_DAYS = 3
+const TRANSCRIPT_AGE_DAYS = 1
 /**
- * A session's own transcript older than this (days), and no longer run, is compressed. A week let
- * 2.5 GB of 3-to-7-day-old transcripts sit on the Mac mini while its disk was at a build's line.
+ * A session's own transcript older than this (days), and no longer run, is compressed. At 3 days,
+ * 8 GB of 1-to-4-day-old ones sat on the Mac mini, half of it what compressing them frees.
  */
-const SESSION_AGE_DAYS = 3
+const SESSION_AGE_DAYS = 1
 /** Where a piece of work's worktree lives: nothing else (the user's own checkouts) is ever removed. */
 const workRoots = () => {
   const code = path.join(home, "code")
@@ -680,38 +680,51 @@ const sized = (files: readonly string[]) =>
     }
   })
 
+const SESSION_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu
+/** The session ids on any process's command line; fails when the processes can't be listed. */
+const sessionsRun = async () => {
+  const { out, code } = await run(["ps", "-axo", "command="])
+  if (code !== 0) {
+    throw new Error(`ps can't say which sessions run (${code})`)
+  }
+  return new Set(out.match(SESSION_ID)?.map((id) => id.toLowerCase()))
+}
+
+/** Whether a process holds the file open; true when that can't be told. */
+const opened = async (file: string) => {
+  const { out, code } = await run(["lsof", "-t", "--", file])
+  return out.trim() !== "" || cutShort(code)
+}
+
+/** What a compression runs under, so it yields the processor and the disk to everything else. */
+const GENTLY = ["/usr/sbin/taskpolicy", "-d", "throttle", "nice", "-n", "19"]
+/** How many files' sessions the brain is asked about at a time. */
+const ASKED = 200
+
 /**
  * Old Claude sessions' files, compressed in place: subagent and tool-result files once untouched for
- * `ageDays`, a session's own transcript once untouched for `sessionAgeDays` and no process runs it
- * (its id on no command line). A session whose transcript is gone resumes all the same: Switch
- * writes it again from the thread's history (claudeAdapter), and the .gz keeps every line. What a
- * running session writes is never old. Biggest first; returns what it freed, across at most `budgetMs`.
+ * `ageDays`, a session's own transcript once untouched for `sessionAgeDays`. None of a session that's
+ * open (its id on a command line, or the file held open) or whose task still goes on (works.ts); none
+ * at all when that can't be told. A session whose transcript is gone resumes all the same: Switch
+ * writes it again from the thread's history (claudeAdapter), and the .gz keeps every line. An
+ * original goes only once its .gz has read back the same, byte for byte. Biggest first, one at a
+ * time; returns what it freed, across at most `budgetMs`.
  */
 export const compressTranscripts = async (
   root = path.join(STATE, "accounts/claude"),
   ageDays = TRANSCRIPT_AGE_DAYS,
   budgetMs = 10 * MINUTE,
   sessionAgeDays = SESSION_AGE_DAYS,
+  held: Unfinished = unfinished,
 ) => {
   if (!existsSync(root)) {
     return 0
   }
+  // In minutes: find rounds a file's age in days down, so `-mtime +1` starts at two.
   const old = async (days: number, ...match: string[]) => {
+    const age = `+${Math.round(days * 24 * 60)}`
     const found = await run(
-      [
-        "find",
-        root,
-        "-type",
-        "f",
-        ...match,
-        "!",
-        "-name",
-        "*.gz",
-        "-mtime",
-        `+${days}`,
-        "-size",
-        "+64k",
-      ],
+      ["find", root, "-type", "f", ...match, "!", "-name", "*.gz", "-mmin", age, "-size", "+64k"],
       300_000,
     )
     return found.out.split("\n").filter((f) => f !== "")
@@ -726,33 +739,53 @@ export const compressTranscripts = async (
     "*/tool-results/*",
     ")",
   )
-  const { out: commands } = await run(["ps", "-axo", "command="])
-  const live = new Set(
-    commands.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu),
-  )
   const transcripts = await old(sessionAgeDays, "-path", "*/projects/*", "-name", "*.jsonl")
   const sessions = transcripts.filter(
-    (f) =>
-      path.basename(path.dirname(path.dirname(f))) === "projects" &&
-      !live.has(path.basename(f, ".jsonl")) &&
-      !existsSync(`${f}.gz`),
+    (f) => path.basename(path.dirname(path.dirname(f))) === "projects" && !existsSync(`${f}.gz`),
   )
-  const files = sized([...sides, ...sessions]).toSorted((a, b) => b.size - a.size)
+  // The session a file is of: the first id in its path past the login's folder.
+  const files = sized([...sides, ...sessions])
+    .toSorted((a, b) => b.size - a.size)
+    .map((x) => ({ ...x, id: path.relative(root, x.f).match(SESSION_ID)?.[0]?.toLowerCase() }))
   const until = Date.now() + budgetMs
   let freed = 0
-  for (const { f, size } of files) {
-    if (Date.now() > until) {
+  for (let at = 0; at < files.length && Date.now() < until; at += ASKED) {
+    const some = files.slice(at, at + ASKED)
+    const kept = await held([...new Set(some.flatMap((x) => x.id ?? []))])
+    if (kept === null) {
       break
     }
-    const done = await run(["nice", "-n", "19", "gzip", "-6", "-n", "-k", "-f", f], 120_000)
-    const tested = done.code === 0 && (await run(["gzip", "-t", `${f}.gz`], 120_000)).code === 0
-    // Written to while it compressed: left as it is, for a later pass.
-    const still = tested && existsSync(f) && statSync(f).size === size
-    if (still) {
-      rmSync(f, { force: true })
-      freed += Math.max(0, size - statSync(`${f}.gz`).size)
-    } else {
-      rmSync(`${f}.gz`, { force: true })
+    for (const { f, size, id } of some) {
+      if (Date.now() > until) {
+        break
+      }
+      if (id !== undefined && (kept.has(id) || (await sessionsRun()).has(id))) {
+        continue
+      }
+      const was = existsSync(f) ? statSync(f).mtimeMs : null
+      const done = await run([...GENTLY, "gzip", "-6", "-n", "-k", "-f", f], 10 * MINUTE)
+      const same =
+        done.code === 0 &&
+        (
+          await run(
+            [...GENTLY, "sh", "-c", 'gzip -dc "$1.gz" | cmp -s - "$1"', "sh", f],
+            10 * MINUTE,
+          )
+        ).code === 0
+      // Written to, opened or resumed while it compressed: left as it is, for a later pass.
+      const still =
+        same &&
+        existsSync(f) &&
+        statSync(f).size === size &&
+        statSync(f).mtimeMs === was &&
+        !(await opened(f)) &&
+        (id === undefined || !(await sessionsRun().catch(() => new Set([id]))).has(id))
+      if (still) {
+        rmSync(f, { force: true })
+        freed += Math.max(0, size - statSync(`${f}.gz`).size)
+      } else {
+        rmSync(`${f}.gz`, { force: true })
+      }
     }
   }
   return freed
@@ -760,7 +793,6 @@ export const compressTranscripts = async (
 
 /** A compressed session file untouched this long (days) is deleted: no one reads it again. */
 const COMPRESSED_KEEP_DAYS = 14
-const SESSION_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu
 
 /**
  * Old compressed Claude session files, deleted: a `.gz` that `compressTranscripts` left, untouched
@@ -785,8 +817,7 @@ export const dropCompressedTranscripts = async (
   if (files.length === 0) {
     return 0
   }
-  const { out: commands } = await run(["ps", "-axo", "command="])
-  const live = new Set(commands.match(SESSION_ID)?.map((id) => id.toLowerCase()))
+  const live = await sessionsRun()
   // A failed listing (lsof's code is 1 whenever any process can't be read) still lists the rest;
   // none at all says nothing of what's open, so nothing goes.
   const { out: listed } = await run(["lsof", "-n", "-w", "-F", "n"], 120_000)

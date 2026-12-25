@@ -122,6 +122,7 @@ describe("sweepIdle", () => {
 })
 
 describe("compressTranscripts", () => {
+  const none = async () => await Promise.resolve(new Set<string>())
   test("compresses only old subagent files, keeping the session's own transcript", async () => {
     const root = path.join(dir, "claude")
     const old = path.join(root, "a/projects/p/s1/subagents/agent-x.jsonl")
@@ -134,7 +135,7 @@ describe("compressTranscripts", () => {
     const at = new Date(Date.now() - 10 * 86_400_000)
     utimesSync(old, at, at)
     utimesSync(own, at, at)
-    const freed = await compressTranscripts(root, 7, 60_000, 30)
+    const freed = await compressTranscripts(root, 7, 60_000, 30, none)
     expect(freed).toBeGreaterThan(100_000)
     expect(existsSync(`${old}.gz`)).toBe(true)
     expect(existsSync(old)).toBe(false)
@@ -161,7 +162,7 @@ describe("compressTranscripts", () => {
       "0b1e0174-cd5a-3555-c474-000000000003",
     ])
     await Bun.sleep(200)
-    const freed = await compressTranscripts(root, 3, 60_000, 7).finally(() => {
+    const freed = await compressTranscripts(root, 3, 60_000, 7, none).finally(() => {
       proc.kill()
     })
     expect(freed).toBeGreaterThan(100_000)
@@ -170,6 +171,47 @@ describe("compressTranscripts", () => {
     expect(existsSync(recent)).toBe(true)
     expect(existsSync(running)).toBe(true)
   })
+
+  test("takes a day-old file at a day, and none of an unfinished task's session or an open one", async () => {
+    const root = path.join(dir, "claude-day")
+    const p = (n: number, more = ".jsonl") =>
+      path.join(root, `a/projects/p/0b1e0174-cd5a-3555-c474-0000000000${n}${more}`)
+    const live = "0b1e0174-cd5a-3555-c474-000000000022"
+    const [day, under, own, side, held] = [
+      p(21),
+      p(23),
+      p(22),
+      p(22, "/subagents/agent-x.jsonl"),
+      p(24),
+    ]
+    const words = "a line of a session\n".repeat(10_000)
+    for (const f of [day, under, own, side, held]) {
+      mkdirSync(path.dirname(f), { recursive: true })
+      writeFileSync(f, words)
+      const at = new Date(Date.now() - (f === under ? 23 : 25) * 3_600_000)
+      utimesSync(f, at, at)
+    }
+    const asked: string[] = []
+    const unfinished = async (sessions: readonly string[]) => {
+      asked.push(...sessions)
+      return await Promise.resolve(new Set([live]))
+    }
+    const unknown = async () => await Promise.resolve(null)
+    expect(await compressTranscripts(root, 1, 60_000, 1, unknown)).toBe(0)
+    expect(existsSync(day)).toBe(true)
+    const holds = spawn("sleep", ["30"], { stdio: [openSync(held, "r"), "ignore", "ignore"] })
+    await Bun.sleep(200)
+    await compressTranscripts(root, 1, 60_000, 1, unfinished).finally(() => {
+      holds.kill()
+    })
+    expect(asked).toContain(live)
+    expect(execFileSync("gzip", ["-dc", `${day}.gz`], { encoding: "utf-8" })).toBe(words)
+    expect(existsSync(day)).toBe(false)
+    for (const f of [under, own, side, held]) {
+      expect(existsSync(f)).toBe(true)
+      expect(existsSync(`${f}.gz`)).toBe(false)
+    }
+  }, 60_000)
 })
 
 describe("dropCompressedTranscripts", () => {
