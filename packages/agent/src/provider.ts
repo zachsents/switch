@@ -4,7 +4,7 @@
 import type { Subscription } from "@switch/models"
 import { Effect, Stream } from "effect"
 
-import { effortRequest, interruptRequest, spawn, userMessage } from "./claude.ts"
+import { effortRequest, interruptRequest, spawn, statusRequest, userMessage } from "./claude.ts"
 import type { CliMessage } from "./claude.ts"
 import type { Permissions } from "./events.ts"
 import { guarded, sessionFile } from "./hosts.ts"
@@ -68,6 +68,8 @@ export interface Runner {
     images?: readonly Image[],
   ) => Effect.Effect<void>
   readonly interrupt: Effect.Effect<void>
+  /** Answered by a program that still hears and speaks: any reply will do. Unset: it can't be asked. */
+  readonly ping?: Effect.Effect<void>
   /** From the next message on. */
   readonly effort: (effort: string) => Effect.Effect<void>
   /** When the token it started on lapses (ms), for a login held as one that does. */
@@ -231,15 +233,34 @@ export const claudeAdapter: Adapter = {
       }
       const id = session ?? crypto.randomUUID()
       const claude = yield* spawn({ ...s, session: id, resume })
+      const asked = new Map<string, () => void>()
       return {
         proc: claude.proc,
         session: id,
-        messages: claude.messages,
+        messages: claude.messages.pipe(
+          Stream.map((m) => {
+            const request = m.response?.request_id ?? ""
+            asked.get(request)?.()
+            asked.delete(request)
+            return m
+          }),
+        ),
         send: (text, uuid, priority, images = []) =>
           Effect.flatMap(inline(images), (read) =>
             claude.send(userMessage(text, uuid, priority, read)),
           ),
         interrupt: claude.send(interruptRequest(crypto.randomUUID())),
+        ping: Effect.suspend(() => {
+          const request = crypto.randomUUID()
+          const { promise, resolve } = Promise.withResolvers<null>()
+          asked.set(request, () => {
+            resolve(null)
+          })
+          return Effect.andThen(
+            claude.send(statusRequest(request)),
+            Effect.asVoid(Effect.promise(async () => await promise)),
+          )
+        }),
         effort: (effort) => claude.send(effortRequest(crypto.randomUUID(), effort)),
         ...(claude.until !== undefined && { until: claude.until }),
       } satisfies Runner

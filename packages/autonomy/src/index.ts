@@ -23,7 +23,7 @@ export {
   getExpectation,
   openExpectations,
 } from "./expect.ts"
-export type { Expectation, ExpectationStatus } from "./expect.ts"
+export type { ExpectConfig, Expectation, ExpectationStatus } from "./expect.ts"
 export {
   Abilities,
   FILLER,
@@ -129,6 +129,7 @@ export type { Surprise, SurpriseKind } from "./surprise.ts"
 export { Images } from "./image.ts"
 export type { Drawing, Drawn, ImagesShape } from "./image.ts"
 export { alarmsOf, rulesAboutLayer, rulesAt, wakeRuleMemory, wakeRuleName } from "./rules.ts"
+export { seedAlarms } from "./seeds.ts"
 export type { Alarm, AlarmLine } from "./rules.ts"
 export {
   adjust,

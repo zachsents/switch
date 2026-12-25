@@ -3,7 +3,7 @@
 // low and what grew. Each is an event, so triage can wake a turn on a disk about to fill. It also
 // keeps the disk by itself (`keep`): every six hours it trims tool caches over 2 GB, clears what
 // finished work left in the temp folders and ~/scratch, removes finished tasks' worktrees (or just
-// their node_modules and build folders), deletes shut-down simulators' wallpaper snapshot caches and the copies of itself a killed Chrome left, and compresses old Claude sessions' files (a 3-day-idle session's own transcript too), deleting those compressed copies once 14 days old, and moves old outputs to another machine when `offload.json` says where (offload.ts); under 30 GB free it does so every half hour
+// their node_modules and build folders), deletes shut-down simulators' wallpaper snapshot caches and the copies of itself a killed Chrome left, and compresses old Claude sessions' files (a 3-day-idle session's own transcript too), deleting those compressed copies once 14 days old, and moves old outputs to another machine and those copies to an archive drive when `offload.json` says where (offload.ts, session-archive.ts); under 30 GB free it does so every half hour
 // and runs `make_room` toward 35 GB, long before a build's guard (19 GB) would refuse.
 import path from "node:path"
 import { Effect, Schema } from "effect"
@@ -12,6 +12,7 @@ import { AppEvents, defineEvent, Switch, tool } from "switch-ext-kit"
 import { census, free, GB, outlook, trimCaches } from "./disk.ts"
 import { said, watch } from "./health.ts"
 import { offload, offloadConfig } from "./offload.ts"
+import { archiveSessions, dropArchivedSessions } from "./session-archive.ts"
 import {
   byHolder,
   byWork,
@@ -168,6 +169,23 @@ export const DiskKept = defineEvent(
   }),
 )
 
+/** How often old session files go to the archive drive: they come of age a day at a time. */
+const ARCHIVE_EVERY = 6 * HOUR
+let archivedAt = 0
+
+/** Old session files to the archive drive, and those there past their time deleted (session-archive.ts). */
+const archive = async () => {
+  const config = offloadConfig()?.sessions
+  if (config === undefined || Date.now() - archivedAt < ARCHIVE_EVERY) {
+    return { tars: [], freed: 0, failed: [] }
+  }
+  await dropArchivedSessions(config)
+  const done = await archiveSessions(config)
+  // Cut short or failed: the next pass goes on with it.
+  archivedAt = done.more || done.failed.length > 0 ? 0 : Date.now()
+  return done
+}
+
 const keep = async () => {
   const before = free()
   const tight = before < TIGHT
@@ -185,6 +203,11 @@ const keep = async () => {
     const config = offloadConfig()
     return config === null ? { moved: [], failed: [] } : await offload(config, { machine })
   })().catch((error: unknown) => ({ moved: [], failed: [said(error)] }))
+  const archived = await archive().catch((error: unknown) => ({
+    tars: [],
+    freed: 0,
+    failed: [`session files: ${said(error)}`],
+  }))
   const room = tight && free() < TIGHT ? await makeRoom(ROOM) : null
   if (room !== null) {
     trimmed.push(...room.cleared.trimmed)
@@ -197,6 +220,14 @@ const keep = async () => {
       : []),
     ...(dropped > 0
       ? [{ folder: "Claude session files compressed 14+ days ago, deleted", gb: gb(dropped) }]
+      : []),
+    ...(archived.tars.length > 0
+      ? [
+          {
+            folder: `${archived.tars.reduce((n, t) => n + t.files, 0)} old Claude session files, moved to the archive drive`,
+            gb: gb(archived.freed),
+          },
+        ]
       : []),
     ...off.moved.map((m) => ({ folder: `${m.folder}, moved to ${m.to}`, gb: gb(m.bytes) })),
     ...(room?.cleared.swept.map((s) => ({ folder: s.folder, gb: gb(s.freed) })) ?? []),
@@ -215,7 +246,7 @@ const keep = async () => {
     tight,
     folders,
     trimmed: trimmed.map((t) => ({ name: t.name, freedGb: gb(t.freed) })),
-    offloadFailed: off.failed,
+    offloadFailed: [...off.failed, ...archived.failed],
   }
 }
 

@@ -10,6 +10,7 @@ export {
   modelOfThread,
   modelOfTurn,
   PAUSED,
+  CUT_OFF,
   STOPPED,
   TaskDropped,
   TaskEnded,
@@ -105,7 +106,7 @@ export { ownSignedIn, SignInFailed, signedIn, signOut, startSignIn, statusEmail 
 export type { SignIn } from "./signin.ts"
 export type { Adapter, Image, Runner, Start } from "./provider.ts"
 export { info as taskInfo, Sessions } from "./sessions.ts"
-export type { SendOptions, SessionsConfig, SessionsShape } from "./sessions.ts"
+export type { Patience, SendOptions, SessionsConfig, SessionsShape } from "./sessions.ts"
 export { toArgs } from "./delegate.ts"
 export type { DelegateArgs, TaskInfo, TaskStatus } from "./delegate.ts"
 export { Memory, Reports, stepped, Triage } from "./slots.ts"

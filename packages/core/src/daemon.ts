@@ -10,6 +10,7 @@ import { failureLogger, logTestError, markRunning } from "./errors.ts"
 import { dial, makeHost } from "./host.ts"
 import { holdBrain } from "./one-core.ts"
 import { credential } from "./paired.ts"
+import { blankingLogs } from "./log-blanks.ts"
 import { redactLogs } from "./redaction.ts"
 import { RELEASE } from "./release.ts"
 import { layerServer, prepare } from "./server.ts"
@@ -45,6 +46,7 @@ const host = Effect.gen(function* hosting() {
   // Its own failures go to the core over its link, waiting while it has none.
   sendErrorsTo(made.report, { machine: c.machine, version: RELEASE ?? "dev" })
   yield* markRunning(c.dir, "host", "host.log")
+  yield* Effect.forkScoped(blankingLogs(c.dir))
   yield* testOnSignal
   const address = Effect.gen(function* addressing() {
     const url = new URL("/hosts", core)

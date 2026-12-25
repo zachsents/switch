@@ -7,6 +7,9 @@
 // - Each machine's every reading (an extension's `<name>.vitals`) is read against every alarm. One
 //   past its line rings: a surprise, `alarm:<rule>:<machine>`, open until a reading is past where
 //   it's over (`clear`), so it rings once an episode, and again only once it's been over.
+// - One with `forMinutes` rings only once the readings have stayed past its line that long, by the
+//   times they were taken: a machine that has just booted, woken or started its host is busy for a
+//   few minutes, and its readings from then may come late, all at once (Dec 25: 16 minutes late).
 // - It wakes the work whose processes are heaviest there, by the marks the runaway stopper knows
 //   (runaway.ts), as the machine's extension's `load` tells it: the heaviest of the three heaviest
 //   owners that's a work's. Else, or when `load` can't say, Switch's own space, Home. It never
@@ -29,6 +32,10 @@ import { Effect, Layer, Schema, Stream } from "effect"
 import { threadOf } from "./context.ts"
 
 const PREFIX = "alarm:"
+/** Readings come at most five minutes apart: past this, the machine was off or asleep between. */
+const GAP_MS = 10 * 60_000
+/** How long a machine gets to say whose load it carries: one in trouble is slow to. */
+const OWNERS_WAIT = "60 seconds"
 /** The owners an alarm says, and among which it looks for a work to wake. */
 const SHOWN = 5
 const BLAMED = 3
@@ -87,6 +94,22 @@ const over = (a: AlarmLine, v: number | string | null) => {
   return !rings(a, v)
 }
 
+/** Readings past an alarm's line in a row: when the first and the last were taken. */
+export interface Stretch {
+  readonly from: number
+  readonly last: number
+}
+
+/** The stretch a reading past the line, taken at `time`, makes: `was` goes on, or a new one starts. */
+export const stretched = (was: Stretch | undefined, time: number): Stretch =>
+  was === undefined || Math.abs(time - was.last) > GAP_MS
+    ? { from: time, last: time }
+    : { from: Math.min(was.from, time), last: Math.max(was.last, time) }
+
+/** Whether a stretch has lasted as long as its alarm asks. */
+export const held = (a: Pick<AlarmLine, "forMinutes">, s: Stretch) =>
+  s.last - s.from >= a.forMinutes * 60_000
+
 const num = (v: unknown) => (typeof v === "number" ? v : null)
 const fixed = (n: number) => (Math.abs(n) >= 10 ? n.toFixed(0) : n.toFixed(1))
 
@@ -97,6 +120,9 @@ const lineOf = (a: AlarmLine) => {
     line = `over ${String(a.above)}`
   } else if (a.below !== null) {
     line = `under ${String(a.below)}`
+  }
+  if (a.forMinutes > 0) {
+    line = `${line} for ${String(a.forMinutes)} minutes`
   }
   if (a.clear === null) {
     return line
@@ -132,13 +158,17 @@ const numbers = (r: unknown) => {
     .join("; ")
 }
 
-/** The machine's heaviest owners now, by its extension's `load`; null when it can't say. */
+/**
+ * The machine's heaviest owners now, by its extension's `load`; null when it can't say. An extension
+ * that has just linked sends its readings before its tools are listed, so it's waited for.
+ */
 const ownersOn = (source: string) =>
   Effect.gen(function* asking() {
     const gateway = yield* Gateway
-    const result = yield* Effect.tryPromise(
-      async () => await gateway.call(`${source}_load`, { top: 12 }),
-    ).pipe(Effect.timeout("30 seconds"))
+    const result = yield* Effect.tryPromise(async () => {
+      await gateway.reach(source)
+      return await gateway.call(`${source}_load`, { top: 12 })
+    }).pipe(Effect.timeout(OWNERS_WAIT))
     if (result.isError === true) {
       return null
     }
@@ -239,8 +269,11 @@ const alarmsRead = defineRead("core/alarms/alarms", (db, machine: string) => {
   }
 })
 
-/** A reading against every alarm: each past its line rings, once; each open one that's over ends. */
-const read = (e: StoredEvent) =>
+/**
+ * A reading against every alarm: each past its line, for as long as it asks, rings, once; each open
+ * one that's over ends. `past`: each alarm's stretch past its line now, kept from reading to reading.
+ */
+const read = (e: StoredEvent, past: Map<string, Stretch>) =>
   Effect.gen(function* reading() {
     const brain = yield* Brain
     const machine = at(e.payload, "machine")
@@ -255,11 +288,18 @@ const read = (e: StoredEvent) =>
       const id = `${PREFIX}${alarm.name}:${machine}`
       live.add(id)
       const v = valueOf(e.payload, alarm.alarm.on)
+      const beyond = v !== null && rings(alarm.alarm, v)
+      const stretch = beyond ? stretched(past.get(id), e.time) : null
+      if (stretch === null) {
+        past.delete(id)
+      } else {
+        past.set(id, stretch)
+      }
       if (open.has(id)) {
         if (over(alarm.alarm, v)) {
           yield* resolveSurprise(id)
         }
-      } else if (v !== null && rings(alarm.alarm, v)) {
+      } else if (v !== null && stretch !== null && held(alarm.alarm, stretch)) {
         yield* ring(alarm, id, machine, e, v)
       }
     }
@@ -285,11 +325,12 @@ export const alarmsWorker = Layer.effectDiscard(
   Effect.gen(function* alarming() {
     const brain = yield* Brain
     const head = yield* brain.read(headRead)
+    const past = new Map<string, Stretch>()
     yield* Effect.forkScoped(
       brain.changes(head).pipe(
         Stream.filter((e) => e.type.endsWith(".vitals")),
         Stream.runForEach((e) =>
-          read(e).pipe(
+          read(e, past).pipe(
             Effect.ignore({ log: "Warn", message: "A reading couldn't be read for alarms" }),
           ),
         ),

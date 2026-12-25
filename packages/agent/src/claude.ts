@@ -312,6 +312,13 @@ export const interruptRequest = (id: string) => ({
   request: { subtype: "interrupt" },
 })
 
+/** Asks for its MCP servers' state, which it answers at once, in the middle of a tool call too. */
+export const statusRequest = (id: string) => ({
+  type: "control_request",
+  request_id: id,
+  request: { subtype: "mcp_status" },
+})
+
 /** Effort for the next message on, without a restart; it's sent in the conversation, so the cache holds. */
 export const effortRequest = (id: string, effort: string) => ({
   type: "control_request",

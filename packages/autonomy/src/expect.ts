@@ -40,6 +40,7 @@ import {
   defineRead,
   dependsOf,
   EventId,
+  HOME,
   on,
   passed,
   Query,
@@ -56,7 +57,7 @@ import { Effect, Option, Schema, Stream } from "effect"
 
 import { fieldsOf, items, ReviseItem } from "./items.ts"
 import { field, text } from "./json.ts"
-import { raise, resolve } from "./surprise.ts"
+import { raise, resolve, troubled } from "./surprise.ts"
 
 export const ExpectationSet = defineEvent(
   "expectation.set",
@@ -478,6 +479,14 @@ const WATCH_MS = 3000
 /** The watches' cursor, kept at least this often while events land. */
 const KEEP_MS = 10 * 60_000
 const WATCHES = "expect-watches"
+/**
+ * A wake's start is let go of after this long: the wake waits in the record, so whatever frees its
+ * thread starts it (sessions.ts `kick`).
+ */
+const KICK_MS = MINUTE
+/** The watches stand still when something landed this long ago that no pass has read. */
+const STILL_MS = 5 * MINUTE
+const STILL = `still:${WATCHES}`
 /** After a wake: a watch is judged once its turn is over, a check ten minutes on. */
 const AFTER_WATCH = 2 * MINUTE
 const AFTER_DEADLINE = 10 * MINUTE
@@ -525,12 +534,53 @@ export interface ExpectConfig {
    * of its own. A wake waits there from the write that says it woke, so a restart can't lose it.
    */
   readonly kick: (thread: ThreadId) => Effect.Effect<void>
+  /** How long a kick may take, and the watches stand still, in ms: `KICK_MS` and `STILL_MS`. */
+  readonly kickMs?: number
+  readonly stillMs?: number
 }
 
 /** Watches, deadlines and judging, and retiring what dropped work made. */
 export const expectationWorker = (config: ExpectConfig) =>
   Effect.gen(function* working() {
     const brain = yield* Brain
+    const scope = yield* Effect.scope
+    const { kickMs = KICK_MS, stillMs = STILL_MS } = config
+    // A thread's start goes by itself, one at a time and only so long: a pass goes over every watch
+    // of every thread, and one whose program never answered held them all for 93 minutes (Dec 25).
+    // One asked for meanwhile comes after it, as it may have read what waits before that landed.
+    const kicking = new Map<ThreadId, { again: boolean }>()
+    const kick = (thread: ThreadId): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const under = kicking.get(thread)
+        if (under !== undefined) {
+          under.again = true
+          return Effect.void
+        }
+        const own = { again: false }
+        kicking.set(thread, own)
+        const once = Effect.gen(function* starting() {
+          own.again = false
+          const done = yield* Effect.timeoutOption(config.kick(thread), `${kickMs} millis`)
+          if (Option.isNone(done)) {
+            yield* Effect.logWarning(
+              `${thread}: its wake hasn't started in ${Math.round(kickMs / 1000)} s; it waits in the record`,
+            )
+          }
+        }).pipe(Effect.ignoreCause({ log: "Warn" }))
+        return Effect.asVoid(
+          Effect.forkIn(
+            once.pipe(
+              Effect.repeat({ while: () => own.again }),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  kicking.delete(thread)
+                }),
+              ),
+            ),
+            scope,
+          ),
+        )
+      })
     const ingest = (type: string, key: string, payload: unknown) =>
       Effect.orDie(brain.ingest([{ id: EventId.make(key), type, source: "autonomy", payload }]))
     // A record and the wake it owes its work, in one write, then the work started.
@@ -549,7 +599,7 @@ export const expectationWorker = (config: ExpectConfig) =>
             waitingEvent(`${key}:wake`, { thread, text: "", note: say, from: "steer" }),
           ]),
         )
-        yield* config.kick(thread)
+        yield* kick(thread)
       })
 
     const holds = (q: Query, x: Expectation, after = x.setSeq) =>
@@ -838,9 +888,12 @@ export const expectationWorker = (config: ExpectConfig) =>
         looked.set(lookedKey(x), through)
         return fired
       })
+    // What the last whole pass read through.
+    const read = { through: seen }
     const watch = Effect.gen(function* watching() {
       const through = yield* brain.read(headRead)
       if (through === seen) {
+        read.through = through
         return
       }
       const types = yield* brain.read(typesBetweenRead, seen, through)
@@ -885,7 +938,7 @@ export const expectationWorker = (config: ExpectConfig) =>
                 }),
               ]),
             )
-            yield* config.kick(r.thread)
+            yield* kick(r.thread)
             fired = true
           }
         }
@@ -893,6 +946,28 @@ export const expectationWorker = (config: ExpectConfig) =>
       if (fired || (seen > kept.seq && Date.now() - kept.at >= KEEP_MS)) {
         yield* keep
       }
+      read.through = through
+    })
+    // Whether the passes keep up. Apart from them, so one that hangs or a watcher that died is seen:
+    // nothing else says it, as every wait on an event just goes on waiting.
+    const lookStill = Effect.gen(function* looking() {
+      const { through } = read
+      const landed = yield* brain.read(landedAfterRead, through)
+      const late = landed === null ? 0 : Date.now() - landed
+      if (late < stillMs) {
+        yield* resolve(STILL)
+        return
+      }
+      yield* troubled(
+        {
+          id: STILL,
+          space: HOME,
+          thread: null,
+          kind: "stopped",
+          text: `The reactor ${WATCHES} (expect.ts) stands still: it read the log through event ${through}, and what landed after it has waited ${Math.round(late / MINUTE)} min. No expectation with a \`when\` wakes anyone until it moves. See what its pass waits on (the core's log, a thread whose wake never started).`,
+        },
+        { threadOf: config.threadOf, kick },
+      )
     })
 
     // Work dropped: its expectations go with it. An item it took out of the user's queue to
@@ -936,6 +1011,16 @@ export const expectationWorker = (config: ExpectConfig) =>
         brain.changes(head).pipe(
           Stream.groupedWithin(4096, `${WATCH_MS} millis`),
           Stream.runForEach(() => Effect.ignore(watch, { log: "Warn" })),
+        ),
+      ),
+    )
+
+    // periodic: standing still is time passing with nothing read, which no event says.
+    yield* Effect.forkScoped(
+      Effect.forever(
+        Effect.andThen(
+          Effect.sleep(`${Math.min(MINUTE, stillMs)} millis`),
+          Effect.ignore(lookStill, { log: "Warn" }),
         ),
       ),
     )
@@ -1191,6 +1276,17 @@ const runningRead = defineRead("autonomy/expect/running", (db, thread: ThreadId)
 )
 
 const headRead = defineRead("autonomy/expect/head", (db) => head(db))
+
+/** When the first event after `through` landed; null when none has. */
+const landedAfterRead = defineRead(
+  "autonomy/expect/landed-after",
+  (db, through: number) =>
+    db
+      .query<{ time: number }, [number]>(
+        "SELECT time FROM events WHERE seq > ? ORDER BY seq LIMIT 1",
+      )
+      .get(through)?.time ?? null,
+)
 
 const typesBetweenRead = defineRead(
   "autonomy/expect/types-between",

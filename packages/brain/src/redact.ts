@@ -13,11 +13,12 @@
 //   detector reads it: keywords first, the secret group, entropy and allowlists, but for one: what an
 //   allowlist finds on a match's line excuses its own words, never the rest of the line, which in
 //   JSON may be the whole text. And card numbers, an issuer's prefix (regular-expressions.info's
-//   card pattern) that passes Luhn.
+//   card pattern) that passes Luhn. And Social Security numbers (ssn.ts), "[SSN]".
 import { randomInt } from "node:crypto"
 import { Schema } from "effect"
 
 import gitleaks from "./gitleaks.toml"
+import { ssnHeld, ssnsIn } from "./ssn.ts"
 
 /** The rolling hash's window: no known form is shorter. */
 export const WINDOW = 6
@@ -595,6 +596,17 @@ const knownCode = (text: string) => {
   return /^\d{3,12}$/u.test(digits) ? knownNumber(digits) : null
 }
 
+/** The name of the secret a record's value is alone, known by what the record calls it, or null. */
+const heldIn = (record: object, coded: boolean, key: string, value: unknown) => {
+  const code = coded && typeof value === "string" ? knownCode(value) : null
+  if (code !== null) {
+    return code
+  }
+  return ssnHeld(record, key, value)
+    ? (knownNumber(String(value).replaceAll(/\D/gu, "")) ?? SSN)
+    : null
+}
+
 /** The rules whose keywords `text` holds, as gitleaks picks them. */
 const rulesFor = (text: string) => {
   const { shapes, keywords, within } = shapesNow()
@@ -682,6 +694,9 @@ const shapesIn = (text: string, out: Span[]) => {
   }
 }
 
+/** What an SSN known by its shape is called; one the vault knows has its item's name. */
+const SSN = "SSN"
+
 const owned: { readonly label: string; readonly re: RegExp }[] = []
 
 /** A shape this process's own credentials take (its tokens' format), by its name. Global (`g`). */
@@ -716,6 +731,9 @@ const spansIn = (text: string) => {
   knownIn(text, spans)
   numbersIn(text, spans)
   labelledIn(text, spans)
+  for (const s of ssnsIn(text)) {
+    spans.push({ ...s, label: SSN, rank: 1 })
+  }
   shapesIn(text, spans)
   for (const o of owned) {
     for (const m of text.matchAll(o.re)) {
@@ -786,7 +804,7 @@ export const redactValue = (value: unknown, found: string[] = []): unknown => {
     let out: Record<string, unknown> | null = null
     const coded = codeIn(value)
     for (const [k, x] of Object.entries(value)) {
-      const code = coded && typeof x === "string" ? knownCode(x) : null
+      const code = heldIn(value, coded, k, x)
       if (code !== null) {
         found.push(code)
       }
@@ -806,7 +824,7 @@ export const redactRecord = (record: object, found: string[] = []): Record<strin
   const coded = codeIn(record)
   return Object.fromEntries(
     Object.entries(record).map(([k, v]) => {
-      const code = coded && typeof v === "string" ? knownCode(v) : null
+      const code = heldIn(record, coded, k, v)
       if (code !== null) {
         found.push(code)
         return [k, `[${code}]`]

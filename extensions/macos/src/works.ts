@@ -52,7 +52,7 @@ const Events = Schema.Struct({
 })
 
 /** What the brain's query tool answers, as a widget calls it. */
-const query = async (asked: object) => {
+const query = async (asked: object, timeoutMs = 30_000) => {
   const core = process.env.SWITCH_URL ?? "http://127.0.0.1:4871"
   const r = await fetch(`${core}/widgets/brain/query`, {
     method: "POST",
@@ -63,7 +63,7 @@ const query = async (asked: object) => {
       }),
     },
     body: JSON.stringify(asked),
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   const body: unknown = await r.json()
   return { ok: r.ok, body }
@@ -144,6 +144,82 @@ export const unfinished: Unfinished = async (sessions) => {
     return live === null
       ? null
       : new Set(owned.flatMap((o) => (live.has(o.thread) ? [o.session] : [])))
+  } catch {
+    return null
+  }
+}
+
+/** Rows the brain answers at most at once. */
+const PAGE = 500
+/** How far back a session may have started: long past what a compressed file is kept. */
+const STARTED_DAYS = 45
+
+const Started = Schema.Struct({
+  isError: Schema.optionalKey(Schema.Boolean),
+  structuredContent: Schema.Struct({
+    events: Schema.Array(
+      Schema.Struct({ seq: Schema.Finite, "payload.session": Schema.optionalKey(Schema.String) }),
+    ),
+  }),
+})
+
+/**
+ * Every session of every task that still goes on; null when that can't be told. For asking about
+ * thousands of files: `unfinished` reads every session's start again for each few hundred, this
+ * once for all.
+ */
+export const unfinishedSessions = async (): Promise<ReadonlySet<string> | null> => {
+  try {
+    const { ok, body } = await query({
+      from: "work",
+      where: [
+        { field: "thread", op: "startsWith", value: "task-" },
+        ...[...OVER].map((value) => ({ field: "status", op: "!=", value })),
+      ],
+      fields: ["thread", "status"],
+      limit: PAGE,
+    })
+    const rows = Schema.decodeUnknownOption(Rows)(body)
+    if (!ok || rows._tag === "None" || rows.value.isError === true) {
+      return null
+    }
+    const tasks = rows.value.structuredContent.rows.flatMap((r) => r.thread ?? [])
+    // As many as it answers at most: there may be more.
+    if (tasks.length >= PAGE) {
+      return null
+    }
+    const sessions = new Set<string>()
+    for (let before: number | null = null, more = tasks.length > 0; more;) {
+      const page = await query(
+        {
+          from: "events",
+          where: [
+            { field: "type", op: "==", value: "thread.session" },
+            { field: "payload.thread", op: "in", value: tasks },
+            { field: "payload.session", op: "!=", value: "" },
+            ...(before === null ? [] : [{ field: "seq", op: "<", value: before }]),
+          ],
+          since: STARTED_DAYS * 24 * 60,
+          fields: ["seq", "payload.session"],
+          limit: PAGE,
+        },
+        180_000,
+      )
+      const found = Schema.decodeUnknownOption(Started)(page.body)
+      if (!page.ok || found._tag === "None" || found.value.isError === true) {
+        return null
+      }
+      const { events } = found.value.structuredContent
+      for (const e of events) {
+        const id = e["payload.session"]
+        if (id !== undefined) {
+          sessions.add(id.toLowerCase())
+        }
+      }
+      before = events.at(-1)?.seq ?? null
+      more = events.length === PAGE
+    }
+    return sessions
   } catch {
     return null
   }

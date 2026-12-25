@@ -157,7 +157,8 @@ const liveRules = (db: Database) =>
  * A resource alarm's `Alarm: {…}` line: what of a machine's vitals it reads (`on`, a field of the
  * reading, or one over another, `load5/cores`), the line it crosses (`above` or `below` a number, or
  * `is` one of some words), where it's over (`clear`: a number past which, or the words; else back
- * over its line), and what its heaviest processes are heaviest in (`by`: memory or cpu).
+ * over its line), how long the readings stay past it before it rings (`forMinutes`; else the first
+ * rings), and what its heaviest processes are heaviest in (`by`: memory or cpu).
  */
 export interface AlarmLine {
   readonly on: string
@@ -165,6 +166,7 @@ export interface AlarmLine {
   readonly below: number | null
   readonly is: readonly string[]
   readonly clear: number | readonly string[] | null
+  readonly forMinutes: number
   readonly by: "memory" | "cpu"
 }
 
@@ -197,6 +199,7 @@ const alarmOf = (body: string): AlarmLine | null => {
     below,
     is,
     clear: typeof clear === "number" || clear === undefined ? (clear ?? null) : words(clear),
+    forMinutes: typeof a.forMinutes === "number" ? a.forMinutes : 0,
     by: a.by === "cpu" ? "cpu" : "memory",
   }
 }
@@ -257,7 +260,7 @@ const rungOn = (a: Readonly<Record<string, unknown>>) => {
     line = `below ${String(a.below)}`
   }
   return [
-    `${String(a.on)} ${line}`,
+    `${String(a.on)} ${line}${typeof a.forMinutes === "number" ? ` for ${String(a.forMinutes)} minutes` : ""}`,
     a.clear === undefined ? "" : `clear at ${JSON.stringify(a.clear)}`,
     `the heaviest by ${a.by === "cpu" ? "cpu" : "memory"}`,
     "once an episode, rules alone, no model",

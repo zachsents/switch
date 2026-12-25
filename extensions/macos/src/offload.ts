@@ -15,11 +15,13 @@
 //   "folders": ["~/.switch/extensions/analysis/home/*/{results,studies,jobs,out,tmp}"],
 //   "quietDays": 14,
 //   "unmarkedQuietDays": 14,
-//   "minFreeGb": 15
+//   "minFreeGb": 15,
+//   "sessions": { "volume": "/Volumes/Spare" } // old agent sessions' files, to a drive (session-archive.ts)
 // }
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
+import type { SessionArchive } from "./session-archive.ts"
 import { going } from "./works.ts"
 import type { Going } from "./works.ts"
 
@@ -33,6 +35,7 @@ export interface OffloadConfig {
   readonly quietDays?: number
   readonly unmarkedQuietDays?: number
   readonly minFreeGb?: number
+  readonly sessions?: SessionArchive
 }
 
 export interface Offloaded {
