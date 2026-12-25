@@ -346,9 +346,16 @@ export const startedBy = (root: number) => {
 export const yielding = (argv: readonly string[]): string[] =>
   process.platform === "darwin" ? ["/usr/sbin/taskpolicy", "-c", "utility", ...argv] : [...argv]
 
-/** What a spawn runs: as it is when urgent, else clamped to utility (`yielding`). */
-export const launched = (argv: readonly string[], urgent: boolean): string[] =>
-  urgent ? [...argv] : yielding(argv)
+/**
+ * What a spawn runs: as it is when urgent, else clamped to utility (`yielding`), or niced on Linux,
+ * where a completion on the core's server gives way to the core.
+ */
+export const launched = (argv: readonly string[], urgent: boolean): string[] => {
+  if (urgent) {
+    return [...argv]
+  }
+  return process.platform === "linux" ? ["nice", "-n", "10", ...argv] : yielding(argv)
+}
 
 const ProcRecord = Schema.Struct({ pid: Schema.Number, started: Schema.String })
 const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(ProcRecord))
@@ -543,6 +550,7 @@ export interface HostsShape {
     folders?: ReadonlySet<string>,
     account?: string,
     eligible?: ReadonlySet<string>,
+    onServer?: boolean,
   ) => Effect.Effect<Host, NoHost>
   readonly begin: (id: string) => Effect.Effect<void>
   readonly end: (id: string) => Effect.Effect<void>
@@ -580,9 +588,19 @@ const windowsKey = (ws: readonly Window[]) =>
 
 /**
  * A machine that takes no turns, its logins only lent: a server that keeps the core alone. It runs
- * a completion only when no other machine can.
+ * only triage and the reply checks (`onServer`), a few at a time (SERVER_COMPLETIONS).
  */
 export const NO_TURNS = "no-turns"
+
+/**
+ * How many completions run at once on the core's server; past them, one goes to another machine. A
+ * completion is one short Claude Code process with no tools. On a Mac short of memory for agents'
+ * builds and browsers, its start alone took 50 to 90 s and its model 1 to 5 s, so triage and the
+ * gates replies wait on stalled (Dec 24 23:31 to Dec 25 01:42).
+ */
+export const SERVER_COMPLETIONS = 2
+/** How long a completion placed on the server counts before its turn begins. */
+const PLACING_MS = 10_000
 
 /**
  * How long the core runs before a turn may go to a machine that takes no turns, when no other is
@@ -633,6 +651,13 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
   // turn began, so its end counts there though the host has gone since.
   const busy = new Map<string, number>()
   const busyBy = new Map<string, string>()
+  // Completions placed on a server whose turns haven't begun, by machine: when each was.
+  const placing = new Map<string, readonly number[]>()
+  const placed = (m: string, now: number) =>
+    (placing.get(m) ?? []).filter((at) => now - at < PLACING_MS)
+  const serverFull = (m: Machine, now: number) =>
+    m.provides.includes(NO_TURNS) &&
+    (busy.get(m.id) ?? 0) + placed(m.id, now).length >= SERVER_COMPLETIONS
   const machineOf = (id: string) => find(id)?.machine
   // Who's told of a change, and one timer for the next limit or window to reset.
   const listeners: (() => void)[] = []
@@ -715,17 +740,20 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
         lender = f
         relend()
       }),
-    pick: (prefer, provider, folders, wanted, eligible) =>
+    pick: (prefer, provider, folders, wanted, eligible, onServer = false) =>
       Effect.suspend(() => {
         const now = Date.now()
         const want = wanted === undefined ? undefined : account(wanted)
-        // A machine that takes no turns runs one only when no other machine heard now can: a
-        // completion (`eligible`) at once, a turn once the core is past its restart (a machine
-        // asleep or gone would hold it for as long as it's away).
+        // What replies wait on (`onServer`) runs on the core's server while it has a place for one,
+        // and never past that. Anything else runs on a machine that takes no turns only when no
+        // other heard now can: a completion (`eligible`) at once, a turn once the core is past its
+        // restart (a machine asleep or gone would hold it for as long as it's away); and never on
+        // one that only serves.
         const spare = eligible !== undefined || now - since >= NO_TURNS_AFTER_MS
         const fit = all().filter(
           (h) =>
-            !h.machine.provides.includes("service-only") &&
+            (onServer || !h.machine.provides.includes("service-only")) &&
+            !(onServer && serverFull(h.machine, now)) &&
             (spare || !h.machine.provides.includes(NO_TURNS)) &&
             (provider === undefined || providerOf(h) === provider) &&
             (want === undefined || accountOfHost(h) === want) &&
@@ -734,7 +762,19 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
         // A machine not heard now (asleep) would only hold the turn until its link drops.
         const heard = fit.filter((h) => h.machine.reachable?.() !== false)
         const turning = heard.filter((h) => !h.machine.provides.includes(NO_TURNS))
-        const able = turning.length > 0 ? turning : heard
+        const served = onServer
+          ? heard.filter((h) => {
+              const s = state(h, now)
+              return (
+                h.machine.provides.includes(NO_TURNS) &&
+                providerOf(h) === "claude" &&
+                s.up &&
+                s.used < ROOMY
+              )
+            })
+          : []
+        const others = turning.length > 0 ? turning : heard
+        const able = served.length > 0 ? served : others
         const unreachable =
           able.length === 0 ? [...new Set(fit.map((h) => h.machine.id))].toSorted() : []
         const states = able
@@ -770,6 +810,10 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
               Number(b.host.id !== accountOfHost(b.host)),
         )
         if (first) {
+          const m = first.host.machine
+          if (onServer && m.provides.includes(NO_TURNS)) {
+            placing.set(m.id, [...placed(m.id, now), now])
+          }
           return Effect.succeed(first.host)
         }
         const resets = states.map((s) => s.limitedUntil).filter((t) => t > 0)
@@ -789,6 +833,7 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
         const m = machineOf(id)
         if (m !== undefined) {
           busyBy.set(id, m.id)
+          placing.set(m.id, placed(m.id, Date.now()).slice(1))
           const n = (busy.get(m.id) ?? 0) + 1
           busy.set(m.id, n)
           if (n === 1) {

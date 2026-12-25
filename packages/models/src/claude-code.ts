@@ -3,6 +3,15 @@ import { Context, Effect, Layer } from "effect"
 import { ModelError } from "./types.ts"
 import type { Completion } from "./types.ts"
 
+/**
+ * Whether a completion may run on the core's own server: only what replies wait on, triage and the
+ * reply checks. Any other (reflection, memory, a turn's model) stays on the other machines.
+ */
+export const OnServer: Context.Reference<boolean> = Context.Reference<boolean>(
+  "switch/models/OnServer",
+  { defaultValue: () => false },
+)
+
 /** Heavy models, on the user's Claude subscription through Claude Code. Sessions build this. */
 export class ClaudeCode extends Context.Service<
   ClaudeCode,

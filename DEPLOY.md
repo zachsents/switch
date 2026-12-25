@@ -36,7 +36,8 @@ the repository, to `/in/_core`; without `hooks.url` the lane looks every 10 min)
 is an error naming its run; the feed waits for the next landing. Logs: `~/.local/state/switch/logs` on Linux, `~/Library/Logs/switch`
 on a Mac. On Linux, connections' secrets are files in `~/.switch/keychain` (0600, 0700) instead of the
 Keychain, and the core's gateway key is `~/.switch/core.env` (0600). The core machine provides
-`no-turns` in its config.json, so turns stay on the Macs, its logins lent to them. Its backups are
+`no-turns` in its config.json, so turns stay on the Macs, its logins lent to them; it runs only
+triage and the reply checks, two at a time. Its backups are
 plain snapshots in `<backups>/snapshots` beside an encrypted restic repository,
 `<backups>/switch.restic` (passphrase `~/.config/switch/backup.pass`; keep a copy off the box), which
 the server pulls onto its backup disk (`backup-pull.sh install <user@core>`, a launchd job on a

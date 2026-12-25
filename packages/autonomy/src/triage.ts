@@ -21,7 +21,7 @@ import {
   SpaceUntagged,
 } from "@switch/brain"
 import type { Incoming, Line, Projection, Space, StoredEvent, ThreadId } from "@switch/brain"
-import { Models } from "@switch/models"
+import { Models, OnServer } from "@switch/models"
 import type { Question } from "@switch/models"
 import { Triage as TriageSlot, waitingEvent } from "@switch/agent"
 import type { Wake } from "@switch/agent"
@@ -1652,9 +1652,10 @@ export const makeTriage = (config: TriageConfig) =>
           lines: (space: SpaceId): ReadonlySet<number> => sortedIn.shown.get(space) ?? new Set(),
         }
         const ask = (system: string, item: string, size: number) =>
-          model === undefined
+          (model === undefined
             ? models.complete("triage", system, askedOf(item, size), [], catchUpEffort(size, late))
             : models.completeOn(model, system, askedOf(item, size))
+          ).pipe(Effect.provideService(OnServer, true))
         const { done, reply } = yield* answerAll(batch.length, (events) =>
           Effect.gen(function* asking() {
             if (events === undefined) {
