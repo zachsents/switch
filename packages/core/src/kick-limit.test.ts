@@ -9,7 +9,7 @@ import path from "node:path"
 import { ThreadOpened } from "@switch/agent"
 import { expectationWorker } from "@switch/autonomy"
 import type { ExpectConfig } from "@switch/autonomy"
-import { Brain, EventId, ThreadId } from "@switch/brain"
+import { Brain, EventId, HOME, ThreadId } from "@switch/brain"
 import type { BrainShape, Incoming } from "@switch/brain"
 import { JotAsked } from "@switch/gateway"
 import { Effect, Layer } from "effect"
@@ -179,7 +179,7 @@ test("watches that stand still while events land raise a surprise that names the
   await worker(
     file,
     {
-      stillMs: 1000,
+      stillMs: 5000,
       kick: (thread) =>
         Effect.sync(() => {
           kicked.push(thread)
@@ -189,14 +189,14 @@ test("watches that stand still while events land raise a surprise that names the
       Effect.gen(function* standing() {
         yield* brain.ingest([opened(NEXT), watch(NEXT, "a")])
         // Up to date and nothing landing: that's no standing still.
-        yield* Effect.sleep(6000)
+        yield* Effect.sleep(11_000)
         expect(surprise()).toBeUndefined()
         yield* brain.ingest([asked("a")])
         yield* until(() => surprise() !== undefined)
         expect(surprise()?.status).toBe("open")
         expect(surprise()?.text).toContain("expect-watches")
         // Its space's work hears it, though the watches themselves can't move.
-        expect(kicked).toEqual([threadOf("home")])
+        expect(kicked).toEqual([threadOf(HOME)])
         stuck = false
         held.resolve(null)
         yield* until(() => surprise()?.status !== "open")
