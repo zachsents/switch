@@ -65,18 +65,48 @@ const completing = (eligible: ReadonlySet<string>) =>
     return yield* h.pick(null, undefined, undefined, undefined, eligible)
   })
 
-test("a completion runs on the no-turns server only when no other machine is heard", async () => {
-  const heard = { on: false }
-  const laptop = machine("laptop", ["laptop"], heard)
-  const server = machine("server", ["always-on", "no-turns"], { on: true })
-  const hosts = [hostOn("a", laptop.m), hostOn("s", server.m)]
+// Dec 25: on a Mac short of memory a completion took 50 to 90 s to start, and triage waited on it.
+test("completions run on the core's server, a few at a time, then on another machine", async () => {
+  const heard = { on: true }
+  const mac = machine("mac", ["always-on"], heard)
+  const server = machine("server", ["always-on", "no-turns", "service-only"], { on: true })
+  const hosts = [hostOn("a", mac.m), hostOn("s", server.m)]
   const both = new Set(["a", "s"])
-  const asleep = await run(completing(both), hosts)
-  expect(asleep._tag === "Success" && asleep.success.id).toBe("s")
-  heard.on = true
-  const awake = await run(completing(both), hosts)
-  expect(awake._tag === "Success" && awake.success.id).toBe("a")
-  heard.on = false
+  const got = await run(
+    Effect.gen(function* placing() {
+      const h = yield* Hosts
+      const one = yield* completing(both)
+      yield* h.begin(one.id)
+      // Placed, its turn not begun yet: it counts.
+      const two = yield* completing(both)
+      const three = yield* completing(both)
+      yield* h.begin(two.id)
+      const four = yield* completing(both)
+      yield* h.end(one.id)
+      const five = yield* completing(both)
+      const turn = yield* picking(null)
+      return [one, two, three, four, five, turn].map((x) => x.id)
+    }),
+    hosts,
+  )
+  expect(got._tag === "Success" && got.success).toEqual(["s", "s", "a", "a", "s", "a"])
+})
+
+test("with no other machine heard, the server takes completions to its cap and no turn", async () => {
+  const mac = machine("mac", ["always-on"], { on: false })
+  const server = machine("server", ["always-on", "no-turns", "service-only"], { on: true })
+  const hosts = [hostOn("a", mac.m), hostOn("s", server.m)]
+  const both = new Set(["a", "s"])
+  const got = await run(
+    Effect.gen(function* placing() {
+      const one = yield* completing(both)
+      const two = yield* completing(both)
+      const three = yield* Effect.result(completing(both))
+      return [one.id, two.id, three._tag]
+    }),
+    hosts,
+  )
+  expect(got._tag === "Success" && got.success).toEqual(["s", "s", "Failure"])
   const turn = await run(picking(null), hosts)
   expect(turn._tag).toBe("Failure")
 })
