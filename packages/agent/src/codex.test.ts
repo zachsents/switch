@@ -25,26 +25,50 @@ test("Codex receives valid scalar strings, preserving pairs and literal escapes"
   expect(await started).toEqual({ result: "ok" })
 })
 
-test("a swallowed turn/start fails once and a late reply cannot revive the connection", async () => {
-  let kills = 0
+/** A Codex that takes every line and answers none by itself. */
+const silent = () => {
   const lines: string[] = []
+  const signals: (string | undefined)[] = []
   const rpc = codexRpc(
     {
       write: (line) => {
         lines.push(line)
       },
-      kill: () => {
-        kills += 1
+      kill: (signal) => {
+        signals.push(signal)
       },
     },
-    1,
+    20,
+    20,
   )
+  return { rpc, lines, signals }
+}
+
+test("a swallowed turn/start fails once and a late reply cannot revive the connection", async () => {
+  const { rpc, lines, signals } = silent()
   const reply = await rpc.beginRequest({})
   expect(reply.error).toBeDefined()
   rpc.answer(1, { result: "late" })
   expect(await rpc.beginRequest({})).toEqual(reply)
   expect(lines).toHaveLength(1)
-  expect(kills).toBe(1)
+  expect(signals).toEqual(["SIGKILL"])
+})
+
+test("a steer unanswered ends a Codex that no longer speaks, not one that does", async () => {
+  const gone = silent()
+  const lost = await gone.rpc.steer({})
+  expect(lost.error).toBeDefined()
+  expect(gone.signals).toEqual(["SIGKILL"])
+
+  const busy = silent()
+  const steered = busy.rpc.steer({})
+  await Bun.sleep(30)
+  expect(busy.lines[1]).toContain("thread/loaded/list")
+  busy.rpc.answer(2, { id: 2, result: { data: [] } })
+  await Bun.sleep(60)
+  busy.rpc.answer(1, { id: 1, result: { turnId: "turn" } })
+  expect(await steered).toEqual({ id: 1, result: { turnId: "turn" } })
+  expect(busy.signals).toEqual([])
 })
 
 test("a resumed thread's turns count only their own usage, not the thread's life before", () => {

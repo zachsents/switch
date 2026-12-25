@@ -37,16 +37,24 @@ const parse = (s: string): unknown => JSON.parse(s)
 interface Fake {
   readonly sent: unknown[]
   readonly signals: string[]
+  /** A line on its stderr. */
+  readonly log: (line: string) => void
 }
 
 /** A program that answers each line as `answer` says (null: it never does), and heeds only SIGKILL. */
 const program = (fakes: Fake[], answer: (m: unknown) => object | null): Proc => {
-  const fake: Fake = { sent: [], signals: [] }
-  fakes.push(fake)
   const exited = Promise.withResolvers<number>()
   const out = new TransformStream<Uint8Array, Uint8Array>()
   const err = new TransformStream<Uint8Array, Uint8Array>()
   const outs = [out.writable.getWriter(), err.writable.getWriter()]
+  const fake: Fake = {
+    sent: [],
+    signals: [],
+    log: (line) => {
+      outs[1]?.write(encoder.encode(`${line}\n`)).catch(() => null)
+    },
+  }
+  fakes.push(fake)
   return {
     pid: fakes.length,
     write: (line) => {
@@ -81,6 +89,7 @@ const codex = (deaf: readonly string[]) => (m: unknown) => {
   }
   const results: Record<string, unknown> = {
     "thread/start": { thread: { id: "session" } },
+    "thread/resume": { thread: { id: "session" } },
     "turn/start": { turn: { id: "turn" } },
   }
   return { id: at(m, "id"), result: results[method] ?? {} }
@@ -291,6 +300,69 @@ test("one that goes deaf mid-turn is replaced and its turn carries on; one at wo
     await Bun.sleep(3000)
     const asks = (fakes[1]?.sent ?? []).filter((m) => at(m, "type") === "control_request")
     expect(asks.length).toBeGreaterThan(2)
+    expect(fakes[1]?.signals).toEqual([])
+    expect(fakes).toHaveLength(2)
+  })
+}, 60_000)
+
+// As Codex 0.177.1 logs it, colors and all.
+const FAILED_WRITE =
+  "\u001B[2m2026-12-25T19:00:08.991690Z\u001B[0m \u001B[31mERROR\u001B[0m \u001B[2mcodex_app_server_transport::transport::stdio\u001B[0m\u001B[2m:\u001B[0m Failed to write to stdout: No buffer space available (os error 55)"
+
+test("a Codex whose stdout fails partway through a turn is ended at once, and its session carries on with what waited", async () => {
+  const file = path.join(dir, "stdout.db")
+  const fakes: Fake[] = []
+  // From its failed write on, the first one hears everything and says nothing.
+  let failed = false
+  const host: Host = {
+    id: "box:codex",
+    provider: "codex",
+    machine: machine(fakes, (n) => (m) => (n === 0 && failed ? null : codex([])(m))),
+  }
+  await run(file, host, ASTRA, {}, async (sessions) => {
+    await Effect.runPromise(Effect.orDie(sessions.send(SPACE, "film the walkthrough")))
+    failed = true
+    fakes[0]?.log(FAILED_WRITE)
+    const t0 = performance.now()
+    await Effect.runPromise(Effect.orDie(sessions.wake(SPACE, "the render landed")))
+    await until(() => methods(fakes[1]).includes("turn/start"), 400)
+    expect(performance.now() - t0).toBeLessThan(15_000)
+    expect(fakes[0]?.signals).toEqual(["SIGKILL"])
+    const sent = fakes[1]?.sent ?? []
+    const resumed = sent.find((m) => at(m, "method") === "thread/resume")
+    expect(at(resumed, "params", "threadId")).toBe("session")
+    const carried = JSON.stringify(sent.find((m) => at(m, "method") === "turn/start"))
+    expect(carried).toContain("film the walkthrough")
+    expect(carried).toContain("the render landed")
+    expect(
+      rows(
+        file,
+        `SELECT json_extract(payload, '$.status') AS status, json_extract(payload, '$.result') AS result
+         FROM events WHERE type = 'turn.ended' ORDER BY seq`,
+      ),
+    ).toEqual([{ status: "interrupted", result: CUT_OFF }])
+    // One that quotes the line and still answers is at work: it's left alone.
+    fakes[1]?.log(FAILED_WRITE)
+    await Bun.sleep(6000)
+    expect(methods(fakes[1]).at(-1)).toBe("thread/loaded/list")
+    expect(fakes[1]?.signals).toEqual([])
+  })
+}, 60_000)
+
+test("a Codex that goes deaf with no word of it is asked, and ended; one at work answers", async () => {
+  const file = path.join(dir, "asked.db")
+  const fakes: Fake[] = []
+  const host: Host = {
+    id: "box:codex",
+    provider: "codex",
+    machine: machine(fakes, (n) => codex(n === 0 ? ["thread/loaded/list"] : [])),
+  }
+  await run(file, host, ASTRA, { quietMs: 300, answerMs: 300 }, async (sessions) => {
+    await Effect.runPromise(Effect.orDie(sessions.send(SPACE, "film the walkthrough")))
+    await until(() => methods(fakes[1]).includes("turn/start"), 400)
+    expect(fakes[0]?.signals).toEqual(["SIGKILL"])
+    await Bun.sleep(2000)
+    expect(methods(fakes[1]).filter((m) => m === "thread/loaded/list").length).toBeGreaterThan(2)
     expect(fakes[1]?.signals).toEqual([])
     expect(fakes).toHaveLength(2)
   })

@@ -314,9 +314,22 @@ export const usageMeter = () => {
   }
 }
 
+// What Codex logs when a write to its stdout fails. It never writes there again (its transport's
+// stdio.rs), but goes on hearing and working: Dec 25, a Mac short of socket memory refused one
+// write, and the turn stood still for 93 minutes.
+const UNHEARD = /^\S+ +ERROR codex_app_server\S*: Failed to write to stdout:/mu
+// Waits on no thread, so a Codex that still speaks answers it at once, whatever its turn is doing.
+const PING = "thread/loaded/list"
+
 // JSON.stringify escapes lone UTF-16 halves, but Rust rejects the entire request
 // before it can recover the id. Normalize only invalid strings, before escaping.
-export const codexRpc = (proc: Pick<Proc, "write" | "kill">, ackMs = 60_000) => {
+export const codexRpc = (
+  proc: Pick<Proc, "write" | "kill">,
+  /** To take a message, which Codex does at once too. */
+  ackMs = 60_000,
+  /** To answer anything at all, once there's a sign that it can't. */
+  checkMs = 5000,
+) => {
   const send = (m: object): void => {
     try {
       const line = JSON.stringify(m, (_, value: unknown) =>
@@ -328,23 +341,48 @@ export const codexRpc = (proc: Pick<Proc, "write" | "kill">, ackMs = 60_000) => 
     }
   }
   const { request, answer, close } = rpc(send)
+  let why = ""
+  // SIGKILL cuts its turn off, to carry on in its session (sessions.ts `SIGNALLED`). On SIGTERM
+  // Codex exits with 0, and the turn would fail.
   const stop = (message: string) => {
+    why = message
     close({ error: { message } })
-    proc.kill()
+    proc.kill("SIGKILL")
   }
-  // Bound the acceptance handshake, never the model's work. On a lost reply
-  // retire this thread's connection so a late ack cannot start a second turn.
-  const beginRequest = async (params: Json) => {
-    const timer = setTimeout(() => {
-      stop("Codex did not acknowledge turn/start")
-    }, ackMs)
+  // Bounds how long a request goes unanswered, never the model's work.
+  const timed = async (method: string, params: Json, ms: number, late: () => void) => {
+    const timer = setTimeout(late, ms)
     try {
-      return await request("turn/start", params)
+      return await request(method, params)
     } finally {
       clearTimeout(timer)
     }
   }
-  return { send, request, beginRequest, answer, close }
+  /** Ends a Codex that no longer speaks. */
+  const check = async () => {
+    await timed(PING, {}, checkMs, () => {
+      stop("Codex stopped answering")
+    })
+  }
+  return {
+    send,
+    request,
+    answer,
+    close,
+    check,
+    /** On a lost reply the connection is retired, so a late one can't start a second turn. */
+    beginRequest: async (params: Json) =>
+      await timed("turn/start", params, ackMs, () => {
+        stop("Codex did not acknowledge turn/start")
+      }),
+    /** A lost reply is only a sign: while it still speaks, its turn is at work and goes on. */
+    steer: async (params: Json) =>
+      await timed("turn/steer", params, ackMs, () => {
+        void check()
+      }),
+    /** Why it was stopped here; "" when it wasn't. */
+    why: () => why,
+  }
 }
 
 /** Codex's reasoning effort for ours: it tops out at xhigh, so a task at max thinks at that. */
@@ -353,7 +391,7 @@ export const codexEffort = (effort: string) => (effort === "max" ? "xhigh" : eff
 const connect = (s: Start, proc: Proc) =>
   Effect.gen(function* connecting() {
     const out = channel()
-    const { send, request, beginRequest, answer, close } = codexRpc(proc)
+    const { send, request, beginRequest, steer, check, answer, close, why } = codexRpc(proc)
 
     let thread = ""
     let { effort } = s
@@ -595,6 +633,21 @@ const connect = (s: Start, proc: Proc) =>
       }
     }
 
+    // Read as it comes, for what's said only there; the session reads it whole at the end.
+    const decoder = new TextDecoder()
+    const stderr = new ReadableStream<Uint8Array>({
+      start: async (to) => {
+        for await (const chunk of proc.stderr) {
+          to.enqueue(chunk)
+          if (UNHEARD.test(Bun.stripANSI(decoder.decode(chunk)))) {
+            void check()
+          }
+        }
+        to.enqueue(new TextEncoder().encode(why()))
+        to.close()
+      },
+    })
+
     void lines(proc.stdout, (v) => {
       const m = obj(v)
       const method = str(m.method)
@@ -679,8 +732,10 @@ const connect = (s: Start, proc: Proc) =>
     })
 
     if (thread === "") {
-      // Codex refused the thread: the reader ends the turn with what it said on stderr.
+      // Codex refused the thread: the reader ends the turn with what it said on stderr. One that
+      // stopped answering refused nothing: its session is still there.
       proc.kill()
+      thread = why() === "" ? "" : (s.session ?? "")
     }
 
     const begin = async (input: string, uuid: string, images: readonly Image[]) => {
@@ -691,6 +746,10 @@ const connect = (s: Start, proc: Proc) =>
         effort: codexEffort(effort),
         clientUserMessageId: uuid,
       })
+      if (reply.id === undefined) {
+        // Not Codex's: the connection is over, and the turn ends with its process.
+        return
+      }
       const id = str(obj(obj(reply.result).turn).id)
       if (id === "") {
         // Refused: a turn of its own that failed, so the waiting message ends.
@@ -706,7 +765,7 @@ const connect = (s: Start, proc: Proc) =>
     const message = async (input: string, uuid: string, images: readonly Image[]) => {
       const turn = active
       if (turn !== null) {
-        const reply = await request("turn/steer", {
+        const reply = await steer({
           threadId: thread,
           expectedTurnId: turn,
           input: inputOf(input, images),
@@ -723,7 +782,7 @@ const connect = (s: Start, proc: Proc) =>
     }
 
     return {
-      proc,
+      proc: { ...proc, stderr },
       session: thread,
       messages: out.messages,
       // Resolves once Codex has the message: a turn of its own, or in the running one.
@@ -736,6 +795,11 @@ const connect = (s: Start, proc: Proc) =>
           void request("turn/interrupt", { threadId: thread, turnId: active })
         }
       }),
+      ping: Effect.flatMap(
+        Effect.promise(async () => await request(PING, {})),
+        // A connection that's over gives a reply too, but not Codex's, which has its request's id.
+        (reply) => (reply.id === undefined ? Effect.never : Effect.void),
+      ),
       effort: (e) =>
         Effect.sync(() => {
           effort = e
