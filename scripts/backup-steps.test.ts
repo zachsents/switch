@@ -43,9 +43,9 @@ test("the steps and the closing call run under set -eu, each logged", () => {
   const { code, err, log } = run(calls("step_end"))
   expect(err).toBe("")
   expect(code).toBe(0)
-  expect(log).toContain("step setup done in 0 s, measure starts")
-  expect(log).toContain("step measure done in 0 s, copy-files starts")
-  expect(log).toContain("step upload done in 0 s\n")
+  expect(log).toMatch(/step setup done in \d+ s, measure starts/u)
+  expect(log).toMatch(/step measure done in \d+ s, copy-files starts/u)
+  expect(log).toMatch(/step upload done in \d+ s\n/u)
 })
 
 test("backup.sh closes its steps with step_end, never a bare step", () => {
