@@ -1026,7 +1026,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   /** Threads whose process is ended to stop them: nothing that waits for one starts meanwhile. */
   const stops = new Set<string>()
   /** Kicks waiting for their thread's lock: one more would find what it finds. */
-  const kicks = new Map<string, Deferred.Deferred<void>>()
+  const kicks = new Map<string, Deferred.Deferred<null>>()
   const locks = new Map<string, Semaphore.Semaphore>()
   const timers = new Map<string, Fiber.Fiber<unknown>>()
   const waiters = new Map<string, Deferred.Deferred<Ended>>()
@@ -1101,8 +1101,12 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
    * doesn't hold its thread. What a message says is in its turn's record before it's sent, so a
    * program ended meanwhile (`minding`) hands it on with its turn.
    */
-  const deliver = (live: Live, effect: Effect.Effect<void>) =>
+  const deliver = (live: Live, effect: Effect.Effect<void>): Effect.Effect<void> =>
     Effect.gen(function* delivering() {
+      if (live.code !== null) {
+        yield* gone(live, live.code)
+        return
+      }
       const exited = Effect.promise(async () => {
         await live.runner.proc.exited
       })
@@ -1610,7 +1614,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
    * start and its turn's beginning, after its reader looked: whoever sees it (the reader, or the
    * start) ends the turn, once.
    */
-  const gone = (live: Live, code: number) =>
+  const gone = (live: Live, code: number): Effect.Effect<void> =>
     Effect.gen(function* ending() {
       const t = live.turn
       if (!t) {
@@ -2049,10 +2053,6 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     if (text.trim() === "" && from === "sensed") {
       turn.sensed.add(uuid)
     }
-    if (live.code !== null) {
-      yield* gone(live, live.code)
-      return turn.id
-    }
     yield* deliver(
       live,
       live.runner.send([block, text].filter((s) => s !== "").join("\n\n"), uuid, undefined, images),
@@ -2085,13 +2085,13 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const kick = (
     thread: ThreadId,
     /** Called as its turn at the lock comes. */
-    begun: () => void = () => {},
+    begun?: () => void,
   ): Effect.Effect<TurnId | null, NoHost> =>
     Effect.suspend(() => {
       const asked = performance.now()
       return lock(thread).withPermit(
         Effect.gen(function* kicking() {
-          begun()
+          begun?.()
           // Being stopped: what waits for it goes with it.
           if (stops.has(thread)) {
             return null
@@ -2126,7 +2126,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         yield* Effect.timeoutOption(Deferred.await(before), `${patience.kickMs} millis`)
         return
       }
-      const done = Deferred.makeUnsafe<void>()
+      const done = Deferred.makeUnsafe<null>()
       kicks.set(thread, done)
       const begun = () => {
         if (kicks.get(thread) === done) {
@@ -2139,7 +2139,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           Effect.ensuring(
             Effect.suspend(() => {
               begun()
-              return Deferred.succeed(done, undefined)
+              return Deferred.succeed(done, null)
             }),
           ),
         ),

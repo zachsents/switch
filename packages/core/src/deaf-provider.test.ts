@@ -25,8 +25,13 @@ const encoder = new TextEncoder()
 
 type Json = Record<string, unknown>
 const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null
-const at = (v: unknown, ...keys: readonly string[]) =>
-  keys.reduce<unknown>((o, k) => (isJson(o) ? o[k] : undefined), v)
+const at = (v: unknown, ...keys: readonly string[]) => {
+  let o = v
+  for (const k of keys) {
+    o = isJson(o) ? o[k] : undefined
+  }
+  return o
+}
 const parse = (s: string): unknown => JSON.parse(s)
 
 interface Fake {
@@ -202,9 +207,8 @@ test("a program that never answers a steer holds no wake, steer or cancel, and c
       throw new Error("The space never started")
     }
     const call = caller(sessions, space)
-    const task = String(
-      at(parse((await call("delegate_task", { task: "Walk it", model: ASTRA })).text), "taskId"),
-    )
+    const given = await call("delegate_task", { task: "Walk it", model: ASTRA })
+    const task = String(at(parse(given.text), "taskId"))
     await until(() => methods(fakes[1]).includes("turn/start"))
 
     const first = await call("task_steer", { taskId: task, text: "go left" })
