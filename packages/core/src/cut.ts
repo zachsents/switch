@@ -1,8 +1,8 @@
 // Cut tasks: one whose turn was cut off partway (a restart, a token refresh, a machine that couldn't
 // start its agent) and that nothing carried on. A cut turn carries on by itself (sessions.ts), but
 // not one cut MAX_CUTS times in a row, and its parent hears nothing, as an interrupted end is taken
-// for a cancel. The supervisor (supervise.ts) raises each to the task's space, and resolves it once
-// the task goes on or is cancelled (it reads as stopped then).
+// for a cancel. The supervisor (supervise.ts) raises each to the task's parent or space. It resolves
+// once the task goes on or is cancelled (it reads as stopped then).
 import type { Database } from "bun:sqlite"
 import { carriedOn } from "@switch/agent"
 import { spaceOfWork } from "@switch/autonomy"
@@ -16,6 +16,7 @@ export const CUT_MS = 10 * MIN
 const LEFT_MS = 24 * 60 * MIN
 
 export interface Cut {
+  readonly parent: ThreadId
   readonly thread: ThreadId
   readonly title: string
   readonly space: SpaceId
@@ -26,8 +27,11 @@ export interface Cut {
 /** Tasks cut off past CUT_MS as of `now`, with nothing waiting to carry them on (one is queued). */
 export const cutsOf = (db: Database, now: number): Cut[] =>
   db
-    .query<{ thread: string; title: string; ended_at: number; result: string }, [number, number]>(
-      `SELECT thread, title, ended_at, result FROM threads t
+    .query<
+      { thread: string; parent: ThreadId; title: string; ended_at: number; result: string },
+      [number, number]
+    >(
+      `SELECT thread, parent, title, ended_at, result FROM threads t
        WHERE thread LIKE 'task-%' AND parent IS NOT NULL AND status = 'interrupted'
          AND ended_at <= ? AND ended_at > ?
          AND NOT EXISTS (SELECT 1 FROM thread_waiting w WHERE w.thread = t.thread)`,
@@ -38,6 +42,7 @@ export const cutsOf = (db: Database, now: number): Cut[] =>
       const thread = ThreadId.make(r.thread)
       return {
         thread,
+        parent: r.parent,
         title: r.title,
         space: spaceOfWork(db, thread) ?? HOME,
         since: r.ended_at,

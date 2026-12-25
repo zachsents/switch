@@ -4,10 +4,10 @@
 // goes, the same work as another task (by meaning, across spaces), or a loop that sleeps and polls
 // in its shell, or a list of independent items walked one at a time with no subagent, or a task
 // waiting or blocked 10 min on what can't fire or on what holds already (held.ts), or a task cut off
-// 10 min ago that nothing carried on (cut.ts). Each finding is a
-// surprise, raised once, that wakes the space the task is in with the evidence; that space steers,
-// merges or cancels. It closes itself once its task shows a result, moves or ends. The user hears
-// none of it. The user, Dec 8: "theres a bunch of tasks running and shit like this keeps happening.
+// 10 min ago that nothing carried on (cut.ts). Each finding is a surprise, raised once. A task's
+// lack of progress goes to its parent task if it has one; otherwise the space steers, merges or
+// cancels. It closes itself once its task shows a result, moves or ends. The user hears none of it.
+// The user, Dec 8: "theres a bunch of tasks running and shit like this keeps happening.
 // its your job to manage all of them, not mine" (a queue cleanup that held its results, two tasks in
 // two spaces on one iMessage sign-in, a task polling a deploy log every 30 s).
 import type { Database } from "bun:sqlite"
@@ -34,8 +34,8 @@ const IDLE_MS = 10 * MIN
 const QUEUED_MS = 2 * MIN
 /** Working this long on changes it hasn't shown, when its goal shows as it goes, is batching. */
 const QUIET_MS = 10 * MIN
-/** Working this long with nothing shown nor changed is batching too: what it holds is in no file. */
-const UNCHANGED_MS = 20 * MIN
+/** The longer window for a task with no file changes or one reporting to another task. */
+const LONG_QUIET_MS = 20 * MIN
 /** A call that takes this long is work of its own (a suite, a job on a box), not holding results. */
 const LONG_CALL_MS = MIN
 /** A command in the background counts as work this long at most: the log never sees its end. */
@@ -296,6 +296,7 @@ export interface Watched {
 }
 
 export interface Queued {
+  readonly parent: ThreadId | null
   readonly thread: ThreadId
   readonly title: string
   readonly space: SpaceId
@@ -483,6 +484,7 @@ const queuedOf = (db: Database, rows: readonly TaskRow[]): Queued[] => {
       : [
           {
             thread: t.thread,
+            parent: t.parent,
             title: t.title,
             space: spaceOfWork(db, t.thread) ?? HOME,
             since,
@@ -763,6 +765,8 @@ const factsRead = defineRead("core/supervise/facts", (db, now: number) => ({
 }))
 
 export interface Finding {
+  /** Who can act on it. The surprise itself tracks the task, not the thread woken. */
+  readonly wake: ThreadId
   readonly id: string
   readonly task: ThreadId
   readonly space: SpaceId
@@ -781,12 +785,21 @@ const finding = (
   t: { readonly thread: ThreadId; readonly space: SpaceId },
   id: string,
   text: string,
+  wake = threadOf(t.space),
 ): Finding => ({
+  wake,
   id: `${PREFIX}${id}`,
   task: t.thread,
   space: t.space,
   text,
 })
+
+const taskParent = (t: Pick<Watched, "parent">) =>
+  t.parent !== null && t.parent.startsWith("task-") ? t.parent : undefined
+
+/** The task integrating this part can get it moving again, not the space. */
+const progress = (t: Pick<Watched, "thread" | "parent" | "space">, id: string, text: string) =>
+  finding(t, id, text, taskParent(t))
 
 /** Of the time from `from` to `now`, what a task spent working: not waiting on a watch of its own. */
 export const working = (from: number, now: number, waits: Watched["waits"]) => {
@@ -808,7 +821,7 @@ const ofTask = (t: Watched, now: number, shows: number): Finding[] => {
   if (t.unbegun) {
     return now - t.turnAt >= QUEUED_MS
       ? [
-          finding(
+          progress(
             t,
             `unclaimed:${t.thread}:${t.turnAt}`,
             `${link(t)} was placed on ${t.host ?? "no host"} ${mins(now - t.turnAt)} ago and that host never began it. ${ACT}`,
@@ -824,7 +837,7 @@ const ofTask = (t: Watched, now: number, shows: number): Finding[] => {
         ? `its last step was ${t.lastWhat}`
         : `it's been inside ${t.pending.name} since then, past what that call takes`
     out.push(
-      finding(
+      progress(
         t,
         `stalled:${t.thread}:${t.lastAt}`,
         `${link(t)} has done nothing for ${mins(idle)} on ${t.host ?? "no host"}: ${inside}. ${ACT}`,
@@ -888,13 +901,20 @@ const ofPace = (t: Watched, now: number): Finding[] => {
   const again = 2 ** t.batchings
   const quiet = working(since, now, off)
   const held = t.changedAt === null ? 0 : working(t.changedAt, now, off)
-  const batching = t.changedAt === null ? quiet >= UNCHANGED_MS * again : held >= QUIET_MS * again
-  if (batching) {
+  // A part reports to the task integrating it. Even a positive model judgment about separate
+  // results doesn't mean anyone waits on each edit (Dec 24: five parts of one build in 15 min).
+  const parent = taskParent(t)
+  const limit = parent || t.changedAt === null ? LONG_QUIET_MS : QUIET_MS
+  if ((t.changedAt === null ? quiet : held) >= limit * again) {
+    const evidence = `${link(t)} has worked ${mins(quiet)} since it last showed anything (no item closed or put up, no message, no commit)${held > 0 ? `, ${mins(held)} of it on changes not committed` : ""}`
     out.push(
       finding(
         t,
         `batching:${t.thread}:${since}`,
-        `${link(t)} has worked ${mins(quiet)} since it last showed anything (no item closed or put up, no message, no commit)${held > 0 ? `, ${mins(held)} of it on changes not committed` : ""}, though its goal shows one result at a time: it's holding results for a batch. Steer it to finish and show each as it's done (task_steer); the user waits on each.`,
+        parent
+          ? `${evidence}. Check its progress (task_status) and steer it (task_steer) if it needs help finishing its part.`
+          : `${evidence}, though its goal shows one result at a time: it's holding results for a batch. Steer it to finish and show each as it's done (task_steer); the user waits on each.`,
+        parent,
       ),
     )
   }
@@ -958,15 +978,15 @@ export const findingsOf = (
   ...f.queued
     .filter((q) => now - q.since >= QUEUED_MS)
     .map((q) =>
-      finding(
+      progress(
         q,
         `queued:${q.thread}:${q.since}`,
         `${link(q)} has waited ${mins(now - q.since)} for a host to take its work (it reads ${q.status}); none has. See why (machines, accounts' limits) and get it a host, or cancel it.`,
       ),
     ),
   ...pollings(f.polls),
-  ...(f.held ?? []).map((h) => finding(h, `held:${h.thread}:${h.since}`, heldText(h, now))),
-  ...(f.cut ?? []).map((c) => finding(c, `cut:${c.thread}:${c.since}`, cutText(c, now))),
+  ...(f.held ?? []).map((h) => progress(h, `held:${h.thread}:${h.since}`, heldText(h, now))),
+  ...(f.cut ?? []).map((c) => progress(c, `cut:${c.thread}:${c.since}`, cutText(c, now))),
 ]
 
 /** Open ones whose finding is gone: a held wait that fires, a stalled task that moved, one begun. */
@@ -1058,7 +1078,7 @@ export const superviseWorker = Layer.effectDiscard(
         yield* troubledWith(
           { id: x.id, space: x.space, thread: x.task, kind: "other", text: x.text },
           waker,
-          threadOf(x.space),
+          x.wake,
         )
       }
     })

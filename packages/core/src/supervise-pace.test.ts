@@ -43,13 +43,15 @@ const task = (over: Partial<Watched>): Watched => ({
   ...over,
 })
 
-const kinds = (t: Watched) =>
+const findings = (t: Watched, shows = 1) =>
   findingsOf(
     { running: [t], queued: [], polls: [], pairs: [], open: [], over: [], gone: [] },
     now,
     new Map(),
-    new Map([[t.thread, 1]]),
-  ).map((f) => f.id.split(":")[1])
+    new Map([[t.thread, shows]]),
+  )
+
+const kinds = (t: Watched) => findings(t).map((f) => f.id.split(":")[1])
 
 test("waiting on its own watch is no walking, and no holding of results", () => {
   const waiting = task({ waits: [[now - 12 * MIN, now]], outcomeAt: now - 13 * MIN })
@@ -94,4 +96,40 @@ test("a pace its space has seen isn't raised again as serial, nor as batching un
   const held = { ...seen, outcomeTimes: [], batchings: 1 }
   expect(kinds(task({ ...held, changedAt: now - 12 * MIN }))).toEqual([])
   expect(kinds(task({ ...held, changedAt: now - 21 * MIN }))).toEqual(["batching"])
+})
+
+test("Dec 24: five parts of one build, not five results the user waits on", () => {
+  // Active ms since the start or last commit, and since the first edit after it, at each raise.
+  const windows = [
+    [897_047, 636_116],
+    [764_795, 626_988],
+    [921_606, 660_822],
+    [641_396, 601_352],
+    [639_900, 605_506],
+  ] as const
+  for (const [quiet, held] of windows) {
+    const part = task({
+      parent: ThreadId.make("task-build"),
+      runAt: now - quiet,
+      outcomeAt: null,
+      outcomeTimes: [],
+      changedAt: now - held,
+    })
+    expect(findings(part)).toEqual([])
+    const direct = findings({ ...part, parent: ThreadId.make("space:home") })
+    expect(direct.map((f) => [f.id.split(":")[1], f.wake])).toEqual([["batching", "space:home"]])
+  }
+})
+
+test("a long hold or a stall wakes the parent, but the surprise tracks the child", () => {
+  const parent = ThreadId.make("task-build")
+  const part = task({ parent, outcomeAt: null, outcomeTimes: [], changedAt: now - 20 * MIN })
+  const held = findings(part)
+  const stalled = findings({ ...part, lastAt: now - 10 * MIN }, 0)
+  expect([...held, ...stalled].map((f) => [f.id.split(":")[1], f.wake, f.task])).toEqual([
+    ["batching", parent, part.thread],
+    ["stalled", parent, part.thread],
+  ])
+  expect(held[0]?.text).not.toContain("the user waits")
+  expect(findings({ ...part, busy: [[now - 2 * MIN, now]] })).toEqual([])
 })

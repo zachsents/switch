@@ -1,5 +1,5 @@
 // Held waits: a task waiting or blocked that nothing will bring back. The supervisor (supervise.ts)
-// raises each as a surprise to the space the task is in, and resolves it once the task moves. Two
+// raises each as a surprise to the task's parent or space, and resolves it once the task moves. Two
 // kinds, past HELD_MS in their state:
 // - unbound: blocked with no watch that can fire (an open expectation with a time or a `when`) and
 //   no script of its own running. Only someone remembering lifts it.
@@ -34,6 +34,7 @@ const CAPACITY =
 const GENERIC = new Set(["macbook", "macos", "linux", "host", "local", "server", "desktop"])
 
 export interface Held {
+  readonly parent: ThreadId
   readonly thread: ThreadId
   readonly title: string
   readonly space: SpaceId
@@ -47,6 +48,7 @@ export interface Held {
 }
 
 interface Row {
+  readonly parent: ThreadId
   readonly thread: string
   readonly title: string
   readonly status: string
@@ -131,7 +133,7 @@ const named = (text: string, all: readonly string[]) =>
 export const heldOf = (db: Database, now: number): Held[] => {
   const rows = db
     .query<Row, [number]>(
-      `SELECT t.thread, t.title, t.status, t.ended_at, b.reason FROM threads t
+      `SELECT t.thread, t.parent, t.title, t.status, t.ended_at, b.reason FROM threads t
          LEFT JOIN thread_blocks b ON b.thread = t.thread
        WHERE t.thread LIKE 'task-%' AND t.parent IS NOT NULL
          AND t.status NOT IN ('running', 'limited') AND t.ended_at > 0 AND t.ended_at <= ?
@@ -160,6 +162,7 @@ export const heldOf = (db: Database, now: number): Held[] => {
       .join("; ")
     const base = {
       thread,
+      parent: r.parent,
       title: r.title,
       space: spaceOfWork(db, thread) ?? HOME,
       status,

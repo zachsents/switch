@@ -51,6 +51,13 @@ test("a task cut off with nothing to carry it on is raised to its space", () => 
   ).toContain(CUT_OFF)
 })
 
+test("a cut child wakes the task it reports to", () => {
+  const db = brain()
+  task(db, "task-a", "interrupted", CUT_OFF, 11 * MIN)
+  db.run("UPDATE threads SET parent = 'task-build'")
+  expect(found(db).map((f) => [String(f.task), String(f.wake)])).toEqual([["task-a", "task-build"]])
+})
+
 test("one cancelled, just cut, waiting for a host, running or long left isn't", () => {
   const db = brain()
   task(db, "task-cancelled", "interrupted", "Stopped", 30 * MIN)
