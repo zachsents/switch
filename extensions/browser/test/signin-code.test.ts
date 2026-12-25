@@ -52,7 +52,7 @@ describe("sign_in and texted codes", () => {
     const asked: { site: string; since: number }[] = []
     const result = await signIn(tab, {}, async (site, since) => {
       asked.push({ site, since })
-      return "482913"
+      return { code: "482913", looked: {} }
     })
     expect(asked).toHaveLength(1)
     expect(asked[0]?.site).toBe("accounts.example.com")
@@ -65,10 +65,37 @@ describe("sign_in and texted codes", () => {
 
   test("ticks the page's trust-this-device box with the code", async () => {
     const { tab, state } = codePage('the "Trust this device for 60 days?" box')
-    const result = await signIn(tab, {}, async () => "482913")
+    const result = await signIn(tab, {}, async () => ({ code: "482913", looked: {} }))
     expect(state.trusted).toBe(true)
     expect(state.sent).toBe(true)
     expect(result.text).toContain("Trust this device for 60 days")
+  }, 20_000)
+
+  test("boxes the page sends itself at the last one are filled, not empty, and nothing else is pressed", async () => {
+    const { tab, state } = codePage()
+    const typed: string[] = []
+    const pressed: number[] = []
+    Object.assign(tab, {
+      page: async (call: string) => {
+        if (call !== "signin()") {
+          return null
+        }
+        return state.sent
+          ? []
+          : [{ n: 3, fp: "otp", kind: "code", boxes: 6, length: 0, line: '[3] textbox "Code"' }]
+      },
+      keystrokes: async (text: string) => {
+        typed.push(text)
+        state.sent = true
+      },
+      press: async () => {
+        pressed.push(1)
+      },
+    })
+    const result = await signIn(tab, { otp: "482913" })
+    expect(typed).toEqual(["482913"])
+    expect(pressed).toEqual([])
+    expect(result.text).toContain("which the page sent on itself")
   }, 20_000)
 
   test("says a code is still needed only when none came", async () => {
@@ -76,20 +103,22 @@ describe("sign_in and texted codes", () => {
     let looks = 0
     const result = await signIn(tab, {}, async () => {
       looks += 1
-      return null
+      return { code: null, looked: { google: "listed 2, no_code 2" } }
     })
     expect(looks).toBe(1)
     expect(state.filled).toBeNull()
-    expect(result.text).toContain("none from this site reached")
+    expect(result.text).toContain("none from this site was found")
+    expect(result.text).toContain("google: listed 2, no_code 2")
   }, 20_000)
 })
 
 describe("findCode", () => {
   test("asks every Mac and Gmail by the site, and takes the first code any has", async () => {
     const calls: { app: string; args: Json }[] = []
-    const code = await findCode({
+    const since = Date.now() - 60_000
+    const { code } = await findCode({
       sources: siteSources("accounts.example.com", ["macos-air", "macos-mini"]),
-      since: 1000,
+      since,
       wait: 0,
       caller: async (app, _name, args) => {
         calls.push({ app, args })
@@ -102,13 +131,13 @@ describe("findCode", () => {
     expect(code).toBe("771204")
     expect(calls.map((c) => c.app).toSorted()).toEqual(["google", "macos-air", "macos-mini"])
     expect(
-      calls.every((c) => c.args.site === "accounts.example.com" && c.args.since === 1000),
+      calls.every((c) => c.args.site === "accounts.example.com" && c.args.since === since),
     ).toBe(true)
   })
 
   test("looks again until the wait is up, then answers none", async () => {
     let n = 0
-    const code = await findCode({
+    const { code } = await findCode({
       sources: siteSources("example.com", []),
       since: 1,
       wait: 7000,

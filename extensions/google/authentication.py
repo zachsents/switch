@@ -54,10 +54,12 @@ def code_texts(payload):
 
     def decode(p):
         data = p.get("body", {}).get("data")
-        return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode(errors="replace") if data else ""
+        text = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode(errors="replace") if data else ""
+        # Mail's lines end in CRLF, HTML's too: a \r left after a code hides that it's alone on its line.
+        return text.replace("\r\n", "\n").replace("\r", "\n")
 
     parts = list(walk(payload))
-    plain = "\n".join(decode(p).replace("\r\n", "\n") for p in parts if p.get("mimeType") == "text/plain")
+    plain = "\n".join(decode(p) for p in parts if p.get("mimeType") == "text/plain")
     rich = "\n".join(decode(p) for p in parts if p.get("mimeType") == "text/html")
     rich = re.sub(r"(?is)<(script|style|head|title)\b.*?</\1>", "", rich)
     rich = re.sub(r"(?s)<!--.*?-->", "", rich)
@@ -168,7 +170,8 @@ def authentication_code(account=None, sender=None, service=None, since=None, sit
             if not authenticated(headers):
                 checked["unauthenticated"] += 1
                 continue
-            if service and not any(service.lower() in t.lower() for t in texts):
+            # The service may be named only by who it's from: its body can be a greeting and a code.
+            if service and not any(service.lower() in t.lower() for t in (header("From"), *texts)):
                 checked["service"] += 1
                 continue
             code = next((c for c in map(verification_code, texts) if c), None)

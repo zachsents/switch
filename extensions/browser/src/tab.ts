@@ -690,25 +690,11 @@ export class Tab {
   /** Types text a key at a time, for editors that only react to typing. A newline is Enter. */
   async keystrokes(text: string) {
     for (const c of text) {
-      const enter = c === "\n"
-      const key = enter ? "Enter" : c
-      const code = enter ? "Enter" : ""
-      const vk = enter ? 13 : 0
-      const typed = enter ? "\r" : c
-      await this.cdp("Input.dispatchKeyEvent", {
-        type: "keyDown",
-        key,
-        code,
-        windowsVirtualKeyCode: vk,
-        text: typed,
-        unmodifiedText: typed,
-      })
-      await this.cdp("Input.dispatchKeyEvent", {
-        type: "keyUp",
-        key,
-        code,
-        windowsVirtualKeyCode: vk,
-      })
+      // A letter, digit or Enter as its real key: a code's boxes may take a key by its code alone.
+      const typed: Press = /[a-z\d\n]/iu.test(c)
+        ? parseKey(c === "\n" ? "Enter" : c)
+        : { key: c, code: "", vk: 0, modifiers: 0, text: c, command: null }
+      await this.press(typed)
       await Bun.sleep(12)
     }
   }

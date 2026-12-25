@@ -187,6 +187,71 @@ class OtherSenders(unittest.TestCase):
         self.assertEqual(answer, {"found": True, "code": CODE})
 
 
+# Lemonade's sign-in mail as it's sent: HTML alone, its lines ending in CRLF, the site named only by the sender.
+LEMONADE_HTML = f"""<!DOCTYPE html>
+<html>
+\t<head>
+\t\t<meta content="text/html; charset=UTF-8" http-equiv="Content-Type"/>
+\t</head>
+\t<body>
+        <div style="max-width:500px;">
+
+            Hi Alex,
+            <br/><br/>
+\t\t\tHere\u2019s your one-time password. Use it to log in:
+            <br/><br/>
+            <span style="font-size: 25px">{CODE}</span>
+            <br/><br/>
+      \t     If it wasn\u2019t you trying to log in, just ignore this email. Your account is perfectly safe!
+            <br/><br/>
+             Talk soon,
+                <br/><br/>
+            \tMaya
+            <div style="padding-top: 10px;">
+            <img src="http://www.lemonade.com/logo-with-opacity.png" style="width: 80px; max-width: 80px;" width="120">
+\t\t</div>
+\t\t</div>
+</body>
+</html>
+""".replace("\n", "\r\n")
+
+
+class CrlfHtml(unittest.TestCase):
+    """Dec 25: the code mail was in Gmail four minutes before www.lemonade.com's challenge looked, and it was listed and
+    read on every look, but the \\r after the code hid it (no_code), so a card asked the user for it."""
+
+    def setUp(self):
+        authentication._used.clear()
+
+    def mail(self, mid, html=LEMONADE_HTML, plain=None):
+        return message(mid, html=html, plain=plain, sender="Maya from Lemonade <maya.ai@lemonade.com>",
+                       auth="mx.google.com; dkim=pass header.i=@lemonade.com; dmarc=pass header.from=lemonade.com")
+
+    def test_finds_the_code_in_html_with_crlf_lines(self):
+        answer, _ = ask(self.mail("l1"), site="www.lemonade.com")
+        self.assertEqual(answer, {"found": True, "code": CODE})
+
+    def test_any_line_ending_reads_the_same(self):
+        for html in (DO_HTML, SNAPPT_HTML, LEMONADE_HTML):
+            for ending in ("\n", "\r\n", "\r"):
+                authentication._used.clear()
+                sent = html.replace("\r\n", "\n").replace("\n", ending)
+                answer, _ = ask(self.mail("l2", html=sent), site="lemonade.com")
+                self.assertEqual(answer, {"found": True, "code": CODE}, repr(ending))
+                authentication._used.clear()
+                answer, _ = ask(self.mail("l3", html=None, plain=f"Your sign-in code:{ending}{ending}{CODE}{ending}Bye"),
+                                site="lemonade.com")
+                self.assertEqual(answer, {"found": True, "code": CODE}, repr(ending))
+
+    def test_a_declared_sender_names_the_service_itself(self):
+        acct = Account([self.mail("l4")])
+        with mock.patch.dict(mail.accounts, {ME: acct}, clear=True):
+            asked = {"sender": "maya.ai@lemonade.com", "since": time.time() * 1000 - 120_000}
+            self.assertEqual(authentication.authentication_code(service="Elsewhere", **asked)["checked"],
+                             {"listed": 1, "service": 1})
+            self.assertEqual(authentication.authentication_code(service="lemonade", **asked), {"found": True, "code": CODE})
+
+
 class Codes(unittest.TestCase):
     def test_label_patterns(self):
         for text in (f"Your verification code is {CODE}.", f"{CODE} is your Example code",

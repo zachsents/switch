@@ -13,7 +13,8 @@ import type { Json } from "./chrome.ts"
 import { isJson } from "./chrome.ts"
 import { browserFills, done, nowOn, num, str, whatAt } from "./common.ts"
 import type { Done } from "./common.ts"
-import { siteCode } from "./codes.ts"
+import { lookedSaid, siteCode } from "./codes.ts"
+import type { Found } from "./codes.ts"
 import { parseKey } from "./tab.ts"
 import type { Tab } from "./tab.ts"
 import { CallerError } from "./caller-error.ts"
@@ -22,6 +23,8 @@ import { CallerError } from "./caller-error.ts"
 const ROUNDS = 6
 /** How long a sign-in page's next step may take to show its fields (ms). */
 const NEXT_PAGE = 2500
+/** How long a page may take to check a code it sends itself once its last box is filled (ms). */
+const SELF_SENT = 10_000
 
 interface Field {
   readonly n: number
@@ -68,29 +71,34 @@ const send = async (tab: Tab, field: Field) => {
   return how
 }
 
-/** Waits a few seconds for the page to move on from the fields just sent. */
-const movedOn = async (tab: Tab, sent: readonly Field[]) => {
+/** Waits a few seconds for the page to move on from the fields just sent; says whether it did. */
+const movedOn = async (tab: Tab, sent: readonly Field[], ms = 6000): Promise<boolean> => {
   const ns = new Set(sent.map((f) => f.n))
-  const until = Date.now() + 6000
+  const until = Date.now() + ms
   while (Date.now() < until) {
     const found = fieldsOf(await tab.page("signin()").catch(() => []))
     if (!found.some((f) => ns.has(f.n))) {
-      return
+      return true
     }
     await Bun.sleep(300)
   }
+  return false
 }
 
 /** How many characters a field holds now, never what they are. */
 const lengthOf = async (tab: Tab, f: Field) =>
   num(await tab.page(`length(${f.n}, ${JSON.stringify(f.fp)})`).catch(() => null)) ?? 0
 
-/** A one-time code into its field: typed box by box when it's split one character to a box. */
+/**
+ * A one-time code into its field: typed box by box when it's split one character to a box. Says how
+ * many characters it holds; boxes gone once the last is typed (the page sent them itself) held it all.
+ */
 const putCode = async (tab: Tab, f: Field, code: string) => {
   if (f.boxes > 1) {
     await tab.clickAt(await tab.point(f.n))
     await tab.keystrokes(code)
-    return fieldsOf(await tab.page("signin()")).find((x) => x.n === f.n)?.length ?? 0
+    const left = fieldsOf(await tab.page("signin()").catch(() => []))
+    return left.find((x) => x.n === f.n)?.length ?? code.length
   }
   return await tab.fillHidden(f.n, code)
 }
@@ -245,7 +253,7 @@ const vaultLogin = async (named: string | null, url: string): Promise<Outline | 
 export const signIn = async (
   tab: Tab,
   args: Json,
-  texted: (site: string, since: number) => Promise<string | null> = siteCode,
+  texted: (site: string, since: number) => Promise<Found> = siteCode,
 ): Promise<Done> => {
   const named =
     typeof args.account === "string" && args.account.trim() !== "" ? args.account.trim() : null
@@ -265,7 +273,7 @@ export const signIn = async (
   const filled = new Set<string>()
   const sentFields = new Set<number>()
   let picked = false
-  let looked = false
+  let looked: Found["looked"] | null = null
   // A code the site sends comes after the page that asked for it was sent (or, when this call
   // starts on the code page, a little before).
   let sentAt = Date.now() - 5 * 60_000
@@ -289,12 +297,12 @@ export const signIn = async (
       return f ? [f] : []
     })
     const asks = found.find((f) => f.kind === "code" && !filled.has("code"))
-    if (left.length === 0 && asks && otp === null && !looked && submit) {
+    if (left.length === 0 && asks && otp === null && looked === null && submit) {
       // A texted or emailed code: read from the user's Messages and mail, not asked of them.
-      looked = true
-      const code = await texted(host, sentAt - 15_000)
-      if (code !== null) {
-        otp = code
+      const sent = await texted(host, sentAt - 15_000)
+      ;({ looked } = sent)
+      if (sent.code !== null) {
+        otp = sent.code
         steps.push("found the code the site sent in texts or email")
         round -= 1
         continue
@@ -308,7 +316,7 @@ export const signIn = async (
         ending = `The page still shows the ${refused.join(" and ")} field after it was sent, so it was likely refused or didn't go; I didn't fill it again (that can lock an account). Read the page for why.`
       } else if (found.some((f) => f.kind === "code")) {
         ending = looked
-          ? "The page wants a one-time code, and none from this site reached any Mac's Messages or a connected Gmail account in 90 s. Use challenge (it looks again, then asks the user with a card); never ask for a code in chat."
+          ? `The page wants a one-time code, and none from this site was found in any Mac's Messages or a connected Gmail account in 90 s (${lookedSaid(looked)}). Use challenge (it looks again, then asks the user with a card, and goes on looking); never ask for a code in chat.`
           : "A verification code is required. Use challenge with an authenticated page check; never ask for a code in chat or an ordinary task."
       } else if (found.some((f) => f.kind === "new password")) {
         ending =
@@ -379,6 +387,11 @@ export const signIn = async (
       sentFields.add(f.n)
     }
     sentAt = Date.now()
+    // A code split into boxes is mostly sent by the page itself at its last one: only one still there is sent.
+    if (last.boxes > 1 && (await movedOn(tab, [last], SELF_SENT))) {
+      steps.push(`filled ${said.join(", ")}, which the page sent on itself`)
+      continue
+    }
     steps.push(`filled ${said.join(", ")}, then ${await send(tab, last)}`)
     await movedOn(tab, left)
   }

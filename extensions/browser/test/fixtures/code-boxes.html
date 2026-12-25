@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+  <head>
+    <title>Enter your passcode</title>
+  </head>
+  <body>
+    <main>
+      <p>We just sent your one-time passcode</p>
+      <div id="boxes"></div>
+    </main>
+    <script>
+      // Six password boxes named at random, taking a key only by its code, sent at the last one.
+      const boxes = Array.from({ length: 6 }, () => {
+        const box = document.createElement("input")
+        box.type = "password"
+        box.maxLength = 1
+        box.name = String(Math.random())
+        return box
+      })
+      document.querySelector("#boxes").append(...boxes)
+      for (const [i, box] of boxes.entries()) {
+        box.addEventListener("keydown", (e) => {
+          if (e.keyCode < 48 || e.keyCode > 57) e.preventDefault()
+        })
+        box.addEventListener("input", () => {
+          if (i < 5) return boxes[i + 1].focus()
+          const sent = boxes.map((b) => b.value).join("")
+          document.querySelector("main").remove()
+          document.title = `sent ${sent}`
+        })
+      }
+    </script>
+  </body>
+</html>

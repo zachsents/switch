@@ -7,7 +7,11 @@ import { Effect, Schema } from "effect"
 import { CallerError, failureOf } from "./caller-error.ts"
 import { cardKey, forgetCard, readCards, rememberCard } from "./cards.ts"
 import { isJson, reach } from "./chrome.ts"
-import { findCode, macApps, siteSources } from "./codes.ts"
+import { watchForCode } from "./code-watch.ts"
+import type { Applied } from "./code-watch.ts"
+import { call, findCode, lookedSaid, macApps, siteSources } from "./codes.ts"
+import type { Caller, CodeSource } from "./codes.ts"
+import { session } from "./session.ts"
 import { signIn } from "./signin.ts"
 import { withTab } from "./tab.ts"
 import type { Tab } from "./tab.ts"
@@ -40,9 +44,29 @@ const expiries = new Map<string, ReturnType<typeof setTimeout>>()
 /** How long a code card stays open for its answer (ms). */
 const CARD_LIFE = 10 * 60_000
 
+/** The watch each open card has, reading on for its code; one not here any more has stopped. */
+const watches = new Map<string, symbol>()
+
+/** A code a stopped watch had already taken from its source (each gives one once), for the next look. */
+const kept = new Map<string, string>()
+const KEPT = "kept"
+
+/** Asks a source for a code, this sign-in's kept one among them. */
+const caller =
+  (card: string): Caller =>
+  async (app, name, args) => {
+    if (app !== KEPT) {
+      return await call(app, name, args)
+    }
+    const code = kept.get(card)
+    kept.delete(card)
+    return code === undefined ? { found: false, internal: true } : { found: true, code }
+  }
+
 /** A card closed or moot: nothing of it is held any more. */
 const drop = (item: string): void => {
   pending.delete(item)
+  watches.delete(item)
   clearTimeout(expiries.get(item))
   expiries.delete(item)
   forgetCard(item)
@@ -152,21 +176,88 @@ const bound = async (tab: Tab, held: Pending): Promise<void> => {
   }
 }
 
+/** How long the page past a sign-in may take to come (ms). */
+const LANDS = 10_000
+
 /** Applies a code once; no result of filling it escapes the browser service. */
-const apply = async (tab: Tab, held: Pending, code: string): Promise<boolean> => {
+const apply = async (tab: Tab, held: Pending, code: string): Promise<Applied> => {
   await bound(tab, held)
   if (!/^[a-z0-9]{4,10}$/iu.test(code)) {
     throw new Error("Invalid verification code")
   }
   await signIn(tab, { otp: code })
-  return await verified(tab, held.input.verified)
+  const until = Date.now() + LANDS
+  for (;;) {
+    if (await verified(tab, held.input.verified).catch(() => false)) {
+      return "connected"
+    }
+    if (Date.now() > until) {
+      break
+    }
+    await Bun.sleep(500)
+  }
+  const fields = await tab.page("signin()").catch(() => [])
+  return Array.isArray(fields) && fields.some((f) => isJson(f) && f.kind === "code")
+    ? "refused"
+    : "gone"
+}
+
+/** Reads on for a card's code while it's up: one that comes late is put in and closes it. */
+const keepLooking = (
+  asks: AsksShape,
+  item: string,
+  held: Pending,
+  sources: readonly CodeSource[],
+  since: number,
+): void => {
+  const mine = Symbol(item)
+  watches.set(item, mine)
+  const card = cardKey(held.input.site, held.input.account)
+  const open = () => watches.get(item) === mine
+  const watching = async () => {
+    await watchForCode({
+      sources,
+      since,
+      wait: CARD_LIFE,
+      open,
+      caller: caller(card),
+      keep: (code) => {
+        kept.set(card, code)
+      },
+      apply: async (code) => {
+        // Its tab let go: the page the card is for is gone, and no new one is opened for it.
+        if (!session(held.input.session).opened) {
+          return "gone"
+        }
+        return await withTab(held.input.session, null, async (tab) => {
+          if (!open()) {
+            kept.set(card, code)
+            return "refused"
+          }
+          await reach()
+          try {
+            await bound(tab, held)
+          } catch {
+            return "gone"
+          }
+          return await apply(tab, held, code).catch(() => "refused" as const)
+        })
+      },
+      close: async (status) => {
+        await settle(asks, card, status)
+      },
+    })
+  }
+  void watching().catch((error: unknown) => {
+    console.error(`${held.input.site} code card: ${String(error)}`)
+  })
 }
 
 const challenge = tool(
   "challenge",
   {
     description:
-      "Complete an authorized current sign-in code privately. Bind the exact HTTPS site/account and an authenticated-page URL+selector. It reads the code the site texted or emailed from every Mac's Messages and every connected Gmail account (by the site's domain, the domains it's known to mail codes from, or mail naming it; sources may add adapters with exact sender/service/account input), waiting up to 90 s for it, and opens a sealed input for the user only when none came; a repeat for the same site and account updates that card. Never read or paste an OTP in chat. No documents, orders or messages are sent.",
+      "Complete an authorized current sign-in code privately. Bind the exact HTTPS site/account and an authenticated-page URL+selector. It reads the code the site texted or emailed from every Mac's Messages and every connected Gmail account (by the site's domain, the domains it's known to mail codes from, or mail naming it; sources may add adapters with exact sender/service/account input), waiting up to 90 s for it, and opens a sealed input for the user only when none was found (looked says why, by source); while that card is up it goes on looking, and a code that comes then is put in and closes it. A repeat for the same site and account updates that card. Never read or paste an OTP in chat. No documents, orders or messages are sent.",
     input,
   },
   (given) =>
@@ -209,6 +300,9 @@ const challenge = tool(
             // A repeat challenge answers through this sign-in's card, when this run still holds its key.
             const prior = readCards().find((c) => c.key === card)
             const before = prior === undefined ? undefined : pending.get(prior.item)
+            if (prior !== undefined) {
+              watches.delete(prior.item)
+            }
             const pair = before ?? (await sealedKey())
             const held: Pending = {
               input: args,
@@ -221,19 +315,30 @@ const challenge = tool(
             }
             // The given sources, and every Mac's Messages and Gmail account by the site's domain.
             const macs = await macApps().catch((): string[] => [])
-            const code = await findCode({
-              sources: [...(args.sources ?? []), ...siteSources(args.site, macs)],
-              since: held.since - 5 * 60_000,
-            })
+            const sources = [
+              { app: KEPT, tool: "authentication_code", input: {} },
+              ...(args.sources ?? []),
+              ...siteSources(args.site, macs),
+            ]
+            const since = held.since - 5 * 60_000
+            const { code, looked } = await findCode({ sources, since, caller: caller(card) })
             if (code !== null) {
-              if (await apply(tab, held, code)) {
-                await settle(asks, card, "done")
+              const applied = await apply(tab, held, code).catch(async (error: unknown) => {
+                await settle(asks, card, "dismissed")
+                throw error
+              })
+              await settle(asks, card, applied === "connected" ? "done" : "dismissed")
+              if (applied === "connected") {
                 return { connected: true }
               }
               throw new Error(
-                "Code was submitted but sign-in is not verified. Check the sign-in page.",
+                applied === "refused"
+                  ? "The code it sent was put in and the page still asks for one: have the site send a new one, then challenge again."
+                  : "Code was submitted but sign-in is not verified. Check the sign-in page.",
               )
             }
+            // Counts only: whether mail came and couldn't be read, or nothing came at all.
+            console.error(`${args.site}: no code found (${lookedSaid(looked)})`)
             const ask = {
               title: `${args.site} code`,
               body: `${args.site} code`,
@@ -252,11 +357,15 @@ const challenge = tool(
               await settle(asks, card, "dismissed")
             }
             const opened = revised ?? (await Effect.runPromise(asks.open(ask)))
-            pending.set(opened.id, held)
+            // Its time to be answered runs from when it's up, not from when the look began.
+            const live = { ...held, since: Date.now() }
+            pending.set(opened.id, live)
             rememberCard({ key: card, item: opened.id, at: Date.now() })
             expire(asks, opened.id)
+            keepLooking(asks, opened.id, live, sources, since)
             return {
               connected: false,
+              looked,
               item: opened.id,
               view: { app: "browser", name: "tab", input: { session: args.session } },
             }
@@ -298,7 +407,7 @@ const answer = tool(
             ct: args.ct ?? "",
           }),
       })
-      const connected = yield* Effect.tryPromise({
+      const applied = yield* Effect.tryPromise({
         catch: failureOf,
         try: async () =>
           await withTab(held.input.session, null, async (tab) => {
@@ -307,7 +416,7 @@ const answer = tool(
             return await apply(tab, held, code.trim())
           }),
       })
-      if (!connected) {
+      if (applied !== "connected") {
         return yield* Effect.fail(new Error("Sign-in is not verified. Retry sign-in."))
       }
       yield* asks.close(args.item, "done")

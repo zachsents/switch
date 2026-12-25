@@ -75,55 +75,92 @@ export const siteSources = (site: string, macs: readonly string[]): CodeSource[]
   ...macs.map((app) => ({ app, tool: "authentication_code", input: { site } })),
 ]
 
+/** How far back a source may be asked (ms): each refuses more than 10 minutes. */
+const FURTHEST = 9.5 * 60_000
+
+/** What a look came to: the code, or why each source had none, in counts and never a message's words. */
+export interface Found {
+  readonly code: string | null
+  readonly looked: Readonly<Record<string, string>>
+}
+
+/** A source's own reason for having no code, like "listed 2, no_code 2" (mail was there, unread). */
+const reasonOf = (answer: Json): string => {
+  const counts = isJson(answer.checked)
+    ? Object.entries(answer.checked).flatMap(([k, v]) =>
+        /^[a-z_]+$/u.test(k) && typeof v === "number" ? [`${k} ${v}`] : [],
+      )
+    : []
+  return counts.length > 0 ? counts.join(", ") : "none came"
+}
+
 interface Find {
   readonly sources: readonly CodeSource[]
   /** Epoch ms: only codes that came after it. */
   readonly since: number
   /** How long to keep looking (ms; 0 looks once). */
   readonly wait?: number
+  /** How often to look (ms). */
+  readonly every?: number
+  /** Whether to go on looking; asked before each look. */
+  readonly going?: () => boolean
   readonly caller?: Caller
   readonly sleep?: (ms: number) => Promise<unknown>
 }
 
-/** The first fresh code any source has, looking again until `wait` is up; null if none came. */
+/** The first fresh code any source has, looking again until `wait` is up; else why there was none. */
 export const findCode = async ({
   sources,
   since,
   wait = CODE_WAIT,
+  every = EVERY,
+  going = () => true,
   caller = call,
   sleep = Bun.sleep,
-}: Find): Promise<string | null> => {
+}: Find): Promise<Found> => {
   const until = Date.now() + wait
+  let looked: Record<string, string> = {}
   // gap-filler: a code arrives in another extension (texts, Gmail) and an extension has no subscription
-  // to another's events, only its tools; a bounded wait (`wait`), asked every EVERY.
-  for (;;) {
-    // A source failing (its Mac asleep, no Messages there) means the others, never its error.
+  // to another's events, only its tools; a bounded wait (`wait`), asked every `every`.
+  while (going()) {
+    const from = Math.max(since, Date.now() - FURTHEST)
+    // A source failing (its Mac asleep, no Messages there) means the others; it's said, never its error.
     const answers = await Promise.all(
-      sources.map(
-        async (s) => await caller(s.app, s.tool, { ...s.input, since }).catch(() => null),
-      ),
+      sources.map(async (s) => {
+        const answer = await caller(s.app, s.tool, { ...s.input, since: from }).catch(() => null)
+        return { app: s.app, answer }
+      }),
     )
-    for (const answer of answers) {
-      if (answer?.found === true && typeof answer.code === "string") {
-        const code = answer.code.trim()
-        if (/^[a-z0-9]{4,10}$/iu.test(code)) {
-          return code
-        }
+    looked = {}
+    for (const { app, answer } of answers) {
+      const code =
+        answer?.found === true && typeof answer.code === "string" ? answer.code.trim() : ""
+      if (/^[a-z0-9]{4,10}$/iu.test(code)) {
+        return { code, looked: {} }
       }
+      if (answer !== null && answer.internal === true) {
+        continue
+      }
+      const why = answer === null ? "didn't answer" : reasonOf(answer)
+      const before = looked[app]
+      looked[app] = before === undefined || before === why ? why : `${before}; ${why}`
     }
-    if (Date.now() + EVERY > until) {
-      return null
+    if (Date.now() + every > until) {
+      break
     }
-    await sleep(EVERY)
+    await sleep(every)
   }
+  return { code: null, looked }
 }
 
+/** Why a look found nothing, a source at a time: "google: listed 2, no_code 2; macos-mini: none came". */
+export const lookedSaid = (looked: Found["looked"]): string =>
+  Object.entries(looked)
+    .map(([app, why]) => `${app}: ${why}`)
+    .join("; ")
+
 /** A site's code from the user's texts or email: every Mac and Gmail account, for up to `wait`. */
-export const siteCode = async (
-  site: string,
-  since: number,
-  wait = CODE_WAIT,
-): Promise<string | null> => {
+export const siteCode = async (site: string, since: number, wait = CODE_WAIT): Promise<Found> => {
   const macs = await macApps().catch((): string[] => [])
   return await findCode({ sources: siteSources(site, macs), since, wait })
 }
