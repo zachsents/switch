@@ -113,8 +113,9 @@ pub struct ThreadRow {
     pub items: Vec<Item>,
     /// Drafts the reply gate sent back: never shown.
     pub rejected: HashSet<String>,
+    /// Its work is held on something else, by its own word: a job of its own doesn't count as running.
+    pub blocked: bool,
     /// Where a task's work stands, as it says ("building"); empty when it hasn't said.
-    pub blocked: String,
     pub stage: String,
     /// The effort a task runs at, as its delegator chose; empty for one that named none.
     pub effort: String,
@@ -899,7 +900,7 @@ fn thread_of(t: &Value) -> ThreadRow {
         streaming: String::new(),
         items: list(get(t, "items")).iter().map(item_of).collect(),
         rejected: HashSet::new(),
-        blocked: gs(t, "blocked").trim().to_string(),
+        blocked: !gs(t, "blocked").trim().is_empty(),
         stage: gs(t, "stage"),
         effort: gs(t, "effort"),
         updates: gb(t, "updates"),
@@ -1309,7 +1310,7 @@ impl Brain {
         } else if kind == "task.dropped" {
             let task = gs(p, "task");
             if let Some(t) = self.threads.get_mut(&task) {
-                t.blocked.clear();
+                t.blocked = false;
                 self.touch_thread(&task);
             }
         } else if kind == "gate.decided" {
@@ -1497,7 +1498,7 @@ impl Brain {
                     streaming: String::new(),
                     items: vec![],
                     rejected: HashSet::new(),
-                    blocked: String::new(),
+                    blocked: false,
                     stage: String::new(),
                     effort: gs(get(p, "permissions"), "effort"),
                     updates: false,
@@ -1548,7 +1549,7 @@ impl Brain {
                     t.since = e.time;
                     t.streaming.clear();
                 }
-                "thread.blocked" => t.blocked = gs(p, "reason").trim().to_string(),
+                "thread.blocked" => t.blocked = !gs(p, "reason").trim().is_empty(),
                 "thread.staged" => t.stage = gs(p, "stage").trim().to_string(),
                 "thread.updates" => t.updates = gb(p, "on"),
                 "turn.delta" => t.streaming.push_str(&gs(p, "text")),

@@ -55,7 +55,8 @@ nonisolated struct ThreadRow: Identifiable, Hashable {
   var stage = ""
   /// The effort a task runs at, as its delegator chose; empty for one that named none.
   var effort = ""
-  var blocked = ""
+  /// Its work is held on something else, by its own word: a job of its own doesn't count as running.
+  var blocked = false
   /// It keeps a feed of updates on its page.
   var updates = false
   /// Its latest turn has none of the user's words in it (no steer of theirs joined it).
@@ -780,7 +781,7 @@ nonisolated struct Snapshot: Sendable {
       threads[id] = ThreadRow(
         id: id, parent: t["parent"].string, title: t["title"].str, status: t["status"].string ?? "idle",
         turn: t["turn"].string, opened: Int(t["opened"].number ?? 0), home: t["home"].string,
-        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str, effort: t["effort"].str, blocked: t["blocked"].str.trimmingCharacters(in: .whitespacesAndNewlines),
+        since: t["since"].number ?? 0, result: t["result"].str, stage: t["stage"].str, effort: t["effort"].str, blocked: !t["blocked"].str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         updates: t["updates"].bool == true, woken: t["woken"].bool == true, sensed: t["sensed"].bool == true,
         suggestion: t["suggestion"].str, items: t["items"].array.compactMap(Brain.item))
     }
@@ -859,7 +860,7 @@ final class Brain {
   @ObservationIgnored private let threadSignals = Keyed()
   /// The threads whose turn runs now.
   private(set) var running: Set<String> = []
-  private(set) var blockers: [String: String] = [:]
+  private(set) var blocked: Set<String> = []
   /// Each thread by the seq it opened at, for the tag that names it.
   @ObservationIgnored private var openedAt: [Int: String] = [:]
   /// Each space's chat as held: read in a view through `chatHeld(_:)`, by space.
@@ -946,14 +947,14 @@ final class Brain {
     let changedThreads = Set(threads.keys).union(s.threads.keys).filter { threads[$0] != s.threads[$0] }
     threads = s.threads
     var opened: [Int: String] = [:]
-    var blocked: [String: String] = [:]
+    var held: Set<String> = []
     var now: Set<String> = []
     for (id, t) in s.threads {
       opened[t.opened] = id
-      if !t.blocked.isEmpty { blocked[id] = t.blocked }
+      if t.blocked { held.insert(id) }
       if t.status == "running" { now.insert(id) }
     }
-    keep(\.blockers, blocked)
+    keep(\.blocked, held)
     openedAt = opened
     keep(\.running, now)
     let changedChats = Set(chats.keys).union(s.chats.keys).filter { chats[$0] != s.chats[$0] }
@@ -1198,9 +1199,9 @@ final class Brain {
     case "thread.blocked", "task.dropped":
       let dropped = e.type == "task.dropped"
       let owner = p[dropped ? "task" : "thread"].str
-      let reason = dropped ? "" : p["reason"].str.trimmingCharacters(in: .whitespacesAndNewlines)
-      threads[owner]?.blocked = reason
-      blockers[owner] = reason.isEmpty ? nil : reason
+      let held = !dropped && !p["reason"].str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      threads[owner]?.blocked = held
+      if held { blocked.insert(owner) } else { blocked.remove(owner) }
       threadSignals.changed(owner)
       threadSignals.changed("head:\(owner)")
     case "background.changed":

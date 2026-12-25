@@ -41,7 +41,6 @@ pub struct Derived {
     pub marks: HashMap<String, Marks>,
     /// Each space's own: running tasks, open asks, oldest first.
     pub running: HashMap<String, Vec<Work>>,
-    pub blocked: HashMap<String, Vec<String>>,
     pub asks: HashMap<String, Vec<Ask>>,
     /// The spaces right inside each, warmest first.
     pub children: HashMap<String, Vec<String>>,
@@ -174,20 +173,14 @@ impl Derived {
             if !is_task(t) {
                 continue;
             }
-            // An explicit blocker outlives individual turns. Hide it only while the turn has a row.
-            if !t.blocked.is_empty() && (t.status != Status::Running || t.sensed) {
-                d.blocked.entry(space_of(b, t).to_string()).or_default().push(t.id.clone());
-            } else if t.status == Status::Running && !t.sensed {
+            if t.status == Status::Running && !t.sensed {
                 let work = Work { background: false, thread: t.id.clone(), title: t.title.clone(), stage: t.stage.clone(), effort: t.effort.clone(), since: t.since, step: live_step(t, &apps) };
                 d.running.entry(space_of(b, t).to_string()).or_default().push(work);
-            } else if !t.sensed && let Some(jobs) = b.background_jobs.get(&t.id) && let Some(first) = jobs.first() {
+            } else if !t.blocked && !t.sensed && let Some(jobs) = b.background_jobs.get(&t.id) && let Some(first) = jobs.first() {
                 let stage = format!("Background · {}", jobs.iter().map(|j| j.name.as_str()).collect::<Vec<_>>().join(", "));
                 let work = Work { background: true, thread: t.id.clone(), title: t.title.clone(), stage, effort: String::new(), since: first.since, step: String::new() };
                 d.running.entry(space_of(b, t).to_string()).or_default().push(work);
             }
-        }
-        for list in d.blocked.values_mut() {
-            list.sort_by_key(|id| b.threads[id].opened);
         }
         for list in d.running.values_mut() {
             list.sort_by(|a, b| a.since.total_cmp(&b.since));

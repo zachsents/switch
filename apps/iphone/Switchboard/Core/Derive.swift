@@ -75,7 +75,7 @@ extension Brain {
       if t.status == "running" {
         return Work(thread: t, space: id, step: Step.live(t, apps: appNames), background: false, since: t.since)
       }
-      guard blockers[key] == nil, let jobs = backgroundJobs[key], let first = jobs.first else { return nil }
+      guard !blocked.contains(key), let jobs = backgroundJobs[key], let first = jobs.first else { return nil }
       let label = "Background · " + jobs.map(\.name).joined(separator: ", ")
       return Work(thread: t, space: id, step: label, background: true, since: first.since)
     }.sorted { $0.since < $1.since }
@@ -84,7 +84,7 @@ extension Brain {
   func working(_ id: String) -> Bool {
     running.union(backgroundJobs.keys).contains { key in
       guard Self.isTask(key), let row = threadHead(key) else { return false }
-      return !row.sensed && spaceOf(row) == id && (row.status == "running" || (blockers[key] == nil && backgroundJobs[key] != nil))
+      return !row.sensed && spaceOf(row) == id && (row.status == "running" || (!blocked.contains(key) && backgroundJobs[key] != nil))
     }
   }
 
@@ -168,7 +168,6 @@ extension Brain {
   }
 
   struct Board {
-    let blocked: [ThreadRow]
     let running: [Work]
     let activities: [Job]
     let expectations: [Expectation]
@@ -177,16 +176,12 @@ extension Brain {
     let widgets: [Placement]
 
     var isEmpty: Bool {
-      blocked.isEmpty && running.isEmpty && activities.isEmpty && expectations.isEmpty && actions.isEmpty && children.isEmpty && widgets.isEmpty
+      running.isEmpty && activities.isEmpty && expectations.isEmpty && actions.isEmpty && children.isEmpty && widgets.isEmpty
     }
   }
 
   func board(_ id: String, now: Double) -> Board {
     Board(
-      blocked: blockers.keys.compactMap { key -> ThreadRow? in
-        guard Self.isTask(key), let t = thread(key), t.status != "running" || t.sensed, spaceOf(t) == id else { return nil }
-        return t
-      }.sorted { $0.opened < $1.opened },
       running: work(id), activities: activitiesIn(id), expectations: expectationsIn(id), actions: actionItems(id),
       children: children(id), widgets: widgetsIn(id))
   }
