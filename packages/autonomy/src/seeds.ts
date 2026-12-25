@@ -94,6 +94,7 @@ const EASE =
  * - Memory pressure critical, over at normal: the same three.
  * - The load over five minutes past three times the cores, over under one and a half: ten times on
  *   the mini, each a pile-up (load 30 to 300), twice on the Air; at twice the cores, fifteen.
+ *   Held for five minutes: a Mac's own startup work crosses the line for one to three (Dec 23, 25).
  */
 const ALARMS: readonly {
   readonly name: string
@@ -120,7 +121,7 @@ const ALARMS: readonly {
     name: "Load over cores",
     question:
       "A machine's load over five minutes is past three times its cores: its jobs are piling up.",
-    alarm: { on: "load5/cores", above: 3, clear: 1.5, by: "cpu" },
+    alarm: { on: "load5/cores", above: 3, forMinutes: 5, clear: 1.5, by: "cpu" },
   },
 ]
 

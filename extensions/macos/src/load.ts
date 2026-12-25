@@ -7,17 +7,24 @@
 import { statfsSync } from "node:fs"
 import path from "node:path"
 
-const run = async (argv: readonly string[]) => {
-  const proc = Bun.spawn([...argv], { stdout: "pipe", stderr: "ignore" })
+const run = async (argv: readonly string[], timeout?: number) => {
+  const proc = Bun.spawn([...argv], {
+    stdout: "pipe",
+    stderr: "ignore",
+    ...(timeout !== undefined && { timeout, killSignal: "SIGKILL" }),
+  })
   const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
   return out
 }
 
 const UNITS: Record<string, number> = { B: 1 / 1024 ** 2, K: 1 / 1024, M: 1, G: 1024 }
 
-/** Each process's footprint in MB, from top. */
+/** How long top gets: on a Mac deep in swap, when an alarm asks, it can take far longer than ps. */
+const TOP_MS = 10_000
+
+/** Each process's footprint in MB, from top; none it didn't get to in `TOP_MS`. */
 const footprints = async () => {
-  const out = await run(["top", "-l", "1", "-stats", "pid,mem", "-o", "mem", "-n", "1000"])
+  const out = await run(["top", "-l", "1", "-stats", "pid,mem", "-o", "mem", "-n", "1000"], TOP_MS)
   const map = new Map<number, number>()
   for (const line of out.split("\n")) {
     const g = /^(?<pid>\d+)\s+(?<n>[\d.]+)(?<unit>[BKMG])\+?\s*$/u.exec(line.trim())?.groups
@@ -32,6 +39,8 @@ interface P {
   readonly pid: number
   readonly ppid: number
   readonly cpu: number
+  /** Its resident size: its memory when top gave no footprint. */
+  readonly rssMb: number
   readonly args: string
 }
 
@@ -123,15 +132,25 @@ export const noteDisk = (gb: number, at = Date.now()) => {
 
 export const load = async (top = 12) => {
   const [ps, mem, marks] = await Promise.all([
-    run(["ps", "-axww", "-o", "pid=,ppid=,%cpu=,args="]),
+    run(["ps", "-axww", "-o", "pid=,ppid=,%cpu=,rss=,args="]),
     footprints(),
     marksOf(),
   ])
   const all: P[] = ps.split("\n").flatMap((line) => {
-    const g = /^\s*(?<pid>\d+)\s+(?<ppid>\d+)\s+(?<cpu>[\d.]+)\s+(?<args>.*)$/u.exec(line)?.groups
+    const g = /^\s*(?<pid>\d+)\s+(?<ppid>\d+)\s+(?<cpu>[\d.]+)\s+(?<rss>\d+)\s+(?<args>.*)$/u.exec(
+      line,
+    )?.groups
     return g === undefined
       ? []
-      : [{ pid: Number(g.pid), ppid: Number(g.ppid), cpu: Number(g.cpu), args: g.args ?? "" }]
+      : [
+          {
+            pid: Number(g.pid),
+            ppid: Number(g.ppid),
+            cpu: Number(g.cpu),
+            rssMb: Number(g.rss) / 1024,
+            args: g.args ?? "",
+          },
+        ]
   })
   const byPid = new Map(all.map((p) => [p.pid, p]))
   const owners = new Map<
@@ -141,7 +160,7 @@ export const load = async (top = 12) => {
   for (const p of all) {
     const mark = markOf(p, byPid, marks)
     const owner = ownerOf(p, byPid, mark)
-    const mb = mem.get(p.pid) ?? 0
+    const mb = mem.get(p.pid) ?? p.rssMb
     const o = owners.get(owner) ?? { cpu: 0, memoryMb: 0, processes: 0, mark, heaviest: p, mb }
     o.cpu += p.cpu
     o.memoryMb += mb
