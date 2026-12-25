@@ -1604,7 +1604,16 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             d.type === TurnEnded.type ? { ...d, payload: going ? { ...end, going } : end } : d,
           )
         : drafts
-    yield* ingest(end ? [...written, ...(yield* endWrites(live, t, end))] : written)
+    yield* Effect.gen(function* writing() {
+      yield* ingest(end ? [...written, ...(yield* endWrites(live, t, end))] : written)
+    }).pipe(
+      Effect.onError(() =>
+        Effect.sync(() => {
+          // Its end isn't in the record: it's cut off with its process instead (`reader`).
+          live.turn ??= t
+        }),
+      ),
+    )
     if (nudge !== null) {
       yield* remind(live, t, nudge)
     }
@@ -1674,6 +1683,19 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
               }),
             )
           }),
+        ),
+        // What it said couldn't be taken in (a write refused, say). It would run on with no one
+        // hearing it, its turn never over: Dec 13, a refused event left eight tasks so.
+        Effect.catchCause((cause) =>
+          Effect.andThen(
+            Effect.logError(
+              `${live.thread}: what ${providerOf(live.host)} on ${live.host.id} said couldn't be taken in; ended, its turn carries on in a new process`,
+              cause,
+            ),
+            Effect.sync(() => {
+              live.runner.proc.kill("SIGKILL")
+            }),
+          ),
         ),
       )
       const exited = Effect.promise(async () => await live.runner.proc.exited)
