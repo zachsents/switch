@@ -1,0 +1,35 @@
+# The Mac extension's tests, on a Mac: they use macOS's own tools (taskpolicy, lockf, dd, lsof), so
+# `bun run check`, which runs on Linux, leaves them out. It runs when the extension changes.
+name: Mac extension
+
+on:
+  push:
+    paths:
+      - "extensions/macos/**"
+      - ".github/workflows/macos.yml"
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # A standard runner (free for a public repository), never a larger one (-large, -xlarge: billed).
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      # What outputs are moved with: macOS's own rsync lacks options it needs.
+      - run: brew install --quiet rsync
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd extensions/macos typecheck
+      - run: bun test src/session-archive.test.ts src/sweeps.test.ts src/offload.test.ts src/works.test.ts
+        working-directory: extensions/macos

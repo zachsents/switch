@@ -680,9 +680,9 @@ const sized = (files: readonly string[]) =>
     }
   })
 
-const SESSION_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu
+export const SESSION_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu
 /** The session ids on any process's command line; fails when the processes can't be listed. */
-const sessionsRun = async () => {
+export const sessionsRun = async () => {
   const { out, code } = await run(["ps", "-axo", "command="])
   if (code !== 0) {
     throw new Error(`ps can't say which sessions run (${code})`)
@@ -697,7 +697,7 @@ const opened = async (file: string) => {
 }
 
 /** What a compression runs under, so it yields the processor and the disk to everything else. */
-const GENTLY = ["/usr/sbin/taskpolicy", "-d", "throttle", "nice", "-n", "19"]
+export const GENTLY = ["/usr/sbin/taskpolicy", "-d", "throttle", "nice", "-n", "19"]
 /** How many files' sessions the brain is asked about at a time. */
 const ASKED = 200
 
@@ -792,7 +792,7 @@ export const compressTranscripts = async (
 }
 
 /** A compressed session file untouched this long (days) is deleted: no one reads it again. */
-const COMPRESSED_KEEP_DAYS = 14
+export const COMPRESSED_KEEP_DAYS = 14
 
 /**
  * Old compressed Claude session files, deleted: a `.gz` that `compressTranscripts` left, untouched
