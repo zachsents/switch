@@ -168,6 +168,7 @@ import { measured, regressionsWatch } from "./measure.ts"
 import { stallsConfig, stallsWatch } from "./stalls.ts"
 import { Stopping } from "./stopping.ts"
 import { superviseWorker } from "./supervise.ts"
+import { blankingLogs } from "./log-blanks.ts"
 import { ownCredentials, pictureRedaction, sweepRoute } from "./redaction.ts"
 
 /** Everything the core's brain knows, for any process that opens the same file. */
@@ -628,6 +629,7 @@ const layerLocalHost = Layer.effectDiscard(
       provides: c.provides,
       core: c.local,
     })
+    yield* Effect.forkScoped(blankingLogs(c.dir))
     yield* Effect.forkScoped(
       Effect.scoped(host.connect.pipe(Effect.flatMap((link) => runtime.serve(link)))),
     )

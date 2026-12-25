@@ -1,5 +1,5 @@
 // A running turn, and what Claude Code's output means for it in brain events.
-import { EventId, TurnId } from "@switch/brain"
+import { EventId, ssnOpen, TurnId } from "@switch/brain"
 import type { Incoming } from "@switch/brain"
 
 import { blockText } from "./claude.ts"
@@ -426,11 +426,11 @@ export const absorb = (t: Running, batch: readonly CliMessage[]) => {
     t.n += 1
   }
   // Text deltas in a row become one event, ending on whitespace: a word (a key, a token) is never
-  // split between two, so each is stored with its secrets redacted whole. The rest waits for the
-  // next, or the block's end.
+  // split between two, so each is stored with its secrets redacted whole, nor is a Social Security
+  // number written in groups or after its name. The rest waits for the next, or the block's end.
   let delta = t.held
   const flush = (whole: boolean) => {
-    const cut = whole ? delta.length : delta.search(/\S*$/u)
+    const cut = whole ? delta.length : Math.min(delta.search(/\S*$/u), ssnOpen(delta))
     if (cut > 0) {
       add(TurnDelta.type, { text: delta.slice(0, cut) })
       delta = delta.slice(cut)
