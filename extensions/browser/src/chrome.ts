@@ -12,6 +12,8 @@ import path from "node:path"
 import { createServer } from "node:net"
 import type { Socket } from "node:net"
 
+import * as paused from "./paused.ts"
+
 /** Where this keeps what Chrome loads: the Chrome extension, the relay and the socket. */
 export const HOME = process.env.SWITCH_BROWSER_HOME ?? path.join(homedir(), ".switch", "browser")
 export const SOCKET = path.join(HOME, "chrome.sock")
@@ -211,6 +213,41 @@ export const onError = (listener: (error: ExtensionError) => void) => {
   errorListeners.push(listener)
 }
 
+const resumeListeners: ((name: string) => void)[] = []
+
+/** Follows each time a browser macOS had paused is resumed here, by its name. */
+export const onResumed = (listener: (name: string) => void) => {
+  resumeListeners.push(listener)
+}
+
+/** One is resumed at most this often: paused again sooner, this Mac has no memory to run it in. */
+const RESUME_EVERY_MS = 10 * 60_000
+/** When each browser's process was last resumed here. */
+const resumedAt = new Map<number, number>()
+
+/**
+ * Resumes a browser macOS has paused (paused.ts) and says when it last was, 0 when it never was.
+ * Throws when it stays paused: whatever it's asked then only waits.
+ */
+const unpause = (b: Browser | null): number => {
+  if (b === null || b.pid === null) {
+    return 0
+  }
+  const last = resumedAt.get(b.pid) ?? 0
+  if (!paused.isPaused(b.pid)) {
+    return last
+  }
+  const now = Date.now()
+  if (now - last < RESUME_EVERY_MS || !paused.resume(b.pid)) {
+    throw new Error(`macOS has ${b.name} paused: this Mac is out of memory`)
+  }
+  resumedAt.set(b.pid, now)
+  for (const listener of resumeListeners) {
+    listener(b.name)
+  }
+  return now
+}
+
 const links: Link[] = []
 const waiting = new Map<string, (reply: Json) => void>()
 const listeners: Listener[] = []
@@ -339,24 +376,41 @@ export const serve = () => {
   server.listen(SOCKET)
 }
 
-/** Runs one of the extension's hands (`open`, `cdp`, `tabs`…) and returns what it gave back. */
+/** A call's reply, or null when none has come in `ms`. */
+const within = async (reply: Promise<Json>, ms: number): Promise<Json | null> => {
+  const late = Promise.withResolvers<null>()
+  const timer = setTimeout(() => {
+    late.resolve(null)
+  }, ms)
+  const first = await Promise.race([reply, late.promise])
+  clearTimeout(timer)
+  return first
+}
+
+/**
+ * Runs one of the extension's hands (`open`, `cdp`, `tabs`…) and returns what it gave back. A paused
+ * browser is resumed first. One paused with the call in hand still does it once it runs again, so
+ * the call's time starts over there: given up on, it would be asked again and done twice.
+ */
 export const call = async (method: string, params: Json, ms = 30_000): Promise<unknown> => {
   const link = newest()
   if (!link) {
     throw new Error("The Switch extension isn't connected in a browser on this Mac")
   }
+  unpause(link.browser)
   const id = randomUUID()
-  const answered = Promise.withResolvers<Json | null>()
-  const timer = setTimeout(() => {
-    waiting.delete(id)
-    answered.resolve(null)
-  }, ms)
-  waiting.set(id, (r) => {
-    clearTimeout(timer)
-    answered.resolve(r)
-  })
+  const answered = Promise.withResolvers<Json>()
+  waiting.set(id, answered.resolve)
   send(link, { type: "call", id, method, params })
-  const reply = await answered.promise
+  let reply = await within(answered.promise, ms)
+  try {
+    const left = reply === null ? unpause(link.browser) + ms - Date.now() : 0
+    if (left > 0) {
+      reply = await within(answered.promise, left)
+    }
+  } finally {
+    waiting.delete(id)
+  }
   if (reply === null) {
     throw new Error(`The browser didn't answer within ${ms / 1000}s`)
   }
@@ -395,18 +449,22 @@ export const ownProfile = (b: Chromium, command: string): boolean => {
   return path.resolve(dir.replaceAll('"', "")) === own
 }
 
-/** Each process's command line on this Mac. */
-const commands = async (): Promise<string[]> => {
-  const ps = Bun.spawn(["ps", "-axo", "command="], { stdout: "pipe", stderr: "ignore" })
+/** Each process on this Mac: its pid and command line. */
+const processes = async () => {
+  const ps = Bun.spawn(["ps", "-axo", "pid=,command="], { stdout: "pipe", stderr: "ignore" })
   const out = await new Response(ps.stdout).text()
   await ps.exited
-  return out.split("\n")
+  return out.split("\n").map((line) => {
+    const [pid = ""] = line.trimStart().split(" ", 1)
+    return { pid: Number(pid), command: line.trimStart().slice(pid.length + 1) }
+  })
 }
 
-/** Whether `b` runs on the user's own profile; one up only on another profile isn't it. */
-const running = async (b: Chromium) => {
-  const all = await commands()
-  return all.some((c) => ownProfile(b, c))
+/** `b` as it runs on the user's own profile, or null: one up only on another profile isn't it. */
+const running = async (b: Chromium): Promise<Browser | null> => {
+  const all = await processes()
+  const own = all.find((p) => ownProfile(b, p.command))
+  return own === undefined ? null : { name: b.name, bundle: b.bundle, pid: own.pid }
 }
 
 /** The browser the extension last said hello from, kept across restarts. */
@@ -494,11 +552,13 @@ const look = async (): Promise<Bridge> => {
     }
   }
   const up = await Promise.all(expected.map(async (e) => await running(e)))
-  const open = expected.find((_, i) => up[i] === true) ?? null
+  const open = up.find((o) => o !== null) ?? null
   if (open === null) {
     missingSince = null
     return { failing: null, browser: null, connected: connected(), open: false }
   }
+  // Paused, it can't connect.
+  unpause(open)
   missingSince ??= Date.now()
   const late = Date.now() - missingSince >= GRACE_MS
   const failing = connected()
@@ -539,9 +599,15 @@ export const reach = async () => {
   // The browser the extension last said hello from, when it's still here; else the first one.
   const known = host()
   const target = known !== null && here.includes(known) ? known : first
+  // It may say hello while `open` is still at it.
+  const said = Promise.withResolvers<null>()
+  hello.push(() => {
+    said.resolve(null)
+  })
   const up = await Promise.all(here.map(async (b) => await running(b)))
-  const open =
-    up[here.indexOf(target)] === true ? target : (here.find((_, i) => up[i] === true) ?? null)
+  const open = up[here.indexOf(target)] ?? up.find((o) => o !== null) ?? null
+  // Paused, it answers neither `open` nor its extension.
+  unpause(open)
   if (!connected()) {
     // Not running: starts it in the background. Running with every window closed, the profile and
     // the extension with it unload: `open` asks it to reopen, which gives it a window in the
@@ -552,10 +618,6 @@ export const reach = async () => {
       .exited
   }
   // Up to 20 s for the browser to come up and connect; a connected extension says hello at once.
-  const said = Promise.withResolvers<null>()
-  hello.push(() => {
-    said.resolve(null)
-  })
   await Promise.race([said.promise, Bun.sleep(20_000)])
   if (hasHands()) {
     return

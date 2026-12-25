@@ -81,6 +81,16 @@ export const Heartbeat = defineEvent(
 )
 
 /**
+ * macOS had the browser paused, as it does to apps when this Mac runs out of memory (paused.ts), so
+ * it answered nothing; it was resumed where it was.
+ */
+export const ResumedEvent = defineEvent(
+  "browser.resumed",
+  1,
+  Schema.Struct({ machine: Schema.String, browser: Schema.String }),
+)
+
+/**
  * Something that went wrong in the Chrome extension (chrome.ts `ExtensionError`), on this Mac: its
  * errors row's surface is `chrome:<the Chrome extension's name>`.
  */
@@ -226,20 +236,25 @@ const summaryOf = (b: chrome.Bridge) => {
 
 /**
  * Emits each change of what's in front, as the extension says it, each error it reports (once while
- * it recurs), and the heartbeats: the bridge looked at each minute, and the Chrome extension's
- * errors, each beating every five minutes and at once when what's failing changes. All come from
- * this one loop, so the beats stop if it does.
+ * it recurs), each time the browser is resumed, and the heartbeats: the bridge looked at each minute,
+ * and the Chrome extension's errors, each beating every five minutes and at once when what's failing
+ * changes. All come from this one loop, so the beats stop if it does.
  */
 export const watch = Effect.gen(function* watching() {
   const events = yield* AppEvents
   const heard = yield* Queue.unbounded<
-    { readonly page: chrome.Page } | { readonly error: chrome.ExtensionError }
+    | { readonly page: chrome.Page }
+    | { readonly error: chrome.ExtensionError }
+    | { readonly resumed: string }
   >()
   chrome.onPage((page) => {
     Queue.offerUnsafe(heard, { page })
   })
   chrome.onError((reported) => {
     Queue.offerUnsafe(heard, { error: reported })
+  })
+  chrome.onResumed((resumed) => {
+    Queue.offerUnsafe(heard, { resumed })
   })
   let last = ""
   let lookedAt = 0
@@ -258,6 +273,9 @@ export const watch = Effect.gen(function* watching() {
       if (record) {
         yield* Effect.ignore(events.emit(extensionErrorEvent(error)))
       }
+    }
+    if (next._tag === "Some" && "resumed" in next.value) {
+      yield* Effect.ignore(events.emit(ResumedEvent.make({ machine, browser: next.value.resumed })))
     }
     recent = recent.filter((e) => Date.now() - e.at < ERRORS_MS)
     const told = chromeBeat(recent)
@@ -816,6 +834,7 @@ export const browserApp = defineApp<ModelsService | AsksService>({
     PageEvent,
     Heartbeat,
     ChromeHeartbeat,
+    ResumedEvent,
     ExtensionErrorEvent,
     PreviewEvent,
     HeldEvent,
