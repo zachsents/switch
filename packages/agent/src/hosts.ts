@@ -240,6 +240,27 @@ const tableLater = async (): Promise<Table> => {
   return tableOf(listed)
 }
 
+/** How long a kill waits for the table. */
+const TABLE_MS = 3000
+
+/**
+ * The table for a kill: empty when `ps` can't run or doesn't answer, as on a machine out of
+ * processes or memory, so the process itself is still ended.
+ */
+const tableSoon = async (): Promise<Table> => {
+  const { promise, resolve } = Promise.withResolvers<Table>()
+  const timer = setTimeout(() => {
+    resolve(new Map())
+  }, TABLE_MS)
+  try {
+    return await Promise.race([tableLater(), promise])
+  } catch {
+    return new Map()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const descendantsIn = (procs: Table, root: number) => {
   const children = new Map<number, number[]>()
   for (const [pid, p] of procs) {
@@ -403,7 +424,7 @@ export const localMachine = (
           kill: (sig) => {
             // Tools run in shells of their own, so take the whole tree, as it is while it runs:
             // once it's gone what it started is launchd's, and its pid may be another's.
-            void tableLater().then((procs) => {
+            void tableSoon().then((procs) => {
               if (child.exitCode === null && child.signalCode === null) {
                 signal([child.pid, ...descendantsIn(procs, child.pid)], sig ?? "SIGTERM")
               }

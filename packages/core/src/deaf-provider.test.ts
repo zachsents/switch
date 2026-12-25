@@ -1,0 +1,293 @@
+// A provider's program that stops answering holds up nothing but itself. Dec 25: a Codex process
+// lost its output and never answered a steer; for 93 minutes its thread's wakes, steers and its
+// cancel all waited on it (each call for its full 10 minutes), until someone killed the process.
+import { Database } from "bun:sqlite"
+import { afterAll, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { CUT_OFF, Hosts, Sessions, STOPPED, ThreadOpened } from "@switch/agent"
+import type { Host, Machine, Patience, Proc, SessionsShape } from "@switch/agent"
+import { Brain, EventId, ThreadId } from "@switch/brain"
+import type { Incoming } from "@switch/brain"
+import { Effect, Layer, ManagedRuntime } from "effect"
+
+import { brainParts } from "./server.ts"
+
+const dir = mkdtempSync(path.join(tmpdir(), "deaf-"))
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true })
+})
+
+const SPACE = ThreadId.make("space:home")
+const ASTRA = "codex:gpt-6.3-astra"
+const encoder = new TextEncoder()
+
+type Json = Record<string, unknown>
+const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null
+const at = (v: unknown, ...keys: readonly string[]) =>
+  keys.reduce<unknown>((o, k) => (isJson(o) ? o[k] : undefined), v)
+const parse = (s: string): unknown => JSON.parse(s)
+
+interface Fake {
+  readonly sent: unknown[]
+  readonly signals: string[]
+}
+
+/** A program that answers each line as `answer` says (null: it never does), and heeds only SIGKILL. */
+const program = (fakes: Fake[], answer: (m: unknown) => object | null): Proc => {
+  const fake: Fake = { sent: [], signals: [] }
+  fakes.push(fake)
+  const exited = Promise.withResolvers<number>()
+  const out = new TransformStream<Uint8Array, Uint8Array>()
+  const err = new TransformStream<Uint8Array, Uint8Array>()
+  const outs = [out.writable.getWriter(), err.writable.getWriter()]
+  return {
+    pid: fakes.length,
+    write: (line) => {
+      const m = parse(line)
+      fake.sent.push(m)
+      const reply = answer(m)
+      if (reply !== null) {
+        outs[0]?.write(encoder.encode(`${JSON.stringify(reply)}\n`)).catch(() => null)
+      }
+    },
+    end: () => {},
+    stdout: out.readable,
+    stderr: err.readable,
+    exited: exited.promise,
+    kill: (signal = "SIGTERM") => {
+      fake.signals.push(signal)
+      if (signal === "SIGKILL") {
+        for (const w of outs) {
+          w.close().catch(() => null)
+        }
+        exited.resolve(137)
+      }
+    },
+  }
+}
+
+/** A Codex app-server that answers all but `deaf`. */
+const codex = (deaf: readonly string[]) => (m: unknown) => {
+  const method = at(m, "method")
+  if (at(m, "id") === undefined || typeof method !== "string" || deaf.includes(method)) {
+    return null
+  }
+  const results: Record<string, unknown> = {
+    "thread/start": { thread: { id: "session" } },
+    "turn/start": { turn: { id: "turn" } },
+  }
+  return { id: at(m, "id"), result: results[method] ?? {} }
+}
+
+/** A Claude Code at work on something long: it says nothing, and answers when asked if it's there. */
+const atWork = (m: unknown) =>
+  at(m, "type") === "control_request"
+    ? {
+        type: "control_response",
+        response: { subtype: "success", request_id: at(m, "request_id"), response: {} },
+      }
+    : null
+
+const machine = (fakes: Fake[], next: (n: number) => (m: unknown) => object | null): Machine => ({
+  id: "box",
+  home: dir,
+  provides: ["always-on"],
+  env: {},
+  spawn: () => Effect.sync(() => program(fakes, next(fakes.length))),
+  writeFile: () => Effect.void,
+  exists: () => Effect.succeed(false),
+  realpath: () => Effect.succeed(dir),
+  reap: Effect.succeed(0),
+})
+
+const opened = (model: string): Incoming => ({
+  id: EventId.make(`open:${SPACE}`),
+  type: ThreadOpened.type,
+  source: "agent",
+  payload: {
+    thread: SPACE,
+    parent: null,
+    title: "Space",
+    cwd: dir,
+    model,
+    permissions: { tools: ["Bash"], mode: "bypassPermissions", delegate: true },
+  },
+})
+
+const run = async (
+  file: string,
+  host: Host,
+  model: string,
+  patience: Partial<Patience>,
+  body: (sessions: SessionsShape) => Promise<void>,
+) => {
+  const brain = Brain.layer({
+    path: file,
+    events: brainParts.flatMap((p) => p.events),
+    projections: brainParts.flatMap((p) => p.projections),
+    commands: brainParts.flatMap((p) => p.commands),
+  })
+  const sessions = Sessions.layer({
+    system: Effect.succeed(""),
+    delegateUrl: () => "http://delegate",
+    cwd: dir,
+    patience,
+  }).pipe(Layer.provideMerge(Layer.mergeAll(brain, Hosts.layer([host]))))
+  const runtime = ManagedRuntime.make(sessions)
+  try {
+    const live = await runtime.runPromise(
+      Effect.gen(function* opening() {
+        yield* Effect.orDie((yield* Brain).ingest([opened(model)]))
+        return yield* Sessions
+      }),
+    )
+    await body(live)
+  } finally {
+    await runtime.dispose()
+  }
+}
+
+const rows = <T>(file: string, sql: string) => {
+  const db = new Database(file, { readonly: true })
+  try {
+    return db.query<T, []>(sql).all()
+  } finally {
+    db.close()
+  }
+}
+
+const until = async (done: () => boolean, tries = 200): Promise<void> => {
+  if (!done() && tries > 0) {
+    await Bun.sleep(50)
+    await until(done, tries - 1)
+  }
+}
+
+/** Calls a delegation tool as the space, with the token its own session was started with. */
+const caller = (sessions: SessionsShape, space: Fake) => async (name: string, args: Json) => {
+  const start = space.sent.find((m) => at(m, "method") === "thread/start")
+  const token = at(start, "params", "config", "mcp_servers", "switch", "http_headers")
+  const t0 = performance.now()
+  const res = await sessions.delegation(
+    new Request("http://delegate", {
+      method: "POST",
+      headers: { authorization: String(at(token, "Authorization")) },
+      body: JSON.stringify({ id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }),
+  )
+  const said: unknown = await res.json()
+  return {
+    text: String(at(said, "result", "content", "0", "text")),
+    failed: at(said, "result", "isError") === true,
+    ms: performance.now() - t0,
+  }
+}
+
+const methods = (fake: Fake | undefined) => (fake?.sent ?? []).map((m) => at(m, "method"))
+
+test("a program that never answers a steer holds no wake, steer or cancel, and cancel ends it", async () => {
+  const file = path.join(dir, "steer.db")
+  const fakes: Fake[] = []
+  const host: Host = {
+    id: "box:codex",
+    provider: "codex",
+    machine: machine(fakes, (n) => codex(n === 1 ? ["turn/steer"] : [])),
+  }
+  await run(file, host, ASTRA, { kickMs: 500, lockMs: 500 }, async (sessions) => {
+    await Effect.runPromise(Effect.orDie(sessions.send(SPACE, "film it")))
+    const [space] = fakes
+    if (space === undefined) {
+      throw new Error("The space never started")
+    }
+    const call = caller(sessions, space)
+    const task = String(
+      at(parse((await call("delegate_task", { task: "Walk it", model: ASTRA })).text), "taskId"),
+    )
+    await until(() => methods(fakes[1]).includes("turn/start"))
+
+    const first = await call("task_steer", { taskId: task, text: "go left" })
+    expect(first.failed).toBe(true)
+    expect(first.text).toContain("doesn't answer")
+    expect(first.ms).toBeLessThan(3000)
+    const second = await call("task_steer", { taskId: task, text: "go right" })
+    expect(second.failed).toBe(true)
+    expect(second.ms).toBeLessThan(3000)
+    const t0 = performance.now()
+    await Effect.runPromise(Effect.orDie(sessions.wake(ThreadId.make(task), "it landed")))
+    expect(performance.now() - t0).toBeLessThan(3000)
+    // Another thread's goes through meanwhile.
+    await Effect.runPromise(Effect.orDie(sessions.wake(SPACE, "it landed")))
+    expect(methods(space)).toContain("turn/steer")
+
+    const cancelled = await call("task_cancel", { taskId: task, why: "stuck" })
+    expect(cancelled.failed).toBe(false)
+    expect(cancelled.ms).toBeLessThan(5000)
+    expect(fakes[1]?.signals).toContain("SIGKILL")
+    // Nothing of it starts again, not what waited behind the steer either.
+    await Effect.runPromise(sessions.kick(ThreadId.make(task)))
+    await Bun.sleep(1000)
+    expect(fakes).toHaveLength(2)
+    expect(rows(file, `SELECT status, result FROM threads WHERE thread = '${task}'`)).toEqual([
+      { status: "interrupted", result: STOPPED },
+    ])
+    expect(rows(file, "SELECT * FROM thread_waiting")).toEqual([])
+  })
+}, 40_000)
+
+test("a program that never finishes starting is ended by its cancel", async () => {
+  const file = path.join(dir, "start.db")
+  const fakes: Fake[] = []
+  const host: Host = {
+    id: "box:codex",
+    provider: "codex",
+    machine: machine(fakes, (n) => codex(n === 1 ? ["initialize"] : [])),
+  }
+  const patience = { sendMs: 500, kickMs: 500, lockMs: 500 }
+  await run(file, host, ASTRA, patience, async (sessions) => {
+    await Effect.runPromise(Effect.orDie(sessions.send(SPACE, "film it")))
+    const [space] = fakes
+    if (space === undefined) {
+      throw new Error("The space never started")
+    }
+    const call = caller(sessions, space)
+    const given = await call("delegate_task", { task: "Walk it", model: ASTRA })
+    expect(given.ms).toBeLessThan(3000)
+    const cancelled = await call("task_cancel", {
+      taskId: at(parse(given.text), "taskId"),
+      why: "stuck",
+    })
+    expect(cancelled.ms).toBeLessThan(5000)
+    expect(fakes[1]?.signals).toContain("SIGKILL")
+    await Bun.sleep(1000)
+    expect(fakes).toHaveLength(2)
+  })
+}, 40_000)
+
+test("one that goes deaf mid-turn is replaced and its turn carries on; one at work is left alone", async () => {
+  const file = path.join(dir, "deaf.db")
+  const fakes: Fake[] = []
+  const host: Host = {
+    id: "box:claude",
+    machine: machine(fakes, (n) => (n === 0 ? () => null : atWork)),
+  }
+  await run(file, host, "heavy", { quietMs: 300, answerMs: 300 }, async (sessions) => {
+    await Effect.runPromise(Effect.orDie(sessions.send(SPACE, "film the walkthrough")))
+    await until(() => (fakes[1]?.sent.length ?? 0) > 0, 400)
+    expect(fakes[0]?.signals).toEqual(["SIGKILL"])
+    expect(JSON.stringify(fakes[1]?.sent)).toContain("film the walkthrough")
+    const ends = rows<{ status: string; result: string }>(
+      file,
+      `SELECT json_extract(payload, '$.status') AS status, json_extract(payload, '$.result') AS result
+       FROM events WHERE type = 'turn.ended' ORDER BY seq`,
+    )
+    expect(ends).toEqual([{ status: "interrupted", result: CUT_OFF }])
+    // The next one is asked again and again as it works, and goes on.
+    await Bun.sleep(3000)
+    const asks = (fakes[1]?.sent ?? []).filter((m) => at(m, "type") === "control_request")
+    expect(asks.length).toBeGreaterThan(2)
+    expect(fakes[1]?.signals).toEqual([])
+    expect(fakes).toHaveLength(2)
+  })
+}, 60_000)

@@ -161,6 +161,40 @@ export interface SessionsConfig {
    * and work waits for one. Said again with none once one takes a turn.
    */
   readonly unreachable?: (machines: readonly string[]) => Effect.Effect<void>
+  /** How long a provider that doesn't answer is waited for (`PATIENCE`). */
+  readonly patience?: Partial<Patience>
+}
+
+/**
+ * How long a provider that doesn't answer is waited for. Dec 25: a Codex process lost its output and
+ * never answered a steer, which held its thread's lock for 93 minutes; every wake, steer and cancel
+ * of that thread waited on it, and the expectations' pass with them.
+ */
+export interface Patience {
+  /** A program's start, to its first turn: then it's ended, and its work waits for another try. */
+  readonly startMs: number
+  /** A message's way to the program: then the thread goes on without its answer. */
+  readonly sendMs: number
+  /** A wake's or a steer's start: then whoever asked goes on, as it waits in the record. */
+  readonly kickMs: number
+  /** Stop's wait for what holds the thread: then its process is ended under it. */
+  readonly lockMs: number
+  /** A turn silent this long has its program asked whether it still answers (Runner `ping`). */
+  readonly quietMs: number
+  /** Its answer: two missed in a row, it's ended, and its turn carries on in a new one. */
+  readonly answerMs: number
+  /** A program whose output ended, to its exit: then it's ended. */
+  readonly exitMs: number
+}
+
+const PATIENCE: Patience = {
+  startMs: 180_000,
+  sendMs: 75_000,
+  kickMs: 30_000,
+  lockMs: 10_000,
+  quietMs: 120_000,
+  answerMs: 60_000,
+  exitMs: 30_000,
 }
 
 export interface SendOptions {
@@ -219,7 +253,11 @@ export interface SessionsShape {
     /** As SendOptions has it; a fresh one when unset. */
     id?: string,
   ) => Effect.Effect<void, NoHost | Rejected>
-  /** Starts what waits for the thread in the record (`waitingEvent`), or joins it to its running turn. */
+  /**
+   * Starts what waits for the thread in the record (`waitingEvent`), or joins it to its running turn.
+   * It returns after `kickMs` whether or not that's done: it goes on by itself, and what it doesn't
+   * take waits in the record for the next.
+   */
   readonly kick: (thread: ThreadId) => Effect.Effect<void>
   readonly interrupt: (thread: ThreadId) => Effect.Effect<void>
   /**
@@ -552,6 +590,11 @@ interface Live {
   stderr: string
   /** Whether its program said anything yet: one that exits before a word may never have started. */
   heard: boolean
+  /** When it last said anything, or answered; and whether what it said is being taken in now. */
+  heardAt: number
+  handling: boolean
+  /** Its exit code, once it's gone: a turn begun on it after that ends at once (`gone`). */
+  code: number | null
   effort: string
   /** The model id it runs, as its provider names it. */
   readonly model: string
@@ -598,6 +641,8 @@ const begins = (live: Live, t: Running, batch: readonly CliMessage[]): Incoming[
   t.begun = true
   return [event(`${t.id}:begun`, TurnBegun.type, { thread: live.thread, turn: t.id })]
 }
+
+const secs = (ms: number) => Math.round(ms / 1000)
 
 const claudeOnly = (): Subscription => "claude"
 
@@ -958,7 +1003,30 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       return (yield* hosts.states).some((h) => h.account === account && h.used < 0.9)
     })
 
+  const patience: Patience = { ...PATIENCE, ...config.patience }
+  /**
+   * `effect` on a fiber of its own, its outcome waited for only so long: none after that, while it
+   * goes on. Interrupting the wait never cuts it off halfway.
+   */
+  const patient = <A, E>(effect: Effect.Effect<A, E>, ms: number) =>
+    Effect.gen(function* awaiting() {
+      const done = yield* Deferred.make<A, E>()
+      yield* fork(
+        effect.pipe(
+          Effect.onExit((exit) => Deferred.done(done, exit)),
+          Effect.ignoreCause,
+        ),
+      )
+      return yield* Effect.timeoutOption(Deferred.await(done), `${ms} millis`)
+    })
+
   const lives = new Map<string, Live>()
+  /** Programs starting, by thread: failing one ends its start (`force`). */
+  const starts = new Map<string, Deferred.Deferred<never, NoHost>>()
+  /** Threads whose process is ended to stop them: nothing that waits for one starts meanwhile. */
+  const stops = new Set<string>()
+  /** Kicks waiting for their thread's lock: one more would find what it finds. */
+  const kicks = new Map<string, Deferred.Deferred<void>>()
   const locks = new Map<string, Semaphore.Semaphore>()
   const timers = new Map<string, Fiber.Fiber<unknown>>()
   const waiters = new Map<string, Deferred.Deferred<Ended>>()
@@ -1012,12 +1080,78 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         lives.delete(live.thread)
       }
       live.runner.proc.end()
-      const killer = setTimeout(() => {
-        live.runner.proc.kill()
-      }, 5000)
+      const killers = [
+        setTimeout(() => {
+          live.runner.proc.kill()
+        }, 5000),
+        // One that's stuck may not heed the first.
+        setTimeout(() => {
+          live.runner.proc.kill("SIGKILL")
+        }, 10_000),
+      ]
       void live.runner.proc.exited.finally(() => {
-        clearTimeout(killer)
+        for (const killer of killers) {
+          clearTimeout(killer)
+        }
       })
+    })
+
+  /**
+   * What's told a program, waited for only while it runs and only so long: one that never answers
+   * doesn't hold its thread. What a message says is in its turn's record before it's sent, so a
+   * program ended meanwhile (`minding`) hands it on with its turn.
+   */
+  const deliver = (live: Live, effect: Effect.Effect<void>) =>
+    Effect.gen(function* delivering() {
+      const exited = Effect.promise(async () => {
+        await live.runner.proc.exited
+      })
+      const taken = yield* patient(Effect.raceFirst(effect, exited), patience.sendMs)
+      if (Option.isNone(taken)) {
+        yield* Effect.logWarning(
+          `${live.thread}: ${providerOf(live.host)} on ${live.host.id} hasn't answered a message for ${secs(patience.sendMs)} s`,
+        )
+      }
+    })
+
+  /**
+   * Asks a program silent in the middle of a turn whether it still answers, and ends one that
+   * doesn't: its turn is cut, and carries on in a new process (`endWrites`).
+   */
+  const minding = (live: Live) =>
+    Effect.gen(function* asking() {
+      const { ping, proc } = live.runner
+      if (ping === undefined) {
+        return
+      }
+      const { quietMs, answerMs } = patience
+      let missed = 0
+      // periodic: a program gone deaf says nothing, and only asking it tells it from one at work.
+      while (live.code === null) {
+        const quiet = Date.now() - live.heardAt
+        if (live.turn === null || live.handling || quiet < quietMs) {
+          missed = 0
+          yield* Effect.sleep(`${quiet < quietMs ? quietMs - quiet : quietMs} millis`)
+          continue
+        }
+        const asked = Date.now()
+        const answer = yield* Effect.timeoutOption(ping, `${answerMs} millis`)
+        // Its machine not heard says nothing of the program: its link's end does.
+        const away = live.host.machine.reachable?.() === false
+        if (Option.isSome(answer) || live.heardAt >= asked || live.handling || away) {
+          live.heardAt = Date.now()
+          missed = 0
+          continue
+        }
+        missed += 1
+        if (missed === 2) {
+          yield* Effect.logError(
+            `${live.thread}: ${providerOf(live.host)} on ${live.host.id} (pid ${proc.pid}) stopped answering; ended, its turn carries on in a new process`,
+          )
+          proc.kill("SIGKILL")
+          return
+        }
+      }
     })
 
   // Accounts: health and usage into the brain when it changes in a way that matters.
@@ -1103,6 +1237,17 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       }
       mcp.apps = { url: apps.toString() }
     }
+    const halt = yield* Deferred.make<never, NoHost>()
+    starts.set(t.thread, halt)
+    const late = Effect.andThen(
+      Effect.sleep(`${patience.startMs} millis`),
+      Effect.andThen(
+        Effect.logError(
+          `${t.thread}: ${provider} on ${host.id} didn't start in ${secs(patience.startMs)} s; ended, its work waits for another try`,
+        ),
+        Effect.fail(new NoHost({ limited: false, resetAt: null, unreachable: [] })),
+      ),
+    )
     return yield* Effect.acquireUseRelease(
       timed(
         steps,
@@ -1130,7 +1275,16 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             : { settings: yield* timed(steps, "hooks", config.settings(host.machine)) }),
           suggest: suggests(t.thread, once),
         }),
-      ).pipe(Effect.interruptible),
+      ).pipe(
+        // Never answering, or stopped before it did: the adapter ends the process as it's let go.
+        Effect.raceFirst(Effect.raceFirst(Deferred.await(halt), late)),
+        Effect.ensuring(
+          Effect.sync(() => {
+            starts.delete(t.thread)
+          }),
+        ),
+        Effect.interruptible,
+      ),
       (runner) =>
         Effect.gen(function* registering() {
           // A link lost during startup never took the queued work. Leave it for the next drain.
@@ -1158,6 +1312,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             turn: null,
             stderr: "",
             heard: false,
+            heardAt: Date.now(),
+            handling: false,
+            code: null,
             effort,
             model,
             resolved: null,
@@ -1224,7 +1381,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       completionEligible.delete(t.thread.thread)
       const { parent } = t.thread
       if (parent !== null && end.status !== "interrupted") {
-        yield* fork(Effect.ignore(kick(parent)))
+        yield* fork(kickSoon(parent))
       }
     },
   )
@@ -1349,7 +1506,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         ...(t.woken && { sensed: true }),
       }),
     ])
-    yield* live.runner.send(text, uuid, "next")
+    yield* deliver(live, live.runner.send(text, uuid, "next"))
   })
 
   // A task's report is read before it reaches the user (autonomy's report check): what needs
@@ -1448,51 +1605,85 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     }
   })
 
+  /**
+   * The turn under way on a process that's gone, ended as that says. A process may go between its
+   * start and its turn's beginning, after its reader looked: whoever sees it (the reader, or the
+   * start) ends the turn, once.
+   */
+  const gone = (live: Live, code: number) =>
+    Effect.gen(function* ending() {
+      const t = live.turn
+      if (!t) {
+        return
+      }
+      live.turn = null
+      if (stopping() && !t.interrupted) {
+        return
+      }
+      // A one-off's too: a stray `pkill` on its machine SIGTERMed a triage completion (Dec 11), which
+      // its caller runs again once (againIfCut) as a cut, not a failure of its own.
+      const signalled = !t.interrupted && SIGNALLED.has(code)
+      const cut = signalled && (yield* brain.read(cutsInARowRead, live.thread)) < MAX_CUTS
+      let end = endOf(
+        t,
+        "failed",
+        live.stderr.trim() === ""
+          ? `${providerOf(live.host)} exited with ${code}`
+          : live.stderr.trim(),
+      )
+      if (t.interrupted) {
+        end = endOf(t, "interrupted", t.cutBy ?? STOPPED)
+      } else if (cut) {
+        end = endOf(t, "interrupted", CUT_OFF)
+      } else if (!live.heard && code !== 0 && (yield* startsThere(live.host)) === false) {
+        // Not a word, and the program doesn't start there now: the machine is what failed.
+        yield* Effect.logWarning(`${live.host.id}: the agent can't start: ${end.result}`)
+        end = endOf(t, "interrupted", NOT_STARTED)
+      } else {
+        end = yield* refreshedEnd(live, end)
+      }
+      // Cut, it carries on (`endWrites`) once the core serves again.
+      yield* ingest([
+        event(`${t.id}:end`, TurnEnded.type, end),
+        ...(yield* endWrites(live, t, end)),
+      ])
+      yield* finish(live, t, end)
+    })
+
   const reader = (live: Live): Effect.Effect<void> =>
     Effect.gen(function* reading() {
+      const minder = yield* fork(minding(live))
       yield* live.runner.messages.pipe(
         Stream.groupedWithin(256, "50 millis"),
-        Stream.runForEach((batch) => handle(live, batch)),
+        Stream.runForEach((batch) =>
+          Effect.suspend(() => {
+            live.handling = true
+            return Effect.ensuring(
+              handle(live, batch),
+              Effect.sync(() => {
+                live.handling = false
+                live.heardAt = Date.now()
+              }),
+            )
+          }),
+        ),
       )
-      const code = yield* Effect.promise(async () => await live.runner.proc.exited)
+      const exited = Effect.promise(async () => await live.runner.proc.exited)
+      const soon = yield* Effect.timeoutOption(exited, `${patience.exitMs} millis`)
+      if (Option.isNone(soon)) {
+        // Its output is over and it runs on: nothing it does can be heard any more.
+        yield* Effect.logWarning(
+          `${live.thread}: ${providerOf(live.host)} on ${live.host.id} closed its output and ran on; ended`,
+        )
+        live.runner.proc.kill("SIGKILL")
+      }
+      const code = Option.isSome(soon) ? soon.value : yield* exited
+      live.code = code
       if (lives.get(live.thread) === live) {
         lives.delete(live.thread)
       }
-      const t = live.turn
-      if (t) {
-        live.turn = null
-        if (stopping() && !t.interrupted) {
-          return
-        }
-        // A one-off's too: a stray `pkill` on its machine SIGTERMed a triage completion (Dec 11), which
-        // its caller runs again once (againIfCut) as a cut, not a failure of its own.
-        const signalled = !t.interrupted && SIGNALLED.has(code)
-        const cut = signalled && (yield* brain.read(cutsInARowRead, live.thread)) < MAX_CUTS
-        let end = endOf(
-          t,
-          "failed",
-          live.stderr.trim() === ""
-            ? `${providerOf(live.host)} exited with ${code}`
-            : live.stderr.trim(),
-        )
-        if (t.interrupted) {
-          end = endOf(t, "interrupted", t.cutBy ?? STOPPED)
-        } else if (cut) {
-          end = endOf(t, "interrupted", CUT_OFF)
-        } else if (!live.heard && code !== 0 && (yield* startsThere(live.host)) === false) {
-          // Not a word, and the program doesn't start there now: the machine is what failed.
-          yield* Effect.logWarning(`${live.host.id}: the agent can't start: ${end.result}`)
-          end = endOf(t, "interrupted", NOT_STARTED)
-        } else {
-          end = yield* refreshedEnd(live, end)
-        }
-        // Cut, it carries on (`endWrites`) once the core serves again.
-        yield* ingest([
-          event(`${t.id}:end`, TurnEnded.type, end),
-          ...(yield* endWrites(live, t, end)),
-        ])
-        yield* finish(live, t, end)
-      }
+      yield* Fiber.interrupt(minder)
+      yield* gone(live, code)
     })
 
   // Closes the process once the thread goes quiet, and rebuilds a big session just before
@@ -1592,7 +1783,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         ...(took.length > 0 && { took }),
       }),
     ])
-    yield* live.runner.send(body, uuid, kind === "steer" ? steerPriority(t) : "next", images)
+    yield* deliver(
+      live,
+      live.runner.send(body, uuid, kind === "steer" ? steerPriority(t) : "next", images),
+    )
     return t.id
   })
 
@@ -1806,7 +2000,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     limitedSince.delete(thread)
     if (effort !== undefined && effort !== live.effort) {
       live.effort = effort
-      yield* timed(steps, "effort", live.runner.effort(effort))
+      yield* timed(steps, "effort", deliver(live, live.runner.effort(effort)))
     }
     const note = config.delta
       ? yield* timed(
@@ -1855,11 +2049,13 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     if (text.trim() === "" && from === "sensed") {
       turn.sensed.add(uuid)
     }
-    yield* live.runner.send(
-      [block, text].filter((s) => s !== "").join("\n\n"),
-      uuid,
-      undefined,
-      images,
+    if (live.code !== null) {
+      yield* gone(live, live.code)
+      return turn.id
+    }
+    yield* deliver(
+      live,
+      live.runner.send([block, text].filter((s) => s !== "").join("\n\n"), uuid, undefined, images),
     )
     return turn.id
   })
@@ -1886,11 +2082,20 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
 
   // Starts what waits for the thread, or joins it to the running turn. Null when nothing waits (or
   // the thread isn't open yet: what waits starts with its first turn).
-  const kick = (thread: ThreadId): Effect.Effect<TurnId | null, NoHost> =>
+  const kick = (
+    thread: ThreadId,
+    /** Called as its turn at the lock comes. */
+    begun: () => void = () => {},
+  ): Effect.Effect<TurnId | null, NoHost> =>
     Effect.suspend(() => {
       const asked = performance.now()
       return lock(thread).withPermit(
         Effect.gen(function* kicking() {
+          begun()
+          // Being stopped: what waits for it goes with it.
+          if (stops.has(thread)) {
+            return null
+          }
           const held = performance.now() - asked
           if (held >= SLOW_START_MS) {
             yield* slow(
@@ -1909,6 +2114,36 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
             ? yield* injectWaiting(live, live.turn, queued)
             : yield* start(thread, "", "")
         }),
+      )
+    })
+
+  // A kick for whoever only means it to start: one waits for a thread's lock at a time, and none
+  // is waited for past `kickMs`. What a kick doesn't take waits in the record for the next.
+  const kickSoon = (thread: ThreadId): Effect.Effect<void> =>
+    Effect.gen(function* kickingSoon() {
+      const before = kicks.get(thread)
+      if (before !== undefined) {
+        yield* Effect.timeoutOption(Deferred.await(before), `${patience.kickMs} millis`)
+        return
+      }
+      const done = Deferred.makeUnsafe<void>()
+      kicks.set(thread, done)
+      const begun = () => {
+        if (kicks.get(thread) === done) {
+          kicks.delete(thread)
+        }
+      }
+      yield* patient(
+        kick(thread, begun).pipe(
+          Effect.ignore,
+          Effect.ensuring(
+            Effect.suspend(() => {
+              begun()
+              return Deferred.succeed(done, undefined)
+            }),
+          ),
+        ),
+        patience.kickMs,
       )
     })
 
@@ -2034,7 +2269,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   ): Effect.Effect<void, NoHost | Rejected> =>
     Effect.andThen(
       ingest([waitingEvent(id, { thread, text: "", note: text, from })]),
-      Effect.asVoid(kick(thread)),
+      Effect.asVoid(patient(kick(thread), patience.kickMs)),
     )
 
   // `cutBy`: it's cut off from outside, and its end records that, not the user's Stop.
@@ -2060,7 +2295,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         return
       }
       t.interrupted = true
-      yield* live.runner.interrupt
+      yield* fork(live.runner.interrupt)
       const waiter = waiters.get(t.id)
       const ended = waiter
         ? yield* Effect.timeoutOption(Deferred.await(waiter), "10 seconds")
@@ -2071,29 +2306,69 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       }
     })
 
-  // The user's Stop: its turn, else what would carry it on. Under its lock, as `kick` starts what
-  // waits under it, so a carry-on either started first (and is interrupted) or never starts.
-  const stop = (thread: ThreadId) =>
-    Effect.gen(function* stoppingThread() {
-      const halted = yield* lock(thread).withPermit(
-        Effect.gen(function* halting() {
-          if (lives.get(thread)?.turn) {
-            return false
-          }
-          const t = yield* read(thread)
-          const queued = yield* brain.read(waitingRowsRead, thread)
-          if (t !== null && (t.status === "running" || queued.length > 0)) {
-            yield* ingest([
-              event(`halted:${thread}:${crypto.randomUUID()}`, ThreadHalted.type, { thread }),
-            ])
-          }
-          return true
-        }),
-      )
-      if (!halted) {
-        yield* interrupt(thread)
+  // What holds a thread's lock may wait on a program that never answers: its process, or its start,
+  // ends under it, which lets go of the lock.
+  const force = (thread: ThreadId) =>
+    Effect.gen(function* forcing() {
+      const starting = starts.get(thread)
+      if (starting !== undefined) {
+        yield* Deferred.fail(
+          starting,
+          new NoHost({ limited: false, resetAt: null, unreachable: [] }),
+        )
+      }
+      const live = lives.get(thread)
+      if (live !== undefined) {
+        if (live.turn) {
+          live.turn.interrupted = true
+        }
+        live.runner.proc.kill("SIGKILL")
       }
     })
+
+  // The user's Stop: its turn, else what would carry it on. Under its lock, as `kick` starts what
+  // waits under it, so a carry-on either started first (and is interrupted) or never starts.
+  const stop = (thread: ThreadId) => {
+    const halt = ingest([
+      event(`halted:${thread}:${crypto.randomUUID()}`, ThreadHalted.type, { thread }),
+    ])
+    const halting = lock(thread).withPermit(
+      Effect.gen(function* haltingThread() {
+        if (lives.get(thread)?.turn) {
+          return false
+        }
+        const t = yield* read(thread)
+        const queued = yield* brain.read(waitingRowsRead, thread)
+        if (t !== null && (t.status === "running" || queued.length > 0)) {
+          yield* halt
+        }
+        return true
+      }),
+    )
+    return Effect.gen(function* stoppingThread() {
+      for (let tries = 0; tries < 3; tries += 1) {
+        const halted = yield* Effect.timeoutOption(halting, `${patience.lockMs} millis`)
+        if (Option.isSome(halted)) {
+          if (!halted.value) {
+            yield* interrupt(thread)
+          }
+          return
+        }
+        yield* Effect.logWarning(`${thread}: held as it's stopped; its process is ended`)
+        // What waits for the lock behind this doesn't start it again as it comes free.
+        stops.add(thread)
+        yield* force(thread)
+      }
+      // Held by something else than its program: it ends in the record all the same.
+      yield* halt
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          stops.delete(thread)
+        }),
+      ),
+    )
+  }
 
   // Usage limits outlast a restart; a host whose limit lifted meanwhile is back. Being signed out
   // doesn't: it's found again at each start (an account added here, by its login; any other, by
@@ -2259,11 +2534,10 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   // (seconds), and a deploy's carry-on one after another left the last of a dozen paused tasks
   // waiting 35 s (Dec 5). Each thread's own lock still keeps its start whole.
   const drain = Effect.gen(function* draining() {
-    yield* Effect.forEach(
-      yield* brain.read(threadsWaitingRead),
-      (thread) => Effect.ignore(kick(thread)),
-      { concurrency: DRAIN_STARTS, discard: true },
-    )
+    yield* Effect.forEach(yield* brain.read(threadsWaitingRead), kickSoon, {
+      concurrency: DRAIN_STARTS,
+      discard: true,
+    })
   })
 
   // A machine linking in (the core just restarted, or it came back) takes what waits at once, not
@@ -2442,15 +2716,18 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         yield* ingest([event(`updates:${id}`, ThreadUpdates.type, { thread: id, on: true })])
       }
       // Start it unless a first try already did.
-      yield* lock(id).withPermit(
-        Effect.gen(function* startingTask() {
-          const t = yield* read(id)
-          const waits = yield* brain.read(waitingForRead, id)
-          // No host now: it waits, queued, and starts once one can.
-          if (t?.status === "idle" && !lives.get(id)?.turn && waits.length === 0) {
-            yield* Effect.catchTag(start(id, a.task, ""), "NoHost", () => Effect.void)
-          }
-        }),
+      yield* patient(
+        lock(id).withPermit(
+          Effect.gen(function* startingTask() {
+            const t = yield* read(id)
+            const waits = yield* brain.read(waitingForRead, id)
+            // No host now: it waits, queued, and starts once one can.
+            if (t?.status === "idle" && !lives.get(id)?.turn && waits.length === 0) {
+              yield* Effect.catchTag(start(id, a.task, ""), "NoHost", () => Effect.void)
+            }
+          }),
+        ),
+        patience.sendMs,
       )
       return info(yield* owned(parent, id))
     }).pipe(
@@ -2470,10 +2747,16 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     Effect.gen(function* cancelling() {
       const t = yield* cancellable(parent, task)
       const children = yield* brain.read(childrenRead, task)
-      for (const c of children) {
-        yield* Effect.ignore(cancelTask(task, c.thread, why))
-      }
+      yield* Effect.forEach(children, (c) => Effect.ignore(cancelTask(task, c.thread, why)), {
+        concurrency: "unbounded",
+        discard: true,
+      })
       yield* stop(task)
+      // Its process goes too, whether or not it answered: nothing more is asked of it.
+      const live = lives.get(task)
+      if (live !== undefined) {
+        yield* live.turn ? force(task) : close(live)
+      }
       yield* ingest([
         event(`dropped:${task}:${crypto.randomUUID()}`, TaskDropped.type, {
           task,
@@ -2500,7 +2783,17 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           return yield* Effect.fail(refusal)
         }
       }
-      yield* Effect.catchTag(send(task, text), "NoHost", () => Effect.void)
+      // Recorded before it's sent: one its program never takes goes in with the next that does.
+      const id = `steer:${task}:${crypto.randomUUID()}`
+      const sent = yield* patient(
+        Effect.catchTag(send(task, text, { id }), "NoHost", () => Effect.void),
+        patience.kickMs,
+      )
+      if (Option.isNone(sent)) {
+        return yield* Effect.fail(
+          `${task} hasn't taken it in ${secs(patience.kickMs)} s: its program doesn't answer, or is still starting. Your message is kept and reaches it once it does, or once its program is restarted (by itself, within minutes), so don't send it again. task_cancel ends it either way.`,
+        )
+      }
       return info(yield* known(task))
     }).pipe(
       Effect.mapError((e) => {
@@ -2645,7 +2938,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
     send,
     warm: (thread, options) => Effect.asVoid(warm(thread, options)),
     wake,
-    kick: (thread) => Effect.asVoid(Effect.ignore(kick(thread))),
+    kick: kickSoon,
     interrupt,
     stop,
     woken: (thread) => lives.get(thread)?.turn?.woken ?? false,

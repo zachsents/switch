@@ -183,6 +183,8 @@ export const TROUBLE = [
   "push:",
   "alarm:",
   "triage-gap:",
+  // A reactor that reads nothing though events land (expect.ts).
+  "still:",
   "regressed:",
   "unsaved:",
   // An error a part of Switch reported, one spiking, a part gone silent (core errors-watch.ts).

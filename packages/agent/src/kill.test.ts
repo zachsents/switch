@@ -56,3 +56,26 @@ test.skipIf(process.platform === "win32")(
     }
   },
 )
+
+test.skipIf(process.platform === "win32")(
+  "kill ends the process itself when ps can't run",
+  async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "kill-"))
+    const machine = localMachine(dir)
+    const proc = await Effect.runPromise(
+      machine.spawn(["/bin/sh", "-c", "exec sleep 30"], { cwd: dir, env: {} }),
+    )
+    // As on a machine out of processes, memory or network buffers.
+    const spawning = spyOn(Bun, "spawn").mockImplementation(() => {
+      throw new Error("spawn EAGAIN")
+    })
+    try {
+      proc.kill("SIGKILL")
+      expect(await Promise.race([proc.exited, Bun.sleep(5000)])).toBe(137)
+    } finally {
+      spawning.mockRestore()
+      machine.awake?.(false)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)

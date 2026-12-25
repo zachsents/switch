@@ -23,7 +23,7 @@ export {
   getExpectation,
   openExpectations,
 } from "./expect.ts"
-export type { Expectation, ExpectationStatus } from "./expect.ts"
+export type { ExpectConfig, Expectation, ExpectationStatus } from "./expect.ts"
 export {
   Abilities,
   FILLER,
