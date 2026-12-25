@@ -1,4 +1,4 @@
-export { ClaudeCode } from "./claude-code.ts"
+export { ClaudeCode, OnServer } from "./claude-code.ts"
 export { Models } from "./models.ts"
 export type { ImageRequest, ModelsShape, Pictures } from "./models.ts"
 export {

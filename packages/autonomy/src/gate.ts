@@ -32,7 +32,7 @@ import {
   TurnId,
 } from "@switch/brain"
 import type { Projection } from "@switch/brain"
-import { Models } from "@switch/models"
+import { Models, OnServer } from "@switch/models"
 import type { Question, Role, Tier } from "@switch/models"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 
@@ -1180,10 +1180,19 @@ export const reading = (exit: Exit, input: Reading) =>
       .toSorted((a, b) => (probabilities[b.name] ?? 0) - (probabilities[a.name] ?? 0))
       .slice(0, SECOND_LOOK)
     const found =
-      ruled.length === 0 ? null : yield* secondLook(input.text, ruled, input.approved ?? "")
+      ruled.length === 0
+        ? null
+        : yield* secondLook(input.text, ruled, input.approved ?? "").pipe(
+            Effect.provideService(OnServer, exit === "reply"),
+          )
     const broken = found === null ? undefined : ruled[found.rule - 1]
     const named = past.find((c) => c.named === true)
-    const conflict = named === undefined ? null : yield* planLook(input.text, input.context.trim())
+    const conflict =
+      named === undefined
+        ? null
+        : yield* planLook(input.text, input.context.trim()).pipe(
+            Effect.provideService(OnServer, exit === "reply"),
+          )
     const acted = [
       ...past.filter((c) => c.rule === undefined && c.named !== true),
       ...(named === undefined || conflict === null

@@ -210,6 +210,8 @@ export interface SendOptions {
   /** A pinned account for a one-shot completion. */
   readonly account?: string
   readonly eligibleAccounts?: ReadonlySet<string>
+  /** A completion the core's server may run, while it has a place for one. */
+  readonly onServer?: boolean
   /** Images the message carries, for the model to see. */
   readonly images?: readonly Image[]
   /** For the agent beside the user's words, not one of them: in the message's delta block. */
@@ -1033,6 +1035,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const once = new Set<string>()
   const completionAccounts = new Map<string, string>()
   const completionEligible = new Map<string, ReadonlySet<string>>()
+  const completionOnServer = new Set<string>()
   /** Waiting work they've been told of this run (each is told once, by its key, across runs too). */
   const told = new Set<number>()
   /** Since when each thread's work has found every host at a limit, until a turn of it starts. */
@@ -1383,6 +1386,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       once.delete(t.thread.thread)
       completionAccounts.delete(t.thread.thread)
       completionEligible.delete(t.thread.thread)
+      completionOnServer.delete(t.thread.thread)
       const { parent } = t.thread
       if (parent !== null && end.status !== "interrupted") {
         yield* fork(kickSoon(parent))
@@ -1860,6 +1864,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         new Set(folders.keys()),
         pinned ?? s.account,
         eligible,
+        completionOnServer.has(t.thread),
       )
     // Every account of its subscription at its limit: it moves to the overflow's, tier for tier,
     // rather than wait. Its next turn goes back once one has room.
@@ -2181,6 +2186,9 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
                 if (options.eligibleAccounts !== undefined) {
                   completionEligible.set(thread, options.eligibleAccounts)
                 }
+                if (options.onServer === true) {
+                  completionOnServer.add(thread)
+                }
                 if (options.account !== undefined) {
                   completionAccounts.set(thread, options.account)
                 }
@@ -2215,6 +2223,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
                   once.delete(thread)
                   completionAccounts.delete(thread)
                   completionEligible.delete(thread)
+                  completionOnServer.delete(thread)
                 })
               : Effect.void,
           ),

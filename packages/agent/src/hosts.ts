@@ -550,6 +550,7 @@ export interface HostsShape {
     folders?: ReadonlySet<string>,
     account?: string,
     eligible?: ReadonlySet<string>,
+    onServer?: boolean,
   ) => Effect.Effect<Host, NoHost>
   readonly begin: (id: string) => Effect.Effect<void>
   readonly end: (id: string) => Effect.Effect<void>
@@ -587,7 +588,7 @@ const windowsKey = (ws: readonly Window[]) =>
 
 /**
  * A machine that takes no turns, its logins only lent: a server that keeps the core alone. It runs
- * the core's own completions (triage, gates, judges), a few at a time (SERVER_COMPLETIONS).
+ * only triage and the reply checks (`onServer`), a few at a time (SERVER_COMPLETIONS).
  */
 export const NO_TURNS = "no-turns"
 
@@ -739,20 +740,20 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
         lender = f
         relend()
       }),
-    pick: (prefer, provider, folders, wanted, eligible) =>
+    pick: (prefer, provider, folders, wanted, eligible, onServer = false) =>
       Effect.suspend(() => {
         const now = Date.now()
         const want = wanted === undefined ? undefined : account(wanted)
-        // A completion (`eligible`) runs on the core's server while it has a place for one, and
-        // never past that. A turn runs on a machine that takes none only when no other heard now
-        // can, once the core is past its restart (a machine asleep or gone would hold it for as
-        // long as it's away), and never on one that only serves.
-        const completion = eligible !== undefined
-        const spare = completion || now - since >= NO_TURNS_AFTER_MS
+        // What replies wait on (`onServer`) runs on the core's server while it has a place for one,
+        // and never past that. Anything else runs on a machine that takes no turns only when no
+        // other heard now can: a completion (`eligible`) at once, a turn once the core is past its
+        // restart (a machine asleep or gone would hold it for as long as it's away); and never on
+        // one that only serves.
+        const spare = eligible !== undefined || now - since >= NO_TURNS_AFTER_MS
         const fit = all().filter(
           (h) =>
-            (completion || !h.machine.provides.includes("service-only")) &&
-            !(completion && serverFull(h.machine, now)) &&
+            (onServer || !h.machine.provides.includes("service-only")) &&
+            !(onServer && serverFull(h.machine, now)) &&
             (spare || !h.machine.provides.includes(NO_TURNS)) &&
             (provider === undefined || providerOf(h) === provider) &&
             (want === undefined || accountOfHost(h) === want) &&
@@ -761,7 +762,7 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
         // A machine not heard now (asleep) would only hold the turn until its link drops.
         const heard = fit.filter((h) => h.machine.reachable?.() !== false)
         const turning = heard.filter((h) => !h.machine.provides.includes(NO_TURNS))
-        const served = completion
+        const served = onServer
           ? heard.filter((h) => {
               const s = state(h, now)
               return (
@@ -810,7 +811,7 @@ const makeHosts = (initial: readonly Host[]): HostsShape => {
         )
         if (first) {
           const m = first.host.machine
-          if (completion && m.provides.includes(NO_TURNS)) {
+          if (onServer && m.provides.includes(NO_TURNS)) {
             placing.set(m.id, [...placed(m.id, now), now])
           }
           return Effect.succeed(first.host)

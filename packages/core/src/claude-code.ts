@@ -4,7 +4,7 @@
 import { carriedOn, Sessions } from "@switch/agent"
 import type { NoHost, SessionsShape } from "@switch/agent"
 import { Brain, completionThread, defineRead } from "@switch/brain"
-import { ClaudeCode, ModelError } from "@switch/models"
+import { ClaudeCode, ModelError, OnServer } from "@switch/models"
 import { Context, Data, Deferred, Effect, Layer } from "effect"
 import { COUNTED } from "./errors.ts"
 import { fallbacks } from "./preread.ts"
@@ -115,6 +115,7 @@ export const claudeCodeLayer = Layer.effect(
       }) =>
         Effect.gen(function* running() {
           const sessions = yield* Deferred.await(late)
+          const onServer = yield* OnServer
           // Each try its own thread: one that found no host never started.
           const once = Effect.suspend(() => {
             const thread = completionThread()
@@ -145,6 +146,7 @@ export const claudeCodeLayer = Layer.effect(
                   permissions: { tools: [], mode: "dontAsk", delegate: false },
                   once: true,
                   eligibleAccounts,
+                  onServer,
                 },
               )
               const end = yield* sessions.ended(turn)
