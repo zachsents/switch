@@ -17,7 +17,7 @@ import { AppEvents, CALLER, defineApp, serve, tool } from "switch-ext-kit"
 import type { CallerShape } from "switch-ext-kit"
 import { Effect, Layer, Schema } from "effect"
 
-import { unheard, updateTool } from "./app.ts"
+import { unheard, updateTool, waitTool } from "./app.ts"
 import { ItemWidgets } from "./item-widgets.ts"
 
 const app = defineApp<Brain | Blobs | Hosts | ItemWidgets>({
@@ -29,6 +29,7 @@ const app = defineApp<Brain | Blobs | Hosts | ItemWidgets>({
       Effect.fail(new Error("disk full")),
     ),
     updateTool,
+    waitTool,
   ],
 })
 
@@ -92,6 +93,47 @@ test("an update the core says a turn made is that turn's, with no record of it y
   expect(textOf(result)).not.toContain("works from a task's turn")
   expect(fails(result)).toBe(false)
 })
+
+// Dec 24: 33 waits in four days gave minutes alone, and a few a name of their own for what to wait
+// for; "Give an id or a query" sent them to search for the tool or to give up. These are the calls.
+const NOTHING_NAMED: readonly Record<string, unknown>[] = [
+  { minutes: 4 },
+  { seconds: 120 },
+  { for: "the format landing to end", seconds: 90 },
+  { for: { record: "script loads-check", field: "ended_at" }, timeout_s: 200 },
+  {
+    when: { from: "events", where: [{ field: "type", op: "==", value: "deploy.landed" }] },
+    minutes: 4,
+  },
+]
+
+for (const args of NOTHING_NAMED) {
+  test(`a wait of ${JSON.stringify(args)} is told what a wait takes, at once`, async () => {
+    const result = await answers("wait", args)
+    expect(result.isError).toBe(true)
+    expect(fails(result)).toBe(false)
+    expect(textOf(result)).toContain("Say what to wait for")
+    expect(textOf(result)).toContain("Your own background command or agent needs no wait")
+  })
+}
+
+const decodeCall = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+)
+
+test("the call a refused wait is shown is one that waits", async () => {
+  const shown = /such as (?<call>\{.*?"minutes":\d+\})/u.exec(
+    textOf(await answers("wait", { minutes: 4 })),
+  )
+  const args = decodeCall(shown?.groups?.call)
+  const result = await answers(
+    "wait",
+    { ...args, minutes: 0.01 },
+    { thread: "task-1", space: null },
+  )
+  expect(result.isError).not.toBe(true)
+  expect(textOf(result)).toContain('"ended":"timeout"')
+}, 20_000)
 
 test("a tool that breaks still counts as failing", async () => {
   expect(fails(await answers("broken"))).toBe(true)

@@ -517,15 +517,29 @@ Setting the same \`what\` again, or giving one's \`id\` (as listed), moves it; \
 const WAIT_MINUTES = 2
 const WAIT_MAX = 4
 
-const wait = tool(
+/**
+ * What a wait that names nothing is told. Those read (Dec 24) meant their own background command or
+ * agent, or a file one was writing: the first two come back by themselves, a file takes a script.
+ */
+const WAIT_FOR = `Say what to wait for, minutes alone is no wait: id (an expectation's or an action item's) or query, such as {"query":{"from":"events","where":[{"field":"type","value":"script.ended"},{"field":"payload.script","value":"<name>"}]},"minutes":${WAIT_MAX}}. Your own background command or agent needs no wait: go on with other work, or end your turn, and its end brings you back. A file, a port or a page: a script (scripts_set) that ends when it's there, then expect on its script.ended.`
+
+export const waitTool = tool(
   "wait",
   {
-    description: `Only for what comes out within ${WAIT_MAX} minutes, while you hold this turn: an expectation (its id) wakes or closes, an action item (its id) closes, or a query (as brain_query takes; on the log, only events after now count) finds rows. Gives way when the user speaks. minutes: default ${WAIT_MINUTES}, at most ${WAIT_MAX}; past it, it answers timeout. For anything longer or unsure (a task, a build, a reply, a print), don't wait: set expect with when and end your turn; you're woken when it comes.`,
+    description: `Only for what comes out within ${WAIT_MAX} minutes, while you hold this turn. Give id or query, never minutes alone: an expectation (its id) wakes or closes, an action item (its id) closes, or a query (as brain_query takes; on the log, only events after now count) finds rows. Gives way when the user speaks. minutes: default ${WAIT_MINUTES}, at most ${WAIT_MAX}; past it, it answers timeout. Your own background command or agent needs no wait: its end brings you back. For anything longer or unsure (a task, a build, a reply, a print), don't wait: set expect with when and end your turn; you're woken when it comes.`,
     readOnly: true,
     input: Schema.Struct({
-      id: Schema.optionalKey(Schema.String),
-      query: Schema.optionalKey(Query),
-      minutes: Schema.optionalKey(Schema.Finite),
+      id: Schema.optionalKey(
+        Schema.String.annotate({
+          description: "An expectation's or an action item's. This or query is needed.",
+        }),
+      ),
+      query: Schema.optionalKey(
+        Query.annotate({ description: "What to find, as brain_query takes it. This or id." }),
+      ),
+      minutes: Schema.optionalKey(
+        Schema.Finite.annotate({ description: "How long at most, with id or query." }),
+      ),
     }),
   },
   (input) =>
@@ -551,8 +565,7 @@ const wait = tool(
         q = { from: "items", where: [{ field: "id", op: "==", value: input.id }] }
       } else {
         return yield* new Rejected({
-          reason:
-            input.id === undefined ? "Give an id or a query" : `No expectation or item ${input.id}`,
+          reason: input.id === undefined ? WAIT_FOR : `No expectation or item ${input.id}`,
           check: true,
         })
       }
@@ -2107,7 +2120,7 @@ export const autonomyApp = defineApp<
     updateTool,
     nothingTool,
     readingQueries(expect, ["when", "check"]),
-    readingQueries(wait, ["query"]),
+    readingQueries(waitTool, ["query"]),
     surpriseTool,
     item,
     closeItem,

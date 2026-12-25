@@ -17,7 +17,8 @@ import { isJson } from "switch-ext-kit"
 const COMMON: Readonly<Record<string, string>> = {
   autonomy_expect:
     'be woken to do `what`: once `when`, a brain_query, finds something new ({"from":"events","where":[{"field":"type","op":"==","value":"script.ended"},{"field":"payload.script","op":"==","value":"<name>"}]}); once `item` is answered; or at `by` with its `source`. `drop` with its id or `what` cancels',
-  autonomy_wait: "the same within this turn, at most 4 minutes",
+  autonomy_wait:
+    "hold this turn, at most 4 minutes, until `id` (an expectation or item) closes or `query` (a brain_query, as expect's `when`) finds something new. Never `minutes` alone, and not for your own background command or agent: go on, or end your turn, and its end brings you back",
   autonomy_say: "to the user, `files` by path",
   autonomy_nothing: "end the turn with nothing for the user",
   autonomy_close_item: "take an item out of the user's queue",
@@ -65,6 +66,12 @@ const OWN = new Set([
   "task_steer",
 ])
 
+/**
+ * Arguments of which a call needs one, which a schema's `required` can't say. Listed as left out at
+ * will, autonomy_wait's were: 33 calls in four days gave minutes alone (Dec 24).
+ */
+const ONE_OF: Readonly<Record<string, readonly string[]>> = { autonomy_wait: ["id", "query"] }
+
 /** An argument by name, with its choices when they're few. */
 const argument = (name: string, schema: unknown, needed: boolean) => {
   const choices = isJson(schema) && Array.isArray(schema.enum) ? schema.enum : []
@@ -75,9 +82,13 @@ const argument = (name: string, schema: unknown, needed: boolean) => {
 /** A tool as a call of it reads: its arguments, the needed ones first. */
 export const signature = (t: Tool) => {
   const needed = new Set(t.inputSchema.required)
-  const all = Object.entries(t.inputSchema.properties ?? {}).filter(([n]) => n !== "bypass")
+  const either = ONE_OF[t.name] ?? []
+  const all = Object.entries(t.inputSchema.properties ?? {}).filter(
+    ([n]) => n !== "bypass" && !either.includes(n),
+  )
   const args = [...all.filter(([n]) => needed.has(n)), ...all.filter(([n]) => !needed.has(n))]
-  return `${t.name}(${args.map(([n, s]) => argument(n, s, needed.has(n))).join(", ")})`
+  const said = args.map(([n, s]) => argument(n, s, needed.has(n)))
+  return `${t.name}(${[...(either.length > 0 ? [either.join(" | ")] : []), ...said].join(", ")})`
 }
 
 /** The common tools among `tools`, a line each, for call_tool's description. */
@@ -118,7 +129,7 @@ export const ownTool = (asked: string) => {
   const name = [...OWN].find((n) => asked === n || asked.endsWith(`_${n}`))
   return name === undefined
     ? null
-    : `${name} isn't an app's tool: call mcp__switch__${name}, already listed to you`
+    : `${name} isn't an app's tool: call mcp__switch__${name} itself, not through call_tool. If you haven't it, this work may not delegate`
 }
 
 /** What a call of no tool is told: the one it meant, whole, so the next call needs no search. */
