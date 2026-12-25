@@ -9,8 +9,8 @@ import path from "node:path"
 import { CUT_OFF, Hosts, Sessions, STOPPED, ThreadOpened } from "@switch/agent"
 import type { Host, Machine, Patience, Proc, SessionsShape } from "@switch/agent"
 import { Brain, EventId, ThreadId } from "@switch/brain"
-import type { Incoming } from "@switch/brain"
-import { Effect, Layer, ManagedRuntime } from "effect"
+import type { EventDef, Incoming } from "@switch/brain"
+import { Effect, Layer, ManagedRuntime, Result } from "effect"
 
 import { brainParts } from "./server.ts"
 
@@ -19,6 +19,7 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
+const EVENTS = brainParts.flatMap((p) => p.events)
 const SPACE = ThreadId.make("space:home")
 const ASTRA = "codex:gpt-6.3-astra"
 const encoder = new TextEncoder()
@@ -37,6 +38,8 @@ const parse = (s: string): unknown => JSON.parse(s)
 interface Fake {
   readonly sent: unknown[]
   readonly signals: string[]
+  /** A message on its stdout. */
+  readonly say: (m: object) => void
   /** A line on its stderr. */
   readonly log: (line: string) => void
 }
@@ -46,12 +49,16 @@ const program = (fakes: Fake[], answer: (m: unknown) => object | null): Proc => 
   const exited = Promise.withResolvers<number>()
   const out = new TransformStream<Uint8Array, Uint8Array>()
   const err = new TransformStream<Uint8Array, Uint8Array>()
-  const outs = [out.writable.getWriter(), err.writable.getWriter()]
+  const stdout = out.writable.getWriter()
+  const stderr = err.writable.getWriter()
   const fake: Fake = {
     sent: [],
     signals: [],
+    say: (m) => {
+      stdout.write(encoder.encode(`${JSON.stringify(m)}\n`)).catch(() => null)
+    },
     log: (line) => {
-      outs[1]?.write(encoder.encode(`${line}\n`)).catch(() => null)
+      stderr.write(encoder.encode(`${line}\n`)).catch(() => null)
     },
   }
   fakes.push(fake)
@@ -62,7 +69,7 @@ const program = (fakes: Fake[], answer: (m: unknown) => object | null): Proc => 
       fake.sent.push(m)
       const reply = answer(m)
       if (reply !== null) {
-        outs[0]?.write(encoder.encode(`${JSON.stringify(reply)}\n`)).catch(() => null)
+        fake.say(reply)
       }
     },
     end: () => {},
@@ -72,7 +79,7 @@ const program = (fakes: Fake[], answer: (m: unknown) => object | null): Proc => 
     kill: (signal = "SIGTERM") => {
       fake.signals.push(signal)
       if (signal === "SIGKILL") {
-        for (const w of outs) {
+        for (const w of [stdout, stderr]) {
           w.close().catch(() => null)
         }
         exited.resolve(137)
@@ -136,10 +143,11 @@ const run = async (
   model: string,
   patience: Partial<Patience>,
   body: (sessions: SessionsShape) => Promise<void>,
+  events: readonly EventDef[] = EVENTS,
 ) => {
   const brain = Brain.layer({
     path: file,
-    events: brainParts.flatMap((p) => p.events),
+    events,
     projections: brainParts.flatMap((p) => p.projections),
     commands: brainParts.flatMap((p) => p.commands),
   })
@@ -171,6 +179,14 @@ const rows = <T>(file: string, sql: string) => {
     db.close()
   }
 }
+
+/** How each turn ended, in order. */
+const ends = (file: string) =>
+  rows<{ status: string; result: string }>(
+    file,
+    `SELECT json_extract(payload, '$.status') AS status, json_extract(payload, '$.result') AS result
+     FROM events WHERE type = 'turn.ended' ORDER BY seq`,
+  )
 
 const until = async (done: () => boolean, tries = 200): Promise<void> => {
   if (!done() && tries > 0) {
@@ -290,12 +306,7 @@ test("one that goes deaf mid-turn is replaced and its turn carries on; one at wo
     await until(() => (fakes[1]?.sent.length ?? 0) > 0, 400)
     expect(fakes[0]?.signals).toEqual(["SIGKILL"])
     expect(JSON.stringify(fakes[1]?.sent)).toContain("film the walkthrough")
-    const ends = rows<{ status: string; result: string }>(
-      file,
-      `SELECT json_extract(payload, '$.status') AS status, json_extract(payload, '$.result') AS result
-       FROM events WHERE type = 'turn.ended' ORDER BY seq`,
-    )
-    expect(ends).toEqual([{ status: "interrupted", result: CUT_OFF }])
+    expect(ends(file)).toEqual([{ status: "interrupted", result: CUT_OFF }])
     // The next one is asked again and again as it works, and goes on.
     await Bun.sleep(3000)
     const asks = (fakes[1]?.sent ?? []).filter((m) => at(m, "type") === "control_request")
@@ -334,13 +345,7 @@ test("a Codex whose stdout fails partway through a turn is ended at once, and it
     const carried = JSON.stringify(sent.find((m) => at(m, "method") === "turn/start"))
     expect(carried).toContain("film the walkthrough")
     expect(carried).toContain("the render landed")
-    expect(
-      rows(
-        file,
-        `SELECT json_extract(payload, '$.status') AS status, json_extract(payload, '$.result') AS result
-         FROM events WHERE type = 'turn.ended' ORDER BY seq`,
-      ),
-    ).toEqual([{ status: "interrupted", result: CUT_OFF }])
+    expect(ends(file)).toEqual([{ status: "interrupted", result: CUT_OFF }])
     // One that quotes the line and still answers is at work: it's left alone.
     fakes[1]?.log(FAILED_WRITE)
     await Bun.sleep(6000)
@@ -367,3 +372,49 @@ test("a Codex that goes deaf with no word of it is asked, and ended; one at work
     expect(fakes).toHaveLength(2)
   })
 }, 60_000)
+
+// Dec 13: an event the brain refused ended the reading of eight tasks' programs, not the tasks.
+const COMPLETED = {
+  method: "turn/completed",
+  params: { turn: { id: "turn", status: "completed" } },
+}
+for (const [type, said] of [
+  ["turn.delta", { method: "item/agentMessage/delta", params: { delta: "Filmed. " } }],
+  ["turn.ended", COMPLETED],
+] as const) {
+  test(`a turn whose ${type} can't be written is ended, and carries on in a new process`, async () => {
+    const file = path.join(dir, `${type}.db`)
+    const fakes: Fake[] = []
+    const host: Host = {
+      id: "box:codex",
+      provider: "codex",
+      machine: machine(fakes, () => codex([])),
+    }
+    // The next event of this type is refused, once.
+    let refused = ""
+    const events = EVENTS.map((def): EventDef => ({
+      ...def,
+      check: (payload) => {
+        if (def.type !== refused) {
+          return def.check(payload)
+        }
+        refused = ""
+        return Result.fail("refused")
+      },
+    }))
+    const body = async (sessions: SessionsShape) => {
+      await Effect.runPromise(Effect.orDie(sessions.send(SPACE, "film the walkthrough")))
+      // A chat's turn that ends with no choice made goes back once, so its next end is its last.
+      fakes[0]?.say(COMPLETED)
+      await until(() => methods(fakes[0]).filter((m) => m === "turn/start").length === 2)
+      refused = type
+      fakes[0]?.say(said)
+      await until(() => methods(fakes[1]).includes("turn/start"), 400)
+      expect(fakes[0]?.signals).toEqual(["SIGKILL"])
+      const carried = fakes[1]?.sent.find((m) => at(m, "method") === "turn/start")
+      expect(JSON.stringify(carried)).toContain("film the walkthrough")
+      expect(ends(file)).toEqual([{ status: "interrupted", result: CUT_OFF }])
+    }
+    await run(file, host, ASTRA, {}, body, events)
+  }, 60_000)
+}
