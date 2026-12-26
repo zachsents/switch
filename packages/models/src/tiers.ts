@@ -14,9 +14,8 @@
 //   gpt-6.2-sol); `codex exec -m gpt-6.3-astra` answers on a ChatGPT login. OpenAI publishes no
 //   separate price for it yet: it's priced as GPT-6 Astra.
 // - Antigravity: antigravity.google/docs/models and aistudio.google.com/docs/pricing. Gemini 4
-//   Neon is the default for new conversations; Carbon is Ultra-only. T3 Code's manifest lists
-//   gemini-4-carbon, gemini-4-argon and gemini-3.8-flash. Not checked against `agy` here: no
-//   Antigravity sign-in on this Mac. agy names effort in the id ("gemini-4-neon-xhigh").
+//   Neon is the default for new conversations; mid and light are Carbon and Hydrogen, as
+//   `agy models` lists them (1.5.29, Dec 2026); it offers no Argon or 3.8 Flash. agy names effort in the id ("gemini-4-neon-xhigh").
 
 export type Tier = "heavy" | "mid" | "light"
 export const TIERS: readonly Tier[] = ["heavy", "mid", "light"]
@@ -121,8 +120,8 @@ export const tiers: Readonly<Record<Subscription, Readonly<Record<Tier, TierMode
   },
   antigravity: {
     heavy: { id: "gemini-4-neon", price: price(3, 0.15, 0, 15) },
-    mid: { id: "gemini-4-argon", price: price(2, 0.1, 0, 10) },
-    light: { id: "gemini-3.8-flash", price: price(0.75, 0.075, 0, 3.75) },
+    mid: { id: "gemini-4-carbon", price: price(2, 0.1, 0, 10) },
+    light: { id: "gemini-4-hydrogen", price: price(1.5, 0.075, 0, 7.5) },
   },
 }
 

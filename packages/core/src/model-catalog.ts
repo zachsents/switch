@@ -154,6 +154,30 @@ const codexModels = (host: Host) =>
       ),
     )
   })
+/** agy's Gemini models, listed only when signed in; a turn adds the effort to the id. */
+const antigravityModels = (host: Host) =>
+  Effect.gen(function* listing() {
+    const { configDir, ...login } = host
+    const listed = yield* read(
+      {
+        ...login,
+        // As a turn runs it: each login's sign-in in its own GEMINI_HOME, and never a new one.
+        machine: {
+          ...host.machine,
+          env: {
+            ...host.machine.env,
+            GEMINI_HOME: configDir ?? path.join(host.machine.home, ".gemini"),
+            AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+            SSH_CONNECTION: host.machine.env.SSH_CONNECTION ?? "127.0.0.1 0 127.0.0.1 0",
+            BROWSER: "/usr/bin/false",
+          },
+        },
+      },
+      ["agy", "models"],
+    )
+    const ids = listed.matchAll(/^(?<id>gemini-\S+?)-(?:low|medium|high|xhigh)\t/gmu)
+    return [...new Set([...ids].map((m) => m.groups?.id ?? ""))]
+  })
 const probeOtherAcp = (host: Host, provider: string) => {
   const commands: Readonly<Record<string, string>> = { kiro: "kiro-cli" }
   const argumentsByProvider: Readonly<Record<string, readonly string[]>> = {
@@ -207,6 +231,9 @@ export const probeAccount = (host: Host) =>
         raw === ""
           ? []
           : ["default", ...Schema.decodeUnknownSync(Schema.fromJsonString(FxModels))(raw).ids]
+    } else if (provider === "antigravity") {
+      models = yield* antigravityModels(host)
+      available = models.length > 0
     } else if (provider === "cursor") {
       const state = yield* cursorProbe(host)
       return { host: host.id, provider, ...state }

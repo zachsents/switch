@@ -364,8 +364,9 @@ const start = (s: Start) =>
         }
       }
       model = modelFor(available, s.model, s.effort)
-      await request("session/set_model", { sessionId: session, modelId: model })
-      return null
+      // Refused, the turn would run on agy's default model under this one's name.
+      const set = await request("session/set_model", { sessionId: session, modelId: model })
+      return set.error === undefined ? null : `Antigravity: ${str(obj(set.error).message)}`
     })
 
     const fail = (uuid: string) => {
