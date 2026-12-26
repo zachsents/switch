@@ -228,7 +228,11 @@ scratch() {
 }
 
 place() {
-  if [ "$OS" = Darwin ]; then rm -rf "$2/$(basename "$1")" && mv "$1" "$2/"; return; fi
+  if [ "$OS" = Darwin ]; then
+    [ ! -d "$1" ] || rm -rf "$2/$(basename "$1")"
+    mv -f "$1" "$2/"
+    return
+  fi
   python3 -c 'import mmap, os, shutil, stat, sys, time
 B = 1 << 22
 RATE = 40 << 20
@@ -282,11 +286,18 @@ def put(src, dst):
     os.chmod(dst, mode)
     os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
 src, into = sys.argv[1:]
-dst = os.path.join(into, os.path.basename(src.rstrip("/")))
-if os.path.lexists(dst):
-    shutil.rmtree(dst) if os.path.isdir(dst) and not os.path.islink(dst) else os.remove(dst)
-put(src, dst)
-shutil.rmtree(src) if os.path.isdir(src) and not os.path.islink(src) else os.remove(src)' "$1" "$2"
+name = os.path.basename(src.rstrip("/"))
+dst = os.path.join(into, name)
+part = os.path.join(into, "." + name + ".part")
+def gone(p):
+    if os.path.lexists(p):
+        shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+gone(part)
+put(src, part)
+if os.path.isdir(dst) and not os.path.islink(dst):
+    gone(dst)
+os.replace(part, dst)
+gone(src)' "$1" "$2"
 }
 
 size() {

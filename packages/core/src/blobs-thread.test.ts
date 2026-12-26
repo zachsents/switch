@@ -111,11 +111,13 @@ test("a big file read as fast as the disk gives the thread its turns, every byte
     port: 0,
     fetch: (request) =>
       request.headers.has("range")
-        ? new Response(paced(blob.slice(5, 5 + 300 * MiB)), {
+        ? new Response(paced(file, 5, 5 + 300 * MiB), {
             status: 206,
             headers: { "Content-Length": String(300 * MiB) },
           })
-        : new Response(paced(blob), { headers: { "Content-Length": String(blob.size) } }),
+        : new Response(paced(file, 0, blob.size), {
+            headers: { "Content-Length": String(blob.size) },
+          }),
   })
   try {
     let whole = ""

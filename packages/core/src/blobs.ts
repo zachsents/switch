@@ -137,7 +137,7 @@ const get = (blobs: BlobsShape) => async (request: Request) => {
   }
   const range = RANGE.exec(request.headers.get("range") ?? "")
   if (range === null) {
-    return new Response(paced(file), {
+    return new Response(paced(at, 0, file.size), {
       headers: { ...headers, "Content-Length": String(file.size) },
     })
   }
@@ -152,7 +152,7 @@ const get = (blobs: BlobsShape) => async (request: Request) => {
       headers: { ...headers, "Content-Range": `bytes */${size}` },
     })
   }
-  return new Response(paced(file.slice(start, end + 1)), {
+  return new Response(paced(at, start, end + 1), {
     status: 206,
     headers: {
       ...headers,
@@ -235,7 +235,7 @@ const light = (blobs: BlobsShape) => async (request: Request) => {
   }
   const gz = Bun.file(kept)
   if ((request.headers.get("accept-encoding") ?? "").includes("gzip")) {
-    return new Response(paced(gz), {
+    return new Response(paced(kept, 0, gz.size), {
       headers: { ...headers, "Content-Encoding": "gzip", "Content-Length": String(gz.size) },
     })
   }

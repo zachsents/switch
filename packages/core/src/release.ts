@@ -79,6 +79,9 @@ export const noteTarget = (dir: string, target: string) => {
   }
 }
 
+/** A build's size in bytes, in a header of its own: Bun drops a streamed body's Content-Length. */
+const SIZE = "Switch-Size"
+
 /**
  * GET /hosts/build?target=linux-x64[&release=<sha>]: a release's build for a target (the core's own
  * unless named), to a host's credential.
@@ -98,9 +101,9 @@ export const buildRoute = HttpRouter.add("GET", "/hosts/build", (request) =>
       release,
       target.startsWith("darwin-") ? `host-${target}.zip` : `host-${target}.tar.gz`,
     )
-    const file = Bun.file(archive)
+    const { size } = Bun.file(archive)
     return existsSync(archive)
-      ? passed(new Response(paced(file), { headers: { "Content-Length": String(file.size) } }))
+      ? passed(new Response(paced(archive, 0, size), { headers: { [SIZE]: String(size) } }))
       : HttpServerResponse.text("No such build", { status: 404 })
   }),
 )
@@ -181,7 +184,8 @@ const fetchBuild = async (url: string, release: string, file: string) =>
     }
   })
 
-const download = async (url: string, release: string, file: string) => {
+/** One try at a build. One that ends short of the size the core said was dropped, not a bad build. */
+export const download = async (url: string, release: string, file: string) => {
   const build = new URL(url)
   const token = build.searchParams.get("token") ?? ""
   build.protocol = build.protocol === "wss:" ? "https:" : "http:"
@@ -196,11 +200,17 @@ const download = async (url: string, release: string, file: string) => {
   const bytes: ReadableStream<Uint8Array> = response.body
   const writer = Bun.file(file).writer()
   const hash = new Bun.CryptoHasher("sha256")
+  let got = 0
   for await (const chunk of bytes) {
+    got += chunk.byteLength
     hash.update(chunk)
     void writer.write(chunk)
   }
   await writer.end()
+  const size = response.headers.get(SIZE)
+  if (size !== null && got < Number(size)) {
+    throw new UnreachedError(`The download ended at ${got} of ${size} bytes`)
+  }
   return hash.digest("hex")
 }
 

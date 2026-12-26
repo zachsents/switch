@@ -1,4 +1,7 @@
 // A Web fetch handler as a route.
+import { open } from "node:fs/promises"
+import type { FileHandle } from "node:fs/promises"
+
 import { Effect } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 
@@ -11,25 +14,43 @@ const PIECE = 1024 * 1024
  * a reader as fast as the disk held the event loop the whole send (a 2 GB blob read on the NUC
  * itself, 4.4 s, Dec 19 12:40), and a stream of the file the same. Each piece here waits on its
  * read, so the thread has its turn between them.
+ *
+ * The file is opened once and read through that, so one replaced or deleted meanwhile is still sent
+ * as it was: opened again for each piece, a release's zip replaced mid-download (Dec 25 20:39) ended
+ * a host's download short. A file cut short under its reader fails the response, never ends it.
  */
-export const paced = (file: Blob) => {
-  let at = 0
+export const paced = (file: string, from: number, to: number) => {
+  let at = from
+  let opened: Promise<FileHandle> | null = null
+  const close = async () => {
+    const handle = await opened?.catch(() => null)
+    await handle?.close()
+  }
   return new ReadableStream(
     {
       type: "bytes",
       async pull(controller) {
-        if (at >= file.size) {
+        if (at >= to) {
+          await close()
           controller.close()
           return
         }
-        const piece = await file.slice(at, Math.min(at + PIECE, file.size)).bytes()
-        at += piece.byteLength
-        if (piece.byteLength === 0) {
-          controller.close()
-          return
+        try {
+          opened ??= open(file)
+          const handle = await opened
+          const piece = new Uint8Array(Math.min(PIECE, to - at))
+          const { bytesRead } = await handle.read(piece, 0, piece.byteLength, at)
+          if (bytesRead === 0) {
+            throw new Error(`${file} ended at ${at}, short of ${to}`)
+          }
+          at += bytesRead
+          controller.enqueue(piece.subarray(0, bytesRead))
+        } catch (error) {
+          await close()
+          throw error
         }
-        controller.enqueue(piece)
       },
+      cancel: close,
     },
     { highWaterMark: 0 },
   )
