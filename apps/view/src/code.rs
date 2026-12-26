@@ -205,8 +205,11 @@ impl Ui {
                     let (source, blocks) = (code(&d.node), vec![(d.node, 1)]);
                     match self.scripts.get_mut(&d.id) {
                         Some(s) if s.source == source => s.blocks = blocks,
-                        // Another script: what the one before it drew stays till it has drawn.
-                        Some(s) => *s = Script { shown: std::mem::take(&mut s.shown), ..Script::new(source, blocks, None) },
+                        // Another script is drawn at once. What the one before it drew stays till it has.
+                        Some(s) => {
+                            *s = Script { seq: s.seq.wrapping_add(1), shown: std::mem::take(&mut s.shown), ..Script::new(source, blocks, None) };
+                            self.touch();
+                        }
                         None => {
                             self.scripts.insert(d.id, Script::new(source, blocks, None));
                         }

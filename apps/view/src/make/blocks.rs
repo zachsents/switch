@@ -122,10 +122,10 @@ impl Cx<'_> {
             s.pad = [y, x, y, x];
             s.paint.bg = Some(l.bg.clone());
         });
+        // It keeps its id: what it drew is asked for by it.
         let mut under = v;
-        under.id = format!("{id}.drawn");
         under.style = Style::default();
-        let mut whole = View::new(id, Part::Over);
+        let mut whole = View::new(format!("{id}.broken"), Part::Over);
         whole.style = style;
         whole.kids = vec![under, words];
         whole
@@ -138,7 +138,7 @@ mod tests {
 
     use super::*;
     use crate::event::Effect;
-    use crate::made::{Made, find};
+    use crate::made::{Made, find, messages};
 
     fn frame() -> Frame {
         Frame { t: 0., w: 200., h: 100., scale: 2. }
@@ -171,6 +171,55 @@ mod tests {
         assert!(m.words().contains("'nothing' is not defined"), "{}", m.words());
         m.ui.fixing("n3", true);
         assert!(m.words().ends_with("Fixing…"), "{}", m.words());
+    }
+
+    /// A canvas under a word.
+    fn canvas(script: &str) -> String {
+        format!("col\n  text \"a\"\n  canvas\n    ```js\n    {script}\n    ```\n")
+    }
+
+    /// The canvas as a client has it: the view to ask the drawing of, and what moves when it's to ask again.
+    fn asked(m: &mut Made) -> (String, u32) {
+        let v = m.view();
+        match find(&v, &|v| matches!(v.part, Part::Canvas { .. })).map(|v| (v.id.clone(), &v.part)) {
+            Some((id, Part::Canvas { seq })) => (id, *seq),
+            _ => panic!("no canvas\n{}", m.outline()),
+        }
+    }
+
+    #[test]
+    fn a_canvass_next_script_is_asked_for() {
+        let mut m = Made::of(&canvas("still(() => circle(50, 50, 4, \"fg\"))"));
+        let (id, was) = asked(&mut m);
+        let before = m.ui.canvas(&id, frame());
+        m.ui.load(&messages(&canvas("still(() => circle(50, 50, 8, \"fg\"))"), &json!({})));
+        let (id, now) = asked(&mut m);
+        assert_ne!(now, was);
+        assert_ne!(m.ui.canvas(&id, frame()).ops, before.ops);
+    }
+
+    #[test]
+    fn a_mended_canvas_takes_the_place_of_what_went_wrong() {
+        let mut m = Made::of(&canvas("nothing()"));
+        m.ui.canvas("n3", frame());
+        m.wait(0.);
+        assert!(m.words().contains("'nothing' is not defined"), "{}", m.words());
+        m.ui.load(&messages(&canvas("still(() => circle(50, 50, 8, \"fg\"))"), &json!({})));
+        assert_eq!(m.words(), "a");
+        let (id, _) = asked(&mut m);
+        assert_eq!(m.ui.canvas(&id, frame()).ops.len(), 1);
+    }
+
+    #[test]
+    fn what_a_canvas_drew_stays_under_what_went_wrong_since() {
+        let mut m = Made::of(&canvas("let n = 0; frame(() => { if (n++) nothing(); clear(); circle(50, 50, 4, \"fg\") })"));
+        let drew = m.ui.canvas("n3", frame());
+        assert!(!drew.ops.is_empty());
+        m.ui.canvas("n3", frame());
+        m.wait(0.);
+        assert!(m.words().contains("'nothing' is not defined"), "{}", m.words());
+        let (id, _) = asked(&mut m);
+        assert_eq!(m.ui.canvas(&id, frame()).ops, drew.ops);
     }
 
     /// A person's words, kept and called with: what the core is told of them.
