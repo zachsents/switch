@@ -37,6 +37,8 @@
 // killall given a name, or a kill given what pgrep or ps lists in the same command. On Dec 11 and
 // Dec 21 one meant for a task's own process ended every extension on a Mac, or cut its host off from
 // them.
+// What Claude Code itself asks approval for, which no one can give in a turn, is answered by the same
+// command as its PermissionRequest hook (`--permit`): permit.ts says what may run.
 import { existsSync, lstatSync, mkdirSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -62,6 +64,7 @@ import * as Schema from "effect/Schema"
 
 import { BUDGET_MS } from "./budget.ts"
 import { maintenance } from "./maintenance.ts"
+import { beganAt, permitRefusal } from "./permit.ts"
 import { simGate } from "./sim-gate.ts"
 import { compiled } from "./self.ts"
 import { serviceRefusal, sshArgvRefusal } from "./service.ts"
@@ -212,18 +215,28 @@ export const guardHook = (
   }
 }
 
+/**
+ * The hook that answers Claude Code when it asks approval for a shell command (permit.ts). An older
+ * host's guard passes over the flag and says nothing it hears, so the command stays refused there.
+ */
+export const permitHook = (hook: string) => ({
+  matcher: "Bash",
+  hooks: [{ type: "command", command: `${hook} --permit`, timeout: 10 }],
+})
+
 const decodeInput = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       tool_name: Schema.String,
       tool_input: Schema.Struct({ command: Schema.optionalKey(Schema.String) }),
       cwd: Schema.optionalKey(Schema.String),
+      transcript_path: Schema.optionalKey(Schema.String),
     }),
   ),
 )
 
 /**
- * `switch guard --allow=<file> [--no-builds | --wipes] [machines] [--laptops=<machines>]
+ * `switch guard --allow=<file> [--permit] [--no-builds | --wipes] [machines] [--laptops=<machines>]
  * [--services=<names>]`: a
  * PreToolUse hook's answer, on stdout. Every mode refuses a delete of what `kept` protects, and an
  * agent's heavy work over ssh on a laptop; `--no-builds` refuses an agent's cargo builds too, and
@@ -253,6 +266,10 @@ export const guard = async () => {
   }
   const cwd = input.value.cwd === undefined ? {} : { cwd: input.value.cwd }
   const args = process.argv.slice(3)
+  if (args.includes("--permit")) {
+    permit(command, input.value)
+    return
+  }
   if (args.includes("--standalone")) {
     const why = standaloneRefusal(command, args, cwd)
     if (why !== null) {
@@ -454,6 +471,28 @@ const paced = (raw: string, work: string) => {
         hookEventName: "PreToolUse",
         permissionDecision: "allow",
         updatedInput: input,
+      },
+    }),
+  )
+}
+
+/** The answer to a PermissionRequest (permit.ts): refused with why, or allowed. */
+const permit = (
+  command: string,
+  asked: { readonly cwd?: string; readonly transcript_path?: string },
+) => {
+  const home = os.homedir()
+  const why = permitRefusal(command, {
+    work: process.env.SWITCH_WORK ?? "",
+    cwd: asked.cwd ?? home,
+    home,
+    began: beganAt(asked.transcript_path),
+  })
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PermissionRequest",
+        decision: why === null ? { behavior: "allow" } : { behavior: "deny", message: why },
       },
     }),
   )

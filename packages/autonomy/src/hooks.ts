@@ -17,15 +17,22 @@ import { renderMemories, triggered } from "./recall.ts"
 
 /**
  * The `--settings` value that points a Claude Code session's hooks at `url` (served by `hooks`),
- * with any other PreToolUse hooks first. `query` (`?token=…`) goes on each hook's address.
+ * with any other PreToolUse hooks first, and those that answer what it asks approval for (`asked`).
+ * `query` (`?token=…`) goes on each hook's address.
  */
-export const hookSettings = (url: string, before: readonly object[] = [], query = "") =>
+export const hookSettings = (
+  url: string,
+  before: readonly object[] = [],
+  query = "",
+  asked: readonly object[] = [],
+) =>
   JSON.stringify({
     hooks: {
       PreToolUse: [
         ...before,
         { matcher: "*", hooks: [{ type: "http", url: `${url}/pre-tool${query}`, timeout: 10 }] },
       ],
+      ...(asked.length > 0 && { PermissionRequest: asked }),
       SubagentStart: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 5 }] }],
       SubagentStop: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 5 }] }],
       Stop: [{ hooks: [{ type: "http", url: `${url}/stop${query}`, timeout: 20 }] }],

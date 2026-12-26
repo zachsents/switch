@@ -122,7 +122,7 @@ import { CoreConfig, osName } from "./config.ts"
 import { credentialsConfig, extensionToken } from "./credentials.ts"
 import { IDENTITY, line, makeContext, spaceOf, threadOf } from "./context.ts"
 import { findConfig, historyApp } from "./find.ts"
-import { guardHook, guardOf } from "./guard.ts"
+import { guardHook, guardOf, permitHook } from "./guard.ts"
 import { keptOf, servicesOf } from "./service.ts"
 import { makeHost } from "./host.ts"
 import { notifier, notifyConfig } from "./notify.ts"
@@ -417,6 +417,7 @@ const layerSessions = Layer.unwrap(
               ? []
               : [guardHook(m.guard.hook, elsewhere(), laptops(), services())],
             q,
+            m.guard?.hook === undefined ? [] : [permitHook(m.guard.hook)],
           ),
         ),
       folders: (t) => brain.read(foldersRead, t),
