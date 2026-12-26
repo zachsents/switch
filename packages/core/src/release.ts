@@ -302,28 +302,48 @@ const missingStaged = async (fresh: string) => {
 /**
  * On a Mac: a staged bundle in place of the live one, the live one set aside. Nothing moves unless
  * the staged one is there, so the live bundle is never out of its place for a swap that can't
- * finish. `done` when this release was already swapped in (the swap was cut off after its rename,
- * as a core restart dropped the link): the live bundle is the release's, and moving it again would
- * set it aside and find nothing to put in its place.
+ * finish. One set aside before is never deleted here, as a run may go on from it (pruneRetired
+ * does, once none does): the live one goes beside it. Where the live one went.
  */
-export const swapIn = async (
-  paths: { readonly live: string; readonly fresh: string; readonly old: string },
-  done: boolean,
-) => {
-  if (done) {
-    return
-  }
+export const swapIn = async (paths: {
+  readonly live: string
+  readonly fresh: string
+  readonly old: string
+}) => {
   if (!existsSync(paths.fresh)) {
     throw new Error(await missingStaged(paths.fresh))
   }
-  await rm(path.dirname(paths.old), { recursive: true, force: true })
-  await mkdir(path.dirname(paths.old), { recursive: true })
-  await rename(paths.live, paths.old)
+  const old = existsSync(paths.old)
+    ? path.join(path.dirname(paths.old), crypto.randomUUID(), path.basename(paths.old))
+    : paths.old
+  await mkdir(path.dirname(old), { recursive: true })
+  await rename(paths.live, old)
   try {
     await rename(paths.fresh, paths.live)
   } catch (error) {
-    await rename(paths.old, paths.live)
+    await rename(old, paths.live)
     throw error
+  }
+  return old
+}
+
+/**
+ * `swap`, one at a time: a release asked for again, during its swap or after it, gets that swap's
+ * end, and another waits for it. A take whose link dropped goes on, and the next link's take asks
+ * for the same release (Dec 25 21:44: both waited on one download, and swapped at once as it ended).
+ */
+export const oneSwap = (swap: (release: string) => Promise<void>) => {
+  let last: { readonly release: string; readonly done: Promise<void> } | null = null
+  return async (release: string) => {
+    if (last?.release !== release) {
+      const before = last?.done
+      const done = (async () => {
+        await before?.catch(() => null)
+        await swap(release)
+      })()
+      last = { release, done }
+    }
+    await last.done
   }
 }
 
@@ -333,10 +353,11 @@ let swapped: string | null = null
 /** On a Mac: a staged bundle in place of the running one, the running one set aside. */
 const swapBundle = async (release: string) => {
   const fresh = freshOf(release)
-  await swapIn({ live: bundle, fresh, old: retiredOf(RELEASE ?? "dev") }, swapped === release)
+  // The live bundle is this run's own until a swap, then the release's swapped in.
+  const old = await swapIn({ live: bundle, fresh, old: retiredOf(swapped ?? RELEASE ?? "dev") })
   swapped = release
   await rm(staging, { recursive: true, force: true })
-  await unregister([fresh, retiredOf(RELEASE ?? "dev")])
+  await unregister([fresh, old])
 }
 
 /**
@@ -436,6 +457,8 @@ const swapArchive = async (release: string) => {
   )
 }
 
+const swapRelease = oneSwap(process.platform === "darwin" ? swapBundle : swapArchive)
+
 /** The release being staged, or staged: one asked for again waits on the same. */
 let staged: { readonly release: string; readonly ready: Promise<void> } | null = null
 /**
@@ -490,7 +513,7 @@ const take = (url: string, release: string, want: string | null) =>
       staged = null
       return false
     }
-    await (process.platform === "darwin" ? swapBundle(release) : swapArchive(release))
+    await swapRelease(release)
     return true
   }).pipe(
     Effect.tap((taken) =>
