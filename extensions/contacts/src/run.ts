@@ -18,7 +18,7 @@ import { take } from "./merge.ts"
 import { contactEvents } from "./model.ts"
 import { APPLE, booksMoved, inGoogle, push } from "./push.ts"
 import type { Book } from "./push.ts"
-import { googleImported, load, markImported, save } from "./state.ts"
+import { load, markImported, save } from "./state.ts"
 import { batchId } from "./store.ts"
 
 const MINUTE = 60_000
@@ -102,7 +102,7 @@ export const importBooks = (again: boolean, ask: boolean, only?: string) =>
     for (const account of only === undefined ? accounts : [only]) {
       const googleImport = tracked(`google import ${account}`)
       google[account] =
-        again || googleImported(load(), account) === undefined
+        again || load().googles[account] === undefined
           ? yield* importGoogle(account).pipe(
               Effect.tap(() =>
                 Effect.sync(() => {
@@ -264,7 +264,15 @@ const sense = Effect.gen(function* sensing() {
   yield* look
 })
 
-const NO_GOOGLE = "no Google account connected; not pushed"
+/** What the accounts lack for a push, which is no trouble. */
+const noteOn = (accounts: readonly string[], primary: string | undefined) => {
+  if (accounts.length === 0) {
+    return "no Google account connected; not pushed"
+  }
+  return primary === undefined
+    ? `${load().primary} isn't connected; no new Google cards until it is, or another is primary`
+    : null
+}
 
 /** One book's push, its errors the trouble of `push to <key>` until one goes clean. */
 const pushTo = (key: string, book: Book, creates: boolean, now: number) =>
@@ -273,7 +281,7 @@ const pushTo = (key: string, book: Book, creates: boolean, now: number) =>
       push(book, batchId(`push-${book.target}`), undefined, false, creates),
     )
     const s = load()
-    const imported = book.target === "apple" ? s.imported.apple : googleImported(s, book.account)
+    const imported = book.target === "apple" ? s.imported.apple : s.googles[book.account]
     let error: string | null = null
     if (exit._tag === "Failure") {
       error = why(exit.cause)
@@ -306,14 +314,14 @@ const pushGoogles = (moved: boolean, now: number) =>
     const accounts = reached.success
     forgetGone(accounts)
     setFailing("push to google", null)
-    setNote("push to google", accounts.length === 0 ? NO_GOOGLE : null)
+    const primary = primaryOf(accounts)
+    setNote("push to google", noteOn(accounts, primary))
     if (accounts.length === 0) {
       // Not connected yet: looked at again in a while, so what changed meanwhile goes once it is.
       pushAgain.set("google", now + 10 * MINUTE)
       return
     }
     pushAgain.delete("google")
-    const primary = primaryOf(accounts)
     for (const account of accounts) {
       const key = `google ${account}`
       if (moved || (pushAgain.get(key) ?? Infinity) <= now) {

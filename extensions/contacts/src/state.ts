@@ -17,25 +17,22 @@ export interface State {
   caughtUp: number
   forwarded: number
   pushedThrough: number
-  /** When each book was imported, as epoch ms; `google` the one account of a version before accounts. */
-  imported: { apple?: number; google?: number }
+  /** When Apple was imported, as epoch ms. */
+  imported: { apple?: number }
   /** When each Google account was imported, as epoch ms, by account. */
   googles: Record<string, number>
   /**
-   * The Google account a version before accounts used: its links and pushes name no account. Set
-   * the first time an account is seen, to the first connected, as that version took.
+   * The Google account new cards go to: the first one seen connected, until the user picks another.
+   * Never worked out again from the accounts' order, which changes as they're connected.
    */
-  legacy?: string
+  primary?: string
 }
 
 const num = (v: unknown) => (typeof v === "number" ? v : 0)
 
 const importedOf = (v: unknown): State["imported"] => {
   const r = rec(v)
-  return {
-    ...(typeof r.apple === "number" ? { apple: r.apple } : {}),
-    ...(typeof r.google === "number" ? { google: r.google } : {}),
-  }
+  return typeof r.apple === "number" ? { apple: r.apple } : {}
 }
 
 const googlesOf = (v: unknown): State["googles"] => {
@@ -53,6 +50,8 @@ const googlesOf = (v: unknown): State["googles"] => {
 export const load = (): State => {
   try {
     const s = rec(parse(readFileSync(STATE, "utf-8")))
+    // `legacy`: what an earlier version called it.
+    const primary = s.primary ?? s.legacy
     return {
       brain: num(s.brain),
       caughtUp: num(s.caughtUp),
@@ -60,24 +59,23 @@ export const load = (): State => {
       pushedThrough: num(s.pushedThrough),
       imported: importedOf(s.imported),
       googles: googlesOf(s.googles),
-      ...(typeof s.legacy === "string" ? { legacy: s.legacy } : {}),
+      ...(typeof primary === "string" ? { primary } : {}),
     }
   } catch {
     return { brain: 0, caughtUp: 0, forwarded: 0, pushedThrough: 0, imported: {}, googles: {} }
   }
 }
 
-/** `s` over what's on disk: when each book was imported only ever gains, and the legacy account stays. */
-const write = (s: State) => {
+/** `s` over what's on disk: when each book was imported only ever gains, and the primary account stays. */
+const write = (s: State, primary = load().primary ?? s.primary) => {
   const disk = load()
-  const legacy = disk.legacy ?? s.legacy
   writeFileAtomic(
     STATE,
     JSON.stringify({
       ...s,
       imported: { ...disk.imported, ...s.imported },
       googles: { ...disk.googles, ...s.googles },
-      ...(legacy === undefined ? {} : { legacy }),
+      ...(primary === undefined ? {} : { primary }),
     }),
   )
 }
@@ -97,18 +95,16 @@ export const markImported = (book: "apple" | { google: string }) => {
   }
 }
 
-/** When a Google account was imported: the one-account version's import counts for its account. */
-export const googleImported = (s: State, account: string) =>
-  s.googles[account] ?? (account === s.legacy ? s.imported.google : undefined)
-
-/**
- * The first time accounts are seen, the first is taken for the one-account version's (the one it
- * used): its links, pushes and import carry over. Once set, it stays.
- */
-export const settleLegacy = (accounts: readonly string[]) => {
+/** The first time accounts are seen, the first is the primary one; it stays, whatever connects later. */
+export const settlePrimary = (accounts: readonly string[]) => {
   const s = load()
   const [first] = accounts
-  if (s.legacy === undefined && first !== undefined) {
-    write({ ...s, legacy: first })
+  if (s.primary === undefined && first !== undefined) {
+    write(s, first)
   }
+}
+
+/** New Google cards go to `account` from now on. */
+export const setPrimary = (account: string) => {
+  write(load(), account)
 }

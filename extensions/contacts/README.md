@@ -43,14 +43,19 @@ email of theirs and their name. When no card or several fit, nothing is sent and
 `last_error` counts them. With most of Apple's linked cards gone and unmatched, its accounts aren't
 back yet: the push fails and is tried again. Someone new whose phone or email is on an unlinked Apple
 card is linked to it the same way, or gets no second card. Someone the user wants no card for is linked
-to `none` in that book (the `link` tool): nothing there is linked, made or written for them.
+to `none` in that book (the `link` tool; in Google with no `account`, every account, later ones too):
+nothing there is linked, made or written for them.
 
 Each Google account is a book of its own: its cards are linked by resource name and account (a
-`ref` field's label), imported once each, pushed each. New cards go to Apple and the primary
-account (the first connected, or the one the single-account version used); the others' linked
-cards are kept current. Tools that target Google take an `account`, needed only when several are
-connected. Links, pushes and conflicts from the single-account version, which name no account,
-belong to the account it used: the first connected when this version first sees one.
+`ref` field's label), imported once each, pushed each. New cards go to Apple and the primary Google
+account: the first one connected, whatever connects later, until the `primary` tool picks another.
+While it isn't connected, no new Google card is made. Someone with a card in any Google account gets
+no second one in the primary; every account's linked cards are kept current. Tools that target Google
+take an `account`, needed only when several are connected.
+
+A link from the single-account version names no account. It becomes the account's whose book holds the
+card, at that account's next push. Such a card gets only what it lacks: what it says otherwise is
+recorded as a conflict and held until the card changes or the value is set again.
 
 A [Switch](https://switch.ax) extension, built on
 [switch-ext-kit](../../packages/kit).

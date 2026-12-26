@@ -1,6 +1,7 @@
 // Google Contacts, through the People API, on every account the user connected in Switch: the core
 // holds the grants and hands out short-lived tokens. A card is known by its resource name and the
-// account it's in (a ref's label; none is the legacy account, from before there were several).
+// account it's in (a ref's label; one from before there were several has none until a push finds
+// which account holds its card).
 import { Effect } from "effect"
 
 import { handleOfUrl } from "./apple.ts"
@@ -8,8 +9,7 @@ import { accessToken, googleAccounts } from "./core.ts"
 import { isJson, parse, rec, recs, str, text } from "./json.ts"
 import type { Json } from "./json.ts"
 import type { SourceRecord } from "./merge.ts"
-import type { Field } from "./model.ts"
-import { load, settleLegacy } from "./state.ts"
+import { load, setPrimary, settlePrimary } from "./state.ts"
 import type { Stated } from "./store.ts"
 
 export const SCOPE = "https://www.googleapis.com/auth/contacts"
@@ -23,19 +23,15 @@ export const FIELDS =
  */
 export const googleAccountsNow = Effect.tap(googleAccounts(SCOPE), (accounts) =>
   Effect.sync(() => {
-    settleLegacy(accounts)
+    settlePrimary(accounts)
   }),
 )
 
-/** The account new cards go to: the legacy one while it's connected, else the first. */
+/** The account new cards go to; none while it isn't connected, rather than another in its place. */
 export const primaryOf = (accounts: readonly string[]) => {
-  const { legacy } = load()
-  return legacy !== undefined && accounts.includes(legacy) ? legacy : accounts[0]
+  const { primary } = load()
+  return primary !== undefined && accounts.includes(primary) ? primary : undefined
 }
-
-/** The account a Google ref's card is in. */
-export const refAccount = (f: Pick<Field, "label">, legacy = load().legacy) =>
-  f.label ?? legacy ?? ""
 
 /** `given` isn't one of the connected `accounts`. */
 export const notConnected = (given: string, accounts: readonly string[]) =>
@@ -63,6 +59,19 @@ export const pickAccount = (given: string | undefined) =>
       )
     }
     return only
+  })
+
+/** The account new cards go to, made `account` when it's given, and the ones connected. */
+export const newCardsIn = (account: string | undefined) =>
+  Effect.gen(function* picking() {
+    const accounts = yield* googleAccountsNow
+    if (account !== undefined) {
+      if (!accounts.includes(account)) {
+        return yield* Effect.fail(notConnected(account, accounts))
+      }
+      setPrimary(account)
+    }
+    return { primary: load().primary ?? null, accounts }
   })
 
 /** One call, tried again after a rate limit, up to five times. */

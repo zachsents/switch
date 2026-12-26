@@ -4,7 +4,7 @@ import { defineApp, Log, tool } from "switch-ext-kit"
 import type { LogService, ModelsService } from "switch-ext-kit"
 import { Effect, Schema } from "effect"
 
-import { SCOPE } from "./google.ts"
+import { newCardsIn, SCOPE } from "./google.ts"
 import { Heartbeat } from "./heartbeat.ts"
 
 import { linkCard, normalizeAll, setFields } from "./edit.ts"
@@ -498,7 +498,7 @@ const linkTool = tool(
   "link",
   {
     description:
-      "Link a person to a card in Apple (its id, `…:ABPerson`) or a Google account (`people/c…`; `account` the Google account it's in, needed when several are connected), so pushes go to that card; `unlink` takes a link off. `none` as the record keeps them out of that book, for someone whose card the user deleted for good: no card is linked, made or written for them there, until a card is linked or `none` unlinked. A card linked to someone else can't be linked again: merge the two people instead. A person linked to several cards in one book keeps the first and the push deletes the rest after giving the first everything.",
+      "Link a person to a card in Apple (its id, `…:ABPerson`) or a Google account (`people/c…`; `account` the Google account it's in, needed when several are connected), so pushes go to that card; `unlink` takes a link off. `none` as the record keeps them out of that book (Google with no `account`: every Google account), for someone whose card the user deleted for good: no card is linked, made or written for them there, until a card is linked or `none` unlinked. A card linked to someone else can't be linked again: merge the two people instead. A person linked to several cards in one book keeps the first and the push deletes the rest after giving the first everything.",
     input: Schema.Struct({
       person: Schema.String,
       target: Schema.Literals(["apple", "google"]),
@@ -533,7 +533,7 @@ const pushTool = tool(
   "push",
   {
     description:
-      "Send what changed to Apple and every connected Google account now, instead of at the next two-minute pass (`account`: that Google account alone). New cards go to Apple and the first Google account; the others' linked cards are kept current. A book gets nothing until it's been imported; anything already there changes only after a backup from the last hour. `dry`: what it would send.",
+      "Send what changed to Apple and every connected Google account now, instead of at the next two-minute pass (`account`: that Google account alone). New cards go to Apple and the `primary` Google account, for people with no card in any; every account's linked cards are kept current. A book gets nothing until it's been imported; anything already there changes only after a backup from the last hour. `dry`: what it would send.",
     input: Schema.Struct({
       target: Schema.optionalKey(Schema.Literals(["apple", "google"])),
       account: Schema.optionalKey(Schema.String),
@@ -550,6 +550,16 @@ const pushTool = tool(
       const google = input.target === "apple" ? [] : yield* pushGoogle(input.account, dry)
       return { reports: [...apple, ...google] }
     }),
+)
+
+const primaryTool = tool(
+  "primary",
+  {
+    description:
+      "Which Google account new cards go to, and the ones connected; `account` picks another. Cards already made stay where they are, and no one with a card in any Google account gets a second.",
+    input: Schema.Struct({ account: Schema.optionalKey(Schema.String) }),
+  },
+  (input) => newCardsIn(input.account),
 )
 
 export const contactsApp = defineApp<LogService | ModelsService>({
@@ -569,6 +579,7 @@ export const contactsApp = defineApp<LogService | ModelsService>({
     normalizeTool,
     backupTool,
     pushTool,
+    primaryTool,
     undoTool,
     importTool,
     ownersTool,

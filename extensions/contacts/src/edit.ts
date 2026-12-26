@@ -122,7 +122,8 @@ export const setFields = (
 
 /**
  * Links a person to a card in a book, or takes the link off. A Google card's account is `account`,
- * needed only when several are connected.
+ * needed only when several are connected. `none` with no account is every Google account, one
+ * connected later too.
  */
 export const linkCard = (
   person: string,
@@ -132,7 +133,8 @@ export const linkCard = (
   account?: string,
 ) =>
   Effect.gen(function* linkingIn() {
-    const label = target === "google" && !unlink ? yield* pickAccount(account) : undefined
+    const every = record === NO_CARD && account === undefined
+    const label = target === "google" && !unlink && !every ? yield* pickAccount(account) : undefined
     return yield* books.withPermit(linking(person, target, record, unlink, label))
   })
 
