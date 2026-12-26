@@ -489,33 +489,31 @@ const pairs = (values: (string | null)[] | undefined, labels: (string | null)[] 
     v === null ? [] : [{ value: v, label: appleLabel(labels?.[i]) }],
   )
 
-/** The cards with these ids, as they are now. */
-export const appleCards = (ids: readonly string[]) =>
-  Effect.map(jxa(CARDS), (raw): AppleCard[] => {
-    const d = dumpOf(raw)
-    const wanted = new Set(ids)
-    const groups = groupsOf(raw).filter((g) => g.name !== SWITCH_GROUP)
-    return d.ids.flatMap((id, i): AppleCard[] =>
-      id === null || !wanted.has(id)
-        ? []
-        : [
-            {
-              id,
-              first: d.first[i] ?? "",
-              last: d.last[i] ?? "",
-              nick: d.nick[i] ?? "",
-              org: d.org[i] ?? "",
-              title: d.title[i] ?? "",
-              note: d.note[i] ?? "",
-              company: d.company[i] === true,
-              phones: pairs(d.phones[i], d.phoneLabels[i]),
-              emails: pairs(d.emails[i], d.emailLabels[i]),
-              urls: pairs(d.urls[i], d.urlLabels[i]),
-              groups: groups.filter((g) => g.ids.includes(id)).map((g) => g.name),
-            },
-          ],
-    )
-  })
+/** Every card, as it is now. */
+export const appleCards = Effect.map(jxa(CARDS), (raw): AppleCard[] => {
+  const d = dumpOf(raw)
+  const groups = groupsOf(raw).filter((g) => g.name !== SWITCH_GROUP)
+  return d.ids.flatMap((id, i): AppleCard[] =>
+    id === null
+      ? []
+      : [
+          {
+            id,
+            first: d.first[i] ?? "",
+            last: d.last[i] ?? "",
+            nick: d.nick[i] ?? "",
+            org: d.org[i] ?? "",
+            title: d.title[i] ?? "",
+            note: d.note[i] ?? "",
+            company: d.company[i] === true,
+            phones: pairs(d.phones[i], d.phoneLabels[i]),
+            emails: pairs(d.emails[i], d.emailLabels[i]),
+            urls: pairs(d.urls[i], d.urlLabels[i]),
+            groups: groups.filter((g) => g.ids.includes(id)).map((g) => g.name),
+          },
+        ],
+  )
+})
 
 export type AppleSingle = "first" | "last" | "nick" | "org" | "title" | "note"
 export type AppleList = "phones" | "emails" | "urls"

@@ -30,11 +30,19 @@ that's all there is. The `normalize` tool does it once to everything already the
 | relationship | the Me card's related names | — |
 
 Every two minutes changes go out. A value the book holds that Switch once held too is replaced by
-Switch's; one Switch never saw is the user's edit there, left alone and recorded as a conflict. A
-person merged from several cards in one book keeps the first-linked card, which gets everything;
+Switch's; one Switch never saw is the user's edit there, left alone and recorded as a conflict, and
+so is one where Switch's was only read off an address book, not set in Switch (nor does such a value
+bring back one the user took off). A person merged from several cards in one book keeps the first-linked card, which gets everything;
 the rest are deleted, each kept whole in the log so undo brings it back. Nothing goes to a book
 before it's been imported, and nothing already there changes without a backup of it from the last
 hour in `contacts-backup/<time>/` (`apple.vcf`, `apple.json`, `google-<account>.json`).
+
+A Mac's ids for its cards are its own, so one set up again gives every card a new one. A link whose
+card is gone is matched again at the next push: to the one card, linked to no one, with a phone or
+email of theirs and their name. When no card or several fit, nothing is sent and the heartbeat's
+`last_error` counts them. With most of Apple's linked cards gone and unmatched, its accounts aren't
+back yet: the push fails and is tried again. Someone new whose phone or email is on an unlinked Apple
+card is linked to it the same way, or gets no second card.
 
 Each Google account is a book of its own: its cards are linked by resource name and account (a
 `ref` field's label), imported once each, pushed each. New cards go to Apple and the primary

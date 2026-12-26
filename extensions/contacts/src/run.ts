@@ -54,6 +54,7 @@ const forgetGone = (accounts: readonly string[]) => {
       pushAgain.delete(`google ${a}`)
       setFailing(`google import ${a}`, null)
       setFailing(`push to google ${a}`, null)
+      setNote(`push to google ${a}`, null)
     }
   }
   for (const a of accounts) {
@@ -278,6 +279,8 @@ const pushTo = (key: string, book: Book, creates: boolean, now: number) =>
       error = why(exit.cause)
     } else if (imported !== undefined) {
       error = several(exit.value.errors)
+      const { lost } = exit.value
+      setNote(`push to ${key}`, lost === 0 ? null : `${lost} people's linked cards are gone`)
     }
     setFailing(`push to ${key}`, error)
     if (error === null) {

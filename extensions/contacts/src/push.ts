@@ -5,6 +5,8 @@
 // gets everything, and the others are deleted, each kept whole for undo. Nothing goes to a book
 // before it's been imported, and nothing already there changes without a backup of it from the
 // last hour. Each connected Google account is a book of its own; new cards go to the primary one.
+// A Mac's ids for its cards are its own: set up again, it gives every card a new one. So a link whose
+// card is gone is matched again, by number or email and name.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { Log } from "switch-ext-kit"
@@ -166,6 +168,12 @@ export const backup = Effect.gen(function* backingUp() {
 
 const FRESH_MS = 3_600_000
 
+/**
+ * More of Apple's linked cards gone than this, and most of them, is a Mac whose accounts aren't back
+ * yet, not cards deleted.
+ */
+const FEW = 10
+
 /** A book's files in a backup: a Google account's, and the legacy one's from before accounts. */
 const filesOf = (book: Book) => {
   if (book.target === "apple") {
@@ -267,25 +275,34 @@ const listKey = (kind: ListKind, value: string) => {
 /** What Switch would have a card hold for a person. */
 interface Want {
   readonly singles: Partial<Record<Single, string>>
+  /** The singles only read off an address book: no one set them in Switch. */
+  readonly read: ReadonlySet<Single>
   readonly company?: boolean
   readonly lists: Record<ListKind, Labelled[]>
   readonly groups: string[]
 }
 
-const bestOf = (p: Person, kinds: readonly Kind[]) => {
-  const f = kinds.map((kind) => ranked(p, kind).find(usable)).find((x) => x !== undefined)
-  return f === undefined ? undefined : singleValue(f)
+const bestOf = (p: Person, kinds: readonly Kind[]) =>
+  kinds.map((kind) => ranked(p, kind).find(usable)).find((x) => x !== undefined)
+
+const wantedSingles = (p: Person): Pick<Want, "singles" | "read"> => {
+  const singles: Partial<Record<Single, string>> = {}
+  const read = new Set<Single>()
+  for (const k of SINGLES) {
+    const f = bestOf(p, SINGLE_KINDS[k])
+    if (f !== undefined && f.value !== "") {
+      singles[k] = singleValue(f)
+      if (f.source === "apple" || f.source === "google") {
+        read.add(k)
+      }
+    }
+  }
+  return { singles, read }
 }
 
 const wanted = (p: Person, target: Target): Want => {
-  const singles: Partial<Record<Single, string>> = {}
-  for (const k of SINGLES) {
-    const v = bestOf(p, SINGLE_KINDS[k])
-    if (v !== undefined && v !== "") {
-      singles[k] = v
-    }
-  }
-  const type = bestOf(p, ["type"])
+  const { singles, read } = wantedSingles(p)
+  const type = bestOf(p, ["type"])?.value
   if (type === "company" && singles.org === undefined && nameOf(p) !== "") {
     singles.org = nameOf(p)
   }
@@ -317,6 +334,7 @@ const wanted = (p: Person, target: Target): Want => {
   ]
   return {
     singles,
+    read,
     ...(target === "apple" && (type === "company" || type === "person")
       ? { company: type === "company" }
       : {}),
@@ -330,6 +348,9 @@ interface Known {
   readonly singles: Record<Single, Set<string>>
   readonly lists: Set<string>
   readonly groups: Set<string>
+  readonly names: Set<string>
+  /** Singles the user took off, as `singleKey`s. */
+  readonly dropped: Set<string>
 }
 
 const emptyKnown = (): Known => ({
@@ -343,7 +364,20 @@ const emptyKnown = (): Known => ({
   },
   lists: new Set(),
   groups: new Set(),
+  names: new Set(),
+  dropped: new Set(),
 })
+
+const singleKey = (k: Single, v: string) => `${k}:${singleNorm(k, v)}`
+
+/** What a field the user removed takes off a card. */
+const drop = (k: Known, f: Pick<Field, "kind" | "value">) => {
+  for (const s of SINGLES) {
+    if (SINGLE_KINDS[s].includes(f.kind)) {
+      k.dropped.add(singleKey(s, singleValue(f)))
+    }
+  }
+}
 
 const learn = (k: Known, f: Pick<Field, "kind" | "value" | "service" | "url">) => {
   for (const s of SINGLES) {
@@ -360,6 +394,9 @@ const learn = (k: Known, f: Pick<Field, "kind" | "value" | "service" | "url">) =
   }
   if (f.kind === "group") {
     k.groups.add(f.value)
+  }
+  if (f.kind === "name") {
+    k.names.add(normOf("name", f.value))
   }
 }
 
@@ -408,6 +445,70 @@ const googleRemote = (g: GooglePerson, groups: ReadonlyMap<string, string>): Rem
   }
 }
 
+/** A card's numbers and emails, as list keys. */
+const reachKeys = (r: Remote) =>
+  (["phone", "email"] as const).flatMap((kind) =>
+    r.lists[kind].map((x) => listKey(kind, x.value)).filter((key) => key !== ""),
+  )
+
+/**
+ * Whether a card is named as Switch has ever had the person: as the card writes it, so one named
+ * "Ann Lee · Acme" isn't Ann Lee's. A card with no name at all is no one's.
+ */
+const namedAs = (r: Remote, known: Known) => {
+  const norm = (k: "first" | "last" | "org") => normOf("name", r.singles[k]).replace(/\.$/u, "")
+  const first = norm("first")
+  const last = norm("last")
+  if (first === "" && last === "") {
+    const org = norm("org")
+    return org !== "" && (known.singles.org.has(org) || known.names.has(org))
+  }
+  return (
+    known.names.has(`${first} ${last}`.trim()) ||
+    ((first === "" || known.singles.first.has(first)) &&
+      (last === "" || known.singles.last.has(last)))
+  )
+}
+
+/**
+ * Which of these cards, linked to no one, is each person's: the only one with a number or email of
+ * theirs and their name, and only theirs. Anyone two cards fit, or who shares one that fits, is
+ * left out.
+ */
+export const matchCards = (
+  people: readonly string[],
+  cards: ReadonlyMap<string, Remote>,
+  known: ReadonlyMap<string, Known>,
+) => {
+  const byKey = new Map<string, Set<string>>()
+  for (const [id, r] of cards) {
+    for (const key of reachKeys(r)) {
+      byKey.set(key, (byKey.get(key) ?? new Set()).add(id))
+    }
+  }
+  const fitting = new Map<string, string[]>()
+  const claims = new Map<string, number>()
+  for (const person of people) {
+    const k = known.get(person) ?? emptyKnown()
+    const near = new Set([...k.lists].flatMap((key) => [...(byKey.get(key) ?? [])]))
+    const fits = [...near].filter((id) => {
+      const r = cards.get(id)
+      return r !== undefined && namedAs(r, k)
+    })
+    fitting.set(person, fits)
+    for (const id of fits) {
+      claims.set(id, (claims.get(id) ?? 0) + 1)
+    }
+  }
+  const matched = new Map<string, string>()
+  for (const [person, [id, ...others]] of fitting) {
+    if (id !== undefined && others.length === 0 && claims.get(id) === 1) {
+      matched.set(person, id)
+    }
+  }
+  return matched
+}
+
 /** One write, as recorded: `value` "" took it out; `was` what it replaced. */
 interface Write {
   readonly key: string
@@ -423,6 +524,35 @@ export interface Plan {
   readonly conflicts: readonly { key: string; ours: string; theirs: string }[]
 }
 
+/**
+ * The singles left as the card has them: one only read off an address book never goes over what the
+ * card says, unless Switch wrote that, nor brings back what the user took off. A first and last name
+ * stay together.
+ */
+const heldSingles = (
+  want: Want,
+  r: Remote | null,
+  known: Known,
+  pushed: ReadonlyMap<string, string>,
+) => {
+  const held = new Set<Single>()
+  for (const k of r === null ? [] : want.read) {
+    const ours = singleKey(k, want.singles[k] ?? "")
+    const c = (r?.singles[k] ?? "").trim()
+    if (c === "" ? known.dropped.has(ours) : singleKey(k, c) !== ours && pushed.get(k) !== c) {
+      held.add(k)
+    }
+  }
+  if (held.has("first") || held.has("last")) {
+    for (const k of ["first", "last"] as const) {
+      if (want.read.has(k) || want.singles[k] === undefined) {
+        held.add(k)
+      }
+    }
+  }
+  return held
+}
+
 const singlePlan = (
   k: Single,
   want: Want,
@@ -430,11 +560,17 @@ const singlePlan = (
   known: Known,
   pushed: ReadonlyMap<string, string>,
   conflicted: ReadonlySet<string>,
+  held: ReadonlySet<Single>,
 ) => {
   const d = want.singles[k]
   const c = (r?.singles[k] ?? "").trim()
   const norm = singleNorm(k, c)
   const knows = c !== "" && (norm === "" || known.singles[k].has(norm))
+  if (held.has(k)) {
+    return d === undefined || c === "" || singleNorm(k, d) === norm || conflicted.has(k)
+      ? {}
+      : { conflict: { key: k, ours: d, theirs: c } }
+  }
   if (d === undefined) {
     return c !== "" && knows && r !== null
       ? { write: { key: k, value: "", was: c } satisfies Write }
@@ -490,8 +626,9 @@ export const plan = (
   const want = wanted(p, target)
   const writes: Write[] = []
   const conflicts: { key: string; ours: string; theirs: string }[] = []
+  const held = heldSingles(want, r, known, pushed)
   for (const k of SINGLES) {
-    const s = singlePlan(k, want, r, known, pushed, conflicted)
+    const s = singlePlan(k, want, r, known, pushed, conflicted, held)
     if (s.write !== undefined) {
       writes.push(s.write)
     }
@@ -523,19 +660,20 @@ export const plan = (
   return { person: p, remote: remoteId, writes, conflicts }
 }
 
+/** The person's links to one book, oldest first. */
+const linksIn = (p: Person, book: Book, legacy = load().legacy) =>
+  p.fields
+    .filter(
+      (f) =>
+        f.kind === "ref" &&
+        f.service === book.target &&
+        (book.target === "apple" || refAccount(f, legacy) === book.account),
+    )
+    .toSorted((a, b) => a.at - b.at)
+
 /** The person's records in one book, oldest link first, each once (a card linked twice is one card). */
 const refsOf = (p: Person, book: Book, legacy = load().legacy) => [
-  ...new Set(
-    p.fields
-      .filter(
-        (f) =>
-          f.kind === "ref" &&
-          f.service === book.target &&
-          (book.target === "apple" || refAccount(f, legacy) === book.account),
-      )
-      .toSorted((a, b) => a.at - b.at)
-      .map((f) => f.value),
-  ),
+  ...new Set(linksIn(p, book, legacy).map((f) => f.value)),
 ]
 
 /**
@@ -697,6 +835,10 @@ export interface PushReport {
   readonly values: number
   readonly deleted: number
   readonly conflicts: number
+  /** People whose card was gone, or never linked, linked to the one that's theirs. */
+  readonly relinked?: number
+  /** People whose linked card is gone, with no one card that's surely theirs. */
+  readonly lost?: number
   readonly backup?: string
   readonly errors: readonly string[]
   /** With `dry`: each card's changes, by person. */
@@ -737,8 +879,8 @@ const history = (book: Book) =>
         return k
       }
       for (const r of db
-        .query<{ type: string; payload: string }, []>(
-          `SELECT type, payload FROM events WHERE type IN ('${PersonCreated.type}', '${PersonUpdated.type}', '${PersonMerged.type}')`,
+        .query<{ type: string; source: string; payload: string }, []>(
+          `SELECT type, source, payload FROM events WHERE type IN ('${PersonCreated.type}', '${PersonUpdated.type}', '${PersonMerged.type}')`,
         )
         .all()) {
         const raw: unknown = JSON.parse(r.payload)
@@ -751,6 +893,9 @@ const history = (book: Book) =>
           const e = PersonUpdated.decode(raw)
           for (const f of [...e.added, ...e.removed]) {
             learn(knowing(e.id), f)
+          }
+          for (const f of r.source === "user" ? e.removed : []) {
+            drop(knowing(e.id), f)
           }
         } else {
           const e = PersonMerged.decode(raw)
@@ -779,13 +924,13 @@ const history = (book: Book) =>
     return { all, pushedBy, conflictBy, known }
   })
 
-/** Each linked card as it is now, by its id there. */
-const remotesOf = (book: Book, ids: readonly string[]) =>
+/** Each card as it is now, by its id there. */
+const remotesOf = (book: Book) =>
   Effect.gen(function* reading() {
     const remotes = new Map<string, Remote>()
     const googles = new Map<string, GooglePerson>()
     if (book.target === "apple") {
-      for (const c of yield* appleCards(ids)) {
+      for (const c of yield* appleCards) {
         remotes.set(c.id, appleRemote(c))
       }
     } else {
@@ -804,7 +949,13 @@ const nameOrId = (pl: Plan) => nameOf(pl.person) || pl.person.id
  * A card's id there, as the person's `ref` (a Google one labelled with its account): how the next
  * push finds the card it made.
  */
-const linked = (book: Book, batch: string, person: string, remote: string) =>
+const linked = (
+  book: Book,
+  batch: string,
+  person: string,
+  remote: string,
+  instead: readonly Field[] = [],
+) =>
   PersonUpdated.make({
     id: person,
     added: [
@@ -819,7 +970,7 @@ const linked = (book: Book, batch: string, person: string, remote: string) =>
         false,
       ),
     ],
-    removed: [],
+    removed: [...instead],
     batch,
     reason: `linked to ${book.target}`,
   })
@@ -1052,6 +1203,65 @@ const adopt = (
     return adopted
   })
 
+/**
+ * Whose the cards linked to no one are: people whose links to the book are all to cards gone, and
+ * those about to get an Apple card who may have one the user made since the import (`adopt` finds
+ * Google's). `lost`: whose card is gone and no other is surely theirs. `missing`: why nothing may go
+ * to the book now. `taken`: numbers and emails no new card may have.
+ */
+const claim = (
+  book: Book,
+  all: readonly Person[],
+  remotes: ReadonlyMap<string, Remote>,
+  known: ReadonlyMap<string, Known>,
+) => {
+  const { legacy } = load()
+  const apple = book.target === "apple"
+  const links = new Map(all.map((p) => [p.id, refsOf(p, book, legacy)]))
+  const having = all.filter((p) => links.get(p.id)?.length !== 0)
+  const linkedTo = new Set([...links.values()].flat())
+  const free = new Map([...remotes].filter(([id]) => !linkedTo.has(id)))
+  const taken = new Set(
+    having.flatMap((p) =>
+      p.fields
+        .filter((f) => f.kind === "phone" || f.kind === "email")
+        .map((f) => listKey(f.kind === "phone" ? "phone" : "email", f.value)),
+    ),
+  )
+  const gone = having.filter((p) => links.get(p.id)?.some((id) => remotes.has(id)) !== true)
+  const cardless = apple
+    ? all.filter((p) => links.get(p.id)?.length === 0 && shouldCreate(p, taken))
+    : []
+  const matched = matchCards(
+    [...gone, ...cardless].map((p) => p.id),
+    free,
+    known,
+  )
+  const lost = gone.filter((p) => !matched.has(p.id)).length
+  const missing =
+    apple && lost > FEW && lost * 2 > having.length
+      ? `${lost} of ${having.length} linked cards aren't in ${bookName(book)}`
+      : null
+  for (const key of apple ? [...free.values()].flatMap((r) => reachKeys(r)) : []) {
+    taken.add(key)
+  }
+  return { matched, lost, missing, taken }
+}
+
+/** Links each person to the card found to be theirs, in place of the ones gone: a batch of its own. */
+const relink = (book: Book, people: readonly Person[], matched: ReadonlyMap<string, string>) => {
+  const { legacy } = load()
+  const batch = batchId(`relink-${book.target}`)
+  return commit(
+    batch,
+    people.flatMap((p) => {
+      const id = matched.get(p.id)
+      const dead = linksIn(p, book, legacy).filter((f) => !f.user)
+      return id === undefined ? [] : [linked(book, batch, p.id, id, dead)]
+    }),
+  )
+}
+
 interface Related {
   readonly label: string
   readonly value: string
@@ -1162,30 +1372,26 @@ export const push = (
           values: 0,
           deleted: 0,
           conflicts: 0,
+          lost: 0,
           errors: [`${bookName(book)} not imported yet`],
         } satisfies PushReport
       }
       const { legacy } = state
       const refs = (p: Person) => refsOf(p, book, legacy)
       const { all, pushedBy, conflictBy, known } = yield* history(book)
-      const taken = new Set(
-        all
-          .filter((p) => refs(p).length > 0)
-          .flatMap((p) =>
-            p.fields
-              .filter((f) => f.kind === "phone" || f.kind === "email")
-              .map((f) => listKey(f.kind === "phone" ? "phone" : "email", f.value)),
-          ),
-      )
+      const { remotes, googles } = yield* remotesOf(book)
+      const { matched, lost, missing, taken } = claim(book, all, remotes, known)
+      if (missing !== null) {
+        return yield* Effect.fail(new Error(missing))
+      }
       const people = all.filter(
         (p) =>
           (only === undefined || only.has(p.id)) &&
-          (refs(p).length > 0 || (creates && shouldCreate(p, taken))),
+          (refs(p).length > 0 || matched.has(p.id) || (creates && shouldCreate(p, taken))),
       )
-      const { remotes, googles } = yield* remotesOf(
-        book,
-        people.flatMap((p) => refs(p)),
-      )
+      if (!dry) {
+        yield* relink(book, people, matched)
+      }
       const adopted =
         target === "google" && !dry
           ? yield* adopt(
@@ -1201,10 +1407,10 @@ export const push = (
 
       const extras: { person: string; remote: string }[] = []
       const plans = people.flatMap((p) => {
-        const linkedTo = refs(p)
-        const live = linkedTo.filter((id) => remotes.has(id))
-        const adoptedId = adopted.get(p.id)
-        if (linkedTo.length > 0 && live.length === 0) {
+        const links = refs(p)
+        const live = links.filter((id) => remotes.has(id))
+        const adoptedId = matched.get(p.id) ?? adopted.get(p.id)
+        if (links.length > 0 && live.length === 0 && adoptedId === undefined) {
           return []
         }
         const [id = adoptedId ?? null, ...rest] = live
@@ -1252,6 +1458,8 @@ export const push = (
           values: planned,
           deleted: extras.length,
           conflicts: conflictEvents.length,
+          relinked: matched.size,
+          lost,
           errors: [],
           planned: plans.map((pl) => ({
             person: pl.person.id,
@@ -1274,7 +1482,7 @@ export const push = (
       const extrasNow = extras.filter(
         (x) => doneIds.has(x.person) || !writing.some((pl) => pl.person.id === x.person),
       )
-      const gone = yield* deleteExtras(book, extrasNow, googles, batch)
+      const folded = yield* deleteExtras(book, extrasNow, googles, batch)
       const related =
         relating > 0
           ? yield* pushRelated(all, pushedBy, batch, false)
@@ -1292,10 +1500,12 @@ export const push = (
         people: writing.length,
         created,
         values,
-        deleted: gone.deleted,
+        deleted: folded.deleted,
         conflicts: conflictEvents.length,
+        relinked: people.filter((p) => matched.has(p.id)).length,
+        lost,
         ...(saved === undefined ? {} : { backup: saved }),
-        errors: [...errors, ...gone.errors, ...related.errors],
+        errors: [...errors, ...folded.errors, ...related.errors],
       } satisfies PushReport
     }),
   )
