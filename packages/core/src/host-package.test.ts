@@ -2,6 +2,7 @@
 // as one was updated held it 5.1 s (Dec 22 02:38:20).
 import { afterAll, expect, mock, test } from "bun:test"
 import fs, { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import promises from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Effect } from "effect"
@@ -27,71 +28,46 @@ const source = (name: string, extra: object) => {
   return dir
 }
 
-const FOLDERS = 8000
-const fill = (dir: string) => {
-  for (let i = 0; i < FOLDERS; i += 1) {
-    const at = path.join(dir, "node_modules", `p${i % 100}`, `d${i}`)
-    mkdirSync(at, { recursive: true })
-    writeFileSync(path.join(at, "f"), "")
-  }
-}
+/** What's left of the packages set aside in `folder`. */
+const aside = (folder: string) =>
+  readdirSync(folder)
+    .filter((n) => n.includes(".old-"))
+    .flatMap((n) => readdirSync(path.join(folder, n, "node_modules")))
 
-/** The longest the event loop went without a 10 ms timer firing while `run` ran. */
-const heldWhile = async (run: () => unknown) => {
-  let last = performance.now()
-  let worst = 0
-  const timer = setInterval(() => {
-    const now = performance.now()
-    worst = Math.max(worst, now - last)
-    last = now
-  }, 10)
-  try {
-    await Bun.sleep(30)
-    await run()
-    await Bun.sleep(30)
-    return worst
-  } finally {
-    clearInterval(timer)
-  }
-}
-
-const folderGone = async (folder: string, tries = 600): Promise<boolean> => {
-  if (!readdirSync(folder).some((n) => n.includes(".old-"))) {
-    return true
-  }
-  if (tries === 0) {
-    return false
-  }
-  await Bun.sleep(50)
-  return await folderGone(folder, tries - 1)
-}
-
-/** How long an update held the thread as its old package went, for each ms deleting it there takes. */
-const heldByUpdate = async (tries = 4): Promise<number> => {
-  const measured = mkdtempSync(path.join(root, "measured-"))
-  fill(measured)
-  const here = await heldWhile(() => {
-    rmSync(measured, { recursive: true })
-  })
+test("an update deletes none of its old package: that goes after, with the thread free", async () => {
   const folder = mkdtempSync(path.join(root, "ext-"))
   const pkg = path.join(folder, "pkg")
-  fill(pkg)
+  mkdirSync(path.join(pkg, "node_modules", "heavy"), { recursive: true })
   const from = source("light", { extension: { name: "light", main: "main.ts" } })
-  const there = await heldWhile(async () => {
+  // Its delete off the thread waits here for the update to be over. One on the thread wouldn't.
+  const over = Promise.withResolvers<null>()
+  const deletes: Promise<void>[] = []
+  const real = { ...promises }
+  const after = async (...args: Parameters<typeof promises.rm>) => {
+    await over.promise
+    await real.rm(...args)
+  }
+  const holding = {
+    ...real,
+    rm: async (...args: Parameters<typeof promises.rm>) => {
+      const old = String(args[0]).includes(".old-")
+      const deleting = old ? after(...args) : real.rm(...args)
+      deletes.push(deleting)
+      await deleting
+    },
+  }
+  await mock.module("node:fs/promises", () => ({ ...holding, default: holding }))
+  try {
     await Effect.runPromise(addPackage(pkg, from))
-    // The new one is in place at once, the old one still going or gone.
     expect(readdirSync(path.join(pkg, "node_modules"))).toEqual(["light"])
-    expect(await folderGone(folder)).toBe(true)
-  })
-  // A busy machine stalls the thread too, though not each time: Dec 25, 460 ms of it failed a commit
-  // that had passed two minutes before.
-  const share = there / here
-  return share < 0.5 || tries === 1 ? share : await heldByUpdate(tries - 1)
-}
-
-test("an update's old package is deleted with the thread free", async () => {
-  expect(await heldByUpdate()).toBeLessThan(0.5)
-}, 120_000)
+    expect(aside(folder)).toEqual(["heavy"])
+    over.resolve(null)
+    await Promise.all(deletes)
+    expect(readdirSync(folder)).toEqual(["pkg"])
+  } finally {
+    await mock.module("node:fs/promises", () => ({ ...real, default: promises }))
+  }
+})
 
 const above = async (dir: string) => await Effect.runPromise(runsAbove(dir))
 
