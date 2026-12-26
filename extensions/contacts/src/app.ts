@@ -498,7 +498,7 @@ const linkTool = tool(
   "link",
   {
     description:
-      "Link a person to a card in Apple (its id, `…:ABPerson`) or a Google account (`people/c…`; `account` the Google account it's in, needed when several are connected), so pushes go to that card; `unlink` takes a link off. A card linked to someone else can't be linked again: merge the two people instead. A person linked to several cards in one book keeps the first and the push deletes the rest after giving the first everything.",
+      "Link a person to a card in Apple (its id, `…:ABPerson`) or a Google account (`people/c…`; `account` the Google account it's in, needed when several are connected), so pushes go to that card; `unlink` takes a link off. `none` as the record keeps them out of that book, for someone whose card the user deleted for good: no card is linked, made or written for them there, until a card is linked or `none` unlinked. A card linked to someone else can't be linked again: merge the two people instead. A person linked to several cards in one book keeps the first and the push deletes the rest after giving the first everything.",
     input: Schema.Struct({
       person: Schema.String,
       target: Schema.Literals(["apple", "google"]),

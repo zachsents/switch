@@ -6,7 +6,7 @@ import { Effect } from "effect"
 
 import { pickAccount } from "./google.ts"
 import { splitName } from "./names.ts"
-import { everyone, holders, normOf, PersonUpdated, ranked, readPerson } from "./model.ts"
+import { everyone, holders, NO_CARD, normOf, PersonUpdated, ranked, readPerson } from "./model.ts"
 import type { Field, Kind, Person, PersonType, Target } from "./model.ts"
 import { normalField, partsChange, tagsOf } from "./normal.ts"
 import { batchId, books, commit, make } from "./store.ts"
@@ -164,7 +164,8 @@ const linking = (
       )
       return { id: p.id, batch }
     }
-    const elsewhere = others.filter((id) => id !== p.id)
+    const none = record === NO_CARD
+    const elsewhere = none ? [] : others.filter((id) => id !== p.id)
     if (elsewhere.length > 0) {
       return yield* Effect.fail(
         new Error(`${record} is already linked to ${elsewhere.join(", ")}: merge them instead`),
@@ -180,8 +181,12 @@ const linking = (
       "user",
       false,
     )
+    // A card linked by hand lifts an earlier "none".
+    const removed = p.fields.filter(
+      (f) => !none && f.kind === "ref" && f.service === target && f.value === NO_CARD,
+    )
     yield* commit(batch, [
-      PersonUpdated.make({ id: p.id, added: [ref], removed: [], batch, reason: "link" }),
+      PersonUpdated.make({ id: p.id, added: [ref], removed, batch, reason: "link" }),
     ])
     return { id: p.id, batch }
   })

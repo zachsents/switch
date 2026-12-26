@@ -12,7 +12,7 @@ import type { Stated } from "./store.ts"
 process.env.SWITCH_CONTACTS_DIR ??= mkdtempSync(path.join(tmpdir(), "contacts-"))
 const dir = process.env.SWITCH_CONTACTS_DIR
 const { everyone, PersonCreated, PersonUpdated } = await import("./model.ts")
-const { setFields } = await import("./edit.ts")
+const { linkCard, setFields } = await import("./edit.ts")
 const { APPLE, linksOf, push } = await import("./push.ts")
 const { markImported } = await import("./state.ts")
 const { commit, DIR, logLayer, makeAll } = await import("./store.ts")
@@ -198,6 +198,20 @@ test("a book missing most linked cards is trouble, and nothing is written to it"
   const exit = await run(Effect.exit(push(APPLE, "test")))
   expect(String(exit)).toContain("12 of 12 linked cards")
   expect(contacts.edits).toEqual([])
+})
+
+test("someone kept out of the book is neither linked, sent to nor given a card", async () => {
+  await person("ann", "apple", ...ann("OLD:ABPerson"))
+  await person("bo", "imessage", ...ann("").slice(1, 2), { kind: "name", value: "Bo Diaz" })
+  await run(linkCard("ann", "apple", "none", false))
+  contacts.cards = [{ id: "NEW:ABPerson", first: "Ann", last: "Lee", phones: ["+13235550101"] }]
+  expect(await pushed()).toMatchObject({ relinked: 0, lost: 0, created: 0 })
+  contacts.cards = []
+  expect(await pushed()).toMatchObject({ relinked: 0, lost: 0, created: 0 })
+  expect(contacts.edits).toEqual([])
+  contacts.cards = [{ id: "NEW:ABPerson", first: "Ann", last: "Lee", phones: ["+13235550101"] }]
+  await run(linkCard("ann", "apple", "none", true))
+  expect(await pushed()).toMatchObject({ relinked: 1 })
 })
 
 test("someone the user has since made a card for gets no second one", async () => {

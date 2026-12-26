@@ -190,6 +190,9 @@ export type Target = (typeof TARGETS)[number]
 export const bookOf = (target: Target, account?: string) =>
   account === undefined ? target : `${target}:${account}`
 
+/** A `ref` that names no card: the user wants none for them there, whatever the book holds. */
+export const NO_CARD = "none"
+
 /** One value written: `was` what it replaced; `value` "" when it was taken out. */
 const write = Schema.Struct({
   key: Schema.String,
