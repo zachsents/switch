@@ -80,6 +80,37 @@ const accountField = (book: Book) => (book.target === "google" ? { account: book
 const conflictAccount = (book: Book) =>
   book.target === "google" && book.account !== load().legacy ? book.account : undefined
 
+const messaged = (fields: readonly Field[]) => fields.some((f) => f.label === "messaged")
+
+/**
+ * Whether an event may change what a book should hold. When someone last wrote isn't in any book,
+ * only that they have (it gets them a card), and it's most of what the log takes in.
+ */
+export const reachesBooks = (type: string, payload: unknown) => {
+  if (type !== PersonUpdated.type) {
+    return true
+  }
+  const { added, removed } = PersonUpdated.decode(payload)
+  return (
+    [...added, ...removed].some((f) => f.kind !== "last_contact") ||
+    messaged(added) !== messaged(removed)
+  )
+}
+
+/** Whether anything logged after `seq` may change what a book should hold. */
+export const booksMoved = (seq: number) =>
+  Effect.gen(function* looking() {
+    const log = yield* Log
+    return yield* log.read((db) =>
+      db
+        .query<{ type: string; payload: string }, [number]>(
+          "SELECT type, payload FROM events WHERE seq > ?",
+        )
+        .all(seq)
+        .some((e) => reachesBooks(e.type, JSON.parse(e.payload))),
+    )
+  })
+
 const stamp = () => new Date().toISOString().slice(0, 19).replaceAll(":", "-")
 
 /** A Google account's backup file, and its labels'. */
@@ -525,8 +556,8 @@ const shouldCreate = (p: Person, taken: ReadonlySet<string>) => {
   const inBook = p.fields.some(
     (f) => f.kind === "ref" && (f.service === "apple" || f.service === "google"),
   )
-  const messaged = p.fields.some((f) => f.kind === "last_contact" && f.label === "messaged")
-  return named && reachable && (inBook || messaged) && best(p, "type") !== "system"
+  const wrote = p.fields.some((f) => f.kind === "last_contact" && f.label === "messaged")
+  return named && reachable && (inBook || wrote) && best(p, "type") !== "system"
 }
 
 const listOf = (key: string): ListKind | null => {

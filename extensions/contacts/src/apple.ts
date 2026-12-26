@@ -3,7 +3,7 @@
 // keeps from anything without Apple's entitlement. osascript runs as this extension's child, so the
 // access asked for is the host's that launched the extension (Switch Host), not a terminal's. It
 // sees every account Contacts holds (iCloud, On My Mac, Exchange, Google and others) as one list.
-import { Effect } from "effect"
+import { Effect, Semaphore } from "effect"
 
 import { isJson, parse, rec, recs, strings, text } from "./json.ts"
 import type { SourceRecord } from "./merge.ts"
@@ -39,12 +39,92 @@ const run = async (args: readonly string[], input: unknown): Promise<Ran> => {
 }
 
 /**
- * A Contacts.app that isn't answering: osascript killed at TIMEOUT_MS, or osascript giving up on
- * its own after two minutes (AppleEvent timed out, -1712), or the app gone from under it (-609,
- * -600). A wedged Contacts.app idles with its main thread free yet answers nothing, until it's
- * quit; a fresh one answers at once.
+ * How Contacts.app didn't answer: osascript killed at TIMEOUT_MS, or osascript giving up on its
+ * own after two minutes (AppleEvent timed out, -1712), or the app gone from under it (-609, -600);
+ * null when it answered. A wedged Contacts.app idles with its main thread free yet answers nothing,
+ * until it's quit; a fresh one answers at once.
  */
-export const stuck = (r: Ran) => r.hung || /\((?:-1712|-609|-600)\)/u.test(r.err)
+const silence = (r: Ran) =>
+  r.hung ? "timed out" : (/\((?<code>-1712|-609|-600)\)/u.exec(r.err)?.groups?.code ?? null)
+
+export const stuck = (r: Ran) => silence(r) !== null
+
+/**
+ * Short of memory, macOS quits an app with no window in use between two Apple events, so a script
+ * reading in the background loses Contacts.app partway, again each time it's started. Started with
+ * this it stays until it's quit, which Switch does itself once done with it.
+ */
+const STAYS = ["-NSDisableAutomaticTermination", "YES"]
+
+/** Contacts.app is quit once no script has asked anything for this long. */
+const IDLE_MS = 60_000
+
+/** How long Contacts.app may take to start before it's asked anyway. */
+const START_MS = 30_000
+
+const said = async (...command: readonly string[]) => {
+  const { stdout } = Bun.spawn([...command], { stderr: "ignore" })
+  const out = await new Response(stdout).text()
+  return out.trim()
+}
+
+/** What macOS holds of a running app, such as `"Hidden"=true`. */
+const about = async (pid: string, fact: string) => {
+  const facts = await said("/usr/bin/lsappinfo", "info", "-long", pid)
+  return facts.includes(`"${fact}"=true`)
+}
+
+const running = async () => await said("/usr/bin/pgrep", "-x", "Contacts")
+
+const ready = async (until: number): Promise<void> => {
+  const pid = await running()
+  if (pid !== "" && (await about(pid, "LSApplicationHasSignalledItIsReady"))) {
+    return
+  }
+  if (Date.now() < until) {
+    await Bun.sleep(250)
+    await ready(until)
+  }
+}
+
+/** Contacts.app up and able to answer: one already open is used as it is. */
+const startContacts = async () => {
+  if ((await running()) === "") {
+    const app = ["-g", "-j", "-b", "com.apple.AddressBook"]
+    await Bun.spawn(["/usr/bin/open", ...app, "--args", ...STAYS]).exited
+    await ready(Date.now() + START_MS)
+  }
+}
+
+/** Quits the Contacts.app started here, unless the user has since opened it. */
+const quitContacts = async () => {
+  const pid = await said("/usr/bin/pgrep", "-f", `/Contacts ${STAYS.join(" ")}$`)
+  if (/^\d+$/u.test(pid) && (await about(pid, "Hidden"))) {
+    process.kill(Number(pid))
+  }
+}
+
+/** One script at a time, so none loses Contacts.app to another's restart. */
+const turn = Semaphore.makeUnsafe(1)
+let idle: ReturnType<typeof setTimeout> | undefined
+
+/** A script's turn, with Contacts.app quit once no other has come for a while. */
+const inTurn = <A>(script: Effect.Effect<A, Error>) =>
+  turn.withPermit(
+    Effect.suspend(() => {
+      clearTimeout(idle)
+      return script
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          idle = setTimeout(() => {
+            Effect.runFork(turn.withPermit(Effect.ignore(Effect.tryPromise(quitContacts))))
+          }, IDLE_MS)
+          idle.unref()
+        }),
+      ),
+    ),
+  )
 
 /** A Contacts.app that stopped answering: quit hard, so the next call starts it fresh. */
 const restartContacts = async () => {
@@ -70,7 +150,7 @@ export const answer = async (
     r = await ask()
   }
   if (stuck(r)) {
-    throw new Error("Contacts didn't answer, even restarted")
+    throw new Error(`Contacts didn't answer, even restarted (${silence(r)})`)
   }
   if (r.code !== 0) {
     throw new Error(`Contacts: ${r.err.trim().slice(0, 300)}`)
@@ -82,15 +162,20 @@ const script = (lang: "JavaScript", body: string) => ["-l", lang, "-e", body]
 
 /** A script that only reads; `write` for one that changes cards. */
 const jxa = (body: string, input: unknown = null, write = false) =>
-  Effect.tryPromise({
-    try: async () =>
-      await answer(
-        async () => await run(script("JavaScript", body), input),
-        restartContacts,
-        !write,
-      ),
-    catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-  })
+  inTurn(
+    Effect.tryPromise({
+      try: async () =>
+        await answer(
+          async () => {
+            await startContacts()
+            return await run(script("JavaScript", body), input)
+          },
+          restartContacts,
+          !write,
+        ),
+      catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+    }),
+  )
 
 const INPUT = `JSON.parse($.NSProcessInfo.processInfo.environment.objectForKey("SWITCH_INPUT").js)`
 

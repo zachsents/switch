@@ -16,7 +16,7 @@ import { attempt, beat, setFailing, setNote, several, throughRestart, why } from
 import { keepEvent, kept, keptLine, tried } from "./kept.ts"
 import { take } from "./merge.ts"
 import { contactEvents } from "./model.ts"
-import { APPLE, inGoogle, push } from "./push.ts"
+import { APPLE, booksMoved, inGoogle, push } from "./push.ts"
 import type { Book } from "./push.ts"
 import { googleImported, load, markImported, save } from "./state.ts"
 import { batchId } from "./store.ts"
@@ -322,7 +322,8 @@ const pushGoogles = (moved: boolean, now: number) =>
 const outward = Effect.gen(function* pushing() {
   const log = yield* Log
   const head = (yield* log.snapshot).seq
-  const moved = head > load().pushedThrough
+  const through = load().pushedThrough
+  const moved = yield* booksMoved(through)
   const now = Date.now()
   if (moved || (pushAgain.get("apple") ?? Infinity) <= now) {
     yield* pushTo("apple", APPLE, true, now)
@@ -331,9 +332,9 @@ const outward = Effect.gen(function* pushing() {
   if (moved || googleDue) {
     yield* pushGoogles(moved, now)
   }
-  if (moved) {
+  if (head > through) {
     const s = load()
-    s.pushedThrough = (yield* log.snapshot).seq
+    s.pushedThrough = moved ? (yield* log.snapshot).seq : head
     save(s)
   }
 })
