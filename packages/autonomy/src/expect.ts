@@ -1187,6 +1187,38 @@ const scriptsOf = (x: Pick<Expectation, "when">) =>
     c.field === "payload.script" && c.op === "==" && typeof c.value === "string" ? [c.value] : [],
   )
 
+/** Values a condition holds a field to: one, or any of a few. */
+const heldTo = (q: Query, name: string) =>
+  (q.where ?? []).flatMap((c): readonly unknown[] => {
+    if (c.field !== name) {
+      return []
+    }
+    if (c.op === "==") {
+      return [c.value]
+    }
+    return c.op === "in" && Array.isArray(c.value) ? c.value : []
+  })
+
+/**
+ * Whether a query finds only the ends of finite jobs set in this space: work that runs to its end
+ * by itself. A script set as a watch, or not found, is not one: it may look for what someone does.
+ */
+export const ownJobs = (db: Database, space: string, q: Query) => {
+  const types = heldTo(q, "type")
+  const names = heldTo(q, "payload.script")
+  if (!onLog(q) || types.length === 0 || names.length === 0) {
+    return false
+  }
+  const purpose = db.query<{ purpose: string | null }, [string, string]>(
+    `SELECT json_extract(e.payload, '$.purpose') AS purpose
+       FROM scripts s JOIN events e ON e.seq = s.gen WHERE s.space = ? AND s.name = ?`,
+  )
+  return (
+    types.every((t) => t === SCRIPT_ENDED) &&
+    names.every((n) => typeof n === "string" && purpose.get(space, n)?.purpose === "job")
+  )
+}
+
 /** Whether every script a watch is on was set in its space and runs no more. */
 const scriptGone = (db: Database, x: Expectation) => {
   const names = scriptsOf(x)

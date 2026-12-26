@@ -60,8 +60,11 @@ import {
   getExpectation,
   openExpectations,
   scoped,
+  ownJobs,
   unconditioned,
 } from "./expect.ts"
+import { ExpectGiven, readExpect } from "./expect-input.ts"
+import type { Dropping, ExpectInput } from "./expect-input.ts"
 import { DraftCopies } from "./draft-copies.ts"
 import { dueOf } from "./due.ts"
 import { lost } from "./draft-words.ts"
@@ -281,24 +284,6 @@ const spaceNamedRead = defineRead("autonomy/app/space-named", (db, name: string)
   spaceNamed(db, name),
 )
 
-const ExpectInput = Schema.Struct({
-  space: SpaceId,
-  /** One already set (as listed), to move or drop: Switchboard's `{id, …}` and `{id, retired}`. */
-  id: Schema.optionalKey(Schema.String),
-  what: Schema.String,
-  /** Epoch ms, minutes from now (a small number), a duration ("90m", "2h", "3d"), or an ISO time with its offset (due.ts). */
-  by: Schema.optionalKey(Schema.Union([Schema.String, Schema.Finite])),
-  source: Schema.optionalKey(Schema.String),
-  otherwise: Schema.optionalKey(Schema.String),
-  when: Schema.optionalKey(Query),
-  item: Schema.optionalKey(ItemId),
-  check: Schema.optionalKey(Query),
-  drop: Schema.optionalKey(Schema.Boolean),
-  /** Why a check that refused it is wrong this time (brain's bypass.ts). */
-  bypass: Bypass,
-})
-type ExpectInput = typeof ExpectInput.Type
-
 /** Its time, or what's wrong with it. */
 const timeFor = (input: ExpectInput, now: number) => {
   if (input.item !== undefined && input.when !== undefined) {
@@ -333,6 +318,10 @@ const watchOf = (input: ExpectInput): Query | undefined =>
         ],
       }
 
+const ownJobsRead = defineRead("autonomy/app/own-jobs", (db, space: string, q: Query) =>
+  ownJobs(db, space, q),
+)
+
 /**
  * The gate's expect check: what code can't tell. Does it wait on the user with no ask, is its time
  * made up, could it be settled now.
@@ -358,6 +347,7 @@ const judgeWait = (
       .filter((l) => l !== "")
       .join("\n")
     const lately = yield* brain.read(waitContextRead, at.space, input.what)
+    const jobs = input.when !== undefined && (yield* brain.read(ownJobsRead, at.space, input.when))
     const read = {
       context: [
         `It's now ${when(Date.now())}.`,
@@ -375,10 +365,14 @@ const judgeWait = (
       own: [input.what, input.otherwise ?? ""],
       context: read.context,
       preferences: read.preferences,
-      // No time is invented without one; one hanging on their item waits on them rightly.
+      // No time is invented without one; one hanging on their item waits on them rightly, and only
+      // their answer settles it (hangsOn found it open). A job of mine runs to its end by itself:
+      // Dec 26, watches on test runs' and builds' ends were sent back as waiting on the user, about
+      // 30 a day, for what they'd do after. One set as a watch may look for something they do, so it's still asked.
       without: [
         ...(at.by === null ? ["invented", "scriptable"] : []),
-        ...(at.asked === null ? [] : ["user"]),
+        ...(at.asked === null ? [] : ["user", "now"]),
+        ...(jobs ? ["user"] : []),
       ],
     })
   }).pipe(Effect.orElseSucceed(() => UNGATED))
@@ -416,6 +410,122 @@ const hangsOn = (input: ExpectInput, after: number) =>
     return { asked, watch }
   })
 
+/** The id of one set with no id of its own: the same `what` again moves it. */
+const idFor = (space: string, what: string) => `x-${short(`${space}\n${what}`)}`
+
+/** The open ones a drop that named none may have meant: this work's, else its space's. */
+const openHereRead = defineRead(
+  "autonomy/app/open-here",
+  (db, space: string, thread: string | null) => {
+    const here = openExpectations(db, [space])
+    const own = here.filter((x) => x.thread === thread)
+    return (own.length > 0 ? own : here).map((x) => x.id)
+  },
+)
+
+const expectationRead = defineRead("autonomy/app/expectation", (db, id: string) =>
+  getExpectation(db, id),
+)
+
+const dropping = (named: Dropping, given: SpaceId | undefined) =>
+  Effect.gen(function* cancelling() {
+    const brain = yield* Brain
+    const space = yield* spaceId(given)
+    const id = named.id ?? idFor(space, named.what ?? "")
+    if ((yield* brain.read(expectationRead, id)) === null) {
+      const open = yield* brain.read(openHereRead, space, (yield* Caller).thread)
+      const more = open.length > 10 ? `, and ${open.length - 10} more` : ""
+      return yield* new Rejected({
+        reason: `No expectation ${named.id ?? `was set in ${space} with that what`}. ${
+          open.length === 0
+            ? `None is open in ${space}.`
+            : `Open in ${space}: ${open.slice(0, 10).join(", ")}${more}. Give one's id with drop: true.`
+        }`,
+        check: true,
+      })
+    }
+    yield* brain.dispatch({
+      id: crypto.randomUUID(),
+      type: DropExpectation.type,
+      source: "agent",
+      payload: { id },
+    })
+    return { id, dropped: true }
+  })
+
+const settingOne = (input: ExpectInput) =>
+  Effect.gen(function* expecting() {
+    const brain = yield* Brain
+    const space = yield* spaceId(input.space)
+    const id = input.id ?? idFor(space, input.what)
+    const by = timeFor(input, Date.now())
+    if (by instanceof Error) {
+      return yield* new Rejected({ reason: by.message, check: true })
+    }
+    const thread = yield* callerOf("autonomy_expect", gave("what", input.what))
+    const work = thread ?? space
+    const bypass = bypassOf(input.bypass)
+    const loose = yield* unlessBypassed(unanchored(input), bypass, {
+      check: "expect",
+      objections: ["unanchored"],
+      work,
+      space,
+    })
+    if (loose !== null) {
+      return yield* new Rejected({ reason: `${loose} ${BYPASS}`, check: true })
+    }
+    const warning = yield* unlessBypassed(yield* queryWarning([input.when, input.check]), bypass, {
+      check: "expect",
+      objections: ["names"],
+      work,
+      space,
+    })
+    if (warning !== null) {
+      return { warning }
+    }
+    const after = yield* brain.read(headRead)
+    const { asked, watch } = yield* hangsOn(input, after)
+    // A check is said back as it stands.
+    const checked =
+      input.check === undefined ? null : yield* brain.query(scoped(input.check, after))
+    const verdict = yield* judgeWait(input, {
+      space,
+      by,
+      asked,
+      key: `expect:${work}`,
+      work,
+    })
+    if (!verdict.pass) {
+      return yield* new Rejected({
+        reason: `Before this is set: ${verdict.reasons.join(" ")} ${BYPASS}`,
+        check: true,
+      })
+    }
+    yield* brain.dispatch({
+      id: crypto.randomUUID(),
+      type: Expect.type,
+      source: "agent",
+      payload: {
+        id,
+        space,
+        what: input.what,
+        ...(by !== null && { by, source: (input.source ?? "").trim() }),
+        otherwise: input.otherwise ?? "",
+        ...(thread !== null && { thread }),
+        ...(watch !== undefined && { when: watch }),
+        ...(input.check !== undefined && { check: input.check }),
+        ...(by !== null &&
+          input.when === undefined &&
+          input.check === undefined && { promise: true }),
+      },
+    })
+    return {
+      id,
+      ...(by !== null && { by: new Date(by).toISOString() }),
+      ...(checked !== null && { checkNow: brief(checked) }),
+    }
+  })
+
 const expect = tool(
   "expect",
   {
@@ -426,90 +536,20 @@ const expect = tool(
 - by, with source: a real time (epoch ms, an ISO time with its offset, or a duration like "90m", "2h", "3d") and where it comes from (a date someone gave, an ETA, a schedule, a print's end). Never a guess.
 - check: a query that finds rows once it held. Run at by: holding, done; not, you wake with \`otherwise\`, and it's checked again after: still nothing is a surprise. With a when on the log, what shows it's all over: once it holds after a wake, the watch is met.
 - by alone schedules what to do at that time.
-Setting the same \`what\` again, or giving one's \`id\` (as listed), moves it; \`drop\` with its id or \`what\` cancels it.`,
-    input: ExpectInput,
+Setting the same \`what\` again, or giving one's \`id\` (as listed), moves it; {id, drop: true} cancels one, with nothing else.`,
+    input: ExpectGiven,
   },
-  (input) =>
-    Effect.gen(function* expecting() {
-      const brain = yield* Brain
-      const space = yield* spaceId(input.space)
-      const id = input.id ?? `x-${short(`${space}\n${input.what}`)}`
-      if (input.drop === true) {
-        yield* brain.dispatch({
-          id: crypto.randomUUID(),
-          type: DropExpectation.type,
-          source: "agent",
-          payload: { id },
-        })
-        return { id, dropped: true }
+  (given) =>
+    Effect.gen(function* reading() {
+      const read = readExpect(given)
+      if (read instanceof Error) {
+        return yield* new Rejected({ reason: read.message, check: true })
       }
-      const by = timeFor(input, Date.now())
-      if (by instanceof Error) {
-        return yield* new Rejected({ reason: by.message, check: true })
-      }
-      const thread = yield* callerOf("autonomy_expect", gave("what", input.what))
-      const work = thread ?? space
-      const bypass = bypassOf(input.bypass)
-      const loose = yield* unlessBypassed(unanchored(input), bypass, {
-        check: "expect",
-        objections: ["unanchored"],
-        work,
-        space,
-      })
-      if (loose !== null) {
-        return yield* new Rejected({ reason: `${loose} ${BYPASS}`, check: true })
-      }
-      const warning = yield* unlessBypassed(
-        yield* queryWarning([input.when, input.check]),
-        bypass,
-        { check: "expect", objections: ["names"], work, space },
-      )
-      if (warning !== null) {
-        return { warning }
-      }
-      const after = yield* brain.read(headRead)
-      const { asked, watch } = yield* hangsOn(input, after)
-      // A check is said back as it stands.
-      const checked =
-        input.check === undefined ? null : yield* brain.query(scoped(input.check, after))
-      const verdict = yield* judgeWait(input, {
-        space,
-        by,
-        asked,
-        key: `expect:${work}`,
-        work,
-      })
-      if (!verdict.pass) {
-        return yield* new Rejected({
-          reason: `Before this is set: ${verdict.reasons.join(" ")} ${BYPASS}`,
-          check: true,
-        })
-      }
-      yield* brain.dispatch({
-        id: crypto.randomUUID(),
-        type: Expect.type,
-        source: "agent",
-        payload: {
-          id,
-          space,
-          what: input.what,
-          ...(by !== null && { by, source: (input.source ?? "").trim() }),
-          otherwise: input.otherwise ?? "",
-          ...(thread !== null && { thread }),
-          ...(watch !== undefined && { when: watch }),
-          ...(input.check !== undefined && { check: input.check }),
-          ...(by !== null &&
-            input.when === undefined &&
-            input.check === undefined && { promise: true }),
-        },
-      })
-      return {
-        id,
-        ...(by !== null && { by: new Date(by).toISOString() }),
-        ...(checked !== null && { checkNow: brief(checked) }),
-      }
+      return "drop" in read ? yield* dropping(read.drop, given.space) : yield* settingOne(read.set)
     }),
 )
+
+export const expectTool = readingQueries(expect, ["when", "check"])
 
 // Under the agent's own limits on a call: 5 min silent ends it (Claude Code's idle limit), so a
 // wait answers before. What takes longer is an expect, not a wait (Nov 2026: waits of up to 20 min
@@ -2120,7 +2160,7 @@ export const autonomyApp = defineApp<
     editTool,
     updateTool,
     nothingTool,
-    readingQueries(expect, ["when", "check"]),
+    expectTool,
     readingQueries(waitTool, ["query"]),
     surpriseTool,
     item,

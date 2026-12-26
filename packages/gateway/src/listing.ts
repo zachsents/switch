@@ -16,7 +16,7 @@ import { isJson } from "switch-ext-kit"
  */
 const COMMON: Readonly<Record<string, string>> = {
   autonomy_expect:
-    'be woken to do `what`: once `when`, a brain_query, finds something new ({"from":"events","where":[{"field":"type","op":"==","value":"script.ended"},{"field":"payload.script","op":"==","value":"<name>"}]}); once `item` is answered; or at `by` with its `source`. `drop` with its id or `what` cancels',
+    'be woken to do `what`: once `when`, a brain_query, finds something new ({"from":"events","where":[{"field":"type","op":"==","value":"script.ended"},{"field":"payload.script","op":"==","value":"<name>"}]}); once `item` is answered; or at `by` with its `source`. {id, drop: true} alone cancels one',
   autonomy_wait:
     "hold this turn, at most 4 minutes, until `id` (an expectation or item) closes or `query` (a brain_query, as expect's `when`) finds something new. Never `minutes` alone, and not for your own background command or agent: go on, or end your turn, and its end brings you back",
   autonomy_say: "to the user, `files` by path",
@@ -72,6 +72,12 @@ const OWN = new Set([
  */
 const ONE_OF: Readonly<Record<string, readonly string[]>> = { autonomy_wait: ["id", "query"] }
 
+/**
+ * Arguments a tool's main call needs that its schema leaves optional for another: a drop by id needs
+ * neither, but setting an expectation does.
+ */
+const MAINLY: Readonly<Record<string, readonly string[]>> = { autonomy_expect: ["space", "what"] }
+
 /** An argument by name, with its choices when they're few. */
 const argument = (name: string, schema: unknown, needed: boolean) => {
   const choices = isJson(schema) && Array.isArray(schema.enum) ? schema.enum : []
@@ -81,7 +87,7 @@ const argument = (name: string, schema: unknown, needed: boolean) => {
 
 /** A tool as a call of it reads: its arguments, the needed ones first. */
 export const signature = (t: Tool) => {
-  const needed = new Set(t.inputSchema.required)
+  const needed = new Set([...(t.inputSchema.required ?? []), ...(MAINLY[t.name] ?? [])])
   const either = ONE_OF[t.name] ?? []
   const all = Object.entries(t.inputSchema.properties ?? {}).filter(
     ([n]) => n !== "bypass" && !either.includes(n),
