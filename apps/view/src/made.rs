@@ -54,6 +54,14 @@ impl Made {
         Made { ui, asked }
     }
 
+    /// As a client has it: its clock is this machine's.
+    pub fn live(source: &str) -> Made {
+        let mut ui = Ui::new(Env { me: "me".into(), zone: "UTC".into(), ..Env::default() });
+        let asked = ui.load(&messages(source, &json!({})));
+        ui.view();
+        Made { ui, asked }
+    }
+
     pub fn view(&mut self) -> Rc<View> {
         self.ui.view()
     }

@@ -3,9 +3,11 @@
 //! (`Effect`), and draws again when `rev` has moved.
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use jot_runtime::store::clean;
 use jot_runtime::value::{Obj, blank};
@@ -151,8 +153,8 @@ pub struct Ui {
     late: HashMap<(String, String), f64>,
     n: u64,
     pub(crate) now: f64,
-    /// The same, for its scripts to read.
-    pub(crate) time: Rc<Cell<f64>>,
+    /// The same (its bits), for its scripts to read.
+    pub(crate) time: Arc<AtomicU64>,
     pub(crate) still: bool,
 }
 
@@ -192,7 +194,7 @@ impl Ui {
             late: HashMap::new(),
             n: 0,
             now: system(),
-            time: Rc::default(),
+            time: Arc::default(),
             still: false,
             env,
         };
@@ -202,16 +204,20 @@ impl Ui {
 
     /// The same, at a moment that moves only as it's told (`tick`): a picture that comes out the same.
     pub fn at(env: Env, now: f64) -> Ui {
-        let ui = Ui { now, still: true, ..Ui::new(env) };
-        ui.time.set(now);
+        let mut ui = Ui { still: true, ..Ui::new(env) };
+        ui.set_clock(now);
         ui
     }
 
     fn clock(&mut self) {
         if !self.still {
-            self.now = system();
-            self.time.set(self.now);
+            self.set_clock(system());
         }
+    }
+
+    fn set_clock(&mut self, now: f64) {
+        self.now = now;
+        self.time.store(now.to_bits(), Ordering::Relaxed);
     }
 
     /// The widget as the core sends it: its messages, in order (`createSurface` with its components and
@@ -301,7 +307,7 @@ impl Ui {
             self.env = env;
             self.store.zone = self.env.time_zone();
             if recolored {
-                self.recolor();
+                self.recolor_all();
             }
             self.touch();
         }
@@ -412,8 +418,7 @@ impl Ui {
     }
 
     pub fn tick(&mut self, now: f64) -> Vec<Effect> {
-        self.now = now;
-        self.time.set(now);
+        self.set_clock(now);
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timers).into_iter().partition(|t| t.at <= now);
         self.timers = rest;
         for t in due {

@@ -184,7 +184,8 @@ pub enum Part {
     Video { src: String, #[serde(skip_serializing_if = "String::is_empty")] poster: String, #[serde(skip_serializing_if = "String::is_empty")] captions: String, #[serde(skip_serializing_if = "String::is_empty")] title: String, #[serde(skip_serializing_if = "no")] autoplay: bool, #[serde(skip_serializing_if = "no")] muted: bool, #[serde(skip_serializing_if = "no")] again: bool },
     Audio { src: String, #[serde(skip_serializing_if = "String::is_empty")] title: String, #[serde(skip_serializing_if = "String::is_empty")] by: String },
     /// What `Ui::canvas` draws in its box, transparent where nothing's painted: once, again when `seq`
-    /// moves or its box changes, and when the last `Drawing` said to. It's sent `Pointer`.
+    /// moves or its box changes, and when the last `Drawing` said to (at the next frame, while its script is
+    /// still being started). It's sent `Pointer`.
     Canvas { seq: u32 },
     /// A fragment shader over its box, a frame at a time while it's in sight: a whole module in `wgsl`,
     /// and the same as `msl` for Metal, its entries `sh_vs` (three vertices, no buffers) and `sh_fs`,

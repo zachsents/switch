@@ -4,6 +4,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
 
 use jot_blocks::canvas::{Canvas, Colors, Pointer, PointerKind};
 use jot_blocks::script::{Logic, Out as Said};
@@ -19,7 +23,7 @@ use crate::color::Tone;
 use crate::env::Look;
 use crate::event::Effect;
 use crate::make::{Build, Drawn, Picture};
-use crate::ui::{Drawing, Frame, Press, Then, Ui};
+use crate::ui::{Drawing, Frame, Op, Press, Then, Ui};
 use crate::view::Chart;
 
 /// The name the widget's logic goes by among its scripts; a canvas's is its view's.
@@ -53,9 +57,22 @@ impl Run {
     }
 }
 
+/// A canvas's script started, what it said, and its first drawing: what for, and in which colors.
+struct Begun {
+    run: Canvas,
+    said: Vec<Said>,
+    drawing: Drawing,
+    frame: Frame,
+    colors: Colors,
+}
+
 pub(crate) struct Script {
-    /// None while a canvas has no box to draw in yet.
+    /// None while a canvas has no box to draw in yet, and while it's `soon`.
     run: Option<Run>,
+    /// A canvas that's being started on a thread of its own.
+    soon: Option<Receiver<Begun>>,
+    /// What a canvas last drew.
+    shown: Vec<Op>,
     source: String,
     /// The blocks it's made of, and the line of it each starts on.
     blocks: Vec<(Rc<Node>, u32)>,
@@ -73,7 +90,19 @@ pub(crate) struct Script {
 
 impl Script {
     fn new(source: String, blocks: Vec<(Rc<Node>, u32)>, run: Option<Run>) -> Script {
-        Script { run, source, blocks, news: BTreeSet::new(), ours: BTreeSet::new(), seq: 0, down: false, drew: false, wrong: String::new() }
+        Script {
+            run,
+            soon: None,
+            shown: vec![],
+            source,
+            blocks,
+            news: BTreeSet::new(),
+            ours: BTreeSet::new(),
+            seq: 0,
+            down: false,
+            drew: false,
+            wrong: String::new(),
+        }
     }
 }
 
@@ -174,8 +203,10 @@ impl Ui {
                 },
                 None => {
                     let (source, blocks) = (code(&d.node), vec![(d.node, 1)]);
-                    match self.scripts.get_mut(&d.id).filter(|s| s.source == source) {
-                        Some(s) => s.blocks = blocks,
+                    match self.scripts.get_mut(&d.id) {
+                        Some(s) if s.source == source => s.blocks = blocks,
+                        // Another script: what the one before it drew stays till it has drawn.
+                        Some(s) => *s = Script { shown: std::mem::take(&mut s.shown), ..Script::new(source, blocks, None) },
                         None => {
                             self.scripts.insert(d.id, Script::new(source, blocks, None));
                         }
@@ -197,7 +228,7 @@ impl Ui {
             return Clock::local(zone);
         }
         let time = self.time.clone();
-        Clock { now: Rc::new(move || time.get()), zone }
+        Clock { now: Arc::new(move || f64::from_bits(time.load(Ordering::Relaxed))), zone }
     }
 
     /// Forgets the timers a script set.
@@ -219,8 +250,9 @@ impl Ui {
         all.iter().for_each(|who| self.catch_up(who));
     }
 
+    /// A script hears what changed since it last did: one that's still being started, once it has been.
     fn catch_up(&mut self, who: &str) {
-        let Some(s) = self.scripts.get_mut(who) else { return };
+        let Some(s) = self.scripts.get_mut(who).filter(|s| s.soon.is_none()) else { return };
         let news = std::mem::take(&mut s.news);
         let Some(run) = s.run.as_mut().filter(|_| !news.is_empty()) else { return };
         // What follows from someone's change here is theirs too.
@@ -242,6 +274,11 @@ impl Ui {
         }
         let mut heard = false;
         for who in &all {
+            // One that's still being started may have a handler for it.
+            if let Some(begun) = self.scripts.get_mut(who).and_then(|s| s.soon.take()).and_then(|soon| soon.recv().ok()) {
+                let frame = begun.frame.clone();
+                self.begun(who, begun, &frame);
+            }
             self.catch_up(who);
             let Some(run) = self.scripts.get_mut(who).and_then(|s| s.run.as_mut()) else { continue };
             if run.hears(action) {
@@ -322,20 +359,79 @@ impl Ui {
         if f.w <= 0. || f.h <= 0. || !self.scripts.contains_key(view) {
             return Drawing::default();
         }
-        self.catch_up(view);
         if self.scripts[view].run.is_none() {
-            let (run, said) = Canvas::start(&self.scripts[view].source, &self.whole(), colors(&self.env.look), self.own_clock(), f.w, f.h);
-            if let Some(s) = self.scripts.get_mut(view) {
-                s.run = Some(Run::Canvas(Box::new(run)));
-            }
-            self.said(view, said, false);
+            return self.first(view, f);
         }
+        self.catch_up(view);
         let Some(s) = self.scripts.get_mut(view) else { return Drawing::default() };
         let Some(Run::Canvas(c)) = &mut s.run else { return Drawing::default() };
         let (drawing, said) = c.frame(f);
         s.drew |= !drawing.ops.is_empty();
+        s.shown.clone_from(&drawing.ops);
         self.said(view, said, false);
         drawing
+    }
+
+    /// A canvas's first frame. Starting its script and drawing it takes a phone some 30 ms, so a live widget's
+    /// is made on a thread of its own: till it's there, the box keeps what it showed and asks at every frame.
+    fn first(&mut self, view: &str, f: &Frame) -> Drawing {
+        let begun = match self.scripts.get_mut(view).and_then(|s| s.soon.take()) {
+            Some(soon) => match soon.try_recv() {
+                Ok(begun) => begun,
+                Err(TryRecvError::Empty) => return self.starting(view, soon),
+                // There was no thread to be had.
+                Err(TryRecvError::Disconnected) => self.start(view, f)(),
+            },
+            None if self.still => self.start(view, f)(),
+            None => {
+                let (start, (tell, soon)) = (self.start(view, f), mpsc::channel());
+                let _ = thread::Builder::new().name("canvas".into()).spawn(move || {
+                    let _ = tell.send(start());
+                });
+                return self.starting(view, soon);
+            }
+        };
+        self.begun(view, begun, f)
+    }
+
+    /// Starts a canvas's script with things as they are now, and draws it once: on any thread.
+    fn start(&mut self, view: &str, f: &Frame) -> impl FnOnce() -> Begun + Send + use<> {
+        let (state, colors, clock, frame) = (self.whole(), colors(&self.env.look), self.own_clock(), f.clone());
+        let source = self.scripts.get_mut(view).map(|s| {
+            s.news.clear();
+            s.source.clone()
+        });
+        move || {
+            let (mut run, mut said) = Canvas::start(&source.unwrap_or_default(), &state, colors.clone(), clock, frame.w, frame.h);
+            let (drawing, more) = run.frame(&frame);
+            said.extend(more);
+            Begun { run, said, drawing, frame, colors }
+        }
+    }
+
+    fn starting(&mut self, view: &str, soon: Receiver<Begun>) -> Drawing {
+        let Some(s) = self.scripts.get_mut(view) else { return Drawing::default() };
+        s.soon = Some(soon);
+        Drawing { ops: s.shown.clone(), again: Some(0.) }
+    }
+
+    /// A canvas that's been started: what it said is done, and it's drawn again if anything's another by now.
+    fn begun(&mut self, view: &str, b: Begun, f: &Frame) -> Drawing {
+        let recolored = b.colors != colors(&self.env.look);
+        let Some(s) = self.scripts.get_mut(view) else { return Drawing::default() };
+        let same = !recolored && s.news.is_empty() && (b.frame.w, b.frame.h, b.frame.scale) == (f.w, f.h, f.scale);
+        s.run = Some(Run::Canvas(Box::new(b.run)));
+        s.drew |= !b.drawing.ops.is_empty();
+        s.shown.clone_from(&b.drawing.ops);
+        self.said(view, b.said, false);
+        if same {
+            return b.drawing;
+        }
+        self.catch_up(view);
+        if recolored {
+            self.recolor(view);
+        }
+        self.frame(view, f)
     }
 
     /// The pointer on a canvas or a shader, in its box.
@@ -362,14 +458,16 @@ impl Ui {
     }
 
     /// The theme changed: its canvases are drawn in the new colors.
-    pub(crate) fn recolor(&mut self) {
+    pub(crate) fn recolor_all(&mut self) {
         let all: Vec<String> = self.scripts.keys().cloned().collect();
-        for who in all {
-            if let Some(Run::Canvas(c)) = self.scripts.get_mut(&who).and_then(|s| s.run.as_mut()) {
-                let said = c.colors(colors(&self.env.look));
-                self.said(&who, said, false);
-            }
-        }
+        all.iter().for_each(|who| self.recolor(who));
+    }
+
+    fn recolor(&mut self, who: &str) {
+        let colors = colors(&self.env.look);
+        let Some(Run::Canvas(c)) = self.scripts.get_mut(who).and_then(|s| s.run.as_mut()) else { return };
+        let said = c.colors(colors);
+        self.said(who, said, false);
     }
 
     /// A shader's block, checked and put in Metal's words too, once for what it says.
@@ -547,6 +645,7 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::Env;
     use crate::event::Event;
     use crate::made::{Made, says};
     use crate::view::Part;
@@ -623,6 +722,71 @@ mod tests {
         assert!(seq(&mut m) > was);
         assert_eq!(dots(&m.ui.canvas("n3", frame(200., 100.))), 5);
         assert!(m.faults().is_empty(), "{:?}", m.faults());
+    }
+
+    /// A live canvas's drawing, asked for at every frame as a client does, till it `is` so.
+    fn until(m: &mut Made, is: impl Fn(&Drawing) -> bool) -> Drawing {
+        let from = std::time::Instant::now();
+        loop {
+            let d = m.ui.canvas("n3", frame(200., 100.));
+            if is(&d) {
+                return d;
+            }
+            assert!(d.again.is_some() && from.elapsed().as_secs() < 20, "it isn't coming: {d:?}");
+            thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// A slider, and as many dots as it says, drawn `by` a still layer or each frame.
+    fn dotted(by: &str, r: u32) -> String {
+        format!("col\n  slider #n 0..9 =3\n  canvas h:[100px]\n    ```js\n    {by}(() => {{ clear(); for (let i = 0; i < state.n; i++) circle(10 * i, 10, {r}, \"fg\") }})\n    ```\n")
+    }
+
+    fn dots(d: &Drawing, color: &str) -> usize {
+        d.ops.iter().filter(|o| matches!(o, Op::Fill { ink: jot_blocks::canvas::Ink::Flat(c), .. } if &**c == color)).count()
+    }
+
+    #[test]
+    fn a_live_canvas_starts_beside_its_widget() {
+        let mut m = Made::live(&dotted("still", 4));
+        assert_eq!(m.ui.canvas("n3", frame(200., 100.)), Drawing { ops: vec![], again: Some(0.) });
+        let d = until(&mut m, |d| !d.ops.is_empty());
+        assert_eq!((dots(&d, "#0a0a0a"), d.again), (3, None));
+        assert_eq!(m.ui.canvas("n3", frame(200., 100.)), d);
+        assert!(m.faults().is_empty(), "{:?}", m.faults());
+    }
+
+    #[test]
+    fn a_canvas_thats_starting_hears_of_what_happened_meanwhile() {
+        for by in ["still", "frame"] {
+            let mut m = Made::live(&dotted(by, 4));
+            m.ui.canvas("n3", frame(200., 100.));
+            m.change("n2", json!(5));
+            m.ui.env(Env { look: Look::dark(), ..m.ui.env.clone() });
+            m.view();
+            let d = until(&mut m, |d| !d.ops.is_empty());
+            assert_eq!((dots(&d, "#ededed"), dots(&d, "#0a0a0a")), (5, 0), "{by}");
+        }
+        // An action it has a handler for is its own, however soon.
+        let mut m = Made::live("col\n  button \"Go\" !go\n  canvas\n    ```js\n    on(\"go\", () => set(\"went\", true)); still(() => circle(5, 5, 4, \"fg\"))\n    ```\n");
+        m.ui.canvas("n3", frame(200., 100.));
+        m.press("n2");
+        assert_eq!((m.get("went"), m.calls()), (json!(true), vec![]));
+        assert_eq!(dots(&m.ui.canvas("n3", frame(200., 100.)), "#0a0a0a"), 1);
+    }
+
+    #[test]
+    fn a_canvass_next_script_leaves_its_drawing_there_till_it_has_one() {
+        let mut m = Made::live(&dotted("still", 4));
+        let was = until(&mut m, |d| !d.ops.is_empty());
+        m.ui.load(&crate::made::messages(&dotted("still", 8), &json!({})));
+        m.view();
+        assert_eq!(m.ui.canvas("n3", frame(200., 100.)), Drawing { ops: was.ops.clone(), again: Some(0.) });
+        let now = until(&mut m, |d| {
+            assert!(!d.ops.is_empty());
+            d.ops != was.ops
+        });
+        assert_eq!((dots(&now, "#0a0a0a"), now.again), (3, None));
     }
 
     #[test]
