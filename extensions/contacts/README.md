@@ -42,7 +42,8 @@ card is gone is matched again at the next push: to the one card, linked to no on
 email of theirs and their name. When no card or several fit, nothing is sent and the heartbeat's
 `last_error` counts them. With most of Apple's linked cards gone and unmatched, its accounts aren't
 back yet: the push fails and is tried again. Someone new whose phone or email is on an unlinked Apple
-card is linked to it the same way, or gets no second card.
+card is linked to it the same way, or gets no second card. Someone the user wants no card for is linked
+to `none` in that book (the `link` tool): nothing there is linked, made or written for them.
 
 Each Google account is a book of its own: its cards are linked by resource name and account (a
 `ref` field's label), imported once each, pushed each. New cards go to Apple and the primary

@@ -48,6 +48,7 @@ import {
   Conflicted,
   everyone,
   nameOf,
+  NO_CARD,
   normOf,
   PersonCreated,
   PersonMerged,
@@ -676,6 +677,10 @@ const refsOf = (p: Person, book: Book, legacy = load().legacy) => [
   ...new Set(linksIn(p, book, legacy).map((f) => f.value)),
 ]
 
+/** The user wants no card for them in the book. */
+const keptOut = (p: Person, book: Book, legacy = load().legacy) =>
+  refsOf(p, book, legacy).includes(NO_CARD)
+
 /**
  * Who gets a new card: a person or company (not a system), named, with a number or an email, who
  * is in either book or has written to the user. Someone only another source knows stays in Switch,
@@ -1218,15 +1223,18 @@ const claim = (
   const { legacy } = load()
   const apple = book.target === "apple"
   const links = new Map(all.map((p) => [p.id, refsOf(p, book, legacy)]))
-  const having = all.filter((p) => links.get(p.id)?.length !== 0)
+  const linkable = all.filter((p) => !keptOut(p, book, legacy))
+  const having = linkable.filter((p) => links.get(p.id)?.length !== 0)
   const linkedTo = new Set([...links.values()].flat())
   const free = new Map([...remotes].filter(([id]) => !linkedTo.has(id)))
   const taken = new Set(
-    having.flatMap((p) =>
-      p.fields
-        .filter((f) => f.kind === "phone" || f.kind === "email")
-        .map((f) => listKey(f.kind === "phone" ? "phone" : "email", f.value)),
-    ),
+    all
+      .filter((p) => links.get(p.id)?.length !== 0)
+      .flatMap((p) =>
+        p.fields
+          .filter((f) => f.kind === "phone" || f.kind === "email")
+          .map((f) => listKey(f.kind === "phone" ? "phone" : "email", f.value)),
+      ),
   )
   const gone = having.filter((p) => links.get(p.id)?.some((id) => remotes.has(id)) !== true)
   const cardless = apple
@@ -1380,11 +1388,12 @@ export const push = (
       const refs = (p: Person) => refsOf(p, book, legacy)
       const { all, pushedBy, conflictBy, known } = yield* history(book)
       const { remotes, googles } = yield* remotesOf(book)
+      const linkable = all.filter((p) => !keptOut(p, book, legacy))
       const { matched, lost, missing, taken } = claim(book, all, remotes, known)
       if (missing !== null) {
         return yield* Effect.fail(new Error(missing))
       }
-      const people = all.filter(
+      const people = linkable.filter(
         (p) =>
           (only === undefined || only.has(p.id)) &&
           (refs(p).length > 0 || matched.has(p.id) || (creates && shouldCreate(p, taken))),
@@ -1445,7 +1454,7 @@ export const push = (
       )
       const writing = plans.filter((pl) => pl.writes.length > 0)
       const relating =
-        target === "apple" ? (yield* pushRelated(all, pushedBy, batch, true)).values : 0
+        target === "apple" ? (yield* pushRelated(linkable, pushedBy, batch, true)).values : 0
       if (dry) {
         let planned = relating
         for (const pl of writing) {
@@ -1485,7 +1494,7 @@ export const push = (
       const folded = yield* deleteExtras(book, extrasNow, googles, batch)
       const related =
         relating > 0
-          ? yield* pushRelated(all, pushedBy, batch, false)
+          ? yield* pushRelated(linkable, pushedBy, batch, false)
           : { values: 0, errors: [] as string[] }
       let created = 0
       let { values } = related
