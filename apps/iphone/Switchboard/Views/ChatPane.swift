@@ -52,14 +52,17 @@ struct ChatPane: View {
   /// A screenful: the lines above it a beat later.
   private static let first = 8
 
-  /// What its growth waits on: how many it draws, and whether it holds more (a chat that came in
-  /// after the page opened stayed at its first few).
+  /// What its growth waits on: how many it draws, whether it holds more (a chat that came in after
+  /// the page opened stayed at its first few), and whether its top's in view (one that opened on what
+  /// it last held, and was given what it missed, stayed at its first few too).
   private struct Growth: Equatable {
     let window: Int
     let more: Bool
+    let top: String?
   }
-  /// The top of the drawn lines is in view (or about to be, as the lazy stack made it).
-  @State private var topInView = false
+  /// The top of the drawn lines in view (or about to be, as the lazy stack made it), by the first of
+  /// them: as more come in, the new top may be there before the old one's gone.
+  @State private var top: String?
 
   /// How long after it's sent a message of the user's can be edited or unsent (the core's `CHANGE_MS`).
   private static let changeMs: Double = 10 * 60_000
@@ -168,14 +171,15 @@ struct ChatPane: View {
             // with the rest and it grew the window 16 lines at a time within the same frame, every
             // line made before the first frame showed (on the phone: all 55 bubbles, 270 ms). Shown
             // without a scroll, it takes another screenful a beat later, a frame of its own each.
+            let first = drawn.first?.id ?? ""
             Color.clear.frame(height: 1)
               .onAppear {
-                topInView = true
+                top = first
                 if touched || drawn.count >= lines.count { more(drawn, lines) }
               }
-              .onDisappear { topInView = false }
-            // A new one each time more come in, so it asks again if it's still in view.
-            .id("top-\(drawn.first?.id ?? "")")
+              .onDisappear { if top == first { top = nil } }
+              // A new one each time more come in, so it asks again if it's still in view.
+              .id("top-\(first)")
           }
           ForEach(drawn) { l in
             let lead = runs.leads[l.id] ?? .apart
@@ -236,7 +240,9 @@ struct ChatPane: View {
           position.scrollTo(id: String(shown), anchor: Self.match)
         }
       }
-      .task(id: Growth(window: window, more: window < lines.count)) {
+      // Not while it's away from its end with no finger having moved it (a tap on the status bar): it's
+      // kept to its end still, and lines coming in would take it back there.
+      .task(id: Growth(window: window, more: window < lines.count, top: following && !atBottom ? nil : top)) {
         if window < Self.first {
           await Frames.pass()
           if !Task.isCancelled, window < Self.first { window += Self.few }
@@ -244,7 +250,7 @@ struct ChatPane: View {
         }
         // Once the push has settled, then a few more each beat while the top's still in view.
         try? await Task.sleep(for: .milliseconds(window == Self.first ? 450 : touched ? 50 : 60))
-        if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines, by: Self.few) }
+        if !Task.isCancelled, top != nil, !following || atBottom, window < lines.count { more(drawn, lines, by: Self.few) }
       }
       .onChange(of: lines.count) {
         Perf.shared.lines = lines.count
