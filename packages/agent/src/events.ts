@@ -822,6 +822,14 @@ const carriesOn = (db: Database, thread: ThreadId): boolean => {
 }
 
 /**
+ * Whether a thread whose turn is over takes its work up again without anyone looking: a watch of its
+ * own open (one on an item in the user's queue among them), a script of its own or a task of its own
+ * still at it, or words waiting for it.
+ */
+export const comesBack = (db: Database, thread: ThreadId) =>
+  goesOn(db, thread) || carriesOn(db, thread) || waitingFor(db, thread).length > 0
+
+/**
  * What a task's turn `turn` ending `status` tells its parent: null while its work carries on by
  * itself (`carriesOn`) and no wait on the user was hung this turn, its own or its tasks'; else how
  * it ended, "waiting" when a watch or script of its own goes on.

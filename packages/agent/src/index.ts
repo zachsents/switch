@@ -3,7 +3,9 @@ export type { ClockState } from "./clocks.ts"
 export {
   agentConfig,
   allThreads,
+  blockedBy,
   carriedOn,
+  comesBack,
   getThread,
   itemsAfter,
   MODES,

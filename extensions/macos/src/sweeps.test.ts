@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { execFileSync, spawn } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { once } from "node:events"
 import {
   existsSync,
@@ -8,6 +9,7 @@ import {
   openSync,
   realpathSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs"
@@ -16,6 +18,7 @@ import path from "node:path"
 import {
   compressTranscripts,
   dropCompressedTranscripts,
+  packer,
   tidyDeviceSupport,
   tidyLeftovers,
   tidySimulatorSnapshots,
@@ -122,6 +125,7 @@ describe("sweepIdle", () => {
 })
 
 describe("compressTranscripts", () => {
+  const gzip = packer("")
   const none = async () => await Promise.resolve(new Set<string>())
   test("compresses only old subagent files, keeping the session's own transcript", async () => {
     const root = path.join(dir, "claude")
@@ -135,7 +139,7 @@ describe("compressTranscripts", () => {
     const at = new Date(Date.now() - 10 * 86_400_000)
     utimesSync(old, at, at)
     utimesSync(own, at, at)
-    const freed = await compressTranscripts(root, 7, 60_000, 30, none)
+    const freed = await compressTranscripts(root, 7, 60_000, 30, none, gzip)
     expect(freed).toBeGreaterThan(100_000)
     expect(existsSync(`${old}.gz`)).toBe(true)
     expect(existsSync(old)).toBe(false)
@@ -162,7 +166,7 @@ describe("compressTranscripts", () => {
       "0b1e0174-cd5a-3555-c474-000000000003",
     ])
     await Bun.sleep(200)
-    const freed = await compressTranscripts(root, 3, 60_000, 7, none).finally(() => {
+    const freed = await compressTranscripts(root, 3, 60_000, 7, none, gzip).finally(() => {
       proc.kill()
     })
     expect(freed).toBeGreaterThan(100_000)
@@ -172,7 +176,7 @@ describe("compressTranscripts", () => {
     expect(existsSync(running)).toBe(true)
   })
 
-  test("takes a day-old file at a day, and none of an unfinished task's session or an open one", async () => {
+  test("takes a day-old file at a day, and none of a session a task would resume or an open one", async () => {
     const root = path.join(dir, "claude-day")
     const p = (n: number, more = ".jsonl") =>
       path.join(root, `a/projects/p/0b1e0174-cd5a-3555-c474-0000000000${n}${more}`)
@@ -191,20 +195,15 @@ describe("compressTranscripts", () => {
       const at = new Date(Date.now() - (f === under ? 23 : 25) * 3_600_000)
       utimesSync(f, at, at)
     }
-    const asked: string[] = []
-    const unfinished = async (sessions: readonly string[]) => {
-      asked.push(...sessions)
-      return await Promise.resolve(new Set([live]))
-    }
+    const resumed = async () => await Promise.resolve(new Set([live]))
     const unknown = async () => await Promise.resolve(null)
-    expect(await compressTranscripts(root, 1, 60_000, 1, unknown)).toBe(0)
+    expect(await compressTranscripts(root, 1, 60_000, 1, unknown, gzip)).toBe(0)
     expect(existsSync(day)).toBe(true)
     const holds = spawn("sleep", ["30"], { stdio: [openSync(held, "r"), "ignore", "ignore"] })
     await Bun.sleep(200)
-    await compressTranscripts(root, 1, 60_000, 1, unfinished).finally(() => {
+    await compressTranscripts(root, 1, 60_000, 1, resumed, gzip).finally(() => {
       holds.kill()
     })
-    expect(asked).toContain(live)
     expect(execFileSync("gzip", ["-dc", `${day}.gz`], { encoding: "utf-8" })).toBe(words)
     expect(existsSync(day)).toBe(false)
     for (const f of [under, own, side, held]) {
@@ -213,6 +212,31 @@ describe("compressTranscripts", () => {
     }
   }, 60_000)
 })
+
+const zstd = packer()
+test.if(zstd.ends === "zst")(
+  "zstd finds a picture written again megabytes on",
+  async () => {
+    const root = path.join(dir, "claude-zst")
+    const file = path.join(root, "a/projects/p/0b1e0174-cd5a-3555-c474-000000000031.jsonl")
+    const picture = randomBytes(6_000_000).toString("base64")
+    const text = `${picture}\n${picture}\n${picture}\n`
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, text)
+    const at = new Date(Date.now() - 2 * 86_400_000)
+    utimesSync(file, at, at)
+    const none = async () => await Promise.resolve(new Set<string>())
+    expect(await compressTranscripts(root, 1, 60_000, 1, none)).toBeGreaterThan(text.length * 0.7)
+    expect(existsSync(file)).toBe(false)
+    const read = execFileSync(zstd.unpack, ["-dc", `${file}.zst`], { maxBuffer: 2 * text.length })
+    expect(read.equals(Buffer.from(text))).toBe(true)
+    // It keeps its original's time, which its 14 days count from.
+    expect(Math.abs(statSync(`${file}.zst`).mtimeMs - at.getTime())).toBeLessThan(1000)
+    expect(await dropCompressedTranscripts(root, 1)).toBeGreaterThan(0)
+    expect(existsSync(`${file}.zst`)).toBe(false)
+  },
+  60_000,
+)
 
 describe("dropCompressedTranscripts", () => {
   test("deletes old compressed session files, never a running session's or an open one", async () => {

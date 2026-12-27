@@ -9,7 +9,7 @@ import path from "node:path"
 import { Schema } from "effect"
 
 import { loadRules, look } from "./strays.ts"
-import { going, ownerIn, unfinishedSessions } from "./works.ts"
+import { going, ownerIn, resumable } from "./works.ts"
 
 const STATUS: Record<string, string> = {
   "task-blocked": "blocked",
@@ -221,33 +221,39 @@ test.if(process.platform === "darwin")("what nothing claims starts no wait", asy
   }
 })
 
-test("every session of the tasks that go on, over as many pages as the core answers in", async () => {
-  const Paged = Schema.Struct({
+test("a task that goes on keeps only its newest session, and none once compacted", async () => {
+  const Asked = Schema.Struct({
     from: Schema.String,
+    latest: Schema.optionalKey(Schema.String),
     where: Schema.Array(Schema.Struct({ field: Schema.String, value: Schema.Unknown })),
   })
-  const all = Array.from({ length: 501 }, (_, i) => ({ seq: 501 - i, "payload.session": `S-${i}` }))
   let sound = true
   const server = Bun.serve({
     port: 0,
     fetch: async (request) => {
-      const { from, where } = Schema.decodeUnknownSync(Paged)(await request.json())
-      const before = Number(where.find((w) => w.field === "seq")?.value ?? Infinity)
-      const structuredContent =
-        from === "work"
-          ? { rows: [{ thread: "task-running", status: "running" }] }
-          : { events: all.filter((e) => e.seq < before).slice(0, 500) }
-      return Response.json({ structuredContent, isError: !sound && from === "events" })
+      const { from, latest, where } = Schema.decodeUnknownSync(Asked)(await request.json())
+      if (from === "work") {
+        const rows = [
+          { thread: "task-running", status: "running" },
+          { thread: "task-compacted", status: "waiting" },
+        ]
+        return Response.json({ structuredContent: { rows } })
+      }
+      expect(latest).toBe("payload.thread")
+      expect(where.find((w) => w.field === "payload.thread")?.value).toEqual([
+        "task-running",
+        "task-compacted",
+      ])
+      const events = [{ "payload.session": "S-NEW" }, { "payload.session": "" }]
+      return Response.json({ structuredContent: { events }, isError: !sound })
     },
   })
   const was = process.env.SWITCH_URL
   process.env.SWITCH_URL = String(server.url).replace(/\/$/u, "")
   try {
-    const sessions = await unfinishedSessions()
-    expect(sessions?.size).toBe(501)
-    expect(sessions?.has("s-500")).toBe(true)
+    expect(await resumable()).toEqual(new Set(["s-new"]))
     sound = false
-    expect(await unfinishedSessions()).toBeNull()
+    expect(await resumable()).toBeNull()
   } finally {
     process.env.SWITCH_URL = was
     await server.stop(true)
