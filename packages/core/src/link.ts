@@ -193,6 +193,8 @@ const toCore = Schema.Union([
         dir: Schema.optionalKey(Schema.String),
         env: Schema.Record(Schema.String, Schema.String),
         logins: Schema.Array(login),
+        /** The loopback port its turns' hooks reach the core through (hook-relay.ts). */
+        hooks: Schema.optionalKey(Schema.Number),
         guard: Schema.optionalKey(
           Schema.Struct({
             hook: Schema.optionalKey(Schema.String),

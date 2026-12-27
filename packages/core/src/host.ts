@@ -65,6 +65,7 @@ import { BUN } from "./config.ts"
 import { allowFileOf, guardOf, installStandalone, machinesFileOf, standIn } from "./guard.ts"
 import { pipesSeen } from "./pipes-seen.ts"
 import { simGate } from "./sim-gate.ts"
+import { relayedHooks } from "./hook-relay.ts"
 import { decodeToHost, linkTime, pulledAt, SILENT_MS, spec } from "./link.ts"
 import { hostCode, pruneRetired, RELEASE, TARGET, takeNext, takeRelease } from "./release.ts"
 import { LOOPS_MS, runningLoops } from "./loops.ts"
@@ -756,6 +757,8 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
     }
   }
   const guard = options.turns ? guardOf(root, options.provides) : undefined
+  // Its turns' hooks reach the core through here (hook-relay.ts); without it they run without them.
+  const hooks = yield* relayedHooks(options)
   // A script's shell, as a turn's, can't delete the top of the disk or the home folder (wipe.ts).
   const wipeBin =
     process.platform === "win32"
@@ -1710,6 +1713,7 @@ export const makeHost = Effect.fnUntraced(function* making(options: HostOptions)
               ...(l.acp === undefined ? {} : { acp: l.acp }),
             })),
           ...(guard && { guard }),
+          ...hooks,
         },
       }),
     })

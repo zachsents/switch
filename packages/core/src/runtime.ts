@@ -865,6 +865,7 @@ export const runtimeLayer = (options: {
                 provides: m.provides,
                 env: m.turns.env,
                 ...(m.turns.guard && { guard: m.turns.guard }),
+                ...(m.turns.hooks !== undefined && { hooks: m.turns.hooks }),
               })
               away = r
               const logins = m.turns.logins.map((l) => ({ ...l, id: `${m.machine}:${l.id}` }))
