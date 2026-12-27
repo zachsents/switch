@@ -82,10 +82,17 @@ import XCTest
       thenHoldForDuration: 0.1)
   }
 
-  /// Quick Look's own title of what it shows.
-  private func titled(_ name: String) -> XCUIElement {
-    app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+  private var close: XCUIElement { app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"] }
+
+  /// Quick Look, in: it opens a picture with nothing over it, and a tap brings its keys and its title.
+  private func looking() {
+    XCTAssert(app.otherElements["QLPreviewControllerView"].waitForExistence(timeout: 60), "Quick Look never came")
+    for _ in 0..<5 where !close.waitForExistence(timeout: 2) { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+    XCTAssert(close.waitForExistence(timeout: 5), "Quick Look has no keys")
   }
+
+  /// Its title of what it shows.
+  private func titled(_ name: String) -> XCUIElement { app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", name)).firstMatch }
 
   /// The app may do what it asks iOS for: notifications once it's paired, the photos as they're first looked at.
   private func allow(within seconds: TimeInterval = 10) {
@@ -141,6 +148,7 @@ import XCTest
       try await scene("a picture at full size") {
         let tapped = Date()
         tapPicture()
+        looking()
         XCTAssert(titled("Screen 1").waitForExistence(timeout: 120))
         try await ask("took", "\(Int(Date().timeIntervalSince(tapped) * 1000))")
         try await ask("quiet")
