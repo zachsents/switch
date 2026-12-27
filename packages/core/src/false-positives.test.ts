@@ -42,6 +42,7 @@ const extensions: Watched = {
   unbegun: false,
   lastAt: at(14, 33, 20),
   lastWhat: "Bash",
+  movedAt: null,
   pending: null,
   outcomeAt: at(14, 21, 25),
   outcomes: 7,
@@ -379,5 +380,73 @@ test("the supervisor: a turn taken up, then silent past any compaction, is stall
     expect(raisedOn(c, c.start + 11 * MIN, [{ turn: "now", time: c.begun }])).toEqual([
       `task:stalled:${c.task}:${c.start}`,
     ])
+  }
+})
+
+// task-14d268c7c1cd on Dec 26: each time it ended its step on words with its turn open, for a browser
+// suite (17:16), a server suite of 23 min (18:24) and nine subagents (19:12), and was raised as
+// stalled 10 min on while they worked.
+const waitingTurn = (last: number, moved: readonly number[], now: number) => {
+  const task = "task-14d268c7c1cd"
+  const said = (seq: number, body: unknown) => ({
+    seq,
+    thread: task,
+    turn: "now",
+    body: JSON.stringify(body),
+  })
+  const db = fixtureBrain({
+    threads: [
+      {
+        thread: task,
+        parent: "space:s",
+        title: "Work",
+        cwd: "/w",
+        model: "m",
+        permissions: "{}",
+        host: "mini:a",
+        status: "running",
+      },
+    ],
+    thread_items: [
+      said(1, { kind: "user", text: "go" }),
+      said(2, {
+        kind: "tool",
+        id: "b",
+        name: "Bash",
+        input: { command: "bun run test", run_in_background: true },
+      }),
+      said(3, { kind: "result", id: "b", output: "Command running in background" }),
+      said(4, { kind: "text", text: "The server tests are still running." }),
+    ],
+    events: [
+      row(1, last - 60 * MIN, "turn.started", { thread: task, turn: "now" }),
+      row(2, last - 5 * MIN, "turn.tool", {}),
+      row(3, last - 5 * MIN, "turn.result", {}),
+      row(4, last, "turn.text", {}),
+      ...moved.map((time, i) => row(5 + i, time, "turn.moved", { thread: task })),
+      // Another task's subagents say nothing of this one.
+      row(5 + moved.length, now, "turn.moved", { thread: "task-other" }),
+    ],
+  })
+  return findingsOf(factsOf(db, now), now, new Map(), new Map())
+    .map((f) => f.id)
+    .filter((id) => id.startsWith("task:stalled:"))
+}
+
+test("the supervisor: a turn whose subagents or background command work isn't stalled (Dec 26)", () => {
+  for (const [last, raised] of [
+    [1_798_334_217_465, 1_798_334_833_892],
+    [1_798_338_291_149, 1_798_338_906_856],
+    [1_798_341_138_556, 1_798_341_746_836],
+  ] as const) {
+    const minutes = Array.from({ length: 10 }, (_, i) => last + (i + 1) * MIN)
+    expect(waitingTurn(last, minutes, raised)).toEqual([])
+    // With nothing moving, it's hung.
+    const id = "task:stalled:task-14d268c7c1cd"
+    expect(waitingTurn(last, [], raised)).toEqual([`${id}:${last}`])
+    // What it left running hung later: raised 10 min after it last moved, once for that.
+    const third = last + 3 * MIN
+    expect(waitingTurn(last, minutes.slice(0, 3), third + 9 * MIN)).toEqual([])
+    expect(waitingTurn(last, minutes.slice(0, 3), third + 10 * MIN)).toEqual([`${id}:${third}`])
   }
 })

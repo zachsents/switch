@@ -8,11 +8,6 @@ struct ThreadView: View {
   let id: String
   @State private var error: String?
   @State private var steps = false
-  @State private var position = ScrollPosition(edge: .bottom)
-  /// Kept at its end, till it's scrolled away from there.
-  @State private var following = true
-  /// The user is moving it.
-  @State private var touched = false
 
   private var brain: Brain { phone.brain }
 
@@ -30,67 +25,7 @@ struct ThreadView: View {
       if !posts.isEmpty && !steps {
         TaskFeed(phone: phone, posts: posts)
       } else {
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 12) {
-            if let t {
-              if t.more || !t.loaded {
-                Color.clear.frame(height: 1).onAppear { phone.olderItems(id) }
-              }
-              let results = resultsOf(t.items)
-              ForEach(Block.of(t.items)) { b in
-                switch b.kind {
-                case .item(let item):
-                  if item.kind == .text {
-                    Said(agent: true, ink: ink, text: item.text)
-                  } else if (item.kind == .user || item.kind == .steer) && !item.text.isEmpty {
-                    Said(agent: false, ink: ink, text: item.text)
-                  }
-                case .steps(let tools):
-                  StepsView(tools: tools, results: results, apps: brain.appNames) { phone.wholeItems(id, $0) }
-                }
-              }
-              let streaming = brain.streaming(id)
-              if !streaming.isEmpty { Said(agent: true, ink: ink, text: streaming) }
-              if ["failed", "limited", "interrupted"].contains(t.status) {
-                HStack(spacing: 8) {
-                  Stop(size: 12)
-                  Text(t.result)
-                  TurnKey(phone: phone, thread: t.id, running: false)
-                }
-                .font(SIS.text(13))
-                .foregroundStyle(SIS.ink)
-              }
-              if running {
-                HStack(spacing: 8) {
-                  Runner(size: 12)
-                  Text(Step.live(t, apps: brain.appNames))
-                  TurnKey(phone: phone, thread: t.id, running: true)
-                }
-                .font(SIS.text(13))
-                .foregroundStyle(SIS.ink2)
-              }
-            }
-            Color.clear.frame(height: 1).id("end")
-          }
-          .padding(.horizontal, SIS.inset)
-          .padding(.vertical, 16)
-        }
-        .scrollPosition($position)
-        .defaultScrollAnchor(.bottom)
-        .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, now in touched = now == .tracking || now == .interacting || now == .decelerating }
-        .onScrollGeometryChange(for: Bool.self) { g in
-          g.visibleRect.maxY >= g.contentSize.height - 24
-        } action: { _, end in
-          if touched { following = end }
-        }
-        // Its transcript may come in while the page still slides in, when the anchor alone leaves it
-        // where it was: past its end, on nothing. The chat keeps to its end the same way.
-        .onScrollGeometryChange(for: CGFloat.self) { g in
-          g.contentSize.height
-        } action: { _, _ in
-          if following, !touched { position.scrollTo(edge: .bottom) }
-        }
+        Transcript(phone: phone, id: id, ink: ink)
       }
       if running {
         Box(placeholder: "Steer", place: "thread:\(id)", error: error) { words, _, _ in
@@ -141,6 +76,139 @@ struct ThreadView: View {
     }
     .modifier(Seen(phone: phone, surface: "thread", item: id))
     .onAppear { phone.latestItems(id) }
+  }
+}
+
+/// What was said and done in a piece of work, kept to its latest as a chat is (ChatPane). It draws its
+/// latest blocks, as many as reach half a screen above what's in view, and more as it's scrolled up to
+/// them. A plain stack, each block at its own height: a lazy one goes by a guess at those it hasn't
+/// made, and as a page came in it could be left past its end, on nothing.
+private struct Transcript: View {
+  let phone: Phone
+  let id: String
+  let ink: Color
+  /// Kept at its end, till it's scrolled away from there.
+  @State private var following = true
+  /// The user is moving it.
+  @State private var touched = false
+  @State private var atEnd = true
+  /// How many of its latest blocks it draws, and the last there was as it was scrolled away from:
+  /// those that come after it are drawn besides, in place of none.
+  @State private var window = 0
+  @State private var left: Int?
+  /// Half a screen or less is left above what's in view.
+  @State private var nearTop = true
+  /// The first drawn when more were let in above it, until they're in: what's in view stays where it
+  /// is meanwhile.
+  @State private var growing: Int?
+
+  /// Let in at a time, a frame of their own each.
+  private static let few = 4
+
+  /// What letting more in waits on: how many it draws, whether they're wanted, and what it holds.
+  private struct Growth: Equatable {
+    let window: Int
+    let nearTop: Bool
+    let held: Bool
+    let oldest: Int?
+  }
+
+  var body: some View {
+    let brain = phone.brain
+    let t = brain.thread(id)
+    let all = Block.of(t?.items ?? [])
+    let drawn = all.suffix(window + since(all))
+    let held = drawn.count < all.count
+    let results = resultsOf(t?.items ?? [])
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        ForEach(drawn) { b in
+          switch b.kind {
+          case .item(let item):
+            if item.kind == .text {
+              Said(agent: true, ink: ink, text: item.text)
+            } else if (item.kind == .user || item.kind == .steer) && !item.text.isEmpty {
+              Said(agent: false, ink: ink, text: item.text)
+            }
+          case .steps(let tools):
+            StepsView(tools: tools, results: results, apps: brain.appNames) { phone.wholeItems(id, $0) }
+          }
+        }
+        if let t {
+          let streaming = brain.streaming(id)
+          if !streaming.isEmpty { Said(agent: true, ink: ink, text: streaming) }
+          if ["failed", "limited", "interrupted"].contains(t.status) {
+            HStack(spacing: 8) {
+              Stop(size: 12)
+              Text(t.result)
+              TurnKey(phone: phone, thread: t.id, running: false)
+            }
+            .font(SIS.text(13))
+            .foregroundStyle(SIS.ink)
+          }
+          if t.status == "running" {
+            HStack(spacing: 8) {
+              Runner(size: 12)
+              Text(Step.live(t, apps: brain.appNames))
+              TurnKey(phone: phone, thread: t.id, running: true)
+            }
+            .font(SIS.text(13))
+            .foregroundStyle(SIS.ink2)
+          }
+        }
+        Color.clear.frame(height: 1)
+      }
+      .padding(.horizontal, SIS.inset)
+      .padding(.vertical, 16)
+    }
+    .defaultScrollAnchor(.bottom)
+    .defaultScrollAnchor(following || growing != nil ? .bottom : .top, for: .sizeChanges)
+    .scrollDismissesKeyboard(.interactively)
+    .onScrollPhaseChange { _, now in
+      let moving = now == .tracking || now == .interacting || now == .decelerating
+      if touched, !moving { follow(atEnd, all) }
+      touched = moving
+    }
+    .onScrollGeometryChange(for: Bool.self) { g in
+      g.visibleRect.maxY >= g.contentSize.height - 16
+    } action: { _, end in
+      atEnd = end
+      if touched { follow(end, all) }
+    }
+    .onScrollGeometryChange(for: Bool.self) { g in
+      g.visibleRect.minY < g.containerSize.height / 2
+    } action: { _, near in
+      nearTop = near
+    }
+    .onScrollGeometryChange(for: CGFloat.self) { g in
+      g.contentSize.height
+    } action: { _, _ in
+      if let was = growing, drawn.first?.id != was { growing = nil }
+    }
+    .onChange(of: [all.first?.id ?? 0, all.last?.id ?? 0]) { was, now in
+      // More than a page of it was missed, and none of what was drawn is there: at its end, as it opened.
+      if now[0] > was[1] { (window, following, left) = (min(window, Self.few), true, nil) }
+    }
+    .task(id: Growth(window: window, nearTop: nearTop, held: held, oldest: all.first?.id)) {
+      guard nearTop, held || t?.more != false else { return }
+      await Frames.pass()
+      guard !Task.isCancelled else { return }
+      if held {
+        growing = drawn.first?.id
+        window += touched ? Self.few / 2 : Self.few
+      } else {
+        phone.olderItems(id)
+      }
+    }
+  }
+
+  /// How many came in after it was scrolled away from its end.
+  private func since(_ all: [Block]) -> Int { left.map { at in all.count { $0.id > at } } ?? 0 }
+
+  private func follow(_ end: Bool, _ all: [Block]) {
+    guard end != following else { return }
+    window += since(all)
+    (following, left) = (end, end ? nil : all.last?.id)
   }
 }
 

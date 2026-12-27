@@ -366,6 +366,10 @@ const layerSessions = Layer.unwrap(
     // A session on another machine reaches the core by this machine's name on the tailnet, with
     // that machine's agent credential (here, as a process of this machine, it needs none).
     const base = (m: Machine) => (m.id === c.machine ? c.local : `http://${c.machine}:${c.port}`)
+    // Claude Code calls no hook at a private address but loopback: elsewhere, through that machine's
+    // host (hook-relay.ts).
+    const hooksAt = (m: Machine) =>
+      m.hooks === undefined ? `${base(m)}/hooks` : `http://127.0.0.1:${m.hooks}/hooks`
     // Its own machine's sessions need no token; another's carries that machine's agent credential.
     const query = (m: Machine) => {
       const name = `agent-${m.id.toLowerCase()}`
@@ -413,7 +417,7 @@ const layerSessions = Layer.unwrap(
       settings: (m) =>
         Effect.map(query(m), (q) =>
           hookSettings(
-            `${base(m)}/hooks`,
+            hooksAt(m),
             m.guard?.hook === undefined
               ? []
               : [guardHook(m.guard.hook, elsewhere(), laptops(), services())],

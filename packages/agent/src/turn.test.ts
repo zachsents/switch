@@ -87,3 +87,21 @@ test("a steer waits for a tool call under way, unless it's hung", () => {
   absorb(t, [answered("p", false)])
   expect(steerPriority(t)).toBe("now")
 })
+
+const child = (text: string): CliMessage => ({
+  type: "assistant",
+  parent_tool_use_id: "toolu_1",
+  message: { content: [{ type: "text", text }] },
+})
+
+test("a subagent at work is recorded once a minute while the turn itself says nothing (Dec 26)", () => {
+  const t = turn()
+  const types = (batch: readonly CliMessage[]) => absorb(t, batch).drafts.map((d) => d.type)
+  expect(types([child("a"), child("b")])).toEqual(["turn.moved"])
+  expect(types([child("c")])).toEqual([])
+  t.movedAt -= 60_000
+  expect(types([child("d")])).toEqual(["turn.moved"])
+  // Claude Code's heartbeat for a call under way comes from a hung one too.
+  t.movedAt -= 60_000
+  expect(types([{ type: "tool_progress", parent_tool_use_id: "toolu_1" }])).toEqual([])
+})

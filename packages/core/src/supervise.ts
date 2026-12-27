@@ -1,6 +1,6 @@
 // The supervisor: what goes wrong with tasks that nothing else flags, read from the work and the
-// log each minute, with no store of its own. A task idle 10 min (past a call known to take long),
-// waiting 2 min for a host, working 10 min on changes it hasn't shown when its goal shows as it
+// log each minute, with no store of its own. A task idle 10 min with all it started (subagents,
+// commands; past a call known to take long), waiting 2 min for a host, working 10 min on changes it hasn't shown when its goal shows as it
 // goes, the same work as another task (by meaning, across spaces), or a loop that sleeps and polls
 // in its shell, or a list of independent items walked one at a time with no subagent, or a task
 // waiting or blocked 10 min on what can't fire or on what holds already (held.ts), or a task cut off
@@ -11,7 +11,7 @@
 // its your job to manage all of them, not mine" (a queue cleanup that held its results, two tasks in
 // two spaces on one iMessage sign-in, a task polling a deploy log every 30 s).
 import type { Database } from "bun:sqlite"
-import { Sessions, TurnBegun } from "@switch/agent"
+import { Sessions, TurnBegun, TurnMoved } from "@switch/agent"
 import { openSurprises, resolveSurprise, spaceOfWork, troubledWith } from "@switch/autonomy"
 import type { SpaceId } from "@switch/brain"
 import { Brain, defineRead, HOME, ThreadId } from "@switch/brain"
@@ -205,6 +205,18 @@ const unbegunOf = (db: Database, inTurn: readonly Entry[], upto: number) => {
   )
 }
 
+/**
+ * When what a task started last moved, since its own last step. Dec 26: a task that ended its step on
+ * words, its turn open for a 20 min suite or nine subagents at work, was raised as stalled each time.
+ */
+const movedOf = (db: Database, thread: ThreadId, since: number, upto: number) =>
+  db
+    .query<{ time: number }, [string, number, number, string]>(
+      `SELECT time FROM events WHERE type = ? AND seq > ? AND seq <= ?
+         AND json_extract(payload, '$.thread') = ? ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(TurnMoved.type, since, upto, thread)?.time ?? null
+
 /** How long a call in flight may take before its task reads as idle. */
 const allowance = (b: Json) => {
   const name = toolName(b)
@@ -316,6 +328,8 @@ export interface Watched {
   readonly unbegun: boolean
   readonly lastAt: number
   readonly lastWhat: string
+  /** When a subagent or a command of its last moved since its last step (`turn.moved`). */
+  readonly movedAt: number | null
   readonly pending: { readonly name: string; readonly at: number; readonly allow: number } | null
   readonly outcomeAt: number | null
   /** How many results it has shown: items closed or put up, messages, sends, commits. */
@@ -478,6 +492,7 @@ const watchedOf = (db: Database, t: TaskRow, upto: number, now: number): Watched
     unbegun: unbegunOf(db, inTurn, upto),
     lastAt: last.time,
     lastWhat: whatOf(last.body),
+    movedAt: movedOf(db, t.thread, last.seq, upto),
     pending: open
       ? { name: toolName(open.body), at: open.time, allow: allowance(open.body) }
       : null,
@@ -878,16 +893,17 @@ const ofTask = (t: Watched, now: number, shows: number): Finding[] => {
       : []
   }
   const out: Finding[] = []
-  const idle = now - t.lastAt
+  const stillSince = t.movedAt ?? t.lastAt
+  const idle = now - stillSince
   if (idle >= IDLE_MS + (t.pending?.allow ?? 0)) {
     const inside =
       t.pending === null
         ? `its last step was ${t.lastWhat}`
-        : `it's been inside ${t.pending.name} since then, past what that call takes`
+        : `it's been inside ${t.pending.name} since ${clock(t.pending.at)}, past what that call takes`
     out.push(
       progress(
         t,
-        `stalled:${t.thread}:${t.lastAt}`,
+        `stalled:${t.thread}:${stillSince}`,
         `${link(t)} has done nothing for ${mins(idle)} on ${t.host ?? "no host"}: ${inside}. ${ACT}`,
       ),
     )

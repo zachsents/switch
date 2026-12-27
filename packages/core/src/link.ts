@@ -193,6 +193,8 @@ const toCore = Schema.Union([
         dir: Schema.optionalKey(Schema.String),
         env: Schema.Record(Schema.String, Schema.String),
         logins: Schema.Array(login),
+        /** The loopback port its turns' hooks reach the core through (hook-relay.ts). */
+        hooks: Schema.optionalKey(Schema.Number),
         guard: Schema.optionalKey(
           Schema.Struct({
             hook: Schema.optionalKey(Schema.String),
@@ -248,6 +250,8 @@ const toCore = Schema.Union([
   }),
   /** The command lines of its processes that loop with sleep, every minute (loops.ts). */
   Schema.Struct({ t: Schema.Literal("loops"), commands: Schema.Array(Schema.String) }),
+  /** The works whose turns' commands ran in the last minute (worked.ts). */
+  Schema.Struct({ t: Schema.Literal("worked"), works: Schema.Array(Schema.String) }),
   /** Failures this host's process saw itself (brain errors.ts), counted. */
   Schema.Struct({ t: Schema.Literal("errors"), reports: Schema.Array(ErrorReported.payload) }),
   Schema.Struct({ t: Schema.Literal("packed"), id: Schema.String, ...piece }),
