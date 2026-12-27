@@ -301,6 +301,7 @@ struct Gallery: View {
   @State private var preview: URL?
   @State private var files: [URL] = []
   @State private var opening: Int?
+  @State private var fetching: Task<Void, Never>?
   @State private var index = 0
   @State private var ratio: CGFloat?
   @State private var dragFrom: Int?
@@ -455,28 +456,25 @@ struct Gallery: View {
     }
   }
 
-  /// Every picture fetched, then Quick Look on them all at the one tapped. Videos, models and other
-  /// parts aren't among them.
+  /// Quick Look on the one tapped as soon as it's here at full size, and the others beside it as each
+  /// comes, the nearest first, while it's open: on one bar of LTE each is some ten seconds. Videos,
+  /// models and other parts aren't among them.
   private func open(_ at: Int) {
-    guard opening == nil else { return }
+    guard opening == nil, let picture = items[at].picture else { return }
+    fetching?.cancel()
     opening = at
-    Task {
-      let fetched = await withTaskGroup(of: (Int, URL?).self) { group in
-        for (i, item) in items.enumerated() {
-          if let p = item.picture, !p.video, !p.model { group.addTask { (i, try? await p.file()) } }
-        }
-        var all = [URL?](repeating: nil, count: items.count)
-        for await (i, url) in group { all[i] = url }
-        return all
-      }
-      guard let tapped = fetched[at] else {
-        opening = nil
-        return
-      }
+    fetching = Task {
+      guard let tapped = try? await picture.file() else { return opening = nil }
       _ = await Warm.forPreview(tapped)
-      opening = nil
-      files = fetched.compactMap(\.self)
-      preview = tapped
+      (opening, files, preview) = (nil, [tapped], tapped)
+      var here = [at: tapped]
+      let others = items.indices.filter { i in i != at && items[i].picture.map { !$0.video && !$0.model } == true }
+      for i in others.sorted(by: { abs($0 - at) < abs($1 - at) }) {
+        let file = try? await items[i].picture?.file()
+        guard !Task.isCancelled, preview != nil else { return }
+        if let file { here[i] = file }
+        files = here.sorted { $0.key < $1.key }.map(\.value)
+      }
     }
   }
 }
