@@ -181,6 +181,7 @@ final class Phone {
     }
     sync.onLink = { [brain] link in brain.link = link }
     sync.onUnauthorized = { [weak self] in self?.unpaired() }
+    sync.onReplaced = { Blobs.goOn(since: $0) }
     self.sync = sync
     Outbox.shared.use(sync)
     resume(sync)

@@ -54,7 +54,7 @@ import WebKit
       return read
     }
     guard let url = MediaLink.url(src) else { throw Blobs.Failed(reason: "Bad link") }
-    let (data, response) = try await URLSession.shared.data(from: url)
+    let (data, response) = try await Blobs.fetch(URLRequest(url: url))
     let status = (response as? HTTPURLResponse)?.statusCode ?? 200
     guard status == 200 else { throw Blobs.Failed(reason: "Didn't load (\(status))") }
     return (data, response.mimeType ?? "")

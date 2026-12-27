@@ -79,6 +79,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
   var onLink: (Link) -> Void = { _ in }
   /// The core said this phone's token is no good (revoked), and kept saying so: pair again.
   var onUnauthorized: () -> Void = {}
+  /// A socket dialed then is open in place of one that went, and so, likely, did all else from before it.
+  var onReplaced: (Date) -> Void = { _ in }
   /// The space on screen: a snapshot has more of its chat.
   var front: () -> String = { HOME }
 
@@ -188,6 +190,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
 
   private var started = false
   private var stopped = false
+  /// One has been open.
+  private var connected = false
   /// A 401 being checked before it unpairs.
   private var doubting = false
   private static let checks = 3
@@ -201,7 +205,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
 
   /// A GET of the core's HTTP (its widgets, passes) with this phone's token; a 401 that holds unpairs.
   func get(_ path: String) async throws -> Data {
-    let (data, response) = try await URLSession.shared.data(for: credential.request(path))
+    let (data, response) = try await Blobs.fetch(credential.request(path))
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     if status == 401 { unauthorized() }
     guard status == 200 else { throw Rejected(reason: "Core said \(status)") }
@@ -214,7 +218,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     request.httpMethod = "POST"
     request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
     request.httpBody = body
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await Blobs.session.data(for: request)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     if status == 401 { unauthorized() }
     guard status == 200 else {
@@ -235,7 +239,7 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
         guard let self, !self.stopped else { return }
         var r = self.credential.request("auth/self")
         r.timeoutInterval = 10
-        let status = (try? await URLSession.shared.data(for: r)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+        let status = (try? await Blobs.session.data(for: r)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
         if status != 401 {
           self.doubting = false
           return
@@ -394,6 +398,8 @@ final class Sync: NSObject, URLSessionWebSocketDelegate {
     lastFailure = ""
     reached()
     tell(s)
+    if connected { onReplaced(s.dialed) }
+    connected = true
   }
 
   /// What's watched, and what waits, told to a socket that hasn't been.

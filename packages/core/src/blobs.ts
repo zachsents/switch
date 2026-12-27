@@ -1,6 +1,7 @@
 // Files over HTTP: PUT /blobs stores the body and says its hash, GET /blobs/:hash serves it, by range
 // for video, and GET /blobs/:hash/light a model as a viewer draws it (light-mesh.ts), GET
-// /blobs/:hash/small?side= a picture as a phone's chat does. A body sent
+// /blobs/:hash/small?side= a picture as a phone's chat does. One that may be cut off on its way up
+// goes on from there (uploads.ts). A body sent
 // with `Content-Encoding: gzip` is stored as it unzips, and a binary STL's gzip kept as its light
 // copy (light-size.ts's LIGHT_GZ). Any page may
 // read and write them, as the tailnet guards the port. `PUT /blobs?replaceable=1` stores one its
@@ -14,12 +15,14 @@ import { gunzip } from "node:zlib"
 import { yielding } from "@switch/agent"
 import { Blobs, BLOB_MAX, hashOf, safeName } from "@switch/brain"
 import type { BlobHash, BlobsShape } from "@switch/brain"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Option, Schema } from "effect"
 import { HttpRouter } from "effect/http"
 
 import { isUsdz, LIGHT, LIGHT_GZ, stlTriangles } from "./light-size.ts"
 import { paced, web } from "./web.ts"
 import { self } from "./self.ts"
+import { uploads } from "./uploads.ts"
+import type { Kept, Said } from "./uploads.ts"
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -27,6 +30,8 @@ const CORS = {
   "Access-Control-Allow-Headers": "Content-Type, Content-Encoding, Range",
   "Access-Control-Expose-Headers": "Content-Length, Content-Range",
 }
+
+type Uploads = ReturnType<typeof uploads>
 
 const preflight = async () =>
   await Promise.resolve(new Response(null, { status: 204, headers: CORS }))
@@ -57,17 +62,33 @@ const keepLight = async (at: string, plain: Uint8Array, gz: Uint8Array) => {
   await rename(part, kept)
 }
 
-const put = (blobs: BlobsShape) => async (request: Request) => {
+const put = (blobs: BlobsShape, sent: Uploads) => async (request: Request) => {
   const length = Number(request.headers.get("content-length") ?? "0")
   if (length > BLOB_MAX || request.body === null) {
     return Response.json({ error: "Too big" }, { status: 413, headers: CORS })
   }
-  const replaceable = new URL(request.url).searchParams.get("replaceable") === "1"
+  const asked = new URL(request.url).searchParams
+  const upload = Option.getOrNull(uploadArgs(Object.fromEntries(asked)))
+  if (upload !== null) {
+    return progressed(await sent.put(upload.upload, upload.at, upload.of, request.body))
+  }
+  const replaceable = asked.get("replaceable") === "1"
   if ((request.headers.get("content-encoding") ?? "").toLowerCase() === "gzip") {
     return await putZipped(blobs, request, replaceable)
   }
   return await stored(blobs, request.body, replaceable)
 }
+
+const store = async (blobs: BlobsShape, body: ReadableStream<Uint8Array>, replaceable = false) =>
+  await Effect.runPromise(
+    blobs.put(body, { replaceable }).pipe(Effect.catch((error) => Effect.succeed(error))),
+  )
+
+/** What's said of a body: what it's stored as, or why it isn't. */
+const answer = (kept: Kept) =>
+  typeof kept === "string"
+    ? Response.json({ error: kept }, { status: kept === "Disk full" ? 507 : 400, headers: CORS })
+    : Response.json({ hash: kept.hash, bytes: kept.size }, { headers: CORS })
 
 /** The body stored, and what's said of it. */
 const stored = async (
@@ -76,13 +97,34 @@ const stored = async (
   replaceable: boolean,
   then?: (hash: BlobHash) => Promise<void>,
 ) => {
-  const kept = await Effect.runPromise(Effect.result(blobs.put(body, { replaceable })))
-  if (kept._tag === "Failure") {
-    const status = kept.failure === "Disk full" ? 507 : 400
-    return Response.json({ error: kept.failure }, { status, headers: CORS })
+  const kept = await store(blobs, body, replaceable)
+  if (typeof kept !== "string") {
+    await then?.(kept.hash)
   }
-  await then?.(kept.success.hash)
-  return Response.json({ hash: kept.success.hash, bytes: kept.success.size }, { headers: CORS })
+  return answer(kept)
+}
+
+const uploadArgs = Schema.decodeUnknownOption(
+  Schema.Struct({
+    upload: Schema.NonEmptyString,
+    at: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+    of: Schema.NumberFromString.check(
+      Schema.isInt(),
+      Schema.isBetween({ minimum: 1, maximum: BLOB_MAX }),
+    ),
+  }),
+)
+
+/** Of one sent in pieces (uploads.ts): how far it's got (`at`), or what a whole one's told. */
+const progressed = (of: Said) =>
+  "kept" in of ? answer(of.kept) : Response.json(of, { status: 409, headers: CORS })
+
+const progress = (sent: Uploads) => async (request: Request) => {
+  const id = new URL(request.url).searchParams.get("upload")
+  if (id === null) {
+    return Response.json({ error: "Which upload?" }, { status: 400, headers: CORS })
+  }
+  return progressed(await sent.asked(id))
 }
 
 /** A gzipped body, held whole (at most LIGHT_GZ): stored unzipped, its gzip kept as its light copy. */
@@ -341,10 +383,12 @@ const small = (blobs: BlobsShape) => async (request: Request) => {
 
 export const blobsRoute = Layer.unwrap(
   Blobs.pipe(
-    Effect.map((blobs) =>
-      Layer.mergeAll(
-        HttpRouter.add("PUT", "/blobs", web(put(blobs))),
-        HttpRouter.add("POST", "/blobs", web(put(blobs))),
+    Effect.map((blobs) => {
+      const sent = uploads(async (body) => await store(blobs, body))
+      return Layer.mergeAll(
+        HttpRouter.add("PUT", "/blobs", web(put(blobs, sent))),
+        HttpRouter.add("POST", "/blobs", web(put(blobs, sent))),
+        HttpRouter.add("GET", "/blobs", web(progress(sent))),
         HttpRouter.add("OPTIONS", "/blobs", web(preflight)),
         HttpRouter.add("GET", "/blobs/:hash", web(get(blobs))),
         HttpRouter.add("DELETE", "/blobs/:hash", web(drop(blobs))),
@@ -352,7 +396,7 @@ export const blobsRoute = Layer.unwrap(
         HttpRouter.add("OPTIONS", "/blobs/:hash/light", web(preflight)),
         HttpRouter.add("GET", "/blobs/:hash/small", web(small(blobs))),
         HttpRouter.add("OPTIONS", "/blobs/:hash", web(preflight)),
-      ),
-    ),
+      )
+    }),
   ),
 )

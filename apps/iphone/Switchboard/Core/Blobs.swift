@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import UIKit
 import UniformTypeIdentifiers
 
@@ -138,24 +139,30 @@ enum Blobs {
     return c.url ?? url
   }
 
+  /// What all else over HTTP goes by.
+  private(set) static var session = URLSession(configuration: .default)
   /// What pictures come over, a few at a time so the first are in soon and the socket keeps its share
   /// of a bad link; kept on disk, so one drawn once is there with no network.
-  private static let pictures = {
+  private static var pictures = drawing()
+  private static let drawn = URLCache(memoryCapacity: 4 << 20, diskCapacity: 256 << 20, directory: URL.cachesDirectory.appending(path: "pictures"))
+
+  private static func drawing() -> URLSession {
     let config = URLSessionConfiguration.default
     config.httpMaximumConnectionsPerHost = 3
-    config.urlCache = URLCache(memoryCapacity: 4 << 20, diskCapacity: 256 << 20, directory: URL.cachesDirectory.appending(path: "pictures"))
+    config.urlCache = drawn
     return URLSession(configuration: config)
-  }()
+  }
 
   /// A picture's bytes, asked for again when the link drops them, for as long as whoever asks is
   /// there (`waiting` told each time). None when there's no such picture.
   static func picture(_ url: URL, waiting: () -> Void) async -> Data? {
     for go in 0... {
       do {
-        let (data, response) = try await pictures.data(from: url)
+        let (data, response) = try await move { try await pictures.data(from: url, delegate: $0) }
         return (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
       } catch {
         if Task.isCancelled { return nil }
+        if (error as? URLError)?.code == .cancelled { continue }
         waiting()
       }
       repeat { try? await Task.sleep(for: .seconds(min(2 << min(go, 5), 60))) } while !Task.isCancelled && Phone.shared.brain.link != .open
@@ -178,22 +185,108 @@ enum Blobs {
     return URL(string: link)
   }
 
-  /// Streams a file up from disk; the app keeps running a little if it goes to the background meanwhile.
-  static func upload(_ file: URL, name: String, type: String) async throws -> Attachment {
-    guard let base else { throw Failed(reason: "Can't reach the core") }
+  /// A request with a file's bytes, up or down.
+  nonisolated private final class Moving: NSObject, URLSessionTaskDelegate {
+    let begun = Date()
+    private let task = Mutex<URLSessionTask?>(nil)
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { self.task.withLock { $0 = task } }
+
+    func end() {
+      let task = task.withLock { $0 }
+      if let down = task as? URLSessionDownloadTask { down.cancel { _ in } } else { task?.cancel() }
+    }
+  }
+
+  private static var moving: Set<Moving> = []
+
+  /// One whose link goes ends as soon as the socket finds out (`goOn`), as if cancelled: its own
+  /// connection says nothing for minutes, and a phone's holds more than a slow link sends in one.
+  private static func move<T>(_ ask: (Moving) async throws -> T) async throws -> T {
+    let it = Moving()
+    moving.insert(it)
+    defer { moving.remove(it) }
+    return try await ask(it)
+  }
+
+  /// The core's reached by a socket dialed at `at`, in place of one that went: what went out before
+  /// then is as gone, and goes on from there. So are the connections kept open for more, which can't
+  /// tell: what goes out on one hears nothing for a minute, so all from here on gets new ones.
+  static func goOn(since at: Date) {
+    let old = [session, pictures]
+    (session, pictures) = (URLSession(configuration: .default), drawing())
+    for m in moving where m.begun < at { m.end() }
+    // Well after all that was given to them has begun: to begin on one that's closed ends the app.
+    Task {
+      try? await Task.sleep(for: .seconds(60))
+      for s in old { s.finishTasksAndInvalidate() }
+    }
+  }
+
+  /// A GET's answer, asked for again when its link went first.
+  static func fetch(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    while true {
+      do {
+        return try await move { try await session.data(for: request, delegate: $0) }
+      } catch let error as URLError where error.code == .cancelled && !Task.isCancelled {}
+    }
+  }
+
+  /// Files on their way up, by their ids.
+  private static var rising: [String: Task<Attachment, Error>] = [:]
+
+  /// Sends a file up as `id`; one on its way already is waited for, as when a message is sent while
+  /// its photo goes up.
+  static func upload(_ file: URL, as id: String, name: String, type: String) async throws -> Attachment {
+    let up = rising[id] ?? Task {
+      defer { rising[id] = nil }
+      return try await rise(file, as: id, name: name, type: type)
+    }
+    rising[id] = up
+    return try await up.value
+  }
+
+  /// Nobody wants it up any more.
+  static func stop(_ id: String) { rising[id]?.cancel() }
+
+  /// Brings it all up, going on from where the link dropped it: a photo is two minutes of one bar of
+  /// LTE. The app keeps running a little if it goes to the background meanwhile.
+  private static func rise(_ file: URL, as id: String, name: String, type: String) async throws -> Attachment {
+    guard let credential else { throw Failed(reason: "Can't reach the core") }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Upload")
     defer { UIApplication.shared.endBackgroundTask(background) }
-    var request = credential?.request("blobs") ?? URLRequest(url: base.appending(path: "blobs"))
-    request.httpMethod = "PUT"
-    request.setValue(type, forHTTPHeaderField: "Content-Type")
-    request.timeoutInterval = 600
-    let (data, response) = try await URLSession.shared.upload(for: request, fromFile: file)
-    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-    if status == 413 { throw Failed(reason: "Too big") }
-    if status == 507 { throw Failed(reason: "Core's disk is full") }
-    let stored = JSON.parse(data) ?? .null
-    guard status == 200, let hash = stored["hash"].string else { throw Failed(reason: "Didn't upload") }
-    return Attachment(blob: hash, name: name, type: type, size: stored["bytes"].number ?? 0)
+    let bytes = try Data(contentsOf: file, options: .alwaysMapped)
+    while true {
+      do {
+        var (told, response) = try await fetch(credential.request("blobs?upload=\(id)"))
+        if (response as? HTTPURLResponse)?.statusCode == 409 {
+          let at = Int(JSON.parse(told)?["at"].number ?? 0)
+          var request = credential.request("blobs?upload=\(id)&at=\(at)&of=\(bytes.count)")
+          request.httpMethod = "PUT"
+          request.timeoutInterval = 600
+          let rest = bytes.suffix(from: min(at, bytes.count))
+          (told, response) = try await move { [request] in try await session.upload(for: request, from: rest, delegate: $0) }
+        }
+        let said = JSON.parse(told) ?? .null
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 200:
+          guard let hash = said["hash"].string else { throw Failed(reason: "Didn't upload") }
+          return Attachment(blob: hash, name: name, type: type, size: said["bytes"].number ?? 0)
+        case 409: break
+        case 413: throw Failed(reason: "Too big")
+        case 507: throw Failed(reason: "Core's disk is full")
+        default: throw Failed(reason: "Didn't upload")
+        }
+      } catch let error as URLError where !Task.isCancelled {
+        if error.code == .cancelled { continue }
+      }
+      try await backInReach()
+    }
+  }
+
+  /// A moment, and then for as long as the core's out of reach.
+  private static func backInReach() async throws {
+    repeat { try await Task.sleep(for: .seconds(2)) } while Phone.shared.brain.link != .open
   }
 
   /// A blob as a file under its own name, fetched once.
@@ -203,6 +296,22 @@ enum Blobs {
     return try await file(from, folder: String(a.blob.prefix(16)), name: a.fileName)
   }
 
+  /// A file brought down: one the link drops part way goes on from there once the core's back.
+  private static func download(_ from: URL) async throws -> (URL, URLResponse) {
+    var had: Data?
+    while true {
+      do {
+        if let had { return try await move { try await session.download(resumeFrom: had, delegate: $0) } }
+        return try await move { try await session.download(from: from, delegate: $0) }
+      } catch let error as URLError where !Task.isCancelled {
+        had = error.downloadTaskResumeData ?? had
+        if error.code == .cancelled { continue }
+        if had == nil { throw error }
+      }
+      try await backInReach()
+    }
+  }
+
   /// Any picture or file by URL (a reply's image), kept under `name` with the extension its bytes
   /// call for (`named`).
   static func file(_ from: URL, folder: String, name: String) async throws -> URL {
@@ -210,10 +319,10 @@ enum Blobs {
     let stem = (name as NSString).deletingPathExtension
     let had = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
     if let kept = had.first(where: { $0 == name || ($0 as NSString).deletingPathExtension == stem }) { return dir.appending(path: kept) }
-    let (fetched, response) = try await URLSession.shared.download(from: from)
+    let (fetched, response) = try await download(from)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     if status == 404 { throw Failed(reason: "Gone") }
-    guard status == 200 else { throw Failed(reason: "Didn't download") }
+    guard status == 200 || status == 206 else { throw Failed(reason: "Didn't download") }
     let head = (try? FileHandle(forReadingFrom: fetched)).flatMap { h in defer { try? h.close() }; return try? h.read(upToCount: 32) } ?? Data()
     let asked = URLComponents(url: from, resolvingAgainstBaseURL: true)?.queryItems?.first { $0.name == "type" }?.value
     let to = dir.appending(path: named(name, ext: sniffed(head) ?? ext(mime: asked) ?? ext(mime: response.mimeType)))

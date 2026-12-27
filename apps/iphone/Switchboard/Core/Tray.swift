@@ -189,7 +189,7 @@ final class Picked: Identifiable {
         }
         guard let file, !Task.isCancelled else { return }
         state = .uploading
-        let stored = try await Blobs.upload(file, name: name, type: type)
+        let stored = try await Blobs.upload(file, as: id, name: name, type: type)
         guard !Task.isCancelled else { return }
         state = .stored(stored)
         // Its message draws it from here, decoded already, once it's sent.
@@ -204,7 +204,7 @@ final class Picked: Identifiable {
     }
   }
 
-  /// Sent: stops, its bytes left for the Outbox.
+  /// Sent: the Outbox goes on with it.
   func stop() {
     work?.cancel()
   }
@@ -212,6 +212,7 @@ final class Picked: Identifiable {
   /// Out of the box: stops it, and its bytes go.
   func drop() {
     work?.cancel()
+    Blobs.stop(id)
     discard()
   }
 

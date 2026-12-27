@@ -366,7 +366,7 @@ final class Outbox {
           continue
         }
         guard FileManager.default.fileExists(atPath: Self.bytes(f.id).path) else { throw Blobs.Failed(reason: "Can't read it") }
-        let a = try await Blobs.upload(Self.bytes(f.id), name: f.name, type: f.type)
+        let a = try await Blobs.upload(Self.bytes(f.id), as: f.id, name: f.name, type: f.type)
         up.append(a)
         stored(f.id, blob: a.blob, in: e.id)
       }
