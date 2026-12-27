@@ -1,4 +1,4 @@
-// Old compressed Claude session files (`compressTranscripts` leaves each as a .gz) moved to the
+// Old compressed Claude session files (as `compressTranscripts` leaves them) moved to the
 // archive drive plugged in here, as the archive extension lays it out: Archive/<mac>/<path under
 // home>, a line each in Archive/manifest.jsonl. Nothing reads one again, but they're kept their 14
 // days, here or there, counted from when the session last wrote. They go as tars, one or more for
@@ -6,7 +6,7 @@
 // 128 KB at least. Beside each tar, `.files.jsonl` lists what's in it, each file with its size,
 // sha256 and time. A tar is read back off the drive, past the memory's copy, and every file in it
 // has the size and sha256 of its original before any original goes. A file stays when its session is
-// open or is of a task that still goes on, or when that can't be told. With the drive not mounted,
+// open or is what a task still going on would resume, or when that can't be told. With the drive not mounted,
 // everything stays as it is.
 import {
   closeSync,
@@ -27,8 +27,9 @@ import { rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { run } from "./disk.ts"
-import { COMPRESSED_KEEP_DAYS, GENTLY, SESSION_ID, sessionsRun } from "./sweeps.ts"
-import { unfinishedSessions } from "./works.ts"
+import { COMPRESSED_KEEP_DAYS, GENTLY, PACKED_FILES, SESSION_ID, sessionsRun } from "./sweeps.ts"
+import { resumable } from "./works.ts"
+import type { Resumable } from "./works.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -242,7 +243,7 @@ interface Old {
 const inChunks = <A>(all: readonly A[], n: number) =>
   Array.from({ length: Math.ceil(all.length / n) }, (_, i) => all.slice(i * n, (i + 1) * n))
 
-/** Those of `files` nothing uses: no process runs its session or holds it open, and its task is over. */
+/** Those of `files` nothing uses: no process runs its session or holds it open, and no task would resume it. */
 const quietOf = async (files: readonly Old[], held: ReadonlySet<string>) => {
   const running = await sessionsRun()
   const open = await openFiles()
@@ -310,8 +311,8 @@ export interface ArchiveWhere {
   readonly machine?: string
   readonly now?: number
   readonly budgetMs?: number
-  /** The sessions of tasks that still go on; null when that can't be told. */
-  readonly held?: () => Promise<ReadonlySet<string> | null>
+  /** The sessions that tasks would resume; null when that can't be told. */
+  readonly held?: Resumable
   readonly mounted?: (volume: string) => boolean
   readonly settled?: number
   readonly least?: number
@@ -336,7 +337,7 @@ const placesOf = (config: SessionArchive, where: ArchiveWhere) => {
 /** The compressed session files old enough to go. */
 const oldFiles = async (root: string, now: number, quietDays: number, settled: number) => {
   const found = await run(
-    ["find", root, "-type", "f", "-path", "*/projects/*", "-name", "*.gz", "-print0"],
+    ["find", root, "-type", "f", "-path", "*/projects/*", ...PACKED_FILES, "-print0"],
     5 * MINUTE,
   )
   return found.out.split("\0").flatMap((file): Old[] => {
@@ -437,7 +438,7 @@ export const archiveSessions = async (
   if (sets.length === 0) {
     return { tars, freed, failed, more }
   }
-  const held = await (where.held ?? unfinishedSessions)()
+  const held = await (where.held ?? resumable)()
   if (held === null) {
     failed.push("which tasks' session files are still used can't be told")
     return { tars, freed, failed, more }

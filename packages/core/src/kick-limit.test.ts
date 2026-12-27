@@ -195,7 +195,7 @@ test("watches that stand still while events land raise a surprise that names the
         yield* until(() => surprise() !== undefined)
         expect(surprise()?.status).toBe("open")
         expect(surprise()?.text).toContain("expect-watches")
-        // Its space's work hears it, though the watches themselves can't move: once it's written down.
+        // Its space's work hears it, though the watches themselves can't move: just after it's recorded.
         yield* until(() => kicked.length > 0)
         expect(kicked).toEqual([threadOf(HOME)])
         stuck = false
