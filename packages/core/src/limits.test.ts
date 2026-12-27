@@ -7,7 +7,8 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
-import { Brain, EventId, ThreadId } from "@switch/brain"
+import { tiers } from "@switch/models"
+import { Brain, completionThread, EventId, ThreadId } from "@switch/brain"
 import type { Incoming } from "@switch/brain"
 
 import { agentConfig, Hosts, Sessions, ThreadOpened } from "@switch/agent"
@@ -120,4 +121,60 @@ test("every account just found at its limit isn't told yet: a machine linking in
     limited: true,
     told: [],
   })
+})
+
+test("a limited completion checks the overflow tier's own logins, unless pinned", async () => {
+  const brain = Brain.layer({
+    path: path.join(dir, "completion.db"),
+    events: agentConfig.events,
+    projections: agentConfig.projections,
+    commands: agentConfig.commands,
+  })
+  const sessions = Sessions.layer({
+    system: Effect.succeed(""),
+    delegateUrl: () => "",
+    cwd: dir,
+    recover: false,
+    overflow: Effect.succeed("codex"),
+  }).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(brain, Hosts.layer([host("a"), { ...host("b"), provider: "codex" }])),
+    ),
+  )
+  const runtime = ManagedRuntime.make(sessions)
+  try {
+    await runtime.runPromise(
+      Effect.gen(function* check() {
+        const hosts = yield* Hosts
+        const runner = yield* Sessions
+        const reset = Date.now() + HOUR
+        yield* hosts.limit("a", reset + HOUR)
+        yield* hosts.limit("b", reset)
+        const picks: string[] = []
+        const attempt = (account?: string) =>
+          Effect.flip(
+            Effect.catchTag(
+              runner.send(completionThread(), "sort", {
+                once: true,
+                model: "claude:haiku",
+                ...(account === undefined ? {} : { account }),
+                eligibleAccounts: (provider, model) => {
+                  picks.push(`${provider}:${model}`)
+                  return new Set([provider === "claude" ? "a" : "b"])
+                },
+              }),
+              "Rejected",
+              Effect.die,
+            ),
+          )
+        expect((yield* attempt()).resetAt).toBe(reset)
+        expect(picks).toEqual(["claude:haiku", `codex:${tiers.codex.light.id}`])
+        picks.length = 0
+        expect((yield* attempt("a")).resetAt).toBe(reset + HOUR)
+        expect(picks).toEqual(["claude:haiku"])
+      }),
+    )
+  } finally {
+    await runtime.dispose()
+  }
 })
