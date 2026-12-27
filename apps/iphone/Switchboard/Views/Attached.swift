@@ -618,7 +618,7 @@ struct Opens: ViewModifier {
           if opening { ProgressView().tint(SIS.ink) }
         }
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: SIS.radius))
-        .onTapGesture { if taps { look() } }
+        .gesture(TapGesture().onEnded(look), including: taps ? .all : .subviews)
         .contextMenu {
           if let t = tapback { TapbackMenu(mine: t.reactions.user, ink: t.ink, onReact: t.react, onEmoji: t.emoji) }
           Button("Copy", systemImage: "doc.on.doc") { fetch { Blobs.copy($0) } }

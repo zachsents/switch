@@ -243,7 +243,7 @@ struct ReplyImage: View {
     RemoteImage(url: url, height: height, bare: bare, fits: fits, shaped: shaped)
       .accessibilityLabel(alt)
       .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: SIS.radius))
-      .onTapGesture { if taps { look() } }
+      .gesture(TapGesture().onEnded(look), including: taps ? .all : .subviews)
       .contextMenu {
         Button("Copy", systemImage: "doc.on.doc") { fetch { Blobs.copy($0) } }
         Button("Share", systemImage: "square.and.arrow.up") { fetch { shared = Shared(url: $0) } }
