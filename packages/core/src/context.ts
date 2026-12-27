@@ -777,7 +777,7 @@ export const makeContext = (
         const { steering = false, step } = options
         const space = homeOf(t.thread)
         if (space === null) {
-          const children = yield* brain.read(childRead, t.thread, text)
+          const children = yield* stepped(step, "children", brain.read(childRead, t.thread, text))
           // A completion has no tools and no use for the time. Every other turn is told it.
           // That alone doesn't stop `date`: Opus 5.6 opens its commands with it (20% of turns, 5.5's
           // 1%) told the time or not, so the system prompt says not to (agent sessions.ts).

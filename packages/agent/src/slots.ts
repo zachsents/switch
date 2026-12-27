@@ -68,7 +68,7 @@ export interface Report {
   readonly turn: TurnId
   readonly title: string
   readonly text: string
-  /** Why the check is wrong this time: the report's last line, `bypass: why` (brain's bypass.ts). */
+  /** Why the check is wrong this time: the report's last line, `bypass: why`, or a steer's `bypass` (brain's bypass.ts). */
   readonly bypass?: string
 }
 

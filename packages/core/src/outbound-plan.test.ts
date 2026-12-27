@@ -18,6 +18,8 @@ import {
   messageReplies,
   messages,
   messageSenders,
+  partReactions,
+  reactions,
   SpaceId,
 } from "@switch/brain"
 import type { Projection } from "@switch/brain"
@@ -33,7 +35,7 @@ const NOW = 1_796_351_712_000
 
 const record = () => {
   const db = new Database(":memory:")
-  for (const p of [messages, messageSenders, messageReplies]) {
+  for (const p of [messages, messageSenders, messageReplies, reactions, partReactions]) {
     db.run(p.create)
   }
   db.run(`CREATE TABLE action_items (id TEXT PRIMARY KEY, space TEXT NOT NULL,
@@ -53,7 +55,9 @@ const record = () => {
   db.run(
     "CREATE TABLE thread_spaces (thread TEXT PRIMARY KEY, parent TEXT, opened INTEGER NOT NULL, home TEXT)",
   )
-  db.run("CREATE TABLE events (seq INTEGER PRIMARY KEY, time INTEGER NOT NULL)")
+  db.run(
+    "CREATE TABLE events (seq INTEGER PRIMARY KEY, time INTEGER NOT NULL, type TEXT, payload TEXT)",
+  )
   db.run(
     `INSERT INTO threads (thread, parent, title, cwd, model, permissions, turn) VALUES ('${TASK}', 'space:shop', 'Brick stamp', '/', 'm', 'p', 't1')`,
   )
@@ -169,6 +173,25 @@ test("a task's send is read against its own brief, steers and what the cards it 
   expect(outboundContext(record(), SHOP, "space:shop", NOW)).not.toContain("The work sending it")
 })
 
+// Dec 27: "you do this please", typed on a card, was read with no word of the card it was on.
+test("the user's words are read with the card they're on, and their no with its words", () => {
+  const db = record()
+  db.run(
+    `INSERT INTO messages (seq, time, space, source, text, item) VALUES (15, ${NOW - 2 * MIN}, 'shop', 'desktop', 'you do this please', 'i-again')`,
+  )
+  db.run(`INSERT INTO events (seq, time) VALUES (40, ${NOW - MIN})`)
+  db.run(
+    "INSERT INTO part_reactions (seq, side, text, reaction, at) VALUES (12, 'user', 'aisle 26', 'no', 40)",
+  )
+  const shown = outboundContext(db, SHOP, "space:shop", NOW)
+  expect(shown).toContain(
+    'User (2 min ago), replying on card i-again "Book the courier again ($45.68)" (it asked: "Uber\'s page timed out',
+  )
+  // One on no card names none.
+  expect(shown).toContain("User (3 min ago): print out the stamp's labels")
+  expect(shown).toContain(`in shop: no on these words of Switch's message: "aisle 26"`)
+})
+
 const none = () => Effect.fail(new ModelError({ reason: "not asked here" }))
 
 /**
@@ -214,7 +237,14 @@ const check = async (look: unknown, judged: unknown) => {
       Brain.layer({
         path: path.join(dir, "brain.db"),
         events: [...gateConfig.events, ...bypassConfig.events],
-        projections: [settings, messages, messageReplies, ...gateConfig.projections],
+        projections: [
+          settings,
+          messages,
+          messageReplies,
+          reactions,
+          partReactions,
+          ...gateConfig.projections,
+        ],
         commands: [],
       }),
       Layer.succeed(Models, models),

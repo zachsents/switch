@@ -120,21 +120,19 @@ export const claudeCodeLayer = Layer.effect(
           const once = Effect.suspend(() => {
             const thread = completionThread()
             return Effect.gen(function* completing() {
-              const split = request.model.indexOf(":")
-              const provider = request.model.slice(0, split)
-              const model = request.model.slice(split + 1)
               const catalog = yield* brain.read(profilesRead)
-              const eligibleAccounts = new Set(
-                catalog.accounts
-                  .filter(
-                    (account) =>
-                      account.available &&
-                      account.completion === true &&
-                      account.provider === provider &&
-                      account.models.includes(model),
-                  )
-                  .map((account) => account.host),
-              )
+              const eligibleAccounts = (provider: string, model: string) =>
+                new Set(
+                  catalog.accounts
+                    .filter(
+                      (account) =>
+                        account.available &&
+                        account.completion === true &&
+                        account.provider === provider &&
+                        account.models.includes(model),
+                    )
+                    .map((account) => account.host),
+                )
               const turn = yield* sessions.send(
                 thread,
                 `<instructions>\n${request.system}\n</instructions>\n\n${request.prompt}`,

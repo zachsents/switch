@@ -209,7 +209,8 @@ export interface SendOptions {
   readonly once?: boolean
   /** A pinned account for a one-shot completion. */
   readonly account?: string
-  readonly eligibleAccounts?: ReadonlySet<string>
+  /** Check the actual provider and model on each pick, including subscription overflow. */
+  readonly eligibleAccounts?: (provider: Subscription, model: string) => ReadonlySet<string>
   /** A completion the core's server may run, while it has a place for one. */
   readonly onServer?: boolean
   /** Images the message carries, for the model to see. */
@@ -1034,7 +1035,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
   const waiters = new Map<string, Deferred.Deferred<Ended>>()
   const once = new Set<string>()
   const completionAccounts = new Map<string, string>()
-  const completionEligible = new Map<string, ReadonlySet<string>>()
+  const completionEligible = new Map<string, NonNullable<SendOptions["eligibleAccounts"]>>()
   const completionOnServer = new Set<string>()
   /** Waiting work they've been told of this run (each is told once, by its key, across runs too). */
   const told = new Set<number>()
@@ -1885,15 +1886,14 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
         s.provider,
         new Set(folders.keys()),
         pinned ?? s.account,
-        eligible,
+        eligible?.(s.provider, s.id),
         completionOnServer.has(t.thread),
       )
     // Every account of its subscription at its limit: it moves to the overflow's, tier for tier,
     // rather than wait. Its next turn goes back once one has room.
     const overflowing = (e: NoHost) =>
       Effect.gen(function* moving() {
-        const to =
-          e.limited && pinned === undefined && eligible === undefined ? yield* overflowTo : null
+        const to = e.limited && pinned === undefined ? yield* overflowTo : null
         const next = to === null ? null : overflowRoute(routed, to)
         if (next === null) {
           return yield* Effect.fail(e)
@@ -2798,7 +2798,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
       return info(yield* known(task))
     })
 
-  const steerTask = (parent: ThreadId, task: ThreadId, text: string) =>
+  const steerTask = (parent: ThreadId, task: ThreadId, text: string, bypass: string | null) =>
     Effect.gen(function* steering() {
       const target = yield* known(task)
       const actor = yield* read(parent)
@@ -2809,6 +2809,7 @@ const makeSessions = Effect.fnUntraced(function* makeSessions(config: SessionsCo
           steering: true,
           title: target.title,
           text: `Steer ${task} (${target.title}, ${target.status}): ${text}`,
+          ...(bypass !== null && { bypass }),
         })
         if (refusal !== null) {
           return yield* Effect.fail(refusal)

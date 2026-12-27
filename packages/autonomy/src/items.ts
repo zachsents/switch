@@ -540,6 +540,30 @@ export const getItem = (db: Database, id: string) => {
   return row ? toItem(row) : null
 }
 
+/**
+ * An item as it read when event `seq` came, so words they wrote on it are read against what it asked
+ * them then, not what a revision made of it since. Most were never revised after: only one that was
+ * is looked for among every item's past.
+ */
+export const itemAt = (db: Database, id: string, seq: number): ItemFields | null => {
+  const since = db
+    .query(
+      `SELECT 1 FROM events WHERE type IN ('item.revised', 'item.reopened') AND seq > ?
+         AND json_extract(payload, '$.id') = ? LIMIT 1`,
+    )
+    .get(seq, id)
+  const row =
+    since === null
+      ? null
+      : db
+          .query<{ data: string }, [number, string]>(
+            `SELECT payload AS data FROM events WHERE type IN ('item.opened', 'item.revised', 'item.reopened')
+               AND seq <= ? AND json_extract(payload, '$.id') = ? ORDER BY seq DESC LIMIT 1`,
+          )
+          .get(seq, id)
+  return row === null ? getItem(db, id) : parseFields(row.data)
+}
+
 const spaceExists = (db: Database, id: string) =>
   db.query("SELECT id FROM spaces WHERE id = ?").get(id) !== null
 

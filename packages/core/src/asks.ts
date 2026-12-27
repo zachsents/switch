@@ -49,7 +49,9 @@ import {
   items,
   OpenItem,
   placeOf,
+  repliedOn,
   rulesFor,
+  theirTaps,
 } from "@switch/autonomy"
 import type { ActionItem, Answer, Verdict } from "@switch/autonomy"
 import {
@@ -66,6 +68,7 @@ import {
   spaceMessages,
   stringsIn,
   ThreadId,
+  whoOf,
 } from "@switch/brain"
 import type { StoredEvent } from "@switch/brain"
 import { Gateway } from "@switch/gateway"
@@ -271,7 +274,8 @@ const workWords = (db: Database, thread: string, now: number) => {
 
 /**
  * What the outbound gate reads a call against: what the user approved here lately, the task's own
- * brief and steers when a task sends it, and the space's last messages, each with when.
+ * brief and steers when a task sends it, and the space's last messages, each with when, the user's
+ * with what they replied to, and what the user tapped yes or no on there.
  */
 export const outboundContext = (
   db: Database,
@@ -281,13 +285,19 @@ export const outboundContext = (
 ) => {
   const work = thread !== null && placeOf(db, thread).task ? workWords(db, thread, now) : ""
   const lines = spaceMessages(db, space, 10)
-    .map((m) => `${saidBy(m, "Switch", "User")} (${ago(m.time, now)}): ${m.text.slice(0, 600)}`)
+    .map((m) => {
+      const on = whoOf(m.source) === "user" ? repliedOn(db, m.seq, 600) : ""
+      return `${saidBy(m, "Switch", "User")} (${ago(m.time, now)})${on}: ${m.text.slice(0, 600)}`
+    })
     .join("\n")
   const conversation =
     lines === ""
       ? ""
       : `The space's conversation so far${work === "" ? "" : " (other work may be in it)"}:\n${lines}`
-  return `${approvedIn(db, space, now)}${work}${conversation}`
+  const taps = theirTaps(db, { since: now - DAY, now, space, limit: 5 })
+  const tapped =
+    taps.length === 0 ? "" : `\n\nWhat the user tapped yes or no on here:\n${taps.join("\n")}`
+  return `${approvedIn(db, space, now)}${work}${conversation}${tapped}`
 }
 
 // ——— The reads (reads.ts), run in a reader thread ———

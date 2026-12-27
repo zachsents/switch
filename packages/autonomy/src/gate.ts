@@ -1320,6 +1320,8 @@ type Gated = Reading & {
   readonly work?: string | null
   /** Never let through for its bounces (`through`): what no one is waiting on, a woken say. */
   readonly firm?: boolean
+  /** What it is, as its bypass's judge is told, when the exit's own word isn't it (a steer). */
+  readonly what?: string
 }
 
 interface Decision {
@@ -1528,6 +1530,7 @@ interface Raised {
   readonly reason: string
   readonly theirs?: boolean
   readonly excused?: boolean
+  readonly claims?: boolean
 }
 
 /** What a bypass past the outbound check is told when what it objects to is the agent's to fix. */
@@ -1560,15 +1563,19 @@ const judgeOf = (exit: Exit, input: Gated, raised: readonly Raised[], bypass: st
   raised.length === 0 || bypass === null || (exit === "outbound" && !excusedAll(raised))
     ? Effect.succeed(null)
     : judge({
-        what: CHECKS[exit].what,
+        what: input.what ?? CHECKS[exit].what,
         text: input.text,
-        // What it objected to as its reason says it, which names the plan and what disagrees.
-        objected: raised.map((c) => (c.excused === true ? c.reason : c.ask)),
+        // What it objected to as its reason says it, which names the plan and what disagrees, or
+        // the words that claim their approval and what the record shows instead.
+        objected: raised.map((c) => (c.excused === true || c.claims === true ? c.reason : c.ask)),
         reason: bypass,
         space: input.space,
         turn: input.turn,
         shown: input.context,
       })
+
+/** What a bypass past a claim of the user's approval is told when its judge couldn't be asked. */
+const UNJUDGED = "The bypass couldn't be judged just now: send it again."
 
 /** What a decision comes to: whether it goes, why not, and the bypass as recorded. */
 const settled = (
@@ -1577,7 +1584,9 @@ const settled = (
   given: Decision["bypass"],
   judged: Judgment | null,
 ) => {
-  const refused = judged === null ? "" : judged.refused
+  // A judge that can't be asked lets a bypass go, but never one past a claim of their approval.
+  const unjudged = judged === null && bypass !== null && raised.some((c) => c.claims === true)
+  const refused = unjudged ? UNJUDGED : (judged?.refused ?? "")
   const bypassed = raised.length > 0 && bypass !== null && refused === ""
   const pass = raised.length === 0 || bypassed
   const early = given !== null && given.early && !pass

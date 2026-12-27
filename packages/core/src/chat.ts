@@ -17,7 +17,6 @@ import {
   EFFORTS,
   EventId,
   HOME,
-  ItemId,
   MessageEdited,
   MessagePosted,
   MessageReacted,
@@ -26,6 +25,7 @@ import {
   onKick,
   PEER,
   react,
+  refsOf,
   spaceFor,
   SpaceTagged,
   ThreadId as Thread,
@@ -95,15 +95,10 @@ const answersEach = (refs: readonly ReplyRef[]) => refs.some((r) => (r.reply ?? 
  * What a message of the user's replies to, as the agent reads it: the words it quotes and whose
  * message they're from, a message whole by its number and excerpt (history_read gives the rest),
  * and each action item it's on, by title and id, each followed by the user's reply to it when it
- * has one. An older reply on an item (`item`) reads as one on that item.
+ * has one. A reply typed on an item's card (`item`) reads as one on that item.
  */
 export const repliesLine = (db: Database, refs: readonly ReplyRef[], item: string | undefined) => {
-  const all = [
-    ...refs,
-    ...(item !== undefined && !refs.some((r) => r.kind === "ask" && r.id === item)
-      ? [{ kind: "ask" as const, id: ItemId.make(item) }]
-      : []),
-  ]
+  const all = refsOf(refs, item)
   const whose = db.query<{ source: string }, [number]>("SELECT source FROM messages WHERE seq = ?")
   const title = db.query<{ title: string | null }, [string]>(
     "SELECT json_extract(data, '$.title') AS title FROM action_items WHERE id = ?",

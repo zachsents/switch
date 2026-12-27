@@ -13,6 +13,7 @@ const brain = () => {
     CREATE TABLE thread_blocks (thread TEXT PRIMARY KEY, reason TEXT NOT NULL);
     CREATE TABLE expectations (thread TEXT, what TEXT, status TEXT);
     CREATE TABLE scripts (name TEXT, thread TEXT, status TEXT);
+    CREATE TABLE turn_spans (turn TEXT PRIMARY KEY, thread TEXT, first INTEGER, last INTEGER);
     CREATE TABLE thread_items (thread TEXT, turn TEXT, seq INTEGER, body TEXT);
     CREATE TABLE turn_children (thread TEXT, parent TEXT, title TEXT, status TEXT, turn TEXT,
       result TEXT, at INTEGER, n INTEGER, action TEXT, owner TEXT);

@@ -4,39 +4,47 @@
 // own message or tap approves (gate.ts `APPROVAL`). So the check reads those, from the record, and
 // not what the steering turn says it read.
 import type { Database } from "bun:sqlite"
-import { saidSql, userName } from "@switch/brain"
+import { repliesTo, saidSql, userName, wordsOf } from "@switch/brain"
 
-import { ago, flat, when } from "./bypass.ts"
-import { getItem, items } from "./items.ts"
+import { getItem, itemAt, items } from "./items.ts"
 import type { ActionItem } from "./items.ts"
+import { ago, askedOf, flat, repliedOn, theirTaps, when } from "./replied.ts"
 
 const DAY = 24 * 3600 * 1000
 /** How far back their latest words, answers and yeses go, and their words on what it's about. */
 const LATELY_MS = 3 * DAY
 const ABOUT_MS = 14 * DAY
+/** How much of what a card asked is shown: beside words on it, and for a card the steer names. */
+const ASKED = 500
+const ASKED_NAMED = 2000
 
 interface Said {
+  readonly seq: number
   readonly space: string
+  /** All their words in it; and those that answer nothing it replies to by itself. */
   readonly text: string
+  readonly own: string
   readonly time: number
-  /** The cards it replies on, by id, a comma apart. */
-  readonly cards?: string | null
+  /** The cards it replies on, by id, a comma apart: one it was typed on, or refs to one. */
+  readonly cards: string | null
 }
 
-const onCards = (m: Said) => (typeof m.cards === "string" ? `, replying on card ${m.cards}` : "")
+const line = (db: Database, m: Said, now: number, asked = ASKED) =>
+  `- ${when(m.time)} (${ago(now - m.time)}), in ${m.space}${repliedOn(db, m.seq, asked)}: ${flat(m.text, 500)}`
 
-const line = (m: Said, now: number) =>
-  `- ${when(m.time)} (${ago(now - m.time)}), in ${m.space}${onCards(m)}: ${flat(m.text, 500)}`
-
-/** All the user's own messages, newest first: never the agent's, nor another agent's. */
+/** All the user's own messages, newest first: never the agent's, another agent's, nor one unsent. */
 const theirs = (db: Database, now: number) =>
   db
     .query<Said, [number]>(
-      `SELECT space, time, ${saidSql("messages")} AS text,
-         (SELECT group_concat(json_extract(j.value, '$.id')) FROM message_replies r, json_each(r.refs) j
-           WHERE r.seq = messages.seq AND json_extract(j.value, '$.kind') = 'ask') AS cards
+      `SELECT seq, space, time, text AS own, ${saidSql("messages")} AS text,
+         (SELECT group_concat(id) FROM (
+           SELECT messages.item AS id WHERE messages.item IS NOT NULL
+           UNION SELECT json_extract(j.value, '$.id') FROM message_replies r, json_each(r.refs) j
+             WHERE r.seq = messages.seq AND json_extract(j.value, '$.kind') = 'ask')) AS cards
        FROM messages
-       WHERE source NOT IN ('agent', 'peer') AND time <= ? ORDER BY seq DESC`,
+       WHERE source NOT IN ('agent', 'peer') AND time <= ?
+         AND NOT EXISTS (SELECT 1 FROM message_unsends u WHERE u.seq = messages.seq)
+       ORDER BY seq DESC`,
     )
     .all(now)
     .filter((m) => m.text !== "")
@@ -143,25 +151,41 @@ const answerOf = (db: Database, i: ActionItem) => {
     .join(", ")
 }
 
-/** A card, how it was answered, and what they last wrote replying on it in the chat (`all`). */
-const card = (db: Database, i: ActionItem, all: readonly Said[], now: number) => {
-  const closed = i.closedAt === null ? "" : `, ${ago(now - i.closedAt)}`
-  const reply = all.find((m) => m.cards?.split(",").includes(i.id) === true)
-  const wrote = reply === undefined ? "" : `; they wrote on it: "${flat(reply.text, 400)}"`
-  return `- ${i.id} "${flat(i.title, 120)}" (${i.space}): ${answerOf(db, i)}${closed}${wrote}`
-}
+/** What `m` says on card `id`: the reply it gives that card, and its words to no card by itself. */
+const wordsOn = (db: Database, m: Said, id: string) =>
+  wordsOf(
+    m.own,
+    repliesTo(db, m.seq).filter((r) => r.kind === "ask" && r.id === id),
+  )
 
-/** Their yes (a tapback) on the agent's messages, or on words of one, with what they said yes to. */
-const yeses = (db: Database, now: number) =>
-  db
-    .query<Said, [number, number, number, number]>(
-      `SELECT m.space, r.at AS time, r.text FROM part_reactions r JOIN messages m ON m.seq = r.seq
-         WHERE r.side = 'user' AND r.reaction = 'yes' AND r.at > ? AND r.at <= ?
-       UNION ALL SELECT m.space, m.time, m.text FROM reactions r JOIN messages m ON m.seq = r.seq
-         WHERE r.side = 'user' AND r.reaction = 'yes' AND m.time > ? AND m.time <= ?
-       ORDER BY time DESC LIMIT 10`,
-    )
-    .all(now - LATELY_MS, now, now - LATELY_MS, now)
+/** How many of their latest messages on a card are shown with it. */
+const WROTE = 3
+
+/**
+ * A card, how it was answered, and what they last wrote on it in the chat (`all`), newest last; one
+ * the steer names (`named`) with what it asked, as it read when they last wrote on it.
+ */
+const card = (
+  db: Database,
+  i: ActionItem,
+  all: readonly Said[],
+  at: { readonly now: number; readonly named: boolean },
+) => {
+  const closed = i.closedAt === null ? "" : `, ${ago(at.now - i.closedAt)}`
+  const replies = all
+    .filter((m) => m.cards?.split(",").includes(i.id) === true)
+    .map((m) => ({ m, words: flat(wordsOn(db, m, i.id), 400) }))
+    .filter(({ words }) => words !== "")
+    .slice(0, WROTE)
+  const [last] = replies
+  const wrote = replies
+    .toReversed()
+    .map(({ m, words }) => `; they wrote on it ${ago(at.now - m.time)}: "${words}"`)
+    .join("")
+  const asking = (last === undefined ? null : itemAt(db, i.id, last.m.seq)) ?? i
+  const asked = at.named ? `; it asked: "${askedOf(asking, ASKED_NAMED)}"` : ""
+  return `- ${i.id} "${flat(i.title, 120)}" (${i.space}): ${answerOf(db, i)}${closed}${wrote}${asked}`
+}
 
 const section = (head: string, lines: readonly string[]) =>
   `${head}:\n${lines.length === 0 ? "none" : lines.join("\n")}`
@@ -182,6 +206,7 @@ export const theirRecord = (db: Database, space: string, text: string, now: numb
   const answered = items(db, { status: "answered" })
     .filter((i) => (i.closedAt ?? 0) > now - LATELY_MS && (i.closedAt ?? 0) <= now)
     .toSorted((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
+  const names = new Set(named.map((i) => i.id))
   const cards = new Map(
     [
       ...named,
@@ -193,33 +218,33 @@ export const theirRecord = (db: Database, space: string, text: string, now: numb
     `It's now ${when(now)}. The record of what's the user's own (their name: ${userName(db)}). The steer comes from the work in ${space}.`,
     section(
       "What they wrote there lately, newest last",
-      here.toReversed().map((m) => line(m, now)),
+      here.toReversed().map((m) => line(db, m, now)),
     ),
     section(
       "What they wrote elsewhere lately, newest last",
-      elsewhere.toReversed().map((m) => line(m, now)),
+      elsewhere.toReversed().map((m) => line(db, m, now)),
     ),
     section(
       "Before those, what they wrote with the most of the steer's words in it",
       about(text, older, 10)
         .toSorted((a, b) => a.time - b.time)
-        .map((m) => line(m, now)),
+        .map((m) => line(db, m, now)),
     ),
     section(
       "Words the steer quotes, looked for in all they ever wrote",
       quotes.map(({ q, from }) =>
         from === null
           ? `- "${flat(q, 200)}": not in anything they wrote`
-          : `- "${flat(q, 200)}": ${from.exact ? "word for word in" : "closest is"} ${line(from.said, now).slice(2)}`,
+          : `- "${flat(q, 200)}": ${from.exact ? "word for word in" : "closest is"} ${line(db, from.said, now, 0).slice(2)}`,
       ),
     ),
     section(
       "Cards of theirs, with what they answered",
-      [...cards.values()].map((i) => card(db, i, all, now)),
+      [...cards.values()].map((i) => card(db, i, all, { now, named: names.has(i.id) })),
     ),
     section(
-      "What they tapped yes on",
-      yeses(db, now).map((m) => line(m, now)),
+      "What they tapped yes or no on",
+      theirTaps(db, { since: now - LATELY_MS, now, limit: 10 }),
     ),
   ].join("\n\n")
 }

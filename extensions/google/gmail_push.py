@@ -209,7 +209,7 @@ def notified(received):
         address = (data.get("emailAddress") or "").lower()
         published = m.get("publishTime")
         with mail.state_lock:
-            mail.pushed.add(address)
+            mail.pushed.setdefault(address, now)
         state["last"] = {"account": address, "history_id": data.get("historyId"), "published": published,
                          "received_at": int(now * 1000)}
         log(f"push: {address} changed (history {data.get('historyId')}, published {published})")

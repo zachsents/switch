@@ -4,7 +4,7 @@
 import type { Database } from "bun:sqlite"
 import { Reports } from "@switch/agent"
 import type { Report } from "@switch/agent"
-import { Brain, defineRead, SpaceId } from "@switch/brain"
+import { Brain, BYPASS, defineRead, SpaceId } from "@switch/brain"
 import { Models } from "@switch/models"
 import { Effect, Layer } from "effect"
 
@@ -65,7 +65,11 @@ const steerRead = defineRead("autonomy/report/steer", (db, report: Report, now: 
   return { space: SpaceId.make(space), context: theirRecord(db, space, report.text, now) }
 })
 
-/** A steer: held only when it passes something off as the user's approval (gate.ts `APPROVAL`). */
+/**
+ * A steer: held only when it passes something off as the user's approval (gate.ts `APPROVAL`). Its
+ * bypass is judged against the same record, so it answers a check that misread, never stands in for
+ * the user's word.
+ */
 const steered = (report: Report) =>
   Effect.gen(function* steering() {
     const brain = yield* Brain
@@ -79,9 +83,13 @@ const steered = (report: Report) =>
       text: report.text,
       context: at.context,
       turn: report.turn,
+      bypass: report.bypass,
+      what: "a steer, one piece of work telling another what to do",
       work: report.thread,
     })
-    return verdict.pass ? null : verdict.reasons.join(" ")
+    return verdict.pass
+      ? null
+      : [...verdict.reasons, ...(report.bypass === undefined ? [BYPASS] : [])].join(" ")
   })
 
 const reported = (report: Report) =>
