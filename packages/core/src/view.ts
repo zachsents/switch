@@ -64,9 +64,9 @@ import { learnedLines, memoriesPage, presence, runningActivities, systemPage } f
 import { findPage } from "./find.ts"
 
 /** A space's chat lines in the snapshot, and in each page of it. */
-const CHAT_PAGE = 50
+export const CHAT_PAGE = 50
 /** A thread's transcript entries per page. */
-const THREAD_PAGE = 200
+export const THREAD_PAGE = 200
 /** A running thread's latest entries in the snapshot, for its live step. */
 const RUNNING_ITEMS = 20
 
@@ -308,7 +308,7 @@ interface SpaceRow {
 }
 
 /** Each space, with its cover: the image's blob (at /blobs/<hash>), or null. */
-const spaces = (db: Database) => {
+export const spaces = (db: Database) => {
   const covered = new Map(allCovers(db).map((c) => [c.space, c.image]))
   return db
     .query<SpaceRow, []>(
@@ -325,7 +325,7 @@ const spaces = (db: Database) => {
 }
 
 /** Each space's latest chat line, for warmth. */
-const warm = (db: Database) =>
+export const warm = (db: Database) =>
   db
     .query<{ space: SpaceId; seq: number }, []>(
       `WITH RECURSIVE s(space) AS (
@@ -341,7 +341,7 @@ const warm = (db: Database) =>
  * space index, then its newest lines back to a reply. `WHERE source = 'agent' GROUP BY space` read
  * every line ever said, half a second of the core's thread from a cold cache on each snapshot.
  */
-const replies = (db: Database) =>
+export const replies = (db: Database) =>
   db
     .query<{ space: SpaceId; seq: number | null }, []>(
       `WITH RECURSIVE s(space) AS (
@@ -475,7 +475,7 @@ const linksTo = (db: Database, seqs: readonly number[]) => {
 
 // One redacted breakdown per snapshot. Fixed stage names and elapsed microseconds only.
 // SQLite calls include Bun's native row conversion. Assembly is the remaining JS work.
-const snapshotClock = () => {
+export const snapshotClock = () => {
   let start = performance.now()
   const us = new Map<string, number>()
   const mark = (phase: string) => {
@@ -679,7 +679,7 @@ interface ThreadRow {
   readonly effort: string | null
 }
 
-interface ItemRow {
+export interface ItemRow {
   readonly seq: number
   readonly turn: TurnId
   readonly body: string
@@ -688,10 +688,10 @@ interface ItemRow {
 const rec = (v: unknown): Readonly<Record<string, unknown>> =>
   typeof v === "object" && v !== null && !Array.isArray(v) ? { ...v } : {}
 
-const toItem = (r: ItemRow) => ({ ...rec(parseJson(r.body)), seq: r.seq, turn: r.turn })
+export const toItem = (r: ItemRow) => ({ ...rec(parseJson(r.body)), seq: r.seq, turn: r.turn })
 
 /** A thread's transcript entries before `before`, newest `limit`, oldest first. */
-const items = (db: Database, thread: ThreadId, before: number, limit: number) => {
+export const items = (db: Database, thread: ThreadId, before: number, limit: number) => {
   const rows = db
     .query<ItemRow, [string, number, number]>(
       "SELECT seq, turn, body FROM thread_items WHERE thread = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
@@ -789,11 +789,19 @@ const resultOf = (r: ThreadRow, stopped: boolean) => {
     : ""
 }
 
-const threads = (db: Database, mark: Mark) => {
+/** Every thread's row, or `only` these. */
+export const threads = (db: Database, mark: Mark, only?: readonly ThreadId[]) => {
   // Skip the run- completion range in the thread key index before fetching result bodies.
   // IN restores table order. Keep the client visibility check below as well.
+  const which =
+    only === undefined
+      ? `t.rowid IN (
+           SELECT rowid FROM threads WHERE thread < 'run-'
+           UNION ALL SELECT rowid FROM threads WHERE thread >= 'run.'
+         )`
+      : `t.thread IN (${only.map(() => "?").join(", ")})`
   const rows = db
-    .query<ThreadRow & { woken: number | null; sensed: number }, []>(
+    .query<ThreadRow & { woken: number | null; sensed: number }, string[]>(
       `SELECT t.thread, t.parent, t.title, t.status, t.turn, t.result, t.ended_at, s.opened, s.home,
          g.stage, iif(json_valid(t.permissions), t.permissions ->> '$.effort') AS effort,
          b.reason AS blocked, u.updates,
@@ -810,19 +818,16 @@ const threads = (db: Database, mark: Mark) => {
          LEFT JOIN thread_blocks b ON b.thread=t.thread
          LEFT JOIN thread_stages g ON g.thread = t.thread
          LEFT JOIN thread_updates u ON u.thread = t.thread
-         WHERE t.rowid IN (
-           SELECT rowid FROM threads WHERE thread < 'run-'
-           UNION ALL SELECT rowid FROM threads WHERE thread >= 'run.'
-         ) ORDER BY t.rowid`,
+         WHERE ${which} ORDER BY t.rowid`,
     )
-    .all()
+    .all(...(only ?? []))
     .filter((r) => !isCompletion(r.thread))
   mark("threadsWithTurns")
   const waits = waiting(db)
   mark("waiting")
   return rows.map((r) => {
     const running = r.status === "running" && r.turn !== null
-    const stopped = r.status === "failed" || r.status === "limited"
+    const stopped = r.status === "failed" || r.status === "limited" || r.status === "interrupted"
     // Any thread's, as clients read a turn's start: a check's fix turn runs on a thread of its own.
     const woken = r.woken === 1
     const sensed = woken && r.sensed === 1
@@ -878,7 +883,7 @@ const threads = (db: Database, mark: Mark) => {
 const readItem = recordOf("action item", ItemOpened.payload)
 
 /** Open items, oldest first, with when each opened as `seq`. */
-const actions = (rows: ReturnType<typeof allItems>) =>
+export const actions = (rows: ReturnType<typeof allItems>) =>
   rows
     .filter((i) => i.status === "open")
     .toReversed()
@@ -891,7 +896,7 @@ const CLOSED = 30
 
 /** The latest closed items, newest first, to reopen: how each closed and when, the user's answer,
  * and whether what Approve ran went through. */
-const closedActions = (rows: ReturnType<typeof allItems>) =>
+export const closedActions = (rows: ReturnType<typeof allItems>) =>
   rows
     .filter((i) => i.status !== "open" && i.kind !== "sealed")
     .toSorted((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
@@ -915,10 +920,10 @@ const closedActions = (rows: ReturnType<typeof allItems>) =>
 
 /** Each placement, each space's in order: by its id, with its input and size, so a client draws a
  * widget placed twice as two, each called with its own input. */
-const widgets = (db: Database) => placements(db).map(({ index: _, ...w }) => w)
+export const widgets = (db: Database) => placements(db).map(({ index: _, ...w }) => w)
 
 /** Each account as last logged, with its label: the email its login reports, as the catalog has it. */
-const labeledAccounts = (db: Database) => {
+export const labeledAccounts = (db: Database) => {
   const accounts = allAccounts(db)
   const catalog = profilesState(db).accounts
   const labels = accountLabels(
@@ -949,21 +954,30 @@ export const backgroundJobs = (db: Database) =>
 
 // Reconnect replays the same transitions as the live stream. Replace each with the
 // current full list, never script bodies or output, retaining the original cursor.
-const background = defineRead("core/view/background", (db, event: StoredEvent): StoredEvent => ({
-  ...event,
-  type: "background.changed",
-  payload: { backgroundJobs: backgroundJobs(db) },
-}))
+export const background = defineRead(
+  "core/view/background",
+  (db, event: StoredEvent): StoredEvent => ({
+    ...event,
+    type: "background.changed",
+    payload: { backgroundJobs: backgroundJobs(db) },
+  }),
+)
 
 const measured = <T>(mark: Mark, phase: string, value: T) => {
   mark(phase)
   return value
 }
 
-const chats = (db: Database, tree: ReturnType<typeof spaces>, mark: Mark) => {
+/** Each open space's latest chat, `lines` of it. */
+export const chats = (
+  db: Database,
+  tree: ReturnType<typeof spaces>,
+  mark: Mark,
+  lines: (space: SpaceId) => number = () => CHAT_PAGE,
+) => {
   const pages = tree
     .filter((s) => !s.archived)
-    .map((s) => chatRows(db, s.id, Number.MAX_SAFE_INTEGER, CHAT_PAGE))
+    .map((s) => chatRows(db, s.id, Number.MAX_SAFE_INTEGER, lines(s.id)))
   mark("chatRows")
   const edits = versionsForPages(
     db,
@@ -1029,7 +1043,7 @@ const SHOWN = [
 ]
 
 /** A tag goes out only when it's of something clients hold: a chat line or a thread's opening. */
-const live = (db: Database, e: StoredEvent) => {
+export const live = (db: Database, e: StoredEvent) => {
   if (e.type === SpaceTagged.type) {
     const seq = Option.getOrNull(decodeTagged(e.payload))?.seq
     const tagged =
@@ -1097,7 +1111,7 @@ const postArgs = Schema.decodeUnknownOption(
   Schema.Struct({ seq: Schema.Int, revision: Schema.optionalKey(Schema.Int) }),
 )
 const chatArgs = Schema.decodeUnknownOption(Schema.Struct({ space: SpaceId, before }))
-const threadArgs = Schema.decodeUnknownOption(Schema.Struct({ thread: ThreadId, before }))
+export const threadArgs = Schema.decodeUnknownOption(Schema.Struct({ thread: ThreadId, before }))
 
 /** What a client's snapshot holds, its events and its pages, each read in a reader thread. */
 export const clientView: View = {

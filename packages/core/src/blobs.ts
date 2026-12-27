@@ -1,12 +1,13 @@
 // Files over HTTP: PUT /blobs stores the body and says its hash, GET /blobs/:hash serves it, by range
-// for video, and GET /blobs/:hash/light a model as a viewer draws it (light-mesh.ts). A body sent
+// for video, and GET /blobs/:hash/light a model as a viewer draws it (light-mesh.ts), GET
+// /blobs/:hash/small?side= a picture as a phone's chat does. A body sent
 // with `Content-Encoding: gzip` is stored as it unzips, and a binary STL's gzip kept as its light
 // copy (light-size.ts's LIGHT_GZ). Any page may
 // read and write them, as the tailnet guards the port. `PUT /blobs?replaceable=1` stores one its
 // storer drops with DELETE /blobs/:hash once a newer one replaces it (a web page's picture); DELETE
 // leaves any other, and one anything else has (brain's blobs.ts).
 import { existsSync } from "node:fs"
-import { rename, writeFile } from "node:fs/promises"
+import { rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { promisify } from "node:util"
 import { gunzip } from "node:zlib"
@@ -242,6 +243,102 @@ const light = (blobs: BlobsShape) => async (request: Request) => {
   return new Response(Bun.gunzipSync(new Uint8Array(await gz.arrayBuffer())), { headers })
 }
 
+/**
+ * A picture's small copies, by their longest side in pixels: one in a chat, one a phone's width. A
+ * screenshot is a tenth of itself, some 10 s sooner on one bar of LTE.
+ */
+const SMALL = [800, 1400] as const
+/** A picture this size is as quick itself; one past either of the others isn't read, itself or unpacked. */
+const SMALL_ALREADY = 48 * 1024
+const PICTURE_MAX = 64 * 1024 ** 2
+const PIXELS_MAX = 64_000_000
+
+/** Small copies are made one at a time: a chat opened asks for all of its pictures' at once. */
+let last: Promise<unknown> = Promise.resolve()
+const inTurn = async <T>(make: () => Promise<T>) => {
+  const before = last
+  const own = (async () => {
+    await before
+    return await make()
+  })()
+  last = own.catch(() => null)
+  return await own
+}
+
+/** A picture's bytes made small, none when it isn't one read here (HEIC, too big, or not a picture). */
+const shrunk = async (data: string, side: number) => {
+  try {
+    return await new Bun.Image(data, { maxPixels: PIXELS_MAX })
+      .resize(side, side, { fit: "inside", withoutEnlargement: true })
+      .webp({ quality: 75 })
+      .bytes()
+  } catch (error) {
+    if (error instanceof Error && "code" in error && String(error.code).startsWith("ERR_IMAGE_")) {
+      return new Uint8Array()
+    }
+    throw error
+  }
+}
+
+/**
+ * A picture's small copy, kept beside its data (a dot file, so no name it's given meets it), made
+ * once however many ask at a time. Null when it's no smaller than the picture, or there's none to
+ * make: kept as an empty file, so that's known. Null too where it can't be kept, as on a full disk.
+ */
+const smallOf = async (data: string, side: number) => {
+  const kept = path.join(path.dirname(data), `.small-${side}.webp`)
+  if (!existsSync(kept)) {
+    const made =
+      lightening.get(kept) ??
+      inTurn(async () => {
+        const bytes = await shrunk(data, side)
+        const part = `${kept}.${crypto.randomUUID()}`
+        try {
+          await writeFile(part, bytes.byteLength < Bun.file(data).size ? bytes : new Uint8Array())
+          await rename(part, kept)
+        } catch {
+          await rm(part, { force: true })
+        }
+        return kept
+      }).finally(() => {
+        lightening.delete(kept)
+      })
+    lightening.set(kept, made)
+    await made
+  }
+  return Bun.file(kept).size === 0 ? null : kept
+}
+
+/** A picture at least `side` pixels long when it's as big, else itself. */
+const small = (blobs: BlobsShape) => async (request: Request) => {
+  const url = new URL(request.url)
+  const hash = hashOf(url.pathname.split("/").at(-2) ?? "")
+  const at = hash === null ? null : await Effect.runPromise(blobs.path(hash))
+  if (at === null) {
+    return new Response("Gone", { status: 404, headers: CORS })
+  }
+  const { size } = Bun.file(at)
+  const asked = Number(url.searchParams.get("side"))
+  const side = SMALL.find((s) => s >= asked)
+  const kept =
+    side === undefined || size <= SMALL_ALREADY || size > PICTURE_MAX
+      ? null
+      : await smallOf(at, side)
+  if (kept === null) {
+    return await get(blobs)(new Request(new URL(`/blobs/${hash}${url.search}`, url).toString()))
+  }
+  const copy = Bun.file(kept)
+  return new Response(paced(kept, 0, copy.size), {
+    headers: {
+      ...CORS,
+      "Content-Type": "image/webp",
+      "Cache-Control": "private, max-age=31536000, immutable",
+      ETag: `"${hash}-small-${side}"`,
+      "Content-Length": String(copy.size),
+    },
+  })
+}
+
 export const blobsRoute = Layer.unwrap(
   Blobs.pipe(
     Effect.map((blobs) =>
@@ -253,6 +350,7 @@ export const blobsRoute = Layer.unwrap(
         HttpRouter.add("DELETE", "/blobs/:hash", web(drop(blobs))),
         HttpRouter.add("GET", "/blobs/:hash/light", web(light(blobs))),
         HttpRouter.add("OPTIONS", "/blobs/:hash/light", web(preflight)),
+        HttpRouter.add("GET", "/blobs/:hash/small", web(small(blobs))),
         HttpRouter.add("OPTIONS", "/blobs/:hash", web(preflight)),
       ),
     ),

@@ -84,7 +84,7 @@ import type { CommandDef, EventDef, Projection, SpaceId, StoredEvent, Upcast } f
 import { Models, SUBSCRIPTIONS } from "@switch/models"
 import type { Subscription } from "@switch/models"
 import { Effect, Layer } from "effect"
-import { HttpRouter, HttpServerResponse } from "effect/http"
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
 import { authLayer, authRoutes, generationRead, layerMove } from "./auth.ts"
 import { Accounts, CoreMachine } from "./account-service.ts"
@@ -135,6 +135,7 @@ import { usageApp } from "./usage.ts"
 import { eventsRoute, scriptsConfig, scriptsRetire, scriptsRoute } from "./scripts.ts"
 import { loopsConfig } from "./loops.ts"
 import { itemChecks } from "./item-checks.ts"
+import { syncView } from "./light.ts"
 import { takeInLayer } from "./take-in.ts"
 import { enrich } from "./outbound.ts"
 import { inboundRoute } from "./inbound.ts"
@@ -161,8 +162,8 @@ import { registryRoutes } from "./provider-registry.ts"
 import { loadLogins } from "./logins.ts"
 import { Profiles, modelsRoute } from "./model-catalog.ts"
 import { systemConfig } from "./system.ts"
-import { clientView, openLine, openLines, viewConfig } from "./view.ts"
-import { web } from "./web.ts"
+import { openLine, openLines, viewConfig } from "./view.ts"
+import { web, zipped } from "./web.ts"
 import { backupRoute, backupWorker } from "./backup.ts"
 import { measured, regressionsWatch } from "./measure.ts"
 import { stallsConfig, stallsWatch } from "./stalls.ts"
@@ -661,8 +662,8 @@ const widgetsRoute = Layer.unwrap(
   widgetRoute(plotIn(yielding([...self, "plot"]))).pipe(
     Effect.map((fetch) =>
       Layer.mergeAll(
-        HttpRouter.add("GET", "/widgets", web(fetch)),
-        HttpRouter.add("GET", "/widgets/:app/:name", web(fetch)),
+        HttpRouter.add("GET", "/widgets", web(zipped(fetch))),
+        HttpRouter.add("GET", "/widgets/:app/:name", web(zipped(fetch))),
         HttpRouter.add("POST", "/widgets/:app/:name", web(fetch)),
       ),
     ),
@@ -745,11 +746,26 @@ const hooksRoute = Layer.unwrap(
   }),
 )
 
+// Clients' own socket is compressed for those that ask (a phone's log is a tenth of itself), and no
+// other: hosts' links are on fast networks, and a live view's frames are video already.
+const onlyClientsCompressed = HttpRouter.middleware(
+  (httpEffect) =>
+    Effect.gen(function* choosing() {
+      const { url, source } = yield* HttpServerRequest.HttpServerRequest
+      if (source instanceof Request && new URL(url, "http://core").pathname !== "/") {
+        source.headers.delete("sec-websocket-extensions")
+      }
+      return yield* httpEffect
+    }),
+  { global: true },
+)
+
 const layerRoutes = HttpRouter.serve(
   Layer.mergeAll(
+    onlyClientsCompressed,
     authLayer,
     authRoutes,
-    syncLayer(clientView),
+    syncLayer(syncView),
     appsRoute,
     widgetsRoute,
     delegateRoute,
@@ -800,6 +816,8 @@ const layerHttpServer = Layer.unwrap(
         port: c.port,
         maxRequestBodySize: BLOB_MAX,
         gracefulShutdownTimeout: 0,
+        // Each socket keeps what it has sent to compress the next by: alone, an event hardly shrinks.
+        websocket: { perMessageDeflate: { compress: "dedicated" }, compressionThreshold: 256 },
       }),
     ),
   ),

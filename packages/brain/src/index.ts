@@ -196,8 +196,8 @@ export {
   spacesConfig,
 } from "./spaces.ts"
 export type { Space } from "./spaces.ts"
-export { decodeSyncMessage, syncLayer } from "./sync.ts"
-export type { ClientMessage, SyncMessage, View } from "./sync.ts"
+export { decodeSyncMessage, syncLayer, watches } from "./sync.ts"
+export type { ClientMessage, LightEvent, LightView, Missed, SyncMessage, View } from "./sync.ts"
 export {
   PlaceWidget,
   placedInput,

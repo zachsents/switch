@@ -65,6 +65,32 @@ export const paced = (file: string, from: number, to: number) => {
 export const passed = (response: Response) =>
   HttpServerResponse.raw(response, { status: response.status, statusText: response.statusText })
 
+/** What a JSON answer this long is zipped for: less fits a packet or two as it is. */
+const ZIPPED = 1024
+
+/** `fetch`, its JSON zipped for a client that takes it: a widget's is mostly the same few words. */
+export const zipped =
+  (fetch: (request: Request) => Promise<Response>) =>
+  async (request: Request): Promise<Response> => {
+    const response = await fetch(request)
+    const { headers } = response
+    if (
+      !(request.headers.get("accept-encoding") ?? "").includes("gzip") ||
+      headers.get("content-type")?.startsWith("application/json") !== true ||
+      headers.has("content-encoding")
+    ) {
+      return response
+    }
+    const body = new Uint8Array(await response.arrayBuffer())
+    if (body.byteLength < ZIPPED) {
+      return new Response(body, response)
+    }
+    const out = new Response(Bun.gzipSync(body), response)
+    out.headers.set("content-encoding", "gzip")
+    out.headers.delete("content-length")
+    return out
+  }
+
 export const web =
   (fetch: (request: Request) => Promise<Response>) =>
   (request: HttpServerRequest.HttpServerRequest) =>

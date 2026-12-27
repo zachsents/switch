@@ -3,7 +3,7 @@
 // the events since a seq, when that's short) and then live events, takes the client's commands and
 // its own events back, and answers its requests for older history.
 import type { Database } from "bun:sqlite"
-import { Effect, Option, Queue, Schema, Stream } from "effect"
+import { Effect, Latch, Option, Queue, Schema, Semaphore, Stream } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 import type { Socket } from "effect/socket"
 
@@ -12,6 +12,7 @@ import { storedEvent } from "./defs.ts"
 import { EventId } from "./ids.ts"
 import { PEER } from "./messages.ts"
 import { defineRead, runAsked } from "./reads.ts"
+import { HOME } from "./spaces.ts"
 import type { Read } from "./reads.ts"
 import type { StoredEvent } from "./defs.ts"
 
@@ -31,10 +32,50 @@ export interface View {
   readonly accepts?: (command: string) => boolean
   /** Whether a client may emit an observation; state transitions stay with their owning service. */
   readonly acceptsEvent?: (event: string) => boolean
+  /** The same for a client on a slow link, which asks for it (`&view=light`). */
+  readonly light?: LightView
+}
+
+type State = Readonly<Record<string, unknown>>
+
+/**
+ * What a client on a slow link takes: what it draws first, and no more of an event than it draws.
+ * The rest is on its pages.
+ */
+export interface LightView {
+  /** `front` is the space on its screen. */
+  readonly snapshot: Read<[front: string], State>
+  /** What it missed after `since`; null when a snapshot is less, or it's ahead of the log. */
+  readonly missed: Read<[since: number], Missed | null>
+  /** Live events as it takes them; of the types in `watched` that it draws nothing of, that they came. */
+  readonly live: Read<
+    [events: readonly StoredEvent[], watched: readonly string[]],
+    readonly LightEvent[]
+  >
+}
+
+/** What a light client missed: events to fold in, then what stands now in place of many more. */
+export interface Missed {
+  readonly seq: number
+  readonly events: readonly LightEvent[]
+  readonly state: State
+  /** Every type that came, for the widgets on its screen that refresh on them. */
+  readonly types: readonly string[]
 }
 
 /** A reconnect further behind than this gets a fresh snapshot instead of the events it missed. */
 const RESUME_MAX = 5000
+
+/** An event as a light client takes it, with its id where the client looks for it. */
+const lightEvent = Schema.Struct({
+  seq: Schema.Number,
+  id: Schema.optionalKey(Schema.String),
+  time: Schema.Number,
+  type: Schema.String,
+  source: Schema.String,
+  payload: Schema.Unknown,
+})
+export type LightEvent = typeof lightEvent.Type
 
 const syncMessage = Schema.Union([
   Schema.Struct({
@@ -42,7 +83,23 @@ const syncMessage = Schema.Union([
     seq: Schema.Number,
     state: Schema.Record(Schema.String, Schema.Unknown),
   }),
-  Schema.Struct({ type: Schema.Literal("events"), events: Schema.Array(storedEvent) }),
+  Schema.Struct({
+    type: Schema.Literal("events"),
+    events: Schema.Array(Schema.Union([storedEvent, lightEvent])),
+  }),
+  /**
+   * All a light client missed, through `seq`, whole or not at all: `events` to fold in, then `state`,
+   * which stands now whatever it held.
+   */
+  Schema.Struct({
+    type: Schema.Literal("current"),
+    seq: Schema.Number,
+    events: Schema.Array(lightEvent),
+    state: Schema.Record(Schema.String, Schema.Unknown),
+    types: Schema.Array(Schema.String),
+    /** What it held is from a previous core: to be replaced (`refresh`) once nothing waits. */
+    stale: Schema.optionalKey(Schema.Boolean),
+  }),
   /** The answer to a client's command or emit, by its `id`. */
   Schema.Struct({ type: Schema.Literal("receipt"), id: Schema.String, seq: Schema.Number }),
   Schema.Struct({ type: Schema.Literal("rejected"), id: Schema.String, reason: Schema.String }),
@@ -78,6 +135,8 @@ const clientMessage = Schema.Union([
     name: Schema.String,
     args: Schema.Unknown,
   }),
+  /** A light client's snapshot again, after the pages it asked for before; `front` as in its address. */
+  Schema.Struct({ type: Schema.Literal("refresh"), front: Schema.String }),
 ])
 /** What a client sends: commands and its own events, under the source it connected as. */
 export type ClientMessage = typeof clientMessage.Type
@@ -85,7 +144,7 @@ export type ClientMessage = typeof clientMessage.Type
 const decodeClientMessage = Schema.decodeUnknownOption(Schema.fromJsonString(clientMessage))
 
 /** Whether a watched type names `type`: itself, or `*.<name>` any extension's `<extension>.<name>`. */
-const watches = (watched: readonly string[], type: string) =>
+export const watches = (watched: readonly string[], type: string) =>
   watched.some((w) => w === type || (w.startsWith("*.") && type.endsWith(w.slice(1))))
 
 const encode = (message: SyncMessage) => {
@@ -97,6 +156,28 @@ const encode = (message: SyncMessage) => {
   console.warn(`snapshot encode us ${Math.round((performance.now() - start) * 1000)}`)
   return frame
 }
+
+/**
+ * How much of a message a light client gets at a time, in characters. It's under a second of one bar
+ * of LTE: a slow link keeps saying something, and only a dead one goes quiet.
+ */
+const PIECE = 16 * 1024
+
+/** A message as a light client's frames. A long one's start with a `+` till the last, its `=`. */
+const inPieces = (message: string): readonly [string, ...string[]] => {
+  const pieces: string[] = []
+  let rest = message
+  while (rest.length > PIECE) {
+    const next = rest.slice(0, PIECE)
+    // Never half of a character.
+    const piece = next.isWellFormed() ? next : next.slice(0, -1)
+    pieces.push(`+${piece}`)
+    rest = rest.slice(piece.length)
+  }
+  const [first, ...more] = pieces
+  return first === undefined ? [message] : [first, ...more, `=${rest}`]
+}
+
 const text = new TextDecoder()
 
 const head = (db: Database) =>
@@ -104,22 +185,25 @@ const head = (db: Database) =>
 
 const headRead = defineRead("brain/sync/head", head)
 
-const isRecord = (v: unknown): v is Readonly<Record<string, unknown>> =>
+const isRecord = (v: unknown): v is State =>
   typeof v === "object" && v !== null && !Array.isArray(v)
 
 /**
  * The head and the view's snapshot (its read, by name, as this thread's registry has it), in one
- * read so the seq matches what it holds.
+ * read so the seq matches what it holds. A light client's is of the space on its screen.
  */
-const snapshotRead = defineRead("brain/sync/snapshot", (db, snapshot: string) => {
-  const ran = runAsked(db, { name: snapshot, args: [] })
+const snapshotRead = defineRead("brain/sync/snapshot", (db, snapshot: string, ...of: string[]) => {
+  const ran = runAsked(db, { name: snapshot, args: of })
   if (ran === undefined) {
     throw new Error(`No read ${snapshot} known here`)
   }
   return { seq: head(db), state: isRecord(ran.value) ? ran.value : {} }
 })
 
-/** GET /?since=&source=, the daemon's root: `source` is who its commands and events come from ("desktop"). */
+/**
+ * GET /?since=&source=, the daemon's root: `source` is who its commands and events come from
+ * ("desktop"). `&view=light&front=<space>` is a client on a slow link (`LightView`).
+ */
 export const syncLayer = (view: View) =>
   HttpRouter.add("GET", "/", (request) =>
     Effect.gen(function* syncing() {
@@ -138,14 +222,33 @@ export const syncLayer = (view: View) =>
         Effect.gen(function* streaming() {
           const writer = yield* socket.writer
           const reader = yield* socket.reader
-          const send = (m: SyncMessage) => writer.write(encode(m))
+          const light = params.get("view") === "light" ? view.light : undefined
+          const send = (m: SyncMessage) =>
+            light === undefined ? writer.write(encode(m)) : writer.writeAll(inPieces(encode(m)))
           let watched: readonly string[] = []
+
+          // One at a time, a snapshot asked for again and the events that go on coming: one that
+          // passed it on the way would be lost to what it replaces.
+          const lane = yield* Semaphore.make(1)
+          const sendLight = (to: LightView, front: string) =>
+            lane.withPermit(
+              brain.read(snapshotRead, to.snapshot.name, front).pipe(
+                Effect.tap((snapshot) => send({ type: "snapshot", ...snapshot })),
+                Effect.map(({ seq }) => seq),
+              ),
+            )
 
           // History and search can wait on the reader for minutes. Keep their order and bound
           // the backlog, but don't hold later commands or their receipts behind a page read.
-          const pages = yield* Queue.bounded<Extract<ClientMessage, { type: "page" }>>(128)
+          const pages =
+            yield* Queue.bounded<Extract<ClientMessage, { type: "page" | "refresh" }>>(128)
           const history = Effect.forever(
             Effect.flatMap(Queue.take(pages), (message) => {
+              if (message.type === "refresh") {
+                return light === undefined
+                  ? Effect.void
+                  : Effect.asVoid(sendLight(light, message.front))
+              }
               const page = view.pages[message.name]
               return page === undefined
                 ? send({ type: "rejected", id: message.id, reason: `No page ${message.name}` })
@@ -166,7 +269,7 @@ export const syncLayer = (view: View) =>
               watched = message.types
               return Effect.void
             }
-            if (message.type === "page") {
+            if (message.type === "page" || message.type === "refresh") {
               return Queue.offer(pages, message).pipe(Effect.asVoid)
             }
             if (message.type === "command" && view.accepts?.(message.command) === false) {
@@ -198,40 +301,87 @@ export const syncLayer = (view: View) =>
             )
           }
 
-          // A short gap replays; a long one (or none given) starts from a snapshot, read in one go so
-          // its seq matches what it holds. So does a cursor past the head, as after a restore.
           // A cursor from a previous core can hold lines its projection used to show.
           // Replace that cache, even across a short deploy. Resume normally within this core.
-          const behind =
-            since === null || since <= brain.openedAt ? null : (yield* brain.read(headRead)) - since
-          let after = since ?? 0
-          if (behind === null || behind < 0 || behind > RESUME_MAX) {
+          const from = since === null || since <= brain.openedAt ? null : since
+
+          // A short gap replays; a long one (or none given) starts from a snapshot, read in one go so
+          // its seq matches what it holds. So does a cursor past the head, as after a restore.
+          const catchUp = Effect.gen(function* catching() {
+            const behind = from === null ? null : (yield* brain.read(headRead)) - from
+            if (from !== null && behind !== null && behind >= 0 && behind <= RESUME_MAX) {
+              return from
+            }
             const snapshot = yield* brain.read(snapshotRead, view.snapshot.name)
             yield* send({ type: "snapshot", ...snapshot })
-            after = snapshot.seq
-          }
-          const out = brain.changes(after).pipe(
-            Stream.mapEffect((e) => {
-              const projection = view.project?.get(e.type)
-              if (projection !== undefined) {
-                return brain.read(projection, e)
+            return snapshot.seq
+          })
+          const live = (after: number) =>
+            brain.changes(after).pipe(
+              Stream.mapEffect((e) => {
+                const projection = view.project?.get(e.type)
+                if (projection !== undefined) {
+                  return brain.read(projection, e)
+                }
+                if (watches(watched, e.type)) {
+                  return Effect.succeed(e)
+                }
+                return brain.read(view.live, e).pipe(Effect.map((show) => (show ? e : null)))
+              }),
+              Stream.filter((e): e is StoredEvent => e !== null),
+              Stream.groupedWithin(512, "50 millis"),
+              Stream.runForEach((events) => send({ type: "events", events })),
+            )
+
+          // The events it missed bring a cache from a previous core up to date too, a hundredth of a
+          // snapshot: it asks for that itself, once it's shown them.
+          const lightCatchUp = (to: LightView) =>
+            Effect.gen(function* catching() {
+              const missed = since === null ? null : yield* brain.read(to.missed, since)
+              if (missed === null) {
+                return yield* sendLight(to, params.get("front") ?? HOME)
               }
-              if (watches(watched, e.type)) {
-                return Effect.succeed(e)
-              }
-              return brain.read(view.live, e).pipe(Effect.map((show) => (show ? e : null)))
-            }),
-            Stream.filter((e): e is StoredEvent => e !== null),
-            Stream.groupedWithin(512, "50 millis"),
-            Stream.runForEach((events) => send({ type: "events", events })),
-          )
-          // Keep the initial snapshot first. Disconnect ends all three lanes.
+              yield* send({ type: "current", ...missed, ...(from === null && { stale: true }) })
+              return missed.seq
+            })
+          const lightLive = (to: LightView, after: number) =>
+            brain.changes(after).pipe(
+              Stream.groupedWithin(512, "50 millis"),
+              Stream.runForEach((came) =>
+                lane.withPermit(
+                  Effect.gen(function* passing() {
+                    const events = yield* brain.read(to.live, came, watched)
+                    if (events.length > 0) {
+                      yield* send({ type: "events", events })
+                    }
+                  }),
+                ),
+              ),
+            )
+
           const inbound = Effect.forever(
             reader.pull.pipe(
               Effect.flatMap((frames) => Effect.forEach(frames, answer, { discard: true })),
             ),
           )
-          yield* Effect.raceFirst(out, Effect.raceFirst(inbound, history))
+          // What it asks for waits for the snapshot, which comes first. A light client draws what it
+          // held meanwhile, so its sends don't wait: only its pages, so none is older than the rest.
+          const caughtUp = yield* Latch.make()
+          const out =
+            light === undefined
+              ? catchUp.pipe(Effect.tap(caughtUp.open), Effect.flatMap(live))
+              : lightCatchUp(light).pipe(
+                  Effect.tap(caughtUp.open),
+                  Effect.flatMap((after) => lightLive(light, after)),
+                )
+          // Disconnect ends all three lanes.
+          yield* Effect.raceFirst(
+            out,
+            Effect.raceFirst(
+              light === undefined ? caughtUp.whenOpen(inbound) : inbound,
+              caughtUp.whenOpen(history),
+            ),
+          )
         }),
       ).pipe(Effect.ignore)
       return HttpServerResponse.empty()
