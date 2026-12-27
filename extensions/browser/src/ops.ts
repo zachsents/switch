@@ -818,7 +818,17 @@ const one = async (tab: Tab, args: Json, decide: Decide): Promise<Done> => {
       )
     }
     case "close_tab": {
-      const back = await chrome.call("back_tab", { session: tab.name }, 15_000)
+      const back = await chrome
+        .call("back_tab", { session: tab.name }, 15_000)
+        .catch((error: unknown) => {
+          // A Chrome Web Store copy older than these files (before 1.4) has no back_tab yet.
+          if (error instanceof Error && error.message === "the extension has no back_tab") {
+            throw new CallerError(
+              "The Switch extension in this browser is older than close_tab (it came with 1.4; the Chrome Web Store updates it by itself), so nothing was closed: release ends the session and closes every tab it has, then navigate opens the page you want",
+            )
+          }
+          throw error
+        })
       if (!isJson(back)) {
         throw new CallerError(
           "This session is on the tab it started on: no page opened a tab it moved to, so there's none to go back to (release ends the session, closing its tabs)",

@@ -49,6 +49,7 @@ export const fakeHands = () => {
   const attached = new Set<number>()
   const detaching: ((target: { tabId: number }, reason: string) => void)[] = []
   const replacing: ((added: number, removed: number) => void)[] = []
+  const creating: ((tab: FakeTab & { openerTabId: number }) => void)[] = []
   /** A tab closing takes the debugger with it, which Chrome says. */
   const close = (id: number) => {
     tabs.delete(id)
@@ -147,7 +148,11 @@ export const fakeHands = () => {
       ungroup: async () => await Promise.resolve(null),
       onUpdated: event(),
       onActivated: event(),
-      onCreated: event(),
+      onCreated: {
+        addListener: (listener: (typeof creating)[number]) => {
+          creating.push(listener)
+        },
+      },
       onReplaced: {
         addListener: (listener: (typeof replacing)[number]) => {
           replacing.push(listener)
@@ -196,6 +201,16 @@ export const fakeHands = () => {
     },
     /** The user opens a tab at the Mac's screen, there with the size `width`. */
     openByHand: (url: string, width?: number) => create(url, false, width).id,
+    /** A page opens a new tab, as its link to one does. */
+    openFrom: async (openerTabId: number, url: string) => {
+      const tab = create(url, false)
+      for (const listener of creating) {
+        listener({ ...tab, openerTabId })
+      }
+      // Its session has followed it by the next turn.
+      await Bun.sleep(0)
+      return tab.id
+    },
     /** Chrome drops a background tab to save memory: another is in its place, with no size. */
     discard: async (id: number) => {
       const { url } = tabOf(id)

@@ -36,6 +36,9 @@ That copy reloads itself whenever the files change. The native messaging host an
 
 `sh scripts/store-zip.sh` makes the Chrome Web Store upload (the extension's files, without the
 manifest's `key`, which only fixes the unpacked copy's id).
+A change in `extension/` reaches the browsers that have the store's copy only once it's released there:
+raise the manifest's `version` with it and upload it. Until then the Mac half runs against the older
+copy, so an op that calls something new in the hands says so when it's missing.
 Accessibility belongs to the app the host runs under (for `sign_in` and `autofill`). The browser keeps no secrets: the vault seals each one to the browser's key for one fill, once the user has allowed the browser (its code shows in the Secrets app or the queue). The vault's `browser` import took in what the browser kept before.
 
 ## Develop
