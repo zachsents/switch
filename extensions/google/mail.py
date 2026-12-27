@@ -343,6 +343,13 @@ class Account:
         self.reported = None
         self.reported_history_at = 0
         self.asked_reconnect = False
+        self.behind_since = None
+        """When it was first known to be unread (the push that said it changed, else the read that failed), until it's
+        read to its end."""
+        self.failed = 0
+        """Its reads failed in a row."""
+        self.retry_at = None
+        """When it's read again by itself, its last read having failed for a reason that passes."""
 
     def token(self):
         if self.access_token and time.time() < self.expires_at - 60:
@@ -753,9 +760,18 @@ def ask_reconnect(acct):
     if reconnect.ask(acct.address, emit):
         acct.asked_reconnect = True
 
-def sync(acct):
-    """Whether it read the account's history to its end."""
-    read = False
+def passing(e):
+    """Whether a read failed for a reason that passes by itself: the network, a timeout, Google's own error (5xx)."""
+    if isinstance(e, (HttpError, TokenError)):
+        return e.status >= 500
+    return isinstance(e, OSError)  # URLError and TimeoutError are ones
+
+
+def sync(acct, pushed_at=None):
+    """Reads the account's history to its end. One that couldn't be is behind since `pushed_at` (when a push said it
+    changed), else since this read, and is read again soon by itself when the reason passes: after 10 s, then longer
+    each time, up to 5 minutes."""
+    started, read, why = time.time(), False, None
     try:
         if acct.history_id:
             follow(acct)
@@ -770,17 +786,27 @@ def sync(acct):
         ask_reconnect(acct)
     except (HttpError, TokenError, RuntimeError, urllib.error.URLError, TimeoutError, OSError) as e:
         log(f"{acct.address}: {e}")
-    return read
+        why = e
+    if read or not acct.connected:
+        # A disconnected one (its reconnect asked for) isn't behind: nothing of it can be read till it's back.
+        acct.behind_since, acct.failed, acct.retry_at = None, 0, None
+        return
+    acct.behind_since = acct.behind_since or pushed_at or started
+    acct.failed += 1
+    acct.retry_at = time.time() + min(300, 5 * 2 ** min(acct.failed, 6)) if passing(why) else None
 
 
-caught_up = {"now": False, "at": time.time()}
-"""Whether the last pass read every account to the end of its history, and when one last did (from the start, till one has)."""
+def behind_since():
+    """Since when a connected account has been known to be unread, the longest one's, or None when every one is read."""
+    return min((a.behind_since for a in list(accounts.values()) if a.connected and a.behind_since), default=None)
 
 
 def heartbeat():
     import gmail_push
     live = [a for a in accounts.values() if a.connected]
-    behind_ms = 0 if caught_up["now"] else int((time.time() - caught_up["at"]) * 1000)
+    # Quiet mailboxes are read 15 minutes apart, so it counts from when one was known to be unread, not from the last read.
+    since = behind_since()
+    behind_ms = max(1, int((time.time() - since) * 1000)) if since else 0
     push = gmail_push.status()
     failing = (f"can't see its accounts: {blind}" if blind else
                f"push isn't working ({push['failing']}): looking every {POLL_S} s instead" if push["failing"] else None)
@@ -799,19 +825,21 @@ IDLE = bool(os.environ.get("GMAIL_IDLE"))
 """Answers its actions but doesn't follow the mailboxes (no sync, no heartbeat, no grants waited on): for the overlap
 while the gmail appendage it replaces still follows them, so nothing is recorded twice."""
 
-pushed = set()
-"""The accounts a push notification said changed since they were last read (gmail_push.py adds them and sets wake)."""
+pushed = {}
+"""The accounts a push notification said changed since they were last read, each with when the first one said so
+(gmail_push.py adds them and sets wake)."""
 
 
 def loop():
     """Follows every mailbox: an account is read when Gmail's push says it changed (gmail_push.py), and all of them
     every SWEEP_S as well, only to fill a gap a lost notification would leave. While push isn't working (not set up,
-    or its subscription failing), every POLL_S instead, and the heartbeat says why."""
+    or its subscription failing), every POLL_S instead, and the heartbeat says why. An account whose read failed for a
+    reason that passes is read again by itself (sync's retry_at), not at the next sweep."""
     import gmail_push
     if SWITCH:
         app._ready.wait()  # connections are invisible before the handshake
     beat = looked = swept = 0
-    reported = None
+    reported = None  # what the last heartbeat said: why push is failing, and since when an account is behind
     # periodic: while idle it answers actions only, taking up the accounts again every 15 minutes for them
     while IDLE:
         try:
@@ -820,7 +848,8 @@ def loop():
             log(str(e))
         time.sleep(HEARTBEAT_S)
     # gap-filler: Gmail's push (gmail_push.reader) wakes this at once for a change; the clock is only the sweep for a
-    # lost notification (every 15 minutes, jittered), or every minute while push isn't set up or its pull is failing
+    # lost notification (every 15 minutes, jittered), or every minute while push isn't set up or its pull is failing;
+    # or a failed read's backoff
     while True:
         if time.time() - looked > (POLL_S if not accounts else HEARTBEAT_S):
             try:
@@ -836,29 +865,27 @@ def loop():
             continue
         sweep = time.time() - swept >= (SWEEP_S * 0.9 if gmail_push.live() else POLL_S)
         with state_lock:
-            changed = set(pushed)
+            changed = dict(pushed)
             pushed.clear()
-        targets = [a for a in list(accounts.values()) if sweep or a.address.lower() in changed]
         started = time.time()
-        read = [(acct, sync(acct)) for acct in targets if acct.connected]
+        targets = [a for a in list(accounts.values()) if a.connected
+                   and (sweep or a.address.lower() in changed or (a.retry_at and a.retry_at <= started))]
+        for acct in targets:
+            sync(acct, changed.get(acct.address.lower()))
         if sweep:
             swept = started
         if targets:
             save_cursors()
         gmail_push.renew([a for a in accounts.values() if a.connected])
-        # Caught up is every connected account read to its end: a disconnected one (its reconnect asked for) holds up
-        # neither the others nor this, as nothing of it can be read till it's back.
-        was, caught_up["now"] = caught_up["now"], all(ok for acct, ok in read if acct.connected)
-        if caught_up["now"]:
-            caught_up["at"] = started
-        failing = gmail_push.status()["failing"]
+        state = (gmail_push.status()["failing"], behind_since())
         # Not before the accounts were first loaded: a start while the core is still coming up (a deploy's restart) would
         # say it follows 0 of 0 (Dec 10, 07:08).
-        if looked and (time.time() - beat > HEARTBEAT_S or caught_up["now"] != was or failing != reported):
+        if looked and (time.time() - beat > HEARTBEAT_S or state != reported):
             heartbeat()
-            beat, reported = time.time(), failing
+            beat, reported = time.time(), state
         every = SWEEP_S * random.uniform(0.9, 1.1) if gmail_push.live() else POLL_S
-        wake.wait(max(1, swept + every - time.time()))
+        due = min([swept + every, *(a.retry_at for a in list(accounts.values()) if a.connected and a.retry_at)])
+        wake.wait(max(1, due - time.time()))
         wake.clear()
 
 
@@ -2171,7 +2198,7 @@ def act(action, args):
             acct.access_token, acct.expires_at = t["access_token"], time.time() + t.get("expires_in", 3600)
             accounts[address] = acct
             accounts_ready.set()
-            pushed.add(address.lower())
+            pushed.setdefault(address.lower(), time.time())
         report(acct, force=True)
         wake.set()
         return {"address": address, "connected": True, "can_send": acct.can_send(),
@@ -2186,7 +2213,8 @@ def act(action, args):
             for a in accounts.values():
                 a.history_id = None
         with state_lock:
-            pushed.update(a.lower() for a in accounts)
+            for a in accounts:
+                pushed.setdefault(a.lower(), time.time())
         wake.set()
         return {"syncing": sorted(accounts)}
     if action == "search":
