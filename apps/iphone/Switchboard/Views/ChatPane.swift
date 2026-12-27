@@ -2,9 +2,8 @@ import PassKit
 import SwiftUI
 
 /// A space's chat: its master thread, kept to its latest, and the message box as the whole bottom cell.
-/// It follows the latest while it's at the bottom: new lines and a send keep it there.
-/// Scrolled up, it stays put until it's back at the bottom or the user sends; older lines paging in
-/// above keep what's in view where it is; a find match is brought into view, and stops the following.
+/// It follows the latest while it's at the bottom: new lines and a send keep it there. Scrolled up, or at a
+/// line find opened, it stays put until it's back at the bottom or the user sends (`Scroller`).
 struct ChatPane: View {
   let phone: Phone
   let id: String
@@ -17,49 +16,41 @@ struct ChatPane: View {
   /// The message being edited in the box, and its words.
   @State private var editing: (seq: Int, text: String)?
   @State private var editError: String?
-  @State private var position = ScrollPosition(edge: .bottom)
-  /// Kept at the latest.
-  @State private var following = true
-  @State private var positioned = false
-  /// The user is moving it.
-  @State private var touched = false
-  @State private var atBottom = true
-  /// The find match last brought into view, held there while the lines around it settle, until
-  /// the user moves.
+  @State private var scroller = Scroller<String>()
+  /// The line find opened, or a notification, once it's gone to.
   @State private var shown: Int?
-  @State private var pinned = false
-  /// The oldest line when older ones were asked for, until they're in: held to the bottom meanwhile,
-  /// so they come in above what's in view without moving it.
-  @State private var paging: Int?
   /// The line an emoji reaction is being chosen for, on the emoji keyboard.
   /// The line (and the file of it) an emoji is being chosen for.
   @State private var emojiFor: (seq: Int, file: Int?)?
   /// The unsent lines opened to their words, and the edited ones to their earlier words.
   @State private var opened: Set<Int> = []
-  /// How many of its latest lines it draws: opening a space made every bubble's views at once (its
-  /// on-device stall stacks are all bubbles being made and measured), so it opens on the latest
-  /// few and takes the rest in a screenful at a time as it's scrolled up to them.
-  @State private var window = Self.opening
-  /// Unscrolled, it takes the lines above in a few at a time, a frame of their own each: on the
-  /// phone, the first open of a launch spent a 217 ms frame on 16 at once, 120 ms in.
-  private static let few = 4
-  /// Scrolled, fewer: each frame's room is what a moving finger sees.
-  private static let scrolled = 2
-  /// What the frame that opens it draws: the page and its message box, no lines. The latest few come
-  /// in the next, the newest at the bottom, then the rest of a screenful, while the page still slides
-  /// in: each in a frame of its own (`Frames`).
-  private static let opening = 0
-  /// A screenful: the lines above it a beat later.
-  private static let first = 8
 
-  /// What its growth waits on: how many it draws, and whether it holds more (a chat that came in
-  /// after the page opened stayed at its first few).
-  private struct Growth: Equatable {
-    let window: Int
-    let more: Bool
+  /// A line, and all of what it's drawn by that's the page's to say.
+  private struct Row: Identifiable, Equatable {
+    let l: Brain.ChatLine
+    /// Raised before it.
+    let asks: [ActionItem]
+    let lead: Runs.Lead
+    /// The last of its run.
+    let tail: Bool
+    /// The find bar's current match.
+    let ringed: Bool
+    /// An unsent one shows its words, an edited one its earlier ones.
+    let opened: Bool
+    /// Still in its ten minutes, and whether it's the user's last.
+    let fresh: Bool
+    let last: Bool
+    let undelivered: String?
+    var id: String { l.id }
+
+    /// About how tall it'll be, till it's been drawn.
+    var about: CGFloat {
+      let line = l.line
+      if line.quiet != nil || line.unsent && !opened { return 40 }
+      let words = line.widget != nil ? 10 : line.text.isEmpty ? 0 : min(line.agent ? 24 : 6, line.text.utf8.count / 38 + 1)
+      return CGFloat(26 + words * 20 + (line.attachments.isEmpty ? 0 : 200) + asks.count * 60 + (lead == .run ? 0 : 10))
+    }
   }
-  /// The top of the drawn lines is in view (or about to be, as the lazy stack made it).
-  @State private var topInView = false
 
   /// How long after it's sent a message of the user's can be edited or unsent (the core's `CHANGE_MS`).
   private static let changeMs: Double = 10 * 60_000
@@ -99,34 +90,23 @@ struct ChatPane: View {
     return s.isEmpty ? nil : s
   }
 
-  /// Where a find match sits: halfway down, on the column's leading edge (centred would move it
-  /// sideways).
-  private static let match = UnitPoint(x: 0, y: 0.5)
-
-  private func toLatest() {
-    following = true
-    pinned = false
-    position.scrollTo(edge: .bottom)
-  }
-
-  /// To the line find opened, paging older chat in until it's held.
+  /// To the line find opened, or a notification, once it's held: older chat's paged in till it is.
   private func settle(_ lines: [Brain.ChatLine]) {
     guard root == nil, let at = phone.chatAt[id], at != shown else { return }
-    following = false
-    if let n = lines.firstIndex(where: { $0.line.seq == at && $0.pending == nil }) {
-      window = max(window, lines.count - n + 4)
-      shown = at
-      pinned = true
-      position.scrollTo(id: String(at), anchor: Self.match)
-    } else if let oldest = lines.first?.line.seq, oldest > at {
-      phone.olderChat(id)
+    guard lines.contains(where: { $0.line.seq == at && $0.pending == nil }) else {
+      if at < lines.first?.line.seq ?? 0 { phone.olderChat(id) }
+      return
     }
+    shown = at
+    // The newest is at its end, as any chat opens.
+    if lines.last(where: { $0.pending == nil })?.line.seq == at { scroller.toEnd() } else { scroller.to(String(at)) }
+    read()
   }
 
-  /// Older lines above the drawn ones: the next held ones, or the core's.
-  private func more(_ drawn: [Brain.ChatLine], _ lines: [Brain.ChatLine], by: Int = Self.few) {
-    paging = drawn.first?.line.seq ?? 0
-    if drawn.count < lines.count { window += touched ? min(by, Self.scrolled) : by } else { phone.olderChat(id) }
+  /// In front, at its latest: read, unless a line further up's been asked for and isn't in yet.
+  private func read() {
+    guard root == nil, discussion == nil, phase == .active, scroller.atEnd, phone.chatAt[id].map({ $0 == shown }) ?? true else { return }
+    phone.read(id)
   }
 
   var body: some View { Perf.timed("ChatPane") { timedBody } }
@@ -138,16 +118,22 @@ struct ChatPane: View {
         row.line.seq == seq || row.line.replyTo.contains { $0.anchor?.parent == true && $0.sourceSeq == seq }
       }
     } ?? channel
-    let drawn = lines.count > window ? Array(lines.suffix(window)) : lines
     let last = lines.last(where: { !$0.line.agent && $0.pending == nil && $0.line.quiet == nil && $0.line.home == id })
     let passes = brain.passes.filter { root == nil && $0.space == id }
-    let mine = id == HOME ? SIS.own : brain.station(id).ink
     // Only the find bar's current match is marked.
     let ringed = phone.findingIn == id ? phone.chatAt[id] : nil
     let runs = Runs.of(lines)
-    let title = brain.spaces[id]?.name ?? ""
     // Its asks, each where it was raised.
     let asks = AskInChat.placed(lines, root != nil ? [] : brain.actions.values.filter { $0.space == id } + brain.closedActions.filter { $0.space == id })
+    // The oldest it holds waits for the one before it, unless it's the one find opened: whether the time stands
+    // over it, and which asks come before it, turns on that one.
+    let waits = root == nil && lines.count > 1 && brain.chatHeld(id)?.more == true && lines.first?.line.seq != phone.chatAt[id]
+    let rows = lines.dropFirst(waits ? 1 : 0).map { l in
+      Row(
+        l: l, asks: asks.before[l.id] ?? [], lead: runs.leads[l.id] ?? .apart, tail: runs.ends.contains(l.id),
+        ringed: l.pending == nil && l.line.seq == ringed, opened: opened.contains(l.line.seq), fresh: l.pending == nil && Self.fresh(l.line),
+        last: l.id == last?.id, undelivered: l.id == last?.id ? brain.undelivered(id) : nil)
+    }
     VStack(spacing: 0) {
       if root == nil, phone.findingIn == id { ChatFind(phone: phone, space: id) }
       // Made only while an emoji's being chosen: a text field made with the chat held its opening.
@@ -161,92 +147,29 @@ struct ChatPane: View {
         .frame(width: 0, height: 0)
         .opacity(0)
       }
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 0) {
-          if drawn.count < lines.count || (root == nil && brain.chatHeld(id)?.more != false) {
-            // Only scrolled up to does it take more at once: on opening, the lazy stack made the top
-            // with the rest and it grew the window 16 lines at a time within the same frame, every
-            // line made before the first frame showed (on the phone: all 55 bubbles, 270 ms). Shown
-            // without a scroll, it takes another screenful a beat later, a frame of its own each.
-            Color.clear.frame(height: 1)
-              .onAppear {
-                topInView = true
-                if touched || drawn.count >= lines.count { more(drawn, lines) }
-              }
-              .onDisappear { topInView = false }
-            // A new one each time more come in, so it asks again if it's still in view.
-            .id("top-\(drawn.first?.id ?? "")")
-          }
-          ForEach(drawn) { l in
-            let lead = runs.leads[l.id] ?? .apart
-            VStack(alignment: .leading, spacing: 0) {
-              ForEach(asks.before[l.id] ?? []) { a in AskInChat(phone: phone, item: a).padding(.bottom, 12) }
-              if case .gap(let time) = lead { GapTime(time: time) }
-              entry(l, mine: mine, ringed: ringed, lead: lead, tail: runs.ends.contains(l.id), title: title, edit: root == nil && l.id == last?.id,
-                undelivered: l.id == last?.id ? brain.undelivered(id) : nil)
-            }
-            // Every row the column's full width, so none moves it sideways.
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, lead == .run ? 2 : lead == .apart ? 12 : 0)
-          }
-          if window > Self.opening {
-            ForEach(asks.after) { a in AskInChat(phone: phone, item: a).padding(.top, 12) }
-            ForEach(passes) { p in PassRow(phone: phone, pass: p).padding(.top, 12) }
-          }
-          // Typing until its reply lands.
-          if window > Self.opening, root == nil, let since = brain.typingSince(id), !lines.contains(where: { $0.line.agent && $0.line.from == nil && $0.line.time >= since }) {
-            Typing().padding(.top, 12)
-          }
+      Reel(rows: rows, scroller: scroller, margins: EdgeInsets(top: 4, leading: SIS.inset, bottom: 12, trailing: SIS.inset), about: \.about) { r in
+        said(r)
+      } foot: {
+        ForEach(asks.after) { a in AskInChat(phone: phone, item: a).padding(.top, 12) }
+        ForEach(passes) { p in PassRow(phone: phone, pass: p).padding(.top, 12) }
+        // Typing until its reply lands.
+        if root == nil, let since = brain.typingSince(id), !lines.contains(where: { $0.line.agent && $0.line.from == nil && $0.line.time >= since }) {
+          Typing().padding(.top, 12)
         }
-        .scrollTargetLayout()
-        .padding(.horizontal, SIS.inset)
-        .padding(.top, 4)
-        .padding(.bottom, 12)
       }
-      .scrollPosition($position)
-      // Leading, not centred: a change of width never moves it sideways. Following, or paging older
-      // lines in above, a change of size keeps the bottom where it is; scrolled up, the top, so what
-      // comes in below (a line, a reaction, an edit) moves nothing.
-      .defaultScrollAnchor(.bottomLeading)
-      .defaultScrollAnchor(following || paging != nil ? .bottomLeading : .topLeading, for: .sizeChanges)
       .scrollDismissesKeyboard(.interactively)
-      .onScrollPhaseChange { _, now in
-        let moving = now == .tracking || now == .interacting || now == .decelerating
-        Perf.shared.scrolling(moving)
-        if moving, !touched, brain.chatHeld(id)?.more == false { paging = nil }
-        if touched, !moving { following = atBottom }
-        if moving { pinned = false }
-        touched = moving
-      }
-      .onScrollGeometryChange(for: Bool.self) { g in
-        g.visibleRect.maxY >= g.contentSize.height - 24
-      } action: { _, bottom in
-        atBottom = bottom
-        if touched { following = bottom }
-      }
-      .onScrollGeometryChange(for: [CGFloat].self) { g in
-        [g.contentSize.height, g.containerSize.height]
-      } action: { _, _ in
-        // Its oldest held line, not the whole chat made again: this runs at every change of size.
-        if let was = paging, drawn.first?.line.seq != was { paging = nil }
-        if touched { return }
-        if following {
-          position.scrollTo(edge: .bottom)
-        } else if pinned, let shown {
-          position.scrollTo(id: String(shown), anchor: Self.match)
+      .onScrollPhaseChange { _, now in Perf.shared.scrolling(now == .tracking || now == .interacting || now == .decelerating) }
+      // Older ones, before they're scrolled up to; refused, asked for again, less and less often.
+      .task(id: scroller.nearTop ? lines.first?.id ?? "" : nil) {
+        var wait = 1
+        while !Task.isCancelled, root == nil, scroller.nearTop, brain.chatHeld(id)?.more != false {
+          phone.olderChat(id)
+          try? await Task.sleep(for: .seconds(wait))
+          wait = min(wait * 2, 30)
         }
       }
-      .task(id: Growth(window: window, more: window < lines.count)) {
-        if window < Self.first {
-          await Frames.pass()
-          if !Task.isCancelled, window < Self.first { window += Self.few }
-          return
-        }
-        // Once the push has settled, then a few more each beat while the top's still in view.
-        try? await Task.sleep(for: .milliseconds(window == Self.first ? 450 : touched ? 50 : 60))
-        if !Task.isCancelled, topInView, window < lines.count { more(drawn, lines, by: Self.few) }
-      }
-      .onChange(of: lines.count) {
+      // By its ends too: fifty lines are replaced by fifty others after days away.
+      .onChange(of: [lines.first?.id, lines.last?.id, String(lines.count)]) {
         Perf.shared.lines = lines.count
         // Lines that came in after it opened (the chat itself, or a page of older ones), before
         // they're scrolled up to: read only on opening, a chat not in yet had none read ahead, and
@@ -264,19 +187,14 @@ struct ChatPane: View {
         // bubbles that parsed their words as they came in stalled the scroll (on the phone, 100 to
         // 125 ms frames a second apart).
         brain.readAhead(lines.map(\.line))
-        if root == nil, phone.chatAt[id] != nil {
-          settle(lines)
-        } else if !positioned {
-          toLatest()
-        }
-        positioned = true
+        settle(lines)
       }
       Box(
-        placeholder: root != nil ? "Reply…" : id == HOME ? "Message" : "Message \(title)", place: place, error: editError,
+        placeholder: root != nil ? "Reply…" : id == HOME ? "Message" : "Message \(brain.spaces[id]?.name ?? "")", place: place, error: editError,
         attaches: true, editing: editing?.text, suggestion: root == nil ? suggestion : nil, onCancel: { editing = nil }
       ) { words, files, replies in
         editError = nil
-        toLatest()
+        scroller.toEnd()
         guard let was = editing else {
           if let root {
             phone.post(id, words, files, [root] + replies)
@@ -303,12 +221,10 @@ struct ChatPane: View {
         .navigationBarTitleDisplayMode(.inline)
     }
     .sheet(item: $reading) { ReadingSheet(reading: $0).sheetNamed("reading") }
-    .onAppear { if root == nil, discussion == nil, phase == .active, following, !pinned, phone.chatAt[id] == nil { phone.read(id) } }
-    .onChange(of: brain.unreadAt(id)) { if root == nil, discussion == nil, phase == .active, following, !pinned, phone.chatAt[id] == nil { phone.read(id) } }
-    .onChange(of: following) { _, now in
-      if now, root == nil, discussion == nil, phase == .active, !pinned { phone.read(id) }
-    }
-    .onChange(of: phase) { if root == nil, discussion == nil, phase == .active, following, !pinned, phone.chatAt[id] == nil { phone.read(id) } }
+    .onAppear { read() }
+    .onChange(of: brain.unreadAt(id)) { read() }
+    .onChange(of: scroller.atEnd) { read() }
+    .onChange(of: phase) { read() }
     .onDisappear {
       guard root == nil, discussion == nil else { return }
       phone.chatAt[id] = nil
@@ -340,28 +256,41 @@ struct ChatPane: View {
     }
   }
 
+  /// A line, under the asks raised before it and the time after a quiet.
+  private func said(_ r: Row) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(r.asks) { a in AskInChat(phone: phone, item: a).padding(.bottom, 12) }
+      if case .gap(let time) = r.lead { GapTime(time: time) }
+      entry(r)
+    }
+    // Every row the column's full width, so none moves it sideways.
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.top, r.lead == .run ? 2 : r.lead == .apart ? 12 : 0)
+  }
+
   /// One line of the chat: a blip, or what was said with its files.
   @ViewBuilder
-  private func entry(_ l: Brain.ChatLine, mine: Color, ringed: Int?, lead: Runs.Lead, tail: Bool, title: String, edit: Bool, undelivered: String?) -> some View {
+  private func entry(_ r: Row) -> some View {
+    let l = r.l
+    let mine = id == HOME ? SIS.own : brain.station(id).ink
     if let quiet = l.line.quiet {
       QuietLine(phone: phone, line: l.line, quiet: quiet, here: id)
     } else if let shown = l.line.widget {
       ChatWidget(phone: phone, shown: shown, seq: l.line.seq)
-    } else if l.line.unsent && !opened.contains(l.line.seq) {
+    } else if l.line.unsent && !r.opened {
       unsentLine(l.line)
     } else {
       let held = l.pending == nil && !l.line.unsent
-      let open = opened.contains(l.line.seq)
       if l.line.unsent { unsentLine(l.line) }
       // Edited, opened: its earlier words over it, oldest first, dimmed.
-      if l.line.edited && open && !l.line.unsent {
+      if l.line.edited && r.opened && !l.line.unsent {
         ForEach(Array(l.line.was.enumerated()), id: \.offset) { _, was in
           Said(agent: l.line.agent, ink: mine, dim: true, text: was, tail: false).padding(.bottom, 2)
         }
       }
       if !l.line.general.isEmpty || !l.line.replyTo.isEmpty {
         // A peer's name over the first of its run, as a group chat names a sender.
-        if let from = l.line.from, lead != .run {
+        if let from = l.line.from, r.lead != .run {
           Text(from)
             .font(SIS.text(12))
             .foregroundStyle(SIS.ink2)
@@ -370,16 +299,16 @@ struct ChatPane: View {
             .padding(.bottom, 2)
         }
         Said(
-          agent: l.line.agent, ink: mine, dim: !held, ringed: held && l.line.seq == ringed, text: l.line.general,
-          detail: l.line.detail, tail: tail, time: held ? l.line.time : nil, model: l.line.model, reactions: l.line.reactions,
+          agent: l.line.agent, ink: mine, dim: !held, ringed: r.ringed, text: l.line.general,
+          detail: l.line.detail, tail: r.tail, time: held ? l.line.time : nil, model: l.line.model, reactions: l.line.reactions,
           // An ask shows once it's known: an old reply's item id that names none shows nothing.
           insets: l.line.replyTo.filter { root == nil || $0.anchor?.parent != true || !$0.said.isEmpty }.map(inset).filter { if case .ask = $0.reply { !$0.name.isEmpty } else { true } }, marks: WordMark.of(l.line, ink: mine),
           onInset: { go($0) },
           onReact: held ? { r in phone.react(l.line.seq, r, was: l.line.reactions.user) } : nil,
           onWords: held && l.line.agent ? { [seq = l.line.seq] words, r, was in phone.react(seq, r, was: was, words: words) } : nil,
           onEmoji: held ? { emojiFor = (seq: l.line.seq, file: nil) } : nil,
-          onEdit: edit && Self.fresh(l.line) ? { editing = (l.line.seq, l.line.text) } : nil,
-          onUnsend: held && Self.fresh(l.line) ? { phone.unsend(l.line.seq) } : nil,
+          onEdit: root == nil && r.last && r.fresh ? { editing = (l.line.seq, l.line.text) } : nil,
+          onUnsend: r.fresh ? { phone.unsend(l.line.seq) } : nil,
           onReply: held ? { Outbox.shared.reply(.whole(l.line), at: place) } : nil,
           onThread: held && l.line.home == id ? { words in
             var anchor = PostAnchor()
@@ -406,7 +335,7 @@ struct ChatPane: View {
           removals: held ? phone.removable(l.line).sorted { a, _ in a.id == id } : [],
           onRemove: { [seq = l.line.seq] space in phone.remove(seq, from: space, undo: undo) }
         ) { text in
-          reading = Reading(title: title, text: text)
+          reading = Reading(title: brain.spaces[id]?.name ?? "", text: text)
         }
       }
       if held, root == nil, !l.line.backlinks.isEmpty {
@@ -488,7 +417,7 @@ struct ChatPane: View {
       }
       .buttonStyle(.plain)
     }
-    if let thread = undelivered {
+    if let thread = r.undelivered {
       Button {
         Task { try? await phone.retry(thread) }
       } label: {

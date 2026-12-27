@@ -25,53 +25,7 @@ struct ThreadView: View {
       if !posts.isEmpty && !steps {
         TaskFeed(phone: phone, posts: posts)
       } else {
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 12) {
-            if let t {
-              if t.more || !t.loaded {
-                Color.clear.frame(height: 1).onAppear { phone.olderItems(id) }
-              }
-              let results = resultsOf(t.items)
-              ForEach(Block.of(t.items)) { b in
-                switch b.kind {
-                case .item(let item):
-                  if item.kind == .text {
-                    Said(agent: true, ink: ink, text: item.text)
-                  } else if (item.kind == .user || item.kind == .steer) && !item.text.isEmpty {
-                    Said(agent: false, ink: ink, text: item.text)
-                  }
-                case .steps(let tools):
-                  StepsView(tools: tools, results: results, apps: brain.appNames) { phone.wholeItems(id, $0) }
-                }
-              }
-              let streaming = brain.streaming(id)
-              if !streaming.isEmpty { Said(agent: true, ink: ink, text: streaming) }
-              if ["failed", "limited", "interrupted"].contains(t.status) {
-                HStack(spacing: 8) {
-                  Stop(size: 12)
-                  Text(t.result)
-                  TurnKey(phone: phone, thread: t.id, running: false)
-                }
-                .font(SIS.text(13))
-                .foregroundStyle(SIS.ink)
-              }
-              if running {
-                HStack(spacing: 8) {
-                  Runner(size: 12)
-                  Text(Step.live(t, apps: brain.appNames))
-                  TurnKey(phone: phone, thread: t.id, running: true)
-                }
-                .font(SIS.text(13))
-                .foregroundStyle(SIS.ink2)
-              }
-            }
-            Color.clear.frame(height: 1).id("end")
-          }
-          .padding(.horizontal, SIS.inset)
-          .padding(.vertical, 16)
-        }
-        .defaultScrollAnchor(.bottom)
-        .scrollDismissesKeyboard(.interactively)
+        Transcript(phone: phone, id: id, ink: ink)
       }
       if running {
         Box(placeholder: "Steer", place: "thread:\(id)", error: error) { words, _, _ in
@@ -125,26 +79,109 @@ struct ThreadView: View {
   }
 }
 
-/// Consecutive tool calls as one block of steps; their results are found by id.
-private struct Block: Identifiable {
-  enum Kind {
+/// What was said and done in a piece of work, kept to its latest while it's there, as a chat is.
+private struct Transcript: View {
+  let phone: Phone
+  let id: String
+  let ink: Color
+  @State private var scroller = Scroller<Int>()
+
+  var body: some View {
+    let brain = phone.brain
+    let t = brain.thread(id)
+    let all = Block.of(t?.items ?? [])
+    // The oldest it holds waits for the ones before it: a run of steps may go on from there.
+    let blocks = t?.more == true && all.count > 1 ? Array(all.dropFirst()) : all
+    Reel(rows: blocks, scroller: scroller, margins: EdgeInsets(top: 4, leading: SIS.inset, bottom: 16, trailing: SIS.inset), about: \.about) { b in
+      block(b).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
+    } foot: {
+      if let t { foot(t) }
+    }
+    .scrollDismissesKeyboard(.interactively)
+    // Older ones, before they're scrolled up to; refused, asked for again, less and less often.
+    .task(id: scroller.nearTop ? all.first?.id ?? 0 : nil) {
+      var wait = 1
+      while !Task.isCancelled, scroller.nearTop, brain.thread(id)?.more != false {
+        phone.olderItems(id)
+        try? await Task.sleep(for: .seconds(wait))
+        wait = min(wait * 2, 30)
+      }
+    }
+  }
+
+  @ViewBuilder private func block(_ b: Block) -> some View {
+    switch b.kind {
+    case .item(let item):
+      if item.kind == .text {
+        Said(agent: true, ink: ink, text: item.text)
+      } else if (item.kind == .user || item.kind == .steer) && !item.text.isEmpty {
+        Said(agent: false, ink: ink, text: item.text)
+      }
+    case .steps(let tools):
+      StepsView(tools: tools, results: b.results, apps: phone.brain.appNames) { phone.wholeItems(id, $0) }
+    }
+  }
+
+  @ViewBuilder private func foot(_ t: ThreadRow) -> some View {
+    let streaming = phone.brain.streaming(id)
+    if !streaming.isEmpty { Said(agent: true, ink: ink, text: streaming).padding(.top, 12) }
+    if ["failed", "limited", "interrupted"].contains(t.status) {
+      HStack(spacing: 8) {
+        Stop(size: 12)
+        Text(t.result)
+        TurnKey(phone: phone, thread: t.id, running: false)
+      }
+      .font(SIS.text(13))
+      .foregroundStyle(SIS.ink)
+      .padding(.top, 12)
+    }
+    if t.status == "running" {
+      HStack(spacing: 8) {
+        Runner(size: 12)
+        Text(Step.live(t, apps: phone.brain.appNames))
+        TurnKey(phone: phone, thread: t.id, running: true)
+      }
+      .font(SIS.text(13))
+      .foregroundStyle(SIS.ink2)
+      .padding(.top, 12)
+    }
+  }
+}
+
+/// Consecutive tool calls as one block of steps, with what came of each.
+private struct Block: Identifiable, Equatable {
+  enum Kind: Equatable {
     case item(Item)
     case steps([Item])
   }
 
   let id: Int
   var kind: Kind
+  /// By their calls' ids.
+  var results: [String: Item] = [:]
+
+  /// About how tall it'll be, till it's been drawn.
+  var about: CGFloat {
+    switch kind {
+    case .item(let item): item.text.isEmpty ? 12 : CGFloat(26 + min(24, item.text.utf8.count / 38 + 1) * 20)
+    case .steps(let tools): CGFloat(34 + tools.count * 22)
+    }
+  }
 
   static func of(_ items: [Item]) -> [Block] {
     var out: [Block] = []
+    let results = resultsOf(items)
     for item in items {
       if item.kind == .tool || item.kind == .result {
+        // An answer's with its call, wherever that is.
+        guard item.kind == .tool else { continue }
         if case .steps(var tools)? = out.last?.kind {
-          if item.kind == .tool { tools.append(item) }
+          tools.append(item)
           out[out.count - 1].kind = .steps(tools)
         } else {
-          out.append(Block(id: item.seq, kind: .steps(item.kind == .tool ? [item] : [])))
+          out.append(Block(id: item.seq, kind: .steps([item])))
         }
+        out[out.count - 1].results[item.call] = results[item.call]
       } else {
         out.append(Block(id: item.seq, kind: .item(item)))
       }
